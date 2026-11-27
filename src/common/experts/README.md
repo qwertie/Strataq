@@ -14,6 +14,8 @@ What is here so far is the model-neutral host code, which needs no GPU:
 - `expert_skips.hpp`: the expert skips' rule (`--expert-skip-hack`, `--expert-drop-pct-hack`, `--disk-skip-hack`):
   which routed experts missing from the GPU a window leaves out, shared by Qwen3.8's verify windows and DeepSeek V4.1's
   decode.
+- `expert_room.hpp`: the GPU pools' free room, which the expert skips claim to keep an expert while its pool can
+  take it in; the paged engine sets it and brings the claimed experts in between steps.
 - `hit_hook.hpp`: the seam between Qwen3.8's host loop and the VRAM tier.
 - `uma_cache.hpp`: the GPU cache's size on a GPU that shares the system RAM.
 - `expert_pages`: experts in the pages of a page pool (`src/common/state/page_pool.cpp`) that conversations share: a

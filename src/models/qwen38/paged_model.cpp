@@ -266,6 +266,7 @@ public:
     void set_expert_skips(const strata::core::ExpertSkips& skips) override {
         strata::core::set_expert_skips(skips, (int) m_.g.n_expert_used);
     }
+    void set_expert_room(strata::core::ExpertRoom* room) override { m_.drive.d.room = room; }
     int get_experts_per_token() const override { return (int) m_.g.n_expert_used; }
     // (the percent as STRATA_ROUTE_PRIOR's logit bonus: ln(1 + pct/100), the router's probability times 1 + pct/100)
     int get_route_prior_pct() const override {

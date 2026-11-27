@@ -111,6 +111,8 @@ public:
     uint8_t* get_slot_address(int32_t slot) const;
     /// Gets the weight bytes of one expert of `layer` (less than the pages it takes).
     uint64_t get_expert_bytes(int64_t layer) const { return blob_bytes_.at((size_t) layer); }
+    /// Gets how many consecutive pages one expert of `layer` takes.
+    uint32_t get_expert_pages(int64_t layer) const { return pages_.at((size_t) layer); }
     void set_hooks(Hooks hooks) { hooks_ = std::move(hooks); }
     /// Gets the page pool that the experts share with the memory's conversations.
     PagePool& pool() { return *pool_; }
@@ -122,6 +124,12 @@ public:
     /// Gets its first page, or kNotResident when it may not come in or there is no room.  Its bytes are the caller's
     /// to copy in.
     int32_t admit(int64_t layer, int64_t expert, uint64_t used_at = 0);
+    /// Tells whether `admit` may let `key` in when there is room for it: it ranks within the first `max_experts`, or
+    /// would rank there as the next expert from outside the ranking.
+    bool may_admit(ExpertKey key) const {
+        const int32_t rank = rank_[index_of(key)];
+        return (rank >= 0 ? rank : (int32_t) ranked_.size()) < max_experts_;
+    }
     /// Brings expert `key` into free pages while the pool has some for it; else into the pages of expert `gone` (none
     /// when its layer is negative), which must take as many pages (in a pool with a cache, be of `key`'s layer) and
     /// leaves as it would for a conversation (the `leaving` and `moved` hooks) but is not put back by `refill`.

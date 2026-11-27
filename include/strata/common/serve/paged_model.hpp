@@ -10,6 +10,7 @@
 
 #include "strata/base/gpu/links.hpp"
 #include "strata/common/experts/expert_pages.hpp"
+#include "strata/common/experts/expert_room.hpp"
 #include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/experts/layer_split.hpp"
 #include "strata/common/kernels/draft_rule.hpp"
@@ -348,6 +349,10 @@ public:
     }
     /// Changes get_expert_skips's settings for the steps after this; only for a model that has them.
     virtual void set_expert_skips(const strata::core::ExpertSkips&) {}
+    /// Gives the expert skips the GPUs' free room (null: none), so that they compute an expert they would leave out
+    /// while its pool can take it in (ExpertRoom::try_claim); the engine brings the claimed ones in after the step.
+    /// The engine calls it between steps, while it owns `room`; only for a model that has expert skips.
+    virtual void set_expert_room(strata::core::ExpertRoom*) {}
     /// Gets how many routed experts each token takes (the expert skips' counts stay below it).
     virtual int get_experts_per_token() const { return 0; }
     /// Gets how much more likely, in percent, picking a token's experts treats those already on the GPU as being

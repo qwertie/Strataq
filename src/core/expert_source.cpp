@@ -4330,7 +4330,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         const int tails = mark_expert_skips(
             ids, weights, false, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert, skips,
             [&](int32_t e) { return layer_res[e] < 0; },
-            [&](int32_t e) { return d.src->is_read_from_ssd(d.layers, e); }, skip_e);
+            [&](int32_t e) { return d.src->is_read_from_ssd(d.layers, e); }, skip_e,
+            [&](int32_t e) { return d.room != nullptr && d.room->try_claim(d.layers, e); });
         for (int q = 0; q < nd; ++q)
             skip_d[q] = skip_e[distinct[q]];
         nmiss -= tails;

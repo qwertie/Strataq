@@ -322,6 +322,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(expert_skips_test src/common/experts/expert_skips_test.cpp)
   target_include_directories(expert_skips_test PRIVATE include)
   add_test(NAME expert_skips_test COMMAND expert_skips_test)
+  # the GPU pools' room that the expert skips claim: header-only, no GPU
+  add_executable(expert_room_test src/common/experts/expert_room_test.cpp)
+  target_include_directories(expert_room_test PRIVATE include)
+  target_link_libraries(expert_room_test PRIVATE Threads::Threads)
+  add_test(NAME expert_room_test COMMAND expert_room_test)
 
   # #3797: the out-of-memory report at start (per card free/total, the largest other programs): the text is a pure
   # function; the driver query (NVML, loaded at run time) is only checked to be safe to call. No GPU needed.

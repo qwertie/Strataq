@@ -1373,6 +1373,9 @@ struct Model::Impl {
     std::atomic<int> skip_hack{0}, disk_skip_hack{0};
     std::atomic<int> drop_pct_hack{
         (int) std::lround(100.0 * std::max(0.0, strata::platform::env_double("STRATA_DS4_RAM_SKIP_W", 0.0)))};
+    /// The GPU pools' free room, which keeps an expert the expert skips would leave out (Model::set_expert_room; null:
+    /// none); atomic as the CPU lane's thread reads it
+    std::atomic<strata::core::ExpertRoom*> room{nullptr};
     // --route-prior-pct (Model::set_route_prior_pct; 0 = off, CHANGES THE ANSWERS): on the trunk's layers, the decode's
     // router picks experts as if the score of each one VRAM holds were this many percent higher (get_route_prior)
     std::atomic<int> route_prior_pct{0};
@@ -1382,12 +1385,14 @@ struct Model::Impl {
                 disk_skip_hack.load(std::memory_order_relaxed)};
     }
     /// Marks the picks of a window (ids and weights kPicks apart for T tokens) that the expert skips leave out, by
-    /// t * kPicks + i, ranking a token's picks by weight; never on the DSpark blocks.
+    /// t * kPicks + i, ranking a token's picks by weight; never on the DSpark blocks.  An expert `room` takes is kept.
     void mark_lane_skips(const Layer& l, const int* ids, const float* w, int T, bool* tail) const {
         const strata::core::ExpertSkips s = l.mtp || l.il >= g.nl ? strata::core::ExpertSkips{} : get_expert_skips();
+        strata::core::ExpertRoom* const r = room.load(std::memory_order_acquire);
         strata::core::mark_expert_skips(ids, w, true, T, l.k_exp, kPicks, l.n_exp, s,
                                         [&](int32_t e) { return l.slot[(size_t) e] < 0; },
-                                        [&](int32_t e) { return !in_ram(l, e); }, tail);
+                                        [&](int32_t e) { return !in_ram(l, e); }, tail,
+                                        [&](int32_t e) { return r != nullptr && r->try_claim(l.il, e); });
     }
     /// Counts a window's routed experts (ids kPicks apart for T tokens: the router's own choice, before the route
     /// prior) as used: the profile, the heat, the usage and the CPU lane's hits.  `fl`, the lookahead's guesses for
@@ -16362,6 +16367,7 @@ void Model::set_expert_skips(const strata::core::ExpertSkips& s) {
     p_->drop_pct_hack.store(std::max(s.drop_pct, 0), std::memory_order_relaxed);
     p_->disk_skip_hack.store(std::max(s.disk_skip, 0), std::memory_order_relaxed);
 }
+void Model::set_expert_room(strata::core::ExpertRoom* room) { p_->room.store(room, std::memory_order_release); }
 int Model::get_route_prior_pct() const { return p_->route_prior_pct.load(std::memory_order_relaxed); }
 void Model::set_route_prior_pct(int pct) { p_->route_prior_pct.store(std::max(pct, 0), std::memory_order_relaxed); }
 int Model::sample_row(int row, float t, float tp, int tk, float mp, uint64_t seed, uint64_t counter) {

@@ -366,6 +366,7 @@ public:
         return true;
     }
     void set_expert_skips(const strata::core::ExpertSkips& skips) override { m_.set_expert_skips(skips); }
+    void set_expert_room(strata::core::ExpertRoom* room) override { m_.set_expert_room(room); }
     int get_experts_per_token() const override { return m_.get_experts_per_token(); }
     int get_route_prior_pct() const override { return m_.get_route_prior_pct(); }
     void set_route_prior_pct(int pct) override { m_.set_route_prior_pct(pct); }

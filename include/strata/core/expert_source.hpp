@@ -24,6 +24,7 @@
 #include "strata/core/expert_cache.hpp"
 #include "strata/base/gpu/pinned.hpp"
 #include "strata/common/experts/exchange_storage.hpp"
+#include "strata/common/experts/expert_room.hpp"
 #include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/experts/hit_hook.hpp"
 #include "strata/common/experts/ram_tier.hpp"
@@ -508,6 +509,9 @@ struct ExpertDispatch {
     /// and the distinct experts behind them (neither copied nor computed)
     int64_t tail_skipped = 0;
     int64_t tail_experts = 0;
+    /// The GPU pool's free room, which keeps an expert the expert skips would leave out (PagedModel::set_expert_room;
+    /// null: none)
+    ExpertRoom* room = nullptr;
     double ms_plan = 0, ms_actq = 0, ms_jobs = 0, ms_run = 0;   ///< verify-window dispatch sections
     /// 149-cold STRATA_COLD_OVERLAP: 0 off (the CPU starts once every blob of the layer is read), 1 the blobs that
     /// must be read are read in the background while the pool computes the ready experts, each landed one computed

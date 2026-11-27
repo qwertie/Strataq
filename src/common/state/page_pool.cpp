@@ -249,6 +249,20 @@ PageId PagePool::add_expert(ExpertKey key, uint32_t pages, uint64_t used_at, boo
     return first;
 }
 
+uint64_t PagePool::count_expert_places(uint32_t pages, uint64_t most) const {
+    const uint64_t keep = reserved_pages();
+    if (pages == 0 || pages > pages_per_chunk_ || free_pages_ < keep + pages)
+        return 0;
+    // (find_expert_place's floor: the reserve's pages too only while no free run waits to open)
+    const PageId floor = opening_.empty() ? 0 : get_minimum_pages();
+    uint64_t n = 0;
+    for (auto it = open_runs_.lower_bound({pages, 0}); it != open_runs_.end() && n < most; ++it) {
+        const PageId first = it->second, end = first + it->first, low = std::max(first, floor);
+        n += end >= low + pages ? (end - low) / pages : 0;
+    }
+    return std::min({n, most, (free_pages_ - keep) / pages});
+}
+
 PageId PagePool::use_expert(ExpertKey key) {
     open_due();
     const auto it = experts_.find(key);

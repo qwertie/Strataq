@@ -14,6 +14,7 @@
 #pragma once
 
 #include "strata/common/experts/expert_files.hpp"
+#include "strata/common/experts/expert_room.hpp"
 #include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/kernels/draft_rule.hpp"
 #include "strata/common/serve/memory_report.hpp"
@@ -270,6 +271,9 @@ public:
     strata::core::ExpertSkips get_expert_skips() const;
     /// Changes get_expert_skips's settings for the windows after this.
     void set_expert_skips(const strata::core::ExpertSkips& s);
+    /// Gives the expert skips the GPUs' free room (strata::core::ExpertRoom; null: none), which keeps an expert they
+    /// would leave out; the caller owns it and changes it only between steps.
+    void set_expert_room(strata::core::ExpertRoom* room);
     /// Gets how many percent higher the decode's router counts the score of an expert VRAM holds when it picks a
     /// token's experts (0: no bias; the weights stay the router's).
     int get_route_prior_pct() const;

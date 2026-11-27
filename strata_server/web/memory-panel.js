@@ -171,8 +171,9 @@ const ROUTE_PRIOR_WARNING = "When the model picks the experts for each word, it 
 const EXPERT_SKIP_HELP = "In each layer the model picks several experts for each token. An expert that is not in " +
   "the GPU may be left out (neither read nor computed) when these settings let every token of the step that picked " +
   "it go without it; the others keep their original weights. This speeds up decoding when experts are missing from the GPU, and changes the " +
-  "answers. It does nothing while every expert is in the GPU. A left-out expert still counts as used when the " +
-  "GPU chooses which experts to keep.";
+  "answers. It does nothing while every expert is in the GPU, or while the GPU has free room for more: then the " +
+  "expert is used and brought into the GPU. A left-out expert still counts as used when the GPU chooses which " +
+  "experts to keep.";
 /** HTML entities for the characters esc replaces. @type {Record<string, string>} */
 const ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 /** Names shown for where a conversation is held (its `place`). */

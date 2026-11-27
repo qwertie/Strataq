@@ -82,6 +82,21 @@ int main() {
         CHECK(mark(ids, w, false, 2, 4, 4, {.drop_pct = 5, .disk_skip = 2}, skip) == 1);
         CHECK(skip[0] && skip[6] && !skip[7]);
     }
+    {   // a claim keeps an expert for every token, asked once per expert: 12 is claimed, 11 is not
+        const int32_t ids[8] = {13, 1, 11, 12, 1, 2, 12, 11};
+        int asked = 0;
+        const auto claim_12 = [&](int32_t e) {
+            ++asked;
+            return e == 12;
+        };
+        CHECK(strata::core::mark_expert_skips(ids, nullptr, false, 2, 4, 4, 64, {.skip = 2}, is_missing,
+                                              is_read_from_ssd, skip, claim_12) == 1);
+        CHECK(asked == 2 && skip[2] && !skip[3] && !skip[6] && skip[7]);
+        asked = 0;   // off: nothing is about to be marked, so nothing is asked
+        CHECK(strata::core::mark_expert_skips(ids, nullptr, false, 2, 4, 4, 64, {}, is_missing, is_read_from_ssd,
+                                              skip, claim_12) == 0);
+        CHECK(asked == 0);
+    }
     if (failed == 0)
         std::printf("expert_skips_test: ok\n");
     return failed == 0 ? 0 : 1;

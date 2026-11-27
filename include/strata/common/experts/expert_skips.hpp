@@ -30,16 +30,22 @@ constexpr int kMaxExpertSkipEntries = 256;
 
 inline int get_pick_rank(const float* weights, int row, int k, int i);
 
+/// The `claim` of a mark_expert_skips caller that has no room to claim: keeps nothing.
+struct NeverClaim {
+    bool operator()(int32_t) const { return false; }
+};
+
 /// Marks the routed experts of a window that `s` leaves out. Token t's `k` expert ids are at ids[t * stride], best
 /// first, and their route weights at weights[t * stride] (null: none, so drop_pct marks nothing); `rank_by_weight`
 /// ranks a token's picks by weight instead of by their order. `is_missing(e)` says whether the GPU lacks expert e and
-/// `is_read_from_ssd(e)` whether it would come from the SSD; each is asked only when a setting needs it. Sets
-/// skip[t * stride + i] for each entry of a marked expert, clears it for every other entry, and returns how many
-/// distinct experts were marked. Ids outside [0, n_expert) are never marked.
-template <class IsMissing, class IsReadFromSsd>
+/// `is_read_from_ssd(e)` whether it would come from the SSD; each is asked only when a setting needs it. `claim(e)`
+/// is asked once for each distinct expert about to be marked: true keeps it (ExpertRoom::try_claim, as the GPU has
+/// room to take it in). Sets skip[t * stride + i] for each entry of a marked expert, clears it for every other entry,
+/// and returns how many distinct experts were marked. Ids outside [0, n_expert) are never marked.
+template <class IsMissing, class IsReadFromSsd, class Claim = NeverClaim>
 int mark_expert_skips(const int32_t* ids, const float* weights, bool rank_by_weight, int n_tok, int k, int stride,
                       int32_t n_expert, const ExpertSkips& s, IsMissing&& is_missing,
-                      IsReadFromSsd&& is_read_from_ssd, bool* skip) {
+                      IsReadFromSsd&& is_read_from_ssd, bool* skip, Claim&& claim = Claim{}) {
     if (!s.is_on()) {
         for (int t = 0; t < n_tok; ++t)
             std::fill(skip + t * stride, skip + t * stride + k, false);
@@ -75,8 +81,15 @@ int mark_expert_skips(const int32_t* ids, const float* weights, bool rank_by_wei
                 continue;
 
             skip[at] = !has(kept, n_kept, e);
-            if (skip[at] && !has(marked, n_marked, e))
+            if (!skip[at] || has(marked, n_marked, e))
+                continue;
+
+            if (claim(e)) {
+                kept[n_kept++] = e;
+                skip[at] = false;
+            } else {
                 marked[n_marked++] = e;
+            }
         }
     return n_marked;
 }
