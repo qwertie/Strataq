@@ -1141,6 +1141,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         attn_scratch_ = b.take<float>(T * (uint64_t) attn_scratch_floats_);
         tail_snap_ = b.take<float>(nQ * TS);
         logits_ = b.take<float>(T * (uint64_t) g.n_expert); w_ = b.take<float>(T * K); ids_ = b.take<int32_t>(T * K);
+        uids_ = b.take<int32_t>(T * K);
         shared_ = b.take<float>(T * N); parts_ = b.take<float>(T * K * N); hit_out_ = b.take<float>(T * K * N);
         hit_slot_ = b.take<int32_t>(T * K); hit_dst_ = b.take<int32_t>(T * K); hit_count_ = b.take<int32_t>(4);
         plan_ = b.take<int32_t>(2 * ((uint64_t) plan_i32_ + 16));
@@ -2293,7 +2294,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         const bool biased = are_picks_biased();
         if (biased)
             route_prior_top10(logits_ + tb * NE, hits_.d_res + l * g.n_expert, get_route_prior(), ids_ + tb * K,
-                              w_ + tb * K, n, cs, m_uids_ + tb * K);
+                              w_ + tb * K, n, cs, uids_ + tb * K);
         if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
             // STRATA_ROUTE_RESIDENT: after the router, before the plan/doorbell read ids_/w_ (opt-in, changes the output)
             try {
@@ -2302,7 +2303,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                       rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
             } catch (const std::exception& e) { err = "verify route-resident: " + std::string(e.what()); return false; }
         }
-        strata::kernels::count_routing((biased ? m_uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
+        strata::kernels::count_routing((biased ? uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
         if (rs_on_ && G == 1 && n <= 16 && T <= 16)
             strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
         if (ar_on()) {
@@ -2315,6 +2316,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                               hits_.cache_base, slot_off_d_, (long long) hits_.blob,
                               plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, skip_ + grp,
                               (uint32_t) ((l - lb_) * G + grp + 1), cs);
+            // (the router's own picks for the pool's use counts: a copy the stream finishes before the publish below
+            //  rings, so the host never reads them stale)
+            if (biased)
+                cudaMemcpyAsync(h_uids_ + tb * K, uids_ + tb * K, (size_t) n * K * sizeof(int32_t),
+                                cudaMemcpyDeviceToHost, cs);
 #if defined(STRATA_USE_HIP)
             if (g_doorbell_store)   // #649 A/B: the step's ring stored, not incremented over PCIe
                 doorbell_publish_value(xm, ids_ + tb * K, w_ + tb * K, (int64_t) n * N, (int64_t) n * K, m_x_ + tb * N,
