@@ -2525,9 +2525,11 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
     if (const int64_t ceiling = model_.get_prompt_ceiling(); ceiling > 0)
         report.settings.insert(report.settings.end(),
                                {{"prefill_chunk", settings_.prompt_chunk}, {"prefill_chunk_capacity", ceiling}});
-    if (const int rank = model_.get_route_tail_skip(); rank >= 0)
+    if (strata::core::ExpertSkips skips; model_.get_expert_skips(skips))
         report.settings.insert(report.settings.end(),
-                               {{"route_tail_skip", rank}, {"route_tail_skip_max", model_.get_route_tail_skip_max()}});
+                               {{"expert_skip_hack", skips.skip}, {"expert_drop_pct_hack", skips.drop_pct},
+                                {"disk_skip_hack", skips.disk_skip},
+                                {"expert_skip_hack_max", model_.get_experts_per_token() - 1}});
     if (const int pct = model_.get_route_prior_pct(); pct >= 0)
         report.settings.emplace_back("route_prior_pct", pct);
     if (facts_.has_drafter)
@@ -2632,8 +2634,12 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
             s.step.lookahead = (int) v;
         else if (name == "batch_groups" && cards_.size() > 1)
             s.batch_groups = v;
-        else if (name == "route_tail_skip" && model_.get_route_tail_skip() >= 0)
-            s.route_tail_skip = v;
+        else if (strata::core::ExpertSkips skips; name == "expert_skip_hack" && model_.get_expert_skips(skips))
+            s.expert_skip_hack = v;
+        else if (strata::core::ExpertSkips skips; name == "expert_drop_pct_hack" && model_.get_expert_skips(skips))
+            s.expert_drop_pct_hack = v;
+        else if (strata::core::ExpertSkips skips; name == "disk_skip_hack" && model_.get_expert_skips(skips))
+            s.disk_skip_hack = v;
         else if (name == "route_prior_pct" && model_.get_route_prior_pct() >= 0)
             s.route_prior_pct = v;
         else if (name == "draft_confidence_pct")
@@ -2661,10 +2667,13 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
         return why;
     if (s.drafter && !facts_.has_drafter)
         return "this engine has no drafter: it needs " + facts_.drafter_start + " at its start";
-    // (a start-time rank past the model's highest skips nothing: other changes may keep it)
-    if (const int most = model_.get_route_tail_skip_max();
-        s.route_tail_skip > most && s.route_tail_skip != settings_.route_tail_skip)
-        return "route_tail_skip takes a rank from 1 to " + std::to_string(most) + ", or 0 for off";
+    // (a start-time count past the model's highest leaves out every missing expert: other changes may keep it)
+    if (const int most = model_.get_experts_per_token() - 1;
+        (s.expert_skip_hack > most && s.expert_skip_hack != settings_.expert_skip_hack) ||
+        (s.disk_skip_hack > most && s.disk_skip_hack != settings_.disk_skip_hack))
+        return "expert_skip_hack and disk_skip_hack take 0 (off) to " + std::to_string(most) + " experts";
+    if (s.expert_drop_pct_hack > 100)
+        return "expert_drop_pct_hack takes 0 (off) to 100 percent";
     if (s.route_prior_pct > 10000)
         return "route_prior_pct takes 0 (off) to 10000";
     if (std::max(s.draft_confidence_pct, s.draft_cumulative_pct) > 100)
@@ -2725,7 +2734,9 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     settings_.vram_reserve_mib = s.vram_reserve_mib;
     settings_.copy_back = s.copy_back;
     settings_.popularity_decay = s.popularity_decay;
-    settings_.route_tail_skip = s.route_tail_skip;
+    settings_.expert_skip_hack = s.expert_skip_hack;
+    settings_.expert_drop_pct_hack = s.expert_drop_pct_hack;
+    settings_.disk_skip_hack = s.disk_skip_hack;
     settings_.route_prior_pct = s.route_prior_pct;
     settings_.draft_confidence_pct = s.draft_confidence_pct;
     settings_.draft_cumulative_pct = s.draft_cumulative_pct;
@@ -3214,8 +3225,18 @@ void PagedEngine::apply_settings() {
         draft_limits_.confidence = (float) settings_.draft_confidence_pct / 100.0f;
     if (settings_.draft_cumulative_pct >= 0)
         draft_limits_.cumulative = (float) settings_.draft_cumulative_pct / 100.0f;
-    if (settings_.route_tail_skip >= 0 && model_.get_route_tail_skip() >= 0)
-        model_.set_route_tail_skip((int) settings_.route_tail_skip);
+    if (strata::core::ExpertSkips skips; model_.get_expert_skips(skips)) {
+        const int k = model_.get_experts_per_token();
+        if (settings_.route_tail_skip >= 0)
+            skips.skip = settings_.route_tail_skip > 0 ? std::max(0, k - (int) settings_.route_tail_skip) : 0;
+        if (settings_.expert_skip_hack >= 0)
+            skips.skip = (int) settings_.expert_skip_hack;
+        if (settings_.expert_drop_pct_hack >= 0)
+            skips.drop_pct = (int) settings_.expert_drop_pct_hack;
+        if (settings_.disk_skip_hack >= 0)
+            skips.disk_skip = (int) settings_.disk_skip_hack;
+        model_.set_expert_skips(skips);
+    }
     if (settings_.route_prior_pct >= 0 && model_.get_route_prior_pct() >= 0)
         model_.set_route_prior_pct((int) settings_.route_prior_pct);
     model_.set_draft_rule(*settings_.draft_rule);

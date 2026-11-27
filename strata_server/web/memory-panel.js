@@ -78,16 +78,16 @@ const SETTINGS = {context: "Per-conversation token limit", concurrent: "Conversa
                   step_profile: "Log each step's timing",
                   vram_reserve_mib: "Reserve free VRAM (MiB)",
                   slots: "Maximum conversations at once", batch_groups: "Batch groups (0: auto)",
-                  route_tail_skip: "⚠ Minimum experts per layer",
-                  route_prior_pct: "⚠ Bias toward loaded experts (%)",
+                  expert_skip_hack: "Experts a token may skip",
+                  expert_drop_pct_hack: "Skip experts under (% of weight)",
+                  disk_skip_hack: "Experts a token may skip from the SSD",
+                  route_prior_pct: "Bias toward loaded experts (%)",
                   draft_confidence_pct: "Min draft confidence per token (%)",
                   draft_cumulative_pct: "Minimum draft confidence (%)",
                   expert_half_life: "Expert popularity half-life steps",
                   copy_back: "Experts the GPU evicts"};
 /** Engine flags whose names are not the setting's name with dashes; the drafter list sets three. */
 const FLAGS = {context: "--conversation-tokens", drafter: "--drafter, --suffix-draft, --lookup-chain"};
-/** The number settings whose 0 (off) is shown as an empty field. */
-const BLANK_ZERO = ["route_tail_skip"];
 /** The settings that are switches: the engine reports them as 1 or 0 and takes "on" or "off". */
 const SWITCHES = ["drafter", "save_on_shutdown", "step_profile"];
 /** Defines the Memory panel's prediction modes. Suffix guesses may replace model guesses; chained guesses follow
@@ -130,7 +130,7 @@ const CONTEXT_CAPACITY_HELP = "To raise this limit, increase --max-context in th
 /** Settings the engine reports that the panel shows elsewhere (the bars) or not at all. */
 const UNLISTED = new RegExp("^memory_mib\\.|^(token_bytes|conversation_bytes|context_capacity|" +
   "has_drafter|suffix_draft|lookup_chain|slots|ssd_pause_mib|batch_groups_now|pipeline_stages|" +
-  "prefill_chunk_capacity|route_tail_skip_max)$");
+  "prefill_chunk_capacity|expert_skip_hack_max)$");
 /**
  * The number settings the panel's controls change, with the range each accepts given the reading's settings `s`
  * (the engine checks them again).
@@ -150,17 +150,29 @@ const CONTROLS = [["concurrent", () => 1, (s) => Math.min(s.slots ?? 8, s.rows ?
                   ["tokens_max", (s) => s.tokens_min ?? 0, () => Infinity],
                   ["context", () => 1, (s) => s.context_capacity ?? s.context ?? Infinity],
                   ["vram_reserve_mib", () => 0, () => Infinity],
-                  ["route_tail_skip", () => 0, (s) => s.route_tail_skip_max ?? 9],
+                  ["expert_skip_hack", () => 0, (s) => s.expert_skip_hack_max ?? 9],
+                  ["expert_drop_pct_hack", () => 0, () => 100],
+                  ["disk_skip_hack", () => 0, (s) => s.expert_skip_hack_max ?? 9],
                   ["route_prior_pct", () => 0, () => 10000],
                   ["draft_confidence_pct", () => 0, () => 100],
                   ["draft_cumulative_pct", () => 0, () => 100],
                   ["expert_half_life", () => 0, () => 2147483647]];
+/** The settings drawControls shows under "Performance hacks", after the others. */
+const HACKS = ["expert_skip_hack", "expert_drop_pct_hack", "disk_skip_hack", "route_prior_pct"];
+/** The tooltip of the "Performance hacks" subsection. */
+const HACKS_HELP = "These can reduce output quality. They weren't called hacks in the original Strata, but they are.";
 /** What biasing the choice toward experts on the GPU does, and why it is risky: the route_prior_pct tooltip and the
  *  question asked before it is switched on. */
 const ROUTE_PRIOR_WARNING = "When the model picks the experts for each word, it prefers those already in the GPU's " +
   "memory, so fewer are read from RAM or the SSD. This may speed up a card that holds few experts " +
   "(Qwen3.8-Flash-Next on an RTX 3060 12 GB, IQ3_XXS, 348%: story +15%, code +37% decode), but answers can get " +
   "worse. Long agent sessions repeated themselves and solved fewer tasks in our checks.";
+/** What the three expert skips have in common: the start of their tooltips. */
+const EXPERT_SKIP_HELP = "In each layer the model picks several experts for each token. An expert that is not in " +
+  "the GPU may be left out (neither read nor computed) when it is minor for every token of the step; the others " +
+  "keep their original weights. This speeds up decoding when experts are missing from the GPU, and changes the " +
+  "answers. It does nothing while every expert is in the GPU. A left-out expert still counts as used when the " +
+  "GPU chooses which experts to keep.";
 /** HTML entities for the characters esc replaces. @type {Record<string, string>} */
 const ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 /** Names shown for where a conversation is held (its `place`). */
@@ -259,7 +271,7 @@ function render(element, panel) {
     !(editable && (SWITCHES.includes(k) || k in WORDS ||
       getEditableControls(view.settings).some(([key]) => key === k))));
   const note = [listed.map(([k, v]) => `${SETTINGS[k] || k}: ${SWITCHES.includes(k) ?
-    (v ? "on" : "off") : WORDS[k]?.[v] ?? (BLANK_ZERO.includes(k) && v === 0 ? "all" : fmt(v))}` +
+    (v ? "on" : "off") : WORDS[k]?.[v] ?? fmt(v)}` +
       (k === "context" ? " tokens" : "")).join(" · "),
     view.can_change === false ? "these change when the model starts again" : "",
     view.busy ? "a request has the engine: the last reading" : view.error || ""].filter(Boolean).join(" · ");
@@ -390,7 +402,7 @@ function changeControl(element, panel, input) {
   } else if (input.type === "checkbox")
     panel.pending[key] = input.checked;
   else
-    panel.pending[key] = input.value !== "" ? Number(input.value) : BLANK_ZERO.includes(key) ? 0 : NaN;
+    panel.pending[key] = input.value !== "" ? Number(input.value) : NaN;
 }
 
 /** Validates and submits the staged form as one settings change. */
@@ -503,14 +515,16 @@ function hasChanged() {
  * @param {Panel} panel */
 function drawControls(panel) {
   const s = {...panel.view.settings, ...panel.pending}, off = panel.busy ? " disabled" : "";
-  const fields = getEditableControls(s).map(([key, smallest, largest]) => {
+  const draw = ([key, smallest, largest]) => {
     const help = esc(getControlHelp(key, s, panel.view.details));
-    const value = BLANK_ZERO.includes(key) && s[key] === 0 ? "" : s[key];
     return `<label data-control="${key}" title="${help}">${esc(SETTINGS[key])} ` +
       `<input class="st-input mem-input" type="number" step="1" data-setting="${key}" ` +
-      `value="${value}" min="${smallest(s)}"${largest(s) < Infinity ? ` max="${largest(s)}"` : ""}` +
+      `value="${s[key]}" min="${smallest(s)}"${largest(s) < Infinity ? ` max="${largest(s)}"` : ""}` +
       ` title="${help}"${off}></label>`;
-  });
+  };
+  const controls = getEditableControls(s);
+  const fields = controls.filter(([key]) => !HACKS.includes(key)).map(draw);
+  const hacks = controls.filter(([key]) => HACKS.includes(key)).map(draw);
   if (s.drafter != null)
     fields.push(drawDrafterControl(s, panel.view.details, off));
   for (const [key, words] of Object.entries(WORDS))
@@ -529,7 +543,9 @@ function drawControls(panel) {
     fields.push(`<label class="mem-switch" data-control="${key}" title="${help}"><input type="checkbox" ` +
       `data-setting="${key}"${s[key] ? " checked" : ""}${off}> ${esc(SETTINGS[key])}</label>`);
   }
-  return `<div class="mem-controls">${fields.join("")}</div><div class="mem-actions">` +
+  return `<div class="mem-controls">${fields.join("")}</div>` + (hacks.length ?
+    `<fieldset class="mem-hacks" title="${esc(HACKS_HELP)}"><legend>Performance hacks</legend>` +
+    `<div class="mem-controls">${hacks.join("")}</div></fieldset>` : "") + `<div class="mem-actions">` +
     `<button type="button" data-apply="session"${off}>Apply settings</button> ` +
     `<button type="button" data-apply="default"${off}${panel.view.config ? "" : " disabled"}>` +
     `Apply and save as default</button></div>`;
@@ -660,16 +676,18 @@ function describeControl(key, settings, details) {
       "With too little free room, a configured CPU reader takes over, more slowly. " +
       "This setting applies to every GPU. A change applies when a pool next grows, and at the next start when it " +
       "is saved as the default; it does not resize a pool by itself.";
-  if (key === "route_tail_skip")
-    return "In each layer the model picks several experts for each token, ranked by weight. With this set to N, " +
-      "the top N are always used. A lower-ranked expert that is not in the GPU is left out (neither read nor " +
-      "computed) when it is outside the top N for every token of the step; the others keep their original weights. " +
-      "This speeds up decoding when experts are missing from the GPU, and changes the answers slightly. Smaller " +
-      "numbers leave out more. If you use it with Qwen3.8-Flash-Next, we recommend at least 7. At 7, the most " +
-      "likely next token matched a run without skipping 97.5-98.2% of the time (top-1 agreement; perplexity " +
-      "x1.005-1.011). Measured with engine 0.1.42 on 28 chat prompts: RTX 3060 12 GB, IQ3_XXS, and RTX A4000 " +
-      "16 GB, Q2_0. It does nothing while every expert is in the GPU. " +
-      "Empty or 0 uses all the experts the model picks.";
+  if (key === "expert_skip_hack")
+    return EXPERT_SKIP_HELP + " This many of each token's lowest-ranked experts may be left out. With " +
+      "Qwen3.8-Flash-Next we recommend at most 3 (the top 7 of its 10 always used). At 3, the most likely next " +
+      "token matched a run without skipping 97.5-98.2% of the time (top-1 agreement; perplexity x1.005-1.011). " +
+      "Measured with engine 0.1.42 on 28 chat prompts: RTX 3060 12 GB, IQ3_XXS, and RTX A4000 16 GB, Q2_0 " +
+      "(as --route-tail-skip 7, the older form of this setting). 0 turns it off.";
+  if (key === "expert_drop_pct_hack")
+    return EXPERT_SKIP_HELP + " An expert may be left out when its share of the token's weight is below this " +
+      "percent. 0 turns it off.";
+  if (key === "disk_skip_hack")
+    return EXPERT_SKIP_HELP + " Like \"Experts a token may skip\", for the experts that would be read from the " +
+      "SSD because neither the GPU nor the RAM holds them: those reads are the slowest. 0 turns it off.";
   if (key === "route_prior_pct")
     return ROUTE_PRIOR_WARNING + " When the experts are picked, one already on the GPU counts as this many " +
       "percent more likely than the model says; the picked experts keep the model's weights. 0 turns it off. " +

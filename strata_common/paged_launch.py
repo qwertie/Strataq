@@ -22,7 +22,8 @@ def translate_args(cfg: dict, args: list[str]) -> list[str]:
     common = set("""pack max-context batch batch-groups vram-reserve-mib reserve-mib eos-ids eos
         expert-cache expert-profile layer-split split-device
         adapt-every adapt-swaps adapt-min-gain adapt-decay expert-popularity-decay expert-half-life
-        route-tail-skip route-prior-pct draft-confidence-pct draft-cumulative-pct
+        route-tail-skip expert-skip-hack expert-drop-pct-hack disk-skip-hack route-prior-pct
+        draft-confidence-pct draft-cumulative-pct
         tokens-min tokens-max conversation-tokens vram-conversations gpu-mib ram-mib ssd-pause-mib
         rows lookahead concurrent pause-dir copy-back conversation-idle-seconds decode-share-percent prompt-turn-ms
         drafter draft-rule remote-experts save-on-shutdown prompt-order step-profile

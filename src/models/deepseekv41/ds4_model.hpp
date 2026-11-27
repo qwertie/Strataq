@@ -14,6 +14,7 @@
 #pragma once
 
 #include "strata/common/experts/expert_files.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/kernels/draft_rule.hpp"
 #include "strata/common/serve/memory_report.hpp"
 #include "strata/common/serve/request.hpp"
@@ -264,11 +265,11 @@ public:
     bool finish_group(int group, const std::function<void(int)>& select, std::string& err);
     /// Sets which drafts a sampled request's verify rows keep (verify_rows, pick_joint_rows); speculative by default.
     void set_draft_rule(strata::kernels::DraftRule rule);
-    /// Gets the routing rank from which the decode leaves out an expert VRAM does not hold, when every token of a
-    /// window ranks it that low or lower by weight (0: never; strata::core::mark_tail_skips).
-    int get_route_tail_skip() const;
-    /// Changes get_route_tail_skip's rank for the windows after this.
-    void set_route_tail_skip(int rank);
+    /// Gets which routed experts VRAM does not hold the decode leaves out (strata::core::ExpertSkips; a token's picks
+    /// ranked by weight).
+    strata::core::ExpertSkips get_expert_skips() const;
+    /// Changes get_expert_skips's settings for the windows after this.
+    void set_expert_skips(const strata::core::ExpertSkips& s);
     /// Gets how many percent higher the decode's router counts the score of an expert VRAM holds when it picks a
     /// token's experts (0: no bias; the weights stay the router's).
     int get_route_prior_pct() const;

@@ -50,7 +50,7 @@
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
 #include "strata/models/deepseekv41/exl3.hpp"
 #include "strata/common/experts/expert_swaps.hpp"
-#include "strata/common/experts/tail_skip.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
 #include "strata/models/deepseekv41/moe_win.hpp"
 #include "strata/models/deepseekv41/sampler.hpp"
@@ -1362,34 +1362,36 @@ struct Model::Impl {
         const char* v = std::getenv("STRATA_DS4_DISK_SKIP_W");
         return v != nullptr ? std::max(0.0f, (float) std::atof(v)) : 0.0f;
     }();
-    // STRATA_DS4_RAM_SKIP_W (experimental opt-in, CHANGES THE ANSWERS; 0 = off): the same rule for every routed expert
-    // VRAM does not hold - in RAM or not: a token goes without the light ones the link or the CPU lane would read.
-    // Where the experts all sit in RAM the decode is bound by the RAM's bandwidth, and each one left out is a
-    // streamed or CPU-lane expert's bytes not read; DISK_SKIP_W then does nothing
-    const float ram_skip_w = [] {
-        const char* v = std::getenv("STRATA_DS4_RAM_SKIP_W");
-        return v != nullptr ? std::max(0.0f, (float) std::atof(v)) : 0.0f;
-    }();
     const int disk_skip_from = std::max(0, strata::platform::env_int("STRATA_DS4_DISK_SKIP_FROM", 0));
-    // --route-tail-skip (Model::set_route_tail_skip; 0 = off, CHANGES THE ANSWERS): on the trunk's layers the decode
-    // leaves out a routed expert VRAM does not hold when no token of the window ranks it, by weight, among its top this
-    // many (mark_lane_skips): neither the CPU lane nor the PCIe lane reads it
-    std::atomic<int> route_tail_skip{0};
+    // the expert skips (Model::set_expert_skips, strata::core::ExpertSkips; 0 = off, CHANGE THE ANSWERS): on the
+    // trunk's layers the decode leaves out a routed expert VRAM does not hold when it is minor for every token of the
+    // window (mark_lane_skips), so neither the CPU lane nor the PCIe lane reads it.  STRATA_DS4_RAM_SKIP_W=w starts
+    // the drop percent at 100 w.
+    std::atomic<int> skip_hack{0}, disk_skip_hack{0};
+    std::atomic<int> drop_pct_hack{
+        (int) std::lround(100.0 * std::max(0.0, strata::platform::env_double("STRATA_DS4_RAM_SKIP_W", 0.0)))};
     // --route-prior-pct (Model::set_route_prior_pct; 0 = off, CHANGES THE ANSWERS): on the trunk's layers, the decode's
     // router picks experts as if the score of each one VRAM holds were this many percent higher (get_route_prior)
     std::atomic<int> route_prior_pct{0};
-    /// Marks the picks of a window (ids and weights kPicks apart for T tokens) that route_tail_skip leaves out, by
-    /// t * kPicks + i; never on the DSpark blocks.
+    /// Gets the expert skips' settings.
+    strata::core::ExpertSkips get_expert_skips() const {
+        return {skip_hack.load(std::memory_order_relaxed), drop_pct_hack.load(std::memory_order_relaxed),
+                disk_skip_hack.load(std::memory_order_relaxed)};
+    }
+    /// Marks the picks of a window (ids and weights kPicks apart for T tokens) that the expert skips leave out, by
+    /// t * kPicks + i, ranking a token's picks by weight; never on the DSpark blocks.
     void mark_lane_skips(const Layer& l, const int* ids, const float* w, int T, bool* tail) const {
-        const int rank = l.mtp || l.il >= g.nl ? 0 : route_tail_skip.load(std::memory_order_relaxed);
-        strata::core::mark_tail_skips(ids, w, T, l.k_exp, kPicks, l.n_exp, rank,
-                                      [&](int32_t e) { return l.slot[(size_t) e] < 0; }, tail);
+        const strata::core::ExpertSkips s = l.mtp || l.il >= g.nl ? strata::core::ExpertSkips{} : get_expert_skips();
+        strata::core::mark_expert_skips(ids, w, true, T, l.k_exp, kPicks, l.n_exp, s,
+                                        [&](int32_t e) { return l.slot[(size_t) e] < 0; },
+                                        [&](int32_t e) { return l.slot[(size_t) e] < 0 && !in_ram(l, e); }, tail);
     }
     /// Gets the router's `prior` for layer l's decode (route_prior_pct as a fraction; 0 on the DSpark blocks).
     float get_route_prior(const Layer& l) const {
         return l.mtp || l.il >= g.nl ? 0.0f : (float) route_prior_pct.load(std::memory_order_relaxed) / 100.0f;
     }
-    static_assert(kWin * kPicks <= strata::core::kMaxTailSkipEntries, "a window has too many picks for the tail skip");
+    static_assert(kWin * kPicks <= strata::core::kMaxExpertSkipEntries,
+                  "a window has too many picks for the expert skips");
     // the RAM store (--ssd-cache): the CPU lane's experts in slots a policy owns, read unbuffered (null: off)
     std::unique_ptr<ExpertStore> store;
     // (Options::expert_pages) the blobs of the experts the CPU lane computes now, by expert, from the RAM's pool
@@ -9966,13 +9968,12 @@ struct Model::Impl {
                 //  on the CPU lane and not in RAM, of them on the CPU lane)
                 const bool aon = dsk_rule && disk_skip_auto && sk_auto.on.load(std::memory_order_relaxed);
                 const bool dsk = dsk_rule && (!disk_skip_auto || aon);
-                const bool rsk = ram_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
                 bool tail[kWin * kPicks];
                 mark_lane_skips(l, &r.ids[0][0], &r.w[0][0], T, tail);
                 int heavy = 0, cold = 0, heavy_cpu = 0;
                 for (int t = 0; t < T; ++t) {
                     float wsum = 0.0f;   // (DISK_SKIP_W: the token's route weights)
-                    if (dsk || rsk)
+                    if (dsk)
                         for (int i = 0; i < l.k_exp; ++i)
                             if (r.ids[t][i] >= 0 && r.ids[t][i] < l.n_exp) wsum += r.w[t][i];
                     for (int i = 0; i < l.k_exp; ++i) {
@@ -9998,8 +9999,7 @@ struct Model::Impl {
                                 ++st.store_zc;
                                 continue;
                             }
-                            if ((light && !in_ram(l, e)) || (rsk && r.w[t][i] < ram_skip_w * wsum) ||
-                                tail[t * kPicks + i]) {
+                            if ((light && !in_ram(l, e)) || tail[t * kPicks + i]) {
                                 ++st.skipped;
                                 continue;
                             }
@@ -16326,8 +16326,12 @@ bool Model::finish_group(int group, const std::function<void(int)>& select, std:
     return p_->finish_group(group, select, err);
 }
 void Model::set_draft_rule(strata::kernels::DraftRule rule) { p_->draft_rule = rule; }
-int Model::get_route_tail_skip() const { return p_->route_tail_skip.load(std::memory_order_relaxed); }
-void Model::set_route_tail_skip(int rank) { p_->route_tail_skip.store(std::max(rank, 0), std::memory_order_relaxed); }
+strata::core::ExpertSkips Model::get_expert_skips() const { return p_->get_expert_skips(); }
+void Model::set_expert_skips(const strata::core::ExpertSkips& s) {
+    p_->skip_hack.store(std::max(s.skip, 0), std::memory_order_relaxed);
+    p_->drop_pct_hack.store(std::max(s.drop_pct, 0), std::memory_order_relaxed);
+    p_->disk_skip_hack.store(std::max(s.disk_skip, 0), std::memory_order_relaxed);
+}
 int Model::get_route_prior_pct() const { return p_->route_prior_pct.load(std::memory_order_relaxed); }
 void Model::set_route_prior_pct(int pct) { p_->route_prior_pct.store(std::max(pct, 0), std::memory_order_relaxed); }
 int Model::sample_row(int row, float t, float tp, int tk, float mp, uint64_t seed, uint64_t counter) {

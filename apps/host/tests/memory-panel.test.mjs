@@ -660,28 +660,41 @@ test('the reserved free VRAM is a number box the engine changes live', async () 
   assert.deepEqual(calls, [[{vram_reserve_mib: 1024}, 'session']]);
 });
 
-test('the minimum experts, draft cuts and expert half-life are number boxes the engine changes live', async () => {
-  const view = {...live, settings: {...live.settings, route_tail_skip: 7, draft_confidence_pct: 50,
-    draft_cumulative_pct: 0, expert_half_life: 8}};
+test('the expert skips, draft cuts and expert half-life are number boxes the engine changes live', async () => {
+  const view = {...live, settings: {...live.settings, expert_skip_hack: 3, expert_drop_pct_hack: 0,
+    disk_skip_hack: 0, expert_skip_hack_max: 9, draft_confidence_pct: 50, draft_cumulative_pct: 0,
+    expert_half_life: 8}};
   const {calls, onChange} = recorder(), {element, fire} = mount(view, onChange);
-  assert.match(element.innerHTML, /data-setting="route_tail_skip" value="7" min="0" max="9"/);
+  assert.match(element.innerHTML, /data-setting="expert_skip_hack" value="3" min="0" max="9"/);
+  assert.match(element.innerHTML, /data-setting="expert_drop_pct_hack" value="0" min="0" max="100"/);
+  assert.match(element.innerHTML, /data-setting="disk_skip_hack" value="0" min="0" max="9"/);
   assert.match(element.innerHTML, /data-setting="draft_confidence_pct" value="50" min="0" max="100"/);
   assert.match(element.innerHTML, /data-setting="expert_half_life" value="8" min="0"/);
-  const target = value => control('[data-setting]', {dataset: {setting: 'route_tail_skip'}, value});
+  assert.ok(!element.innerHTML.includes('expert_skip_hack_max'));
+  const target = value => control('[data-setting]', {dataset: {setting: 'expert_skip_hack'}, value});
   fire('change', {target: target('10')});
   apply(fire);
   assert.deepEqual(calls, []);
-  fire('change', {target: target('')});
+  fire('change', {target: target('0')});
   apply(fire);
   await settle();
-  assert.deepEqual(calls, [[{route_tail_skip: 0}, 'session']]);
-  const off = mount({...view, settings: {...view.settings, route_tail_skip: 0}}, onChange).element;
-  assert.match(off.innerHTML, /data-setting="route_tail_skip" value="" min="0"/);
-  assert.match(off.querySelector('[data-setting="route_tail_skip"]').title, /^--route-tail-skip: /);
-  const fewer = mount({...view, settings: {...view.settings, route_tail_skip: 4, route_tail_skip_max: 5}},
-    onChange).element;
-  assert.match(fewer.innerHTML, /data-setting="route_tail_skip" value="4" min="0" max="5"/);
-  assert.ok(!fewer.innerHTML.includes('route_tail_skip_max'));
+  assert.deepEqual(calls, [[{expert_skip_hack: 0}, 'session']]);
+  assert.match(element.querySelector('[data-setting="expert_skip_hack"]').title, /^--expert-skip-hack: /);
+  const fewer = mount({...view, settings: {...view.settings, expert_skip_hack_max: 5}}, onChange).element;
+  assert.match(fewer.innerHTML, /data-setting="expert_skip_hack" value="3" min="0" max="5"/);
+});
+
+test('the expert skips and the expert bias are under Performance hacks, after the other settings', () => {
+  const view = {...live, settings: {...live.settings, expert_skip_hack: 3, expert_drop_pct_hack: 0,
+    disk_skip_hack: 0, route_prior_pct: 0}};
+  const {element} = mount(view, recorder().onChange);
+  const hacks = element.querySelector('fieldset.mem-hacks');
+  assert.ok(hacks);
+  assert.match(hacks.title, /^These can reduce output quality\. They weren't called hacks in the original Strata/);
+  assert.equal(hacks.querySelector('legend').textContent, 'Performance hacks');
+  assert.deepEqual([...hacks.querySelectorAll('[data-setting]')].map(x => x.dataset.setting),
+    ['expert_skip_hack', 'expert_drop_pct_hack', 'disk_skip_hack', 'route_prior_pct']);
+  assert.ok(element.innerHTML.indexOf('mem-hacks') > element.innerHTML.indexOf('data-setting="concurrent"'));
 });
 
 test('preferring experts on the GPU warns before it is switched on, and not when it is switched off', async () => {

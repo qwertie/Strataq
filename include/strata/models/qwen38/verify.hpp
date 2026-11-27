@@ -85,9 +85,10 @@ struct AdaptGate {
 class NativeHead;
 class RemoteExpertOpt;
 
-/// The CPU pool for a window: x_f (n_tok, n_embd), ids (n_tok, k) -> out (n_tok * k, n_embd), hit rows zeroed.
-using PoolMultiFn = void (*)(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                             int64_t layer);
+/// The CPU pool for a window: x_f (n_tok, n_embd), ids and their route weights (n_tok, k; weights null: not on the
+/// host) -> out (n_tok * k, n_embd), hit rows zeroed.
+using PoolMultiFn = void (*)(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok,
+                             int64_t k, float* out, int64_t layer);
 
 struct VerifyHits {
     const int32_t* d_res = nullptr;      ///< device [n_layers * n_expert] slot or -1
@@ -515,6 +516,9 @@ private:
     bool batch_commit_async_ = false; ///< Requires caller-owned state fences; legacy batch callers stay synchronous.
     std::vector<const int32_t*> slot_image_tables_; ///< Coordinates used by each slot's pooled indexer keys.
     RemoteExpertOpt* remote_opt_ = nullptr;
+    /// Gets whether a window publishes its route weights to the host (h_w_): for the remote helpers' sums and for
+    /// --expert-drop-pct-hack.
+    bool are_weights_published() const;
     bool capture(int T, std::string& err);
     // batch windows (see init_slots)
     std::vector<SessionState*> slots_;
@@ -536,6 +540,7 @@ private:
         static_assert(sizeof(prior_bits) == sizeof(prior));
         std::memcpy(&prior_bits, &prior, sizeof(prior));
         k.push_back(prior_bits);
+        k.push_back(are_weights_published() ? 1 : 0);   // (which publish kernel the graph holds)
         return k;
     }
     static std::vector<int> batch_key(const int* rows, int S, int hbase) {

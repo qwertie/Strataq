@@ -9,7 +9,7 @@
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/platform/aux_cpus.hpp"
 #include "strata/common/experts/arena_ram.hpp"
-#include "strata/common/experts/tail_skip.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/core/peer_experts.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
@@ -4206,7 +4206,8 @@ namespace {
 // larger k is refused at run time rather than written past them.  128 for the 8-row window (as it was), 256 for 16.
 constexpr int64_t kMaxWindowEntries = strata::kernels::kWindowMaxT <= 8 ? 128 : 256;
 static_assert(strata::kernels::kWindowMaxT * 10 <= kMaxWindowEntries, "a verify window's entries overflow the tables");
-static_assert(kMaxWindowEntries <= kMaxTailSkipEntries, "a verify window has more entries than mark_tail_skips takes");
+static_assert(kMaxWindowEntries <= kMaxExpertSkipEntries,
+              "a verify window has more entries than mark_expert_skips takes");
 }  // namespace
 
 namespace {
@@ -4226,8 +4227,23 @@ int tail_skip_rank() {
 }
 void set_tail_skip_rank(int r) { g_tail_skip_rank.store(r > 0 && r < 10 ? r : 0, std::memory_order_relaxed); }
 
-void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, strata::kernels::cpu::NativeArithmetic arithmetic) {
+namespace {
+std::atomic<int> g_expert_drop_pct{0}, g_disk_skip{0};   // (get_expert_skips: its drop_pct and disk_skip)
+}  // namespace
+ExpertSkips get_expert_skips(int k) {
+    const int rank = tail_skip_rank();
+    return {rank > 0 ? k - rank : 0, g_expert_drop_pct.load(std::memory_order_relaxed),
+            g_disk_skip.load(std::memory_order_relaxed)};
+}
+void set_expert_skips(const ExpertSkips& s, int k) {
+    set_tail_skip_rank(s.skip > 0 ? std::max(k - s.skip, 1) : 0);   // (rank 1: only each token's top pick is kept)
+    g_expert_drop_pct.store(std::max(s.drop_pct, 0), std::memory_order_relaxed);
+    g_disk_skip.store(std::max(s.disk_skip, 0), std::memory_order_relaxed);
+}
+
+void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const float* weights,
+                                int64_t n_tok, int64_t k, float* out,
+                                strata::kernels::cpu::NativeArithmetic arithmetic) {
     using namespace strata::kernels::cpu;
     if (d.failed) return;
     if (n_tok < 1 || n_tok > strata::kernels::kWindowMaxT) {
@@ -4302,14 +4318,17 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     !(d.peer != nullptr && d.peer->has(d.layers, e)) && !helper_holds(e)) ++nmiss;
             }
         }
-        // STRATA_ROUTE_TAIL_SKIP=R (default 7 on CUDA serve, =0 off; changes the output): a missed expert that EVERY token of the window routes
-        // only at rank >= R (the smallest weights of the top-10) is neither copied nor computed; its contribution is
-        // zero, without renormalisation (the others keep the weight the router gave them).  Less PCIe and CPU work.
+        // the expert skips (STRATA_ROUTE_TAIL_SKIP=R is --expert-skip-hack 10 - R: default R 7 on CUDA serve; change
+        // the output): a missed expert minor for EVERY token of the window is neither copied nor computed; its
+        // contribution is zero, without renormalisation (the others keep the weight the router gave them).  Less PCIe
+        // and CPU work.  Ranked by the picks' order, the router's (with the route prior: the biased choice's).
         const int32_t* layer_res = d.host_res + (size_t) d.layers * (size_t) d.n_expert;
         bool skip_e[kMaxWindowEntries], skip_d[kMaxWindowEntries];
-        const int tails = mark_tail_skips(ids, nullptr, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert,
-                                          d.peer == nullptr && d.remote_count == 0 ? tail_skip_rank() : 0,
-                                          [&](int32_t e) { return layer_res[e] < 0; }, skip_e);
+        const ExpertSkips skips = d.peer == nullptr && d.remote_count == 0 ? get_expert_skips((int) k) : ExpertSkips{};
+        const int tails = mark_expert_skips(
+            ids, weights, false, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert, skips,
+            [&](int32_t e) { return layer_res[e] < 0; },
+            [&](int32_t e) { return d.src->is_read_from_ssd(d.layers, e); }, skip_e);
         for (int q = 0; q < nd; ++q)
             skip_d[q] = skip_e[distinct[q]];
         nmiss -= tails;
@@ -4591,7 +4610,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 d.fail_expert = e;
                 return;
             }
-            if (kind[i] == -2) {            // STRATA_ROUTE_TAIL_SKIP: a skipped tail expert contributes zero
+            if (kind[i] == -2) {            // the expert skips: a skipped expert contributes zero
                 std::memset(row, 0, (size_t) H * sizeof(float));
                 ++d.tail_skipped;
                 continue;

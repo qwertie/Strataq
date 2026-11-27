@@ -10,6 +10,7 @@
 
 #include "strata/base/gpu/links.hpp"
 #include "strata/common/experts/expert_pages.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/experts/layer_split.hpp"
 #include "strata/common/kernels/draft_rule.hpp"
 #include "strata/common/serve/request.hpp"
@@ -339,14 +340,16 @@ public:
                           std::string& err) = 0;
     /// Gets the independently driven stage count; zero leaves pipeline groups unavailable.
     virtual int get_pipeline_stages() const { return 0; }
-    /// Gets the routing rank from which an expert missing from the GPUs is skipped when every token of a window
-    /// ranks it that low (0: never), or -1 when the model has no such skip.
-    virtual int get_route_tail_skip() const { return -1; }
-    /// Changes get_route_tail_skip's rank (0 to get_route_tail_skip_max) for the steps after this; only for a model
-    /// that has the skip.
-    virtual void set_route_tail_skip(int) {}
-    /// Gets the highest rank get_route_tail_skip may be: one less than the experts a token is routed to.
-    virtual int get_route_tail_skip_max() const { return 0; }
+    /// Gets which routed experts missing from the GPUs the model leaves out (expert_skips.hpp) into `skips`, or false
+    /// when it cannot leave any out.
+    virtual bool get_expert_skips(strata::core::ExpertSkips& skips) const {
+        (void) skips;
+        return false;
+    }
+    /// Changes get_expert_skips's settings for the steps after this; only for a model that has them.
+    virtual void set_expert_skips(const strata::core::ExpertSkips&) {}
+    /// Gets how many routed experts each token takes (the expert skips' counts stay below it).
+    virtual int get_experts_per_token() const { return 0; }
     /// Gets how much more likely, in percent, picking a token's experts treats those already on the GPU as being
     /// (0: no bias), or -1 when the model has no such bias. Each model turns the percent into its own router's terms.
     virtual int get_route_prior_pct() const { return -1; }

@@ -53,6 +53,10 @@
                 margin-top: var(--st-s-4); font-size: var(--st-fs-sm); }
 .mem-controls label { display: flex; flex-direction: column; gap: 6px; width: 212px; max-width: 100%; }
 .mem-controls label.mem-switch { flex-direction: row; align-items: center; }
+.mem-hacks { margin: var(--st-s-4) 0 0; padding: 0 var(--st-s-3) var(--st-s-3);
+             border: 1px solid var(--st-line-soft); border-radius: 6px; }
+.mem-hacks legend { padding: 0 var(--st-s-1); font-size: var(--st-fs-sm); font-weight: 600; }
+.mem-hacks .mem-controls { margin-top: var(--st-s-2); }
 .mem-actions { margin-top: var(--st-s-4); }
 .mem-input { width: 100%; max-width: 100%; box-sizing: border-box; height: auto; min-height: 0; padding: 2px 6px; }
 .mem-undo { margin-left: var(--st-s-2); font: inherit; color: var(--st-accent-text); background: none; border: 0;
