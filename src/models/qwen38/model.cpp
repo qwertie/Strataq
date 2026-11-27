@@ -5676,12 +5676,13 @@ int on_rotational_disk(const std::string& path, std::string& dev) {
 #endif
 
 /// Runs a verify window's pool call (drive_pool_multi's body) with the CPU experts' `arithmetic`.
-void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok,
-                           int64_t k, float* out, int64_t layer, strata::kernels::cpu::NativeArithmetic arithmetic) {
+void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, const float* weights,
+                           const int32_t* routed, int64_t n_tok, int64_t k, float* out, int64_t layer,
+                           strata::kernels::cpu::NativeArithmetic arithmetic) {
     Drive* t = (Drive*) user;
     t->d.layers = layer;
     const Clock::time_point a = Clock::now();
-    strata::core::expert_pool_dispatch_multi(t->d, x_f, ids, weights, n_tok, k, out, arithmetic);
+    strata::core::expert_pool_dispatch_multi(t->d, x_f, ids, weights, routed, n_tok, k, out, arithmetic);
     t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
     ++t->calls;
     // the routing trace for the serve path: the same record format drive_pool writes (layer, k, ids, weights),
@@ -5692,25 +5693,26 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, con
         for (int64_t tok = 0; tok < n_tok; ++tok) {
             const int32_t rec[2] = {(int32_t) layer, (int32_t) k};
             std::fwrite(rec, sizeof rec, 1, t->routing);
-            std::fwrite(ids + tok * k, sizeof(int32_t), (size_t) k, t->routing);
+            std::fwrite((routed != nullptr ? routed : ids) + tok * k, sizeof(int32_t), (size_t) k, t->routing);
             static const float one[64] = {};   // k <= 64 in a verify window; zeros read as unit weights
             std::fwrite(one, sizeof(float), (size_t) k, t->routing);
         }
     }
 }
 
-void drive_pool_multi(void* u, const float* x, const int32_t* ids, const float* w, int64_t n, int64_t k, float* out,
-                      int64_t l) {
-    drive_pool_multi_impl(u, x, ids, w, n, k, out, l, strata::kernels::cpu::NativeArithmetic::Default);
+void drive_pool_multi(void* u, const float* x, const int32_t* ids, const float* w, const int32_t* r, int64_t n,
+                      int64_t k, float* out, int64_t l) {
+    drive_pool_multi_impl(u, x, ids, w, r, n, k, out, l, strata::kernels::cpu::NativeArithmetic::Default);
 }
-void drive_pool_multi_invariant(void* u, const float* x, const int32_t* ids, const float* w, int64_t n, int64_t k,
-                                float* out, int64_t l) {
-    drive_pool_multi_impl(u, x, ids, w, n, k, out, l, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
+void drive_pool_multi_invariant(void* u, const float* x, const int32_t* ids, const float* w, const int32_t* r,
+                                int64_t n, int64_t k, float* out, int64_t l) {
+    drive_pool_multi_impl(u, x, ids, w, r, n, k, out, l, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
 }
 
 /// Routes `layer`'s pool call to the stage that runs it (drive_pool_split's body, with `arithmetic`).
-void drive_pool_split_impl(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok,
-                           int64_t k, float* out, int64_t layer, strata::kernels::cpu::NativeArithmetic arithmetic) {
+void drive_pool_split_impl(void* user, const float* x_f, const int32_t* ids, const float* weights,
+                           const int32_t* routed, int64_t n_tok, int64_t k, float* out, int64_t layer,
+                           strata::kernels::cpu::NativeArithmetic arithmetic) {
     SplitDrive* s = (SplitDrive*) user;
     int st = 0;
     while (st + 1 < s->n && layer >= s->end[st]) ++st;
@@ -5721,15 +5723,15 @@ void drive_pool_split_impl(void* user, const float* x_f, const int32_t* ids, con
     d.d.pcie_num = s->pcie_num[st];
     if (s->holder != nullptr)
         d.d.peer = s->holder[layer] >= 0 ? s->hop[s->holder[layer]] : nullptr;
-    drive_pool_multi_impl(s->base, x_f, ids, weights, n_tok, k, out, layer, arithmetic);
+    drive_pool_multi_impl(s->base, x_f, ids, weights, routed, n_tok, k, out, layer, arithmetic);
 }
-void drive_pool_split(void* u, const float* x, const int32_t* ids, const float* w, int64_t n, int64_t k, float* out,
-                      int64_t l) {
-    drive_pool_split_impl(u, x, ids, w, n, k, out, l, strata::kernels::cpu::NativeArithmetic::Default);
+void drive_pool_split(void* u, const float* x, const int32_t* ids, const float* w, const int32_t* r, int64_t n,
+                      int64_t k, float* out, int64_t l) {
+    drive_pool_split_impl(u, x, ids, w, r, n, k, out, l, strata::kernels::cpu::NativeArithmetic::Default);
 }
-void drive_pool_split_invariant(void* u, const float* x, const int32_t* ids, const float* w, int64_t n, int64_t k,
-                                float* out, int64_t l) {
-    drive_pool_split_impl(u, x, ids, w, n, k, out, l, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
+void drive_pool_split_invariant(void* u, const float* x, const int32_t* ids, const float* w, const int32_t* r,
+                                int64_t n, int64_t k, float* out, int64_t l) {
+    drive_pool_split_impl(u, x, ids, w, r, n, k, out, l, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
 }
 
 namespace {

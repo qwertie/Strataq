@@ -550,6 +550,8 @@ struct Dev {
           *ed = nullptr;
     float* glog_a = nullptr;   // lookahead: the next two layers' gate logits on this layer's FFN input (rows 1024 apart)
     int *ridx = nullptr, *topk = nullptr, *cand = nullptr, *tok = nullptr;
+    int* uidx = nullptr;   // with the route prior on: the router's own picks (count_picks), kPicks apart
+    float* uw = nullptr;   // (their weights, which nothing reads)
     unsigned long long* plan_ptr = nullptr;           // the decode path's VRAM experts (0: on the CPU lane)
     uint8_t* eg_rows = nullptr;
     uint16_t *emb_rows = nullptr, *ext = nullptr;   // the window's embedding rows; the window attention's rows
@@ -1207,6 +1209,7 @@ struct Model::Impl {
     // host side of the CPU lane, a window's rows
     float *h_x = nullptr, *h_w = nullptr, *h_part = nullptr;
     int* h_idx = nullptr;
+    int* h_uidx = nullptr;   // (the host-routed path, with the route prior on) the router's own picks
     int* h_idx_a = nullptr;   // (Metal) the lookahead's guessed picks, 2 x kPicks
     uint8_t* h_eg = nullptr;          // the window's Engram rows: [engram layer][token] of [cols][hd] then the scales
     // the Engram rows' reader (its own threads and file handles), the rows already fetched, the window's batches (one
@@ -1385,6 +1388,39 @@ struct Model::Impl {
         strata::core::mark_expert_skips(ids, w, true, T, l.k_exp, kPicks, l.n_exp, s,
                                         [&](int32_t e) { return l.slot[(size_t) e] < 0; },
                                         [&](int32_t e) { return l.slot[(size_t) e] < 0 && !in_ram(l, e); }, tail);
+    }
+    /// Counts a window's routed experts (ids kPicks apart for T tokens: the router's own choice, before the route
+    /// prior) as used: the profile, the heat, the usage and the CPU lane's hits.  `fl`, the lookahead's guesses for
+    /// this layer (null: none), is scored against them.
+    void count_picks(Layer& l, const int* ids, int T, const uint8_t* fl) {
+        uint32_t* pr = prof.data() + (size_t) l.il * g.n_exp;
+        for (int t = 0; t < T; ++t)
+            for (int i = 0; i < l.k_exp; ++i) {
+                const int e = ids[t * kPicks + i];
+                if (e < 0 || e >= l.n_exp)
+                    continue;
+
+                ++pr[e];
+                l.heat[(size_t) e] += 1.0f;
+                count_usage(l, e);
+                if (fl != nullptr) {
+                    ++st.ahead_picks;
+                    st.ahead_hit_k += fl[e] & 1;
+                    st.ahead_hit += (fl[e] & 6) != 0;
+                    st.ahead_hit2 += (fl[e] >> 2) & 1;
+                }
+                if (l.slot[(size_t) e] < 0)
+                    l.cpu_hits.push_back(e);
+            }
+    }
+    /// Routes a window's T tokens on device d as the router itself would, without the route prior, into d.uidx (for
+    /// count_picks); `vl` marks the image rows.  Returns d.uidx.
+    const int* route_unbiased(Dev& d, const Layer& l, int T, unsigned vl, cudaStream_t s) {
+        VlBits vb = {};
+        vb.w[0] = vl;
+        route(d.glog, l.gate_bias, l.n_exp, l.k_exp, T, g.route_scale, d.uidx, d.uw, s, l.gate_bias_vl,
+              vl != 0 ? &vb : nullptr);
+        return d.uidx;
     }
     /// Gets the router's `prior` for layer l's decode (route_prior_pct as a fraction; 0 on the DSpark blocks).
     float get_route_prior(const Layer& l) const {
@@ -3223,6 +3259,7 @@ struct Model::Impl {
                       dalloc(d, d.glog, W * 1024, err) && dalloc(d, d.glog_a, 2 * W * 1024, err) &&
                       dalloc(d, d.rw, W * kPicks, err) &&
                       dalloc(d, d.ridx, W * kPicks, err) && dalloc(d, d.ridx_a, 2 * kPicks, err) && dalloc(d, d.rw_a, 2 * kPicks, err) &&
+                      dalloc(d, d.uidx, W * kPicks, err) && dalloc(d, d.uw, W * kPicks, err) &&
                       dalloc(d, d.moe_out, W * D, err) &&
                       dalloc(d, d.sg, W * g.ff, err) && dalloc(d, d.su, W * g.ff, err) && dalloc(d, d.sh, W * g.ff, err) &&
                       dalloc(d, d.sh_out, W * D, err) && dalloc(d, d.cpu_part, W * D, err) &&
@@ -3407,6 +3444,7 @@ struct Model::Impl {
         // the host side of the CPU lane and the Engram rows
         if (!halloc(h_x, (size_t) kWin * g.dim, err) || !halloc(h_w, (size_t) kWin * kPicks, err) ||
             !halloc(h_part, (size_t) kWin * g.dim, err) || !halloc(h_idx, (size_t) kWin * kPicks, err) || !halloc(h_idx_a, (size_t) 2 * kPicks, err) ||
+            !halloc(h_uidx, (size_t) kWin * kPicks, err) ||
             !halloc(h_emb, (size_t) std::max(kWin, chunk) * g.dim, err) ||
             !halloc(h_eg, get_engram_bytes(eg_cap), err))
             return false;
@@ -9925,7 +9963,6 @@ struct Model::Impl {
             for (int t = 0; t < T; ++t) rp.cpu[t] = 0;
             if (li >= 0 && li < (int) L.size()) {
                 Layer& l = L[(size_t) li];
-                uint32_t* pr = prof.data() + (size_t) li * g.n_exp;
                 ents.clear();
                 if (store && li > 0 && li < g.nl) store->cancel_stale(li - 1);   // (guesses for layers the token has passed: dropped unread)
                 // lookahead: the guesses made for this layer (when they are for this request), counted on decode
@@ -9970,6 +10007,7 @@ struct Model::Impl {
                 const bool dsk = dsk_rule && (!disk_skip_auto || aon);
                 bool tail[kWin * kPicks];
                 mark_lane_skips(l, &r.ids[0][0], &r.w[0][0], T, tail);
+                count_picks(l, &r.uids[0][0], T, fl);
                 int heavy = 0, cold = 0, heavy_cpu = 0;
                 for (int t = 0; t < T; ++t) {
                     float wsum = 0.0f;   // (DISK_SKIP_W: the token's route weights)
@@ -9979,21 +10017,11 @@ struct Model::Impl {
                     for (int i = 0; i < l.k_exp; ++i) {
                         const int e = r.ids[t][i];
                         if (e < 0 || e >= l.n_exp) continue;
-                        ++pr[e];
-                        l.heat[(size_t) e] += 1.0f;
-                        count_usage(l, e);
-                        if (fl != nullptr) {
-                            ++st.ahead_picks;
-                            st.ahead_hit_k += fl[e] & 1;
-                            st.ahead_hit += (fl[e] & 6) != 0;
-                            st.ahead_hit2 += (fl[e] >> 2) & 1;
-                        }
                         const bool light = dsk && r.w[t][i] < disk_skip_w * wsum;
                         if (aon && !light) ++heavy;
                         if (l.rc_n > 0 && l.slot[(size_t) e] >= l.rc_base && l.slot[(size_t) e] < l.rc_base + l.rc_n)
                             l.rc_stamp[(size_t) (l.slot[(size_t) e] - l.rc_base)] = rc_clock.load(std::memory_order_relaxed);
                         if (l.slot[(size_t) e] < 0) {
-                            l.cpu_hits.push_back(e);
                             if (T == 1 && !l.zc.empty() && l.zc[(size_t) e]) {   // the device computed it from the store's slot
                                 store->touch(li, e);
                                 ++st.store_zc;
@@ -15255,11 +15283,13 @@ struct Model::Impl {
                 route_ahead(gl, nx->gate_bias, nx->n_exp, m, T, reqs + slot, (a - 1) * kAhead1, s);
                 na[a - 1] = m;
             }
+            const float prior = get_route_prior(l);
+            const int* own = prior > 0.0f ? route_unbiased(d, l, T, l.mtp ? 0u : wp.vl, s) : d.ridx;
             route_publish(d.glog, l.gate_bias, l.n_exp, l.k_exp, T, g.route_scale, l.vram_tab, d.x, D, d.ridx, d.rw,
                           d.plan_ptr, lead ? reqs + slot : nullptr, sq, s, l.gate_bias_vl, l.mtp ? 0u : wp.vl, na[0],
-                          na[1], get_route_prior(l));
+                          na[1], prior, prior > 0.0f ? own : nullptr);
             if (mi == 0 && !l.mtp)
-                strata::kernels::count_routing(d.ridx, T, l.k_exp, kPicks, l.il, s);
+                strata::kernels::count_routing(own, T, l.k_exp, kPicks, l.il, s);
             if (!mv(d, {job(l.s1, d.x, d.sg, T, D, FF), job(l.s3, d.x, d.su, T, D, FF)}, err)) return false;
             swiglu(d.sg, d.su, T * FF, g.lim, d.sh, s);
             if (!mv(d, {job(l.s2, d.sh, d.sh_out, T, FF, D)}, err)) return false;
@@ -15381,11 +15411,15 @@ struct Model::Impl {
         gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
         VlBits vb = {};
         vb.w[0] = l.mtp ? 0u : wp.vl;
+        const float prior = get_route_prior(l);
         route(d.glog, l.gate_bias, l.n_exp, l.k_exp, T, g.route_scale, d.ridx, d.rw, s, l.gate_bias_vl,
-              vb.w[0] != 0 ? &vb : nullptr, l.vram_tab, get_route_prior(l));
+              vb.w[0] != 0 ? &vb : nullptr, l.vram_tab, prior);
+        const int* own = prior > 0.0f ? route_unbiased(d, l, T, vb.w[0], s) : d.ridx;
         if (mi == 0 && !l.mtp)
-            strata::kernels::count_routing(d.ridx, T, l.k_exp, kPicks, l.il, s);
+            strata::kernels::count_routing(own, T, l.k_exp, kPicks, l.il, s);
         CK(cudaMemcpyAsync(h_idx, d.ridx, (size_t) T * kPicks * 4, cudaMemcpyDeviceToHost, s));
+        if (prior > 0.0f)
+            CK(cudaMemcpyAsync(h_uidx, own, (size_t) T * kPicks * 4, cudaMemcpyDeviceToHost, s));
         CK(cudaMemcpyAsync(h_w, d.rw, (size_t) T * kPicks * 4, cudaMemcpyDeviceToHost, s));
         CK(cudaMemcpyAsync(h_x, d.x, (size_t) T * D * 4, cudaMemcpyDeviceToHost, s));
         strata::core::count_gpu_traffic(d.id, 0, (uint64_t) T * D * 4);
@@ -15426,7 +15460,6 @@ struct Model::Impl {
         // CPU lane's entries
         Combine cm;
         Gather ga;
-        uint32_t* pr = prof.data() + (size_t) l.il * g.n_exp;
         int vex[kWin * kPicks], vrow0[kWin * kPicks], vn[kWin * kPicks];
         int nvex = 0, nrows = 0;
         std::vector<Ent> ents;
@@ -15449,10 +15482,6 @@ struct Model::Impl {
                     err = "the router's weight is not finite (layer " + std::to_string(l.il) + ", token " + std::to_string(t) + ", pick " + std::to_string(i) + "): the gate's input went NaN or infinite";
                     return false;
                 }
-                ++pr[e];
-                l.heat[(size_t) e] += 1.0f;
-                count_usage(l, e);
-                if (l.slot[(size_t) e] < 0) l.cpu_hits.push_back(e);
                 if (tail[t * kPicks + i]) {
                     ++st.skipped;
                     continue;
@@ -15460,6 +15489,7 @@ struct Model::Impl {
                 per[(size_t) e].push_back({t, i});
             }
         }
+        count_picks(l, prior > 0.0f ? h_uidx : h_idx, T, nullptr);
         int nslots = 0;
         for (int e = 0; e < l.n_exp; ++e) {
             const auto& pe = per[(size_t) e];

@@ -214,6 +214,7 @@ struct Req {
     int T;
     int na[2];   // lookahead: ahead[t][0 .. na[0]) the next layer's likely picks, ahead[t][kAhead1 ..) +na[1] the one after's
     int ids[kWin][kPicks];
+    int uids[kWin][kPicks];   // the router's own picks (before route_publish's `prior`), which the counts of use read
     float w[kWin][kPicks];
     int ahead[kWin][kAhead];
     float x[kWin][kMaxDim];
@@ -226,11 +227,11 @@ struct Resp {
 };
 /// route() (with its `prior` over `vram`) for the T tokens of a window, plus: plan_ptr[t][i] = vram[idx[t][i]] (0: not
 /// on the device), each token's x (dim floats) and picks into the request slot, then T and seq (req null: no request,
-/// the plan alone).
+/// the plan alone).  The slot's `uids` are `uidx` (the unbiased picks, kPicks apart), or the picks when it is null.
 void route_publish(const float* logits, const float* bias, int n, int k, int T, float route_scale,
                    const unsigned long long* vram, const float* x, int dim, int* idx, float* w,
                    unsigned long long* plan_ptr, Req* req, unsigned seq, cudaStream_t s, const float* bias_vl = nullptr,
-                   unsigned vl = 0, int na0 = 0, int na1 = 0, float prior = 0.0f);
+                   unsigned vl = 0, int na0 = 0, int na1 = 0, float prior = 0.0f, const int* uidx = nullptr);
 /// Lookahead: the m picks a later layer will likely make (its gate's logits on this layer's FFN input, the routing's
 /// score + bias, the m best of n) into req->ahead[t][off ..) for the T tokens - before route_publish, which publishes them.
 void route_ahead(const float* logits, const float* bias, int n, int m, int T, Req* req, int off, cudaStream_t s);

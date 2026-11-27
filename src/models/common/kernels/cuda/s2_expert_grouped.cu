@@ -1202,7 +1202,7 @@ __global__ void group_resident_kernel(const int32_t* __restrict__ ids, int n, in
     if (pooled && e >= 0) {
         const int step = pool.chain[1];
         if (step < pool.chain[3])
-            pool.routed[step * n + i] = e;
+            pool.routed[step * n + i] = pool.unbiased != nullptr ? pool.unbiased[i] : e;
         if (pool.res[e] < 0) {
             pool.weights[i] = 0.0f;
             for (int64_t c = 0; c < pool.n_embd; ++c)

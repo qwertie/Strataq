@@ -61,12 +61,12 @@ struct Drive {
 };
 
 /// Plan v0.3 P6: the pool for a verify window, with the CPU experts' Default arithmetic as every decode has always run.
-void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok, int64_t k,
-                      float* out, int64_t layer);
+void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, const float* weights, const int32_t* routed,
+                      int64_t n_tok, int64_t k, float* out, int64_t layer);
 /// The same with the window-invariant CPU arithmetic that a probabilistic (STRATA_SPEC_PROB) decode uses, so a row's
 /// target distribution does not depend on its window.
-void drive_pool_multi_invariant(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok,
-                                int64_t k, float* out, int64_t layer);
+void drive_pool_multi_invariant(void* user, const float* x_f, const int32_t* ids, const float* weights,
+                                const int32_t* routed, int64_t n_tok, int64_t k, float* out, int64_t layer);
 
 /// Layer split: every verify stage shares one Drive (its counters, usage and failure flags); the GPU plan, the expert
 /// cache and the PCIe share the pool uses for a layer are those of the stage that runs it.
@@ -85,11 +85,11 @@ struct SplitDrive {
     strata::core::PeerExperts* hop[kMax] = {};
 };
 /// Layer split: the pool for a verify window, routed to the stage that runs the layer (`user` is a SplitDrive).
-void drive_pool_split(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok, int64_t k,
-                      float* out, int64_t layer);
+void drive_pool_split(void* user, const float* x_f, const int32_t* ids, const float* weights, const int32_t* routed,
+                      int64_t n_tok, int64_t k, float* out, int64_t layer);
 /// drive_pool_split with the window-invariant CPU arithmetic (drive_pool_multi_invariant).
-void drive_pool_split_invariant(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok,
-                                int64_t k, float* out, int64_t layer);
+void drive_pool_split_invariant(void* user, const float* x_f, const int32_t* ids, const float* weights,
+                                const int32_t* routed, int64_t n_tok, int64_t k, float* out, int64_t layer);
 
 /// Layer split across GPUs: a later stage on its own device, with its own copy of the dense weights, a session, an
 /// expert cache for its layers, a verify window and a prompt path; the last one also holds the head (the drafter

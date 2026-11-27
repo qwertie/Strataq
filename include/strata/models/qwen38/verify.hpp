@@ -86,9 +86,10 @@ class NativeHead;
 class RemoteExpertOpt;
 
 /// The CPU pool for a window: x_f (n_tok, n_embd), ids and their route weights (n_tok, k; weights null: not on the
-/// host) -> out (n_tok * k, n_embd), hit rows zeroed.
-using PoolMultiFn = void (*)(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_tok,
-                             int64_t k, float* out, int64_t layer);
+/// host) -> out (n_tok * k, n_embd), hit rows zeroed.  `routed` (laid out as ids; null: ids) are the router's own
+/// picks, before a route prior, which the counts of the experts' use take.
+using PoolMultiFn = void (*)(void* user, const float* x_f, const int32_t* ids, const float* weights,
+                             const int32_t* routed, int64_t n_tok, int64_t k, float* out, int64_t layer);
 
 struct VerifyHits {
     const int32_t* d_res = nullptr;      ///< device [n_layers * n_expert] slot or -1
@@ -519,6 +520,8 @@ private:
     /// Gets whether a window publishes its route weights to the host (h_w_): for the remote helpers' sums and for
     /// --expert-drop-pct-hack.
     bool are_weights_published() const;
+    /// Gets whether the route prior biases a window's picks, so the router's own go to h_uids_ for the use counts.
+    bool are_picks_biased() const;
     bool capture(int T, std::string& err);
     // batch windows (see init_slots)
     std::vector<SessionState*> slots_;
@@ -809,6 +812,7 @@ private:
     void note_nonfinite(int T, const int64_t* pos_b);   ///< the window's flags (+ STRATA_NAN_INJECT) -> nf_row_
     float* h_x_ = nullptr;       float* m_x_ = nullptr;         // doorbell payload: T * n_embd
     int32_t* h_ids_ = nullptr;   int32_t* m_ids_ = nullptr;     // T * k
+    int32_t* h_uids_ = nullptr;  int32_t* m_uids_ = nullptr;    // T * k: the router's own picks (are_picks_biased)
     float* h_w_ = nullptr;       float* m_w_ = nullptr;         // T * k
     uint32_t* h_seq_ = nullptr;  uint32_t* m_seq_ = nullptr;
     uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;

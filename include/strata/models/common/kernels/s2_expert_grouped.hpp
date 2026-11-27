@@ -131,6 +131,9 @@ struct PoolGroupArgs {
     float* weights = nullptr;       ///< the routing weights: a left-out expert's becomes 0
     float* parts = nullptr;         ///< the experts' output rows (n_embd floats each): a left-out expert's becomes 0
     int64_t n_embd = 0;
+    /// device: the ids `routed` records, laid out as the routed ids (the router's own picks, before a route prior);
+    /// null: the routed ids themselves
+    const int32_t* unbiased = nullptr;
 };
 /// Plan v0.3 P6: the groups for `moe_grouped_s2` when every expert id is resident at base + id * blob (the MTP
 /// layer's 512 experts): counts[0] groups, counts[1] entries; entry dst = routing index, tok = index / k_per_tok.

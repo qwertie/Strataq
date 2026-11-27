@@ -1618,7 +1618,7 @@ __global__ void __launch_bounds__(512) route_publish_kernel(const float* __restr
                                                             const float* __restrict__ x, int dim, int* idx, float* w,
                                                             unsigned long long* plan_ptr, Req* req,
                                                             const float* __restrict__ bias_vl, unsigned vl,
-                                                            float prior) {
+                                                            float prior, const int* __restrict__ uidx) {
     __shared__ float sc[1024], bs[1024];
     __shared__ float bv[32];
     __shared__ int bi[32];
@@ -1670,6 +1670,7 @@ __global__ void __launch_bounds__(512) route_publish_kernel(const float* __restr
             cpu |= vram[pick[r]] == 0ull;
             if (req != nullptr) {
                 req->ids[t][r] = pick[r];
+                req->uids[t][r] = uidx != nullptr ? uidx[(size_t) t * kPicks + r] : pick[r];
                 req->w[t][r] = wv;
             }
         }
@@ -2153,7 +2154,7 @@ attnsplit::AttnSplitScratch split_scratch(cudaStream_t s, int heads) {
 void route_publish(const float* logits, const float* bias, int n, int k, int T, float route_scale,
                    const unsigned long long* vram, const float* x, int dim, int* idx, float* w,
                    unsigned long long* plan_ptr, Req* req, unsigned seq, cudaStream_t s, const float* bias_vl,
-                   unsigned vl, int na0, int na1, float prior) {
+                   unsigned vl, int na0, int na1, float prior, const int* uidx) {
 #if defined(STRATA_METAL)
     // selection only: the prefetch schedule (req) is published by the CUDA kernel, and is turned on separately here
     if (strata::dsv41::metal_host::route_publish(logits, bias, n, k, T, route_scale, vram, idx, w, plan_ptr,
@@ -2164,7 +2165,7 @@ void route_publish(const float* logits, const float* bias, int n, int k, int T, 
     }
 #endif
     strata_ds4_launch(route_publish_kernel, T, 512, 0, s, logits, bias, n, k, route_scale, vram, x, dim, idx, w, plan_ptr, req,
-                                           vl != 0 ? bias_vl : nullptr, vl, prior);
+                                           vl != 0 ? bias_vl : nullptr, vl, prior, uidx);
     if (req != nullptr) strata_ds4_launch(publish_kernel, 1, 1, 0, s, req, T, seq, na0, na1);
 }
 void route_ahead(const float* logits, const float* bias, int n, int m, int T, Req* req, int off, cudaStream_t s) {

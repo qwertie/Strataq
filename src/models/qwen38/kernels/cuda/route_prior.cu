@@ -27,30 +27,43 @@ __device__ __forceinline__ float wsum(float v) {
     return v;
 }
 
+__device__ void pick_top10(float (&s)[16], const float (&p)[16], int lane, int32_t* id, float& sel_p, float& sel_sum);
+
 // one warp per token; 512 experts = 16 values per lane (as the native router)
-// (`lambda_at`: the bonus is read there instead of `lambda`)
+// (`lambda_at`: the bonus is read there instead of `lambda`; `routed`: null, or the picks without it)
 __global__ void route_prior_k(const float* __restrict__ logits, const int32_t* __restrict__ res, float lambda,
-                              const float* lambda_at, int32_t* __restrict__ ids, float* __restrict__ weights) {
+                              const float* lambda_at, int32_t* __restrict__ ids, float* __restrict__ weights,
+                              int32_t* __restrict__ routed) {
     if (lambda_at != nullptr) lambda = *lambda_at;
     const float* lg = logits + (size_t) blockIdx.x * 512;
-    int32_t* id = ids + (size_t) blockIdx.x * 10;
     float* w = weights + (size_t) blockIdx.x * 10;
     const int lane = threadIdx.x;
-    float p[16], s[16];
+    float p[16], s[16], raw[16];
     float mx = -INFINITY;
 #pragma unroll
-    for (int i = 0; i < 16; ++i) { p[i] = lg[lane + 32 * i]; mx = fmaxf(mx, p[i]); }
+    for (int i = 0; i < 16; ++i) { raw[i] = lg[lane + 32 * i]; mx = fmaxf(mx, raw[i]); }
     mx = wmax(mx);
     float sum = 0.0f;
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
         const int e = lane + 32 * i;
-        s[i] = p[i] + (res[e] >= 0 ? lambda : 0.0f);      // the selection score
-        p[i] = expf(p[i] - mx);                            // the router's probability (unnormalised)
+        s[i] = raw[i] + (res[e] >= 0 ? lambda : 0.0f);    // the selection score
+        p[i] = expf(raw[i] - mx);                          // the router's probability (unnormalised)
         sum += p[i];
     }
     (void) wsum(sum);
     float sel_p = 0.0f, sel_sum = 0.0f;
+    pick_top10(s, p, lane, ids + (size_t) blockIdx.x * 10, sel_p, sel_sum);
+    if (lane < 10) w[lane] = sel_p / fmaxf(sel_sum, 1e-30f);
+    if (routed != nullptr)
+        pick_top10(raw, p, lane, routed + (size_t) blockIdx.x * 10, sel_p, sel_sum);
+}
+
+// The 10 highest of a warp's 512 `s` (expert lane + 32 i in s[i]; the picked ones are cleared), best first: the r-th
+// pick's expert into id[r]; lane r gets its `p` in sel_p, and every lane the picks' p summed in sel_sum.
+__device__ void pick_top10(float (&s)[16], const float (&p)[16], int lane, int32_t* id, float& sel_p, float& sel_sum) {
+    sel_p = 0.0f;
+    sel_sum = 0.0f;
     for (int rank = 0; rank < 10; ++rank) {
         float best = -FLT_MAX, bp = 0.0f;
         int be = 1 << 30;
@@ -68,21 +81,20 @@ __global__ void route_prior_k(const float* __restrict__ logits, const int32_t* _
         if (lane == rank) { id[rank] = be; sel_p = bp; }
         sel_sum += bp;                                      // the same on every lane
     }
-    if (lane < 10) w[lane] = sel_p / fmaxf(sel_sum, 1e-30f);
 }
 
 }  // namespace
 
 void route_prior_top10(const float* logits, const int32_t* res_layer, float lambda, int32_t* ids, float* weights,
-                             int n_tok, void* stream) {
+                             int n_tok, void* stream, int32_t* routed) {
     if (n_tok <= 0) return;
-    route_prior_k<<<n_tok, 32, 0, (cudaStream_t) stream>>>(logits, res_layer, lambda, nullptr, ids, weights);
+    route_prior_k<<<n_tok, 32, 0, (cudaStream_t) stream>>>(logits, res_layer, lambda, nullptr, ids, weights, routed);
 }
 
 void route_prior_top10(const float* logits, const int32_t* res_layer, const float* lambda, int32_t* ids,
-                       float* weights, int n_tok, void* stream) {
+                       float* weights, int n_tok, void* stream, int32_t* routed) {
     if (n_tok <= 0) return;
-    route_prior_k<<<n_tok, 32, 0, (cudaStream_t) stream>>>(logits, res_layer, 0.0f, lambda, ids, weights);
+    route_prior_k<<<n_tok, 32, 0, (cudaStream_t) stream>>>(logits, res_layer, 0.0f, lambda, ids, weights, routed);
 }
 
 }  // namespace strata::kernels

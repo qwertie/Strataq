@@ -588,10 +588,11 @@ void set_expert_skips(const ExpertSkips& s, int k);
 
 /// Plan v0.3 P6: the pool for a verify window of `n_tok` tokens.  `x_f` is (n_tok, n_embd), `ids` and `weights` (the
 /// route weights; null: unknown) (n_tok, k), and `out` (n_tok * k, n_embd).  Each distinct missed expert is computed
-/// once for all the tokens routed to it; resident experts' rows are zeroed (the GPU adds them).  Requires `host_res`
-/// (the token-graph residency).
+/// once for all the tokens routed to it; resident experts' rows are zeroed (the GPU adds them).  `routed` (laid out as
+/// ids; null: ids) are the router's own picks, before a route prior: the counts of use (`usage`) take them.
+/// Requires `host_res` (the token-graph residency).
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const float* weights,
-                                int64_t n_tok, int64_t k, float* out,
+                                const int32_t* routed, int64_t n_tok, int64_t k, float* out,
                                 strata::kernels::cpu::NativeArithmetic arithmetic =
                                     strata::kernels::cpu::NativeArithmetic::Default);
 
