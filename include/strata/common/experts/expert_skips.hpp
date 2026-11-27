@@ -9,14 +9,15 @@
 
 namespace strata::core {
 
-/// The settings that leave out routed experts the GPU does not hold (each 0: off). A pick a setting would leave out is
-/// "minor" under it; an expert is left out only when it is minor for every token of the window that routes to it, so
-/// one token that needs it gives it to all of them.
+/// The settings that leave out routed experts the GPU does not hold (each 0: off). A token may go without such a pick
+/// when any setting allows it (disk_skip only for an expert that would come from the SSD); an expert is left out only
+/// when every token of the window that routes to it may go without it, so one token that needs it gives it to all.
 struct ExpertSkips {
-    /// How many of each token's lowest-ranked picks are minor (--expert-skip-hack; Qwen3.8's STRATA_ROUTE_TAIL_SKIP R
-    /// is 10 - R of them).
+    /// How many of each token's lowest-ranked picks it may go without (--expert-skip-hack; Qwen3.8's
+    /// STRATA_ROUTE_TAIL_SKIP R is 10 - R of them).
     int skip = 0;
-    /// The share, in percent, of its token's route weight under which a pick is minor (--expert-drop-pct-hack).
+    /// The share, in percent, of its token's route weight under which the token may go without a pick
+    /// (--expert-drop-pct-hack).
     int drop_pct = 0;
     /// As `skip`, for the experts that would be read from the SSD (--disk-skip-hack).
     int disk_skip = 0;
@@ -32,22 +33,21 @@ inline int get_pick_rank(const float* weights, int row, int k, int i);
 /// Marks the routed experts of a window that `s` leaves out. Token t's `k` expert ids are at ids[t * stride], best
 /// first, and their route weights at weights[t * stride] (null: none, so drop_pct marks nothing); `rank_by_weight`
 /// ranks a token's picks by weight instead of by their order. `is_missing(e)` says whether the GPU lacks expert e and
-/// `is_read_from_ssd(e)` whether it would come from the SSD; each is asked only when a rule needs it. Sets
+/// `is_read_from_ssd(e)` whether it would come from the SSD; each is asked only when a setting needs it. Sets
 /// skip[t * stride + i] for each entry of a marked expert, clears it for every other entry, and returns how many
 /// distinct experts were marked. Ids outside [0, n_expert) are never marked.
 template <class IsMissing, class IsReadFromSsd>
 int mark_expert_skips(const int32_t* ids, const float* weights, bool rank_by_weight, int n_tok, int k, int stride,
                       int32_t n_expert, const ExpertSkips& s, IsMissing&& is_missing,
                       IsReadFromSsd&& is_read_from_ssd, bool* skip) {
-    // (kept: experts some token needs; disk_kept: experts some token needs even if they come from the SSD)
-    int32_t kept[kMaxExpertSkipEntries], disk_kept[kMaxExpertSkipEntries], marked[kMaxExpertSkipEntries];
-    int n_kept = 0, n_disk_kept = 0, n_marked = 0;
-    const auto has = [](const int32_t* list, int n, int32_t e) { return std::find(list, list + n, e) != list + n; };
     if (!s.is_on()) {
         for (int t = 0; t < n_tok; ++t)
             std::fill(skip + t * stride, skip + t * stride + k, false);
         return 0;
     }
+    int32_t kept[kMaxExpertSkipEntries], marked[kMaxExpertSkipEntries];   // (kept: experts some token needs)
+    int n_kept = 0, n_marked = 0;
+    const auto has = [](const int32_t* list, int n, int32_t e) { return std::find(list, list + n, e) != list + n; };
     for (int t = 0; t < n_tok; ++t) {
         const int row = t * stride;
         float sum = 0.0f;   // (the token's route weight)
@@ -55,14 +55,16 @@ int mark_expert_skips(const int32_t* ids, const float* weights, bool rank_by_wei
             for (int i = 0; i < k; ++i)
                 sum += ids[row + i] >= 0 && ids[row + i] < n_expert ? weights[row + i] : 0.0f;
         for (int i = 0; i < k; ++i) {
+            const int32_t e = ids[row + i];
             const int rank = get_pick_rank(rank_by_weight ? weights : nullptr, row, k, i);
             const bool light = s.drop_pct > 0 && weights != nullptr && weights[row + i] * 100.0f < sum * s.drop_pct;
-            const bool minor = (s.skip > 0 && rank >= k - s.skip) || light;
-            skip[row + i] = minor || (s.disk_skip > 0 && rank >= k - s.disk_skip);   // (for now: minor under a rule)
-            if (!minor)
-                kept[n_kept++] = ids[row + i];
-            if (s.disk_skip <= 0 || rank < k - s.disk_skip)
-                disk_kept[n_disk_kept++] = ids[row + i];
+            const bool gpu_minor = (s.skip > 0 && rank >= k - s.skip) || light;
+            const bool disk_minor = s.disk_skip > 0 && rank >= k - s.disk_skip;
+            // (for now: whether this token may go without e)
+            skip[row + i] = e >= 0 && e < n_expert && (gpu_minor || disk_minor) && is_missing(e) &&
+                            (gpu_minor || is_read_from_ssd(e));
+            if (!skip[row + i])
+                kept[n_kept++] = e;
         }
     }
     for (int t = 0; t < n_tok; ++t)
@@ -72,9 +74,7 @@ int mark_expert_skips(const int32_t* ids, const float* weights, bool rank_by_wei
             if (!skip[at])
                 continue;
 
-            skip[at] = e >= 0 && e < n_expert &&
-                       ((!has(kept, n_kept, e) && is_missing(e)) ||
-                        (!has(disk_kept, n_disk_kept, e) && is_read_from_ssd(e)));
+            skip[at] = !has(kept, n_kept, e);
             if (skip[at] && !has(marked, n_marked, e))
                 marked[n_marked++] = e;
         }

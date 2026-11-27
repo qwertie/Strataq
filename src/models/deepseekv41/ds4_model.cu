@@ -1367,9 +1367,9 @@ struct Model::Impl {
     }();
     const int disk_skip_from = std::max(0, strata::platform::env_int("STRATA_DS4_DISK_SKIP_FROM", 0));
     // the expert skips (Model::set_expert_skips, strata::core::ExpertSkips; 0 = off, CHANGE THE ANSWERS): on the
-    // trunk's layers the decode leaves out a routed expert VRAM does not hold when it is minor for every token of the
-    // window (mark_lane_skips), so neither the CPU lane nor the PCIe lane reads it.  STRATA_DS4_RAM_SKIP_W=w starts
-    // the drop percent at 100 w.
+    // trunk's layers the decode leaves out a routed expert VRAM does not hold when every token of the window that
+    // picked it may go without it (mark_lane_skips), so neither the CPU lane nor the PCIe lane reads it.
+    // STRATA_DS4_RAM_SKIP_W=w starts the drop percent at 100 w.
     std::atomic<int> skip_hack{0}, disk_skip_hack{0};
     std::atomic<int> drop_pct_hack{
         (int) std::lround(100.0 * std::max(0.0, strata::platform::env_double("STRATA_DS4_RAM_SKIP_W", 0.0)))};
@@ -1387,7 +1387,7 @@ struct Model::Impl {
         const strata::core::ExpertSkips s = l.mtp || l.il >= g.nl ? strata::core::ExpertSkips{} : get_expert_skips();
         strata::core::mark_expert_skips(ids, w, true, T, l.k_exp, kPicks, l.n_exp, s,
                                         [&](int32_t e) { return l.slot[(size_t) e] < 0; },
-                                        [&](int32_t e) { return l.slot[(size_t) e] < 0 && !in_ram(l, e); }, tail);
+                                        [&](int32_t e) { return !in_ram(l, e); }, tail);
     }
     /// Counts a window's routed experts (ids kPicks apart for T tokens: the router's own choice, before the route
     /// prior) as used: the profile, the heat, the usage and the CPU lane's hits.  `fl`, the lookahead's guesses for
@@ -15284,7 +15284,7 @@ struct Model::Impl {
                 na[a - 1] = m;
             }
             const float prior = get_route_prior(l);
-            const int* own = prior > 0.0f ? route_unbiased(d, l, T, l.mtp ? 0u : wp.vl, s) : d.ridx;
+            const int* own = lead && prior > 0.0f ? route_unbiased(d, l, T, l.mtp ? 0u : wp.vl, s) : d.ridx;
             route_publish(d.glog, l.gate_bias, l.n_exp, l.k_exp, T, g.route_scale, l.vram_tab, d.x, D, d.ridx, d.rw,
                           d.plan_ptr, lead ? reqs + slot : nullptr, sq, s, l.gate_bias_vl, l.mtp ? 0u : wp.vl, na[0],
                           na[1], prior, prior > 0.0f ? own : nullptr);

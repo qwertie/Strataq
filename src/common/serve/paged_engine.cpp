@@ -2568,6 +2568,8 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     std::vector<std::optional<uint64_t>> gpu_bytes(cards_.size());   // per card
     std::optional<uint64_t> ram_bytes;
     bool shared_ok = false;   // this change's GPU pools may grow into shared memory (one change only: no setting)
+    strata::core::ExpertSkips skips;
+    const bool has_skips = model_.get_expert_skips(skips);
     for (const auto& [name, text] : values) {
         if (name == "copy_back") {
             if (text != "auto" && text != "on" && text != "off")
@@ -2634,11 +2636,11 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
             s.step.lookahead = (int) v;
         else if (name == "batch_groups" && cards_.size() > 1)
             s.batch_groups = v;
-        else if (strata::core::ExpertSkips skips; name == "expert_skip_hack" && model_.get_expert_skips(skips))
+        else if (name == "expert_skip_hack" && has_skips)
             s.expert_skip_hack = v;
-        else if (strata::core::ExpertSkips skips; name == "expert_drop_pct_hack" && model_.get_expert_skips(skips))
+        else if (name == "expert_drop_pct_hack" && has_skips)
             s.expert_drop_pct_hack = v;
-        else if (strata::core::ExpertSkips skips; name == "disk_skip_hack" && model_.get_expert_skips(skips))
+        else if (name == "disk_skip_hack" && has_skips)
             s.disk_skip_hack = v;
         else if (name == "route_prior_pct" && model_.get_route_prior_pct() >= 0)
             s.route_prior_pct = v;
@@ -2667,7 +2669,7 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
         return why;
     if (s.drafter && !facts_.has_drafter)
         return "this engine has no drafter: it needs " + facts_.drafter_start + " at its start";
-    // (a start-time count past the model's highest leaves out every missing expert: other changes may keep it)
+    // (a start-time count past the model's highest may stay: other changes keep it)
     if (const int most = model_.get_experts_per_token() - 1;
         (s.expert_skip_hack > most && s.expert_skip_hack != settings_.expert_skip_hack) ||
         (s.disk_skip_hack > most && s.disk_skip_hack != settings_.disk_skip_hack))

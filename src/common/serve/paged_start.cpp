@@ -181,8 +181,7 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
         std::fprintf(stderr, "%s: --route-tail-skip takes a rank from 1 to 9, or 0 for off\n", name);
         return 2;
     }
-    // (the model's experts per token bound the counts only once it is loaded: a count past them leaves out every
-    //  missing expert)
+    // (the model's experts per token bound the counts only once it is loaded)
     if (std::min({s.expert_skip_hack, s.disk_skip_hack, s.expert_drop_pct_hack}) < -1 || s.expert_drop_pct_hack > 100) {
         std::fprintf(stderr, "%s: --expert-skip-hack and --disk-skip-hack take 0 (off) or more experts, "
                              "--expert-drop-pct-hack 0 (off) to 100\n", name);

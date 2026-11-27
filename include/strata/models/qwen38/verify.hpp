@@ -522,6 +522,9 @@ private:
     bool are_weights_published() const;
     /// Gets whether the route prior biases a window's picks, so the router's own go to h_uids_ for the use counts.
     bool are_picks_biased() const;
+    /// Hands the CPU `pool` the window rows [tb, tb + n) the host holds for `layer`: their inputs, picks, and the
+    /// route weights and router's own picks when the window publishes them.
+    void serve_pool(PoolMultiFn pool, void* user, int tb, int n, int64_t layer);
     bool capture(int T, std::string& err);
     // batch windows (see init_slots)
     std::vector<SessionState*> slots_;

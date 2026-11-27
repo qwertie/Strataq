@@ -27,7 +27,8 @@ __device__ __forceinline__ float wsum(float v) {
     return v;
 }
 
-__device__ void pick_top10(float (&s)[16], const float (&p)[16], int lane, int32_t* id, float& sel_p, float& sel_sum);
+__device__ __forceinline__ void pick_top10(float (&s)[16], const float (&p)[16], int lane, int32_t* id, float& sel_p,
+                                           float& sel_sum);
 
 // one warp per token; 512 experts = 16 values per lane (as the native router)
 // (`lambda_at`: the bonus is read there instead of `lambda`; `routed`: null, or the picks without it)
@@ -61,7 +62,8 @@ __global__ void route_prior_k(const float* __restrict__ logits, const int32_t* _
 
 // The 10 highest of a warp's 512 `s` (expert lane + 32 i in s[i]; the picked ones are cleared), best first: the r-th
 // pick's expert into id[r]; lane r gets its `p` in sel_p, and every lane the picks' p summed in sel_sum.
-__device__ void pick_top10(float (&s)[16], const float (&p)[16], int lane, int32_t* id, float& sel_p, float& sel_sum) {
+__device__ __forceinline__ void pick_top10(float (&s)[16], const float (&p)[16], int lane, int32_t* id, float& sel_p,
+                                           float& sel_sum) {
     sel_p = 0.0f;
     sel_sum = 0.0f;
     for (int rank = 0; rank < 10; ++rank) {

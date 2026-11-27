@@ -539,13 +539,22 @@ bool native_of(const WeightRef* w, const std::string& name, std::string& err) {
 float get_route_prior() { return get_route_prior_setting().load(std::memory_order_relaxed); }
 
 bool Verifier::are_picks_biased() const {
-    return get_route_prior() > 0.0f && hits_.d_res != nullptr && strata::core::kCompiledGeometry.n_expert == 512 &&
-           strata::core::kCompiledGeometry.n_expert_used == 10;
+    return get_route_prior() > 0.0f && hits_.d_res != nullptr && g_->n_expert == 512 && ss_->k == 10;
 }
 
 bool Verifier::are_weights_published() const {
-    return remote_opt_ != nullptr || always_publish_ || g_doorbell_store ||
-           strata::core::get_expert_skips((int) strata::core::kCompiledGeometry.n_expert_used).drop_pct > 0;
+#if defined(STRATA_USE_HIP)
+    if (g_doorbell_store)   // (doorbell_publish_value)
+        return true;
+#endif
+    return remote_opt_ != nullptr || always_publish_ || strata::core::get_expert_skips((int) ss_->k).drop_pct > 0;
+}
+
+void Verifier::serve_pool(PoolMultiFn pool, void* user, int tb, int n, int64_t layer) {
+    const int64_t k = ss_->k;
+    const size_t at = (size_t) tb * (size_t) k;
+    pool(user, h_x_ + (size_t) tb * g_->n_embd, h_ids_ + at, are_weights_published() ? h_w_ + at : nullptr,
+         are_picks_biased() ? h_uids_ + at : nullptr, n, k, h_ymiss_ + at * g_->n_embd, layer);
 }
 
 void set_route_prior(float lambda) {
@@ -796,8 +805,7 @@ Verifier::~Verifier() {
     if (hcount_d_)
         strata::core::release_device(hcount_d_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_uids_, h_w_, h_seq_, h_flag_,
-                     h_ymiss_,
-                     h_flagA_, h_plan_, h_flagB_, h_plan_err_, h_nf_, herr_h_, hdrop_h_, h_bal_};
+                     h_ymiss_, h_flagA_, h_plan_, h_flagB_, h_plan_err_, h_nf_, herr_h_, hdrop_h_, h_bal_};
     for (void* h : hosts)
         if (h)
             strata::core::release_host(h);
@@ -2282,7 +2290,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // experts; the weights stay the router's (route_prior.cu).  get_route_prior(): off unless asked for
         // (measured on an RTX 3060 12 GB at 2.0: story +37.6%, code +35.2%; on an RTX PRO 5000 72 GB -1.9% / -0.5%, on 2x RTX A4000
         // -4.2% / +11.0%, so it only helps a card that streams most experts).
-        if (are_picks_biased())
+        const bool biased = are_picks_biased();
+        if (biased)
             route_prior_top10(logits_ + tb * NE, hits_.d_res + l * g.n_expert, get_route_prior(), ids_ + tb * K,
                               w_ + tb * K, n, cs, m_uids_ + tb * K);
         if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
@@ -2293,8 +2302,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                       rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
             } catch (const std::exception& e) { err = "verify route-resident: " + std::string(e.what()); return false; }
         }
-        strata::kernels::count_routing(are_picks_biased() ? m_uids_ + tb * K : ids_ + tb * K, n, (int) K, (int) K,
-                                       (int) l, cs);
+        strata::kernels::count_routing((biased ? m_uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
         if (rs_on_ && G == 1 && n <= 16 && T <= 16)
             strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
         if (ar_on()) {
@@ -3518,10 +3526,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         progress_at("verify window: the CPU experts of layer", l);
         if (remote_opt_) remote_opt_->begin(h_w_ + (size_t) tb * ss.k, tb, n);
         if (pool != nullptr)
-            pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k,
-                 are_weights_published() ? h_w_ + (size_t) tb * ss.k : nullptr,
-                 are_picks_biased() ? h_uids_ + (size_t) tb * ss.k : nullptr, n, ss.k,
-                 h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);
+            serve_pool(pool, user, tb, n, l);
         if (remote_opt_) remote_opt_->end();
         VDBG("layer %lld served\n", (long long) l);
         if (g_trace) trace_ev(*(volatile uint32_t*) h_flagA_ == want ? "SERVED" : "SERVED-NO-PLAN-YET", k, l,
@@ -4784,8 +4789,7 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
         // the solo graph does. Reset both and supply this layer's routing weights.
         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
         if (pool != nullptr)
-            pool(user, h_x_, h_ids_, are_weights_published() ? h_w_ : nullptr, are_picks_biased() ? h_uids_ : nullptr,
-                 S, ss_->k, h_ymiss_, l);
+            serve_pool(pool, user, 0, S, l);
         if (remote_opt_) remote_opt_->end();
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -5209,8 +5213,7 @@ int Verifier::batch_serve(PoolMultiFn pool, void* user) {
         set_plan_slot(0);
         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
         if (pool != nullptr)
-            pool(user, h_x_, h_ids_, are_weights_published() ? h_w_ : nullptr, are_picks_biased() ? h_uids_ : nullptr,
-                 S, ss_->k, h_ymiss_, lb_ + k);
+            serve_pool(pool, user, 0, S, lb_ + k);
         if (remote_opt_) remote_opt_->end();
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -5578,10 +5581,7 @@ int Verifier::service(PoolMultiFn pool, void* user, std::string& err) {
         const int tb = gtb[grp], n = gte[grp] - gtb[grp];
         progress_at("verify window (pipelined): the CPU experts of layer", l);
         if (pool != nullptr)
-            pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k,
-                 are_weights_published() ? h_w_ + (size_t) tb * ss.k : nullptr,
-                 are_picks_biased() ? h_uids_ + (size_t) tb * ss.k : nullptr, n, ss.k,
-                 h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);
+            serve_pool(pool, user, tb, n, l);
         if (g_trace) trace_ev(*(volatile uint32_t*) h_flagA_ == want ? "SERVED" : "SERVED-NO-PLAN-YET", fl_k_, l,
                               (int64_t) ms_since(b));
         progress_tick();

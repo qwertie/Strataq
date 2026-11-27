@@ -70,6 +70,17 @@ int main() {
         // a token that ranks 12 high keeps it for the window
         const int32_t two[8] = {13, 1, 11, 12, 12, 1, 2, 3};
         CHECK(mark(two, nullptr, false, 2, 4, 4, {.disk_skip = 2}, skip) == 0);
+        // an expert the GPU holds stays, even where the RAM does not hold it
+        const int32_t held[4] = {13, 11, 1, 12};
+        CHECK(strata::core::mark_expert_skips(held, nullptr, false, 1, 4, 4, 64, {.disk_skip = 2}, is_missing,
+                                              [](int32_t) { return true; }, skip) == 1);
+        CHECK(!skip[2] && skip[3]);
+    }
+    {   // the rules combine per token: token 0 may go without 12 by weight, token 1 by the SSD rule, so it goes
+        const int32_t ids[8] = {12, 1, 2, 3, 1, 2, 12, 3};
+        const float w[8] = {0.01f, 0.5f, 0.3f, 0.19f, 0.4f, 0.3f, 0.2f, 0.1f};
+        CHECK(mark(ids, w, false, 2, 4, 4, {.drop_pct = 5, .disk_skip = 2}, skip) == 1);
+        CHECK(skip[0] && skip[6] && !skip[7]);
     }
     if (failed == 0)
         std::printf("expert_skips_test: ok\n");

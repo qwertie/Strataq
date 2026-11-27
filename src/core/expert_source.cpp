@@ -4320,9 +4320,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             }
         }
         // the expert skips (STRATA_ROUTE_TAIL_SKIP=R is --expert-skip-hack 10 - R: default R 7 on CUDA serve; change
-        // the output): a missed expert minor for EVERY token of the window is neither copied nor computed; its
-        // contribution is zero, without renormalisation (the others keep the weight the router gave them).  Less PCIe
-        // and CPU work.  Ranked by the picks' order, the router's (with the route prior: the biased choice's).
+        // the output): a missed expert that EVERY token of the window routed to may go without is neither copied nor
+        // computed; its contribution is zero, without renormalisation (the others keep the weight the router gave
+        // them).  Less PCIe and CPU work.  Ranked by the picks' order, the router's (with the route prior: the biased
+        // choice's).
         const int32_t* layer_res = d.host_res + (size_t) d.layers * (size_t) d.n_expert;
         bool skip_e[kMaxWindowEntries], skip_d[kMaxWindowEntries];
         const ExpertSkips skips = d.peer == nullptr && d.remote_count == 0 ? get_expert_skips((int) k) : ExpertSkips{};
