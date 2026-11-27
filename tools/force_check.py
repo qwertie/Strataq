@@ -178,7 +178,7 @@ def cmd_score(a):
             del args[i:i + 2]
         args += ["--prompt-cache", "0"] + extra
     else:
-        env.update({"STRATA_LOGPOS": str(out), "STRATA_LOGPOS_TOPK": "2", "STRATA_ROUTE_TAIL_SKIP": env.get("STRATA_ROUTE_TAIL_SKIP", "0")})
+        env.update({"STRATA_LOGPOS": str(out), "STRATA_LOGPOS_TOPK": "2"})
         args = scorer_args(cfg, total, extra)
     if mem_available_gb() < a.min_free_gb:
         raise SystemExit("only %.0f GB available (< %d): not starting an engine" % (mem_available_gb(), a.min_free_gb))

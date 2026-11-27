@@ -3296,8 +3296,8 @@ void PagedEngine::apply_settings() {
         if (settings_.disk_skip_hack >= 0)
             skips.disk_skip = (int) settings_.disk_skip_hack;
         model_.set_expert_skips(skips);
-        // the room only once a setting turned a skip on: strata-q38's own default (STRATA_ROUTE_TAIL_SKIP's, on CUDA)
-        // and STRATA_DS4_RAM_SKIP_W keep their answers as they were
+        // the room only once a setting turned a skip on: strata-q38's own default (set_expert_skip_default) keeps its
+        // answers as they were
         const bool rooming = (skips.skip > 0 && std::max(settings_.route_tail_skip, settings_.expert_skip_hack) >= 0) ||
                              (skips.drop_pct > 0 && settings_.expert_drop_pct_hack >= 0) ||
                              (skips.disk_skip > 0 && settings_.disk_skip_hack >= 0);

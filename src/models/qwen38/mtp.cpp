@@ -1817,7 +1817,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         put_cell(max_t_ + j - 1, coupled_draft_cell(p, a, j));
     for (int j = 0; j < max_steps; ++j) ((volatile int32_t*) h_out_)[j] = -1;
     if (pool_ != nullptr) {   // PoolGroupArgs::chain, then the route prior's bonus
-        h_pool_[0] = tail_skip_rank();
+        h_pool_[0] = strata::core::get_expert_skips().skip;
         h_pool_[1] = 0;
         h_pool_[2] = INT32_MAX;
         h_pool_[3] = max_t_;

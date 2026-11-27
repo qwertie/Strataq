@@ -215,6 +215,23 @@ class Golden(unittest.TestCase):
                         self.assertNotEqual(install(ram, found, argv_for(family, model))[0], 0)
 
 
+class NewEngine(unittest.TestCase):
+    """The config setup writes with --engine new for an engine folder that has strata-q38 (the baseline's folder has
+    only `strata`)."""
+
+    def test_unsloth_turns_the_expert_skip_off_only_where_every_expert_is_in_ram(self):
+        has_q38 = mock.patch.object(setup, "new_engine_or", lambda exe, new: exe.with_name(new))
+        for prof, off in (("128GB-1x24GB", True), ("64GB-1x32GB", False)):   # (64 GB: the RAM-budget mode)
+            with self.subTest(prof):
+                ram, found = PROFILES[prof]
+                code, out, cfg, _ = install(ram, found, argv_for("unsloth", "UD-Q4_K_XL") + ["--engine", "new"],
+                                            extra=(has_q38,))
+                self.assertEqual(code, 0, out[-3000:])
+                self.assertEqual(Path(cfg["exe"]).stem, Path(setup.Q38EXE).stem)
+                self.assertEqual("--expert-skip-hack" in cfg["args"], off, cfg["args"])
+                self.assertNotIn("env", cfg)
+
+
 if __name__ == "__main__":
     if "--write" in sys.argv:
         GOLDEN.write_text(json.dumps(record(), indent=1, sort_keys=True) + "\n", encoding="utf-8")

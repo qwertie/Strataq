@@ -6985,11 +6985,11 @@
    "since": "v0.2.10",
    "last_commit": "a280f5bbd0",
    "last_date": "2026-10-31",
-   "status": "research",
+   "status": "retired",
    "owner": "dsv41",
-   "note": "[auto] not documented for users; code default not readable from the call",
+   "note": "Retired in 0.2.14: strata-ds41's --expert-drop-pct-hack (live: expert_drop_pct_hack) is the one setting for this skip, so the variable is no longer read. Was: started the drop percent at 100 w.",
    "retire_after": "",
-   "retired_in": ""
+   "retired_in": "0.2.14"
   },
   {
    "name": "STRATA_DS4_RAM_TIER",
@@ -34537,11 +34537,11 @@
    "since": "v0.1.42",
    "last_commit": "445cdf4540",
    "last_date": "2026-11-06",
-   "status": "default",
+   "status": "retired",
    "owner": "core",
-   "note": "[auto] on unless set to 0 (src/core/expert_source.cpp:4878)",
+   "note": "Retired in 0.2.14: strata-q38's --expert-skip-hack (default 3 where rank 7 was the default; --route-tail-skip R is k - R) is the one setting for this skip, and the older engine strata no longer skips; setup writes --expert-skip-hack 0 instead of =0, and a setup run again removes the variable from run configs.",
    "retire_after": "",
-   "retired_in": ""
+   "retired_in": "0.2.14"
   },
   {
    "name": "STRATA_RSS_TRACE",
@@ -38704,11 +38704,11 @@
    "since": "v0.1.43",
    "last_commit": "60abf63edc",
    "last_date": "2026-10-11",
-   "status": "default",
+   "status": "retired",
    "owner": "program",
-   "note": "[reviewed] Moves the cached-percent line of the default tail-skip rule. [phaseA-tests/review-1421.md:28]",
+   "note": "Retired in 0.2.14: the cached-percent line of strata-q38's default expert skip is fixed (90%, 60% on a HIP layer split; set_expert_skip_default), so the variable is no longer read.",
    "retire_after": "",
-   "retired_in": ""
+   "retired_in": "0.2.14"
   },
   {
    "name": "STRATA_TAP_FILE",

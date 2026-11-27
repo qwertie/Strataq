@@ -547,7 +547,7 @@ bool Verifier::are_weights_published() const {
     if (g_doorbell_store)   // (doorbell_publish_value)
         return true;
 #endif
-    return remote_opt_ != nullptr || always_publish_ || strata::core::get_expert_skips((int) ss_->k).drop_pct > 0;
+    return remote_opt_ != nullptr || always_publish_ || strata::core::get_expert_skips().drop_pct > 0;
 }
 
 void Verifier::serve_pool(PoolMultiFn pool, void* user, int tb, int n, int64_t layer) {

@@ -81,8 +81,8 @@ public:
     /// caller before the first draft and kept as long as this drafter), not a block of this drafter's own, so load
     /// reads none.  A draft step's router then favors the experts in VRAM by the verify's route prior
     /// (get_route_prior), and a routed expert that is not in VRAM is left out as the verify's --expert-skip-hack would
-    /// leave it (tail_skip_rank); when it may not be, the chain ends before that step (the verify's other expert skips
-    /// are not mirrored here, so they end it too).
+    /// leave it (strata::core::get_expert_skips); when it may not be, the chain ends before that step (the verify's
+    /// other expert skips are not mirrored here, so they end it too).
     void set_pool_experts(const PoolExperts* pool) { pool_ = pool; }
     const PoolExperts* get_pool_experts() const { return pool_; }
     /// With set_pool_experts: gets the expert ids the last draft's steps routed to, k per step, for the steps it ran

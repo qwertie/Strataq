@@ -141,49 +141,44 @@ class RecommendedSizes(unittest.TestCase):
 
 
 class UnslothDefaultEnv(unittest.TestCase):
-    """0.1.44 (owner): the env setup writes for Unsloth's files (review-quants.md section 5)."""
+    """0.1.44 (owner): the env and engine options setup writes for Unsloth's files (review-quants.md section 5)."""
 
     def test_q5_and_q6_turn_the_k_quant_prompt_kernels_on_q4_does_not(self):
         f = setup.unsloth_default_env
-        self.assertEqual(f("unsloth", "UD-Q5_K_XL", False, False)["STRATA_MMQ_KQ"], "1")
-        self.assertEqual(f("unsloth", "UD-Q6_K_XL", True, True)["STRATA_MMQ_KQ"], "1")
+        self.assertEqual(f("unsloth", "UD-Q5_K_XL")["STRATA_MMQ_KQ"], "1")
+        self.assertEqual(f("unsloth", "UD-Q6_K_XL")["STRATA_MMQ_KQ"], "1")
         for m in ("UD-Q4_K_XL", "UD-IQ4_XS", "Q8_0"):
-            self.assertNotIn("STRATA_MMQ_KQ", f("unsloth", m, False, False), m)
+            self.assertNotIn("STRATA_MMQ_KQ", f("unsloth", m), m)
 
     def test_hc_q8_is_the_engines_own_default_not_setups(self):
-        f = setup.unsloth_default_env
         for m in ("UD-IQ4_XS", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "Q8_0"):
-            for hip in (False, True):
-                self.assertNotIn("STRATA_HC_Q8", f("unsloth", m, hip, True), (m, hip))
+            self.assertNotIn("STRATA_HC_Q8", setup.unsloth_default_env("unsloth", m), m)
 
-    def test_tail_skip_off_only_when_every_expert_is_in_ram(self):
-        f = setup.unsloth_default_env
-        self.assertEqual(f("unsloth", "UD-Q4_K_XL", False, False)["STRATA_ROUTE_TAIL_SKIP"], "0")
-        self.assertNotIn("STRATA_ROUTE_TAIL_SKIP", f("unsloth", "UD-Q4_K_XL", False, True))   # budget mode keeps the skip
+    def test_expert_skip_off_only_when_every_expert_is_in_ram(self):
+        f = setup.unsloth_default_args
+        self.assertEqual(f("unsloth", False, False), ["--expert-skip-hack", "0"])
+        self.assertEqual(f("unsloth", False, True), [])   # budget mode keeps the engine's default skip
 
     @mock.patch.object(setup, "WIN", False)       # "Linux" gfx12: setup asks the host OS (setup.WIN), so the test names Linux itself
-    def test_tail_skip_stays_on_for_linux_gfx12(self):
-        # owner 11-03 ("3 Yes"): on Linux gfx12 (R9700, RX 9000) setup no longer turns the skip off for the UD files; the engine's own default (rank 7) runs
-        f = setup.unsloth_default_env
+    def test_expert_skip_stays_on_for_linux_gfx12(self):
+        # owner 11-03 ("3 Yes"): on Linux gfx12 (R9700, RX 9000) setup no longer turns the skip off for the UD files;
+        # the engine's own default runs
+        f = setup.unsloth_default_args
         for arch in ("gfx1201", "gfx1200", "gfx1201:sramecc-:xnack-"):
-            for m in ("UD-IQ4_XS", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL"):
-                self.assertNotIn("STRATA_ROUTE_TAIL_SKIP", f("unsloth", m, True, False, arch), (arch, m))
-        # every other card keeps the 0: other AMD (gfx1100, gfx1151), NVIDIA, no arch given (the old signature)
+            self.assertEqual(f("unsloth", True, False, arch), [], arch)
+        # every other card keeps the 0: other AMD (gfx1100, gfx1151), NVIDIA, no arch given
         for arch in ("gfx1100", "gfx1151", "gfx1030", "", "sm_120"):
-            self.assertEqual(f("unsloth", "UD-Q4_K_XL", True, False, arch)["STRATA_ROUTE_TAIL_SKIP"], "0", arch)
-        self.assertEqual(f("unsloth", "UD-Q4_K_XL", False, False, "gfx1201")["STRATA_ROUTE_TAIL_SKIP"], "0")    # not hip
-        self.assertEqual(f("unsloth", "UD-Q4_K_XL", True, False)["STRATA_ROUTE_TAIL_SKIP"], "0")                 # the old call
+            self.assertEqual(f("unsloth", True, False, arch), ["--expert-skip-hack", "0"], arch)
+        self.assertEqual(f("unsloth", False, False, "gfx1201"), ["--expert-skip-hack", "0"])    # not hip
+        self.assertEqual(f("unsloth", True, False), ["--expert-skip-hack", "0"])                 # no arch
         # Windows gfx12 was not measured: it keeps the 0
-        old = setup.WIN
-        try:
-            setup.WIN = True
-            self.assertEqual(f("unsloth", "UD-Q4_K_XL", True, False, "gfx1201")["STRATA_ROUTE_TAIL_SKIP"], "0")
-        finally:
-            setup.WIN = old
+        with mock.patch.object(setup, "WIN", True):
+            self.assertEqual(f("unsloth", True, False, "gfx1201"), ["--expert-skip-hack", "0"])
 
     def test_other_families_are_untouched(self):
         for fam, m in (("qwen", "IQ3_S"), ("swift", "Q2_0"), ("coder", "IQ1_M"), ("nvfp4", "NVFP4")):
-            self.assertEqual(setup.unsloth_default_env(fam, m, False, False), {}, fam)
+            self.assertEqual(setup.unsloth_default_env(fam, m), {}, fam)
+            self.assertEqual(setup.unsloth_default_args(fam, False, False), [], fam)
 
 
 class EnginePlaceholders(unittest.TestCase):

@@ -13,8 +13,8 @@ namespace strata::core {
 /// when any setting allows it (disk_skip only for an expert that would come from the SSD); an expert is left out only
 /// when every token of the window that routes to it may go without it, so one token that needs it gives it to all.
 struct ExpertSkips {
-    /// How many of each token's lowest-ranked picks it may go without (--expert-skip-hack; Qwen3.8's
-    /// STRATA_ROUTE_TAIL_SKIP R is 10 - R of them).
+    /// How many of each token's lowest-ranked picks it may go without (--expert-skip-hack; --route-tail-skip R is
+    /// k - R of them, k being the picks per token).
     int skip = 0;
     /// The share, in percent, of its token's route weight under which the token may go without a pick
     /// (--expert-drop-pct-hack).

@@ -1369,10 +1369,7 @@ struct Model::Impl {
     // the expert skips (Model::set_expert_skips, strata::core::ExpertSkips; 0 = off, CHANGE THE ANSWERS): on the
     // trunk's layers the decode leaves out a routed expert VRAM does not hold when every token of the window that
     // picked it may go without it (mark_lane_skips), so neither the CPU lane nor the PCIe lane reads it.
-    // STRATA_DS4_RAM_SKIP_W=w starts the drop percent at 100 w.
-    std::atomic<int> skip_hack{0}, disk_skip_hack{0};
-    std::atomic<int> drop_pct_hack{
-        (int) std::lround(100.0 * std::max(0.0, strata::platform::env_double("STRATA_DS4_RAM_SKIP_W", 0.0)))};
+    std::atomic<int> skip_hack{0}, drop_pct_hack{0}, disk_skip_hack{0};
     /// The GPU pools' free room, which keeps an expert the expert skips would leave out (Model::set_expert_room; null:
     /// none); atomic as the CPU lane's thread reads it
     std::atomic<strata::core::ExpertRoom*> room{nullptr};

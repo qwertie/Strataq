@@ -505,10 +505,6 @@ struct ExpertDispatch {
     /// #588: routed (token, expert) entries the GPU computed from outside its cache in verify windows: read over PCIe
     /// (--pcie-frac, kind 1) or on another GPU (kind 2).  In neither cache_hits nor cache_refused.
     int64_t offload_entries = 0;
-    /// STRATA_ROUTE_TAIL_SKIP=R: entries skipped (a missed expert every token of the window routes only at rank >= R)
-    /// and the distinct experts behind them (neither copied nor computed)
-    int64_t tail_skipped = 0;
-    int64_t tail_experts = 0;
     /// The GPU pool's free room, which keeps an expert the expert skips would leave out (PagedModel::set_expert_room;
     /// null: none)
     ExpertRoom* room = nullptr;
@@ -582,13 +578,11 @@ struct ExpertDispatch {
 void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd,
                           int64_t k, float* out);
 
-/// STRATA_ROUTE_TAIL_SKIP rank (0: off).  Unset in the environment: 0 until the serve start-up sets the default.
-int tail_skip_rank();
-void set_tail_skip_rank(int r);
-/// Gets the expert skips of Qwen3.8's verify windows, whose tokens take k experts each (`skip` is tail_skip_rank's).
-ExpertSkips get_expert_skips(int k);
+/// Gets the expert skips of Qwen3.8's verify windows (all 0 until strata-q38's start-up default,
+/// set_expert_skip_default, or a setting changes them).
+ExpertSkips get_expert_skips();
 /// Changes get_expert_skips's settings for the windows after this.
-void set_expert_skips(const ExpertSkips& s, int k);
+void set_expert_skips(const ExpertSkips& s);
 
 /// Plan v0.3 P6: the pool for a verify window of `n_tok` tokens.  `x_f` is (n_tok, n_embd), `ids` and `weights` (the
 /// route weights; null: unknown) (n_tok, k), and `out` (n_tok * k, n_embd).  Each distinct missed expert is computed
