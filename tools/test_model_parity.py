@@ -98,6 +98,42 @@ def test_report_distinguishes_capacity_from_unplaced_experts(name, capsys):
     assert f"FAIL: the `{name}` setup used CPU experts" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("limited_run", ["new", "old"])
+def test_report_skips_capacity_limited_placements_but_checks_cpu(limited_run, capsys):
+    """Checks that either run can exceed capacity without hiding changes in the CPU setup."""
+    row = mp.parse_lp("-0.5 5:-0.4 6:-1.2 h=00ff".split())
+    setup = {"rows": [row], "tok_s": 1, "placed": {"gpu": 1, "listed": 1},
+             "reached": mp.count_layers({"gpu": {(0, 1)}, "cpu": set()})}
+    old = {"forced": [5], "prompt": {"ids": [1]}, "meta": {"pack": "test", "commit": "abc", "seed": 1},
+           "setups": {name: copy.deepcopy(setup) for name in ("gpu", "mix80", "cpu")}}
+    old["setups"]["cpu"]["placed"] = {"gpu": 0, "listed": 0}
+    new = copy.deepcopy(old)
+    limited = new if limited_run == "new" else old
+    for name in ("gpu", "mix80"):
+        limited["setups"][name]["placed"]["gpu"] = 0
+        limited["setups"][name]["reached"]["cpu"] = 1
+        limited["setups"][name]["rows"][0][1] = "different"
+    assert mp.report(new, old, exact=True)
+    assert capsys.readouterr().out.count("not comparable") == 2
+    new["setups"]["cpu"]["rows"][0][1] = "changed_cpu"
+    assert not mp.report(new, old, exact=True)
+
+
+def test_report_allows_missing_optional_noise_but_rejects_missing_placements(capsys):
+    """Keeps the optional second engine start separate from the required placement checks."""
+    row = mp.parse_lp("-0.5 5:-0.4 6:-1.2 h=00ff".split())
+    setup = {"rows": [row], "tok_s": 1, "reached": mp.count_layers({"gpu": {(0, 1)}, "cpu": set()})}
+    old = {"forced": [5], "prompt": {"ids": [1]}, "meta": {"pack": "test", "commit": "abc", "seed": 1},
+           "setups": {name: copy.deepcopy(setup) for name in ("gpu", "cpu", "noise_env")}}
+    new = copy.deepcopy(old)
+    del new["setups"]["noise_env"]
+    assert mp.report(new, old, exact=True)
+    assert "note: noise_env not run (--noise-env)" in capsys.readouterr().out
+    del new["setups"]["cpu"]
+    assert not mp.report(new, old, exact=True)
+    assert "FAIL: setups missing from result:" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("capacity, expected_runs", [(False, 3), (True, 1)])
 def test_gpu_retries_include_new_experts_and_preserve_request_shape(monkeypatch, capacity, expected_runs):
     calls, switched = [], []

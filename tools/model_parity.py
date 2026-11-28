@@ -13,7 +13,7 @@ the experts the answer reaches (EXPERT_RECORD); then the setups place them (EXPE
   gpu     every expert the answer reaches on the GPU, and no other (the probe's, plus any the run reaches that the
           probe did not, until none is left out)
   noise   the same, the forced tokens read up to 4 a step: only the order of the sums can change
-  pair    the same, two conversations forced alike in each step (the second one's rows): the same
+  pair    the same, two conversations forced alike in each step (the second one's rows; needs --concurrent 2)
   mix80   80% of them on the GPU, 20% on the CPU, chosen at random (--seed), with some layers wholly on the GPU
           (all their experts, also those the probe did not reach)
   mix20   the other 20% on the GPU and 80% on the CPU: some layers have no GPU expert
@@ -72,7 +72,8 @@ def main() -> None:
     r = sub.add_parser("run", help="start the engine and run every setup")
     r.add_argument("--config", required=True, help="the run config (strata-<model>.json)")
     r.add_argument("--exe", help="the engine (default: the run config's)")
-    r.add_argument("--out", required=True, help="the result's path without .json.gz; the engine's output goes beside it")
+    r.add_argument("--out", required=True,
+                   help="the result's path without .json.gz; the engine's output goes beside it")
     r.add_argument("--tokens", type=int, help="the forced answer's tokens: a new answer's (default 128), or the first "
                                               "of the snapshot's (a short test, compared with its first positions)")
     r.add_argument("--seed", type=int, default=1, help="chooses the mixed setups' experts")
@@ -103,7 +104,7 @@ def run(a) -> bool:
     exe = a.exe or cfg["exe"]
     out = os.path.abspath(a.out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    args = [x for x in cfg["args"] if x != "--vision"] + ["--save-on-shutdown", "off"]
+    args = [x for x in cfg["args"] if x != "--vision"] + ["--save-on-shutdown", "off", "--pause-dir", out + "-pause"]
     args += [x for x in a.engine_args if x != "--"]
     pack = get_arg(args, "--pack")
     private = copy_small_pack(os.path.join(cfg.get("cwd") or ".", pack) if pack else None, out + "-pack")
@@ -123,12 +124,14 @@ def run(a) -> bool:
                 [exe, "--serve", *args], cfg.get("cwd"), dict(env, **{name: value}), out + "-noise",
                 lambda e: run_on_gpus(e, result["prompt"]["ids"], result["forced"], experts, routing_off=True)[0])
     finally:
+        shutil.rmtree(out + "-pause", ignore_errors=True)
         if private:
             shutil.rmtree(private, ignore_errors=True)
     add_meta(result, pack_key, exe, args, cfg)
     save(result, out + ".json.gz")
     if a.save:
-        path = os.path.join(SNAPSHOTS, pack_key, f"{result['meta']['date'][:10]}-{result['meta']['commit'][:9]}.json.gz")
+        name = f"{result['meta']['date'][:10]}-{result['meta']['commit'][:9]}.json.gz"
+        path = os.path.join(SNAPSHOTS, pack_key, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         save(result, path)
         print(f"snapshot saved: {os.path.relpath(path, ROOT)}")
@@ -185,12 +188,10 @@ def check(e: measure_rows.Engine, exe: str, tokenizer: str, snapshot: dict | Non
         print("probe: the engine's own placement", flush=True)
         setups["probe"], reached = run_setup(e, ids, forced)
         setups["gpu"], reached = run_on_gpus(e, ids, forced, reached["gpu"] | reached["cpu"])
-        experts = reached["gpu"] | reached["cpu"]
-        setups["noise"], reached = run_on_gpus(e, ids, forced, experts, rows=NOISE_ROWS)
-        experts |= reached["gpu"]
-        setups["pair"], reached = run_on_gpus(e, ids, forced, experts, conversations=2)
-        experts |= reached["gpu"]
+        experts = reached["gpu"] | reached["cpu"]   # the mixed setups' choice, whatever the noise runs reach
         result["meta"]["experts"] = len(experts)
+        setups["noise"], _ = run_on_gpus(e, ids, forced, experts, rows=NOISE_ROWS)
+        setups["pair"], _ = run_on_gpus(e, ids, forced, experts, conversations=2)
         for name, share in GPU_SHARE.items():
             setups[name], _ = run_placed(e, ids, forced, *choose_gpu_experts(experts, share, seed))
     finally:
@@ -280,7 +281,8 @@ def choose_gpu_experts(experts: set, share: float, seed: int) -> tuple[set, set]
 def report(new: dict, old: dict | None, exact: bool = False) -> bool:
     """Prints each setup's agreement with `gpu` of `new` and with the same setup of the snapshot `old`, and a PASS or
     FAIL line; gets whether it passed.  Without `exact`, a setup passes when its mean KL from the snapshot is at most
-    TOLERANCE times the snapshot's cpu-vs-gpu mean KL; with it, only when its logits are bitwise the snapshot's."""
+    TOLERANCE times the snapshot's cpu-vs-gpu mean KL; with it, only when its logits are bitwise the snapshot's.  A
+    setup whose requested GPU placement did not fit in either run is not compared with the snapshot."""
     print(f"\n{new['meta']['pack']} at {new['meta']['commit'][:9]}: {len(new['forced'])} forced tokens, "
           f"{new['meta'].get('experts')} experts reached, seed {new['meta']['seed']}")
     print("| setup | tok/s | layers all GPU / all CPU | vs gpu: top-1, KL mean, KL max | vs snapshot |")
@@ -297,9 +299,11 @@ def report(new: dict, old: dict | None, exact: bool = False) -> bool:
         ok &= not held
     if old:
         missing = old["setups"].keys() - setups.keys() - {"probe"}
-        if missing:
+        if missing - {"noise_env"}:
             print("FAIL: setups missing from result: " + ", ".join(sorted(missing)))
             ok = False
+        elif missing:
+            print("note: noise_env not run (--noise-env)")
         tolerance = TOLERANCE * compare_rows(old["setups"]["cpu"]["rows"], old["setups"]["gpu"]["rows"])["kl_mean"]
         if (old["forced"][:len(new["forced"])] != new["forced"] or
                 old["prompt"]["ids"] != new["prompt"]["ids"] or old["meta"]["pack"] != new["meta"]["pack"]):
@@ -312,7 +316,13 @@ def report(new: dict, old: dict | None, exact: bool = False) -> bool:
             ok = False
         vs_gpu = describe(compare_rows(setup["rows"], setups["gpu"]["rows"])) if name != "gpu" else "-"
         vs_old = "-"
-        if old and name in old["setups"] and name != "probe":
+        placed = setup.get("placed", {})
+        old_placed = old["setups"].get(name, {}).get("placed", {}) if old else {}
+        if old and placed.get("gpu") != placed.get("listed"):
+            vs_old = f"not comparable: the GPUs held {placed['gpu']} of {placed['listed']}"
+        elif old and old_placed.get("gpu") != old_placed.get("listed"):
+            vs_old = f"not comparable: the snapshot's GPUs held {old_placed['gpu']} of {old_placed['listed']}"
+        elif old and name in old["setups"] and name != "probe":
             m = compare_rows(setup["rows"], old["setups"][name]["rows"][:len(new["forced"])])
             passed = m["identical"] if exact else m["identical"] or m["kl_mean"] <= tolerance
             passed &= len(setup["rows"]) == len(old["setups"][name]["rows"][:len(new["forced"])])
@@ -325,7 +335,8 @@ def report(new: dict, old: dict | None, exact: bool = False) -> bool:
         print(f"| {name} | {setup['tok_s']} | {layers['layers_all_gpu']} / {layers['layers_all_cpu']} | {vs_gpu} | "
               f"{vs_old} |")
     if old:
-        rule = "bitwise identical" if exact else f"mean KL at most {tolerance:.2e}, {TOLERANCE}x the snapshot's cpu-vs-gpu"
+        rule = ("bitwise identical" if exact else
+                f"mean KL at most {tolerance:.2e}, {TOLERANCE}x the snapshot's cpu-vs-gpu")
         print(f"{'PASS' if ok else 'FAIL'} against {old['meta']['commit'][:9]} ({rule})")
     return ok
 
