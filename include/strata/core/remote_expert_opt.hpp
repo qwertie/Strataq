@@ -28,10 +28,8 @@ public:
     // Bracket the existing pool callback; its signature and dispatch remain unchanged.
     void begin(const float* weights, int token_begin, int tokens);
     void end() { weights_ = nullptr; }
-    void copy_rows(float* dst, const float* src, int token_begin, int tokens,
-                   const int32_t* hit_rows, const int32_t* count, void* stream) const;
-    void combine(float* dst, float* scratch, int token_begin, int tokens,
-                 const uint32_t* skip, uint32_t ring, void* stream) const;
+    /// Adds the helpers' weighted sums of the tokens [token_begin, token_begin + tokens) to dst.
+    void combine(float* dst, int token_begin, int tokens, void* stream) const;
 
 private:
     friend class RemoteExperts;
@@ -45,8 +43,6 @@ private:
     std::vector<Peer> peers_;
     float* h_sum_ = nullptr;
     float* m_sum_ = nullptr;
-    int32_t* h_mask_ = nullptr;
-    int32_t* m_mask_ = nullptr;
     const float* weights_ = nullptr;
     int token_begin_ = 0, tokens_ = 0;
 };

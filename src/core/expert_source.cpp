@@ -4226,8 +4226,9 @@ int tail_skip_rank() {
 }
 void set_tail_skip_rank(int r) { g_tail_skip_rank.store(r > 0 && r < 10 ? r : 0, std::memory_order_relaxed); }
 
-void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, strata::kernels::cpu::NativeArithmetic arithmetic) {
+void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const int32_t* gpu,
+                                int64_t n_tok, int64_t k, float* out, uint8_t* rows,
+                                strata::kernels::cpu::NativeArithmetic arithmetic) {
     using namespace strata::kernels::cpu;
     if (d.failed) return;
     if (n_tok < 1 || n_tok > strata::kernels::kWindowMaxT) {
@@ -4278,8 +4279,9 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     // ---- plan v0.3 P6: the GPU's share, decided and published FIRST so the GPU starts while the CPU works.
     // Distinct experts in routing order; resident ones and the last pcie_num/256 of the missed ones go to the GPU.
     const int64_t n = n_tok * k;
-    int32_t kind[kMaxWindowEntries];       // per entry: -1 CPU, 0 VRAM, 1 PCIe
-    if (d.plan != nullptr && n <= kMaxWindowEntries && n <= d.plan->cap) {
+    int32_t kind[kMaxWindowEntries];       // per entry: -2 skipped, -1 CPU, 0 VRAM, 1 PCIe, 2 another GPU
+    bool helper_sum[kMaxWindowEntries] = {};   // kind 2 of a helper that adds its rows itself (--remote-expert-opt)
+    if (gpu == nullptr && d.plan != nullptr && n <= kMaxWindowEntries && n <= d.plan->cap) {
         int64_t distinct[kMaxWindowEntries], first_of[kMaxWindowEntries];
         int nd = 0, nmiss = 0;
         // a helper GPU (RemoteExperts) holding the expert computes it in its own VRAM once begin() claims the row: like
@@ -4478,11 +4480,28 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         count_gpu_traffic(P.device, (uint64_t) fetches * bb, 0, (uint64_t) fetches);
         if (P.fetch) P.fetch(P.ctx, dma_src, P.pcie_mode != 0 ? 0 : fetches, (size_t) bb);   // the copy engine, beside the CPU's work
     } else {
+        auto on_gpu = [&](int64_t i) {
+            const int32_t e = ids[i];
+            return gpu != nullptr ? gpu[i] != 0
+                                  : e >= 0 && e < d.n_expert && d.host_res != nullptr &&
+                                        d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0;
+        };
         for (int64_t i = 0; i < n; ++i) {
             const int32_t e = ids[i];
-            kind[i] = (e >= 0 && e < d.n_expert && d.host_res != nullptr &&
-                       d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) ? 0
-                    : (e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2 : -1;
+            kind[i] = on_gpu(i) ? 0 : (e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2 : -1;
+        }
+        if (gpu != nullptr && n <= kMaxWindowEntries && d.peer == nullptr && d.remote_count == 0) {
+            // STRATA_ROUTE_TAIL_SKIP, on the misses of the GPU's own plan
+            bool skip_e[kMaxWindowEntries];
+            const int tails = mark_tail_skips(ids, nullptr, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert,
+                                              tail_skip_rank(), [&](int32_t e) {
+                                                  for (int64_t i = 0; i < n; ++i)
+                                                      if (ids[i] == e) return !on_gpu(i);
+                                                  return false;
+                                              }, skip_e);
+            d.tail_experts += tails;
+            for (int64_t i = 0; i < n; ++i)
+                if (skip_e[i] && kind[i] == -1) kind[i] = -2;
         }
     }
     if (d.peer != nullptr) {                 // multi-GPU: start the second GPU's share before the CPU's own work
@@ -4501,14 +4520,13 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (!d.remote[r]->begin(d.layers, x_f, ids, n_tok, k, kind, d.host_res, remote_error)) {
                 d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
             }
-            for (int64_t i = 0; i < n; ++i) if (d.remote[r]->owns(i)) kind[i] = 2;
+            for (int64_t i = 0; i < n; ++i)
+                if (d.remote[r]->owns(i)) {
+                    kind[i] = 2;
+                    helper_sum[i] = d.remote[r]->optimized_decode();
+                }
         }
     }
-    static const bool dec_batch = [] { const char* v = std::getenv("STRATA_DEC_BATCH"); return v == nullptr || std::atoi(v) != 0; }();
-    // the GPU's copy_rows_from_mapped zeroes the rows it computed itself (dec_batch); STRATA_VERIFY_DEVICE_PLAN's
-    // copy_or_zero_from_mapped copies every row, so there the host still zeroes them
-    static const bool device_plan = [] { const char* v = std::getenv("STRATA_VERIFY_DEVICE_PLAN"); return v != nullptr && std::atoi(v) != 0; }();
-    const bool gpu_zeroes_hits = (d.plan != nullptr && n <= kMaxWindowEntries && n <= d.plan->cap && dec_batch && !device_plan);
     bool any_cpu = false;
     for (int64_t i = 0; i < n; ++i)
         if (kind[i] == -1) { any_cpu = true; break; }   // -2: skipped (STRATA_ROUTE_TAIL_SKIP), no work
@@ -4592,7 +4610,6 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 return;
             }
             if (kind[i] == -2) {            // STRATA_ROUTE_TAIL_SKIP: a skipped tail expert contributes zero
-                std::memset(row, 0, (size_t) H * sizeof(float));
                 ++d.tail_skipped;
                 continue;
             }
@@ -4600,11 +4617,6 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 if (kind[i] == 0) ++d.cache_hits;
                 else ++d.offload_entries;                       // #588: PCIe or another GPU
                 if (kind[i] == 2 && d.peer != nullptr) ++d.peer_entries;
-                // multi-GPU: a direct peer launch is writing this row right now - zeroing it would race it;
-                // dec_batch: copy_rows_from_mapped_kernel already zeroes kind 0/1 rows on the GPU
-                if (!((kind[i] == 2 && d.peer != nullptr && d.peer->launched_direct()) ||
-                      (gpu_zeroes_hits && (kind[i] == 0 || kind[i] == 1))))
-                    std::memset(row, 0, (size_t) H * sizeof(float));
                 continue;
             }
             ++d.cache_refused;
@@ -4735,9 +4747,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         const int64_t e = ids[i];
         if (e >= 0 && e < d.n_expert) d.job_of[(size_t) e] = -1;
     }
+    for (int64_t i = 0; i < n; ++i)
+        rows[i] = kind[i] == -1 || (kind[i] == 2 && !helper_sum[i]);
     // Logical payloads exclude doorbell polling and cache-line transactions in mapped memory.
-    const int64_t host_rows = dec_batch && !device_plan
-        ? std::count_if(kind, kind + n, [](int32_t v) { return v < 0 || v > 1; }) : n;
+    const int64_t host_rows = std::count(rows, rows + n, (uint8_t) 1);
     const bool published = std::any_of(kind, kind + n, [](int32_t v) { return v != 0; });
     if (d.plan != nullptr)
         count_gpu_traffic(d.plan->device, (uint64_t) host_rows * H * 4,
@@ -6073,11 +6086,6 @@ ForesightSwap* foresight_swap_from_env(int64_t layers, int64_t experts, const st
     const char* v = std::getenv("STRATA_FS_SLOTS");
     const int slots = v ? std::atoi(v) : 0;
     if (slots <= 0) return nullptr;
-    if (const char* dp = std::getenv("STRATA_VERIFY_DEVICE_PLAN"); dp && std::atoi(dp) != 0) {
-        std::fprintf(stderr, "strata serve: foresight swap: off beside STRATA_VERIFY_DEVICE_PLAN (the device would plan "
-                             "resident layers without the host)\n");
-        return nullptr;
-    }
     auto* f = new ForesightSwap();
     auto env_int = [](const char* name, int def, int lo) { const char* e = std::getenv(name); const int x = e ? std::atoi(e) : def; return x < lo ? lo : x; };
     f->budget = env_int("STRATA_FS_BUDGET", 32, 1);

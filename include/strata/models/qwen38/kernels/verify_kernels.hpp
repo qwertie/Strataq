@@ -102,20 +102,18 @@ void gpu_noop(void* stream);
 /// w and src_w multiples of 4 floats, both pointers 16-byte aligned.
 void copy_rows_strided(float* dst, const float* src, int64_t rows, int64_t w, int64_t src_w, void* stream);
 
-// ---- perf-review E-6: a layer whose routed experts are all in VRAM needs nothing from the host
-/// One group's plan, built on the device when every routed expert of its n*k entries is resident: the host pool's
-/// layout (counts | start | dst | tok | pad | ptr | ptr2 | start2, `capx` entries) and order (distinct experts in
-/// routing order, their entries ascending), no PCIe groups.  *skip = ring when it did, else 0.
-/// #871: without `skip` (the all-resident graph) an entry whose expert is not in VRAM cannot be planned: the plan is
-/// left empty and *plan_err (mapped host memory) is set to 1, so the host sees it instead of running a stale plan.
+// ---- the GPU's plan of the experts it holds
+/// One group's plan of its n*k entries' resident experts, built on the device: the host pool's layout (counts | start |
+/// dst | tok | pad | ptr | ptr2 | start2, `capx` entries) and order (distinct experts in routing order, their entries
+/// ascending), no PCIe groups.  With `partial` (Verifier::set_gpu_plan), the entries whose expert is not in VRAM are
+/// left out (the CPU-expert lane computes them).  Otherwise every expert must be resident: *skip = ring when it was,
+/// else 0 and the plan is left alone.  #871: without `skip` (the all-resident graph) an entry whose expert is not in VRAM cannot be
+/// planned: the plan is left empty and *plan_err (mapped host memory) is set to 1, so the host sees it instead of running
+/// a stale plan.
 void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
-                   long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr);
-/// wait_flag_ge that also returns when *skip == value (device memory).
-void wait_flag_ge_or(const uint32_t* flag, uint32_t value, const uint32_t* skip, void* stream);
-/// copy_i32_from_mapped unless *skip == value.
-void copy_i32_from_mapped_unless(int32_t* dst, const int32_t* src, long long n, const uint32_t* skip, uint32_t value,
-                                 void* stream);
+                   long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr,
+                   bool partial = false);
 
 
 /// Rows of the S2/S4/S8 embedding for T token ids read from DEVICE memory; out (T, n).  Bitwise `embedding_gather`.

@@ -60,12 +60,11 @@ struct Drive {
 };
 
 /// Plan v0.3 P6: the pool for a verify window, with the CPU experts' Default arithmetic as every decode has always run.
-void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                      int64_t layer);
+void drive_pool_multi(void* user, const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 /// The same with the window-invariant CPU arithmetic that a probabilistic (STRATA_SPEC_PROB) decode uses, so a row's
 /// target distribution does not depend on its window.
-void drive_pool_multi_invariant(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, int64_t layer);
+void drive_pool_multi_invariant(void* user, const strata::models::LaneRequest& req,
+                                strata::models::LaneAnswer& answer);
 
 /// Layer split: every verify stage shares one Drive (its counters, usage and failure flags); the GPU plan, the expert
 /// cache and the PCIe share the pool uses for a layer are those of the stage that runs it.
@@ -84,11 +83,10 @@ struct SplitDrive {
     strata::core::PeerExperts* hop[kMax] = {};
 };
 /// Layer split: the pool for a verify window, routed to the stage that runs the layer (`user` is a SplitDrive).
-void drive_pool_split(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                      int64_t layer);
+void drive_pool_split(void* user, const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 /// drive_pool_split with the window-invariant CPU arithmetic (drive_pool_multi_invariant).
-void drive_pool_split_invariant(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, int64_t layer);
+void drive_pool_split_invariant(void* user, const strata::models::LaneRequest& req,
+                                strata::models::LaneAnswer& answer);
 
 /// Layer split across GPUs: a later stage on its own device, with its own copy of the dense weights, a session, an
 /// expert cache for its layers, a verify window and a prompt path; the last one also holds the head (the drafter
@@ -296,6 +294,8 @@ public:
     strata::core::ExpertSource* srcp = nullptr;   ///< the one of the two the engine reads experts from (null: none)
     /// The CPU expert pool. In an optional because it starts its threads when constructed, after the expert source
     std::optional<strata::kernels::cpu::ExpertPool> cpu_pool;
+    /// The CPU-expert lane that answers the verify windows' layers on `cpu_pool` (strata-q38: start_lane).
+    std::unique_ptr<strata::models::CpuExpertLane> lane;
     strata::core::ExpertCache xcache;   ///< CUDA0's expert cache (VRAM slots)
     /// strata-q38: opens `xcache` in the pages of the GPU's page pool, for at most the given number of experts, in
     /// place of the cache's own sizing; load() calls it when it would open the cache, before the profile fills it.

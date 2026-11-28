@@ -7,12 +7,13 @@
 // duplicates run from "every entry the same expert" to "all distinct", with and without a slot table (`slot_off`).
 // Both modes are run: with a `skip` word (ring when the plan was built, 0 when an expert was not resident - and
 // then the plan is untouched) and without one (the all-resident graph: a non-resident expert gives an empty plan and
-// sets *plan_err).
+// sets *plan_err); and `partial`, which leaves the entries of the experts not resident out.
 // Every word of the plan the host pool would read is compared with memcmp. GPU, synthetic, no model.
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -141,6 +142,50 @@ int main() {
         if (skip != 0 || !untouched) {
             std::printf("    *** a non-resident expert: skip=%u untouched=%d (want 0 / 1) ***\n", skip, (int) untouched);
             ++bad;
+        }
+    }
+
+    // `partial` (the GPU's own plan beside the CPU-expert lane): every third expert not resident, its entries left out
+    {
+        std::vector<int32_t> res3 = res;
+        for (int e = 0; e < NE; e += 3) res3[e] = -1;
+        ck(cudaMemcpy(d_res, res3.data(), NE * 4, cudaMemcpyHostToDevice), "res3");
+        for (int n = 1; n <= 80; ++n) {
+            std::vector<int32_t> ids(n);
+            for (int i = 0; i < n; ++i) ids[i] = (int32_t) (rng() % 24);
+            ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "ids");
+            std::vector<int32_t> start, dst, tok;
+            std::vector<unsigned long long> ptr;
+            std::vector<int> first_seen;
+            for (int i = 0; i < n; ++i)
+                if (res3[ids[i]] >= 0 && std::find(first_seen.begin(), first_seen.end(), ids[i]) == first_seen.end())
+                    first_seen.push_back(ids[i]);
+            for (int e : first_seen) {
+                start.push_back((int32_t) dst.size());
+                ptr.push_back((unsigned long long) (uintptr_t) cache_base + (unsigned long long) res3[e] * blob);
+                for (int i = 0; i < n; ++i)
+                    if (ids[i] == e) dst.push_back(i), tok.push_back(i / K);
+            }
+            const int groups = (int) first_seen.size(), entries = (int) dst.size();
+            start.push_back(entries);
+            ck(cudaMemset(d_plan, 0xAB, plan_words * 4), "fill");
+            k::resident_plan(d_ids, n, K, d_res, NE, cache_base, nullptr, blob, d_plan, capx, nullptr, 0, nullptr,
+                             nullptr, true);
+            ck(cudaDeviceSynchronize(), "sync");
+            std::vector<int32_t> plan(plan_words);
+            ck(cudaMemcpy(plan.data(), d_plan, plan_words * 4, cudaMemcpyDeviceToHost), "plan");
+            const int32_t* pdst = plan.data() + 4 + capx + 1;
+            bool ok = plan[0] == groups && plan[1] == entries && plan[2] == 0;
+            ok = ok && std::memcmp(plan.data() + 4, start.data(), (size_t) (groups + 1) * 4) == 0;
+            ok = ok && std::memcmp(pdst, dst.data(), (size_t) entries * 4) == 0;
+            ok = ok && std::memcmp(pdst + capx, tok.data(), (size_t) entries * 4) == 0;
+            ok = ok && std::memcmp(plan.data() + ptr_off, ptr.data(), (size_t) groups * 8) == 0;
+            ok = ok && plan[(size_t) (ptr_off + 4 * capx)] == entries;
+            ++cases;
+            if (!ok) {
+                std::printf("    *** n=%d partial: the plan differs from the host replay ***\n", n);
+                ++bad;
+            }
         }
     }
 

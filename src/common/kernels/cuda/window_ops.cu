@@ -21,22 +21,7 @@ void check(const char* what) {
         std::exit(1);
     }
 }
-__global__ void copy_or_zero_kernel(float4* __restrict__ dst, const volatile float4* src, long long n4,
-                                    const uint32_t* skip, uint32_t value) {
-    const bool zero = *skip == value;
-    for (long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (long long) gridDim.x * blockDim.x)
-        dst[i] = zero ? make_float4(0.f, 0.f, 0.f, 0.f) : const_cast<const float4*>(src)[i];
-}
 }  // namespace
-void copy_or_zero_from_mapped(float* dst, const float* src, long long n, const uint32_t* skip, uint32_t value,
-                              void* stream) {
-    if (n <= 0) return;
-    const long long n4 = n / 4;
-    const int blocks = (int) ((n4 + 255) / 256 < 64 ? (n4 + 255) / 256 : 64);
-    copy_or_zero_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const volatile float4*) src, n4, skip,
-                                                                    value);
-    check("copy_or_zero_from_mapped");
-}
 // a GPU timestamp (ns, %globaltimer) into buf[i] - the verify window's stage profiler.  Pdl: launched inside a PDL
 // stretch, the stamp lets the next kernel launch at once and takes its time when the one before it has finished.
 namespace {

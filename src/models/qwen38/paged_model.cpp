@@ -7,6 +7,7 @@
 
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
+#include "strata/base/gpu/gpu_set.hpp"
 #include "strata/common/artifact/gguf_reader.hpp"
 #include "strata/common/experts/auto_cache.hpp"
 #include "strata/base/gpu/runtime.hpp"
@@ -385,6 +386,7 @@ bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, 
               std::string& err);
 bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, SplitDrive& split,
                      int handoff_rows, std::string& err);
+void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards, SplitDrive* split);
 std::string get_unsupported_reason(const Model& m);
 /// Selects the single-gfx1151 IQ3_S policy; the verifier applies it only to fully resident batch graphs.
 bool should_inline_resident_shared(const Model& m);
@@ -474,6 +476,13 @@ int run_paged_engine(int argc, char** argv) {
     strata::core::MtpDrafter::PoolExperts pool_experts;   // (filled once the drafter's card has its pool)
     m.mtp.set_pool_experts(&pool_experts);
     Conversation conv;
+    // the CPU-expert lane's thread reads conv's mailbox until it stops: before conv goes (m's lane goes after it)
+    struct LaneStop {
+        Model& m;
+        ~LaneStop() {
+            if (m.lane) m.lane->stop();
+        }
+    } lane_stop{m};
     PagedCards cards;
     ModelCards model_cards;
     m.open_expert_pages = [&](int64_t max_experts, std::string& err) {
@@ -1397,7 +1406,7 @@ bool PagedQwen::CardRunner::launch(int group, std::string& err) {
 }
 
 int PagedQwen::CardRunner::poll(std::string& err) {
-    return model_.cards_[k_].ver->batch_poll(&drive_pool_split, &model_.split_, err);
+    return model_.cards_[k_].ver->batch_poll(err);
 }
 
 bool PagedQwen::finish_group(int group, std::vector<int32_t>& picks, std::string& err) {
@@ -1758,8 +1767,10 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     }
     if (!conv.init_decode(m, m.ss, o.spec, err))
         return false;
-    if (n == 1)
+    if (n == 1) {
+        start_lane(m, cards, model_cards, nullptr);
         return true;
+    }
     split.base = &m.drive;
     split.n = (int) n;
     for (size_t k = 0; k < n; ++k) {
@@ -1774,7 +1785,40 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
             mc.ver->set_next(model_cards[k + 1].ver, &split);
     }
     conv.set_split_drive(&split);
+    start_lane(m, cards, model_cards, &split);
     return true;
+}
+
+/// Starts the CPU-expert lane that answers every card's verify windows (`split`: the layer split's pool entry, which
+/// the pipelined windows use; null: one card, whose windows name their pool themselves).
+void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards, SplitDrive* split) {
+    m.lane = std::make_unique<strata::models::CpuExpertLane>();
+    std::vector<int> devices;
+    for (const PagedCard& card : cards)
+        devices.push_back(card.dev);
+    const bool integrated = strata::core::read_gpu_set_facts(devices).all_integrated;
+    std::vector<strata::core::Verifier*> vers;
+    for (size_t k = 0; k < model_cards.size(); ++k) {
+        strata::core::Verifier* ver = model_cards[k].ver;
+        ver->set_lane(m.lane.get());
+        if (split != nullptr) ver->set_pool(&drive_pool_split, split);
+        // the GPU plans its own experts (on a Strix Halo 1.6-3.4% faster than the pool's plan with its PCIe share,
+        // D-5) unless a discrete card's PCIe share needs the pool's plan (not measured on one)
+        ver->set_gpu_plan(integrated || (split != nullptr ? split->pcie_num[k] : m.drive.d.pcie_num) == 0);
+        vers.push_back(ver);
+    }
+    // the lane's thread on the other logical processor of the host's core (the workers take one of each core), not
+    // on the host's own: it spins through the decode, and the host copies experts between windows
+    std::vector<int> cpus;
+    const int host = strata::kernels::cpu::planned_host_core();
+    const std::vector<strata::kernels::cpu::LogicalCpuInfo> layout = strata::kernels::cpu::logical_cpu_layout();
+    const auto at_host = std::find_if(layout.begin(), layout.end(), [&](const auto& c) { return c.cpu == host; });
+    for (const strata::kernels::cpu::LogicalCpuInfo& c : layout)
+        if (at_host != layout.end() && c.core == at_host->core && c.cpu != host && cpus.empty())
+            cpus.push_back(c.cpu);
+    m.lane->start([vers](const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
+        vers[(size_t) r.box]->serve_request(r, a);
+    }, cpus);
 }
 
 /// Reads a size append_state_u64 wrote at `at` in `bytes` and moves `at` past it.

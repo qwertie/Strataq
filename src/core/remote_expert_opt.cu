@@ -33,21 +33,6 @@ __global__ void reduce_experts(const float* parts, const ReduceMeta* meta, float
     sum[(int64_t) t * H + c] = v;
 }
 
-// Like the upstream mapped-row copy, also skip rows returned in the remote sum.
-__global__ void copy_cpu_rows(float4* dst, const volatile float4* src, const int32_t* mask,
-                              const int32_t* hit_rows, const int32_t* count) {
-    const int row = blockIdx.x;
-    __shared__ int skip;
-    if (threadIdx.x == 0) {
-        int s = mask[row];
-        for (int i = 0; i < *count; ++i) s |= hit_rows[i] == row;
-        skip = s;
-    }
-    __syncthreads();
-    const int64_t start = (int64_t) row * (H / 4);
-    for (int i = threadIdx.x; i < H / 4; i += blockDim.x)
-        dst[start + i] = skip ? make_float4(0, 0, 0, 0) : const_cast<const float4*>(src)[start + i];
-}
 } // namespace
 
 void RemoteExpertOpt::attach(RemoteExperts& remote) {
@@ -57,13 +42,11 @@ void RemoteExpertOpt::attach(RemoteExperts& remote) {
 
 bool RemoteExpertOpt::init(std::string& err) {
     void* mapped = nullptr;
-    if (!check(strata::core::allocate_host((void**) &h_sum_, MAXT * (H + K) * sizeof(float),
+    if (!check(strata::core::allocate_host((void**) &h_sum_, MAXT * H * sizeof(float),
                              cudaHostAllocPortable | cudaHostAllocMapped, {"other", "Remote experts",
                                  "Output accumulation"}), err) ||
         !check(cudaHostGetDevicePointer(&mapped, h_sum_, 0), err)) return false;
     m_sum_ = (float*) mapped;
-    h_mask_ = reinterpret_cast<int32_t*>(h_sum_ + MAXT * H);
-    m_mask_ = reinterpret_cast<int32_t*>(m_sum_ + MAXT * H);
     for (auto& p : peers_) {
         const OnDevice on(p.remote->device_);
         if (!check(strata::core::allocate_device((void**) &p.sum, MAXT * H * sizeof(float),
@@ -89,7 +72,6 @@ void RemoteExpertOpt::begin(const float* weights, int token_begin, int tokens) {
     token_begin_ = token_begin;
     tokens_ = tokens;
     std::memset(h_sum_ + token_begin * H, 0, tokens * H * sizeof(float));
-    std::memset(h_mask_ + token_begin * K, 0, tokens * K * sizeof(int32_t));
 }
 
 void RemoteExpertOpt::prepare(const RemoteExperts& remote, void* metadata) const {
@@ -114,25 +96,10 @@ bool RemoteExpertOpt::reduce(RemoteExperts& remote, const void* metadata, std::s
 
 void RemoteExpertOpt::accumulate(const RemoteExperts& remote) {
     for (int64_t i = 0; i < tokens_ * H; ++i) h_sum_[token_begin_ * H + i] += remote.h_out_[i];
-    for (int i = 0; i < tokens_ * K; ++i)
-        h_mask_[token_begin_ * K + i] |= remote.owned_[(size_t) i] != 0;
 }
 
-void RemoteExpertOpt::copy_rows(float* dst, const float* src, int token_begin, int tokens,
-                         const int32_t* hit_rows, const int32_t* count, void* stream) const {
-    copy_cpu_rows<<<tokens * K, 128, 0, (cudaStream_t) stream>>>(
-        (float4*) dst, (const volatile float4*) src, m_mask_ + token_begin * K, hit_rows, count);
-}
-
-void RemoteExpertOpt::combine(float* dst, float* scratch, int token_begin, int tokens,
-                       const uint32_t* skip, uint32_t ring, void* stream) const {
-    const float* sum = m_sum_ + token_begin * H;
-    if (skip) {
-        // An all-primary device-planned group bypasses the host: ignore its stale sum.
-        strata::kernels::copy_or_zero_from_mapped(scratch, sum, tokens * H, skip, ring, stream);
-        sum = scratch;
-    }
-    strata::kernels::add_inplace(dst, sum, tokens * H, stream);
+void RemoteExpertOpt::combine(float* dst, int token_begin, int tokens, void* stream) const {
+    strata::kernels::add_inplace(dst, m_sum_ + token_begin * H, tokens * H, stream);
 }
 
 bool RemoteExpertOpt::owns(int64_t layer, int32_t expert) const {

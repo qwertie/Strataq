@@ -575,14 +575,17 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
                           int64_t k, float* out);
 
 /// Plan v0.3 P6: the pool for a verify window of `n_tok` tokens.  `x_f` is (n_tok, n_embd), `ids` (n_tok, k) and
-/// `out` (n_tok * k, n_embd).  Each distinct missed expert is computed once for all the tokens routed to it;
-/// resident experts' rows are zeroed (the GPU adds them).  Requires `host_res` (the token-graph residency).
+/// `out` (n_tok * k, n_embd).  Each distinct missed expert is computed once for all the tokens routed to it.  `gpu`
+/// (n_tok * k; null: this host plans, with `host_res` and the GPU plan sink) is the GPU's own decision of the entries it
+/// computes.  `rows[i]` is set to 1 where out's row i holds an entry for the GPU to add (the CPU's, a peer's or a
+/// helper's), else 0.
 /// STRATA_ROUTE_TAIL_SKIP rank (0: off).  Unset in the environment: 0 until the serve start-up sets the default.
 int tail_skip_rank();
 void set_tail_skip_rank(int r);
 
-void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, strata::kernels::cpu::NativeArithmetic arithmetic = strata::kernels::cpu::NativeArithmetic::Default);
+void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const int32_t* gpu,
+                                int64_t n_tok, int64_t k, float* out, uint8_t* rows,
+                                strata::kernels::cpu::NativeArithmetic arithmetic = strata::kernels::cpu::NativeArithmetic::Default);
 
 /// **THE HITS, LAUNCHED AFTER THE MISSES ARE STAGED AND BEFORE `post[l]`.**  Same shape as `PoolFn` and for the
 /// same reason: `session_loop` owns the ORDER and this owns the work, so the loop needs to know nothing about

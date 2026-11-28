@@ -23,6 +23,7 @@
 #include <cstdio>
 
 #include "strata/core/expert_source.hpp"
+#include "strata/models/common/cpu_lane.hpp"
 #include "strata/core/flag_order.hpp"
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/models/qwen38/session.hpp"
@@ -85,9 +86,9 @@ struct AdaptGate {
 class NativeHead;
 class RemoteExpertOpt;
 
-/// The CPU pool for a window: x_f (n_tok, n_embd), ids (n_tok, k) -> out (n_tok * k, n_embd), hit rows zeroed.
-using PoolMultiFn = void (*)(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                             int64_t layer);
+/// The CPU pool for a window's layer: the CPU's share of a CPU-expert lane request into req.rows (row t * k + j for
+/// token t's j-th expert), each row it filled listed in `answer`.
+using PoolMultiFn = void (*)(void* user, const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 
 struct VerifyHits {
     const int32_t* d_res = nullptr;      ///< device [n_layers * n_expert] slot or -1
@@ -117,6 +118,19 @@ public:
     /// paths that give up on the engine (a timed-out window, the serve watchdog): the window then ran on whatever
     /// the flags guarded, so this verifier refuses every later window.  True when the streams finished.
     bool release_gpu_waits(int timeout_ms);
+    /// Registers this verifier's mailbox with the CPU-expert lane that answers its layers (after init, before the
+    /// lane starts).
+    void set_lane(strata::models::CpuExpertLane* lane) { lane_ = lane, lane_id_ = lane->add(&lane_box_); }
+    int lane_id() const { return lane_id_; }
+    /// The CPU pool entry the lane's requests go to (run and run_slot_rows set it for their window).
+    void set_pool(PoolMultiFn pool, void* user) { pool_ = pool, pool_user_ = user; }
+    /// Whether the GPU plans the experts its pages hold itself (the default), leaving the others to the lane, or the
+    /// pool plans the GPU's share (GpuPlanSink): what the PCIe share, the peer and helper GPUs, Foresight and
+    /// STRATA_ADAPT_FETCH need.  Before the first window (its graphs are captured there).
+    void set_gpu_plan(bool on) { gpu_plan_ = on; }
+    /// Answers one of this verifier's lane requests: the plan's and the pool's work for that layer (the lane's
+    /// ServeFn, on the lane's thread or the caller's).
+    void serve_request(const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 
     /// `max_t` <= kVerifyLongT (past kVerifyMaxT: one-conversation windows only).  `head` may be null (the canonical head is then run per token).
     bool init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
@@ -305,7 +319,7 @@ public:
     /// 1 = this stage's window and commit are done (the last stage's picks are in batch_out), 0 = still running,
     /// -1 = an error (err). Serves every layer that has rung so far. Windows started with launch_slot_rows defer
     /// their sampling to finish_slot_rows, after every stage drains.
-    int batch_poll(PoolMultiFn pool, void* user, std::string& err);
+    int batch_poll(std::string& err);
     bool batch_busy() const { return b_running_.load(std::memory_order_acquire); }
     // ---- STRATA_PIPED_MTP: the pipelined groups with --batch-mtp's drafts.  A group's window holds its slot's token
     // and its drafts, so how many rows to keep is known only once the LAST stage has picked - and by then this stage
@@ -324,12 +338,12 @@ public:
     /// 1..the slot's rows.  `rows`, `S`, `hbase`, `tokens` and `pos` are the window's, as batch_launch_rows got them.
     bool batch_commit_rows(const int* rows, int S, int hbase, const int* keep, const int32_t* tokens,
                            const int64_t* pos, std::string& err);
-    /// Serves the layers of this stage's window that have rung (the CPU pool and the flags), with no CUDA call: 1 once
-    /// every layer is served (or the window raises no host doorbells), 0 while one is still to ring.  batch_poll
-    /// calls it, unless set_external_serve(true) moved it to a thread of its own (STRATA_PIPED_CONCURRENT: a CUDA
-    /// call can wait for the driver's lock while another thread holds it waiting for the GPU, whose window waits
-    /// for its doorbell, #31); batch_poll then makes no CUDA call before every layer is served.
-    int batch_serve(PoolMultiFn pool, void* user);
+    /// Counts the layers of this stage's window the CPU-expert lane answered, with no CUDA call: 1 once every layer is
+    /// answered (or the window raises no host doorbells), 0 while one is still to ring.  batch_poll calls it, unless set_external_serve(true) moved it to a thread of its own
+    /// (STRATA_PIPED_CONCURRENT: a CUDA call can wait for the driver's lock while another thread holds it waiting for
+    /// the GPU, whose window waits for its doorbell, #31); batch_poll then makes no CUDA call before every layer is
+    /// answered.
+    int batch_serve();
     void set_external_serve(bool on) { ext_serve_.store(on, std::memory_order_release); }
     /// A slot's sampling (temperature / top_p / top_k / min_p / seed, and its penalty settings: the history comes from
     /// set_slot_history, or per row from set_batch_histories):
@@ -391,14 +405,9 @@ public:
     /// expert evicted on the host (the pool then computes it on the CPU) before the device table follows.  Also turns
     /// the device-planned layers (E-6) off, which read the device table this mode lets lag.  Before the first window
     /// (its graphs are captured there).
-    void set_always_publish(bool on) {
-        always_publish_ = on;
-        if (on) device_plan_ = false;
-    }
-    /// 0.1.43: the adaptive tier's overlap gate (see AdaptGate).  Refused (false) with the device-planned layers (E-6),
-    /// which never ask the host.  The pointer must outlive the verifier's windows.
+    void set_always_publish(bool on) { always_publish_ = on; }
+    /// 0.1.43: the adaptive tier's overlap gate (see AdaptGate).  The pointer must outlive the verifier's windows.
     bool set_adapt_gate(AdaptGate* g) {
-        if (g != nullptr && device_plan_) return false;
         adapt_gate_ = g;
         return true;
     }
@@ -413,7 +422,7 @@ public:
     /// `ss.ple_prev` equal to `ple_prev` by then) skips the staging; anything else stages again.
     bool prestage(int T, const int32_t* tokens, int64_t pos0, const int32_t ple_prev[2], std::string& err);
     /// 1: every layer served; 0: the GPU has not reached the next layer yet; -1: an error (`err`).
-    int service(PoolMultiFn pool, void* user, std::string& err);
+    int service(std::string& err);
     bool in_flight() const { return fl_active_; }
     /// The window's graph (and its profile copy) completed; false while it runs.  An error sets `err`.
     bool done(std::string& err);
@@ -681,10 +690,8 @@ private:
     void refresh_ar();
     uint32_t* h_plan_err_ = nullptr; uint32_t* m_plan_err_ = nullptr;   // set by resident_plan on a -1 (all-resident graph)
     const int32_t* h_res_ = nullptr;      ///< the host residency table (VerifyHits::h_res)
-    bool device_plan_ = false;            ///< E-6: resident-only layers planned on the device (STRATA_VERIFY_DEVICE_PLAN)
-    uint32_t* skip_ = nullptr;            ///< E-6: per group, the ring whose plan the device built (0: the host's)
     unsigned* qcnt_ = nullptr;             ///< S26 STRATA_QFUSE: the HC read's q8_1 group counters (n_embd / 32)
-    unsigned long long* slot_off_d_ = nullptr;   ///< E-6: the slot offsets on the device
+    unsigned long long* slot_off_d_ = nullptr;   ///< the slot offsets on the device (resident_plan)
     int64_t lb_ = 0, le_ = -1;           ///< set_stage: the layers this verifier runs (-1: to the last)
     int handoff_rows_ = 0;               ///< set_handoff_rows (0: kVerifyNarrowT)
     const float* hand_in_ = nullptr;
@@ -803,11 +810,7 @@ private:
     int64_t nf_pos_ = -1;                 ///< nonfinite_pos()
     uint32_t nf_mask_ = 0;                ///< nonfinite_in(): bit t = row t
     void note_nonfinite(int T, const int64_t* pos_b);   ///< the window's flags (+ STRATA_NAN_INJECT) -> nf_row_
-    float* h_x_ = nullptr;       float* m_x_ = nullptr;         // doorbell payload: T * n_embd
-    int32_t* h_ids_ = nullptr;   int32_t* m_ids_ = nullptr;     // T * k
-    float* h_w_ = nullptr;       float* m_w_ = nullptr;         // T * k
-    uint32_t* h_seq_ = nullptr;  uint32_t* m_seq_ = nullptr;
-    uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;
+    uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;   // the PLE rows are staged (>= 1)
     uint32_t* h_flagA_ = nullptr; uint32_t* m_flagA_ = nullptr;  // the GPU plan is in place
     uint32_t* h_flagB_ = nullptr; uint32_t* m_flagB_ = nullptr;  // the PCIe share's DMA copies have landed
     // set_pcie_balance: per step (layer x group, stride 2 groups) the GPU's clock as the plan arrives, as the PCIe
@@ -839,7 +842,15 @@ private:
     bool split_ = false;   // opt-in (--spec-split): exact but slower, see the overlap study
     std::function<bool(cudaStream_t, std::string&)> pre_launch_;   // set_pre_launch
     int groups_[strata::kernels::kVerifyLongT + 1] = {};
-    float* h_ymiss_ = nullptr;   float* m_ymiss_ = nullptr;     // T * k * n_embd
+    // the CPU-expert lane (set_lane): request (l - lb_) * G + grp + 1 is the window's layer l, group grp
+    strata::models::LaneMailbox lane_box_;
+    strata::models::CpuExpertLane* lane_ = nullptr;
+    int lane_id_ = -1;                    ///< lane_box_'s index in lane_
+    PoolMultiFn pool_ = nullptr;          ///< set_pool
+    void* pool_user_ = nullptr;
+    std::atomic<bool> serve_failed_{false};   ///< serve_request could not answer (adapt_gate_wait); the window fails
+    std::string serve_err_;               ///< why, when serve_failed_
+    bool gpu_plan_ = true;                ///< set_gpu_plan
 
     // device
     void* arena_ = nullptr;

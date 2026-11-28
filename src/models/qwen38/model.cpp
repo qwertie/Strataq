@@ -5265,56 +5265,63 @@ int on_rotational_disk(const std::string& path, std::string& dev) {
 #endif
 
 /// Runs a verify window's pool call (drive_pool_multi's body) with the CPU experts' `arithmetic`.
-void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                           int64_t layer, strata::kernels::cpu::NativeArithmetic arithmetic) {
+void drive_pool_multi_impl(void* user, const strata::models::LaneRequest& r, strata::models::LaneAnswer& answer,
+                           strata::kernels::cpu::NativeArithmetic arithmetic) {
     Drive* t = (Drive*) user;
-    t->d.layers = layer;
+    t->d.layers = r.layer;
     const Clock::time_point a = Clock::now();
-    strata::core::expert_pool_dispatch_multi(t->d, x_f, ids, n_tok, k, out, arithmetic);
+    uint8_t rows[256];
+    if ((int64_t) r.tokens * r.k > (int64_t) sizeof rows) {
+        t->d.failed = true;
+        t->d.fail = "a verify window routes more entries than the pool's row list holds";
+        return;
+    }
+    strata::core::expert_pool_dispatch_multi(t->d, r.x, r.ids, r.gpu, r.tokens, r.k, r.rows, rows, arithmetic);
+    for (int i = 0; i < r.tokens * r.k; ++i)
+        if (rows[i])
+            answer.add(i / r.k, r.rows + (size_t) i * r.dim, r.w[i]);
     t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
     ++t->calls;
     // the routing trace for the serve path: the same record format drive_pool writes (layer, k, ids, weights),
-    // one record per token.  The multi dispatch fuses the router weights into the kernel and does not surface
-    // them, so records carry unit weights: tools/make_profile.py ranks pairs by routed frequency, which is the
-    // signal that matters; a one-shot --dump-routing run records true weights if a weighted ranking is wanted.
-    if (t->routing != nullptr && layer >= 0 && layer < strata::core::kCompiledGeometry.n_layers) {
-        for (int64_t tok = 0; tok < n_tok; ++tok) {
-            const int32_t rec[2] = {(int32_t) layer, (int32_t) k};
+    // one record per token, with unit weights (zeros): tools/make_profile.py ranks pairs by routed frequency
+    if (t->routing != nullptr && r.layer >= 0 && r.layer < strata::core::kCompiledGeometry.n_layers) {
+        for (int tok = 0; tok < r.tokens; ++tok) {
+            const int32_t rec[2] = {(int32_t) r.layer, (int32_t) r.k};
             std::fwrite(rec, sizeof rec, 1, t->routing);
-            std::fwrite(ids + tok * k, sizeof(int32_t), (size_t) k, t->routing);
+            std::fwrite(r.ids + tok * r.k, sizeof(int32_t), (size_t) r.k, t->routing);
             static const float one[64] = {};   // k <= 64 in a verify window; zeros read as unit weights
-            std::fwrite(one, sizeof(float), (size_t) k, t->routing);
+            std::fwrite(one, sizeof(float), (size_t) r.k, t->routing);
         }
     }
 }
 
-void drive_pool_multi(void* u, const float* x, const int32_t* ids, int64_t n, int64_t k, float* out, int64_t l) {
-    drive_pool_multi_impl(u, x, ids, n, k, out, l, strata::kernels::cpu::NativeArithmetic::Default);
+void drive_pool_multi(void* u, const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
+    drive_pool_multi_impl(u, r, a, strata::kernels::cpu::NativeArithmetic::Default);
 }
-void drive_pool_multi_invariant(void* u, const float* x, const int32_t* ids, int64_t n, int64_t k, float* out, int64_t l) {
-    drive_pool_multi_impl(u, x, ids, n, k, out, l, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
+void drive_pool_multi_invariant(void* u, const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
+    drive_pool_multi_impl(u, r, a, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
 }
 
 /// Routes `layer`'s pool call to the stage that runs it (drive_pool_split's body, with `arithmetic`).
-void drive_pool_split_impl(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                           int64_t layer, strata::kernels::cpu::NativeArithmetic arithmetic) {
+void drive_pool_split_impl(void* user, const strata::models::LaneRequest& r, strata::models::LaneAnswer& answer,
+                           strata::kernels::cpu::NativeArithmetic arithmetic) {
     SplitDrive* s = (SplitDrive*) user;
     int st = 0;
-    while (st + 1 < s->n && layer >= s->end[st]) ++st;
+    while (st + 1 < s->n && r.layer >= s->end[st]) ++st;
     Drive& d = *s->base;
     d.d.plan = s->plan[st];
     d.d.cache_base = s->cache_base[st];
     d.d.cache_slot_off = s->cache_slot_off[st];
     d.d.pcie_num = s->pcie_num[st];
     if (s->holder != nullptr)
-        d.d.peer = s->holder[layer] >= 0 ? s->hop[s->holder[layer]] : nullptr;
-    drive_pool_multi_impl(s->base, x_f, ids, n_tok, k, out, layer, arithmetic);
+        d.d.peer = s->holder[r.layer] >= 0 ? s->hop[s->holder[r.layer]] : nullptr;
+    drive_pool_multi_impl(s->base, r, answer, arithmetic);
 }
-void drive_pool_split(void* u, const float* x, const int32_t* ids, int64_t n, int64_t k, float* out, int64_t l) {
-    drive_pool_split_impl(u, x, ids, n, k, out, l, strata::kernels::cpu::NativeArithmetic::Default);
+void drive_pool_split(void* u, const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
+    drive_pool_split_impl(u, r, a, strata::kernels::cpu::NativeArithmetic::Default);
 }
-void drive_pool_split_invariant(void* u, const float* x, const int32_t* ids, int64_t n, int64_t k, float* out, int64_t l) {
-    drive_pool_split_impl(u, x, ids, n, k, out, l, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
+void drive_pool_split_invariant(void* u, const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
+    drive_pool_split_impl(u, r, a, strata::kernels::cpu::NativeArithmetic::WindowInvariant);
 }
 
 namespace {
