@@ -58,6 +58,22 @@ makes one for you, and `--no-api-key` serves without one (a warning, never a ref
 is stronger). Source setup does not make an unsupported model or backend compatible. `tools/strata_mcp.py` is an MCP
 server that offers the same steps as tools.
 
+Check the result before you report success: `strata launch --status`, then `/health` and `/v1/models` at the printed
+address, then one real request or `strata connect <app> --check`. A launch can end with exit code 0 after downloading
+a model it cannot start (no usable engine): report that as downloaded, not installed. `--yes` does not authorize
+`--restart` or `--stop` of a model that is already running; look at its state first. `strata launch` takes
+`--gpu 0,1`; source setup's `--gpus` is a different flag. Tell the user which model runs, where its files are, its
+address, how the check went and what is limited.
+
+Facts you must not invent:
+
+- A value that no doc, plan or command output states is unknown: not zero and not unsupported. Never invent
+  measurements, test results or download links.
+- Do not carry one model family's quantization names, sizes or speeds over to another (Qwen3.8's to DeepSeek, say).
+  RAM, graphics memory, unified memory (count it once), download size and disk space are different quantities.
+- The server's default address is `http://127.0.0.1:8080`. OpenAI clients use `/v1` (`/v1/chat/completions`,
+  `/v1/responses`); Anthropic clients use the root and add `/v1/messages` themselves.
+
 ## Working on the code
 
 - This fork is being reorganized into layers so that code is shared instead of copied. Read
@@ -74,6 +90,10 @@ server that offers the same steps as tools.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
   Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits
   for its timeout.
+- Building by hand, AMD tuning tables, GPU tests, how to measure speed and how to report what you checked:
+  [docs/DEVELOPING.md](docs/DEVELOPING.md). The Qwen3.8 prompt path's GDN contract, which its harness checks:
+  [docs/GDN_CONTRACT.md](docs/GDN_CONTRACT.md). When a server and its engine end, and how that is tested:
+  [docs/CLOSING.md](docs/CLOSING.md).
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
 
@@ -194,3 +214,11 @@ When multiple bullets:
 - Change a default only where you measured it faster, and show the numbers with what they were measured on.
 - Never submit measurements, logs or reproduction steps you did not produce. Mark a finding from reading code as
   unconfirmed static analysis.
+- Check an agent's claims (yours included) against the source, real command output or a primary reference before you
+  submit them. An agent's confidence, or another model's approval, is not validation.
+- Keep unrelated formatting, cleanup and speculative abstractions out of the change. Read the whole diff before you
+  submit it, and remove debugging output, secrets, private paths and stray files.
+- A bug report gives the smallest command that shows the problem, what was expected and what happened, the commit, OS,
+  GPU and its memory, the model and settings, the exact error with the log (credentials removed), and whether you
+  reproduced it yourself.
+- More rules for validation and measurements: [docs/DEVELOPING.md](docs/DEVELOPING.md#reporting-what-you-did).
