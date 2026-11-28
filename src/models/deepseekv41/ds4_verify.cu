@@ -195,7 +195,6 @@ void Model::Impl::plan_window(int64_t p0, int T, WinPlan& wp, bool host_routed) 
         }
         if (wp.async) {
             wp.seq[il] = ++seq_issued;
-            layer_of[wp.seq[il] % kRing].store(il, std::memory_order_release);
         }
     }
 }
@@ -425,7 +424,6 @@ bool Model::Impl::launch_group(int stage, int group, std::string& err) {
             continue;
         if (pg.plan.async) {
             pg.plan.seq[l.il] = ++seq_issued;
-            layer_of[pg.plan.seq[l.il] % kRing].store(l.il, std::memory_order_release);
         }
         if (!tap(d, l.il, T, err) || !layer(l, 0, 0, T, pg.plan, err)) {
             ok = false;
@@ -1179,11 +1177,11 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
         // router made), and waits for the answer only before the experts' sum
         gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
         const unsigned sq = wp.seq[l.il];
-        const int slot = (int) (sq % kRing);
         const bool lead = mi == 0;
+        const strata::models::LaneSlot slot = lead ? lane_box.device(sq) : strata::models::LaneSlot{};
         route_publish(d.glog, l.gate_bias, l.n_exp, l.k_exp, l.k_model, T, g.route_scale, l.vram_tab, d.x, D,
-                      d.ridx, d.rw, d.plan_ptr, lead ? reqs + slot : nullptr, sq, s, l.gate_bias_vl,
-                      l.mtp ? 0u : wp.vl, 0, 0, get_route_prior(l));
+                      d.ridx, d.rw, d.plan_ptr, slot, sq, l.il, s, l.gate_bias_vl, l.mtp ? 0u : wp.vl,
+                      get_route_prior(l));
         if (mi == 0 && !l.mtp)
             strata::kernels::count_routing(d.ridx, T, l.k_exp, kPicks, l.il, s);
         if (!mv(d, {job(l.s1, d.x, d.sg, T, D, FF), job(l.s3, d.x, d.su, T, D, FF)}, err)) return false;
@@ -1195,8 +1193,8 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             x3::MoeArgs ma;
             ma.plan_ptr = d.plan_ptr;
             ma.plan_w = d.rw;
-            ma.cpu_part = lead ? resps[slot].part[0] : nullptr;
-            ma.cpu_flag = lead ? &resps[slot].cpu[0] : nullptr;
+            ma.cpu_part = lead ? slot.sum : nullptr;
+            ma.cpu_flag = lead ? slot.has : nullptr;
             ma.lay = lay;
             ma.k = l.k_exp;
             ma.n_embd = D;
@@ -1220,7 +1218,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             else x3::moe_gate_up(ma, d.x, d.xg, s);
             const double m1 = tlog2 ? now_ms() : 0.0;
             prof_mark(d, 3);
-            if (lead) wait_seq(&resps[slot].seq, sq, s);
+            if (lead) strata::models::lane_wait(slot, sq, s);
             const double m2 = tlog2 ? now_ms() : 0.0;
             prof_mark(d, 4);
             if (mx) gg::moe_down(ma, d.xg, d.sh_out, d.moe_out, s);
@@ -1243,10 +1241,10 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             wa.n_groups = d.n_groups;
             wa.plan_ptr = d.plan_ptr;
             wa.plan_w = d.rw;
-            wa.cpu_part = lead ? &resps[slot].part[0][0] : nullptr;
-            wa.cpu_stride = kMaxDim;
-            wa.cpu_flag = lead ? resps[slot].cpu : nullptr;
-            wa.wait_ptr = lead ? &resps[slot].seq : nullptr;
+            wa.cpu_part = lead ? slot.sum : nullptr;
+            wa.cpu_stride = (size_t) D;
+            wa.cpu_flag = lead ? slot.has : nullptr;
+            wa.wait_ptr = lead ? slot.done_seq : nullptr;
             wa.wait_val = sq;
             wa.x = d.x;
             wa.x_stride = (size_t) D;

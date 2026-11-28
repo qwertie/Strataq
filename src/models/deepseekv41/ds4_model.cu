@@ -210,7 +210,7 @@ Model::Impl::~Impl() {
             cublasDestroy(chunks[i]->blas);
         }
     quit.store(true);
-    if (service.joinable()) service.join();
+    lane.stop();
     for (size_t di = 0; di < prof_pool.size(); ++di) {
         if (cudaSetDevice((int) di) != cudaSuccess) continue;
         for (cudaEvent_t e : prof_pool[di]) (void) cudaEventDestroy(e);

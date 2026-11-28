@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // ds4_cpu_lane.cu - the CPU lane: the routed experts no GPU holds, computed by the host's worker pools (cpu_experts),
-// the service thread that answers each layer's routing during the decode (serve_lane), the automatic switch-off of the
-// SSD skip, the hop of other cards' experts (run_expert_hop) and Model::measure_cpu_expert_ms.
+// the answer to each layer's routing during the decode (serve_request, for the CPU-expert lane), the automatic
+// switch-off of the SSD skip, the hop of other cards' experts (run_expert_hop) and Model::measure_cpu_expert_ms.
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -440,142 +440,90 @@ void Model::Impl::cpu_experts_exl3(const Layer& l, const float* x, const std::ve
     run_nodes(ne * DB, f);
 }
 
-void Model::Impl::serve_lane() {
-    unsigned next = 1;
-    auto last = std::chrono::steady_clock::now();
-    std::vector<Ent> ents;
-    while (!quit.load(std::memory_order_relaxed)) {
-        Req& r = reqs[next % kRing];
-        if (*(volatile unsigned*) &r.seq != next) {
-            cpu_relax();
-            // (a decode layer takes ~2.8 ms on a Strix Halo, longer than the old 2 ms spin window, so the thread slept
-            // before every request and Windows' sleep_for(20 us) wakes after ~1 ms or more: the lane's round trip.  Now it
-            // spins for DS4_LANE_SPIN_MS (default 250) after its last answer, i.e. through a whole decode token.)
-            static const long spin_ms = std::getenv("DS4_LANE_SPIN_MS") ? std::atol(std::getenv("DS4_LANE_SPIN_MS")) : 250;
-            if (std::chrono::steady_clock::now() - last > std::chrono::milliseconds(spin_ms)) {
-#if defined(_WIN32)
-                // DS4_LANE_NAP=sleep turns it off: a high-resolution waitable timer (Windows 10 1803+) instead of sleep_for's timer tick
-                static const bool hires = !(std::getenv("DS4_LANE_NAP") != nullptr && std::string(std::getenv("DS4_LANE_NAP")) == "sleep");
-                static HANDLE tmr = hires ? CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS) : nullptr;
-                if (tmr != nullptr) {
-                    LARGE_INTEGER due;
-                    due.QuadPart = -200;   // 20 us in 100 ns units
-                    SetWaitableTimer(tmr, &due, 0, nullptr, nullptr, FALSE);
-                    WaitForSingleObject(tmr, 5);
-                } else
-#endif
-                std::this_thread::sleep_for(std::chrono::microseconds(20));
-            }
-            continue;
+void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::models::LaneAnswer& answer) {
+    const int li = r.layer, T = std::max(1, std::min(kWin, r.tokens));
+    if (li < 0 || li >= (int) L.size()) return;
+    Layer& l = L[(size_t) li];
+    // the picks kPicks apart, as the skip rules and the profile take them
+    int ids[kWin][kPicks];
+    float wt[kWin][kPicks];
+    for (int t = 0; t < T; ++t)
+        for (int i = 0; i < l.k_exp; ++i) {
+            ids[t][i] = r.ids[t * r.k + i];
+            wt[t][i] = r.w[t * r.k + i];
         }
-        std::atomic_thread_fence(std::memory_order_acquire);
-        const int li = layer_of[next % kRing].load(std::memory_order_acquire);
-        Resp& rp = resps[next % kRing];
-        const int T = std::max(1, std::min(kWin, r.T));
-        for (int t = 0; t < T; ++t) rp.cpu[t] = 0;
-        if (li >= 0 && li < (int) L.size()) {
-            Layer& l = L[(size_t) li];
-            uint32_t* pr = prof.data() + (size_t) li * g.n_exp;
-            ents.clear();
-            // the window's CPU-lane picks by expert (up to 8 tokens an entry), their weights by entry row
-            float wv[kWin * kPicks];
-            int tok_of[kWin * kPicks];
-            int nslots = 0;
-            std::vector<std::pair<int, int>> picks;   // (expert, t * kPicks + i), CPU-lane only
-            if (trace_f != nullptr && !l.mtp) {   // DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
-                static const bool with_ahead = std::getenv("DS4_TRACE_AHEAD") != nullptr;
-                uint8_t hd[2] = {(uint8_t) li, (uint8_t) (T | (with_ahead ? 0x80 : 0))};
-                std::fwrite(hd, 1, 2, trace_f);
-                for (int t = 0; t < T; ++t)
-                    for (int i = 0; i < l.k_exp; ++i) {
-                        const int16_t v = (int16_t) r.ids[t][i];
-                        std::fwrite(&v, 2, 1, trace_f);
-                    }
-                if (with_ahead) {
-                    const uint8_t na[2] = {0, 0};
-                    std::fwrite(na, 1, 2, trace_f);
-                }
+    uint32_t* pr = prof.data() + (size_t) li * g.n_exp;
+    std::vector<std::pair<int, int>> picks;   // (expert, t * kPicks + i), CPU-lane only
+    if (trace_f != nullptr && !l.mtp) {   // DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
+        static const bool with_ahead = std::getenv("DS4_TRACE_AHEAD") != nullptr;
+        uint8_t hd[2] = {(uint8_t) li, (uint8_t) (T | (with_ahead ? 0x80 : 0))};
+        std::fwrite(hd, 1, 2, trace_f);
+        for (int t = 0; t < T; ++t)
+            for (int i = 0; i < l.k_exp; ++i) {
+                const int16_t v = (int16_t) ids[t][i];
+                std::fwrite(&v, 2, 1, trace_f);
             }
-            const bool dsk_rule = disk_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
-            // (DISK_SKIP_AUTO: skipping now; its counts only then - the routed experts computed either way, of them
-            //  on the CPU lane and not in RAM, of them on the CPU lane)
-            const bool aon = dsk_rule && disk_skip_auto && sk_auto.on.load(std::memory_order_relaxed);
-            const bool dsk = dsk_rule && (!disk_skip_auto || aon);
-            const bool rsk = ram_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
-            bool tail[kWin * kPicks];
-            mark_lane_skips(l, &r.ids[0][0], &r.w[0][0], T, tail);
-            int heavy = 0, cold = 0, heavy_cpu = 0;
-            for (int t = 0; t < T; ++t) {
-                float wsum = 0.0f;   // (DISK_SKIP_W: the token's route weights)
-                if (dsk || rsk)
-                    for (int i = 0; i < l.k_exp; ++i)
-                        if (r.ids[t][i] >= 0 && r.ids[t][i] < l.n_exp) wsum += r.w[t][i];
-                for (int i = 0; i < l.k_exp; ++i) {
-                    const int e = r.ids[t][i];
-                    if (e < 0 || e >= l.n_exp) continue;
-                    ++pr[e];
-                    count_usage(l, e);
-                    const bool light = dsk && r.w[t][i] < disk_skip_w * wsum;
-                    if (aon && !light) ++heavy;
-                    if (l.slot[(size_t) e] < 0) {
-                        if ((light && !in_ram(l, e)) || (rsk && r.w[t][i] < ram_skip_w * wsum) ||
-                            tail[t * kPicks + i]) {
-                            ++st.skipped;
-                            continue;
-                        }
-                        if (aon && !light) {   // (cold: not in RAM now)
-                            ++heavy_cpu;
-                            cold += in_ram(l, e) ? 0 : 1;
-                        }
-                        picks.push_back({e, t * kPicks + i});
-                    }
-                }
-            }
-            if (aon) skip_auto_tick(li, T, heavy, cold, heavy_cpu);
-            std::sort(picks.begin(), picks.end());
-            for (size_t a = 0; a < picks.size();) {
-                Ent en;
-                en.e = picks[a].first;
-                en.slot0 = nslots;
-                en.n = 0;
-                while (a < picks.size() && picks[a].first == en.e && en.n < ent_cap(l)) {
-                    const int t = picks[a].second / kPicks, i = picks[a].second % kPicks;
-                    en.tok[en.n++] = t;
-                    tok_of[nslots] = t;
-                    wv[nslots] = r.w[t][i];
-                    ++nslots;
-                    ++a;
-                }
-                ents.push_back(en);
-            }
-            static const bool lane_skip = std::getenv("DS4_LANE_SKIP") != nullptr;   // (timing oracle: the lane's compute left out; rp.cpu stays 0)
-            if (!ents.empty() && lane_skip) { for (int t = 0; t < T; ++t) rp.cpu[t] = 0; }
-            else if (!ents.empty()) {
-                const double tc = now_ms();
-                cpu_experts(l, &r.x[0][0], ents, (size_t) kMaxDim);
-                const int D = g.dim;
-                for (int t = 0; t < T; ++t) {
-                    bool any = false;
-                    for (int sl = 0; sl < nslots; ++sl) any = any || tok_of[sl] == t;
-                    if (!any) continue;
-                    float* o = rp.part[t];
-                    for (int e = 0; e < D; ++e) o[e] = 0.0f;
-                    for (int sl = 0; sl < nslots; ++sl) {
-                        if (tok_of[sl] != t) continue;
-                        const float* y = c_yd.data() + (size_t) sl * D;
-                        for (int e = 0; e < D; ++e) o[e] += wv[sl] * y[e];
-                    }
-                    rp.cpu[t] = 1;
-                }
-                st.cpu_ms += now_ms() - tc;
-                st.cpu_experts += nslots;
-            }
+        if (with_ahead) {
+            const uint8_t na[2] = {0, 0};
+            std::fwrite(na, 1, 2, trace_f);
         }
-        std::atomic_thread_fence(std::memory_order_release);
-        *(volatile unsigned*) &rp.seq = next;
-        ++next;
-        last = std::chrono::steady_clock::now();
     }
+    const bool dsk_rule = disk_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
+    // (DISK_SKIP_AUTO: skipping now; its counts only then - the routed experts computed either way, of them
+    //  on the CPU lane and not in RAM, of them on the CPU lane)
+    const bool aon = dsk_rule && disk_skip_auto && sk_auto.on.load(std::memory_order_relaxed);
+    const bool dsk = dsk_rule && (!disk_skip_auto || aon);
+    const bool rsk = ram_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
+    bool tail[kWin * kPicks];
+    mark_lane_skips(l, &ids[0][0], &wt[0][0], T, tail);
+    int heavy = 0, cold = 0, heavy_cpu = 0;
+    for (int t = 0; t < T; ++t) {
+        float wsum = 0.0f;   // (DISK_SKIP_W: the token's route weights)
+        if (dsk || rsk)
+            for (int i = 0; i < l.k_exp; ++i)
+                if (ids[t][i] >= 0 && ids[t][i] < l.n_exp) wsum += wt[t][i];
+        for (int i = 0; i < l.k_exp; ++i) {
+            const int e = ids[t][i];
+            if (e < 0 || e >= l.n_exp) continue;
+            ++pr[e];
+            count_usage(l, e);
+            const bool light = dsk && wt[t][i] < disk_skip_w * wsum;
+            if (aon && !light) ++heavy;
+            if (r.gpu[t * r.k + i]) continue;
+            if ((light && !in_ram(l, e)) || (rsk && wt[t][i] < ram_skip_w * wsum) || tail[t * kPicks + i]) {
+                ++st.skipped;
+                continue;
+            }
+            if (aon && !light) {   // (cold: not in RAM now)
+                ++heavy_cpu;
+                cold += in_ram(l, e) ? 0 : 1;
+            }
+            picks.push_back({e, t * kPicks + i});
+        }
+    }
+    if (aon) skip_auto_tick(li, T, heavy, cold, heavy_cpu);
+    static const bool lane_skip = std::getenv("DS4_LANE_SKIP") != nullptr;   // (timing oracle: the lane's compute left out)
+    if (picks.empty() || lane_skip) return;
+    // the window's CPU-lane picks by expert (up to ent_cap tokens an entry), each pick an entry slot
+    std::sort(picks.begin(), picks.end());
+    std::vector<Ent> ents;
+    for (size_t a = 0; a < picks.size();) {
+        Ent en;
+        en.e = picks[a].first;
+        en.slot0 = (int) a;
+        en.n = 0;
+        while (a < picks.size() && picks[a].first == en.e && en.n < ent_cap(l)) {
+            const int t = picks[a].second / kPicks, i = picks[a].second % kPicks;
+            en.tok[en.n++] = t;
+            answer.add(t, c_yd.data() + a * (size_t) r.dim, wt[t][i]);
+            ++a;
+        }
+        ents.push_back(en);
+    }
+    const double tc = now_ms();
+    cpu_experts(l, r.x, ents, (size_t) r.dim);
+    st.cpu_ms += now_ms() - tc;
+    st.cpu_experts += (int64_t) picks.size();
 }
 
 double Model::measure_cpu_expert_ms() {

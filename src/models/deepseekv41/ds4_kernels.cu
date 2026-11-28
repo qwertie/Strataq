@@ -5,6 +5,7 @@
 // angles, the softmaxes and the roundings follow the reference's F32 arithmetic.  A window's token is blockIdx.y.
 #include "ds4_launch.h"   // strata_ds4_launch
 #include "ds4_kernels.cuh"
+#include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "ds4_numerics.cuh"
 #include "ds4_q6k.cuh"
 #include "ds4_attn_split.cuh"
@@ -1672,7 +1673,7 @@ __global__ void __launch_bounds__(512) route_publish_kernel(const float* __restr
                                                             const float* __restrict__ bias, int n, int k, int k_model,
                                                             float route_scale, const unsigned long long* __restrict__ vram,
                                                             const float* __restrict__ x, int dim, int* idx, float* w,
-                                                            unsigned long long* plan_ptr, Req* req,
+                                                            unsigned long long* plan_ptr, strata::models::LaneSlot req,
                                                             const float* __restrict__ bias_vl, unsigned vl,
                                                             float prior) {
     __shared__ float sc[1024], bs[1024];
@@ -1724,9 +1725,10 @@ __global__ void __launch_bounds__(512) route_publish_kernel(const float* __restr
             w[(size_t) t * kPicks + r] = wv;
             plan_ptr[(size_t) t * kPicks + r] = vram[pick[r]];
             cpu |= vram[pick[r]] == 0ull;
-            if (req != nullptr) {
-                req->ids[t][r] = pick[r];
-                req->w[t][r] = wv;
+            if (req.seq != nullptr) {
+                req.ids[t * k + r] = pick[r];
+                req.w[t * k + r] = wv;
+                req.gpu[t * k + r] = vram[pick[r]] != 0ull;
             }
         }
         on_cpu = cpu;
@@ -1734,27 +1736,8 @@ __global__ void __launch_bounds__(512) route_publish_kernel(const float* __restr
     // the token's FFN input to the host only where the CPU lane reads it (a pick of its on the CPU lane): each row
     // 20 KB over PCIe, where most windows have none
     __syncthreads();
-    if (req != nullptr && on_cpu)
-        for (int i = threadIdx.x; i < dim; i += blockDim.x) req->x[t][i] = x[(size_t) t * dim + i];
-}
-
-__global__ void publish_kernel(Req* req, int T, unsigned seq, int na0, int na1) {
-    __threadfence_system();
-    req->na[0] = na0;
-    req->na[1] = na1;
-    req->T = T;
-    __threadfence_system();
-    *(volatile unsigned*) &req->seq = seq;
-}
-
-__global__ void wait_seq_kernel(const unsigned* seq_ptr, unsigned seq) {
-    if (threadIdx.x != 0) return;
-    while (*(volatile const unsigned*) seq_ptr != seq) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
-        __nanosleep(200);
-#endif
-    }
-    __threadfence_system();
+    if (req.seq != nullptr && on_cpu)
+        for (int i = threadIdx.x; i < dim; i += blockDim.x) req.x[(size_t) t * dim + i] = x[(size_t) t * dim + i];
 }
 
 __global__ void init_pre_kernel(float* pre, int T) {
@@ -2022,11 +2005,11 @@ attnsplit::AttnSplitScratch split_scratch(cudaStream_t s, int heads) {
 
 void route_publish(const float* logits, const float* bias, int n, int k, int k_model, int T, float route_scale,
                    const unsigned long long* vram, const float* x, int dim, int* idx, float* w,
-                   unsigned long long* plan_ptr, Req* req, unsigned seq, cudaStream_t s, const float* bias_vl,
-                   unsigned vl, int na0, int na1, float prior) {
+                   unsigned long long* plan_ptr, const strata::models::LaneSlot& slot, unsigned seq, int layer,
+                   cudaStream_t s, const float* bias_vl, unsigned vl, float prior) {
     strata_ds4_launch(route_publish_kernel, T, 512, 0, s, logits, bias, n, k, k_model, route_scale, vram, x, dim, idx, w,
-                      plan_ptr, req, vl != 0 ? bias_vl : nullptr, vl, prior);
-    if (req != nullptr) strata_ds4_launch(publish_kernel, 1, 1, 0, s, req, T, seq, na0, na1);
+                      plan_ptr, slot, vl != 0 ? bias_vl : nullptr, vl, prior);
+    if (slot.seq != nullptr) strata::models::lane_ring(slot, T, k, layer, 0, seq, s);
 }
 bool router_nonfinite_take(cudaStream_t s) {
     int v = 0;
@@ -2039,9 +2022,6 @@ bool router_nonfinite_take(cudaStream_t s) {
         if (cudaMemcpyToSymbol(g_router_bad, &zero, sizeof zero) != cudaSuccess) (void) cudaGetLastError();
     }
     return v != 0;
-}
-void wait_seq(const unsigned* seq_ptr, unsigned seq, cudaStream_t s) {
-    strata_ds4_launch(wait_seq_kernel, 1, 32, 0, s, seq_ptr, seq);
 }
 
 void init_pre(float* pre, int T, cudaStream_t s) {

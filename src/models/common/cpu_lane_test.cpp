@@ -1,0 +1,93 @@
+// src/models/common/cpu_lane_test.cpp - the CPU-expert lane end to end on the GPU (no model): a kernel publishes a
+// layer's routing, the lane answers it on the host with rows the test knows, and lane_wait_add adds them to the
+// output, over more requests than the mailbox has slots.
+#include "strata/models/common/cpu_lane.hpp"
+#include "strata/models/common/kernels/cpu_lane_kernels.hpp"
+
+#include <cuda_runtime.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr int kT = 3, kK = 4, kDim = 64, kExperts = 16, kRequests = 7;
+
+void check(cudaError_t e, const char* what) {
+    if (e != cudaSuccess) {
+        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+        std::exit(1);
+    }
+}
+
+/// Gets whether the GPU holds expert e in this test (the even ones).
+bool resident(int e) { return e % 2 == 0; }
+
+/// Gets the CPU's row of expert e for request `seq` at an input value x.
+float cpu_row(uint32_t seq, int e, float x) { return x * (float) (e + 1) + (float) seq; }
+}  // namespace
+
+int main() {
+    using namespace strata::models;
+    std::string err;
+    LaneMailbox box;
+    if (!box.init(3, kT, kK, kDim, true, err)) {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        return 1;
+    }
+    CpuExpertLane lane;
+    lane.add(&box);
+    lane.start([](const LaneRequest& r, LaneAnswer& a) {
+        for (int i = 0; i < r.tokens * r.k; ++i) {
+            if (r.gpu[i]) continue;
+            const int t = i / r.k;
+            for (int c = 0; c < r.dim; ++c)
+                r.rows[(size_t) i * r.dim + c] = cpu_row(r.seq, r.ids[i], r.x[t * r.dim + c]);
+            a.add(t, r.rows + (size_t) i * r.dim, r.w[i]);
+        }
+    });
+    std::vector<int32_t> res(kExperts), ids(kT * kK);
+    std::vector<float> x(kT * kDim), w(kT * kK), out(kT * kDim);
+    const std::vector<float> one(kT * kDim, 1.0f);
+    for (int e = 0; e < kExperts; ++e) res[e] = resident(e) ? e : -1;
+    int32_t *d_res, *d_ids;
+    float *d_x, *d_w, *d_out;
+    check(cudaMalloc(&d_res, sizeof(int32_t) * kExperts), "malloc");
+    check(cudaMalloc(&d_ids, sizeof(int32_t) * kT * kK), "malloc");
+    check(cudaMalloc(&d_x, sizeof(float) * kT * kDim), "malloc");
+    check(cudaMalloc(&d_w, sizeof(float) * kT * kK), "malloc");
+    check(cudaMalloc(&d_out, sizeof(float) * kT * kDim), "malloc");
+    check(cudaMemcpy(d_res, res.data(), sizeof(int32_t) * kExperts, cudaMemcpyHostToDevice), "copy");
+    cudaStream_t st;
+    check(cudaStreamCreate(&st), "stream");
+    int bad = 0;
+    for (uint32_t seq = 1; seq <= kRequests; ++seq) {
+        for (int i = 0; i < kT * kK; ++i) {
+            ids[i] = (int) (seq * 7 + i * 5) % kExperts;
+            w[i] = 0.1f * (float) (i + 1);
+        }
+        for (int i = 0; i < kT * kDim; ++i) x[i] = 0.01f * (float) i;
+        check(cudaMemcpy(d_ids, ids.data(), sizeof(int32_t) * kT * kK, cudaMemcpyHostToDevice), "copy");
+        check(cudaMemcpy(d_w, w.data(), sizeof(float) * kT * kK, cudaMemcpyHostToDevice), "copy");
+        check(cudaMemcpy(d_x, x.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
+        check(cudaMemcpy(d_out, one.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
+        const LaneSlot slot = box.device(seq);
+        lane_publish(slot, d_x, kDim, d_ids, d_w, d_res, kExperts, kT, kK, kDim, 5, 0, seq, st);
+        lane_wait_add(slot, seq, d_out, kDim, kT, kDim, st);
+        check(cudaStreamSynchronize(st), "sync");
+        check(cudaMemcpy(out.data(), d_out, sizeof(float) * kT * kDim, cudaMemcpyDeviceToHost), "copy");
+        for (int t = 0; t < kT; ++t)
+            for (int c = 0; c < kDim; ++c) {
+                double want = 1.0;
+                for (int j = 0; j < kK; ++j)
+                    if (!resident(ids[t * kK + j]))
+                        want += (double) w[t * kK + j] * cpu_row(seq, ids[t * kK + j], x[t * kDim + c]);
+                bad += std::fabs(out[t * kDim + c] - want) > 1e-4 * std::fabs(want);
+            }
+    }
+    lane.stop();
+    std::printf("cpu_lane_test: %s (%d wrong values in %d requests)\n", bad == 0 ? "ok" : "FAILED", bad, kRequests);
+    return bad == 0 ? 0 : 1;
+}

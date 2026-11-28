@@ -36,6 +36,8 @@
 #include "strata/base/platform/os.hpp"
 #include "strata/common/experts/expert_profile.hpp"
 #include "strata/core/expert_source.hpp"
+#include "strata/models/common/cpu_lane.hpp"
+#include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "ds4_pool.hpp"
 #include "ds4_vision.cuh"
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
@@ -866,13 +868,11 @@ struct Model::Impl {
     int cur_topk_n[kWin] = {}, cur_cand_n[kWin] = {};   // what the latest indexer / candidate source left, per query
                                                         // (plan_window's: the windows' plans are made in order)
     int n_logits = 0;                 // the last forward's logit rows
-    // the decode path (windows of one): the device publishes each layer's routing into reqs, the service thread
-    // answers in resps with the CPU lane's part, and the device waits for the answer only before the expert sum
-    Req* reqs = nullptr;
-    Resp* resps = nullptr;
+    // the decode path (windows of one): the device publishes each layer's routing to the CPU-expert service
+    // (serve_request answers it), and waits for the answer only where it adds the CPU's rows
+    strata::models::LaneMailbox lane_box;
+    strata::models::CpuExpertLane lane;
     unsigned seq_issued = 0;
-    std::atomic<int> layer_of[kRing];
-    std::thread service;
     std::atomic<bool> quit{false};
     bool sync_decode = std::getenv("DS4_SYNC") != nullptr;
     // a window of one through moe_gate_up / moe_down (DS4_MOE_TOKEN=0: win_experts, whose down rows run
@@ -1610,9 +1610,8 @@ struct Model::Impl {
             usage[(size_t) l.il * g.n_exp + e] += n;
     }
 
-    // the decode path's host side: each published routing in turn - its CPU lane experts (if any) into the answer's
-    // part, then the answer's seq.  Spins while requests come (a token's 40 layers), naps after 2 ms without one.
-    void serve_lane();
+    // the decode path's host side (the lane's ServeFn): a published routing's CPU-lane experts into the lane's rows
+    void serve_request(const strata::models::LaneRequest& r, strata::models::LaneAnswer& answer);
 
     // a GGUF's matrices (BF16 / MXFP4) to its own kernels, EXL3 ones to x3's
     static bool mv_any(const x3::MvJob* j, int n, cudaStream_t s) {

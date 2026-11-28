@@ -150,7 +150,6 @@ bool Model::Impl::draft_(int y, std::vector<int>& out, std::vector<float>& conf,
     for (int i = 0; i < g.n_mtp && dp.async; ++i) {
         const int il = g.nl + i;
         dp.seq[il] = ++seq_issued;
-        layer_of[dp.seq[il] % kRing].store(il, std::memory_order_release);
     }
     const size_t hs = (size_t) T * H * D, rs = (size_t) g.win * g.hd;
     if (dump_d != nullptr && h_dump == nullptr &&
@@ -302,7 +301,6 @@ bool Model::Impl::draft_conversations(std::vector<Model::DraftRequest>& requests
             plan.async = !sync_decode;
             if (plan.async) {
                 plan.seq[l.il] = ++seq_issued;
-                layer_of[seq_issued % kRing].store(l.il, std::memory_order_release);
             }
             if (!layer(l, 0, 0, T, plan, err))
                 return false;

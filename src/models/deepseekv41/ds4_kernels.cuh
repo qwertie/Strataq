@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 
+#include "strata/models/common/cpu_lane.hpp"
 #include "strata/models/deepseekv41/kv_rows.hpp"
 
 namespace strata::ds4 {
@@ -217,36 +218,16 @@ struct Combine {
 void combine(const float* ed, const float* cpu, const float* sh, const Combine& c, int T, int dim, float* out,
              cudaStream_t s);
 
-/// The mailboxes of a small window (decode, a draft's verification, the drafter's block): host-mapped memory, a ring of
-/// kRing.  The device publishes a layer's routing and its FFN inputs for the window's T tokens (seq written last, after
-/// a system fence); the host answers with the CPU lane's weighted part of each token that took a CPU-lane expert.
+/// The decode path's CPU-expert mailbox (strata/models/common/cpu_lane.hpp) has this many slots: more than the
+/// requests that can be in flight (a stage's layers, launched ahead of the stage before it).
 constexpr int kRing = 64;
-constexpr int kMaxDim = 8192;
-constexpr int kAhead1 = 16, kAhead = kAhead1 + kPicks;   // a token's guesses for the next layer, then the one after
-struct Req {
-    unsigned seq;
-    int T;
-    int na[2];   // lookahead: ahead[t][0 .. na[0]) the next layer's likely picks, ahead[t][kAhead1 ..) +na[1] the one after's
-    int ids[kWin][kPicks];
-    float w[kWin][kPicks];
-    int ahead[kWin][kAhead];
-    float x[kWin][kMaxDim];
-};
-struct Resp {
-    unsigned seq;
-    int pad[3];
-    int cpu[kWin];   // 1: part[t] is the CPU lane's weighted sum for token t
-    float part[kWin][kMaxDim];
-};
 /// route() (with its `prior` over `vram`) for the T tokens of a window, plus: plan_ptr[t][i] = vram[idx[t][i]] (0: not
-/// on the device), each token's x (dim floats) and picks into the request slot, then T and seq (req null: no request,
-/// the plan alone).
+/// on the device); with a lane slot (`slot.seq` non-null), each pick, its weight and whether the device computes it, and
+/// the x (dim floats) of each token that has a pick it does not, then the request `seq` of layer `layer` (lane_ring).
 void route_publish(const float* logits, const float* bias, int n, int k, int k_model, int T, float route_scale,
                    const unsigned long long* vram, const float* x, int dim, int* idx, float* w,
-                   unsigned long long* plan_ptr, Req* req, unsigned seq, cudaStream_t s, const float* bias_vl = nullptr,
-                   unsigned vl = 0, int na0 = 0, int na1 = 0, float prior = 0.0f);
-/// Waits (one thread, on the device) until *seq_ptr == seq.
-void wait_seq(const unsigned* seq_ptr, unsigned seq, cudaStream_t s);
+                   unsigned long long* plan_ptr, const strata::models::LaneSlot& slot, unsigned seq, int layer,
+                   cudaStream_t s, const float* bias_vl = nullptr, unsigned vl = 0, float prior = 0.0f);
 /// True once if the router (route / route_publish) had no pick to make on this device since the last call - every score it was
 /// given NaN (a non-finite gate input) - and clears it; it took a stand-in expert so nothing read out of bounds, but the layer's
 /// output is garbage.  Waits for the stream: call it where the host has the stream's results anyway, not per kernel.

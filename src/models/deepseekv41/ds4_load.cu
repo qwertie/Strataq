@@ -1381,29 +1381,15 @@ bool Model::Impl::finish_load(std::string& err) {
         }
     }
     {
-        void* m = nullptr;
-        if (strata::core::allocate_host(&m, sizeof(Req) * kRing, cudaHostAllocMapped | cudaHostAllocPortable,
-            {"other", "Device allocations", "DeepSeek working buffers"}) != cudaSuccess) {
-            err = "host-mapped memory for the decode path's requests";
-            return false;
-        }
-        host_allocs.push_back(m);
-        reqs = (Req*) m;
-        if (strata::core::allocate_host(&m, sizeof(Resp) * kRing, cudaHostAllocMapped | cudaHostAllocPortable,
-            {"other", "Device allocations", "DeepSeek working buffers"}) != cudaSuccess) {
-            err = "host-mapped memory for the decode path's answers";
-            return false;
-        }
-        host_allocs.push_back(m);
-        resps = (Resp*) m;
-        std::memset((void*) reqs, 0, sizeof(Req) * kRing);
-        std::memset((void*) resps, 0, sizeof(Resp) * kRing);
-        for (auto& x : layer_of) x.store(-1);
+        // the decode path's requests: windows up to async_max_t tokens (every window under par), k_exp experts a token
+        int k_max = 1;
+        for (const Layer& l : L) k_max = std::max(k_max, l.k_exp);
+        const int rows = par ? kWin : std::min(kWin, std::max(1, async_max_t));
+        if (!lane_box.init(kRing, rows, k_max, g.dim, false, err)) return false;
+        lane.add(&lane_box);
         const int core = !cores.empty() && !cores[0].empty() ? cores[0][0] : -1;
-        service = std::thread([this, core] {
-            if (core >= 0) pin_self(core);
-            serve_lane();
-        });
+        lane.start([this](const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) { serve_request(r, a); },
+                   core >= 0 ? std::vector<int>{core} : std::vector<int>{});
     }
     for (Dev& d : devs) {
         cudaSetDevice(d.id);

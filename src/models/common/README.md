@@ -11,6 +11,12 @@ Headers: `include/strata/models/common/`.
 for forwarding the paged engine's stage calls. Qwen3.8 and DeepSeek V4.1 use it; each family prepares, finishes and
 commits whole groups itself.
 
+`cpu_lane.hpp` is the CPU-expert service of both paged engines (D-5): the GPU plans its own experts from its
+residency table and publishes each layer's routing to a mailbox in mapped host memory (`LaneMailbox`); a thread of the
+service (`CpuExpertLane`) has the engine compute the CPU's share, adds its rows up, weighted, for each token and
+answers; the GPU adds each token's sum to its own (`kernels/cuda/cpu_lane.cu`). `cpu_lane_test.cpp` runs it end to end
+without a model.
+
 `kernels/` holds the kernels that Qwen3.6 and Qwen3.8 both use, from `src/kernels/` (**B1**): the GDN step with its
 output norm (`fused_gdn`), the MoE router (`native_router`) and the routed experts' combine (`native_moe`).
 

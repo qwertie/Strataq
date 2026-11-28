@@ -74,6 +74,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/models/qwen38/kernels/cuda/native_gdn.cu
                           src/models/qwen38/kernels/cuda/native_gr_postops.cu
                           src/models/common/kernels/cuda/native_router.cu
+                          src/models/common/kernels/cuda/cpu_lane.cu src/models/common/cpu_lane.cpp
                           src/models/qwen38/kernels/cuda/route_prior.cu
                           src/models/qwen38/kernels/cuda/native_gdn_preprocess.cu
                           src/models/qwen38/kernels/cuda/native_qsa.cu
@@ -1242,6 +1243,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(route_resident_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME route_resident_parity COMMAND route_resident_parity)
   set_tests_properties(route_resident_parity PROPERTIES TIMEOUT 120)
+
+  # the CPU-expert lane end to end (publish, host answer, wait and add) for every plan, sum and thread variant
+  add_executable(cpu_lane_test src/models/common/cpu_lane_test.cpp)
+  target_include_directories(cpu_lane_test PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(cpu_lane_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME cpu_lane_test COMMAND cpu_lane_test)
+  set_tests_properties(cpu_lane_test PROPERTIES TIMEOUT 60)
 
   add_executable(router_top10_parity src/common/kernels/router_top10_parity.cpp)
   target_include_directories(router_top10_parity PRIVATE ${_strata_gpu_include_directories})
