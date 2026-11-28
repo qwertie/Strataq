@@ -98,7 +98,10 @@ These replace practices that the old code has, and that new code must not copy:
   directly.** It uses `src/base/gpu/`, so that it can be built for every backend.
 - **No settings in file-wide global variables** (as `g_kv_int8` and the other `qsa_set_*` switches in
   `src/models/qwen38/layer.cpp`). Pass settings in a struct.
-- **One settings reader.** Engines do not each parse their own environment variables.
+- **One settings reader.** Engines do not each read or parse their own environment variables: they ask
+  `strata::settings()` (`include/strata/base/settings.hpp`), whose names are listed in
+  `data/settings-register.json`. Being introduced in step D-3
+  ([REFACTOR_PLAN.md](REFACTOR_PLAN.md#d-3-one-settings-reader)).
 - **Model-specific code does not go in a folder called `core` or `common`.**
 - **`main()` calls a library.** It is not the engine itself: `strata-q38`'s `main()` is one call to
   `strata::qwen38::run_paged_engine`, which parses the options with `parse_options` (`src/models/qwen38/`).
