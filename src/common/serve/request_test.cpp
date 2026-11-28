@@ -2,6 +2,7 @@
 #include "strata/common/serve/request.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -82,6 +83,17 @@ int main() {
     check(rows.take(5) == "LP nan\n", "lost logits");
     check(rows.take(6) == "LP -0.493812 1:-0.493812\n" && rows.take(6) == "LP nan\n",
           "the last pick at a position wins, and is taken once");
+    rows.start({1, {}}, 5, {3});
+    rows.note(5, 1, 4, copy);   // the model picked 1, the answer is forced to 3
+    rows.note(6, 1, 4, copy);   // past the forced tokens
+    const std::string forced = rows.take(5);
+    check(forced.rfind("LP -2.493812 1:-0.493812 h=", 0) == 0 && forced.size() == 44 && forced.back() == '\n',
+          "a forced token's line: its log probability, and the logits' hash");
+    check(rows.take(6) == "LP -0.493812 1:-0.493812\n", "past the forced tokens: the plain line");
+    float other[4] = {0.0f, 2.0f, 1.0f, 0.0f};
+    other[3] = std::nextafter(0.0f, 1.0f);   // one bit away, the same printed log probabilities
+    rows.note(5, 1, 4, [&](float* out) { return std::copy(other, other + 4, out), true; });
+    check(rows.take(5) != forced, "the hash tells logits one bit apart");
     std::printf("request_test: %d checks passed\n", checks);
     return 0;
 }

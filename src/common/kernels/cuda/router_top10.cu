@@ -496,12 +496,12 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
 }
 
 namespace {
-/// Adds one pass's picks of a layer to its totals while `on` is set (count_routing).
+/// Adds one pass's picks of a layer to its totals and its record while their switches are set (count_routing).
 __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int experts, int shared,
-                              RoutingCounts* totals, const int64_t* on) {
+                              RoutingCounts* totals, const routing_detail::Switches* on, uint32_t* record) {
     extern __shared__ unsigned seen[];   // a bit per expert
     __shared__ int distinct;
-    if (!*on)
+    if (!on->counting && !on->recording)
         return;
     for (int i = threadIdx.x; i < (experts + 31) / 32; i += blockDim.x)
         seen[i] = 0;
@@ -515,7 +515,10 @@ __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int
             atomicAdd(&distinct, 1);
     }
     __syncthreads();
-    if (threadIdx.x == 0) {
+    if (on->recording)
+        for (int i = threadIdx.x; i < (experts + 31) / 32; i += blockDim.x)
+            record[i] |= seen[i];
+    if (threadIdx.x == 0 && on->counting) {
         totals->routings += (int64_t) rows * (k + shared);
         totals->experts += distinct + shared;
     }
@@ -526,7 +529,8 @@ __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int
 void count_routing(const int32_t* ids, int rows, int k, int stride, int layer, void* stream) {
     using namespace routing_detail;
     if (device && layer >= 0 && layer < layers)
-        add_routing<<<1, 256, (experts + 31) / 32 * sizeof(unsigned), (cudaStream_t) stream>>>(
-            ids, rows, k, stride, experts, shared, device + layer, reinterpret_cast<const int64_t*>(device + layers));
+        add_routing<<<1, 256, get_words() * sizeof(unsigned), (cudaStream_t) stream>>>(
+            ids, rows, k, stride, experts, shared, device + layer, get_switches(device),
+            get_record(device) + layer * get_words());
 }
 }  // namespace strata::kernels

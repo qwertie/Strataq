@@ -227,6 +227,14 @@ private:
     /// where a hop beats the CPU (is_hop_wanted).  The experts it no longer holds leave now; the start-up fill brings
     /// in the others while it runs.
     void place_card_experts(bool lend);
+    /// Gives the GPUs' pools `experts` (sorted) and no others, and waits until they hold them (as many as fit);
+    /// frozen (pinned_) until `experts` null puts back place_card_experts' experts.  False (and `err`) when an expert
+    /// failed to load.
+    bool pin_experts(const std::vector<strata::core::ExpertKey>* experts, std::string& err);
+    /// Tells whether a GPU's pool holds `k` now.
+    bool is_on_gpus(strata::core::ExpertKey k) {
+        return find_holder((size_t) (k.layer * facts_.n_expert + k.expert), model_.get_residency()) != nullptr;
+    }
     /// Tells whether a card's pool may hold the experts of another card's layers, which `holder` then computes in one
     /// hop: always with --remote-experts on; with auto, when one hop over its link costs less than the CPU computing
     /// one expert (PagedModelFacts::cpu_expert_ms).
@@ -268,6 +276,9 @@ private:
     /// with SAVED or RESTORED, or SERR when it refused or failed with nothing changed.  The server's /slots/0 sends
     /// them; the "session" is the conversation most recently used, on the GPUs or paused.
     void run_session_command(const std::string& line);
+    /// Runs one `EXPERT_RECORD start|stop` or `EXPERT_PLACE default|gpu=<layer:expert,...>` line between requests,
+    /// for checks that compare answers by where the experts run (tools/model_parity.py; contracts/requests.md).
+    void run_expert_command(const std::string& line);
     /// Writes the conversation most recently used (one that does not decode) to the pause file `path`, so that a
     /// RESTORE of it, also by another run of the engine, continues that conversation.  When there is none or the file
     /// could not be written, `path` is as it was.
@@ -344,8 +355,9 @@ private:
     /// `ids` or pictures `images` leave before their end comes back at the latest point it can go back to
     /// (get_resume_tokens), and stays paused whole as well, as strata-dsv41's slots keep it.  Gets how many of `ids` it
     /// holds.
+    /// Without `reuse`, the conversation in place `target` starts over (a forced request reads its whole prompt).
     int64_t take_conversation(size_t target, const std::vector<int64_t>& ids, const ImageKeys& images,
-                              int64_t priority);
+                              int64_t priority, bool reuse = true);
     /// Lends the model's prompt path its buffers for reading `tokens` prompt tokens: from the top of each card's pool
     /// and of the RAM's (PagePool::lend), for the largest chunk up to the model's ceiling that they can lend now.  The
     /// prompt's conversation holds its pages already (make_room), so the lend leaves no free pages for it.  True when
@@ -551,6 +563,8 @@ private:
     /// the model's usage counts when adapt_experts last decayed them, or serve() seeded them: a count above its entry
     /// is a use since then
     std::vector<float> seen_;
+    /// The GPUs' pools hold the experts EXPERT_PLACE gave them, and the adaptive tier moves none
+    bool pinned_ = false;
     int64_t swapped_ = 0;              ///< the experts adapt_experts moved into the GPU's pool, since the last report
     double adapt_ms_ = 0;              ///< the time those took
     int64_t copied_back_ = 0;          ///< the experts the GPU's pool evicted that were copied to RAM, since then
@@ -828,6 +842,10 @@ int PagedEngine::serve() {
             run_session_command(line);
             continue;
         }
+        if (line.rfind("EXPERT_RECORD ", 0) == 0 || line.rfind("EXPERT_PLACE ", 0) == 0) {
+            run_expert_command(line);
+            continue;
+        }
         print_response("ERR %s does not take %s\n", facts_.name.c_str(), line.substr(0, line.find(' ')).c_str());
     }
     command_loop_ = nullptr;
@@ -853,6 +871,63 @@ void PagedEngine::run_session_command(const std::string& line) {
     } catch (const std::filesystem::filesystem_error& e) {
         refuse_session(save ? "save" : "restore", path, strata::core::SessionError::io, e.what());
     }
+}
+
+void PagedEngine::run_expert_command(const std::string& line) {
+    using strata::core::ExpertKey;
+    const size_t space = line.find(' ');
+    const std::string command = line.substr(0, space), arg = space == std::string::npos ? "" : line.substr(space + 1);
+    if (command == "EXPERT_RECORD" && (arg == "start" || arg == "stop")) {
+        strata::kernels::record_routed_experts(arg == "start");
+        if (arg == "start") {
+            print_response("RECORDING\n");
+            return;
+        }
+        std::string on[2];   // the routed experts the GPUs hold, and the others
+        for (int32_t l = 0; l < (int32_t) facts_.n_layers; ++l)
+            for (int32_t e = 0; e < (int32_t) facts_.n_expert; ++e)
+                if (strata::kernels::was_routed(l, e)) {
+                    std::string& to = on[is_on_gpus({l, e}) ? 0 : 1];
+                    to += (to.empty() ? "" : ",") + std::to_string(l) + ":" + std::to_string(e);
+                }
+        print_response("RECORDED gpu=%s cpu=%s\n", on[0].c_str(), on[1].c_str());
+        return;
+    }
+    const bool listed = arg.rfind("gpu=", 0) == 0;
+    std::vector<ExpertKey> experts;   // the list's, sorted
+    const auto read_list = [&] {
+        for (size_t at = 4; at < arg.size();) {
+            int32_t l = -1, e = -1;
+            int used = 0;   // layer:* is every expert of the layer
+            const bool all = std::sscanf(arg.c_str() + at, "%d:*%n", &l, &used) == 1 && used > 0;
+            if ((!all && (std::sscanf(arg.c_str() + at, "%d:%d%n", &l, &e, &used) != 2 || e < 0 ||
+                          e >= facts_.n_expert)) || l < 0 || l >= facts_.n_layers)
+                return false;
+            for (int32_t x = all ? 0 : e; x <= (all ? (int32_t) facts_.n_expert - 1 : e); ++x)
+                experts.push_back({l, x});
+            at += (size_t) used;
+            if (at < arg.size() && (arg[at++] != ',' || at == arg.size()))
+                return false;
+        }
+        std::sort(experts.begin(), experts.end());
+        experts.erase(std::unique(experts.begin(), experts.end(), [](ExpertKey a, ExpertKey b) {
+            return a.layer == b.layer && a.expert == b.expert;
+        }), experts.end());
+        return true;
+    };
+    if (command != "EXPERT_PLACE" || (listed ? !read_list() : arg != "default")) {
+        print_response("ERR expected EXPERT_RECORD start|stop, or EXPERT_PLACE default|gpu=<layer:expert|layer:*,...> "
+                       "with layers below %lld and experts below %lld\n", (long long) facts_.n_layers,
+                       (long long) facts_.n_expert);
+        return;
+    }
+    if (std::string err; !pin_experts(listed ? &experts : nullptr, err)) {
+        print_error_or_exit("placing experts: " + err);
+        return;
+    }
+    print_response("PLACED %zu %zu\n", (size_t) std::count_if(experts.begin(), experts.end(), [&](ExpertKey k) {
+        return is_on_gpus(k);
+    }), experts.size());
 }
 
 void PagedEngine::save_session(const std::string& path) {
@@ -1127,10 +1202,16 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
     int64_t priority = 0;
     strata::serve::LogprobRequest logprobs;
     strata::serve::RestorePointRequest restore;
+    std::vector<int64_t> forced;
     for (const auto& [key, value] : req.keys)
         if (key == "priority")
             priority = std::atoll(value.c_str());
-        else if (!strata::serve::read_logprob_key(key, value, logprobs) &&
+        else if (key == "force") {
+            if (!parse_i64_list(value.c_str(), forced, err)) {
+                print_response("ERR malformed force= list: %s\n", err.c_str());
+                return true;
+            }
+        } else if (!strata::serve::read_logprob_key(key, value, logprobs) &&
                  !strata::serve::read_restore_point_key(key, value, restore))
             (void) strata::serve::read_sampling_key(key, value, smp);   // the other engines' keys are not this one's
     const int64_t n = (int64_t) ids.size();
@@ -1179,7 +1260,7 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
     input_.clear_stop();   // a STOP between requests is stale
     const Clock::time_point t0 = Clock::now();
     const auto policy = find_draft_policy(ids, images);
-    const int64_t resume = take_conversation(target, ids, images, priority);
+    const int64_t resume = take_conversation(target, ids, images, priority, forced.empty());
     Held& h = get_held(target);
     h.request_id = req.request_id;
     const int session = h.session;
@@ -1191,6 +1272,8 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
         const float floor = std::strtof(value.c_str(), nullptr);
         if (key == "spec")
             h.dec.draft_enabled = std::atoi(value.c_str()) != 0;
+        else if (key == "force_rows")
+            h.dec.forced_rows = std::max(std::atoi(value.c_str()), 1);
         else if (key == "dspark_conf" || key == "spec_min_p")
             h.dec.draft_limits.confidence = floor >= 0 ? floor : draft_limits_.confidence;
         else if (key == "dspark_cum" || key == "spec_cum")
@@ -1209,7 +1292,8 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
     h.images = std::move(images);
     model_.attach_images(h.parts);
     model_.start_request(session, {smp, req.keys, restore.get_shared()});
-    model_.logprobs[(size_t) session].start(std::move(logprobs), n - 1);
+    h.dec.forced.assign(forced.begin(), forced.end());
+    model_.logprobs[(size_t) session].start(std::move(logprobs), n - 1, h.dec.forced);
     const char* finish = "length";
     int64_t read_to = resume;   // the prompt tokens the session holds
     if (!make_room(h, n - 1, err, priority)) {   // refused: the engine stays up
@@ -1678,10 +1762,10 @@ void PagedEngine::end_preempted(size_t position) {
 }
 
 int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>& ids, const ImageKeys& images,
-                                       int64_t priority) {
+                                       int64_t priority, bool reuse) {
     const auto get_start = [&](const std::vector<int32_t>& live, const std::vector<int64_t>& points,
                                const ImageKeys& held_images) {
-        return (int64_t) strata::core::get_resume_tokens(live, points, ids,
+        return !reuse ? 0 : (int64_t) strata::core::get_resume_tokens(live, points, ids,
                                                          strata::core::get_image_match_end(held_images, images));
     };
     size_t best = target;
@@ -2205,7 +2289,7 @@ std::vector<Paused>::iterator PagedEngine::find_lowest(bool in_ram) {
 
 bool PagedEngine::adapt_experts() {
     std::vector<float>& usage = model_.get_usage();
-    if (usage.empty())
+    if (usage.empty() || pinned_)
         return true;
     std::vector<int32_t>& residency = model_.get_residency();
     const int64_t n_expert = facts_.n_expert;
@@ -3112,6 +3196,36 @@ void PagedEngine::place_card_experts(bool lend) {
     }
     if (!lenders.empty())
         say("experts of other cards' layers, computed where they are in one hop: %s\n", lenders.c_str());
+}
+
+bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* experts, std::string& err) {
+    using strata::core::ExpertKey;
+    pinned_ = experts != nullptr;
+    if (!pinned_) {
+        place_card_experts(true);
+    } else {
+        for (PagedCard& card : cards_) {
+            std::vector<ExpertKey> ranking;
+            std::copy_if(experts->begin(), experts->end(), std::back_inserter(ranking),
+                         [&](const ExpertKey& k) { return k.layer >= card.lb && k.layer < card.le; });
+            const strata::core::OnDevice on(card.dev);
+            card.experts.set_ranking(ranking, (int64_t) ranking.size());
+        }
+    }
+    residency_changed_ = true;
+    filling_since_ = Clock::now();
+    for (uint64_t wait_ms = 0; filling_since_;) {   // until no pool can take more of them
+        const int loaded = fill_round(wait_ms);
+        if (loaded < 0) {
+            err = "an expert failed to load (see stderr)";
+            return false;
+        }
+        if (loaded == 0 && wait_ms == 0)
+            break;
+        if (loaded == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+    }
+    return publish_residency(err);
 }
 
 bool PagedEngine::is_hop_wanted(const PagedCard& holder) const {

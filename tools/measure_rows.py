@@ -14,6 +14,8 @@ tokenizer); its arguments are used as they are (they need --mtp, the drafter), w
 most conversations, 8 rows and no suffix drafting added, and `--vision` left out.  The arguments after `--` go last
 (they win).
 `--report A.json B.json ...` prints the medians of earlier runs as Markdown tables instead.
+`--parity` first runs tools/model_parity.py's check (whole-model answers by where the experts run, against the pack's
+newest snapshot in tests/model_parity) in the warm-up, writes it to <out>-parity.json.gz and prints its summary.
 
 A conversation alone decodes each prompt (one RUN, its rate from the engine's DONE line); several are sent at once
 (a RUN each), their rate counted from when all of them decode to the first that ends.  The guesses kept
@@ -70,6 +72,7 @@ def main() -> None:
     ap.add_argument("--only", help="configurations to run, comma-separated (default: all)")
     ap.add_argument("--out", help="the results' path without .json; the engine's output goes beside it")
     ap.add_argument("--report", nargs="+", metavar="JSON", help="print the medians of these results and exit")
+    ap.add_argument("--parity", action="store_true", help="check the answers by where the experts run first")
     ap.add_argument("engine_args", nargs=argparse.REMAINDER, help="-- then engine arguments that go last")
     a = ap.parse_args()
     if a.report:
@@ -99,6 +102,10 @@ def measure(a, configs: dict, extra: list[str]) -> None:
     out = {"case": a.case, "args": args, "keys": a.keys, "tokens": a.tokens,
            "memory_at_start": e.ask_memory(), "rounds": []}
     print("warm-up", flush=True)
+    if a.parity:
+        import model_parity   # (it imports this module)
+        out["parity_passed"] = model_parity.check_warm_engine(e, a.exe or cfg["exe"], args, cfg, a.out + "-parity")
+        wait_for_experts(e.ask_memory)
     for name in configs:
         run_config(e, prompts, configs[name], 24)
     names = list(configs)

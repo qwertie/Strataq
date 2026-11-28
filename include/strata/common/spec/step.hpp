@@ -173,6 +173,13 @@ struct Decoding {
     bool draft_cooling = false; ///< The model skips one eligible step after an empty confidence cut.
     std::unique_ptr<WindowPlanner> planner; ///< Keeps learned costs across requests; its token index is rebuilt.
     int64_t suffix_offered = 0, suffix_kept = 0; ///< Lookup guesses verified and accepted in this request.
+    /// The tokens its answer is made of whatever the model picks (teacher forcing; the request's force=): the i-th
+    /// token it emits and feeds is forced[i] while there is one.  The drafter guesses nothing meanwhile.
+    std::vector<int32_t> forced;
+    /// Caps the forced tokens per step (force_rows=); the shared row budget can shorten the window.  As with guesses,
+    /// a window keeps its rows up to the first whose pick is not the next row's token, so the step after feeds the
+    /// rest again.
+    int forced_rows = 1;
 
     std::vector<int32_t> emitted;   ///< the last step's tokens for the client, in order
     std::vector<int32_t> fed;       ///< the tokens the last step added to its state
@@ -212,6 +219,8 @@ private:
     int accept(Decoding& d, const StepRow* rows, const int32_t* picks, int n) const;
     /// Asks the drafter for no guesses for `d`, which ends at this step, so that it reads what d's last step kept.
     void end_drafting(const Decoding& d) const;
+    /// Tells whether `d`'s next token is a forced one (Decoding::forced).
+    static bool is_forced(const Decoding& d);
     /// Tells whether `token` is one of the end tokens.
     bool is_end(int32_t token) const;
 

@@ -165,7 +165,7 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             p.token = d.next;
             p.pos = d.pos;
             const int want = get_want(i);
-            p.limit = want > 0 && d.draft_cooling ? 0 : settings.model_lookahead < 0 ? want :
+            p.limit = is_forced(d) || (want > 0 && d.draft_cooling) ? 0 : settings.model_lookahead < 0 ? want :
                 std::min(want, settings.model_lookahead);
             p.tokens.resize((size_t) std::max(settings.rows, 1));
             p.confidence.resize((size_t) DraftPolicy::kMaxT);
@@ -184,8 +184,19 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             d.draft_cooling = false;
         const int model_want = cooling ? 0 : settings.model_lookahead < 0 ? want :
             std::min(want, settings.model_lookahead);
+        const bool forced = is_forced(d);
         int n = 0;
-        if (model_.propose_batch) {
+        if (forced) {
+            StepSettings forced_settings = settings;
+            forced_settings.lookahead = d.forced_rows - 1;
+            const int room = share_guess_rows(forced_settings, (int) going.size(), ties, turn)[i];
+            n = (int) std::min<int64_t>({room,
+                                         (int64_t) d.forced.size() - d.produced - 1, d.max_new - d.produced - 1});
+            n = std::max(n, 0);
+            std::copy_n(d.forced.begin() + d.produced, n, guesses.begin());
+            if (model_.propose && !model_.propose_batch)
+                (void) model_.propose(d.session, d.next, d.pos, 0, guesses.data(), &context);
+        } else if (model_.propose_batch) {
             auto& p = proposals[i];
             n = p.count;
             std::copy_n(p.tokens.begin(), n, guesses.begin());
@@ -194,12 +205,14 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             context.probs = probs.data();
         } else if (model_.propose)
             n = model_.propose(d.session, d.next, d.pos, model_want, guesses.data(), &context);
-        const int offered = n;
-        n = count_confident_drafts(probs.data(), n, d.draft_limits.confidence, d.draft_limits.cumulative);
-        if (offered > 0 && n == 0 && d.draft_limits.cool_after_rejection)
-            d.draft_cooling = true;
+        if (!forced) {
+            const int offered = n;
+            n = count_confident_drafts(probs.data(), n, d.draft_limits.confidence, d.draft_limits.cumulative);
+            if (offered > 0 && n == 0 && d.draft_limits.cool_after_rejection)
+                d.draft_cooling = true;
+        }
         Window window{n + 1};
-        if (d.planner) {
+        if (d.planner && !forced) {
             auto& planner = *d.planner;
             if (planner.cost_aware && !context.cost_planned)
                 for (int j = 0; j < n; ++j)
@@ -286,19 +299,21 @@ int Step::accept(Decoding& d, const StepRow* rows, const int32_t* picks, int n) 
         d.finish = "nonfinite";
         return 1;
     }
+    // A model need not pick after a rejected guess, including in a forced window.
     int e = 0;
     while (e < k && d.finish == nullptr) {
-        d.emitted.push_back(picks[e]);
+        const int32_t token = is_forced(d) ? d.forced[(size_t) d.produced] : picks[e];
+        d.emitted.push_back(token);
         d.fed.push_back(rows[e].token);
         ++d.produced;
-        if (is_end(picks[e]))
+        if (is_end(token))
             d.finish = "stop";
         else if (d.produced >= d.max_new)
             d.finish = "length";
         ++e;
     }
     d.pos += e;
-    d.next = picks[e - 1];
+    d.next = d.emitted.back();
     d.guessed += n - 1;
     d.guessed_right += e - 1;
     return e;
@@ -308,6 +323,8 @@ void Step::end_drafting(const Decoding& d) const {
     if (model_.propose)
         (void) model_.propose(d.session, d.next, d.pos, 0, nullptr, nullptr);
 }
+
+bool Step::is_forced(const Decoding& d) { return d.produced < (int64_t) d.forced.size(); }
 
 bool Step::is_end(int32_t token) const { return std::find(end_.begin(), end_.end(), (int64_t) token) != end_.end(); }
 

@@ -31,6 +31,26 @@ A request with `logprobs=K` (and optionally `allowed=<id,id,...>`) gets an `LP` 
 the token's log probability, then the K most likely tokens' (or the allowed ids'), from the logits before
 penalties and temperature.
 
+For checks that compare a model's answers between builds or settings (`tools/model_parity.py`), the paged engine
+also takes `force=<id,id,...>`: the answer is made of those tokens whatever the model picks (teacher forcing). Each
+`LP` line then gives the forced token's log probability and ends with ` h=` and a hash of the row's logits, which
+checks bitwise equality (subject to hash collisions). The request reads its whole prompt (it does not continue a cached
+conversation) and the drafter guesses nothing; `force_rows=N` feeds the forced tokens N at a time. Two commands
+place the experts between requests:
+
+```text
+ASK c1 EXPERT_RECORD start                -> C c1 RECORDING
+ASK c2 EXPERT_RECORD stop                 -> C c2 RECORDED gpu=<layer:expert,...> cpu=<layer:expert,...>
+ASK c3 EXPERT_PLACE gpu=0:5,0:17,3:2      -> C c3 PLACED <listed experts on the GPUs> <listed experts>
+ASK c4 EXPERT_PLACE default               -> C c4 PLACED 0 0
+```
+
+`RECORDED` lists the experts routed since the record started (by the decode steps, and by prompt reads that route
+the same way), split by whether a GPU holds them now. `EXPERT_PLACE gpu=` puts the listed experts (`layer:*`: all of
+the layer's) on the GPUs (as
+many as fit) and no others (none for an empty list), and keeps them there: the adaptive tier moves none until
+`EXPERT_PLACE default` puts back the usual experts. The reply comes once the GPUs hold them.
+
 `STARTED` means the engine has admitted the request. Queue deadlines remain
 active until then. `DONE` supplies the engine's existing statistics, including
 its optional model-specific tail. A `preempted` completion preserves output:
