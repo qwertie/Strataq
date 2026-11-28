@@ -104,12 +104,12 @@ def run(a) -> bool:
     exe = a.exe or cfg["exe"]
     out = os.path.abspath(a.out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    args = [x for x in cfg["args"] if x != "--vision"] + ["--save-on-shutdown", "off", "--pause-dir", out + "-pause"]
-    args += [x for x in a.engine_args if x != "--"]
-    pack = get_arg(args, "--pack")
+    shown = [x for x in cfg["args"] if x != "--vision"] + ["--save-on-shutdown", "off"]
+    shown += [x for x in a.engine_args if x != "--"]
+    pack = get_arg(shown, "--pack")
     private = copy_small_pack(os.path.join(cfg.get("cwd") or ".", pack) if pack else None, out + "-pack")
-    if private:
-        args[args.index(pack)] = private
+    # the run's own folders stay out of the result (`shown`), which a snapshot keeps in the repository
+    args = [private if private and x == pack else x for x in shown] + ["--pause-dir", out + "-pause"]
     pack_key = get_pack_key(exe, pack)
     snapshot = None if a.no_snapshot else load(a.snapshot) if a.snapshot else find_snapshot(pack_key)
     env = dict(os.environ, **cfg.get("env", {}))
@@ -127,7 +127,7 @@ def run(a) -> bool:
         shutil.rmtree(out + "-pause", ignore_errors=True)
         if private:
             shutil.rmtree(private, ignore_errors=True)
-    add_meta(result, pack_key, exe, args, cfg)
+    add_meta(result, pack_key, exe, shown, cfg)
     save(result, out + ".json.gz")
     if a.save:
         name = f"{result['meta']['date'][:10]}-{result['meta']['commit'][:9]}.json.gz"
