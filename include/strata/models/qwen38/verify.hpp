@@ -339,7 +339,8 @@ public:
     bool batch_commit_rows(const int* rows, int S, int hbase, const int* keep, const int32_t* tokens,
                            const int64_t* pos, std::string& err);
     /// Counts the layers of this stage's window the CPU-expert lane answered, with no CUDA call: 1 once every layer is
-    /// answered (or the window raises no host doorbells), 0 while one is still to ring.  batch_poll calls it, unless set_external_serve(true) moved it to a thread of its own
+    /// answered (or the window raises no host doorbells), 0 while one is still to ring. batch_poll calls it, unless
+    /// set_external_serve(true) moved it to a thread of its own
     /// (STRATA_PIPED_CONCURRENT: a CUDA call can wait for the driver's lock while another thread holds it waiting for
     /// the GPU, whose window waits for its doorbell, #31); batch_poll then makes no CUDA call before every layer is
     /// answered.
@@ -400,11 +401,9 @@ public:
     // queues the commit.  Nothing chains to `next_`: the caller drives every stage.
     /// The compute stream to use instead of a private one (the two verifiers of one stage share it).  Before `init`.
     void set_stream(cudaStream_t s) { ext_stream_ = s; }
-    /// Every layer copies the token rows to the host (doorbell_publish), not only the layers with a routed expert
-    /// outside the VRAM tier by the device's residency table: with windows in flight the adaptive tier marks an
-    /// expert evicted on the host (the pool then computes it on the CPU) before the device table follows.  Also turns
-    /// the device-planned layers (E-6) off, which read the device table this mode lets lag.  Before the first window
-    /// (its graphs are captured there).
+    /// Copies every token's input to the lane under the pool's plan, even if the device table still marks its experts
+    /// resident. The adaptive tier can evict an expert on the host before the device table follows; callers must use
+    /// set_gpu_plan(false) in that case. Before the first window (its graphs are captured there).
     void set_always_publish(bool on) { always_publish_ = on; }
     /// 0.1.43: the adaptive tier's overlap gate (see AdaptGate).  The pointer must outlive the verifier's windows.
     bool set_adapt_gate(AdaptGate* g) {
@@ -848,7 +847,8 @@ private:
     int lane_id_ = -1;                    ///< lane_box_'s index in lane_
     PoolMultiFn pool_ = nullptr;          ///< set_pool
     void* pool_user_ = nullptr;
-    std::atomic<bool> serve_failed_{false};   ///< serve_request could not answer (adapt_gate_wait); the window fails
+    /// Latches a lane failure so later requests cannot overwrite serve_err_ while a serve loop reads it.
+    std::atomic<bool> serve_failed_{false};
     std::string serve_err_;               ///< why, when serve_failed_
     bool gpu_plan_ = true;                ///< set_gpu_plan
 

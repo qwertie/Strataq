@@ -573,6 +573,8 @@ const int64_t g_test_drop = [] {
 }  // namespace
 
 void Verifier::serve_request(const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer) {
+    if (serve_failed_.load(std::memory_order_acquire))
+        return;
     const OnDevice on_device(device_);   // (the lane's thread: the pool's copies and plan go to this verifier's GPU)
     const Clock::time_point b = Clock::now();
     const int grp = req.tag & 0xff, tb = req.tag >> 8;
@@ -624,9 +626,8 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
     released_.store(true);
     if (lane_box_.ready()) lane_box_.release();
     trace_ev("RELEASE", -1, -1, timeout_ms);
-    // the words the spin kernels read (wait_flag_ge, wait_flag_ge_or) are mapped host memory, so a store here
-    // reaches them with no API call; UINT32_MAX is past every ring.  (E-6's skip words are device memory, but
-    // wait_flag_ge_or also returns on its flag.)  A host function raising flag B later only raises.
+    // The spin kernels read mapped host memory, so a store here reaches them with no API call.
+    // UINT32_MAX is past every ring. A host function raising flag B later only raises.
     for (uint32_t* p : {h_flag_, h_flagA_, h_flagB_, hflag_in_h_})   // + an overlapped split's hand-off wait
         if (p != nullptr) *(volatile uint32_t*) p = UINT32_MAX;
     std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -2420,11 +2421,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (fuse_wait_on() && !prof_on_ && m_bal_ == nullptr) {   // 143-amdk: one launch for the wait and the copy
                     wait_copy_i32_from_mapped(m_flagA_, ring, pl, m_plan_ + (size_t) grp * (size_t) plan_i32_, plan_i32_, cs);
                 } else {
-                if (m_bal_ != nullptr)   // set_pcie_balance: the GPU's share starts as the plan arrives
-                    wait_flag_ge_stamped(m_flagA_, ring, nullptr, m_bal_ + ((l - lb_) * 2 + grp) * 4, cs);
-                else
-                    wait_flag_ge(m_flagA_, ring, cs);              // the pool published this group's GPU plan
-                copy_i32_from_mapped(pl, m_plan_ + (size_t) grp * (size_t) plan_i32_, plan_i32_, cs);
+                    if (m_bal_ != nullptr)   // set_pcie_balance: the GPU's share starts as the plan arrives
+                        wait_flag_ge_stamped(m_flagA_, ring, nullptr, m_bal_ + ((l - lb_) * 2 + grp) * 4, cs);
+                    else
+                        wait_flag_ge(m_flagA_, ring, cs);              // the pool published this group's GPU plan
+                    copy_i32_from_mapped(pl, m_plan_ + (size_t) grp * (size_t) plan_i32_, plan_i32_, cs);
                 }
             }
             stamp(l, 19, grp);
@@ -3440,7 +3441,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         if (probe_this && k == 0)
             std::fprintf(stderr, "strata tdr-probe: window %d T=%d: the first layer (%lld) answered %.2f ms after the launch began\n", probe_idx, T,
                          (long long) l, ms_since(probe_t0));
-        if (serve_failed_.exchange(false)) {
+        if (serve_failed_.load(std::memory_order_acquire)) {
             err = serve_err_;
             return false;
         }
@@ -4608,7 +4609,7 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
             }
         }
         const Clock::time_point b = Clock::now();
-        if (serve_failed_.exchange(false)) {
+        if (serve_failed_.load(std::memory_order_acquire)) {
             err = serve_err_;
             return false;
         }
@@ -5003,6 +5004,11 @@ int Verifier::batch_serve() {
 
 int Verifier::batch_poll(std::string& err) {
     if (!b_running_) return 1;
+    if (serve_failed_.load(std::memory_order_acquire)) {
+        err = serve_err_;
+        b_running_ = false;
+        return -1;
+    }
     // set_external_serve: another thread serves the doorbells (batch_serve) and this one only checks for a window that
     // will not finish, as below: its graph ended (or failed) with a layer still to ring, or no layer rang for 20 s.
     // The stream query can wait for the driver's lock while a read's call holds it; the doorbells go on meanwhile.
@@ -5035,11 +5041,6 @@ int Verifier::batch_poll(std::string& err) {
     const int S = last_t_;
     // the layers that have rung so far (batch_serve); with one still to ring: did the graph finish without it, or
     // has it waited too long?
-    if (serve_failed_.exchange(false)) {
-        err = serve_err_;
-        b_running_ = false;
-        return -1;
-    }
     if (!batch_serve()) {
         const auto now = Clock::now();
         if (now - last_ring() > std::chrono::milliseconds(2)) {
@@ -5283,6 +5284,10 @@ bool Verifier::pl_launch(int T, const int32_t* tokens, int64_t pos0, std::string
 
 int Verifier::service(std::string& err) {
     if (!fl_active_) return 1;
+    if (serve_failed_.load(std::memory_order_acquire)) {
+        err = serve_err_;
+        return -1;
+    }
     if (fl_k_ >= fl_total_) return 1;
     // Nothing rang yet and neither the WDDM flush nor the timeout below is due: return before any CUDA call.  The
     // pipelined loop asks both stages' windows this millions of times a second while they wait on their doorbells,
@@ -5340,7 +5345,7 @@ int Verifier::service(std::string& err) {
             return 0;
         }
         ms_wait += now_ms() - fl_since_ms_;
-        if (serve_failed_.exchange(false)) {
+        if (serve_failed_.load(std::memory_order_acquire)) {
             err = serve_err_;
             return -1;
         }

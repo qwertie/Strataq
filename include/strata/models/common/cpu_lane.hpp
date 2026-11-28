@@ -54,9 +54,10 @@ public:
     /// Clears every slot's numbers (the requests' numbers start again, as Qwen3.8's do at each window).  Only while
     /// no request is in flight.
     void reset();
-    /// Raises every slot's answer number past any request, so that no GPU wait on this mailbox spins on (the engine
-    /// gives up a window).
+    /// Raises every slot's answer number past any request to unblock the GPU when the engine gives up a window, and
+    /// keeps it there (an answer the service finishes afterwards raises it again) until reset().
     void release();
+    bool released() const { return released_.load(std::memory_order_acquire); }
     int dim() const { return dim_; }
 
 private:
@@ -65,6 +66,7 @@ private:
     uint8_t* dev_ = nullptr;
     int slots_ = 0, dim_ = 0;
     size_t slot_bytes_ = 0;
+    std::atomic<bool> released_{false};   ///< release() was called since the last reset()
     size_t off_[7] = {};   ///< offsets of the arrays in a slot after the cache lines of its two numbers
 };
 

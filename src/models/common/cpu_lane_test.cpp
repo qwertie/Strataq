@@ -1,6 +1,6 @@
 // src/models/common/cpu_lane_test.cpp - the CPU-expert lane end to end on the GPU (no model): a kernel publishes a
 // layer's routing, the lane answers it on the host with rows the test knows, and lane_wait_add adds them to the
-// output, over more requests than the mailbox has slots.
+// output, over more requests than the mailbox has slots and repeated windows with the same request numbers.
 #include "strata/models/common/cpu_lane.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 
@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace {
-constexpr int kT = 3, kK = 4, kDim = 64, kExperts = 16, kRequests = 7;
+constexpr int kT = 3, kK = 4, kDim = 64, kExperts = 16, kRequests = 7, kWindows = 2;
 
 void check(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
@@ -38,7 +38,7 @@ int main() {
         return 1;
     }
     CpuExpertLane lane;
-    lane.add(&box);
+    const int box_id = lane.add(&box);
     lane.start([](const LaneRequest& r, LaneAnswer& a) {
         for (int i = 0; i < r.tokens * r.k; ++i) {
             if (r.gpu[i]) continue;
@@ -63,12 +63,16 @@ int main() {
     cudaStream_t st;
     check(cudaStreamCreate(&st), "stream");
     int bad = 0;
-    for (uint32_t seq = 1; seq <= kRequests; ++seq) {
+    for (int request = 0; request < kWindows * kRequests; ++request) {
+        const uint32_t seq = (uint32_t) (request % kRequests + 1);
+        if (seq == 1)
+            lane.restart(box_id);
         for (int i = 0; i < kT * kK; ++i) {
-            ids[i] = (int) (seq * 7 + i * 5) % kExperts;
+            ids[i] = (int) (seq * 7 + i * 5 + request) % kExperts;
             w[i] = 0.1f * (float) (i + 1);
         }
-        for (int i = 0; i < kT * kDim; ++i) x[i] = 0.01f * (float) i;
+        for (int i = 0; i < kT * kDim; ++i)
+            x[i] = 0.01f * (float) (i + request);
         check(cudaMemcpy(d_ids, ids.data(), sizeof(int32_t) * kT * kK, cudaMemcpyHostToDevice), "copy");
         check(cudaMemcpy(d_w, w.data(), sizeof(float) * kT * kK, cudaMemcpyHostToDevice), "copy");
         check(cudaMemcpy(d_x, x.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
@@ -88,6 +92,7 @@ int main() {
             }
     }
     lane.stop();
-    std::printf("cpu_lane_test: %s (%d wrong values in %d requests)\n", bad == 0 ? "ok" : "FAILED", bad, kRequests);
+    std::printf("cpu_lane_test: %s (%d wrong values in %d requests, %d windows)\n",
+                bad == 0 ? "ok" : "FAILED", bad, kWindows * kRequests, kWindows);
     return bad == 0 ? 0 : 1;
 }

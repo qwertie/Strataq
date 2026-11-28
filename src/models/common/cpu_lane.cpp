@@ -18,13 +18,14 @@ size_t round_up(size_t n) { return (n + kLine - 1) / kLine * kLine; }
 /// or more).
 void nap() {
 #if defined(_WIN32)
-    static thread_local HANDLE timer =
-        CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+    static thread_local const std::unique_ptr<void, decltype(&CloseHandle)> timer(
+        CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS),
+        &CloseHandle);
     if (timer != nullptr) {
         LARGE_INTEGER due;
         due.QuadPart = -200;   // 100 ns units
-        SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
-        WaitForSingleObject(timer, 5);
+        SetWaitableTimer(timer.get(), &due, 0, nullptr, nullptr, FALSE);
+        WaitForSingleObject(timer.get(), 5);
         return;
     }
 #endif
@@ -65,10 +66,12 @@ void LaneMailbox::reset() {
         *(volatile uint32_t*) v.seq = 0;
         *(volatile uint32_t*) v.done_seq = 0;
     }
+    released_.store(false, std::memory_order_release);
     strata_store_fence();
 }
 
 void LaneMailbox::release() {
+    released_.store(true, std::memory_order_seq_cst);
     for (int s = 0; s < slots_; ++s) *(volatile uint32_t*) view(base_, (uint32_t) s).done_seq = UINT32_MAX;
     strata_store_fence();
 }
@@ -119,7 +122,7 @@ void CpuExpertLane::restart(int box) {
 
 bool CpuExpertLane::try_serve(int b) {
     Box& box = *boxes_[(size_t) b];
-    const uint32_t seq = box.next.load(std::memory_order_relaxed);
+    const uint32_t seq = box.next.load(std::memory_order_acquire);
     const LaneSlot s = box.mail->host(seq);
     if (*(volatile uint32_t*) s.seq != seq) return false;
     strata_load_fence();
@@ -150,6 +153,8 @@ bool CpuExpertLane::try_serve(int b) {
     box.next.store(seq + 1, std::memory_order_release);
     strata_store_fence();
     *(volatile uint32_t*) s.done_seq = seq;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (box.mail->released()) *(volatile uint32_t*) s.done_seq = UINT32_MAX;   // (a release() meanwhile wins)
     strata_store_fence();
     return true;
 }

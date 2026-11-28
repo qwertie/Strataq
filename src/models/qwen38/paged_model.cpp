@@ -476,13 +476,6 @@ int run_paged_engine(int argc, char** argv) {
     strata::core::MtpDrafter::PoolExperts pool_experts;   // (filled once the drafter's card has its pool)
     m.mtp.set_pool_experts(&pool_experts);
     Conversation conv;
-    // the CPU-expert lane's thread reads conv's mailbox until it stops: before conv goes (m's lane goes after it)
-    struct LaneStop {
-        Model& m;
-        ~LaneStop() {
-            if (m.lane) m.lane->stop();
-        }
-    } lane_stop{m};
     PagedCards cards;
     ModelCards model_cards;
     m.open_expert_pages = [&](int64_t max_experts, std::string& err) {
@@ -534,6 +527,14 @@ int run_paged_engine(int argc, char** argv) {
     m.arm_prompt_cpu_share();
     ConversationDrafter drafter;
     SplitDrive split;
+    // The lane borrows the verifiers, split drive and expert sources until its thread stops.
+    struct LaneStop {
+        Model& m;
+        ~LaneStop() {
+            if (m.lane)
+                m.lane->stop();
+        }
+    } lane_stop{m};
     // Live grouping needs up to kVerifyMaxT groups, each starting at group * kVerifyMaxT in the hand-offs.
     const int handoff_rows = strata::kernels::kVerifyMaxT * strata::kernels::kVerifyMaxT;
     if (!init_card_paths(m, conv, cards, model_cards, split, handoff_rows, err)) {
@@ -1790,20 +1791,20 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
 }
 
 /// Starts the CPU-expert lane that answers every card's verify windows (`split`: the layer split's pool entry, which
-/// the pipelined windows use; null: one card, whose windows name their pool themselves).
+/// the pipelined windows use; null: one card, using the model's pool).
 void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards, SplitDrive* split) {
     m.lane = std::make_unique<strata::models::CpuExpertLane>();
-    std::vector<int> devices;
-    for (const PagedCard& card : cards)
-        devices.push_back(card.dev);
-    const bool integrated = strata::core::read_gpu_set_facts(devices).all_integrated;
     std::vector<strata::core::Verifier*> vers;
     for (size_t k = 0; k < model_cards.size(); ++k) {
         strata::core::Verifier* ver = model_cards[k].ver;
         ver->set_lane(m.lane.get());
-        if (split != nullptr) ver->set_pool(&drive_pool_split, split);
+        if (split != nullptr)
+            ver->set_pool(&drive_pool_split, split);
+        else
+            ver->set_pool(&drive_pool_multi, &m.drive);
         // the GPU plans its own experts (on a Strix Halo 1.6-3.4% faster than the pool's plan with its PCIe share,
         // D-5) unless a discrete card's PCIe share needs the pool's plan (not measured on one)
+        const bool integrated = strata::core::read_gpu_set_facts({cards[k].dev}).all_integrated;
         ver->set_gpu_plan(integrated || (split != nullptr ? split->pcie_num[k] : m.drive.d.pcie_num) == 0);
         vers.push_back(ver);
     }
@@ -1814,7 +1815,7 @@ void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards
     const std::vector<strata::kernels::cpu::LogicalCpuInfo> layout = strata::kernels::cpu::logical_cpu_layout();
     const auto at_host = std::find_if(layout.begin(), layout.end(), [&](const auto& c) { return c.cpu == host; });
     for (const strata::kernels::cpu::LogicalCpuInfo& c : layout)
-        if (at_host != layout.end() && c.core == at_host->core && c.cpu != host && cpus.empty())
+        if (at_host != layout.end() && at_host->core >= 0 && c.core == at_host->core && c.cpu != host && cpus.empty())
             cpus.push_back(c.cpu);
     m.lane->start([vers](const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
         vers[(size_t) r.box]->serve_request(r, a);

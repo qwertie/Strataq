@@ -5277,6 +5277,8 @@ void drive_pool_multi_impl(void* user, const strata::models::LaneRequest& r, str
         return;
     }
     strata::core::expert_pool_dispatch_multi(t->d, r.x, r.ids, r.gpu, r.tokens, r.k, r.rows, rows, arithmetic);
+    if (t->d.failed)
+        return;
     for (int i = 0; i < r.tokens * r.k; ++i)
         if (rows[i])
             answer.add(i / r.k, r.rows + (size_t) i * r.dim, r.w[i]);

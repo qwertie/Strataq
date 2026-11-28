@@ -1244,7 +1244,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_test(NAME route_resident_parity COMMAND route_resident_parity)
   set_tests_properties(route_resident_parity PROPERTIES TIMEOUT 120)
 
-  # the CPU-expert lane end to end (publish, host answer, wait and add) for every plan, sum and thread variant
+  # the CPU-expert lane end to end (publish, host answer, wait and add), including mailbox reuse
   add_executable(cpu_lane_test src/models/common/cpu_lane_test.cpp)
   target_include_directories(cpu_lane_test PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(cpu_lane_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
