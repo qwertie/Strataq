@@ -317,4 +317,4 @@ alternating runs of the two builds. Models on this PC: Qwen3.8 IQ3_S (`strata-iq
 | B3 | `46a56add` | 486,724 | −6,424 | multi-GPU expert code's duplicates merged (it stays in `src/core`) |
 | D-1 | `7f4789df6` | 493,274 | +126 | the old DeepSeek engine's code left in `ds4::Model` deleted (−8,409; the merge of `main` before it had added Strataq's later work) |
 | D-1 | `4349f4c4f` | 493,302 | +154 | the kernels only the old DeepSeek engine called deleted (−384); counted after D-2 (+296, `82d2bb514`) and D-4 (+77, `69accdf9f`) |
-| D-5 | `d934f799d`, `7d3547cf6` | 493,560 | +412 | the shared CPU-expert lane and its test, DeepSeek on it (+394); Qwen3.8 on it, E-6 and the kernels it left unused deleted (-136) |
+| D-5 | `d934f799d` to `dccebeb03` | 493,580 | +432 | the shared CPU-expert lane and its test, DeepSeek on it (+394); Qwen3.8 on it, E-6 and the kernels it left unused deleted (-136); the review's fixes (+20) |
