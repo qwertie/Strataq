@@ -238,7 +238,7 @@ a standard model; check with `nvidia-smi`), 48 GB of RAM. Both cards are sm_86.
 
 ## Running engines and GPU tests on this PC
 
-Windows loads the driver's `System32mdhip64_7.dll` before anything on `PATH`, so an engine or GPU test run from
+Windows loads the driver's `System32\amdhip64_7.dll` before anything on `PATH`, so an engine or GPU test run from
 `build-hip-win` gets the wrong HIP runtime (the engine exits with 0xC0000139; tests hang or crash). Copy the program
 into a folder together with `engine\*.dll` (as `engine\strata.exe` is installed) and run it there. End-to-end checks
 use a copy of the run config with `"exe"` pointing at the engine under test and the server on another port (8091), with

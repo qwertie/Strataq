@@ -331,7 +331,8 @@ prompt with three idle conversations in a 16 GiB GPU pool (prompt 8.5 s against 
 four alternating runs, medians); and copying an evicted expert back to RAM (`--copy-back auto`, which copies here: the
 copy measured 35-41 GB/s against 2.4-2.5 GB/s for an SSD read) took at most 40 ms in the three
 rounds of any configuration above, as the RAM pool seldom had room for a colder expert. The NVIDIA test PC's numbers are
-to come: `tools/nvidia_session/README.md` says how to repeat the measurement there.
+to come: `tools/nvidia_session/README.md` said how to repeat the measurement there (deleted in `2d48af1e3`; it is
+in git history).
 
 * on Windows (users have seen Strix Halo much faster on Linux)
 
@@ -557,7 +558,7 @@ A one-group comparison with rebuilt original DeepSeek components showed no consi
 opposite-order short runs. Setup, samples and limits are in
 [the local report](../bench/results/ds41-groups-20261104/README.md). None of these runs measures two-card overlap.
 
-The NVIDIA session kit adds `memory-groups-q38-SB` / `-BS` and `memory-groups-old-SB` / `-BS`. Each compares
+The NVIDIA session kit (`tools/nvidia_session`, deleted in `2d48af1e3`) adds `memory-groups-q38-SB` / `-BS` and `memory-groups-old-SB` / `-BS`. Each compares
 `--batch-groups 1` with `auto` on two actual cards, using four conversations, a cut at layer 24, the fixed
 `--expert-cache 400` budget and no drafting. Four 96-token standalone answers must equal two rounds of concurrent answers. Decode
 speed counts tokens emitted after the final admission, excluding prompt reads and earlier tokens. The new

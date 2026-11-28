@@ -325,6 +325,9 @@ The server forwards both through one endpoint (`GET/POST /v1/memory`); "save as 
 
 ## Steps
 
+The NVIDIA session kit these rows name (`tools/nvidia_session`) was deleted in `2d48af1e3`; take it from git history
+for the next session on the NVIDIA PC.
+
 | Step | Work | Checked by |
 |---|---|---|
 | M0 | `GET_MEMORY_USE` in the three existing engines (read-only), `/v1/memory`, the panel without controls | the panel matches the engines' own numbers on Qwen3.8, Qwen3.6, DeepSeek. Done: `dffd3a25` |
