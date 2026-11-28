@@ -67,7 +67,7 @@ conversations, route prior 0 and 1000; one with DSpark drafting), and by decode 
 | D-2 | Split `ds4_model.cu` by job (loading, prompt path, CPU lane, DSpark, window decode, paged entry points) behind a private header | done: `ds4_model_impl.hpp` and `ds4_{model,load,prefill,verify,cpu_lane,dspark,engram,vision_tower,checkpoints}.cu`; function bodies unchanged |
 | D-3 | One place for DeepSeek's `DS4_*` settings; CUDA calls through `src/base/gpu` | not done: Qwen3.8 breaks the same two rules as much (about 420 CUDA runtime calls in `verify.cpp` and `model.cpp`, 160 environment reads), and `src/base/gpu` offers only memory, copies and stream waits, so doing it for DeepSeek alone would make the two less alike. It needs one settings reader and a wider runtime interface for both families first |
 | D-4 | Share per-card execution through `CardStage` (`launch`, `poll`, `wait_writes`) and `CardPipelineModel`, which both paged models derive from | done: `include/strata/models/common/card_stage.hpp`; preparing, finishing and keeping a group stay in each family, which do them for the whole group |
-| D-5 | A shared CPU-expert service | not planned: see the open issue below |
+| D-5 | A shared CPU-expert service | done: `CpuExpertLane` (`src/models/common/cpu_lane.cpp`, its kernels in `src/models/common/kernels/cuda/cpu_lane.cu`). The GPU plans its own experts from its residency table, publishes each layer's routing to a mailbox in mapped memory and goes on; the service's thread has the engine compute the CPU's share, adds the rows up, weighted, for each token and answers; the GPU adds each token's sum to its own (DeepSeek in its combine, as before: the same tokens; Qwen3.8 after it). The variants were compared in each engine (see the open issue, now decided). Qwen3.8's answers change (approved by the owner, 2026-11-28) |
 
 ## Checks for every step
 
@@ -140,14 +140,31 @@ Found during the work; each needs a decision or a later step.
   so +8 lines in all (`tools/loc_report.py`). Sharing more (the claim word, the park barrier, the stall wait) means
   one claim layout for both, which would change `ExpertPool`'s issue #29 protocol or `ds4::Pool`'s 32-bit job count,
   and the NUMA paths of both cannot be measured on a one-node PC. Not worth doing for the line count alone.
-- **The CPU lanes of Qwen3.8 and DeepSeek do the same job differently** (from reading the code, 2026-11-28). Qwen's
-  graph rings a doorbell, the host decides which experts the GPU computes and which the CPU does (`GpuPlanSink`),
-  the pool's jobs are compiled for Qwen3.8's shape (`src/common/kernels/cpu/expert.hpp`), and the GPU adds the
-  experts' rows up. DeepSeek's GPU decides (`plan_ptr`), a thread of its own computes the CPU's experts on `ds4::Pool`
-  and adds them up on the host, weighted per token, before the GPU waits for them (`wait_seq`). One shared service
-  would have to choose one place for the sum (the order of float adds, so the tokens), one plan, one thread model and
-  one mailbox. They already share the CPU row kernels. A row-job entry point that takes the model's shape at run time
-  (in `src/common/kernels/cpu`) is the first piece worth sharing, when one of the two changes anyway.
+- **The CPU lanes of Qwen3.8 and DeepSeek did the same job differently** (decided in D-5, 2026-11-28). Qwen's graph
+  rang a doorbell, the host planned the GPU's share (`GpuPlanSink`) and the GPU added the CPU's rows; DeepSeek's GPU
+  planned (`plan_ptr`), a thread of its own computed the CPU's experts and summed them on the host. The shared service
+  had each choice behind a temporary switch (`STRATA_LANE_PLAN`, `_SUM`, `_THREAD`), and each was measured in both
+  engines in paired starts, interleaved, 30 s apart, median of 3 (Strix Halo, fans on; Qwen3.8 IQ3_S, `--gpu-mib
+  40000`, 1 conversation, 256 tokens, story / code tok/s; DeepSeek V4.1 IST-DAS 2.00 bpw, `--gpu-mib 57000`, its
+  default experts, 1 conversation, 128 tokens, seasons / pacman / sprites / parser tok/s):
+
+  | Variant | Qwen3.8 | DeepSeek |
+  |---|---|---|
+  | GPU plans, host sums, own thread | 27.98 / 25.82 | 15.14 / 11.88 / 14.21 / 14.59 |
+  | the host plans (the GPU waits for it) | 27.53 / 24.98 | 14.94 / 10.75 / 12.49 / 13.46 |
+  | the GPU sums every row | 28.17 / 25.69 | 14.93 / 12.13 / 14.14 / 14.49 |
+  | the engine's thread answers (no own thread) | 28.07 / 25.88 | 13.23 / 10.65 / 14.00 / 14.41 |
+
+  Kept: the GPU's plan and the service's own thread (each slower to replace in one engine, no faster in the other),
+  and the host's sum. The sum's place made no difference to the speed, so the tokens decided: with the GPU's sum all
+  14 greedy answers of DeepSeek changed (some from the first token), with the host's sum added in DeepSeek's combine
+  as before none did (14 of 14 the same, 1, 2 and 4 conversations and DSpark). Qwen3.8's answers change either way:
+  8 of 8 differ from the build before, from tokens 5-59, still coherent, where two starts of one build agree on 6 to
+  8 of 8; the old build with only `--pcie-frac 0` (the PCIe share's experts then computed on the CPU, as under the
+  GPU's plan) already changes 7 of 8. Qwen3.8 keeps the pool's plan (`Verifier::set_gpu_plan(false)`) only on a
+  discrete card with a PCIe share, which the GPU's plan does not give: not measured on one. An own thread on the
+  host's core slowed the expert copies between windows 3x (0.66 to 2.1-3.2 s a 256-token answer); on the core's
+  other logical processor it does not. Not shared: the worker pools (see above) and the format kernels.
 - **DeepSeek's draft sampling is its own.** Since B2, DeepSeek's plain draw is the shared `sample_tokens` (the same
   tokens: 10,800 rows of random logits, and 136 sampled draws of the engine replayed from its logits, gave the same
   token from DeepSeek's old kernel and from each of the shared sampler's three paths, 2026-10-29, Strix Halo).
@@ -300,3 +317,4 @@ alternating runs of the two builds. Models on this PC: Qwen3.8 IQ3_S (`strata-iq
 | B3 | `46a56add` | 486,724 | −6,424 | multi-GPU expert code's duplicates merged (it stays in `src/core`) |
 | D-1 | `7f4789df6` | 493,274 | +126 | the old DeepSeek engine's code left in `ds4::Model` deleted (−8,409; the merge of `main` before it had added Strataq's later work) |
 | D-1 | `4349f4c4f` | 493,302 | +154 | the kernels only the old DeepSeek engine called deleted (−384); counted after D-2 (+296, `82d2bb514`) and D-4 (+77, `69accdf9f`) |
+| D-5 | `d934f799d`, `7d3547cf6` | 493,560 | +412 | the shared CPU-expert lane and its test, DeepSeek on it (+394); Qwen3.8 on it, E-6 and the kernels it left unused deleted (-136) |
