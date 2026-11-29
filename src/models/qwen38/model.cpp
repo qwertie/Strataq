@@ -4400,12 +4400,12 @@ int Model::load() {
     la_asked = la_env == 1 || strata::settings().tri("io-prefetch") == 1;
     // CS-T: routing-aware prefetch of the file tier (the GGUF in place): the next layer's router on this layer's MoE
     // input predicts its experts and their pages are warmed meanwhile.  It only warms pages; STRATA_ROUTER_LOOKAHEAD=0 is
-    // the A/B arm, STRATA_ROUTER_LOOKAHEAD_K the experts per token (default 10).
+    // the A/B arm, STRATA_LOOKAHEAD_K the experts per token (default 10).
     // #1348, one prefetch design: with the Foresight swap space on (STRATA_FS_SLOTS) the look-ahead also runs on the pinned-RAM
     // tiers, where there are no pages to warm, and feeds its predictions to the swap space (STRATA_FS_AHEAD=0: not)
     fs_ahead = srcp != nullptr && strata::settings().int_or("fs-slots", 0) > 0 &&
                strata::settings().is_on("fs-ahead", true);
-    // STRATA_ROUTER_LOOKAHEAD_STATS=1 (measurement only): run the predictor on any tier and score it against the real routing
+    // STRATA_LOOKAHEAD_STATS=1 (measurement only): run the predictor on any tier and score it against the real routing
     la_stats = srcp != nullptr && strata::settings().is_on("lookahead-stats", false);
     if (srcp != nullptr && ((srcp == &src && src.warms()) || fs_ahead || la_stats) &&
         la_env != 0) {

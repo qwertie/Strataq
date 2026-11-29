@@ -343,7 +343,7 @@ private:
     bool la_started = false;          ///< the routing-aware prefetch (`lookahead`) runs
     bool la_asked = false;            ///< STRATA_ROUTER_LOOKAHEAD=1 or STRATA_IO_PREFETCH=1: the look-ahead stays on regardless
     bool fs_ahead = false;            ///< the look-ahead feeds the Foresight swap space (STRATA_FS_SLOTS)
-    bool la_stats = false;            ///< STRATA_ROUTER_LOOKAHEAD_STATS=1: the look-ahead scores its predictions
+    bool la_stats = false;            ///< STRATA_LOOKAHEAD_STATS=1: the look-ahead scores its predictions
     strata::core::NativeEmbed native_embed;   ///< the native pack's embedding table, which set_native_embed points to
     std::vector<float> ple_emb_host;          ///< the per-layer embedding row `ss.ple` stages on the host
 };

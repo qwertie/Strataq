@@ -6073,8 +6073,17 @@ UNRENAMED_DS4 = frozenset({"DS4_COMMIT_CAP_GB", "DS4_COPY_HUGETLB", "DS4_COPY_PI
 
 
 def get_renamed_env(env: dict) -> dict:
-    """Gets `env` with each DS4_ setting of the DeepSeek engine under its new name (all but UNRENAMED_DS4)."""
-    return {("STRATA_" + k if k.startswith("DS4_") and k not in UNRENAMED_DS4 else k): v for k, v in env.items()}
+    """Gets `env` with each DS4_ setting of the DeepSeek engine under its new name (all but UNRENAMED_DS4).  The DeepSeek
+    speed-ups switched off in an earlier version are written as the switch writes them now; a value already under a new
+    name wins over its old name."""
+    from strata_control import speed_switches
+    if speed_switches.is_set(env, "deepseek_speedups"):
+        env = speed_switches.set_switch(speed_switches.set_switch(env, "deepseek_speedups", True), "deepseek_speedups", False)
+    out = {k: v for k, v in env.items() if not k.startswith("DS4_") or k in UNRENAMED_DS4}
+    for k, v in env.items():
+        if k not in out:
+            out.setdefault("STRATA_" + k, v)
+    return out
 
 
 def carry_over(old: dict, cfg: dict, explicit: list[str] | None = None) -> list[str]:
