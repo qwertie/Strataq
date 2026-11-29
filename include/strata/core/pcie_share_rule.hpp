@@ -5,7 +5,6 @@
 // set either by hand, STRATA_PCIE_AUTO_SPLIT=0/1 decides whether a CUDA layer split refines its shares too.  Pure functions, no GPU.
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 
 namespace strata {
 
@@ -27,24 +26,24 @@ inline double pcie_share_for(double link, double r, double ceiling, bool k_rule)
     return std::min(ceiling, std::max(0.10, std::round(raw * 20.0) / 20.0));
 }
 
-/// Does PcieAuto also refine a layer split's shares?  `env` is STRATA_PCIE_AUTO_SPLIT (nullptr when unset): an explicit value wins either way.
-/// Unset: on for a discrete CUDA card (2 x RTX PRO 6000, 12 GB per card: +12% decode), off on HIP (opt-in; measured on 2 x R9700 with mixed
-/// results), off on an integrated GPU and under the master switch 026.
-inline bool pcie_auto_split_default(bool hip_build, bool discrete, bool v026, const char* env) {
-    if (env != nullptr && env[0] != 0) return std::atoi(env) != 0;
-    return !hip_build && discrete && !v026;
+/// Does PcieAuto also refine a layer split's shares?  `choice` is STRATA_PCIE_AUTO_SPLIT as a Settings::tri choice (1 on,
+/// 0 off, -1 unset): a set switch wins either way.  Unset: on for a discrete CUDA card (2 x RTX PRO 6000, 12 GB per card:
+/// +12% decode), off on HIP (opt-in; measured on 2 x R9700 with mixed results), off on an integrated GPU and under the
+/// master switch 026.
+inline bool pcie_auto_split_default(bool hip_build, bool discrete, bool v026, int choice) {
+    return choice >= 0 ? choice != 0 : !hip_build && discrete && !v026;
 }
 
-/// The pool-rate factor on?  STRATA_PCIE_K_RULE (nullptr unset) wins; unset: on for a discrete card, off for an integrated GPU (its "link" is the
-/// shared memory, not PCIe) and under the master switch 026.
-inline bool pcie_k_rule_default(bool discrete, bool v026, const char* env) {
-    if (env != nullptr && env[0] != 0) return std::atoi(env) != 0;
-    return discrete && !v026;
+/// The pool-rate factor on?  STRATA_PCIE_K_RULE as a Settings::tri choice wins when set; unset: on for a discrete card,
+/// off for an integrated GPU (its "link" is the shared memory, not PCIe) and under the master switch 026.
+inline bool pcie_k_rule_default(bool discrete, bool v026, int choice) {
+    return choice >= 0 ? choice != 0 : discrete && !v026;
 }
 
-/// The ceiling.  STRATA_PCIE_SHARE_MAX (nullptr unset) wins (clamped 0.10..1.0); unset: 0.95 on a discrete card, 0.60 otherwise.
-inline double pcie_share_ceiling(bool discrete, bool v026, const char* env) {
-    if (env != nullptr && env[0] != 0) return std::min(1.0, std::max(0.10, std::atof(env)));
+/// The ceiling.  `share` is the number STRATA_PCIE_SHARE_MAX, negative when unset; a set one wins (clamped 0.10..1.0);
+/// unset: 0.95 on a discrete card, 0.60 otherwise.
+inline double pcie_share_ceiling(bool discrete, bool v026, double share) {
+    if (share >= 0) return std::min(1.0, std::max(0.10, share));
     return discrete && !v026 ? kPcieCeilingFollow : kPcieCeilingShipped;
 }
 

@@ -47,10 +47,10 @@ inline bool ple_batch_default(int cudart_version, bool hip, int major, int minor
     return !(cuda_12_8 && is_sm120(major, minor));
 }
 
-/// The decision: STRATA_PLE_BATCH wins in both directions (text that reads as 0 is off, anything else on, as before); unset is ple_batch_default.
-inline bool ple_batch_resolve(const char* env, int cudart_version, bool hip, int major, int minor) {
-    if (env != nullptr) return std::atoi(env) != 0;
-    return ple_batch_default(cudart_version, hip, major, minor);
+/// The decision from STRATA_PLE_BATCH as a Settings::tri choice (1 on, 0 off, -1 unset): a set switch wins in both
+/// directions; unset is ple_batch_default.
+inline bool ple_batch_resolve(int choice, int cudart_version, bool hip, int major, int minor) {
+    return choice >= 0 ? choice != 0 : ple_batch_default(cudart_version, hip, major, minor);
 }
 
 /// the default of a bitwise switch of the set: on for a 12.0 card unless STRATA_SM120_PERF=0
@@ -121,12 +121,11 @@ inline bool gr_up_wide_default(bool hip, int major, int minor, bool v026 = false
 /// a peer GPU, no VRAM for a super-chunk): those read the chunk-major path as before.
 inline bool prefill_layer_major_default(bool /*hip*/, int /*stages*/, bool /*v026*/ = false) { return false; }
 
-/// The answer for STRATA_PREFILL_LAYER_MAJOR given the variable's text (nullptr = unset): any text that starts a number other than 0 is on, "0" (or any
-/// text that reads as 0) is off, both win over everything; unset or empty is the rule above.  An explicit "1" is honoured on one GPU too (the
-/// opt-in of the first ports); a HIP build still declines at run time.
-inline bool prefill_layer_major_resolve(const char* env, bool hip, int stages, bool v026 = false) {
-    if (env != nullptr && env[0] != '\0') return std::atoi(env) != 0;
-    return prefill_layer_major_default(hip, stages, v026);
+/// The answer for STRATA_PREFILL_LAYER_MAJOR given its Settings::tri choice (1 on, 0 off, -1 unset): a set switch wins
+/// over everything; unset is the rule above.  An explicit 1 is honoured on one GPU too (the opt-in of the first ports);
+/// a HIP build still declines at run time.
+inline bool prefill_layer_major_resolve(int choice, bool hip, int stages, bool v026 = false) {
+    return choice >= 0 ? choice != 0 : prefill_layer_major_default(hip, stages, v026);
 }
 
 

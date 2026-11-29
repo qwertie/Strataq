@@ -21,7 +21,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
 #include <vector>
 
@@ -30,14 +29,9 @@ namespace strata::prefill::routed_stream {
 constexpr int kDefaultDepth = 16;   // about 28 MB of 1.7 MB blobs, 2.4 ms of a PCIe 3.0 x16 link
 constexpr int kMaxDepth = 256;
 
-// STRATA_PREFILL_ROUTED_STREAM: unset, empty or 0 is off; any other number is on.
-inline bool enabled_from(const char* v) { return v != nullptr && v[0] != '\0' && std::atoi(v) != 0; }
-
-// STRATA_PREFILL_ROUTED_STREAM_DEPTH: the copies kept queued ahead of the link (default 16, clamped to 1..256).
-inline int depth_from(const char* v) {
-    if (v == nullptr || v[0] == '\0') return kDefaultDepth;
-    return std::clamp(std::atoi(v), 1, kMaxDepth);
-}
+// Gets the copies kept queued ahead of the link from the number STRATA_PREFILL_ROUTED_STREAM_DEPTH (default
+// kDefaultDepth), clamped to 1..kMaxDepth.
+inline int clamp_depth(int depth) { return std::clamp(depth, 1, kMaxDepth); }
 
 // Whether a chunk takes the routed walk.  The routed walk records a copied event for every copy it issues, but it does
 // not publish the entries a sparse consumer waits on (STRATA_PREFILL_COPY_EVENT_EVERY > 1: a_rec / rec_of) and does not

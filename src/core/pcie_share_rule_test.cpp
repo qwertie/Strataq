@@ -38,26 +38,26 @@ int main() {
         CHECK(s >= 0.10 - 1e-9 && s <= 0.95 + 1e-9 && near(std::round(s * 20.0) / 20.0, s));
     }
     // defaults: a discrete card follows the pool, an integrated GPU and the master switch keep the shipped rule, an explicit value wins
-    CHECK(near(pcie_share_ceiling(true, false, nullptr), 0.95));
-    CHECK(near(pcie_share_ceiling(false, false, nullptr), 0.60));
-    CHECK(near(pcie_share_ceiling(true, true, nullptr), 0.60));
-    CHECK(near(pcie_share_ceiling(false, false, "0.8"), 0.8));
-    CHECK(near(pcie_share_ceiling(true, false, "2"), 1.0));
-    CHECK(near(pcie_share_ceiling(true, false, "0.6"), 0.6));
-    CHECK(pcie_k_rule_default(true, false, nullptr));
-    CHECK(!pcie_k_rule_default(false, false, nullptr));
-    CHECK(!pcie_k_rule_default(true, true, nullptr));
-    CHECK(!pcie_k_rule_default(true, false, "0"));
-    CHECK(pcie_k_rule_default(false, false, "1"));
+    CHECK(near(pcie_share_ceiling(true, false, -1), 0.95));
+    CHECK(near(pcie_share_ceiling(false, false, -1), 0.60));
+    CHECK(near(pcie_share_ceiling(true, true, -1), 0.60));
+    CHECK(near(pcie_share_ceiling(false, false, 0.8), 0.8));
+    CHECK(near(pcie_share_ceiling(true, false, 2), 1.0));
+    CHECK(near(pcie_share_ceiling(true, false, 0.6), 0.6));
+    CHECK(near(pcie_share_ceiling(true, false, 0), 0.10));
+    CHECK(pcie_k_rule_default(true, false, -1));
+    CHECK(!pcie_k_rule_default(false, false, -1));
+    CHECK(!pcie_k_rule_default(true, true, -1));
+    CHECK(!pcie_k_rule_default(true, false, 0));
+    CHECK(pcie_k_rule_default(false, false, 1));
     // the layer split: on for a discrete CUDA card, off for HIP (opt-in), for an integrated GPU and under 026; =0 / =1 win
-    CHECK(pcie_auto_split_default(false, true, false, nullptr));
-    CHECK(!pcie_auto_split_default(true, true, false, nullptr));
-    CHECK(!pcie_auto_split_default(false, false, false, nullptr));
-    CHECK(!pcie_auto_split_default(false, true, true, nullptr));
-    CHECK(!pcie_auto_split_default(false, true, false, "0"));
-    CHECK(pcie_auto_split_default(true, true, false, "1"));
-    CHECK(pcie_auto_split_default(false, false, false, "1"));
-    CHECK(pcie_auto_split_default(false, true, false, ""));   // empty = unset
+    CHECK(pcie_auto_split_default(false, true, false, -1));
+    CHECK(!pcie_auto_split_default(true, true, false, -1));
+    CHECK(!pcie_auto_split_default(false, false, false, -1));
+    CHECK(!pcie_auto_split_default(false, true, true, -1));
+    CHECK(!pcie_auto_split_default(false, true, false, 0));
+    CHECK(pcie_auto_split_default(true, true, false, 1));
+    CHECK(pcie_auto_split_default(false, false, false, 1));
     if (fails == 0) std::printf("pcie_share_rule_test: ok\n");
     return fails == 0 ? 0 : 1;
 }

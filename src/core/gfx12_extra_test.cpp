@@ -91,10 +91,10 @@ int main() {
     CHECK(std::getenv("STRATA_SELECT_WMMA") == nullptr && std::getenv("STRATA_SELECT_ALT_MIN_TOKENS") == nullptr);
     // the gfx12 prompt-chunk ceiling of a bare --prefill auto (gfx12_chunk.hpp): 32768 by default, 16384 with STRATA_GFX12_CHUNK=16, none with =0,
     // and the RAM guard steps 32768 -> 16384 -> 8192
-    CHECK(gfx12_chunk_ceiling(nullptr) == 32768);
-    CHECK(gfx12_chunk_ceiling("1") == 32768);
-    CHECK(gfx12_chunk_ceiling("16") == 16384);
-    CHECK(gfx12_chunk_ceiling("0") == 0);
+    CHECK(gfx12_chunk_ceiling(32) == 32768);
+    CHECK(gfx12_chunk_ceiling(1) == 32768);
+    CHECK(gfx12_chunk_ceiling(16) == 16384);
+    CHECK(gfx12_chunk_ceiling(0) == 0);
     CHECK(gfx12_chunk_step_down(32768) == 16384);
     CHECK(gfx12_chunk_step_down(16384) == 8192);
     CHECK(gfx12_chunk_step_down(12288) == 8192);

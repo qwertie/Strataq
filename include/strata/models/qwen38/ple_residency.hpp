@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 
 #include "strata/common/experts/arena_ram.hpp"
@@ -28,12 +27,10 @@ inline bool ple_resident_admit(std::optional<uint64_t> available, uint64_t table
     return conversation_memory_admit(available, table_bytes + experts_ram_bytes, headroom_bytes);
 }
 
-/// May the residency policy run at all?  STRATA_PLE_AUTO_RAM when it is set (0 off, anything else on: an explicit value wins), otherwise on
-/// except under STRATA_DEFAULTS=026 (`v026`: v0.2.6 had no such policy, the direct reads stayed).
-inline bool ple_auto_ram_allowed(const char* env_value, bool v026) {
-    if (env_value != nullptr) return std::atoi(env_value) != 0;
-    return !v026;
-}
+/// May the residency policy run at all?  `choice` is STRATA_PLE_AUTO_RAM as a Settings::tri choice (1 on, 0 off, -1
+/// unset): a set switch wins, otherwise on except under STRATA_DEFAULTS=026 (`v026`: v0.2.6 had no such policy, the
+/// direct reads stayed).
+inline bool ple_auto_ram_allowed(int choice, bool v026) { return choice >= 0 ? choice != 0 : !v026; }
 
 /// #4518: the table was locked at start on the policy's word (table + arena + headroom fit), but what the rest of the engine takes after
 /// that (the KV pools, the pinned staging, the GPUs' host buffers) is not known then.  On a 128 GB two-GPU Windows PC it left less than the

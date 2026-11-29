@@ -5,17 +5,12 @@
 #pragma once
 
 #include <cstdint>
-#include <cstring>
 
 namespace strata::core {
 
-/// STRATA_GFX12_CHUNK: unset -> 32768; "16" -> 16384 (the 0.2.10 ceiling); "0" -> 0 (no gfx12 ceiling: the engine's 8192); anything else (also "1") -> 32768.
-inline int64_t gfx12_chunk_ceiling(const char* env) noexcept {
-    if (env == nullptr) return 32768;
-    if (std::strcmp(env, "16") == 0) return 16384;
-    if (env[0] == '0') return 0;
-    return 32768;
-}
+/// Gets the ceiling from the number STRATA_GFX12_CHUNK (default 32): 16 -> 16384 (the 0.2.10 ceiling); 0 -> 0 (no gfx12
+/// ceiling: the engine's 8192); any other -> 32768.
+inline int64_t gfx12_chunk_ceiling(int choice) noexcept { return choice == 0 ? 0 : choice == 16 ? 16384 : 32768; }
 
 /// The RAM guard (#2090) steps the ceiling down when the extra loan does not fit: 32768 -> 16384 -> 8192.
 inline int64_t gfx12_chunk_step_down(int64_t ceiling) noexcept { return ceiling > 16384 ? 16384 : 8192; }

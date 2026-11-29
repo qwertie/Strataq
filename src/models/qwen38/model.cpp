@@ -1429,8 +1429,8 @@ int Model::load() {
         bool ple_auto_ram = false;
         if (pio.mode == strata::kernels::PleIo::Direct && !o.ple_io_explicit) {
             const strata::kernels::PleIoOptions direct_pio = pio;
-            const char* auto_ram = strata::settings().text("STRATA_PLE_AUTO_RAM");
-            bool allowed = strata::core::ple_auto_ram_allowed(auto_ram, strata::defaults_026());
+            bool allowed = strata::core::ple_auto_ram_allowed(strata::settings().tri("STRATA_PLE_AUTO_RAM"),
+                                                              strata::defaults_026());
             const uint64_t need = ple_table.table_bytes();
             const auto available = strata::core::available_host_bytes();
             // every routed expert's blob, the arena the engine copies into RAM at start (strata-q38: its RAM pool)
@@ -2969,7 +2969,7 @@ int Model::load() {
     // as asked (warn only), STRATA_ARENA_RAM_FALLBACK=0 is the old behaviour.  Two passes at most; the second only after the first chose
     // the file, and if the file cannot be opened the arena is tried again the old way (a start never ends in a refusal for this).
     const bool ram_fallback_ok = strata::core::arena_ram_fallback_allowed(
-        strata::settings().text("STRATA_ARENA_RAM_FALLBACK"), o.ple_io_explicit && o.ple_io == "ram",
+        strata::settings().tri("STRATA_ARENA_RAM_FALLBACK"), o.ple_io_explicit && o.ple_io == "ram",
         !o.shared_expert_arena.empty());
     bool ram_fallback_taken = false, ram_fallback_failed = false, ram_fallback_resident = false;
     const bool ram_fallback_resident_off = !strata::settings().is_on("STRATA_ARENA_FALLBACK_RESIDENT", true);
@@ -5146,9 +5146,9 @@ void mem_mark(const char* where) {
 
 double get_pcie_share(double link_gbps, double pool_gbps) {
     static const double ceiling = strata::pcie_share_ceiling(spill_discrete_gpu(), strata::defaults_026(),
-                                                             strata::settings().text("STRATA_PCIE_SHARE_MAX"));
+                                                             strata::settings().double_or("STRATA_PCIE_SHARE_MAX", -1.0));
     static const bool k_rule = strata::pcie_k_rule_default(spill_discrete_gpu(), strata::defaults_026(),
-                                                           strata::settings().text("STRATA_PCIE_K_RULE"));
+                                                           strata::settings().tri("STRATA_PCIE_K_RULE"));
     return strata::pcie_share_for(link_gbps, pool_gbps, ceiling, k_rule);
 }
 
@@ -5162,7 +5162,7 @@ bool pcie_auto_split_ok() {
         const bool hip = false;
 #endif
         return strata::pcie_auto_split_default(hip, spill_discrete_gpu(), strata::defaults_026(),
-                                               strata::settings().text("STRATA_PCIE_AUTO_SPLIT"));
+                                               strata::settings().tri("STRATA_PCIE_AUTO_SPLIT"));
     }();
     return on;
 }

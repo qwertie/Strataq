@@ -804,7 +804,7 @@ int apply_device_defaults(Options& o, bool paged) {
         // auto:N or STRATA_PREFILL_AUTO_MAX is never touched (prefill_auto_bare is false then).  STRATA_NV_CHUNK=0 or STRATA_DEFAULTS=026 keeps 8192,
         // STRATA_NV_CHUNK=16 keeps 16384.  A layer split takes 8192 back (like gfx12; STRATA_SPLIT_CHUNK16K=1 keeps the raised ceiling).
         // A6000 UD-Q4_K_XL (13.1K of 24.6K experts in VRAM): 20K +43.4%, 32K +22.5%, 64K +21.3%, 8K 0.0%; cards that hold every expert: flat.
-        const int64_t top = strata::core::nv_chunk_ceiling(strata::settings().text("STRATA_NV_CHUNK"),
+        const int64_t top = strata::core::nv_chunk_ceiling(strata::settings().int_or("STRATA_NV_CHUNK", 32),
                                                             strata::defaults_026());
         int nd = 0, lo_major = 99;
         if (top > 0 && cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {
@@ -832,11 +832,10 @@ int apply_device_defaults(Options& o, bool paged) {
         // chunk of 1,024 tokens or more streams all the experts the card does not hold.  R9700 (p620, IQ3_S, 3 rounds interleaved): 20K +12.1%, 32K +1.3%,
         // 64K +2.6%, 8K +0.9%; UD-Q4_K_XL 20K +26%; first-token KL against 16384 at most 5e-5 (3 of 6 prompts bitwise).  The loan is only taken for
         // what a prompt needs, and the RAM guard below steps 32768 -> 16384 -> 8192.  STRATA_GFX12_CHUNK=16 keeps 16384.
-        const char* c0 = strata::settings().text("STRATA_GFX12_CHUNK");
+        const int64_t top = strata::core::gfx12_chunk_ceiling(strata::settings().int_or("STRATA_GFX12_CHUNK", 32));
         cudaDeviceProp cp{};
-        if (strata::core::gfx12_chunk_ceiling(c0) > 0 && strata::settings().is_on("STRATA_GFX12_DEFAULTS", true) &&
+        if (top > 0 && strata::settings().is_on("STRATA_GFX12_DEFAULTS", true) &&
             cudaGetDeviceProperties(&cp, 0) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(cp.gcnArchName)) {
-            const int64_t top = strata::core::gfx12_chunk_ceiling(c0);
             o.prefill_auto_max = top;
             o.prefill_chunk = top;
             std::fprintf(stderr, "strata generate: gfx12: --prefill auto may take chunks up to %lld (STRATA_GFX12_CHUNK=16 keeps 16384, =0 keeps 8192)\n", (long long) top);

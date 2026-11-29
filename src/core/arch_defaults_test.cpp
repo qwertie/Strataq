@@ -586,23 +586,20 @@ int main() {
         CHECK(!prefill_layer_major_default(true, 2));                       // HIP builds
         CHECK(!prefill_layer_major_default(false, 2, true));                // STRATA_DEFAULTS=026
         CHECK(!prefill_layer_major_default(true, 1, true));
-        // the variable wins in both directions, whatever the rule says
-        CHECK(!prefill_layer_major_resolve("0", false, 2));                 // the off switch
-        CHECK(prefill_layer_major_resolve("1", false, 1));                  // the opt-in of the first ports: one GPU too
-        CHECK(prefill_layer_major_resolve("1", false, 2, true));            // explicit beats STRATA_DEFAULTS=026
-        CHECK(!prefill_layer_major_resolve("0", false, 2, false));
-        CHECK(!prefill_layer_major_resolve("0", true, 2));
-        CHECK(prefill_layer_major_resolve("2", false, 1));                  // any non-zero number is on
-        CHECK(!prefill_layer_major_resolve("off", false, 2));               // text that reads as 0 is off (atoi), as before this rule existed
-        // unset or empty: the rule
-        CHECK(!prefill_layer_major_resolve(nullptr, false, 2));             // unset on a layer split: chunk-major
-        CHECK(!prefill_layer_major_resolve("", false, 2));                  // (empty text is unset)
-        CHECK(prefill_layer_major_resolve("1", false, 2));                  // by hand it still turns it on on a split
-        CHECK(prefill_layer_major_resolve("1", false, 4, true));            // and beats STRATA_DEFAULTS=026
-        CHECK(!prefill_layer_major_resolve("0", false, 3));
-        CHECK(!prefill_layer_major_resolve(nullptr, false, 1));
-        CHECK(!prefill_layer_major_resolve(nullptr, false, 2, true));
-        CHECK(!prefill_layer_major_resolve(nullptr, true, 2));
+        // a set switch (Settings::tri 1 or 0) wins in both directions, whatever the rule says
+        CHECK(!prefill_layer_major_resolve(0, false, 2));                 // the off switch
+        CHECK(prefill_layer_major_resolve(1, false, 1));                  // the opt-in of the first ports: one GPU too
+        CHECK(prefill_layer_major_resolve(1, false, 2, true));            // explicit beats STRATA_DEFAULTS=026
+        CHECK(!prefill_layer_major_resolve(0, false, 2, false));
+        CHECK(!prefill_layer_major_resolve(0, true, 2));
+        // unset (-1): the rule
+        CHECK(!prefill_layer_major_resolve(-1, false, 2));             // unset on a layer split: chunk-major
+        CHECK(prefill_layer_major_resolve(1, false, 2));                  // by hand it still turns it on on a split
+        CHECK(prefill_layer_major_resolve(1, false, 4, true));            // and beats STRATA_DEFAULTS=026
+        CHECK(!prefill_layer_major_resolve(0, false, 3));
+        CHECK(!prefill_layer_major_resolve(-1, false, 1));
+        CHECK(!prefill_layer_major_resolve(-1, false, 2, true));
+        CHECK(!prefill_layer_major_resolve(-1, true, 2));
     }
     {   // STRATA_PLE_BATCH: on everywhere but an engine built with CUDA 12.8 on a compute capability 12.0 card (issues #220, #224)
         using strata::ple_batch_default;
@@ -625,16 +622,14 @@ int main() {
         // a HIP build never turns it off (a gfx12 card reports 12.0 as well; there is no CUDART there)
         CHECK(ple_batch_default(0, true, 12, 0));
         CHECK(ple_batch_default(rt128, true, 12, 0));
-        // the variable wins both ways, on any toolkit and card
-        CHECK(ple_batch_resolve("1", rt128, false, 12, 0));                   // on anyway
-        CHECK(!ple_batch_resolve("0", rt130, false, 12, 0));
-        CHECK(!ple_batch_resolve("0", rt128, false, 8, 6));
-        CHECK(ple_batch_resolve("2", rt128, false, 12, 0));
-        CHECK(!ple_batch_resolve("off", rt130, false, 8, 6));                 // text that reads as 0 is off (atoi), as before
+        // a set switch wins both ways, on any toolkit and card
+        CHECK(ple_batch_resolve(1, rt128, false, 12, 0));                   // on anyway
+        CHECK(!ple_batch_resolve(0, rt130, false, 12, 0));
+        CHECK(!ple_batch_resolve(0, rt128, false, 8, 6));
         // unset: the rule
-        CHECK(!ple_batch_resolve(nullptr, rt128, false, 12, 0));
-        CHECK(ple_batch_resolve(nullptr, rt130, false, 12, 0));
-        CHECK(ple_batch_resolve(nullptr, rt128, false, 8, 6));
+        CHECK(!ple_batch_resolve(-1, rt128, false, 12, 0));
+        CHECK(ple_batch_resolve(-1, rt130, false, 12, 0));
+        CHECK(ple_batch_resolve(-1, rt128, false, 8, 6));
     }
     {   // the spill gate: only a discrete GPU may have its start moved off VRAM (draft layer dropped, head on the host, loan of 16, KV window below 20480)
         using strata::spill_allowed;

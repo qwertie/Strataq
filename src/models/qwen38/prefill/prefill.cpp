@@ -75,18 +75,18 @@ bool ple_batch_enabled() {
     constexpr int kRt = 0;
     constexpr bool kHip = true;
 #endif
-    static const char* env = strata::settings().text("STRATA_PLE_BATCH");
+    static const int choice = strata::settings().tri("STRATA_PLE_BATCH");
     int dev = 0, major = 0, minor = 0;
-    if (env == nullptr && !kHip) {
+    if (choice < 0 && !kHip) {
         if (cudaGetDevice(&dev) == cudaSuccess) {
             cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
             cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
         }
         (void) cudaGetLastError();
     }
-    const bool on = strata::ple_batch_resolve(env, kRt, kHip, major, minor);
+    const bool on = strata::ple_batch_resolve(choice, kRt, kHip, major, minor);
     static std::atomic<bool> said{false};
-    if (!on && env == nullptr && !said.exchange(true))
+    if (!on && choice < 0 && !said.exchange(true))
         std::fprintf(stderr, "strata prefill: the batched PLE post-ops are off by default here: this engine was built with CUDA 12.8, whose build faults in the prompt path on a "
                              "compute capability 12.0 card (issues #220, #224). Use an engine built with CUDA 13.0 or newer; STRATA_PLE_BATCH=1 turns it on anyway.\n");
     return on;
@@ -1868,7 +1868,7 @@ void warm_gemm_libraries(int device) {
             if (cudaGetDeviceProperties(&p, i) == cudaSuccess) archs.emplace_back(p.gcnArchName);
             else (void) cudaGetLastError();
         }
-        const bool wanted = warm_gemm_wanted(archs, strata::settings().text("STRATA_PREFILL_WARM"));
+        const bool wanted = warm_gemm_wanted(archs, strata::settings().tri("STRATA_PREFILL_WARM"));
         if (!wanted)
             std::fprintf(stderr, "strata prefill: no hipBLAS warm-up: the cards are of more than one architecture "
                                  "(it slows prompts there, #3204); the first prompt loads the libraries (STRATA_PREFILL_WARM=1 asks for it)\n");
@@ -4016,10 +4016,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write (routed_stream::eligible);
         // unset, nothing here runs and the loop below is the walk.  Declared
         // before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
-        static const bool rs_env =
-            routed_stream::enabled_from(strata::settings().text("STRATA_PREFILL_ROUTED_STREAM"));
-        static const int rs_depth =
-            routed_stream::depth_from(strata::settings().text("STRATA_PREFILL_ROUTED_STREAM_DEPTH"));
+        static const bool rs_env = strata::settings().is_on("STRATA_PREFILL_ROUTED_STREAM", false);
+        static const int rs_depth = routed_stream::clamp_depth(
+            strata::settings().int_or("STRATA_PREFILL_ROUTED_STREAM_DEPTH", routed_stream::kDefaultDepth));
         const bool rs_on = rs_env && routed_stream::eligible(
             stream_all, issuer_on, m.pp != nullptr, copy_event_every, copy_wait_dedupe);
         routed_stream::RouteGate rs_gate;
@@ -6708,11 +6707,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 // other row groupings.  on_chunk reports every sub-chunk in order from the final pass; while it reports one before
 // the super-chunk's end, layer_major_mid() is true (the session state is the super-chunk's end: no checkpoint).
 namespace {
-const char* lm_env_text() {   // STRATA_PREFILL_LAYER_MAJOR as set (nullptr: unset); the rule for unset is strata::prefill_layer_major_default
-    static const char* const e = strata::settings().text("STRATA_PREFILL_LAYER_MAJOR");
-    return e;
+int lm_env_choice() {   // STRATA_PREFILL_LAYER_MAJOR as a Settings::tri choice; the rule for unset is strata::prefill_layer_major_default
+    static const int c = strata::settings().tri("STRATA_PREFILL_LAYER_MAJOR");
+    return c;
 }
-bool lm_env_explicit() { return lm_env_text() != nullptr; }
+bool lm_env_explicit() { return lm_env_choice() >= 0; }
 
 bool lm_force_env() {   // STRATA_PREFILL_LM_FORCE=1 (research): the layer-major walk even for a prompt under two chunks (the identity reference of a multi-prompt read)
     static const bool v = strata::settings().is_on("STRATA_PREFILL_LM_FORCE", false);
@@ -8141,7 +8140,7 @@ bool Prefill::is_layer_major_on() const {
 #endif
     // layer-major prefill: STRATA_PREFILL_LAYER_MAJOR=1 / 0 win; unset, it is off everywhere (sm120_series.hpp prefill_layer_major_default: a layer split
     // reads 32K prompts 37-55% sooner chunk-major, owner's yes 2026-11-02; the single-card small-cache rule sets the variable itself)
-    return impl_ && strata::prefill_layer_major_resolve(lm_env_text(), lm_hip, stage_count(), strata::defaults_026());
+    return impl_ && strata::prefill_layer_major_resolve(lm_env_choice(), lm_hip, stage_count(), strata::defaults_026());
 }
 
 }  // namespace strata::prefill

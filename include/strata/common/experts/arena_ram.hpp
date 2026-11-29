@@ -5,7 +5,6 @@
 /// (src/core/expert_source.cpp) and Qwen3.8's loader.
 
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -31,11 +30,10 @@ inline ArenaRamVerdict arena_ram_verdict(uint64_t need, uint64_t available, uint
 
 /// May the engine swap the arena for the --mmap-experts source on its own?  Not when the user fixed the RAM by hand: `--ple-io ram`
 /// asked for the PLE table locked (`ple_ram_by_hand`: the user's word, not the residency policy's), or a shared arena file
-/// (--shared-expert-arena) was named.  STRATA_ARENA_RAM_FALLBACK=0 turns it off (testers: the old behaviour, to compare).
-inline bool arena_ram_fallback_allowed(const char* env_value, bool ple_ram_by_hand, bool shared_arena) {
-    if (ple_ram_by_hand || shared_arena) return false;
-    if (env_value != nullptr && env_value[0] != '\0') return std::atoi(env_value) != 0;
-    return true;
+/// (--shared-expert-arena) was named.  `choice` is STRATA_ARENA_RAM_FALLBACK as a Settings::tri choice (1 on, 0 off,
+/// -1 unset): 0 turns it off (testers: the old behaviour, to compare).
+inline bool arena_ram_fallback_allowed(int choice, bool ple_ram_by_hand, bool shared_arena) {
+    return !ple_ram_by_hand && !shared_arena && choice != 0;
 }
 
 /// #5327: may a short arena still load, as 0.1.55 did?  The false alarm `available < need` raises on a host that can

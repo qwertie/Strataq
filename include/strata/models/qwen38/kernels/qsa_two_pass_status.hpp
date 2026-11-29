@@ -10,13 +10,9 @@
 
 namespace strata::kernels::two_pass {
 
-// The switch's own parse: exactly "1" is on (as the two-pass scorer read it before).
-inline bool requested_from(const char* v) { return v != nullptr && v[0] == '1' && v[1] == '\0'; }
-
 class RequestStatus {
 public:
     explicit RequestStatus(bool requested) : requested_(requested) {}
-    explicit RequestStatus(const char* flag) : RequestStatus(requested_from(flag)) {}
 
     bool requested() const { return requested_; }
 
