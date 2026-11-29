@@ -88,6 +88,12 @@ So running experts on the CPU moves the answers about 1.6 times as much as reord
 Qwen3.8, and about 2.7 times for DeepSeek, whose answers move much more under either. DeepSeek's GPU path gives
 bitwise the same numbers however the rows are grouped, so only its own setting gives it a noise baseline.
 
+- **The CPU rounds per 32** (`2edae7a38` DeepSeek, `137185291` Qwen3.8; 2026-11-29, the packs' snapshots of that
+  date): the CPU's experts round their activations as the GPU does. Against `gpu` of the same run: DeepSeek `cpu`
+  94.5%, 3.1e-2, 0.44; `mix80` 93.8%, 2.1e-2, 0.55; `mix20` 95.3%, 1.7e-2, 0.21. Qwen3.8 `cpu` 97.7%, 1.3e-3,
+  9.5e-3; `mix80` 97.7%, 2.5e-3, 9.5e-2; `mix20` 97.7%, 1.6e-3, 2.2e-2. Every setup with all its experts on the GPU
+  stayed bitwise the older snapshot's. One expert now differs between the two sides by about 1e-7 of its output,
+  so what remains is mostly the order of the sums, which `noise_env` and `noise` show these models amplify.
 - **Repeat run.** A second start of the same build gave bitwise the same numbers in every setup,
   for both models.
 - **D-5's change** (the shared CPU-expert lane, `d934f799d`..`dccebeb03`), measured with the build before it
