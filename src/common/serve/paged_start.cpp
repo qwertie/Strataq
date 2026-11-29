@@ -1,5 +1,6 @@
 // src/common/serve/paged_start.cpp - what every model's start does before the paged engine runs it (paged_engine.hpp,
 // "a model's start"): the engine's own options, the runtime's environment, the cards' links, the pools' sizes.
+#include "strata/base/settings.hpp"
 #include "strata/common/serve/paged_engine.hpp"
 
 #include "strata/base/gpu/links.hpp"
@@ -7,7 +8,6 @@
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/base/gpu/vmm.hpp"
-#include "strata/base/platform/env.hpp"
 #include "strata/base/platform/memory_manager.hpp"
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/experts/split_rules.hpp"
@@ -218,19 +218,19 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
     // ROCclr on Windows keeps freed memory in its resource cache and gives none of it back (on the Strix Halo, 8 GiB
     // freed with hipHostFree or hipFree stayed taken from Windows' RAM), so the pools could not shrink
-    strata::platform::set_env("GPU_RESOURCE_CACHE_SIZE", "0", false);
+    strata::settings().set_default("GPU_RESOURCE_CACHE_SIZE", "0");
 #endif
     // A hop needs a free queue beside the owner's spinning verify window. Extra queues are requested only for
     // separate GPUs: same-GPU stages cannot hop (get_hop_refusal). Whether separate NVIDIA cards need the extra
     // connections remains for the NVIDIA session's explicit-default-queues check to measure.
     if (s.remote_experts != "off" && hops_possible) {
-        strata::platform::set_env("GPU_MAX_HW_QUEUES", "16", false);
-        strata::platform::set_env("CUDA_DEVICE_MAX_CONNECTIONS", "32", false);
+        strata::settings().set_default("GPU_MAX_HW_QUEUES", "16");
+        strata::settings().set_default("CUDA_DEVICE_MAX_CONNECTIONS", "32");
     }
     // Each model reads its switch at its first prompt (STRATA_LM_HIP: Qwen3.8's opt-in on AMD); one the user set wins.
     if (s.prompt_order != "auto")
         for (const char* name : {"STRATA_PREFILL_LAYER_MAJOR", "DS4_LAYER_MAJOR", "STRATA_LM_HIP"})
-            strata::platform::set_env(name, s.prompt_order == "layer" ? "1" : "0", false);
+            strata::settings().set_default(name, s.prompt_order == "layer" ? "1" : "0");
 }
 
 PagedCard& add_paged_card(PagedCards& cards, int dev, int64_t lb, int64_t le, const std::string& program,

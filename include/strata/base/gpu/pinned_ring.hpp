@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // #1996 (0.1.43.1): host-to-device uploads whose host side is pageable go up through pinned bounce slots.
 //
 // A cudaMemcpyAsync from pageable memory is staged by the runtime, and the staging is not ordered the way a pinned copy
@@ -175,7 +176,7 @@ private:
         bool pending = false;
     };
     static bool pageable_forced() {
-        static const bool v = [] { const char* e = std::getenv("STRATA_TEST_PAGEABLE"); return e != nullptr && e[0] == '1'; }();
+        static const bool v = strata::settings().is_on("STRATA_TEST_PAGEABLE", false);
         return v;
     }
     Slot slots_[kSlots];

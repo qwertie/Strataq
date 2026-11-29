@@ -1,5 +1,5 @@
 // src/core/nv_defaults.cpp - see include/strata/core/nv_defaults.hpp.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/core/nv_defaults.hpp"
 
 #include "strata/core/defaults_026.hpp"
@@ -10,8 +10,6 @@
 
 namespace strata::core {
 
-using strata::platform::is_env_off;
-
 std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int minor) {
     return nv_default_env(major, minor, strata::defaults_026());
 }
@@ -20,7 +18,7 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
     std::vector<std::pair<std::string, std::string>> t;
     const int mj = strata::cc_major_of(major), mn = strata::cc_minor_of(minor);
     if (mj == 8 && mn == 6) {
-        if (is_env_off("STRATA_SM86_PERF")) return t;
+        if (!strata::settings().is_on("STRATA_SM86_PERF", true)) return t;
         t = {
             // 148-nv, RTX 3060 + RTX A4000 (IQ3_XXS, default flags, 8 pairs): the stack +9.6% / +14.6% (8/8 each), identity gate IDENTICAL.
             // Each is in because removing it from the full stack cost speed on a card (drop-one, 4 rounds) and saved none on the other.
@@ -35,7 +33,7 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"STRATA_B6_MMVQ_ROWS", "1"},        // A4000 0, 3060 -1.7
         };
     } else if (mj == 6 && mn == 0) {
-        if (is_env_off("STRATA_SM60_PERF")) return t;
+        if (!strata::settings().is_on("STRATA_SM60_PERF", true)) return t;
         t = {
             // 148-nv, Tesla P100 (IQ3_XXS, default flags, 8 pairs): the stack +17.8% (8/8), identity gate IDENTICAL.
             {"STRATA_ADAPT_NOWAIT", "1"},        // -10 points when removed (with ADAPT_LAG)
@@ -49,7 +47,7 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
     } else if (mj == 12 && mn == 1) {
         // GB10 (NVIDIA DGX Spark, 48 SMs, unified memory): only what was measured on that part goes in.  New in 0.2.7.1, so
         // STRATA_DEFAULTS=026 (the master switch of everything since 0.2.6) leaves the table out, like STRATA_SM121_PERF=0.
-        if (is_env_off("STRATA_SM121_PERF") || defaults026) return t;
+        if (!strata::settings().is_on("STRATA_SM121_PERF", true) || defaults026) return t;
         t = {
             // the fused IQ prompt kernels.  IQ3_S, 64K context, fresh 4K/16K/32K prompts at T=0, 3 paired rounds against
             // the same tree without it: prompt 1.139 / 1.149 / 1.121, decode unchanged; 5 of 5 greedy answers byte-
@@ -83,8 +81,8 @@ std::vector<std::string> apply_nv_defaults(int major, int minor) {
     const int mj = strata::cc_major_of(major), mn = strata::cc_minor_of(minor);
     std::vector<std::string> set;
     for (const auto& kv : nv_default_env(major, minor)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, whatever it is
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
+        if (strata::settings().text(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, whatever it is
+        strata::settings().set(kv.first.c_str(), kv.second.c_str());
         set.push_back(kv.first);
     }
     if (!set.empty()) {
@@ -110,9 +108,9 @@ std::vector<std::pair<std::string, std::string>> nv_kq_default_env(int min_major
     std::vector<std::pair<std::string, std::string>> t;
     if (defaults026) return t;
     if (strata::cc_major_of(min_major) < 8) return t;   // Volta / Turing / Pascal: not measured, keep the FP16 prompt path
-    const char* sw = std::getenv("STRATA_NV_KQ_DEFAULT");
-    if (sw != nullptr && sw[0] == '0') return t;
-    if (!kNvKqDefaultOn && !(sw != nullptr && sw[0] == '1')) return t;
+    const int sw = strata::settings().tri("STRATA_NV_KQ_DEFAULT");
+    if (sw == 0) return t;
+    if (!kNvKqDefaultOn && sw != 1) return t;
     t.push_back({"STRATA_MMQ_KQ", "1"});
     (void) min_minor;
     return t;
@@ -121,12 +119,8 @@ std::vector<std::pair<std::string, std::string>> nv_kq_default_env(int min_major
 std::vector<std::string> apply_nv_kq_default(int min_major, int min_minor) {
     std::vector<std::string> set;
     for (const auto& kv : nv_kq_default_env(min_major, min_minor)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, whatever it is
-#if defined(_WIN32)
-        _putenv_s(kv.first.c_str(), kv.second.c_str());
-#else
-        setenv(kv.first.c_str(), kv.second.c_str(), 0);
-#endif
+        if (strata::settings().text(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, whatever it is
+        strata::settings().set(kv.first.c_str(), kv.second.c_str());
         set.push_back(kv.first);
     }
     if (!set.empty())   // the engine says nothing more on a pack without K-quant experts: the variable is never read there
@@ -143,11 +137,11 @@ void apply_spec_adapt_default(int major, int minor) {
     // until a clean A/B shows it.
     const bool sm86 = mj == 8 && mn == 6;
     if (!sm86) return;
-    if (const char* v = std::getenv("STRATA_SPEC_ADAPT_SM86"); v == nullptr || v[0] != '1') return;
-    if (is_env_off("STRATA_SM86_PERF")) return;
+    if (!strata::settings().is_on("STRATA_SPEC_ADAPT_SM86", false)) return;
+    if (!strata::settings().is_on("STRATA_SM86_PERF", true)) return;
     const std::pair<const char*, const char*> kv[2] = {{"STRATA_SPEC_ADAPT_EVERY", "2"}, {"STRATA_SPEC_ADAPT_WARM", "200"}};
     for (const auto& p : kv)
-        strata::platform::set_env(p.first, p.second, false);
+        strata::settings().set_default(p.first, p.second);
 }
 
 }  // namespace strata::core

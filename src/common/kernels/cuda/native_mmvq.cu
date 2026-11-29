@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
 // ggml/src/ggml-cuda/{quantize.cu,vecdotq.cuh,mmvq.cu,common.cuh}
 // and ggml/src/ggml-common.h. See docs/native-mmvq.md for exact scope.
@@ -30,7 +31,6 @@
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/base/gpu/sm75_series.hpp"
-#include "strata/base/platform/env.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/core/defaults_026.hpp"
@@ -1233,11 +1233,15 @@ bool g_multi_exact = true;   // until the upstream layout is timed on an idle GP
 // B6 STRATA_B6_MMVQ_ROWS (lab, default 0 = off): see native_mmvq_set_b6_rows
 // read at first use (not at load): a per-architecture default set at start (nv_defaults.hpp) must be seen
 int g_b6_rows = -1;
-int b6_rows_mode() { if (g_b6_rows < 0) { const char* v = std::getenv("STRATA_B6_MMVQ_ROWS"); g_b6_rows = v ? std::atoi(v) : 0; } return g_b6_rows; }
+int b6_rows_mode() {
+    if (g_b6_rows < 0)
+        g_b6_rows = strata::settings().int_or("STRATA_B6_MMVQ_ROWS", 0);
+    return g_b6_rows;
+}
 
 // S26 STRATA_TSUM=1 (TS): warp 0's NCOLS x ROWS sums as one transposed butterfly (s26_tsum.cuh), bitwise the same
 static bool s26_tsum_on() {
-    static const bool on = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("STRATA_TSUM", false);
     return on;
 }
 
@@ -1373,10 +1377,7 @@ bool q8_0_rows1(int n_in, int n_out) {
         (void) n_in; (void) n_out;
         return false;
     } else {
-        static const int env = [] {
-            const char* v = std::getenv("STRATA_NO_MMVQ_ROWS2");
-            return v == nullptr || v[0] == '\0' ? -1 : v[0] != '0';
-        }();
+        static const int env = strata::settings().tri("STRATA_NO_MMVQ_ROWS2");
         if (env == 0) return false;
         const int c = dev_class();
         return (c == 1 && n_in <= 4096 && n_out >= 4096) || (c == 2 && n_out >= 2048);
@@ -1564,7 +1565,7 @@ void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in,
     float* const no_y2 = nullptr;
     // #783 PR-h (stuchapin909): two rows per block for every K, not only small K - each row keeps its own partial sums and
     // reduction, so a row's result does not depend on its neighbour; STRATA_NO_MMVQ_ROWS2=1 keeps one row for large K
-    static const bool rows1 = strata::platform::is_env_on("STRATA_NO_MMVQ_ROWS2");
+    static const bool rows1 = strata::settings().is_on("STRATA_NO_MMVQ_ROWS2", false);
     if ((rows1 || q8_0_rows1<F>(n_in, n_out)) && n_in / F::DIV >= F::BPI) {
         if (s26_tsum_on()) launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 1, true, false>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in, n_out, no_w2, no_y2);
         else launch_pdl(native_mmvq_multi_kernel<F, NCOLS, WARPS, 1, false, false>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in, n_out, no_w2, no_y2);
@@ -2211,7 +2212,7 @@ __global__ void native_mmvq_il_kernel(const typename I::F::Block* __restrict__ w
 
 int g_il_pf = -1;   // native_mmvq_il_pf (tests, benchmarks): the variant for every launch; -1: STRATA_MMVQ_IL_PF
 int il_pf_env() {
-    static const int env = [] { const char* v = std::getenv("STRATA_MMVQ_IL_PF"); return v ? std::atoi(v) : 0; }();
+    static const int env = strata::settings().int_or("STRATA_MMVQ_IL_PF", 0);
     return env;
 }
 int il_pf_table(int type, int ncols, int n_out);   // the sm_80 table below: pf << 4 | rows, 0 = today's kernel and table
@@ -2245,7 +2246,7 @@ void launch_il_one(unsigned blocks, const typename I::F::Block* w, const int* xq
 
 // STRATA_IL_PAD (bit 0: IQ4_XS 5 columns as 6; default on, 0 off): bitwise, see native_mmvq_il_kernel
 int il_pad() {
-    static const int v = [] { const char* e = std::getenv("STRATA_IL_PAD"); return e != nullptr ? std::atoi(e) : 1; }();
+    static const int v = strata::settings().int_or("STRATA_IL_PAD", 1);
     return v;
 }
 
@@ -2364,7 +2365,7 @@ void launch_check() {
 // butterfly instead of the LDS partials and __syncthreads of the one-block-per-row layout: on gfx906 a block per
 // 2 KB row spent most of its time being launched and joined.  The SAME kernel serves every column count 1..8, so a
 // column's sums do not depend on how many columns (verify tokens) ride along.  STRATA_MMVQ_WAVE=0: the CUDA layout.
-bool g_wave_off = std::getenv("STRATA_MMVQ_WAVE") && std::string(std::getenv("STRATA_MMVQ_WAVE")) == "0";
+bool g_wave_off = !strata::settings().is_on("STRATA_MMVQ_WAVE", true);
 template<typename F, int NCOLS, int R>
 __launch_bounds__(256)
 __global__ void native_mmvq_wave_kernel(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
@@ -2489,8 +2490,7 @@ bool q8_sm60_on() {
     return false;   // a CUDA kernel for one NVIDIA chip: HIP builds never compile it
 #else
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_Q8_SM60");
-        const bool yes = v && v[0] == '1' && v[1] == '\0';
+        const bool yes = strata::settings().is_on("STRATA_Q8_SM60", false);
         if (yes) std::fprintf(stderr, "strata q8 sm60: Q8_0 decode GEMVs on the Pascal kernel (STRATA_Q8_SM60=1)\n");
         return yes;
     }();
@@ -2681,8 +2681,7 @@ int g_q6p_grid_override = 0;   // the self-test's grid sweep (STRATA_Q6P_SELFTES
 int q6p_grid() {
     if (g_q6p_grid_override > 0) return g_q6p_grid_override;
     static const int grid = [] {
-        const char* v = std::getenv("STRATA_Q6P_GRID");
-        const int g = v ? std::atoi(v) : 0;
+        const int g = strata::settings().int_or("STRATA_Q6P_GRID", 0);
         return g > 0 ? g : 640;
     }();
     return grid;
@@ -2841,8 +2840,7 @@ __global__ void native_q6_k_packed_gather_kernel(const uint8_t* __restrict__ pla
 
 bool native_q8_0_packed_enabled() {
     static const bool enabled = [] {
-        const char* v = std::getenv("STRATA_Q8_PACKED");
-        return v && v[0] == '1' && v[1] == '\0';
+        return strata::settings().is_on("STRATA_Q8_PACKED", false);
     }();
     return enabled || q8_sm60_on();
 }
@@ -2971,8 +2969,7 @@ bool native_q8_0_sm60_pack_in_place(void* weights, int n_in, int n_out, const ch
 
 bool native_q6_k_packed_enabled() {
     static const bool enabled = [] {
-        const char* v = std::getenv("STRATA_Q6_PACKED");
-        return v && v[0] == '1' && v[1] == '\0';
+        return strata::settings().is_on("STRATA_Q6_PACKED", false);
     }();
     return enabled;
 }
@@ -2993,7 +2990,7 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
     }
     // STRATA_Q6P_SELFTEST=1: a packed copy beside the GGUF blocks, checked bitwise against the GGUF-layout kernels
     // (1..4 columns) and timed in pairs with them; it is freed again before the planes replace the blocks
-    if (const char* v = std::getenv("STRATA_Q6P_SELFTEST"); v && (v[0] == '1' || v[0] == '2')) {
+    if (const int mode = strata::settings().int_or("STRATA_Q6P_SELFTEST", 0); mode == 1 || mode == 2) {
         void* dev = nullptr;
         if (strata::core::allocate_device(&dev, bytes, {"other", "Packed output heads", what}) != cudaSuccess) {
             cudaGetLastError();
@@ -3056,7 +3053,7 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
         }
         std::fprintf(stderr, "strata: Q6_K packed self-test %s: outputs %s (1-4 columns)\n", what,
                      same ? "BITWISE EQUAL" : "DIFFER");
-        if (v[0] == '2') {   // grid sweep of the packed kernel
+        if (mode == 2) {   // grid sweep of the packed kernel
             for (int grid : {160, 320, 640, 1280, 2560, 5120, 20480}) {
                 g_q6p_grid_override = grid;
                 for (int nc : {1, 2, 4}) {
@@ -3249,7 +3246,7 @@ __global__ void __launch_bounds__(WARPS * WARP) q2_0_warp_rows_kernel(const Q20B
 }
 bool q2_0_warp_rows_on() {
     static int on[16] = {};   // by device ordinal: 0 unknown, 1 yes, -1 no
-    static const int env = [] { const char* v = std::getenv("STRATA_Q2_WARP"); return v ? (v[0] == '0' ? 0 : 1) : -1; }();
+    static const int env = strata::settings().tri("STRATA_Q2_WARP");
     if (env >= 0) return env == 1;
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) return false;
@@ -3835,14 +3832,15 @@ constexpr Il1Arch kIl1Arch[] = {
     {86, kIl1Rows_86, sizeof(kIl1Rows_86) / sizeof(Il1Rows)},
     {89, kIl1Rows_89, sizeof(kIl1Rows_89) / sizeof(Il1Rows)},   // Ada: the RTX 4070 and 4080 agree
 };
-bool il_t1_on() { static const bool on = !strata::platform::is_env_off("STRATA_MMVQ_IL_T1"); return on; }
-bool il_q3k_on() { static const bool on = !strata::platform::is_env_off("STRATA_MMVQ_IL_Q3K"); return on; }
+bool il_t1_on() { static const bool on = strata::settings().is_on("STRATA_MMVQ_IL_T1", true); return on; }
+bool il_q3k_on() { static const bool on = strata::settings().is_on("STRATA_MMVQ_IL_Q3K", true); return on; }
 // #3453: sm_89's own tables (kIlRows_89 / kIl1Rows_89) are ON by default on compute capability 8.9 only (owner decision, 0.2.7; no sm_89 card
 // has run mmvq_il_parity or an end-to-end A/B for us, the reporter tests and reports back).  STRATA_MMVQ_IL_89=0 gives an Ada card what it
 // answered before (the shared table, no one-column row) and so does STRATA_DEFAULTS=026; STRATA_MMVQ_IL_89=1 wins over that master switch
 // (sm120_series.hpp mmvq_il_89_resolve).  Cached once; the lookup runs on the host once a launch.
 bool il_89_opt_in() {
-    static const bool on = strata::mmvq_il_89_resolve(std::getenv("STRATA_MMVQ_IL_89"), false, 89, strata::defaults_026());
+    static const bool on = strata::mmvq_il_89_resolve(strata::settings().tri("STRATA_MMVQ_IL_89"), false, 89,
+                                                         strata::defaults_026());
     return on;
 }
 struct IlArch { int cc; const IlRows* t; size_t n; };
@@ -3864,7 +3862,7 @@ struct IlEnvRow { int type, ncols; uint8_t r[5]; };
 const std::vector<IlEnvRow>& il_env_rows() {
     static const std::vector<IlEnvRow> v = [] {
         std::vector<IlEnvRow> out;
-        const char* e = std::getenv("STRATA_MMVQ_IL_ROWS");
+        const char* e = strata::settings().text("STRATA_MMVQ_IL_ROWS");
         if (!e) return out;
         std::string str(e);
         size_t pos = 0;
@@ -3896,7 +3894,7 @@ int native_mmvq_il_rows_for(int cc, int type, int ncols, int n_out) {
     if (ncols < 1 || ncols > 8) return 0;
     const int cls = n_out < 2048 ? 0 : n_out < 4096 ? 1 : n_out < 8192 ? 2 : n_out < 12288 ? 3 : 4;
     if (ncols > 4) {   // 147-verify: 5..8 columns, only where a card measured its table
-        static const bool wide = !strata::platform::is_env_off("STRATA_MMVQ_IL_WIDE");
+        static const bool wide = strata::settings().is_on("STRATA_MMVQ_IL_WIDE", true);
         if (!wide) return 0;
         if (type == 11 && !il_q3k_on()) return 0;
         for (const Il58Arch& a : kIl58Arch)
@@ -3918,7 +3916,7 @@ int native_mmvq_il_rows_for(int cc, int type, int ncols, int n_out) {
     if (type == 11 && !il_q3k_on()) return 0;   // STRATA_MMVQ_IL_Q3K=0: Q3_K keeps native_mmvq's kernels
     const IlRows* t = kIlRowsShared;
     size_t n = sizeof(kIlRowsShared) / sizeof(IlRows);
-    static const bool own120 = !strata::platform::is_env_off("STRATA_MMVQ_IL_120");   // 147-verify: =0 gives a big 12.0 card the shared table again
+    static const bool own120 = strata::settings().is_on("STRATA_MMVQ_IL_120", true);   // 147-verify: =0 gives a big 12.0 card the shared table again
     for (const IlArch& a : kIlArch)
         if (a.cc == cc && a.t != nullptr && (cc != 1201 || own120) && (cc != 89 || il_89_opt_in())) { t = a.t; n = a.n; }
     for (size_t i = 0; i < n; ++i)
@@ -3941,7 +3939,7 @@ int il_cc() {
         if (cc[dev] == 120 && cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && sms >= 80)
             cc[dev] = 1201;
         // STRATA_MMVQ_IL_SM80=0: an sm_80 card takes the shared table as before kIlRows_80 (A/B)
-        if (cc[dev] == 80 && !strata::sm80_default_on(std::getenv("STRATA_MMVQ_IL_SM80"), strata::defaults_026())) cc[dev] = 81;   // =0 or STRATA_DEFAULTS=026
+        if (cc[dev] == 80 && !strata::sm80_default_on(strata::settings().tri("STRATA_MMVQ_IL_SM80"), strata::defaults_026())) cc[dev] = 81;   // =0 or STRATA_DEFAULTS=026
         cudaGetLastError();
     }
     return cc[dev];
@@ -3968,15 +3966,15 @@ namespace {
 // sm_80 and newer (measured on sm_86 and sm_120), Volta (sm_70) and Pascal (sm_60, sm_61), each with its own table
 // above; Turing keeps native_mmvq's kernels unless STRATA_SM75_PERF=1 (kIlRows_75)
 // Volta (PR 1401): opt-in with STRATA_SM70_TABLE=1 until the author confirms on a V100 with the final code
-bool sm70_opt_in() { const char* v = std::getenv("STRATA_SM70_TABLE"); return v != nullptr && std::atoi(v) != 0; }
+bool sm70_opt_in() { return strata::settings().is_on("STRATA_SM70_TABLE", false); }
 // Pascal (sm_60, GP100): the same interleaved kernels (bitwise equal to native_mmvq's, mmvq_il_parity), its own table
 // kIlRows_60.  STRATA_SM60_TABLE=0 keeps native_mmvq's kernels on a P100; any other value (or unset) uses the table.
 // STRATA_SM75_IL=0 / 1 forces the table off / on; unset it follows STRATA_SM75_PERF=1 (Turing only)
 bool sm75_il_on(int major, int minor) { return strata::sm75_switch("STRATA_SM75_IL", major, minor); }
-bool sm60_table_on() { const char* v = std::getenv("STRATA_SM60_TABLE"); return v == nullptr || std::atoi(v) != 0; }
+bool sm60_table_on() { return strata::settings().is_on("STRATA_SM60_TABLE", true); }
 // Pascal (sm_61: Tesla P40 / P4, GTX 10 series; native dp4a): the same interleaved kernels (bitwise equal to
 // native_mmvq's, mmvq_il_parity), its own table kIlRows_61.  STRATA_SM61_TABLE=0 keeps native_mmvq's kernels.
-bool sm61_table_on() { const char* v = std::getenv("STRATA_SM61_TABLE"); return v == nullptr || std::atoi(v) != 0; }
+bool sm61_table_on() { return strata::settings().is_on("STRATA_SM61_TABLE", true); }
 bool il_arch_ok() {
     static int ok[16] = {};   // 0 unknown, 1 yes, -1 no, by device ordinal
     int dev = 0;

@@ -3,6 +3,7 @@
 // the draft policy learns from the window's verdict. Used by the original Qwen decode loops and the shared paged step.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include "strata/common/spec/draft_policy.hpp"
 #include "strata/common/spec/draft_source.hpp"
 #include "strata/common/spec/gated_proposal.hpp"
@@ -69,7 +70,7 @@ public:
 
     /// STRATA_SPEC_COST=1 (A/B arm): the MTP window by expected tokens per ms at this machine's measured row costs
     /// (DraftPolicy::keep_draft, draft by draft) instead of "draft probability >= --spec-min-p".
-    const bool cost_aware = [] { const char* v = std::getenv("STRATA_SPEC_COST"); return v && v[0] == '1'; }();
+    const bool cost_aware = strata::settings().is_on("STRATA_SPEC_COST", false);
     DraftPolicy policy;
     /// STRATA_SPEC_PROB's source planner: a copy of `policy` taken at the start of a request (the caller copies it),
     /// which then learns only committed outcomes (DraftPolicy::observe_committed), so that a window's choice of source
@@ -162,7 +163,7 @@ public:
     /// Appends lookup-chain tokens that pay after the drafter's `w.T - 1` drafts, keeping the window within `room`
     /// rows.
     void pick_chain(Window& w, const int32_t* drafts, int room) {
-        static const bool fixed = std::getenv("STRATA_LOOKUP_CHAIN_FIXED") != nullptr;   // no policy gate
+        static const bool fixed = strata::settings().is_on("STRATA_LOOKUP_CHAIN_FIXED", false);   // no policy gate
         if (lookup_chain_ <= 0 || w.first || w.lookup || w.T >= room) return;
         // the draft sources' context: its last tokens (at most 64), the drafter's pending drafts last
         const int pending = w.T - 1;

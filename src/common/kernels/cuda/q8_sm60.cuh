@@ -18,6 +18,8 @@
 // rounding only; the int8 dots are exact).
 #pragma once
 
+#include "strata/base/settings.hpp"
+
 namespace q8sm60 {
 
 constexpr int THREADS = 256;
@@ -87,8 +89,7 @@ __global__ void kernel(const int8_t* __restrict__ qs, const half* __restrict__ d
 // Qwen3.8-Flash-Next measured best (STRATA_Q8_SM60_BPS overrides it).
 inline int blocks_per_sm() {
     static const int v = [] {
-        const char* e = std::getenv("STRATA_Q8_SM60_BPS");
-        const int n = e ? std::atoi(e) : 0;
+        const int n = strata::settings().int_or("STRATA_Q8_SM60_BPS", 0);
         return n > 0 ? n : 4;
     }();
     return v;

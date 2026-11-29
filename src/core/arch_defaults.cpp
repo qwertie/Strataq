@@ -1,5 +1,5 @@
 // src/core/arch_defaults.cpp - see include/strata/core/arch_defaults.hpp.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/defaults_026.hpp"
 #include "strata/core/amd_community.hpp"
@@ -38,8 +38,7 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         // and does nothing (measured: with and without it identical, 0.0 to +0.1%).
         // STRATA_GDN_CONVL2 is AMD-only on purpose: it is not bitwise on CUDA 13.3 sm_120 (#1522), and this table is never
         // consulted by a CUDA build.
-        const char* off12 = std::getenv("STRATA_GFX12_DEFAULTS");
-        if (off12 != nullptr && off12[0] == '0') return t;
+        if (!strata::settings().is_on("STRATA_GFX12_DEFAULTS", true)) return t;
         t = {
             {"STRATA_GDN_HEAD", "1"},
             {"STRATA_GDN_PP", "2"},
@@ -62,8 +61,7 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         return t;
     }
     if (!strata::kernels::gfx_arch_is_gfx1151(gcn_arch)) return t;
-    const char* off = std::getenv("STRATA_GFX1151_DEFAULTS");
-    if (off != nullptr && off[0] == '0') return t;
+    if (!strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true)) return t;
     // Exact (bitwise) on Aurora, each with its measured gain in aurora_s23.md:
     t = {
         // prompt
@@ -108,8 +106,7 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
 
 bool gfx12_prefill_share_default(const char* gcn_arch, bool defaults026) {
     if (defaults026 || !strata::kernels::gfx_arch_is_gfx12(gcn_arch)) return false;
-    const char* off12 = std::getenv("STRATA_GFX12_DEFAULTS");
-    return !(off12 != nullptr && off12[0] == '0');
+    return strata::settings().is_on("STRATA_GFX12_DEFAULTS", true);
 }
 
 bool gfx12_prefill_share_default(const char* gcn_arch) {
@@ -122,11 +119,8 @@ bool igpu_prompt_defaults_arch(const char* gcn_arch) {
 }
 
 bool igpu_prompt_set_enabled(const char* gcn_arch, bool windows) {
-    const char* off = std::getenv("STRATA_IGPU_DEFAULTS");
-    if (off != nullptr && off[0] == '0') return false;
-    const char* e = std::getenv("STRATA_IGPU_PROMPT_SET");
-    if (e != nullptr && e[0] == '1') return true;
-    if (e != nullptr && e[0] == '0') return false;
+    if (!strata::settings().is_on("STRATA_IGPU_DEFAULTS", true)) return false;
+    if (const int on = strata::settings().tri("STRATA_IGPU_PROMPT_SET"); on >= 0) return on == 1;
     // 0.2.8: Strix Halo (gfx1151) gets the matrix-core prompt set on Windows by default.  Measured on the strix box
     // (Qwen3.8-Flash-Next IQ3_S, engine 0.1.52, ids prompts of 4,095 / 8,191 tokens, interleaved pairs, one engine at a
     // time): 4K 690 -> 1,090 and 8K 785 -> 1,183 on the f-024-strix-pp branch (0.2.3 engine, the same switches as
@@ -139,8 +133,7 @@ bool igpu_prompt_set_enabled(const char* gcn_arch, bool windows) {
 
 bool igpu_uma_arena_default(const char* gcn_arch, bool integrated, bool windows, bool on) {
     if (!integrated) return false;
-    const char* reg = std::getenv("STRATA_UMA_REGISTER");
-    if (reg != nullptr && reg[0] == '1') return false;
+    if (strata::settings().is_on("STRATA_UMA_REGISTER", false)) return false;
     // 0.2.1.2: a Strix Halo (gfx1151) on Windows.  Registering the 47 GiB arena with the driver took ALL the free VRAM (91 GiB before,
     // 0 after; BIOS carve-out 64 GB + 32 GB shared): the expert cache got 0 slots and the engine exited ("the embedding buffer
     // failed"), 3 of 3 starts (notes-022-strix.md).  Unregistered, the arena is held by the working-set lock and the cache gets
@@ -210,8 +203,7 @@ static std::vector<std::pair<std::string, std::string>> parallel_stack_table() {
 std::vector<std::pair<std::string, std::string>> parallel_default_env(const char* gcn_arch, bool windows, int batch_slots) {
     std::vector<std::pair<std::string, std::string>> t;
     if (!windows || batch_slots < 2 || !strata::kernels::gfx_arch_is_gfx1151(gcn_arch)) return t;
-    const char* off = std::getenv("STRATA_GFX1151_DEFAULTS");
-    if (off != nullptr && off[0] == '0') return t;
+    if (!strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true)) return t;
     return parallel_stack_table();
 }
 
@@ -223,9 +215,8 @@ std::vector<std::pair<std::string, std::string>> parallel_default_env_cuda(bool 
 std::vector<std::string> apply_parallel_defaults_cuda(bool linux_cuda, int batch_slots) {
     std::vector<std::string> set;
     for (const auto& kv : parallel_default_env_cuda(linux_cuda, batch_slots)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, =0 included
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-        set.push_back(kv.first);
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, =0 included
+            set.push_back(kv.first);
     }
     return set;
 }
@@ -238,9 +229,8 @@ std::vector<std::pair<std::string, std::string>> gdn_default_env_cuda(bool linux
 std::vector<std::string> apply_gdn_defaults_cuda(bool linux_cuda) {
     std::vector<std::string> set;
     for (const auto& kv : gdn_default_env_cuda(linux_cuda)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, =0 included
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-        set.push_back(kv.first);
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, =0 included
+            set.push_back(kv.first);
     }
     return set;
 }
@@ -253,9 +243,8 @@ std::vector<std::pair<std::string, std::string>> gdn_chunked_default_env(bool li
 std::vector<std::string> apply_gdn_chunked_default(bool linux_host, bool all_gfx12) {
     std::vector<std::string> set;
     for (const auto& kv : gdn_chunked_default_env(linux_host, all_gfx12)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, =0 included
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-        set.push_back(kv.first);
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, =0 included
+            set.push_back(kv.first);
     }
     return set;
 }
@@ -263,8 +252,7 @@ std::vector<std::string> apply_gdn_chunked_default(bool linux_host, bool all_gfx
 std::vector<std::pair<std::string, std::string>> launch_default_env(const char* gcn_arch, bool windows) {
     std::vector<std::pair<std::string, std::string>> t;
     if (!windows || !strata::kernels::gfx_arch_is_gfx1151(gcn_arch)) return t;
-    const char* off = std::getenv("STRATA_GFX1151_DEFAULTS");
-    if (off != nullptr && off[0] == '0') return t;
+    if (!strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true)) return t;
     t = {{"STRATA_VERIFY_ASYNC_LAUNCH", "1"}};
     return t;
 }
@@ -275,16 +263,14 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     if (const std::string note = strata::amd_community::startup_line(gcn_arch); !note.empty())
         std::fprintf(stderr, "%s\n", note.c_str());
     for (const auto& kv : arch_default_env(gcn_arch)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;   // the user's setting wins, whatever it is
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-        set.push_back(kv.first);
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, whatever it is
+            set.push_back(kv.first);
     }
     {   // gfx12 extras kept apart from the table (gfx12_extra.hpp); not counted in the returned list
         std::vector<std::string> extra;
         for (const auto& kv : gfx12_exact_extra_env(gcn_arch)) {
-            if (std::getenv(kv.first.c_str()) != nullptr) continue;
-            strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-            extra.push_back(kv.first);
+            if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
+                extra.push_back(kv.first);
         }
         if (!extra.empty()) {
             std::fprintf(stderr, "strata: gfx12 (RDNA4): exact extra switches on by default (STRATA_GFX12_DEFAULTS=0 turns them off; a switch you set is kept): ");
@@ -296,21 +282,19 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
         const auto vc = gfx12_value_changing_env(gcn_arch);
         bool any = false, kq = false;
         for (const auto& kv : vc) {
-            if (std::getenv(kv.first.c_str()) != nullptr) continue;
-            strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
+            if (!strata::settings().set_default(kv.first.c_str(), kv.second.c_str())) continue;
             if (kv.first == "STRATA_MMQ_KQ") kq = true; else any = true;
         }
         if (kq)   // the engine says nothing more on a pack without K-quant experts: the variable is never read there
             std::fprintf(stderr, "strata: gfx12 (RDNA4): a model with K-quant experts (Unsloth UD-Q4/Q5/Q6_K_XL) reads its prompt on llama.cpp's MMQ kernels (+10..17%% prompt speed on an R9700, "
                                  "first-token KL against the FP16 path about 0.03; STRATA_MMQ_KQ=0 or STRATA_GFX12_DEFAULTS=0 turns it off)\n");
-        const char* wm = std::getenv("STRATA_SELECT_WMMA");   // the line is only true while the scorer switch is not set to 0
-        if (any && !(wm != nullptr && wm[0] == '0'))
+        // the line is only true while the scorer switch is not set to 0
+        if (any && strata::settings().tri("STRATA_SELECT_WMMA") != 0)
             std::fprintf(stderr, "strata: gfx12 (RDNA4): the matrix-core QSA block scorer is on once a prompt is past 28,672 tokens (+5.7%% prompt speed at 98K on an R9700, shorter prompts unchanged; "
                                  "the first-token KL against the warp kernel is 0.002 on average above 30K; STRATA_SELECT_WMMA=0 or STRATA_GFX12_DEFAULTS=0 turns it off)\n");
     }
-    if (strata::kernels::gfx_arch_is_gfx12(gcn_arch) && std::getenv("STRATA_GDN_CHUNKED") == nullptr) {   // the length-gated chunked GDN scan (prefill/kernels.cu: gdn_chunked_auto)
-        const char* off12 = std::getenv("STRATA_GFX12_DEFAULTS");
-        if (!(off12 != nullptr && off12[0] == '0'))
+    if (strata::kernels::gfx_arch_is_gfx12(gcn_arch) && strata::settings().text("STRATA_GDN_CHUNKED") == nullptr) {   // the length-gated chunked GDN scan (prefill/kernels.cu: gdn_chunked_auto)
+        if (strata::settings().is_on("STRATA_GFX12_DEFAULTS", true))
             std::fprintf(stderr, "strata: RDNA4 (gfx12): prompt chunks of 30,000+ tokens use the chunked GDN scan (STRATA_GDN_CHUNKED=0 turns it off)\n");
     }
     if (!set.empty()) {
@@ -324,9 +308,8 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     }
     std::vector<std::string> igpu;
     for (const auto& kv : igpu_default_env(gcn_arch, integrated)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-        igpu.push_back(kv.first);
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
+            igpu.push_back(kv.first);
     }
     if (!igpu.empty()) {
         std::fprintf(stderr, "strata: integrated GPU (%s): the matrix-core prompt set is on (1.6x to 2x faster prompts on a "
@@ -346,9 +329,8 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     const bool win_host = false;
 #endif
     for (const auto& kv : parallel_default_env(gcn_arch, win_host, batch_slots)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-        par.push_back(kv.first);
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
+            par.push_back(kv.first);
     }
     if (!par.empty()) {
         std::fprintf(stderr, "strata: gfx1151 (Strix Halo): the exact parallel-request switches are on for %d batch slots (STRATA_GFX1151_DEFAULTS=0 turns them off; a switch you set is kept): ", batch_slots);
@@ -358,9 +340,8 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     }
     std::vector<std::string> lau;
     for (const auto& kv : launch_default_env(gcn_arch, win_host)) {
-        if (std::getenv(kv.first.c_str()) != nullptr) continue;
-        strata::platform::set_env(kv.first.c_str(), kv.second.c_str());
-        lau.push_back(kv.first);
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
+            lau.push_back(kv.first);
     }
     if (!lau.empty()) {
         std::fprintf(stderr, "strata: gfx1151 (Strix Halo): the verify window's graph is launched from a helper thread (the main thread serves the doorbells meanwhile; STRATA_GFX1151_DEFAULTS=0 or STRATA_VERIFY_ASYNC_LAUNCH=0 turns it off)\n");

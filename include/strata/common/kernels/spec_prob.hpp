@@ -32,7 +32,7 @@
 // the bonus token.  Rows after the first reject are computed and ignored.
 #pragma once
 
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -45,7 +45,7 @@ namespace strata::core {
 /// Explicit `top` tests q's largest probability before the draw and uses the normalized-q path.
 inline bool spec_gate_pick() {
     static const bool on = [] {
-        const char* e = std::getenv("STRATA_SPEC_PROB_GATE");
+        const char* e = strata::settings().text("STRATA_SPEC_PROB_GATE");
         return e == nullptr || std::strcmp(e, "top") != 0;
     }();
     return on;
@@ -55,8 +55,7 @@ inline bool spec_gate_pick() {
 /// rejection sampling; the acceptance sum min(p, q) is what it changes.
 inline float spec_draft_temp_scale() {
     static const float s = [] {
-        const char* e = std::getenv("STRATA_SPEC_PROB_DT");
-        const float v = e != nullptr ? (float) std::atof(e) : 1.0f;
+        const float v = (float) strata::settings().double_or("STRATA_SPEC_PROB_DT", 1.0);
         return v > 0.0f ? v : 1.0f;
     }();
     return s;
@@ -66,7 +65,7 @@ inline float spec_draft_temp_scale() {
 /// sampled request).  Measured on the RTX 3060 and 5070: sampled drafting gains at temperature 1.0 and loses below
 /// about 0.7, where the draft head's argmax is the better guess; below x the drafter keeps its argmax drafts.
 inline float spec_min_temp() {
-    static const float s = (float) strata::platform::env_double("STRATA_SPEC_MIN_TEMP", 0.0);
+    static const float s = (float) strata::settings().double_or("STRATA_SPEC_MIN_TEMP", 0.0);
     return s;
 }
 

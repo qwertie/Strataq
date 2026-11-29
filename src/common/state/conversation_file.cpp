@@ -1,3 +1,4 @@
+#include "strata/base/settings.hpp"
 #include "strata/common/state/conversation_file.hpp"
 
 #include <algorithm>
@@ -337,8 +338,7 @@ bool free_space(const std::string& path, uint64_t& out) {
 #endif
 
 bool buffered_forced() {
-    const char* e = std::getenv("STRATA_SESSION_BUFFERED");
-    return e != nullptr && e[0] == '1';
+    return strata::settings().is_on("STRATA_SESSION_BUFFERED", false);
 }
 
 static_assert(sizeof(off_t) >= 8, "session files need 64-bit file offsets (large-file support)");

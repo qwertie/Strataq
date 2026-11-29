@@ -8,6 +8,7 @@
 #pragma once
 
 #include "strata/base/gpu/runtime.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/serve/request_output.hpp"
 
 #include <cstdio>
@@ -32,15 +33,12 @@ namespace strata::serve {
 /// error; STRATA_INJECT_FATAL_ONCE=<file> makes that happen once across restarts (the file is made when it fires; while
 /// it exists nothing is injected).
 inline void exit_if_gpu_fatal(const std::string& err) {
-    static const long inject = [] {
-        const char* v = std::getenv("STRATA_INJECT_FATAL");
-        return v != nullptr ? std::atol(v) : 0L;
-    }();
+    static const long long inject = strata::settings().i64_or("STRATA_INJECT_FATAL", 0);
     static long calls = 0;
     if (inject > 0 && ++calls == inject) {
-        const char* once = std::getenv("STRATA_INJECT_FATAL_ONCE");
+        const char* once = strata::settings().text("STRATA_INJECT_FATAL_ONCE");
         bool fire = true;
-        if (once != nullptr && *once) {
+        if (once != nullptr) {
             if (std::FILE* t = std::fopen(once, "rb")) {
                 std::fclose(t);
                 fire = false;

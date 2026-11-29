@@ -7,6 +7,7 @@
 // every backend call it.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include "strata/common/spec/confidence.hpp"
 
 #include <cmath>
@@ -50,10 +51,7 @@ inline bool skip_draft_for_lookup(bool df2_active, int min_match, int lookup_k, 
 /// STRATA_DF2_LOOKUP_SKIP=N (match length in tokens; 0 = off).  `build_default`: what a build without the variable uses (0 until measured).
 
 inline int df2_lookup_skip_min(int build_default) {
-    static const int v = [build_default] {
-        const char* e = std::getenv("STRATA_DF2_LOOKUP_SKIP");
-        return e != nullptr && e[0] != '\0' ? std::atoi(e) : build_default;
-    }();
+    static const int v = strata::settings().int_or("STRATA_DF2_LOOKUP_SKIP", build_default);
     return v;
 }
 

@@ -1,6 +1,6 @@
 // Checks paged option choices and prompt-order environment precedence without starting a model or GPU runtime.
+#include "strata/base/settings.hpp"
 #include "strata/common/serve/paged_engine.hpp"
-#include "strata/base/platform/env.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -44,7 +44,7 @@ int main() {
         check(strata::serve::take_paged_options(argc, argv, program, settings) == -1, "parse prompt order");
         check(settings.prompt_order == order, "store prompt order");
         for (const char* name : names)
-            strata::platform::unset_env(name);
+            strata::settings().unset(name);
         strata::serve::set_paged_runtime_env(settings, false);
         for (const char* name : names) {
             const char* actual = std::getenv(name);
@@ -54,7 +54,7 @@ int main() {
         }
         for (const char* explicit_value : {"0", "1", "-2"}) {
             for (const char* name : names)
-                strata::platform::set_env(name, explicit_value);
+                strata::settings().set(name, explicit_value);
             strata::serve::set_paged_runtime_env(settings, false);
             for (const char* name : names)
                 check(std::string(std::getenv(name)) == explicit_value, "keep explicit environment");

@@ -1,6 +1,7 @@
 // CPU-only tests for the on-disk session format (include/strata/common/state/conversation_file.hpp).
 // Built with -DSTRATA_BUILD_CONVERSATION_TESTS=ON; no CUDA, no model.
 #include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/state/conversation_file.hpp"
 
 #include <array>
@@ -28,12 +29,7 @@ using namespace strata::core;
 namespace fs = std::filesystem;
 
 namespace {
-void set_env(const char* name, const char* value) {
-    if (value)
-        strata::platform::set_env(name, value);
-    else
-        strata::platform::unset_env(name);
-}
+void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
 int checks = 0;
 void check(bool ok, const char* label) {
     ++checks;

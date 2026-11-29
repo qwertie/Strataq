@@ -1,6 +1,7 @@
 // src/core/nv_defaults_test.cpp - the NVIDIA per-architecture default tables (no GPU needed): the sm_121 (GB10, DGX Spark) table, its
 // two off switches, and that no other card's table changed.
 #include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/core/nv_chunk.hpp"
 #include "strata/core/nv_defaults.hpp"
 
@@ -11,8 +12,9 @@
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
-using strata::platform::set_env;
-using strata::platform::unset_env;
+/// Sets or removes setting `name` where the engine reads it.
+static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
+static void unset_env(const char* name) { strata::settings().unset(name); }
 
 static const std::string* find(const std::vector<std::pair<std::string, std::string>>& t, const char* k) {
     for (const auto& kv : t)

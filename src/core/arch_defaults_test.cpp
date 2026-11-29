@@ -1,5 +1,6 @@
 // src/core/arch_defaults_test.cpp - the per-architecture default table (no GPU needed).
 #include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/core/arch_defaults.hpp"
 #include "strata/base/gpu/gfx12_platform_defaults.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
@@ -14,8 +15,9 @@
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
-using strata::platform::set_env;
-using strata::platform::unset_env;
+/// Sets or removes setting `name` where the engine reads it.
+static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
+static void unset_env(const char* name) { strata::settings().unset(name); }
 
 int main() {
     using namespace strata::core;
@@ -450,17 +452,15 @@ int main() {
               !mmvq_il_89_default(false, 60) && !mmvq_il_89_default(false, 0));
         CHECK(!mmvq_il_89_default(true, 89));
         CHECK(!mmvq_il_89_default(false, 89, true));                       // STRATA_DEFAULTS=026
-        CHECK(mmvq_il_89_resolve(nullptr, false, 89, false));              // unset: the rule
-        CHECK(!mmvq_il_89_resolve(nullptr, false, 89, true));              // unset + 026: off
-        CHECK(!mmvq_il_89_resolve(nullptr, false, 86, false));             // another card: off
-        CHECK(!mmvq_il_89_resolve("0", false, 89, false));                 // STRATA_MMVQ_IL_89=0 turns it off
-        CHECK(mmvq_il_89_resolve("1", false, 89, true));                   // an explicit =1 wins over the master switch
-        CHECK(mmvq_il_89_resolve("1", false, 86, false));                  // (the tables are only looked up for cc 89 anyway)
-        CHECK(mmvq_il_89_resolve("", false, 89, false) && !mmvq_il_89_resolve("", false, 89, true));   // empty text: the rule
+        CHECK(mmvq_il_89_resolve(-1, false, 89, false));              // unset: the rule
+        CHECK(!mmvq_il_89_resolve(-1, false, 89, true));              // unset + 026: off
+        CHECK(!mmvq_il_89_resolve(-1, false, 86, false));             // another card: off
+        CHECK(!mmvq_il_89_resolve(0, false, 89, false));                 // STRATA_MMVQ_IL_89=0 turns it off
+        CHECK(mmvq_il_89_resolve(1, false, 89, true));                   // an explicit =1 wins over the master switch
+        CHECK(mmvq_il_89_resolve(1, false, 86, false));                  // (the tables are only looked up for cc 89 anyway)
         // #3779: the two sm_80-only defaults (wide dequant, MMVQ-IL sm_80 tables): on unless STRATA_DEFAULTS=026; "1" and "0" win
-        CHECK(sm80_default_on(nullptr, false) && !sm80_default_on(nullptr, true));
-        CHECK(!sm80_default_on("0", false) && sm80_default_on("1", true));
-        CHECK(sm80_default_on("", false) && !sm80_default_on("", true));
+        CHECK(sm80_default_on(-1, false) && !sm80_default_on(-1, true));
+        CHECK(!sm80_default_on(0, false) && sm80_default_on(1, true));
         // GR_V3 and IMMA
         CHECK(gr_v3_default(false, 12, 0, false, 72.0 * GiB, false));
         CHECK(!gr_v3_default(false, 12, 0, false, 72.0 * GiB, true));

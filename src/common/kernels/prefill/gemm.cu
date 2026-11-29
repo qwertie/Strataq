@@ -1,7 +1,7 @@
 // src/common/kernels/prefill/gemm.cu - see include/strata/common/kernels/prefill/gemm.hpp.
 #include "strata/base/gpu/managed_memory.hpp"
 #include "strata/base/gpu/on_device.hpp"
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/dequant_bf16.hpp"
 #if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
@@ -211,7 +211,7 @@ struct HipLtState {
     std::set<std::tuple<strata::prefill::hipblaslt::InputType, int, int, int, int>> fallback_shapes;
 
     ~HipLtState() {
-        if (std::getenv("STRATA_HIPBLASLT_VERBOSE")) {
+        if (strata::settings().is_on("STRATA_HIPBLASLT_VERBOSE", false)) {
             std::fprintf(stderr, "prefill gemm: hipBLASLt summary launches=%llu fallbacks=%llu unique_fallback_shapes=%zu\n",
                          (unsigned long long) lt_launches, (unsigned long long) fallbacks, fallback_shapes.size());
             for (const auto& shape : fallback_shapes) {
@@ -276,10 +276,10 @@ std::string own_tuning_dir() {
 
 std::unique_ptr<HipLtState> create_hipblaslt_state(void* workspace, size_t workspace_bytes) {
     std::string path_own;
-    const char* path = std::getenv("STRATA_HIPBLASLT_TUNING");
+    const char* path = strata::settings().text("STRATA_HIPBLASLT_TUNING");
     bool from_package = false, table_forced = false;
-    if (!path || !*path) {
-        const char* sw = std::getenv("STRATA_HIPBLASLT_TABLE");     // the launcher's switch (strata_control/hipblaslt_tuning.py): off / on / auto
+    if (!path) {
+        const char* sw = strata::settings().text("STRATA_HIPBLASLT_TABLE");     // the launcher's switch (strata_control/hipblaslt_tuning.py): off / on / auto
         std::string low = sw != nullptr ? sw : "";                   // trimmed and lower case, as the launcher reads it
         while (!low.empty() && std::isspace((unsigned char) low.back())) low.pop_back();
         while (!low.empty() && std::isspace((unsigned char) low.front())) low.erase(low.begin());
@@ -349,7 +349,7 @@ HipLtCachedAlgo resolve_hipblaslt_algo(HipLtState& state, strata::prefill::hipbl
     if (cached != state.cache.end()) return cached->second;
 
     HipLtCachedAlgo resolved;
-    const bool verbose = std::getenv("STRATA_HIPBLASLT_VERBOSE") != nullptr;
+    const bool verbose = strata::settings().is_on("STRATA_HIPBLASLT_VERBOSE", false);
     const auto* row = state.table.closest(type, n, k, ldy, t);
     if (!row) {
         if (verbose) {
@@ -429,7 +429,7 @@ bool try_hipblaslt(void* opaque_state, strata::prefill::hipblaslt::InputType typ
     if (resolved.workspace_bytes > state->workspace_bytes) {
         ++state->fallbacks;
         state->fallback_shapes.emplace(type, (int) t, (int) n, (int) k, (int) ldy);
-        if (std::getenv("STRATA_HIPBLASLT_VERBOSE")) {
+        if (strata::settings().is_on("STRATA_HIPBLASLT_VERBOSE", false)) {
             std::fprintf(stderr, "prefill gemm: Lt fallback; solution needs %zu workspace bytes, have %zu\n",
                          resolved.workspace_bytes, state->workspace_bytes);
         }
@@ -478,7 +478,7 @@ struct RocBlasState {
     uint64_t fallbacks = 0;
 
     ~RocBlasState() {
-        if (std::getenv("STRATA_ROCBLAS_VERBOSE")) {
+        if (strata::settings().is_on("STRATA_ROCBLAS_VERBOSE", false)) {
             std::fprintf(stderr, "prefill gemm: rocBLAS tuning summary tuned_launches=%llu fallbacks=%llu\n",
                          (unsigned long long) tuned_launches, (unsigned long long) fallbacks);
         }
@@ -487,8 +487,8 @@ struct RocBlasState {
 };
 
 std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
-    const char* path = std::getenv("STRATA_ROCBLAS_TUNING");
-    if (!path || !*path) return nullptr;
+    const char* path = strata::settings().text("STRATA_ROCBLAS_TUNING");
+    if (!path) return nullptr;
     auto state = std::make_unique<RocBlasState>();
     if (rocblas_create_handle(&state->handle) != rocblas_status_success) {
         std::fprintf(stderr, "prefill gemm: rocBLAS handle creation failed; its default kernels run\n");
@@ -563,7 +563,7 @@ bool try_rocblas_f16o(void* opaque_state, const uint16_t* X, const uint16_t* W, 
             pick.tuned = true;
             pick.solution = row->solution;
         }
-        if (std::getenv("STRATA_ROCBLAS_VERBOSE")) {
+        if (strata::settings().is_on("STRATA_ROCBLAS_VERBOSE", false)) {
             if (pick.tuned)
                 std::fprintf(stderr, "prefill gemm: rocBLAS solution %d for T=%lld N=%lld K=%lld ldy=%lld\n",
                              pick.solution, (long long) T, (long long) N, (long long) K, (long long) ldy);
@@ -593,7 +593,7 @@ bool try_rocblas_f16o(void* opaque_state, const uint16_t* X, const uint16_t* W, 
                              "three times; the default kernel runs for this shape\n", it->second.solution, (int) status,
                      (long long) T, (long long) N, (long long) K, (long long) ldy);
         it->second.tuned = false;
-    } else if (std::getenv("STRATA_ROCBLAS_VERBOSE")) {
+    } else if (strata::settings().is_on("STRATA_ROCBLAS_VERBOSE", false)) {
         std::fprintf(stderr, "prefill gemm: rocBLAS solution %d refused (status %d) for T=%lld N=%lld K=%lld ldy=%lld; "
                              "the default kernel this time\n", it->second.solution, (int) status, (long long) T,
                      (long long) N, (long long) K, (long long) ldy);
@@ -613,14 +613,13 @@ bool prompt_f16() {
     if (const int8_t c = cached[dev].load(std::memory_order_relaxed)) return c == 2;
     // Opt-in (#835): only STRATA_HIP_PROMPT_F16=1 turns it on.  It changes the prompt path's numbers (an FP16 rounding of
     // each 16-bit GEMM's output), so no card gets it unasked.  On gfx103x it is ~2x faster, so we say so once.
-    const char* e = std::getenv("STRATA_HIP_PROMPT_F16");
-    const bool on = e != nullptr && e[0] == '1';
+    const bool on = strata::settings().is_on("STRATA_HIP_PROMPT_F16", false);
     hipDeviceProp_t p{};
     if (hipGetDeviceProperties(&p, dev) != hipSuccess) { (void) hipGetLastError(); p.gcnArchName[0] = 0; }
     if (on) std::fprintf(stderr, "strata prefill: HIP device %d%s%s - STRATA_HIP_PROMPT_F16=1: the prompt's 16-bit GEMMs run FP16 in and out "
                                  "(rocBLAS is tuned only for that on gfx103x; not bit-identical to the default)%s",
                          dev, p.gcnArchName[0] ? " " : "", p.gcnArchName, "\n");
-    else if (e == nullptr && std::strncmp(p.gcnArchName, "gfx103", 6) == 0)
+    else if (strata::settings().text("STRATA_HIP_PROMPT_F16") == nullptr && std::strncmp(p.gcnArchName, "gfx103", 6) == 0)
         std::fprintf(stderr, "strata prefill: HIP device %d %s - tip: STRATA_HIP_PROMPT_F16=1 reads long prompts about 2x faster here "
                              "(FP16 prompt GEMMs, rocBLAS is tuned only for FP16 on gfx103x; the numbers differ slightly, see docs/AMD_HIP.md)%s",
                      dev, p.gcnArchName, "\n");
@@ -659,7 +658,7 @@ bool gemm_dequant_side() {
 #if defined(__HIPCC__)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_DEQUANT_SIDE"); return v && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("STRATA_DEQUANT_SIDE", false);
     return on;
 #endif
 }
@@ -862,7 +861,7 @@ int current_cc() {
 }
 // 0: cuBLAS's BF16 GEMM, 1: through FP16 (tensor cores), 2: through FP32 (Pascal)
 int bf16_path() {
-    static const int forced = strata::platform::env_int("STRATA_BF16_TC", -1);
+    static const int forced = strata::settings().int_or("STRATA_BF16_TC", -1);
     const int cc = current_cc();
     if (forced == 2 && cc > 0) return 1;   // a test mode: the FP16 path on any card (gemm_bf16_parity on sm_80+)
     if (cc <= 0 || cc >= 80) return 0;
@@ -908,7 +907,7 @@ void f16_to_f32(const uint16_t* in, float* out, int64_t n, cudaStream_t st) {
 }
 int g_dense_f32 = -1;   // gemm_set_dense_f32 (the parity test: 0 / 1 on any card); -1 = STRATA_DENSE_F32
 bool dense_f32_on() {
-    static const bool env = strata::platform::env_tri("STRATA_DENSE_F32") == 1;
+    static const bool env = strata::settings().is_on("STRATA_DENSE_F32", false);
     if (g_dense_f32 >= 0) return g_dense_f32 != 0;
     if (!env) return false;
     const int cc = current_cc();
@@ -993,10 +992,10 @@ void rdna2_widen(const uint16_t* in, float* out, int64_t n, bool bf16, cudaStrea
 // whether this GEMM runs as an SGEMM (see above)
 bool rdna2_sgemm_on(int64_t N) {
     static const int mode = [] {   // 0 off (unset), 1 gfx103x devices, 2 every AMD device
-        const char* v = std::getenv("STRATA_RDNA2_SGEMM");
-        if (v == nullptr || v[0] == '\0') return 0;
+        const char* v = strata::settings().text("STRATA_RDNA2_SGEMM");
+        if (v == nullptr) return 0;
         if (std::strcmp(v, "all") == 0) return 2;
-        return std::atoi(v) > 0 ? 1 : 0;
+        return strata::settings().is_on("STRATA_RDNA2_SGEMM", false) ? 1 : 0;
     }();
     if (mode == 0 || N < 64) return false;
     if (mode == 2) return true;
@@ -1073,8 +1072,8 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
 #ifdef STRATA_USE_HIP
     // #313 (opt-in STRATA_WMMA_GEMM=1; STRATA_WMMA_BF16=0 excludes bf16): RDNA3 / RDNA3.5 WMMA dense GEMM, before
     // hipBLASLt; it returns false for shapes it does not take (and off gfx11) and this falls through
-    static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
-    static const bool bf16_on = [] { const char* v = std::getenv("STRATA_WMMA_BF16"); return !v || (v[0] != 0 && v[0] != '0'); }();
+    static const bool wmma_on = strata::settings().is_on("STRATA_WMMA_GEMM", false);
+    static const bool bf16_on = strata::settings().is_on("STRATA_WMMA_BF16", true);
     if (wmma_on && bf16_on && ldx == 0 && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
         strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_)) {
         return;
@@ -1200,9 +1199,9 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
     if (ldy <= 0) ldy = N;
 #ifdef STRATA_USE_HIP
     // #313 (opt-in STRATA_WMMA_GEMM=1): RDNA3 / RDNA3.5 WMMA dense GEMM, before hipBLASLt (falls through when false)
-    static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
-    static const bool pf_on = [] { const char* v = std::getenv("STRATA_PF_GEMM"); return v && v[0] == '1'; }();
-    static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
+    static const bool wmma_on = strata::settings().is_on("STRATA_WMMA_GEMM", false);
+    static const bool pf_on = strata::settings().is_on("STRATA_PF_GEMM", false);
+    static const int64_t pf_min_t = (int64_t) strata::settings().i64_or("STRATA_PF_SWITCH_MIN_T", 0);
     if (pf_on && T >= pf_min_t && strata_pf_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) return;   // S23: opt-in
     if (wmma_on && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
         strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) {
@@ -1286,10 +1285,7 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
                       int64_t ldy) {
     namespace mmq = strata::prefill::mmq;
     constexpr int64_t kRows = 1024, kMaxK = 8192;
-    static const bool enabled = [] {
-        const char* e = std::getenv("STRATA_DENSE_MMQ");
-        return e && e[0] == '1';
-    }();
+    static const bool enabled = strata::settings().is_on("STRATA_DENSE_MMQ", false);
     if (!enabled || mmq_failed_ || !mmq::built() || !mmq::fits(type, N)) return false;
     // K must be a multiple of 256: llama.cpp's MMQ loads the weights in 256-value K chunks, and the
     // chunk past a partial row reads past the row (the next row's bytes - or, for the last weight
@@ -1361,7 +1357,7 @@ void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
            "cublasGemmEx f16 out");
     }
-    static const bool dbg_nan = std::getenv("STRATA_DBG_NAN") != nullptr;
+    static const bool dbg_nan = strata::settings().is_on("STRATA_DBG_NAN", false);
     widen_rows_f16<<<(unsigned) T, 256, 0, (cudaStream_t) stream_>>>(Y, N, ldy, dbg_nan ? 1 : 0);
     if (dbg_nan) {   // debug only: a sync per GEMM
         unsigned long long bad = 0, zero_count = 0;
@@ -1384,9 +1380,9 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     // S23 (opt-in STRATA_PF_PAD=1, with STRATA_PF_GEMM=1 on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the weight
     // dequantized into the scratch with row stride K + 64 halves, so no 4 KB-multiple stride camps on the memory
     // channels (gemm_probe8: K 6144 19 -> 29 TFLOPS from W alone, 35 with X padded too).  Bitwise the same products.
-    static const bool pad_on = [] { const char* v = std::getenv("STRATA_PF_PAD"); return v && v[0] == '1'; }();
-    static const bool pf_on = [] { const char* v = std::getenv("STRATA_PF_GEMM"); return v && v[0] == '1'; }();
-    static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
+    static const bool pad_on = strata::settings().is_on("STRATA_PF_PAD", false);
+    static const bool pf_on = strata::settings().is_on("STRATA_PF_GEMM", false);
+    static const int64_t pf_min_t = (int64_t) strata::settings().i64_or("STRATA_PF_SWITCH_MIN_T", 0);
     // (strata_pf_padded_gemm_available(): the CURRENT device runs the padded gfx11 product.  On a gfx1151 + gfx1201 split the process-wide switch
     // is on for both stages; the gfx12 stage would dequantize the weight padded, find no product, and do it again unpadded below.)
     if (pad_on && pf_on && T >= pf_min_t && T >= 64 && N >= 512 && K % 32 == 0 && N * (K + 64) <= scratch_elems_ &&
@@ -1437,7 +1433,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     // prompt path uses (~6 GB for Qwen3.8).  STRATA_PF_W16_CACHE_MIB=N is an explicit budget (2 GiB kept free, as before),
     // =0 turns it off.
     if (w16_budget_ < 0) {
-        const char* v = std::getenv("STRATA_PF_W16_CACHE_MIB");
+        const char* v = strata::settings().text("STRATA_PF_W16_CACHE_MIB");
         if (v != nullptr && std::strcmp(v, "auto") == 0) {
             // STRATA_PF_W16_CACHE_MIB=auto (tester switch, round0212 item 7): the automatic sizing - weights are cached while the card
             // keeps kW16AutoReserve free afterwards, so a card whose expert cache fills it caches nothing.  Not bit-exact (see below),
@@ -1445,7 +1441,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
             w16_budget_ = 16ll << 30;
             w16_reserve_ = kW16AutoReserve;
         } else if (v != nullptr) {
-            w16_budget_ = (int64_t) std::atoll(v) * (1ll << 20);
+            w16_budget_ = (int64_t) strata::settings().i64_or("STRATA_PF_W16_CACHE_MIB", 0) * (1ll << 20);
             w16_reserve_ = 2ll << 30;
         } else {
             // INT3 turned the default off (11-01) because gemm_dequant_side_parity failed with it on sm_86 / sm_120 / sm_121.  That test builds its Gemm

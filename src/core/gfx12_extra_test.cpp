@@ -1,4 +1,5 @@
 // src/core/gfx12_extra_test.cpp - the gfx12 extra defaults (gfx12_extra.hpp) and their off switches (no GPU needed).
+#include "strata/base/settings.hpp"
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/gfx12_extra.hpp"
@@ -9,20 +10,8 @@
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
-static void unset(const char* k) {
-#if defined(_WIN32)
-    _putenv_s(k, "");
-#else
-    unsetenv(k);
-#endif
-}
-static void put(const char* k, const char* v) {
-#if defined(_WIN32)
-    _putenv_s(k, v);
-#else
-    setenv(k, v, 1);
-#endif
-}
+static void unset(const char* k) { strata::settings().unset(k); }
+static void put(const char* k, const char* v) { strata::settings().set(k, v); }
 static bool has(const std::vector<std::pair<std::string, std::string>>& t, const char* k, const char* v) {
     for (const auto& kv : t) if (kv.first == k && kv.second == v) return true;
     return false;

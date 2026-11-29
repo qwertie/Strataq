@@ -1,4 +1,5 @@
 #include "strata/base/gpu/vmm.hpp"
+#include "strata/base/settings.hpp"
 
 #include <algorithm>
 
@@ -177,8 +178,7 @@ const Api& api() {
     static Api& a = *new Api;   // never destroyed: the K/V pools and the cache release their chunks from static destructors
     static std::once_flag once;
     std::call_once(once, [] {
-        const char* off = std::getenv("STRATA_HIP_VMM");
-        if (off != nullptr && off[0] == '0') return;
+        if (!strata::settings().is_on("STRATA_HIP_VMM", true)) return;
         if (hipGetDevice(&a.dev) != hipSuccess) { (void) hipGetLastError(); return; }
         int vmm = 0;
         if (hipDeviceGetAttribute(&vmm, hipDeviceAttributeVirtualMemoryManagementSupported, a.dev) != hipSuccess || !vmm) {

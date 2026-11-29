@@ -26,15 +26,12 @@
 #include <vector>
 
 #include "strata/base/gpu/gfx_arch.hpp"
+#include "strata/base/settings.hpp"
 
 namespace strata::amd_community {
 
-/// STRATA_AMD_COMMUNITY_TUNING: on by default; "0", "off", "false" or "no" turns every change below off.
-inline bool tuning_on() {
-    const char* v = std::getenv("STRATA_AMD_COMMUNITY_TUNING");
-    if (v == nullptr || v[0] == '\0') return true;
-    return !(std::strcmp(v, "0") == 0 || std::strcmp(v, "off") == 0 || std::strcmp(v, "false") == 0 || std::strcmp(v, "no") == 0);
-}
+/// STRATA_AMD_COMMUNITY_TUNING: on by default; off turns every change below off.
+inline bool tuning_on() { return strata::settings().is_on("STRATA_AMD_COMMUNITY_TUNING", true); }
 
 /// The dot product change is compiled in unless the build says otherwise (cmake -DSTRATA_AMD_COMMUNITY_TUNING=OFF defines
 /// STRATA_AMD_COMMUNITY_DOT_OFF for the device code).

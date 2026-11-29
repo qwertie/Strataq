@@ -50,10 +50,12 @@ public:
     virtual std::vector<std::string> names() const = 0;
 
     /// Gives setting `name` the value `value` unless it has one: a default that the person's own choice overrides.
-    /// Callers serialize this with other writes to the same setting.
-    void set_default(const char* name, const char* value) {
-        if (text(name) == nullptr)
-            set(name, value);
+    /// Returns whether it gave the value. Callers serialize this with other writes to the same setting.
+    bool set_default(const char* name, const char* value) {
+        if (text(name) != nullptr)
+            return false;
+        set(name, value);
+        return true;
     }
 
     /// Gets switch `name`: true when on, false when off, `dflt` when it has no value or one that is not a switch.

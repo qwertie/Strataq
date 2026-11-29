@@ -13,6 +13,7 @@
 // Compiled with -msse4.2 -mavx -mno-avx2 -mno-fma -mno-f16c (CMakeLists.txt, the iq_avx1.cpp pattern) and called
 // only behind cpu_avx1_ok() && !cpu_avx2_ok(), so no CPU that lacks those features can reach it - and no CPU that
 // has AVX2 changes what it runs.
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/expert.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 
@@ -175,10 +176,7 @@ void rows_bp(const uint8_t* w, size_t row_bytes, int npairs, const ActQ* const* 
     }
 }
 
-const bool kBitplane = [] {
-    const char* e = std::getenv("STRATA_Q2_BITPLANE");
-    return e != nullptr && e[0] == '1';
-}();
+const bool kBitplane = strata::settings().is_on("STRATA_Q2_BITPLANE", false);
 
 // ActQ::qp / psum / pscale from q and scale: q2_avx2.cpp's bitplane_image, which is already pure SSE2/SSSE3
 // (shuffle_epi8, sad, unpack) - copied rather than shared so q2_avx2.cpp stays untouched.

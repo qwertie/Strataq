@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // src/core/expert_cache.cpp - R4's slot storage and residency table.  Read the header first.
 #include "strata/core/expert_cache.hpp"
 #include "strata/base/gpu/traffic.hpp"
@@ -128,7 +129,7 @@ size_t device_free_bytes() {
 #endif
 #if defined(STRATA_EC_NVML_FREE)
     static const bool device_wide = [] {
-        const char* v = std::getenv("STRATA_VRAM_FREE");
+        const char* v = strata::settings().text("STRATA_VRAM_FREE");
         return v != nullptr && std::strcmp(v, "device") == 0;
     }();
     if (device_wide) {

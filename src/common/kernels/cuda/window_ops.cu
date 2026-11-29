@@ -1,3 +1,4 @@
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/window_ops.hpp"
 #include "strata/common/kernels/pdl.hpp"
 #include "strata/base/gpu/emulate.hpp"
@@ -67,7 +68,10 @@ bool pdl_supported() {
         // STRATA_DF_PDL: 1 / 2 = on for every window graph, 0 = off; unset = on for a compute capability 12.0 card (STRATA_SM120_PERF=0 turns
         // that off), where the verifier asks for it for the all-resident graph only (BW-MEASURE, E21: +0.3..+0.5% decode there, bit-identical;
         // -1.6% .. -4.5% in the doorbell graph of a partly resident cache)
-        static const int env_mode = [] { const char* v = std::getenv("STRATA_DF_PDL"); return v == nullptr ? -1 : (std::atoi(v) != 0 ? 1 : 0); }();
+        static const int env_mode = [] {
+            const int v = strata::settings().int_or("STRATA_DF_PDL", -1);
+            return v < 0 ? -1 : v != 0 ? 1 : 0;
+        }();
         int major = 0, minor = 0;
         cudaFuncAttributes fa{};
         const bool on_attr = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
@@ -112,7 +116,10 @@ bool pdl_launch_ok(const void* kernel, cudaStream_t stream) {
     // every node the next captured node will depend on is a kernel (CUDA allows a programmatic edge only between two
     // kernel nodes): never after a memcpy, memset, host or event node.  A join of branches gives several kernels, a
     // programmatic edge from each; STRATA_DF_PDL=2 allows a single predecessor only.
-    static const int mode = [] { const char* v = std::getenv("STRATA_DF_PDL"); return v ? std::atoi(v) : 1; }();
+    static const int mode = [] {
+        const int v = strata::settings().int_or("STRATA_DF_PDL", -1);
+        return v < 0 ? 1 : v;
+    }();
     cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
     const cudaGraphNode_t* deps = nullptr;
     const cudaGraphEdgeData* edges = nullptr;

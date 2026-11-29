@@ -8,6 +8,7 @@
 // 10-15 tok/s, v1.1.15 -> v1.1.17).  commit_growth: the bytes the page files may still grow by.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include <cstdint>
 #include <cstdlib>
 
@@ -30,7 +31,7 @@ namespace strata::platform {
 /// or when the settings cannot be read.  STRATA_COMMIT_GROWTH=0: 0 (as v1.1.17 counted).
 inline uint64_t commit_growth(uint64_t ram_total) {
 #if defined(_WIN32)
-    if (const char* v = std::getenv("STRATA_COMMIT_GROWTH"); v != nullptr && std::atoi(v) == 0) return 0;
+    if (!strata::settings().is_on("STRATA_COMMIT_GROWTH", true)) return 0;
     // the setting, through advapi32 as loaded (RegGetValueW), so no program links it for this
     using Get = LONG(WINAPI*)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
     HMODULE m = LoadLibraryA("advapi32.dll");

@@ -1,5 +1,6 @@
 // CPU-only task partition parity. Optional real expert: pool_tasks_test GU_TYPE DOWN_TYPE BLOB_FILE
 #include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "ggml.h"
@@ -19,8 +20,9 @@
 #include <vector>
 
 namespace cpu = strata::kernels::cpu;
-using strata::platform::set_env;
-using strata::platform::unset_env;
+/// Sets or removes setting `name` where the engine reads it.
+static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
+static void unset_env(const char* name) { strata::settings().unset(name); }
 
 // a synthetic Strata-form (s2) expert: random codes, fp16 scales ~0.004-0.016 (as expert_multi_test's)
 static void make_s2_blob(uint8_t* b, std::mt19937& rng) {

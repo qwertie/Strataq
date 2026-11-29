@@ -2,6 +2,7 @@
 //
 // Built twice by CMake: once as the default build (EXPECT_DOT_BUILT=1) and once with STRATA_AMD_COMMUNITY_DOT_OFF defined
 // (EXPECT_DOT_BUILT=0), which is what cmake -DSTRATA_AMD_COMMUNITY_TUNING=OFF does.  Run from the source directory.
+#include "strata/base/settings.hpp"
 #include "strata/core/amd_community.hpp"
 #include "../common/kernels/prefill/rocblas_tuning.hpp"
 
@@ -14,20 +15,8 @@
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
-static void unset(const char* k) {
-#if defined(_WIN32)
-    _putenv_s(k, "");
-#else
-    unsetenv(k);
-#endif
-}
-static void put(const char* k, const char* v) {
-#if defined(_WIN32)
-    _putenv_s(k, v);
-#else
-    setenv(k, v, 1);
-#endif
-}
+static void unset(const char* k) { strata::settings().unset(k); }
+static void put(const char* k, const char* v) { strata::settings().set(k, v); }
 
 int main() {
     namespace ac = strata::amd_community;
@@ -38,7 +27,7 @@ int main() {
     CHECK(ac::tuning_on());
     put(kSwitch, "1");
     CHECK(ac::tuning_on());
-    for (const char* off : {"0", "off", "false", "no"}) {
+    for (const char* off : {"0", "n", "N"}) {
         put(kSwitch, off);
         CHECK(!ac::tuning_on());
     }

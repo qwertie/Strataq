@@ -13,7 +13,7 @@
 // partials are reduced through shuffle; the CPU walks every chunk in order with its own accumulator shape.
 // The two agree to float rounding and not to the bit, which is the same contract `s_gemv_parity` carries for
 // the same reason.  `bench/micro/moe_hit_parity.cu` is the check.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/common/kernels/s2_expert_grouped.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/common/kernels/dp4a.hpp"
@@ -538,10 +538,7 @@ std::atomic<int> g_last_path{-1};
 bool old_kernels() {
     const int s = g_select_old.load(std::memory_order_relaxed);
     if (s >= 0) return s != 0;
-    static const bool env = [] {
-        const char* e = std::getenv("STRATA_OLD_GROUPED");
-        return e != nullptr && e[0] == '1';
-    }();
+    static const bool env = strata::settings().is_on("STRATA_OLD_GROUPED", false);
     return env;
 }
 
@@ -551,10 +548,7 @@ bool old_kernels() {
 // the same either way; default 0 (always the new kernels).  Ignored while `moe_grouped_select_old` forces a choice.
 long long pair_min_hits() {
     if (g_select_old.load(std::memory_order_relaxed) >= 0) return 0;
-    static const long long n = [] {
-        const char* e = std::getenv("STRATA_GROUPED_PAIR_MIN_HITS");
-        return e != nullptr ? std::atoll(e) : 0LL;
-    }();
+    static const long long n = strata::settings().i64_or("STRATA_GROUPED_PAIR_MIN_HITS", 0);
     return n;
 }
 
@@ -592,7 +586,7 @@ void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_inde
 }
 
 bool swiglu_q8_on() {
-    static const bool on = !strata::platform::is_env_off("STRATA_S2_SWIGLU_Q8");
+    static const bool on = strata::settings().is_on("STRATA_S2_SWIGLU_Q8", true);
     return on;
 }
 

@@ -3,6 +3,7 @@
 // asks for it (moe_mmq.cu's supported()), which the engine does before it sizes the expert cache
 // (src/program/generate.cpp).  Without the library, or with an interface of another version, the K-quants keep the FP16
 // prompt path and the engine says so once.
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/mmq_kq_abi.hpp"
 
 #include <cuda_runtime.h>
@@ -107,10 +108,7 @@ const Lib& lib() {
 }  // namespace
 
 bool wanted() {
-    static const bool on = [] {
-        const char* v = std::getenv("STRATA_MMQ_KQ");
-        return v != nullptr && v[0] == '1';
-    }();
+    static const bool on = strata::settings().is_on("STRATA_MMQ_KQ", false);
     return on;
 }
 

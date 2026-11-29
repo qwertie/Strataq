@@ -1,5 +1,6 @@
 // src/common/experts/ram_tier.cpp - the RAM tier's arithmetic and the host-memory readings it is sized by.  Read
 // the header first.
+#include "strata/base/settings.hpp"
 #include "strata/common/experts/ram_tier.hpp"
 
 #include <algorithm>
@@ -54,15 +55,10 @@ uint64_t clamp_resident_budget(uint64_t requested, uint64_t physical, uint64_t c
 
 size_t get_uma_free_bytes(size_t gpu_free, uint64_t host_available) {
     static const long gib = [] {
-        const char* h = std::getenv("STRATA_UMA_HEADROOM_GIB");
-        if (h == nullptr)
-            return 6L;
-        char* end = nullptr;
-        const long v = std::strtol(h, &end, 10);
-        if (end != h && *end == '\0' && v >= 0 && v <= 1024)
-            return v;
-        std::fprintf(stderr, "strata: STRATA_UMA_HEADROOM_GIB=%s is not a whole number of GiB (0-1024): "
-                             "using 6\n", h);
+        const int v = strata::settings().int_or("STRATA_UMA_HEADROOM_GIB", 6);
+        if (v >= 0 && v <= 1024)
+            return (long) v;
+        std::fprintf(stderr, "strata: STRATA_UMA_HEADROOM_GIB=%d is not 0-1024 GiB: using 6\n", v);
         return 6L;
     }();
     const uint64_t head = (uint64_t) gib << 30;

@@ -19,7 +19,7 @@
 // to 8 KB, IQ2_S).  The activations arrive by cp.async, four stages deep, as in moe_fused.cu; the fragments come by
 // ldmatrix.  The products are mma.sync m16n8k32 (m16n8k16 for the formats with a scale per 16 values); the epilogues
 // (SwiGLU, H to int8 per 32 features; down into the per-slot rows) are moe_fused.cu's.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/moe_fused_iq.hpp"
 #include "strata/common/kernels/prefill/pf_fused_override.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
@@ -1736,15 +1736,15 @@ template <int T, bool GU> bool setup_one(int& occ) { return setup_ww<T, GU, 4>(o
 // STRATA_PF_FUSED_NT=256 (sm_80+, opt-in): the 256-thread kernels (native_kernel's NT)
 // STRATA_PF_FUSED_F16=1 (sm_80+, opt-in, changes the output at rounding level): the NT = 256 kernels' F16 products
 bool f16c_requested() {
-    static const bool on = [] { const char* v = std::getenv("STRATA_PF_FUSED_F16"); return v != nullptr && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("STRATA_PF_FUSED_F16", false);
     return on;
 }
 bool nt256_requested() {
-    static const bool on = [] { const char* v = std::getenv("STRATA_PF_FUSED_NT"); return v != nullptr && std::atoi(v) == 256; }();
+    static const bool on = strata::settings().int_or("STRATA_PF_FUSED_NT", 0) == 256;
     return on || f16c_requested();
 }
 bool ws_requested() {
-    static const bool on = [] { const char* v = std::getenv("STRATA_PF_FUSED_WS"); return v != nullptr && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("STRATA_PF_FUSED_WS", false);
     return on;
 }
 template <int T, bool GU> bool setup_ws() {
@@ -1767,7 +1767,7 @@ template <int T, bool GU> bool setup_nt(int& occ) {
 // WGPs), 8192 tokens x top 10, IQ3_S / IQ4_NL, one layer: 1 block per WGP 60.7 ms, 2 44.7, 3 49.9, 4 45.2 (the same
 // work items and arithmetic: the results do not change).  STRATA_PF_OCC=N sets the blocks per WGP (an experiment knob).
 static int wgp_blocks(int occ) {
-    static const int env = strata::platform::env_int("STRATA_PF_OCC", 0);
+    static const int env = strata::settings().int_or("STRATA_PF_OCC", 0);
     return env > 0 ? env : 2 * std::max(occ, 1);
 }
 // The occupancy variants' (W, X1) blocks per WGP: as many as are resident at once, so the persistent grid has no second
@@ -1777,7 +1777,7 @@ static int wgp_blocks(int occ) {
 // (measured on gfx1151).  Not from the occupancy API: it counts 64 KB of LDS per multiprocessor (37,120 B -> 1 block).
 // STRATA_PF_OCC_W=N sets it for every occupancy variant (an experiment knob).
 static int occ_blocks(bool w12, int type, bool gu) {
-    static const int env = strata::platform::env_int("STRATA_PF_OCC_W", 0);
+    static const int env = strata::settings().int_or("STRATA_PF_OCC_W", 0);
     if (env > 0) return env;
     // gfx11 too (gfx1151, IQ2_S gate/up: 235 VGPRs and 37,120 B of LDS leave room for 3 blocks of 8 waves per WGP; a grid of 4 per WGP
     // ran a second, lopsided wave: 16K tokens, one layer, IQ2_S / IQ4_NL 81.7 -> 76.5 ms)
@@ -1831,7 +1831,7 @@ const DevInfo& dev_info() {
     minor = strata::cc_minor_of(minor);
     cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
     // Turing (sm_75): the same kernels with plain copies and m8n8k16 MMAs, opt-in (STRATA_PF_FUSED_SM75=1)
-    static const bool sm75 = [] { const char* v = std::getenv("STRATA_PF_FUSED_SM75"); return v != nullptr && v[0] == '1'; }();
+    static const bool sm75 = strata::settings().is_on("STRATA_PF_FUSED_SM75", false);
     if (major < 8 && !(major == 7 && minor == 5 && sm75)) return d;
     int occ = 1 << 20;
     if (major < 8) {   // Turing: the canonical Q2_0 pack's kernels (the codebook formats' do not fit 64 KB at 4 warps a row)
@@ -1847,7 +1847,7 @@ const DevInfo& dev_info() {
     // STRATA_PF_FUSED_Q2N=1: the native Q2_0 pack's Q2_0 gate/up on these kernels here too (what #2145 took with
     // STRATA_PF_FUSED=1 on every CUDA card until b6443f3a kept it to Turing).  Its own variable, so STRATA_PF_FUSED=1 keeps
     // its bits: unset, the kernel is not set up and the Q2_0 layers keep MMQ.  A failed setup leaves occ as it was.
-    static const bool q2n = [] { const char* v = std::getenv("STRATA_PF_FUSED_Q2N"); return v != nullptr && v[0] == '1'; }();
+    static const bool q2n = strata::settings().is_on("STRATA_PF_FUSED_Q2N", false);
     if (int o2 = occ; q2n && d.ok && setup_one<T_Q2_0, true>(o2)) { d.q2n = true; occ = o2; }
     d.occ = d.ok ? occ : 1;
     if (d.ok && nt256_requested()) {
@@ -1875,14 +1875,12 @@ const DevInfo& dev_info() {
 // expert path's at rounding level; KL-gated, see aurora_s23.md)
 bool kq_on() {
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_PF_FUSED_KQ");
-        if (v != nullptr && v[0] != '\0') return v[0] == '1';
+        if (const int on = strata::settings().tri("STRATA_PF_FUSED_KQ"); on >= 0) return on == 1;
 #if defined(__HIPCC__) && defined(_WIN32)
         // Round 0215 (STRIX-FIT): on a Strix Halo (gfx1151) under Windows the K-quant experts of UD-Q4_K_XL (Q4_K / Q5_K gate/up, Q5_1 / Q8_0 down)
         // take the fused matrix-core kernels (the F16 ones with STRATA_PF_F16=1, which the gfx1151 prompt set turns on) by default.
         // STRATA_PF_FUSED_KQ=0 or STRATA_GFX1151_DEFAULTS=0 keeps the earlier route.
-        const char* off = std::getenv("STRATA_GFX1151_DEFAULTS");
-        if (off != nullptr && off[0] == '0') return false;
+        if (!strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true)) return false;
         int dev = 0;
         cudaDeviceProp prop;
         if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess)
@@ -1926,7 +1924,7 @@ bool d_covered(int t) {
 bool q8d_f16_default(const DevInfo& d) {
 #if defined(__HIPCC__)
     if (d.w12 || !d.g1151) return false;
-    static const bool off = [] { const char* v = std::getenv("STRATA_PF_Q8D_F16"); return v != nullptr && v[0] == '0'; }();
+    static const bool off = !strata::settings().is_on("STRATA_PF_Q8D_F16", true);
     return !off;
 #else
     (void) d;
@@ -1943,12 +1941,11 @@ bool q8d_f16_default(const DevInfo& d) {
 bool q50_on(const DevInfo& d) {
 #if defined(__HIPCC__)
     if (!d.w12 && !d.g1151) return false;
-    static const int env = [] { const char* v = std::getenv("STRATA_PF_FUSED_Q50"); return v == nullptr || v[0] == '\0' ? -1 : (v[0] == '1' ? 1 : 0); }();
+    static const int env = strata::settings().tri("STRATA_PF_FUSED_Q50");
     if (env >= 0) return env == 1;
     if (d.w12) return false;   // gfx12: opt-in (default off)
 #if defined(_WIN32)
-    const char* off = std::getenv("STRATA_GFX1151_DEFAULTS");
-    return !(off != nullptr && off[0] == '0');
+    return strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true);
 #else
     return false;
 #endif
@@ -2003,8 +2000,7 @@ void launch(bool ws, unsigned grid, const WideBatch& b, const NativeGeom& g, con
 // 17.5 (256 rows was slower still).  STRATA_PF_FUSED_TILE=64|128 forces one.
 int pick_ww(int64_t n, int n_expert) {
     static const int forced = [] {
-        const char* v = std::getenv("STRATA_PF_FUSED_TILE");
-        const int t = v ? std::atoi(v) : 0;
+        const int t = strata::settings().int_or("STRATA_PF_FUSED_TILE", 0);
         return t == 64 ? 4 : t == 128 ? 2 : 0;
     }();
     if (forced) return forced;
@@ -2016,7 +2012,7 @@ int pick_ww(int64_t n, int n_expert) {
     // 128-row tile is taken from 65,536 routed rows a launch (about an 11K-token prompt at six experts) up; 4K keeps 64.
     // STRATA_PF_TILE_DEBUG=1 prints the choice of every launch.
     if (dev_info().s121) {
-        static const bool dbg = [] { const char* v = std::getenv("STRATA_PF_TILE_DEBUG"); return v != nullptr && v[0] == '1'; }();
+        static const bool dbg = strata::settings().is_on("STRATA_PF_TILE_DEBUG", false);
         const int ww = n >= 65536 ? 2 : 4;
         if (dbg) std::fprintf(stderr, "strata: fused tile: rows %lld experts %d avg %.1f s121 yes -> ww %d\n",
                               (long long) n, n_expert, avg, ww);
@@ -2029,29 +2025,25 @@ int pick_ww(int64_t n, int n_expert) {
 
 bool gfx12_iq2s_default() {
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_PF_FUSED_IQ2S");
-        const char* all = std::getenv("STRATA_PF_FUSED");
+
         // ON by default on gfx12 (owner decision 11-01, amd-q RESULTS.md section 12; the quick quality suite lost 2 of 19 tasks with it on, the full suite
         // decided).  STRATA_PF_FUSED_IQ2S=0 turns it off, as does STRATA_PF_FUSED=0.
-        return strata::core::kGfx12PromptDefaultsOn && !(v != nullptr && v[0] == '0') && !(all != nullptr && all[0] == '0');
+        return strata::core::kGfx12PromptDefaultsOn && strata::settings().is_on("STRATA_PF_FUSED_IQ2S", true) &&
+               strata::settings().tri("STRATA_PF_FUSED") != 0;
     }();
     return on;
 }
 
 bool native_supported(int gu_type, int d_type) {
     static const bool off = [] {   // STRATA_PF_FUSED_NATIVE=0: the native packs keep MMQ under STRATA_PF_FUSED=1 (A/B)
-        const char* v = std::getenv("STRATA_PF_FUSED_NATIVE");
-        return v != nullptr && v[0] == '0';
+        return !strata::settings().is_on("STRATA_PF_FUSED_NATIVE", true);
     }();
     // gfx12: fused::available() (the Q2_0 pack's expert_w11_kernel, not ported) stays false, so requested() does too; the
     // same opt-in (STRATA_PF_FUSED=1) is read here.  Every other device: requested() as before.
     // unset: on by default on gfx12 for IQ3_S, IQ3_XXS and (148-amd) Q2_0 gate/up (R9700: prompt +13..+20%, first-token KL against the FP16
     // prompt path equal to MMQ's within noise, 96 prompts each; Q2_0: prompt 4K +16.7%, 20K +19.0%, teacher-forced KL 0.0004 / 0.0016,
     // tasks equal to MMQ's); STRATA_PF_FUSED=0 turns it off, =1 keeps the opt-in for every covered format
-    static const int env = [] {
-        const char* v = std::getenv("STRATA_PF_FUSED");
-        return v == nullptr || v[0] == '\0' ? -1 : (v[0] == '1' ? 1 : 0);
-    }();
+    static const int env = strata::settings().tri("STRATA_PF_FUSED");
     if (off || env == 0 || !gu_covered(gu_type)) return false;
     if (strata::prefill::pf_fused_override().load(std::memory_order_relaxed) == 0) return false;   // the small-card prompt path (pf_fused_override.hpp)
 #if !defined(__HIPCC__)

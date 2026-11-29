@@ -22,7 +22,7 @@
 #pragma once
 
 #include "strata/base/gpu/emulate.hpp"
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 
 #include <cstdlib>
 
@@ -30,7 +30,7 @@ namespace strata {
 
 /// STRATA_SM120_PERF (read once): unset or anything but "0" = on
 inline bool sm120_series() {
-    static const bool on = strata::platform::env_tri("STRATA_SM120_PERF") != 0;
+    static const bool on = strata::settings().is_on("STRATA_SM120_PERF", true);
     return on;
 }
 
@@ -99,19 +99,14 @@ inline bool prompt_attn_imma_default(bool hip, int cc, bool v026 = false) { retu
 inline bool mmvq_il_89_default(bool hip, int cc, bool v026 = false) { return !v026 && !hip && cc == 89; }
 
 /// The two sm_80-only defaults of 0.2.7 (#3779: the wide dense dequant and the MMVQ-IL sm_80 tables, both bitwise the old output, measured on a
-/// CMP 170HX only) given the text of their variable (nullptr = unset): "1" on and "0" off win, unset is on unless STRATA_DEFAULTS=026.
-inline bool sm80_default_on(const char* env, bool v026 = false) {
-    if (env != nullptr && env[0] == '1') return true;
-    if (env != nullptr && env[0] == '0') return false;
-    return !v026;
-}
+/// CMP 170HX only) given their switch `choice` (Settings::tri: 1 on, 0 off, -1 unset): on and off win, unset is on unless
+/// STRATA_DEFAULTS=026.
+inline bool sm80_default_on(int choice, bool v026 = false) { return choice >= 0 ? choice != 0 : !v026; }
 
-/// The answer for STRATA_MMVQ_IL_89 given the variable's text (nullptr = unset): "1" on and "0" off win over everything, anything else (unset,
-/// empty, other text) is the rule above.
-inline bool mmvq_il_89_resolve(const char* env, bool hip, int cc, bool v026 = false) {
-    if (env != nullptr && env[0] == '1') return true;
-    if (env != nullptr && env[0] == '0') return false;
-    return mmvq_il_89_default(hip, cc, v026);
+/// The answer for STRATA_MMVQ_IL_89 given its switch `choice` (Settings::tri: 1 on, 0 off, -1 unset): on and off win over
+/// everything; unset is the rule above.
+inline bool mmvq_il_89_resolve(int choice, bool hip, int cc, bool v026 = false) {
+    return choice >= 0 ? choice != 0 : mmvq_il_89_default(hip, cc, v026);
 }
 
 /// STRATA_GR_UP_WIDE (the hyper-connection up projection, one warp a row; bitwise the old kernel) when the user set nothing: ON for a compute
