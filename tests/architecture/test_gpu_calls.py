@@ -22,9 +22,11 @@ EXEMPT_FILES = {
     "src/models/deepseekv41/sampler_stat.inc": "ds4_sampler_stat's statistics harness",
     "src/models/deepseekv41/sampler_stat_main.cu": "ds4_sampler_stat's statistics harness",
     "include/strata/models/deepseekv41/hip_or_cuda.h": "the runtime the DeepSeek tests use, mapped onto CUDA",
-    # HIP builds compile it with ggml's mapping of the CUDA names (ggml-cuda/vendors/hip.h), not hip_compat, and
-    # that mapping lacks names runtime_calls.hpp uses (cudaMemcpy2D, cudaEventCreate, ...)
+    # llama.cpp's MMQ units, built on ggml's headers: HIP builds compile moe_mmq.cu with ggml's mapping of the CUDA
+    # names (ggml-cuda/vendors/hip.h), not hip_compat, and that mapping lacks names runtime_calls.hpp uses
+    # (cudaMemcpy2D, cudaEventCreate, ...); the CUDA-only w4a4 unit's target has ggml's include path, not Strata's
     "src/common/kernels/prefill/moe_mmq.cu": "built on ggml's HIP mapping, where runtime_calls.hpp does not compile",
+    "src/common/kernels/prefill/mmq_nvfp4_w4a4.cu": "built on ggml's include path only",
 }
 
 

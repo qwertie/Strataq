@@ -65,7 +65,7 @@ conversations, route prior 0 and 1000; one with DSpark drafting), and by decode 
 |---|---|---|
 | D-1 | Delete what `strata-dsv41` alone used from `ds4::Model`: its API, `--parallel`, the slots, its RAM store, the PCIe lane, the VRAM swaps, the lookahead, tensor-parallel sums | done: `ds4_model.cu` 16,139 → about 9,200 lines; the kernels only it called went too |
 | D-2 | Split `ds4_model.cu` by job (loading, prompt path, CPU lane, DSpark, window decode, paged entry points) behind a private header | done: `ds4_model_impl.hpp` and `ds4_{model,load,prefill,verify,cpu_lane,dspark,engram,vision_tower,checkpoints}.cu`; function bodies unchanged |
-| D-3 | One settings reader for every family ([design below](#d-3-one-settings-reader)); CUDA calls through `src/base/gpu` | settings: done ([results](#d-3-results)); no engine file reads or writes the environment itself. CUDA calls: not done: Qwen3.8 breaks that rule as much as DeepSeek (about 420 CUDA runtime calls in `verify.cpp` and `model.cpp`), and `src/base/gpu` offers only memory, copies and stream waits; it needs a wider runtime interface for both families first |
+| D-3 | One settings reader for every family ([design below](#d-3-one-settings-reader)); CUDA calls through `src/base/gpu` | settings: done ([results](#d-3-results)); no engine file reads or writes the environment itself. CUDA calls: copies, waits, events and streams done ([results](#d-3-results-cuda-calls)), through thin stand-ins (`include/strata/base/gpu/runtime_calls.hpp`) rather than a wider interface; graphs, kernel launches and device queries are still made directly |
 | D-4 | Share per-card execution through `CardStage` (`launch`, `poll`, `wait_writes`) and `CardPipelineModel`, which both paged models derive from | done: `include/strata/models/common/card_stage.hpp`; preparing, finishing and keeping a group stay in each family, which do them for the whole group |
 | D-5 | A shared CPU-expert service | done: `CpuExpertLane` (`src/models/common/cpu_lane.cpp`, its kernels in `src/models/common/kernels/cuda/cpu_lane.cu`). The GPU plans its own experts from its residency table, publishes each layer's routing to a mailbox in mapped memory and goes on; the service's thread has the engine compute the CPU's share, adds the rows up, weighted, for each token and answers; the GPU adds each token's sum to its own (DeepSeek in its combine, as before: the same tokens; Qwen3.8 after it). The variants were compared in each engine (see the open issue, now decided). Qwen3.8's answers change (approved by the owner, 2026-11-28) |
 
@@ -189,6 +189,39 @@ second-pass review's fixes.
   each setting got one name (above, "Declaring a setting"); eight engine options that were only a setting
   (`--aux-cpus`, `--batch-mtp`, `--host-core`, `--kv-grow`, `--memory-limit-mib`, `--pool-cores`, `--prefill-pipe`,
   `--ram-keep-gib`) are now taken as the setting, so the command line wins over the variable for each.
+
+### D-3 results: CUDA calls
+
+The user chose thin stand-ins ("rule A") over an abstract runtime interface: `strata::gpu::copy_async` makes
+`cudaMemcpyAsync` with the same arguments, and so on for each copy, memset, synchronize, stream wait, query, and
+event and stream create, record, destroy and timing call. A call site changes only its name. Each stand-in tells a
+hook, if a tool installed one (`set_call_hook`), before and after its call; without one it adds one load and one
+branch.
+
+- **Calls moved:** 1,370 in 60 files: Qwen3.8 867, DeepSeek 272, Qwen3.6 137, `src/common` 81 and its headers 12,
+  `src/models/common` 1. A script moved all but 10 `hip*` calls in HIP-only branches, which were moved by hand.
+  `src/base/gpu/runtime.cu` uses the stand-ins too.
+  `tests/architecture/test_gpu_calls.py` keeps it so.
+- **Left raw:** test, parity and bench programs, the reference and harness programs (`q36ref.cu`, `sampler_stat`),
+  the DeepSeek tests' shim `hip_or_cuda.h`, and llama.cpp's MMQ units (`moe_mmq.cu`, `mmq_nvfp4_w4a4.cu`), which
+  are built on ggml's headers: HIP builds compile `moe_mmq.cu` on ggml's own mapping of the CUDA names, where the
+  stand-ins do not compile.
+- **Answers** (Strix Halo, HIP): `model_parity --exact` is bitwise the `137185291` (Qwen3.8 IQ3_S, 7 setups) and
+  `2edae7a38` (DeepSeek V4.1 IST-DAS 2.00 bpw, 8 setups) snapshots, before and after merging `f762f0c00`.
+  Qwen3.6-35B-A3B UD-Q4_K_XL: the full logits of 64 greedy tokens after a 12-token prompt are bitwise those of
+  `aed391d62`.
+- **Speed** (paired starts of `aed391d62` and the change, base/new/new/base, 2 rounds, 30 s apart, medians of 4
+  starts each; decode from the engine's DONE line; 2026-11-29 09:42-10:21): Qwen3.8 (`--gpu-mib 55800`) decode
+  39.9 / 60.5 / 40.0 tok/s before and 41.3 / 61.1 / 41.1 after on three short chats, an 8.1K-token prompt 1,342
+  and 1,339 tok/s; DeepSeek V4.1 (`--gpu-mib 57000`, a fixed expert profile restored before each start) 13.2 /
+  11.7 / 12.7 before, 13.4 / 11.6 / 13.2 after, a 7.8K-token prompt 376 and 376 tok/s: within noise. The tokens
+  were the same in every start, except DeepSeek's answer after the long prompt, which also differed between
+  starts of the same build. Qwen3.6 (`--bench-pp 2048 --bench-tg 128`, base/new/new/base, 10:25-10:29, 3 runs a
+  start): pp2048 860 tok/s before and after, tg128 54.2 before and after.
+- **Checks:** HIP build of every target and its 269 ctests: `vmm_test`, `hip_handoff` and
+  `conversation_copy_streams_test` fail the same way with `aed391d62`, `ple_parity` has no fixture in the checkout,
+  and `routing_stats_test`, not built by default, passes once built; `runtime_calls_test` checks the hook. CUDA
+  build in Docker; `tests/architecture`.
 
 ## Checks for every step
 
