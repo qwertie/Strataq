@@ -2,6 +2,7 @@
 //
 // See include/strata/models/qwen38/kernels/ngram.hpp for the semantics, the rival readings, and the note on
 // MADV_RANDOM.
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/ngram.hpp"
 #include "strata/common/artifact/gguf_reader.hpp"
 #include "strata/common/artifact/dequant.hpp"
@@ -277,7 +278,7 @@ struct PleTable::Impl {
     uint64_t table_offset = 0;
     mutable int check_reports = 0;
     static bool check_on() {
-        static const bool on = [] { const char* v = std::getenv("STRATA_PLE_CHECK"); return v != nullptr && std::atoi(v) != 0; }();
+        static const bool on = strata::settings().is_on("STRATA_PLE_CHECK", false);
         return on;
     }
     /// One decoded row (`out160`, from `raw`): when a value is not finite or beyond 1e5 (a real PLE value is orders smaller; the

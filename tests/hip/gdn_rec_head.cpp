@@ -2,7 +2,7 @@
 // against the column-split kernels + the norm kernel (variant 0, the default before it):
 // y, its FP16 bits and the final state must be BITWISE equal, over chunk lengths around the 8-token staging and a
 // long one, from a nonzero state.  Synthetic inputs in the model's ranges (unit q/k rows, log-decay gates < 0).
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/prefill/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -36,7 +36,7 @@ template <typename T> std::vector<T> host(const T* d, size_t n) {
 int main() {
     // variants 0 and 1 are the references here; STRATA_GDN_CHUNKED=1 would turn them into the opt-in chunked recurrence
     // (tests/hip/gdn_chunked.cpp), whose bits differ
-    strata::platform::unset_env("STRATA_GDN_CHUNKED");
+    strata::settings().unset("STRATA_GDN_CHUNKED");
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.f, 1.f);
     std::uniform_real_distribution<float> ud(0.f, 1.f);

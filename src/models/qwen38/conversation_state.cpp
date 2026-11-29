@@ -1,3 +1,4 @@
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
@@ -281,7 +282,7 @@ struct VramSlot { void* p = nullptr; size_t n = 0; uint64_t tag = 0, used = 0; i
 struct VramSlots { std::vector<VramSlot> s; uint64_t clock = 0, next_tag = 0; };
 VramSlots& vram_slots() { static VramSlots v; return v; }
 int vram_slots_n() {
-    static const int n = [] { const char* v = std::getenv("STRATA_CKPT_VRAM_SLOTS"); return v ? std::max(0, std::min(16, std::atoi(v))) : 0; }();
+    static const int n = std::clamp(strata::settings().int_or("STRATA_CKPT_VRAM_SLOTS", 0), 0, 16);
     return n;
 }
 // a slot for `n` bytes on `dev`: a free one, a new one if VRAM allows, else the least recently used (nullptr: none)
@@ -304,7 +305,7 @@ bool ckpt_async_on() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_ASYNC"); return v != nullptr && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("STRATA_CKPT_ASYNC", false);
     return on;
 #endif
 }
@@ -320,7 +321,7 @@ bool ckpt_gather_on() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_GATHER"); return v != nullptr && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("STRATA_CKPT_GATHER", false);
     return on;
 #endif
 }
@@ -381,12 +382,12 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
     staged = false;
     const auto j0 = std::chrono::steady_clock::now();
     conversation_checkpoint_join(nullptr);   // (the staging buffer is reused)
-    if (std::getenv("STRATA_PARK_TRACE")) std::fprintf(stderr, "strata parktrace: save join %.2f ms\n",
+    if (strata::settings().is_on("STRATA_PARK_TRACE", false)) std::fprintf(stderr, "strata parktrace: save join %.2f ms\n",
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - j0).count());
     ConversationStateSizes z;
     if (!checkpoint_targets(ss, g, c.ids.size(), z, error)) return false;
     const size_t layers = owned_qsa(ss);
-    static const bool atr = std::getenv("STRATA_PARK_TRACE") != nullptr;
+    static const bool atr = strata::settings().is_on("STRATA_PARK_TRACE", false);
     const bool ready = c.gdn.size() == z.gdn;   // (a pooled checkpoint's pages are in; a fresh vector faults them all)
     const auto r0 = std::chrono::steady_clock::now();
     const auto sizes = get_checkpoint_sizes(ss, z);
@@ -595,7 +596,7 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
                                 ConversationKvReuse reuse, size_t* reused_bytes,
                                 std::vector<ConversationCheckpoint>* storage,
                                 std::vector<ConversationCheckpoint>* moved) {
-    static const bool ptr = std::getenv("STRATA_PARK_TRACE") != nullptr;
+    static const bool ptr = strata::settings().is_on("STRATA_PARK_TRACE", false);
     auto now = [] { return std::chrono::steady_clock::now(); };
     auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
         return std::chrono::duration<double, std::milli>(b - a).count(); };

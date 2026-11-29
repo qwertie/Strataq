@@ -15,7 +15,8 @@ inline bool requested_from(const char* v) { return v != nullptr && v[0] == '1' &
 
 class RequestStatus {
 public:
-    explicit RequestStatus(const char* flag) : requested_(requested_from(flag)) {}
+    explicit RequestStatus(bool requested) : requested_(requested) {}
+    explicit RequestStatus(const char* flag) : RequestStatus(requested_from(flag)) {}
 
     bool requested() const { return requested_; }
 

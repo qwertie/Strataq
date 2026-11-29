@@ -18,7 +18,7 @@
 // The legacy canonical projections use their explicit Q8_0/Q8_K activation images. The optional native
 // BF16 path affects only the scalar gate: it reads the original F32 input and uses pinned CUDA MMVF plus
 // an FP32 sigmoid. Native projection overrides independently select CUDA Q8_1 MMVQ and FP32 SwiGLU.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/shared_expert.hpp"
 #include "strata/common/kernels/fuse_decode.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
@@ -206,7 +206,7 @@ void launch_sigmoid_scale_rows(float* out, const float* g, int n_embd, int n_tok
 }
 
 bool fused_swiglu_q81_enabled() {
-    static const bool on = strata::platform::env_tri("STRATA_FUSED_SWIGLU_Q81") != 0;
+    static const bool on = strata::settings().is_on("STRATA_FUSED_SWIGLU_Q81", true);
     return on;
 }
 }  // namespace
@@ -243,7 +243,7 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
         if (e != cudaSuccess) throw std::runtime_error(std::string("shared_expert_multi: ") + cudaGetErrorString(e));
         return;
     }
-    static const bool batch = [] { const char* v = std::getenv("STRATA_DEC_BATCH"); return v == nullptr || std::atoi(v) != 0; }();
+    static const bool batch = strata::settings().is_on("STRATA_DEC_BATCH", true);
     if (native_bf16 && batch && n_tok > 1) {   // one gemv for all rows (outputs identical), fused sigmoid+scale
         bf16_gemv_fp32_mmvf_multi(x, n_embd, gate_inp_bf16, g, 1, n_embd, 1, n_tok, stream);
         launch_sigmoid_scale_rows(out, g, (int) n_embd, n_tok, cs);

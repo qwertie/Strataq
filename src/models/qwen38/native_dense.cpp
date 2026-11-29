@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/native_dense.hpp"
 #include "strata/core/run_manifest.hpp"
 #include <cstdlib>
@@ -43,15 +44,18 @@ int64_t get_layer_of(const std::string& name) {
     if (name.rfind("blk.", 0) != 0 || name.find("ple") != std::string::npos) return -1;
     return std::strtol(name.c_str() + 4, nullptr, 10);
 }
+/// Gets STRATA_HC_Q8 as Settings::tri reads it, with "auto" read as no choice.
+int get_hc_q8_choice() {
+    const char* v = strata::settings().text("STRATA_HC_Q8");
+    return v != nullptr && std::strcmp(v, "auto") == 0 ? -1 : strata::settings().tri("STRATA_HC_Q8");
+}
 // S23 experiment (STRATA_HC_Q8=1): the hyper-connection projections' Q8_0 bytes for the verify read
 bool hc_q8_env() {
     // STRATA_HC_Q8: 1 = on (the GGUF's own Q8_0 projections, or - a bf16 pack - a Q8_0 copy quantized at load); 0 = off;
     // unset / auto = on for gfx12 (RDNA4: the R9700 decode +2.5 to +4%, KL 0.0003-0.0010 over its noise floor) unless
     // STRATA_GFX12_DEFAULTS=0; also on for gfx1151 (Strix Halo, STRATA_HC_Q8=0 turns it off), off elsewhere
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_HC_Q8");
-        if (v != nullptr && v[0] == '1') return true;
-        if (v != nullptr && v[0] != '\0' && std::strcmp(v, "auto") != 0) return false;
+        if (const int choice = get_hc_q8_choice(); choice >= 0) return choice == 1;
 #if defined(STRATA_USE_HIP)
         {   // Strix Halo (gfx1151): on by default (decode +9.5%, json/code/tool/chat/agent +7.9..+10.7%); the answers differ in
             // near-tie tokens by about the size of the engine's own CPU-vs-GPU expert rounding (docs/AMD_HIP.md);
@@ -67,8 +71,7 @@ bool hc_q8_env() {
                 return true;
             }
         }
-        const char* d = std::getenv("STRATA_GFX12_DEFAULTS");
-        if (d != nullptr && d[0] == '0') return false;
+        if (!strata::settings().is_on("STRATA_GFX12_DEFAULTS", true)) return false;
         int dev = 0;
         cudaDeviceProp p;
         const bool g12 = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
@@ -85,7 +88,7 @@ bool hc_q8_env() {
 }
 // STRATA_HC_Q8_ALL_STAGES=1: the Q8_0 hyper-connection rows of every layer are copied to every stage (the behaviour before #3559)
 bool hc_q8_stage_local() {
-    static const bool on = [] { const char* v = std::getenv("STRATA_HC_Q8_ALL_STAGES"); return !(v != nullptr && v[0] == '1'); }();
+    static const bool on = !strata::settings().is_on("STRATA_HC_Q8_ALL_STAGES", false);
     return on;
 }
 bool hc_q8_name(const std::string& name) {
@@ -226,8 +229,7 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
                 if (l >= 0 && (l < lb || l >= le))
                     continue;
                 if (hc_q8_env() && hc_q8_name(tensor.name) && tensor.shape.size() == 2) {
-                    const char* inject = std::getenv("STRATA_HC_Q8_INJECT");
-                    const bool f32_inject = inject != nullptr && inject[0] == '1' && tensor.type == 0 &&
+                    const bool f32_inject = strata::settings().is_on("STRATA_HC_Q8_INJECT", false) && tensor.type == 0 &&
                                             tensor.name.ends_with("_inject.weight");
                     if ((tensor.type == 8 || f32_inject) && hc_seen.insert(tensor.name).second)
                         total += alloc_bytes(tensor.shape[0] / 32 * 34 * tensor.shape[1]);
@@ -499,17 +501,16 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                                          get_layer_of(tensor.name)});
             }
             if (strata::core::manifest::enabled()) {
-                const char* v = std::getenv("STRATA_HC_Q8");
+                const int choice = get_hc_q8_choice();
                 strata::core::manifest::instance().path("dense", "hc_q8", hc_q8_env(),
-                    hc_q8_env() ? (v != nullptr && v[0] == '1' ? "STRATA_HC_Q8=1" : "architecture default (gfx12 / gfx1151 HIP)")
-                                : (v != nullptr && v[0] != '\0' && std::strcmp(v, "auto") != 0 ? "STRATA_HC_Q8 turned it off"
-                                                                                               : "off by default on this backend"));
+                    hc_q8_env() ? (choice == 1 ? "STRATA_HC_Q8=1" : "architecture default (gfx12 / gfx1151 HIP)")
+                                : (choice == 0 ? "STRATA_HC_Q8 turned it off" : "off by default on this backend"));
             }
             if (hc_q8_env())
                 for (const auto& tensor : gguf.tensors()) {
                     // S25: the F32 inject rows hold BF16-exact values: the read takes the pack's BF16 rows unless
                     // STRATA_HC_Q8_INJECT=1 asks for a Q8_0 copy
-                    static const bool q8_inject = [] { const char* v = std::getenv("STRATA_HC_Q8_INJECT"); return v && v[0] == '1'; }();
+                    static const bool q8_inject = strata::settings().is_on("STRATA_HC_Q8_INJECT", false);
                     const bool f32_inject = q8_inject && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
                     if ((tensor.type != 8 && !f32_inject) || !hc_q8_name(tensor.name) || tensor.shape.size() != 2) continue;
                     // Additive loads must retain layer ownership even when the single-load diagnostic asks for all stages.

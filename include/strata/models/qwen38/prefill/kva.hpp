@@ -38,7 +38,7 @@
 #include <cstring>
 #include <string>
 
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 
 namespace strata::prefill {
 
@@ -128,39 +128,39 @@ struct KvaConfig {
     }
 };
 
-/// The settings as the environment says now (uncached: the tests call it after changing the environment).
+/// The settings as strata::settings() says now (uncached: the tests call it after changing them).
 inline KvaConfig kva_config_from_env() {
-    using namespace strata::platform;
+    const strata::Settings& s = strata::settings();
     KvaConfig k;
-    k.on = is_env_on("STRATA_KVA");
+    k.on = s.is_on("STRATA_KVA", false);
     k.explicit_on = k.on;
-    k.split = env_i64("STRATA_KVA_SPLIT", kKvaSplitDefault);
-    k.suffix_env = std::max<int64_t>(0, env_i64("STRATA_KVA_SUFFIX", 0));
-    k.min_prompt = env_i64("STRATA_KVA_MIN_PROMPT", 4096);
-    k.parity = is_env_on("STRATA_KVA_PARITY");
-    k.draft_floor = is_env_on("STRATA_KVA_DRAFT_FLOOR");
-    k.any_model = is_env_on("STRATA_KVA_ANY_MODEL");
-    if (const char* d = env_text("STRATA_KVA_CAPTURE")) {
+    k.split = s.i64_or("STRATA_KVA_SPLIT", kKvaSplitDefault);
+    k.suffix_env = std::max<int64_t>(0, s.i64_or("STRATA_KVA_SUFFIX", 0));
+    k.min_prompt = s.i64_or("STRATA_KVA_MIN_PROMPT", 4096);
+    k.parity = s.is_on("STRATA_KVA_PARITY", false);
+    k.draft_floor = s.is_on("STRATA_KVA_DRAFT_FLOOR", false);
+    k.any_model = s.is_on("STRATA_KVA_ANY_MODEL", false);
+    if (const char* d = s.text("STRATA_KVA_CAPTURE")) {
         k.capture = true;
         k.capture_dir = d;
-        k.capture_fp32 = is_env_on("STRATA_KVA_CAPTURE_FP32");
+        k.capture_fp32 = s.is_on("STRATA_KVA_CAPTURE_FP32", false);
     }
-    if (const char* d = env_text("STRATA_KVA_ORACLE")) {
+    if (const char* d = s.text("STRATA_KVA_ORACLE")) {
         k.oracle_dir = d;
         k.mode = KvaConfig::Mode::Oracle;
-        k.oracle_fp32 = is_env_on("STRATA_KVA_ORACLE_FP32");
+        k.oracle_fp32 = s.is_on("STRATA_KVA_ORACLE_FP32", false);
     }
-    if (const char* d = env_text("STRATA_KVA_PROJECTOR")) {
+    if (const char* d = s.text("STRATA_KVA_PROJECTOR")) {
         k.projector = d;
         k.mode = KvaConfig::Mode::Linear;
     }
-    if (const char* m = env_text("STRATA_KVA_MODE")) {
+    if (const char* m = s.text("STRATA_KVA_MODE")) {
         if (std::string(m) == "oracle") k.mode = KvaConfig::Mode::Oracle;
         else if (std::string(m) == "linear") k.mode = KvaConfig::Mode::Linear;
         else k.mode = KvaConfig::Mode::Identity;
     }
-    if (const char* sk = std::getenv("STRATA_KVA_SKIP"); sk != nullptr && std::string(sk) == "moe") k.skip = KvaConfig::Skip::Moe;
-    if (const char* o = env_text("STRATA_KVA_ONLY")) {
+    if (const char* sk = s.text("STRATA_KVA_SKIP"); sk != nullptr && std::string(sk) == "moe") k.skip = KvaConfig::Skip::Moe;
+    if (const char* o = s.text("STRATA_KVA_ONLY")) {
         if (std::string(o) == "gdn") k.only = KvaConfig::Only::Gdn;
         else if (std::string(o) == "qsa") k.only = KvaConfig::Only::Qsa;
         else k.only = KvaConfig::Only::All;

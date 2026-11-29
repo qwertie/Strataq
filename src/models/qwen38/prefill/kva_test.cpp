@@ -1,5 +1,5 @@
 // src/models/qwen38/prefill/kva_test.cpp - the KVA switch, the automatic tail and the reasons a read is turned away (no GPU needed).
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/window_start.hpp"
 #include "strata/models/qwen38/prefill/kva.hpp"
 #include "strata/models/qwen38/prefill/kva_floor.hpp"
@@ -15,8 +15,9 @@ using namespace strata::prefill;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
-using strata::platform::set_env;
-using strata::platform::unset_env;
+/// Sets or removes setting `name` where the engine reads it.
+static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
+static void unset_env(const char* name) { strata::settings().unset(name); }
 static void clear_all() {
     for (const char* k : {"STRATA_KVA", "STRATA_KVA_SPLIT", "STRATA_KVA_SUFFIX", "STRATA_KVA_MIN_PROMPT", "STRATA_KVA_PARITY",
                           "STRATA_KVA_CAPTURE", "STRATA_KVA_CAPTURE_FP32", "STRATA_KVA_ORACLE", "STRATA_KVA_ORACLE_FP32",

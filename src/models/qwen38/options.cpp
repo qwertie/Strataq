@@ -1,7 +1,7 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // src/models/qwen38/options.cpp - the Qwen3.8 engines' command line: the help text, the option parser and the
 // per-device defaults applied before any engine code reads its switches (options.hpp).
-#include "strata/base/platform/env.hpp"
 #include "strata/models/qwen38/options.hpp"
 
 #include "strata/base/gpu/emulate.hpp"
@@ -466,9 +466,9 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
             const std::string v = next("--prefill-chunk");
             o.prefill_auto = v == "auto" || v.rfind("auto:", 0) == 0;
             // #282: auto:N (N = 16384 or 32768) or STRATA_PREFILL_AUTO_MAX lets auto take chunks above 8192
-            const char* env_max = std::getenv("STRATA_PREFILL_AUTO_MAX");
             const long long want_max = v.rfind("auto:", 0) == 0 ? std::atoll(v.c_str() + 5)
-                                     : (o.prefill_auto && env_max != nullptr ? std::atoll(env_max) : 8192);
+                                     : o.prefill_auto ? strata::settings().i64_or("STRATA_PREFILL_AUTO_MAX", 8192)
+                                                      : 8192;
             o.prefill_auto_max = want_max >= 32768 ? 32768 : want_max >= 16384 ? 16384 : 8192;
             o.prefill_chunk = o.prefill_auto ? o.prefill_auto_max : std::atoll(v.c_str());
             {   // #1630: Windows HIP, RX 7900 XTX: a first long prompt at 8192-token chunks charged ~70 GB of commit and
@@ -478,7 +478,8 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
 #else
                 constexpr bool win_hip = false;
 #endif
-                const bool bare_auto = v == "auto" && !(o.prefill_auto && env_max != nullptr);
+                const bool bare_auto =
+                    v == "auto" && !(o.prefill_auto && strata::settings().text("STRATA_PREFILL_AUTO_MAX") != nullptr);
                 o.prefill_auto_bare = bare_auto && o.prefill_auto;
                 o.prefill_auto_cap = strata::platform::host_limits::auto_chunk_cap(win_hip, bare_auto && o.prefill_auto);
                 if (o.prefill_auto_cap > 0) o.prefill_chunk = std::min(o.prefill_chunk, o.prefill_auto_cap);
@@ -647,10 +648,10 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
             o.resident_budget = (uint64_t) (gib * 1073741824.0);
             o.mmap_experts = o.resident_cpu_experts = o.resident_pin = true;
             o.resident_headroom = 4ull << 30;
-            if (const char* v = std::getenv("STRATA_RESIDENT_PIN"); v != nullptr && std::string(v) == "0")
+            if (!strata::settings().is_on("STRATA_RESIDENT_PIN", true))
                 o.resident_pin = false;
-            if (const char* v = std::getenv("STRATA_RESIDENT_HEADROOM_GIB"); v != nullptr && std::atof(v) >= 0.0)
-                o.resident_headroom = (uint64_t) (std::atof(v) * 1073741824.0);
+            if (const double gib = strata::settings().double_or("STRATA_RESIDENT_HEADROOM_GIB", -1); gib >= 0.0)
+                o.resident_headroom = (uint64_t) (gib * 1073741824.0);
         }
         else if (a == "--stats") o.stats = true;
         else if (a == "--shared-late") o.shared_late = true;
@@ -674,10 +675,10 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         // raises the headroom of the explicit RAM modes (--resident-budget-gib, --resident-experts) to at least W, unless
         // STRATA_RESIDENT_HEADROOM_GIB is set (that value wins).
         if (!ram_keep_by_flag)
-            if (const char* v = std::getenv("STRATA_RAM_KEEP_GIB"); v != nullptr && v[0] != '\0' && std::atof(v) > 0.0)
-                o.ram_keep = strata::core::ram_keep_from_gib(std::atof(v));
-        const char* hv = std::getenv("STRATA_RESIDENT_HEADROOM_GIB");
-        if (o.ram_keep > 0 && !(hv != nullptr && std::atof(hv) >= 0.0) && o.resident_headroom < o.ram_keep)
+            if (const double gib = strata::settings().double_or("STRATA_RAM_KEEP_GIB", 0); gib > 0.0)
+                o.ram_keep = strata::core::ram_keep_from_gib(gib);
+        const bool headroom_set = strata::settings().double_or("STRATA_RESIDENT_HEADROOM_GIB", -1) >= 0.0;
+        if (o.ram_keep > 0 && !headroom_set && o.resident_headroom < o.ram_keep)
             o.resident_headroom = o.ram_keep;
     }
     return -1;
@@ -723,14 +724,13 @@ int apply_device_defaults(Options& o, bool paged) {
             // 8192 chunk back.  IQ3_S, 8K prompt: 691 -> 787 tok/s (one chunk streams 1,785 experts instead of 2,782), 64K 713 -> 748;
             // 4K is one chunk already.  STRATA_GFX1151_CHUNK=0 (or STRATA_GFX1151_DEFAULTS=0) keeps 6144.
             if (win_host && all_igpu && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0) {   // #1630 was a discrete RX 7900 XTX: no warning about a named chunk here
-                const char* c1w = std::getenv("STRATA_GFX1151_CHUNK");
-                const char* d1w = std::getenv("STRATA_GFX1151_DEFAULTS");
-                if (!(c1w != nullptr && c1w[0] == '0') && !(d1w != nullptr && d1w[0] == '0')) o.prefill_cap_warn_skip = true;
+                if (strata::settings().is_on("STRATA_GFX1151_CHUNK", true) &&
+                    strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true))
+                    o.prefill_cap_warn_skip = true;
             }
             if (win_host && all_igpu && o.prefill_auto_bare && o.prefill_auto_cap > 0 && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0) {
-                const char* c1 = std::getenv("STRATA_GFX1151_CHUNK");
-                const char* d1 = std::getenv("STRATA_GFX1151_DEFAULTS");
-                if (!(c1 != nullptr && c1[0] == '0') && !(d1 != nullptr && d1[0] == '0')) {
+                if (strata::settings().is_on("STRATA_GFX1151_CHUNK", true) &&
+                    strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true)) {
                     o.prefill_auto_cap = 0;
                     // 0.2.8: 16,384 rather than 8,192.  The prompt reads every expert once per chunk, so a bigger chunk
                     // reads them fewer times: measured on strix (engine 0.1.52, own prompt buffers, IQ3_S) 32K 1,260.0 ->
@@ -748,9 +748,8 @@ int apply_device_defaults(Options& o, bool paged) {
             // still fits: 46.84 GiB of experts against a 63.6 GB carve-out).  STRATA_PREFILL_BORROW=1 keeps 0.2.7's
             // lending, STRATA_GFX1151_DEFAULTS=0 turns the whole gfx1151 block off.
             if (win_host && all_igpu && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0) {
-                const char* pb = std::getenv("STRATA_PREFILL_BORROW");
-                const char* pd = std::getenv("STRATA_GFX1151_DEFAULTS");
-                if (!(pb != nullptr && pb[0] == '1') && !(pd != nullptr && pd[0] == '0')) {
+                if (strata::settings().tri("STRATA_PREFILL_BORROW") != 1 &&
+                    strata::settings().is_on("STRATA_GFX1151_DEFAULTS", true)) {
                     o.no_prefill_borrow = true;
                 }
             }
@@ -805,7 +804,8 @@ int apply_device_defaults(Options& o, bool paged) {
         // auto:N or STRATA_PREFILL_AUTO_MAX is never touched (prefill_auto_bare is false then).  STRATA_NV_CHUNK=0 or STRATA_DEFAULTS=026 keeps 8192,
         // STRATA_NV_CHUNK=16 keeps 16384.  A layer split takes 8192 back (like gfx12; STRATA_SPLIT_CHUNK16K=1 keeps the raised ceiling).
         // A6000 UD-Q4_K_XL (13.1K of 24.6K experts in VRAM): 20K +43.4%, 32K +22.5%, 64K +21.3%, 8K 0.0%; cards that hold every expert: flat.
-        const int64_t top = strata::core::nv_chunk_ceiling(std::getenv("STRATA_NV_CHUNK"), strata::defaults_026());
+        const int64_t top = strata::core::nv_chunk_ceiling(strata::settings().text("STRATA_NV_CHUNK"),
+                                                            strata::defaults_026());
         int nd = 0, lo_major = 99;
         if (top > 0 && cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {
             for (int d = 0; d < nd; ++d) {
@@ -832,10 +832,9 @@ int apply_device_defaults(Options& o, bool paged) {
         // chunk of 1,024 tokens or more streams all the experts the card does not hold.  R9700 (p620, IQ3_S, 3 rounds interleaved): 20K +12.1%, 32K +1.3%,
         // 64K +2.6%, 8K +0.9%; UD-Q4_K_XL 20K +26%; first-token KL against 16384 at most 5e-5 (3 of 6 prompts bitwise).  The loan is only taken for
         // what a prompt needs, and the RAM guard below steps 32768 -> 16384 -> 8192.  STRATA_GFX12_CHUNK=16 keeps 16384.
-        const char* c0 = std::getenv("STRATA_GFX12_CHUNK");
-        const char* d0 = std::getenv("STRATA_GFX12_DEFAULTS");
+        const char* c0 = strata::settings().text("STRATA_GFX12_CHUNK");
         cudaDeviceProp cp{};
-        if (strata::core::gfx12_chunk_ceiling(c0) > 0 && !(d0 != nullptr && d0[0] == '0') &&
+        if (strata::core::gfx12_chunk_ceiling(c0) > 0 && strata::settings().is_on("STRATA_GFX12_DEFAULTS", true) &&
             cudaGetDeviceProperties(&cp, 0) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(cp.gcnArchName)) {
             const int64_t top = strata::core::gfx12_chunk_ceiling(c0);
             o.prefill_auto_max = top;
@@ -873,8 +872,7 @@ bool is_launch_blocking() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    const char* v = std::getenv("CUDA_LAUNCH_BLOCKING");
-    return v != nullptr && std::atoi(v) != 0;
+    return strata::settings().is_on("CUDA_LAUNCH_BLOCKING", false);
 #endif
 }
 
@@ -885,13 +883,13 @@ void prepare_process(int argc, char** argv) {
     // experts.bin stayed resident, the release of the VRAM-held ones was undone by the driver at once, and a
     // 32 GB PC ran with ~0.3 GB free: the kernel swapped, and a turn's checkpoint took 25-80 s.  Above this size
     // ROCclr stages through its own pinned buffers instead; decode is unchanged (49.06 vs 49.16 ms/window).
-    if (std::getenv("STRATA_ARENA_MMAP") && std::getenv("STRATA_ARENA_MMAP")[0] == '1')
-        strata::platform::set_env("GPU_PINNED_MIN_XFER_SIZE", "1000000", false);   // MiB; an explicit setting wins
+    if (strata::settings().is_on("STRATA_ARENA_MMAP", false))
+        strata::settings().set_default("GPU_PINNED_MIN_XFER_SIZE", "1000000");   // MiB; an explicit setting wins
 #endif
     // Load every CUDA kernel when the context is created, before the expert cache takes the free VRAM.  With the
     // default lazy loading, a kernel first used mid-prompt (MMQ for IQ3_XXS at 64K+ on a 12 GB card) found no VRAM
     // left for its code and the engine ended ("out of memory: cudaFuncSetAttribute").  Costs ~30 MB of VRAM.
-    strata::platform::set_env("CUDA_MODULE_LOADING", "EAGER", false);
+    strata::settings().set_default("CUDA_MODULE_LOADING", "EAGER");
     if (is_launch_blocking())
         std::fprintf(stderr, "warning: CUDA_LAUNCH_BLOCKING=1: the verify windows cannot run with blocking launches, so "
                              "the first one after a prompt hangs until the watchdog ends the engine (#1341). Unset it; "
@@ -907,11 +905,11 @@ void prepare_process(int argc, char** argv) {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
         envname = "HIP_VISIBLE_DEVICES";   // the AMD runtime ignores CUDA_VISIBLE_DEVICES (strata_server/server.py sets this one)
 #endif
-        const char* prev = std::getenv(envname);
-        if (prev && prev[0] && std::string(prev) != argv[i + 1])
+        const char* prev = strata::settings().text(envname);
+        if (prev && std::string(prev) != argv[i + 1])
             std::fprintf(stderr, "warning: --gpu %s overrides %s=%s from the environment\n", argv[i + 1], envname, prev);
-        strata::platform::set_env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
-        strata::platform::set_env(envname, argv[i + 1]);
+        strata::settings().set("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+        strata::settings().set(envname, argv[i + 1]);
         break;
     }
 }
@@ -930,13 +928,12 @@ void prepare_process(int argc, char** argv) {
 //   STRATA_HIP_QUEUE_PRIME unset: gfx1200 / gfx1201 on Linux only, "nn" (not when GPU_MAX_HW_QUEUES is 1 or 2, #3480); "0": off; any other string is a spec
 //   ('n' = a stream at the default priority, 'h' = at the highest) for experiments on other cards.
 void prime_gpu_queues() {
-    const char* env = std::getenv("STRATA_HIP_QUEUE_PRIME");
+    const char* env = strata::settings().text("STRATA_HIP_QUEUE_PRIME");
     if (env != nullptr && std::strcmp(env, "0") == 0) return;
-    const char* pv = std::getenv("STRATA_PRIMARY_DEVICE");
-    const int dev = pv != nullptr && std::atoi(pv) > 0 ? std::atoi(pv) : 0;
+    const int dev = std::max(0, strata::settings().int_or("STRATA_PRIMARY_DEVICE", 0));
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || dev >= n_dev) { (void) cudaGetLastError(); return; }
-    const char* spec = env != nullptr && env[0] != 0 ? env : nullptr;
+    const char* spec = env;
     if (spec == nullptr) {
 #if defined(_WIN32)
         return;
@@ -950,8 +947,8 @@ void prime_gpu_queues() {
         // primed queues are all of them: the high-priority draft stream and the side stream share them and a 4K prompt
         // reads 39% slower (RX 9060 XT, 681-753 against 1188-1238 tok/s).  Not primed then; a spec in
         // STRATA_HIP_QUEUE_PRIME still is.
-        const char* cap = std::getenv("GPU_MAX_HW_QUEUES");
-        if (cap != nullptr && std::atoi(cap) >= 1 && std::atoi(cap) <= 2) {
+        const char* cap = strata::settings().text("GPU_MAX_HW_QUEUES");
+        if (const int queues = strata::settings().int_or("GPU_MAX_HW_QUEUES", 0); queues >= 1 && queues <= 2) {
             std::fprintf(stderr, "strata generate: GPU queues not primed: GPU_MAX_HW_QUEUES=%s leaves none for the draft stream "
                                  "(STRATA_HIP_QUEUE_PRIME=nn primes them anyway)\n", cap);
             return;

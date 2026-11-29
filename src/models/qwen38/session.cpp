@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // src/models/qwen38/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
 #include "strata/models/qwen38/session.hpp"
 #include "strata/base/gpu/pin_budget.hpp"
@@ -938,10 +939,8 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     const cudaError_t le = cudaGraphLaunch(tg.exec, cs);
     if (le != cudaSuccess) { err = std::string("session_run_token: launch: ") + cudaGetErrorString(le); return false; }
     (void) cudaStreamQuery(cs);                     // one flush, so WDDM submits the graph now
-    static const int flush_us = [] {
-        const char* e = std::getenv("STRATA_TG_FLUSH_US");
-        return e ? std::atoi(e) : 2000;   // 24 Sep: 0 flushes run as fast as 5 us ones; this only notices faults
-    }();
+    // 24 Sep: 0 flushes run as fast as 5 us ones; this only notices faults
+    static const int flush_us = strata::settings().int_or("STRATA_TG_FLUSH_US", 2000);
     volatile uint32_t* const seq = s.db->h_seq;
     volatile uint32_t* const flag = s.db->h_flag;
     using Clock = std::chrono::steady_clock;

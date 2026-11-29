@@ -11,6 +11,7 @@
 //   4 off        : STRATA_DF2_RING_LOG=0 (env set before the run): the same rewind finds the window blank (the old behaviour), reported not asserted
 //   5 evicted    : a stash too small to keep A: the resume is cold (missing rows reported, *cold set)
 // Exit 0 when every assertion holds.
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/dflash2.hpp"
 
 #include <cuda_runtime.h>
@@ -187,10 +188,10 @@ int main(int argc, char** argv) {
     }
     {   // ---- 5 evicted
         std::printf("5 evicted (stash budget 0)\n");
-        setenv("STRATA_DF2_LOG_MIB", "0", 1);
+        strata::settings().set("STRATA_DF2_LOG_MIB", "0");
         Dflash2Drafter d;
         if (!fresh(d)) return 2;
-        unsetenv("STRATA_DF2_LOG_MIB");
+        strata::settings().unset("STRATA_DF2_LOG_MIB");
         if (!feed(d, dev, 1, 0, P, err)) return 2;
         const std::vector<int32_t> idsB = ids_of(2, 3000);
         bool cold = false;

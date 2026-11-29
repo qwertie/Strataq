@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // src/models/qwen38/prefill/gdn_chunk.cu - see include/strata/models/qwen38/prefill/gdn_chunk.hpp for the math and the
 // contract.
 //
@@ -555,8 +556,7 @@ void gdn_chunk_recurrence(float* state, const float* h, const float* gate, const
     // the wmma path is the default; STRATA_GDN_CHUNK=2 selects the FP32-only FMA scan (the parity test's
     // oracle - same math, no FP16 staging) and anything below sm_70 has no wmma to use.  Read per call (the
     // tests flip it between launches).
-    const char* forced_v = std::getenv("STRATA_GDN_CHUNK");
-    const int forced = forced_v && *forced_v ? std::atoi(forced_v) : -1;
+    const int forced = strata::settings().int_or("STRATA_GDN_CHUNK", -1);
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
         cudaGetLastError();
@@ -594,7 +594,7 @@ void gdn_chunk_recurrence(float* state, const float* h, const float* gate, const
     const size_t chunks_total = (size_t) (T64 / CH);
     w.ensure(chunks_total < SEG ? (chunks_total ? chunks_total : 1) : SEG);
     // STRATA_GDN_CHUNK_PROF=1: per-stage milliseconds over the whole call (a dev tool, not a hot path)
-    static const bool prof = std::getenv("STRATA_GDN_CHUNK_PROF") != nullptr;
+    static const bool prof = strata::settings().is_on("STRATA_GDN_CHUNK_PROF", false);
     cudaEvent_t pe0{}, pe1{};
     float ms[3] = {0, 0, 0};
     if (prof) cudaEventCreate(&pe0), cudaEventCreate(&pe1);

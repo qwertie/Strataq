@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // src/models/qwen38/verify.cpp - see include/strata/models/qwen38/verify.hpp.
 // HostGraphLaunch (the graph launched by the calling thread, or by a helper thread so this one can serve the doorbells): CUDA builds,
 // and the Windows HIP build (STRATA_VERIFY_ASYNC_LAUNCH=1 launches from a helper thread; STRATA_LAUNCH_PROBE=1 logs the launch timing).
@@ -10,7 +11,6 @@
 #include "strata/base/gpu/sm120_series.hpp"
 #include "strata/core/defaults_026.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
-#include "strata/base/platform/env.hpp"
 #include "strata/models/qwen38/verify.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "strata/models/qwen38/window_evict.hpp"
@@ -101,8 +101,8 @@ namespace {
 constexpr float EPS = 1e-6f;
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
-const bool g_dbg = std::getenv("STRATA_VERIFY_DEBUG") != nullptr;
-inline bool g_lfuse() { static const bool on = [] { const char* v = std::getenv("STRATA_LFUSE"); return v != nullptr && v[0] == '1'; }(); return on; }
+const bool g_dbg = strata::settings().is_on("STRATA_VERIFY_DEBUG", false);
+inline bool g_lfuse() { static const bool on = strata::settings().is_on("STRATA_LFUSE", false); return on; }
 // STRATA_ROUTE_RESIDENT=<margin logits> (+ STRATA_ROUTE_RESIDENT_RANKS=lo-hi, default 6-9): residency-biased routing.
 struct RouteResidentCfg;
 RouteResidentCfg& route_resident_cfg();
@@ -160,20 +160,21 @@ struct RouteResidentCfg {
 RouteResidentCfg& route_resident_cfg() {
     static RouteResidentCfg c;
     static const bool parsed = [] {
-        if (const char* v = std::getenv("STRATA_ROUTE_RESIDENT")) c.margin = (float) std::atof(v);
-        if (const char* v = std::getenv("STRATA_ROUTE_RESIDENT_RANKS")) std::sscanf(v, "%d-%d", &c.lo, &c.hi);
+        c.margin = (float) strata::settings().double_or("STRATA_ROUTE_RESIDENT", c.margin);
+        if (const char* v = strata::settings().text("STRATA_ROUTE_RESIDENT_RANKS"))
+            std::sscanf(v, "%d-%d", &c.lo, &c.hi);
         return true;
     }();
     (void) parsed;
     return c;
 }
-inline bool g_lfuse_gate() { static const bool on = [] { const char* v = std::getenv("STRATA_LFUSE_GATE"); return v == nullptr || v[0] != '0'; }(); return on; }
-inline bool g_lfuse_pair() { static const bool on = [] { const char* v = std::getenv("STRATA_LFUSE_PAIR"); return v == nullptr || v[0] != '0'; }(); return on; }
-inline bool g_qdedup() { static const bool on = [] { const char* v = std::getenv("STRATA_VERIFY_QDEDUP"); return v != nullptr && std::atoi(v) != 0; }(); return on; }
+inline bool g_lfuse_gate() { static const bool on = strata::settings().is_on("STRATA_LFUSE_GATE", true); return on; }
+inline bool g_lfuse_pair() { static const bool on = strata::settings().is_on("STRATA_LFUSE_PAIR", true); return on; }
+inline bool g_qdedup() { static const bool on = strata::settings().is_on("STRATA_VERIFY_QDEDUP", false); return on; }
 // S26 STRATA_QFUSE=1: activation q8_1 images written by their producers (the GDN output norm) - the same bytes
 // fork F4 (Eddoursul): 2-4 token dense projections read an interleaved copy of the q8_1 activations (bitwise the same
 // outputs); STRATA_MMVQ_IL=0 keeps native_mmvq's multi-column kernels
-inline bool g_mmvq_il() { static const bool on = [] { const char* v = std::getenv("STRATA_MMVQ_IL"); return v == nullptr || v[0] != '0'; }(); return on; }
+inline bool g_mmvq_il() { static const bool on = strata::settings().is_on("STRATA_MMVQ_IL", true); return on; }
 // STRATA_SELECT_LONG=1 (opt-in): a window graph past select_long_at() cells takes the long-context QSA select
 // (qsa_block_topk_long's multi-CTA top-k through topk_scratch_, qsa_block_scores_long's shuffle-free decode scorer;
 // both compute capability 6.x by default, the same ids and score bits).  Each costs ~6 more kernels a call, which only
@@ -181,8 +182,7 @@ inline bool g_mmvq_il() { static const bool on = [] { const char* v = std::geten
 // verifier keeps a second set of window graphs for it.  Off: no scratch, no second graphs.
 inline bool select_long_on() {
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_SELECT_LONG");
-        if (v == nullptr || v[0] != '1') return false;
+        if (!strata::settings().is_on("STRATA_SELECT_LONG", false)) return false;
         if (strata::kernels::qsa_topk_multi_scratch_ints(1) <= 0) {   // a build without the multi-CTA kernels: no second graphs
             std::fprintf(stderr, "strata verify: STRATA_SELECT_LONG=1 needs the CUDA build with STRATA_EXPERIMENTAL_SM60; "
                                  "ignored\n");
@@ -195,8 +195,7 @@ inline bool select_long_on() {
 // STRATA_SELECT_LONG_AT: the threshold in cells (default 65536; 0: always)
 inline int64_t select_long_at() {
     static const int64_t at = [] {
-        const char* v = std::getenv("STRATA_SELECT_LONG_AT");
-        return v != nullptr && v[0] != 0 ? (int64_t) std::atoll(v) : (int64_t) 65536;
+        return (int64_t) strata::settings().i64_or("STRATA_SELECT_LONG_AT", 65536);
     }();
     return at;
 }
@@ -204,8 +203,7 @@ inline int64_t select_long_at() {
 inline bool g_qfuse_hc() {
 #if defined(STRATA_USE_HIP)
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_QFUSE_HC");
-        if (v != nullptr) return std::atoi(v) != 0;
+        if (const int on = strata::settings().tri("STRATA_QFUSE_HC"); on >= 0) return on != 0;
         int dev = 0;
         cudaDeviceProp p;
         return cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
@@ -222,7 +220,7 @@ inline bool g_qfuse_hc() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_GRAPH_PRIO"); return v != nullptr && std::atoi(v) != 0; }();
+    static const bool on = strata::settings().is_on("STRATA_GRAPH_PRIO", false);
     return on;
 #endif
 }
@@ -252,7 +250,10 @@ inline cudaError_t prio_node_deps(cudaGraphNode_t node, cudaGraphNode_t* deps, s
 // branches of the window's graph (bitwise the same outputs); 0 = in line, and no branch stream is created.  Unset: 2 on a
 // compute capability 12.0 card (sm120_series.hpp; STRATA_SM120_PERF=0 turns it off), 0 elsewhere.
 inline int g_side_mixer() {
-    static const int env = [] { const char* v = std::getenv("STRATA_SIDE_MIXER"); return v ? std::max(0, std::min(2, std::atoi(v))) : -1; }();
+    static const int env = [] {
+        const int v = strata::settings().int_or("STRATA_SIDE_MIXER", -1);
+        return v < 0 ? -1 : std::min(2, v);
+    }();
     if (env >= 0) return env;
 #if defined(STRATA_USE_HIP)
     return 0;
@@ -278,10 +279,10 @@ inline int g_side_mixer() {
 /// Shares the verifier's live bonus with the legacy engine's environment-based startup.
 std::atomic<float>& get_route_prior_setting() {
     static std::atomic<float> value{
-        std::max(strata::route_prior_resolve(std::getenv("STRATA_ROUTE_PRIOR"), false, false, 0.0), 0.0f)};
+        std::max(strata::route_prior_resolve(strata::settings().text("STRATA_ROUTE_PRIOR"), false, false, 0.0), 0.0f)};
     return value;
 }
-inline bool g_qfuse() { static const bool on = [] { const char* v = std::getenv("STRATA_QFUSE"); return v != nullptr && std::atoi(v) != 0; }(); return on; }
+inline bool g_qfuse() { static const bool on = strata::settings().is_on("STRATA_QFUSE", false); return on; }
 #define VDBG(...) do { if (g_dbg) { std::fprintf(stderr, "verify dbg: " __VA_ARGS__); std::fflush(stderr); } } while (0)
 
 struct Bump {
@@ -296,21 +297,22 @@ struct Bump {
 
 // #649 (HIP, opt-in A/Bs for the gfx1030 verify timeouts; CUDA never reads them)
 //   STRATA_VERIFY_COHERENT=1  the handshake words and rows in explicitly coherent (fine-grained) host memory
-using strata::platform::is_env_on;
 #if defined(STRATA_USE_HIP)
-const bool g_coherent = is_env_on("STRATA_VERIFY_COHERENT");
+const bool g_coherent = strata::settings().is_on("STRATA_VERIFY_COHERENT", false);
 #endif
-const bool g_trace = is_env_on("STRATA_VERIFY_TRACE");
+const bool g_trace = strata::settings().is_on("STRATA_VERIFY_TRACE", false);
 // STRATA_LAUNCH_PROBE (STRIX-TDR): process start, and the first windows' launch timing
 const Clock::time_point g_proc_t0 = Clock::now();
 Clock::time_point probe_proc_t0() { return g_proc_t0; }
-const bool g_no_multi_gr = is_env_on("STRATA_NO_MULTI_GR");   // #783 PR-g: per-token GR reads/writes and generic-T kernels again
-const bool g_no_batch_kv = is_env_on("STRATA_NO_BATCH_KV_STEP");   // #783 PR-d: per-token K/V and indexer appends again
+// #783 PR-g: per-token GR reads/writes and generic-T kernels again
+const bool g_no_multi_gr = strata::settings().is_on("STRATA_NO_MULTI_GR", false);
+// #783 PR-d: per-token K/V and indexer appends again
+const bool g_no_batch_kv = strata::settings().is_on("STRATA_NO_BATCH_KV_STEP", false);
 // STRATA_QSA_SLOTS=1 (opt-in): in a batch window, a QSA layer's block scores, top-k and attention run as one launch
 // each over the window's rows (up to 8 per launch, each row reading its own slot's indexer keys and K/V) instead of
 // one call per row; every row is computed by the same kernel with the same arithmetic as its own call.  Not with a
 // streamed KV cache (a row's block resolve could evict the blocks an earlier row of the same slot selected).
-bool qsa_slots_on() { static const bool v = is_env_on("STRATA_QSA_SLOTS"); return v; }
+bool qsa_slots_on() { static const bool v = strata::settings().is_on("STRATA_QSA_SLOTS", false); return v; }
 #define g_qsa_slots (qsa_slots_on())
 
 // every row of a batch window is another slot's (no slot has proposal rows)
@@ -341,7 +343,7 @@ bool for_each_slot_group(const int* rows, int begin, int end, Fn&& fn) {
 // Read on first use, after that table ran.
 bool sh_stream_on() {
     static const bool on = [] {
-        if (const char* v = std::getenv("STRATA_SH_STREAM")) return v[0] != '0';
+        if (const int on = strata::settings().tri("STRATA_SH_STREAM"); on >= 0) return on != 0;
 #if defined(STRATA_USE_HIP)
         return false;
 #else
@@ -361,7 +363,8 @@ bool sh_stream_on() {
 // 2 on HIP, 0 elsewhere (the CUDA path is unchanged).  STRATA_VERIFY_EARLY_PLE_FLAG=0 / 1 / 2 forces a mode.
 int early_ple_flag_mode() {
     static const int mode = [] {
-        if (const char* v = std::getenv("STRATA_VERIFY_EARLY_PLE_FLAG")) return std::atoi(v) < 0 ? 0 : std::min(2, std::atoi(v));
+        if (strata::settings().text("STRATA_VERIFY_EARLY_PLE_FLAG") != nullptr)
+            return std::clamp(strata::settings().int_or("STRATA_VERIFY_EARLY_PLE_FLAG", 0), 0, 2);
 #if defined(STRATA_USE_HIP)
         return 2;
 #else
@@ -378,10 +381,10 @@ int early_ple_flag_mode() {
 // gfx12 table sets; =0 keeps gr_read per token): bitwise the same sums.
 bool head_mix_multi_enabled() {
 #if defined(STRATA_USE_HIP)
-    static const bool on = strata::platform::env_tri("STRATA_HEAD_MIX_MULTI") == 1;
+    static const bool on = strata::settings().tri("STRATA_HEAD_MIX_MULTI") == 1;
     return on;
 #else
-    static const bool on = strata::platform::env_tri("STRATA_HEAD_MIX_MULTI") != 0;
+    static const bool on = strata::settings().tri("STRATA_HEAD_MIX_MULTI") != 0;
     return on;
 #endif
 }
@@ -411,7 +414,7 @@ bool device_is_sm75() {
 
 bool fuse_wait_on() {
 #if defined(STRATA_USE_HIP)
-    static const int env = strata::platform::env_tri("STRATA_FUSE_WAIT");
+    static const int env = strata::settings().int_or("STRATA_FUSE_WAIT", -1);
     if (env >= 0) return env != 0;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -425,7 +428,7 @@ bool fuse_wait_on() {
     // CUDA: STRATA_FUSE_WAIT=1 folds both waits (the plan's and the CPU rows'), =2 only the plan's, =0 neither.  Turing
     // default 2 (RTX 2080 Ti, Flash-Next Q2_0, two runs each: +0.6..+1.4 % decode); the rows' version makes every row
     // block of the copy poll the flag over PCIe and was -1.5 % there, so it stays opt-in.
-    static const int env = [] { const char* v = std::getenv("STRATA_FUSE_WAIT"); return v != nullptr ? std::atoi(v) : -1; }();
+    static const int env = strata::settings().int_or("STRATA_FUSE_WAIT", -1);
     if (env >= 0) return env == 1 || env == 2;
     return device_is_sm75();
 #endif
@@ -433,7 +436,7 @@ bool fuse_wait_on() {
 // 143-amdk: STRATA_FUSE_CONVAB=1 - the GDN conv and the a/b projections in one launch.  Opt-in: measured -0.3% on gfx1201 (the a/b dot chain is the longer one).
 bool fuse_convab_on() {
 #if defined(STRATA_USE_HIP)
-    static const bool on = [] { const char* v = std::getenv("STRATA_FUSE_CONVAB"); return v != nullptr && std::atoi(v) != 0; }();
+    static const bool on = strata::settings().is_on("STRATA_FUSE_CONVAB", false);
     return on;
 #else
     return false;
@@ -443,7 +446,7 @@ bool fuse_convab_on() {
 // 143-amdk: STRATA_FUSE_HITS - moe_hit_add folded into the combine (gfx12 default; =0 / 1 forces off / on)
 bool fuse_hits_on() {
 #if defined(STRATA_USE_HIP)
-    static const int env = [] { const char* v = std::getenv("STRATA_FUSE_HITS"); return v != nullptr ? (std::atoi(v) != 0 ? 1 : 0) : -1; }();
+    static const int env = strata::settings().tri("STRATA_FUSE_HITS");
     if (env >= 0) return env != 0;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -463,12 +466,11 @@ bool is_layer_commit_enabled();
 bool one_token_self_commit() {
 #if defined(STRATA_USE_HIP)
     static const bool on = [] {
-        const char* v = std::getenv("STRATA_ONE_TOKEN_COMMIT");   // HIP: opt-in (=1)
-        return v != nullptr && std::atoi(v) != 0;
+        return strata::settings().tri("STRATA_ONE_TOKEN_COMMIT") == 1;   // HIP: opt-in (=1)
     }();
     return on;
 #else
-    static const bool on = strata::platform::env_tri("STRATA_ONE_TOKEN_COMMIT") != 0;
+    static const bool on = strata::settings().tri("STRATA_ONE_TOKEN_COMMIT") != 0;
     return on;
 #endif
 }
@@ -554,21 +556,18 @@ std::string released_note(bool drained) {
 // #267 test hook: STRATA_TEST_VERIFY_STALL=N withholds the last layer's flag in the N-th window (1-based), so the
 // GPU spins on a flag nobody raises - the bounded window wait and the release are then what ends it.  Unset: never.
 const int64_t g_test_stall = [] {
-    const char* e = std::getenv("STRATA_TEST_VERIFY_STALL");
-    return e != nullptr ? (int64_t) std::atoll(e) : (int64_t) 0;
+    return (int64_t) strata::settings().i64_or("STRATA_TEST_VERIFY_STALL", 0);
 }();
 // The overlapped split's hand-off wait on the GPU is bounded: STRATA_SPLIT_WAIT_MS (default 30000, 0 = no bound).
 // The host's own per-layer wait (20 s, #267) normally ends a stalled window first; this bound is the backstop for
 // a host that is gone (a killed process must not leave a kernel spinning on its card).
 const unsigned long long g_split_wait_ns = [] {
-    const char* e = std::getenv("STRATA_SPLIT_WAIT_MS");
-    return (unsigned long long) (e != nullptr ? std::atoll(e) : 30000) * 1000000ull;
+    return (unsigned long long) strata::settings().i64_or("STRATA_SPLIT_WAIT_MS", 30000) * 1000000ull;
 }();
 // test hook: STRATA_TEST_HANDOFF_DROP=N - the writing stage's N-th window (1-based) leaves its hand-off flag down, as
 // if the publish were lost; the reading stage's bounded wait (or the host's) must then end the window cleanly.
 const int64_t g_test_drop = [] {
-    const char* e = std::getenv("STRATA_TEST_HANDOFF_DROP");
-    return e != nullptr ? (int64_t) std::atoll(e) : (int64_t) 0;
+    return (int64_t) strata::settings().i64_or("STRATA_TEST_HANDOFF_DROP", 0);
 }();
 }  // namespace
 
@@ -922,8 +921,7 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
                     const NativeHead* head, int max_t, std::string& err) {
-    const char* self_commit = std::getenv("STRATA_BATCH_SELF_COMMIT");
-    batch_self_commit_ = self_commit ? std::atoi(self_commit) != 0 : batch_self_commit_default_;
+    batch_self_commit_ = strata::settings().is_on("STRATA_BATCH_SELF_COMMIT", batch_self_commit_default_);
     g_diag_verifier.store(this);
     diag_verify_fn().store(&diag_active_verifier);
     for (auto& slot : g_live) {
@@ -1006,8 +1004,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
               lane_box_.init(2, (int) T, (int) K, (int) N, true, err);   // (2: a window's two row groups in flight)
     if (!ok) { err = "verify: mapped staging allocation failed " + strata::core::pin_exhausted_hint(); return false; }
     // DFlash2 taps: set_taps (the drafter) or STRATA_TAP_FILE (the research dump); off, and nothing is allocated or captured, otherwise
-    const char* tap_path = std::getenv("STRATA_TAP_FILE");
-    if (tap_path != nullptr && tap_path[0] == '\0') tap_path = nullptr;
+    const char* tap_path = strata::settings().text("STRATA_TAP_FILE");
     // A layer split's stage taps the requested layers inside its own range [lb_, le_) into its own buffer [max_t][its taps][n_embd];
     // gather_taps() lands every stage's rows on the drafter's card.  The research dump (STRATA_TAP_FILE) needs the whole model in one verifier.
     const bool tap_whole = lb_ == 0 && le_ == g.n_layers;
@@ -1017,8 +1014,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         if (tap_path == nullptr) {
             for (int l : tap_req_) if (l >= lb_ && l < le_ && l < g.n_layers - 1) tap_layers_.push_back(l);
         } else {
-            const char* tl = std::getenv("STRATA_TAP_LAYERS");
-            std::string list = tl != nullptr && tl[0] != '\0' ? tl : "5,15,25,35,45";
+            const char* tl = strata::settings().text("STRATA_TAP_LAYERS");
+            std::string list = tl != nullptr ? tl : "5,15,25,35,45";
             for (size_t i = 0; i < list.size();) {
                 const size_t j = list.find(',', i);
                 const int l = std::atoi(list.substr(i, j == std::string::npos ? std::string::npos : j - i).c_str());
@@ -1166,17 +1163,19 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             trace_n_ = 0;
         }
 #if defined(STRATA_USE_HIP)
+        auto shown = [](const char* name) {
+            const char* v = strata::settings().text(name);
+            return v != nullptr ? v : "-";
+        };
         std::fprintf(stderr, "strata verify trace (#649): on; coherent words %s, HIP_HOST_COHERENT=%s "
                              "HSA_ENABLE_SDMA=%s GPU_MAX_HW_QUEUES=%s\n", g_coherent ? "explicit" : "default",
-                     std::getenv("HIP_HOST_COHERENT") ? std::getenv("HIP_HOST_COHERENT") : "-",
-                     std::getenv("HSA_ENABLE_SDMA") ? std::getenv("HSA_ENABLE_SDMA") : "-",
-                     std::getenv("GPU_MAX_HW_QUEUES") ? std::getenv("GPU_MAX_HW_QUEUES") : "-");
+                     shown("HIP_HOST_COHERENT"), shown("HSA_ENABLE_SDMA"), shown("GPU_MAX_HW_QUEUES"));
 #else
         std::fprintf(stderr, "strata verify trace (#649): on\n");
 #endif
     }
-    prof_on_ = std::getenv("STRATA_VERIFY_PROFILE") != nullptr;
-    if (const char* rs = std::getenv("STRATA_ROUTE_STATS"); rs != nullptr && rs[0] == '1') {
+    prof_on_ = strata::settings().is_on("STRATA_VERIFY_PROFILE", false);
+    if (strata::settings().is_on("STRATA_ROUTE_STATS", false)) {
         const size_t nrs = (size_t) 17 * (size_t) g.n_layers * 16;   // [T 0..16][layer][row 0..15]
         if (strata::core::allocate_device((void**) &rs_dev_, nrs * 8,
             {"other", "Device allocations", "Verifier"}) == cudaSuccess) {
@@ -1231,9 +1230,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     auto make_stream = [&](cudaStream_t* s, int gp = 0) -> cudaError_t {
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
         static const bool hi = [] {   // (STRATA_PIPED_CONCURRENT_PRIO=0: the default priority)
-            const char* v = std::getenv("STRATA_PIPED_CONCURRENT");
-            const char* p = std::getenv("STRATA_PIPED_CONCURRENT_PRIO");
-            return v != nullptr && std::atoi(v) != 0 && (p == nullptr || std::atoi(p) != 0);
+            return strata::settings().is_on("STRATA_PIPED_CONCURRENT", false) &&
+                   strata::settings().is_on("STRATA_PIPED_CONCURRENT_PRIO", true);
         }();
         int lo = 0, top = 0;
         if (hi) {
@@ -1257,7 +1255,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     // its own (ROCm hands queues out per priority).  Sharing one with the window's stream, --pcie-mode dma's copies and
     // their host function queue behind the window's graph, which spins on the flag they raise (a timeout at layer 1).
     {
-        static const bool cp = [] { const char* v = std::getenv("STRATA_COPY_HIP_PRIO"); return v != nullptr && std::atoi(v) != 0; }();
+        static const bool cp = strata::settings().is_on("STRATA_COPY_HIP_PRIO", false);
         int lo = 0, hi = 0;
         if (cp && hipDeviceGetStreamPriorityRange(&lo, &hi) == hipSuccess)
             copy_made = hipStreamCreateWithPriority(&copy_, hipStreamNonBlocking, hi) == hipSuccess;
@@ -1283,8 +1281,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     {   // STRATA_DF_BRANCH=1 (opt-in): the mixer's side branches.  Off by default: on Linux (open modules, GSP) a
         // stage's window with the branches stopped inside its graph when an NVML query (nvidia-smi) came between
         // requests (2x RTX 3090 and 2x RTX 2080 Ti, #905); never seen on Windows.  0 / unset: one stream, as before
-        const char* v = std::getenv("STRATA_DF_BRANCH");
-        df_branch_ = v != nullptr && std::atoi(v) != 0;
+        df_branch_ = strata::settings().is_on("STRATA_DF_BRANCH", false);
         if (df_branch_ && df_fork_ == nullptr) {
             bool okb = cudaEventCreateWithFlags(&df_fork_, cudaEventDisableTiming) == cudaSuccess;
             for (int i = 0; i < 2 && okb; ++i)
@@ -1301,8 +1298,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         strata::dispatch::note("init: all-resident graph declined: no expert table on this device (no cache, or no residency map)");
     if (h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     if (hits.h_res != nullptr && hits.d_res != nullptr && hits.cache_base != nullptr) {
-        const char* v_ar = std::getenv("STRATA_VERIFY_ALL_RESIDENT");
-        if (v_ar == nullptr || std::atoi(v_ar) != 0) {
+        if (strata::settings().is_on("STRATA_VERIFY_ALL_RESIDENT", true)) {
             bool all_ok = true;
             for (int64_t l = lb_; l < le_ && all_ok; ++l) {
                 for (int64_t e = 0; e < g.n_expert; ++e) {
@@ -1398,7 +1394,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int G = ((split_ && T >= 2) || T > kVerifyMaxT) && !batch_rec_ ? 2 : 1;
     // Pipelined windows must wait for the host verdict/snapshot fence before mutating state.
     const bool self_commit = T == 1 && !always_publish_ && !batch_rec_ && !g_qfuse() && one_token_self_commit();   // see Verifier::commit
-    static const bool dec_batch = [] { const char* v = std::getenv("STRATA_DEC_BATCH"); return v == nullptr || std::atoi(v) != 0; }();
+    static const bool dec_batch = strata::settings().is_on("STRATA_DEC_BATCH", true);
     // fork 34a35db: the GDN gates and the QSA indexer beside the projections (STRATA_SIDE_MIXER=1; 0 / unset = in line)
     const int side_mixer_mode = g_side_mixer();
     const bool side_mixer = side_mixer_mode >= 1;
@@ -1431,12 +1427,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         bool prev;
         explicit PdlScope(bool on) : prev(pdl_scope()) { pdl_scope() = on; }
         ~PdlScope() { pdl_scope() = prev; }
-    } pdl_window(G == 1 && pdl_supported() && (std::getenv("STRATA_DF_PDL") != nullptr || (ar_on() && !batch_rec_)));
+    } pdl_window(G == 1 && pdl_supported() &&
+                 (strata::settings().text("STRATA_DF_PDL") != nullptr || (ar_on() && !batch_rec_)));
     // BW-MEASURE (dispatch counters, include/strata/core/dispatch_stats.hpp): the window's counts go to the bin of this T and graph kind
     // (0 = zero-doorbell all-resident, 1 = doorbell graph with CPU / PCIe experts, 2 = batch)
     strata::dispatch::Scope dsp_scope(T, batch_rec_ ? 2 : (ar_on() ? 0 : 1));
     strata::dispatch::notef("win groups=%ld all_resident=%ld gpu_plan=%ld", (long) G, (long) ar_on(), (long) gpu_plan_);
-    strata::dispatch::notef("win pdl=%ld side_mixer=%ld side_proj=%ld", (long) (G == 1 && pdl_supported() && (std::getenv("STRATA_DF_PDL") != nullptr || (ar_on() && !batch_rec_))), (long) side_mixer_mode, (long) side_proj);
+    strata::dispatch::notef("win pdl=%ld side_mixer=%ld side_proj=%ld", (long) (G == 1 && pdl_supported() && (strata::settings().text("STRATA_DF_PDL") != nullptr || (ar_on() && !batch_rec_))), (long) side_mixer_mode, (long) side_proj);
     strata::dispatch::notef("win df_branch=%ld sh_stream=%ld prof=%ld", (long) (df_branch_ && G == 1 && !batch_rec_ && !prof_on_ && !side_mixer), (long) sh_stream_on(), (long) prof_on_);
     // STRATA_DF_BRANCH: mixer work that reads only the layer's input runs on a side stream inside the graph.  fork(i)
     // makes side i depend on everything captured on `cs` so far, join(i) makes `cs` depend on everything captured on
@@ -1540,14 +1537,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 copy_from_mapped(ple_, m_ple_, (int64_t) T * N, cs);
             }
             float* normalized = (float*) ((uint8_t*) ss.ple.scratch + ple_block_scratch_bytes());
-            static const bool ple_batch_env = !strata::platform::is_env_off("STRATA_PLE_BATCH");
+            static const bool ple_batch_env = strata::settings().tri("STRATA_PLE_BATCH") != 0;
             const bool ple_batch_kv = ple_batch_env && dec_batch && n > 1 && ss.ple.w.key_bf16 != nullptr &&
                                       ss.ple.w.value_bf16 != nullptr && ple_native_bf16_enabled() &&
                                       ple_native_postops_enabled();
             // S25 (STRATA_PLE_BATCH=1): the key and value projections depend only on each row's n-gram embedding, so
             // the group's rows run through the multi-row forms of the same kernels (the weights read once); every
             // row's arithmetic is the single-row call's. The history-dependent rest stays row by row.
-            static const bool ple_batch = [] { const char* e = std::getenv("STRATA_PLE_BATCH"); return e && e[0] == '1'; }();
+            static const bool ple_batch = strata::settings().tri("STRATA_PLE_BATCH") == 1;
             PleWeights pw = ss.ple.w;
             const bool nkey = pw.key_native_data != nullptr && pw.key_bf16 == nullptr;
             const bool batched = !ple_batch_kv && ple_batch && n > 1 && (pw.key_bf16 != nullptr || nkey) && ple_native_bf16_enabled();
@@ -1581,7 +1578,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // below (the norms divide at run time as its norms do; the history advances token by token), which also
             // writes the commit's history snapshots.  Scratch: layer 0's expert rows, combined by now, and the
             // hyper-connection read's `lo_`, which the read below rewrites.
-            static const bool ple_post_env = strata::platform::env_tri("STRATA_DF_PLE") == 1;
+            static const bool ple_post_env = strata::settings().is_on("STRATA_DF_PLE", false);
             const bool ple_post = ple_batch_kv && ple_post_env && !batch_rec_;
             // #783 PR-g (stuchapin909): the window's residual writes in one launch (STRATA_NO_MULTI_GR=1: per token)
             const bool multi_write = !ple_post && dec_batch && !g_no_multi_gr && n > 1;
@@ -1652,7 +1649,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         };
         const bool q8_attn = gr_read_group(0, pending, inj2_, inj_);   // true: xq_ holds mixed's q8_1 (STRATA_QFUSE)
         {   // measurement only: STRATA_DUMMY_NODES=k adds k empty kernel nodes per layer (what one node costs in a window)
-            static const int dummy = [] { const char* e = std::getenv("STRATA_DUMMY_NODES"); return e != nullptr ? std::atoi(e) : 0; }();
+            static const int dummy = strata::settings().int_or("STRATA_DUMMY_NODES", 0);
             for (int d = 0; d < dummy; ++d) gpu_noop(cs);
         }
         if (inputs_pending) {   // the window's steps and positions, before the first mixer reads them
@@ -1667,7 +1664,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // forces it off / on
         auto quant_in = [&](const float* x, int n_in) {
 #if !defined(STRATA_USE_HIP)
-            static const int qil_env = [] { const char* v = std::getenv("STRATA_QIL"); return v != nullptr ? std::atoi(v) : -1; }();
+            static const int qil_env = strata::settings().tri("STRATA_QIL");
             const bool qil = qil_env >= 0 ? qil_env != 0 : device_is_sm75();
             if (qil && n >= 2 && n <= 4 && g_mmvq_il()) {
                 strata::kernels::native_quantize_q8_1_il(x, xq_, xil_, n_in, n, cs);
@@ -1791,8 +1788,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
                 // the recurrence from the untouched state over tokens [0, te); outputs only for this group's
                 static const bool gdn_groups_on = [] {   // STRATA_BATCH_GDN_GROUPS=1, all slots in one launch
-                    const char* v = std::getenv("STRATA_BATCH_GDN_GROUPS");
-                    return v != nullptr && std::atoi(v) != 0;
+                    return strata::settings().is_on("STRATA_BATCH_GDN_GROUPS", false);
                 }();
                 if (batch_rec_ && gdn_groups_on && te - tb <= 8) {
                     strata::kernels::GdnGroups gg;
@@ -1866,7 +1862,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 // long prompts), and the 6-token verify graph is 1950 nodes instead of 2610 (#2403: an RX 6900 XT faulted in
                 // the first verify graph launch with --kv q4_0 + KV streaming + MTP; whether the graph size is the cause is
                 // not confirmed)
-                static const bool qb_q4 = strata::platform::env_tri("STRATA_DF_QB_Q4") != 0;
+                static const bool qb_q4 = strata::settings().is_on("STRATA_DF_QB_Q4", true);
                 const bool qb = dec_batch && n > 1 && native_qsa_enabled() && native_rope_enabled() && (!st.kv_q4 || qb_q4);
                 if (!q8_attn) quant_in(xm, (int) N);
                 // STRATA_DF_BRANCH: the query side (q and its norm/RoPE/rotation on side 0, the indexer query on side 1)
@@ -2093,7 +2089,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 // own indexer keys, the top-k over all rows (row-independent), attention with each row's own pools -
                 // instead of 3-4 one-row launches per row; the same per-row arithmetic.  Not with KV streaming
                 // (qsa_kv_resolve has work per slot then).
-                static const bool attn_rows = strata::platform::env_tri("STRATA_BATCH_ATTN_ROWS") == 1;
+                static const bool attn_rows = strata::settings().is_on("STRATA_BATCH_ATTN_ROWS", false);
                 bool rows_ok = batch_rec_ && attn_rows && te - tb <= strata::kernels::kAttnRowsMax;
                 for (int t = tb; rows_ok && t < te; ++t) rows_ok = slot_ss(t).qsa_states[qi].kv_mode != 1;
                 if (rows_ok) {
@@ -2182,7 +2178,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (qbr) join(0);   // the query, for attention
                 const QsaAttnPools pools = qsa_attn_pools(st);
                 // STRATA_QSA_SPLIT_ATTN=1: the split tensor-core attention where it applies (int8 KV, sm_80+)
-                static const bool split_attn = [] { const char* v = std::getenv("STRATA_QSA_SPLIT_ATTN"); return v != nullptr && std::atoi(v) != 0; }();
+                static const bool split_attn = strata::settings().is_on("STRATA_QSA_SPLIT_ATTN", false);
                 if (!(split_attn && qsa_decode_attn_split(qcur_ + tb * NH * HD, pools, sel_ + (size_t) tb * cap_,
                                                           step_ + tb * kStepCount, cap_, s,
                                                           attn_scratch_ + (size_t) tb * attn_scratch_floats_,
@@ -2218,7 +2214,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         stamp(l, 32, grp);   // the profile only: the FFN-side read ends here, the router starts
         // with CPU experts in the window the shared expert forks off once the doorbell is published (it no longer
         // competes with it for the GPU's first microseconds); STRATA_SH_FORK_LATE=0 forks at the top as before
-        static const bool sh_fork_late_env = !strata::platform::is_env_off("STRATA_SH_FORK_LATE");
+        static const bool sh_fork_late_env = strata::settings().is_on("STRATA_SH_FORK_LATE", true);
         const bool sh_fork_late = sh_fork && sh_fork_late_env && !ar_on();
         cudaStream_t sh_stream = sh_fork ? sh_cs_ : cs;
         if (sh_fork && !sh_fork_late) {
@@ -2363,8 +2359,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 
     // ---------------------------------------------------------------- post(l, group): experts, combine
     static const bool fuse_head_gr_env = [] {
-        const char* e = std::getenv("STRATA_FUSE_HEAD_GR");
-        return e && e[0] == '1';
+        return strata::settings().is_on("STRATA_FUSE_HEAD_GR", false);
     }();
     const bool fuse_head_gr = fuse_head_gr_env && (le_ == g.n_layers) && (head_ != nullptr && head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
@@ -2790,7 +2785,7 @@ bool Verifier::capture(int T, std::string& err) {
         return false;
     }
 #if defined(STRATA_USE_HIP)   // 143-amdk: the same listing on HIP (kernel names by hipKernelNameRefByPtr); STRATA_VERIFY_NODES=2 also lists the first nodes in graph order
-    if (std::getenv("STRATA_VERIFY_NODES") != nullptr) {
+    if (strata::settings().int_or("STRATA_VERIFY_NODES", 0) > 0) {
         size_t nn = 0;
         hipGraphGetNodes(graph, nullptr, &nn);
         std::vector<hipGraphNode_t> nodes(nn);
@@ -2818,7 +2813,7 @@ bool Verifier::capture(int T, std::string& err) {
             } else if (ty == hipGraphNodeTypeMemcpy) name = "memcpy";
             else if (ty == hipGraphNodeTypeMemset) name = "memset";
             ++kinds[name];
-            if (std::atoi(std::getenv("STRATA_VERIFY_NODES")) >= 2 && shown++ < 400) seq += "\n  " + name.substr(0, 110);
+            if (strata::settings().int_or("STRATA_VERIFY_NODES", 0) >= 2 && shown++ < 400) seq += "\n  " + name.substr(0, 110);
         }
         std::vector<std::pair<int, std::string>> v;
         for (auto& [k2, c] : kinds) v.push_back({c, k2});
@@ -2829,7 +2824,7 @@ bool Verifier::capture(int T, std::string& err) {
     }
 #endif
 #if !defined(STRATA_USE_HIP)   // a CUDA debug listing (node types, kernel names)
-    if (std::getenv("STRATA_VERIFY_NODES") != nullptr) {   // what the window graph holds
+    if (strata::settings().int_or("STRATA_VERIFY_NODES", 0) > 0) {   // what the window graph holds
         size_t nn = 0;
         cudaGraphGetNodes(graph, nullptr, &nn);
         std::vector<cudaGraphNode_t> nodes(nn);
@@ -2894,7 +2889,8 @@ bool Verifier::capture(int T, std::string& err) {
     }
 #endif
 #if defined(STRATA_USE_HIP)
-    if (is_env_on("STRATA_LAUNCH_PROBE")) {   // STRIX-TDR: how many nodes (about one AQL packet each) the window graph holds
+    // STRIX-TDR: how many nodes (about one AQL packet each) the window graph holds
+    if (strata::settings().is_on("STRATA_LAUNCH_PROBE", false)) {
         size_t nn = 0, nk = 0;
         hipGraphGetNodes(graph, nullptr, &nn);
         std::vector<hipGraphNode_t> nodes(nn);
@@ -3281,7 +3277,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         *(volatile uint32_t*) h_flag_ = 1;
         flag_raised = true;
     }
-    static const bool probe_on = is_env_on("STRATA_LAUNCH_PROBE");
+    static const bool probe_on = strata::settings().is_on("STRATA_LAUNCH_PROBE", false);
     static std::atomic<int> probe_count{0};
     const int probe_idx = probe_on && !pre ? probe_count.fetch_add(1) : -1;
     const bool probe_this = probe_idx >= 0 && probe_idx < 12;
@@ -3300,8 +3296,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
 #if defined(STRATA_VERIFY_HGL)
         // A blocking instrumented launch cannot also serve the graph's CPU doorbells.
         static const bool threaded_launch = [] {
-            const char* value = std::getenv("STRATA_VERIFY_ASYNC_LAUNCH");
-            return value != nullptr && value[0] == '1';
+            return strata::settings().is_on("STRATA_VERIFY_ASYNC_LAUNCH", false);
         }();
         strata::dispatch::Stats::get().graph_launch(T, ar_on() ? 0 : 1);
         // STRATA_LAUNCH_PROBE=1 (diagnostic, the first 12 windows): how long the launch call takes, whether the GPU has rung a layer
@@ -3571,7 +3566,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
     // the same place STRATA_DBG_NAN copies from).  One record is
     // {int32 magic, int32 T, int32 n_vocab, int32 record, int64 position}, then T * n_vocab FP32 rows; row 0 is
     // the window's first position (the last prompt token of a prefill), which is what a KL comparison wants.
-    if (const char* logits_path = std::getenv("STRATA_LOGITS_DUMP")) {
+    if (const char* logits_path = strata::settings().text("STRATA_LOGITS_DUMP")) {
         static std::FILE* lf = std::fopen(logits_path, "wb");
         static int32_t lrec = 0;
         if (lf != nullptr) {
@@ -3594,7 +3589,8 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             }
         }
     }
-    if (static const bool dbg = std::getenv("STRATA_DBG_NAN") != nullptr; dbg) {   // debug: the first non-finite head
+    // debug: the first non-finite head
+    if (static const bool dbg = strata::settings().is_on("STRATA_DBG_NAN", false); dbg) {
         static bool reported = false;
         if (!reported) {
             std::vector<float> h((size_t) T * (size_t) n_vocab_);
@@ -3721,7 +3717,7 @@ bool Verifier::window_logprobs(const int32_t* targets, int T, int64_t pos0, int3
     // before the rows are scored, so the token-forcing checker (tools/force_check.py) can be shown to reject a faulty build
     {
         static const std::pair<int64_t, float> fault = [] {
-            const char* v = std::getenv("STRATA_FORCE_FAULT");
+            const char* v = strata::settings().text("STRATA_FORCE_FAULT");
             long long m = 0;
             float b = 0.0f;
             if (v != nullptr && std::sscanf(v, "%lld:%f", &m, &b) == 2 && m > 0) return std::make_pair((int64_t) m, b);
@@ -3756,8 +3752,7 @@ bool Verifier::window_logprobs(const int32_t* targets, int T, int64_t pos0, int3
         // STRATA_LOGPOS_TOPK=K: the K most likely tokens and their log-probabilities too (`id:logprob`), for a
         // top-k comparison with another engine on the same tokens (docs/UNSLOTH_Q4.md)
         static const int topk = [] {
-            const char* v = std::getenv("STRATA_LOGPOS_TOPK");
-            return v != nullptr ? std::max(0, std::min(256, std::atoi(v))) : 0;
+            return std::clamp(strata::settings().int_or("STRATA_LOGPOS_TOPK", 0), 0, 256);
         }();
         if (topk > 0) {
             std::vector<int32_t> order((size_t) n_vocab_);
@@ -3774,7 +3769,9 @@ bool Verifier::window_logprobs(const int32_t* targets, int T, int64_t pos0, int3
 }
 
 namespace { bool g_commit_async = false; }
-void Verifier::set_commit_async(bool on) { g_commit_async = on && std::getenv("STRATA_COMMIT_SYNC") == nullptr; }
+void Verifier::set_commit_async(bool on) {
+    g_commit_async = on && !strata::settings().is_on("STRATA_COMMIT_SYNC", false);
+}
 
 bool Verifier::commit(int n_keep, std::string& err) {
     const OnDevice on_device(device_);
@@ -3795,7 +3792,7 @@ bool Verifier::commit(int n_keep, std::string& err) {
             cudaEvent_t b = nullptr, e = nullptr;
             double ms = 0;
             int64_t n = 0;
-            CommitTiming() { const char* v = std::getenv("STRATA_COMMIT_TIMING"); on = v != nullptr && v[0] == '1'; }
+            CommitTiming() { on = strata::settings().is_on("STRATA_COMMIT_TIMING", false); }
         } ct;
         if (ct.on && ct.b == nullptr &&
             (cudaEventCreate(&ct.b) != cudaSuccess || cudaEventCreate(&ct.e) != cudaSuccess)) { ct.on = false; (void) cudaGetLastError(); }
@@ -3956,7 +3953,7 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
                 if (!wnm) { ok = false; break; }
                 // STRATA_BATCH_GDN_GROUPS=1: one-row groups (no --batch-mtp proposals) commit their recurrence
                 // in one launch for all slots; the conv commits stay per slot
-                static const bool gdn_groups_on = strata::platform::env_tri("STRATA_BATCH_GDN_GROUPS") == 1;
+                static const bool gdn_groups_on = strata::settings().is_on("STRATA_BATCH_GDN_GROUPS", false);
                 bool one_row = S <= 8;
                 for (int t = 1; one_row && t < S; ++t) one_row = rows[t] != rows[t - 1];
                 strata::kernels::GdnGroups gg;
@@ -5096,7 +5093,7 @@ int Verifier::batch_poll(std::string& err) {
 
 // #879: STRATA_NAN_GUARD=0 turns the guard off (no kernel is recorded; the graphs are captured once, so it is read once)
 bool Verifier::nan_guard_on() {
-    static const bool on = strata::platform::env_tri("STRATA_NAN_GUARD") != 0;
+    static const bool on = strata::settings().is_on("STRATA_NAN_GUARD", true);
     return on;
 }
 
@@ -5105,7 +5102,7 @@ namespace {
 const std::vector<long long>& nan_inject_list() {
     static const std::vector<long long> list = [] {
         std::vector<long long> v;
-        if (const char* e = std::getenv("STRATA_NAN_INJECT"))
+        if (const char* e = strata::settings().text("STRATA_NAN_INJECT"))
             for (const char* q = e; *q != 0;) {
                 char* end = nullptr;
                 const long long n = std::strtoll(q, &end, 10);
@@ -5553,7 +5550,7 @@ bool Verifier::finish_commit_launch(bool async, std::string& err) {
 namespace {
 /// Keeps the existing per-layer override available to both verifier commit paths.
 bool is_layer_commit_enabled() {
-    static const bool on = !strata::platform::is_env_off("STRATA_COMMIT_BATCH");
+    static const bool on = strata::settings().is_on("STRATA_COMMIT_BATCH", true);
     return on;
 }
 }  // namespace

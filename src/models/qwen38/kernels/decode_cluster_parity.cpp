@@ -16,7 +16,7 @@
 //
 // The old paths are reached through the public dispatchers with STRATA_QSA_CLUSTER=0 / STRATA_ARGMAX_MULTI=0, set
 // here before their first call (they read the variables once).
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/qsa.hpp"
 #include "strata/models/qwen38/kernels/qsa_select.hpp"
 #include "strata/common/kernels/sampler.hpp"
@@ -44,7 +44,8 @@ void ck(cudaError_t e, const char* what) {
     }
 }
 
-using strata::platform::set_env;
+/// Sets or removes setting `name` where the engine reads it.
+static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
 
 template <typename T> struct Dev {
     T* p = nullptr;

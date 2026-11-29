@@ -2,7 +2,7 @@
 //
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
 // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/core/bw_dense_defaults.hpp"
@@ -1028,7 +1028,7 @@ bool multi_block_head_ops() {
 #if defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const int env = strata::platform::env_tri("STRATA_MULTI_BLOCK_ARGMAX");
+    static const int env = strata::settings().tri("STRATA_MULTI_BLOCK_ARGMAX");
     if (env == 0) return false;
 #if defined(__HIPCC__)
     static int arch[64] = {};   // 0 unknown, 1 gfx12 (RDNA4: the only HIP target #3264 was run on), 2 other
@@ -1049,7 +1049,7 @@ bool argmax_rows_wanted() {
 #if defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const int env = strata::platform::env_tri("STRATA_ARGMAX_ROWS");
+    static const int env = strata::settings().tri("STRATA_ARGMAX_ROWS");
     if (env >= 0) return env != 0 && multi_block_head_ops();
 #if defined(__HIPCC__)
     static int arch[64] = {};   // 0 unknown, 1 gfx12 (RDNA4), 2 other
@@ -1067,8 +1067,7 @@ bool argmax_rows_wanted() {
         if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess)
             return false;
         if (major == 7) {   // STRATA_ARGMAX_ROWS_SM70=1: opt-in on Volta (measured on sm_70 only)
-            const char* e = std::getenv("STRATA_ARGMAX_ROWS_SM70");
-            return e != nullptr && std::atoi(e) != 0;
+            return strata::settings().is_on("STRATA_ARGMAX_ROWS_SM70", false);
         }
         return major == 8;
     }();
@@ -1174,10 +1173,9 @@ bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, con
                        int conv_channels, int h_k, int h_v, int n_max, int n_layers, const int32_t* n_keep, void* stream) {
     // the per-layer commit's kernel choice (gdn_step_norm_multi below): only its state-only kernel is batched here
     static const bool per_layer = [] {
-        const char* sp = std::getenv("STRATA_GDN_SPLIT");
-        const char* cs = std::getenv("STRATA_GDN_COMMIT_SPLIT");
-        const char* dbg = std::getenv("STRATA_DBG_GDN");
-        return (sp && sp[0] == '1') || (cs && cs[0] == '0') || (dbg && dbg[0] == '1');
+        return strata::settings().is_on("STRATA_GDN_SPLIT", false) ||
+               !strata::settings().is_on("STRATA_GDN_COMMIT_SPLIT", true) ||
+               strata::settings().is_on("STRATA_DBG_GDN", false);
     }();
     // n_max: the window's rows (kVerifyLongT with --lookup-max-t; both kernels loop over the kept rows, no per-row arrays)
     if (per_layer || n_layers <= 0 || n_layers > 65535 || n_max < 1 || n_max > kVerifyLongT || n_keep == nullptr ||
@@ -1196,8 +1194,7 @@ bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, con
 // BW-DENSE STRATA_SMALL_UNR bit 1: see gdn_ab_body (bw_dense_defaults.hpp: on for a 12.0 card, else off; the variable wins)
 static int gdn_ab_fast() {
     static int per_dev[64];   // 0 unknown, else bit + 1
-    const char* e = std::getenv("STRATA_SMALL_UNR");
-    if (e != nullptr) return (std::atoi(e) >> 1) & 1;
+    if (const int unr = strata::settings().int_or("STRATA_SMALL_UNR", -1); unr >= 0) return (unr >> 1) & 1;
 #if defined(__HIPCC__)
     return 0;
 #else
@@ -1264,7 +1261,7 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
     GdnQ81* const xq = static_cast<GdnQ81*>(xq_out);   // S26: non-null = also the outputs' q8_1 (STRATA_QFUSE)
     // n_tok: up to kVerifyLongT (a long window's second token group replays the state from its first token); the
     // default kernels loop over the tokens, the STRATA_GDN_SPLIT ones hold kVerifyMaxT per thread
-    static const bool split = [] { const char* v = std::getenv("STRATA_GDN_SPLIT"); return v && v[0] == '1'; }();
+    static const bool split = strata::settings().is_on("STRATA_GDN_SPLIT", false);
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
         n_tok > (split ? kVerifyMaxT : kVerifyLongT)) {
         std::fprintf(stderr, "gdn_step_norm_multi: invalid arguments\n");
@@ -1291,9 +1288,9 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
         check("gdn_step_norm_multi (split)");
         return;
     }
-    static const bool commit_split = !strata::platform::is_env_off("STRATA_GDN_COMMIT_SPLIT");
+    static const bool commit_split = strata::settings().is_on("STRATA_GDN_COMMIT_SPLIT", true);
     if (commit_split && n_keep != nullptr && t_out_begin >= n_tok) {
-        static const bool dbg = [] { const char* e = std::getenv("STRATA_DBG_GDN"); return e && e[0] == '1'; }();
+        static const bool dbg = strata::settings().is_on("STRATA_DBG_GDN", false);
         if (dbg) gdn_step_commit_kernel<true><<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, (cudaStream_t) stream>>>(
             state, h, conv_channels, gate, beta, h_k, h_v, n_keep, n_tok);
         else gdn_step_commit_kernel<false><<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, (cudaStream_t) stream>>>(

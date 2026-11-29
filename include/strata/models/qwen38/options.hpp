@@ -2,6 +2,7 @@
 // them from the command line, and the model loader (model.hpp) and the engines' serve loops read them.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/coupled_draft.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/serve/request.hpp"
@@ -388,10 +389,10 @@ inline void take_resident_experts(Options& o) {
     o.resident_headroom = 4ull << 30;
     // A/B arms: STRATA_RESIDENT_PIN=0 keeps the copy pageable (the --resident-cpu-experts form);
     // STRATA_RESIDENT_HEADROOM_GIB=N leaves N GiB of the available RAM free instead of 4
-    if (const char* v = std::getenv("STRATA_RESIDENT_PIN"); v != nullptr && std::string(v) == "0")
+    if (!strata::settings().is_on("STRATA_RESIDENT_PIN", true))
         o.resident_pin = false;
-    if (const char* v = std::getenv("STRATA_RESIDENT_HEADROOM_GIB"); v != nullptr && std::atof(v) >= 0.0)
-        o.resident_headroom = (uint64_t) (std::atof(v) * 1073741824.0);
+    if (const double gib = strata::settings().double_or("STRATA_RESIDENT_HEADROOM_GIB", -1); gib >= 0.0)
+        o.resident_headroom = (uint64_t) (gib * 1073741824.0);
 }
 
 /// Gets Verifier::set_pcie_mode's code for `--pcie-mode`: 0 DMA, 1 direct, 2 the copy kernel (auto, kernel).  Auto is

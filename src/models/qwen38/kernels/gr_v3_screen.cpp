@@ -4,6 +4,7 @@
 // rotates over `sets` copies of one layer's 13 MB so L2 holds none of it, as in the engine).
 //
 //     build/gr_v3_screen [iters] [T min] [T max] [sets] [rounds]
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/fused_gr.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 
@@ -19,10 +20,6 @@
 #include <string>
 #include <vector>
 
-#if defined(_WIN32)   // MSVC has no setenv / unsetenv
-#define setenv(k, v, o) _putenv_s((k), (v))
-#define unsetenv(k) _putenv_s((k), "")
-#endif
 
 namespace K = strata::kernels;
 
@@ -33,7 +30,7 @@ static uint16_t bf16(float x) {
 }
 
 int main(int argc, char** argv) {
-    setenv("STRATA_GR_V3", "1", 1);
+    strata::settings().set("STRATA_GR_V3", "1");
     setvbuf(stdout, nullptr, _IONBF, 0);
     K::fused_gr_v3_print_resources();
     if (argc > 1 && std::string(argv[1]) == "--resources") return 0;
