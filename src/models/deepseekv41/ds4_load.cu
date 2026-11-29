@@ -988,6 +988,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
                   dalloc(d, d.glog, W * 1024, err) &&
                   dalloc(d, d.rw, W * kPicks, err) &&
                   dalloc(d, d.ridx, W * kPicks, err) &&
+                  dalloc(d, d.uidx, W * kPicks, err) && dalloc(d, d.uw, W * kPicks, err) &&
                   dalloc(d, d.moe_out, W * D, err) &&
                   dalloc(d, d.sg, W * g.ff, err) && dalloc(d, d.su, W * g.ff, err) && dalloc(d, d.sh, W * g.ff, err) &&
                   dalloc(d, d.sh_out, W * D, err) && dalloc(d, d.cpu_part, W * D, err) &&
@@ -1125,6 +1126,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     // the host side of the CPU lane and the Engram rows
     if (!halloc(h_x, (size_t) kWin * g.dim, err) || !halloc(h_w, (size_t) kWin * kPicks, err) ||
         !halloc(h_part, (size_t) kWin * g.dim, err) || !halloc(h_idx, (size_t) kWin * kPicks, err) ||
+        !halloc(h_uidx, (size_t) kWin * kPicks, err) ||
         !halloc(h_emb, (size_t) std::max(kWin, chunk) * g.dim, err) ||
         !halloc(h_eg, get_engram_bytes(eg_cap), err))
         return false;

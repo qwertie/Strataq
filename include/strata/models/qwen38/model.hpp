@@ -386,10 +386,12 @@ bool pcie_auto_split_ok();
 double get_pcie_share(double link_gbps, double pool_gbps);
 /// Tells whether the HIP defaults of the decode speed push apply to the current card (gfx12; always on CUDA).
 bool decode_defaults_arch_ok();
-/// Enables rank-7 skipping of low-ranked missed experts when the environment leaves STRATA_ROUTE_TAIL_SKIP unset
-/// and the serving configuration allows it. Logs the choice with the prefix `who`. `gpu_experts` counts resident
-/// experts across all stages, or their total planned capacity for the paged engine's caches, which fill on demand.
-void set_tail_skip_default(const Model& m, int64_t gpu_experts, const char* who);
+/// Sets strata-q38's default --expert-skip-hack (strata::core::set_expert_skips): the picks after each token's first 7
+/// (3 of Qwen3.8's 10) may be left out when they are missing from the GPU, where the card and the serving
+/// configuration allow it, else none. Logs the choice with the prefix `who`. `gpu_experts` is the total planned
+/// capacity of the engine's expert caches, which fill on demand. Used by strata-q38's start-up when no setting gives
+/// the skip.
+void set_expert_skip_default(const Model& m, int64_t gpu_experts, const char* who);
 /// Refines the share of the missed experts that the PCIe link carries from what the CPU pool measures in the first
 /// decode windows (0.1.42; CUDA serve without --pcie-frac).  The balance share is link / (link + CPU rate): the link
 /// is the start-up probe, the CPU rate the expert bytes over the pool's wall time per missed expert

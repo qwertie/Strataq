@@ -43,7 +43,7 @@
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
 #include "strata/models/deepseekv41/exl3.hpp"
 #include "strata/common/experts/expert_swaps.hpp"
-#include "strata/common/experts/tail_skip.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
 #include "strata/models/deepseekv41/moe_win.hpp"
 #include "strata/models/deepseekv41/sampler.hpp"
@@ -331,6 +331,8 @@ struct Dev {
           *freqs_win = nullptr, *freqs_comp = nullptr, *xe = nullptr, *xg = nullptr, *xu = nullptr, *xhh = nullptr,
           *ed = nullptr;
     int *ridx = nullptr, *topk = nullptr, *cand = nullptr, *tok = nullptr;
+    int* uidx = nullptr;   // with the route prior on: the router's own picks (count_picks), kPicks apart
+    float* uw = nullptr;   // (their weights, which nothing reads)
     unsigned long long* plan_ptr = nullptr;           // the decode path's VRAM experts (0: on the CPU lane)
     uint8_t* eg_rows = nullptr;
     uint16_t *emb_rows = nullptr, *ext = nullptr;   // the window's embedding rows; the window attention's rows
@@ -834,6 +836,7 @@ struct Model::Impl {
     // host side of the CPU lane, a window's rows
     float *h_x = nullptr, *h_w = nullptr, *h_part = nullptr;
     int* h_idx = nullptr;
+    int* h_uidx = nullptr;   // (the host-routed path, with the route prior on) the router's own picks
     uint8_t* h_eg = nullptr;          // the window's Engram rows: [engram layer][token] of [cols][hd] then the scales
     // the Engram rows' reader (its own threads and file handles), the rows already fetched, the window's batches (one
     // an Engram layer: asked for when the window's tokens are known, collected right before that layer)
@@ -891,31 +894,61 @@ struct Model::Impl {
     // the experts that weigh; the weight it carried is lost (no renormalisation).  On layers from
     // STRATA_DS4_DISK_SKIP_FROM (0) on.  An expert left out still counts as used (the profile).
     const float disk_skip_w = std::max(0.0f, (float) strata::settings().double_or("ds4-disk-skip-w", 0.0));
-    // STRATA_DS4_RAM_SKIP_W (experimental opt-in, CHANGES THE ANSWERS; 0 = off): the same rule for every routed expert
-    // VRAM does not hold - in RAM or not: a token goes without the light ones the link or the CPU lane would read.
-    // Where the experts all sit in RAM the decode is bound by the RAM's bandwidth, and each one left out is a
-    // streamed or CPU-lane expert's bytes not read; DISK_SKIP_W then does nothing
-    const float ram_skip_w = std::max(0.0f, (float) strata::settings().double_or("ds4-ram-skip-w", 0.0));
     const int disk_skip_from = std::max(0, strata::settings().int_or("ds4-disk-skip-from", 0));
-    // --route-tail-skip (Model::set_route_tail_skip; 0 = off, CHANGES THE ANSWERS): on the trunk's layers the decode
-    // leaves out a routed expert VRAM does not hold when no token of the window ranks it, by weight, among its top this
-    // many (mark_lane_skips): the CPU lane does not read it
-    std::atomic<int> route_tail_skip{0};
+    // the expert skips (Model::set_expert_skips, strata::core::ExpertSkips; 0 = off, CHANGE THE ANSWERS): on the
+    // trunk's layers the decode leaves out a routed expert VRAM does not hold when every token of the window that
+    // picked it may go without it (mark_lane_skips), so the CPU lane does not read it.
+    std::atomic<int> skip_hack{0}, drop_pct_hack{0}, disk_skip_hack{0};
+    /// The GPU pools' free room, which keeps an expert the expert skips would leave out (Model::set_expert_room; null:
+    /// none); atomic as the CPU lane's thread reads it
+    std::atomic<strata::core::ExpertRoom*> room{nullptr};
     // --route-prior-pct (Model::set_route_prior_pct; 0 = off, CHANGES THE ANSWERS): on the trunk's layers, the decode's
     // router picks experts as if the score of each one VRAM holds were this many percent higher (get_route_prior)
     std::atomic<int> route_prior_pct{0};
-    /// Marks the picks of a window (ids and weights kPicks apart for T tokens) that route_tail_skip leaves out, by
-    /// t * kPicks + i; never on the DSpark blocks.
+    /// Gets the expert skips' settings.
+    strata::core::ExpertSkips get_expert_skips() const {
+        return {skip_hack.load(std::memory_order_relaxed), drop_pct_hack.load(std::memory_order_relaxed),
+                disk_skip_hack.load(std::memory_order_relaxed)};
+    }
+    /// Marks the picks of a window (ids and weights kPicks apart for T tokens) that the expert skips leave out, by
+    /// t * kPicks + i, ranking a token's picks by weight; never on the DSpark blocks.  An expert `room` takes is kept.
     void mark_lane_skips(const Layer& l, const int* ids, const float* w, int T, bool* tail) const {
-        const int rank = l.mtp || l.il >= g.nl ? 0 : route_tail_skip.load(std::memory_order_relaxed);
-        strata::core::mark_tail_skips(ids, w, T, l.k_exp, kPicks, l.n_exp, rank,
-                                      [&](int32_t e) { return l.slot[(size_t) e] < 0; }, tail);
+        const strata::core::ExpertSkips s = l.mtp || l.il >= g.nl ? strata::core::ExpertSkips{} : get_expert_skips();
+        strata::core::ExpertRoom* const r = room.load(std::memory_order_acquire);
+        strata::core::mark_expert_skips(ids, w, true, T, l.k_exp, kPicks, l.n_exp, s,
+                                        [&](int32_t e) { return l.slot[(size_t) e] < 0; },
+                                        [&](int32_t e) { return !in_ram(l, e); }, tail,
+                                        [&](int32_t e) { return r != nullptr && r->try_claim(l.il, e); });
+    }
+    /// Counts a window's routed experts (ids kPicks apart for T tokens: the router's own choice, before the route
+    /// prior) as used: the profile and the usage.
+    void count_picks(Layer& l, const int* ids, int T) {
+        uint32_t* pr = prof.data() + (size_t) l.il * g.n_exp;
+        for (int t = 0; t < T; ++t)
+            for (int i = 0; i < l.k_exp; ++i) {
+                const int e = ids[t * kPicks + i];
+                if (e < 0 || e >= l.n_exp)
+                    continue;
+
+                ++pr[e];
+                count_usage(l, e);
+            }
+    }
+    /// Routes a window's T tokens on device d as the router itself would, without the route prior, into d.uidx (for
+    /// count_picks); `vl` marks the image rows.  Returns d.uidx.
+    const int* route_unbiased(Dev& d, const Layer& l, int T, unsigned vl, cudaStream_t s) {
+        VlBits vb = {};
+        vb.w[0] = vl;
+        route(d.glog, l.gate_bias, l.n_exp, l.k_exp, l.k_model, T, g.route_scale, d.uidx, d.uw, s, l.gate_bias_vl,
+              vl != 0 ? &vb : nullptr);
+        return d.uidx;
     }
     /// Gets the router's `prior` for layer l's decode (route_prior_pct as a fraction; 0 on the DSpark blocks).
     float get_route_prior(const Layer& l) const {
         return l.mtp || l.il >= g.nl ? 0.0f : (float) route_prior_pct.load(std::memory_order_relaxed) / 100.0f;
     }
-    static_assert(kWin * kPicks <= strata::core::kMaxTailSkipEntries, "a window has too many picks for the tail skip");
+    static_assert(kWin * kPicks <= strata::core::kMaxExpertSkipEntries,
+                  "a window has too many picks for the expert skips");
     // (Options::expert_pages) the blobs of the experts the CPU lane computes now, by expert, from the RAM's pool
     // (cpu_experts_paged); and each expert's routings ([layer][expert], count_usage; empty: not counted)
     std::vector<const uint8_t*> held;

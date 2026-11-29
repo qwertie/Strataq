@@ -1196,12 +1196,12 @@ __global__ void group_resident_kernel(const int32_t* __restrict__ ids, int n, in
     if (pooled && e >= 0) {
         const int step = pool.chain[1];
         if (step < pool.chain[3])
-            pool.routed[step * n + i] = e;
+            pool.routed[step * n + i] = pool.unbiased != nullptr ? pool.unbiased[i] : e;
         if (pool.res[e] < 0) {
             pool.weights[i] = 0.0f;
             for (int64_t c = 0; c < pool.n_embd; ++c)
                 pool.parts[(int64_t) i * pool.n_embd + c] = 0.0f;
-            if (pool.chain[0] <= 0 || i % k_per_tok < pool.chain[0])
+            if (i % k_per_tok < k_per_tok - pool.chain[0])
                 atomicExch(&lacking_s, 1);
             e = -1;
         }

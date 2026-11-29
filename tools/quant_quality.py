@@ -11,7 +11,7 @@ Q8_0, on one fixed text set (data/quant_quality/v1: code, docs, English, other l
         the log-probability of the text's next token and the 64 most likely tokens.  Fixed: the experts on the CPU
         (one VRAM slot, --expert-cache 1: the verify windows need a profile-filled tier, so the config must have
         --expert-profile; --gpu-experts: 1500 slots), no expert adaptation, no PCIe share, no suffix drafts, no prompt
-        cache, FP16 K/V, STRATA_ROUTE_TAIL_SKIP=0, STRATA_PREFILL_CPU_SHARE=0.  RUN.tsv + RUN.tsv.seg.json (line ranges).
+        cache, FP16 K/V, STRATA_PREFILL_CPU_SHARE=0.  RUN.tsv + RUN.tsv.seg.json (line ranges).
     python tools/quant_quality.py compare REF.tsv RUN.tsv [...]   (REF = the Q8_0 run)
         per segment and overall: top-1 agreement (same argmax), mean / p99 KL(REF || RUN) over REF's 64 most likely
         tokens (both renormalized to that set; a token RUN does not list gets RUN's 64th log-probability), and the
@@ -37,7 +37,7 @@ SEGMENTS = ["code", "docs", "english", "multilingual", "agent"]
 TOPK = 64
 FIXED = ["--expert-cache", "1", "--adapt-every", "100000", "--pcie-frac", "0", "--suffix-draft", "0",
          "--prompt-cache", "0", "--kv", "fp16"]
-FIXED_ENV = {"STRATA_ROUTE_TAIL_SKIP": "0", "STRATA_PREFILL_CPU_SHARE": "0", "STRATA_PCIE_FRAC_DEFAULT": "old"}
+FIXED_ENV = {"STRATA_PREFILL_CPU_SHARE": "0", "STRATA_PCIE_FRAC_DEFAULT": "old"}
 # config args the yardstick replaces (value-taking) or drops (flags)
 DROP_VALUE = {"--expert-cache", "--adapt-every", "--pcie-frac", "--suffix-draft", "--prompt-cache", "--max-context",
               "--prefill", "--prompt-cache-every", "--short-read", "--conversation-cache-mib", "--eos-ids",

@@ -222,12 +222,14 @@ void combine(const float* ed, const float* cpu, const float* sh, const Combine& 
 /// requests that can be in flight (a stage's layers, launched ahead of the stage before it).
 constexpr int kRing = 64;
 /// route() (with its `prior` over `vram`) for the T tokens of a window, plus: plan_ptr[t][i] = vram[idx[t][i]] (0: not
-/// on the device); with a lane slot (`slot.seq` non-null), each pick, its weight and whether the device computes it, and
-/// the x (dim floats) of each token that has a pick it does not, then the request `seq` of layer `layer` (lane_ring).
+/// on the device); with a lane slot (`slot.seq` non-null), each pick, the router's own pick (`uidx`, the unbiased picks
+/// kPicks apart; null: the pick), its weight and whether the device computes it, and the x (dim floats) of each token
+/// that has a pick it does not, then the request `seq` of layer `layer` (lane_ring).
 void route_publish(const float* logits, const float* bias, int n, int k, int k_model, int T, float route_scale,
                    const unsigned long long* vram, const float* x, int dim, int* idx, float* w,
                    unsigned long long* plan_ptr, const strata::models::LaneSlot& slot, unsigned seq, int layer,
-                   cudaStream_t s, const float* bias_vl = nullptr, unsigned vl = 0, float prior = 0.0f);
+                   cudaStream_t s, const float* bias_vl = nullptr, unsigned vl = 0, float prior = 0.0f,
+                   const int* uidx = nullptr);
 /// True once if the router (route / route_publish) had no pick to make on this device since the last call - every score it was
 /// given NaN (a non-finite gate input) - and clears it; it took a stand-in expert so nothing read out of bounds, but the layer's
 /// output is garbage.  Waits for the stream: call it where the host has the stream's results anyway, not per kernel.

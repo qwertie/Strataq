@@ -215,6 +215,19 @@ class Golden(unittest.TestCase):
                         self.assertNotEqual(install(ram, found, argv_for(family, model))[0], 0)
 
 
+class UnslothExpertSkip(unittest.TestCase):
+    """The expert skip in the strata-q38 config setup writes for Unsloth's files (unsloth_default_args)."""
+
+    def test_unsloth_turns_the_expert_skip_off_only_where_every_expert_is_in_ram(self):
+        for prof, off in (("128GB-1x24GB", True), ("64GB-1x32GB", False)):   # (64 GB: the RAM-budget mode)
+            with self.subTest(prof):
+                ram, found = PROFILES[prof]
+                code, out, cfg, _ = install(ram, found, argv_for("unsloth", "UD-Q4_K_XL"))
+                self.assertEqual(code, 0, out[-3000:])
+                self.assertEqual("--expert-skip-hack" in cfg["args"], off, cfg["args"])
+                self.assertNotIn("env", cfg)
+
+
 if __name__ == "__main__":
     if "--write" in sys.argv:
         GOLDEN.write_text(json.dumps(record(), indent=1, sort_keys=True) + "\n", encoding="utf-8")

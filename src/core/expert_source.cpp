@@ -9,7 +9,7 @@
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/platform/aux_cpus.hpp"
 #include "strata/common/experts/arena_ram.hpp"
-#include "strata/common/experts/tail_skip.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/core/peer_experts.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
@@ -4201,27 +4201,26 @@ namespace {
 // larger k is refused at run time rather than written past them.  128 for the 8-row window (as it was), 256 for 16.
 constexpr int64_t kMaxWindowEntries = strata::kernels::kWindowMaxT <= 8 ? 128 : 256;
 static_assert(strata::kernels::kWindowMaxT * 10 <= kMaxWindowEntries, "a verify window's entries overflow the tables");
-static_assert(kMaxWindowEntries <= kMaxTailSkipEntries, "a verify window has more entries than mark_tail_skips takes");
+static_assert(kMaxWindowEntries <= kMaxExpertSkipEntries,
+              "a verify window has more entries than mark_expert_skips takes");
 }  // namespace
 
 namespace {
-// STRATA_ROUTE_TAIL_SKIP: the rank from which a missed expert that every token of the window routes that low is skipped.  An
-// explicit environment value is read once; the serve start-up (generate.cpp) sets the CUDA default where it applies.
-std::atomic<int> g_tail_skip_rank{-1};   // -1: not resolved yet
+std::atomic<int> g_expert_skip{0}, g_expert_drop_pct{0}, g_disk_skip{0};   // (get_expert_skips's three counts)
 }  // namespace
-int tail_skip_rank() {
-    int r = g_tail_skip_rank.load(std::memory_order_relaxed);
-    if (r < 0) {
-        r = strata::settings().int_or("route-tail-skip", 0);
-        r = r > 0 && r < 10 ? r : 0;
-        g_tail_skip_rank.store(r, std::memory_order_relaxed);
-    }
-    return r;
+ExpertSkips get_expert_skips() {
+    return {g_expert_skip.load(std::memory_order_relaxed), g_expert_drop_pct.load(std::memory_order_relaxed),
+            g_disk_skip.load(std::memory_order_relaxed)};
 }
-void set_tail_skip_rank(int r) { g_tail_skip_rank.store(r > 0 && r < 10 ? r : 0, std::memory_order_relaxed); }
+void set_expert_skips(const ExpertSkips& s) {
+    g_expert_skip.store(std::max(s.skip, 0), std::memory_order_relaxed);
+    g_expert_drop_pct.store(std::max(s.drop_pct, 0), std::memory_order_relaxed);
+    g_disk_skip.store(std::max(s.disk_skip, 0), std::memory_order_relaxed);
+}
 
-void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const int32_t* gpu,
-                                int64_t n_tok, int64_t k, float* out, uint8_t* rows,
+void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const float* weights,
+                                const int32_t* routed, const int32_t* gpu, int64_t n_tok, int64_t k, float* out,
+                                uint8_t* rows,
                                 strata::kernels::cpu::NativeArithmetic arithmetic) {
     using namespace strata::kernels::cpu;
     if (d.failed) return;
@@ -4267,9 +4266,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     pt("begin");
     d.src->begin_layer(d.layers, ids, n_tok * k);
     pt("begun");
-    if (!d.usage.empty())
+    if (const int32_t* used = routed != nullptr ? routed : ids; !d.usage.empty())
         for (int64_t i = 0; i < n_tok * k; ++i)
-            if (ids[i] >= 0 && ids[i] < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] += 1.0f;
+            if (used[i] >= 0 && used[i] < d.n_expert)
+                d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) used[i]] += 1.0f;
     // ---- plan v0.3 P6: the GPU's share, decided and published FIRST so the GPU starts while the CPU works.
     // Distinct experts in routing order; resident ones and the last pcie_num/256 of the missed ones go to the GPU.
     const int64_t n = n_tok * k;
@@ -4298,18 +4298,21 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     !(d.peer != nullptr && d.peer->has(d.layers, e)) && !helper_holds(e)) ++nmiss;
             }
         }
-        // STRATA_ROUTE_TAIL_SKIP=R (default 7 on CUDA serve, =0 off; changes the output): a missed expert that EVERY token of the window routes
-        // only at rank >= R (the smallest weights of the top-10) is neither copied nor computed; its contribution is
-        // zero, without renormalisation (the others keep the weight the router gave them).  Less PCIe and CPU work.
+        // the expert skips (--expert-skip-hack and the others; strata-q38's default: set_expert_skip_default; change
+        // the output): a missed expert that EVERY token of the window routed to may go without is neither copied nor
+        // computed; its contribution is zero, without renormalisation (the others keep the weight the router gave
+        // them).  Less PCIe and CPU work.  Ranked by the picks' order, the router's (with the route prior: the biased
+        // choice's).
         const int32_t* layer_res = d.host_res + (size_t) d.layers * (size_t) d.n_expert;
         bool skip_e[kMaxWindowEntries], skip_d[kMaxWindowEntries];
-        const int tails = mark_tail_skips(ids, nullptr, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert,
-                                          d.peer == nullptr && d.remote_count == 0 ? tail_skip_rank() : 0,
-                                          [&](int32_t e) { return layer_res[e] < 0; }, skip_e);
+        const ExpertSkips skips = d.peer == nullptr && d.remote_count == 0 ? get_expert_skips() : ExpertSkips{};
+        nmiss -= mark_expert_skips(
+            ids, weights, false, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert, skips,
+            [&](int32_t e) { return layer_res[e] < 0; },
+            [&](int32_t e) { return d.src->is_read_from_ssd(d.layers, e); }, skip_e,
+            [&](int32_t e) { return d.room != nullptr && d.room->try_claim(d.layers, e); });
         for (int q = 0; q < nd; ++q)
             skip_d[q] = skip_e[distinct[q]];
-        nmiss -= tails;
-        d.tail_experts += tails;
         // STRATA_ROUTE_DUMP=<file> (bench only, off by default): one text line per layer-window, "layer n_tok nd nmiss | e:rows:res ..." in routing
         // order (res 1 = resident in the GPU cache, 0 = a miss the CPU computes unless the PCIe share takes it, 2 = tail-skipped), for replaying placement
         // policies offline on the routing the engine really produced (round 0216 P3.1).
@@ -4363,7 +4366,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             const int32_t e = ids[i0];
             int kd = -1;
             unsigned long long ptr = 0;
-            if (skip_d[q]) {                       // STRATA_ROUTE_TAIL_SKIP: neither copied nor computed
+            if (skip_d[q]) {                       // an expert skip: neither copied nor computed
                 for (int64_t i = i0; i < n; ++i)
                     if (first_of[i] == i0) kind[i] = -2;
                 continue;
@@ -4488,15 +4491,17 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             kind[i] = on_gpu(i) ? 0 : (e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2 : -1;
         }
         if (gpu != nullptr && n <= kMaxWindowEntries && d.peer == nullptr && d.remote_count == 0) {
-            // STRATA_ROUTE_TAIL_SKIP, on the misses of the GPU's own plan
+            // the expert skips, on the misses of the GPU's own plan
             bool skip_e[kMaxWindowEntries];
-            const int tails = mark_tail_skips(ids, nullptr, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert,
-                                              tail_skip_rank(), [&](int32_t e) {
-                                                  for (int64_t i = 0; i < n; ++i)
-                                                      if (ids[i] == e) return !on_gpu(i);
-                                                  return false;
-                                              }, skip_e);
-            d.tail_experts += tails;
+            mark_expert_skips(
+                ids, weights, false, (int) n_tok, (int) k, (int) k, (int32_t) d.n_expert, get_expert_skips(),
+                [&](int32_t e) {
+                    for (int64_t i = 0; i < n; ++i)
+                        if (ids[i] == e) return !on_gpu(i);
+                    return false;
+                },
+                [&](int32_t e) { return d.src->is_read_from_ssd(d.layers, e); }, skip_e,
+                [&](int32_t e) { return d.room != nullptr && d.room->try_claim(d.layers, e); });
             for (int64_t i = 0; i < n; ++i)
                 if (skip_e[i] && kind[i] == -1) kind[i] = -2;
         }
@@ -4526,7 +4531,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     }
     bool any_cpu = false;
     for (int64_t i = 0; i < n; ++i)
-        if (kind[i] == -1) { any_cpu = true; break; }   // -2: skipped (STRATA_ROUTE_TAIL_SKIP), no work
+        if (kind[i] == -1) { any_cpu = true; break; }   // -2: skipped (an expert skip), no work
     if (d.dres_check != nullptr && any_cpu) {   // STRATA_ADAPT_CHECKRES
         bool published = false;
         for (int64_t i = 0; i < n && !published; ++i)
@@ -4606,10 +4611,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 d.fail_expert = e;
                 return;
             }
-            if (kind[i] == -2) {            // STRATA_ROUTE_TAIL_SKIP: a skipped tail expert contributes zero
-                ++d.tail_skipped;
+            if (kind[i] == -2)              // the expert skips: a skipped expert contributes zero
                 continue;
-            }
             if (kind[i] >= 0) {             // CUDA0, PCIe, or a remote/peer result staged into this row below
                 if (kind[i] == 0) ++d.cache_hits;
                 else ++d.offload_entries;                       // #588: PCIe or another GPU

@@ -465,6 +465,14 @@ private:
     /// many experts came in, or -1 on a load or residency upload failure; `wait_ms` gets 0, or the milliseconds until
     /// pages open to the next expert.
     int fill_round(uint64_t& wait_ms);
+    /// Brings the experts the expert skips kept on room_'s claims during the step into free pages of the pools of
+    /// their layers' cards, publishes where they are and sets room_ for the next step (update_room); nothing while
+    /// room_ is null.  False (ERR printed) when a copy failed.
+    bool admit_claims();
+    /// Sets room_ from the pools' free pages: per card, the experts of its layers that its pool can take now without
+    /// evicting, at most a refill's batch (PagedCard::refill_batch), so that admit_claims takes about a refill's time;
+    /// none while EXPERT_PLACE pins the pools (pinned_).
+    void update_room();
     /// Copies `n` experts into `card`'s pool (its ExpertPages' `load` hook): keys[i] to slot slots[i], from the RAM's
     /// pool or from one batch of SSD reads (RamExperts::use_blobs).  False (and `err`) when a read or a copy failed.
     bool load_experts(const PagedCard& card, const strata::core::ExpertKey* keys, const int32_t* slots, size_t n,
@@ -584,8 +592,12 @@ private:
     /// The RAM's pool holds the experts EXPERT_PLACE ram= gave it, and the GPUs' evicted experts are not copied back
     /// to it, which would push them out
     bool ram_placed_ = false;
-    int64_t swapped_ = 0;              ///< the experts adapt_experts moved into the GPU's pool, since the last report
-    double adapt_ms_ = 0;              ///< the time those took
+    /// The pools' free room that the expert skips claim (PagedModel::set_expert_room); null unless a setting turned
+    /// an expert skip on (apply_settings)
+    std::unique_ptr<strata::core::ExpertRoom> room_;
+    /// the experts adapt_experts and admit_claims moved into the GPU's pool, since the last report
+    int64_t swapped_ = 0;
+    double adapt_ms_ = 0;              ///< the time those took, with update_room's
     int64_t copied_back_ = 0;          ///< the experts the GPU's pool evicted that were copied to RAM, since then
     double copy_back_ms_ = 0;          ///< the time the copies back took (all evictions', failed copies too)
     double copy_back_gain_;            ///< see serve_paged_model; the one --copy-back auto uses
@@ -753,6 +765,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
 
 PagedEngine::~PagedEngine() {
     (void) wait_model_state();
+    model_.set_expert_room(nullptr);
     for (const Paused& p : paused_)
         drop_pages(p);
 }
@@ -1700,7 +1713,7 @@ bool PagedEngine::decode_step() {
     }
     strata::core::progress_beat();
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
-        [&] { return adapt_experts() && (!filling_since_ || fill_experts()); });
+        [&] { return adapt_experts() && (!filling_since_ || fill_experts()) && admit_claims(); });
     if (settings_.step_profile)
         say("step-profile rows=%d draft=%.3f verify=%.3f commit=%.3f pages=%.3f total=%.3f ms\n",
             step_rows_, draft_ms_, verify_ms_, commit_ms_, pages_ms_, get_ms_since(started));
@@ -2396,6 +2409,54 @@ bool PagedEngine::finish_fill() {
     return loaded >= 0;
 }
 
+bool PagedEngine::admit_claims() {
+    if (room_ == nullptr)
+        return true;
+    const Clock::time_point t0 = Clock::now();
+    const std::vector<int32_t>& residency = model_.get_residency();
+    std::string err;
+    for (const strata::core::ExpertKey key : room_->take_claims()) {
+        // (an expert lent to another card stays there; one in the pool came in after its claim; EXPERT_PLACE's
+        // pools take none)
+        if (residency[(size_t) (key.layer * facts_.n_expert + key.expert)] >= 0 || is_lent(key.layer, key.expert) ||
+            pinned_)
+            continue;
+        PagedCard& card = get_card_of(key.layer);
+        const int got = card.experts.replace({-1, -1}, key, err);
+        if (got < 0) {
+            print_error_or_exit("bringing an expert into the GPU's pool: " + err);
+            return false;
+        }
+        if (got == 0 && !card.experts.may_admit(key))
+            room_->refuse(key);
+        swapped_ += got;
+    }
+    if (!publish_residency(err)) {
+        print_error_or_exit(err);
+        return false;
+    }
+    update_room();
+    adapt_ms_ += get_ms_since(t0);
+    return true;
+}
+
+void PagedEngine::update_room() {
+    for (const PagedCard& card : cards_) {
+        const strata::core::PagePool& pool = card.experts.pool();
+        uint64_t room = 0, places = 0;
+        uint32_t counted = 0;   // (the expert size `places` counts: a card's layers mostly share one)
+        for (int64_t l = card.lb; l < std::min(card.le, facts_.n_layers); ++l) {
+            if (const uint32_t pages = card.experts.get_expert_pages(l); pages != counted) {
+                counted = pages;
+                places = pool.count_expert_places(pages, (uint64_t) std::max(card.refill_batch, 0));
+            }
+            room_->set_layer(l, (int) card.index, places > 0 ? counted : 0);
+            room = std::max(room, places * counted);
+        }
+        room_->set_pool_room((int) card.index, pinned_ ? 0 : room);
+    }
+}
+
 int PagedEngine::fill_round(uint64_t& wait_ms) {
     std::string err;
     wait_ms = 0;
@@ -2659,9 +2720,11 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
     if (const int64_t ceiling = model_.get_prompt_ceiling(); ceiling > 0)
         report.settings.insert(report.settings.end(),
                                {{"prefill_chunk", settings_.prompt_chunk}, {"prefill_chunk_capacity", ceiling}});
-    if (const int rank = model_.get_route_tail_skip(); rank >= 0)
+    if (strata::core::ExpertSkips skips; model_.get_expert_skips(skips))
         report.settings.insert(report.settings.end(),
-                               {{"route_tail_skip", rank}, {"route_tail_skip_max", model_.get_route_tail_skip_max()}});
+                               {{"expert_skip_hack", skips.skip}, {"expert_drop_pct_hack", skips.drop_pct},
+                                {"disk_skip_hack", skips.disk_skip},
+                                {"expert_skip_hack_max", model_.get_experts_per_token() - 1}});
     if (const int pct = model_.get_route_prior_pct(); pct >= 0)
         report.settings.emplace_back("route_prior_pct", pct);
     if (facts_.has_drafter)
@@ -2700,6 +2763,8 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     std::vector<std::optional<uint64_t>> gpu_bytes(cards_.size());   // per card: its pool and dense weights
     std::optional<uint64_t> ram_bytes;
     bool shared_ok = false;   // this change's GPU pools may grow into shared memory (one change only: no setting)
+    strata::core::ExpertSkips skips;
+    const bool has_skips = model_.get_expert_skips(skips);
     for (const auto& [name, text] : values) {
         if (name == "copy_back") {
             if (text != "auto" && text != "on" && text != "off")
@@ -2766,8 +2831,12 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
             s.step.lookahead = (int) v;
         else if (name == "batch_groups" && cards_.size() > 1)
             s.batch_groups = v;
-        else if (name == "route_tail_skip" && model_.get_route_tail_skip() >= 0)
-            s.route_tail_skip = v;
+        else if (name == "expert_skip_hack" && has_skips)
+            s.expert_skip_hack = v;
+        else if (name == "expert_drop_pct_hack" && has_skips)
+            s.expert_drop_pct_hack = v;
+        else if (name == "disk_skip_hack" && has_skips)
+            s.disk_skip_hack = v;
         else if (name == "route_prior_pct" && model_.get_route_prior_pct() >= 0)
             s.route_prior_pct = v;
         else if (name == "draft_confidence_pct")
@@ -2795,10 +2864,13 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
         return why;
     if (s.drafter && !facts_.has_drafter)
         return "this engine has no drafter: it needs " + facts_.drafter_start + " at its start";
-    // (a start-time rank past the model's highest skips nothing: other changes may keep it)
-    if (const int most = model_.get_route_tail_skip_max();
-        s.route_tail_skip > most && s.route_tail_skip != settings_.route_tail_skip)
-        return "route_tail_skip takes a rank from 1 to " + std::to_string(most) + ", or 0 for off";
+    // (a start-time count past the model's highest may stay: other changes keep it)
+    if (const int most = model_.get_experts_per_token() - 1;
+        (s.expert_skip_hack > most && s.expert_skip_hack != settings_.expert_skip_hack) ||
+        (s.disk_skip_hack > most && s.disk_skip_hack != settings_.disk_skip_hack))
+        return "expert_skip_hack and disk_skip_hack take 0 (off) to " + std::to_string(most) + " experts";
+    if (s.expert_drop_pct_hack > 100)
+        return "expert_drop_pct_hack takes 0 (off) to 100 percent";
     if (s.route_prior_pct > 10000)
         return "route_prior_pct takes 0 (off) to 10000";
     if (std::max(s.draft_confidence_pct, s.draft_cumulative_pct) > 100)
@@ -2860,7 +2932,9 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     settings_.vram_reserve_mib = s.vram_reserve_mib;
     settings_.copy_back = s.copy_back;
     settings_.popularity_decay = s.popularity_decay;
-    settings_.route_tail_skip = s.route_tail_skip;
+    settings_.expert_skip_hack = s.expert_skip_hack;
+    settings_.expert_drop_pct_hack = s.expert_drop_pct_hack;
+    settings_.disk_skip_hack = s.disk_skip_hack;
     settings_.route_prior_pct = s.route_prior_pct;
     settings_.draft_confidence_pct = s.draft_confidence_pct;
     settings_.draft_cumulative_pct = s.draft_cumulative_pct;
@@ -3263,6 +3337,8 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
             card.experts.set_ranking(ranking, (int64_t) ranking.size());
         }
     }
+    if (room_ != nullptr)
+        update_room();
     if (!fill_placed(err))
         return false;
     if (ram_placed_ || !ram_was_placed)
@@ -3403,8 +3479,33 @@ void PagedEngine::apply_settings() {
         draft_limits_.confidence = (float) settings_.draft_confidence_pct / 100.0f;
     if (settings_.draft_cumulative_pct >= 0)
         draft_limits_.cumulative = (float) settings_.draft_cumulative_pct / 100.0f;
-    if (settings_.route_tail_skip >= 0 && model_.get_route_tail_skip() >= 0)
-        model_.set_route_tail_skip((int) settings_.route_tail_skip);
+    if (strata::core::ExpertSkips skips; model_.get_expert_skips(skips)) {
+        const int k = model_.get_experts_per_token();
+        if (settings_.route_tail_skip >= 0)
+            skips.skip = settings_.route_tail_skip > 0 ? std::max(0, k - (int) settings_.route_tail_skip) : 0;
+        if (settings_.expert_skip_hack >= 0)
+            skips.skip = (int) settings_.expert_skip_hack;
+        if (settings_.expert_drop_pct_hack >= 0)
+            skips.drop_pct = (int) settings_.expert_drop_pct_hack;
+        if (settings_.disk_skip_hack >= 0)
+            skips.disk_skip = (int) settings_.disk_skip_hack;
+        model_.set_expert_skips(skips);
+        // the room only once a setting turned a skip on: strata-q38's own default (set_expert_skip_default) keeps its
+        // answers as they were
+        const bool rooming = (skips.skip > 0 && std::max(settings_.route_tail_skip, settings_.expert_skip_hack) >= 0) ||
+                             (skips.drop_pct > 0 && settings_.expert_drop_pct_hack >= 0) ||
+                             (skips.disk_skip > 0 && settings_.disk_skip_hack >= 0);
+        if (rooming != (room_ != nullptr)) {   // (between steps: no model thread claims now)
+            std::unique_ptr<strata::core::ExpertRoom> room =
+                rooming ? std::make_unique<strata::core::ExpertRoom>(facts_.n_layers, facts_.n_expert,
+                                                                     (int) cards_.size())
+                        : nullptr;
+            model_.set_expert_room(room.get());
+            room_ = std::move(room);
+            if (room_ != nullptr)
+                update_room();
+        }
+    }
     if (settings_.route_prior_pct >= 0 && model_.get_route_prior_pct() >= 0)
         model_.set_route_prior_pct((int) settings_.route_prior_pct);
     model_.set_draft_rule(*settings_.draft_rule);

@@ -446,14 +446,14 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
     if (li < 0 || li >= (int) L.size()) return;
     Layer& l = L[(size_t) li];
     // the picks kPicks apart, as the skip rules and the profile take them
-    int ids[kWin][kPicks];
+    int ids[kWin][kPicks], uids[kWin][kPicks];
     float wt[kWin][kPicks];
     for (int t = 0; t < T; ++t)
         for (int i = 0; i < l.k_exp; ++i) {
             ids[t][i] = r.ids[t * r.k + i];
+            uids[t][i] = r.uids[t * r.k + i];
             wt[t][i] = r.w[t * r.k + i];
         }
-    uint32_t* pr = prof.data() + (size_t) li * g.n_exp;
     std::vector<std::pair<int, int>> picks;   // (expert, t * kPicks + i), CPU-lane only
     if (trace_f != nullptr && !l.mtp) {   // DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
         static const bool with_ahead = strata::settings().is_on("DS4_TRACE_AHEAD", false);
@@ -474,24 +474,22 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
     //  on the CPU lane and not in RAM, of them on the CPU lane)
     const bool aon = dsk_rule && disk_skip_auto && sk_auto.on.load(std::memory_order_relaxed);
     const bool dsk = dsk_rule && (!disk_skip_auto || aon);
-    const bool rsk = ram_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
     bool tail[kWin * kPicks];
     mark_lane_skips(l, &ids[0][0], &wt[0][0], T, tail);
+    count_picks(l, &uids[0][0], T);
     int heavy = 0, cold = 0, heavy_cpu = 0;
     for (int t = 0; t < T; ++t) {
         float wsum = 0.0f;   // (DISK_SKIP_W: the token's route weights)
-        if (dsk || rsk)
+        if (dsk)
             for (int i = 0; i < l.k_exp; ++i)
                 if (ids[t][i] >= 0 && ids[t][i] < l.n_exp) wsum += wt[t][i];
         for (int i = 0; i < l.k_exp; ++i) {
             const int e = ids[t][i];
             if (e < 0 || e >= l.n_exp) continue;
-            ++pr[e];
-            count_usage(l, e);
             const bool light = dsk && wt[t][i] < disk_skip_w * wsum;
             if (aon && !light) ++heavy;
             if (r.gpu[t * r.k + i]) continue;
-            if ((light && !in_ram(l, e)) || (rsk && wt[t][i] < ram_skip_w * wsum) || tail[t * kPicks + i]) {
+            if ((light && !in_ram(l, e)) || tail[t * kPicks + i]) {
                 ++st.skipped;
                 continue;
             }

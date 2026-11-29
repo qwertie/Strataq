@@ -34,7 +34,7 @@ __device__ void ring(const LaneSlot& s, int T, int k, int layer, int tag, uint32
 }
 
 __global__ void lane_publish_kernel(LaneSlot s, const float* __restrict__ x, size_t ldx,
-                                    const int32_t* __restrict__ ids,
+                                    const int32_t* __restrict__ ids, const int32_t* __restrict__ uids,
                                     const float* __restrict__ w, const int32_t* __restrict__ res,
                                     const unsigned long long* __restrict__ host, int n_expert, int T, int k, int dim,
                                     int layer, int tag, uint32_t seq) {
@@ -46,6 +46,7 @@ __global__ void lane_publish_kernel(LaneSlot s, const float* __restrict__ x, siz
         const int on_gpu =
             res != nullptr && e >= 0 && e < n_expert && (res[e] >= 0 || (host != nullptr && host[e] != 0));
         s.ids[i] = e;
+        s.uids[i] = uids != nullptr ? uids[i] : e;
         s.w[i] = w[i];
         s.gpu[i] = on_gpu;
         if (!on_gpu) miss[i / k] = 1;
@@ -91,15 +92,15 @@ __global__ void lane_wait_add_kernel(LaneSlot s, uint32_t seq, float* out, size_
 }
 }  // namespace
 
-void lane_publish(const LaneSlot& slot, const float* x, size_t ldx, const int32_t* ids, const float* w,
-                  const int32_t* res, int n_expert, int T, int k, int dim, int layer, int tag, uint32_t seq,
-                  void* stream, const unsigned long long* host) {
+void lane_publish(const LaneSlot& slot, const float* x, size_t ldx, const int32_t* ids, const int32_t* uids,
+                  const float* w, const int32_t* res, int n_expert, int T, int k, int dim, int layer, int tag,
+                  uint32_t seq, void* stream, const unsigned long long* host) {
     if (T > 64) {
         std::fprintf(stderr, "lane_publish: at most 64 tokens a request\n");
         std::exit(1);
     }
-    lane_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(slot, x, ldx, ids, w, res, host, n_expert, T, k, dim,
-                                                                layer, tag, seq);
+    lane_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(slot, x, ldx, ids, uids, w, res, host, n_expert, T, k,
+                                                                dim, layer, tag, seq);
     check("lane_publish");
 }
 

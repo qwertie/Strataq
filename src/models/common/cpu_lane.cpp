@@ -40,8 +40,8 @@ LaneMailbox::~LaneMailbox() {
 bool LaneMailbox::init(int slots, int rows, int k, int dim, bool row_space, std::string& err) {
     slots_ = slots, dim_ = dim;
     const size_t e = (size_t) rows * (size_t) k;
-    // ids, w, gpu, x, has, sum, rows - after two cache lines for seq (+ head) and done_seq
-    const size_t sizes[] = {e * 4, e * 4, e * 4, (size_t) rows * dim * 4, (size_t) rows * 4, (size_t) rows * dim * 4,
+    // ids, uids, w, gpu, x, has, sum, rows - after two cache lines for seq (+ head) and done_seq
+    const size_t sizes[] = {e * 4, e * 4, e * 4, e * 4, (size_t) rows * dim * 4, (size_t) rows * 4, (size_t) rows * dim * 4,
                             row_space ? e * (size_t) dim * 4 : 0};
     size_t at = 2 * kLine;
     for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
@@ -83,12 +83,13 @@ LaneSlot LaneMailbox::view(uint8_t* base, uint32_t seq) const {
     s.head = (int32_t*) (p + 16);
     s.done_seq = (uint32_t*) (p + kLine);
     s.ids = (int32_t*) (p + off_[0]);
-    s.w = (float*) (p + off_[1]);
-    s.gpu = (int32_t*) (p + off_[2]);
-    s.x = (float*) (p + off_[3]);
-    s.has = (int32_t*) (p + off_[4]);
-    s.sum = (float*) (p + off_[5]);
-    s.rows = off_[6] < slot_bytes_ ? (float*) (p + off_[6]) : nullptr;
+    s.uids = (int32_t*) (p + off_[1]);
+    s.w = (float*) (p + off_[2]);
+    s.gpu = (int32_t*) (p + off_[3]);
+    s.x = (float*) (p + off_[4]);
+    s.has = (int32_t*) (p + off_[5]);
+    s.sum = (float*) (p + off_[6]);
+    s.rows = off_[7] < slot_bytes_ ? (float*) (p + off_[7]) : nullptr;
     return s;
 }
 
@@ -135,6 +136,7 @@ bool CpuExpertLane::try_serve(int b) {
     req.tag = s.head[3];
     req.dim = box.mail->dim();
     req.ids = s.ids;
+    req.uids = s.uids;
     req.w = s.w;
     req.gpu = s.gpu;
     req.x = s.x;

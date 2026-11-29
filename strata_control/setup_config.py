@@ -202,6 +202,7 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
     small_card_note = lib.small_card_note
     two_socket_note = lib.two_socket_note
     uma_expert_cache = lib.uma_expert_cache
+    unsloth_default_args = lib.unsloth_default_args
     unsloth_default_env = lib.unsloth_default_env
     unsloth_runtime_mib = lib.unsloth_runtime_mib
     unsloth_small_card_lines = lib.unsloth_small_card_lines
@@ -428,8 +429,10 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
            "lib_dirs": lib_dirs, "port": port}
     if cuda_tk == 12:                                  # the experimental CUDA 12 engine (engine-cuda12/)
         cfg["cuda"] = 12
-    if (uenv := unsloth_default_env(family, model, hip, in_budget, str(gpu.get("arch") or ""))):
+    if (uenv := unsloth_default_env(family, model)):
         cfg["env"] = uenv
+    if Path(cfg["exe"]).stem == Path(lib.Q38EXE).stem:
+        args += unsloth_default_args(family, hip, in_budget, str(gpu.get("arch") or ""))
     if hip:
         cfg["backend"] = "hip"
         # the dense prompt GEMMs through hipBLASLt with kernels measured on this GPU generation (tools/hip; +40-60%

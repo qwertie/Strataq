@@ -3534,25 +3534,24 @@ def installed_size(family: str, names: list, have: list) -> str | None:
     return None
 
 
-def unsloth_default_env(family: str, model: str, hip: bool, in_budget: bool, arch: str = "") -> dict:
+def unsloth_default_env(family: str, model: str) -> dict:
     """0.1.44 (owner, review-quants.md section 5): the run-config "env" setup writes for Unsloth's files.
     STRATA_MMQ_KQ=1 (the K-quant MMQ prompt kernels) for UD-Q5_K_XL and UD-Q6_K_XL, where its prompt-path KL is equal
     or better than the FP16 path's; UD-Q4_K_XL keeps it opt-in here (the Linux gfx12 engine takes it by itself since 0.2.10.1).
     STRATA_HC_Q8 on CUDA for the UD-* files is the ENGINE's default now (it sees the Q8_0 hyper-connection projections in the GGUF); setup
-    writes nothing for it.
-    STRATA_ROUTE_TAIL_SKIP=0 where every expert is in RAM (the skip costs KL there); the RAM-budget mode keeps it.
-    0.2.10.1 (owner 11-03, "3 Yes"): NOT on Linux gfx12 (``arch`` "gfx1200"/"gfx1201", the R9700 and RX 9000): there the engine's own default
-    (rank 7, STRATA_ROUTE_TAIL_SKIP=0 still turns it off) stays, which decodes UD-Q4_K_XL 6-16% faster at an unchanged 61-task suite
-    (phaseA-tests/round0212/RESULTS-TAILSKIP.md).  Windows and every other card keep the 0."""
-    env = {}
-    if family != "unsloth":
-        return env
-    if model in ("UD-Q5_K_XL", "UD-Q6_K_XL"):
-        env["STRATA_MMQ_KQ"] = "1"
+    writes nothing for it.  The expert skip's default: unsloth_default_args."""
+    return {"STRATA_MMQ_KQ": "1"} if family == "unsloth" and model in ("UD-Q5_K_XL", "UD-Q6_K_XL") else {}
+
+
+def unsloth_default_args(family: str, hip: bool, in_budget: bool, arch: str = "") -> list:
+    """Gets the engine options setup adds for Unsloth's files on strata-q38 (the older engine `strata` has no expert
+    skip): --expert-skip-hack 0 where every expert is in RAM (the engine's default skip costs KL there); the RAM-budget
+    mode keeps the default.  0.2.10.1 (owner 11-03, "3 Yes"): NOT on Linux gfx12 (``arch`` "gfx1200"/"gfx1201", the
+    R9700 and RX 9000): there the engine's own default (--expert-skip-hack 3, the picks after the first 7) stays, which
+    decodes UD-Q4_K_XL 6-16% faster at an unchanged 61-task suite (phaseA-tests/round0212/RESULTS-TAILSKIP.md).
+    Windows and every other card keep the 0."""
     gfx12_linux = hip and not WIN and str(arch or "").lower().startswith(("gfx1200", "gfx1201"))
-    if not in_budget and not gfx12_linux:
-        env["STRATA_ROUTE_TAIL_SKIP"] = "0"
-    return env
+    return ["--expert-skip-hack", "0"] if family == "unsloth" and not in_budget and not gfx12_linux else []
 
 
 def menu_families(hip: bool) -> list:
@@ -6060,10 +6059,12 @@ SETUP_KEYS = frozenset({"exe", "args", "cwd", "tokenizer", "model_name", "log", 
                         "gpu", "gpus_asked", "gpus_by", "layer_split", "host", "api_key", "draft_vocab", "vision", "args_written"})
 SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRATA_RESIDENT_PIN", "STRATA_NO_ARENA_THP", "STRATA_MMQ_KQ", "STRATA_HC_Q8",
                        "STRATA_ROUTE_TAIL_SKIP"}) | frozenset(GFX1103_SWITCHES) | frozenset(GFX1150_SWITCHES)   # the "env" entries setup writes (the gfx1103 switches are setup's too: a re-run refreshes them, they do not linger)
-# 0.1.44 added these three, written for Unsloth's files only (unsloth_default_env).  In any other model's config they are the
-# user's own (STRATA_ROUTE_TAIL_SKIP=0 to turn the tail skip off, STRATA_MMQ_KQ=1 ...): a setup run again keeps them there
-# (0.1.44 dropped them with the rest of SETUP_ENV).
-SETUP_ENV_UNSLOTH = frozenset({"STRATA_MMQ_KQ", "STRATA_HC_Q8", "STRATA_ROUTE_TAIL_SKIP"})
+# 0.1.44 added these two, written for Unsloth's files only (unsloth_default_env).  In any other model's config they are
+# the user's own (STRATA_MMQ_KQ=1 ...): a setup run again keeps them there (0.1.44 dropped them with the rest of
+# SETUP_ENV).
+# STRATA_ROUTE_TAIL_SKIP is in SETUP_ENV, not here, because no engine reads it any more (strata-q38 takes
+# --expert-skip-hack): a setup run again takes it out of every config, the user's own too.
+SETUP_ENV_UNSLOTH = frozenset({"STRATA_MMQ_KQ", "STRATA_HC_Q8"})
 SETUP_VISION = frozenset({"exe", "cpu_exe", "mmproj", "model", "gpu", "max_tokens", "threads"})
 
 

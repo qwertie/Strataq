@@ -81,16 +81,26 @@ class Apply(unittest.TestCase):
             runconfig.check_live({"batch_groups": -1}, True)
 
     def test_expert_and_draft_tunings_are_live_and_saved_as_their_flags(self):
-        values = runconfig.check_live({"route_tail_skip": 0, "draft_confidence_pct": 40, "draft_cumulative_pct": 15,
-                                       "expert_half_life": 50, "copy_back": "off", "route_prior_pct": 348}, True)
+        values = runconfig.check_live({"draft_confidence_pct": 40, "draft_cumulative_pct": 15, "expert_half_life": 50,
+                                       "copy_back": "off", "route_prior_pct": 348}, True)
         new, changed = runconfig.apply_live({"args": ["--copy-back", "auto"]}, values)
-        self.assertEqual(new["args"], ["--copy-back", "off", "--route-tail-skip", "0", "--draft-confidence-pct", "40",
+        self.assertEqual(new["args"], ["--copy-back", "off", "--draft-confidence-pct", "40",
                                        "--draft-cumulative-pct", "15", "--expert-half-life", "50",
                                        "--route-prior-pct", "348"])
-        self.assertEqual(len(changed), 6)
-        for bad in ({"route_tail_skip": 10}, {"draft_confidence_pct": 101}, {"copy_back": True},
+        self.assertEqual(len(changed), 5)
+        for bad in ({"route_tail_skip": 0}, {"draft_confidence_pct": 101}, {"copy_back": True},
                     {"copy_back": "sometimes"}, {"expert_half_life": -1}, {"expert_half_life": 2147483648},
                     {"route_prior_pct": 10001}):
+            with self.assertRaises(ValueError):
+                runconfig.check_live(bad, True)
+
+    def test_expert_skip_hacks_are_live_and_saved_as_their_flags(self):
+        values = runconfig.check_live({"expert_skip_hack": 3, "expert_drop_pct_hack": 5, "disk_skip_hack": 2}, True)
+        new, changed = runconfig.apply_live({"args": ["--route-tail-skip", "7"]}, values)
+        self.assertEqual(new["args"], ["--route-tail-skip", "7", "--expert-skip-hack", "3",
+                                       "--expert-drop-pct-hack", "5", "--disk-skip-hack", "2"])
+        self.assertEqual(len(changed), 3)
+        for bad in ({"expert_drop_pct_hack": 101}, {"expert_skip_hack": -1}, {"disk_skip_hack": -1}):
             with self.assertRaises(ValueError):
                 runconfig.check_live(bad, True)
 

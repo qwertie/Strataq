@@ -125,9 +125,13 @@ struct PagedSettings {
     /// 0: --adapt-decay's (a factor per 4 steps) to the power 0.25.  --expert-half-life (live: expert_half_life)
     /// sets it as the decode steps that halve a count (get_popularity_decay).
     double popularity_decay = 0;
-    /// --route-tail-skip (live: route_tail_skip): the routing rank from which an expert missing from the GPUs is
-    /// skipped when every token of a window ranks it that low (PagedModel::set_route_tail_skip); 0: never;
-    /// -1: the model's default. A rank past the model's PagedModel::get_route_tail_skip_max skips nothing.
+    /// The expert skips (PagedModel::set_expert_skips, strata::core::ExpertSkips; change the answers; 0: off; -1:
+    /// the model's default): --expert-skip-hack (live: expert_skip_hack), how many of each token's lowest-ranked picks
+    /// may be left out; --expert-drop-pct-hack (live: expert_drop_pct_hack), the share of a token's route weight,
+    /// in percent, under which a pick may be; --disk-skip-hack (live: disk_skip_hack), as expert_skip_hack for the
+    /// picks that would be read from the SSD.
+    int64_t expert_skip_hack = -1, expert_drop_pct_hack = -1, disk_skip_hack = -1;
+    /// --route-tail-skip R, the older form of --expert-skip-hack: each token's top R picks are kept (0: off).
     int64_t route_tail_skip = -1;
     /// --route-prior-pct (live: route_prior_pct): how much more likely, in percent, picking a token's experts treats
     /// those already on the GPU as being (PagedModel::set_route_prior_pct; changes the answers); 0: none; -1: the

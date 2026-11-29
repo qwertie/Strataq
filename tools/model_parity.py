@@ -34,7 +34,7 @@ tests/model_parity/), with the same setup there: top-1 agreement, the KL diverge
 A snapshot also gives the prompt and the answer, so that the runs compare the same tokens.  `--save` keeps the result
 as the pack's newest snapshot.  `compare` prints the same summary for two saved results and exits 1 on a FAIL.
 
-Route prior and tail skip are set to 0 during the run (they make routing depend on placement) and put back after.
+Route prior and expert skips are set to 0 during the run (they make routing depend on placement) and put back after.
 """
 from __future__ import annotations
 
@@ -214,10 +214,11 @@ def check(e: measure_rows.Engine, exe: str, tokenizer: str, snapshot: dict | Non
 
 
 def switch_routing_off(e: measure_rows.Engine) -> dict:
-    """Sets the route prior and the tail skip to 0 where the engine has them and they are not; gets their old values,
+    """Sets the route prior and the expert skips to 0 where the engine has them and they are not; gets their old values,
     for a CHANGE_SETTINGS that puts them back."""
     settings = read_settings(e.ask_memory())
-    routing = {k: settings[k] for k in ("route_prior_pct", "route_tail_skip") if settings.get(k, "0") != "0"}
+    routing = {k: settings[k] for k in ("route_prior_pct", "expert_skip_hack", "expert_drop_pct_hack", "disk_skip_hack")
+               if settings.get(k, "0") != "0"}
     if routing:
         e.ask("CHANGE_SETTINGS " + " ".join(f"{k}=0" for k in routing), "END_MEMORY")
     return routing

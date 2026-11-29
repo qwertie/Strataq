@@ -476,6 +476,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         attn_ = b.take<float>(T * NH * HD); attn32_ = b.take<float>(T * NH * HD);
         attn_scratch_ = b.take<float>((uint64_t) attn_scratch_floats_);   // the full layer runs one row at a time
         logits_ = b.take<float>(T * (uint64_t) g.n_expert); w_ = b.take<float>(T * K); ids_ = b.take<int32_t>(T * K);
+        uids_ = b.take<int32_t>(T * K);
         shared_ = b.take<float>(T * N); parts_ = b.take<float>(T * K * N); y_ = b.take<float>(T * N);
         sample_ = b.take<float>(T * N);
         {
@@ -1303,7 +1304,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
             bf16_gemv_fp32_mmvf(mixed_ + t * N, bf16("mlp.gate.weight"), logits_ + t * g.n_expert, (int) N, (int) g.n_expert, cs);
             if (pool_ != nullptr)
                 route_prior_top10(logits_ + t * g.n_expert, pool_->res, (const float*) (m_pool_ + 4), ids_ + t * K,
-                                  w_ + t * K, 1, cs);
+                                  w_ + t * K, 1, cs, uids_ + t * K);
             else if (native_router_enabled() && g.n_expert == 512 && K == 10) native_router_top10(logits_ + t * g.n_expert, ids_ + t * K, w_ + t * K, cs);
             else router_top10(logits_ + t * g.n_expert, 1, (int) g.n_expert, (int) K, ids_ + t * K, w_ + t * K, cs);
         }
@@ -1315,7 +1316,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         }
         g_mp.stamp(9, cs);
         const PoolGroupArgs pooled{pool_ != nullptr ? pool_->res : nullptr, m_pool_,
-                                   m_pool_ != nullptr ? m_pool_ + kPoolRoutedAt : nullptr, w_, parts_, N};
+                                   m_pool_ != nullptr ? m_pool_ + kPoolRoutedAt : nullptr, w_, parts_, N, uids_};
         moe_group_resident(ids_, (int) (T * K), (int) K, pool_ != nullptr ? pool_->base : experts_,
                            pool_ != nullptr ? pool_->page_bytes : (int64_t) strata::kernels::cpu::BLOB, grp_ptr_,
                            grp_start_, grp_counts_, hit_dst_, hit_slot_, cs, pool_ != nullptr ? &pooled : nullptr);
@@ -1756,7 +1757,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         put_cell(max_t_ + j - 1, coupled_draft_cell(p, a, j));
     for (int j = 0; j < max_steps; ++j) ((volatile int32_t*) h_out_)[j] = -1;
     if (pool_ != nullptr) {   // PoolGroupArgs::chain, then the route prior's bonus
-        h_pool_[0] = tail_skip_rank();
+        h_pool_[0] = strata::core::get_expert_skips().skip;
         h_pool_[1] = 0;
         h_pool_[2] = INT32_MAX;
         h_pool_[3] = max_t_;

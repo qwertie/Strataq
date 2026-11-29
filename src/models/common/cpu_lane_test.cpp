@@ -88,7 +88,7 @@ int main() {
         check(cudaMemcpy(d_out, one.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
         const LaneSlot slot = box.device(seq);
         const bool with_host = request >= kRequests;
-        lane_publish(slot, d_x, kDim, d_ids, d_w, d_res, kExperts, kT, kK, kDim, 5, 0, seq, st,
+        lane_publish(slot, d_x, kDim, d_ids, nullptr, d_w, d_res, kExperts, kT, kK, kDim, 5, 0, seq, st,
                      with_host ? d_host : nullptr);
         lane_wait_add(slot, seq, d_out, kDim, kT, kDim, st);
         check(cudaStreamSynchronize(st), "sync");

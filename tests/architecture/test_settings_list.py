@@ -43,7 +43,7 @@ OTHER_TEST_NAME = re.compile(r"(^|/)(tests?|node_modules|__pycache__)/|(^|/)(tes
                              r"[^/]*\.(test|spec)\.m?js)$")
 VARIABLE = re.compile(r"(?:STRATA|DS4)_[A-Z0-9_]+(?![A-Z0-9_])")
 # Engine options that share a name with a setting that means something else; each waits for a rename the owner approves
-PENDING_RENAME = {"lookahead", "route-tail-skip"}
+PENDING_RENAME = {"lookahead"}
 
 
 def test_code_reads_only_listed_settings():
@@ -82,7 +82,9 @@ def test_engine_code_names_settings_by_name():
 
 
 def test_no_setting_is_an_engine_option():
-    clash = sorted(set(find_listed()) & find_options() - PENDING_RENAME)
+    # (take_setting_args leaves a Retired setting's name to the engine's own option of that name)
+    live = {name for name, (_, _, status) in find_listed().items() if status != "Retired"}
+    clash = sorted(live & find_options() - PENDING_RENAME)
     assert not clash, "these settings have the name of an engine's own option; read the setting instead: " + \
         ", ".join(clash)
 

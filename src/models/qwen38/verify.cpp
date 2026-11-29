@@ -509,6 +509,10 @@ bool native_of(const WeightRef* w, const std::string& name, std::string& err) {
 
 float get_route_prior() { return get_route_prior_setting().load(std::memory_order_relaxed); }
 
+bool Verifier::are_picks_biased() const {
+    return get_route_prior() > 0.0f && hits_.d_res != nullptr && g_->n_expert == 512 && ss_->k == 10;
+}
+
 void set_route_prior(float lambda) {
     get_route_prior_setting().store(std::max(lambda, 0.0f), std::memory_order_relaxed);
 }
@@ -1117,6 +1121,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         attn_scratch_ = b.take<float>(T * (uint64_t) attn_scratch_floats_);
         tail_snap_ = b.take<float>(nQ * TS);
         logits_ = b.take<float>(T * (uint64_t) g.n_expert); w_ = b.take<float>(T * K); ids_ = b.take<int32_t>(T * K);
+        uids_ = b.take<int32_t>(T * K);
         shared_ = b.take<float>(T * N); parts_ = b.take<float>(T * K * N); hit_out_ = b.take<float>(T * K * N);
         hit_slot_ = b.take<int32_t>(T * K); hit_dst_ = b.take<int32_t>(T * K); hit_count_ = b.take<int32_t>(4);
         plan_ = b.take<int32_t>(2 * ((uint64_t) plan_i32_ + 16));
@@ -2260,9 +2265,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // experts; the weights stay the router's (route_prior.cu).  get_route_prior(): off unless asked for
         // (measured on an RTX 3060 12 GB at 2.0: story +37.6%, code +35.2%; on an RTX PRO 5000 72 GB -1.9% / -0.5%, on 2x RTX A4000
         // -4.2% / +11.0%, so it only helps a card that streams most experts).
-        const float route_prior = get_route_prior();
-        if (route_prior > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr)
-            route_prior_top10(logits_ + tb * NE, hits_.d_res + l * g.n_expert, route_prior, ids_ + tb * K, w_ + tb * K, n, cs);
+        const bool biased = are_picks_biased();
+        if (biased)
+            route_prior_top10(logits_ + tb * NE, hits_.d_res + l * g.n_expert, get_route_prior(), ids_ + tb * K,
+                              w_ + tb * K, n, cs, uids_ + tb * K);
         if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
             // STRATA_ROUTE_RESIDENT: after the router, before the plan/doorbell read ids_/w_ (opt-in, changes the output)
             try {
@@ -2271,7 +2277,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                       rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
             } catch (const std::exception& e) { err = "verify route-resident: " + std::string(e.what()); return false; }
         }
-        strata::kernels::count_routing(ids_ + tb * K, n, (int) K, (int) K, (int) l, cs);
+        strata::kernels::count_routing((biased ? uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
         if (rs_on_ && G == 1 && n <= 16 && T <= 16)
             strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
         if (ar_on()) {
@@ -2291,9 +2297,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 else
                     cudaMemsetAsync(pl, 0, 8 * sizeof(int32_t), cs);   // (no VRAM tier: an empty plan)
             }
-            // the lane's request: the rows' routing and the inputs of those with an expert the GPU does not hold; under
-            // the host's plan the helper GPUs (#578) and set_always_publish take every row's input
-            strata::models::lane_publish(lane_box_.device(ring), xm, (size_t) N, ids_ + tb * K, w_ + tb * K,
+            // the lane's request: the rows' routing (with the router's own picks for the use counts) and the inputs
+            // of those with an expert the GPU does not hold; under the host's plan the helper GPUs (#578) and
+            // set_always_publish take every row's input
+            strata::models::lane_publish(lane_box_.device(ring), xm, (size_t) N, ids_ + tb * K,
+                                         biased ? uids_ + tb * K : nullptr, w_ + tb * K,
                                          gpu_plan_ || !(remote_opt_ || always_publish_) ? layer_res : nullptr,
                                          (int) g.n_expert, n, (int) K, (int) N, (int) l, grp | tb << 8, ring, cs,
                                          gpu_plan_ ? layer_host : nullptr);

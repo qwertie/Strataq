@@ -1179,11 +1179,13 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
         const unsigned sq = wp.seq[l.il];
         const bool lead = mi == 0;
         const strata::models::LaneSlot slot = lead ? lane_box.device(sq) : strata::models::LaneSlot{};
+        const float prior = get_route_prior(l);
+        const int* own = lead && prior > 0.0f ? route_unbiased(d, l, T, l.mtp ? 0u : wp.vl, s) : d.ridx;
         route_publish(d.glog, l.gate_bias, l.n_exp, l.k_exp, l.k_model, T, g.route_scale, l.vram_tab, d.x, D,
-                      d.ridx, d.rw, d.plan_ptr, slot, sq, l.il, s, l.gate_bias_vl, l.mtp ? 0u : wp.vl,
-                      get_route_prior(l));
+                      d.ridx, d.rw, d.plan_ptr, slot, sq, l.il, s, l.gate_bias_vl, l.mtp ? 0u : wp.vl, prior,
+                      prior > 0.0f ? own : nullptr);
         if (mi == 0 && !l.mtp)
-            strata::kernels::count_routing(d.ridx, T, l.k_exp, kPicks, l.il, s);
+            strata::kernels::count_routing(own, T, l.k_exp, kPicks, l.il, s);
         if (!mv(d, {job(l.s1, d.x, d.sg, T, D, FF), job(l.s3, d.x, d.su, T, D, FF)}, err)) return false;
         swiglu(d.sg, d.su, T * FF, g.lim, d.sh, s);
         if (!mv(d, {job(l.s2, d.sh, d.sh_out, T, FF, D)}, err)) return false;
@@ -1278,11 +1280,15 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
     VlBits vb = {};
     vb.w[0] = l.mtp ? 0u : wp.vl;
+    const float prior = get_route_prior(l);
     route(d.glog, l.gate_bias, l.n_exp, l.k_exp, l.k_model, T, g.route_scale, d.ridx, d.rw, s, l.gate_bias_vl,
-          vb.w[0] != 0 ? &vb : nullptr, l.vram_tab, get_route_prior(l));
+          vb.w[0] != 0 ? &vb : nullptr, l.vram_tab, prior);
+    const int* own = prior > 0.0f ? route_unbiased(d, l, T, vb.w[0], s) : d.ridx;
     if (mi == 0 && !l.mtp)
-        strata::kernels::count_routing(d.ridx, T, l.k_exp, kPicks, l.il, s);
+        strata::kernels::count_routing(own, T, l.k_exp, kPicks, l.il, s);
     CK(cudaMemcpyAsync(h_idx, d.ridx, (size_t) T * kPicks * 4, cudaMemcpyDeviceToHost, s));
+    if (prior > 0.0f)
+        CK(cudaMemcpyAsync(h_uidx, own, (size_t) T * kPicks * 4, cudaMemcpyDeviceToHost, s));
     CK(cudaMemcpyAsync(h_w, d.rw, (size_t) T * kPicks * 4, cudaMemcpyDeviceToHost, s));
     CK(cudaMemcpyAsync(h_x, d.x, (size_t) T * D * 4, cudaMemcpyDeviceToHost, s));
     strata::core::count_gpu_traffic(d.id, 0, (uint64_t) T * D * 4);
@@ -1306,7 +1312,6 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     // CPU lane's entries
     Combine cm;
     Gather ga;
-    uint32_t* pr = prof.data() + (size_t) l.il * g.n_exp;
     int vex[kWin * kPicks], vrow0[kWin * kPicks], vn[kWin * kPicks];
     int nvex = 0, nrows = 0;
     std::vector<Ent> ents;
@@ -1329,8 +1334,6 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
                 err = "the router's weight is not finite (layer " + std::to_string(l.il) + ", token " + std::to_string(t) + ", pick " + std::to_string(i) + "): the gate's input went NaN or infinite";
                 return false;
             }
-            ++pr[e];
-            count_usage(l, e);
             if (tail[t * kPicks + i]) {
                 ++st.skipped;
                 continue;
@@ -1338,6 +1341,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             per[(size_t) e].push_back({t, i});
         }
     }
+    count_picks(l, prior > 0.0f ? h_uidx : h_idx, T);
     int nslots = 0;
     for (int e = 0; e < l.n_exp; ++e) {
         const auto& pe = per[(size_t) e];

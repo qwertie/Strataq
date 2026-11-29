@@ -25,6 +25,7 @@ struct LaneSlot {
     uint32_t* seq = nullptr;       ///< the request's number; 0 while the slot holds none
     int32_t* head = nullptr;       ///< [0] tokens, [1] experts a token (k), [2] the layer, [3] a tag of the engine's
     int32_t* ids = nullptr;        ///< entry i's expert (outside [0, experts): no expert)
+    int32_t* uids = nullptr;       ///< entry i's expert as the router itself chose it, before a route prior
     float* w = nullptr;            ///< entry i's routing weight
     int32_t* gpu = nullptr;        ///< 1 where the GPU computes entry i itself
     float* x = nullptr;            ///< token t's expert input, `dim` floats at t * dim
@@ -67,7 +68,7 @@ private:
     int slots_ = 0, dim_ = 0;
     size_t slot_bytes_ = 0;
     std::atomic<bool> released_{false};   ///< release() was called since the last reset()
-    size_t off_[7] = {};   ///< offsets of the arrays in a slot after the cache lines of its two numbers
+    size_t off_[8] = {};   ///< offsets of the arrays in a slot after the cache lines of its two numbers
 };
 
 /// One request as the engine sees it when it computes the CPU's share.
@@ -76,6 +77,7 @@ struct LaneRequest {
     uint32_t seq = 0;
     int layer = 0, tag = 0, tokens = 0, k = 0, dim = 0;
     const int32_t* ids = nullptr;
+    const int32_t* uids = nullptr; ///< the router's own choice per entry (LaneSlot::uids), which the use counts take
     const float* w = nullptr;
     const int32_t* gpu = nullptr;  ///< the GPU's decision per entry (1: it computes the entry itself)
     const float* x = nullptr;

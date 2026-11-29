@@ -79,7 +79,7 @@ const char* get_primary_option(const char* option);
 /// A setting read into a variable at namespace scope (a few kernel switches, such as iq-gather and verify-coherent) is
 /// read when the program loads, before this runs, and sees only the environment. Reading each of them later would put
 /// a check in hot kernel code; taking the command line inside `settings()` would read engine options as settings while
-/// some still share a setting's name (lookahead, route-tail-skip).
+/// some still share a setting's name (lookahead).
 bool take_setting_args(int& argc, char** argv, const std::string& program);
 /// Does what the overload above does with `aliases` instead of the list's own; for tests.
 bool take_setting_args(int& argc, char** argv, const std::string& program, std::span<const SettingAlias> aliases);

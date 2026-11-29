@@ -533,6 +533,8 @@ private:
     bool batch_commit_async_ = false; ///< Requires caller-owned state fences; legacy batch callers stay synchronous.
     std::vector<const int32_t*> slot_image_tables_; ///< Coordinates used by each slot's pooled indexer keys.
     RemoteExpertOpt* remote_opt_ = nullptr;
+    /// Gets whether the route prior biases a window's picks, so the router's own go to uids_ for the use counts.
+    bool are_picks_biased() const;
     bool capture(int T, std::string& err);
     // batch windows (see init_slots)
     std::vector<SessionState*> slots_;
@@ -876,6 +878,7 @@ private:
     int32_t* topk_scratch_ = nullptr;   // qsa_block_topk_long's multi-CTA exchange (STRATA_SELECT_LONG=1 only)
     float *logits_ = nullptr, *w_ = nullptr, *shared_ = nullptr, *parts_ = nullptr, *hit_out_ = nullptr;
     int32_t *ids_ = nullptr, *hit_slot_ = nullptr, *hit_dst_ = nullptr, *hit_count_ = nullptr;
+    int32_t* uids_ = nullptr;   ///< (are_picks_biased) the router's own picks, before the route prior
     int32_t* plan_ = nullptr;                                     // device copy of the plan block
     uint8_t* staging_ = nullptr;                                  // VRAM slots for the PCIe share of the misses
     static constexpr int64_t kStagingBlobs = 16;

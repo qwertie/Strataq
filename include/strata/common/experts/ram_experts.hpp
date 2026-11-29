@@ -106,6 +106,7 @@ public:
     const uint8_t* device_alias(int64_t layer, int64_t expert) const override;
     bool pcie_layer(int64_t) const override { return is_page_locked(); }
     bool transient(int64_t layer, int64_t expert) const override { return !holds(layer, expert); }
+    bool is_read_from_ssd(int64_t layer, int64_t expert) const override { return !holds(layer, expert); }
     bool copy_blob(int64_t layer, int64_t expert, uint8_t* dst) override;
     bool copy_blobs(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, size_t n) override;
     void prefetch(int64_t layer, const int64_t* experts, int64_t n) override;

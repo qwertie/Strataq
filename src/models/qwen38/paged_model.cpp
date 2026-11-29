@@ -265,9 +265,13 @@ public:
         refine_pcie_shares();
         return true;
     }
-    int get_route_tail_skip() const override { return strata::core::tail_skip_rank(); }
-    void set_route_tail_skip(int rank) override { strata::core::set_tail_skip_rank(rank); }
-    int get_route_tail_skip_max() const override { return 9; }
+    bool get_expert_skips(strata::core::ExpertSkips& skips) const override {
+        skips = strata::core::get_expert_skips();
+        return true;
+    }
+    void set_expert_skips(const strata::core::ExpertSkips& skips) override { strata::core::set_expert_skips(skips); }
+    void set_expert_room(strata::core::ExpertRoom* room) override { m_.drive.d.room = room; }
+    int get_experts_per_token() const override { return (int) m_.g.n_expert_used; }
     // (the percent as STRATA_ROUTE_PRIOR's logit bonus: ln(1 + pct/100), the router's probability times 1 + pct/100)
     int get_route_prior_pct() const override {
         return (int) std::lround(std::expm1(strata::core::get_route_prior()) * 100);
@@ -536,7 +540,8 @@ int run_paged_engine(int argc, char** argv) {
     // With --expert-cache auto the pools take as many experts as their pages fit (get_pool_max_experts), a number not
     // known here; the old engine's auto slot count, sized from CUDA0's free VRAM, stands in for it, so the "nearly
     // every expert is cached" exception can miss pools that hold more.
-    set_tail_skip_default(m, std::max(o.expert_cache, 0), kProgram.c_str());
+    if (settings.expert_skip_hack < 0 && settings.route_tail_skip < 0)
+        set_expert_skip_default(m, std::max(o.expert_cache, 0), kProgram.c_str());
     m.set_prompt_pinned_share();
     m.arm_prompt_cpu_share();
     ConversationDrafter drafter;

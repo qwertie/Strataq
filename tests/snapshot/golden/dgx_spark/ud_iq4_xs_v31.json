@@ -70,9 +70,6 @@
     "log": "<REPO>/strata-unsloth-ud-iq4_xs-v31.log",
     "lib_dirs": [],
     "port": 8080,
-    "env": {
-     "STRATA_ROUTE_TAIL_SKIP": "0"
-    },
     "vision": {
      "exe": "<ROOT>/engine/strata-vision",
      "mmproj": "<ROOT>/data/models/mmproj-Qwen3.8-Flash-Next-BF16.gguf",
@@ -117,9 +114,7 @@
      "--vram-reserve-mib",
      "700"
     ],
-    "env_set": {
-     "STRATA_ROUTE_TAIL_SKIP": "0"
-    },
+    "env_set": {},
     "notes": [
      "[strata] Drafting: MTP (the DFlash2 drafter isn't downloaded yet)"
     ]

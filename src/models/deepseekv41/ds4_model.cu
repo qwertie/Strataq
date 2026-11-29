@@ -483,8 +483,13 @@ bool Model::finish_group(int group, const std::function<void(int)>& select, std:
     return p_->finish_group(group, select, err);
 }
 void Model::set_draft_rule(strata::kernels::DraftRule rule) { p_->draft_rule = rule; }
-int Model::get_route_tail_skip() const { return p_->route_tail_skip.load(std::memory_order_relaxed); }
-void Model::set_route_tail_skip(int rank) { p_->route_tail_skip.store(std::max(rank, 0), std::memory_order_relaxed); }
+strata::core::ExpertSkips Model::get_expert_skips() const { return p_->get_expert_skips(); }
+void Model::set_expert_skips(const strata::core::ExpertSkips& s) {
+    p_->skip_hack.store(std::max(s.skip, 0), std::memory_order_relaxed);
+    p_->drop_pct_hack.store(std::max(s.drop_pct, 0), std::memory_order_relaxed);
+    p_->disk_skip_hack.store(std::max(s.disk_skip, 0), std::memory_order_relaxed);
+}
+void Model::set_expert_room(strata::core::ExpertRoom* room) { p_->room.store(room, std::memory_order_release); }
 int Model::get_route_prior_pct() const { return p_->route_prior_pct.load(std::memory_order_relaxed); }
 void Model::set_route_prior_pct(int pct) { p_->route_prior_pct.store(std::max(pct, 0), std::memory_order_relaxed); }
 int Model::sample_row(int row, float t, float tp, int tk, float mp, uint64_t seed, uint64_t counter) {

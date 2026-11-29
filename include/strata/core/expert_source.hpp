@@ -24,6 +24,8 @@
 #include "strata/core/expert_cache.hpp"
 #include "strata/base/gpu/pinned.hpp"
 #include "strata/common/experts/exchange_storage.hpp"
+#include "strata/common/experts/expert_room.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/experts/hit_hook.hpp"
 #include "strata/common/experts/ram_tier.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
@@ -114,6 +116,9 @@ public:
     /// stays valid for the layer it was asked in and the next one or two; a consumer that keeps a blob longer (the
     /// prompt path's stager queues a whole chunk) copies it with `copy_blob` instead.
     virtual bool transient(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return false; }
+    /// Gets whether computing (layer, expert) now would read it from the SSD (--disk-skip-hack); false for a source
+    /// that cannot tell.
+    virtual bool is_read_from_ssd(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return false; }
     /// #1353: of the bytes `transient` experts would be copied from, the share whose pages are in RAM right now (a
     /// GGUF read in place whose page cache is warm), measured on a sample of up to `samples` experts; -1 when this
     /// source cannot tell (not a file source, or no residency query on this OS).  The prompt path's stager uses it to
@@ -500,10 +505,9 @@ struct ExpertDispatch {
     /// #588: routed (token, expert) entries the GPU computed from outside its cache in verify windows: read over PCIe
     /// (--pcie-frac, kind 1) or on another GPU (kind 2).  In neither cache_hits nor cache_refused.
     int64_t offload_entries = 0;
-    /// STRATA_ROUTE_TAIL_SKIP=R: entries skipped (a missed expert every token of the window routes only at rank >= R)
-    /// and the distinct experts behind them (neither copied nor computed)
-    int64_t tail_skipped = 0;
-    int64_t tail_experts = 0;
+    /// The GPU pool's free room, which keeps an expert the expert skips would leave out (PagedModel::set_expert_room;
+    /// null: none)
+    ExpertRoom* room = nullptr;
     double ms_plan = 0, ms_actq = 0, ms_jobs = 0, ms_run = 0;   ///< verify-window dispatch sections
     /// 149-cold STRATA_COLD_OVERLAP: 0 off (the CPU starts once every blob of the layer is read), 1 the blobs that
     /// must be read are read in the background while the pool computes the ready experts, each landed one computed
@@ -574,18 +578,22 @@ struct ExpertDispatch {
 void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd,
                           int64_t k, float* out);
 
-/// Plan v0.3 P6: the pool for a verify window of `n_tok` tokens.  `x_f` is (n_tok, n_embd), `ids` (n_tok, k) and
-/// `out` (n_tok * k, n_embd).  Each distinct missed expert is computed once for all the tokens routed to it.  `gpu`
-/// (n_tok * k; null: this host plans, with `host_res` and the GPU plan sink) is the GPU's own decision of the entries it
-/// computes.  `rows[i]` is set to 1 where out's row i holds an entry for the GPU to add (the CPU's, a peer's or a
-/// helper's), else 0.
-/// STRATA_ROUTE_TAIL_SKIP rank (0: off).  Unset in the environment: 0 until the serve start-up sets the default.
-int tail_skip_rank();
-void set_tail_skip_rank(int r);
+/// Gets the expert skips of Qwen3.8's verify windows (all 0 until strata-q38's start-up default,
+/// set_expert_skip_default, or a setting changes them).
+ExpertSkips get_expert_skips();
+/// Changes get_expert_skips's settings for the windows after this.
+void set_expert_skips(const ExpertSkips& s);
 
-void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const int32_t* gpu,
-                                int64_t n_tok, int64_t k, float* out, uint8_t* rows,
-                                strata::kernels::cpu::NativeArithmetic arithmetic = strata::kernels::cpu::NativeArithmetic::Default);
+/// Plan v0.3 P6: the pool for a verify window of `n_tok` tokens.  `x_f` is (n_tok, n_embd), `ids` and `weights` (the
+/// route weights; null: unknown) (n_tok, k), and `out` (n_tok * k, n_embd).  Each distinct missed expert is computed
+/// once for all the tokens routed to it.  `routed` (laid out as ids; null: ids) are the router's own picks, before a
+/// route prior: the counts of use (`usage`) take them.  `gpu` (n_tok * k; null: this host plans, with `host_res` and
+/// the GPU plan sink) is the GPU's own decision of the entries it computes.  `rows[i]` is set to 1 where out's row i
+/// holds an entry for the GPU to add (the CPU's, a peer's or a helper's), else 0.
+void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const float* weights,
+                                const int32_t* routed, const int32_t* gpu, int64_t n_tok, int64_t k, float* out,
+                                uint8_t* rows, strata::kernels::cpu::NativeArithmetic arithmetic =
+                                    strata::kernels::cpu::NativeArithmetic::Default);
 
 /// **THE HITS, LAUNCHED AFTER THE MISSES ARE STAGED AND BEFORE `post[l]`.**  Same shape as `PoolFn` and for the
 /// same reason: `session_loop` owns the ORDER and this owns the work, so the loop needs to know nothing about

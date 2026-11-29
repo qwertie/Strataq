@@ -235,12 +235,11 @@
     "32768",
     "--vision",
     "--vram-reserve-mib",
-    "700"
+    "700",
+    "--expert-skip-hack",
+    "0"
    ],
    "cwd": "<T>",
-   "env": {
-    "STRATA_ROUTE_TAIL_SKIP": "0"
-   },
    "exe": "<T>/engine/<Q38EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1334,12 +1333,11 @@
     "int8",
     "--kv-resident",
     "32768",
-    "--vision"
+    "--vision",
+    "--expert-skip-hack",
+    "0"
    ],
    "cwd": "<T>",
-   "env": {
-    "STRATA_ROUTE_TAIL_SKIP": "0"
-   },
    "exe": "<T>/engine/<Q38EXE>",
    "gpu": 0,
    "gpus_asked": true,

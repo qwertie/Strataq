@@ -1675,7 +1675,7 @@ __global__ void __launch_bounds__(512) route_publish_kernel(const float* __restr
                                                             const float* __restrict__ x, int dim, int* idx, float* w,
                                                             unsigned long long* plan_ptr, strata::models::LaneSlot req,
                                                             const float* __restrict__ bias_vl, unsigned vl,
-                                                            float prior) {
+                                                            float prior, const int* __restrict__ uidx) {
     __shared__ float sc[1024], bs[1024];
     __shared__ float bv[32];
     __shared__ int bi[32];
@@ -1727,6 +1727,7 @@ __global__ void __launch_bounds__(512) route_publish_kernel(const float* __restr
             cpu |= vram[pick[r]] == 0ull;
             if (req.seq != nullptr) {
                 req.ids[t * k + r] = pick[r];
+                req.uids[t * k + r] = uidx != nullptr ? uidx[(size_t) t * kPicks + r] : pick[r];
                 req.w[t * k + r] = wv;
                 req.gpu[t * k + r] = vram[pick[r]] != 0ull;
             }
@@ -2004,9 +2005,9 @@ attnsplit::AttnSplitScratch split_scratch(cudaStream_t s, int heads) {
 void route_publish(const float* logits, const float* bias, int n, int k, int k_model, int T, float route_scale,
                    const unsigned long long* vram, const float* x, int dim, int* idx, float* w,
                    unsigned long long* plan_ptr, const strata::models::LaneSlot& slot, unsigned seq, int layer,
-                   cudaStream_t s, const float* bias_vl, unsigned vl, float prior) {
+                   cudaStream_t s, const float* bias_vl, unsigned vl, float prior, const int* uidx) {
     strata_ds4_launch(route_publish_kernel, T, 512, 0, s, logits, bias, n, k, k_model, route_scale, vram, x, dim, idx, w,
-                      plan_ptr, slot, vl != 0 ? bias_vl : nullptr, vl, prior);
+                      plan_ptr, slot, vl != 0 ? bias_vl : nullptr, vl, prior, uidx);
     if (slot.seq != nullptr) strata::models::lane_ring(slot, T, k, layer, 0, seq, s);
 }
 bool router_nonfinite_take(cudaStream_t s) {
