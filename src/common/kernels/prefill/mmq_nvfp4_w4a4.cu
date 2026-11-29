@@ -6,6 +6,7 @@
 // FP4 activation quantizer see BLACKWELL_MMA_AVAILABLE together - they must agree on the activations' layout.
 // Their non-static symbols are renamed so they cannot fold with strata_mmq's plain-arch copies.
 #include "common.cuh"
+#include "strata/base/gpu/runtime_calls.hpp"
 
 #define mul_mat_q_switch_J strata_w4a4_mul_mat_q_switch_J
 #define mul_mat_q_case strata_w4a4_mul_mat_q_case
@@ -37,7 +38,7 @@ bool w4a4_available() {
     int h = 0;
     if (cudaMalloc(&d, sizeof(int)) != cudaSuccess) { (void) cudaGetLastError(); return false; }
     w4a4_probe_kernel<<<1, 1>>>(d);
-    const bool ran = cudaGetLastError() == cudaSuccess && cudaMemcpy(&h, d, sizeof(int), cudaMemcpyDeviceToHost) == cudaSuccess;
+    const bool ran = cudaGetLastError() == cudaSuccess && gpu::copy(&h, d, sizeof(int), cudaMemcpyDeviceToHost) == cudaSuccess;
     (void) cudaGetLastError();
     cudaFree(d);
     return ran && h == 1;

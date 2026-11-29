@@ -1,3 +1,4 @@
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "conversation_checked.hpp"
@@ -32,7 +33,7 @@ bool fail(std::string& error, const char* message) {
 }
 
 bool sync(std::string& error) {
-    const auto status = cudaDeviceSynchronize();
+    const auto status = gpu::synchronize_device();
     if (status == cudaSuccess) return true;
     error = std::string("conversation snapshot synchronize: ") + cudaGetErrorString(status);
     return false;
@@ -53,7 +54,7 @@ bool copy_running_state(const StateLayout& layout, const StateBuffers& from, con
                         std::string& error, bool queued = false) {
     cudaStream_t s = nullptr;
     if (conversation_detail::private_stream(s) != cudaSuccess || !copy_state(layout, from, to, 0, s) ||
-        (!queued && cudaStreamSynchronize(s) != cudaSuccess))
+        (!queued && gpu::synchronize_stream(s) != cudaSuccess))
         return fail(error, "running-state copy failed");
     core::progress_beat();
     return true;
@@ -403,12 +404,12 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
         if (a.stage != nullptr && (a.cap < c.gdn.size() || a.dev != dev)) {
             const int cur = dev;
             (void) cudaSetDevice(a.dev); (void) cudaFree(a.stage); (void) cudaFreeHost(a.host);
-            (void) cudaStreamDestroy(a.stream); (void) cudaSetDevice(cur);
+            (void) gpu::destroy_stream(a.stream); (void) cudaSetDevice(cur);
             a.stage = a.host = nullptr; a.stream = nullptr; a.cap = 0;
         }
         if (a.stage == nullptr) {
             if (cudaMalloc(&a.stage, c.gdn.size()) == cudaSuccess && cudaMallocHost(&a.host, c.gdn.size()) == cudaSuccess &&
-                cudaStreamCreateWithFlags(&a.stream, cudaStreamNonBlocking) == cudaSuccess) { a.cap = c.gdn.size(); a.dev = dev; }
+                gpu::create_stream_with_flags(&a.stream, cudaStreamNonBlocking) == cudaSuccess) { a.cap = c.gdn.size(); a.dev = dev; }
             else { if (a.stage) (void) cudaFree(a.stage); if (a.host) (void) cudaFreeHost(a.host); a.stage = a.host = nullptr; }
         }
         (void) cudaGetLastError();
@@ -439,16 +440,16 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
                 conversation_detail::background_thread_placement();
                 (void) cudaSetDevice(dev);
                 cudaEvent_t done = nullptr;
-                cudaError_t e = cudaEventCreateWithFlags(&done, cudaEventDisableTiming | cudaEventBlockingSync);
+                cudaError_t e = gpu::create_event_with_flags(&done, cudaEventDisableTiming | cudaEventBlockingSync);
                 constexpr size_t PIECE = (size_t) 4 << 20;
                 for (size_t o = 0; e == cudaSuccess && o < n; o += PIECE) {
                     const size_t k = std::min(PIECE, n - o);
-                    e = cudaMemcpyAsync((uint8_t*) host + o, stage + o, k, cudaMemcpyDeviceToHost, st);
-                    if (e == cudaSuccess) e = cudaEventRecord(done, st);
-                    if (e == cudaSuccess) e = cudaEventSynchronize(done);
+                    e = gpu::copy_async((uint8_t*) host + o, stage + o, k, cudaMemcpyDeviceToHost, st);
+                    if (e == cudaSuccess) e = gpu::record_event(done, st);
+                    if (e == cudaSuccess) e = gpu::synchronize_event(done);
                     if (e == cudaSuccess) std::memcpy(dst + o, (const uint8_t*) host + o, k);
                 }
-                if (done) (void) cudaEventDestroy(done);
+                if (done) (void) gpu::destroy_event(done);
                 return e;
             });
             staged = true;

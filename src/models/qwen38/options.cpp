@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/options.cpp - the Qwen3.8 engines' command line: the help text, the option parser and the
 // per-device defaults applied before any engine code reads its switches (options.hpp).
@@ -921,14 +922,15 @@ void prime_gpu_queues() {
     std::vector<cudaStream_t> ss;
     for (const char* c = spec; *c != 0; ++c) {
         cudaStream_t s = nullptr;
-        const bool ok = (*c == 'h' && have_prio) ? hipStreamCreateWithPriority(&s, hipStreamNonBlocking, hi) == hipSuccess
-                                                 : cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) == cudaSuccess;
+        const bool ok = (*c == 'h' && have_prio)
+                            ? gpu::create_stream_with_priority(&s, hipStreamNonBlocking, hi) == hipSuccess
+                            : gpu::create_stream_with_flags(&s, cudaStreamNonBlocking) == cudaSuccess;
         if (!ok) continue;
-        cudaMemsetAsync(buf, 0, 256, s);
-        cudaStreamSynchronize(s);
+        gpu::set_bytes_async(buf, 0, 256, s);
+        gpu::synchronize_stream(s);
         ss.push_back(s);
     }
-    for (cudaStream_t s : ss) cudaStreamDestroy(s);
+    for (cudaStream_t s : ss) gpu::destroy_stream(s);
     strata::core::release_device(buf);
     (void) cudaGetLastError();
     std::fprintf(stderr, "strata generate: opened %zu GPU queues in a fixed order (STRATA_HIP_QUEUE_PRIME=0 turns it off)\n", ss.size());

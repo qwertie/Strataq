@@ -14,6 +14,7 @@
 //
 // The opt-in native BF16 path replaces only ple_value with the pinned CUDA single-token BF16/F32 MMVF.
 // A separate opt-in native postops path follows the pinned CUDA arithmetic after both projections.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/models/qwen38/kernels/ple.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
@@ -307,7 +308,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     // ---- key = grouped_norm(ple_key @ emb). The optional native projection
     // follows pinned CUDA Q8_1 MMVQ; the default retains its canonical Q8_0 path.
     if (w.pre_key != nullptr) {
-        cudaMemcpyAsync(d_key, w.pre_key, (size_t) hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st);
+        gpu::copy_async(d_key, w.pre_key, (size_t) hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st);
     } else if (w.key_bf16 != nullptr) {
         bf16_gemv_fp32_mmvf(emb, w.key_bf16, d_key, n_embd, hc_dim, stream);
     } else if (native_key) {
@@ -325,7 +326,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
 
     // The value projection's independent option leaves the nonlinear PLE operations unchanged.
     if (w.pre_value != nullptr) {
-        cudaMemcpyAsync(d_value, w.pre_value, (size_t) n_embd * sizeof(float), cudaMemcpyDeviceToDevice, st);
+        gpu::copy_async(d_value, w.pre_value, (size_t) n_embd * sizeof(float), cudaMemcpyDeviceToDevice, st);
     } else if (native_bf16) {
         bf16_gemv_fp32_mmvf(emb, w.value_bf16, d_value, n_embd, n_embd, stream);
     } else {
@@ -355,16 +356,16 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     // ---- the intermediates the oracle comparison needs.  `key` is the NORMALISED key, because the source's
     //      `cb(key, ...)` capture is after `gnorm`; `value` is the projection before the gate.  Each stage the
     //      oracle records is reproduced here so a mismatch can be attributed instead of guessed at.
-    if (out.key) ck(cudaMemcpyAsync(out.key, normalized_key, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "key");
+    if (out.key) ck(gpu::copy_async(out.key, normalized_key, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "key");
     if (out.value)
-        ck(cudaMemcpyAsync(out.value, d_value, n_embd * sizeof(float), cudaMemcpyDeviceToDevice, st), "value");
-    if (out.gate) ck(cudaMemcpyAsync(out.gate, d_gate, hc * sizeof(float), cudaMemcpyDeviceToDevice, st), "gate");
+        ck(gpu::copy_async(out.value, d_value, n_embd * sizeof(float), cudaMemcpyDeviceToDevice, st), "value");
+    if (out.gate) ck(gpu::copy_async(out.gate, d_gate, hc * sizeof(float), cudaMemcpyDeviceToDevice, st), "gate");
     if (out.gated)
-        ck(cudaMemcpyAsync(out.gated, d_gated, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "gated");
+        ck(gpu::copy_async(out.gated, d_gated, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "gated");
     if (out.normalized)
-        ck(cudaMemcpyAsync(out.normalized, d_norm, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "norm");
+        ck(gpu::copy_async(out.normalized, d_norm, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "norm");
     if (out.conv)
-        ck(cudaMemcpyAsync(out.conv, d_conv, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "conv");
+        ck(gpu::copy_async(out.conv, d_conv, hc_dim * sizeof(float), cudaMemcpyDeviceToDevice, st), "conv");
 
     ck(cudaGetLastError(), "launch");
     // **NO `cudaStreamSynchronize` HERE.**  It was there to make the function self-contained for the parity

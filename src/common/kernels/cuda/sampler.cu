@@ -20,6 +20,7 @@
 //   - `sampler_kernel` (`STRATA_OLD_SAMPLER=1`), the kernel of engine 0.1.20, kept as the reference.
 // The two new ones share `sampled_tail_warp` (top_p / min_p / temperature / draw on one warp).
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/sampler.hpp"
 #include "strata/common/kernels/sampler_penalties.cuh"
@@ -1243,7 +1244,7 @@ void sample_tokens(const float* logits, int n_tokens, int n_vocab, const int* hi
         std::fprintf(stderr, "sample_tokens launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 namespace {
@@ -1321,7 +1322,7 @@ static bool sample_tokens_spec_impl(const float* logits, int n_tokens, int n_voc
         std::exit(1);
     }
     if (stream == nullptr) {
-        const cudaError_t sync = cudaDeviceSynchronize();
+        const cudaError_t sync = gpu::synchronize_device();
         if constexpr (Augmented) { if (sync != cudaSuccess) return false; }
     }
     return true;

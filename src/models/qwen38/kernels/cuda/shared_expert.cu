@@ -18,6 +18,7 @@
 // The legacy canonical projections use their explicit Q8_0/Q8_K activation images. The optional native
 // BF16 path affects only the scalar gate: it reads the original F32 input and uses pinned CUDA MMVF plus
 // an FP32 sigmoid. Native projection overrides independently select CUDA Q8_1 MMVQ and FP32 SwiGLU.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/shared_expert.hpp"
 #include "strata/common/kernels/fuse_decode.hpp"
@@ -478,7 +479,7 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const uint16_t* 
     }
 
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
+        const cudaError_t e = gpu::synchronize_device();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "shared_expert: %s\n", cudaGetErrorString(e));
             std::exit(1);
@@ -499,7 +500,7 @@ void moe_combine(const float* parts, const float* weights, const float* shared, 
     moe_combine_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(parts, weights, shared, y, (int) n_embd,
                                                                    (int) k, shared != nullptr);
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
+        const cudaError_t e = gpu::synchronize_device();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "moe_combine: %s\n", cudaGetErrorString(e));
             std::exit(1);

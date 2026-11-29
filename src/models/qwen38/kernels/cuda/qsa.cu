@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 // src/models/qwen38/kernels/cuda/qsa.cu - P2.S2: the QSA cache, indexer and attention (see
 // include/strata/models/qwen38/kernels/qsa.hpp).
 //
@@ -81,7 +82,7 @@ void check_launch(const char* what) {
 /// faulted becomes visible only at the NEXT call's `cudaGetLastError()`, which then names the wrong kernel -
 /// exactly the mis-attribution that made round 198's first `kv_append` failure look like a later one.
 void check_sync(const char* what) {
-    const cudaError_t e = cudaDeviceSynchronize();
+    const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "qsa: %s (synchronise): %s\n", what, cudaGetErrorString(e));
         std::exit(1);
@@ -554,7 +555,7 @@ int32_t* step_scratch() {
 
 void step_upload_raw(const int32_t* h_step) {
     int32_t* d = step_scratch();
-    if (cudaMemcpy(d, h_step, qsa_step_bytes(), cudaMemcpyHostToDevice) != cudaSuccess) {
+    if (gpu::copy(d, h_step, qsa_step_bytes(), cudaMemcpyHostToDevice) != cudaSuccess) {
         std::fprintf(stderr, "qsa: step upload: cudaMemcpy failed\n");
         std::exit(1);
     }

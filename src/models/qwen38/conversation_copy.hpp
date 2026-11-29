@@ -1,5 +1,6 @@
 #pragma once
 
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/state/conversation_cache.hpp"
 #include "strata/common/state/progress.hpp"
@@ -95,7 +96,7 @@ inline cudaError_t private_stream(cudaStream_t& s) {
             streams[(size_t) dev] = p.streams[(size_t) dev].back();
             p.streams[(size_t) dev].pop_back();
         } else {
-            e = cudaStreamCreateWithFlags(&streams[(size_t) dev], cudaStreamNonBlocking);
+            e = gpu::create_stream_with_flags(&streams[(size_t) dev], cudaStreamNonBlocking);
             if (e != cudaSuccess) { streams[(size_t) dev] = nullptr; return e; }
             ++p.streams_created;
         }
@@ -146,9 +147,9 @@ inline cudaError_t copy_nonblocking(void* dst, const void* src, size_t bytes, bo
     cudaStream_t s = nullptr;
     cudaError_t e = private_stream(s);
     if (e != cudaSuccess) return e;
-    e = cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDefault, s);
+    e = gpu::copy_async(dst, src, bytes, cudaMemcpyDefault, s);
     if (e != cudaSuccess || queued) return e;
-    e = cudaStreamSynchronize(s);
+    e = gpu::synchronize_stream(s);
     core::progress_beat();   // #2049: a parked conversation is many of these; each one that lands is progress
     return e;
 }
@@ -260,14 +261,14 @@ inline cudaError_t order_after_queued() {
             events[(size_t) dev] = p.events[(size_t) dev].back();
             p.events[(size_t) dev].pop_back();
         } else {
-            e = cudaEventCreateWithFlags(&events[(size_t) dev], cudaEventDisableTiming);
+            e = gpu::create_event_with_flags(&events[(size_t) dev], cudaEventDisableTiming);
             if (e != cudaSuccess) { events[(size_t) dev] = nullptr; return e; }
             ++p.events_created;
         }
     }
-    e = cudaEventRecord(events[(size_t) dev], s);
+    e = gpu::record_event(events[(size_t) dev], s);
     if (e != cudaSuccess) return e;
-    return cudaStreamWaitEvent(nullptr, events[(size_t) dev], 0);
+    return gpu::queue_wait_for_event(nullptr, events[(size_t) dev], 0);
 }
 
 } // namespace strata::core::conversation_detail

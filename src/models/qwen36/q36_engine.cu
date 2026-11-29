@@ -1,3 +1,4 @@
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/serve/request_output.hpp"
 // src/models/qwen36/q36_engine.cu - strata-q36: the engine path for Qwen3.6-35B-A3B (GGUF architecture qwen35moe),
 // NEW-MODELS-PLAN.md T1.  A driver of its own beside Flash-Next's (generate/verify/prefill stay untouched, so the
@@ -969,7 +970,7 @@ float* upload_f32(const strata::TensorInfo& t, const uint8_t* src) {
     }
     float* d = nullptr;
     CK(cudaMalloc(&d, h.size() * 4));
-    CK(cudaMemcpy(d, h.data(), h.size() * 4, cudaMemcpyHostToDevice));
+    CK(strata::gpu::copy(d, h.data(), h.size() * 4, cudaMemcpyHostToDevice));
     return d;
 }
 
@@ -1022,7 +1023,7 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
         const uint64_t nb = strata::tensor_payload_bytes(*t);
         uint8_t* d = nullptr;
         CK(cudaMalloc(&d, nb));
-        CK(cudaMemcpy(d, gm.shard(s).tensor_data(*t), nb, cudaMemcpyHostToDevice));
+        CK(strata::gpu::copy(d, gm.shard(s).tensor_data(*t), nb, cudaMemcpyHostToDevice));
         bytes += nb;
         w.d = d;
         // STRATA_Q8_PACKED (on by default here): the lossless qs / d plane copy the Q8_0 decode kernels read instead,
@@ -1032,7 +1033,7 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
             K::native_q8_0_pack_host(gm.shard(s).tensor_data(*t), packed.data(), w.n_in, w.n_out);
             uint8_t* pd = nullptr;
             CK(cudaMalloc(&pd, nb));
-            CK(cudaMemcpy(pd, packed.data(), nb, cudaMemcpyHostToDevice));
+            CK(strata::gpu::copy(pd, packed.data(), nb, cudaMemcpyHostToDevice));
             K::native_q8_0_packed_register(d, pd, w.n_in, w.n_out);
             m.packed.emplace_back(d, pd, (size_t) nb);
             bytes += nb;
@@ -1075,9 +1076,9 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
         y.sh_down = mat(L(l, "ffn_down_shexp.weight"));
         y.sh_gate_inp = f32(L(l, "ffn_gate_inp_shexp.weight"));
         CK(cudaMalloc(&y.router_ext, (size_t) (g.n_expert + 1) * g.n_embd * 4));
-        CK(cudaMemcpy(y.router_ext, y.router, (size_t) g.n_expert * g.n_embd * 4, cudaMemcpyDeviceToDevice));
-        CK(cudaMemcpy(y.router_ext + (size_t) g.n_expert * g.n_embd, y.sh_gate_inp, (size_t) g.n_embd * 4,
-                      cudaMemcpyDeviceToDevice));
+        CK(strata::gpu::copy(y.router_ext, y.router, (size_t) g.n_expert * g.n_embd * 4, cudaMemcpyDeviceToDevice));
+        CK(strata::gpu::copy(y.router_ext + (size_t) g.n_expert * g.n_embd, y.sh_gate_inp, (size_t) g.n_embd * 4,
+                             cudaMemcpyDeviceToDevice));
         bytes += (size_t) (g.n_expert + 1) * g.n_embd * 4;
         // the routed experts: [gate | up | down] per expert, the native expert layout
         size_t sg = 0, su = 0, sd = 0;
@@ -1121,7 +1122,7 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
         const uint64_t nb = strata::tensor_payload_bytes(*t);
         uint8_t* d = nullptr;
         CK(cudaMalloc(&d, nb));
-        CK(cudaMemcpy(d, gm.shard(s).tensor_data(*t), nb, cudaMemcpyHostToDevice));
+        CK(strata::gpu::copy(d, gm.shard(s).tensor_data(*t), nb, cudaMemcpyHostToDevice));
         m.embd = d;
         bytes += nb;
     }
@@ -1145,13 +1146,13 @@ void expert_blob(const Layer& L, int64_t e, uint8_t* dst) {
 float* dalloc(size_t n) {
     float* p = nullptr;
     CK(cudaMalloc(&p, n * 4));
-    CK(cudaMemset(p, 0, n * 4));
+    CK(strata::gpu::set_bytes(p, 0, n * 4));
     return p;
 }
 template <class T> T* dalloc_t(size_t n) {
     T* p = nullptr;
     CK(cudaMalloc(&p, n * sizeof(T)));
-    CK(cudaMemset(p, 0, n * sizeof(T)));
+    CK(strata::gpu::set_bytes(p, 0, n * sizeof(T)));
     return p;
 }
 
@@ -1304,7 +1305,7 @@ struct Engine {
         if (!m->hybrid) return;
         count_rows(n);
         if (pos % kRebalanceEvery == 0) {
-            CK(cudaStreamSynchronize(st));
+            CK(strata::gpu::synchronize_stream(st));
             rebalance(8);
         }
     }
@@ -1363,8 +1364,8 @@ struct Engine {
         sess[(size_t) cur].rdelta = d;
         if (!d_delta) return;
         hpin[60] = d;
-        CK(cudaMemcpyAsync(d_delta, hpin + 60, 4, cudaMemcpyHostToDevice, st));
-        CK(cudaStreamSynchronize(st));   // (the pinned word is reused)
+        CK(strata::gpu::copy_async(d_delta, hpin + 60, 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::synchronize_stream(st));   // (the pinned word is reused)
     }
 
     void init(const Model& model, int ctx_, int tmax_, int n_sessions = 1, bool vision_ = false) {
@@ -1376,7 +1377,7 @@ struct Engine {
         const auto& g = m->g;
         const size_t T = (size_t) tmax, N = (size_t) g.n_embd, Kp = (size_t) m->top_k, FF = (size_t) g.n_ff;
         const size_t C = (size_t) g.ssm_conv_channels;
-        CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
+        CK(strata::gpu::create_stream_with_flags(&st, cudaStreamNonBlocking));
         x = dalloc(T * N); h = dalloc(T * N); y = dalloc(T * N); hmain = dalloc(T * N);
         qkv = dalloc(T * C); hc = dalloc(T * C); z = dalloc(T * g.ssm_value_dim);
         alpha = dalloc(T * g.ssm_v_heads); beta = dalloc(T * g.ssm_v_heads); gdn_y = dalloc(T * g.ssm_value_dim);
@@ -1417,7 +1418,7 @@ struct Engine {
             rmax = dalloc_t<int32_t>(1);
             ident = dalloc_t<int32_t>((size_t) ne);
             rinv = dalloc_t<int32_t>((size_t) ne);
-            CK(cudaDeviceSynchronize());   // ident's cudaMemset (legacy stream) before the iota on the non-blocking stream
+            CK(strata::gpu::synchronize_device());   // ident's cudaMemset (legacy stream) before the iota on the non-blocking stream
             MMQ::iota(ident, ne, st);
             CK(cudaMalloc(&mq_x, MMQ::q8_bytes(ne, g.n_embd)));
             CK(cudaMalloc(&mq_hq, MMQ::q8_bytes(ne, g.n_ff)));
@@ -1510,8 +1511,8 @@ struct Engine {
                                                                           {&d_kc_tab, &hk}, {&d_vc_tab, &hv}};
             for (const auto& tb : tabs) {
                 CK(cudaMalloc((void**) tb.first, tb.second->size() * sizeof(float*)));
-                CK(cudaMemcpy((void*) *tb.first, tb.second->data(), tb.second->size() * sizeof(float*),
-                              cudaMemcpyHostToDevice));
+                CK(strata::gpu::copy((void*) *tb.first, tb.second->data(), tb.second->size() * sizeof(float*),
+                                     cudaMemcpyHostToDevice));
             }
             d_rcell = dalloc_t<int32_t>(kVerify);
             d_rslot = dalloc_t<int32_t>(kVerify);
@@ -1529,7 +1530,7 @@ struct Engine {
         d_delta = dalloc_t<int32_t>(1);
         cur = 0;
         load_cur();
-        CK(cudaDeviceSynchronize());   // every legacy-stream cudaMemset of the buffers above is done
+        CK(strata::gpu::synchronize_device());   // every legacy-stream cudaMemset of the buffers above is done
         size_t fr = 0, tot = 0;
         CK(cudaMemGetInfo(&fr, &tot));
         std::fprintf(stderr, "strata-q36: context %d cells, prompt chunk %d%s, %.2f GiB of VRAM free\n", ctx, tmax,
@@ -1539,7 +1540,7 @@ struct Engine {
     /// The recurrent state and the cache to a fresh sequence.
     void reset() {
         exit_unless(strata::core::clear_fixed_state(layout, sess[(size_t) cur].state, st), "clearing a session");
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         pos = 0;
         sess[(size_t) cur].pos = 0;
         set_delta(0);
@@ -1602,10 +1603,10 @@ struct Engine {
     long long v_calls = 0, v_bad = 0;
     std::map<std::string, long long> v_by;   // mismatches per check
     void verify_cmp(const char* what, const float* a, const float* b, size_t n, const std::string& tag = "") {
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         std::vector<float> ha(n), hb(n);
-        CK(cudaMemcpy(ha.data(), a, n * 4, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(hb.data(), b, n * 4, cudaMemcpyDeviceToHost));
+        CK(strata::gpu::copy(ha.data(), a, n * 4, cudaMemcpyDeviceToHost));
+        CK(strata::gpu::copy(hb.data(), b, n * 4, cudaMemcpyDeviceToHost));
         ++v_calls;
         if (std::memcmp(ha.data(), hb.data(), n * 4) != 0) {
             ++v_bad;
@@ -1661,9 +1662,9 @@ struct Engine {
         if (v_bad != before && strata::settings().is_on("q36-vdebug", false) && v_by[what] <= 2) {
             std::vector<uint8_t> a(qb * (size_t) T), b(qb * (size_t) T);
             std::vector<float> hv((size_t) N * T);
-            CK(cudaMemcpy(a.data(), xq, a.size(), cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(b.data(), vq, b.size(), cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(hv.data(), hsrc, hv.size() * 4, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(a.data(), xq, a.size(), cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(b.data(), vq, b.size(), cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(hv.data(), hsrc, hv.size() * 4, cudaMemcpyDeviceToHost));
             for (size_t o = 0; o < a.size(); o += 36)
                 if (std::memcmp(&a[o], &b[o], 36) != 0) {
                     const size_t blk = o / 36;
@@ -1704,7 +1705,7 @@ struct Engine {
                     CK(cudaMalloc((void**) &vx_, (size_t) 8 * 2048 * 4));
                     CK(cudaMalloc((void**) &vh_, (size_t) 8 * 2048 * 4));
                 }
-                CK(cudaMemcpyAsync(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
+                CK(strata::gpu::copy_async(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
                 k_add_rms<<<T, kThreads, 0, st>>>(vx_, y, L.post_norm, vh_, N, m->eps);
             }
             q36k::k_add_rms_q<<<T, 256, 0, st>>>(x, y, L.post_norm, h, (q36k::QB*) xq, N, m->eps);
@@ -1784,24 +1785,24 @@ struct Engine {
         int32_t* o_dst = o_ng + 2;
         int32_t* o_tok = o_dst + 64;
         group_old(L, slot_of, T, o_ptr, o_start, o_ng, o_dst, o_tok);
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         int nn = 0, no = 0;
-        CK(cudaMemcpy(&nn, n_groups, 4, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(&no, o_ng, 4, cudaMemcpyDeviceToHost));
+        CK(strata::gpu::copy(&nn, n_groups, 4, cudaMemcpyDeviceToHost));
+        CK(strata::gpu::copy(&no, o_ng, 4, cudaMemcpyDeviceToHost));
         ++v_calls;
         bool bad = nn != no;
         if (!bad) {
             std::vector<unsigned long long> a((size_t) nn + 1), b((size_t) nn + 1);
             std::vector<int32_t> sa((size_t) nn + 1), sb((size_t) nn + 1), da(64), db(64), ta(64), tb(64);
-            CK(cudaMemcpy(a.data(), grp_ptr, (size_t) nn * 8, cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(b.data(), o_ptr, (size_t) nn * 8, cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(sa.data(), grp_start, ((size_t) nn + 1) * 4, cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(sb.data(), o_start, ((size_t) nn + 1) * 4, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(a.data(), grp_ptr, (size_t) nn * 8, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(b.data(), o_ptr, (size_t) nn * 8, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(sa.data(), grp_start, ((size_t) nn + 1) * 4, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(sb.data(), o_start, ((size_t) nn + 1) * 4, cudaMemcpyDeviceToHost));
             const int tot = sa[(size_t) nn];
-            CK(cudaMemcpy(da.data(), ent_dst, (size_t) tot * 4, cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(db.data(), o_dst, (size_t) tot * 4, cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(ta.data(), ent_tok, (size_t) tot * 4, cudaMemcpyDeviceToHost));
-            CK(cudaMemcpy(tb.data(), o_tok, (size_t) tot * 4, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(da.data(), ent_dst, (size_t) tot * 4, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(db.data(), o_dst, (size_t) tot * 4, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(ta.data(), ent_tok, (size_t) tot * 4, cudaMemcpyDeviceToHost));
+            CK(strata::gpu::copy(tb.data(), o_tok, (size_t) tot * 4, cudaMemcpyDeviceToHost));
             bad = std::memcmp(a.data(), b.data(), (size_t) nn * 8) != 0 ||
                   std::memcmp(sa.data(), sb.data(), ((size_t) nn + 1) * 4) != 0 ||
                   std::memcmp(da.data(), db.data(), (size_t) tot * 4) != 0 ||
@@ -1868,7 +1869,7 @@ struct Engine {
                 CK(cudaMalloc((void**) &vx_, (size_t) 8 * 2048 * 4));
                 CK(cudaMalloc((void**) &vh_, (size_t) 8 * 2048 * 4));
             }
-            CK(cudaMemcpyAsync(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
+            CK(strata::gpu::copy_async(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
             k_moe_out<<<T, kThreads, 0, st>>>(vx_, eparts, prow, ewts, Kp, shared, sgate, sgs, wn, vh_, N, m->eps);
         }
         if (small) {
@@ -2045,13 +2046,13 @@ struct Engine {
             // sorted by expert on the device, gate+up as one [2 FF] product per expert, SwiGLU, down into rows the
             // combine reads through entry -> sorted row
             const int ne = (int) g.n_expert;
-            CK(cudaMemsetAsync(rcnt, 0, (size_t) ne * 4, st));
+            CK(strata::gpu::set_bytes_async(rcnt, 0, (size_t) ne * 4, st));
             k_route_count<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, rcnt);
             k_route_scan<<<1, 32, 0, st>>>(rcnt, ne, rbounds, rcur, rmax);
             k_route_scatter<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, Kp, rcur, ent_dst, ent_tok, rinv);
-            CK(cudaMemcpyAsync(hpin + 10, rmax, 4, cudaMemcpyDeviceToHost, st));
-            if (lhy(li)) CK(cudaMemcpyAsync(h_cnt + li * g.n_expert, rcnt, (size_t) ne * 4, cudaMemcpyDeviceToHost, st));
-            CK(cudaStreamSynchronize(st));
+            CK(strata::gpu::copy_async(hpin + 10, rmax, 4, cudaMemcpyDeviceToHost, st));
+            if (lhy(li)) CK(strata::gpu::copy_async(h_cnt + li * g.n_expert, rcnt, (size_t) ne * 4, cudaMemcpyDeviceToHost, st));
+            CK(strata::gpu::synchronize_stream(st));
             if (lhy(li))
                 for (int x = 0; x < ne; ++x) hy[li].score[(size_t) x] += h_cnt[li * g.n_expert + x];
             const int64_t maxr = hpin[10];
@@ -2197,7 +2198,7 @@ struct Engine {
     void stream_kick(int i) {   // the i-th layer of the sequence into staging buffer i % 2, after its last reader
         const int b = i % 2;
         const Layer& L = layer_at(stream_seq[(size_t) i]);
-        CK(cudaStreamWaitEvent(cst, ev_used[b], 0));
+        CK(strata::gpu::queue_wait_for_event(cst, ev_used[b], 0));
         // the experts with a VRAM slot come from it (device to device, at VRAM speed), only the others over PCIe; runs
         // of consecutive experts from the same source in one copy each.  STRATA_Q36_STREAM_ALL=1: the whole layer from
         // host memory (the first version: PCIe-bound)
@@ -2207,7 +2208,7 @@ struct Engine {
         // fewer than half the experts resident (a 12 GB card): the one whole-layer copy is faster than many small ones
         // (RTX 3060, UD-Q4_K_XL at 37 of 256: pp2048 1970 whole vs 1540 in runs)
         if (all || 2 * L.n_slots < ne) {
-            CK(cudaMemcpyAsync(stage[b], L.hblobs, L.stride * (size_t) ne, cudaMemcpyHostToDevice, cst));
+            CK(strata::gpu::copy_async(stage[b], L.hblobs, L.stride * (size_t) ne, cudaMemcpyHostToDevice, cst));
         } else {
             for (int x = 0; x < ne;) {
                 const bool dev = H.slot_of[(size_t) x] >= 0;
@@ -2218,15 +2219,15 @@ struct Engine {
                     while (y < ne && H.slot_of[(size_t) y] < 0) ++y;
                 const size_t n = (size_t) (y - x) * L.stride;
                 if (dev)
-                    CK(cudaMemcpyAsync(stage[b] + (size_t) x * L.stride, L.blobs + (size_t) H.slot_of[(size_t) x] * L.stride,
-                                       n, cudaMemcpyDeviceToDevice, cst));
+                    CK(strata::gpu::copy_async(stage[b] + (size_t) x * L.stride, L.blobs + (size_t) H.slot_of[(size_t) x] * L.stride,
+                                               n, cudaMemcpyDeviceToDevice, cst));
                 else
-                    CK(cudaMemcpyAsync(stage[b] + (size_t) x * L.stride, L.hblobs + (size_t) x * L.stride, n,
-                                       cudaMemcpyHostToDevice, cst));
+                    CK(strata::gpu::copy_async(stage[b] + (size_t) x * L.stride, L.hblobs + (size_t) x * L.stride, n,
+                                               cudaMemcpyHostToDevice, cst));
                 x = y;
             }
         }
-        CK(cudaEventRecord(ev_copy[b], cst));
+        CK(strata::gpu::record_event(ev_copy[b], cst));
     }
     const uint8_t* stream_take(int li) {
         if (stream_pos >= (int) stream_seq.size() || stream_seq[(size_t) stream_pos] != li) {
@@ -2234,12 +2235,12 @@ struct Engine {
             std::exit(1);
         }
         const int b = stream_pos % 2;
-        CK(cudaStreamWaitEvent(st, ev_copy[b], 0));
+        CK(strata::gpu::queue_wait_for_event(st, ev_copy[b], 0));
         return stage[b];
     }
     void stream_done() {
         const int b = stream_pos % 2;
-        CK(cudaEventRecord(ev_used[b], st));
+        CK(strata::gpu::record_event(ev_used[b], st));
         if (stream_pos + 2 < (int) stream_seq.size()) stream_kick(stream_pos + 2);
         ++stream_pos;
     }
@@ -2249,9 +2250,9 @@ struct Engine {
         const auto& g = m->g;
         const int N = (int) g.n_embd, Kp = (int) m->top_k;
         const int64_t n_ent = (int64_t) T * Kp;
-        CK(cudaMemcpyAsync(h_ids, ids, (size_t) n_ent * 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaMemcpyAsync(h_h, h, (size_t) T * N * 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaEventRecord(ev_route, st));
+        CK(strata::gpu::copy_async(h_ids, ids, (size_t) n_ent * 4, cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::copy_async(h_h, h, (size_t) T * N * 4, cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::record_event(ev_route, st));
         group_entries(L, hy[li].slot_of_d, T);
         if (!xq_post) quant(h, N, T, xq);   // the experts' and the shared expert's input
         K::native_expert_grouped(L.L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok,
@@ -2267,7 +2268,7 @@ struct Engine {
         const int n_ent = T * Kp;
         Hy& H = hy[li];
         const Layer& L = layer_at((int) li);
-        while (cudaEventQuery(ev_route) == cudaErrorNotReady) {
+        while (strata::gpu::query_event(ev_route) == cudaErrorNotReady) {
         }
         const auto t0 = Clock::now();
         // the missed entries per expert (up to MAXT tokens per job)
@@ -2308,8 +2309,8 @@ struct Engine {
         if (n_miss == 0) return;
         pool->run_split_multi_native(H.fmt, jobs.data(), (int) jobs.size());
         hy_cpu_ms += ms_since(t0);
-        CK(cudaMemcpyAsync(ecpu, cpu_out, (size_t) n_ent * N * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_miss, h_miss, (size_t) n_ent * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(ecpu, cpu_out, (size_t) n_ent * N * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_miss, h_miss, (size_t) n_ent * 4, cudaMemcpyHostToDevice, st));
         k_merge_cpu<<<n_ent, kThreads, 0, st>>>(eparts, ecpu, d_miss, N);
 #else
         (void) li;
@@ -2353,8 +2354,8 @@ struct Engine {
                     H.slot_of[(size_t) y] = -1;
                     H.slot_of[(size_t) x] = s;
                     H.exp_in_slot[(size_t) s] = x;
-                    CK(cudaMemcpyAsync(L.blobs + (size_t) s * L.stride, L.hblobs + (size_t) x * L.stride, L.L.bytes,
-                                       cudaMemcpyHostToDevice, st));
+                    CK(strata::gpu::copy_async(L.blobs + (size_t) s * L.stride, L.hblobs + (size_t) x * L.stride,
+                                               L.L.bytes, cudaMemcpyHostToDevice, st));
                     --left;
                     ++hy_swaps;
                     changed = true;
@@ -2363,20 +2364,21 @@ struct Engine {
                 if (vi >= victims.size()) break;
             }
             if (changed)
-                CK(cudaMemcpyAsync(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice, st));
+                CK(strata::gpu::copy_async(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice, st));
             for (double& v : H.score) v *= 0.5;
         }
-        CK(cudaStreamSynchronize(st));   // slot_of's host copy is pageable: the upload is done before it changes
+        // slot_of's host copy is pageable: the upload is done before it changes
+        CK(strata::gpu::synchronize_stream(st));
     }
 
     void shrink_att(size_t floats) {
-        CK(cudaDeviceSynchronize());
+        CK(strata::gpu::synchronize_device());
         CK(cudaFree(att_s));
         CK(cudaFree(att_p16));
         kAttScoreFloats = floats;
         att_s = dalloc(kAttScoreFloats);
         att_p16 = dalloc_t<__half>(kAttScoreFloats);
-        CK(cudaDeviceSynchronize());
+        CK(strata::gpu::synchronize_device());
     }
     /// Runs `body`'s launches, through the graph captured for `kind` of session `sess_id` when graphs are on.
     template <class F> void graph_run(int sess_id, int kind, F&& body) {
@@ -2397,13 +2399,13 @@ struct Engine {
                     int64_t n_prompt, int32_t delta) {
         const size_t need = rows.size();
         if (need > img_cap) {
-            CK(cudaDeviceSynchronize());
+            CK(strata::gpu::synchronize_device());
             if (d_img) CK(cudaFree(d_img));
             CK(cudaMalloc((void**) &d_img, need * 4));
             img_cap = need;
         }
-        CK(cudaMemcpy(d_img, rows.data(), need * 4, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d_mtab, mrope.data(), mrope.size() * 4, cudaMemcpyHostToDevice));
+        CK(strata::gpu::copy(d_img, rows.data(), need * 4, cudaMemcpyHostToDevice));
+        CK(strata::gpu::copy(d_mtab, mrope.data(), mrope.size() * 4, cudaMemcpyHostToDevice));
         img_map = cell_row;
         img_prompt_cells = n_prompt;
         img_active = true;
@@ -2431,7 +2433,7 @@ struct Engine {
             any = any || v >= 0;
         }
         if (any) {
-            CK(cudaMemcpyAsync(d_map, h_map, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+            CK(strata::gpu::copy_async(d_map, h_map, (size_t) T * 4, cudaMemcpyHostToDevice, st));
             map_on = true;
         }
     }
@@ -2451,11 +2453,11 @@ struct Engine {
             }
         };
         if (n == 1) {
-            CK(cudaStreamSynchronize(st));   // the pinned staging is free again
+            CK(strata::gpu::synchronize_stream(st));   // the pinned staging is free again
             hpin[0] = toks[0];
             hpin[1] = (int32_t) pos;
-            CK(cudaMemcpyAsync(tok, hpin, 4, cudaMemcpyHostToDevice, st));
-            CK(cudaMemcpyAsync(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
+            CK(strata::gpu::copy_async(tok, hpin, 4, cudaMemcpyHostToDevice, st));
+            CK(strata::gpu::copy_async(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
             chunk_pictures(pos, 1);
             rows_deferred = true;
             // a prompt cell of a picture request (its rotary position is in the table, its row a picture's) runs eagerly
@@ -2464,7 +2466,7 @@ struct Engine {
             mtab_now = nullptr;
             map_on = false;
             rows_deferred = false;
-            CK(cudaMemcpyAsync(hlast, hmain, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+            CK(strata::gpu::copy_async(hlast, hmain, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
             pos += 1;
             after_rows(1);
             on_chunk(1);
@@ -2472,24 +2474,26 @@ struct Engine {
         }
         for (int64_t i = 0; i < n; i += tmax) {
             const int T = (int) std::min<int64_t>(tmax, n - i);
-            CK(cudaStreamSynchronize(st));
+            CK(strata::gpu::synchronize_stream(st));
             hpin[1] = (int32_t) pos;
-            CK(cudaMemcpyAsync(tok, toks + i, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-            CK(cudaMemcpyAsync(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
+            CK(strata::gpu::copy_async(tok, toks + i, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+            CK(strata::gpu::copy_async(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
             chunk_pictures(pos, T);
             forward(T, pos, i + T == n ? 1 : 0, false, false);
             if (m->has_mtp && mtp_d > 0) {
                 // seeds: h_{q-1} for each row q: hlast, then this chunk's rows 0 .. T - 2 (in `y`, free here)
-                CK(cudaMemcpyAsync(mtp_seed(), hlast, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+                CK(strata::gpu::copy_async(mtp_seed(), hlast, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
                 if (T > 1)
-                    CK(cudaMemcpyAsync(mtp_seed() + N, hmain, (size_t) (T - 1) * N * 4, cudaMemcpyDeviceToDevice, st));
-                CK(cudaMemcpyAsync(tok_m, toks + i, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-                CK(cudaMemcpyAsync(pos0_m, hpin + 1, 4, cudaMemcpyHostToDevice, st));
+                    CK(strata::gpu::copy_async(mtp_seed() + N, hmain, (size_t) (T - 1) * N * 4,
+                                               cudaMemcpyDeviceToDevice, st));
+                CK(strata::gpu::copy_async(tok_m, toks + i, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+                CK(strata::gpu::copy_async(pos0_m, hpin + 1, 4, cudaMemcpyHostToDevice, st));
                 forward_mtp(T, pos, mtp_seed(), false, false);
             }
-            CK(cudaMemcpyAsync(hlast, hmain + (size_t) (T - 1) * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+            CK(strata::gpu::copy_async(hlast, hmain + (size_t) (T - 1) * N, (size_t) N * 4,
+                                       cudaMemcpyDeviceToDevice, st));
             pos += T;
-            CK(cudaStreamSynchronize(st));
+            CK(strata::gpu::synchronize_stream(st));
             mtab_now = nullptr;
             map_on = false;
             if (!on_chunk(i + T)) {
@@ -2515,7 +2519,7 @@ struct Engine {
     /// row's logits in `logits`.  Without verify the sessions' positions advance by their rows.
     void run_rows(const Group* gr, int G, bool verify) {
         sess[(size_t) cur].pos = pos;
-        CK(cudaStreamSynchronize(st));   // the pinned staging is free again
+        CK(strata::gpu::synchronize_stream(st));   // the pinned staging is free again
         int64_t pmax = 0;
         int T = 0;
         for (int g = 0; g < G; ++g) {
@@ -2532,13 +2536,13 @@ struct Engine {
             }
             pmax = std::max<int64_t>(pmax, ss.pos + gr[g].n - 1);
         }
-        CK(cudaMemcpyAsync(tok, hrow, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_rcell, hrow + 8, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_rslot, hrow + 16, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_rdelta, hrow + 24, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_gslot, hrow + 40, (size_t) G * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_grow0, hrow + 48, (size_t) G * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_gcnt, hrow + 56, (size_t) G * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(tok, hrow, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_rcell, hrow + 8, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_rslot, hrow + 16, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_rdelta, hrow + 24, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_gslot, hrow + 40, (size_t) G * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_grow0, hrow + 48, (size_t) G * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_gcnt, hrow + 56, (size_t) G * 4, cudaMemcpyHostToDevice, st));
         mtab_now = nullptr;
         map_on = false;
         rows_mode = true;
@@ -2547,8 +2551,8 @@ struct Engine {
         graph_run(kRowsGraph, (verify ? 1000 : 0) + G * 10 + (T - G), [&] { forward(T, pmax, T, use_graph, verify); });
         rows_deferred = false;
         rows_mode = false;
-        CK(cudaMemcpyAsync(hrow + 32, pick, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::copy_async(hrow + 32, pick, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::synchronize_stream(st));
         for (int r = 0; r < T; ++r) rows_pick[r] = hrow[32 + r];
         if (!verify)
             for (int g = 0; g < G; ++g) sess[(size_t) gr[g].slot].pos += gr[g].n;
@@ -2572,7 +2576,7 @@ struct Engine {
         const int HK = (int) g.ssm_k_heads, HV = (int) g.ssm_v_heads, C = (int) g.ssm_conv_channels;
         sess[(size_t) cur].pos = pos;
         for (int i = 0; i < G; ++i) hrow[56 + i] = keep[i];   // (hrow's slot / first-row words are the window's, unchanged)
-        CK(cudaMemcpyAsync(d_gcnt, hrow + 56, (size_t) G * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_gcnt, hrow + 56, (size_t) G * 4, cudaMemcpyHostToDevice, st));
         rows_mode = true;
         rows_G = G;
         graph_run(kRowsGraph, 2000 + G, [&] {
@@ -2587,7 +2591,7 @@ struct Engine {
             }
         });
         rows_mode = false;
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         for (int i = 0; i < G; ++i) sess[(size_t) gr[i].slot].pos += keep[i];
         pos = sess[(size_t) cur].pos;
     }
@@ -2607,7 +2611,7 @@ struct Engine {
             pick_mr = dalloc_t<int32_t>(kVerify);
         }
         sess[(size_t) cur].pos = pos;
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         int64_t pmax = 0;
         for (int r = 0; r < T; ++r) {
             hrow[r] = rows[r].tok;
@@ -2615,12 +2619,12 @@ struct Engine {
             hrow[16 + r] = rows[r].slot;
             hrow[24 + r] = sess[(size_t) rows[r].slot].rdelta;
             pmax = std::max<int64_t>(pmax, rows[r].cell);
-            CK(cudaMemcpyAsync(mtp_seed() + (size_t) r * N, rows[r].seed, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+            CK(strata::gpu::copy_async(mtp_seed() + (size_t) r * N, rows[r].seed, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
         }
-        CK(cudaMemcpyAsync(tok_m, hrow, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_rcell, hrow + 8, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_rslot, hrow + 16, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(d_rdelta, hrow + 24, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(tok_m, hrow, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_rcell, hrow + 8, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_rslot, hrow + 16, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(d_rdelta, hrow + 24, (size_t) T * 4, cudaMemcpyHostToDevice, st));
         mtab_now = nullptr;
         map_on = false;
         rows_mode = true;
@@ -2639,15 +2643,16 @@ struct Engine {
         });
         rows_deferred = false;
         rows_mode = false;
-        CK(cudaMemcpyAsync(hrow + 32, pick_mr, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::copy_async(hrow + 32, pick_mr, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::synchronize_stream(st));
         for (int r = 0; r < T; ++r) mtp_pick[r] = hrow[32 + r];
     }
     /// Row r's logits of the last step_rows, on the host.
     void host_logits_row(int r, std::vector<float>& out) {
         out.resize((size_t) m->g.n_vocab);
-        CK(cudaMemcpyAsync(out.data(), logits + (size_t) r * m->g.n_vocab, out.size() * 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::copy_async(out.data(), logits + (size_t) r * m->g.n_vocab, out.size() * 4,
+                                   cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::synchronize_stream(st));
     }
 
     /// Session dst takes session src's state: the recurrent state, the cache's first src.pos cells, the position, the
@@ -2658,7 +2663,7 @@ struct Engine {
         const Sess& a = sess[(size_t) src];
         Sess& b = sess[(size_t) dst];
         exit_unless(strata::core::copy_state(layout, a.state, b.state, a.pos, st), "copying a session");
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         b.pos = a.pos;
         b.rdelta = a.rdelta;
         b.live = a.live;
@@ -2681,37 +2686,39 @@ struct Engine {
         const int N = (int) m->g.n_embd;
         if (main_hybrid) D = std::min<int>(D, (int) (kRebalanceEvery - pos % kRebalanceEvery) - 1);
         const int T0 = (int) fix.size() + 1;   // the redo rows and the row of x
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         // rows of the first MTP call: (hmain row i, fix[i]) at positions pos - fix.size() + i, then (hlast, x) at pos
         for (int i = 0; i < (int) fix.size(); ++i) hpin[16 + i] = fix[(size_t) i];
         hpin[16 + fix.size()] = x_tok;
         hpin[1] = (int32_t) (pos - (int64_t) fix.size());
-        CK(cudaMemcpyAsync(tok_m, hpin + 16, (size_t) T0 * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(pos0_m, hpin + 1, 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(tok_m, hpin + 16, (size_t) T0 * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(pos0_m, hpin + 1, 4, cudaMemcpyHostToDevice, st));
         // seeds: hmain rows 0 .. fix - 1 are the h of the positions before the fixed rows; hlast is that before x
         float* seeds = mtp_seed();
         if (!fix.empty())
-            CK(cudaMemcpyAsync(seeds, hmain, fix.size() * (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
-        CK(cudaMemcpyAsync(seeds + fix.size() * (size_t) N, hlast, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+            CK(strata::gpu::copy_async(seeds, hmain, fix.size() * (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+        CK(strata::gpu::copy_async(seeds + fix.size() * (size_t) N, hlast, (size_t) N * 4,
+                                   cudaMemcpyDeviceToDevice, st));
         forward_mtp(T0, pos - (int64_t) fix.size(), seeds, D > 0, false);
         drafts.assign((size_t) D, 0);
         if (D > 0) {
-            CK(cudaMemcpyAsync(hpin + 2, pick_m, 4, cudaMemcpyDeviceToHost, st));
-            CK(cudaStreamSynchronize(st));
+            CK(strata::gpu::copy_async(hpin + 2, pick_m, 4, cudaMemcpyDeviceToHost, st));
+            CK(strata::gpu::synchronize_stream(st));
             drafts[0] = hpin[2];
         }
         int last_row = T0 - 1;   // the row of the previous MTP call whose output seeds the next draft
         for (int d = 1; d < D; ++d) {   // chained: (the block's own output, the last draft) at the next position
             hpin[0] = drafts[(size_t) d - 1];
             hpin[1] = (int32_t) (pos + d);
-            CK(cudaMemcpyAsync(tok_m, hpin, 4, cudaMemcpyHostToDevice, st));
-            CK(cudaMemcpyAsync(pos0_m, hpin + 1, 4, cudaMemcpyHostToDevice, st));
-            CK(cudaMemcpyAsync(seeds, hmtp + (size_t) last_row * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+            CK(strata::gpu::copy_async(tok_m, hpin, 4, cudaMemcpyHostToDevice, st));
+            CK(strata::gpu::copy_async(pos0_m, hpin + 1, 4, cudaMemcpyHostToDevice, st));
+            CK(strata::gpu::copy_async(seeds, hmtp + (size_t) last_row * N, (size_t) N * 4,
+                                       cudaMemcpyDeviceToDevice, st));
             last_row = 0;
             if (mtp_graph) graph_run(cur, kMtpGraph, [&] { forward_mtp(1, pos + d, seeds, true, use_graph); });
             else forward_mtp(1, pos + d, seeds, true, false);
-            CK(cudaMemcpyAsync(hpin + 2, pick_m, 4, cudaMemcpyDeviceToHost, st));
-            CK(cudaStreamSynchronize(st));
+            CK(strata::gpu::copy_async(hpin + 2, pick_m, 4, cudaMemcpyDeviceToHost, st));
+            CK(strata::gpu::synchronize_stream(st));
             drafts[(size_t) d] = hpin[2];
         }
         // the verify window
@@ -2719,19 +2726,19 @@ struct Engine {
         hpin[16] = x_tok;
         for (int d = 0; d < D; ++d) hpin[17 + d] = drafts[(size_t) d];
         hpin[1] = (int32_t) pos;
-        CK(cudaMemcpyAsync(tok, hpin + 16, (size_t) T * 4, cudaMemcpyHostToDevice, st));
-        CK(cudaMemcpyAsync(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(tok, hpin + 16, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(strata::gpu::copy_async(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
         rows_deferred = true;
         graph_run(cur, T, [&] { forward(T, pos, T, use_graph, true); });
         rows_deferred = false;
-        CK(cudaMemcpyAsync(hpin + 2, pick, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::copy_async(hpin + 2, pick, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::synchronize_stream(st));
         int a = 0;
         while (a < D && hpin[2 + a] == drafts[(size_t) a]) ++a;
         if (is_cancelled && is_cancelled()) a = 0;
         for (int i = 0; i <= a; ++i) picks[i] = hpin[2 + i];
         commit(a + 1);
-        CK(cudaMemcpyAsync(hlast, hmain + (size_t) a * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+        CK(strata::gpu::copy_async(hlast, hmain + (size_t) a * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
         pos += a + 1;
         after_rows(a + 1);
         return a;
@@ -2758,7 +2765,7 @@ struct Engine {
             int32_t picks[16];
             spec_step(filler, fix, mtp_d, drafts, picks);
         }
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::synchronize_stream(st));
         warming = false;
         for (Hy& H : hy) std::fill(H.score.begin(), H.score.end(), 0.0);
         hy_cpu = hy_gpu = hy_swaps = 0;
@@ -2769,14 +2776,14 @@ struct Engine {
     }
 
     int greedy() {
-        CK(cudaMemcpyAsync(hpin + 2, pick, 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::copy_async(hpin + 2, pick, 4, cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::synchronize_stream(st));
         return hpin[2];
     }
     void host_logits(std::vector<float>& out) {
         out.resize((size_t) m->g.n_vocab);
-        CK(cudaMemcpyAsync(out.data(), logits, out.size() * 4, cudaMemcpyDeviceToHost, st));
-        CK(cudaStreamSynchronize(st));
+        CK(strata::gpu::copy_async(out.data(), logits, out.size() * 4, cudaMemcpyDeviceToHost, st));
+        CK(strata::gpu::synchronize_stream(st));
     }
 };
 
@@ -2815,7 +2822,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     if (slots <= 0 && vram_gib < 0 && total > budget && packed_bytes > 0 &&
         (total <= budget + packed_bytes || (mtp_cpu_ok && main_need <= budget + packed_bytes + slack)) &&
         !strata::settings().is_on("q36-keep-packed", false)) {
-        CK(cudaDeviceSynchronize());
+        CK(strata::gpu::synchronize_device());
         for (const auto& pk : m.packed) {
             K::native_q8_0_packed_unregister(std::get<0>(pk));
             CK(cudaFree(std::get<1>(pk)));
@@ -2857,11 +2864,12 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
         std::vector<uint8_t> blob;
         for (Layer* L : all) {
             CK(cudaMalloc(&L->blobs, L->stride * (size_t) ne + kMmqTail));
-            CK(cudaMemset(L->blobs, 0, L->stride * (size_t) ne + kMmqTail));
+            CK(strata::gpu::set_bytes(L->blobs, 0, L->stride * (size_t) ne + kMmqTail));
             blob.assign(L->L.bytes, 0);
             for (int64_t e = 0; e < ne; ++e) {
                 expert_blob(*L, e, blob.data());
-                CK(cudaMemcpy(L->blobs + (size_t) e * L->stride, blob.data(), L->L.bytes, cudaMemcpyHostToDevice));
+                CK(strata::gpu::copy(L->blobs + (size_t) e * L->stride, blob.data(), L->L.bytes,
+                                     cudaMemcpyHostToDevice));
             }
             L->n_slots = (int) ne;
         }
@@ -2928,11 +2936,11 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
         Layer& L = *all[li];
         if (mtp_only && &L != &m.mtp) {   // a main layer: every expert in VRAM, as in the all-in-VRAM placement
             CK(cudaMalloc(&L.blobs, L.stride * (size_t) ne + kMmqTail));
-            CK(cudaMemset(L.blobs, 0, L.stride * (size_t) ne + kMmqTail));
+            CK(strata::gpu::set_bytes(L.blobs, 0, L.stride * (size_t) ne + kMmqTail));
             std::vector<uint8_t> blob(L.L.bytes, 0);
             for (int64_t e = 0; e < ne; ++e) {
                 expert_blob(L, e, blob.data());
-                CK(cudaMemcpy(L.blobs + (size_t) e * L.stride, blob.data(), L.L.bytes, cudaMemcpyHostToDevice));
+                CK(strata::gpu::copy(L.blobs + (size_t) e * L.stride, blob.data(), L.L.bytes, cudaMemcpyHostToDevice));
             }
             L.n_slots = (int) ne;
             continue;
@@ -2944,8 +2952,8 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
         L.n_slots = S;
         if (S > 0) {
             CK(cudaMalloc(&L.blobs, L.stride * (size_t) S + kMmqTail));
-            CK(cudaMemset(L.blobs, 0, L.stride * (size_t) S + kMmqTail));
-            CK(cudaMemcpy(L.blobs, L.hblobs, L.stride * (size_t) S, cudaMemcpyHostToDevice));
+            CK(strata::gpu::set_bytes(L.blobs, 0, L.stride * (size_t) S + kMmqTail));
+            CK(strata::gpu::copy(L.blobs, L.hblobs, L.stride * (size_t) S, cudaMemcpyHostToDevice));
         }
         Engine::Hy& H = E.hy[li];
         H.slot_of.assign((size_t) ne, -1);
@@ -2956,7 +2964,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
         }
         H.score.assign((size_t) ne, 0.0);
         CK(cudaMalloc(&H.slot_of_d, (size_t) ne * 4));
-        CK(cudaMemcpy(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice));
+        CK(strata::gpu::copy(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice));
         if (!C::native_fmt(L.L.gu_type, L.L.d_type, g.n_embd, g.n_ff, H.fmt, err)) return false;
         if (H.fmt.up_off != L.L.up_off || H.fmt.down_off != L.L.down_off || H.fmt.bytes != L.L.bytes) {
             err = "the CPU and GPU expert layouts differ";
@@ -2972,19 +2980,19 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     CK(cudaMalloc(&E.ecpu, T * Kp * N * 4));
     CK(cudaMalloc(&E.d_miss, T * Kp * 4));
     E.acts = (uint8_t*) std::malloc(T * C::kNativeActBytes + 64);
-    CK(cudaEventCreateWithFlags(&E.ev_route, cudaEventDisableTiming));
+    CK(strata::gpu::create_event_with_flags(&E.ev_route, cudaEventDisableTiming));
     if (staging) {
-        CK(cudaStreamCreateWithFlags(&E.cst, cudaStreamNonBlocking));
+        CK(strata::gpu::create_stream_with_flags(&E.cst, cudaStreamNonBlocking));
         for (int b = 0; b < 2; ++b) {
             CK(cudaMalloc(&E.stage[b], max_layer + kMmqTail));
-            CK(cudaMemset(E.stage[b], 0, max_layer + kMmqTail));
-            CK(cudaEventCreateWithFlags(&E.ev_copy[b], cudaEventDisableTiming));
-            CK(cudaEventCreateWithFlags(&E.ev_used[b], cudaEventDisableTiming));
-            CK(cudaEventRecord(E.ev_used[b], E.st));
+            CK(strata::gpu::set_bytes(E.stage[b], 0, max_layer + kMmqTail));
+            CK(strata::gpu::create_event_with_flags(&E.ev_copy[b], cudaEventDisableTiming));
+            CK(strata::gpu::create_event_with_flags(&E.ev_used[b], cudaEventDisableTiming));
+            CK(strata::gpu::record_event(E.ev_used[b], E.st));
         }
     }
     E.pool = std::make_unique<C::ExpertPool>(threads);
-    CK(cudaDeviceSynchronize());
+    CK(strata::gpu::synchronize_device());
     if (mtp_only)
         std::fprintf(stderr, "strata-q36: every main layer's routed experts in VRAM (%.2f GiB); the MTP block's: %d of "
                      "%lld in VRAM, the rest on the CPU pool (its drafts only)\n", (double) total_main / (1 << 30), S,
@@ -3240,8 +3248,8 @@ struct Serve {
             const int b = act[(size_t) i];
             Engine::Sess& ss = E.sess[(size_t) b];
             const int r0 = row0[(size_t) i];
-            CK(cudaMemcpyAsync(ss.hlast, E.hmain + (size_t) (r0 + keep[(size_t) i] - 1) * N, (size_t) N * 4,
-                               cudaMemcpyDeviceToDevice, E.st));
+            CK(strata::gpu::copy_async(ss.hlast, E.hmain + (size_t) (r0 + keep[(size_t) i] - 1) * N, (size_t) N * 4,
+                                       cudaMemcpyDeviceToDevice, E.st));
             Slot& sl = slots[(size_t) b];
             sl.draft_ready = false;
             if (!alive[(size_t) i] || !cand[(size_t) i]) continue;
@@ -3298,7 +3306,8 @@ struct Serve {
             Slot& sl = slots[(size_t) b];
             Engine::Sess& ss = E.sess[(size_t) b];
             if (E.bmtp)   // (the hidden state a later first proposal starts from)
-                CK(cudaMemcpyAsync(ss.hlast, E.hmain + r * (size_t) E.m->g.n_embd, Nb, cudaMemcpyDeviceToDevice, E.st));
+                CK(strata::gpu::copy_async(ss.hlast, E.hmain + r * (size_t) E.m->g.n_embd, Nb,
+                                           cudaMemcpyDeviceToDevice, E.st));
             sl.draft_ready = false;
             ss.live.push_back(sl.x);
             int y;
@@ -3803,7 +3812,7 @@ int strata::qwen35::run(int argc, char** argv) {
             E.reset();
             const auto t0 = Clock::now();
             E.process(toks.data(), (int64_t) toks.size(), [](int64_t) {});
-            CK(cudaStreamSynchronize(E.st));
+            CK(strata::gpu::synchronize_stream(E.st));
             const double pp_ms = ms_since(t0);
             const auto t1 = Clock::now();
             int nx = E.greedy();

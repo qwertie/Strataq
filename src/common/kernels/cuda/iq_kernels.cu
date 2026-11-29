@@ -5,6 +5,7 @@
 // MIT license, third_party/ggml/LICENSE).  The block structs and codebook grids come from its ggml-common.h,
 // included unchanged.
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/core/defaults_026.hpp"
@@ -5461,7 +5462,7 @@ const float* hadamard_device_signs(const float* host, int width) {
     if (d == nullptr) {
         if (strata::core::allocate_device((void**) &d, (size_t) width * sizeof(float),
             {"other", "Quantization", "Dequantized vectors"}) != cudaSuccess ||
-            cudaMemcpy(d, host, (size_t) width * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
+            gpu::copy(d, host, (size_t) width * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
             std::fprintf(stderr, "hadamard_device_signs: %s\n", cudaGetErrorString(cudaGetLastError()));
             std::exit(1);
         }
@@ -6550,8 +6551,8 @@ int prepare(void* stream) {
     strata::kernels::nib_rev_fill_kernel<<<(1024 + 256 + 512 + 255) / 256, 256, 0, s>>>();
     cudaError_t e = cudaGetLastError();
     unsigned long long bad = 0;
-    if (e == cudaSuccess) e = cudaStreamSynchronize(s);
-    if (e == cudaSuccess) e = cudaMemcpyFromSymbol(&bad, strata::kernels::g_nib_rev_bad, sizeof bad);
+    if (e == cudaSuccess) e = gpu::synchronize_stream(s);
+    if (e == cudaSuccess) e = gpu::copy_from_symbol(&bad, strata::kernels::g_nib_rev_bad, sizeof bad);
     if (e != cudaSuccess) return (int) e;
     g_rev_ready[dev] = bad == 0 ? 1 : 2;
     return bad == 0 ? 0 : (int) cudaErrorInvalidValue;
@@ -6670,7 +6671,7 @@ int hash_slots(const LayerVram& L, const unsigned long long* slot_ptrs, int64_t 
     if (n <= 0) return 0;
     if (L.hashed == 0) return (int) cudaErrorInvalidValue;
     cudaStream_t s = (cudaStream_t) stream;
-    const cudaError_t e = cudaMemsetAsync(out, 0, (size_t) n * sizeof(unsigned long long), s);
+    const cudaError_t e = gpu::set_bytes_async(out, 0, (size_t) n * sizeof(unsigned long long), s);
     if (e != cudaSuccess) return (int) e;
     // ~2.7 MB a slot: 32 blocks of 256 threads each, ~21 16-byte loads a thread
     strata::kernels::nib_hash_kernel<<<dim3(32, (unsigned) n), 256, 0, s>>>(slot_ptrs, L.hashed, out);

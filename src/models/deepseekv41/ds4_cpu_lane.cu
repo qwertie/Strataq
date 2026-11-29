@@ -3,6 +3,7 @@
 // ds4_cpu_lane.cu - the CPU lane: the routed experts no GPU holds, computed by the host's worker pools (cpu_experts),
 // the answer to each layer's routing during the decode (serve_request, for the CPU-expert lane), the automatic
 // switch-off of the SSD skip, the hop of other cards' experts (run_expert_hop) and Model::measure_cpu_expert_ms.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
@@ -233,7 +234,7 @@ bool Model::Impl::run_expert_hop(const Layer& l, const float* x, size_t ldx, std
     if (remote.empty())
         return true;
     const double start = now_ms();
-    CK(cudaMemcpyAsync(d.xe, input.data(), input.size() * sizeof(float), cudaMemcpyHostToDevice, d.st));
+    CK(gpu::copy_async(d.xe, input.data(), input.size() * sizeof(float), cudaMemcpyHostToDevice, d.st));
     std::vector<x3::MvJob> jobs;
     int rows = 0;
     for (const Ent& en : remote) {
@@ -257,9 +258,9 @@ bool Model::Impl::run_expert_hop(const Layer& l, const float* x, size_t ldx, std
     if (!mv_n(d, jobs.data(), (int) jobs.size(), err))
         return false;
     std::vector<float> output((size_t) rows * g.dim);
-    CK(cudaMemcpyAsync(output.data(), d.ed, output.size() * sizeof(float), cudaMemcpyDeviceToHost, d.st));
+    CK(gpu::copy_async(output.data(), d.ed, output.size() * sizeof(float), cudaMemcpyDeviceToHost, d.st));
     strata::core::count_gpu_traffic(d.id, input.size() * sizeof(float), output.size() * sizeof(float));
-    CK(cudaStreamSynchronize(d.st));
+    CK(gpu::synchronize_stream(d.st));
     rows = 0;
     for (const Ent& en : remote) {
         std::copy_n(output.data() + (size_t) rows * g.dim, (size_t) en.n * g.dim,

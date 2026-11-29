@@ -8,6 +8,7 @@
 //
 // (the penalties come first in that chain: the draft refuses them, the verify takes them with its rows' histories).
 #include "../ds4_launch.h"   // strata_ds4_launch
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/models/deepseekv41/sampler.hpp"
 #include "strata/common/kernels/sampler_penalties.cuh"
 
@@ -363,7 +364,7 @@ void spec_launched(const char* who, void* stream) {
         std::fprintf(stderr, "%s launch: %s\n", who, cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 }  // namespace
 

@@ -95,7 +95,11 @@ These replace practices that the old code has, and that new code must not copy:
 - **Do not copy a file to make a variant.** Not into another engine's folder. Share it, and put the difference
   behind an interface or a compat header.
 - **Code in `src/common/` and `src/models/` does not call the CUDA runtime (`cudaMalloc`, `cudaMemcpyAsync`, …)
-  directly.** It uses `src/base/gpu/`, so that it can be built for every backend.
+  directly.** It uses `src/base/gpu/`, so that it can be built for every backend. Copies, waits, events and streams
+  go through the stand-ins in `include/strata/base/gpu/runtime_calls.hpp` (`gpu::copy_async` for `cudaMemcpyAsync`,
+  `gpu::synchronize_stream` for `cudaStreamSynchronize`, …), which take the runtime call's arguments and which a tool
+  can watch; `tests/architecture/test_gpu_calls.py` checks it. Other runtime calls (graphs, kernel launches, device
+  queries) are still made directly.
 - **No settings in file-wide global variables** (as `g_kv_int8` and the other `qsa_set_*` switches in
   `src/models/qwen38/layer.cpp`). Pass settings in a struct.
 - **One settings reader.** Engines do not each read or parse their own environment variables: they ask

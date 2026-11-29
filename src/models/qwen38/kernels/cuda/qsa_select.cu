@@ -1,5 +1,6 @@
 // src/models/qwen38/kernels/cuda/qsa_select.cu - see include/strata/models/qwen38/kernels/qsa_select.hpp.
 #include "strata/base/gpu/emulate.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/gpu/sm75_series.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/core/geometry.hpp"
@@ -2735,7 +2736,7 @@ bool qsa_block_topk_split(const float* scores, const int32_t* steps, int64_t nq,
         hist_ptr[dev] = nullptr;
         return false;
     }
-    if (cudaMemsetAsync(hist_ptr[dev], 0, (size_t) nq * 4 * 256 * sizeof(int), s) != cudaSuccess) return false;
+    if (gpu::set_bytes_async(hist_ptr[dev], 0, (size_t) nq * 4 * 256 * sizeof(int), s) != cudaSuccess) return false;
     const dim3 grid((unsigned) nch, (unsigned) nq);
     topk_split_hist_kernel<0><<<grid, SP_T, 0, s>>>(scores, steps, max_blocks);
     topk_split_hist_kernel<1><<<grid, SP_T, 0, s>>>(scores, steps, max_blocks);
@@ -3930,8 +3931,8 @@ bool qsa_two_pass_stats(unsigned long long* out, bool reset, void* stream) {
     void* p = nullptr;
     if (cudaGetSymbolAddress(&p, g_tp_stats) != cudaSuccess) { cudaGetLastError(); return false; }
     const size_t bytes = sizeof(unsigned long long) * two_pass::kStatCount;
-    if (cudaMemcpyAsync(out, p, bytes, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-        (reset && cudaMemsetAsync(p, 0, bytes, st) != cudaSuccess) || cudaStreamSynchronize(st) != cudaSuccess) {
+    if (gpu::copy_async(out, p, bytes, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+        (reset && gpu::set_bytes_async(p, 0, bytes, st) != cudaSuccess) || gpu::synchronize_stream(st) != cudaSuccess) {
         cudaGetLastError();
         return false;
     }

@@ -17,5 +17,10 @@ hardware traits (`emulate`, `sm75_series`, `sm120_series`, `tc_sm75`, `gfx12_pla
 needs them. `links` measures a card's links at start (to the host and to another card, each way, and a small copy's
 round trip), for the rules in `src/common/experts/card_rules.cpp` (docs/MEMORY_MANAGER_PLAN.md, step M8).
 
+`runtime_calls.hpp` has the thin stand-ins that `src/common/` and `src/models/` call for the runtime's copies, waits,
+events and streams: one inline function per runtime call, with its arguments and result (`gpu::copy_async` makes
+`cudaMemcpyAsync`). A tool can install a hook (`set_call_hook`) that sees each of those calls before and after it;
+without one, a stand-in adds one load and one branch.
+
 See [docs/ARCHITECTURE.md](../../../docs/ARCHITECTURE.md) for the layers and
 [docs/REFACTOR_PLAN.md](../../../docs/REFACTOR_PLAN.md) for the steps.

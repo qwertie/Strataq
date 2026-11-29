@@ -6,18 +6,14 @@ settings reader"): no getenv, no environment writes and no readers of the old en
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-CPP_SUFFIXES = {".cpp", ".cc", ".c", ".hpp", ".h", ".inc", ".inl", ".cu", ".cuh"}
+from cpp_sources import iter_cpp_code, strip_comments_and_strings
+
 # Calls that read or change the environment directly, and the readers and writers of the old env.hpp
 ENV_CALL = re.compile(r"(?<![\w.>])(?:std::|::)?(?:strata::platform::)?"
                       r"(getenv|secure_getenv|_dupenv_s|_putenv_s|_putenv|"
                       r"putenv|setenv|unsetenv|env_text|is_env_on|is_env_off|env_int|env_i64|env_double|env_tri|"
                       r"set_env|unset_env)\s*\(")
-COMMENT_OR_STRING = re.compile(
-    r'R"(?P<delimiter>[^\s()\\]{0,16})\(.*?\)(?P=delimiter)"|'
-    r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|(?<!\w)(?:u8|[uUL])?\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
 # The reader itself
 READER = {"include/strata/base/settings.hpp"}
 # Tests, parity and bench programs have their own knobs; src/split/ is sFNX, a separate third-party program
@@ -38,7 +34,7 @@ def test_not_yet_converted_files_still_need_it():
 
 
 def test_rule_catches_calls():
-    found = lambda text: [m.group(1) for m in ENV_CALL.finditer(COMMENT_OR_STRING.sub(" ", text))]
+    found = lambda text: [m.group(1) for m in ENV_CALL.finditer(strip_comments_and_strings(text))]
     assert found('const char* v = std::getenv("X");') == ["getenv"]
     assert found('if (strata::platform::is_env_on("X")) set_env("Y", "1");') == ["is_env_on", "set_env"]
     assert found('settings().is_on("X", false); s.text("getenv(");  // getenv("X")') == []
@@ -51,12 +47,8 @@ def test_rule_catches_calls():
 
 def find_env_calls():
     """Yields (file relative to the repository, call) for each direct environment call outside the exemptions."""
-    for top in ("src", "include"):
-        for path in sorted((ROOT / top).rglob("*")):
-            rel = path.relative_to(ROOT).as_posix()
-            if (path.suffix not in CPP_SUFFIXES or rel in READER or EXEMPT_NAME.search(rel)
-                    or rel.startswith(EXEMPT_FOLDERS)):
-                continue
-            text = COMMENT_OR_STRING.sub(" ", path.read_text(encoding="utf-8", errors="replace"))
-            for call in sorted({m.group(1) for m in ENV_CALL.finditer(text)}):
-                yield rel, call
+    for rel, code in iter_cpp_code("src", "include"):
+        if rel in READER or EXEMPT_NAME.search(rel) or rel.startswith(EXEMPT_FOLDERS):
+            continue
+        for call in sorted({m.group(1) for m in ENV_CALL.finditer(code)}):
+            yield rel, call

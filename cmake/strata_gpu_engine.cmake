@@ -1453,6 +1453,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(lost_context_test PRIVATE strata_core ${_strata_gpu_runtime_target})
   add_test(NAME lost_context_test COMMAND lost_context_test)
 
+  # The runtime stand-ins (runtime_calls.hpp) tell an installed hook about each call, and nothing without one; skips
+  # without a GPU
+  add_executable(runtime_calls_test src/base/gpu/runtime_calls_test.cpp)
+  target_link_libraries(runtime_calls_test PRIVATE strata_core ${_strata_gpu_runtime_target})
+  add_test(NAME runtime_calls_test COMMAND runtime_calls_test)
+  set_tests_properties(runtime_calls_test PROPERTIES SKIP_RETURN_CODE 77)
+
   # #3431: the expert arena's registered ranges keep their GPU aliases clear of the process's own memory (Windows HIP; else skips)
   add_executable(pinned_alias_test src/core/pinned_alias_test.cpp)
   target_link_libraries(pinned_alias_test PRIVATE strata_core ${_strata_gpu_runtime_target})

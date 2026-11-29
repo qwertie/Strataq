@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/prefill/kernels.cu - see include/strata/models/qwen38/prefill/kernels.hpp.
 #include "strata/models/qwen38/prefill/kernels.hpp"
@@ -2821,7 +2822,7 @@ void set_act_f16(bool on) {
     return;
 #else
     const int v = on ? 1 : 0;
-    if (cudaMemcpyToSymbol(g_act_f16, &v, sizeof v) != cudaSuccess) {
+    if (gpu::copy_to_symbol(g_act_f16, &v, sizeof v) != cudaSuccess) {
         std::fprintf(stderr, "prefill: setting the FP16 activation image failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
     }
@@ -2830,7 +2831,7 @@ void set_act_f16(bool on) {
 void set_f16_range(bool on) {
 #if defined(__HIPCC__)
     const int v = on ? 1 : 0;
-    if (cudaMemcpyToSymbol(g_f16_range_on, &v, sizeof v) != cudaSuccess) {
+    if (gpu::copy_to_symbol(g_f16_range_on, &v, sizeof v) != cudaSuccess) {
         std::fprintf(stderr, "prefill: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
     }
@@ -2844,12 +2845,12 @@ bool f16_range_read(float& max_abs, unsigned long long& over, bool reset) {
     return false;
 #else
     unsigned bits = 0; unsigned long long o = 0;
-    if (cudaMemcpyFromSymbol(&bits, g_f16_range_max, sizeof bits) != cudaSuccess ||
-        cudaMemcpyFromSymbol(&o, g_f16_range_over, sizeof o) != cudaSuccess) { cudaGetLastError(); return false; }
+    if (gpu::copy_from_symbol(&bits, g_f16_range_max, sizeof bits) != cudaSuccess ||
+        gpu::copy_from_symbol(&o, g_f16_range_over, sizeof o) != cudaSuccess) { cudaGetLastError(); return false; }
     union { unsigned u; float f; } c; c.u = bits; max_abs = c.f; over = o;
     if (reset) {
         const unsigned z = 0; const unsigned long long zz = 0;
-        cudaMemcpyToSymbol(g_f16_range_max, &z, sizeof z); cudaMemcpyToSymbol(g_f16_range_over, &zz, sizeof zz);
+        gpu::copy_to_symbol(g_f16_range_max, &z, sizeof z); gpu::copy_to_symbol(g_f16_range_over, &zz, sizeof zz);
     }
     return true;
 #endif

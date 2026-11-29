@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/dflash2.cpp - see include/strata/models/qwen38/dflash2.hpp.
 #include "strata/models/qwen38/dflash2.hpp"
@@ -45,7 +46,7 @@ Dflash2Drafter::~Dflash2Drafter() {
     prof_report();
     prof_free();
     const OnDevice on_device(device_);
-    if (cs_) cudaStreamSynchronize(cs_);
+    if (cs_) gpu::synchronize_stream(cs_);
     graphs_.clear();
     auto fr = [](void* p) { if (p) strata::core::release_device(p); };
     auto fh = [](void* p) { if (p) strata::core::release_host(p); };
@@ -58,13 +59,13 @@ Dflash2Drafter::~Dflash2Drafter() {
     fr(gate_); fr(up_); fr(mlp_); fr(part_); fr(fn_); fr(logits_); fr(topval_); fr(hsel_); fr(toptok_); fr(topscratch_);
     if (!dhead_shared_ && !blob_shared_) { fr(dvocab_); fr(dhead_); }
     fh(h_meta_); fh(h_out_);
-    if (cs_) cudaStreamDestroy(cs_);
-    if (cs2_) cudaStreamDestroy(cs2_);
-    if (ev_fork_) cudaEventDestroy(ev_fork_);
-    if (ev_join_) cudaEventDestroy(ev_join_);
-    for (cudaEvent_t e : ev_ctx_) if (e) cudaEventDestroy(e);
-    if (ev_a_) cudaEventDestroy(ev_a_);
-    if (ev_b_) cudaEventDestroy(ev_b_);
+    if (cs_) gpu::destroy_stream(cs_);
+    if (cs2_) gpu::destroy_stream(cs2_);
+    if (ev_fork_) gpu::destroy_event(ev_fork_);
+    if (ev_join_) gpu::destroy_event(ev_join_);
+    for (cudaEvent_t e : ev_ctx_) if (e) gpu::destroy_event(e);
+    if (ev_a_) gpu::destroy_event(ev_a_);
+    if (ev_b_) gpu::destroy_event(ev_b_);
 }
 
 // STRATA_DF2_PROFILE=1 (measurement only): the round runs without its graph and an event follows every stage; the per-stage averages print at exit
@@ -92,22 +93,22 @@ static bool skip_part(const char* what) {
 void Dflash2Drafter::stamp(const char* name) {
     if (!prof_) return;
     cudaEvent_t e;
-    cudaEventCreate(&e);
-    cudaEventRecord(e, cs_);
+    gpu::create_event(&e);
+    gpu::record_event(e, cs_);
     prof_->ev.push_back(e);
     prof_->name.push_back(name);
 }
 
 void Dflash2Drafter::prof_collect() {
     if (!prof_ || prof_->ev.size() < 2) return;
-    cudaStreamSynchronize(cs_);
+    gpu::synchronize_stream(cs_);
     for (size_t i = 1; i < prof_->ev.size(); ++i) {
         float ms = 0;
-        cudaEventElapsedTime(&ms, prof_->ev[i - 1], prof_->ev[i]);
+        gpu::get_elapsed_time(&ms, prof_->ev[i - 1], prof_->ev[i]);
         auto it = std::find_if(prof_->total.begin(), prof_->total.end(), [&](const auto& t) { return t.first == prof_->name[i]; });
         if (it == prof_->total.end()) prof_->total.emplace_back(prof_->name[i], ms); else it->second += ms;
     }
-    for (cudaEvent_t e : prof_->ev) cudaEventDestroy(e);
+    for (cudaEvent_t e : prof_->ev) gpu::destroy_event(e);
     prof_->ev.clear();
     prof_->name.clear();
     ++prof_->rounds;
@@ -201,17 +202,17 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
 #endif
         if (std::fread(stage.data(), 1, t.bytes, f) != t.bytes) { err = "dflash2: the pack is shorter than its index"; return false; }
         if (t.dtype == "q8_0") {   // GGUF blocks -> the tiled qs plane at the tensor's offset, then the d plane (same total bytes)
-            if (cudaMemcpy(tmp, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) { err = "dflash2: weight upload failed"; return false; }
+            if (gpu::copy(tmp, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) { err = "dflash2: weight upload failed"; return false; }
             kernels::df2_q8_tile(tmp, blob_ + t.off, blob_ + t.off + (uint64_t) t.rows * (uint64_t) t.cols, (int) t.cols, t.rows * t.cols / 32, nullptr);
-            if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: weight conversion failed"; return false; }
+            if (gpu::synchronize_device() != cudaSuccess) { err = "dflash2: weight conversion failed"; return false; }
         } else if (t.dtype == "q4_0" && t.name.find("_codebook") != std::string::npos) {   // the selector's Q4_0 rows stay in block order (read row by row)
-            if (cudaMemcpy(blob_ + t.off, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) { err = "dflash2: weight upload failed"; return false; }
+            if (gpu::copy(blob_ + t.off, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) { err = "dflash2: weight upload failed"; return false; }
         } else if (t.dtype == "q4_0") {   // GGML Q4_0 blocks -> the tiled nibble plane at the tensor's offset, then the d plane (same total bytes)
-            if (cudaMemcpy(tmp, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) { err = "dflash2: weight upload failed"; return false; }
+            if (gpu::copy(tmp, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) { err = "dflash2: weight upload failed"; return false; }
             kernels::df2_q4_tile(tmp, blob_ + t.off, blob_ + t.off + (uint64_t) t.rows * (uint64_t) t.cols / 2, (int) t.cols, t.rows * t.cols / 32, nullptr);
-            if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: weight conversion failed"; return false; }
+            if (gpu::synchronize_device() != cudaSuccess) { err = "dflash2: weight conversion failed"; return false; }
             q4_ = true;
-        } else if (cudaMemcpy(blob_ + t.off, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+        } else if (gpu::copy(blob_ + t.off, stage.data(), t.bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
             err = "dflash2: weight upload failed";
             return false;
         }
@@ -227,29 +228,29 @@ bool Dflash2Drafter::make_streams(std::string& err) {
 #if defined(STRATA_USE_HIP)
     static const bool hi_prio = strata::settings().tri("df2-prio") == 1;
     if (hi_prio) hipDeviceGetStreamPriorityRange(&prio_lo, &prio_hi);
-    if (hipStreamCreateWithPriority(&cs_, hipStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess ||
-        hipStreamCreateWithPriority(&cs2_, hipStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess) {
+    if (gpu::create_stream_with_priority(&cs_, hipStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess ||
+        gpu::create_stream_with_priority(&cs2_, hipStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess) {
 #else
     static const bool hi_prio = strata::settings().tri("df2-prio") != 0;
     cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi);
-    if (cudaStreamCreateWithPriority(&cs_, cudaStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess ||
-        cudaStreamCreateWithPriority(&cs2_, cudaStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess) {
+    if (gpu::create_stream_with_priority(&cs_, cudaStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess ||
+        gpu::create_stream_with_priority(&cs2_, cudaStreamNonBlocking, hi_prio ? prio_hi : 0) != cudaSuccess) {
 #endif
         err = "dflash2: stream";
         return false;
     }
-    for (auto& e : ev_hs_) cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
-    if (cudaEventCreateWithFlags(&ev_fork_, cudaEventDisableTiming) != cudaSuccess || cudaEventCreateWithFlags(&ev_join_, cudaEventDisableTiming) != cudaSuccess) {
+    for (auto& e : ev_hs_) gpu::create_event_with_flags(&e, cudaEventDisableTiming);
+    if (gpu::create_event_with_flags(&ev_fork_, cudaEventDisableTiming) != cudaSuccess || gpu::create_event_with_flags(&ev_join_, cudaEventDisableTiming) != cudaSuccess) {
         err = "dflash2: events";
         return false;
     }
     for (int l = 0; l < 8; ++l)
-        if (cudaEventCreateWithFlags(&ev_ctx_[l], cudaEventDisableTiming) != cudaSuccess) { err = "dflash2: events"; return false; }
+        if (gpu::create_event_with_flags(&ev_ctx_[l], cudaEventDisableTiming) != cudaSuccess) { err = "dflash2: events"; return false; }
     if (strata::settings().is_on("df2-profile", false)) prof_ = new Prof();
     if (strata::settings().is_on("df2-timing", false)) {
         timing_ = true;
-        cudaEventCreate(&ev_a_);
-        cudaEventCreate(&ev_b_);
+        gpu::create_event(&ev_a_);
+        gpu::create_event(&ev_b_);
     }
     return true;
 }
@@ -282,7 +283,7 @@ bool Dflash2Drafter::alloc(std::string& err) {
     out_tok_ = (int32_t*) dd;            // the select kernel writes the 7 picks here (host-visible) ...
     out_prob_ = (float*) dd + 16;        // ... and their probabilities at +16 ints
     rt_blk_ = rt_ctx_ + B * 128;
-    cudaMemset(rt_ctx_, 0, 2 * B * 128 * 4);
+    gpu::set_bytes(rt_ctx_, 0, 2 * B * 128 * 4);
     kernels::df2_rope_inv(theta_, rope_inv_, nullptr);
     if (strata::core::allocate_device((void**) &tag_, (size_t) kRing * 8,
         {"drafter", "Device allocations", "Drafter"}) != cudaSuccess) {
@@ -290,15 +291,15 @@ bool Dflash2Drafter::alloc(std::string& err) {
         return false;
     }
     vram_ += (uint64_t) kRing * 8;
-    cudaMemset(tag_, 0xff, (size_t) kRing * 8);   // -1: no slot holds a context row yet
+    gpu::set_bytes(tag_, 0xff, (size_t) kRing * 8);   // -1: no slot holds a context row yet
     for (int64_t& t : slot_pos_) t = -1;
     init_ring_log();
-    cudaMemset(xqp_, 0, (size_t) 5 * N_ * 8 + 4096);
-    cudaMemset(xdp_, 0, ((size_t) 5 * N_ / 32 * 8 + 64) * 4);
-    cudaMemset(xqc_, 0, (size_t) 5 * N_ * 8 + 4096);
-    cudaMemset(xdc_, 0, ((size_t) 5 * N_ / 32 * 8 + 64) * 4);
-    for (int l = 0; l < L_; ++l) { cudaMemset(kring_[l], 0, (size_t) kRing * NKV_ * HD_ * 4); cudaMemset(vring_[l], 0, (size_t) kRing * NKV_ * HD_ * 4); }
-    return cudaDeviceSynchronize() == cudaSuccess;
+    gpu::set_bytes(xqp_, 0, (size_t) 5 * N_ * 8 + 4096);
+    gpu::set_bytes(xdp_, 0, ((size_t) 5 * N_ / 32 * 8 + 64) * 4);
+    gpu::set_bytes(xqc_, 0, (size_t) 5 * N_ * 8 + 4096);
+    gpu::set_bytes(xdc_, 0, ((size_t) 5 * N_ / 32 * 8 + 64) * 4);
+    for (int l = 0; l < L_; ++l) { gpu::set_bytes(kring_[l], 0, (size_t) kRing * NKV_ * HD_ * 4); gpu::set_bytes(vring_[l], 0, (size_t) kRing * NKV_ * HD_ * 4); }
+    return gpu::synchronize_device() == cudaSuccess;
 }
 
 bool Dflash2Drafter::bind_raw(EmbedFn embed, const void* head_w, int head_type, int64_t head_rows, const std::vector<int32_t>& vocab, std::string& err) {
@@ -318,7 +319,7 @@ bool Dflash2Drafter::bind_raw(EmbedFn embed, const void* head_w, int head_type, 
                 return false;
             }
             vram_ += vocab.size() * 4;
-            cudaMemcpy(dvocab_, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
+            gpu::copy(dvocab_, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
         }
     }
     if ((n_dvocab_ + kernels::kDf2TopBlocks - 1) / kernels::kDf2TopBlocks > 4096) { err = "dflash2: the head has too many rows for the top-k"; return false; }
@@ -390,9 +391,9 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
                 err = "dflash2: the draft vocabulary's head rows do not fit on the head's card";
                 return false;
             }
-            cudaMemcpy(dv, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
+            gpu::copy(dv, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
             kernels::gather_rows((const uint8_t*) hw, row_bytes, dv, (int64_t) vocab.size(), tmp, nullptr);
-            cudaDeviceSynchronize();
+            gpu::synchronize_device();
             strata::core::release_device(dv);
         }
         if (strata::core::allocate_device((void**) &dhead_, bytes,
@@ -401,7 +402,7 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
             err = "dflash2: the draft vocabulary's head rows do not fit";
             return false;
         }
-        const cudaError_t pe = cudaMemcpyPeer(dhead_, device_, tmp, head_device, bytes);
+        const cudaError_t pe = gpu::copy_peer(dhead_, device_, tmp, head_device, bytes);
         { const OnDevice on_head(head_device); strata::core::release_device(tmp); }
         if (pe != cudaSuccess) { err = std::string("dflash2: the head rows' copy to the drafter's card: ") + cudaGetErrorString(pe); return false; }
         vram_ += bytes;
@@ -418,9 +419,9 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
             err = "dflash2: the draft vocabulary's head rows do not fit";
             return false;
         }
-        cudaMemcpy(dv, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
+        gpu::copy(dv, vocab.data(), vocab.size() * 4, cudaMemcpyHostToDevice);
         kernels::gather_rows((const uint8_t*) hw, row_bytes, dv, (int64_t) vocab.size(), dhead_, nullptr);
-        cudaDeviceSynchronize();
+        gpu::synchronize_device();
         strata::core::release_device(dv);
         vram_ += (uint64_t) ((int64_t) vocab.size() * row_bytes);
         hw = dhead_;
@@ -461,7 +462,7 @@ bool Dflash2Drafter::record_kv(int n, cudaStream_t cs, const uint8_t* xq, const 
             stamp("gemm:kp");
             df2_kv_ring(kc_, vc_, f32(p + "self_attn.k_norm.weight"), pos, rt_ctx_, kring_[l], vring_[l], kRing, n, NKV_, eps_, cs, tag_, d_meta_ + 18);
             stamp("df2_kv_ring");
-            if (fork_) cudaEventRecord(ev_ctx_[l], cs);   // layer l's keys and values are in the ring
+            if (fork_) gpu::record_event(ev_ctx_[l], cs);   // layer l's keys and values are in the ring
         }
     } catch (const std::exception& e) {
         err = e.what();
@@ -484,8 +485,8 @@ bool Dflash2Drafter::record_context(const float* taps, int n, cudaStream_t cs, s
         df2_rms_quant(fcy_, f32("hidden_norm.weight"), nullptr, n, N_, eps_, xqc_, xdc_, cs);
         stamp("df2_rms_quant");
         if (log_on_) {   // the ring log: these codes and scales are all the K/V of the five layers are made from (see begin_request)
-            cudaMemcpyAsync(h_logq_, xqc_, (size_t) n * N_, cudaMemcpyDeviceToHost, cs);
-            cudaMemcpyAsync(h_logd_, xdc_, (size_t) n * (N_ / 32) * 4, cudaMemcpyDeviceToHost, cs);
+            gpu::copy_async(h_logq_, xqc_, (size_t) n * N_, cudaMemcpyDeviceToHost, cs);
+            gpu::copy_async(h_logd_, xdc_, (size_t) n * (N_ / 32) * 4, cudaMemcpyDeviceToHost, cs);
         }
         if (!record_kv(n, cs, xqc_, xdc_, d_meta_ + 0, err)) return false;
     } catch (const std::exception& e) {
@@ -521,7 +522,8 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
             stamp("gemm:qp");
             if (!skip_part("small")) df2_norm_rope_qk(q_, k_, f32(p + "self_attn.q_norm.weight"), f32(p + "self_attn.k_norm.weight"), rt_blk_, qn_, kblk_, B, NH_, NKV_, eps_, cs);
             stamp("df2_norm_rope_qk");
-            if (fork_) cudaStreamWaitEvent(cs, ev_ctx_[l], 0);   // the context update has written this layer's ring
+            if (fork_)   // the context update has written this layer's ring
+                gpu::queue_wait_for_event(cs, ev_ctx_[l], 0);
             if (!skip_part("attn")) df2_attention(qn_, kring_[l], vring_[l], kblk_, v_, d_meta_ + 17, kRing, window_, part_, xqp_, xdp_, cs, tag_, d_meta_ + 18);
             stamp("df2_attention");
             if (!skip_part("qkvo")) gemm({op.c_str()}, {o_}, B, cs, xqp_, xdp_);
@@ -547,10 +549,10 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         df2_quant_rows(fn_ + N_, N_, ndraft_, xqp_, xdp_, cs);   // and the selector projection's
         const bool hs_fork = fork_ && cs2_ != nullptr && ev_hs_[0] != nullptr;   // the selector's projection beside the head, the top-k and their launches
         if (hs_fork) {
-            cudaEventRecord(ev_hs_[0], cs);
-            cudaStreamWaitEvent(cs2_, ev_hs_[0], 0);
+            gpu::record_event(ev_hs_[0], cs);
+            gpu::queue_wait_for_event(cs2_, ev_hs_[0], 0);
             gemm({"candidate_selector.hidden_projection.weight"}, {hsel_}, ndraft_, cs2_, xqp_, xdp_);
-            cudaEventRecord(ev_hs_[1], cs2_);
+            gpu::record_event(ev_hs_[1], cs2_);
         }
         if (!skip_part("head")) {
             // the verify window's head kernel (interleaved activations, rows a warp by the card's table): bitwise native_mmvq's output, so the drafts are the same
@@ -564,7 +566,7 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         stamp("native_mmvq");
         df2_topk(logits_, (int) n_dvocab_, dvocab_, ndraft_, topscratch_, topval_, toptok_, cs);
         stamp("df2_topk");
-        if (hs_fork) cudaStreamWaitEvent(cs, ev_hs_[1], 0);
+        if (hs_fork) gpu::queue_wait_for_event(cs, ev_hs_[1], 0);
         else gemm({"candidate_selector.hidden_projection.weight"}, {hsel_}, ndraft_, cs, xqp_, xdp_);
         stamp("gemm:candidate_selector.hidden_projection");
         df2_select(hsel_, topval_, toptok_, reinterpret_cast<const uint16_t*>(blob_ + find("candidate_selector.predecessor_codebook").off),
@@ -593,19 +595,19 @@ bool Dflash2Drafter::capture(int n, const float* taps, std::string& err) {
         kernels::df2_rope_table_inv(d_meta_, 16, rope_inv_, rt_ctx_, cs_);
         fork_ = fork_on && prof_ == nullptr && cs2_ != nullptr;
         if (fork_) {
-            cudaEventRecord(ev_fork_, cs_);
-            cudaStreamWaitEvent(cs2_, ev_fork_, 0);
+            gpu::record_event(ev_fork_, cs_);
+            gpu::queue_wait_for_event(cs2_, ev_fork_, 0);
         }
         bool ok = record_context(taps, n, fork_ ? cs2_ : cs_, err, false);
-        if (fork_) cudaEventRecord(ev_join_, cs2_);
+        if (fork_) gpu::record_event(ev_join_, cs2_);
         if (ok) ok = record_block(cs_, err, false);
-        if (fork_) cudaStreamWaitEvent(cs_, ev_join_, 0);
+        if (fork_) gpu::queue_wait_for_event(cs_, ev_join_, 0);
         fork_ = false;
         return ok;
     }, "dflash2: capture: ", err);
     if (!ex) return false;
     cudaGraphUpload(ex, cs_);
-    cudaStreamSynchronize(cs_);
+    gpu::synchronize_stream(cs_);
     return true;
 }
 
@@ -640,13 +642,13 @@ bool Dflash2Drafter::copy_state_from(Dflash2Drafter& src, std::string& err) {
     if (src.device_ != device_ || src.L_ != L_ || src.NKV_ != NKV_) { err = "dflash2: the two drafters are not alike"; return false; }
     if (!src.context_wait(err) || !context_wait(err)) return false;
     const OnDevice on_device(device_);
-    if (cudaStreamSynchronize(src.cs_) != cudaSuccess || cudaStreamSynchronize(cs_) != cudaSuccess) { err = "dflash2: sync before a state copy"; return false; }
+    if (gpu::synchronize_stream(src.cs_) != cudaSuccess || gpu::synchronize_stream(cs_) != cudaSuccess) { err = "dflash2: sync before a state copy"; return false; }
     const size_t ring_bytes = (size_t) kRing * NKV_ * HD_ * 4;
     for (int l = 0; l < L_; ++l)
-        if (cudaMemcpyAsync(kring_[l], src.kring_[l], ring_bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-            cudaMemcpyAsync(vring_[l], src.vring_[l], ring_bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) { err = "dflash2: ring copy"; return false; }
-    if (cudaMemcpyAsync(tag_, src.tag_, (size_t) kRing * 8, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) { err = "dflash2: tag copy"; return false; }
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = std::string("dflash2: state copy: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+        if (gpu::copy_async(kring_[l], src.kring_[l], ring_bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+            gpu::copy_async(vring_[l], src.vring_[l], ring_bytes, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) { err = "dflash2: ring copy"; return false; }
+    if (gpu::copy_async(tag_, src.tag_, (size_t) kRing * 8, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) { err = "dflash2: tag copy"; return false; }
+    if (gpu::synchronize_stream(cs_) != cudaSuccess) { err = std::string("dflash2: state copy: ") + cudaGetErrorString(cudaGetLastError()); return false; }
     copy_log_state_from(src);   // history, the log (shared copy-on-write), the tag shadow, the epoch, ring_hi_ and have_ctx_
     return true;
 }
@@ -681,7 +683,7 @@ bool Dflash2Drafter::catch_up(int64_t upto, std::string& err) {
         const int m = (int) std::min<int64_t>(kRows, upto - from);
         if (!context_wait(err)) return false;
         for (int i = 0; i < m; ++i)   // (the held run wraps at 2048 positions: row by row)
-            if (cudaMemcpyAsync(landing_ + (size_t) i * row, dpend_ + (size_t) ((from + i) % kRing2048) * row, row * 4, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
+            if (gpu::copy_async(landing_ + (size_t) i * row, dpend_ + (size_t) ((from + i) % kRing2048) * row, row * 4, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
                 err = "dflash2: the deferred rows' upload";
                 return false;
             }
@@ -701,7 +703,7 @@ void Dflash2Drafter::set_max_drafts(int n) {
     n = std::max(1, std::min(n, (int) kDrafts));
     if (n == ndraft_) return;
     const OnDevice on_device(device_);
-    cudaDeviceSynchronize();
+    gpu::synchronize_device();
     graphs_.clear();
     graph_taps_ = nullptr;
     ndraft_ = n;
@@ -883,8 +885,8 @@ bool Dflash2Drafter::rebuild(int64_t lo, int64_t hi, int64_t* rebuilt, int64_t* 
             err = "dflash2: the ring rebuild's scratch does not fit";
             return false;
         }
-        cudaMemset(rb_q_, 0, (cap + kRows) * 2560);
-        cudaMemset(rb_d_, 0, (cap + kRows) * 80 * sizeof(float));
+        gpu::set_bytes(rb_q_, 0, (cap + kRows) * 2560);
+        gpu::set_bytes(rb_d_, 0, (cap + kRows) * 80 * sizeof(float));
         rb_bytes_ = (cap + kRows) * (2560 + 80 * sizeof(float) + sizeof(int32_t));
         vram_ += rb_bytes_;
     }
@@ -900,11 +902,11 @@ bool Dflash2Drafter::rebuild(int64_t lo, int64_t hi, int64_t* rebuilt, int64_t* 
     h_meta_[18] = epoch_;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     kernels::copy_i32_from_mapped(d_meta_, m_meta_, 32, cs_);
-    cudaMemcpyAsync(rb_q_, q.data(), q.size(), cudaMemcpyHostToDevice, cs_);
-    cudaMemcpyAsync(rb_d_, d.data(), d.size() * sizeof(float), cudaMemcpyHostToDevice, cs_);
-    cudaMemcpyAsync(rb_pos_, pos.data(), rows * sizeof(int32_t), cudaMemcpyHostToDevice, cs_);
+    gpu::copy_async(rb_q_, q.data(), q.size(), cudaMemcpyHostToDevice, cs_);
+    gpu::copy_async(rb_d_, d.data(), d.size() * sizeof(float), cudaMemcpyHostToDevice, cs_);
+    gpu::copy_async(rb_pos_, pos.data(), rows * sizeof(int32_t), cudaMemcpyHostToDevice, cs_);
     // (the host vectors die with this scope: wait for the copies)
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = std::string("dflash2: ring rebuild: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (gpu::synchronize_stream(cs_) != cudaSuccess) { err = std::string("dflash2: ring rebuild: ") + cudaGetErrorString(cudaGetLastError()); return false; }
     const bool was_fork = fork_;
     fork_ = false;
     bool ok = true;
@@ -915,7 +917,7 @@ bool Dflash2Drafter::rebuild(int64_t lo, int64_t hi, int64_t* rebuilt, int64_t* 
     }
     fork_ = was_fork;
     if (!ok) return false;
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = std::string("dflash2: ring rebuild: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (gpu::synchronize_stream(cs_) != cudaSuccess) { err = std::string("dflash2: ring rebuild: ") + cudaGetErrorString(cudaGetLastError()); return false; }
     for (int32_t p : pos) slot_pos_[(size_t) (p % kRing)] = ((int64_t) epoch_ << 32) | p;
     *rebuilt = (int64_t) rows;
     return true;
@@ -1023,7 +1025,7 @@ bool Dflash2Drafter::context(const float* taps, int64_t n, int64_t pos0, std::st
         kernels::copy_i32_from_mapped(d_meta_, m_meta_, 32, cs_);
         log_stage(pos0 + r0, m);
         if (!record_context(taps + (size_t) r0 * (size_t) tap_n, m, cs_, err)) return false;
-        if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = std::string("dflash2: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+        if (gpu::synchronize_stream(cs_) != cudaSuccess) { err = std::string("dflash2: ") + cudaGetErrorString(cudaGetLastError()); return false; }
         log_flush();
     }
     have_ctx_ = std::max<int64_t>(have_ctx_, pos0 + n);
@@ -1051,7 +1053,7 @@ bool Dflash2Drafter::context_wait(std::string& err) {
     if (!ctx_pending_) return true;
     ctx_pending_ = false;
     const OnDevice on_device(device_);
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = std::string("dflash2: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (gpu::synchronize_stream(cs_) != cudaSuccess) { err = std::string("dflash2: ") + cudaGetErrorString(cudaGetLastError()); return false; }
     log_flush();
     return true;
 }
@@ -1083,10 +1085,10 @@ bool Dflash2Drafter::draft_launch(const float* taps, int n_new, int64_t pos0, in
     for (int i = 0; i < kDrafts; ++i) { ((volatile int32_t*) h_out_)[i] = -1; }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     log_stage(pos0, n_new);
-    if (timing_) cudaEventRecord(ev_a_, cs_);
+    if (timing_) gpu::record_event(ev_a_, cs_);
     if (prof_) {   // the same round without its graph, an event after every stage
-        cudaStreamSynchronize(cs_);
-        for (cudaEvent_t e : prof_->ev) cudaEventDestroy(e);   // the stamps of context() calls are not a round
+        gpu::synchronize_stream(cs_);
+        for (cudaEvent_t e : prof_->ev) gpu::destroy_event(e);   // the stamps of context() calls are not a round
         prof_->ev.clear();
         prof_->name.clear();
         kernels::copy_i32_from_mapped(d_meta_, m_meta_, 32, cs_);
@@ -1095,8 +1097,8 @@ bool Dflash2Drafter::draft_launch(const float* taps, int n_new, int64_t pos0, in
         prof_collect();
     } else
     if (cudaGraphLaunch(graphs_.find(n_new), cs_) != cudaSuccess) { err = std::string("dflash2 draft: ") + cudaGetErrorString(cudaGetLastError()); return false; }
-    if (timing_) cudaEventRecord(ev_b_, cs_);
-    (void) cudaStreamQuery(cs_);
+    if (timing_) gpu::record_event(ev_b_, cs_);
+    (void) gpu::query_stream(cs_);
     launch_t0_ = t0;
     launch_n_ = n_new;
     launch_pos0_ = pos0;
@@ -1111,7 +1113,7 @@ bool Dflash2Drafter::draft_finish(int32_t* drafts, float* probs, std::string& er
     const int n_new = launch_n_;
     const int64_t pos0 = launch_pos0_, s = pos0 + n_new;
     const Clock::time_point t0 = launch_t0_;
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = std::string("dflash2 draft: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (gpu::synchronize_stream(cs_) != cudaSuccess) { err = std::string("dflash2 draft: ") + cudaGetErrorString(cudaGetLastError()); return false; }
     log_flush();
     for (int i = 0; i < kDrafts; ++i) {
         const bool made = i < ndraft_;
@@ -1120,7 +1122,7 @@ bool Dflash2Drafter::draft_finish(int32_t* drafts, float* probs, std::string& er
     }
     if (timing_) {
         float ms = 0;
-        if (cudaEventElapsedTime(&ms, ev_a_, ev_b_) == cudaSuccess) ms_gpu += ms;
+        if (gpu::get_elapsed_time(&ms, ev_a_, ev_b_) == cudaSuccess) ms_gpu += ms;
     }
     have_ctx_ = std::max<int64_t>(have_ctx_, s);
     ring_hi_ = std::max<int64_t>(ring_hi_, pos0 + n_new);
@@ -1135,18 +1137,18 @@ bool Dflash2Drafter::debug_ring(std::vector<float>& kv, std::vector<int64_t>& ta
     const size_t per = (size_t) kRing * NKV_ * HD_;
     kv.resize((size_t) L_ * 2 * per);
     tags.resize((size_t) kRing);
-    if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: debug ring sync"; return false; }
+    if (gpu::synchronize_device() != cudaSuccess) { err = "dflash2: debug ring sync"; return false; }
     for (int l = 0; l < L_; ++l) {
-        if (cudaMemcpy(kv.data() + ((size_t) l * 2) * per, kring_[l], per * 4, cudaMemcpyDeviceToHost) != cudaSuccess ||
-            cudaMemcpy(kv.data() + ((size_t) l * 2 + 1) * per, vring_[l], per * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "dflash2: debug ring copy"; return false; }
+        if (gpu::copy(kv.data() + ((size_t) l * 2) * per, kring_[l], per * 4, cudaMemcpyDeviceToHost) != cudaSuccess ||
+            gpu::copy(kv.data() + ((size_t) l * 2 + 1) * per, vring_[l], per * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "dflash2: debug ring copy"; return false; }
     }
-    if (cudaMemcpy(tags.data(), tag_, (size_t) kRing * 8, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "dflash2: debug tag copy"; return false; }
+    if (gpu::copy(tags.data(), tag_, (size_t) kRing * 8, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "dflash2: debug tag copy"; return false; }
     return true;
 }
 
 bool Dflash2Drafter::debug_rows(std::vector<float>& rows, std::string& err) {
     rows.resize((size_t) kRows * (size_t) N_);
-    if (cudaMemcpy(rows.data(), fn_, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "dflash2: debug copy"; return false; }
+    if (gpu::copy(rows.data(), fn_, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "dflash2: debug copy"; return false; }
     return true;
 }
 

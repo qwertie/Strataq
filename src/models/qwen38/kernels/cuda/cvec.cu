@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 // src/models/qwen38/kernels/cuda/cvec.cu - see include/strata/models/qwen38/kernels/cvec.hpp.
 #include "strata/models/qwen38/kernels/cvec.hpp"
 
@@ -33,9 +34,9 @@ bool upload_here(std::string& err) {
         strata::core::allocate_device(&t.s, g_s_host.size() * sizeof(float),
             {"other", "Device allocations", "Control vectors"}) != cudaSuccess || strata::core::allocate_device(&t.on,
                 sizeof(int), {"other", "Device allocations", "Control vectors"}) != cudaSuccess ||
-        cudaMemcpy(t.dir, g_dir_host.data(), g_dir_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
-        cudaMemcpy(t.s, g_s_host.data(), g_s_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
-        cudaMemcpy(t.on, &flag, sizeof(int), cudaMemcpyHostToDevice) != cudaSuccess) {
+        gpu::copy(t.dir, g_dir_host.data(), g_dir_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
+        gpu::copy(t.s, g_s_host.data(), g_s_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
+        gpu::copy(t.on, &flag, sizeof(int), cudaMemcpyHostToDevice) != cudaSuccess) {
         err = "control vector: device allocation failed";
         t = DevTables{};
         return false;
@@ -111,7 +112,7 @@ bool cvec_upload(const std::vector<float>& dir, const std::vector<float>& s, int
     for (int d = 0; d < kDevices; ++d) {
         if (g_dev[d].dir == nullptr) continue;
         cudaSetDevice(d);
-        cudaDeviceSynchronize();
+        gpu::synchronize_device();
         strata::core::release_device(g_dev[d].dir);
         strata::core::release_device(g_dev[d].s);
         strata::core::release_device(g_dev[d].on);
@@ -146,8 +147,8 @@ void cvec_set_enabled(bool on) {
     for (int d = 0; d < kDevices; ++d) {
         if (g_dev[d].on == nullptr) continue;
         cudaSetDevice(d);
-        cudaDeviceSynchronize();   // nothing in flight may still read the flag
-        cudaMemcpy(g_dev[d].on, &v, sizeof(int), cudaMemcpyHostToDevice);
+        gpu::synchronize_device();   // nothing in flight may still read the flag
+        gpu::copy(g_dev[d].on, &v, sizeof(int), cudaMemcpyHostToDevice);
     }
     cudaSetDevice(prev);
     g_on_host = on;

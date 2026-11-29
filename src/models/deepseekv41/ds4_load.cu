@@ -3,6 +3,7 @@
 // ds4_load.cu - loading the model: the pack's files, the dense weights on each GPU, where each layer's experts lie in
 // the files and how their blobs are laid out, the experts' places for the paged engine (place_paged,
 // set_expert_addresses), a layer's move to another card (Model::set_stage_layers) and the CPU lane's worker pools.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
@@ -142,7 +143,7 @@ bool Model::Impl::upload(Dev& d, const Tensor& t, void* dst, std::string& err) {
             err = "read failed";
             return false;
         }
-        CK(cudaMemcpy((uint8_t*) dst + done, stage.data(), n, cudaMemcpyHostToDevice));
+        CK(gpu::copy((uint8_t*) dst + done, stage.data(), n, cudaMemcpyHostToDevice));
         return true;
     });
 }
@@ -181,7 +182,7 @@ bool Model::Impl::mat_gg(Dev& d, const std::string& pre, const Tensor& t, int gg
     uint8_t* dp = nullptr;
     if (!dalloc(d, dp, w.size(), err, acct)) return false;
     cudaSetDevice(d.id);
-    CK(cudaMemcpy(dp, w.data(), w.size(), cudaMemcpyHostToDevice));
+    CK(gpu::copy(dp, w.data(), w.size(), cudaMemcpyHostToDevice));
     m = x3::Mat{};
     m.fmt = gg::kFmtGG;
     m.K = ggt;
@@ -234,7 +235,7 @@ bool Model::Impl::mat_bf16(Dev& d, const std::string& pre, const Tensor& t, x3::
     uint8_t* dp = nullptr;
     if (!dalloc(d, dp, w.size(), err, acct)) return false;
     cudaSetDevice(d.id);
-    CK(cudaMemcpy(dp, w.data(), w.size(), cudaMemcpyHostToDevice));
+    CK(gpu::copy(dp, w.data(), w.size(), cudaMemcpyHostToDevice));
     m = x3::Mat{};
     m.fmt = q8 ? gg::kFmtQ8_0 : gg::kFmtBF16;
     m.raw = dp;
@@ -311,9 +312,9 @@ bool Model::Impl::mat(Dev& d, const std::string& pre, x3::Mat& m, std::string& e
             !dalloc(d, dv, v1.size() / 2, err, acct))
             return false;
         cudaSetDevice(d.id);
-        CK(cudaMemcpy(dt, t1.data(), t1.size(), cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(ds, u1.data(), u1.size(), cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(dv, v1.data(), v1.size(), cudaMemcpyHostToDevice));
+        CK(gpu::copy(dt, t1.data(), t1.size(), cudaMemcpyHostToDevice));
+        CK(gpu::copy(ds, u1.data(), u1.size(), cudaMemcpyHostToDevice));
+        CK(gpu::copy(dv, v1.data(), v1.size(), cudaMemcpyHostToDevice));
         m.trellis = dt;
         m.suh = ds;
         m.svh = dv;
@@ -370,7 +371,7 @@ bool Model::Impl::f32(Dev& d, const std::string& name, float*& p, std::string& e
     }
     if (!dalloc(d, p, n, err, acct)) return false;
     cudaSetDevice(d.id);
-    CK(cudaMemcpy(p, v.data(), n * 4, cudaMemcpyHostToDevice));
+    CK(gpu::copy(p, v.data(), n * 4, cudaMemcpyHostToDevice));
     return true;
 }
 
@@ -394,7 +395,7 @@ bool Model::Impl::f16raw(Dev& d, const std::string& name, uint16_t*& p, std::str
         }
         if (!dalloc(d, p, n, err, acct)) return false;
         cudaSetDevice(d.id);
-        CK(cudaMemcpy(p, h.data(), n * 2, cudaMemcpyHostToDevice));
+        CK(gpu::copy(p, h.data(), n * 2, cudaMemcpyHostToDevice));
         return true;
     }
     if (t == nullptr || t->dtype != "F16") {
@@ -444,7 +445,7 @@ bool Model::Impl::mk_head_q8(Dev& d, const std::string& name, uint8_t*& p, std::
     }
     if (!dalloc(d, p, nb * 34, err, acct)) return false;
     cudaSetDevice(d.id);
-    CK(cudaMemcpy(p, q.data(), nb * 34, cudaMemcpyHostToDevice));
+    CK(gpu::copy(p, q.data(), nb * 34, cudaMemcpyHostToDevice));
     return true;
 }
 
@@ -655,8 +656,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         Dev& d = devs[i];
         d.id = ids[i];
         CK(cudaSetDevice(d.id));
-        CK(cudaStreamCreateWithFlags(&d.st, cudaStreamNonBlocking));
-        CK(cudaEventCreateWithFlags(&d.ev, cudaEventDisableTiming));
+        CK(gpu::create_stream_with_flags(&d.st, cudaStreamNonBlocking));
+        CK(gpu::create_event_with_flags(&d.ev, cudaEventDisableTiming));
         if (!x3::prepare(d.st) || (pk.gguf && !gg::prepare(d.st))) {
             err = "exl3 scratch on CUDA" + std::to_string(d.id);
             return false;
@@ -1020,17 +1021,17 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         if (g.n_mtp > 0 && (int) di == head_dev &&
             (!dalloc(d, d_confv, kWin, err) || !dalloc(d, d_ints, 64, err) || !dalloc(d, d_specq, kWin, err)))
             return false;
-        CK(cudaEventCreateWithFlags(&d.ev_out, cudaEventDisableTiming));
+        CK(gpu::create_event_with_flags(&d.ev_out, cudaEventDisableTiming));
         cudaSetDevice(d.id);
-        CK(cudaMemcpy(d.freqs_win, freqs_win.data(), freqs_win.size() * 4, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d.freqs_comp, freqs_comp.data(), freqs_comp.size() * 4, cudaMemcpyHostToDevice));
+        CK(gpu::copy(d.freqs_win, freqs_win.data(), freqs_win.size() * 4, cudaMemcpyHostToDevice));
+        CK(gpu::copy(d.freqs_comp, freqs_comp.data(), freqs_comp.size() * 4, cudaMemcpyHostToDevice));
         for (Src& s : srcs) {
             if (s.h_ckv == nullptr) {   // (its events belong to the source layer's device: it records them)
                 if (!halloc(s.h_ckv, (size_t) kWin * ckv_rb(), err) || !halloc(s.h_ik, (size_t) kWin * ik_rb(), err))
                     return false;
                 CK(cudaSetDevice(devs[(size_t) L[(size_t) s.layer].dev].id));
-                CK(cudaEventCreateWithFlags(&s.ev_ckv, cudaEventDisableTiming));
-                CK(cudaEventCreateWithFlags(&s.ev_ik, cudaEventDisableTiming));
+                CK(gpu::create_event_with_flags(&s.ev_ckv, cudaEventDisableTiming));
+                CK(gpu::create_event_with_flags(&s.ev_ik, cudaEventDisableTiming));
                 CK(cudaSetDevice(d.id));
             }
         }
@@ -1050,8 +1051,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     if (g.n_mtp > 0) {
         if (!halloc(h_taps, (size_t) tap_cap * g.d_targets.size() * g.dim, err)) return false;
         CK(cudaSetDevice(devs[(size_t) d_dev].id));
-        CK(cudaEventCreateWithFlags(&ev_seed, cudaEventDisableTiming));
-        CK(cudaEventRecord(ev_seed, devs[(size_t) d_dev].st));
+        CK(gpu::create_event_with_flags(&ev_seed, cudaEventDisableTiming));
+        CK(gpu::record_event(ev_seed, devs[(size_t) d_dev].st));
     }
     // the dense weights, each device's layers by a thread of its own
     {
@@ -1248,10 +1249,10 @@ bool Model::Impl::finish_load(std::string& err) {
             for (size_t di = 0; di < devs.size(); ++di) {
                 Dev& d = devs[di];
                 cudaSetDevice(d.id);
-                cudaDeviceSynchronize();
+                gpu::synchronize_device();
                 if (di < chunks.size() && chunks[di]) {
                     if (chunks[di]->blas) cublasDestroy(chunks[di]->blas);
-                    if (chunks[di]->cs) cudaStreamDestroy(chunks[di]->cs);
+                    if (chunks[di]->cs) gpu::destroy_stream(chunks[di]->cs);
                 }
                 while (d.allocs.size() > na0[di]) {
                     strata::core::release_device(d.allocs.back());
@@ -1363,7 +1364,7 @@ bool Model::Impl::finish_load(std::string& err) {
                 cp->ring_fill.resize((size_t) cp->ring_n);
                 cp->ring_free.resize((size_t) cp->ring_n);
                 for (auto* v : {&cp->stage_ev, &cp->ring_fill, &cp->ring_free})
-                    for (cudaEvent_t& e : *v) CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+                    for (cudaEvent_t& e : *v) CK(gpu::create_event_with_flags(&e, cudaEventDisableTiming));
                 // (a region is written again only bc_n batches later - more than a layer's items, so after that
                 // layer's bounds wait, which every copy from it precedes)
                 cp->bc_n = n_exp_max + 2;
@@ -1402,7 +1403,7 @@ bool Model::Impl::finish_load(std::string& err) {
     }
     for (Dev& d : devs) {
         cudaSetDevice(d.id);
-        CK(cudaStreamSynchronize(d.st));
+        CK(gpu::synchronize_stream(d.st));
     }
     if (par || chunk > 0)   // (the windows' threads; the prompt path's, whatever mode the windows take)
         for (size_t di = 0; di < devs.size(); ++di) {
@@ -1444,7 +1445,7 @@ void Model::Impl::warm_flow() {
         for (int n : ns)
             (void) cublasGemmEx(c.blas, CUBLAS_OP_T, CUBLAS_OP_N, n, T, D, &one, w16, CUDA_R_16F, D, x16, CUDA_R_16F, D, &zero,
                                 y, CUDA_R_32F, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
-        (void) cudaStreamSynchronize(d.st);
+        (void) gpu::synchronize_stream(d.st);
         if (own != nullptr)
             strata::core::gpu_free(own);
         (void) cudaGetLastError();
@@ -1523,10 +1524,10 @@ bool Model::Impl::load_dense(int di, std::string& err, bool drafter_only, int la
                 if (!f32(d, P + "engram.q_weight", qw, err, acct) || !f32(d, P + "engram.k_weight", kw, err, acct))
                     return false;
                 std::vector<float> a((size_t) g.hc * g.dim), b(a.size());
-                CK(cudaMemcpy(a.data(), qw, a.size() * 4, cudaMemcpyDeviceToHost));
-                CK(cudaMemcpy(b.data(), kw, b.size() * 4, cudaMemcpyDeviceToHost));
+                CK(gpu::copy(a.data(), qw, a.size() * 4, cudaMemcpyDeviceToHost));
+                CK(gpu::copy(b.data(), kw, b.size() * 4, cudaMemcpyDeviceToHost));
                 for (size_t i = 0; i < a.size(); ++i) a[i] *= b[i];   // only ever used as a product
-                CK(cudaMemcpy(qw, a.data(), a.size() * 4, cudaMemcpyHostToDevice));
+                CK(gpu::copy(qw, a.data(), a.size() * 4, cudaMemcpyHostToDevice));
                 l.eg_w = qw;
             }
         }
@@ -1671,8 +1672,8 @@ bool Model::Impl::set_expert_addresses(const std::vector<const uint8_t*>& at, st
         }
         l.pv_n = l.n_vram = l.n_slots = (int) slots.size();
         cudaSetDevice(devs[(size_t) l.dev].id);
-        if (cudaMemcpy(l.vram_tab, l.page_at.data(), l.page_at.size() * 8, cudaMemcpyHostToDevice) != cudaSuccess ||
-            cudaMemcpy(l.slot_tab, slots.data(), slots.size() * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (gpu::copy(l.vram_tab, l.page_at.data(), l.page_at.size() * 8, cudaMemcpyHostToDevice) != cudaSuccess ||
+            gpu::copy(l.slot_tab, slots.data(), slots.size() * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
             err = "writing layer " + std::to_string(l.il) + "'s expert tables failed";
             return false;
         }
@@ -1860,7 +1861,7 @@ bool Model::attach_expert_hop(int stage, std::function<const uint8_t*(int, int)>
     Dev& d = hop->d;
     d.id = p.devs[(size_t) stage].id;
     const strata::core::OnDevice on(d.id);
-    CK(cudaStreamCreateWithFlags(&d.st, cudaStreamNonBlocking));
+    CK(gpu::create_stream_with_flags(&d.st, cudaStreamNonBlocking));
     const size_t rows = kWin * kPicks;
     if (!p.dalloc(d, d.xe, rows * p.g.dim, err) || !p.dalloc(d, d.xg, rows * p.g.ff, err) ||
         !p.dalloc(d, d.xu, rows * p.g.ff, err) || !p.dalloc(d, d.xhh, rows * p.g.ff, err) ||

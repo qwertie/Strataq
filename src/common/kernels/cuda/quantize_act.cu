@@ -21,6 +21,7 @@
 //      `rintf` differs from the reference wherever the f32 quotient rounds across a .5 boundary.
 //   3. The DEQUANTIZED value is `q * d16`, the fp16 scale, not `q * d32`.  The block stores fp16 and that is
 //      what a reader multiplies by.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/quantize_act.hpp"
 #include "strata/common/kernels/quantize_act_dev.cuh"
@@ -235,7 +236,7 @@ void swilu_quantize_q8_0_launch(const float* gate, const float* up, float* gate_
         std::fprintf(stderr, "swilu_quantize_q8_0 launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 // ===================== every activation image of x in ONE pass =====================
@@ -315,7 +316,7 @@ void swilu_quantize_q8_K(const float* gate, const float* up, float* gate_out, in
         std::fprintf(stderr, "swilu_quantize_q8_K launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 void quantize_q8_0(const float* x, uint8_t* blocks, int64_t n, void* stream) {
@@ -333,7 +334,7 @@ void quantize_q8_0(const float* x, uint8_t* blocks, int64_t n, void* stream) {
         std::fprintf(stderr, "quantize_q8_0 launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 /// See `quantize_q8_0_scaled_kernel`.  Writes the same 34-byte `block_q8_0` layout as `quantize_q8_0`, plus
@@ -364,7 +365,7 @@ void quantize_q8_0_scaled(const float* x, uint8_t* blocks, float* scales, int64_
         std::fprintf(stderr, "quantize_q8_0_scaled launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
@@ -378,7 +379,7 @@ void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
         std::fprintf(stderr, "dequant_q8_0 launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
@@ -396,7 +397,7 @@ void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
         std::fprintf(stderr, "quantize_q8_K launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 void dequant_q8_K(const uint8_t* blocks, float* x, int64_t n, void* stream) {
@@ -410,7 +411,7 @@ void dequant_q8_K(const uint8_t* blocks, float* x, int64_t n, void* stream) {
         std::fprintf(stderr, "dequant_q8_K launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 void quantize_act_images(const float* x, int64_t n, uint8_t* q8_0_blocks, uint8_t* q8_K_blocks,
@@ -431,7 +432,7 @@ void quantize_act_images(const float* x, int64_t n, uint8_t* q8_0_blocks, uint8_
         std::fprintf(stderr, "quantize_act_images launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 }  // namespace strata::kernels

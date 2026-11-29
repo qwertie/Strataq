@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
 // ggml/src/ggml-cuda/{quantize.cu,vecdotq.cuh,mmvq.cu,common.cuh}
@@ -2886,7 +2887,7 @@ bool q8_sm60_pack_impl(const void* weights, int n_in, int n_out, const char* wha
     auto* qs = static_cast<int8_t*>(packed);
     auto* d = reinterpret_cast<half*>(qs + std::size_t(n_in) * n_out);
     q8sm60::pack_kernel<<<unsigned((count + 255) / 256), 256>>>(static_cast<const Q80Block*>(weights), qs, d, count);
-    if (cudaDeviceSynchronize() != cudaSuccess) {
+    if (gpu::synchronize_device() != cudaSuccess) {
         cudaGetLastError();
         strata::core::release_device(packed);
         std::fprintf(stderr, "strata q8 sm60: packing the %s failed; it keeps the GGUF layout\n", what);
@@ -2946,16 +2947,16 @@ bool native_q8_0_sm60_pack_in_place(void* weights, int n_in, int n_out, const ch
         return native_q8_0_sm60_pack(weights, n_in, n_out, what);
     const std::size_t bytes = std::size_t(n_in / 32) * std::size_t(n_out) * 34;   // both layouts: 34 bytes per 32
     std::vector<uint8_t> blocks(bytes), planes(bytes);
-    if (cudaMemcpy(blocks.data(), weights, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+    if (gpu::copy(blocks.data(), weights, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
         cudaGetLastError();
         std::fprintf(stderr, "strata q8 sm60: reading the %s failed; it keeps the GGUF layout\n", what);
         return false;
     }
     native_q8_0_pack_host(blocks.data(), planes.data(), n_in, n_out);
-    if (cudaMemcpy(weights, planes.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+    if (gpu::copy(weights, planes.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
         cudaGetLastError();
         // a partial write leaves neither layout: put the blocks back
-        const bool restored = cudaMemcpy(weights, blocks.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
+        const bool restored = gpu::copy(weights, blocks.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
         cudaGetLastError();
         std::fprintf(stderr, "strata q8 sm60: writing the packed %s failed; %s\n", what,
                      restored ? "it keeps the GGUF layout" : "its GGUF blocks could not be restored either");
@@ -2980,7 +2981,7 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
     const std::size_t nb = std::size_t(n_in / 256) * std::size_t(n_out);
     const std::size_t bytes = nb * sizeof(Q6KBlock);
     std::vector<Q6KBlock> host(nb);
-    if (cudaMemcpy(host.data(), weights, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) { cudaGetLastError(); return false; }
+    if (gpu::copy(host.data(), weights, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) { cudaGetLastError(); return false; }
     std::vector<uint8_t> packed(bytes);
     for (std::size_t b = 0; b < nb; ++b) {
         std::memcpy(packed.data() + b * 128, host[b].ql, 128);
@@ -2996,12 +2997,12 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
             cudaGetLastError();
             return false;
         }
-        if (cudaMemcpy(dev, packed.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (gpu::copy(dev, packed.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
             strata::core::release_device(dev); cudaGetLastError(); return false;
         }
         q6_packed_registry()[weights] = q6_planes(dev, true, nb, n_in, n_out);
         cudaStream_t s = nullptr;
-        cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking);
+        gpu::create_stream_with_flags(&s, cudaStreamNonBlocking);
         const int nq = n_in / Q8K;
         std::vector<Q81Block> hx(std::size_t(4) * nq);
         uint32_t r = 12345u;
@@ -3017,7 +3018,7 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
             {"other", "Device allocations", "Packed output heads"});
         strata::core::allocate_device(&yb, std::size_t(4) * n_out * 4,
             {"other", "Device allocations", "Packed output heads"});
-        cudaMemcpy(dx, hx.data(), hx.size() * sizeof(Q81Block), cudaMemcpyHostToDevice);
+        gpu::copy(dx, hx.data(), hx.size() * sizeof(Q81Block), cudaMemcpyHostToDevice);
         std::vector<float> a(std::size_t(4) * n_out), c(std::size_t(4) * n_out);
         bool same = true;
         for (int nc = 1; nc <= 4; ++nc) {
@@ -3025,24 +3026,24 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
             native_q6_k_mmvq(weights, dx, (float*) ya, n_in, n_out, nc, s);
             g_q6_bypass = false;
             native_q6_k_mmvq(weights, dx, (float*) yb, n_in, n_out, nc, s);
-            cudaStreamSynchronize(s);
-            cudaMemcpy(a.data(), ya, std::size_t(nc) * n_out * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(c.data(), yb, std::size_t(nc) * n_out * 4, cudaMemcpyDeviceToHost);
+            gpu::synchronize_stream(s);
+            gpu::copy(a.data(), ya, std::size_t(nc) * n_out * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(c.data(), yb, std::size_t(nc) * n_out * 4, cudaMemcpyDeviceToHost);
             same = same && std::memcmp(a.data(), c.data(), std::size_t(nc) * n_out * 4) == 0;
         }
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0); cudaEventCreate(&e1);
+        gpu::create_event(&e0); gpu::create_event(&e1);
         for (int nc : {1, 2, 4}) {
             std::vector<float> tb, tc;
             for (int k = 0; k < 11; ++k) {
                 for (int pass = 0; pass < 2; ++pass) {
                     const bool cand = (pass == 0) == (k % 2 == 1);
                     g_q6_bypass = !cand;
-                    cudaEventRecord(e0, s);
+                    gpu::record_event(e0, s);
                     for (int it = 0; it < 5; ++it) native_q6_k_mmvq(weights, dx, (float*) (cand ? yb : ya), n_in, n_out, nc, s);
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
-                    float ms = 0; cudaEventElapsedTime(&ms, e0, e1);
+                    gpu::record_event(e1, s);
+                    gpu::synchronize_event(e1);
+                    float ms = 0; gpu::get_elapsed_time(&ms, e0, e1);
                     (cand ? tc : tb).push_back(ms * 1000.0f / 5);
                 }
             }
@@ -3059,11 +3060,11 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
                 for (int nc : {1, 2, 4}) {
                     std::vector<float> tc;
                     for (int k = 0; k < 7; ++k) {
-                        cudaEventRecord(e0, s);
+                        gpu::record_event(e0, s);
                         for (int it = 0; it < 5; ++it) native_q6_k_mmvq(weights, dx, (float*) yb, n_in, n_out, nc, s);
-                        cudaEventRecord(e1, s);
-                        cudaEventSynchronize(e1);
-                        float ms = 0; cudaEventElapsedTime(&ms, e0, e1);
+                        gpu::record_event(e1, s);
+                        gpu::synchronize_event(e1);
+                        float ms = 0; gpu::get_elapsed_time(&ms, e0, e1);
                         tc.push_back(ms * 1000.0f / 5);
                     }
                     std::sort(tc.begin(), tc.end());
@@ -3073,16 +3074,16 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
             }
             g_q6p_grid_override = 0;
         }
-        cudaEventDestroy(e0); cudaEventDestroy(e1);
+        gpu::destroy_event(e0); gpu::destroy_event(e1);
         strata::core::release_device(dx); strata::core::release_device(ya); strata::core::release_device(yb);
-        cudaStreamDestroy(s);
+        gpu::destroy_stream(s);
         native_q6_k_unpack(weights);
         if (!same) return false;
     }
-    if (cudaMemcpy(weights, packed.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+    if (gpu::copy(weights, packed.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
         cudaGetLastError();
         // a partial write leaves neither layout: put the blocks back
-        const bool restored = cudaMemcpy(weights, host.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
+        const bool restored = gpu::copy(weights, host.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
         cudaGetLastError();
         std::fprintf(stderr, "strata: writing the packed %s failed; %s\n", what,
                      restored ? "it keeps the GGUF layout" : "its GGUF blocks could not be restored either");

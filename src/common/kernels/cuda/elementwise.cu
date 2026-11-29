@@ -1,4 +1,5 @@
 // src/common/kernels/cuda/elementwise.cu - P2.S5's glue kernels.  See the header for why each exists.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/dp4a.hpp"
@@ -113,7 +114,7 @@ __global__ void rms_norm_weighted_kernel(float* __restrict__ x, const float* __r
 
 void sync_if_needed(void* stream, const char* what) {
     if (stream != nullptr) return;
-    const cudaError_t e = cudaDeviceSynchronize();
+    const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);

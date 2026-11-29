@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/models/qwen38/native_dense.hpp"
 #include "strata/core/run_manifest.hpp"
@@ -436,7 +437,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     auto status = strata::core::allocate_device(&allocation, q8.size(),
                         {"weights", "Dense projections", tensor.name});
                     DevicePtr data(allocation);
-                    if (status == cudaSuccess) status = cudaMemcpy(data.get(), q8.data(), q8.size(), cudaMemcpyHostToDevice);
+                    if (status == cudaSuccess) status = gpu::copy(data.get(), q8.data(), q8.size(), cudaMemcpyHostToDevice);
                     if (status != cudaSuccess) {
                         err = "native dense upload " + tensor.name + ": " + cudaGetErrorString(status); return false;
                     }
@@ -464,7 +465,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     {"weights", "Dense projections", tensor.name});
                 DevicePtr data(allocation);
                 if (status == cudaSuccess)
-                    status = cudaMemcpy(data.get(), gguf.tensor_data(tensor), bytes, cudaMemcpyHostToDevice);
+                    status = gpu::copy(data.get(), gguf.tensor_data(tensor), bytes, cudaMemcpyHostToDevice);
                 if (status != cudaSuccess) {
                     err = "native dense upload " + tensor.name + ": " + cudaGetErrorString(status); return false;
                 }
@@ -485,7 +486,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                         {"weights", "Dense projections", tensor.name});
                     packed.reset(packed_allocation);
                     if (packed_status == cudaSuccess)
-                        packed_status = cudaMemcpy(packed.get(), host.data(), bytes, cudaMemcpyHostToDevice);
+                        packed_status = gpu::copy(packed.get(), host.data(), bytes, cudaMemcpyHostToDevice);
                     if (packed_status != cudaSuccess) {
                         err = "native dense packed upload " + tensor.name + ": " + cudaGetErrorString(packed_status);
                         return false;
@@ -531,8 +532,8 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     if (f32_inject) q8 = q8_0_of((const float*) gguf.tensor_data(tensor), (uint64_t) ref.ne0 * (uint64_t) ref.ne1);
                     if (strata::core::allocate_device(&p, bytes,
                         {"weights", "Dense projections", tensor.name}) != cudaSuccess ||
-                        cudaMemcpy(p, f32_inject ? (const void*) q8.data() : gguf.tensor_data(tensor), bytes,
-                                   cudaMemcpyHostToDevice) != cudaSuccess) {
+                        gpu::copy(p, f32_inject ? (const void*) q8.data() : gguf.tensor_data(tensor), bytes,
+                                  cudaMemcpyHostToDevice) != cudaSuccess) {
                         if (p != nullptr)
                             strata::core::release_device(p);
                         err = "native dense (STRATA_HC_Q8) upload " + tensor.name; return false;
@@ -577,7 +578,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     std::vector<uint16_t> host;
                     if (!table.read_bf16_host(name, host, err)) return false;
                     const std::vector<uint8_t> q8 = q8_0_of_bf16(host.data(), (uint64_t) host.size());
-                    if (cudaMemcpy(p, q8.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+                    if (gpu::copy(p, q8.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
                         err = "native dense (STRATA_HC_Q8) upload " + name; return false;
                     }
                 } else {
@@ -587,7 +588,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 hc_q8_bytes += bytes;
                 ++made;
             }
-            if (made && (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess)) {
+            if (made && (cudaGetLastError() != cudaSuccess || gpu::synchronize_device() != cudaSuccess)) {
                 err = "native dense (STRATA_HC_Q8): quantizing the projections failed"; return false;
             }
         }
@@ -607,7 +608,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                         g_hc_scratch[dev][c][i] = b;
                     }
                 for (int i = 0; i < 2; ++i)
-                    if (g_hc_ev[dev][i] == nullptr && cudaEventCreateWithFlags(&g_hc_ev[dev][i], cudaEventDisableTiming) != cudaSuccess) {
+                    if (g_hc_ev[dev][i] == nullptr && gpu::create_event_with_flags(&g_hc_ev[dev][i], cudaEventDisableTiming) != cudaSuccess) {
                         err = "native dense (STRATA_HC_Q8): scratch event"; return false;
                     }
             }
@@ -698,7 +699,7 @@ const uint16_t* NativeDense::hc_bf16_view(const WeightRef& w, void* stream, int 
     void* buf = g_hc_scratch[dev][cls][slot];
     if (buf == nullptr) return nullptr;
     // the prompt path: the scratch may still be read by a GEMM another stream enqueued (batch serving: several slots' prompts)
-    if (cls == 0 && g_hc_ev_set[dev][slot]) cudaStreamWaitEvent((cudaStream_t) stream, g_hc_ev[dev][slot], 0);
+    if (cls == 0 && g_hc_ev_set[dev][slot]) gpu::queue_wait_for_event((cudaStream_t) stream, g_hc_ev[dev][slot], 0);
     strata::kernels::fused_gr_dequant_q8_0((const uint8_t*) w.hc_q8, (uint16_t*) buf, w.elements / 32, stream);
     return (const uint16_t*) buf;
 }
@@ -706,7 +707,7 @@ const uint16_t* NativeDense::hc_bf16_view(const WeightRef& w, void* stream, int 
 void NativeDense::hc_bf16_release(void* stream, int slot, int cls) {
     int dev = 0;
     if (cls != 0 || slot < 0 || slot > 1 || cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64 || g_hc_ev[dev][slot] == nullptr) return;
-    cudaEventRecord(g_hc_ev[dev][slot], (cudaStream_t) stream);
+    gpu::record_event(g_hc_ev[dev][slot], (cudaStream_t) stream);
     g_hc_ev_set[dev][slot] = true;
 }
 } // namespace strata::core

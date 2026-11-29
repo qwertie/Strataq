@@ -15,6 +15,7 @@
 //
 // This file holds Model's calls into Model::Impl (ds4_model_impl.hpp), Impl's tear-down, the sampling, the profile and
 // the debug dumps. The other ds4_*.cu files hold the rest of Impl, by job.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
@@ -33,7 +34,7 @@ cudaEvent_t Model::Impl::ek_ev() {
         return e;
     }
     cudaEvent_t e = nullptr;
-    cudaEventCreate(&e);
+    gpu::create_event(&e);
     return e;
 }
 
@@ -60,7 +61,7 @@ void Model::Impl::prof_mark(const Dev& d, int stage) {
     if (prof_window && !prof_chunk && prof_sync_on) {   // decode: the stream drained at each mark, host clock (events hang the driver on gfx1151 Windows)
         std::lock_guard<std::mutex> lk(prof_mu);
         cudaSetDevice(d.id);
-        cudaStreamSynchronize(d.st);
+        gpu::synchronize_stream(d.st);
         const double t = now_ms();
         if (prof_sync_t > 0) st.prof_ms[stage] += t - prof_sync_t;
         prof_sync_t = now_ms();
@@ -82,7 +83,7 @@ void Model::Impl::prof_mark(const Dev& d, int stage) {
     auto& pool = prof_pool[(size_t) d.id];
     cudaEvent_t e = nullptr;
     if (pool.empty()) {
-        ce = cudaEventCreate(&e);
+        ce = gpu::create_event(&e);
         if (ce != cudaSuccess) {
             std::fprintf(stderr, "ds4: profiling disabled: cudaEventCreate on CUDA%d: %s\n", d.id,
                          cudaGetErrorString(ce));
@@ -93,11 +94,11 @@ void Model::Impl::prof_mark(const Dev& d, int stage) {
         e = pool.back();
         pool.pop_back();
     }
-    ce = cudaEventRecord(e, d.st);
+    ce = gpu::record_event(e, d.st);
     if (ce != cudaSuccess) {
         std::fprintf(stderr, "ds4: profiling disabled: cudaEventRecord on CUDA%d: %s\n", d.id,
                      cudaGetErrorString(ce));
-        (void) cudaEventDestroy(e);
+        (void) gpu::destroy_event(e);
         prof_failed = true;
         return;
     }
@@ -138,7 +139,7 @@ void Model::Impl::prof_collect() {
             auto it = std::find_if(last.begin(), last.end(), [&](const auto& x) { return x.first == m.dev; });
             if (it != last.end()) {
                 float ms = 0.0f;
-                const cudaError_t ce = cudaEventElapsedTime(&ms, it->second, m.ev);
+                const cudaError_t ce = gpu::get_elapsed_time(&ms, it->second, m.ev);
                 if (ce != cudaSuccess) {
                     std::fprintf(stderr, "ds4: profiling disabled: cudaEventElapsedTime on CUDA%d: %s\n", m.dev,
                                  cudaGetErrorString(ce));
@@ -173,7 +174,7 @@ void Model::Impl::prof_collect() {
             }
             current_dev = m.dev;
         }
-        (void) cudaEventDestroy(m.ev);
+        (void) gpu::destroy_event(m.ev);
     }
     prof_marks = std::move(retry);
 }
@@ -181,8 +182,8 @@ void Model::Impl::prof_collect() {
 void Model::Impl::dump_layer(Dev& d, const float* h, int il, int64_t p0, int T) {
     std::vector<float> v((size_t) T * g.hc * g.dim);
     cudaSetDevice(d.id);
-    cudaMemcpyAsync(v.data(), h, v.size() * 4, cudaMemcpyDeviceToHost, d.st);
-    cudaStreamSynchronize(d.st);
+    gpu::copy_async(v.data(), h, v.size() * 4, cudaMemcpyDeviceToHost, d.st);
+    gpu::synchronize_stream(d.st);
     std::lock_guard<std::mutex> lk(dump_mu);
     const int64_t hdr[3] = {il, p0, T};
     std::fwrite(hdr, 8, 3, dump_l);
@@ -216,18 +217,18 @@ Model::Impl::~Impl() {
     lane.stop();
     for (size_t di = 0; di < prof_pool.size(); ++di) {
         if (cudaSetDevice((int) di) != cudaSuccess) continue;
-        for (cudaEvent_t e : prof_pool[di]) (void) cudaEventDestroy(e);
+        for (cudaEvent_t e : prof_pool[di]) (void) gpu::destroy_event(e);
     }
     for (const ProfMark& m : prof_marks) {
         if (m.dev < 0 || (size_t) m.dev >= prof_pool.size()) continue;
-        if (cudaSetDevice(m.dev) == cudaSuccess) (void) cudaEventDestroy(m.ev);
+        if (cudaSetDevice(m.dev) == cudaSuccess) (void) gpu::destroy_event(m.ev);
     }
     for (Dev& d : devs) {
         cudaSetDevice(d.id);
         for (void* p : d.allocs)
             strata::core::release_device(p);
-        if (d.st) cudaStreamDestroy(d.st);
-        if (d.ev) cudaEventDestroy(d.ev);
+        if (d.st) gpu::destroy_stream(d.st);
+        if (d.ev) gpu::destroy_event(d.ev);
     }
     for (void* p : host_allocs)
         strata::core::release_host(p);
@@ -261,8 +262,8 @@ int Model::Impl::tok_back(Dev& d) {
         std::fprintf(stderr, "ds4 sample: injected failure (STRATA_DS4_TEST_SAMPLE_FAIL=%ld)\n", fail_at);
         return -1;
     }
-    cudaError_t e = cudaMemcpyAsync(&t, d.tok, 4, cudaMemcpyDeviceToHost, d.st);
-    if (e == cudaSuccess) e = cudaStreamSynchronize(d.st);
+    cudaError_t e = gpu::copy_async(&t, d.tok, 4, cudaMemcpyDeviceToHost, d.st);
+    if (e == cudaSuccess) e = gpu::synchronize_stream(d.st);
     if (e == cudaSuccess) return t;
     std::fprintf(stderr, "ds4 sample: %s\n", cudaGetErrorString(e));
     return -1;
@@ -289,7 +290,7 @@ const int* Model::Impl::pen_rows(int64_t end0, int T, strata::dsv41k::SamplerPar
         std::fill(row, row + (h - take), -1);
         std::copy(toks.begin() + (end - take), toks.begin() + end, row + (h - take));
     }
-    cudaMemcpyAsync(d_pen, h_pen, (size_t) T * (size_t) h * sizeof(int32_t), cudaMemcpyHostToDevice, d.st);
+    gpu::copy_async(d_pen, h_pen, (size_t) T * (size_t) h * sizeof(int32_t), cudaMemcpyHostToDevice, d.st);
     sp.penalty_last_n = h;
     sp.penalty_repeat = pen_repeat;
     sp.penalty_freq = pen_freq;
@@ -536,8 +537,8 @@ bool Model::copy_logits_row(int row, float* out) {
     cudaSetDevice(d.id);
     const size_t at = (size_t) (row < 0 ? std::max(0, p.n_logits - 1) : row) * (size_t) p.g.vocab;
     strata::core::count_gpu_traffic(d.id, 0, (uint64_t) p.g.vocab * 4);
-    return cudaMemcpyAsync(out, d.logits + at, (size_t) p.g.vocab * 4, cudaMemcpyDeviceToHost, d.st) == cudaSuccess &&
-           cudaStreamSynchronize(d.st) == cudaSuccess;
+    return gpu::copy_async(out, d.logits + at, (size_t) p.g.vocab * 4, cudaMemcpyDeviceToHost, d.st) == cudaSuccess &&
+           gpu::synchronize_stream(d.st) == cudaSuccess;
 }
 int Model::image_token() const { return p_->img_tok; }
 int Model::dim() const { return p_->g.dim; }

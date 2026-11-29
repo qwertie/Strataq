@@ -26,6 +26,7 @@
 // Both changes alter the summation order or the expression, so this kernel is checked against the naive
 // reference like every other one - being faster is never a reason to be trusted, and being neutral is not
 // either.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/s_gemv.hpp"
 
 #include <cuda_fp16.h>
@@ -56,7 +57,7 @@ void ensure_lut() {
             host[b][k] = (float) (((b >> (2 * k)) & 3) - 1);
         }
     }
-    const cudaError_t e = cudaMemcpyToSymbol(c_codes, host, sizeof(host));
+    const cudaError_t e = gpu::copy_to_symbol(c_codes, host, sizeof(host));
     if (e != cudaSuccess) {
         std::fprintf(stderr, "s2_gemv_fast: cudaMemcpyToSymbol failed: %s\n", cudaGetErrorString(e));
         std::exit(1);
@@ -143,7 +144,7 @@ void s2_gemv_fast(const uint16_t* x, const uint8_t* codes, const float* scales, 
         s2_gemv_fast_kernel<false><<<(unsigned) n_out, threads_per_row, smem>>>(x, codes, scales, y, n_in, n_out,
                                                                               threads_per_row);
     }
-    const cudaError_t e = cudaDeviceSynchronize();
+    const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "s2_gemv_fast: %s\n", cudaGetErrorString(e));
         std::exit(1);

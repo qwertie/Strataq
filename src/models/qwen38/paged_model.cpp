@@ -1,3 +1,4 @@
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/common/serve/request_output.hpp"
@@ -152,7 +153,7 @@ struct Part final : strata::serve::PagedPart {
     void clear_state() override {
         const strata::core::OnDevice on(dev);
         strata::core::session_zero(ss, m.g, nullptr, card.cs);
-        (void) cudaStreamSynchronize((cudaStream_t) card.cs);
+        (void) gpu::synchronize_stream((cudaStream_t) card.cs);
     }
     void set_layers(int64_t lb, int64_t le) override {
         strata::core::session_set_layers(ss, m.g, lb, le);
@@ -704,7 +705,7 @@ PagedParts PagedQwen::make_parts(PagedCard& card, size_t first, size_t count, st
             leads_.push_back(part.get());
         parts.push_back(std::move(part));
     }
-    if (cudaStreamSynchronize((cudaStream_t) mc.cs) != cudaSuccess) {
+    if (gpu::synchronize_stream((cudaStream_t) mc.cs) != cudaSuccess) {
         err = "the conversations' sessions on " + card.id + ": " + err;
         return {};
     }
@@ -1425,7 +1426,7 @@ bool PagedQwen::CardRunner::launch(int group, std::string& err) {
     const strata::core::OnDevice on(model_.pcards_[k_].dev);
     if (g.coordinates) {
         int32_t* table = v.get_batch_image_table();
-        if (cudaMemcpyAsync(table, g.coordinates, (size_t) g.count * 3 * sizeof(int32_t),
+        if (gpu::copy_async(table, g.coordinates, (size_t) g.count * 3 * sizeof(int32_t),
                             cudaMemcpyHostToDevice, v.stream()) != cudaSuccess) {
             err = "the pipeline's picture coordinate upload failed";
             return false;

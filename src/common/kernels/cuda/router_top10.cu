@@ -51,6 +51,7 @@
 //     produced - computed in ONE parallel pass over the experts instead of k serial ones.  It is O(n^2)
 //     comparisons and that is the right trade here: n = 512, every comparison is independent, and the old
 //     version was O(k*n) with a serial `exp` inside.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/common/kernels/router_top10.hpp"
@@ -440,7 +441,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
                 std::exit(1);
             }
             if (stream == nullptr) {
-                const cudaError_t s = cudaDeviceSynchronize();
+                const cudaError_t s = gpu::synchronize_device();
                 if (s != cudaSuccess) {
                     std::fprintf(stderr, "router_top10: %s\n", cudaGetErrorString(s));
                     std::exit(1);
@@ -469,7 +470,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
             std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
-        if (stream == nullptr && cudaDeviceSynchronize() != cudaSuccess) std::exit(1);
+        if (stream == nullptr && gpu::synchronize_device() != cudaSuccess) std::exit(1);
         return;
     }
 #endif
@@ -488,7 +489,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
         std::exit(1);
     }
     if (stream == nullptr) {
-        const cudaError_t s = cudaDeviceSynchronize();
+        const cudaError_t s = gpu::synchronize_device();
         if (s != cudaSuccess) {
             std::fprintf(stderr, "router_top10: %s\n", cudaGetErrorString(s));
             std::exit(1);

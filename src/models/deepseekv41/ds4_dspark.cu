@@ -4,6 +4,7 @@
 // the drafts of one conversation or of several in one pass, and its weights loaded or freed
 // (Model::switch_drafter_weights).
 #include "ds4_model_impl.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 
 namespace strata::ds4 {
 
@@ -31,7 +32,7 @@ bool Model::Impl::seed_drafter(int64_t p0, int n, int row0, std::string& err) {
     if (dump_d != nullptr) {   // STRATA_DS4_DSPARK_DUMP: 'S', the first position, the rows, then the taps
         for (Dev& e : devs) {
             cudaSetDevice(e.id);
-            CK(cudaStreamSynchronize(e.st));
+            CK(gpu::synchronize_stream(e.st));
         }
         cudaSetDevice(d.id);
         const int64_t hdr[4] = {'S', p0, n, (int64_t) nt * D};
@@ -41,11 +42,11 @@ bool Model::Impl::seed_drafter(int64_t p0, int n, int row0, std::string& err) {
     }
     for (int a = 0; a < n; a += kWin) {   // (a chunk's last 128 rows: 16 a GEMV)
         const int na = std::min(kWin, n - a);
-        CK(cudaMemcpyAsync(d.xe, h_taps + (size_t) (row0 + a) * nt * D, (size_t) na * nt * D * 4,
+        CK(gpu::copy_async(d.xe, h_taps + (size_t) (row0 + a) * nt * D, (size_t) na * nt * D * 4,
                            cudaMemcpyHostToDevice, d.st));
         if (!mv(d, {job(d_main_proj, d.xe, d.ed + (size_t) a * D, na, (size_t) nt * D, D)}, err)) return false;
     }
-    CK(cudaEventRecord(ev_seed, d.st));
+    CK(gpu::record_event(ev_seed, d.st));
     Finish fm;
     fm.w = d_main_norm;
     fm.eps = g.eps;
@@ -136,12 +137,12 @@ bool Model::Impl::draft_(int y, std::vector<int>& out, std::vector<float>& conf,
     if (ds4_dbg("ds4-dbg-emb")) {
         float *hp = d.h;
         float hh[4] = {0,0,0,0};
-        cudaMemcpy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
+        gpu::copy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
         std::fprintf(stderr, "DBG at embed site %d: h[0..3] = %g %g %g %g\n", __LINE__, hh[0], hh[1], hh[2], hh[3]);
     }
     if (ds4_dbg("ds4-dbg-emb")) {
         float hh[4] = {0, 0, 0, 0};
-        cudaMemcpy(hh, d.h, sizeof(hh), cudaMemcpyDeviceToHost);
+        gpu::copy(hh, d.h, sizeof(hh), cudaMemcpyDeviceToHost);
         std::fprintf(stderr, "DBG after embed: h[0..3] = %g %g %g %g\n", hh[0], hh[1], hh[2], hh[3]);
     }
     init_pre(d.pre, T, d.st);
@@ -159,27 +160,27 @@ bool Model::Impl::draft_(int y, std::vector<int>& out, std::vector<float>& conf,
         Layer& l = L[(size_t) (g.nl + i)];
         if (dump_d != nullptr) {   // (stream order: the ring the block reads - as BF16 rows - the stream it leaves)
             ring_to_ext(l.win, d.ext, g.win, g.win, g.hd, d.st);
-            CK(cudaMemcpyAsync(h_dump_ring + (size_t) i * rs, d.ext, rs * 2, cudaMemcpyDeviceToHost, d.st));
+            CK(gpu::copy_async(h_dump_ring + (size_t) i * rs, d.ext, rs * 2, cudaMemcpyDeviceToHost, d.st));
         }
         if (!layer(l, 0, p0, T, dp, err)) return false;
         if (dump_d != nullptr) {
             cudaSetDevice(d.id);
-            CK(cudaMemcpyAsync(h_dump + (size_t) i * hs, d.h, hs * 4, cudaMemcpyDeviceToHost, d.st));
+            CK(gpu::copy_async(h_dump + (size_t) i * hs, d.h, hs * 4, cudaMemcpyDeviceToHost, d.st));
         }
     }
     cudaSetDevice(d.id);
     hc_pre_norm(d.h, d.pre, nullptr, D, H, T, g.eps, d.x, d.st);   // (the confidence head reads it before the norm)
     Dev& hd = devs[(size_t) head_dev];
     if (d_dev != head_dev) {   // (through the host to the head's device)
-        CK(cudaMemcpyAsync(d.bounce, d.x, (size_t) T * D * 4, cudaMemcpyDeviceToHost, d.st));
-        CK(cudaEventRecord(d.ev_out, d.st));
+        CK(gpu::copy_async(d.bounce, d.x, (size_t) T * D * 4, cudaMemcpyDeviceToHost, d.st));
+        CK(gpu::record_event(d.ev_out, d.st));
         cudaSetDevice(hd.id);
-        CK(cudaStreamWaitEvent(hd.st, d.ev_out, 0));
-        CK(cudaMemcpyAsync(hd.x, d.bounce, (size_t) T * D * 4, cudaMemcpyHostToDevice, hd.st));
+        CK(gpu::queue_wait_for_event(hd.st, d.ev_out, 0));
+        CK(gpu::copy_async(hd.x, d.bounce, (size_t) T * D * 4, cudaMemcpyHostToDevice, hd.st));
     }
     // the drafter's final norm and the trunk's head
     cudaSetDevice(hd.id);
-    CK(cudaMemcpyAsync(hd.ao, hd.x, (size_t) T * D * 4, cudaMemcpyDeviceToDevice, hd.st));
+    CK(gpu::copy_async(hd.ao, hd.x, (size_t) T * D * 4, cudaMemcpyDeviceToDevice, hd.st));
     Finish fn;
     fn.w = hd.d_norm;
     fn.eps = g.eps;
@@ -196,9 +197,9 @@ bool Model::Impl::draft_(int y, std::vector<int>& out, std::vector<float>& conf,
     for (int i = 0; i < T; ++i) cf[i] = h_w[i];
     if (dump_d != nullptr) {   // 'D', the block's position, y, T, then the drafts, their confidences, the hidden
         std::vector<float> xs((size_t) T * D);   // rows before the final norm; then each block's ring and stream
-        CK(cudaMemcpy(xs.data(), hd.x, xs.size() * 4, cudaMemcpyDeviceToHost));
+        CK(gpu::copy(xs.data(), hd.x, xs.size() * 4, cudaMemcpyDeviceToHost));
         cudaSetDevice(d.id);
-        CK(cudaStreamSynchronize(d.st));
+        CK(gpu::synchronize_stream(d.st));
         const int64_t hdr[4] = {'D', p0, y, T};
         std::fwrite(hdr, 8, 4, dump_d);
         std::fwrite(tok + 1, 4, (size_t) T, dump_d);
@@ -376,7 +377,7 @@ bool Model::Impl::sample_draft_rows(int row0, int y, int T, std::string& err, in
     h_idx[int_offset] = y;
     int* ints = d_ints + int_offset;
     cudaSetDevice(hd.id);
-    CK(cudaMemcpyAsync(ints, h_idx + int_offset, 4, cudaMemcpyHostToDevice, hd.st));
+    CK(gpu::copy_async(ints, h_idx + int_offset, 4, cudaMemcpyHostToDevice, hd.st));
     strata::dsv41k::SamplerParams sp;
     sp.greedy = true;
     sp.temperature = 0.0f;
@@ -407,9 +408,9 @@ bool Model::Impl::read_draft_rows(int row0, int T, std::string& err) {
     Dev& hd = devs[(size_t) head_dev];
     confidence(hd.x + (size_t) row0 * g.dim, d_mk_embed, d_ints, d_conf, T, g.dim, g.d_rank,
                d_confv, hd.st);
-    CK(cudaMemcpyAsync(h_idx, d_ints, (size_t) (T + 1) * 4, cudaMemcpyDeviceToHost, hd.st));
-    CK(cudaMemcpyAsync(h_w, d_confv, (size_t) T * 4, cudaMemcpyDeviceToHost, hd.st));
-    CK(cudaStreamSynchronize(hd.st));
+    CK(gpu::copy_async(h_idx, d_ints, (size_t) (T + 1) * 4, cudaMemcpyDeviceToHost, hd.st));
+    CK(gpu::copy_async(h_w, d_confv, (size_t) T * 4, cudaMemcpyDeviceToHost, hd.st));
+    CK(gpu::synchronize_stream(hd.st));
     return true;
 }
 

@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
 #include "strata/models/qwen38/session.hpp"
@@ -163,13 +164,14 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // embedding broadcast to every stream, which is the reference's own initial condition.
     if (R_init != nullptr) {
         for (int64_t c = 0; c < g.hc; ++c)
-            cudaMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
+            gpu::copy_async(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
                             cudaMemcpyDeviceToDevice, cs);
     } else {
-        cudaMemsetAsync(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs);
+        gpu::set_bytes_async(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs);
     }
     // every owned GDN layer's recurrence and conv history
-    if (s.gdn_state != nullptr) cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
+    if (s.gdn_state != nullptr)
+        gpu::set_bytes_async(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
     // and every owned QSA layer's cache and indexer
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_state_zero(s.qsa_states[s.qsa_ord0 + j], g, stream);
     // **AND THE PLE'S CONV HISTORY AND TOKEN WINDOW.**  A sequence that started with a warm history would
@@ -177,7 +179,7 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // so a stale one is a real contribution and not a zero.  The token window resets to `NG_HIST`-many nulls
     // for the same reason: `ngram_rows` treats a missing predecessor as the EOS cut, which is what a sequence
     // boundary IS.
-    cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
+    gpu::set_bytes_async(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
@@ -237,7 +239,7 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
         auto capture = [&](bool post, cudaGraphExec_t* out, const char* what, int half = 0,
                            int stage_prefix = 0) -> bool {
             cudaStream_t cs = nullptr;
-            if (cudaStreamCreate(&cs) != cudaSuccess) {
+            if (gpu::create_stream(&cs) != cudaSuccess) {
                 err = std::string("session_capture: stream create failed");
                 return false;
             }
@@ -259,7 +261,7 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
             }
             cudaGraph_t graph = nullptr;
             const cudaError_t ce = cudaStreamEndCapture(cs, &graph);
-            cudaStreamDestroy(cs);
+            gpu::destroy_stream(cs);
             if (ce != cudaSuccess) {
                 err = "session_capture: " + std::string(what) + " layer " + std::to_string(l) + ": " +
                       cudaGetErrorString(ce) + " (a synchronous call in the layer?)";
@@ -347,31 +349,31 @@ bool session_replay_stages_per_layer(const ModelGeometry& g, int64_t pos, int32_
     const int64_t n = g.n_layers;
     std::vector<cudaEvent_t> ev((size_t) (n * 4));
     for (auto& e : ev) {
-        if (cudaEventCreate(&e) != cudaSuccess) { err = "session_replay_stages: event create"; return false; }
+        if (gpu::create_event(&e) != cudaSuccess) { err = "session_replay_stages: event create"; return false; }
     }
     struct Free {
         std::vector<cudaEvent_t>* v;
-        ~Free() { for (auto& e : *v) cudaEventDestroy(e); }
+        ~Free() { for (auto& e : *v) gpu::destroy_event(e); }
     } frees{&ev};
 
     for (int64_t l = 0; l < n; ++l) {
-        cudaEventRecord(ev[(size_t) (l * 4 + 0)], cs);
+        gpu::record_event(ev[(size_t) (l * 4 + 0)], cs);
         if (cudaGraphLaunch(gr.preA[l], cs) != cudaSuccess) { err = "stages: preA"; return false; }
-        cudaEventRecord(ev[(size_t) (l * 4 + 1)], cs);
+        gpu::record_event(ev[(size_t) (l * 4 + 1)], cs);
         if (cudaGraphLaunch(gr.preB[l], cs) != cudaSuccess) { err = "stages: preB"; return false; }
-        cudaEventRecord(ev[(size_t) (l * 4 + 2)], cs);
+        gpu::record_event(ev[(size_t) (l * 4 + 2)], cs);
         if (cudaGraphLaunch(gr.posts[l], cs) != cudaSuccess) { err = "stages: post"; return false; }
-        cudaEventRecord(ev[(size_t) (l * 4 + 3)], cs);
+        gpu::record_event(ev[(size_t) (l * 4 + 3)], cs);
     }
-    if (cudaStreamSynchronize(cs) != cudaSuccess) { err = "stages: final sync"; return false; }
+    if (gpu::synchronize_stream(cs) != cudaSuccess) { err = "stages: final sync"; return false; }
 
     mixer_per_layer.assign((size_t) n, 0.0);
     ms_ffn = 0; ms_post = 0;
     for (int64_t l = 0; l < n; ++l) {
         float a = 0, b = 0, c = 0;
-        cudaEventElapsedTime(&a, ev[(size_t) (l * 4 + 0)], ev[(size_t) (l * 4 + 1)]);
-        cudaEventElapsedTime(&b, ev[(size_t) (l * 4 + 1)], ev[(size_t) (l * 4 + 2)]);
-        cudaEventElapsedTime(&c, ev[(size_t) (l * 4 + 2)], ev[(size_t) (l * 4 + 3)]);
+        gpu::get_elapsed_time(&a, ev[(size_t) (l * 4 + 0)], ev[(size_t) (l * 4 + 1)]);
+        gpu::get_elapsed_time(&b, ev[(size_t) (l * 4 + 1)], ev[(size_t) (l * 4 + 2)]);
+        gpu::get_elapsed_time(&c, ev[(size_t) (l * 4 + 2)], ev[(size_t) (l * 4 + 3)]);
         mixer_per_layer[(size_t) l] = (double) a;
         ms_ffn += b; ms_post += c;
     }
@@ -399,31 +401,31 @@ bool session_replay_stage_sweep(const ModelGeometry& g, int64_t pos, int32_t pos
     stage_token(g, pos, pos_base, s);
 
     cudaEvent_t a, b;
-    if (cudaEventCreate(&a) != cudaSuccess || cudaEventCreate(&b) != cudaSuccess) {
+    if (gpu::create_event(&a) != cudaSuccess || gpu::create_event(&b) != cudaSuccess) {
         err = "session_replay_stage_sweep: event create";
         return false;
     }
-    cudaEventRecord(a, cs);
+    gpu::record_event(a, cs);
     for (int64_t l = 0; l < g.n_layers; ++l) {
         const cudaError_t e = cudaGraphLaunch(gr.preP[k - 1][l], cs);
         if (e != cudaSuccess) {
-            cudaEventDestroy(a);
-            cudaEventDestroy(b);
+            gpu::destroy_event(a);
+            gpu::destroy_event(b);
             err = std::string("session_replay_stage_sweep: launch: ") + cudaGetErrorString(e);
             return false;
         }
     }
-    cudaEventRecord(b, cs);
-    if (cudaStreamSynchronize(cs) != cudaSuccess) {
-        cudaEventDestroy(a);
-        cudaEventDestroy(b);
+    gpu::record_event(b, cs);
+    if (gpu::synchronize_stream(cs) != cudaSuccess) {
+        gpu::destroy_event(a);
+        gpu::destroy_event(b);
         err = "session_replay_stage_sweep: sync";
         return false;
     }
     float v = 0;
-    cudaEventElapsedTime(&v, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    gpu::get_elapsed_time(&v, a, b);
+    gpu::destroy_event(a);
+    gpu::destroy_event(b);
     ms = (double) v;
     return true;
 }
@@ -448,9 +450,9 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     }
     std::vector<cudaEvent_t> ev((size_t) (n * 6));
     bool ev_ok = true;
-    for (auto& e : ev) if (cudaEventCreate(&e) != cudaSuccess) { ev_ok = false; break; }
+    for (auto& e : ev) if (gpu::create_event(&e) != cudaSuccess) { ev_ok = false; break; }
     if (!ev_ok) {
-        for (auto& e : ev) cudaEventDestroy(e);
+        for (auto& e : ev) gpu::destroy_event(e);
         strata::core::release_device(saved);
         err = "session_replay_stage_prefixes: event create";
         return false;
@@ -458,17 +460,17 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     struct Cleanup {
         std::vector<cudaEvent_t>* v;
         float* p;
-        ~Cleanup() { for (auto& e : *v) cudaEventDestroy(e); strata::core::release_device(p); }
+        ~Cleanup() { for (auto& e : *v) gpu::destroy_event(e); strata::core::release_device(p); }
     } cleanup{&ev, saved};
 
     double t[5] = {0, 0, 0, 0, 0};
     mixer_per_layer.assign((size_t) n, 0.0);
     for (int64_t l = 0; l < n; ++l) {
         // The residual as this layer receives it, before any prefix has advanced it.
-        cudaMemcpyAsync(saved, s.block.R, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+        gpu::copy_async(saved, s.block.R, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs);
         for (int k = 1; k <= 5; ++k) {
-            if (k > 1) cudaMemcpyAsync(s.block.R, saved, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs);
-            cudaEventRecord(ev[(size_t) (l * 6 + k - 1)], cs);
+            if (k > 1) gpu::copy_async(s.block.R, saved, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+            gpu::record_event(ev[(size_t) (l * 6 + k - 1)], cs);
             const cudaGraphExec_t ge = (k == 5) ? gr.execs[l] : gr.preP[k - 1][l];
             const cudaError_t e = cudaGraphLaunch(ge, cs);
             if (e != cudaSuccess) {
@@ -477,18 +479,18 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
                 return false;
             }
         }
-        cudaEventRecord(ev[(size_t) (l * 6 + 5)], cs);
+        gpu::record_event(ev[(size_t) (l * 6 + 5)], cs);
     }
-    if (cudaStreamSynchronize(cs) != cudaSuccess) { err = "prefixes: final sync"; return false; }
+    if (gpu::synchronize_stream(cs) != cudaSuccess) { err = "prefixes: final sync"; return false; }
 
     float t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0;
     for (int64_t l = 0; l < n; ++l) {
         float a = 0, b = 0, c = 0, d = 0, e = 0;
-        cudaEventElapsedTime(&a, ev[(size_t) (l * 6 + 0)], ev[(size_t) (l * 6 + 1)]);
-        cudaEventElapsedTime(&b, ev[(size_t) (l * 6 + 1)], ev[(size_t) (l * 6 + 2)]);
-        cudaEventElapsedTime(&c, ev[(size_t) (l * 6 + 2)], ev[(size_t) (l * 6 + 3)]);
-        cudaEventElapsedTime(&d, ev[(size_t) (l * 6 + 3)], ev[(size_t) (l * 6 + 4)]);
-        cudaEventElapsedTime(&e, ev[(size_t) (l * 6 + 4)], ev[(size_t) (l * 6 + 5)]);
+        gpu::get_elapsed_time(&a, ev[(size_t) (l * 6 + 0)], ev[(size_t) (l * 6 + 1)]);
+        gpu::get_elapsed_time(&b, ev[(size_t) (l * 6 + 1)], ev[(size_t) (l * 6 + 2)]);
+        gpu::get_elapsed_time(&c, ev[(size_t) (l * 6 + 2)], ev[(size_t) (l * 6 + 3)]);
+        gpu::get_elapsed_time(&d, ev[(size_t) (l * 6 + 3)], ev[(size_t) (l * 6 + 4)]);
+        gpu::get_elapsed_time(&e, ev[(size_t) (l * 6 + 4)], ev[(size_t) (l * 6 + 5)]);
         t1 += a; t2 += b; t3 += c; t4 += d; t5 += e;
         mixer_per_layer[(size_t) l] = (double) c;   // prefix 3 IS the mixer: stages 0..2
     }
@@ -550,7 +552,7 @@ bool SessionLoopScratch::init(size_t parts_bytes_in, std::string& err) {
         return false;
     }
     std::memset(y_miss, 0, parts_bytes);
-    if (cudaEventCreate(&probe) != cudaSuccess) {
+    if (gpu::create_event(&probe) != cudaSuccess) {
         err = "SessionLoopScratch: cudaEventCreate failed";
         free();
         return false;
@@ -587,7 +589,7 @@ void SessionLoopScratch::free() {
         pinned = false;
         pinned_core = {};
     }
-    if (probe != nullptr) { cudaEventDestroy(probe); probe = nullptr; }
+    if (probe != nullptr) { gpu::destroy_event(probe); probe = nullptr; }
     if (y_miss != nullptr) { strata::core::release_host(y_miss); y_miss = nullptr; }
     parts_bytes = 0;
 }
@@ -657,7 +659,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
 
     // the first layer has no previous layer's experts: `y_miss` starts at zero, which is what "hits are empty
     // in this phase" means once every miss has been computed
-    cudaMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs);
+    gpu::copy_async(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs);
     doorbell_reset(*s.db);
     uint32_t expected = 0;
 
@@ -669,7 +671,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
     // "the input to layer 0 is already wrong" from "layer 0 is wrong".
     if (dump_layers != nullptr) {
         const size_t n = (size_t) g.hc * (size_t) g.n_embd;
-        const cudaError_t de = cudaMemcpyAsync(dump_layers, s.R, n * sizeof(float), cudaMemcpyDeviceToHost, cs);
+        const cudaError_t de = gpu::copy_async(dump_layers, s.R, n * sizeof(float), cudaMemcpyDeviceToHost, cs);
         if (de != cudaSuccess) {
             err = "session_loop: dump the input residual: " + std::string(cudaGetErrorString(de));
             return false;
@@ -682,7 +684,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             err = "session_loop: launch pre[0]: " + std::string(cudaGetErrorString(le));
             return false;
         }
-        cudaEventRecord(probe, cs);
+        gpu::record_event(probe, cs);
         (void) t0;
     }
 
@@ -706,7 +708,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             // is entered.  The fence and the volatile read are kept because they are correct and cost nothing -
             // without them the ring's ordering against `x_f`/`ids`/`weights` is unstated - but they do not
             // remove the need for the call, and nothing here should be read as claiming they do.
-            const cudaError_t q = cudaEventQuery(probe);
+            const cudaError_t q = gpu::query_event(probe);
             if (!rang && *seq >= want) {
                 rang = true;
                 mid_graph = (q != cudaSuccess);
@@ -747,7 +749,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         // `sum_j w_{l+1}[j] * expert_{ids_l,j}(x_l)` - both the selection and the input one layer stale while
         // the weights were current.  It produced finite, fluent, deterministic tokens that were not the
         // model's, and no timing test could see it.
-        cudaMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs);
+        gpu::copy_async(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs);
         // ---- **AND THEN THE COMBINE.**  Stream-ordered after the copy above, so `hit_out` is added to misses
         // that are already in `parts`, and before `post[l]`, whose `moe_combine` reads the sum.  A no-op when
         // there is no VRAM tier or nothing is resident, which is every layer until the cache warms.
@@ -765,7 +767,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         // `dump_layers` in session.hpp for why this is an enqueue and not a read.
         if (dump_layers != nullptr) {
             const size_t n = (size_t) g.hc * (size_t) g.n_embd;
-            const cudaError_t de = cudaMemcpyAsync(dump_layers + (size_t) (l + 1) * n, s.R, n * sizeof(float),
+            const cudaError_t de = gpu::copy_async(dump_layers + (size_t) (l + 1) * n, s.R, n * sizeof(float),
                                                    cudaMemcpyDeviceToHost, cs);
             if (de != cudaSuccess) {
                 err = "session_loop: dump layer " + std::to_string(l) + ": " + cudaGetErrorString(de);
@@ -775,7 +777,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         if (!overlap) {
             // THE COMPARISON ARM.  The same sequence with the pipeline removed: the CPU does not start until the
             // layer is over, so nothing overlaps and the difference is attributable to the doorbell alone.
-            if (cudaStreamSynchronize(cs) != cudaSuccess) {
+            if (gpu::synchronize_stream(cs) != cudaSuccess) {
                 err = "session_loop: sync at layer " + std::to_string(l);
                 return false;
             }
@@ -789,7 +791,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
                 err = "session_loop: launch pre[" + std::to_string(l + 1) + "]: " + cudaGetErrorString(ne);
                 return false;
             }
-            cudaEventRecord(probe, cs);
+            gpu::record_event(probe, cs);
         }
         // ---- **THE SECOND HALF OF THE ROUND TRIP, AND THE HALF NOTHING WAS MEASURING.**
         //
@@ -802,7 +804,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         // exists to show what the pipeline is worth, and hiding its cost here would defeat the comparison.
         gr.ms_host += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ring).count();
     }
-    if (cudaStreamSynchronize(cs) != cudaSuccess) { err = "session_loop: final sync"; return false; }
+    if (gpu::synchronize_stream(cs) != cudaSuccess) { err = "session_loop: final sync"; return false; }
     return true;
 }
 
@@ -840,7 +842,7 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
             // P2.X3 forbids in the fast path.  It exists to turn an ASYNCHRONOUS error - a kernel reading a
             // buffer a later layer wrote, or an out-of-range launch - into a failure AT THE LAYER THAT CAUSED
             // IT, instead of a wrong number 40 layers later or at the end of the token.
-            const cudaError_t e = cudaStreamSynchronize(cs);
+            const cudaError_t e = gpu::synchronize_stream(cs);
             if (e != cudaSuccess) {
                 err = "layer " + std::to_string(l) + ": " + cudaGetErrorString(e);
                 return false;
@@ -873,9 +875,9 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
         return false;
     }
     cudaStream_t cs = nullptr;
-    if (cudaStreamCreate(&cs) != cudaSuccess) { err = "session_capture_token: stream create failed"; return false; }
+    if (gpu::create_stream(&cs) != cudaSuccess) { err = "session_capture_token: stream create failed"; return false; }
     if (cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-        cudaStreamDestroy(cs);
+        gpu::destroy_stream(cs);
         err = "session_capture_token: begin capture failed";
         return false;
     }
@@ -909,7 +911,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
     }
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs, &graph);
-    cudaStreamDestroy(cs);
+    gpu::destroy_stream(cs);
     if (!ok) { if (graph) cudaGraphDestroy(graph); return false; }
     if (ce != cudaSuccess) {
         err = std::string("session_capture_token: end capture: ") + cudaGetErrorString(ce);
@@ -938,7 +940,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     doorbell_reset(*s.db);
     const cudaError_t le = cudaGraphLaunch(tg.exec, cs);
     if (le != cudaSuccess) { err = std::string("session_run_token: launch: ") + cudaGetErrorString(le); return false; }
-    (void) cudaStreamQuery(cs);                     // one flush, so WDDM submits the graph now
+    (void) gpu::query_stream(cs);                     // one flush, so WDDM submits the graph now
     // 24 Sep: 0 flushes run as fast as 5 us ones; this only notices faults
     static const int flush_us = strata::settings().int_or("tg-flush-us", 2000);
     volatile uint32_t* const seq = s.db->h_seq;
@@ -958,7 +960,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
                 // A slow ring: flush the submission queue once more, and notice a fault or a finished graph.
                 last_flush = now;
                 ++tg.flushes;
-                const cudaError_t q = cudaStreamQuery(cs);
+                const cudaError_t q = gpu::query_stream(cs);
                 if (q != cudaErrorNotReady && *seq < want) {
                     err = "session_run_token: layer " + std::to_string(l) + " never rang (" +
                           (q == cudaSuccess ? std::string("graph finished") : std::string(cudaGetErrorString(q))) + ")";
@@ -982,7 +984,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
         tg.ms_pool += std::chrono::duration<double, std::milli>(t2 - t1).count();
     }
     progress_at("token: waiting for the GPU to finish the token");
-    const cudaError_t se = cudaStreamSynchronize(cs);
+    const cudaError_t se = gpu::synchronize_stream(cs);
     if (se != cudaSuccess) { err = std::string("session_run_token: ") + cudaGetErrorString(se); return false; }
     progress_at("decode");
     progress_beat();

@@ -4,6 +4,7 @@
 // buffers (lay_chunk, alloc_chunks), the GEMMs of the experts many rows picked (run_set), the flow that streams a
 // chunk's experts from RAM or the files, a long prompt's skip (yoco) and Model::feed and feed_mark. A prompt too short
 // for a chunk goes through the decode's windows (feed_windows).
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
@@ -85,8 +86,8 @@ bool Model::Impl::halt_end(int di, std::string& err) {
     if (c.flow)
         for (size_t i = c.base; i < c.n_read; ++i)
             while (fit(c, i).left.load(std::memory_order_acquire) != 0) c.io->wait_any(500);
-    if (c.cs != nullptr) cudaStreamSynchronize(c.cs);
-    cudaStreamSynchronize(devs[(size_t) di].st);
+    if (c.cs != nullptr) gpu::synchronize_stream(c.cs);
+    gpu::synchronize_stream(devs[(size_t) di].st);
     err = kHalted;
     return false;
 }
@@ -120,20 +121,20 @@ double Model::Impl::link_h2d(Dev& d) {
     cudaSetDevice(d.id);
     const strata::core::MemoryLabel label{"other", "Device allocations", "DeepSeek working buffers"};
     if (strata::core::allocate_host(&h, nb, cudaHostAllocPortable, label) == cudaSuccess &&
-        strata::core::allocate_device(&v, nb, label) == cudaSuccess && cudaEventCreate(&e0) == cudaSuccess &&
-        cudaEventCreate(&e1) == cudaSuccess) {
+        strata::core::allocate_device(&v, nb, label) == cudaSuccess && gpu::create_event(&e0) == cudaSuccess &&
+        gpu::create_event(&e1) == cudaSuccess) {
         std::memset(h, 0, nb);
         for (int rep = 0; rep < 4; ++rep) {
             float ms = 0;
-            if (cudaEventRecord(e0, s) != cudaSuccess || cudaMemcpyAsync(v, h, nb, cudaMemcpyHostToDevice, s) != cudaSuccess ||
-                cudaEventRecord(e1, s) != cudaSuccess || cudaEventSynchronize(e1) != cudaSuccess ||
-                cudaEventElapsedTime(&ms, e0, e1) != cudaSuccess)
+            if (gpu::record_event(e0, s) != cudaSuccess || gpu::copy_async(v, h, nb, cudaMemcpyHostToDevice, s) != cudaSuccess ||
+                gpu::record_event(e1, s) != cudaSuccess || gpu::synchronize_event(e1) != cudaSuccess ||
+                gpu::get_elapsed_time(&ms, e0, e1) != cudaSuccess)
                 break;
             if (rep > 0 && ms > 0) best = std::max(best, (double) nb / (ms / 1000.0));   // (the first warms up)
         }
     }
-    if (e0) cudaEventDestroy(e0);
-    if (e1) cudaEventDestroy(e1);
+    if (e0) gpu::destroy_event(e0);
+    if (e1) gpu::destroy_event(e1);
     if (v) strata::core::release_device(v);
     if (h) strata::core::release_host(h);
     cudaGetLastError();
@@ -222,13 +223,13 @@ bool Model::Impl::lay_out_prompt(int di, int C, uint8_t* device, uint8_t* host, 
     cudaError_t e = cudaSuccess;
     if (C > 0) {
         size_t host_bytes = 0;
-        e = cudaMemsetAsync(device, 0, lay_prompt(c, C, device, host, host_bytes), d.st);
+        e = gpu::set_bytes_async(device, 0, lay_prompt(c, C, device, host, host_bytes), d.st);
     } else {
         c.C = 0;
-        e = cudaStreamSynchronize(c.cs);
+        e = gpu::synchronize_stream(c.cs);
     }
     chunk = C > 0 ? C : prompt_ceiling;   // (forward_chunks reads a prompt in chunks of at most `chunk`)
-    if (e == cudaSuccess) e = cudaStreamSynchronize(d.st);
+    if (e == cudaSuccess) e = gpu::synchronize_stream(d.st);
     if (e == cudaSuccess) return true;
     err = "the prompt path on CUDA" + std::to_string(d.id) + ": " + cudaGetErrorString(e);
     return false;
@@ -356,10 +357,10 @@ bool Model::Impl::alloc_chunks(std::string& err) {
                 c.ring_n = std::max(Chunk::kParts, (int) ((mb << 20) / stride) / Chunk::kParts * Chunk::kParts);
             }
         }
-        CK(cudaStreamCreateWithFlags(&c.cs, cudaStreamNonBlocking));
+        CK(gpu::create_stream_with_flags(&c.cs, cudaStreamNonBlocking));
         for (int i = 0; i < Chunk::kParts; ++i) {
-            CK(cudaEventCreateWithFlags(&c.filled[i], cudaEventDisableTiming));
-            CK(cudaEventCreateWithFlags(&c.freed[i], cudaEventDisableTiming));
+            CK(gpu::create_event_with_flags(&c.filled[i], cudaEventDisableTiming));
+            CK(gpu::create_event_with_flags(&c.freed[i], cudaEventDisableTiming));
         }
         if (cublasCreate(&c.blas) != CUBLAS_STATUS_SUCCESS || cublasSetStream(c.blas, d.st) != CUBLAS_STATUS_SUCCESS) {
             err = "cuBLAS on CUDA" + std::to_string(d.id);
@@ -371,8 +372,8 @@ bool Model::Impl::alloc_chunks(std::string& err) {
             if (hands && (!hmap(c.hand[sl], chunk_hand_bytes(), err, kPromptLabel) ||
                           !hmap(c.hand_flag[sl], 32, err, kPromptLabel)))
                 return false;
-            CK(cudaEventCreateWithFlags(&c.emb_ev[sl], cudaEventDisableTiming));
-            CK(cudaEventCreateWithFlags(&c.eg_ev[sl], cudaEventDisableTiming));
+            CK(gpu::create_event_with_flags(&c.emb_ev[sl], cudaEventDisableTiming));
+            CK(gpu::create_event_with_flags(&c.eg_ev[sl], cudaEventDisableTiming));
         }
         if (hands && !hmap(c.hand_ack, (size_t) 2 * 8 * 32, err, kPromptLabel)) return false;
     }
@@ -509,7 +510,7 @@ bool Model::Impl::hc_mix_chunk(Dev& d, Chunk& c, const float* h, const float* fn
 bool Model::Impl::stream_expert(const Layer& l, int m, int e, uint8_t* dst, cudaStream_t cs, std::string& err,
                                 const uint8_t* src) {
     auto cp = [&](uint8_t* d0, const uint8_t* s0, size_t n) {
-        return cudaMemcpyAsync(d0, s0, n, cudaMemcpyHostToDevice, cs) == cudaSuccess;
+        return gpu::copy_async(d0, s0, n, cudaMemcpyHostToDevice, cs) == cudaSuccess;
     };
     bool ok = true;
     if (l.lay.fmt == gg::kFmtMXFP4) {   // the blob
@@ -595,11 +596,11 @@ bool Model::Impl::copy_ahead(Chunk& c, Streamer& S, int di, std::string& err) {
         int mi = 0;
         for (int m = 0; m < l0.nm; ++m)
             if (member(l0, m).dev == di) mi = m;
-        if (S.cp >= (size_t) P) CK(cudaStreamWaitEvent(c.cs, c.freed[half], 0));
+        if (S.cp >= (size_t) P) CK(gpu::queue_wait_for_event(c.cs, c.freed[half], 0));
         uint8_t* sb = nullptr;   // in place: the batch's regions in the part's staging slots
         if (c.stage != nullptr) {
             const double t_evt = now_ms();
-            if (S.cp >= (size_t) P) CK(cudaEventSynchronize(c.filled[half]));   // (its last batch's copies out)
+            if (S.cp >= (size_t) P) CK(gpu::synchronize_event(c.filled[half]));   // (its last batch's copies out)
             c.dbg_evt_ms += now_ms() - t_evt;
             sb = c.stage + (size_t) half * (c.ring_n / P) * c.stage_stride;
             std::atomic<bool> bad{false};
@@ -637,7 +638,7 @@ bool Model::Impl::copy_ahead(Chunk& c, Streamer& S, int di, std::string& err) {
             c.stream_bytes += (double) unit(member(l0, mi));
         }
         c.dbg_dma_ms += now_ms() - t_dma;
-        CK(cudaEventRecord(c.filled[half], c.cs));
+        CK(gpu::record_event(c.filled[half], c.cs));
         ++S.cp;
         S.done.store(S.cp, std::memory_order_relaxed);
     }
@@ -813,7 +814,7 @@ bool Model::Impl::flow_pump(Chunk& c, std::string& err) {
             const int64_t prev = c.stage_item[(size_t) it.stage];
             if (prev >= 0) {
                 if ((size_t) prev >= c.n_dma) break;
-                const cudaError_t q = cudaEventQuery(c.stage_ev[(size_t) it.stage]);
+                const cudaError_t q = gpu::query_event(c.stage_ev[(size_t) it.stage]);
                 if (q == cudaErrorNotReady) break;
                 CK(q);
             }
@@ -856,14 +857,14 @@ bool Model::Impl::flow_pump(Chunk& c, std::string& err) {
             return false;
         }
         const size_t r = c.n_dma % R;
-        if (c.n_dma >= R) CK(cudaStreamWaitEvent(c.cs, c.ring_free[r], 0));
+        if (c.n_dma >= R) CK(gpu::queue_wait_for_event(c.cs, c.ring_free[r], 0));
         const Layer& l = L[(size_t) it.il];
         uint8_t* dst = c.ring + r * c.ring_stride;
         for (int p = 0; p < 3; ++p)
-            CK(cudaMemcpyAsync(dst + l.lay.trellis[p], it.src[p], mx_part_bytes(l, p), cudaMemcpyHostToDevice,
+            CK(gpu::copy_async(dst + l.lay.trellis[p], it.src[p], mx_part_bytes(l, p), cudaMemcpyHostToDevice,
                                c.cs));
-        CK(cudaEventRecord(c.ring_fill[r], c.cs));
-        if (it.stage >= 0) CK(cudaEventRecord(c.stage_ev[(size_t) it.stage], c.cs));
+        CK(gpu::record_event(c.ring_fill[r], c.cs));
+        if (it.stage >= 0) CK(gpu::record_event(c.stage_ev[(size_t) it.stage], c.cs));
         c.stream_bytes += (double) unit(l);
         strata::core::count_gpu_traffic(devs[(size_t) c.dev].id, unit(l), 0, it.mi == 0 ? 1 : 0);
         ++c.n_dma;
@@ -897,7 +898,7 @@ bool Model::Impl::flow_layer(Dev& d, Chunk& c, Layer& L0, int mi, int k, int T, 
             if (c.n_read > c.n_dma) c.io->wait_any(500);
             else {
                 const Chunk::Item& it = fit(c, c.n_read);
-                if (it.stage >= 0) CK(cudaEventSynchronize(c.stage_ev[(size_t) it.stage]));
+                if (it.stage >= 0) CK(gpu::synchronize_event(c.stage_ev[(size_t) it.stage]));
             }
             c.wait_ms += now_ms() - tw;
             continue;
@@ -910,12 +911,12 @@ bool Model::Impl::flow_layer(Dev& d, Chunk& c, Layer& L0, int mi, int k, int T, 
         for (int m = 0; m < n; ++m) bc[m] = b[(size_t) fit(c, i0 + (size_t) m).v];
         bc[n] = b[(size_t) fit(c, i1 - 1).v + 1];
         if (bc[n] > bc[0]) {
-            CK(cudaStreamWaitEvent(s, c.ring_fill[(i1 - 1) % R], 0));
-            CK(cudaMemcpyAsync(bcd, bc, (size_t) (n + 1) * 4, cudaMemcpyHostToDevice, s));
+            CK(gpu::queue_wait_for_event(s, c.ring_fill[(i1 - 1) % R], 0));
+            CK(gpu::copy_async(bcd, bc, (size_t) (n + 1) * 4, cudaMemcpyHostToDevice, s));
             if (!run_set(d, c, L0, c.ring + (i0 % R) * c.ring_stride, 0, c.ring_stride, bcd, bc, 0, n, T, err))
                 return false;
         }
-        for (size_t i = i0; i < i1; ++i) CK(cudaEventRecord(c.ring_free[i % R], s));
+        for (size_t i = i0; i < i1; ++i) CK(gpu::record_event(c.ring_free[i % R], s));
         kick(s);
         c.n_comp = i1;
         if (!flow_pump(c, err)) return false;
@@ -991,7 +992,7 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
                 ek.maxrows = max_rows;
                 ek.ff = FF;
                 cudaGetDevice(&ek.dev);
-                cudaEventRecord(ek.e0, d.st);
+                gpu::record_event(ek.e0, d.st);
             }
             if (sa.lay.fmt == gg::kFmtMXFP4) {
                 gg::set_gate_up(sa, c.x, D, c.row_tok + a, c.h16, FF, d.st);
@@ -999,7 +1000,7 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
                     if (!fat_gate_up(c, sa, sa.wbase + (size_t) (i - i0) * stride, b[i], b[i + 1] - b[i], a, D, FF,
                                      d.st, err))
                         return false;
-                if (ekp) cudaEventRecord(ek.e1, d.st);
+                if (ekp) gpu::record_event(ek.e1, d.st);
                 gg::set_down(sa, c.h16, FF, c.y, D, d.st);
                 for (const int i : fat)
                     if (!fat_down(c, sa, sa.wbase + (size_t) (i - i0) * stride, b[i] - a, b[i + 1] - b[i], D, FF,
@@ -1007,11 +1008,11 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
                         return false;
             } else {
                 x3::set_gate_up(sa, c.x, D, c.row_tok + a, c.h16, FF, d.st);
-                if (ekp) cudaEventRecord(ek.e1, d.st);
+                if (ekp) gpu::record_event(ek.e1, d.st);
                 x3::set_down(sa, c.h16, FF, c.y, D, d.st);
             }
             if (ekp) {
-                cudaEventRecord(ek.e2, d.st);
+                gpu::record_event(ek.e2, d.st);
                 std::lock_guard<std::mutex> lk(prof_mu);
                 ek_marks.push_back(ek);
             }
@@ -1019,9 +1020,9 @@ bool Model::Impl::run_set(Dev& d, Chunk& c, const Layer& l, const uint8_t* wbase
                 std::vector<int> bb(b + i0, b + j + 1);
                 std::vector<uint16_t> hv((size_t) nrows * FF);
                 std::vector<float> yv((size_t) nrows * D);
-                CK(cudaStreamSynchronize(d.st));
-                CK(cudaMemcpy(hv.data(), c.h16, hv.size() * 2, cudaMemcpyDeviceToHost));
-                CK(cudaMemcpy(yv.data(), c.y, yv.size() * 4, cudaMemcpyDeviceToHost));
+                CK(gpu::synchronize_stream(d.st));
+                CK(gpu::copy(hv.data(), c.h16, hv.size() * 2, cudaMemcpyDeviceToHost));
+                CK(gpu::copy(yv.data(), c.y, yv.size() * 4, cudaMemcpyDeviceToHost));
                 std::lock_guard<std::mutex> lk(dump_mu);
                 const int64_t hdr[6] = {l.il, a, nrows, j - i0, wbase == c.ring || (wbase > c.ring &&
                                         wbase < c.ring + (size_t) c.ring_n * c.ring_stride) ? 1 : 0, max_rows};
@@ -1056,9 +1057,9 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
         const size_t per = (size_t) cols * (ehd + ehd / 32);
         const int slot = wp.eg_slot >= 0 ? wp.eg_slot : wp.k % 2;   // (read ahead by the run: two in flight)
         uint8_t* host = c.eg_host[slot] + (size_t) l.eg * c.C * per;
-        CK(cudaMemcpyAsync(c.eg_rows, host, (size_t) T * per, cudaMemcpyHostToDevice, s));
+        CK(gpu::copy_async(c.eg_rows, host, (size_t) T * per, cudaMemcpyHostToDevice, s));
         strata::core::count_gpu_traffic(d.id, (uint64_t) T * per, 0);
-        CK(cudaEventRecord(c.eg_ev[slot], s));
+        CK(gpu::record_event(c.eg_ev[slot], s));
         for (int s0 = 0; s0 < T; s0 += 256) {
             const int ns = std::min(256, T - s0);
             engram_dequant_tok(c.eg_rows + (size_t) s0 * per, per, cols, ns, ehd, c.eg_x, s, (int) eg_fmt[(size_t) l.eg]);
@@ -1112,7 +1113,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
         for (int i = 0; snap && i < wp.snap_n; ++i) {
             uint8_t* sw = L0.snap_win[wp.snap_ix[i]];
             if (sw == nullptr) continue;
-            CK(cudaMemcpyAsync(sw, l.win, (size_t) g.win * win_rb(), cudaMemcpyDeviceToDevice, s));
+            CK(gpu::copy_async(sw, l.win, (size_t) g.win * win_rb(), cudaMemcpyDeviceToDevice, s));
             if (wp.snap_t[i] > 0) ext_to_ring(c.ext, sw, p0, g.win, wp.snap_t[i], HD, s, nullptr);
         }
         ext_to_ring(c.ext, l.win, p0, g.win, T, HD, s, nullptr);
@@ -1141,8 +1142,8 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
                         const int64_t q = ps - 1 - (((ps - 1 - sl) % R) + R) % R;
                         const float* kv = q >= p0 ? c.ckr + (size_t) (q - p0) * HD : l.c_kv + (size_t) sl * HD;
                         const float* sc = q >= p0 ? c.cgr + (size_t) (q - p0) * HD : l.c_score + (size_t) sl * HD;
-                        CK(cudaMemcpyAsync(skv + (size_t) sl * HD, kv, (size_t) HD * 4, cudaMemcpyDeviceToDevice, s));
-                        CK(cudaMemcpyAsync(ssc + (size_t) sl * HD, sc, (size_t) HD * 4, cudaMemcpyDeviceToDevice, s));
+                        CK(gpu::copy_async(skv + (size_t) sl * HD, kv, (size_t) HD * 4, cudaMemcpyDeviceToDevice, s));
+                        CK(gpu::copy_async(ssc + (size_t) sl * HD, sc, (size_t) HD * 4, cudaMemcpyDeviceToDevice, s));
                     }
                 }
                 compress_win(c.ckr, c.cgr, l.c_kv, l.c_score, R, (int) p0, T, HD, l.c_norm, g.eps, c.latent, s);
@@ -1242,7 +1243,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     if (kv_only) return true;
     prof_mark(d, 7);
     // the attention in slabs: q, the sparse attention, wo_a, wo_b (this member's share) into acc
-    if (NHL == 0) CK(cudaMemsetAsync(c.acc, 0, (size_t) T * D * sizeof(*c.acc), s));   // (no heads)
+    if (NHL == 0) CK(gpu::set_bytes_async(c.acc, 0, (size_t) T * D * sizeof(*c.acc), s));   // (no heads)
     for (int a0 = 0; a0 < T && NHL > 0; a0 += c.A) {
         const int na = std::min(c.A, T - a0);
         if (!gemm(d, c, l.wq_b, c.qr16 + (size_t) a0 * g.q_lora, g.q_lora, na, c.q, HQ, 0.0f, err)) return false;
@@ -1302,9 +1303,9 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
               c.ridx + (size_t) r0 * kPicks, c.rw + (size_t) r0 * kPicks, s, l.gate_bias_vl, vl ? &vb : nullptr);
     }
     const int n_vs = L0.pv_n + (int) L0.host_list.size();
-    CK(cudaMemcpyAsync(l.vs_dev, l.vs_pin, (size_t) l.n_exp * 4, cudaMemcpyHostToDevice, s));   // (this member's)
+    CK(gpu::copy_async(l.vs_dev, l.vs_pin, (size_t) l.n_exp * 4, cudaMemcpyHostToDevice, s));   // (this member's)
     moe_sort(c.ridx, T, l.k_exp, l.vs_dev, n_vs, c.bounds, c.row_tok, c.pos, s);
-    CK(cudaMemcpyAsync(c.bounds_pin, c.bounds, (size_t) (n_vs + 1) * 4, cudaMemcpyDeviceToHost, s));
+    CK(gpu::copy_async(c.bounds_pin, c.bounds, (size_t) (n_vs + 1) * 4, cudaMemcpyDeviceToHost, s));
     prof_mark(d, 10);
     // the shared expert into acc while the host waits for the bounds
     if (!gemm(d, c, l.s1, c.x16, D, T, c.sg, FF, 0.0f, err) || !gemm(d, c, l.s3, c.x16, D, T, c.su, FF, 0.0f, err))
@@ -1318,21 +1319,21 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     // ring slots free, not only once the bounds are back (Project Maya #360; STRATA_DS4_FLOW_PUMP_WAIT=0: wait as before)
     static const bool pump_wait = strata::settings().is_on("ds4-flow-pump-wait", true);
     if (c.flow && pump_wait)
-        while (cudaStreamQuery(s) == cudaErrorNotReady) {
+        while (gpu::query_stream(s) == cudaErrorNotReady) {
             if (!flow_pump(c, err)) return false;
             std::this_thread::yield();
         }
-    CK(cudaStreamSynchronize(s));
+    CK(gpu::synchronize_stream(s));
     std::vector<int> b(c.bounds_pin, c.bounds_pin + n_vs + 1);
     if (dump_r != nullptr && mi == 0) {
         const size_t nk = (size_t) T * l.k_exp, np = (size_t) T * kPicks;
         std::vector<int> ri(np), rt(nk);
         std::vector<float> gl((size_t) T * l.n_exp), gb((size_t) l.n_exp);
-        CK(cudaMemcpy(ri.data(), c.ridx, np * 4, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(rt.data(), c.row_tok, nk * 4, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy2D(gl.data(), (size_t) l.n_exp * 4, c.glog, 1024 * 4, (size_t) l.n_exp * 4, (size_t) T,
+        CK(gpu::copy(ri.data(), c.ridx, np * 4, cudaMemcpyDeviceToHost));
+        CK(gpu::copy(rt.data(), c.row_tok, nk * 4, cudaMemcpyDeviceToHost));
+        CK(gpu::copy_2d(gl.data(), (size_t) l.n_exp * 4, c.glog, 1024 * 4, (size_t) l.n_exp * 4, (size_t) T,
                         cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(gb.data(), l.gate_bias, gb.size() * 4, cudaMemcpyDeviceToHost));
+        CK(gpu::copy(gb.data(), l.gate_bias, gb.size() * 4, cudaMemcpyDeviceToHost));
         std::lock_guard<std::mutex> lk(dump_mu);
         const int64_t hdr[8] = {l.il, p0, T, l.k_exp, l.n_exp, n_vs, L0.pv_n, kPicks};
         std::fwrite(hdr, 8, 8, dump_r);
@@ -1352,10 +1353,10 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
                 {"other", "Device allocations", "DeepSeek working buffers"}));
             strata_ds4_launch(pred_proj_k, T, 256, 0, s, c.x, (int) D, dp);
             std::vector<float> hp((size_t) T * 256), hl((size_t) T * l.n_exp);
-            CK(cudaMemcpyAsync(hp.data(), dp, hp.size() * 4, cudaMemcpyDeviceToHost, s));
-            CK(cudaMemcpy2DAsync(hl.data(), (size_t) l.n_exp * 4, c.glog, 1024 * 4, (size_t) l.n_exp * 4, (size_t) T,
-                                 cudaMemcpyDeviceToHost, s));
-            CK(cudaStreamSynchronize(s));
+            CK(gpu::copy_async(hp.data(), dp, hp.size() * 4, cudaMemcpyDeviceToHost, s));
+            CK(gpu::copy_2d_async(hl.data(), (size_t) l.n_exp * 4, c.glog, 1024 * 4, (size_t) l.n_exp * 4, (size_t) T,
+                                  cudaMemcpyDeviceToHost, s));
+            CK(gpu::synchronize_stream(s));
             CK(strata::core::release_device(dp));
             std::vector<uint16_t> o(hp.size() + hl.size());
             for (size_t i = 0; i < hl.size(); ++i) o[i] = strata::kernels::f16_from_f32(hl[i]);
@@ -1368,8 +1369,8 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
             const int tk = std::min(std::min(T, 32), xin_n - xin_got[(size_t) l.il]);
             const int stride = std::max(1, T / tk);
             std::vector<float> hx((size_t) T * D);
-            CK(cudaMemcpyAsync(hx.data(), c.x, hx.size() * 4, cudaMemcpyDeviceToHost, s));
-            CK(cudaStreamSynchronize(s));
+            CK(gpu::copy_async(hx.data(), c.x, hx.size() * 4, cudaMemcpyDeviceToHost, s));
+            CK(gpu::synchronize_stream(s));
             const uint8_t hd[3] = {(uint8_t) l.il, (uint8_t) (tk & 255), (uint8_t) (tk >> 8)};
             std::fwrite(hd, 1, 3, xin_f);
             for (int i = 0; i < tk; ++i) std::fwrite(hx.data() + (size_t) std::min(T - 1, i * stride) * D, 4, (size_t) D, xin_f);
@@ -1378,7 +1379,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     }
     if (mi == 0 && trace_f != nullptr && !l.mtp) {   // STRATA_DS4_TRACE: a chunk's picks, u8 (layer | 0x80), u16 T, T x k int16 ids
         std::vector<int> ri((size_t) T * kPicks);
-        CK(cudaMemcpy(ri.data(), c.ridx, ri.size() * 4, cudaMemcpyDeviceToHost));
+        CK(gpu::copy(ri.data(), c.ridx, ri.size() * 4, cudaMemcpyDeviceToHost));
         std::lock_guard<std::mutex> lk(dump_mu);
         const uint8_t hd[3] = {(uint8_t) (l.il | 0x80), (uint8_t) (T & 255), (uint8_t) (T >> 8)};
         std::fwrite(hd, 1, 3, trace_f);
@@ -1413,7 +1414,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     if (c.flow) {
         if (!flow_layer(d, c, L0, mi, wp.k, T, b, err)) return false;
         hc_post_inplace(c.acc, c.h, c.f_post, c.f_comb, D, H, T, s);
-        CK(cudaMemcpyAsync(c.pre, c.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
+        CK(gpu::copy_async(c.pre, c.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
         prof_mark(d, 3);
         return true;
     }
@@ -1432,12 +1433,12 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     for (int bi = 0; bi < nb; ++bi) {
         const Batch& bt = S.b[S.kp];
         const int half = (int) (S.kp % P);
-        CK(cudaStreamWaitEvent(s, c.filled[half], 0));
+        CK(gpu::queue_wait_for_event(s, c.filled[half], 0));
         const int v0 = L0.pv_n + bt.j0;
         if (!run_set(d, c, l, c.ring + (size_t) half * (c.ring_n / P) * c.ring_stride, v0, c.ring_stride, c.bounds,
                      b.data(), v0, v0 + bt.n, T, err))
             return false;
-        CK(cudaEventRecord(c.freed[half], s));
+        CK(gpu::record_event(c.freed[half], s));
         ++S.kp;
         if (!copy_ahead(c, S, di, err)) return false;
         const int v_to = (int) ((int64_t) L0.pv_n * (bi + 1) / nb);
@@ -1446,7 +1447,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     }
     if (!run_vram(d, c, l, l, b.data(), v_done, L0.pv_n, T, err)) return false;
     hc_post_inplace(c.acc, c.h, c.f_post, c.f_comb, D, H, T, s);
-    CK(cudaMemcpyAsync(c.pre, c.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
+    CK(gpu::copy_async(c.pre, c.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
     prof_mark(d, 3);
     return true;
 }
@@ -1527,7 +1528,7 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                 if (run.runs(k, il)) egu.push_back({L[(size_t) il].eg, k});
     const size_t eg_per = (size_t) (pk.eg_ngram - 1) * pk.eg_heads * (pk.eg_hd + pk.eg_hd / 32);
     auto read_eg = [this, &c, &run, &egu, eg_per](size_t u) {
-        if (u >= 2) cudaEventSynchronize(c.eg_ev[u % 2]);
+        if (u >= 2) gpu::synchronize_event(c.eg_ev[u % 2]);
         const int li = egu[u].first, k = egu[u].second;
         engram_rows(run.p0[(size_t) k], run.T[(size_t) k], li, c.eg_host[u % 2] + (size_t) li * c.C * eg_per);
     };
@@ -1558,24 +1559,24 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                 if (++eg_u < egu.size()) eg_next = std::async(std::launch::async, read_eg, eg_u);
             }
             if (li == 0) {   // the chunk's input: its embedding rows
-                if (k >= 2) CK(cudaEventSynchronize(c.emb_ev[slot]));
+                if (k >= 2) CK(gpu::synchronize_event(c.emb_ev[slot]));
                 for (int t = 0; t < T; ++t)
                     std::memcpy(c.emb_host[slot] + (size_t) t * D, emb_row(p0 + t, toks[(size_t) (p0 + t)]),
                                 (size_t) D * 2);
-                CK(cudaMemcpyAsync(c.emb, c.emb_host[slot], (size_t) T * D * 2, cudaMemcpyHostToDevice, s));
-                CK(cudaEventRecord(c.emb_ev[slot], s));
+                CK(gpu::copy_async(c.emb, c.emb_host[slot], (size_t) T * D * 2, cudaMemcpyHostToDevice, s));
+                CK(gpu::record_event(c.emb_ev[slot], s));
                 embed(c.emb, T, c.h, D, H, s);
                 if (ds4_dbg("ds4-dbg-emb")) {
                     float *hp = c.h;
                     float hh[4] = {0,0,0,0};
-                    cudaMemcpy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
+                    gpu::copy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
                     std::fprintf(stderr, "DBG at embed site %d: h[0..3] = %g %g %g %g\n", __LINE__, hh[0], hh[1], hh[2], hh[3]);
                 }
                 init_pre(c.pre, T, s);
             } else {   // or its state after the layer before
                 const Xfer x = chunk_xfer(c.lm_state + (size_t) k * hb, c, T, false);
                 for (int i = 0; i < x.n; ++i)
-                    CK(cudaMemcpyAsync(x.dst[i], x.src[i], x.bytes[i], cudaMemcpyHostToDevice, s));
+                    CK(gpu::copy_async(x.dst[i], x.src[i], x.bytes[i], cudaMemcpyHostToDevice, s));
                 strata::core::count_gpu_traffic(d.id, x.total(), 0);
             }
             if (last_k && g.n_mtp > 0) {   // the drafter's taps: the last chunk's last rows
@@ -1584,9 +1585,9 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                     const size_t j = (size_t) (it - g.d_targets.begin()), nt = g.d_targets.size();
                     const int nr = std::min(T, tap_cap);
                     hc_mean(c.h + (size_t) (T - nr) * H * D, nr, H, D, d.tap, D, s);
-                    CK(cudaStreamWaitEvent(s, ev_seed, 0));
-                    CK(cudaMemcpy2DAsync(h_taps + j * D, nt * D * 4, d.tap, (size_t) D * 4, (size_t) D * 4,
-                                         (size_t) nr, cudaMemcpyDeviceToHost, s));
+                    CK(gpu::queue_wait_for_event(s, ev_seed, 0));
+                    CK(gpu::copy_2d_async(h_taps + j * D, nt * D * 4, d.tap, (size_t) D * 4, (size_t) D * 4,
+                                          (size_t) nr, cudaMemcpyDeviceToHost, s));
                 }
             }
             const bool kvo = run.kv_only(k, il);
@@ -1596,13 +1597,13 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
             if (!last_l) {   // the chunk's state kept for the next layer
                 const Xfer x = chunk_xfer(c.lm_state + (size_t) k * hb, c, T, true);
                 for (int i = 0; i < x.n; ++i)
-                    CK(cudaMemcpyAsync(x.dst[i], x.src[i], x.bytes[i], cudaMemcpyDeviceToHost, s));
+                    CK(gpu::copy_async(x.dst[i], x.src[i], x.bytes[i], cudaMemcpyDeviceToHost, s));
                 strata::core::count_gpu_traffic(d.id, 0, x.total());
                 continue;
             }
             // through every layer: the chunk's end, and the logits
             if ((size_t) k < chunk_done.size()) {
-                CK(cudaEventRecord(chunk_done[(size_t) k], s));
+                CK(gpu::record_event(chunk_done[(size_t) k], s));
                 chunk_rec[(size_t) k].store(1, std::memory_order_release);
             }
             if (logits_all) {   // every row's logits (tests): the head over the chunk's rows, 16 at a time
@@ -1611,9 +1612,9 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
                     const int nr = std::min(kWin, T - r0);
                     hc_pre_norm(c.h + (size_t) r0 * H * D, c.pre + (size_t) r0 * 8, d.norm_w, D, H, nr, g.eps, d.x, s);
                     if (!compute_logits(d, d.x, nr, err)) return false;
-                    CK(cudaMemcpyAsync(chunk_logits.data() + base + (size_t) r0 * g.vocab, d.logits,
+                    CK(gpu::copy_async(chunk_logits.data() + base + (size_t) r0 * g.vocab, d.logits,
                                        (size_t) nr * g.vocab * 4, cudaMemcpyDeviceToHost, s));
-                    CK(cudaStreamSynchronize(s));
+                    CK(gpu::synchronize_stream(s));
                 }
             } else if (last_k && n_logits > 0) {   // (the last rows' logits, into the window path's buffers)
                 const int t0 = T - n_logits;
@@ -1635,8 +1636,8 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
     Streamer S;
     const int B = std::max(1, c.ring_n / Chunk::kParts);
     if (c.flow) {   // (the flow decides its streams as the layers route; nothing planned here)
-        CK(cudaStreamSynchronize(s));
-        CK(cudaStreamSynchronize(c.cs));
+        CK(gpu::synchronize_stream(s));
+        CK(gpu::synchronize_stream(c.cs));
         c.items.clear();
         c.base = c.n_read = c.n_dma = c.n_comp = 0;
         c.n_file = 0;
@@ -1711,7 +1712,7 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
             if (member(l0, m).dev == di && !l0.mtp && l0.eg >= 0) egs.push_back(l0.eg);
     const size_t eg_per = (size_t) (pk.eg_ngram - 1) * pk.eg_heads * (pk.eg_hd + pk.eg_hd / 32);
     auto read_eg = [this, &c, &run, &egs, eg_per](int k) {
-        if (k >= 2) cudaEventSynchronize(c.eg_ev[k % 2]);
+        if (k >= 2) gpu::synchronize_event(c.eg_ev[k % 2]);
         for (int li : egs)
             engram_rows(run.p0[(size_t) k], run.T[(size_t) k], li, c.eg_host[k % 2] + (size_t) li * c.C * eg_per);
     };
@@ -1722,7 +1723,7 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
             const int back = k - ((int) groups.size() + kYieldSlack);
             if (back >= 0)
                 while (!(chunk_rec[(size_t) back].load(std::memory_order_acquire) &&
-                         cudaEventQuery(chunk_done[(size_t) back]) == cudaSuccess)) {
+                         gpu::query_event(chunk_done[(size_t) back]) == cudaSuccess)) {
                     if (past_halt(k)) break;
                     std::this_thread::sleep_for(std::chrono::microseconds(100));
                 }
@@ -1755,17 +1756,17 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
             if (!started) {   // the chunk's input: its embedding rows, or the previous group's hand-off
                 started = true;
                 if (il == 0) {
-                    if (k >= 2) CK(cudaEventSynchronize(c.emb_ev[slot]));
+                    if (k >= 2) CK(gpu::synchronize_event(c.emb_ev[slot]));
                     for (int t = 0; t < T; ++t)
                         std::memcpy(c.emb_host[slot] + (size_t) t * D, emb_row(p0 + t, toks[(size_t) (p0 + t)]),
                                     (size_t) D * 2);
-                    CK(cudaMemcpyAsync(c.emb, c.emb_host[slot], (size_t) T * D * 2, cudaMemcpyHostToDevice, s));
-                    CK(cudaEventRecord(c.emb_ev[slot], s));
+                    CK(gpu::copy_async(c.emb, c.emb_host[slot], (size_t) T * D * 2, cudaMemcpyHostToDevice, s));
+                    CK(gpu::record_event(c.emb_ev[slot], s));
                     embed(c.emb, T, c.h, D, H, s);
                     if (ds4_dbg("ds4-dbg-emb")) {
                         float *hp = c.h;
                         float hh[4] = {0,0,0,0};
-                        cudaMemcpy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
+                        gpu::copy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
                         std::fprintf(stderr, "DBG at embed site %d: h[0..3] = %g %g %g %g\n", __LINE__, hh[0], hh[1], hh[2], hh[3]);
                     }
                     init_pre(c.pre, T, s);
@@ -1790,9 +1791,9 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
                     const size_t j = (size_t) (it - g.d_targets.begin()), nt = g.d_targets.size();
                     const int nr = std::min(T, tap_cap);
                     hc_mean(c.h + (size_t) (T - nr) * H * D, nr, H, D, d.tap, D, s);
-                    CK(cudaStreamWaitEvent(s, ev_seed, 0));
-                    CK(cudaMemcpy2DAsync(h_taps + j * D, nt * D * 4, d.tap, (size_t) D * 4, (size_t) D * 4,
-                                         (size_t) nr, cudaMemcpyDeviceToHost, s));
+                    CK(gpu::queue_wait_for_event(s, ev_seed, 0));
+                    CK(gpu::copy_2d_async(h_taps + j * D, nt * D * 4, d.tap, (size_t) D * 4, (size_t) D * 4,
+                                          (size_t) nr, cudaMemcpyDeviceToHost, s));
                 }
             }
             if (!run_layer(L0, mi, p0, T, wp, S, err, run, k, il)) return false;
@@ -1809,7 +1810,7 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
             }
         }
         if (di == head_dev && (size_t) k < chunk_done.size()) {
-            CK(cudaEventRecord(chunk_done[(size_t) k], s));
+            CK(gpu::record_event(chunk_done[(size_t) k], s));
             chunk_rec[(size_t) k].store(1, std::memory_order_release);
         }
         if (d.grp == devs[(size_t) head_dev].grp) {   // the head group: each member its share of the logits
@@ -1820,9 +1821,9 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
                     hc_pre_norm(c.h + (size_t) r0 * H * D, c.pre + (size_t) r0 * 8, d.norm_w, D, H, nr, g.eps, d.x, s);
                     if (!compute_logits(d, d.x, nr, err)) return false;
                     if (di != head_dev) continue;
-                    CK(cudaMemcpyAsync(chunk_logits.data() + base + (size_t) r0 * g.vocab, d.logits,
+                    CK(gpu::copy_async(chunk_logits.data() + base + (size_t) r0 * g.vocab, d.logits,
                                        (size_t) nr * g.vocab * 4, cudaMemcpyDeviceToHost, s));
-                    CK(cudaStreamSynchronize(s));
+                    CK(gpu::synchronize_stream(s));
                 }
             } else if (last_k && n_logits > 0) {   // (the last rows' logits, into the window path's buffers)
                 const int t0 = T - n_logits;
@@ -1918,8 +1919,8 @@ void Model::Impl::lm_end() {
         Chunk& c = *chunks[di];
         if (!c.lm) continue;
         cudaSetDevice(devs[di].id);
-        cudaStreamSynchronize(devs[di].st);   // (nothing of the run's still reads or writes them: the device's
-        cudaStreamSynchronize(c.cs);          // copies done, every read the run issued done - a failed run's too)
+        gpu::synchronize_stream(devs[di].st);   // (nothing of the run's still reads or writes them: the device's
+        gpu::synchronize_stream(c.cs);          // copies done, every read the run issued done - a failed run's too)
         for (size_t i = c.base; i < c.n_read; ++i)
             while (fit(c, i).left.load(std::memory_order_acquire) != 0) c.io->wait_any(500);
         if (c.lm_pinned)
@@ -2033,7 +2034,7 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
         cudaSetDevice(devs[(size_t) head_dev].id);
         while (chunk_done.size() < run.T.size()) {
             cudaEvent_t e = nullptr;
-            CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+            CK(gpu::create_event_with_flags(&e, cudaEventDisableTiming));
             chunk_done.push_back(e);
         }
         chunk_rec.reset(new std::atomic<int>[chunk_done.size()]);
@@ -2085,7 +2086,7 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
             if (nd > 0 && nd < g.nl) progress((int64_t) n * nd / g.nl);
         } else if (progress) {   // chunks through every layer (the last layer's device past their event)
             while (reported < run.T.size() && chunk_rec[reported].load(std::memory_order_acquire) &&
-                   cudaEventQuery(chunk_done[reported]) == cudaSuccess)
+                   gpu::query_event(chunk_done[reported]) == cudaSuccess)
                 ++reported;
             if (reported > 0 && reported < run.T.size())
                 progress(run.p0[reported - 1] + run.T[reported - 1] - run.p0[0]);
@@ -2114,12 +2115,12 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
     Dev& d = devs[(size_t) head_dev];
     cudaSetDevice(d.id);
     const double th = now_ms();
-    CK(cudaStreamSynchronize(d.st));
+    CK(gpu::synchronize_stream(d.st));
     st.head_ms += now_ms() - th;
     if (prof_chunk) {   // STRATA_DS4_PROF: the run's GPU time by stage, every device's summed
         for (Dev& dv : devs) {
             cudaSetDevice(dv.id);
-            CK(cudaStreamSynchronize(dv.st));
+            CK(gpu::synchronize_stream(dv.st));
         }
         cudaSetDevice(d.id);
         prof_collect();
@@ -2145,8 +2146,8 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
                 for (const EkMark& m : ek_marks) {
                     float a = 0, b = 0;
                     cudaSetDevice(m.dev);
-                    cudaEventElapsedTime(&a, m.e0, m.e1);
-                    cudaEventElapsedTime(&b, m.e1, m.e2);
+                    gpu::get_elapsed_time(&a, m.e0, m.e1);
+                    gpu::get_elapsed_time(&b, m.e1, m.e2);
                     Agg& x = agg[{m.tg, 0}];
                     x.ms += a;
                     x.flops += 2.0 * 2.0 * m.nrows * (double) g.dim * (double) m.ff;
@@ -2231,20 +2232,20 @@ bool Model::Impl::snap_check(Check& ckp, int64_t at, int ix, std::string& err) {
         cudaSetDevice(dv.id);
         const bool kept = !l.mtp && l.snap_win[ix] != nullptr;
         ckp.win[i].resize(get_checkpoint_ring_bytes(i));
-        CK(cudaMemcpyAsync(ckp.win[i].data(), kept ? l.snap_win[ix] : l.win, ckp.win[i].size(),
+        CK(gpu::copy_async(ckp.win[i].data(), kept ? l.snap_win[ix] : l.win, ckp.win[i].size(),
                            cudaMemcpyDeviceToHost, dv.st));
         if (l.c_kv) {
             ckp.comp[2 * i].resize((size_t) l.ratio * g.hd);
             ckp.comp[2 * i + 1].resize((size_t) l.ratio * g.hd);
-            CK(cudaMemcpyAsync(ckp.comp[2 * i].data(), kept && l.snap_kv[ix] ? l.snap_kv[ix] : l.c_kv,
+            CK(gpu::copy_async(ckp.comp[2 * i].data(), kept && l.snap_kv[ix] ? l.snap_kv[ix] : l.c_kv,
                                ckp.comp[2 * i].size() * 4, cudaMemcpyDeviceToHost, dv.st));
-            CK(cudaMemcpyAsync(ckp.comp[2 * i + 1].data(), kept && l.snap_sc[ix] ? l.snap_sc[ix] : l.c_score,
+            CK(gpu::copy_async(ckp.comp[2 * i + 1].data(), kept && l.snap_sc[ix] ? l.snap_sc[ix] : l.c_score,
                                ckp.comp[2 * i + 1].size() * 4, cudaMemcpyDeviceToHost, dv.st));
         }
     }
     for (Dev& dv : devs) {
         cudaSetDevice(dv.id);
-        CK(cudaStreamSynchronize(dv.st));
+        CK(gpu::synchronize_stream(dv.st));
     }
     return true;
 }

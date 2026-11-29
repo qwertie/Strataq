@@ -1,6 +1,7 @@
 // src/common/kernels/prefill/gemm.cu - see include/strata/common/kernels/prefill/gemm.hpp.
 #include "strata/base/gpu/managed_memory.hpp"
 #include "strata/base/gpu/on_device.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/dequant_bf16.hpp"
@@ -123,7 +124,7 @@ __global__ void bf16_to_f16_rows(const uint16_t* __restrict__ s, __half* __restr
 void gemm_set_f16_range(bool on) {
 #if defined(__HIPCC__)
     const int v = on ? 1 : 0;
-    if (cudaMemcpyToSymbol(g_f16_range_on_g, &v, sizeof v) != cudaSuccess) {
+    if (gpu::copy_to_symbol(g_f16_range_on_g, &v, sizeof v) != cudaSuccess) {
         std::fprintf(stderr, "prefill gemm: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
     }
@@ -134,12 +135,12 @@ void gemm_set_f16_range(bool on) {
 bool gemm_f16_range_read(float max_abs[2], unsigned long long over[2], bool reset) {
 #if defined(__HIPCC__)
     unsigned bits[2] = {0, 0}; unsigned long long o[2] = {0, 0};
-    if (cudaMemcpyFromSymbol(bits, g_f16_range_max_g, sizeof bits) != cudaSuccess ||
-        cudaMemcpyFromSymbol(o, g_f16_range_over_g, sizeof o) != cudaSuccess) { cudaGetLastError(); return false; }
+    if (gpu::copy_from_symbol(bits, g_f16_range_max_g, sizeof bits) != cudaSuccess ||
+        gpu::copy_from_symbol(o, g_f16_range_over_g, sizeof o) != cudaSuccess) { cudaGetLastError(); return false; }
     for (int k = 0; k < 2; ++k) { union { unsigned u; float f; } c; c.u = bits[k]; max_abs[k] = c.f; over[k] = o[k]; }
     if (reset) {
         const unsigned z[2] = {0, 0}; const unsigned long long zz[2] = {0, 0};
-        cudaMemcpyToSymbol(g_f16_range_max_g, z, sizeof z); cudaMemcpyToSymbol(g_f16_range_over_g, zz, sizeof zz);
+        gpu::copy_to_symbol(g_f16_range_max_g, z, sizeof z); gpu::copy_to_symbol(g_f16_range_over_g, zz, sizeof zz);
     }
     return true;
 #else
@@ -539,7 +540,7 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
                                    tiny, rocblas_datatype_f16_r, 64, tiny + 64 * 64, rocblas_datatype_f16_r, 64, &zero,
                                    tiny + 2 * 64 * 64, rocblas_datatype_f16_r, 128, tiny + 2 * 64 * 64,
                                    rocblas_datatype_f16_r, 128, rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0);
-            (void) hipStreamSynchronize((hipStream_t) stream);
+            (void) gpu::synchronize_stream((cudaStream_t) stream);
             (void) hipFree(tiny);
         }
     }
@@ -647,9 +648,9 @@ const uint16_t* Gemm::unpad_x(const uint16_t* X, int64_t T, int64_t K, int64_t l
         unpadded_x_ = (uint16_t*) p;
         unpadded_x_elems_ = need;
     }
-    if (cudaMemcpy2DAsync(unpadded_x_, (size_t) K * sizeof(uint16_t), X, (size_t) ldx * sizeof(uint16_t),
-                          (size_t) K * sizeof(uint16_t), (size_t) T, cudaMemcpyDeviceToDevice,
-                          (cudaStream_t) stream_) != cudaSuccess) {
+    if (gpu::copy_2d_async(unpadded_x_, (size_t) K * sizeof(uint16_t), X, (size_t) ldx * sizeof(uint16_t),
+                           (size_t) K * sizeof(uint16_t), (size_t) T, cudaMemcpyDeviceToDevice,
+                           (cudaStream_t) stream_) != cudaSuccess) {
         cudaGetLastError();
         return nullptr;
     }
@@ -668,10 +669,10 @@ bool gemm_dequant_side() {
 Gemm::~Gemm() {
     for (W16Entry& e : w16_) if (e.d) (void) cudaFree(e.d);
     for (void* e : side_ready_)
-        if (e) (void) cudaEventDestroy((cudaEvent_t) e);
+        if (e) (void) gpu::destroy_event((cudaEvent_t) e);
     for (void* e : side_free_)
-        if (e) (void) cudaEventDestroy((cudaEvent_t) e);
-    if (side_stream_) (void) cudaStreamDestroy((cudaStream_t) side_stream_);
+        if (e) (void) gpu::destroy_event((cudaEvent_t) e);
+    if (side_stream_) (void) gpu::destroy_stream((cudaStream_t) side_stream_);
 #if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
     delete static_cast<strata::prefill::mmq::Context*>(mmq_ctx_);
     if (mmq_buf_) strata::core::release_device(mmq_buf_);
@@ -740,7 +741,7 @@ bool Gemm::set_dequant_side(uint16_t* scratch2, std::string& err) {
     if (scratch2 == nullptr) return true;
     if (side_stream_ == nullptr) {   // once: the stream and the four events outlive every rebind
         cudaStream_t s = nullptr;
-        if (const cudaError_t e = cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking); e != cudaSuccess) {
+        if (const cudaError_t e = gpu::create_stream_with_flags(&s, cudaStreamNonBlocking); e != cudaSuccess) {
             err = std::string("prefill gemm: dequant side stream: ") + cudaGetErrorString(e);
             side_scratch_ = nullptr;
             return false;
@@ -748,8 +749,8 @@ bool Gemm::set_dequant_side(uint16_t* scratch2, std::string& err) {
         side_stream_ = s;
         for (int i = 0; i < 2; ++i) {
             cudaEvent_t r = nullptr, f = nullptr;
-            const bool made = cudaEventCreateWithFlags(&r, cudaEventDisableTiming) == cudaSuccess &&
-                              cudaEventCreateWithFlags(&f, cudaEventDisableTiming) == cudaSuccess;
+            const bool made = gpu::create_event_with_flags(&r, cudaEventDisableTiming) == cudaSuccess &&
+                              gpu::create_event_with_flags(&f, cudaEventDisableTiming) == cudaSuccess;
             side_ready_[i] = r;   // kept even on a failure: the destructor frees what was made
             side_free_[i] = f;
             if (!made) {
@@ -762,7 +763,7 @@ bool Gemm::set_dequant_side(uint16_t* scratch2, std::string& err) {
     // both scratches are free once what the compute stream holds now is done (a rebind follows a stream sync, so
     // this is belt and braces; a wait on an event never recorded would pass anyway)
     for (int i = 0; i < 2; ++i)
-        (void) cudaEventRecord((cudaEvent_t) side_free_[i], (cudaStream_t) stream_);
+        (void) gpu::record_event((cudaEvent_t) side_free_[i], (cudaStream_t) stream_);
     return true;
 }
 
@@ -1036,7 +1037,7 @@ bool Gemm::rdna2_sgemm(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
     if (K <= 0 || !rdna2_sgemm_on(N)) return false;
     const int64_t rows = std::max<int64_t>(1, std::min<int64_t>(T, kRdna2SliceF32 / K));
     // growing frees a buffer an earlier GEMM on this stream may still read (as the sm_60 FP32 route does)
-    if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * rows * K) (void) hipStreamSynchronize((hipStream_t) stream_);
+    if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * rows * K) (void) gpu::synchronize_stream((cudaStream_t) stream_);
     if (!rdna2_grow(tc_w_, tc_w_elems_, N * K) || !rdna2_grow(tc_x_, tc_x_elems_, rows * K)) return false;
     float* const wf = reinterpret_cast<float*>(tc_w_);
     float* const xf = reinterpret_cast<float*>(tc_x_);
@@ -1227,7 +1228,7 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
         const int64_t n_sl = (T * K + kXSliceElems - 1) / kXSliceElems;   // even slices of at most 64 MiB as fp32
         const int64_t x_rows = (T + n_sl - 1) / n_sl;
         // grow() frees a buffer an earlier GEMM on this stream may still read
-        if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * x_rows * K) cudaStreamSynchronize((cudaStream_t) stream_);
+        if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * x_rows * K) gpu::synchronize_stream((cudaStream_t) stream_);
         if (grow(tc_w_, tc_w_elems_, 2 * N * K) && grow(tc_x_, tc_x_elems_, 2 * x_rows * K)) {
             static bool said = false;
             if (!said) {
@@ -1363,11 +1364,11 @@ void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
     widen_rows_f16<<<(unsigned) T, 256, 0, (cudaStream_t) stream_>>>(Y, N, ldy, dbg_nan ? 1 : 0);
     if (dbg_nan) {   // debug only: a sync per GEMM
         unsigned long long bad = 0, zero_count = 0;
-        (void) hipStreamSynchronize((hipStream_t) stream_);
-        if (hipMemcpyFromSymbol(&bad, HIP_SYMBOL(g_f16_nonfinite), sizeof bad) == hipSuccess && bad != 0) {
+        (void) gpu::synchronize_stream((cudaStream_t) stream_);
+        if (gpu::copy_from_symbol(&bad, g_f16_nonfinite, sizeof bad) == hipSuccess && bad != 0) {
             std::fprintf(stderr, "strata prefill: STRATA_DBG_NAN: %llu non-finite FP16 GEMM outputs (T=%lld N=%lld K=%lld; FP16 ends at 65504)%s",
                          bad, (long long) T, (long long) N, (long long) K, "\n");
-            (void) hipMemcpyToSymbol(HIP_SYMBOL(g_f16_nonfinite), &zero_count, sizeof zero_count);
+            (void) gpu::copy_to_symbol(g_f16_nonfinite, &zero_count, sizeof zero_count);
         }
     }
 #else
@@ -1496,7 +1497,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
             f16(X, scratch_, Y + r0, T, n, K, ldy, beta);
         }
         // the side stream's next dequant into scratch_ waits for these slices' reads and writes of it
-        if (side_scratch_) (void) cudaEventRecord((cudaEvent_t) side_free_[0], (cudaStream_t) stream_);
+        if (side_scratch_) (void) gpu::record_event((cudaEvent_t) side_free_[0], (cudaStream_t) stream_);
         return;
     }
     if (side_scratch_) {
@@ -1506,12 +1507,12 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         // the serial form had it - the same kernels, the same bits - and the dequant runs while the kernels queued
         // ahead of this GEMM do.
         uint16_t* const s = side_cur_ == 0 ? scratch_ : side_scratch_;
-        (void) cudaStreamWaitEvent((cudaStream_t) side_stream_, (cudaEvent_t) side_free_[side_cur_], 0);
+        (void) gpu::queue_wait_for_event((cudaStream_t) side_stream_, (cudaEvent_t) side_free_[side_cur_], 0);
         strata::kernels::dequant_f16(ggml_type, W_blocks, 0, N, K, s, side_stream_);
-        (void) cudaEventRecord((cudaEvent_t) side_ready_[side_cur_], (cudaStream_t) side_stream_);
-        (void) cudaStreamWaitEvent((cudaStream_t) stream_, (cudaEvent_t) side_ready_[side_cur_], 0);
+        (void) gpu::record_event((cudaEvent_t) side_ready_[side_cur_], (cudaStream_t) side_stream_);
+        (void) gpu::queue_wait_for_event((cudaStream_t) stream_, (cudaEvent_t) side_ready_[side_cur_], 0);
         f16(X, s, Y, T, N, K, ldy, beta);
-        (void) cudaEventRecord((cudaEvent_t) side_free_[side_cur_], (cudaStream_t) stream_);
+        (void) gpu::record_event((cudaEvent_t) side_free_[side_cur_], (cudaStream_t) stream_);
         side_cur_ ^= 1;
         return;
     }

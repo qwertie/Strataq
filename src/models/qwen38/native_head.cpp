@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/models/qwen38/native_head.hpp"
 #include "strata/core/spill_gate.hpp"
@@ -96,7 +97,7 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
                 {"weights", "Device allocations", "Output head and embeddings"});
         strata::platform::advise_willneed(gguf.tensor_data(*tensor), bytes);
         if (status == cudaSuccess && host == nullptr)
-            status = cudaMemcpy(weights, gguf.tensor_data(*tensor), bytes, cudaMemcpyHostToDevice);
+            status = gpu::copy(weights, gguf.tensor_data(*tensor), bytes, cudaMemcpyHostToDevice);
         if (status != cudaSuccess) {
             if (host)
                 strata::core::release_host(host);
@@ -150,7 +151,7 @@ bool NativeHead::to_host(std::string& err) {
         err = "native head: no pinned host memory for the head";
         return false;
     }
-    if (cudaHostGetDevicePointer(&dp, hp, 0) != cudaSuccess || cudaMemcpy(hp, weights_, bytes_, cudaMemcpyDeviceToHost) != cudaSuccess) {
+    if (cudaHostGetDevicePointer(&dp, hp, 0) != cudaSuccess || gpu::copy(hp, weights_, bytes_, cudaMemcpyDeviceToHost) != cudaSuccess) {
         (void) cudaGetLastError();
         strata::core::release_host(hp);
         err = "native head: the head could not be moved to host memory";
@@ -238,7 +239,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             if (have_free && (uint64_t) free_b > bytes_ + ((uint64_t) 512 << 20) &&
                 strata::core::allocate_device(&d, bytes_,
                     {"weights", "Device allocations", "Output head and embeddings"}) == cudaSuccess) {
-                if (cudaMemcpy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) == cudaSuccess) {
+                if (gpu::copy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) == cudaSuccess) {
                     std::fprintf(stderr, "strata: native embedding: STRATA_EMBED_VRAM=1: %llu MiB placed in VRAM "
                                          "(%llu MiB were free)\n",
                                  (unsigned long long) (bytes_ >> 20), (unsigned long long) (free_b >> 20));
@@ -266,7 +267,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             void* d = nullptr;
             if (strata::core::allocate_device(&d, bytes_,
                 {"weights", "Device allocations", "Output head and embeddings"}) != cudaSuccess ||
-                cudaMemcpy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
+                gpu::copy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
                 if (d)
                     strata::core::release_device(d);
                 cudaGetLastError();
@@ -290,7 +291,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
                 d = nullptr;
                 if (strata::core::allocate_device(&d, bytes_,
                     {"weights", "Device allocations", "Output head and embeddings"}) != cudaSuccess ||
-                    cudaMemcpy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
+                    gpu::copy(d, gguf.tensor_data(*t), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
                     if (d)
                         strata::core::release_device(d);
                     cudaGetLastError();

@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
@@ -1253,11 +1254,11 @@ Scratch* scratch(cudaStream_t s) {
             {"other", "Device allocations", "exl3 buffers"}) != cudaSuccess ||
         strata::core::allocate_device(&sc.u, kUFloats * sizeof(float),
             {"other", "Device allocations", "exl3 buffers"}) != cudaSuccess ||
-        cudaMemsetAsync(sc.cnt, 0, kCounters * sizeof(unsigned), s) != cudaSuccess) {
+        gpu::set_bytes_async(sc.cnt, 0, kCounters * sizeof(unsigned), s) != cudaSuccess) {
         std::fprintf(stderr, "exl3: scratch did not allocate\n");
         return nullptr;
     }
-    cudaStreamSynchronize(s);
+    gpu::synchronize_stream(s);
     return &(g_scratch[{dev, s}] = sc);
 }
 

@@ -13,6 +13,7 @@
 // partials are reduced through shuffle; the CPU walks every chunk in order with its own accumulator shape.
 // The two agree to float rounding and not to the bit, which is the same contract `s_gemv_parity` carries for
 // the same reason.  `bench/micro/moe_hit_parity.cu` is the check.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/models/common/kernels/s2_expert_grouped.hpp"
 #include "strata/core/geometry.hpp"
@@ -1401,7 +1402,7 @@ void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_
         blob_base, slot_index, dst_index, blob_bytes, x_q8_0, x_scales, xh, gu, (int) n_hits);
     check("cpu_order/gate_up", stream);
     if (gate_up_trace != nullptr &&
-        cudaMemcpyAsync(gate_up_trace, gu, (size_t) n_hits * 2 * FF * sizeof(float),
+        gpu::copy_async(gate_up_trace, gu, (size_t) n_hits * 2 * FF * sizeof(float),
                         cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
         std::fprintf(stderr, "cpu_order/gate_up_trace copy failed\n");
         std::exit(1);

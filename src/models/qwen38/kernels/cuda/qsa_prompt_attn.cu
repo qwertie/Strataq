@@ -1,5 +1,6 @@
 // src/models/qwen38/kernels/cuda/qsa_prompt_attn.cu - see include/strata/kernels/qsa_prompt_attn.hpp.
 #include "strata/base/gpu/emulate.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/core/defaults_026.hpp"
@@ -2308,10 +2309,10 @@ bool launch_wmma(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
         static int stat_calls = 0;
         if (stat_on && n_q >= 2048 && stat_calls < 4) {
             ++stat_calls;
-            cudaStreamSynchronize(st);
+            gpu::synchronize_stream(st);
             std::vector<int32_t> h((size_t) (n_q * cap)), hs((size_t) (n_q * kStepCount));
-            cudaMemcpy(h.data(), ids, h.size() * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(hs.data(), steps, hs.size() * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(h.data(), ids, h.size() * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(hs.data(), steps, hs.size() * 4, cudaMemcpyDeviceToHost);
             for (int R : {4, 8, 16, 32}) {
                 double mean_n = 0, mean_u = 0; int64_t groups = 0;
                 for (int64_t g0 = n_q / 2; g0 + R <= n_q; g0 += 4 * R) {   // the second half of the chunk (longer contexts)

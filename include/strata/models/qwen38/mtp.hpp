@@ -19,6 +19,7 @@
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
 
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/base/gpu/pinned_ring.hpp"
 #include "strata/base/gpu/shape_graph_cache.hpp"
@@ -251,7 +252,7 @@ public:
     int64_t cell_floor() const { return cell_floor_; }
     int device() const { return device_; }
     bool idle(std::string& err) {
-        if (cs_ && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
+        if (cs_ && gpu::synchronize_stream(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
         return true;
     }
 

@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/kernels/cuda/fused_gr.cu - see include/strata/models/qwen38/kernels/fused_gr.hpp.
 #include "strata/base/gpu/emulate.hpp"
@@ -3160,23 +3161,23 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         x.inj = (float*) take((size_t) TM * HC * 4); x.mixed = (float*) take((size_t) TM * N * 4);
     }
     cudaStream_t st = nullptr;
-    bool ok = off <= bytes && cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess &&
-              cudaMemcpyAsync(d_down, h_down.data(), h_down.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_up, h_up.data(), h_up.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_inj, h_inj.data(), h_inj.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_norm, h_norm.data(), h_norm.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_R, h_R.data(), h_R.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_bo, h_bo.data(), h_bo.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_ip, h_ip.data(), h_ip.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess;
+    bool ok = off <= bytes && gpu::create_stream_with_flags(&st, cudaStreamNonBlocking) == cudaSuccess &&
+              gpu::copy_async(d_down, h_down.data(), h_down.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_up, h_up.data(), h_up.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_inj, h_inj.data(), h_inj.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_norm, h_norm.data(), h_norm.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_R, h_R.data(), h_R.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_bo, h_bo.data(), h_bo.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_ip, h_ip.data(), h_ip.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess;
     if (!ok) why[0] = "setting up the check failed";
     std::vector<float> h1, h2;
     // true when equal; false with the first difference in `w` (or a read-back failure in `ok`)
     auto same = [&](const float* d1, const float* d2, size_t n, const char* what, int T, int apply, std::string& w) {
         h1.resize(n);
         h2.resize(n);
-        if (cudaMemcpyAsync(h1.data(), d1, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-            cudaMemcpyAsync(h2.data(), d2, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-            cudaStreamSynchronize(st) != cudaSuccess) {
+        if (gpu::copy_async(h1.data(), d1, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+            gpu::copy_async(h2.data(), d2, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+            gpu::synchronize_stream(st) != cudaSuccess) {
             why[0] = "reading back the check failed";
             ok = false;
             return false;
@@ -3209,7 +3210,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
             FusedGrArgs a[NV][TM];
             for (int v = 0; v < NV; ++v) {
                 const size_t span = (size_t) ((uint8_t*) (set[v].mixed + (size_t) TM * N) - (uint8_t*) set[v].R_out);
-                ok = ok && cudaMemsetAsync(set[v].R_out, 0xFF, span, st) == cudaSuccess;   // the whole set
+                ok = ok && gpu::set_bytes_async(set[v].R_out, 0xFF, span, st) == cudaSuccess;   // the whole set
                 for (int k = 0; k < T; ++k) {
                     FusedGrArgs& x = a[v][k];
                     x.R = d_R + (size_t) k * D; x.R_out = set[v].R_out + (size_t) k * D; x.apply = apply != 0;
@@ -3227,7 +3228,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
                 launch_multi(m, v + 1, st, nullptr, 0);
             }
             if (T == 1) fused_gr_read(a[3][0], st);
-            if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(st) != cudaSuccess) {
+            if (cudaGetLastError() != cudaSuccess || gpu::synchronize_stream(st) != cudaSuccess) {
                 why[0] = "a kernel of the check failed";
                 ok = false;
                 break;
@@ -3242,8 +3243,8 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         ok_variant[2] = ok_variant[3] = false;
     }
     if (st != nullptr) {
-        cudaStreamSynchronize(st);
-        cudaStreamDestroy(st);
+        gpu::synchronize_stream(st);
+        gpu::destroy_stream(st);
     }
     strata::core::release_device(base);
     cudaGetLastError();
@@ -3681,7 +3682,7 @@ void fused_gr_persist_init() {
                   {"other", "Device allocations", "fused gr buffers"}) == cudaSuccess &&
               strata::core::allocate_device((void**) &st.sspd, (size_t) kFusedGrMaxT * hcp::NB * sizeof(double),
                   {"other", "Device allocations", "fused gr buffers"}) == cudaSuccess &&
-              cudaMemset(st.bar, 0, 64 * sizeof(unsigned)) == cudaSuccess;
+              gpu::set_bytes(st.bar, 0, 64 * sizeof(unsigned)) == cudaSuccess;
     if (!ok) {
         cudaGetLastError();
         std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: workspace allocation failed\n", dev);
@@ -3725,12 +3726,12 @@ void fused_gr_persist_init() {
         {"other", "Device allocations", "fused gr buffers"}); strata::core::allocate_device((void**) &dwu, wu.size() *
             2, {"other", "Device allocations", "fused gr buffers"}); strata::core::allocate_device((void**) &dwi,
                 wi.size() * 2, {"other", "Device allocations", "fused gr buffers"});
-    cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
+    gpu::copy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
+    gpu::copy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
+    gpu::copy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
+    gpu::copy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
+    gpu::copy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
+    gpu::copy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
     double worst = 0.0;
     int bad_t = 0, timeouts = 0;
     // 0: the read agrees with the default read; 1: a barrier timed out (not resident); 2: wrong or a device error
@@ -3746,26 +3747,26 @@ void fused_gr_persist_init() {
         }
         std::vector<float> out[2];
         for (int which = 0; which < 2; ++which) {
-            cudaMemcpy(dR, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
-            cudaMemset(dmix, 0xff, (size_t) TM * N * 4);
-            cudaMemset(dio, 0xff, (size_t) TM * HC * 4);
-            cudaDeviceSynchronize();
+            gpu::copy(dR, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
+            gpu::set_bytes(dmix, 0xff, (size_t) TM * N * 4);
+            gpu::set_bytes(dio, 0xff, (size_t) TM * HC * 4);
+            gpu::synchronize_device();
             if (which == 0) fused_gr_read_multi(a, T, dxn, nullptr);
             else hcp::launch(a, T, st, nullptr, hcp::kTicksCheck);
-            if (cudaDeviceSynchronize() != cudaSuccess) { cudaGetLastError(); return 2; }
+            if (gpu::synchronize_device() != cudaSuccess) { cudaGetLastError(); return 2; }
             if (which == 1) {
                 unsigned abort_word = 0;
-                cudaMemcpy(&abort_word, st.bar + 48, sizeof abort_word, cudaMemcpyDeviceToHost);
+                gpu::copy(&abort_word, st.bar + 48, sizeof abort_word, cudaMemcpyDeviceToHost);
                 if (abort_word != 0u) {
-                    cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
-                    cudaDeviceSynchronize();
+                    gpu::set_bytes(st.bar, 0, 64 * sizeof(unsigned));
+                    gpu::synchronize_device();
                     return 1;
                 }
             }
             out[which].resize((size_t) T * (N + HC + D));
-            cudaMemcpy(out[which].data(), dmix, (size_t) T * N * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(out[which].data() + (size_t) T * N, dio, (size_t) T * HC * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(out[which].data() + (size_t) T * (N + HC), dR, (size_t) T * D * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(out[which].data(), dmix, (size_t) T * N * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(out[which].data() + (size_t) T * N, dio, (size_t) T * HC * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(out[which].data() + (size_t) T * (N + HC), dR, (size_t) T * D * 4, cudaMemcpyDeviceToHost);
         }
         double mref = 0.0, md = 0.0;
         bool finite = true;
@@ -3790,8 +3791,8 @@ void fused_gr_persist_init() {
             strata::core::release_device(drs);
     strata::core::release_device(dio); strata::core::release_device(dmix); strata::core::release_device(dwd);
         strata::core::release_device(dwu); strata::core::release_device(dwi);
-    cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
-    cudaDeviceSynchronize();
+    gpu::set_bytes(st.bar, 0, 64 * sizeof(unsigned));
+    gpu::synchronize_device();
     cudaGetLastError();
     if (!ok) {
         std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: the check failed at %d tokens "

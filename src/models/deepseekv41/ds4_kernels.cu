@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
@@ -2012,13 +2013,13 @@ void route_publish(const float* logits, const float* bias, int n, int k, int k_m
 }
 bool router_nonfinite_take(cudaStream_t s) {
     int v = 0;
-    if (cudaStreamSynchronize(s) != cudaSuccess || cudaMemcpyFromSymbol(&v, g_router_bad, sizeof v) != cudaSuccess) {
+    if (gpu::synchronize_stream(s) != cudaSuccess || gpu::copy_from_symbol(&v, g_router_bad, sizeof v) != cudaSuccess) {
         (void) cudaGetLastError();
         return false;
     }
     if (v != 0) {
         const int zero = 0;
-        if (cudaMemcpyToSymbol(g_router_bad, &zero, sizeof zero) != cudaSuccess) (void) cudaGetLastError();
+        if (gpu::copy_to_symbol(g_router_bad, &zero, sizeof zero) != cudaSuccess) (void) cudaGetLastError();
     }
     return v != 0;
 }
@@ -2339,7 +2340,7 @@ void win_submit(cudaStream_t s) {
 #if defined(_WIN32)
     static const bool on = strata::settings().is_on("ds4-win-submit", true);
     if (on) {
-        (void) cudaStreamQuery(s);
+        (void) gpu::query_stream(s);
         (void) cudaGetLastError();
     }
 #else

@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/model.cpp - Model::load, Qwen3.8's model loader (it was inline in main() in
 // src/program/generate.cpp), and the helpers it shares with that program's serve loop.
@@ -1313,7 +1314,7 @@ int Model::load() {
             mrope_host[(size_t) c * 3] = mrope_host[(size_t) c * 3 + 1] = mrope_host[(size_t) c * 3 + 2] = (int32_t) c;
         if (strata::core::allocate_device(&d_mrope, mrope_host.size() * sizeof(int32_t),
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-            cudaMemcpy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
+            gpu::copy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
                 cudaSuccess) {
             std::fprintf(stderr, "strata generate: cannot allocate the image position table\n");
             return 1;
@@ -1342,7 +1343,7 @@ int Model::load() {
     // on 10,240 floats being indistinguishable, which is a fixed per-launch cost and not execution.
     // `bench/micro/graph_node_cost.cu` measures the same kernels on a real stream at 3.63 us ungrapped and
     // 0.805 us inside a graph.  **That is an ~8x penalty on every launch in the engine.**
-    if (cudaStreamCreateWithFlags(&main_stream, cudaStreamNonBlocking) != cudaSuccess) {
+    if (gpu::create_stream_with_flags(&main_stream, cudaStreamNonBlocking) != cudaSuccess) {
         std::fprintf(stderr, "strata generate: cannot create the main stream\n");
         return 1;
     }
@@ -1598,7 +1599,7 @@ int Model::load() {
 
     if (strata::core::allocate_device(&d_parts, (size_t) K * g.n_embd * 4,
         {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-        cudaMemset(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {
+        gpu::set_bytes(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {
         std::fprintf(stderr, "strata generate: the parts buffer failed\n");
         return 1;
     }
@@ -1820,9 +1821,9 @@ int Model::load() {
         // THE SESSION AND THE HEAD WAIT FOR THE SPLIT SEARCH.  `session_bytes` prices a stage's session by its
         // LAYER RANGE (the carve - every stage used to hold all 48 layers' state whatever it ran), so the
         // sessions are allocated after the search below has set `st.lb`/`st.le`; the last stage's head follows.
-        if (cudaStreamCreateWithFlags(&st.stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaStreamCreateWithFlags(&st.adapt_stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaEventCreateWithFlags(&st.adapt_ev, cudaEventDisableTiming) != cudaSuccess) {
+        if (gpu::create_stream_with_flags(&st.stream, cudaStreamNonBlocking) != cudaSuccess ||
+            gpu::create_stream_with_flags(&st.adapt_stream, cudaStreamNonBlocking) != cudaSuccess ||
+            gpu::create_event_with_flags(&st.adapt_ev, cudaEventDisableTiming) != cudaSuccess) {
             std::fprintf(stderr, "strata generate: layer split, CUDA%d: its streams failed\n", st.dev);
             return 1;
         }
@@ -1836,7 +1837,7 @@ int Model::load() {
         if (o.vision) {
             if (strata::core::allocate_device(&st.mrope, mrope_host.size() * sizeof(int32_t),
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-                cudaMemcpy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
+                gpu::copy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
                     cudaSuccess) {
                 std::fprintf(stderr, "strata generate: layer split, CUDA%d: the image position table failed\n", st.dev);
                 return 1;
@@ -2366,7 +2367,7 @@ int Model::load() {
         // (#167) generate mode starts from an empty sequence, and nothing else zeroes this state before the prompt
         // path or the verifier reads it (--serve zeroes it per request when nothing is reused)
         strata::core::session_zero(ss, g, nullptr, main_cs);
-        if (cudaDeviceSynchronize() != cudaSuccess) {
+        if (gpu::synchronize_device() != cudaSuccess) {
             std::fprintf(stderr, "strata generate: zeroing the session state failed\n");
             return 1;
         }
@@ -2586,7 +2587,7 @@ int Model::load() {
                 strata::core::session_zero(*u, g, nullptr, nullptr);
                 bslot_ss[k].push_back(std::move(u));
             }
-            cudaDeviceSynchronize();
+            gpu::synchronize_device();
             size_t fb = 0, tb = 0;
             cudaMemGetInfo(&fb, &tb);
             std::fprintf(stderr, "strata generate: --batch: %d slot sessions on CUDA%d (%.2f GiB each); %.2f GiB free\n",
@@ -3296,7 +3297,7 @@ int Model::load() {
     if (strata::settings().is_on("adapt-callback-warmup", true)) {
         // The driver creates its host-callback thread lazily. Create it before ExpertPool pins this thread.
         if (cudaLaunchHostFunc(nullptr, [](void*) {}, nullptr) != cudaSuccess ||
-            cudaStreamSynchronize(nullptr) != cudaSuccess) {
+            gpu::synchronize_stream(nullptr) != cudaSuccess) {
             (void) cudaGetLastError();
             std::fprintf(stderr, "strata generate: could not warm up the GPU host-callback thread (continuing)\n");
         } else {
@@ -3852,8 +3853,8 @@ int Model::load() {
                 return 1;
             }
             if (!auto_cache || attempt - failed >= 6) break;
-            cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes());
-            cudaDeviceSynchronize();
+            gpu::set_bytes(xcache.device_slot(0), 0, (size_t) xcache.bytes());
+            gpu::synchronize_device();
             size_t free_b = strata::core::device_free_bytes();
             const int64_t want = ((int64_t) o.vram_reserve_mib << 20) + pipe_first;
             if ((int64_t) free_b >= want - (64ll << 20)) break;
@@ -4010,7 +4011,7 @@ int Model::load() {
                 std::vector<uint8_t> hb;
                 for (size_t i; (i = next_slot.fetch_add(1)) < sl.size();) {
                     hb.resize((size_t) sl[i].second);
-                    if (cudaMemcpy(hb.data(), xcache.device_slot(sl[i].first), hb.size(), cudaMemcpyDeviceToHost) !=
+                    if (gpu::copy(hb.data(), xcache.device_slot(sl[i].first), hb.size(), cudaMemcpyDeviceToHost) !=
                         cudaSuccess) copy_ok = false;
                     sh[i] = strata::core::fnv1a64(hb.data(), (uint64_t) hb.size());
                 }
@@ -4417,7 +4418,7 @@ int Model::load() {
                  w->bytes == (uint64_t) (g.n_expert * g.n_embd) * 2;
             if (!ok) break;
             routers[(size_t) l].resize((size_t) (g.n_expert * g.n_embd));
-            ok = cudaMemcpy(routers[(size_t) l].data(), w->data, (size_t) w->bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+            ok = gpu::copy(routers[(size_t) l].data(), w->data, (size_t) w->bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
         }
         const int k = strata::settings().int_or("lookahead-k", 10);
         if (ok && lookahead.start(std::move(routers), g.n_embd, g.n_expert, k, srcp, err, fs_ahead || la_stats)) {
@@ -4487,7 +4488,7 @@ int Model::load() {
         drive.d.d_dst = d_hit_dst;
         drive.d.h_slot.resize((size_t) K);
         cudaEvent_t hit_done = nullptr;
-        if (cudaEventCreate(&hit_done) != cudaSuccess) {
+        if (gpu::create_event(&hit_done) != cudaSuccess) {
             std::fprintf(stderr, "strata generate: the hit path could not create its probe event\n");
             return 1;
         }
@@ -4718,8 +4719,8 @@ cudaError_t Model::put_residency(int32_t* dst) const {
     // The residency table is read by kernels on non-blocking streams, which do not wait for the legacy stream a plain
     // cudaMemcpy runs on, and a pageable copy can return before its DMA has landed: each upload waits for its own copy
     // (the current device's legacy stream, stream 0 - nothing else; HIP has no cudaStreamLegacy name, #550).
-    const cudaError_t e = cudaMemcpy(dst, host_res.data(), host_res.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
-    return e != cudaSuccess ? e : cudaStreamSynchronize(nullptr);
+    const cudaError_t e = gpu::copy(dst, host_res.data(), host_res.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
+    return e != cudaSuccess ? e : gpu::synchronize_stream(nullptr);
 }
 
 void Model::unload_drafter() {
@@ -5079,11 +5080,11 @@ static bool uma_launch_probe(std::string& why) {
     void* p = nullptr;
     if (cudaMalloc(&p, 64ull << 20) != cudaSuccess) { why = "a 64 MiB allocation failed"; (void) cudaGetLastError(); return false; }
     cudaStream_t st = nullptr;
-    bool ok = cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess;
+    bool ok = gpu::create_stream_with_flags(&st, cudaStreamNonBlocking) == cudaSuccess;
     if (!ok) why = "a stream could not be created";
-    if (ok) ok = cudaMemsetAsync(p, 0, 64ull << 20, st) == cudaSuccess && cudaStreamSynchronize(st) == cudaSuccess && cudaGetLastError() == cudaSuccess;
+    if (ok) ok = gpu::set_bytes_async(p, 0, 64ull << 20, st) == cudaSuccess && gpu::synchronize_stream(st) == cudaSuccess && cudaGetLastError() == cudaSuccess;
     if (!ok && why.empty()) why = "a launch failed";
-    if (st != nullptr) cudaStreamDestroy(st);
+    if (st != nullptr) gpu::destroy_stream(st);
     cudaFree(p);
     if (!ok) (void) cudaGetLastError();
     return ok;
@@ -5128,7 +5129,7 @@ void mem_mark(const char* where) {
     // "sticky" failure (#2013: unspecified launch failure surfacing in a later, unrelated call) is then pinned to
     // the step that ran the faulting work.  Only a diagnostic: it adds a synchronisation per mark.
     if (trace == 2) {
-        const cudaError_t sync_e = cudaDeviceSynchronize();
+        const cudaError_t sync_e = gpu::synchronize_device();
         const cudaError_t last_e = cudaGetLastError();
         std::fprintf(stderr, "strata trace: device %s after %s (sync: %s, last error: %s)\n",
                      sync_e == cudaSuccess && last_e == cudaSuccess ? "ok" : "ERROR", where, cudaGetErrorString(sync_e),
@@ -5514,35 +5515,35 @@ double probe_pcie_h2d_gbps(std::string* samples) {
         return -1.0;
     }
     std::memset(h, 0, kBytes);   // fault the pages in before timing
-    cudaMemcpyAsync(d, h, kBytes, cudaMemcpyHostToDevice);   // warmup: context up, copy engine primed
+    gpu::copy_async(d, h, kBytes, cudaMemcpyHostToDevice);   // warmup: context up, copy engine primed
     float ms[kBursts] = {};
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
     // Windows HIP: the events do not bracket the copies there (an RX 6800 read 3,300-26,000 GB/s, so every link kept
     // the x16 share), so each burst is timed on the host between two synchronizes: 256 MiB takes ~10 ms, so the
     // synchronize around it hardly matters
-    bool ok = cudaDeviceSynchronize() == cudaSuccess;
+    bool ok = gpu::synchronize_device() == cudaSuccess;
     for (int b = 0; b < kBursts && ok; ++b) {
         const Clock::time_point t0 = Clock::now();
-        cudaMemcpyAsync(d, h, kBytes, cudaMemcpyHostToDevice);
-        ok = cudaDeviceSynchronize() == cudaSuccess;
+        gpu::copy_async(d, h, kBytes, cudaMemcpyHostToDevice);
+        ok = gpu::synchronize_device() == cudaSuccess;
         ms[b] = (float) std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     }
 #else
     // the bursts run back to back on the stream, an event between each two
     cudaEvent_t ev[kBursts + 1];
     int n_ev = 0;
-    while (n_ev <= kBursts && cudaEventCreate(&ev[n_ev]) == cudaSuccess) ++n_ev;
+    while (n_ev <= kBursts && gpu::create_event(&ev[n_ev]) == cudaSuccess) ++n_ev;
     bool ok = n_ev == kBursts + 1;
     if (ok) {
-        cudaEventRecord(ev[0]);
+        gpu::record_event(ev[0]);
         for (int b = 0; b < kBursts; ++b) {
-            cudaMemcpyAsync(d, h, kBytes, cudaMemcpyHostToDevice);
-            cudaEventRecord(ev[b + 1]);
+            gpu::copy_async(d, h, kBytes, cudaMemcpyHostToDevice);
+            gpu::record_event(ev[b + 1]);
         }
-        ok = cudaEventSynchronize(ev[kBursts]) == cudaSuccess;
-        for (int b = 0; b < kBursts && ok; ++b) ok = cudaEventElapsedTime(&ms[b], ev[b], ev[b + 1]) == cudaSuccess;
+        ok = gpu::synchronize_event(ev[kBursts]) == cudaSuccess;
+        for (int b = 0; b < kBursts && ok; ++b) ok = gpu::get_elapsed_time(&ms[b], ev[b], ev[b + 1]) == cudaSuccess;
     }
-    for (int i = 0; i < n_ev; ++i) cudaEventDestroy(ev[i]);
+    for (int i = 0; i < n_ev; ++i) gpu::destroy_event(ev[i]);
 #endif
     double bw = -1.0;
     if (samples != nullptr) samples->clear();

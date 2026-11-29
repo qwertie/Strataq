@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/prefill/gdn_chunk.cu - see include/strata/models/qwen38/prefill/gdn_chunk.hpp for the math and the
 // contract.
@@ -597,19 +598,19 @@ void gdn_chunk_recurrence(float* state, const float* h, const float* gate, const
     static const bool prof = strata::settings().is_on("gdn-chunk-prof", false);
     cudaEvent_t pe0{}, pe1{};
     float ms[3] = {0, 0, 0};
-    if (prof) cudaEventCreate(&pe0), cudaEventCreate(&pe1);
+    if (prof) gpu::create_event(&pe0), gpu::create_event(&pe1);
     for (int64_t t0 = 0; t0 < T64; t0 += (int64_t) SEG * CH) {
         const int64_t left = (T64 - t0) / CH;
         const int nch = (int) (left < SEG ? left : SEG);
         const int ntok = nch * CH;
-        if (prof) cudaEventRecord(pe0, cs);
+        if (prof) gpu::record_event(pe0, cs);
         gdn_chunk_cumsum_kernel<<<dim3((unsigned) nch, HV), CH, 0, cs>>>(w.gcum, gate + t0 * HV, ntok);
         check("cumsum");
         if (prof) {
-            cudaEventRecord(pe1, cs);
-            cudaEventSynchronize(pe1);
-            cudaEventElapsedTime(&ms[0], pe0, pe1);
-            cudaEventRecord(pe0, cs);
+            gpu::record_event(pe1, cs);
+            gpu::synchronize_event(pe1);
+            gpu::get_elapsed_time(&ms[0], pe0, pe1);
+            gpu::record_event(pe0, cs);
         }
         if (use_wmma) {
             gdn_chunk_wmma_kernel<<<dim3(NSE, HV), 128, WMMA_SMEM, cs>>>(
@@ -621,10 +622,10 @@ void gdn_chunk_recurrence(float* state, const float* h, const float* gate, const
             check("kkt");
         }
         if (prof) {
-            cudaEventRecord(pe1, cs);
-            cudaEventSynchronize(pe1);
-            cudaEventElapsedTime(&ms[1], pe0, pe1);
-            cudaEventRecord(pe0, cs);
+            gpu::record_event(pe1, cs);
+            gpu::synchronize_event(pe1);
+            gpu::get_elapsed_time(&ms[1], pe0, pe1);
+            gpu::record_event(pe0, cs);
         }
         if (!use_wmma) {
             gdn_chunk_fwd_kernel<<<dim3(NSE, HV), 128, 0, cs>>>(state, oc + t0 * HV * S, h + t0 * C, beta + t0 * HV,
@@ -632,16 +633,16 @@ void gdn_chunk_recurrence(float* state, const float* h, const float* gate, const
             check("fwd");
         }
         if (prof) {
-            cudaEventRecord(pe1, cs);
-            cudaEventSynchronize(pe1);
-            cudaEventElapsedTime(&ms[2], pe0, pe1);
+            gpu::record_event(pe1, cs);
+            gpu::synchronize_event(pe1);
+            gpu::get_elapsed_time(&ms[2], pe0, pe1);
         }
     }
     if (prof) {
         std::printf("gdn_chunk prof T=%lld: cumsum %.3fms stage2 %.3fms stage3 %.3fms\n", (long long) T, ms[0],
                     ms[1], ms[2]);
-        cudaEventDestroy(pe0);
-        cudaEventDestroy(pe1);
+        gpu::destroy_event(pe0);
+        gpu::destroy_event(pe1);
     }
 #endif
 }

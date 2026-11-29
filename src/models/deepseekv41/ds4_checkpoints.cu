@@ -3,6 +3,7 @@
 // ds4_checkpoints.cu - the conversation's state at a position: the checkpoints, the restore points a request asks for,
 // the way back to one of them (restore) and another conversation's state taking this one's place
 // (swap_conversation).
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
@@ -19,13 +20,13 @@ void Model::Impl::reset() {
             Layer& l = member(l0, m);
             Dev& d = devs[(size_t) l.dev];
             cudaSetDevice(d.id);
-            if (l.win) cudaMemsetAsync(l.win, 0, (size_t) g.win * win_rb(), d.st);
-            if (l.c_kv) cudaMemsetAsync(l.c_kv, 0, (size_t) l.ratio * g.hd * 4, d.st);
-            if (l.c_score) cudaMemsetAsync(l.c_score, 0, (size_t) l.ratio * g.hd * 4, d.st);
+            if (l.win) gpu::set_bytes_async(l.win, 0, (size_t) g.win * win_rb(), d.st);
+            if (l.c_kv) gpu::set_bytes_async(l.c_kv, 0, (size_t) l.ratio * g.hd * 4, d.st);
+            if (l.c_score) gpu::set_bytes_async(l.c_score, 0, (size_t) l.ratio * g.hd * 4, d.st);
         }
     for (Dev& d : devs) {
         cudaSetDevice(d.id);
-        cudaStreamSynchronize(d.st);
+        gpu::synchronize_stream(d.st);
     }
 }
 
@@ -38,18 +39,18 @@ void Model::Impl::snap_into(Check& c) {
         Dev& d = devs[(size_t) l.dev];
         cudaSetDevice(d.id);
         c.win[i].resize(get_checkpoint_ring_bytes(i));
-        cudaMemcpyAsync(c.win[i].data(), l.win, c.win[i].size(), cudaMemcpyDeviceToHost, d.st);
+        gpu::copy_async(c.win[i].data(), l.win, c.win[i].size(), cudaMemcpyDeviceToHost, d.st);
         if (l.c_kv) {
             c.comp[2 * i].resize((size_t) l.ratio * g.hd);
             c.comp[2 * i + 1].resize((size_t) l.ratio * g.hd);
-            cudaMemcpyAsync(c.comp[2 * i].data(), l.c_kv, c.comp[2 * i].size() * 4, cudaMemcpyDeviceToHost, d.st);
-            cudaMemcpyAsync(c.comp[2 * i + 1].data(), l.c_score, c.comp[2 * i + 1].size() * 4,
+            gpu::copy_async(c.comp[2 * i].data(), l.c_kv, c.comp[2 * i].size() * 4, cudaMemcpyDeviceToHost, d.st);
+            gpu::copy_async(c.comp[2 * i + 1].data(), l.c_score, c.comp[2 * i + 1].size() * 4,
                             cudaMemcpyDeviceToHost, d.st);
         }
     }
     for (Dev& d : devs) {
         cudaSetDevice(d.id);
-        cudaStreamSynchronize(d.st);
+        gpu::synchronize_stream(d.st);
     }
 }
 
@@ -87,16 +88,16 @@ bool Model::Impl::restore(int64_t limit) {
             Layer& l = member(L[i], m);
             Dev& d = devs[(size_t) l.dev];
             cudaSetDevice(d.id);
-            cudaMemcpyAsync(l.win, c.win[i].data(), c.win[i].size(), cudaMemcpyHostToDevice, d.st);
+            gpu::copy_async(l.win, c.win[i].data(), c.win[i].size(), cudaMemcpyHostToDevice, d.st);
             if (l.c_kv) {
-                cudaMemcpyAsync(l.c_kv, c.comp[2 * i].data(), c.comp[2 * i].size() * 4, cudaMemcpyHostToDevice, d.st);
-                cudaMemcpyAsync(l.c_score, c.comp[2 * i + 1].data(), c.comp[2 * i + 1].size() * 4,
+                gpu::copy_async(l.c_kv, c.comp[2 * i].data(), c.comp[2 * i].size() * 4, cudaMemcpyHostToDevice, d.st);
+                gpu::copy_async(l.c_score, c.comp[2 * i + 1].data(), c.comp[2 * i + 1].size() * 4,
                                 cudaMemcpyHostToDevice, d.st);
             }
         }
     for (Dev& d : devs) {
         cudaSetDevice(d.id);
-        cudaStreamSynchronize(d.st);
+        gpu::synchronize_stream(d.st);
     }
     if (draft_taps != nullptr && drafter_loaded) {
         std::string err;
@@ -144,7 +145,7 @@ std::string Model::Impl::get_check_problem(const Check& c) const {
 void Model::Impl::swap_conversation(ConversationState& s) {
     for (Dev& d : devs) {
         cudaSetDevice(d.id);
-        cudaStreamSynchronize(d.st);
+        gpu::synchronize_stream(d.st);
     }
     toks.swap(s.tokens);
     for (int k = 0; k < kChecks; ++k)

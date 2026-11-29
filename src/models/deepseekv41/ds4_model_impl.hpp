@@ -12,6 +12,7 @@
 #pragma once
 
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/common/state/restore_points.hpp"
@@ -111,7 +112,7 @@ inline double now_ms() {
 }
 // the embedding rows' upload: asynchronous on the device's stream
 inline cudaError_t emb_upload(void* dst, const void* src, size_t n, cudaStream_t s) {
-    return cudaMemcpyAsync(dst, src, n, cudaMemcpyHostToDevice, s);
+    return gpu::copy_async(dst, src, n, cudaMemcpyHostToDevice, s);
 }
 
 inline size_t align256(size_t n) { return (n + 255) & ~(size_t) 255; }
@@ -365,11 +366,11 @@ struct ExpertHop {
     ~ExpertHop() {
         cudaSetDevice(d.id);
         if (d.st != nullptr)
-            cudaStreamSynchronize(d.st);
+            gpu::synchronize_stream(d.st);
         for (void* ptr : d.allocs)
             strata::core::release_device(ptr);
         if (d.st != nullptr)
-            cudaStreamDestroy(d.st);
+            gpu::destroy_stream(d.st);
     }
 };
 
@@ -1075,8 +1076,8 @@ struct Model::Impl {
         if (!dump_s_on(il) || !dump_s_name(name)) return;
         std::vector<uint8_t> v(nbytes);
         cudaSetDevice(d.id);
-        cudaMemcpyAsync(v.data(), dev, nbytes, cudaMemcpyDeviceToHost, d.st);
-        cudaStreamSynchronize(d.st);
+        gpu::copy_async(v.data(), dev, nbytes, cudaMemcpyDeviceToHost, d.st);
+        gpu::synchronize_stream(d.st);
         dump_sub_host(name, il, p0, T, v.data(), nbytes);
     }
     void dump_sub_host(const char* name, int il, int64_t p0, int T, const void* host, size_t nbytes);
@@ -1101,7 +1102,7 @@ struct Model::Impl {
         }
         // zeroed before anything lands in it: the loads copy in on the default stream, which the non-blocking d.st
         // does not order against - a zeroing still queued there could wipe the weights just copied
-        if (cudaMemsetAsync(v, 0, b, d.st) != cudaSuccess || cudaStreamSynchronize(d.st) != cudaSuccess) {
+        if (gpu::set_bytes_async(v, 0, b, d.st) != cudaSuccess || gpu::synchronize_stream(d.st) != cudaSuccess) {
             strata::core::release_device(v);
             err = "zeroing " + std::to_string(b >> 20) + " MiB on CUDA" + std::to_string(d.id) + " failed";
             return false;

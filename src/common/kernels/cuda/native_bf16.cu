@@ -1,3 +1,4 @@
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/core/bw_dense_defaults.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
@@ -335,7 +336,7 @@ void launch_rows(const float* x, int64_t ldx, const uint16_t* w, float* y, int64
 
 void mmvf_chk_report() {
     unsigned long long h[8] = {};
-    if (cudaMemcpyFromSymbol(h, g_mmvf_chk, sizeof(h)) != cudaSuccess) return;
+    if (gpu::copy_from_symbol(h, g_mmvf_chk, sizeof(h)) != cudaSuccess) return;
     std::fprintf(stderr, "strata mmvf check: %llu accumulators compared, %llu differ; first: block %llu thread %llu n_in %llu fast %08llx plain %08llx\n", h[0], h[1], h[2], h[3], h[4], h[5], h[6]);
 }
 // BW-DENSE STRATA_SMALL_UNR bit 0: see bf16_f32_mmvf_multi_kernel (bw_dense_defaults.hpp: on for a 12.0 card, else off; the variable wins)
