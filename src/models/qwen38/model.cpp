@@ -3031,7 +3031,7 @@ int Model::load() {
             if (src.begin_startup_unbuffered(why))
                 std::fprintf(stderr, "strata generate: the GPU cache's fill and the RAM copy read unbuffered (%s)\n",
                              why.c_str());
-            else if (why.find("startup-unbuffered") == std::string::npos)
+            else if (why.find(strata::get_variable_name("startup-unbuffered")) == std::string::npos)
                 std::fprintf(stderr, "strata generate: the GPU cache's fill and the RAM copy read through the mapping "
                                      "(%s)\n", why.c_str());
         }

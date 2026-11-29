@@ -50,9 +50,15 @@ struct SettingInfo {
 const SettingInfo* find_setting(std::string_view name);
 
 /// Takes the listed settings out of the command line `argv` and gives them to `strata::settings()`: `--name value`,
-/// `--name=value`, and for a switch also a bare `--name` (on). A value given here replaces the environment's, and the
-/// engine's own defaults fill only settings that neither gives. Leaves every other argument in place and returns false
-/// (after saying why on stderr, after `program`) when a setting has no value. Called first by each engine's start.
+/// `--name=value`, and for a switch also a bare `--name` (on); an argument that begins with `--` is never a value. A
+/// value given here replaces the environment's, and the engine's own defaults fill only settings that neither gives.
+/// Leaves every other argument in place and returns false (after saying why on stderr, after `program`) when a setting
+/// has no value. Called first by each engine's start.
+///
+/// A setting read into a variable at namespace scope (a few kernel switches, such as iq-gather and verify-coherent) is
+/// read when the program loads, before this runs, and sees only the environment. Reading each of them later would put
+/// a check in hot kernel code; taking the command line inside `settings()` would read engine options as settings while
+/// some still share a setting's name (lookahead, route-tail-skip).
 bool take_setting_args(int& argc, char** argv, const std::string& program);
 
 /// Says on stderr, in one line, which STRATA_* and DS4_* environment variables no Strata program reads, such as a

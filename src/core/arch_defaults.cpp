@@ -274,7 +274,7 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
         }
         if (!extra.empty()) {
             std::fprintf(stderr, "strata: gfx12 (RDNA4): exact extra switches on by default (STRATA_GFX12_DEFAULTS=0 turns them off; a switch you set is kept): ");
-            for (size_t i = 0; i < extra.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", extra[i].c_str() + 7);
+            for (size_t i = 0; i < extra.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", extra[i].c_str());
             std::fprintf(stderr, "\n");
         }
     }
@@ -303,8 +303,8 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
         std::fprintf(stderr, "strata: %s: %zu exact speed switches on by default (%s=0 turns "
                              "them off; a switch you set is kept): ",
                      g12 ? "gfx12 (RDNA4)" : "gfx1151 (Strix Halo)", set.size(),
-                     g12 ? "gfx12-defaults" : "gfx1151-defaults");
-        for (size_t i = 0; i < set.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", set[i].c_str() + 7);
+                     strata::get_variable_name(g12 ? "gfx12-defaults" : "gfx1151-defaults").c_str());
+        for (size_t i = 0; i < set.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", set[i].c_str());
         std::fprintf(stderr, "\n");
     }
     std::vector<std::string> igpu;
@@ -315,7 +315,7 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     if (!igpu.empty()) {
         std::fprintf(stderr, "strata: integrated GPU (%s): the matrix-core prompt set is on (1.6x to 2x faster prompts on a "
                              "Radeon 780M, the answers differ in the last bits): ", gcn_arch);
-        for (size_t i = 0; i < igpu.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", igpu[i].c_str() + 7);
+        for (size_t i = 0; i < igpu.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", igpu[i].c_str());
         std::fprintf(stderr, ".  Turn one off with NAME=0 (for example STRATA_HC_UPMIX=0), all of them with STRATA_IGPU_PROMPT_SET=0");
 #if defined(_WIN32)
         std::fprintf(stderr, ".  Not yet tested on Windows");
@@ -335,7 +335,7 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     }
     if (!par.empty()) {
         std::fprintf(stderr, "strata: gfx1151 (Strix Halo): the exact parallel-request switches are on for %d batch slots (STRATA_GFX1151_DEFAULTS=0 turns them off; a switch you set is kept): ", batch_slots);
-        for (size_t i = 0; i < par.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", par[i].c_str() + 7);
+        for (size_t i = 0; i < par.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", par[i].c_str());
         std::fprintf(stderr, "\n");
         set.insert(set.end(), par.begin(), par.end());
     }

@@ -1,6 +1,7 @@
 // src/core/weights.cpp - the dense-weight loader.  See the header for the engine-vs-pack distinction.
 #include "strata/base/gpu/managed_memory.hpp"
 #include "strata/core/weights.hpp"
+#include "strata/base/settings.hpp"
 #include <vector>
 #include <cmath>
 
@@ -555,7 +556,7 @@ bool WeightTable::load_hc_q8(const std::string& pack_dir, uint64_t& bytes, std::
     std::vector<float> sc;
     uint64_t at = 0;
     for (WeightRef* w : todo) {
-        if (!read_bf16(pack_dir, *w, h, err, "hc-req8"))
+        if (!read_bf16(pack_dir, *w, h, err, strata::get_variable_name("hc-req8")))
             return false;
         src.resize(h.size());
         for (size_t i = 0; i < h.size(); ++i) {

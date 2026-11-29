@@ -92,9 +92,9 @@ std::vector<std::string> apply_nv_defaults(int major, int minor) {
         // paths they replace (24 of 24 greedy answers were identical on the Spark; no KL run), so the line does not say "exact".
         std::fprintf(stderr, "strata: %s: %zu %sspeed switches on by default (%s=0 turns them off%s; a switch you set is kept): ",
                      sm86 ? "sm_86 (Ampere)" : sm121 ? "sm_121 (GB10)" : "sm_60 (Pascal)", set.size(), sm121 ? "" : "exact ",
-                     sm86 ? "sm86-perf" : sm121 ? "sm121-perf" : "sm60-perf",
+                     strata::get_variable_name(sm86 ? "sm86-perf" : sm121 ? "sm121-perf" : "sm60-perf").c_str(),
                      sm121 ? ", as does STRATA_DEFAULTS=026" : "");
-        for (size_t i = 0; i < set.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", set[i].c_str() + 7);
+        for (size_t i = 0; i < set.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", set[i].c_str());
         std::fprintf(stderr, "\n");
     }
     return set;

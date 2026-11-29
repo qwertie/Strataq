@@ -157,6 +157,9 @@ constexpr SettingInfo kSettings[] = {
     {"gfx1151-exp8", Switch, Shared, Experimental, "Uses expert mode 8 on gfx1151. On by default; 0 turns it off."},
     {"gfx12-defaults", Switch, Shared, Rollback,
      "Turns the gfx1200/gfx1201 default switch set on. On by default; 0 returns to the earlier behaviour."},
+    {"gpu-experts-only", Switch, Shared, OptIn,
+     "Paged engines: the GPUs compute every routed expert, those their pools lack from the RAM pool's copies; "
+     "for tools/model_parity.py's gpu_stream. Off by default."},
     {"gr-q32-pl", Int, Shared, Retired,
      "Was: software-pipelined group loads in an AMD kernel; no gain, removed in 0.2.13."},
     {"grouped-pair-min-hits", Int, Shared, Experimental,
@@ -459,6 +462,10 @@ constexpr SettingInfo kSettings[] = {
     {"sm120-perf", Switch, Shared, OptIn, "Turns on the bit-exact sm_120 kernel set. On by default; 0 turns it off."},
     {"sm121-perf", Switch, Shared, OptIn,
      "Turns on the sm_121 (DGX Spark) kernel and default set. On by default; 0 turns it off."},
+    {"sm75-exp", Switch, Shared, OptIn,
+     "Turing: reads the decode experts' gate/up in the tensor-core layout. Follows sm75-perf when unset."},
+    {"sm75-il", Switch, Shared, OptIn,
+     "Turing: uses the interleaved decode kernels' own row table. Follows sm75-perf when unset."},
     {"sm60-perf", Switch, Shared, Rollback,
      "Turns on the Tesla P100 table of seven switches. On by default; 0 turns it off."},
     {"sm60-table", Switch, Shared, Rollback,
@@ -491,6 +498,8 @@ constexpr SettingInfo kSettings[] = {
      "Was: loaded only each card's own layers on a split stack; always done since 0.2.14."},
     {"startup-unbuffered", Switch, Shared, Experimental,
      "Reads the startup expert fill unbuffered on Windows. On by default; 0 turns it off."},
+    {"tc-sm75", Switch, Shared, OptIn,
+     "Turing: uses the fp16 tensor-core prompt kernels, not the slower fallbacks. Follows sm75-perf when unset."},
     {"test-pageable", Switch, Shared, Debug,
      "Makes page-locked host allocations fail so the pageable fallbacks run. Off by default."},
     {"test-pin-budget-mib", Int, Shared, Debug,
@@ -1624,7 +1633,7 @@ bool take_setting_args(int& argc, char** argv, const std::string& program) {
             value = arg.substr(eq + 1);
         else if (s->kind == Switch)
             value = i + 1 < argc && is_switch_word(argv[i + 1]) ? argv[++i] : "1";
-        else if (i + 1 < argc)
+        else if (i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--"))
             value = argv[++i];
         else {
             std::fprintf(stderr, "%s: --%s needs a value\n", program.c_str(), name.c_str());

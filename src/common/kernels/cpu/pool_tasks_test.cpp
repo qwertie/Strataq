@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
         {
             cpu::ExpertPool pool(2, true, true);
             refused = !cpu::active_numa_split().on &&
-                      cpu::active_numa_split().why.find("exchange-rotate") != std::string::npos;
+                      cpu::active_numa_split().why.find("STRATA_EXCHANGE_ROTATE") != std::string::npos;
         }
         unset_env("exchange-rotate");
         unset_env("numa-split");

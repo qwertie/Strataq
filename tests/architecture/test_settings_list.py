@@ -1,7 +1,7 @@
 """Checks the list of settings (src/common/settings_list.cpp) against the code that reads them (docs/ARCHITECTURE.md,
 "One settings reader").
 
-Fails when engine code reads a setting the list does not have, when the list has one that no code names (unless it is
+Fails when engine code reads a setting the list does not have, when the list has one that no code reads (unless it is
 Retired), when a setting is read as a kind other than the listed one, when its owner is not the code that reads it, when
 engine code names a setting by its environment variable, when a setting has the name of an engine's own command-line
 option, or when the list of names that other Strata programs use is out of step with their code.
@@ -27,9 +27,9 @@ COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.DOTALL)
 STRING = re.compile(r'"((?:\\.|[^"\\\n])*)"')
 # An engine's own option: compared with an argument, or the first item of an option table's entry
 OPTION = re.compile(r'(?:==\s*|\{\s*)"--([a-z0-9-]+)"')
-READ = re.compile(r'(?:\.|->)\s*(is_on|tri|int_or|i64_or|double_or|text)\(\s*"([^"]+)"')
+READ = re.compile(r'(?:(?:\.|->)\s*(is_on|tri|int_or|i64_or|double_or|text)|\b(sm75_switch))\(\s*"([^"]+)"')
 KIND_OF_READER = {"is_on": "Switch", "tri": "Switch", "int_or": "Int", "i64_or": "Int", "double_or": "Number",
-                  "text": "Text"}
+                  "text": "Text", "sm75_switch": "Switch"}
 ENTRY = re.compile(r'^\s*\{"([^"]+)",\s*(\w+),\s*(\w+),\s*(\w+),', re.MULTILINE)
 OWNER_FOLDERS = {"src/models/qwen38/": "Qwen38", "include/strata/models/qwen38/": "Qwen38",
                  "src/models/deepseekv41/": "DSV41", "include/strata/models/deepseekv41/": "DSV41",
@@ -50,10 +50,10 @@ def test_code_reads_only_listed_settings():
     assert not missing, "add these to src/common/settings_list.cpp: " + ", ".join(missing)
 
 
-def test_listed_settings_are_named_in_code():
+def test_listed_settings_are_read():
     unused = sorted(name for name, (_, _, status) in find_listed().items()
-                    if status != "Retired" and name not in find_mentions())
-    assert not unused, "no code names these settings (remove them or mark them Retired): " + ", ".join(unused)
+                    if status != "Retired" and name not in find_reads())
+    assert not unused, "no code reads these settings (remove them or mark them Retired): " + ", ".join(unused)
 
 
 def test_kinds_match_the_list():
@@ -126,9 +126,9 @@ def find_reads() -> dict[str, list[tuple[str, str]]]:
     reads = collections.defaultdict(list)
     for rel, text in read_code():
         for m in READ.finditer(text):
-            name = get_setting_name(m[2])
+            name = get_setting_name(m[3])
             if re.fullmatch(r"[a-z0-9-]+|DS4_[A-Z0-9_]+", name):
-                reads[name].append((KIND_OF_READER[m[1]], rel))
+                reads[name].append((KIND_OF_READER[m[1] or m[2]], rel))
     return reads
 
 
@@ -142,12 +142,6 @@ def find_owners() -> dict[str, str]:
                   for _, rel in sites if not TEST_NAME.search(rel)}
         owners[name] = "Tests" if not engine else engine.pop() if len(engine) == 1 else "Shared"
     return owners
-
-
-@functools.cache
-def find_mentions() -> set[str]:
-    """Gets every string in the code that names a setting, by its name or its variable."""
-    return {get_setting_name(text) for _, text in find_strings()}
 
 
 @functools.cache

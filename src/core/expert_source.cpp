@@ -3182,7 +3182,7 @@ bool FileExpertSource::pin_cache_complement(
             if (guard == 2 || numa.place) {
                 paced = true;
                 std::fprintf(stderr, "FileExpertSource: %s: page-locking the complement in steps\n",
-                             guard == 2 ? "STRATA_PIN_GUARD=2" : "numa-split");
+                             guard == 2 ? "STRATA_PIN_GUARD=2" : strata::get_variable_name("numa-split").c_str());
             } else if (guard != 0 && free_memory_bytes(free_now) &&
                        detail::pin_depends_on_reclaim(free_now, bytes, pace_reserve)) {
                 drop_file_cache();
