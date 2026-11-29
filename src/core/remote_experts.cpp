@@ -86,7 +86,8 @@ bool RemoteExperts::preflight(int device, double& free_gib, std::string& err) {
     // costs more than a small expert batch takes (measured: ~0.3 ms per round trip on Windows).  Only possible
     // before the device's context exists, so first thing; STRATA_REMOTE_SPIN=0 keeps the driver's default.
 #if !defined(STRATA_USE_HIP)
-    if (strata::settings().is_on("STRATA_REMOTE_SPIN", true)) cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0);
+    if (strata::settings().is_on("STRATA_REMOTE_SPIN", true))
+        cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0);
     cudaGetLastError();
 #endif
     // HIP has no cudaInitDevice equivalent; retain its default scheduling policy.

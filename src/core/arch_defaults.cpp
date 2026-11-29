@@ -215,7 +215,7 @@ std::vector<std::pair<std::string, std::string>> parallel_default_env_cuda(bool 
 std::vector<std::string> apply_parallel_defaults_cuda(bool linux_cuda, int batch_slots) {
     std::vector<std::string> set;
     for (const auto& kv : parallel_default_env_cuda(linux_cuda, batch_slots)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, =0 included
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
             set.push_back(kv.first);
     }
     return set;
@@ -229,7 +229,7 @@ std::vector<std::pair<std::string, std::string>> gdn_default_env_cuda(bool linux
 std::vector<std::string> apply_gdn_defaults_cuda(bool linux_cuda) {
     std::vector<std::string> set;
     for (const auto& kv : gdn_default_env_cuda(linux_cuda)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, =0 included
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
             set.push_back(kv.first);
     }
     return set;
@@ -243,7 +243,7 @@ std::vector<std::pair<std::string, std::string>> gdn_chunked_default_env(bool li
 std::vector<std::string> apply_gdn_chunked_default(bool linux_host, bool all_gfx12) {
     std::vector<std::string> set;
     for (const auto& kv : gdn_chunked_default_env(linux_host, all_gfx12)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, =0 included
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
             set.push_back(kv.first);
     }
     return set;
@@ -263,7 +263,7 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     if (const std::string note = strata::amd_community::startup_line(gcn_arch); !note.empty())
         std::fprintf(stderr, "%s\n", note.c_str());
     for (const auto& kv : arch_default_env(gcn_arch)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))   // the user's setting wins, whatever it is
+        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
             set.push_back(kv.first);
     }
     {   // gfx12 extras kept apart from the table (gfx12_extra.hpp); not counted in the returned list
@@ -293,7 +293,8 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
             std::fprintf(stderr, "strata: gfx12 (RDNA4): the matrix-core QSA block scorer is on once a prompt is past 28,672 tokens (+5.7%% prompt speed at 98K on an R9700, shorter prompts unchanged; "
                                  "the first-token KL against the warp kernel is 0.002 on average above 30K; STRATA_SELECT_WMMA=0 or STRATA_GFX12_DEFAULTS=0 turns it off)\n");
     }
-    if (strata::kernels::gfx_arch_is_gfx12(gcn_arch) && strata::settings().text("STRATA_GDN_CHUNKED") == nullptr) {   // the length-gated chunked GDN scan (prefill/kernels.cu: gdn_chunked_auto)
+    // the length-gated chunked GDN scan (prefill/kernels.cu: gdn_chunked_auto)
+    if (strata::kernels::gfx_arch_is_gfx12(gcn_arch) && strata::settings().text("STRATA_GDN_CHUNKED") == nullptr) {
         if (strata::settings().is_on("STRATA_GFX12_DEFAULTS", true))
             std::fprintf(stderr, "strata: RDNA4 (gfx12): prompt chunks of 30,000+ tokens use the chunked GDN scan (STRATA_GDN_CHUNKED=0 turns it off)\n");
     }

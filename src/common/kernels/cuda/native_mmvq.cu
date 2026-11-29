@@ -3916,7 +3916,8 @@ int native_mmvq_il_rows_for(int cc, int type, int ncols, int n_out) {
     if (type == 11 && !il_q3k_on()) return 0;   // STRATA_MMVQ_IL_Q3K=0: Q3_K keeps native_mmvq's kernels
     const IlRows* t = kIlRowsShared;
     size_t n = sizeof(kIlRowsShared) / sizeof(IlRows);
-    static const bool own120 = strata::settings().is_on("STRATA_MMVQ_IL_120", true);   // 147-verify: =0 gives a big 12.0 card the shared table again
+    // 147-verify: =0 gives a big 12.0 card the shared table again
+    static const bool own120 = strata::settings().is_on("STRATA_MMVQ_IL_120", true);
     for (const IlArch& a : kIlArch)
         if (a.cc == cc && a.t != nullptr && (cc != 1201 || own120) && (cc != 89 || il_89_opt_in())) { t = a.t; n = a.n; }
     for (size_t i = 0; i < n; ++i)
@@ -3939,7 +3940,9 @@ int il_cc() {
         if (cc[dev] == 120 && cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && sms >= 80)
             cc[dev] = 1201;
         // STRATA_MMVQ_IL_SM80=0: an sm_80 card takes the shared table as before kIlRows_80 (A/B)
-        if (cc[dev] == 80 && !strata::sm80_default_on(strata::settings().tri("STRATA_MMVQ_IL_SM80"), strata::defaults_026())) cc[dev] = 81;   // =0 or STRATA_DEFAULTS=026
+        if (cc[dev] == 80 && !strata::sm80_default_on(strata::settings().tri("STRATA_MMVQ_IL_SM80"),
+                                                   strata::defaults_026()))
+            cc[dev] = 81;
         cudaGetLastError();
     }
     return cc[dev];

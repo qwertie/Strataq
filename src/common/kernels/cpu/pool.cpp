@@ -52,8 +52,8 @@ uint64_t umwait_cycles() {
             std::fprintf(stderr, "strata: STRATA_POOL_UMWAIT: this CPU has no WAITPKG, the workers spin\n");
             return (uint64_t) 0;
         }
-        std::fprintf(stderr, "strata: STRATA_POOL_UMWAIT: parked workers wait with UMWAIT (%lld cycles)\n", std::atoll(e));
-        return (uint64_t) std::atoll(e);
+        std::fprintf(stderr, "strata: STRATA_POOL_UMWAIT: parked workers wait with UMWAIT (%lld cycles)\n", cycles);
+        return (uint64_t) cycles;
 #else
         return (uint64_t) 0;
 #endif
@@ -745,7 +745,8 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
     if (tasks < 0 || tasks > kMaxTasks) throw std::invalid_argument("expert pool tasks must be in 0..4096");
     pinned_ = pin;
     layout_ = logical_cpu_layout();   // now, before anything pins the caller (Linux reads the calling thread's allowed CPUs)
-    if (const int us = strata::settings().int_or("STRATA_POOL_SPIN_US", -1); us >= 0)   // a test knob; see kSpinBeforeSleep
+    // a test knob; see kSpinBeforeSleep
+    if (const int us = strata::settings().int_or("STRATA_POOL_SPIN_US", -1); us >= 0)
         spin_before_sleep_ = std::chrono::microseconds(us);
     // STRATA_NUMA_SPLIT, read here for the worker count (the split itself is decided below, once the count is known).
     // 0.2.2: with 2 or more NUMA nodes and neither variable set the split is tried by itself, and STRATA_NUMA_POOL=0 turns that

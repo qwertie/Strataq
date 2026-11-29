@@ -561,7 +561,8 @@ void set_held_address_space(std::vector<uint64_t> bases) {
 }
 
 bool arena_no_register() {
-    if (const char* e = strata::settings().text("STRATA_ARENA_PIN_GIB"))   // an explicit setting wins over the engine's flag
+    // an explicit setting wins over the engine's flag
+    if (const char* e = strata::settings().text("STRATA_ARENA_PIN_GIB"))
         return std::string(e) == "none";
     return arena_uma_no_register_flag().load(std::memory_order_relaxed);
 }

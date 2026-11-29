@@ -4059,19 +4059,32 @@ void s27_launch_ts(bool ts, const NativeExpertLayout& L, int64_t cap_groups, cud
 // ---- EXPDEC launch: knobs, shapes, rows per block
 // read at first use (not at load), so a per-architecture default set at start (nv_defaults.hpp) is seen; native_expert_set_expdec overrides
 int g_expdec = -1;
-int expdec_mode() { if (g_expdec < 0) g_expdec = strata::settings().is_on("STRATA_EXPDEC", false) ? 1 : 0; return g_expdec; }
-int g_expdec_r = strata::settings().int_or("STRATA_EXPDEC_R", 1);          // gate/up rows per lane: 1, 2 (bench: R=1 wins on the 2080 Ti)
-int g_expdec_dr = strata::settings().int_or("STRATA_EXPDEC_DR", 4);        // down rows per lane: 1, 2, 4 (Q2_0: R=4 wins on both cards)
-int g_expdec_minb = strata::settings().int_or("STRATA_EXPDEC_MINB", STRATA_EXPDEC_MINB);   // gate/up __launch_bounds__ min blocks: 2 (<= 128 regs) or 4 (<= 64)
-int g_expdec_d20 = strata::settings().int_or("STRATA_EXPDEC_D20", 0);      // 1: EXPDEC also for the IQ4_NL down (bench: no gain, default kernel)
+int expdec_mode() {
+    if (g_expdec < 0)
+        g_expdec = strata::settings().is_on("STRATA_EXPDEC", false) ? 1 : 0;
+    return g_expdec;
+}
+// gate/up rows per lane: 1, 2 (bench: R=1 wins on the 2080 Ti)
+int g_expdec_r = strata::settings().int_or("STRATA_EXPDEC_R", 1);
+// down rows per lane: 1, 2, 4 (Q2_0: R=4 wins on both cards)
+int g_expdec_dr = strata::settings().int_or("STRATA_EXPDEC_DR", 4);
+// gate/up __launch_bounds__ min blocks: 2 (<= 128 regs) or 4 (<= 64)
+int g_expdec_minb = strata::settings().int_or("STRATA_EXPDEC_MINB", STRATA_EXPDEC_MINB);
+// 1: EXPDEC also for the IQ4_NL down (bench: no gain, default kernel)
+int g_expdec_d20 = strata::settings().int_or("STRATA_EXPDEC_D20", 0);
 // 1: EXPDEC for the down too (Q2_0; IQ4_NL with _D20).  Default 0: in the engine (nsys of a 131k decode on a 2080 Ti) the Q2_0 down
 // with EXPDEC was ~10% slower than the default kernel although the bench alone had it at 0.78.  Read at first use, so a per-architecture
 // default set at start (arch_defaults.cpp: gfx12) is seen; native_expert_set_expdec_params overrides.
 int g_expdec_down = -1;
-int expdec_down_on() { if (g_expdec_down < 0) g_expdec_down = strata::settings().is_on("STRATA_EXPDEC_DOWN", false) ? 1 : 0; return g_expdec_down; }
+int expdec_down_on() {
+    if (g_expdec_down < 0)
+        g_expdec_down = strata::settings().is_on("STRATA_EXPDEC_DOWN", false) ? 1 : 0;
+    return g_expdec_down;
+}
 int g_expdec_rb = strata::settings().int_or("STRATA_EXPDEC_RB", 0);        // gate/up rows per block (0 = auto)
 int g_expdec_drb = strata::settings().int_or("STRATA_EXPDEC_DRB", 0);      // down rows per block (0 = auto)
-int g_expdec_minblk = strata::settings().int_or("STRATA_EXPDEC_MINBLK", 800);   // auto: the most rows per block that keep this many blocks
+// auto: the most rows per block that keep this many blocks
+int g_expdec_minblk = strata::settings().int_or("STRATA_EXPDEC_MINBLK", 800);
 int expdec_r() { return g_expdec_r == 2 ? 2 : 1; }
 int expdec_dr() { return g_expdec_dr == 1 || g_expdec_dr == 2 ? g_expdec_dr : 4; }
 
@@ -6132,7 +6145,8 @@ bool gfx1151_exp8(int dev) {
     if (dev < 0 || dev >= 64) return false;
     if (!per_dev[dev]) {
         cudaDeviceProp p;
-        per_dev[dev] = strata::settings().is_on("STRATA_GFX1151_EXP8", true) && cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
+        per_dev[dev] = strata::settings().is_on("STRATA_GFX1151_EXP8", true) &&
+                       cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
                                strata::kernels::gfx_arch_is_gfx1151(p.gcnArchName) ? 2 : 1;
         (void) cudaGetLastError();
     }
@@ -6161,7 +6175,8 @@ int exp_mode() {
         int major = 0, minor = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
-        const bool sm70 = strata::settings().is_on("STRATA_SM70_TABLE", false);   // PR 1401: Volta's mode 8 is opt-in until confirmed on a V100
+        // PR 1401: Volta's mode 8 is opt-in until confirmed on a V100
+        const bool sm70 = strata::settings().is_on("STRATA_SM70_TABLE", false);
         // Pascal GP100 (sm_60): mode 8 too, on by default (Tesla P100: bitwise equal on the model's layers, the down
         // projection 116 -> 94 us and IQ3_S gate/up 360 -> 229 us in a 28-group VRAM call); STRATA_SM60_TABLE=0 keeps the CUDA layout
         const bool p100 = major == 6 && minor == 0 && strata::settings().is_on("STRATA_SM60_TABLE", true);
@@ -6176,7 +6191,8 @@ int exp_mode() {
         // layout in windows of 4+ tokens (sm75_down_em below).  STRATA_SM75_EXP=0 keeps the CUDA layout.
         // (off unless STRATA_SM75_PERF=1; STRATA_SM75_EXP=0 / 1 forces it off / on)
         const bool turing = strata::sm75_switch("STRATA_SM75_EXP", major, minor);
-        per_dev[dev] = 1 + ((major == 7 && minor == 0 && sm70) || p100 || p40 || gb10 ? 8 : turing ? 4 : kExpModeDefault);
+        per_dev[dev] = 1 + ((major == 7 && minor == 0 && sm70) || p100 || p40 || gb10
+                            ? 8 : turing ? 4 : kExpModeDefault);
     }
     return per_dev[dev] - 1;
 #endif
@@ -6187,7 +6203,8 @@ int g_exp_phase = 0;   // the bench: 0 all, 1 gate/up + swiglu + quantize only, 
 // The down projection's mode on Turing's default: mode 4 is slower than the CUDA layout once groups have 3+ entries
 // (12 x 3: 36.5 -> 40.8 us, 16 x 4: 56.9 -> 68.9) - windows of 4+ tokens (cap_groups > 30) keep mode 0 there.
 int sm75_down_em(int em0, int64_t cap_groups) {
-    if (em0 != 4 || g_exp_mode >= 0 || strata::settings().text("STRATA_EXP_MODE") != nullptr || cap_groups <= 30) return em0;
+    if (em0 != 4 || g_exp_mode >= 0 || strata::settings().text("STRATA_EXP_MODE") != nullptr || cap_groups <= 30)
+        return em0;
     int dev = 0, major = 0, minor = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) return em0;
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);

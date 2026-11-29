@@ -14,11 +14,11 @@
 
 namespace strata::core {
 
-/// The RAM an integrated GPU's expert cache leaves to the OS and the desktop: `reserve_gib` GiB when it is 0 or more
+/// Gets the RAM an integrated GPU's expert cache leaves to the OS and the desktop: `reserve_gib` GiB when nonnegative
 /// (STRATA_UMA_RESERVE_GIB; 0 = none), else the larger of 8 GiB and 8% of the installed RAM (a desktop session with a
 /// browser needs ~6 GiB; 8% is ~10 GiB on 128 GB).
 inline uint64_t uma_desktop_reserve_bytes(uint64_t total_ram,
-                                          double reserve_gib = strata::settings().double_or("STRATA_UMA_RESERVE_GIB", -1)) {
+    double reserve_gib = strata::settings().double_or("STRATA_UMA_RESERVE_GIB", -1)) {
     constexpr uint64_t GiB = 1ull << 30;
     if (reserve_gib >= 0.0) return (uint64_t) (reserve_gib * (double) GiB);
     const uint64_t pct = total_ram / 100 * 8;

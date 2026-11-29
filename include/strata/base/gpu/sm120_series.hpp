@@ -98,13 +98,11 @@ inline bool prompt_attn_imma_default(bool hip, int cc, bool v026 = false) { retu
 /// measured on an Ada card by us), off under STRATA_DEFAULTS=026 and in HIP builds.  `cc` = 10 * major + minor as the engine resolves it.
 inline bool mmvq_il_89_default(bool hip, int cc, bool v026 = false) { return !v026 && !hip && cc == 89; }
 
-/// The two sm_80-only defaults of 0.2.7 (#3779: the wide dense dequant and the MMVQ-IL sm_80 tables, both bitwise the old output, measured on a
-/// CMP 170HX only) given their switch `choice` (Settings::tri: 1 on, 0 off, -1 unset): on and off win, unset is on unless
-/// STRATA_DEFAULTS=026.
+/// Resolves the sm_80 wide-dequant and MMVQ-IL defaults from a Settings::tri choice (1 on, 0 off, -1 unset).
+/// Unset is on unless STRATA_DEFAULTS=026. Both defaults are bitwise the old output, measured on a CMP 170HX only.
 inline bool sm80_default_on(int choice, bool v026 = false) { return choice >= 0 ? choice != 0 : !v026; }
 
-/// The answer for STRATA_MMVQ_IL_89 given its switch `choice` (Settings::tri: 1 on, 0 off, -1 unset): on and off win over
-/// everything; unset is the rule above.
+/// Resolves STRATA_MMVQ_IL_89 from a Settings::tri choice (1 on, 0 off, -1 unset), using the card's rule when unset.
 inline bool mmvq_il_89_resolve(int choice, bool hip, int cc, bool v026 = false) {
     return choice >= 0 ? choice != 0 : mmvq_il_89_default(hip, cc, v026);
 }

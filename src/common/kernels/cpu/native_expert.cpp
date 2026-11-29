@@ -688,7 +688,7 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* 
         nvfp4_512_rows(blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1, sd);
         return;
     }
-    static const bool nvfp4_256 = cpu_avx2_ok() && !strata::settings().is_on("STRATA_NO_NVFP4_256", false);   // see above
+    static const bool nvfp4_256 = cpu_avx2_ok() && !strata::settings().is_on("STRATA_NO_NVFP4_256", false);
     if (f.d_type == kNvfp4Type && nvfp4_256 && nvfp4_256_fits(n)) {
         nvfp4_256_rows(blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1, sd);
         return;

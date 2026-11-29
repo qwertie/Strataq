@@ -279,7 +279,8 @@ std::unique_ptr<HipLtState> create_hipblaslt_state(void* workspace, size_t works
     const char* path = strata::settings().text("STRATA_HIPBLASLT_TUNING");
     bool from_package = false, table_forced = false;
     if (!path) {
-        const char* sw = strata::settings().text("STRATA_HIPBLASLT_TABLE");     // the launcher's switch (strata_control/hipblaslt_tuning.py): off / on / auto
+        // the launcher's switch (strata_control/hipblaslt_tuning.py): off / on / auto
+        const char* sw = strata::settings().text("STRATA_HIPBLASLT_TABLE");
         std::string low = sw != nullptr ? sw : "";                   // trimmed and lower case, as the launcher reads it
         while (!low.empty() && std::isspace((unsigned char) low.back())) low.pop_back();
         while (!low.empty() && std::isspace((unsigned char) low.front())) low.erase(low.begin());
@@ -619,7 +620,8 @@ bool prompt_f16() {
     if (on) std::fprintf(stderr, "strata prefill: HIP device %d%s%s - STRATA_HIP_PROMPT_F16=1: the prompt's 16-bit GEMMs run FP16 in and out "
                                  "(rocBLAS is tuned only for that on gfx103x; not bit-identical to the default)%s",
                          dev, p.gcnArchName[0] ? " " : "", p.gcnArchName, "\n");
-    else if (strata::settings().text("STRATA_HIP_PROMPT_F16") == nullptr && std::strncmp(p.gcnArchName, "gfx103", 6) == 0)
+    else if (strata::settings().text("STRATA_HIP_PROMPT_F16") == nullptr &&
+             std::strncmp(p.gcnArchName, "gfx103", 6) == 0)
         std::fprintf(stderr, "strata prefill: HIP device %d %s - tip: STRATA_HIP_PROMPT_F16=1 reads long prompts about 2x faster here "
                              "(FP16 prompt GEMMs, rocBLAS is tuned only for FP16 on gfx103x; the numbers differ slightly, see docs/AMD_HIP.md)%s",
                      dev, p.gcnArchName, "\n");

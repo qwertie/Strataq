@@ -30,7 +30,7 @@
 
 namespace strata::amd_community {
 
-/// STRATA_AMD_COMMUNITY_TUNING: on by default; off turns every change below off.
+/// STRATA_AMD_COMMUNITY_TUNING: on by default; 0 or N turns every change below off.
 inline bool tuning_on() { return strata::settings().is_on("STRATA_AMD_COMMUNITY_TUNING", true); }
 
 /// The dot product change is compiled in unless the build says otherwise (cmake -DSTRATA_AMD_COMMUNITY_TUNING=OFF defines

@@ -791,14 +791,15 @@ void FileExpertSource::set_io_prefetch(bool on, int threads) {
         io_minconf_ = (float) std::clamp(strata::settings().double_or("STRATA_IO_PF_MINCONF", io_minconf_), 0.0, 1.0);
         if (const double mb = strata::settings().double_or("STRATA_IO_PF_BUDGET_MB", -1); mb >= 0)
             io_budget_fixed_ = (uint64_t) (mb * 1048576.0);
-        io_budget_frac_ = std::clamp(strata::settings().double_or("STRATA_IO_PF_BUDGET_FRAC", io_budget_frac_), 0.01, 4.0);
+        io_budget_frac_ = std::clamp(strata::settings().double_or("STRATA_IO_PF_BUDGET_FRAC", io_budget_frac_),
+                                     0.01, 4.0);
         io_target_ = std::clamp(strata::settings().double_or("STRATA_IO_PF_TARGET", io_target_), 0.0, 1.0);
-        gate_on_ = true;   // 0.2.0: the decode gate comes with io prefetch; STRATA_IO_PF_GATE=0 turns it off
         gate_on_ = strata::settings().is_on("STRATA_IO_PF_GATE", true);
         gate_lo_ = std::clamp(strata::settings().double_or("STRATA_IO_PF_GATE_LO", gate_lo_), 0.0, 1.0);
         if (strata::settings().text("STRATA_IO_PF_GATE_HI") != nullptr)   // else 0.65 even below a raised GATE_LO
             gate_hi_ = std::clamp(strata::settings().double_or("STRATA_IO_PF_GATE_HI", gate_hi_), gate_lo_, 1.0);
-        gate_min_useful_ = std::clamp(strata::settings().double_or("STRATA_IO_PF_GATE_USEFUL", gate_min_useful_), 0.0, 1.0);
+        gate_min_useful_ = std::clamp(strata::settings().double_or("STRATA_IO_PF_GATE_USEFUL", gate_min_useful_),
+                                      0.0, 1.0);
     }
     if (!pf_mark_) {
         pf_mark_.reset(new std::atomic<uint8_t>[(size_t) (n_layers_ * n_expert_)]);
@@ -2187,7 +2188,10 @@ bool FileExpertSource::drop_mapping(std::string& why) {
 #else
     // Linux's page cache has no such lock: only the tests close the GGUF views (STRATA_TEST_UNMAP_GGUF=1), to run the
     // unmapped path the Windows file tier takes
-    if (!strata::settings().is_on("STRATA_TEST_UNMAP_GGUF", false) || role_ptr_.empty()) { why = "not Windows"; return false; }
+    if (!strata::settings().is_on("STRATA_TEST_UNMAP_GGUF", false) || role_ptr_.empty()) {
+        why = "not Windows";
+        return false;
+    }
     if (direct_.empty()) { why = "the reads are not unbuffered"; return false; }
     if (unmapped_) { why = "already closed"; return true; }
     for (Map& m : maps_) {
@@ -5411,7 +5415,8 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
                                 at += ((lay.blob_bytes(l) + 4095) & ~(uint64_t) 4095) * (uint64_t) n_expert;
                             map_bytes = at + (uint64_t) blob;
                         }
-                        if (strata::settings().is_on("STRATA_NO_LARGEPAGES", false) || huge_free_b < map_bytes) huge_free_b = 0;
+                        if (strata::settings().is_on("STRATA_NO_LARGEPAGES", false) || huge_free_b < map_bytes)
+                            huge_free_b = 0;
                         file_cache_arena = arena_shortfall_served_by_file_cache(need, memfree_b, droppable_b, huge_free_b);
                     }
                 }

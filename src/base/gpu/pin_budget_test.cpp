@@ -22,7 +22,8 @@ int main(int argc, char** argv) {
         return test_managed_allocations();
     // the singleton reads its environment on first use: set everything first
     strata::settings().set("STRATA_TEST_PIN_BUDGET_MIB", "100");
-    strata::settings().set("STRATA_PIN_RESERVE_MIB", "32");   // soft 32 MiB, hard 64 MiB (a quarter of 32 is below the 64 MiB floor)
+    // soft 32 MiB, hard 64 MiB (a quarter of 32 is below the 64 MiB floor)
+    strata::settings().set("STRATA_PIN_RESERVE_MIB", "32");
     using namespace strata::core;
     if (cudaFree(0) != cudaSuccess) {
         std::printf("pin_budget_test: SKIP (no GPU)\n");

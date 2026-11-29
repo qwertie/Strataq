@@ -34,7 +34,7 @@ inline bool is_sm75(int major, int minor) { return cc_major_of(major) == 7 && cc
 /// the default of a bitwise Turing kernel switch: on for a Turing card when STRATA_SM75_PERF=1
 inline bool sm75_default(int major, int minor) { return is_sm75(major, minor) && sm75_series(); }
 
-/// a Turing switch with its own variable: `name` turns it on or off (Turing only); unset, it follows the series
+/// Gets whether a Turing feature is on: `name` overrides the series default, and other cards return false.
 inline bool sm75_switch(const char* name, int major, int minor) {
     if (!is_sm75(major, minor)) return false;
     return strata::settings().is_on(name, sm75_series());

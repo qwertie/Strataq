@@ -8,6 +8,8 @@
 // (PrefetchVirtualMemory) and Linux in one call, ignoring STRATA_READ_AHEAD; advise() can also drop a range.
 #pragma once
 
+#include "strata/base/settings.hpp"
+
 #if defined(__APPLE__)
 #include "os_apple.hpp"   // the Linux calls the body uses, on macOS
 #endif
@@ -35,7 +37,6 @@
 #pragma comment(lib, "winmm.lib")
 #endif
 #include "strata/base/platform/commit.hpp"
-#include "strata/base/settings.hpp"
 #else
 #include <cerrno>
 #include <csignal>
