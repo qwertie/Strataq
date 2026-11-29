@@ -220,7 +220,7 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
 #endif
     // A hop needs a free queue beside the owner's spinning verify window. Extra queues are requested only for
     // separate GPUs: same-GPU stages cannot hop (get_hop_refusal). Whether separate NVIDIA cards need the extra
-    // connections remains for the NVIDIA session's explicit-default-queues check to measure.
+    // connections remains to be measured on an NVIDIA PC.
     if (s.remote_experts != "off" && hops_possible) {
         strata::platform::set_env("GPU_MAX_HW_QUEUES", "16", false);
         strata::platform::set_env("CUDA_DEVICE_MAX_CONNECTIONS", "32", false);

@@ -330,9 +330,8 @@ conversation token minimum (8,192 tokens, about 0.24 GiB of the pool) made no me
 prompt with three idle conversations in a 16 GiB GPU pool (prompt 8.5 s against 8.7 s without it and 8.7 s with 32,768,
 four alternating runs, medians); and copying an evicted expert back to RAM (`--copy-back auto`, which copies here: the
 copy measured 35-41 GB/s against 2.4-2.5 GB/s for an SSD read) took at most 40 ms in the three
-rounds of any configuration above, as the RAM pool seldom had room for a colder expert. The NVIDIA test PC's numbers are
-to come: `tools/nvidia_session/README.md` said how to repeat the measurement there (deleted in `2d48af1e3`; it is
-in git history).
+rounds of any configuration above, as the RAM pool seldom had room for a colder expert. The same measurement is still
+needed on an NVIDIA PC.
 
 * on Windows (users have seen Strix Halo much faster on Linux)
 
@@ -558,7 +557,7 @@ A one-group comparison with rebuilt original DeepSeek components showed no consi
 opposite-order short runs. Setup, samples and limits are in
 [the local report](../bench/results/ds41-groups-20261104/README.md). None of these runs measures two-card overlap.
 
-The NVIDIA session kit (`tools/nvidia_session`, deleted in `2d48af1e3`) adds `memory-groups-q38-SB` / `-BS` and `memory-groups-old-SB` / `-BS`. Each compares
+A check of strata-q38 on an NVIDIA PC with two cards is still needed, in both card orders. It should compare
 `--batch-groups 1` with `auto` on two actual cards, using four conversations, a cut at layer 24, the fixed
 `--expert-cache 400` budget and no drafting. Four 96-token standalone answers must equal two rounds of concurrent answers. Decode
 speed counts tokens emitted after the final admission, excluding prompt reads and earlier tokens. The new
@@ -595,8 +594,8 @@ at output token 38 it repeats a color instead of ending. The corresponding seria
 without that live change pass. The restored logits themselves select the emitted token (19.817 for `white`,
 19.693 for the end token); the cause is unresolved. One grouped story run also differed after three tokens while
 a repeat passed. The final MTP run's three-conversation picture check also failed. These failures prevent claiming
-universal concurrent/standalone identity. Keep the option opt-in while investigating them; the NVIDIA kit records
-identity failures separately from the measured speeds.
+universal concurrent/standalone identity. Keep the option opt-in while investigating them; a check on NVIDIA cards
+should record identity failures separately from the measured speeds.
 
 A separate full-residency old-engine control on 3 November used `--batch 3`, 8K context,
 `--resident-budget-gib 4`, no drafting, the seasons/list/story prompts above and two 256-token batch rounds.
@@ -804,7 +803,7 @@ streams nonlocal experts; hops apply to window decoding. `--remote-experts on` f
 `auto` compares the measured link with a startup calibration of a CPU expert from RAM; `off` disables
 lending. Separate GPUs are required. Same-GPU forced hops remain refused because a waiting verify
 kernel and hop kernels can stall the GPU and reset its driver. There is no safe same-GPU test override.
-Cross-card token identity and speed must be checked by the NVIDIA session; no speed gain is claimed.
+Cross-card token identity and speed still need a check on an NVIDIA PC with two cards; no speed gain is claimed.
 
 Local check (2026-11-04, Radeon 8060S, Windows HIP, two stages on one GPU): with 240 fixed GPU
 experts, drafting and adaptive placement off, 2 GiB per GPU pool, 1 GiB requested RAM pool and
@@ -814,8 +813,8 @@ run and a one-stage reference with a 4 GiB GPU pool. A separate cut-20 run with 
 A stress run shrinking that pool to a quarter moved 20 -> 11 -> 20, but its answer diverged at
 output token 71. During the moved cut it held about 69 MB fewer GPU expert bytes; a change of
 CPU/GPU arithmetic is a possible cause, not a confirmed diagnosis. Separate-card migration,
-hop correctness and speed remain unmeasured here. The kit's identity check starts at cut 10
-and halves the pool to exercise a move without that expert shortfall.
+hop correctness and speed remain unmeasured here. A check on two NVIDIA cards should start at cut 10
+and halve the pool to exercise a move without that expert shortfall.
 
 
 ## DeepSeek realistic GPU and RAM pools, 4 November 2026
