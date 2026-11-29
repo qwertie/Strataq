@@ -143,7 +143,6 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
     argc = out;
     if (!strata::take_setting_args(argc, argv, program))
         return 2;
-    s.gpu_experts_only = strata::settings().is_on("gpu-experts-only", false);
     if (step_profile == "0" || step_profile == "1")
         step_profile = step_profile == "1" ? "on" : "off";
     if (s.vram_reserve_mib < 0 || s.vram_reserve_mib > INT32_MAX) {

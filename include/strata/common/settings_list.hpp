@@ -48,12 +48,12 @@ struct SettingInfo {
 };
 
 /// Another name of a setting, or of an engine's own command-line option, such as an older one that setup still writes.
-/// It follows the same rule: alias `n` is the option --n and the variable STRATA_N.
+/// An alias `n` of a setting is the option --n and the variable STRATA_N; one of an engine option is only --n.
 struct SettingAlias {
     const char* name;
     /// The name it stands for: a listed setting's, or an engine option's without the "--"
     const char* primary;
-    /// Left out of listings such as --help (an old name kept so that old run configs still work)
+    /// Left out of listings made from this list, such as a --help (an old name kept so that old run configs work)
     bool hidden;
 };
 

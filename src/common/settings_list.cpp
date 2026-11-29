@@ -1634,10 +1634,9 @@ void take_alias_variables(const std::string& program) {
         const char* value = find_setting(a.primary) != nullptr ? settings().text(a.name) : nullptr;
         if (value == nullptr)
             continue;
-        const char* own = settings().text(a.primary);
-        if (own == nullptr)
+        if (settings().text(a.primary) == nullptr)
             settings().set(a.primary, value);
-        else if (std::string_view(own) != value)
+        else
             std::fprintf(stderr, "%s: %s and %s are both set; using %s\n", program.c_str(),
                          get_variable_name(a.name).c_str(), get_variable_name(a.primary).c_str(),
                          get_variable_name(a.primary).c_str());
@@ -1713,6 +1712,8 @@ void report_unknown_settings(const std::string& program) {
         std::string name = get_setting_name(variable);
         if (name.empty())
             name = variable;
+        if (const SettingAlias* a = find_alias(name))
+            name = a->primary;
         const SettingInfo* s = find_setting(name);
         if ((s == nullptr || s->status == Retired) && !is_other_programs_name(name))
             unknown += (unknown.empty() ? "" : ", ") + variable;
