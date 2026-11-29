@@ -506,7 +506,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
   # The paged engine (src/common/serve/paged_engine.cpp): conversations in page pools, over any model's PagedModel
-  add_library(strata_paged STATIC src/common/serve/paged_engine.cpp src/common/serve/paged_start.cpp)
+  add_library(strata_paged STATIC src/common/serve/paged_engine.cpp src/common/serve/paged_start.cpp
+              src/common/settings_names.cpp)
   target_include_directories(strata_paged PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_paged PUBLIC strata_engine strata_serve strata_spec strata_state strata_split
                         ${_strata_gpu_runtime_target})
@@ -1433,6 +1434,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_executable(platform_env_test src/base/platform/env_test.cpp)
   target_include_directories(platform_env_test PRIVATE include)
   add_test(NAME platform_env_test COMMAND platform_env_test)
+  add_executable(base_settings_test src/base/settings_test.cpp)
+  target_include_directories(base_settings_test PRIVATE include)
+  add_test(NAME base_settings_test COMMAND base_settings_test)
 
   # read_pieces: merged unbuffered reads return the bytes a plain read gives (CPU only).
   add_executable(platform_piece_reads_test src/base/platform/piece_reads_test.cpp)

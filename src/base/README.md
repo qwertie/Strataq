@@ -5,5 +5,8 @@ only `third_party/`.
 
 Its subfolders are `gpu/` and `platform/`.
 
+`settings.hpp` (in `include/strata/base/`) is the one reader of the engines' settings: engine code asks
+`strata::settings()` instead of reading environment variables. `settings_test.cpp` checks its readers.
+
 See [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) for the layers and
 [docs/REFACTOR_PLAN.md](../../docs/REFACTOR_PLAN.md) for the steps.

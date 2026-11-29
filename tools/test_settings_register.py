@@ -1,15 +1,18 @@
-"""The settings register must list exactly the STRATA_* settings the engine reads (tools/settings_register.py, data/settings-register.json).
+"""The settings register must list exactly the STRATA_* and DS4_* settings the engine reads (tools/settings_register.py, data/settings-register.json).
 
 Fails when
   * the engine reads a setting that is not in the register (add it: python tools/settings_register.py, then set its status);
   * the register lists a setting that no engine code reads, unless its status is "retired" and it names the version in "retired_in";
-  * an entry has no status, an unknown status, or a retire-candidate / unsure entry without a note that cites its evidence.
+  * an entry has no status, an unknown status, or a retire-candidate / unsure entry without a note that cites its evidence;
+  * src/common/settings_names.inc, the engine's table of known names, is not in step with the register;
+  * one name is read through strata::settings() as two kinds of value, or with two different literal defaults.
 
 Run:  python -m unittest tools.test_settings_register   (or pytest tools/test_settings_register.py)
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -56,7 +59,6 @@ class SettingsRegister(unittest.TestCase):
         self.assertEqual(bad, [], "retire-candidate, unsure and rollback entries need a note with the evidence: " + ", ".join(bad[:20]))
 
     def test_retire_candidates_cite_a_file_and_line(self):
-        import re
         bad = [e["name"] for e in self.entries
                if e.get("status") == "retire-candidate" and not re.search(r"[\w./\\-]+\.\w+:\d+", str(e.get("note", "")))]
         self.assertEqual(bad, [], "retire-candidate notes must cite file:line: " + ", ".join(bad[:20]))
@@ -64,6 +66,23 @@ class SettingsRegister(unittest.TestCase):
     def test_retired_entries_name_a_version(self):
         bad = [e["name"] for e in self.entries if e.get("status") == "retired" and not e.get("retired_in")]
         self.assertEqual(bad, [], "retired entries need retired_in: " + ", ".join(bad))
+
+    def test_names_table_is_in_step(self):
+        self.assertEqual(sr.NAMES_INC.read_text(encoding="utf-8"), sr.render_names_inc(self.registered),
+                         "src/common/settings_names.inc is stale: run python tools/settings_register.py")
+
+    def test_one_kind_and_default_per_name(self):
+        reads, _ = sr.scan_engine()
+        bad = []
+        for name, sites in sorted(reads.items()):
+            typed = [s for s in sites if s["fn"] in sr.SETTINGS_KINDS and s["fn"] != "text"]
+            kinds = {s["parse"] for s in typed}
+            literals = {s["code_default"] for s in typed if s["fn"] != "tri" and s["code_default"] is not None
+                        and re.fullmatch(sr._NUM + "|true|false", s["code_default"])}
+            if len(kinds) > 1 or len(literals) > 1:
+                bad.append(f"{name}: " + ", ".join(f'{s["file"]}:{s["line"]} {s["fn"]} {s["code_default"]}'
+                                                  for s in typed))
+        self.assertEqual(bad, [], "settings read as two kinds or with two defaults:\n" + "\n".join(bad))
 
     def test_scan_sees_the_known_shapes(self):
         # guards the scanner itself: a plain getenv, a helper, and an off-switch

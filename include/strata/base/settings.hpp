@@ -1,0 +1,223 @@
+// include/strata/base/settings.hpp - the one reader of the engines' settings (docs/ARCHITECTURE.md, "One settings
+// reader"). Engine and model code asks `strata::settings()` for a setting instead of calling getenv, and each kind of
+// value is read one way, here. It knows no setting's name: those are listed in data/settings-register.json.
+//
+// Header-only, so that every program and test that compiles a file reading a setting gets the reader without a
+// library to link.
+#pragma once
+
+#include <atomic>
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <set>
+#include <shared_mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#if !defined(_WIN32)
+extern "C" char** environ;
+#endif
+
+namespace strata {
+
+/// A source of named settings, such as the environment variables of the process. Code reads it through
+/// `settings()`; tests can install their own source with `install_settings`.
+///
+/// The typed readers give one meaning to each kind of value. A switch is on for `1`, `y` or `Y` and off for `0`, `n`
+/// or `N`; a number is the whole text (spaces around it allowed). Any other value is reported once per setting on
+/// stderr, and the reader returns its default.
+class Settings {
+public:
+    virtual ~Settings() = default;
+
+    /// Gets the value of setting `name`, or nullptr when it has none or an empty one. The text stays valid while this
+    /// source lives, also after the setting changes.
+    virtual const char* text(const char* name) const = 0;
+    /// Gives setting `name` the value `value`; nullptr or "" removes it.
+    virtual void set(const char* name, const char* value) = 0;
+    /// Removes setting `name`.
+    void unset(const char* name) { set(name, nullptr); }
+    /// Gets the names of the settings that have a value.
+    virtual std::vector<std::string> names() const = 0;
+
+    /// Gives setting `name` the value `value` unless it has one: a default that the person's own choice overrides.
+    void set_default(const char* name, const char* value) {
+        if (text(name) == nullptr)
+            set(name, value);
+    }
+
+    /// Gets switch `name`: true when on, false when off, `dflt` when it has no value or one that is not a switch.
+    bool is_on(const char* name, bool dflt) const {
+        const int v = tri(name);
+        return v < 0 ? dflt : v != 0;
+    }
+
+    /// Gets switch `name` as 1 (on), 0 (off) or -1 (no value, or one that is not a switch).
+    int tri(const char* name) const {
+        const std::string_view v = trimmed(text(name));
+        if (v.empty())
+            return -1;
+        if (v.size() == 1) {
+            switch (v[0]) {
+                case '1': case 'y': case 'Y': return 1;
+                case '0': case 'n': case 'N': return 0;
+            }
+        }
+        warn_once(name, "is not 1, 0, Y or N");
+        return -1;
+    }
+
+    /// Gets setting `name` as a whole number, or `dflt` when it has no value or one that is not a number in range.
+    int int_or(const char* name, int dflt) const {
+        const long long v = i64_or(name, dflt);
+        if (v >= INT_MIN && v <= INT_MAX)
+            return static_cast<int>(v);
+        warn_once(name, "is out of range");
+        return dflt;
+    }
+
+    /// Gets setting `name` as a 64-bit whole number, or `dflt` when it has no value or one that is not a number.
+    long long i64_or(const char* name, long long dflt) const {
+        return parse_or(name, dflt, "is not a whole number", [](const char* s, char** end) {
+            return std::strtoll(s, end, 10);
+        });
+    }
+
+    /// Gets setting `name` as a decimal number, or `dflt` when it has no value or one that is not a number.
+    double double_or(const char* name, double dflt) const {
+        return parse_or(name, dflt, "is not a number", [](const char* s, char** end) { return std::strtod(s, end); });
+    }
+
+private:
+    /// Gets `s` without the spaces and tabs around it; empty for nullptr.
+    static std::string_view trimmed(const char* s) {
+        std::string_view v = s != nullptr ? std::string_view(s) : std::string_view();
+        while (!v.empty() && (v.front() == ' ' || v.front() == '\t'))
+            v.remove_prefix(1);
+        while (!v.empty() && (v.back() == ' ' || v.back() == '\t'))
+            v.remove_suffix(1);
+        return v;
+    }
+
+    /// Reads setting `name` with `parse` (a strtoll-like function), requiring it to take the whole trimmed text.
+    template <class T, class Parse>
+    T parse_or(const char* name, T dflt, const char* problem, Parse parse) const {
+        const std::string v(trimmed(text(name)));
+        if (v.empty())
+            return dflt;
+        char* end = nullptr;
+        errno = 0;
+        const T x = parse(v.c_str(), &end);
+        if (end == v.c_str() + v.size() && errno != ERANGE)
+            return x;
+        warn_once(name, problem);
+        return dflt;
+    }
+
+    /// Says on stderr, once per setting in the process, that the value of `name` is ignored because it `problem`.
+    void warn_once(const char* name, const char* problem) const {
+        static std::mutex lock;
+        static std::set<std::string, std::less<>> warned;
+        std::lock_guard<std::mutex> hold(lock);
+        if (warned.emplace(name).second)
+            std::fprintf(stderr, "strata: %s=\"%s\" %s; using the default\n", name, text(name), problem);
+    }
+};
+
+/// Settings read from a copy of the environment, taken when the source is made, plus what the process sets. A change
+/// is also made in the environment, which the GPU runtime and the programs the engine starts read.
+class EnvironmentSettings final : public Settings {
+public:
+    EnvironmentSettings() {
+#if defined(_WIN32)
+        if (_environ == nullptr) {   // a read makes the C library build its narrow copy of the environment
+            char* path = nullptr;
+            size_t size = 0;
+            _dupenv_s(&path, &size, "PATH");
+            std::free(path);
+        }
+        char** env = _environ;
+#else
+        char** env = environ;
+#endif
+        for (; env != nullptr && *env != nullptr; ++env) {
+            const char* eq = std::strchr(*env, '=');
+            if (eq != nullptr && eq != *env)   // Windows keeps entries such as "=C:=C:\dir", which have no name
+                keep(std::string(*env, eq - *env), eq + 1);
+        }
+    }
+
+    const char* text(const char* name) const override {
+        std::shared_lock<std::shared_mutex> hold(lock_);
+        const auto it = values_.find(std::string_view(name));
+        return it != values_.end() ? it->second : nullptr;
+    }
+
+    void set(const char* name, const char* value) override {
+        const bool has = value != nullptr && value[0] != '\0';
+        std::unique_lock<std::shared_mutex> hold(lock_);
+        if (has)
+            keep(name, value);
+        else
+            values_.erase(std::string(name));
+#if defined(_WIN32)
+        _putenv_s(name, has ? value : "");
+#else
+        if (has)
+            setenv(name, value, 1);
+        else
+            unsetenv(name);
+#endif
+    }
+
+    std::vector<std::string> names() const override {
+        std::shared_lock<std::shared_mutex> hold(lock_);
+        std::vector<std::string> out;
+        for (const auto& kv : values_)
+            out.push_back(kv.first);
+        return out;
+    }
+
+private:
+    /// Stores `value` for `name` (with the lock held or during construction); an empty value is no value.
+    void keep(std::string name, const char* value) {
+        if (value[0] == '\0')
+            return;
+        values_[std::move(name)] = texts_.emplace_back(value).c_str();
+    }
+
+    mutable std::shared_mutex lock_;
+    /// Each setting with a value, pointing into texts_.
+    std::map<std::string, const char*, std::less<>> values_;
+    /// Every value a setting has had; never shrinks, so that a pointer `text` returned stays valid.
+    std::deque<std::string> texts_;
+};
+
+namespace detail {
+/// The source given to install_settings, or nullptr for the environment's.
+inline std::atomic<Settings*> installed_settings{nullptr};
+}  // namespace detail
+
+/// Gets the settings of this process: the source given to install_settings, else one that reads the environment.
+inline Settings& settings() {
+    if (Settings* s = detail::installed_settings.load(std::memory_order_acquire))
+        return *s;
+    static EnvironmentSettings env;
+    return env;
+}
+
+/// Makes `source` the settings of this process (nullptr: the environment's again) and gets the one it replaces. The
+/// caller keeps `source` alive while it is installed. For tests.
+inline Settings* install_settings(Settings* source) {
+    return detail::installed_settings.exchange(source, std::memory_order_acq_rel);
+}
+
+}  // namespace strata

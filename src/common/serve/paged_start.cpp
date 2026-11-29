@@ -13,6 +13,7 @@
 #include "strata/common/experts/split_rules.hpp"
 #include "strata/common/serve/chunk_pieces.hpp"
 #include "strata/common/serve/request.hpp"
+#include "strata/common/settings_names.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -85,6 +86,7 @@ strata::core::LinkSpeed get_host_link(int dev);
 }  // namespace
 
 int take_paged_options(int& argc, char** argv, const std::string& program, PagedSettings& s) {
+    strata::report_unknown_settings(program);
     struct Own {
         const char* name;
         int64_t* value;

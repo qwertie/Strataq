@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The settings register: every STRATA_* environment setting the engine reads, in one file (data/settings-register.json).
+"""The settings register: every STRATA_* and DS4_* setting the engine reads, in one file (data/settings-register.json).
 
     python tools/settings_register.py             # regenerate data/settings-register.json (keeps the hand-kept fields)
     python tools/settings_register.py --check     # scan only; print what is missing from / extra in the register; exit 1 on a difference
@@ -7,9 +7,12 @@
     python tools/settings_register.py --no-git    # regenerate without the git history fields (fast)
     python tools/settings_register.py --docs      # write docs/SETTINGS.md from the register
 
-What counts as "the engine reads it": the name is the string literal argument of a ``getenv`` call or of one of the engine's env
+Every run that writes the register also writes src/common/settings_names.inc, the names the engine knows.
+
+What counts as "the engine reads it": the name is the string literal argument of a reader of ``strata::settings()``
+(``is_on``, ``int_or`` ...; include/strata/base/settings.hpp), of a ``getenv`` call or of one of the engine's env
 helpers (``env_on``, ``env_int``, ``pipe_dbg_env`` ...) in src/ or include/. Calls that write or remove a
-variable (``_putenv_s``, ``put_env``, ``set_env``, ``unset_env``) are not reads; they are listed as ``engine_sets``.
+variable (``set``, ``set_default``, ``unset``, ``_putenv_s``, ``set_env`` ...) are not reads; they are listed as ``engine_sets``.
 
 Automatic fields (rebuilt on every run): backends, reads, parse, code_default, default_state, engine_sets, launch_sets, launch_reads,
 doc_mentions, first/last commit and the first release that has the name.
@@ -43,14 +46,27 @@ SKIP_PARTS = ("node_modules", "/tests/", "/test/", "__pycache__")
 STATUSES = ("default", "rollback", "opt-in", "research", "retire-candidate", "unsure", "retired")
 HAND_FIELDS = ("status", "owner", "note", "retire_after", "retired_in")
 
-NAME_RE = re.compile(r"STRATA_[A-Z0-9_]+")
-# a call whose first argument is the name literal: getenv, env_on, env_int, pipe_dbg_env, il_env_on, kva_env_flag ...
-CALL_RE = re.compile(r'(\w*(?:getenv|env\w*|\w*_env\w*)\s*\(\s*)"(STRATA_[A-Z0-9_]+)"')
-WRITE_FN_RE = re.compile(r"put|set_env|unset|setenv")
+#: The prefixes of the names of settings; a regular expression
+PREFIX = r"(?:STRATA|DS4)_"
+NAME_RE = re.compile(PREFIX + r"[A-Z0-9_]+")
+# a call whose first argument is the name literal: getenv, env_on, env_int, pipe_dbg_env, il_env_on, kva_env_flag, and
+# the readers and writers of strata::Settings (settings().int_or("STRATA_X", 4), .set_default(...)) ...
+CALL_RE = re.compile(r'(\w*(?:getenv|env\w*|\w*_env\w*)\s*\(\s*|\.(?:' + "|".join(
+    ("text", "is_on", "tri", "int_or", "i64_or", "double_or", "set", "set_default", "unset")) + r')\s*\(\s*)"('
+    + PREFIX + r'[A-Z0-9_]+)"')
+WRITE_FN_RE = re.compile(r"put|set_env|unset|setenv|^\.set")
+#: The readers of strata::Settings, by the kind of value each reads
+SETTINGS_KINDS = {"is_on": "flag", "tri": "flag", "int_or": "int", "i64_or": "int", "double_or": "float",
+                  "text": "string"}
 
 FLAG_FNS = {"env_on", "env_flag", "il_env_on", "kva_env_flag", "env_tri"}
 INT_FNS = {"env_int", "env_int_or", "kva_env_i64", "a_env", "env_count", "lanes_env"}
 FLOAT_FNS = {"env_num", "env_f"}
+
+# The generated table of known names (written with the register)
+NAMES_INC = ROOT / "src" / "common" / "settings_names.inc"
+# Where the names that other Strata programs (the server, the Terminal, the app, setup) use are looked for
+OTHER_CODE_EXT = (".py", ".mjs", ".js", ".cjs", ".ts", ".rs", ".sh", ".ps1", ".bat", ".cmd")
 
 HIP_MACROS = {"STRATA_USE_HIP", "__HIPCC__", "STRATA_HIP_GFX906", "FNX_HIP", "__HIP_PLATFORM_AMD__", "STRATA_HIPBLASLT_AVAILABLE",
               "STRATA_ROCBLAS_AVAILABLE", "__HIP_DEVICE_COMPILE__", "STRATA_PREFILL_MMQ_HIP"}
@@ -230,8 +246,10 @@ def _num_clean(s: str) -> str:
 def _analyze(lines, i, name, fn, col):
     """parse kind and code default for one read. i is the 0-based line index, col the column where the call starts."""
     fn0 = fn.strip().rstrip("(").strip()
-    short = fn0.split("::")[-1]
+    short = fn0.split("::")[-1].lstrip(".")
     first = lines[i][col:]
+    if short in SETTINGS_KINDS:
+        return _analyze_settings_read(short, _default_arg(first, name))
     # arguments of a helper that takes a default: env_int("X", 5)
     argm = re.match(r'[^"]*"' + re.escape(name) + r'"\s*,\s*([^),;]+(?:\([^)]*\))?[^),;]*)\)', first)
     if short in FLAG_FNS or short in INT_FNS or short in FLOAT_FNS or short == "pipe_dbg_env":
@@ -257,7 +275,7 @@ def _analyze(lines, i, name, fn, col):
         if i + k < len(lines):
             win.append(lines[i + k])
     text = "\n".join(win)
-    cut = re.search(r'getenv\(\s*"STRATA_', text[len(first.split(name, 1)[0]) + len(name):])
+    cut = re.search(r'getenv\(\s*"' + PREFIX, text[len(first.split(name, 1)[0]) + len(name):])
     if cut:
         text = text[: len(first.split(name, 1)[0]) + len(name) + cut.start()]
     prev = lines[i - 1] if i > 0 else ""
@@ -304,30 +322,61 @@ def _analyze(lines, i, name, fn, col):
     return kind, default_state, code_default
 
 
+def _default_arg(call: str, name: str):
+    """Gets the second argument of the call that starts `call` (its default), with nested brackets, or None."""
+    m = re.match(r'[^"]*"' + re.escape(name) + r'"\s*,\s*', call)
+    if not m:
+        return None
+    depth, out = 0, []
+    for ch in call[m.end():]:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            break
+        out.append(ch)
+    return "".join(out).strip() or None
+
+
+def _analyze_settings_read(short: str, arg):
+    """Gets the parse kind, default state and code default of a read through strata::Settings's reader `short`."""
+    kind = SETTINGS_KINDS[short]
+    if short == "is_on":
+        return kind, {"true": "on", "false": "off"}.get(arg), arg
+    if short == "tri":
+        return kind, None, "unset / 0 / 1"
+    if kind in ("int", "float") and arg is not None:
+        return kind, None, _num_clean(arg) if re.fullmatch(_NUM, arg) else arg
+    return kind, None, None
+
+
 def scan_engine():
     reads = collections.defaultdict(list)
     sets = collections.defaultdict(list)
     for p in _files(ENGINE_DIRS):
         rel = _rel(p)
         lines = _read_lines(p)
-        if not any("STRATA_" in l for l in lines):
+        if not any(NAME_RE.search(l) for l in lines):
             continue
         states = None
         for i, l in enumerate(lines):
-            if "STRATA_" not in l:
+            if not NAME_RE.search(l):
                 continue
             for m in CALL_RE.finditer(l):
                 fn, name = m.group(1), m.group(2)
                 if states is None:
                     states = _pp_states(lines)
-                if WRITE_FN_RE.search(fn):
+                if WRITE_FN_RE.search(fn.strip()):
                     sets[name].append({"file": rel, "line": i + 1})
                     continue
                 kind, dstate, dflt = _analyze(lines, i, name, fn, m.start())
                 reads[name].append({
                     "file": rel, "line": i + 1,
                     "backend": _backend_of(rel, states[i])[0],
-                    "fn": fn.strip().rstrip("(").strip().split("::")[-1],
+                    "fn": fn.strip().rstrip("(").strip().split("::")[-1].lstrip("."),
                     "parse": kind, "default_state": dstate, "code_default": dflt,
                 })
     return reads, sets
@@ -366,11 +415,11 @@ def scan_launch(names):
             was_doc = in_doc
             if p.suffix == ".py" and l.count('"""') % 2 == 1:
                 in_doc = not in_doc
-            if "STRATA_" not in l:
+            if not NAME_RE.search(l):
                 continue
             stripped = l.strip()
             is_comment = stripped.startswith(("#", "//", "*", "/*")) or was_doc or (in_doc and not was_doc and '"""' in l and False)
-            for nm in set(re.findall(r"STRATA_[A-Z0-9_]+(?![A-Z0-9_])", l)):
+            for nm in set(re.findall(PREFIX + r"[A-Z0-9_]+(?![A-Z0-9_])", l)):
                 if nm not in names:
                     continue
                 named[nm].add(rel)
@@ -381,7 +430,7 @@ def scan_launch(names):
                         if m:
                             got = m.group("v").strip().rstrip(",;").strip()
                             break
-                if got is not None and (got.startswith(("\"STRATA_", "'STRATA_")) or "\\d" in got or got.endswith(":") or got in ('"reason"', '"when"', '"value"')):
+                if got is not None and (re.match(r"[\"']" + PREFIX, got) or "\\d" in got or got.endswith(":") or got in ('"reason"', '"when"', '"value"')):
                     got = None
                 if got is not None and not re.search(r"environ\.get|getenv|\.get\(", l[: l.find(nm)]):
                     sets[nm].append({"file": rel, "line": i + 1, "value": got[:80]})
@@ -416,7 +465,7 @@ def scan_engine_defaults(names):
         p = ROOT / rel
         lines = _read_lines(p)
         for i, l in enumerate(lines):
-            for m in re.finditer(r'\{\s*"(STRATA_[A-Z0-9_]+)"\s*,\s*"([^"]*)"\s*\}', l):
+            for m in re.finditer(r'\{\s*"(' + PREFIX + r'[A-Z0-9_]+)"\s*,\s*"([^"]*)"\s*\}', l):
                 if m.group(1) not in names:
                     continue
                 label, win = "", False
@@ -442,9 +491,9 @@ def scan_docs(names):
         if rel == SETTINGS_PAGE:   # the generated page lists the names itself; it is not a source of documentation
             continue
         for i, l in enumerate(_read_lines(p)):
-            if "STRATA_" not in l:
+            if not NAME_RE.search(l):
                 continue
-            for nm in set(re.findall(r"STRATA_[A-Z0-9_]+(?![A-Z0-9_])", l)):
+            for nm in set(re.findall(PREFIX + r"[A-Z0-9_]+(?![A-Z0-9_])", l)):
                 if nm in names:
                     out[nm].append(f"{rel}:{i + 1}")
     return out
@@ -472,7 +521,7 @@ def _tag_of_commits():
 
 def scan_git(names):
     """first and last commit that adds or removes a line holding the name, in the engine directories."""
-    out = _git("log", "--reverse", "--no-color", "-U0", "--format=@@C %H %cs", "-G", "STRATA_[A-Z0-9_]+", "-p", "--", *ENGINE_DIRS)
+    out = _git("log", "--reverse", "--no-color", "-U0", "--format=@@C %H %cs", "-G", "(STRATA|DS4)_[A-Z0-9_]+", "-p", "--", *ENGINE_DIRS)
     tagmap = _tag_of_commits()
     first, last = {}, {}
     cur = None
@@ -537,8 +586,8 @@ def render_page(entries):
         "",
         "<!-- Generated from data/settings-register.json by tools/settings_register.py --docs. Do not edit by hand; change the register. -->",
         "",
-        "The engine reads its settings from environment variables whose names start with `STRATA_`. The Terminal and the app choose what",
-        "your hardware needs, so most people never set one. This page lists the ones meant for people: switches that are off until you",
+        "The engine reads its settings from environment variables whose names start with `STRATA_` (DeepSeek's own: `DS4_`). The",
+        "Terminal and the app choose what your hardware needs, so most people never set one. This page lists the ones meant for people: switches that are off until you",
         "turn them on, and switches that take a newer default back to the earlier behaviour. The other settings are for measuring and",
         "debugging and are kept in `data/settings-register.json`.",
         "",
@@ -641,6 +690,33 @@ def build(with_git=True):
 def write(doc):
     REGISTER.parent.mkdir(parents=True, exist_ok=True)
     REGISTER.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    NAMES_INC.write_text(render_names_inc(e["name"] for e in doc["settings"]), encoding="utf-8", newline="\n")
+
+
+def render_names_inc(register_names) -> str:
+    """Gets the text of src/common/settings_names.inc: the register's names, then the names and name prefixes (ending
+    in "_") that the code of the other Strata programs uses, which reach the engine through their environment."""
+    names = sorted(set(register_names))
+    others = sorted(find_other_code_names() - set(names))
+    return "\n".join([
+        "// Generated by tools/settings_register.py from data/settings-register.json and the code of the other Strata",
+        "// programs. Do not edit by hand. The names of the settings the engine knows; one ending in _ is a prefix.",
+        *(f'"{n}",' for n in names),
+        "// Names that other Strata programs use",
+        *(f'"{n}",' for n in others),
+        "",
+    ])
+
+
+def find_other_code_names() -> set[str]:
+    """Gets the setting names (and prefixes) named in the code outside the engine, leaving out tests."""
+    out = set()
+    for rel in _git("ls-files").splitlines():
+        if not rel.endswith(OTHER_CODE_EXT) or rel.startswith(ENGINE_DIRS + ("third_party/",)) or _is_test(rel):
+            continue
+        for l in _read_lines(ROOT / rel):
+            out.update(re.findall(PREFIX + r"[A-Z0-9_]+(?![A-Z0-9_])", l))
+    return out
 
 
 def main(argv=None):
