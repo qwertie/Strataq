@@ -359,7 +359,98 @@ def _replica_stage_samples(value: Any, replica_stages: list[dict]) -> list[dict]
 
 
 def sanitize_telemetry(raw: dict[str, Any]) -> dict[str, Any]:
-    """Accept only bounded, privacy-safe v1 fields from a potentially remote server."""
+    """Accept only bounded, privacy-safe v1 fields from a potentially remote server.
+
+    The result is the telemetry snapshot (schema 1) that `strata status`, `strata monitor` and `strata logs` show. The
+    server builds it for GET /v1/telemetry (strata_server/server.py, from `normalize_legacy` plus live fields).
+    When /v1/telemetry answers 404, `Endpoint.snapshot` falls back to `normalize_legacy` (/metrics and /v1/status) or
+    `normalize_status_only` (only /v1/status) and passes that through here. A snapshot is one moment, not a
+    transaction across subsystems.
+
+    Null means unknown: the source did not report the value, the fallback has no such source, or a check below
+    refused it. Zero is a reported zero. Lists that cannot be read are empty. "Since start" counters reset when the
+    server restarts, which changes `instance.id`. Times named `*_at`, `since` and `time` are Unix seconds on the
+    server's clock.
+
+    Top level: `source` is "server-v1", "legacy-adapter" or "status-only". `sampled_at` is when the server took the
+    snapshot (for "status-only", when this PC received it).
+
+    `instance`: `id` is a random hex string made at server start (null from a fallback); `boot_time` is when the
+    server started; `server` its name; `state` "ready", or "draining" while it finishes requests before it stops.
+
+    `model`: `id` is the served model's name; `loaded` whether the engine has it in memory; `context` the context
+    length in tokens that the engine reports.
+
+    `work`, counts at the moment of the snapshot. These sets overlap; do not add them up:
+      - `slots_requested`: conversations at once that the config asks for (times the replicas); `slots_effective`:
+        how many the engine serves at once, which can be fewer.
+      - `active`: requests handed to the engine and not finished. `queued`: requests that arrived and are not being
+        worked on yet (waiting in the server for a turn, or held back by the engine until it has room). `waiting`:
+        requests inside the engine client waiting for their turn to talk to the engine. `outside_slots`: active
+        requests that no engine slot reports. `occupied_slots`: slots not idle, counted here, and null unless
+        `complete_slots` accepts the slot list. `groups`: pipeline groups the slots run in (`--batch-groups`).
+      - Admission, only from a v1 server: `max_queue` (`--max-queue`, null: unlimited); `admission_limit`: calls
+        that may be in the server at once (slots plus `max_queue`, null: unlimited); `admission_reserved`: calls in
+        the server now, running or queued; `admission_rejected`: calls refused at that limit since start;
+        `queue_timeout_s` (`--queue-timeout`, null: none); `queue_timeouts`: calls that hit it since start;
+        `client_disconnect_cancels`: calls cancelled since start because the client left while they were queued or
+        running; `oldest_queue_s`: seconds the longest-waiting queued call has waited (0: none waits).
+      - `slots`, at most 64 rows: `slot` (number), `group` (pipeline group, not a GPU), `replica` (null without
+        replicas), `request_id` (matches `requests[].id`), `state` ("idle", "queued", "reading" the prompt,
+        "decoding" or "generating" the answer, "ending", or "busy" from a replica that says no more), `held_tokens`
+        (an idle slot's cached conversation), `prompt_tokens` (prompt length), `prompt_read` (tokens of it read so
+        far, while reading), `generated` (tokens so far), `elapsed_s` (seconds since the request started) and
+        `tok_s` (its answer tokens per second since its first token). A paged engine has no idle slots: its rows
+        are its active requests, numbered in this snapshot.
+      - `requests`, at most 50 of the calls the server holds (`requests_omitted`: how many more): `id` (12 hex
+        characters, made up per call; no prompt, answer or client address is sent), `state` (its slot's state, or
+        "queued", "admitted" or "waiting"), `queued_at` and `admitted_at`, `slot`, `group`, `replica`,
+        `prompt_tokens`, `prompt_read`, `generated` and `first_engine_token_s` (seconds from entering the engine's
+        queue to the first generated token: queue, load and prompt included; not the time a client sees).
+      - Batch sample, from the engine's opt-in BSTAT lines (`engine_client.parse_batch_window_sample`): over
+        `batch_sample_windows` verify windows in `batch_sample_span_s` seconds, `batch_sample_rows` rows were
+        processed (padding and drafting included: not tokens sent) by `batch_sample_active_rows` active slots;
+        `effective_rows_window` and `batch_active_rows_window` are those per window; `batch_sample_age_s` is the
+        sample's age. Null without such lines, and always with replicas, where `replica_batches` has one row per
+        replica instead (never summed).
+      - Stage sample, from the engine's opt-in PSTAT lines (`engine_client.parse_stage_in_flight_sample`): each row
+        of `stage_in_flight` is a layer-split stage's share (`percent`, `in_flight_ms`) of the `stage_sample_span_s`
+        seconds in which the host had work out on it: host time, not GPU use. `stage_sample_age_s` is the sample's
+        age. Empty without such lines, and always with replicas, where `replica_stage_samples` has one row per
+        replica.
+
+    `rates`: `answer_tok_s` is the answer tokens per second of all requests together over the last `answer_window_s`
+    seconds; `prefill_tok_s` is the mean prompt speed so far of the prompt being read (tokens per second); both
+    null while idle. `output_tokens_server_counter` is the answer tokens of finished requests since start plus those
+    of running ones: `strata_cli/monitor.py` (`with_aggregate_rate`) turns two snapshots of it into
+    `aggregate_output_tok_s`.
+
+    `topology` (how the model is spread over the cards; a claim from the config and the engine's start log, not a
+    measurement): `mode` (e.g. "single GPU or CPU", "layer split (configured)", "replicas (configured)"),
+    `configured_split` (the config's layer split), `selected_devices` (the cards the server runs on, as the system
+    numbers them, in serving order), `stages` (each layer-split stage's inclusive `layer_start`..`layer_end`, the
+    engine's device number `engine_ordinal` and the system's `device_index`, null when unsure), `resolved` (every
+    stage has a card), `source` ("engine_start_log" or null), `replica_devices` (each replica's cards) and
+    `replica_stages` (each replica's stages, a card kept only when it belongs to that replica).
+
+    `devices`, at most 16 cards: `index` (as the system numbers it), `name`, `mem_used` and `mem_total` (graphics
+    memory, bytes), `util` (percent busy), `temp` (degrees C) and `power` (watts). A selected card with no reading
+    has a row of nulls. `ram`: the PC's `used` and `total` RAM in bytes.
+
+    `recent`, the server's last finished requests (12 from a v1 server), newest first: `id`, `time` (start),
+    `duration_s`, `finish` (e.g. "stop", "length"), `prompt_tokens` (reused ones included; fewer when a cancel
+    stopped the read), `reused` (taken from the conversation cache), `output_tokens`, `prompt_ms` and `decode_ms`
+    (the engine's own timings) and `first_engine_token_s`. `totals` since start: `since`, `requests`,
+    `prompt_tokens`, `output_tokens`.
+
+    `activity`: up to 32 of the newest of the 128 request transitions the server keeps. `available` is false when
+    the server sends none; `last_seq` is the newest sequence number (a gap means rows were dropped); each event has
+    `seq`, `at`, `request_id`, `event` (`_ACTIVITY_EVENTS`) and `outcome` (`_ACTIVITY_OUTCOMES`, or null).
+
+    `quality` says what a consumer may claim: `telemetry` ("unavailable" for "status-only": work, rates and sensors
+    are then empty), `request_correlation` ("reported": `requests` match `slots`), `per_device`, `batch_window_rows`
+    and `stage_in_flight` ("measured_host_span") with their `*_source`, `replica_stage_in_flight` (at least one
+    replica has a stage sample) and `placement` ("reported": every stage has a card; "partial"; "unavailable")."""
     instance, model = _object(raw.get("instance")), _object(raw.get("model"))
     work, rates = _object(raw.get("work")), _object(raw.get("rates"))
     topology, ram = _object(raw.get("topology")), _object(raw.get("ram"))

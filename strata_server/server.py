@@ -4800,7 +4800,7 @@ def make_handler(svc: Service):
                     # the last 12 requests; `?requests=all` every one kept (the Monitor's "Show all", issue #35)
                     self._json(200, svc.metrics(all_requests="requests=all" in self.path))
                 return
-            if path == "/v1/telemetry":
+            if path == "/v1/telemetry":                  # the fields: strata_common/client.py, sanitize_telemetry
                 if self._authorized_telemetry():
                     from strata_common.client import normalize_legacy
                     snapshot = normalize_legacy(svc.metrics(), svc.v1_status())

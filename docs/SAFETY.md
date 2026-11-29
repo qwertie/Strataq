@@ -29,7 +29,8 @@ no code that reports usage anywhere.
 Some things sound similar and stay on your PC:
 
 - The Monitor, `/metrics` and `/v1/telemetry` show hardware readings (temperature, speed, memory) to you. They are
-  served from your own PC, and they need your API key when you set one.
+  served from your own PC, and they need your API key when you set one. What each `/v1/telemetry` field means is
+  written in `strata_common/client.py` (`sanitize_telemetry`).
 - Engine logs are written to your disk. Nothing sends them; you decide whether to attach one to a bug report.
 
 Like any download, each connection below shows the other side your IP address and the file you asked for.
