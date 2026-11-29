@@ -14,8 +14,12 @@
 namespace {
 /// Stops the test at the first failed condition.
 void check(bool ok, const char* what);
-/// Runs take_setting_args on `args` (after a program name) and gets what it leaves, or {"FAILED"} when it refuses.
-std::vector<std::string> take(std::initializer_list<const char*> args);
+/// Runs take_setting_args on `args` (after a program name), with `aliases` when given, and gets what it leaves, or
+/// {"FAILED"} when it refuses.
+std::vector<std::string> take(std::initializer_list<const char*> args,
+                              std::span<const strata::SettingAlias> aliases = {});
+/// Gets twice the number `value`: an alias's conversion, as for an old name that counted in halves.
+std::string get_doubled(std::string_view value);
 }  // namespace
 
 int main() {
@@ -42,6 +46,16 @@ int main() {
     check(s.int_or("memory-limit-mib", 0) == 16, "the command line wins");
     check(take({"--memory-limit-mib", "--serve"}) == std::vector<std::string>{"FAILED"}, "a missing value is refused");
     check(take({"--memory-limit-mib=--serve"}).empty(), "a value given with = may look like an option");
+
+    // an alias converts its value for the primary, as an option and as a variable
+    const strata::SettingAlias halves[] = {{"half-limit-mib", "memory-limit-mib", true, get_doubled}};
+    s.unset("memory-limit-mib");
+    check(take({"--half-limit-mib", "8"}, halves).empty() && s.int_or("memory-limit-mib", 0) == 16,
+          "an option's value converted");
+    s.unset("memory-limit-mib");
+    s.set("half-limit-mib", "5");
+    check(take({}, halves).empty() && s.int_or("memory-limit-mib", 0) == 10, "a variable's value converted");
+    s.unset("half-limit-mib");
     std::puts("settings_list_test: passed");
     return 0;
 }
@@ -54,7 +68,9 @@ void check(bool ok, const char* what) {
     }
 }
 
-std::vector<std::string> take(std::initializer_list<const char*> args) {
+std::string get_doubled(std::string_view value) { return std::to_string(2 * std::atoi(std::string(value).c_str())); }
+
+std::vector<std::string> take(std::initializer_list<const char*> args, std::span<const strata::SettingAlias> aliases) {
     std::vector<std::string> text{"settings_list_test"};
     text.insert(text.end(), args.begin(), args.end());
     std::vector<char*> argv;
@@ -62,7 +78,9 @@ std::vector<std::string> take(std::initializer_list<const char*> args) {
         argv.push_back(t.data());
     argv.push_back(nullptr);
     int argc = (int) text.size();
-    if (!strata::take_setting_args(argc, argv.data(), "settings_list_test"))
+    const bool taken = aliases.empty() ? strata::take_setting_args(argc, argv.data(), "settings_list_test")
+                                       : strata::take_setting_args(argc, argv.data(), "settings_list_test", aliases);
+    if (!taken)
         return {"FAILED"};
     return std::vector<std::string>(argv.begin() + 1, argv.begin() + argc);
 }

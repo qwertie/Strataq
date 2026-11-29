@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -55,6 +56,9 @@ struct SettingAlias {
     const char* primary;
     /// Left out of listings made from this list, such as a --help (an old name kept so that old run configs work)
     bool hidden;
+    /// Turns a value given under this name into the primary setting's value, when the old name took other units
+    /// (nullptr: the value is the same)
+    std::string (*convert)(std::string_view value) = nullptr;
 };
 
 /// Gets the listed setting called `name`, or nullptr. Aliases are not resolved: engine code reads the primary name.
@@ -77,6 +81,8 @@ const char* get_primary_option(const char* option);
 /// a check in hot kernel code; taking the command line inside `settings()` would read engine options as settings while
 /// some still share a setting's name (lookahead, route-tail-skip).
 bool take_setting_args(int& argc, char** argv, const std::string& program);
+/// Does what the overload above does with `aliases` instead of the list's own; for tests.
+bool take_setting_args(int& argc, char** argv, const std::string& program, std::span<const SettingAlias> aliases);
 
 /// Says on stderr, in one line, which STRATA_* and DS4_* environment variables no Strata program reads, such as a
 /// misspelt name or one an older version read. `program` begins the line. Called by each engine's start.

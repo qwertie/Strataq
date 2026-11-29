@@ -31,7 +31,7 @@ READ = re.compile(r'(?:(?:\.|->)\s*(is_on|tri|int_or|i64_or|double_or|text)|\b(s
 KIND_OF_READER = {"is_on": "Switch", "tri": "Switch", "int_or": "Int", "i64_or": "Int", "double_or": "Number",
                   "text": "Text", "sm75_switch": "Switch"}
 ENTRY = re.compile(r'^\s*\{"([^"]+)",\s*(\w+),\s*(\w+),\s*(\w+),', re.MULTILINE)
-ALIAS = re.compile(r'^\s*\{"([^"]+)",\s*"([^"]+)",\s*(true|false)\},', re.MULTILINE)
+ALIAS = re.compile(r'^\s*\{"([^"]+)",\s*"([^"]+)",\s*(true|false)(?:,\s*(\w+))?\},', re.MULTILINE)
 OWNER_FOLDERS = {"src/models/qwen38/": "Qwen38", "include/strata/models/qwen38/": "Qwen38",
                  "src/models/deepseekv41/": "DSV41", "include/strata/models/deepseekv41/": "DSV41",
                  "src/models/qwen36/": "Qwen36", "include/strata/models/qwen36/": "Qwen36"}
@@ -97,11 +97,13 @@ def test_other_programs_names_are_listed():
 def test_aliases_are_sound():
     listed, options = set(find_listed()), find_options()
     aliases = find_aliases()
-    names = [name for name, _ in aliases]
+    names = [name for name, _, _ in aliases]
     bad = sorted({n for n in names if names.count(n) > 1} | (set(names) & listed))
     assert not bad, "an alias may not repeat or be a setting's name: " + ", ".join(bad)
-    lost = sorted(f"{n} -> {p}" for n, p in aliases if p not in listed and p not in options)
-    assert not lost, "aliases of nothing (neither a listed setting nor an engine option): " + ", ".join(lost)
+    lost = sorted(f"{n} -> {p}" for n, p, convert in aliases
+                  if p not in listed and (p not in options or convert))
+    assert not lost, "aliases of nothing (neither a listed setting nor an engine option; one that converts its value " \
+                     "must stand for a setting): " + ", ".join(lost)
 
 
 def test_name_rule():
@@ -123,15 +125,15 @@ def find_listed() -> dict[str, tuple[str, str, str]]:
     return {m[1]: (m[2], m[3], m[4]) for m in ENTRY.finditer(LIST.read_text(encoding="utf-8"))}
 
 
-def find_aliases() -> list[tuple[str, str]]:
-    """Gets (alias, primary) for each entry of kAliases."""
-    return [(m[1], m[2]) for m in ALIAS.finditer(LIST.read_text(encoding="utf-8"))]
+def find_aliases() -> list[tuple[str, str, str | None]]:
+    """Gets (alias, primary, conversion function or None) for each entry of kAliases."""
+    return [(m[1], m[2], m[4]) for m in ALIAS.finditer(LIST.read_text(encoding="utf-8"))]
 
 
 @functools.cache
 def find_options() -> set[str]:
     """Gets the names of the options the engines parse themselves, without the "--"."""
-    return {m[1] for _, text in read_code() for m in OPTION.finditer(text)}
+    return {m[1] for rel, text in read_code() if not TEST_NAME.search(rel) for m in OPTION.finditer(text)}
 
 
 def find_other_programs_names() -> list[str]:

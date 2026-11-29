@@ -1620,22 +1620,26 @@ bool is_other_programs_name(std::string_view name) {
     });
 }
 
-/// Gets the alias called `name`, or nullptr.
-const SettingAlias* find_alias(std::string_view name) {
-    const auto it = std::find_if(std::begin(kAliases), std::end(kAliases),
-                                 [&](const SettingAlias& a) { return name == a.name; });
-    return it != std::end(kAliases) ? &*it : nullptr;
+/// Gets the alias called `name` among `aliases`, or nullptr.
+const SettingAlias* find_alias(std::string_view name, std::span<const SettingAlias> aliases = kAliases) {
+    const auto it = std::find_if(aliases.begin(), aliases.end(), [&](const SettingAlias& a) { return name == a.name; });
+    return it != aliases.end() ? &*it : nullptr;
+}
+
+/// Gets the primary setting's value for `value` given under alias `a`.
+std::string get_primary_value(const SettingAlias& a, std::string_view value) {
+    return a.convert != nullptr ? a.convert(value) : std::string(value);
 }
 
 /// Gives each listed setting the value of an alias's variable when its own variable has none (the primary wins when
 /// both have one, with a warning naming both).
-void take_alias_variables(const std::string& program) {
-    for (const SettingAlias& a : kAliases) {
+void take_alias_variables(const std::string& program, std::span<const SettingAlias> aliases) {
+    for (const SettingAlias& a : aliases) {
         const char* value = find_setting(a.primary) != nullptr ? settings().text(a.name) : nullptr;
         if (value == nullptr)
             continue;
         if (settings().text(a.primary) == nullptr)
-            settings().set(a.primary, value);
+            settings().set(a.primary, get_primary_value(a, value).c_str());
         else
             std::fprintf(stderr, "%s: %s and %s are both set; using %s\n", program.c_str(),
                          get_variable_name(a.name).c_str(), get_variable_name(a.primary).c_str(),
@@ -1669,14 +1673,18 @@ const char* get_primary_option(const char* option) {
 }
 
 bool take_setting_args(int& argc, char** argv, const std::string& program) {
-    take_alias_variables(program);
+    return take_setting_args(argc, argv, program, kAliases);
+}
+
+bool take_setting_args(int& argc, char** argv, const std::string& program, std::span<const SettingAlias> aliases) {
+    take_alias_variables(program, aliases);
     std::map<std::string, std::string, std::less<>> given;   // each setting given here, by the spelling used
     int out = 1;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const size_t eq = arg.find('=');
         const std::string spelled(arg.starts_with("--") ? arg.substr(2, eq == arg.npos ? arg.npos : eq - 2) : "");
-        const SettingAlias* alias = find_alias(spelled);
+        const SettingAlias* alias = find_alias(spelled, aliases);
         const std::string name = alias != nullptr ? alias->primary : spelled;
         const SettingInfo* s = is_setting_name(name) ? find_setting(name) : nullptr;
         if (s == nullptr || s->status == Retired) {
@@ -1697,7 +1705,7 @@ bool take_setting_args(int& argc, char** argv, const std::string& program) {
         if (const auto [it, first] = given.emplace(name, spelled); !first && it->second != spelled)
             std::fprintf(stderr, "%s: --%s and --%s are both given; using --%s\n", program.c_str(),
                          it->second.c_str(), spelled.c_str(), spelled.c_str());
-        settings().set(name.c_str(), value.c_str());
+        settings().set(name.c_str(), (alias != nullptr ? get_primary_value(*alias, value) : value).c_str());
     }
     argc = out;
     argv[argc] = nullptr;
