@@ -57,6 +57,21 @@ On RDNA2 (gfx103x) the prompt runs through rocBLAS instead. `tune_rocblas --tuni
 one rocBLAS build (about 5 minutes); save it as `tools/hip/<arch>-rocblas-<version>.txt` or name it with
 `STRATA_ROCBLAS_TUNING`. `STRATA_ROCBLAS_VERBOSE=1` prints what was picked.
 
+### More about AMD cards
+
+Most of Strataq's AMD guidance comes from upstream Strata. Upstream's
+[AMD_HIP.md](https://github.com/Niko1221/Strata/blob/bbbf28a901b1ec9a18f0e68bcc006655d412a0d2/docs/AMD_HIP.md)
+(as of 25 November 2026) says much more about cards, drivers, settings and known problems. It describes upstream's
+engines, so parts of it may not match Strataq.
+
+Two things to know on Windows:
+
+- With an integrated Radeon in the PC, a discrete card is HIP device 1, not 0. `--gpu N` and the run config's `"gpu"`
+  use HIP's numbers; `strata-device --list-devices` prints them.
+- `hipMemGetInfo` does not subtract what the desktop and other programs hold on the card. The engine lowers its free
+  figure by what Windows' video memory budget for the process holds back, and logs the budget once
+  (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.
+
 ## GPU tests
 
 ```sh
