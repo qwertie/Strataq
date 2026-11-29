@@ -24,10 +24,7 @@ READER = {"include/strata/base/settings.hpp", "include/strata/base/platform/env.
 EXEMPT_NAME = re.compile(r"_(test|parity|bench|screen)\.(cpp|cu)$")
 EXEMPT_FOLDERS = ("src/split/",)
 # Files still to convert in step D-3 (docs/REFACTOR_PLAN.md#d-3-one-settings-reader). Remove each once it is.
-NOT_YET_CONVERTED = {
-    # Qwen3.6
-    "src/models/qwen36/q36_engine.cu",
-}
+NOT_YET_CONVERTED: set[str] = set()
 
 
 def test_settings_are_read_through_the_reader():
