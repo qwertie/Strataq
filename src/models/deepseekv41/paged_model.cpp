@@ -998,8 +998,7 @@ bool PagedDeepSeek::run_rows_core(const std::vector<strata::spec::StepRow>& rows
             const auto& s = p.smp;
             const uint64_t counter = get_row_counter(rows[pending[(size_t) window.first]].pos);
             if (window.count == 1) {
-                picks[pending[(size_t) window.first]] = m_.sample_row(window.first, s.temperature, s.top_p,
-                    s.top_k, s.min_p, s.seed, counter);
+                m_.queue_row_draw(window.first, s.temperature, s.top_p, s.top_k, s.min_p, s.seed, counter);
                 continue;
             }
             std::vector<int> drafts, got;
@@ -1011,6 +1010,10 @@ bool PagedDeepSeek::run_rows_core(const std::vector<strata::spec::StepRow>& rows
             for (size_t i = 0; i < got.size(); ++i)
                 picks[pending[(size_t) window.first + i]] = got[i];
         }
+        const std::vector<int32_t> drawn = m_.take_row_draws();
+        for (const JointWindow& window : joint_windows_)
+            if (window.count == 1)
+                picks[pending[(size_t) window.first]] = drawn[(size_t) window.first];
         for (size_t r = 0; r < pending.size(); ++r)
             note_row_logprobs(rows[pending[r]], picks[pending[r]], (int) r);
         return true;
@@ -1084,7 +1087,7 @@ bool PagedDeepSeek::prepare_inputs(GroupRows& g, const std::vector<strata::spec:
     });
 }
 
-/// Samples in row order after every stage has finished writing retained logits.
+/// Samples every row with one wait for the GPU, after every stage has finished writing retained logits.
 void PagedDeepSeek::sample_pending_rows(GroupRows& g) {
     for (size_t r = 0; r < g.pending.size(); ++r) {
         Part& p = *leads_[(size_t) g.rows[g.pending[r]].session];
@@ -1092,8 +1095,12 @@ void PagedDeepSeek::sample_pending_rows(GroupRows& g) {
         if (p.prompt_open)
             end_prompt(p);
         const auto& s = p.smp;
-        g.picks[g.pending[r]] = m_.sample_row((int) r, s.temperature, s.top_p, s.top_k, s.min_p, s.seed,
-                                              get_row_counter(g.rows[g.pending[r]].pos));
+        m_.queue_row_draw((int) r, s.temperature, s.top_p, s.top_k, s.min_p, s.seed,
+                          get_row_counter(g.rows[g.pending[r]].pos));
+    }
+    const std::vector<int32_t> drawn = m_.take_row_draws();
+    for (size_t r = 0; r < g.pending.size(); ++r) {
+        g.picks[g.pending[r]] = drawn[r];
         note_row_logprobs(g.rows[g.pending[r]], g.picks[g.pending[r]], (int) r);
     }
 }

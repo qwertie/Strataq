@@ -804,7 +804,8 @@ struct Model::Impl {
     // the request's penalties (Model::set_penalties, llama.cpp's): every pick counts the last pen_n tokens the state has
     // consumed (toks) - a verify window's row t the tokens up to its own position, the drafts before it among them.
     // pen_n 0: none (no rows, the sampler calls as without).  The rows (kWin of at most kPenCap) are allocated with the
-    // first request that has penalties; each pick waits for its stream, so the next one's rows never overwrite them
+    // first request that has penalties; a pick's rows start at its logit row's slot, so the picks of one step never
+    // overwrite each other's, and each step waits for its picks before the next stages any
     int pen_n = 0;
     float pen_repeat = 1.0f, pen_freq = 0.0f, pen_present = 0.0f;
     static constexpr int kPenCap = 4096;
@@ -1714,16 +1715,30 @@ struct Model::Impl {
 
     bool save_joint_draft(int session, int n, std::string& err);
 
-    // the token sample_tokens left in d.tok; -1 on a CUDA error, printed here (the callers reject a -1; Project Maya #619)
-    int tok_back(Dev& d);
+    /// Copies the tokens sample_tokens left in d.tok[slot .. slot + n) to `out` and waits for them. False on a CUDA
+    /// error, printed here (the callers then pick -1, which they reject; Project Maya #619).
+    bool read_tokens(Dev& d, int slot, int n, int* out);
 
-    // the penalty rows of T picks (on the head device, its stream): row t the last h of toks[0 .. end0 + t), -1 in
-    // front; the penalties into sp.  nullptr and h = 0 (sp untouched) for a request without penalties
-    const int* pen_rows(int64_t end0, int T, strata::dsv41k::SamplerParams& sp, int& h);
+    // the penalty rows of T picks (on the head device, its stream), from row `slot` of h_pen and d_pen: row t the last
+    // h of toks[0 .. end0 + t), -1 in front; the penalties into sp.  nullptr and h = 0 (sp untouched) for a request
+    // without penalties
+    const int* pen_rows(int64_t end0, int T, strata::dsv41k::SamplerParams& sp, int& h, int slot = 0);
 
     // `hist_end`: the pick's penalty history ends there (toks[0 .. hist_end): the tokens up to its row's position)
     int sample_row(int row, float temperature, float top_p, int top_k, float min_p, uint64_t seed, uint64_t counter,
                    const float* bias, int64_t hist_end);
+
+    /// A pick of one head logit row that Model::queue_row_draw staged and take_row_draws launches.
+    struct RowDraw {
+        int row;
+        strata::dsv41k::SamplerParams sp;
+        const int* hist;   ///< its penalty row (pen_rows), or null
+        int h;
+    };
+    std::vector<RowDraw> row_draws;   ///< the step's staged picks, in the order they were queued
+    void queue_row_draw(int row, float temperature, float top_p, int top_k, float min_p, uint64_t seed,
+                        uint64_t counter);
+    std::vector<int32_t> take_row_draws();
 
     // [y, drafts] at positions pos .. through the model: picks[i] gets the token that follows row i, for the rows up
     // to the first rejected draft (the rows after it get none), and the state holds every row until keep_verified.

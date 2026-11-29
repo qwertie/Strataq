@@ -261,8 +261,12 @@ public:
     int get_route_prior_pct() const;
     /// Changes get_route_prior_pct's percent for the steps after this.
     void set_route_prior_pct(int pct);
-    /// Samples one row of the last shared pass with the request's sampling settings.
-    int sample_row(int row, float t, float tp, int tk, float mp, uint64_t seed, uint64_t counter);
+    /// Stages the pick of row `row` of the last shared pass by the request's sampling settings and the seated
+    /// conversation's penalties; take_row_draws makes it.
+    void queue_row_draw(int row, float t, float tp, int tk, float mp, uint64_t seed, uint64_t counter);
+    /// Makes the staged picks with one wait for the GPU: element `row` is the token picked after that row (-1: not
+    /// staged, or a GPU error for every row).
+    std::vector<int32_t> take_row_draws();
     /// Feeds `token` at pos(); with logits, leaves the next token's scores on the head's device.
     bool step(int token, bool logits, std::string& err);
     /// Feeds n tokens (windows of up to 16, or a long run in chunks of prefill_chunk); the last `logits_rows` of them get
@@ -281,7 +285,7 @@ public:
     /// set_penalties() from a request's sampling keys (penalty_last_n -1: the whole context; a repeat penalty of 0 or
     /// below, or a value that is not a number: neutral).
     void set_penalties(const strata::serve::Sampling& s);
-    /// Copies row `row` of the head's logits (the one sample_row reads; -1: the one sample() reads) to `out`, vocab
+    /// Copies row `row` of the head's logits (the one queue_row_draw reads; -1: the one sample() reads) to `out`, vocab
     /// floats on the host, for strata-ds41's LP lines.
     bool copy_logits_row(int row, float* out);
 

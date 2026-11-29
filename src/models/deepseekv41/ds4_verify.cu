@@ -56,7 +56,7 @@ bool Model::Impl::pick_verified_rows(int row0, int64_t p0, const std::vector<int
     // (penalties: row t counts the tokens up to its own position - y and the drafts before it, toks[0 .. p0 + 1 + t))
     if (sp.greedy || draft_rule.kind == strata::kernels::DraftRule::Exact) {   // each row's plain pick
         int h = 0;
-        const int* hr = pen_rows(p0 + 1, T, sp, h);
+        const int* hr = pen_rows(p0 + 1, T, sp, h, row0);
         strata::dsv41k::sample_tokens(hd.logits + (size_t) row0 * V, T, V, hr, h, sp, d_ints + 16, hd.st);
         CK(gpu::copy_async(h_idx, d_ints + 16, (size_t) T * 4, cudaMemcpyDeviceToHost, hd.st));
         CK(gpu::synchronize_stream(hd.st));
@@ -82,7 +82,7 @@ bool Model::Impl::pick_verified_rows(int row0, int64_t p0, const std::vector<int
         for (int i = 0; i < n; ++i) h_idx[i] = drafts[(size_t) i];
         CK(gpu::copy_async(d_ints + 32, h_idx, (size_t) n * 4, cudaMemcpyHostToDevice, hd.st));
         int h = 0;
-        const int* hr = pen_rows(p0 + 1, n, sp, h);
+        const int* hr = pen_rows(p0 + 1, n, sp, h, row0);
         strata::dsv41k::sample_verify(hd.logits + (size_t) row0 * V, n, V, sp, d_specq,
                                      d_ints + 32, d_ints + 16, hd.st, hr, h);
         CK(gpu::copy_async(h_idx, d_ints + 16, (size_t) n * 4, cudaMemcpyDeviceToHost, hd.st));
@@ -471,6 +471,7 @@ int Model::Impl::poll_group(int stage, std::string& err) {
 
 bool Model::Impl::finish_group(int group, const std::function<void(int)>& select, std::string& err) {
     PipelineGroup& pg = pipeline_groups[(size_t) group];
+    std::copy_n(pg.positions, pg.count, row_positions);
     Dev& d = devs[(size_t) head_dev];
     cudaSetDevice(d.id);
     CK(gpu::copy_async(d.logits, pg.logits, (size_t) pg.count * g.vocab * 4,
@@ -496,6 +497,7 @@ bool Model::Impl::prepare_conversation_rows(const std::vector<int>& tokens, cons
                                            int64_t* positions, WinPlan* plans, std::string& err,
                                            const int* window_counts) {
     const int T = (int) tokens.size();
+    row_draws.clear();
     if (!window_counts) {
         std::fill(std::begin(row_counts), std::end(row_counts), 1);
         window_counts = row_counts;

@@ -17,6 +17,7 @@
 // the debug dumps. The other ds4_*.cu files hold the rest of Impl, by job.
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
+#include "strata/common/spec/step.hpp"
 #include "ds4_model_impl.hpp"
 
 #include <limits>
@@ -253,23 +254,43 @@ bool Model::Impl::router_nonfinite() {
 }
 
 // ---- sampling
-int Model::Impl::tok_back(Dev& d) {
-    int t = -1;
-    // (STRATA_DS4_TEST_SAMPLE_FAIL=N: the Nth sample of the run fails as a CUDA error would - the test of #619's handling)
+namespace {
+/// Gets the sampler settings of a request's pick (greedy when temperature <= 0), without penalties (pen_rows').
+strata::dsv41k::SamplerParams get_sampler_params(float temperature, float top_p, int top_k, float min_p,
+                                                 uint64_t seed, uint64_t counter) {
+    strata::dsv41k::SamplerParams sp;
+    sp.temperature = temperature;
+    sp.greedy = temperature <= 0.0f;
+    sp.top_p = top_p;
+    sp.top_k = top_k;
+    sp.min_p = min_p;
+    sp.seed = seed;
+    sp.counter = counter;
+    return sp;
+}
+}  // namespace
+
+bool Model::Impl::read_tokens(Dev& d, int slot, int n, int* out) {
+    // (STRATA_DS4_TEST_SAMPLE_FAIL=N: the read holding the Nth sample of the run fails as a CUDA error would - the test
+    // of #619's handling)
     static const long fail_at = (long) strata::settings().i64_or("ds4-test-sample-fail", 0);
     static long calls = 0;
-    if (fail_at > 0 && ++calls == fail_at) {
+    calls += n;
+    if (fail_at > 0 && calls >= fail_at && calls - n < fail_at) {
         std::fprintf(stderr, "ds4 sample: injected failure (STRATA_DS4_TEST_SAMPLE_FAIL=%ld)\n", fail_at);
-        return -1;
+        gpu::synchronize_stream(d.st);
+        return false;
     }
-    cudaError_t e = gpu::copy_async(&t, d.tok, 4, cudaMemcpyDeviceToHost, d.st);
-    if (e == cudaSuccess) e = gpu::synchronize_stream(d.st);
-    if (e == cudaSuccess) return t;
+    cudaError_t e = gpu::copy_async(out, d.tok + slot, (size_t) n * sizeof(int), cudaMemcpyDeviceToHost, d.st);
+    // Pinned penalty histories must remain untouched until queued transfers finish, even if the readback fails.
+    const cudaError_t waited = gpu::synchronize_stream(d.st);
+    if (e == cudaSuccess) e = waited;
+    if (e == cudaSuccess) return true;
     std::fprintf(stderr, "ds4 sample: %s\n", cudaGetErrorString(e));
-    return -1;
+    return false;
 }
 
-const int* Model::Impl::pen_rows(int64_t end0, int T, strata::dsv41k::SamplerParams& sp, int& h) {
+const int* Model::Impl::pen_rows(int64_t end0, int T, strata::dsv41k::SamplerParams& sp, int& h, int slot) {
     h = 0;
     if (pen_n <= 0 || T < 1 || T > kWin) return nullptr;
     Dev& d = devs[(size_t) head_dev];
@@ -283,56 +304,81 @@ const int* Model::Impl::pen_rows(int64_t end0, int T, strata::dsv41k::SamplerPar
     }
     cudaSetDevice(d.id);
     h = std::min(pen_n, kPenCap);
+    int32_t* const host = h_pen + (size_t) slot * kPenCap;
     for (int t = 0; t < T; ++t) {
-        int32_t* row = h_pen + (size_t) t * (size_t) h;
+        int32_t* row = host + (size_t) t * (size_t) h;
         const int64_t end = std::min<int64_t>(end0 + t, (int64_t) toks.size());
         const int take = (int) std::min<int64_t>(h, std::max<int64_t>(0, end));
         std::fill(row, row + (h - take), -1);
         std::copy(toks.begin() + (end - take), toks.begin() + end, row + (h - take));
     }
-    gpu::copy_async(d_pen, h_pen, (size_t) T * (size_t) h * sizeof(int32_t), cudaMemcpyHostToDevice, d.st);
+    int32_t* const device = d_pen + (size_t) slot * kPenCap;
+    gpu::copy_async(device, host, (size_t) T * (size_t) h * sizeof(int32_t), cudaMemcpyHostToDevice, d.st);
     sp.penalty_last_n = h;
     sp.penalty_repeat = pen_repeat;
     sp.penalty_freq = pen_freq;
     sp.penalty_present = pen_present;
-    return d_pen;
+    return device;
 }
 
 int Model::Impl::sample_row(int row, float temperature, float top_p, int top_k, float min_p, uint64_t seed,
                             uint64_t counter, const float* bias, int64_t hist_end) {
     Dev& d = devs[(size_t) head_dev];
     cudaSetDevice(d.id);
-    strata::dsv41k::SamplerParams sp;
-    sp.temperature = temperature;
-    sp.greedy = temperature <= 0.0f;
-    sp.top_p = top_p;
-    sp.top_k = top_k;
-    sp.min_p = min_p;
-    sp.seed = seed;
-    sp.counter = counter;
+    strata::dsv41k::SamplerParams sp = get_sampler_params(temperature, top_p, top_k, min_p, seed, counter);
     sp.logit_bias = bias;
     int h = 0;
-    const int* hr = pen_rows(hist_end, 1, sp, h);
-    strata::dsv41k::sample_tokens(d.logits + (size_t) row * g.vocab, 1, g.vocab, hr, h, sp, d.tok, d.st);
-    return tok_back(d);
+    const int* hr = pen_rows(hist_end, 1, sp, h, row);
+    strata::dsv41k::sample_tokens(d.logits + (size_t) row * g.vocab, 1, g.vocab, hr, h, sp, d.tok + row, d.st);
+    int t = -1;
+    return read_tokens(d, row, 1, &t) ? t : -1;
+}
+
+void Model::Impl::queue_row_draw(int row, float temperature, float top_p, int top_k, float min_p, uint64_t seed,
+                                 uint64_t counter) {
+    RowDraw r{row, get_sampler_params(temperature, top_p, top_k, min_p, seed, counter), nullptr, 0};
+    r.hist = pen_rows(row_positions[row] + 1, 1, r.sp, r.h, row);
+    row_draws.push_back(r);
+}
+
+std::vector<int32_t> Model::Impl::take_row_draws() {
+    std::vector<int32_t> picks;
+    if (row_draws.empty()) return picks;
+    Dev& d = devs[(size_t) head_dev];
+    cudaSetDevice(d.id);
+    // Greedy picks without penalties can share settings because they read no seed or counter. Other picks need
+    // separate calls because sample_tokens accepts only one SamplerParams per launch.
+    const auto is_plain_greedy = [](const RowDraw& r) {
+        return (r.sp.greedy || r.sp.temperature <= 0.0f) && r.h == 0 && r.sp.logit_bias == nullptr;
+    };
+    strata::spec::for_each_window(row_draws.size(), [&](size_t i) {
+        const RowDraw& r = row_draws[i];
+        return is_plain_greedy(r) ? std::pair(true, (int64_t) r.row - (int64_t) i) : std::pair(false, (int64_t) i);
+    }, [&](size_t first, size_t end) {
+        const RowDraw& r = row_draws[first];
+        strata::dsv41k::sample_tokens(d.logits + (size_t) r.row * g.vocab, (int) (end - first), g.vocab, r.hist, r.h,
+                                      r.sp, d.tok + first, d.st);
+    });
+    int got[kWin];
+    picks.assign(kWin, -1);
+    if (read_tokens(d, 0, (int) row_draws.size(), got)) {
+        for (size_t i = 0; i < row_draws.size(); ++i)
+            picks[(size_t) row_draws[i].row] = got[i];
+    }
+    row_draws.clear();
+    return picks;
 }
 
 int Model::Impl::sample(float temperature, float top_p, int top_k, float min_p, uint64_t seed, uint64_t counter) {
     Dev& d = devs[(size_t) head_dev];
     cudaSetDevice(d.id);
-    strata::dsv41k::SamplerParams sp;
-    sp.temperature = temperature;
-    sp.greedy = temperature <= 0.0f;
-    sp.top_p = top_p;
-    sp.top_k = top_k;
-    sp.min_p = min_p;
-    sp.seed = seed;
-    sp.counter = counter;
+    strata::dsv41k::SamplerParams sp = get_sampler_params(temperature, top_p, top_k, min_p, seed, counter);
     int h = 0;
     const int* hr = pen_rows((int64_t) toks.size(), 1, sp, h);   // (the last fed token's row: every token consumed)
     strata::dsv41k::sample_tokens(d.logits + (size_t) std::max(0, n_logits - 1) * g.vocab, 1, g.vocab, hr, h,
                                    sp, d.tok, d.st);
-    return tok_back(d);
+    int t = -1;
+    return read_tokens(d, 0, 1, &t) ? t : -1;
 }
 
 // ---- the profile's file, the model's description
@@ -493,9 +539,10 @@ void Model::set_expert_skips(const strata::core::ExpertSkips& s) {
 void Model::set_expert_room(strata::core::ExpertRoom* room) { p_->room.store(room, std::memory_order_release); }
 int Model::get_route_prior_pct() const { return p_->route_prior_pct.load(std::memory_order_relaxed); }
 void Model::set_route_prior_pct(int pct) { p_->route_prior_pct.store(std::max(pct, 0), std::memory_order_relaxed); }
-int Model::sample_row(int row, float t, float tp, int tk, float mp, uint64_t seed, uint64_t counter) {
-    return p_->sample_row(row, t, tp, tk, mp, seed, counter, nullptr, p_->row_positions[row] + 1);
+void Model::queue_row_draw(int row, float t, float tp, int tk, float mp, uint64_t seed, uint64_t counter) {
+    p_->queue_row_draw(row, t, tp, tk, mp, seed, counter);
 }
+std::vector<int32_t> Model::take_row_draws() { return p_->take_row_draws(); }
 bool Model::step(int token, bool logits, std::string& err) { return p_->step(token, logits, err); }
 int Model::feed_unit() const { return p_->chunk > 0 ? std::max(p_->chunk, (int) p_->o.max_context) : kWin; }
 void Model::set_progress(std::function<void(int64_t)> f) { p_->progress = std::move(f); }
