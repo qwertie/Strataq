@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/kernels/cuda/exl3.cu - the EXL3 device kernels (the format: include/strata/kernels/exl3.hpp).
@@ -1284,7 +1285,7 @@ bool use_legacy() {
     if (c == 0) {
         int major = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        const char* v = std::getenv("STRATA_GLM_EXL3_DECODE");
+        const char* v = strata::settings().text("STRATA_GLM_EXL3_DECODE");
         c = v != nullptr && std::strcmp(v, "legacy") == 0 ? 1 : v != nullptr && std::strcmp(v, "new") == 0 ? 2
             : major < 8                                    ? 1
                                                            : 2;

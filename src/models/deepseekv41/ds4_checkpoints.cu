@@ -3,6 +3,7 @@
 // ds4_checkpoints.cu - the conversation's state at a position: the checkpoints, the restore points a request asks for,
 // the way back to one of them (restore) and another conversation's state taking this one's place
 // (swap_conversation).
+#include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -54,9 +55,9 @@ void Model::Impl::snap_into(Check& c) {
 
 int Model::Impl::marks_cap() {
     static const int n = [] {
-        const char* v = std::getenv("STRATA_DS4_RESTORE_POINTS");
-        if (v == nullptr) v = std::getenv("DS4_RESTORE_POINTS");
-        return v != nullptr ? std::clamp(std::atoi(v), 0, kMarksMax) : 4;
+        const int points = strata::settings().int_or("STRATA_DS4_RESTORE_POINTS",
+                                                     strata::settings().int_or("DS4_RESTORE_POINTS", 4));
+        return std::clamp(points, 0, kMarksMax);
     }();
     return n;
 }

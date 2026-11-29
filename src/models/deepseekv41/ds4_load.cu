@@ -3,6 +3,7 @@
 // ds4_load.cu - loading the model: the pack's files, the dense weights on each GPU, where each layer's experts lie in
 // the files and how their blobs are laid out, the experts' places for the paged engine (place_paged,
 // set_expert_addresses), a layer's move to another card (Model::set_stage_layers) and the CPU lane's worker pools.
+#include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -676,7 +677,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             const int ty = gg_type_of(kv.second.dtype);
             if (ty >= 0) blk = std::max(blk, gg::type_block(ty));
         }
-        while (tp > 1 && (g.ff % tp != 0 || (g.ff / tp) % blk != 0 || (g.ff / tp) % (std::getenv("DS4_TP_ALIGN") ? std::atoi(std::getenv("DS4_TP_ALIGN")) : 128) != 0 || g.heads % tp != 0 ||
+        while (tp > 1 && (g.ff % tp != 0 || (g.ff / tp) % blk != 0 || (g.ff / tp) % strata::settings().int_or("DS4_TP_ALIGN", 128) != 0 ||
+                          g.heads % tp != 0 ||
                           g.o_groups % tp != 0))
             --tp;
         if (tp != o.tp)
@@ -695,7 +697,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     // until a prompt costs the decode nothing: its buffers hold VRAM the windowed path gives to experts
     prompt_par = par || o.tp > 1 ||
                  ((o.prefill_chunk > 0 || (o.prefill_chunk < 0 && kChunkedPromptDefault)) &&
-                  std::getenv("DS4_WINDOWS") == nullptr);
+                  !strata::settings().is_on("DS4_WINDOWS", false));
     const bool tp_all = tp > 1 && tp == (int) devs.size();
     for (size_t i = 0; i < devs.size();) {
         Group G;
@@ -739,11 +741,13 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     if (prompt_par && o.prefill_chunk < 0 && rule_chunk == 4096 && gguf_copy)
         std::fprintf(stderr, "ds4: prompts in chunks of 4096 tokens (the experts are copied into RAM, %.0f GiB of graphics memory; --prefill-chunk N changes it)\n",
                      (double) vmin_bytes / (double) (1ull << 30));
-    const char* dc = std::getenv("DS4_CHUNK");   // (tests: down to 16, a short prompt in several chunks)
-    if (dc != nullptr) chunk = prompt_par ? std::atoi(dc) : 0;
-    if (const char* v = std::getenv("DS4_CHUNK_MIN")) chunk_min = std::max(1, std::atoi(v));
+    // (DS4_CHUNK, tests: down to 16, a short prompt in several chunks)
+    const bool dc = strata::settings().text("DS4_CHUNK") != nullptr;
+    if (dc) chunk = prompt_par ? strata::settings().int_or("DS4_CHUNK", 0) : 0;
+    if (strata::settings().text("DS4_CHUNK_MIN") != nullptr)
+        chunk_min = std::max(1, strata::settings().int_or("DS4_CHUNK_MIN", chunk_min));
     if (chunk > 0) {
-        chunk = std::min(kMaxChunk, std::max(dc != nullptr ? 16 : 256, chunk / 16 * 16));
+        chunk = std::min(kMaxChunk, std::max(dc ? 16 : 256, chunk / 16 * 16));
         eg_cap = (size_t) chunk;
         tap_cap = std::max(kWin, 128);
     } else   // (only as asked for: --prefill-chunk 0, or --tp 1 with --threads off)
@@ -778,7 +782,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         }
     }
     if (!o.dspark) g.n_mtp = 0;
-    if (o.dspark_block > 0 && std::getenv("DS4_DSPARK_MAX") == nullptr) max_drafts = o.dspark_block;   // (--dspark-block N: at most N drafts a round)
+    // (--dspark-block N: at most N drafts a round)
+    if (o.dspark_block > 0 && strata::settings().text("DS4_DSPARK_MAX") == nullptr) max_drafts = o.dspark_block;
     L.resize((size_t) (g.nl + g.n_mtp));
     int last_src = -1;
     int experts_used = 1 << 20;
@@ -1131,10 +1136,10 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
 #endif
         const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         int nth = (int) std::min(16u, std::max(4u, hw / 2));
-        if (const char* e = std::getenv("DS4_ENGRAM_THREADS")) nth = std::max(1, std::atoi(e));
+        nth = std::max(1, strata::settings().int_or("DS4_ENGRAM_THREADS", nth));
         const uint64_t avail = ram_avail();
         uint64_t mb = avail == ~uint64_t{0} ? 64 : std::min<uint64_t>(256, std::max<uint64_t>(16, (avail >> 20) / 64));
-        if (const char* e = std::getenv("DS4_ENGRAM_CACHE_MB")) mb = std::strtoull(e, nullptr, 10);
+        mb = (uint64_t) strata::settings().i64_or("DS4_ENGRAM_CACHE_MB", (long long) mb);
         eg_cache.init((size_t) ((mb << 20) / row), row);
         std::vector<std::string> paths;
         for (const std::string& fn : pk.files) paths.push_back(pk.model_dir + "/" + fn);
@@ -1144,7 +1149,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         // ones (off by default: -8% on a 4K prompt here; DS4_EG_DIRECT=1 turns it on)
         std::vector<char> eg_direct(pk.files.size(), 0);
 #if defined(_WIN32)
-        if (pk.gguf && std::getenv("DS4_EG_DIRECT") != nullptr && std::atoi(std::getenv("DS4_EG_DIRECT")) != 0) {
+        if (pk.gguf && strata::settings().is_on("DS4_EG_DIRECT", false)) {
             std::vector<char> eg_file(pk.files.size(), 0), other(pk.files.size(), 0);
             for (const auto& kt : pk.t)
                 if (kt.second.file >= 0 && (size_t) kt.second.file < pk.files.size())
@@ -1284,8 +1289,7 @@ bool Model::Impl::finish_load(std::string& err) {
     // put them)
     static const bool smt_cores = [] {   // DS4_CPU_SMT=1 (Windows): the second hardware thread of every core as well
 #if defined(_WIN32)
-        const char* v = std::getenv("DS4_CPU_SMT");
-        return v != nullptr && std::atoi(v) != 0;
+        return strata::settings().is_on("DS4_CPU_SMT", false);
 #else
         return false;
 #endif
@@ -1324,9 +1328,8 @@ bool Model::Impl::finish_load(std::string& err) {
                         for (int r = 0; r < 3; ++r) flow_part[r] = std::max(flow_part[r], mx_part_bytes(l, r));
                     }
                 }
-            const char* nr = std::getenv("DS4_READERS");
-            const int n_readers = std::max(1, nr != nullptr ? std::atoi(nr) : 8);
-            const bool flow_on = std::getenv("DS4_FLOW") == nullptr || std::atoi(std::getenv("DS4_FLOW")) != 0;
+            const int n_readers = std::max(1, strata::settings().int_or("DS4_READERS", 8));
+            const bool flow_on = strata::settings().is_on("DS4_FLOW", true);
             for (size_t di = 0; di < chunks.size(); ++di) {
                 auto& cp = chunks[di];
                 if (cp == nullptr || cp->ring_n == 0) continue;
@@ -1369,7 +1372,7 @@ bool Model::Impl::finish_load(std::string& err) {
             // window, a page fault at a time) - DS4_CHUNK_MIN still overrides
             bool all_flow = true;
             for (const auto& cp : chunks) all_flow = all_flow && (cp == nullptr || cp->ring_n == 0 || cp->flow);
-            if (all_flow && std::getenv("DS4_CHUNK_MIN") == nullptr) chunk_min = kFlowChunkMin;
+            if (all_flow && strata::settings().text("DS4_CHUNK_MIN") == nullptr) chunk_min = kFlowChunkMin;
         }
         for (Layer& l : L) {
             if (l.mtp) continue;
@@ -1443,7 +1446,7 @@ void Model::Impl::warm_flow() {
 }
 
 void Model::Impl::start_warm() {
-    if (chunk <= 0 ||(std::getenv("DS4_WARM") && std::atoi(std::getenv("DS4_WARM")) == 0)) return;
+    if (chunk <= 0 || !strata::settings().is_on("DS4_WARM", true)) return;
     warm_bg = std::thread([this] {
         std::lock_guard<std::mutex> lk(warm_mu);
         if (flow_used.load() || quit.load()) return;
@@ -1752,10 +1755,7 @@ std::vector<std::unique_ptr<Pool>> Model::Impl::pools_for(const LaneCfg& c) cons
         // when the lane would take every logical CPU and --cpu-threads is not given.
         // STRATA_DS4_LANE_FREE: the cores left free (2 by default, 0: as before)
         {
-            static const int lane_free = [] {
-                const char* e = std::getenv("STRATA_DS4_LANE_FREE");
-                return e != nullptr ? std::max(0, std::atoi(e)) : 2;
-            }();
+            static const int lane_free = std::max(0, strata::settings().int_or("STRATA_DS4_LANE_FREE", 2));
             size_t lane_cpus = 0;
             for (const auto& cv : c.cpus) lane_cpus += cv.size();
             const bool lane_takes_all = lane_cpus >= (size_t) std::max(1u, std::thread::hardware_concurrency());
@@ -1772,7 +1772,7 @@ std::vector<std::unique_ptr<Pool>> Model::Impl::pools_for(const LaneCfg& c) cons
 void Model::Impl::make_pools() {
     const std::vector<LaneCfg> cfgs = lane_cfgs();
     size_t pick = 0;
-    if (const char* v = std::getenv("STRATA_DS4_CPU_LANE"))
+    if (const char* v = strata::settings().text("STRATA_DS4_CPU_LANE"))
         for (size_t i = 0; i < cfgs.size(); ++i)
             if (cfgs[i].name == v) pick = i;
     pools = pools_for(cfgs[pick]);

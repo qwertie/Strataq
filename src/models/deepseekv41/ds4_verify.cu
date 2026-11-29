@@ -4,6 +4,7 @@
 // head's logits, the DSpark drafter's taps, the check of a window of drafts (verify_rows, rollback) and the paged
 // engine's calls for a step (step_conversations, prepare_group, launch_group, poll_group, finish_group, the joint
 // rows).
+#include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -206,10 +207,9 @@ bool Model::Impl::compute_logits(Dev& d, const float* xn, int rows, std::string&
     // for a whole one, each pass reading the whole share; a GGUF's: 8, so that every window the engine can build (rows
     // <= kWin = 8) walks the head once instead of twice - measured on the drafter's fixed T=5: 4.55 -> 2.83 ms, its
     // round 14.49 -> 13.46; the verify window's head 3.48 -> 2.68 ms, the same logits.  DS4_HEAD_PER overrides.)
-    const int per = d.head.fmt != 0 ? (std::getenv("DS4_HEAD_PER") ? std::atoi(std::getenv("DS4_HEAD_PER")) :
-                                                                               strata::ds4::head_per_default(defaults_026())
-                                                                               )
-                                    : std::max(1, x3::mv_cols(d.head));
+    const int per = d.head.fmt != 0
+                        ? strata::settings().int_or("DS4_HEAD_PER", strata::ds4::head_per_default(defaults_026()))
+                        : std::max(1, x3::mv_cols(d.head));
     for (int c = 0; c < rows; c += per)
         if (!mv(d, {job(d.head, xn + (size_t) c * D, d.logits + (size_t) c * V, std::min(per, rows - c), D, V)},
                 err))
@@ -1403,7 +1403,8 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
         const double tc = now_ms();
         static const bool skip_cpu = ds4_dbg("DS4_SKIP_CPU");   // (timing only: the CPU lane's experts left out)
         if (!skip_cpu) cpu_experts(l, h_x, ents);
-        else if (ds4_dbg("DS4_FAKE_CPU_US")) std::this_thread::sleep_for(std::chrono::microseconds(std::atoi(std::getenv("DS4_FAKE_CPU_US"))));   // (timing only)
+        else if (ds4_dbg("DS4_FAKE_CPU_US"))   // (timing only)
+            std::this_thread::sleep_for(std::chrono::microseconds(strata::settings().int_or("DS4_FAKE_CPU_US", 0)));
         std::fill(h_part, h_part + (size_t) T * D, 0.0f);
         for (int sl = 0; sl < nslots; ++sl) {
             float* o = h_part + (size_t) cpu_rows[(size_t) sl].first * D;

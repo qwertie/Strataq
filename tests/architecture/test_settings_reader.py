@@ -25,28 +25,6 @@ EXEMPT_NAME = re.compile(r"_(test|parity|bench|screen)\.(cpp|cu)$")
 EXEMPT_FOLDERS = ("src/split/",)
 # Files still to convert in step D-3 (docs/REFACTOR_PLAN.md#d-3-one-settings-reader). Remove each once it is.
 NOT_YET_CONVERTED = {
-    # DeepSeek V4.1
-    "src/models/deepseekv41/ds4_checkpoints.cu",
-    "src/models/deepseekv41/ds4_cpu_lane.cu",
-    "src/models/deepseekv41/ds4_engram_io.hpp",
-    "src/models/deepseekv41/ds4_experts_rule.hpp",
-    "src/models/deepseekv41/ds4_gg_cpu.cpp",
-    "src/models/deepseekv41/ds4_gguf.cu",
-    "src/models/deepseekv41/ds4_gguf_cpu.cpp",
-    "src/models/deepseekv41/ds4_iq.cu",
-    "src/models/deepseekv41/ds4_iq_hip.inc",
-    "src/models/deepseekv41/ds4_iq_hip_r.inc",
-    "src/models/deepseekv41/ds4_kernels.cu",
-    "src/models/deepseekv41/ds4_launch.h",
-    "src/models/deepseekv41/ds4_load.cu",
-    "src/models/deepseekv41/ds4_model.cu",
-    "src/models/deepseekv41/ds4_model_impl.hpp",
-    "src/models/deepseekv41/ds4_pool.hpp",
-    "src/models/deepseekv41/ds4_prefill.cu",
-    "src/models/deepseekv41/ds4_tq.cu",
-    "src/models/deepseekv41/ds4_verify.cu",
-    "src/models/deepseekv41/vendor/exl3.cu",
-    "src/models/deepseekv41/vendor/exl3_cpu.cpp",
     # Qwen3.6
     "src/models/qwen36/q36_engine.cu",
 }

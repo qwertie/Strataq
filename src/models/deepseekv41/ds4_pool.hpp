@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "strata/base/platform/os.hpp"
+#include "strata/base/settings.hpp"
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
@@ -156,7 +157,7 @@ public:
         for (int i = 0; i < n; ++i) th_.emplace_back([this] { loop(); });
     }
     ~IoQueue() {
-        if (st_n_.load() > 0 && std::getenv("DS4_IO_STATS") != nullptr)
+        if (st_n_.load() > 0 && strata::settings().is_on("DS4_IO_STATS", false))
             std::fprintf(stderr, "io stats: %llu jobs, mean queue wait %.2f ms, read %.2f ms, copy %.2f ms, %.2f MB a job\n",
                          (unsigned long long) st_n_.load(), st_q_.load() / 1000.0 / (double) st_n_.load(),
                          st_r_.load() / 1000.0 / (double) st_n_.load(), st_m_.load() / 1000.0 / (double) st_n_.load(),
@@ -192,7 +193,8 @@ public:
 private:
     void loop() {
 #if defined(_WIN32)
-        if (std::getenv("DS4_IO_PRIO") != nullptr) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);   // (a read in flight is the lane's critical path)
+        // (a read in flight is the lane's critical path)
+        if (strata::settings().is_on("DS4_IO_PRIO", false)) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 #endif
         for (;;) {
             Job j;
@@ -246,7 +248,7 @@ private:
             const auto t_rd = std::chrono::steady_clock::now();
             if (ok && j.keep != nullptr && j.mem == nullptr) std::memmove(j.keep, j.exact ? j.dst : j.dst + lead, (size_t) j.len);   // (keep may overlap dst: the store reads in place and moves up)
             {
-                static const bool stats = std::getenv("DS4_IO_STATS") != nullptr;
+                static const bool stats = strata::settings().is_on("DS4_IO_STATS", false);
                 if (stats && j.mem == nullptr && j.cancel == nullptr) {   // (demand reads only)
                     const auto t_end = std::chrono::steady_clock::now();
                     using us = std::chrono::microseconds;

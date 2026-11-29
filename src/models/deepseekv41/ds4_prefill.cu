@@ -4,6 +4,7 @@
 // buffers (lay_chunk, alloc_chunks), the GEMMs of the experts many rows picked (run_set), the flow that streams a
 // chunk's experts from RAM or the files, a long prompt's skip (yoco) and Model::feed and feed_mark. A prompt too short
 // for a chunk goes through the decode's windows (feed_windows).
+#include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -292,10 +293,9 @@ bool Model::Impl::alloc_chunks(std::string& err) {
             cudaDeviceProp ip{};
             unified = cudaGetDeviceProperties(&ip, d.id) == cudaSuccess && ip.integrated != 0;
         }
-        static const size_t a_mb_env = [] {
-            const char* v = std::getenv("STRATA_DS4_A_MB");
-            return (size_t) (v != nullptr ? std::max(1, std::atoi(v)) : 0);
-        }();
+        static const size_t a_mb_env = (size_t) (strata::settings().text("STRATA_DS4_A_MB") != nullptr
+                                                     ? std::max(1, strata::settings().int_or("STRATA_DS4_A_MB", 1))
+                                                     : 0);
         const size_t a_mb = strata::ds4::attn_slab_base_mb(unified, a_mb_env, defaults_026());
         c.A = std::max(64, (int) ((a_mb << 20) / (size_t) c.HQ) / 64 * 64);
         // DS4_ATTN_SLAB=N: the attention slab's rows.  The dense projections (q_b, wo_a/b) are dequantized and GEMM'd
@@ -304,8 +304,7 @@ bool Model::Impl::alloc_chunks(std::string& err) {
         // buffers (A * HQ x 4 bytes each).  0.2.7: unset = automatic (attn_slab_rows: up to 2048 rows where the buffers
         // take VRAM no expert would have used), 0 = the 0.2.6 rule above, N = that many rows.
         {
-            int env = -1;
-            if (const char* v = std::getenv("DS4_ATTN_SLAB")) env = std::max(0, std::atoi(v));
+            int env = strata::settings().int_or("DS4_ATTN_SLAB", -1);
             if ((slab_force_base_ || unified || a_mb_env != 0) && env < 0) env = 0;   // (no automatic growth on a unified-memory GPU, or when STRATA_DS4_A_MB chose the base)
             // per row: c.q + c.o (float), c.o16 (half), c.oa (float), c.oa16 (half)
             const double bpr = (double) c.HQ * 10.0 + (double) c.OG * (double) g.o_lora * 6.0;
@@ -339,7 +338,7 @@ bool Model::Impl::alloc_chunks(std::string& err) {
         c.has_eg = has_eg, c.has_first = has_first;
         if (!halloc(c.bounds_pin, 2048, err, kPromptLabel)) return false;
         if (stride > 0) {   // DS4_RING_MB (400) of slots in kParts batches
-            const char* rm = std::getenv("DS4_RING_MB");
+            const char* rm = strata::settings().text("DS4_RING_MB");
             c.ring_stride = stride;
             if (rm != nullptr && std::strcmp(rm, "link") == 0) {   // opt-in (Project Maya #609): batches of ~10 ms of this device's link
                 const double link = link_h2d(d);
@@ -351,7 +350,8 @@ bool Model::Impl::alloc_chunks(std::string& err) {
                 std::fprintf(stderr, "ds4: CUDA%d prompt ring (DS4_RING_MB=link): %d slots of %.1f MB, %d a batch (%.0f MB) for its %.1f GB/s link\n",
                              d.id, c.ring_n, stride / 1048576.0, c.ring_n / Chunk::kParts, (double) c.ring_n * stride / 1048576.0, link / 1e9);
             } else {
-                const size_t mb = rm ? (size_t) std::atoi(rm) : ring_mb_auto();
+                const size_t mb =
+                    rm ? (size_t) std::max(0, strata::settings().int_or("DS4_RING_MB", 0)) : ring_mb_auto();
                 c.ring_n = std::max(Chunk::kParts, (int) ((mb << 20) / stride) / Chunk::kParts * Chunk::kParts);
             }
         }
@@ -382,7 +382,8 @@ bool Model::Impl::gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, 
                        float beta, std::string& err) {
     if (rows <= 0) return true;
 #if defined(STRATA_USE_HIP)   // (wmma_gemm.cu is part of the AMD builds only: a CUDA build has no such kernel and keeps cuBLAS)
-    static const bool pf = strata::ds4::dense_pfgemm_default(env_tri("STRATA_DENSE_PFGEMM"), defaults_026());
+    static const bool pf = strata::ds4::dense_pfgemm_default(strata::settings().tri("STRATA_DENSE_PFGEMM"),
+                                                                  defaults_026());
 #endif
     const int cols = std::max(128, (int) std::min<size_t>((size_t) m.n, c.w16_elems / (size_t) m.k) / 128 * 128);
     for (int c0 = 0; c0 < m.n; c0 += cols) {
@@ -409,7 +410,7 @@ bool Model::Impl::gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, 
 // ---- the busy experts (run_set)
 int Model::Impl::fat_rows() {
     static const int n = [] {
-        const int v = std::getenv("DS4_FAT_ROWS") ? std::max(0, std::atoi(std::getenv("DS4_FAT_ROWS"))) : 0;
+        const int v = std::max(0, strata::settings().int_or("DS4_FAT_ROWS", 0));
         return v > 0 ? std::max(v, 17) : 0;   // (the light kernels take the experts of 16 rows or fewer)
     }();
     return n;
@@ -422,7 +423,7 @@ bool Model::Impl::fat_ready(Dev& d, Chunk& c, int D, int FF) {
 #else
     if (fat_rows() <= 0 || c.fat_off) return false;
     if (c.fat_w != nullptr) return true;
-    static const int R = std::getenv("DS4_FAT_PIECE") ? std::max(64, std::atoi(std::getenv("DS4_FAT_PIECE"))) : 1024;
+    static const int R = std::max(64, strata::settings().int_or("DS4_FAT_PIECE", 1024));
     if (cudaSetDevice(d.id) != cudaSuccess || cudaMalloc(&c.fat_w, (size_t) 2 * FF * D * 2) != cudaSuccess ||
         cudaMalloc(&c.fat_x, (size_t) R * D * 2) != cudaSuccess ||
         cudaMalloc(&c.fat_gu, (size_t) R * 2 * FF * 4) != cudaSuccess) {
@@ -532,17 +533,14 @@ bool Model::Impl::stream_expert(const Layer& l, int m, int e, uint8_t* dst, cuda
 
 int Model::Impl::skip_unpicked_rows() {
     static const int n = [] {
-        const char* v = std::getenv("DS4_SKIP_UNPICKED");
-        if (v != nullptr && std::atoi(v) != 0) return INT_MAX;
-        const char* r = std::getenv("DS4_SKIP_UNPICKED_ROWS");
-        return r != nullptr ? std::max(0, std::atoi(r)) : 0;
+        if (strata::settings().is_on("DS4_SKIP_UNPICKED", false)) return INT_MAX;
+        return std::max(0, strata::settings().int_or("DS4_SKIP_UNPICKED_ROWS", 0));
     }();
     return n;
 }
 
 void Model::Impl::read_ahead(const Streamer& S, int di, const std::atomic<bool>& stop) const {
-    static const double cap = (std::getenv("DS4_READAHEAD_MB") ? std::atof(std::getenv("DS4_READAHEAD_MB")) : 2048.0) *
-                              1048576.0;
+    static const double cap = strata::settings().double_or("DS4_READAHEAD_MB", 2048.0) * 1048576.0;
     std::deque<std::pair<size_t, double>> issued;   // (batch, bytes) not yet copied
     double ahead = 0;
     for (size_t q = 0; q < S.b.size() && !stop.load(std::memory_order_relaxed);) {
@@ -698,7 +696,7 @@ void Model::Impl::flow_push(Chunk& c, const Layer& l, int mi, int k, int e, int 
 }
 
 void Model::Impl::flow_spec(Chunk& c, int k, int il, int T) {
-    static const double spec_q = std::getenv("DS4_SPEC_Q") ? std::atof(std::getenv("DS4_SPEC_Q")) : 0.9;
+    static const double spec_q = strata::settings().double_or("DS4_SPEC_Q", 0.9);
     Layer& l = L[(size_t) il];
     const int mi = flow_mi(c, l);
     int* vs = member(l, mi).vs_pin;
@@ -717,7 +715,7 @@ void Model::Impl::flow_spec(Chunk& c, int k, int il, int T) {
     // read, and how well the profile guesses depends on the PC's history and the prompt: V100, 64 tokens - 376
     // of 921 likely ones unpicked, 7 GB of 84 read for nothing; Radeon 8065S, 128 and 512 tokens - 44 of 945 and
     // 21 of 1568, the early reads 9-12% faster there)
-    static const double waste = std::getenv("DS4_SPEC_WASTE") ? std::atof(std::getenv("DS4_SPEC_WASTE")) : 0.2;
+    static const double waste = strata::settings().double_or("DS4_SPEC_WASTE", 0.2);
     const bool early = c.it_spec < 2u * (uint64_t) c.ring_n || (double) c.it_spec_unused <= waste * (double) c.it_spec;
     for (int e : l.host_list) {
         if (!early) break;
@@ -1317,8 +1315,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     // the expert stream's copies keep going while the device runs this layer's attention, routing and shared expert:
     // the next items (this layer's likely experts, queued when the layer before routed) go out as they are ready and
     // ring slots free, not only once the bounds are back (Project Maya #360; DS4_FLOW_PUMP_WAIT=0: wait as before)
-    static const bool pump_wait = std::getenv("DS4_FLOW_PUMP_WAIT") == nullptr ||
-                                  std::atoi(std::getenv("DS4_FLOW_PUMP_WAIT")) != 0;
+    static const bool pump_wait = strata::settings().is_on("DS4_FLOW_PUMP_WAIT", true);
     if (c.flow && pump_wait)
         while (cudaStreamQuery(s) == cudaErrorNotReady) {
             if (!flow_pump(c, err)) return false;
@@ -1408,7 +1405,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
                     count_usage(l, e, per * (float) cnt);
             }
         }
-        static const bool ustat = std::getenv("DS4_UNPICKED_STAT") != nullptr;
+        static const bool ustat = strata::settings().is_on("DS4_UNPICKED_STAT", false);
         if (ustat && !l.mtp) g_unpicked_stat.add(T, n_picked, l.n_exp);
         st.experts += (int64_t) T * l.k_exp;
     }
@@ -1664,8 +1661,8 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
         // lane's reads in windows did: one V100, Maya-S from an NVMe, decode after 17 tokens 12.7 tokens/s read
         // past the cache, 14.0 after windows; a long one's past it, more than the cache holds - DS4_FLOW_BUFFERED,
         // 1024 tokens on one GPU, 0 on more: the longest run read through it)
-        static const int buf_max = std::getenv("DS4_FLOW_BUFFERED") ? std::atoi(std::getenv("DS4_FLOW_BUFFERED"))
-                                                                    : 0;   // (Strata: off until measured - Maya's 1024 on one GPU)
+        // (Strata: off until measured - Maya's 1024 on one GPU)
+        static const int buf_max = strata::settings().int_or("DS4_FLOW_BUFFERED", 0);
         int run_n = 0;
         for (int t : run.T) run_n += t;
         c.buffered = run_n <= buf_max;
@@ -1838,14 +1835,14 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
 
 int Model::Impl::pick_flow_min() {
     if (pick_min_ > 0) return pick_min_;
-    pick_min_ = prompt_flow_min(std::getenv("DS4_PICK_MIN"));
+    pick_min_ = prompt_flow_min(strata::settings().text("DS4_PICK_MIN"));
     std::fprintf(stderr, "ds4: prompt path: the chunked pass from %d tokens, windows of 16 below\n", pick_min_);
     return pick_min_;
 }
 
 bool Model::Impl::is_pick_adaptive() {
     static const bool adaptive = [] {
-        const char* e = std::getenv("DS4_PICK");
+        const char* e = strata::settings().text("DS4_PICK");
         return e != nullptr && std::strcmp(e, "adaptive") == 0;
     }();
     return adaptive;
@@ -1861,7 +1858,7 @@ bool Model::Impl::feed_windows(const int* tokens, int n, int logits_rows, std::s
 }
 
 bool Model::Impl::lm_begin(const Run& run) {
-    static const int asked = env_tri("DS4_LAYER_MAJOR");
+    static const int asked = strata::settings().tri("DS4_LAYER_MAJOR");
     if (devs.size() != 1 || run.T.size() < 2 || asked == 0) return false;
     Chunk& c = *chunks[0];
     if (!c.flow) return false;
@@ -1882,7 +1879,8 @@ bool Model::Impl::lm_begin(const Run& run) {
     const double moved = 2.0 * (double) rows * ((double) hb / (double) chunk) * (double) g.nl;
     if (need == 0 || (asked < 0 && (double) (run.T.size() - 1) * file_b <= moved)) return false;
     size_t lc_bytes = need;
-    if (const char* mb = std::getenv("DS4_LAYER_CACHE_MB")) lc_bytes = std::min(need, (size_t) std::atoll(mb) << 20);
+    if (const long long mb = strata::settings().i64_or("DS4_LAYER_CACHE_MB", -1); mb >= 0)
+        lc_bytes = std::min(need, (size_t) mb << 20);
     else {
         const uint64_t avail = ram_avail();
         if (avail != ~uint64_t{0})
@@ -1935,9 +1933,7 @@ void Model::Impl::lm_end() {
 
 int Model::Impl::yoco_mode() {
     static const int m = [] {
-        const char* v = std::getenv("DS4_YOCO");
-        if (v == nullptr) v = std::getenv("STRATA_DS4_PROMPT_SKIP");
-        return v != nullptr ? std::atoi(v) : 1;
+        return strata::settings().int_or("DS4_YOCO", strata::settings().int_or("STRATA_DS4_PROMPT_SKIP", 1));
     }();
     return m;
 }
@@ -1945,7 +1941,7 @@ int Model::Impl::yoco_mode() {
 int Model::Impl::yoco_keep(int yl) const {
     // (DS4_YOCO_KEEP=<rows>: fewer - DeepSeek's own serving replays the last 128 tokens through those layers
     //  (DeepInfer's "SWA bounded replay"), which shifts the answers a little; at least one window)
-    static const int keep_env = std::getenv("DS4_YOCO_KEEP") ? std::atoi(std::getenv("DS4_YOCO_KEEP")) : 0;
+    static const int keep_env = strata::settings().int_or("DS4_YOCO_KEEP", 0);
     return yl <= 0 ? 0
            : keep_env > 0 ? std::max(keep_env, g.win)
            : yoco_mode() == 2 ? g.win : (g.nl - yl) * (g.win - 1) + g.win;
@@ -1993,7 +1989,7 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
     const int skip = std::min(n - 1, n + after - keep);   // (at least the last row through every layer)
     const int a = yl > 0 && skip >= kYocoMin ? skip : 0;
     const int nc = (n + chunk - 1) / chunk, per = (n + nc - 1) / nc;
-    if (std::getenv("DS4_CHUNK_LOG") != nullptr)
+    if (strata::settings().is_on("DS4_CHUNK_LOG", false))
         std::fprintf(stderr, "forward_chunks n %d nc %d per %d yoco %d keep %d skip_rows %d (after %d)\n", n, nc,
                      per, yl, keep, a, after);
     Run run;
@@ -2178,7 +2174,7 @@ bool Model::Impl::forward_chunks(const int* tk, int n, int logits_rows, std::str
         for (double& v : cprof_ms) v = 0;
         prof_chunk = false;
     }
-    if (std::getenv("DS4_FLOW_STATS") != nullptr) {
+    if (strata::settings().is_on("DS4_FLOW_STATS", false)) {
         const double ms = now_ms() - tl;
         for (size_t di = 0; di < chunks.size(); ++di) {
             const Chunk& c = *chunks[di];

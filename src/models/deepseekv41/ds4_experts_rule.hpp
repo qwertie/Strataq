@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "strata/base/settings.hpp"
 #include "strata/core/defaults_026.hpp"
 
 namespace strata::ds4 {
@@ -23,7 +24,7 @@ namespace strata::ds4 {
 /// Tells whether DeepSeek's v0.2.6 defaults are asked for (read once). DS4_DEFAULTS is the name the app's switch saved and
 /// the 0.2.7 release notes gave up to 0.2.13, so settings saved then keep working.
 inline bool defaults_026() {
-    static const bool on = strata::defaults_026() || is_026_token(std::getenv("DS4_DEFAULTS"));
+    static const bool on = strata::defaults_026() || is_026_token(strata::settings().text("DS4_DEFAULTS"));
     return on;
 }
 
@@ -170,10 +171,7 @@ inline int staging_ring_mb(double share, double room_bytes, int n_dev, bool inte
 
 // DS4_TOPK=N (a test, not for users): over the flag and the rule; returns the count to use
 inline int experts_test_override(int chosen, int model_k) {
-    if (const char* v = std::getenv("DS4_TOPK")) {
-        const int n = std::atoi(v);
-        if (n >= 1 && n <= model_k) return n;
-    }
+    if (const int n = strata::settings().int_or("DS4_TOPK", 0); n >= 1 && n <= model_k) return n;
     return chosen;
 }
 

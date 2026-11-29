@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_kernels.cu - DeepSeek-V4.1's device kernels (see ds4_kernels.cuh).  No fast math here: the rotary
@@ -12,7 +13,6 @@
 #include "ds4_wmma.cuh"
 #include "ds4_experts_rule.hpp"
 #include "strata/base/gpu/traffic.hpp"
-#include "strata/base/platform/env.hpp"
 
 #include <cuda_fp16.h>
 
@@ -1916,10 +1916,8 @@ namespace {
 // ---- the split-KV attention's scratch: a device allocation a (device, stream), made on first use and kept
 constexpr int kSplitG = 4, kSplitR = 40, kSplitCap = 24, kSplitMaxT = 5;
 bool split_enabled() {
-    static const bool on = [] {
-        const char* e = std::getenv("DS4_ATTN_SPLIT");
-        return e != nullptr && std::atoi(e) != 0;   // opt-in: no gain measured on 4x R9700 (21.8 vs 21.9 tok/s)
-    }();
+    // opt-in: no gain measured on 4x R9700 (21.8 vs 21.9 tok/s)
+    static const bool on = strata::settings().is_on("DS4_ATTN_SPLIT", false);
     return on;
 }
 // DS4_FAST_ATTN: the chunked prompt's packed-KV attention on the matrix cores (sparse_attn_wmma_kernel).  The
@@ -1966,7 +1964,7 @@ bool device_is_gfx1151win() {
 #endif
 #endif
 bool fast_attn_enabled() {
-    static const int env = strata::platform::env_tri("DS4_FAST_ATTN");
+    static const int env = strata::settings().tri("DS4_FAST_ATTN");
 #if defined(STRATA_USE_HIP)
 #if defined(_WIN32)
     return strata::ds4::fast_attn_default(env, device_is_gfx12(), device_is_gfx1151win(), strata::ds4::defaults_026());
@@ -2338,7 +2336,7 @@ void xfer_put(const Xfer& x, unsigned* flag, unsigned seq, unsigned* cnt, cudaSt
 }
 void win_submit(cudaStream_t s) {
 #if defined(_WIN32)
-    static const bool on = strata::platform::env_tri("DS4_WIN_SUBMIT") != 0;
+    static const bool on = strata::settings().is_on("DS4_WIN_SUBMIT", true);
     if (on) {
         (void) cudaStreamQuery(s);
         (void) cudaGetLastError();

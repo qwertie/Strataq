@@ -10,6 +10,7 @@
 // block scale d is the lane's own.  Lane l = r + 16 kg owns row r and the 16 steps 16 kg .. 16 kg + 15 of every block, whose
 // 15-bit states are one 128-bit window of the stream (the tile code of tools/dsv41_lab/wmma_emu.hpp, checked there against a
 // double reference and on the card by tests/dsv41/tqw_hip_test.cpp).  Elsewhere the same lane mapping in plain FMAs.
+#include "strata/base/settings.hpp"
 #include "ds4_launch.h"   // strata_ds4_launch
 #include "ds4_iq.cuh"
 
@@ -469,10 +470,8 @@ __global__ void __launch_bounds__(kThreads) mv_kernel(const MvJob j) {
 
 // 32-bit stream loads (STRATA_DS4_TQ_WORDS=1) or the 16-bit ones (default)
 bool use_words() {
-    static const bool on = [] {
-        const char* e = std::getenv("STRATA_DS4_TQ_WORDS");
-        return e != nullptr && std::atoi(e) != 0;   // (no gain measured on the R9700: 13.8 vs 14.2 ms a token)
-    }();
+    // (no gain measured on the R9700: 13.8 vs 14.2 ms a token)
+    static const bool on = strata::settings().is_on("STRATA_DS4_TQ_WORDS", false);
     return on;
 }
 

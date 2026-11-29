@@ -12,6 +12,7 @@
 #if defined(STRATA_DSV41_TQ_CPU)
 #include "ggml-cpu.h"
 #include "ggml.h"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
@@ -43,7 +44,7 @@ bool gg_cpu_type(int type) {
     }
 }
 
-static bool dbg() { static const bool on = std::getenv("DS4_DBG_GG") != nullptr; return on; }
+static bool dbg() { static const bool on = strata::settings().is_on("DS4_DBG_GG", false); return on; }
 bool gg_cpu_fmt(int tg, int td, int n_embd, int n_ff, IqCpu& f, std::string& err) {
     if (dbg()) std::fprintf(stderr, "gg_cpu_fmt %d %d\n", tg, td);
     init_once();
@@ -139,7 +140,8 @@ static bool own_ok(int type, int impl) {
             else strata::kernels::cpu::iq256x_rows(type, w.data(), rb, n, ap.data(), nt, p1.data(), 0, rows);
             for (int t = 0; t < nt; ++t)
                 if (std::memcmp(o0[(size_t) t].data(), o1[(size_t) t].data(), rows * sizeof(float)) != 0) {
-                    if (dbg() || std::getenv("DS4_GG_VERBOSE")) std::fprintf(stderr, "ds4: CPU lane type %d: AVX2 rows differ from ggml-cpu's dot at %d tokens, not used\n", type, nt);
+                    if (dbg() || strata::settings().is_on("DS4_GG_VERBOSE", false))
+                        std::fprintf(stderr, "ds4: CPU lane type %d: AVX2 rows differ from ggml-cpu's dot at %d tokens, not used\n", type, nt);
                     return;
                 }
         }
@@ -181,8 +183,8 @@ static int amd_family() {
 static int g_iq512 = -1;
 static bool want_512(int type, int nt) {
     if (g_iq512 < 0) {
-        const char* v = std::getenv("DS4_GG_IQ512");
-        g_iq512 = !strata::kernels::cpu::cpu_avx512_ok() ? 0 : v == nullptr ? 2 : std::atoi(v) != 0 ? 1 : 0;
+        const int asked = strata::settings().tri("DS4_GG_IQ512");
+        g_iq512 = !strata::kernels::cpu::cpu_avx512_ok() ? 0 : asked < 0 ? 2 : asked;
     }
     if (g_iq512 == 0 || !strata::kernels::cpu::iq512x_supported(type)) return false;
     if (g_iq512 == 1) return true;
@@ -202,10 +204,10 @@ static bool want_512(int type, int nt) {
 // 0: ggml-cpu's dot, 1: the AVX2 rows, 2: the AVX-512 rows
 static int use_iq256(int type, int nt) {
     if (g_iq256 < 0) {
-        const char* v = std::getenv("DS4_GG_IQ256");
+        const int asked = strata::settings().tri("DS4_GG_IQ256");
         // (ggml-cpu's own answer: built with AVX2 + FMA + F16C, which is also what makes its dots the AVX2 ones these rows match)
         const bool avx2 = ggml_cpu_has_avx2() && ggml_cpu_has_fma() && ggml_cpu_has_f16c();
-        g_iq256 = !avx2 ? 0 : v == nullptr ? 2 : std::atoi(v) != 0 ? 1 : 0;
+        g_iq256 = !avx2 ? 0 : asked < 0 ? 2 : asked;
     }
     if (g_iq256 == 0) return 0;
     if (want_512(type, nt) && own_ok(type, 1)) return 2;

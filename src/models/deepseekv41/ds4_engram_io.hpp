@@ -12,6 +12,7 @@
 
 #include "strata/base/platform/os.hpp"
 #include "strata/base/platform/memory_manager.hpp"
+#include "strata/base/settings.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -223,7 +224,8 @@ private:
             if (u == platform::kBadFd) u = platform::open_unbuffered(paths_[(size_t) r.file]);
             if (u != platform::kBadFd && platform::pread_unbuffered(u, al, r.n, r.off)) {
                 const uint8_t* src = al + r.off % platform::kDirectAlign;
-                static const bool check = std::getenv("DS4_EG_CHECK") != nullptr;   // (each row read buffered too)
+                // (each row read buffered too)
+                static const bool check = strata::settings().is_on("DS4_EG_CHECK", false);
                 if (check) {
                     std::vector<uint8_t> ref(r.n);
                     platform::fd_t& f2 = fds[(size_t) r.file];

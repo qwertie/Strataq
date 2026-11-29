@@ -3,6 +3,7 @@
 // ds4_cpu_lane.cu - the CPU lane: the routed experts no GPU holds, computed by the host's worker pools (cpu_experts),
 // the answer to each layer's routing during the decode (serve_request, for the CPU-expert lane), the automatic
 // switch-off of the SSD skip, the hop of other cards' experts (run_expert_hop) and Model::measure_cpu_expert_ms.
+#include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -197,7 +198,7 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
     run_nodes(ne * DB, f);
     if (cpulog) t_r2 += now_ms() - tq2;
     {   // DS4_PROF: where the CPU lane's time goes (act prep + prefetch, gate/up, h quant, down), summed
-        static const bool on = std::getenv("DS4_PROF") != nullptr;
+        static const bool on = strata::settings().is_on("DS4_PROF", false);
         if (on) {
             static double acc[6] = {};
             const double te = now_ms();
@@ -455,7 +456,7 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
     uint32_t* pr = prof.data() + (size_t) li * g.n_exp;
     std::vector<std::pair<int, int>> picks;   // (expert, t * kPicks + i), CPU-lane only
     if (trace_f != nullptr && !l.mtp) {   // DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
-        static const bool with_ahead = std::getenv("DS4_TRACE_AHEAD") != nullptr;
+        static const bool with_ahead = strata::settings().is_on("DS4_TRACE_AHEAD", false);
         uint8_t hd[2] = {(uint8_t) li, (uint8_t) (T | (with_ahead ? 0x80 : 0))};
         std::fwrite(hd, 1, 2, trace_f);
         for (int t = 0; t < T; ++t)
@@ -502,7 +503,8 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
         }
     }
     if (aon) skip_auto_tick(li, T, heavy, cold, heavy_cpu);
-    static const bool lane_skip = std::getenv("DS4_LANE_SKIP") != nullptr;   // (timing oracle: the lane's compute left out)
+    // (timing oracle: the lane's compute left out)
+    static const bool lane_skip = strata::settings().is_on("DS4_LANE_SKIP", false);
     if (picks.empty() || lane_skip) return;
     // the window's CPU-lane picks by expert (up to ent_cap tokens an entry), each pick an entry slot
     std::sort(picks.begin(), picks.end());

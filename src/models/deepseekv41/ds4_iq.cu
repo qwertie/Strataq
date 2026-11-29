@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_iq.cu - a GGUF's low-bit routed experts on the device (see ds4_iq.cuh).  The block layouts and grids are
@@ -1132,8 +1133,7 @@ bool tc_ok() {   // as ds4_gguf.cu's: sm_70 and later, STRATA_DS4_NO_TC=1 keeps 
     if (v == 0) {
         int major = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        const char* e = std::getenv("STRATA_DS4_NO_TC");
-        v = major >= 7 && !(e != nullptr && e[0] == '1') ? 1 : 2;
+        v = major >= 7 && !strata::settings().is_on("STRATA_DS4_NO_TC", false) ? 1 : 2;
         state[dev].store(v, std::memory_order_relaxed);
     }
     return v == 1;
@@ -1175,8 +1175,9 @@ int resident_ctas() {   // (a static a kernel: the occupancy differs by the code
         int sms = 0, per = 0;
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
         cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, Kernel, kThreads, 0);
-        if (const char* e = std::getenv("DS4_IQ_MAX_SMS")) sms = std::min(sms, std::max(1, std::atoi(e)));   // (benchmarking: a smaller card)
-        if (const char* e = std::getenv("DS4_IQ_CTA_PER_SM")) per = std::min(per, std::max(1, std::atoi(e)));
+        // (DS4_IQ_MAX_SMS, benchmarking: a smaller card)
+        sms = std::min(sms, std::max(1, strata::settings().int_or("DS4_IQ_MAX_SMS", sms)));
+        per = std::min(per, std::max(1, strata::settings().int_or("DS4_IQ_CTA_PER_SM", per)));
         v = std::max(1, sms * std::max(per, 1));
         cache[dev].store(v, std::memory_order_relaxed);
     }
@@ -1268,10 +1269,7 @@ LightBuf* light_buf(cudaStream_t s, int k) {
     return &b;
 }
 bool light_on() {   // STRATA_DS4_NO_LIGHT=1: every set through the GEMM tiles
-    static const bool on = [] {
-        const char* v = std::getenv("STRATA_DS4_NO_LIGHT");
-        return !(v != nullptr && v[0] == '1');
-    }();
+    static const bool on = !strata::settings().is_on("STRATA_DS4_NO_LIGHT", false);
     return on;
 }
 template <int T, bool GU>
@@ -1496,8 +1494,7 @@ static bool dq_device_is_gfx11() {
 #endif
 }
 static bool dq_use_old_kernel() {
-    const char* dq_env = std::getenv("DS4_DQ_OLD");
-    const int env = dq_env != nullptr && *dq_env != '\0' ? (std::atoi(dq_env) != 0 ? 1 : 0) : -1;
+    const int env = strata::settings().tri("DS4_DQ_OLD");
     if (dq_device_is_gfx11()) return env == 1;
     const bool v026 = strata::ds4::defaults_026();   // STRATA_DEFAULTS=026: 0.2.6's row-per-lane dequantizer (the same values, bit for bit)
     return strata::ds4::dq_old_default(env, false, v026);

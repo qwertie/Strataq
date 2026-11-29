@@ -13,6 +13,7 @@ constexpr int kGemmK = 256;
 // device's FP16 constant, so the CPU lane computes what the device kernels compute up to the FP16 rounding of each
 // weight.  The AVX-512 and AVX2 tiers do the same FMAs in the same order: they give the same bits (the bands,
 // the split-K pieces, the GEMM's sums and the vectorised transforms alike).
+#include "strata/base/settings.hpp"
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
 
 #include "strata/common/kernels/f16_bits.hpp"
@@ -1027,8 +1028,7 @@ int tier_mask() {
 }
 int detect_tier() {
     const int t = tier_mask();
-    const char* f = std::getenv("STRATA_FORCE_AVX2");
-    if ((t & 4) && !(f != nullptr && f[0] == '1')) return 2;
+    if ((t & 4) && !strata::settings().is_on("STRATA_FORCE_AVX2", false)) return 2;
     return (t & 2) ? 1 : 0;
 }
 

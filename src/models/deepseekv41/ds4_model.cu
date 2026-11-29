@@ -15,6 +15,7 @@
 //
 // This file holds Model's calls into Model::Impl (ds4_model_impl.hpp), Impl's tear-down, the sampling, the profile and
 // the debug dumps. The other ds4_*.cu files hold the rest of Impl, by job.
+#include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -252,7 +253,7 @@ bool Model::Impl::router_nonfinite() {
 int Model::Impl::tok_back(Dev& d) {
     int t = -1;
     // (DS4_TEST_SAMPLE_FAIL=N: the Nth sample of the run fails as a CUDA error would - the test of #619's handling)
-    static const long fail_at = std::getenv("DS4_TEST_SAMPLE_FAIL") ? std::atol(std::getenv("DS4_TEST_SAMPLE_FAIL")) : 0;
+    static const long fail_at = (long) strata::settings().i64_or("DS4_TEST_SAMPLE_FAIL", 0);
     static long calls = 0;
     if (fail_at > 0 && ++calls == fail_at) {
         std::fprintf(stderr, "ds4 sample: injected failure (DS4_TEST_SAMPLE_FAIL=%ld)\n", fail_at);
@@ -548,8 +549,9 @@ int Model::draft_block() const { return p_->g.n_mtp > 0 ? p_->g.d_block : 0; }
 // 8065S (Strix Halo: decode +6.5%, the same tokens), a single datapoint, so Strix keeps 0 until it is measured; CUDA
 // measured flat, so CUDA keeps 0.
 float Model::get_default_cum() const {
-    static const char* const e = std::getenv("STRATA_DS4_DSPARK_CUM");
-    return dspark_cum_value(e != nullptr, e != nullptr ? (float) std::atof(e) : 0.0f, p_->rdna4(), defaults_026());
+    static const bool has = strata::settings().text("STRATA_DS4_DSPARK_CUM") != nullptr;
+    static const float cum = (float) strata::settings().double_or("STRATA_DS4_DSPARK_CUM", 0.0);
+    return dspark_cum_value(has, cum, p_->rdna4(), defaults_026());
 }
 bool Model::draft(int y, std::vector<int>& d, std::vector<float>& c, std::string& err, float t, float tp, int tk,
                   float mp, uint64_t seed, uint64_t counter) {

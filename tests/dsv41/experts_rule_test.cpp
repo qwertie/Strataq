@@ -1,6 +1,6 @@
 // Strata. The experts-per-word rule of the DeepSeek V4.1 engine (src/models/deepseekv41/ds4_experts_rule.hpp): 5 on a card with 16 GiB or less, 6
 // elsewhere, --experts overrides, DS4_TOPK over both.  No GPU needed.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "ds4_experts_rule.hpp"
 
 #include <cstdio>
@@ -72,12 +72,12 @@ int main() {
     // a model that routes to fewer than 5: the rule never raises it
     CHECK_EQ(experts_per_word(-1, 12 * GiB, 4), 4);
     // the test override wins over the rule and the flag
-    strata::platform::set_env("DS4_TOPK", "4");
+    strata::settings().set("DS4_TOPK", "4");
     CHECK_EQ(experts_test_override(experts_per_word(-1, 96 * GiB, 6), 6), 4);
     CHECK_EQ(experts_test_override(experts_per_word(6, 12 * GiB, 6), 6), 4);
-    strata::platform::set_env("DS4_TOPK", "9");
+    strata::settings().set("DS4_TOPK", "9");
     CHECK_EQ(experts_test_override(5, 6), 5);   // out of range: ignored
-    strata::platform::unset_env("DS4_TOPK");
+    strata::settings().unset("DS4_TOPK");
     CHECK_EQ(experts_test_override(5, 6), 5);
     // attention slab rows: attn_slab_rows(env, chunk, base, spare_bytes, bytes_per_row).  bpr of this model ~ 32768 * 10 + 8 * 1024 * 6 = 377 KB.
     {

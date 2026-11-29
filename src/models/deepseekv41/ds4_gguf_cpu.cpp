@@ -3,6 +3,7 @@
 // src/ds4/ds4_gguf_cpu.cpp - a GGUF's MXFP4 experts on the CPU lane (see ds4_gguf_cpu.hpp).
 #include "ds4_gguf_cpu.hpp"
 
+#include "strata/base/settings.hpp"
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
 
 #include <algorithm>
@@ -266,7 +267,7 @@ const Cpu& cpu() {
 std::string g_tier_report;
 int measure_tier(const std::vector<int>& cand);
 int pick_tier() {
-    if (const char* f = std::getenv("DS4_MX_TIER"))
+    if (const char* f = strata::settings().text("DS4_MX_TIER"))
         for (int t = 0; t < kMxTiers; ++t)
             if (std::string(f) == mx_tier_name(t) && mx_tier_ok(t)) {
                 g_tier_report = std::string("DS4_MX_TIER=") + f;
@@ -321,8 +322,7 @@ int measure_tier(const std::vector<int>& cand) {
     return cand[bi];
 }
 int prefetch_bytes() {
-    const char* f = std::getenv("DS4_MX_PF");
-    return f != nullptr ? std::max(0, std::atoi(f)) : 0;
+    return std::max(0, strata::settings().int_or("DS4_MX_PF", 0));
 }
 
 }  // namespace

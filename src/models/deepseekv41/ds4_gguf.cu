@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_gguf.cu - a GGUF's BF16 matrices and MXFP4 experts on the device (see ds4_gguf.cuh).
@@ -252,10 +253,8 @@ void q8k_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d,
 }
 // the low-bit experts' activations: Q8_K's rounding (the CPU lane's; DS4_IQ_Q8K=1 turns it on; off: q8_1's, per 32)
 bool iq_q8k() {
-    static const bool on = [] {
-        const char* v = std::getenv("DS4_IQ_Q8K");
-        return v != nullptr && std::atoi(v) != 0;   // (Strata: opt-in until its KL gate has run; Maya has it on)
-    }();
+    // (Strata: opt-in until its KL gate has run; Maya has it on)
+    static const bool on = strata::settings().is_on("DS4_IQ_Q8K", false);
     return on;
 }
 void iq_act_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
@@ -290,7 +289,7 @@ __global__ void __launch_bounds__(kThreads) q8_quant_multi_kernel(QuantItems it)
 }
 // adds an item unless an identical one is queued; returns the item whose result to read (its q and d)
 int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_t* q, float* d) {
-    static const bool nodedup = std::getenv("DS4_QUANT_NODEDUP") != nullptr;
+    static const bool nodedup = strata::settings().is_on("DS4_QUANT_NODEDUP", false);
     for (int i = 0; i < it.n && !nodedup; ++i)
         if (it.x[i] == x && it.ldx[i] == ldx && it.rows[i] == rows && it.k[i] == k) return i;
     const int i = it.n++;
@@ -304,7 +303,7 @@ int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_
 }
 void quant_flush(const QuantItems& it, cudaStream_t s) {
     if (it.n <= 0) return;
-    static const bool single = std::getenv("DS4_QUANT_SINGLE") != nullptr;
+    static const bool single = strata::settings().is_on("DS4_QUANT_SINGLE", false);
     if (single) {
         for (int i = 0; i < it.n; ++i) q8_quant(it.x[i], it.ldx[i], it.rows[i], it.k[i], it.q[i], it.d[i], s);
         return;
@@ -1054,8 +1053,7 @@ bool tc_ok() {   // sm_70 and later (WMMA F16) / AMD gfx11, gfx12 (wave32 WMMA);
         cudaGetDevice(&dev);
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) return false;
-        const char* v = std::getenv("STRATA_DS4_NO_TC");
-        if (v != nullptr && v[0] == '1') return false;
+        if (strata::settings().is_on("STRATA_DS4_NO_TC", false)) return false;
         const char* arch = prop.gcnArchName;
         for (const char* p : {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1200", "gfx1201"})
             if (std::strncmp(arch, p, 7) == 0) return true;
@@ -1067,8 +1065,7 @@ bool tc_ok() {   // sm_70 and later (WMMA F16) / AMD gfx11, gfx12 (wave32 WMMA);
         int dev = 0, major = 0;
         cudaGetDevice(&dev);
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        const char* v = std::getenv("STRATA_DS4_NO_TC");
-        return major >= 7 && !(v != nullptr && v[0] == '1');
+        return major >= 7 && !strata::settings().is_on("STRATA_DS4_NO_TC", false);
     }();
     return ok;
 #endif

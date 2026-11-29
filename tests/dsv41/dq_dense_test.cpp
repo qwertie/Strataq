@@ -23,6 +23,7 @@
 // Prints one RESULT line per (type, path, kernel) and "SUMMARY ... fails=N"; the exit code is 1 when anything failed.
 // A kernel that dies with a sticky device error ends the process: run one --type and --kernel a process (run_dq_test.sh does).
 #include "../../src/models/deepseekv41/ds4_iq.cuh"
+#include "strata/base/settings.hpp"
 #include "strata/models/deepseekv41/hip_or_cuda.h"   // HIP names on a HIP build, the CUDA runtime otherwise
 #if defined(DQ_TEST_GGUF) || defined(DQ_TEST_GEMM)
 #include "../../src/models/deepseekv41/ds4_gguf.cuh"
@@ -98,13 +99,7 @@ uint16_t f2bf(float f) {
 bool is_nan16(uint16_t h, bool bf16) { return bf16 ? ((h & 0x7fffu) > 0x7f80u) : ((h & 0x7c00u) == 0x7c00u && (h & 0x3ffu) != 0); }
 bool is_inf16(uint16_t h, bool bf16) { return bf16 ? ((h & 0x7fffu) == 0x7f80u) : ((h & 0x7fffu) == 0x7c00u); }
 
-void set_env(const char* k, const char* v) {
-#if defined(_WIN32)
-    _putenv_s(k, v ? v : "");
-#else
-    if (v) setenv(k, v, 1); else unsetenv(k);
-#endif
-}
+void set_env(const char* k, const char* v) { strata::settings().set(k, v); }
 
 // ------------------------------------------------------------------------------------------------ the types
 struct TypeInfo {
