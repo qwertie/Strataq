@@ -135,8 +135,8 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
         std::abort();
     }
     static double t_pre = 0, t_q1 = 0, t_r1 = 0, t_q2 = 0, t_r2 = 0; static long n_calls = 0; static bool reg = false;
-    if (ds4_dbg("DS4_CPU_LOG") && !reg) { reg = true; std::atexit([] { std::fprintf(stderr, "cpu_experts_iq phases (ms over %ld calls): prefetch %.1f, quant1 %.1f, gate_up %.1f, quant2 %.1f, down %.1f\n", n_calls, t_pre, t_q1, t_r1, t_q2, t_r2); }); }
-    const bool cpulog = ds4_dbg("DS4_CPU_LOG");
+    if (ds4_dbg("ds4-cpu-log") && !reg) { reg = true; std::atexit([] { std::fprintf(stderr, "cpu_experts_iq phases (ms over %ld calls): prefetch %.1f, quant1 %.1f, gate_up %.1f, quant2 %.1f, down %.1f\n", n_calls, t_pre, t_q1, t_r1, t_q2, t_r2); }); }
+    const bool cpulog = ds4_dbg("ds4-cpu-log");
     if (cpulog) ++n_calls;
     double tp0 = now_ms();
     const float lim = g.lim;
@@ -197,8 +197,8 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
         };
     run_nodes(ne * DB, f);
     if (cpulog) t_r2 += now_ms() - tq2;
-    {   // DS4_PROF: where the CPU lane's time goes (act prep + prefetch, gate/up, h quant, down), summed
-        static const bool on = strata::settings().is_on("DS4_PROF", false);
+    {   // STRATA_DS4_PROF: where the CPU lane's time goes (act prep + prefetch, gate/up, h quant, down), summed
+        static const bool on = strata::settings().is_on("ds4-prof", false);
         if (on) {
             static double acc[6] = {};
             const double te = now_ms();
@@ -455,8 +455,8 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
             wt[t][i] = r.w[t * r.k + i];
         }
     std::vector<std::pair<int, int>> picks;   // (expert, t * kPicks + i), CPU-lane only
-    if (trace_f != nullptr && !l.mtp) {   // DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
-        static const bool with_ahead = strata::settings().is_on("DS4_TRACE_AHEAD", false);
+    if (trace_f != nullptr && !l.mtp) {   // STRATA_DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
+        static const bool with_ahead = strata::settings().is_on("ds4-trace-ahead", false);
         uint8_t hd[2] = {(uint8_t) li, (uint8_t) (T | (with_ahead ? 0x80 : 0))};
         std::fwrite(hd, 1, 2, trace_f);
         for (int t = 0; t < T; ++t)
@@ -502,7 +502,7 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
     }
     if (aon) skip_auto_tick(li, T, heavy, cold, heavy_cpu);
     // (timing oracle: the lane's compute left out)
-    static const bool lane_skip = strata::settings().is_on("DS4_LANE_SKIP", false);
+    static const bool lane_skip = strata::settings().is_on("ds4-lane-skip", false);
     if (picks.empty() || lane_skip) return;
     // the window's CPU-lane picks by expert (up to ent_cap tokens an entry), each pick an entry slot
     std::sort(picks.begin(), picks.end());

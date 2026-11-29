@@ -25,7 +25,7 @@ int main() {
     // the name rule: a setting's variable, and back; any other name is a variable of its own
     if (variable != "STRATA_SETTINGS_TEST_VALUE" || strata::get_setting_name(variable) != k ||
         strata::get_variable_name("CUDA_VISIBLE_DEVICES") != "CUDA_VISIBLE_DEVICES" ||
-        !strata::get_setting_name("DS4_CHUNK").empty() || !strata::get_setting_name("STRATA_A__B").empty() ||
+        !strata::get_setting_name("ds4-chunk").empty() || !strata::get_setting_name("STRATA_A__B").empty() ||
         strata::is_setting_name("-a") || strata::is_setting_name("a_b") || !strata::is_setting_name("sm120-perf")) {
         std::printf("FAIL: the name rule\n");
         return 1;

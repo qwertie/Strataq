@@ -37,8 +37,7 @@ enum class SettingStatus : uint8_t {
     Retired,        ///< no longer read; listed so that its doc says what it was
 };
 
-/// One setting: `name` as the engine reads it (include/strata/base/settings.hpp, `is_setting_name`), or the name of the
-/// environment variable for one whose name does not follow that rule yet.
+/// One setting: `name` as the engine reads it (include/strata/base/settings.hpp, `is_setting_name`).
 struct SettingInfo {
     const char* name;
     SettingKind kind;
@@ -79,13 +78,14 @@ const char* get_primary_option(const char* option);
 /// A setting read into a variable at namespace scope (a few kernel switches, such as iq-gather and verify-coherent) is
 /// read when the program loads, before this runs, and sees only the environment. Reading each of them later would put
 /// a check in hot kernel code; taking the command line inside `settings()` would read engine options as settings while
-/// some still share a setting's name (lookahead).
+/// a Retired setting still has an engine option's name (route-tail-skip).
 bool take_setting_args(int& argc, char** argv, const std::string& program);
 /// Does what the overload above does with `aliases` instead of the list's own; for tests.
 bool take_setting_args(int& argc, char** argv, const std::string& program, std::span<const SettingAlias> aliases);
 
 /// Says on stderr, in one line, which STRATA_* and DS4_* environment variables no Strata program reads, such as a
-/// misspelt name or one an older version read. `program` begins the line. Called by each engine's start.
+/// misspelt name or one an older version read (an old DS4_* setting with its new name). `program` begins the line.
+/// Called by each engine's start.
 void report_unknown_settings(const std::string& program);
 
 }  // namespace strata

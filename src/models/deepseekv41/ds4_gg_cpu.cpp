@@ -44,7 +44,7 @@ bool gg_cpu_type(int type) {
     }
 }
 
-static bool dbg() { static const bool on = strata::settings().is_on("DS4_DBG_GG", false); return on; }
+static bool dbg() { static const bool on = strata::settings().is_on("ds4-dbg-gg", false); return on; }
 bool gg_cpu_fmt(int tg, int td, int n_embd, int n_ff, IqCpu& f, std::string& err) {
     if (dbg()) std::fprintf(stderr, "gg_cpu_fmt %d %d\n", tg, td);
     init_once();
@@ -90,7 +90,7 @@ void gg_cpu_quant(int act, const float* x, int k, void* dst) {
 // and own_ok() below checks it once per type on this CPU against the ggml-cpu build in use), so taking them or not never changes an
 // answer, at any number of tokens - the choice is speed only.  Measured on the rows alone: no faster than ggml's dot at one token
 // (both wait for the codebook lookups), x1.7-2.9 at 2-4 tokens, x1.4 on IQ3_S already at one; so by default ggml's dot below
-// min_tokens(type) and these rows from there.  DS4_GG_IQ256=0 never takes them, =1 always (the old opt-in).
+// min_tokens(type) and these rows from there.  STRATA_DS4_GG_IQ256=0 never takes them, =1 always (the old opt-in).
 static int g_iq256 = -1;   // -1: from the environment and the CPU, 0 off, 1 always, 2 from min_tokens(type)
 void gg_cpu_set_iq256(int mode) { g_iq256 = mode; }
 // IQ1_M from one token too: ggml's own IQ1_M dot (and IQ1_S's) uses _pdep_u64 where the build has BMI2, which AMD Zen 1/2 run in
@@ -140,7 +140,7 @@ static bool own_ok(int type, int impl) {
             else strata::kernels::cpu::iq256x_rows(type, w.data(), rb, n, ap.data(), nt, p1.data(), 0, rows);
             for (int t = 0; t < nt; ++t)
                 if (std::memcmp(o0[(size_t) t].data(), o1[(size_t) t].data(), rows * sizeof(float)) != 0) {
-                    if (dbg() || strata::settings().is_on("DS4_GG_VERBOSE", false))
+                    if (dbg() || strata::settings().is_on("ds4-gg-verbose", false))
                         std::fprintf(stderr, "ds4: CPU lane type %d: AVX2 rows differ from ggml-cpu's dot at "
                                              "%d tokens, not used\n", type, nt);
                     return;
@@ -179,12 +179,12 @@ static int amd_family() {
     }();
     return fam;
 }
-// DS4_GG_IQ512: 1 takes the AVX-512 rows (bit-identical too) where the CPU has AVX-512 F/BW/VL/DQ/VNNI/VBMI, 0 never; unset: the rule
+// STRATA_DS4_GG_IQ512: 1 takes the AVX-512 rows (bit-identical too) where the CPU has AVX-512 F/BW/VL/DQ/VNNI/VBMI, 0 never; unset: the rule
 // below, from the measurements on Zen 4.
 static int g_iq512 = -1;
 static bool want_512(int type, int nt) {
     if (g_iq512 < 0) {
-        const int asked = strata::settings().tri("DS4_GG_IQ512");
+        const int asked = strata::settings().tri("ds4-gg-iq512");
         g_iq512 = !strata::kernels::cpu::cpu_avx512_ok() ? 0 : asked < 0 ? 2 : asked;
     }
     if (g_iq512 == 0 || !strata::kernels::cpu::iq512x_supported(type)) return false;
@@ -205,7 +205,7 @@ static bool want_512(int type, int nt) {
 // 0: ggml-cpu's dot, 1: the AVX2 rows, 2: the AVX-512 rows
 static int use_iq256(int type, int nt) {
     if (g_iq256 < 0) {
-        const int asked = strata::settings().tri("DS4_GG_IQ256");
+        const int asked = strata::settings().tri("ds4-gg-iq256");
         // (ggml-cpu's own answer: built with AVX2 + FMA + F16C, which is also what makes its dots the AVX2 ones these rows match)
         const bool avx2 = ggml_cpu_has_avx2() && ggml_cpu_has_fma() && ggml_cpu_has_f16c();
         g_iq256 = !avx2 ? 0 : asked < 0 ? 2 : asked;

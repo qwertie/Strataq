@@ -5,7 +5,7 @@
 # prompt through each, every logit row dumped, the files compared byte for byte, the greedy tokens compared).
 #
 #   tools/ds4/bytecheck.sh <base maya-ds4> <new maya-ds4> <pack> <out dir> <ids file> [<check> ...]
-#     checks: windows (DS4_CHUNK_MIN=100000: windows of 16), chunked (the prompt as one chunked run), drafter
+#     checks: windows (STRATA_DS4_CHUNK_MIN=100000: windows of 16), chunked (the prompt as one chunked run), drafter
 #             (--dspark on); default: windows chunked.  64 greedy tokens after the prompt.
 #   env: NEW_RESERVE_MIB (default 600, the engine's --reserve-mib default; the packed KV caches: 624, 626 with the
 #        drafter - see "placement" below); GPU (default 0); CTX (default 8192)
@@ -53,7 +53,7 @@ for c in $checks; do
         exe=$base
         [ $b = new ] && exe=$new
         case $c in
-        windows) run $b $c "$exe" DS4_CHUNK_MIN=100000 -- --dspark none ;;
+        windows) run $b $c "$exe" STRATA_DS4_CHUNK_MIN=100000 -- --dspark none ;;
         chunked) run $b $c "$exe" -- --dspark none --window 1048576 ;;
         drafter) run $b $c "$exe" -- --dspark on ;;
         *) echo "unknown check $c" && exit 2 ;;

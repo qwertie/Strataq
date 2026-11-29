@@ -677,7 +677,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             const int ty = gg_type_of(kv.second.dtype);
             if (ty >= 0) blk = std::max(blk, gg::type_block(ty));
         }
-        const int tp_align = strata::settings().int_or("DS4_TP_ALIGN", 128);
+        const int tp_align = strata::settings().int_or("ds4-tp-align", 128);
         while (tp > 1 && (g.ff % tp != 0 || (g.ff / tp) % blk != 0 || (g.ff / tp) % tp_align != 0 ||
                           g.heads % tp != 0 ||
                           g.o_groups % tp != 0))
@@ -694,11 +694,11 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     par = o.threads || tp > 1;
     // the chunked (layer-major) prompt path: with --tp / --threads as before; --prefill-chunk N (N > 0) or
     // kChunkedPromptDefault bring it to a single card's default run too (a host thread a GPU for the prompt only;
-    // decode stays as asked).  --prefill-chunk 0 keeps the windows of 16 (DS4_WINDOWS=1 the same).  Off by default
+    // decode stays as asked).  --prefill-chunk 0 keeps the windows of 16 (STRATA_DS4_WINDOWS=1 the same).  Off by default
     // until a prompt costs the decode nothing: its buffers hold VRAM the windowed path gives to experts
     prompt_par = par || o.tp > 1 ||
                  ((o.prefill_chunk > 0 || (o.prefill_chunk < 0 && kChunkedPromptDefault)) &&
-                  !strata::settings().is_on("DS4_WINDOWS", false));
+                  !strata::settings().is_on("ds4-windows", false));
     const bool tp_all = tp > 1 && tp == (int) devs.size();
     for (size_t i = 0; i < devs.size();) {
         Group G;
@@ -742,11 +742,11 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     if (prompt_par && o.prefill_chunk < 0 && rule_chunk == 4096 && gguf_copy)
         std::fprintf(stderr, "ds4: prompts in chunks of 4096 tokens (the experts are copied into RAM, %.0f GiB of graphics memory; --prefill-chunk N changes it)\n",
                      (double) vmin_bytes / (double) (1ull << 30));
-    // (DS4_CHUNK, tests: down to 16, a short prompt in several chunks)
-    const int dc = strata::settings().int_or("DS4_CHUNK", INT_MIN);
+    // (STRATA_DS4_CHUNK, tests: down to 16, a short prompt in several chunks)
+    const int dc = strata::settings().int_or("ds4-chunk", INT_MIN);
     if (dc != INT_MIN)
         chunk = prompt_par ? dc : 0;
-    if (const int min = strata::settings().int_or("DS4_CHUNK_MIN", INT_MIN); min != INT_MIN)
+    if (const int min = strata::settings().int_or("ds4-chunk-min", INT_MIN); min != INT_MIN)
         chunk_min = std::max(1, min);
     if (chunk > 0) {
         chunk = std::min(kMaxChunk, std::max(dc != INT_MIN ? 16 : 256, chunk / 16 * 16));
@@ -801,7 +801,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             return false;
         }
         l.k_exp = l.k_model = l.mtp ? g.d_k : g.k_exp;
-        if (!l.mtp) {   // experts a word takes: --experts N / the faster-mode rule (ds4_experts_rule.hpp), DS4_TOPK=N over both (a test)
+        if (!l.mtp) {   // experts a word takes: --experts N / the faster-mode rule (ds4_experts_rule.hpp), STRATA_DS4_TOPK=N over both (a test)
             if (il == 0) {
                 uint64_t vram_all = 0;
                 for (const Dev& dv : devs)
@@ -998,7 +998,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
                   dalloc(d, d.ext, W * ext_slice_rows() * g.hd, err) && dalloc(d, d.xe, P * D, err) &&
                   dalloc(d, d.xg, P * g.ff, err) && dalloc(d, d.xu, P * g.ff, err) && dalloc(d, d.xhh, P * g.ff, err) &&
                   dalloc(d, d.ed, P * D, err) && dalloc(d, d.plan_ptr, P, err);
-    if (ok && ds4_dbg("DS4_DBG_DEVH"))
+    if (ok && ds4_dbg("ds4-dbg-devh"))
         std::fprintf(stderr, "DBG devh: id=%d h=%p h2=%p\n", d.id, (void*) d.h, (void*) d.h2);
         if (!ok) return false;
         d.attn_scr.max_t = 8;   // (run_attention's batch of independent rows; sparse_attn's own: kAttnScratchT)
@@ -1116,7 +1116,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             err = "embed.weight: read failed";
             return false;
         }
-        if (ds4_dbg("DS4_DBG_EMB")) std::fprintf(stderr,
+        if (ds4_dbg("ds4-dbg-emb")) std::fprintf(stderr,
                 "DBG emb pinned: %04x %04x %04x %04x  (row1: %04x %04x)\n",
                 (unsigned) embed_pinned[0], (unsigned) embed_pinned[1],
                 (unsigned) embed_pinned[2], (unsigned) embed_pinned[3],
@@ -1132,29 +1132,29 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         return false;
     if (pk.eg_layers > 0) {
         // the Engram rows' reader: threads enough to keep an SSD's queue busy (reads from the page cache need few);
-        // the row cache a small share of the RAM free (DS4_ENGRAM_CACHE_MB: its size, 0 off; DS4_ENGRAM_THREADS)
+        // the row cache a small share of the RAM free (STRATA_DS4_ENGRAM_CACHE_MB: its size, 0 off; STRATA_DS4_ENGRAM_THREADS)
         const size_t row = (size_t) pk.eg_hd + pk.eg_hd / 32;
 #if defined(_WIN32)
         // (Windows: each thread's ReadFile is synchronous, so the threads are the queue depth - Project Maya: a 28K-token
         //  prompt in one chunk, 10 threads 17.1 s, 64 13.4 s on a 20-core PC.  Here (6 cores, shipped profile) 64 readers
-        //  gave +4.5% on a 4K prompt but no decode gain in every pair: DS4_ENGRAM_THREADS=64 turns them on)
+        //  gave +4.5% on a 4K prompt but no decode gain in every pair: STRATA_DS4_ENGRAM_THREADS=64 turns them on)
 #endif
         const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         int nth = (int) std::min(16u, std::max(4u, hw / 2));
-        nth = std::max(1, strata::settings().int_or("DS4_ENGRAM_THREADS", nth));
+        nth = std::max(1, strata::settings().int_or("ds4-engram-threads", nth));
         const uint64_t avail = ram_avail();
         uint64_t mb = avail == ~uint64_t{0} ? 64 : std::min<uint64_t>(256, std::max<uint64_t>(16, (avail >> 20) / 64));
-        mb = (uint64_t) strata::settings().i64_or("DS4_ENGRAM_CACHE_MB", (long long) mb);
+        mb = (uint64_t) strata::settings().i64_or("ds4-engram-cache-mb", (long long) mb);
         eg_cache.init((size_t) ((mb << 20) / row), row);
         std::vector<std::string> paths;
         for (const std::string& fn : pk.files) paths.push_back(pk.model_dir + "/" + fn);
         // Windows: the Engram tables' files that hold nothing else are unmapped and read unbuffered - an SSD's
         // queue kept by the reader threads instead of the page cache's (whose reads of one file from many threads
         // went ~255K rows a second here); unbuffered reads of a mapped file take a slow path, so only unmapped
-        // ones (off by default: -8% on a 4K prompt here; DS4_EG_DIRECT=1 turns it on)
+        // ones (off by default: -8% on a 4K prompt here; STRATA_DS4_EG_DIRECT=1 turns it on)
         std::vector<char> eg_direct(pk.files.size(), 0);
 #if defined(_WIN32)
-        if (pk.gguf && strata::settings().is_on("DS4_EG_DIRECT", false)) {
+        if (pk.gguf && strata::settings().is_on("ds4-eg-direct", false)) {
             std::vector<char> eg_file(pk.files.size(), 0), other(pk.files.size(), 0);
             for (const auto& kt : pk.t)
                 if (kt.second.file >= 0 && (size_t) kt.second.file < pk.files.size())
@@ -1292,9 +1292,9 @@ bool Model::Impl::finish_load(std::string& err) {
     prompt_ceiling = chunk;
     // the CPU lane: one part (the blob's layout) and one pool over every node's cores (the pages lie where the pool
     // put them)
-    static const bool smt_cores = [] {   // DS4_CPU_SMT=1 (Windows): the second hardware thread of every core as well
+    static const bool smt_cores = [] {   // STRATA_DS4_CPU_SMT=1 (Windows): the second hardware thread of every core as well
 #if defined(_WIN32)
-        return strata::settings().is_on("DS4_CPU_SMT", false);
+        return strata::settings().is_on("ds4-cpu-smt", false);
 #else
         return false;
 #endif
@@ -1323,7 +1323,7 @@ bool Model::Impl::finish_load(std::string& err) {
     if (!place_paged(err)) return false;
     if (chunk > 0) {
         // each device's staging for the streamed experts and its readers, each layer's virtual slots
-        {   // (DS4_READERS, 8)
+        {   // (STRATA_DS4_READERS, 8)
             size_t mr = 0;
             for (const Layer& l : L)
                 if (!l.mtp) {
@@ -1333,8 +1333,8 @@ bool Model::Impl::finish_load(std::string& err) {
                         for (int r = 0; r < 3; ++r) flow_part[r] = std::max(flow_part[r], mx_part_bytes(l, r));
                     }
                 }
-            const int n_readers = std::max(1, strata::settings().int_or("DS4_READERS", 8));
-            const bool flow_on = strata::settings().is_on("DS4_FLOW", true);
+            const int n_readers = std::max(1, strata::settings().int_or("ds4-readers", 8));
+            const bool flow_on = strata::settings().is_on("ds4-flow", true);
             for (size_t di = 0; di < chunks.size(); ++di) {
                 auto& cp = chunks[di];
                 if (cp == nullptr || cp->ring_n == 0) continue;
@@ -1374,10 +1374,10 @@ bool Model::Impl::finish_load(std::string& err) {
             }
             // every device with layers on the flow: a prompt reads only the experts it picks, once, so a short one
             // takes the chunked path too (one pass, where windows of 16 read the CPU lane's picks again for each
-            // window, a page fault at a time) - DS4_CHUNK_MIN still overrides
+            // window, a page fault at a time) - STRATA_DS4_CHUNK_MIN still overrides
             bool all_flow = true;
             for (const auto& cp : chunks) all_flow = all_flow && (cp == nullptr || cp->ring_n == 0 || cp->flow);
-            if (all_flow && strata::settings().int_or("DS4_CHUNK_MIN", INT_MIN) == INT_MIN)
+            if (all_flow && strata::settings().int_or("ds4-chunk-min", INT_MIN) == INT_MIN)
                 chunk_min = kFlowChunkMin;
         }
         for (Layer& l : L) {
@@ -1452,7 +1452,7 @@ void Model::Impl::warm_flow() {
 }
 
 void Model::Impl::start_warm() {
-    if (chunk <= 0 || !strata::settings().is_on("DS4_WARM", true)) return;
+    if (chunk <= 0 || !strata::settings().is_on("ds4-warm", true)) return;
     warm_bg = std::thread([this] {
         std::lock_guard<std::mutex> lk(warm_mu);
         if (flow_used.load() || quit.load()) return;

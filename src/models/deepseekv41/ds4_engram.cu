@@ -101,7 +101,7 @@ void Model::Impl::eg_finish(EgBatch& b) {
             std::memcpy(d.second.first, r.dst, (size_t) hd);
             std::memcpy(d.second.second, r.scales, (size_t) hd / 32);
         }
-        if (ds4_dbg("DS4_DBG_EG") && pk.eg_hd >= 32) {   // DBG: a row whose IQ4_NL block scale is not finite
+        if (ds4_dbg("ds4-dbg-eg") && pk.eg_hd >= 32) {   // DBG: a row whose IQ4_NL block scale is not finite
             for (size_t i = 0; i < b.reads.size(); ++i) {
                 const EgRead& r = b.reads[i];
                 for (int k = 0; k < hd / 32; ++k) {

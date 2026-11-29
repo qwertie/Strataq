@@ -3,7 +3,7 @@
 # One process per (type, kernel): a kernel that kills the device context (shared-memory overflow on NVIDIA) ends only its own case.
 # Prints every RESULT / FAIL / note line, and "CRASH" with the exit code when a case dies; ends with a table of the RESULT lines.
 BIN=${1:?binary}; DEV=${2:-0}; shift 2 2>/dev/null || shift $#
-export DS4_LAUNCH_CHECK=1
+export STRATA_DS4_LAUNCH_CHECK=1
 TYPES="Q6_K Q5_K Q4_K Q3_K Q2_K IQ2_XXS IQ2_XS IQ2_S IQ3_XXS IQ3_S IQ4_XS IQ1_S IQ1_M IQ4_NL Q8_0 BF16"
 ALL=$(mktemp)
 echo "binary $BIN device $DEV args: $*"

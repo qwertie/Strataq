@@ -111,7 +111,7 @@ class World:
                    "model_name": "deepseek-v4.1-flash", "arch": "deepseek41", "log": str(self.install / f"strata-{self.tag}.log"),
                    "lib_dirs": [], "port": 8080, "engine_ready_s": 3600}
             if m.unified and m.backend == "hip":
-                cfg["env"] = {"DS4_ASYNC_T": "4"}
+                cfg["env"] = {"STRATA_DS4_ASYNC_T": "4"}
         else:
             shard1 = self.gguf_dir / s.shards[0]
             ple = self.gguf_dir / s.shards[min(1, len(s.shards) - 1)]

@@ -1,7 +1,7 @@
 // src/models/deepseekv41/kv_rows_parity.cpp - DeepSeek V4.1's cache rows in the page pool's blocks against the same
 // rows back to back (kv_rows.hpp, docs/MEMORY_MANAGER_PLAN.md step D2): the writer (finish's packed rows, in pieces
 // that cross blocks), the readers (index_score in the window, chunk and candidate paths; sparse_attn every way: the
-// scratch, the staged kernels of 1 to 8 heads a block, a chunk's slab, and with DS4_ATTN_SPLIT=1 the split-K kernel)
+// scratch, the staged kernels of 1 to 8 heads a block, a chunk's slab, and with STRATA_DS4_ATTN_SPLIT=1 the split-K kernel)
 // and the host's copies block by block must give the same bytes and bits.  The blocks are pages of 92,160 bytes, in
 // a shuffled order, with other bytes between them.  Needs a GPU, no model.
 #include "ds4_kernels.cuh"
@@ -118,8 +118,8 @@ void write_rows(TwoLayouts& c, const float* x, int d, int quant, const float* w,
 }  // namespace
 
 int main() {
-    std::printf("the cache rows in the page pool's blocks against rows back to back (DS4_ATTN_SPLIT=%s)\n",
-                std::getenv("DS4_ATTN_SPLIT") ? std::getenv("DS4_ATTN_SPLIT") : "unset");
+    std::printf("the cache rows in the page pool's blocks against rows back to back (STRATA_DS4_ATTN_SPLIT=%s)\n",
+                std::getenv("STRATA_DS4_ATTN_SPLIT") ? std::getenv("STRATA_DS4_ATTN_SPLIT") : "unset");
     TwoLayouts ckv(dk::kKvFp4, HD), ik(dk::kKvFp4p, IX);
     std::printf("blocks: %u compressed rows (%zu blocks), %u index keys (%zu blocks)\n", ckv.paged.per_block,
                 ckv.table.size(), ik.paged.per_block, ik.table.size());

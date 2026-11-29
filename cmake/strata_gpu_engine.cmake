@@ -597,7 +597,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       endif()
       add_test(NAME ds4_kv_rows_parity COMMAND ds4_kv_rows_parity)
       add_test(NAME ds4_kv_rows_parity_split COMMAND ds4_kv_rows_parity)
-      set_tests_properties(ds4_kv_rows_parity_split PROPERTIES ENVIRONMENT "DS4_ATTN_SPLIT=1")
+      set_tests_properties(ds4_kv_rows_parity_split PROPERTIES ENVIRONMENT "STRATA_DS4_ATTN_SPLIT=1")
     endif()
     # the model (strata::ds4::Model), which strata-ds41 runs
     add_library(strata_dsv41 STATIC ${_ds4}/ds4_model.cu ${_ds4}/ds4_load.cu ${_ds4}/ds4_prefill.cu

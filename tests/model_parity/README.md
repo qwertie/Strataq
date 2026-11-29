@@ -14,7 +14,7 @@ kept, named by date and commit.
 
 ```sh
 python tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38
-python tools/model_parity.py run --config strata-ds41.json --out results/parity/ds41 --noise-env DS4_ATTN_SPLIT=1
+python tools/model_parity.py run --config strata-ds41.json --out results/parity/ds41 --noise-env STRATA_DS4_ATTN_SPLIT=1
 python tools/model_parity.py compare results/parity/q38.json.gz     # again, against the newest snapshot
 ```
 
@@ -75,7 +75,7 @@ experts were all on the GPU / all on the CPU.
 | experts reached | 9,603 | 4,777 |
 | `noise` | 99.2%, 9.9e-4, 1.1e-2 | bitwise the same as `gpu` |
 | `pair` | 99.2%, 8.0e-4, 1.1e-2 | bitwise the same as `gpu` |
-| `noise_env` (`DS4_ATTN_SPLIT=1`) | - | 94.5%, 1.2e-2, 0.16 |
+| `noise_env` (`STRATA_DS4_ATTN_SPLIT=1`) | - | 94.5%, 1.2e-2, 0.16 |
 | `mix80` | 99.2%, 1.6e-3, 1.2e-2 (5 / 0) | 96.9%, 2.3e-2, 0.30 (4 / 0) |
 | `mix20` | 98.4%, 1.6e-3, 1.9e-2 (0 / 5) | 95.3%, 2.7e-2, 0.75 (0 / 4) |
 | `cpu` | 98.4%, 1.6e-3, 1.9e-2 | 91.4%, 3.3e-2, 0.85 |

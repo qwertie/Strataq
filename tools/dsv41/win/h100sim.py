@@ -1,4 +1,4 @@
-"""h100sim.py - replay the H100 routing corpus (1.78M tokens, code/agent/chat/multi/math/long, DS4_TRACE format, see
+"""h100sim.py - replay the H100 routing corpus (1.78M tokens, code/agent/chat/multi/math/long, STRATA_DS4_TRACE format, see
 phaseA-tests/h100/trace_tools.py) through an LRU expert cache at this PC's sizes, with and without a profile warm start.
 
   h100sim.py <trace.bin[.zst]> <profile.bin> [--tokens N] [--skip S] [--caps 30,40,44] [--sizes sizes.json]

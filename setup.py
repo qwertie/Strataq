@@ -6066,6 +6066,25 @@ SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRA
 # --expert-skip-hack): a setup run again takes it out of every config, the user's own too.
 SETUP_ENV_UNSLOTH = frozenset({"STRATA_MMQ_KQ", "STRATA_HC_Q8"})
 SETUP_VISION = frozenset({"exe", "cpu_exe", "mmproj", "model", "gpu", "max_tokens", "threads"})
+# The DeepSeek engine's settings were DS4_<NAME> until 2026-11-29 and have STRATA_ before that name now
+# (src/common/settings_list.cpp): carry_over moves an earlier config's entries to the new names.  These DS4_ names are not the
+# engine's: setup, the app and older engines read them, so they keep theirs.
+UNRENAMED_DS4 = frozenset({"DS4_COMMIT_CAP_GB", "DS4_COPY_HUGETLB", "DS4_COPY_PIN", "DS4_STORE_PUT", "DS4_STORE_SPARE",
+                             "DS4_UMA_GPU_RESERVE_GB"})
+
+
+def get_renamed_env(env: dict) -> dict:
+    """Gets `env` with each DS4_ setting of the DeepSeek engine under its new name (all but UNRENAMED_DS4).  The DeepSeek
+    speed-ups switched off in an earlier version are written as the switch writes them now; a value already under a new
+    name wins over its old name."""
+    from strata_control import speed_switches
+    if speed_switches.is_set(env, "deepseek_speedups"):
+        env = speed_switches.set_switch(speed_switches.set_switch(env, "deepseek_speedups", True), "deepseek_speedups", False)
+    out = {k: v for k, v in env.items() if not k.startswith("DS4_") or k in UNRENAMED_DS4}
+    for k, v in env.items():
+        if k not in out:
+            out.setdefault("STRATA_" + k, v)
+    return out
 
 
 def carry_over(old: dict, cfg: dict, explicit: list[str] | None = None) -> list[str]:
@@ -6081,7 +6100,7 @@ def carry_over(old: dict, cfg: dict, explicit: list[str] | None = None) -> list[
             cfg[k] = v
             kept.append(k)
     mine = SETUP_ENV if "-unsloth-" in str(cfg.get("model_name") or "") else SETUP_ENV - SETUP_ENV_UNSLOTH
-    env = {k: v for k, v in (old.get("env") or {}).items() if k not in mine and k not in (cfg.get("env") or {})} \
+    env = {k: v for k, v in get_renamed_env(old.get("env") or {}).items() if k not in mine and k not in (cfg.get("env") or {})} \
         if isinstance(old.get("env"), dict) else {}
     if env:
         cfg["env"] = {**(cfg.get("env") or {}), **env}
@@ -8093,7 +8112,7 @@ def dsv41_prefill_chunk_args(cards, ram_gb) -> list:
 def dsv41_config_env(cards) -> dict:
     """Engine env settings for the DeepSeek engine on a unified-memory APU (Ryzen AI Max, gfx1151).
 
-    DS4_ASYNC_T=4: the engine's windowed decode uses the mailbox ("async") path for windows up to this size, 8 by default.  On the
+    STRATA_DS4_ASYNC_T=4: the engine's windowed decode uses the mailbox ("async") path for windows up to this size, 8 by default.  On the
     128 GB Strix Halo the async path is slower than the synchronous one for the 6-row verify window: measured 2026-10-25 (2.00
     bpw, engine 0.1.51, 256-token code set, greedy): 15.87-16.33 tok/s with the default against 20.14-21.28 with 4 (+31%); the
     agent set with the same accepted tokens a round: 15.93 against 18.48 (+16%).  The same bits come out - only the scheduling
@@ -8102,7 +8121,7 @@ def dsv41_config_env(cards) -> dict:
     if not cards or not any(c.get("uma") for c in cards):
         return {}
     value = os.environ.get("STRATA_DSV41_ASYNC_T") or "4"
-    return {} if value == "8" else {"DS4_ASYNC_T": value}
+    return {} if value == "8" else {"STRATA_DS4_ASYNC_T": value}
 
 
 def dsv41_pack_problems(pack: Path) -> list | None:

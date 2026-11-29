@@ -21,7 +21,7 @@ the experts the answer reaches (EXPERT_RECORD); then the setups place them (EXPE
 
 Where an engine gives `noise` and `pair` bitwise the same logits as `gpu` (strata-ds41's GPU path does not depend on
 how rows are grouped), `--noise-env NAME=VALUE` starts the engine a second time with a setting of its own that
-changes only the order of the sums (strata-ds41: DS4_ATTN_SPLIT=1) and runs `gpu` there as `noise_env`.
+changes only the order of the sums (strata-ds41: STRATA_DS4_ATTN_SPLIT=1) and runs `gpu` there as `noise_env`.
 
 `--gpu-stream` starts the engine once more with --gpu-experts-only and runs `gpu_stream`: the experts stay where the
 engine puts them (the adaptive tier still moves them), the RAM's pool holds every expert the answer reaches

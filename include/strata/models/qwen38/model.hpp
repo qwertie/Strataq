@@ -341,7 +341,7 @@ private:
     bool io_pf_by_default = false;    ///< the Linux file-tier defaults turned io prefetch on (no STRATA_IO_PREFETCH given)
     bool io_pf_suspended = false;     ///< the policy turned io prefetch off
     bool la_started = false;          ///< the routing-aware prefetch (`lookahead`) runs
-    bool la_asked = false;            ///< STRATA_LOOKAHEAD=1 or STRATA_IO_PREFETCH=1: the look-ahead stays on regardless
+    bool la_asked = false;            ///< STRATA_ROUTER_LOOKAHEAD=1 or STRATA_IO_PREFETCH=1: the look-ahead stays on regardless
     bool fs_ahead = false;            ///< the look-ahead feeds the Foresight swap space (STRATA_FS_SLOTS)
     bool la_stats = false;            ///< STRATA_LOOKAHEAD_STATS=1: the look-ahead scores its predictions
     strata::core::NativeEmbed native_embed;   ///< the native pack's embedding table, which set_native_embed points to

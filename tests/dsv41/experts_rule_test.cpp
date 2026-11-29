@@ -1,5 +1,5 @@
 // Strata. The experts-per-word rule of the DeepSeek V4.1 engine (src/models/deepseekv41/ds4_experts_rule.hpp): 5 on a card with 16 GiB or less, 6
-// elsewhere, --experts overrides, DS4_TOPK over both.  No GPU needed.
+// elsewhere, --experts overrides, STRATA_DS4_TOPK over both.  No GPU needed.
 #include "strata/base/settings.hpp"
 #include "ds4_experts_rule.hpp"
 
@@ -72,12 +72,12 @@ int main() {
     // a model that routes to fewer than 5: the rule never raises it
     CHECK_EQ(experts_per_word(-1, 12 * GiB, 4), 4);
     // the test override wins over the rule and the flag
-    strata::settings().set("DS4_TOPK", "4");
+    strata::settings().set("ds4-topk", "4");
     CHECK_EQ(experts_test_override(experts_per_word(-1, 96 * GiB, 6), 6), 4);
     CHECK_EQ(experts_test_override(experts_per_word(6, 12 * GiB, 6), 6), 4);
-    strata::settings().set("DS4_TOPK", "9");
+    strata::settings().set("ds4-topk", "9");
     CHECK_EQ(experts_test_override(5, 6), 5);   // out of range: ignored
-    strata::settings().unset("DS4_TOPK");
+    strata::settings().unset("ds4-topk");
     CHECK_EQ(experts_test_override(5, 6), 5);
     // attention slab rows: attn_slab_rows(env, chunk, base, spare_bytes, bytes_per_row).  bpr of this model ~ 32768 * 10 + 8 * 1024 * 6 = 377 KB.
     {
@@ -92,7 +92,7 @@ int main() {
         CHECK_EQ(attn_slab_rows(-1, 4096, 256, 1e18, bpr), 2048);
         CHECK_EQ(attn_slab_rows(-1, 128, 64, 1e18, bpr), 128);
         CHECK_EQ(attn_slab_rows(-1, 8192, 2560, 1e18, bpr), 2560);        // a base already above the automatic size is kept
-        CHECK_EQ(attn_slab_rows(0, 8192, 256, 1e18, bpr), 256);           // DS4_ATTN_SLAB=0: the 0.2.6 rule, whatever the spare
+        CHECK_EQ(attn_slab_rows(0, 8192, 256, 1e18, bpr), 256);           // STRATA_DS4_ATTN_SLAB=0: the 0.2.6 rule, whatever the spare
         CHECK_EQ(attn_slab_rows(1024, 8192, 256, -5.0e9, bpr), 1024);     // N: that many rows, the spare is the user's call
         CHECK_EQ(attn_slab_rows(100, 8192, 256, 1e18, bpr), 64);          // rounded down to 64, at least 64
         CHECK_EQ(attn_slab_rows(99999, 8192, 256, 1e18, bpr), 8192);      // at most the chunk
@@ -107,8 +107,8 @@ int main() {
         CHECK_EQ(attn_slab_rows(-1, 8192, 256, 4.0e9, bpr, 0.77), 2048);   // the room is there too: the automatic growth wins
         CHECK_EQ(attn_slab_rows(-1, 8192, 256, 1e18, bpr, 1.0), 2048);     // everything fits (a big card): 2048 as without the share
         CHECK_EQ(attn_slab_rows(-1, 8192, 2560, -5.0e9, bpr, 0.77), 2560);   // never below the base
-        CHECK_EQ(attn_slab_rows(0, 1024, 256, 1e18, bpr, 0.77), 256);      // DS4_ATTN_SLAB=0: the 0.2.6 rule whatever the share
-        CHECK_EQ(attn_slab_rows(512, 1024, 256, 1e18, bpr, 0.77), 512);    // DS4_ATTN_SLAB=N: that many rows whatever the share
+        CHECK_EQ(attn_slab_rows(0, 1024, 256, 1e18, bpr, 0.77), 256);      // STRATA_DS4_ATTN_SLAB=0: the 0.2.6 rule whatever the share
+        CHECK_EQ(attn_slab_rows(512, 1024, 256, 1e18, bpr, 0.77), 512);    // STRATA_DS4_ATTN_SLAB=N: that many rows whatever the share
         CHECK_EQ(attn_slab_rows(-1, 1024, 1024, -5.0e9, bpr, 0.77), 1024);   // a unified-memory base (32 MB of q = 1024 rows) is kept
     }
     // the expert profile's size gate: a bare array of rows of n_exp counts, 40 layers (+ the drafter's 3 blocks); another model's file is not read
@@ -242,7 +242,7 @@ int main() {
         CHECK_EQ(prefill_chunk_default(false, 0.86, false, true, true, 32 * GiB, 8192, true, false), 1024);
         CHECK_EQ(prefill_chunk_default(true, 0.86, false, true, true, 32 * GiB, 8192, true, true), 1024);
         CHECK_EQ(prefill_chunk_default(false, 0.30, false, false, false, 24 * GiB, 8192, true, true), 2048);
-        // the slab: the base 8 MB everywhere, no growth, no whole-chunk slab; DS4_ATTN_SLAB=N (env N) and =0 still do what they say
+        // the slab: the base 8 MB everywhere, no growth, no whole-chunk slab; STRATA_DS4_ATTN_SLAB=N (env N) and =0 still do what they say
         CHECK_EQ(attn_slab_base_mb(true, 0, true), 8);
         CHECK_EQ(attn_slab_base_mb(true, 0, false), 32);
         CHECK_EQ(attn_slab_base_mb(false, 0, false), 8);
@@ -250,9 +250,9 @@ int main() {
         CHECK_EQ(attn_slab_base_mb(true, 16, true), 16);                   // STRATA_DS4_A_MB wins
         CHECK_EQ(attn_slab_rows(-1, 8192, 256, 1e18, 377000.0, 1.0, true), 256);      // spare room: the 0.2.6 slab
         CHECK_EQ(attn_slab_rows(-1, 1024, 256, -5.0e9, 377000.0, 0.77, true), 256);   // the 4 x R9700 whole-chunk slab: off
-        CHECK_EQ(attn_slab_rows(1024, 1024, 256, -5.0e9, 377000.0, 0.77, true), 1024);   // DS4_ATTN_SLAB=1024 wins
+        CHECK_EQ(attn_slab_rows(1024, 1024, 256, -5.0e9, 377000.0, 0.77, true), 1024);   // STRATA_DS4_ATTN_SLAB=1024 wins
         CHECK_EQ(attn_slab_rows(0, 8192, 256, 1e18, 377000.0, 1.0, true), 256);
-        CHECK_EQ(attn_slab_rows(0, 8192, 256, 1e18, 377000.0, 1.0, false), 256);       // the old DS4_ATTN_SLAB=0 switch
+        CHECK_EQ(attn_slab_rows(0, 8192, 256, 1e18, 377000.0, 1.0, false), 256);       // the old STRATA_DS4_ATTN_SLAB=0 switch
         // the staging ring: 16 MB where the cards hold the experts (>= 1/1.3), a fixed 400 MB below, whatever the platform
         CHECK_EQ(staging_ring_mb(0.86, 4 * 30 * GB, 4, false, true, true), 16);
         CHECK_EQ(staging_ring_mb(0.77, 4 * 31 * GB, 4, false, true, true), 16);
@@ -281,7 +281,7 @@ int main() {
         CHECK_EQ(fast_attn_default(-1, false, true, false), 1);                       // gfx1151 on Windows
         CHECK_EQ(fast_attn_default(-1, false, true, true), 0);                        // ... but never for 0.2.6's arithmetic
         CHECK_EQ(fast_attn_default(1, false, false, true), 1);
-        CHECK_EQ(fast_attn_default(0, true, true, false), 0);                         // the old DS4_FAST_ATTN=0
+        CHECK_EQ(fast_attn_default(0, true, true, false), 0);                         // the old STRATA_DS4_FAST_ATTN=0
         // the drafter's cumulative cut: 0 again; STRATA_DS4_DSPARK_CUM wins
         CHECK_EQ((int) (dspark_cum_value(false, 0.0f, true, true) * 100), 0);
         CHECK_EQ((int) (dspark_cum_value(false, 0.0f, true, false) * 100), 50);
@@ -301,7 +301,7 @@ int main() {
         CHECK_EQ(dq_old_default(-1, false, true), 1);
         CHECK_EQ(dq_old_default(-1, false, false), 0);
         CHECK_EQ(dq_old_default(-1, true, false), 1);
-        CHECK_EQ(dq_old_default(0, true, true), 0);                                    // DS4_DQ_OLD=0 wins
+        CHECK_EQ(dq_old_default(0, true, true), 0);                                    // STRATA_DS4_DQ_OLD=0 wins
         CHECK_EQ(head_per_default(true), 4);
         CHECK_EQ(head_per_default(false), 8);
         CHECK_EQ(markov_head_q8_default(true), 0);

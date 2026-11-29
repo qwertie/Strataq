@@ -116,9 +116,9 @@ std::vector<float> q8_round(const float* x, int k) {
 }
 // x rounded as the low-bit experts' kernels round it (iq_act_quant): ggml's Q8_K per 256 values (max = the signed
 // value of the largest magnitude, the first one; iscale = -127 / max; q = min(127, round-half-even(iscale x)), the
-// product rounded to F32 first; d = 1 / iscale), or q8_round's per 32 unless DS4_IQ_Q8K=1 (Strata: opt-in) or k not a multiple of 256
+// product rounded to F32 first; d = 1 / iscale), or q8_round's per 32 unless STRATA_DS4_IQ_Q8K=1 (Strata: opt-in) or k not a multiple of 256
 std::vector<float> act_round(const float* x, int k) {
-    if (!strata::settings().is_on("DS4_IQ_Q8K", false) || k % 256 != 0) return q8_round(x, k);
+    if (!strata::settings().is_on("ds4-iq-q8k", false) || k % 256 != 0) return q8_round(x, k);
     std::vector<float> v(k, 0.0f);
     for (int b = 0; b < k / 256; ++b) {
         const float* xb = x + (size_t) b * 256;
@@ -1675,9 +1675,9 @@ void test_kv_pack(cudaStream_t s) {
 
 }  // namespace
 
-// The low-bit experts' activations as the CPU lane rounds them (act_q8k: ggml's Q8_K, the GPU's unless DS4_IQ_Q8K=0):
+// The low-bit experts' activations as the CPU lane rounds them (act_q8k: ggml's Q8_K, the GPU's unless STRATA_DS4_IQ_Q8K=0):
 // the int8 values and scales byte for byte the CPU lane's (iq_cpu_quant to Q8_K), ties and an all-zero block among
-// them; then each low-bit pair's expert on the GPU (as this process's DS4_IQ_Q8K has it) against the CPU lane's
+// them; then each low-bit pair's expert on the GPU (as this process's STRATA_DS4_IQ_Q8K has it) against the CPU lane's
 // (gg::iq_cpu_*), the largest difference of the output relative to its largest value
 void test_q8k(cudaStream_t s) {
     const int k = 1024, rows = 6;
@@ -1709,7 +1709,7 @@ void test_q8k(cudaStream_t s) {
     std::printf("%-44s %s  %zu of %d values / scales differ\n", "q8k: the GPU's Q8_K = the CPU lane's", bad ? "FAIL" : "ok  ",
                 bad, rows * k + rows * k / 32);
     cudaFree(dx), cudaFree(dq), cudaFree(dd);
-    const char* on = std::getenv("DS4_IQ_Q8K");
+    const char* on = std::getenv("STRATA_DS4_IQ_Q8K");
     for (const auto& pr : kQPairs) {
         const int D = 1024, F = 512;
         const float lim = 10.0f;
@@ -1805,7 +1805,7 @@ int main(int argc, char** argv) {
         bench_cpu(argc >= 3 ? std::atoi(argv[2]) : 1);
         return 0;
     }
-    if (argc >= 2 && std::strcmp(argv[1], "--q8k") == 0) {   // the low-bit activations' Q8_K rounding (DS4_IQ_Q8K)
+    if (argc >= 2 && std::strcmp(argv[1], "--q8k") == 0) {   // the low-bit activations' Q8_K rounding (STRATA_DS4_IQ_Q8K)
         test_q8k(s);
         std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "ALL OK", g_fail);
         return g_fail ? 1 : 0;

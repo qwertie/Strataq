@@ -34,7 +34,7 @@ int main() {
     const auto label = strata::serve::get_expert_labels(40);
     check(label({39, 7}, 1 << 20).category == "experts", "trunk experts' category");
     check(label({40, 7}, 1 << 20).category == "drafter_experts", "drafter experts' category");
-    const char* const names[] = {"prefill-layer-major", "lm-hip", "DS4_LAYER_MAJOR"};
+    const char* const names[] = {"prefill-layer-major", "lm-hip", "ds4-layer-major"};
     for (const char* order : {"auto", "layer", "chunk"}) {
         strata::serve::PagedSettings settings;
         char program[] = "paged_start_test", flag[] = "--prompt-order";

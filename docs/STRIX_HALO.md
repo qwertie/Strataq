@@ -69,14 +69,14 @@ tokens, 24 new tokens; chat is the median of nine answers of up to 100 tokens). 
 | --- | ---: | ---: |
 | what `strata launch` writes (`--prefill-chunk 16384`) | 214-226 | 12.1-13.6 |
 | `--prefill-chunk 8192` | 229 (214-234) | 14.9 (12.0-18.2) |
-| `--prefill-chunk 8192` and `DS4_DEFAULTS=026` (the 0.2.6 DeepSeek defaults) | 139 (133-144) | 13.7 (11.9-22.0) |
-| `--prefill-chunk 1024` and `DS4_DEFAULTS=026` | 133 (129-136) | 14.2 (12.3-22.1) |
+| `--prefill-chunk 8192` and `STRATA_DS4_DEFAULTS=026` (the 0.2.6 DeepSeek defaults) | 139 (133-144) | 13.7 (11.9-22.0) |
+| `--prefill-chunk 1024` and `STRATA_DS4_DEFAULTS=026` | 133 (129-136) | 14.2 (12.3-22.1) |
 
 The 0.2.7 DeepSeek defaults account for the gap between 139 and 229; the chunk size matters much less than that on this build. The 0.2.7
 candidate with the 0.2.6 defaults still reads 133-139, above the 78.7-87.2 of 2026-10-25 below. That rest is not explained: the build of that
 day, the harness and the prompt were different, and only this table changes one thing at a time. Compare numbers within one table, not across.
 
-The verify window runs synchronously on this PC: setup writes `DS4_ASYNC_T=4` in the config's env (`STRATA_DSV41_ASYNC_T=8`
+The verify window runs synchronously on this PC: setup writes `STRATA_DS4_ASYNC_T=4` in the config's env (`STRATA_DSV41_ASYNC_T=8`
 restores the engine's default, any other value overrides). The engine's mailbox ("async") path is sized for cards that hold most
 of the experts and is slower here: measured 2026-10-25 (2.00 bpw, greedy, 256 tokens): code 15.87-16.33 → 20.14-21.28 tok/s
 (+31%), agent with the same accepted tokens a round 15.93 → 18.48 (+16%), chat 10.33 → 11.30 (+9%). The same bits come out; only

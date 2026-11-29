@@ -238,12 +238,12 @@ static void bench_big(int type, int mib) {
     for (auto& b : one) b = (uint8_t) rng();
     std::vector<unsigned long long> plan((size_t) L * NE);
     for (auto& p : plan) { uint8_t* d; CK(hipMalloc(&d, blob)); CK(hipMemcpy(d, one.data(), blob, hipMemcpyHostToDevice)); p = (unsigned long long) d; }
-    const int NW = std::getenv("DS4_BENCH_WIN") ? std::max(1, std::min(16, std::atoi(std::getenv("DS4_BENCH_WIN")))) : 0;   // window path: NW entries a group
+    const int NW = std::getenv("STRATA_DS4_BENCH_WIN") ? std::max(1, std::min(16, std::atoi(std::getenv("STRATA_DS4_BENCH_WIN")))) : 0;   // window path: NW entries a group
     const int NEN = std::max(1, NW) * NE;   // entries
     std::vector<int8_t> xq((size_t) 8 * E, 3), hq((size_t) NEN * FF, 3); std::vector<float> xd((size_t) 8 * E / 32, 0.01f), hd((size_t) NEN * FF / 32, 0.01f);
     for (size_t i = 0; i < xq.size(); ++i) xq[i] = (int8_t) ((int) (rng() % 255) - 127);
     for (size_t i = 0; i < hq.size(); ++i) hq[i] = (int8_t) ((int) (rng() % 255) - 127);
-    if (const char* e = std::getenv("DS4_BENCH_ACTIVE")) { const int na = std::atoi(e); for (int l = 0; l < L; ++l) for (int k = na; k < NE; ++k) plan[(size_t) l * NE + k] = 0; }   // (empty plan entries)
+    if (const char* e = std::getenv("STRATA_DS4_BENCH_ACTIVE")) { const int na = std::atoi(e); for (int l = 0; l < L; ++l) for (int k = na; k < NE; ++k) plan[(size_t) l * NE + k] = 0; }   // (empty plan entries)
     unsigned long long* dplan = up(plan);
     iq::Args a{};
     a.n_embd = E; a.n_ff = FF; a.limit = 10.0f; a.xq = up(xq); a.xd = up(xd); a.hq = up(hq); a.hd = up(hd); a.tg = a.td = type;
@@ -336,7 +336,7 @@ static void bench_light(int type, int nexp, int rows, bool tiles = false) {
 // Checks a pack's experts for --real, as native_expert_parity measures Qwen3.8's: (a) a float
 // reference (ggml's decode of the weights, double sums, the activations unrounded), (b) the CPU lane (Q8_K: one scale
 // per 256 activations), (c) the device kernels with the activations rounded as the engine's default does (per 32) and
-// (d) as DS4_IQ_Q8K=1 does (the CPU lane's Q8_K values).  Prints each expert's relative L1 error of the down output.
+// (d) as STRATA_DS4_IQ_Q8K=1 does (the CPU lane's Q8_K values).  Prints each expert's relative L1 error of the down output.
 static int check_real_weights(const std::string& pack, int layer, const std::vector<int>& experts, const char* xfile) {
     const int E = 5120, FF = 2304, NT = 3;
     const float lim = 10.0f;   // This mode uses DeepSeek V4.1's fixed geometry and SwiGLU clamp.
@@ -793,7 +793,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // ---- the CPU lane on the same experts and inputs (ggml-cpu's rows, or Strata's AVX2 ones with DS4_GG_IQ256=1)
+        // ---- the CPU lane on the same experts and inputs (ggml-cpu's rows, or Strata's AVX2 ones with STRATA_DS4_GG_IQ256=1)
         {
             gg::IqCpu fm; std::string err;
             if (!gg::iq_cpu_fmt(type, type, E, FF, fm, err)) { std::printf("%-7s cpu lane: %s\n", iq::name(type), err.c_str()); ++fails; }

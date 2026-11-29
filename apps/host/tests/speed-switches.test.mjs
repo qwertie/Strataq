@@ -15,9 +15,10 @@ const ENV = {      // what each switch writes outside its default
   faster_long_prompts: { STRATA_KVA: '1' },
   faster_12gb_nvidia: { STRATA_ROUTE_PRIOR: '1.5' },
   faster_radeon_9000: { STRATA_PCIE_FRAC_DEFAULT: 'old' },
-  deepseek_speedups: { STRATA_DEFAULTS: '026', DS4_FAST_ATTN: '0', DS4_ATTN_SLAB: '0', DS4_COPY_PIN: '0', DS4_COPY_HUGETLB: '0', DS4_STORE_SPARE: '0', DS4_STORE_PUT: '0' },
+  deepseek_speedups: { STRATA_DEFAULTS: '026', STRATA_DS4_FAST_ATTN: '0', STRATA_DS4_ATTN_SLAB: '0', DS4_COPY_PIN: '0', DS4_COPY_HUGETLB: '0', DS4_STORE_SPARE: '0', DS4_STORE_PUT: '0' },
 };
-const SIX = ['DS4_FAST_ATTN', 'DS4_ATTN_SLAB', 'DS4_COPY_PIN', 'DS4_COPY_HUGETLB', 'DS4_STORE_SPARE', 'DS4_STORE_PUT'];
+const SIX = ['STRATA_DS4_FAST_ATTN', 'STRATA_DS4_ATTN_SLAB', 'DS4_COPY_PIN', 'DS4_COPY_HUGETLB', 'DS4_STORE_SPARE', 'DS4_STORE_PUT'];
+const OLD_SIX = ['DS4_FAST_ATTN', 'DS4_ATTN_SLAB', 'DS4_COPY_PIN', 'DS4_COPY_HUGETLB', 'DS4_STORE_SPARE', 'DS4_STORE_PUT'];   // 0.2.7-0.2.13
 const DEFAULT = { faster_long_prompts: 'off', faster_12gb_nvidia: 'off', faster_radeon_9000: 'on', deepseek_speedups: 'on' };
 const RTX3060 = { index: 0, name: 'NVIDIA GeForce RTX 3060', vendor: 'nvidia', arch: '86', vram_gb: 12 };
 const R9700 = { index: 0, name: 'AMD Radeon AI PRO R9700', vendor: 'amd', arch: 'gfx1201', vram_gb: 32 };
@@ -76,22 +77,22 @@ test('Faster answers on 12 GB NVIDIA cards: only for Qwen on a discrete CUDA car
 });
 
 test('DeepSeek speed-ups Off writes STRATA_DEFAULTS=026 and the six; On removes all seven; what 0.2.7-0.2.13 wrote (DS4_DEFAULTS=026 and the six) still reads as Off', () => {
-  const env = { DS4_ASYNC_T: '4' };
+  const env = { STRATA_DS4_ASYNC_T: '4' };
   const off = setSpeedSwitch(env, 'deepseek_speedups', false);
-  assert.deepEqual(Object.keys(off).slice(0, 2), ['DS4_ASYNC_T', 'STRATA_DEFAULTS'], 'the master switch first');
-  assert.deepEqual(off, { DS4_ASYNC_T: '4', STRATA_DEFAULTS: '026', ...Object.fromEntries(SIX.map(k => [k, '0'])) });
+  assert.deepEqual(Object.keys(off).slice(0, 2), ['STRATA_DS4_ASYNC_T', 'STRATA_DEFAULTS'], 'the master switch first');
+  assert.deepEqual(off, { STRATA_DS4_ASYNC_T: '4', STRATA_DEFAULTS: '026', ...Object.fromEntries(SIX.map(k => [k, '0'])) });
   assert.equal(speedSwitchIsOn(off, 'deepseek_speedups'), false);
   assert.deepEqual(setSpeedSwitch(off, 'deepseek_speedups', true), env);
-  const six = { ...env, ...Object.fromEntries(SIX.map(k => [k, '0'])) };
+  const six = { ...env, ...Object.fromEntries(OLD_SIX.map(k => [k, '0'])) };
   assert.equal(speedSwitchIsOn(six, 'deepseek_speedups'), false);
   assert.deepEqual(setSpeedSwitch(six, 'deepseek_speedups', true), env);
   assert.equal(speedSwitchIsOn({ DS4_DEFAULTS: '026' }, 'deepseek_speedups'), true);
   assert.deepEqual(speedSwitchRows(six, { deepseek: true })[0].cleanup_env, ['DS4_DEFAULTS']);
-  const old = { DS4_ASYNC_T: '4', DS4_DEFAULTS: '026', ...Object.fromEntries(SIX.map(k => [k, '0'])) };
+  const old = { STRATA_DS4_ASYNC_T: '4', DS4_DEFAULTS: '026', ...Object.fromEntries(OLD_SIX.map(k => [k, '0'])) };
   assert.equal(speedSwitchIsOn(old, 'deepseek_speedups'), false);
   assert.deepEqual(setSpeedSwitch(old, 'deepseek_speedups', true), env, 'turning it on removes DS4_DEFAULTS too');
   assert.equal(speedSwitchIsOn({ STRATA_DEFAULTS: '026' }, 'deepseek_speedups'), true, 'the master switch alone is a hand-edited file: left alone');
-  assert.deepEqual(speedSwitchRows(old, { deepseek: true }).map(r => [r.id, r.on, r.legacy]), [['deepseek_speedups', false, Object.fromEntries(SIX.map(k => [k, '0']))]], 'the client recognises the six legacy entries');
+  assert.deepEqual(speedSwitchRows(old, { deepseek: true }).map(r => [r.id, r.on, r.legacy]), [['deepseek_speedups', false, Object.fromEntries(OLD_SIX.map(k => [k, '0']))]], 'the client recognises the six legacy entries');
 });
 
 test('a default launch has none of the new environment entries: KVA reads as off, the others as on, and an environment in its default stays as it is', () => {
@@ -115,7 +116,7 @@ test('Faster long prompts: On writes STRATA_KVA=1, Off removes it, and an earlie
 });
 
 test('each switch outside its default yields exactly its entries and nothing else; back in the default gives back the same environment', () => {
-  const env = { PATH: '/native/bin', STRATA_PREFILL: '2', DS4_ASYNC_T: '4' };
+  const env = { PATH: '/native/bin', STRATA_PREFILL: '2', STRATA_DS4_ASYNC_T: '4' };
   for (const sw of SPEED_SWITCHES) {
     const other = setSpeedSwitch(env, sw.id, sw.default !== 'on');          // the non-default state: KVA on, the others off
     assert.deepEqual(other, { ...env, ...ENV[sw.id] }, sw.id);
@@ -130,7 +131,7 @@ test('each switch outside its default yields exactly its entries and nothing els
 });
 
 test('a hand-edited file with only some of a switch\'s entries reads as its default and is left alone by an unchanged save', () => {
-  const partial = { DS4_FAST_ATTN: '0' };
+  const partial = { STRATA_DS4_FAST_ATTN: '0' };
   assert.equal(speedSwitchIsOn(partial, 'deepseek_speedups'), true);
   assert.deepEqual(setSpeedSwitch(partial, 'faster_long_prompts', false), partial);
   assert.equal(speedSwitchIsOn({ STRATA_KVA: 'yes' }, 'faster_long_prompts'), false, 'only 1 turns it on');
@@ -214,17 +215,17 @@ test('through the host: a DeepSeek model gets its own switch only, and the Strix
   const f = nativeFixture();
   try {
     f.setHardware({ ram_gb: 128, gpus: [STRIX] });
-    const path = setConfig(f, 'iq2_xs', { arch: 'deepseek41', backend: 'hip', env: { DS4_ASYNC_T: '4' } });
+    const path = setConfig(f, 'iq2_xs', { arch: 'deepseek41', backend: 'hip', env: { STRATA_DS4_ASYNC_T: '4' } });
     await f.control.refresh();
     const first = f.control.settings('iq2_xs');
     assert.deepEqual(first.speedSwitches.map(s => [s.id, s.on]), [['deepseek_speedups', true]]);
-    assert.equal(first.values.env.DS4_ASYNC_T, '4', 'setup\'s own entry is visible and kept');
+    assert.equal(first.values.env.STRATA_DS4_ASYNC_T, '4', 'setup\'s own entry is visible and kept');
     const off = f.control.save('iq2_xs', { values: { env: { ...first.values.env, ...ENV.deepseek_speedups } } });
-    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).env, { DS4_ASYNC_T: '4', ...ENV.deepseek_speedups });
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).env, { STRATA_DS4_ASYNC_T: '4', ...ENV.deepseek_speedups });
     assert.equal(off.speedSwitches[0].on, false);
     const env = Object.fromEntries(Object.entries(off.values.env).filter(([name]) => !(name in ENV.deepseek_speedups)));
     f.control.save('iq2_xs', { values: { env } });
-    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).env, { DS4_ASYNC_T: '4' });
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).env, { STRATA_DS4_ASYNC_T: '4' });
   } finally { await f.cleanup(); }
 });
 

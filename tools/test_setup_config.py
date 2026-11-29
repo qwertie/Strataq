@@ -130,6 +130,24 @@ class CarryOver(unittest.TestCase):
             setup.flush_typed_ahead()                      # a pipe: nothing touched
             stdin.fileno.assert_not_called()
 
+    def test_the_deepseek_settings_old_names_move_to_the_new(self):
+        old = {"env": {"DS4_ASYNC_T": "4", "DS4_CHUNK": "512", "DS4_COPY_PIN": "0"}}
+        new = {"env": {"STRATA_DS4_ASYNC_T": "4"}}
+        setup.carry_over(old, new)
+        self.assertEqual(new["env"], {"STRATA_DS4_ASYNC_T": "4", "STRATA_DS4_CHUNK": "512", "DS4_COPY_PIN": "0"})
+        # a value under the new name wins over its old name, whichever comes first
+        for env in ({"STRATA_DS4_CHUNK": "1", "DS4_CHUNK": "0"}, {"DS4_CHUNK": "0", "STRATA_DS4_CHUNK": "1"}):
+            self.assertEqual(setup.get_renamed_env(env), {"STRATA_DS4_CHUNK": "1"})
+
+    def test_the_deepseek_speedups_switched_off_earlier_stay_off(self):
+        from strata_control import speed_switches as W
+        six = ("DS4_FAST_ATTN", "DS4_ATTN_SLAB", "DS4_COPY_PIN", "DS4_COPY_HUGETLB", "DS4_STORE_SPARE", "DS4_STORE_PUT")
+        old = {"DS4_ASYNC_T": "4", "DS4_DEFAULTS": "026", **{k: "0" for k in six}}   # what 0.2.7-0.2.13 wrote
+        env = setup.get_renamed_env(old)
+        self.assertFalse(W.is_on(env, "deepseek_speedups"))
+        self.assertEqual(env, setup.get_renamed_env(W.set_switch({"DS4_ASYNC_T": "4"}, "deepseek_speedups", False)))
+        self.assertEqual(W.set_switch(env, "deepseek_speedups", True), {"STRATA_DS4_ASYNC_T": "4"})
+
     def test_a_learned_expert_profile_is_carried(self):
         # #775: --expert-profile / --expert-profile-save added by hand survive a setup run
         with tempfile.TemporaryDirectory() as d:

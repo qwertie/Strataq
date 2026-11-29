@@ -1,7 +1,7 @@
 // The router on a non-finite gate input: route() and route_publish() must give valid, distinct picks (no read past the
 // expert tables) whatever the logits hold, and the same picks as the host's top-k when they are finite (with fewer
 // picks than the model takes, also their weights: shares of all the model's picks).  Also times both
-// (DS4_ROUTE_TIMING=1) so a change to the kernels can be compared with an earlier build of this file.
+// (STRATA_DS4_ROUTE_TIMING=1) so a change to the kernels can be compared with an earlier build of this file.
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -58,8 +58,8 @@ static int run(int n) {
     CK(cudaMemcpy(d_vram, vram.data(), 1024 * 8, cudaMemcpyHostToDevice));
 
     const float nan = std::nanf(""), inf = INFINITY;
-    // DS4_ROUTE_FINITE_ONLY=1: skip the non-finite cases (an old build faults in them, and the context with it) to get its timing
-    const int modes = std::getenv("DS4_ROUTE_FINITE_ONLY") != nullptr ? 1 : 6;
+    // STRATA_DS4_ROUTE_FINITE_ONLY=1: skip the non-finite cases (an old build faults in them, and the context with it) to get its timing
+    const int modes = std::getenv("STRATA_DS4_ROUTE_FINITE_ONLY") != nullptr ? 1 : 6;
     for (int mode = 0; mode < modes; ++mode) {
         const char* names[] = {"finite", "all NaN", "+inf everywhere", "-inf everywhere", "half NaN", "fewer than k finite"};
         unsigned s = 12345u;
@@ -147,7 +147,7 @@ static int run(int n) {
         }
     }
 
-    if (std::getenv("DS4_ROUTE_TIMING") != nullptr) {
+    if (std::getenv("STRATA_DS4_ROUTE_TIMING") != nullptr) {
         // finite logits again; T = 1 (a decode token) and T = 16 (a verify window), per launch with a kernel launch each
         unsigned s = 777u;
         for (size_t i = 0; i < logits.size(); ++i) {

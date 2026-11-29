@@ -40,7 +40,8 @@ engine option works on the command line. An alias whose old name took other unit
 alias is left out of listings. When two names of one setting are given in the same place, the engine says so; on the
 command line the later one wins, in the environment the setting's own name wins.
 
-DeepSeek's older settings still have names that start with `DS4_` and are set only as environment variables.
+DeepSeek's settings were called `DS4_<NAME>` until 2026-11-29; they are `ds4-<name>` now, so the variable is
+`STRATA_DS4_<NAME>`. An old name has no effect, and the engine names it, with its new name, when it starts.
 
 ## Values
 

@@ -163,7 +163,7 @@ void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const i
 /// Checks whether sparse_attn_unpack and sparse_attn_unpacked can attend T queries of kKvFp4 rows (sel_stride apart)
 /// through `scr`: sparse_attn's few-query path in two parts, which ds4_model.cu's run_attention uses to decode each
 /// conversation's selected rows on their own and then attend for all of them in one launch.  False on Metal and when
-/// DS4_ATTN_SPLIT asks for the split kernel.
+/// STRATA_DS4_ATTN_SPLIT asks for the split kernel.
 bool can_sparse_attn_unpack(int T, int sel_stride, const AttnScratch& scr);
 /// Decodes the selected kKvFp4 rows of queries t < T (a's) into scr's rows of queries t0 + t.
 void sparse_attn_unpack(const KvRows& ckv, const int* sel, int sel_stride, const AttnRows& a, int T,
@@ -277,7 +277,7 @@ struct Xfer {
 };
 void xfer_put(const Xfer& x, unsigned* flag, unsigned seq, unsigned* cnt, cudaStream_t s, int device);
 // Windows (WDDM, CUDA and HIP alike) holds launches back until the host waits or queries the stream: the work queued on
-// `s` submitted now (cudaStreamQuery, which does not wait).  Elsewhere nothing.  DS4_WIN_SUBMIT=0: off (A/B tests)
+// `s` submitted now (cudaStreamQuery, which does not wait).  Elsewhere nothing.  STRATA_DS4_WIN_SUBMIT=0: off (A/B tests)
 void win_submit(cudaStream_t s);
 void xfer_get(const Xfer& x, const unsigned* flag, unsigned seq, cudaStream_t s, int device);
 /// Waits (one thread) until flags[i * stride] >= seq for i < n (a pipelined chunk's readers have taken a buffer);

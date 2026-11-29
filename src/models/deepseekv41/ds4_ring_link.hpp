@@ -9,7 +9,7 @@
 // batch (one a batch on the x16 card: 2-3.5% faster than 6 of ~10 ms), an L40S at 5 of 18.8 MB (the most tried), a V100 on PCIe 3
 // x16 (6.9 MB experts) at 15, the 400 MB ring - smaller rings were slower there.
 //
-// In Strata this is opt-in (DS4_RING_MB=link): the ring stays what ds4_experts_rule.hpp's staging_ring_mb picks unless asked.
+// In Strata this is opt-in (STRATA_DS4_RING_MB=link): the ring stays what ds4_experts_rule.hpp's staging_ring_mb picks unless asked.
 #pragma once
 
 #include <algorithm>
