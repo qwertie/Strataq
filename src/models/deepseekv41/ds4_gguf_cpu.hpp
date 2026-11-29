@@ -5,6 +5,8 @@
 // call (mx_rows: int8 dots, the CPU's best vector tier at run time; a scalar loop otherwise).
 #pragma once
 
+#include "strata/common/kernels/cpu/iq_q8f.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -29,7 +31,7 @@ struct IqCpu {
 /// IqCpu::gu_act / d_act of an activation rounded as the device rounds it (ds4_gguf.cu's q8_quant: int8 with an F32
 /// scale per 32 values), in the Q8F layout of iq_q8f.hpp: what the trellis rows and the i-quant rows take, so those
 /// experts give the same sums on either lane up to their order.  Not a ggml type id.
-constexpr int kActQ8F = 100;
+constexpr int kActQ8F = strata::kernels::cpu::kQ8fAct;
 /// The layer's geometry; false (err) when this build or ggml-cpu cannot take it.
 bool iq_cpu_fmt(int tg, int td, int n_embd, int n_ff, IqCpu& f, std::string& err);
 /// x (k values) as the activation type `act` (f.gu_act / f.d_act) into dst (ds4_gg_cpu.cpp).

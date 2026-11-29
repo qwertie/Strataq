@@ -12,7 +12,9 @@
 #define GGML_COMMON_DECL_CPP
 #define GGML_COMMON_IMPL_CPP
 #include "ggml-common.h"
+#include "ggml.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -214,6 +216,21 @@ void q8f_quant(const float* x, int n, void* act) {
     int8_t* q = (int8_t*) act + n / 8;
     for (int b = 0; b < n / 32; ++b)
         d[b] = q8f_round32(x + 32 * b, q + 32 * b);
+}
+
+void q8f_quant_q8_1(const float* x, int n, void* act) {
+    float* d = (float*) act;
+    int8_t* q = (int8_t*) act + n / 8;
+    for (int b = 0; b < n / 32; ++b, x += 32) {
+        float am = 0.0f;
+        for (int j = 0; j < 32; ++j)
+            am = std::max(am, std::fabs(x[j]));
+        const float sc = std::min(am / 127.0f, 65504.0f);
+        for (int j = 0; j < 32; ++j)
+            q[32 * b + j] = am == 0.0f ? (int8_t) 0
+                                      : (int8_t) std::clamp(std::round(x[j] / sc), -127.0f, 127.0f);
+        d[b] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(sc));
+    }
 }
 
 bool iq_q8f_supported(int type) noexcept { return group_bytes(type) != 0; }

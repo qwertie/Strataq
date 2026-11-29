@@ -7,7 +7,8 @@
 //     (the CPU-only checks of the trellis kernels, AVX2 / AVX-512 / scalar, are in tq_cpu_parity)
 //
 // (a) float reference: ggml's own dequantizer (`to_float`) and a float SwiGLU expert, (b) the CPU path
-// (ggml-cpu vec_dot with its quantized activations), (c) the GPU path (`native_expert_grouped`, q8_1
+// (the engine's CPU rows with its quantized activations: Q8F for the i-quants, rounded as the GPU's q8_1 blocks, so
+// those match (c) up to the order of the float sums), (c) the GPU path (`native_expert_grouped`, q8_1
 // activations).  (b) and (c) each differ from (a) by their activation rounding (a few 1e-3 relative) and, for the
 // trellis types on the GPU, by its int8 codebook (tq_lut_i8, see iq_kernels.cu "Numerics"); both must stay within
 // relative L1 error 3e-2 of (a).  (c) runs twice, with the kernels that decode a weight part once for all entries and
@@ -105,18 +106,36 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             ref[k * H + r] = (float) o;
         }
     }
-    // (b) the CPU
+    // (b) the CPU: the engine's path (native_quant_act, native_gu_rows ...: Q8F activations where it takes them), and
+    // the kernels that take ggml's activation types against ggml's dot on those (fk, ak, hk)
     {
         std::vector<std::vector<uint8_t>> act(NT, std::vector<uint8_t>(cpu::kNativeActBytes));
         std::vector<std::vector<uint8_t>> hq(NT, std::vector<uint8_t>(cpu::kNativeHBytes));
+        std::vector<std::vector<uint8_t>> actk(NT, std::vector<uint8_t>(cpu::kNativeActBytes));
         std::vector<std::vector<float>> ff(NT, std::vector<float>(FF));
         const void* a[NT];
+        const void* ak[NT];
         float* ffp[NT];
         const void* hp[NT];
         float* op[NT];
+        cpu::NativeFmt fk = f;
+        {
+            cpu::NativeFmt g;
+            std::string err;
+            if (!cpu::native_fmt(f.gu_type, f.d_type, H, FF, g, err, true)) {
+                std::fprintf(stderr, "native_fmt: %s\n", err.c_str());
+                return 1;
+            }
+            fk.gu_act = g.gu_act;
+            fk.d_act = g.d_act;
+            fk.act_bytes = g.act_bytes;
+            fk.h_bytes = g.h_bytes;
+        }
         for (int k = 0; k < NT; ++k) {
             cpu::native_quant_act(f, x.data() + k * H, act[k].data());
+            cpu::native_quant_act(fk, x.data() + k * H, actk[k].data());
             a[k] = act[k].data();
+            ak[k] = actk[k].data();
             ffp[k] = ff[k].data();
         }
         if ((f.gu_type == 18 || f.gu_type == 21 || f.gu_type == 22) && cpu::cpu_avx2_ok() && !cpu::cpu_avx512_ok()) {
@@ -124,12 +143,12 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             size_t differ = 0;
             std::vector<float> exact((size_t) FF);
             for (int k = 0; k < NT; ++k) {
-                cpu::iq256_gu_rows_exact_one(f.gu_type, blob.data(), f.gu_row, f.up_off, (int) H, a[k],
+                cpu::iq256_gu_rows_exact_one(f.gu_type, blob.data(), f.gu_row, f.up_off, (int) H, ak[k],
                                               exact.data(), 0, (int) FF);
                 for (int r = 0; r < FF; ++r) {
                     float g = 0.f, u = 0.f;
-                    dot((int) H, &g, 0, blob.data() + (size_t) r * f.gu_row, 0, a[k], 0, 1);
-                    dot((int) H, &u, 0, blob.data() + f.up_off + (size_t) r * f.gu_row, 0, a[k], 0, 1);
+                    dot((int) H, &g, 0, blob.data() + (size_t) r * f.gu_row, 0, ak[k], 0, 1);
+                    dot((int) H, &u, 0, blob.data() + f.up_off + (size_t) r * f.gu_row, 0, ak[k], 0, 1);
                     const float want = (g / (1.f + std::exp(-g))) * u;
                     differ += std::memcmp(&want, &exact[(size_t) r], sizeof(float)) != 0;
                 }
@@ -148,7 +167,7 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             std::vector<float> gref((size_t) NT * FF);
             for (int k = 0; k < NT; ++k)
                 for (int64_t r = 0; r < FF; ++r)
-                    tc->vec_dot((int) H, &gref[k * FF + r], 0, blob.data() + r * f.gu_row, 0, a[k], 0, 1);
+                    tc->vec_dot((int) H, &gref[k * FF + r], 0, blob.data() + r * f.gu_row, 0, ak[k], 0, 1);
             double usg = 0.0;
             {   // ggml single-token throughput, the weights cache-resident (compute bound)
                 const int it = 50;
@@ -156,8 +175,8 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
                 for (int i = 0; i < it; ++i)
                     for (int64_t r = 0; r < FF; ++r) {
                         float gg, uu;
-                        tc->vec_dot((int) H, &gg, 0, blob.data() + r * f.gu_row, 0, a[0], 0, 1);
-                        tc->vec_dot((int) H, &uu, 0, blob.data() + f.up_off + r * f.gu_row, 0, a[0], 0, 1);
+                        tc->vec_dot((int) H, &gg, 0, blob.data() + r * f.gu_row, 0, ak[0], 0, 1);
+                        tc->vec_dot((int) H, &uu, 0, blob.data() + f.up_off + r * f.gu_row, 0, ak[0], 0, 1);
                     }
                 auto t1 = std::chrono::steady_clock::now();
                 usg = std::chrono::duration<double, std::micro>(t1 - t0).count() / it;
@@ -167,7 +186,8 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
                 std::vector<float> g((size_t) NT * FF);
                 float* gp[NT];
                 for (int k = 0; k < NT; ++k) gp[k] = g.data() + k * FF;
-                (is512 ? cpu::iq512_rows : cpu::iq256_rows)(f.gu_type, blob.data(), f.gu_row, (int) H, a, NT, gp, 0, (int) FF);
+                (is512 ? cpu::iq512_rows : cpu::iq256_rows)(f.gu_type, blob.data(), f.gu_row, (int) H, ak, NT, gp, 0,
+                                                            (int) FF);
                 const double rg = rel(g, gref);
                 std::printf("          %s %s gate rows vs ggml vec_dot: rel %.2e\n",
                             ggml_type_name((ggml_type) f.gu_type), tag, rg);
@@ -180,9 +200,11 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
                 const int it = 50;
                 const auto gu = is512 ? cpu::iq512_gu_rows : cpu::iq256_gu_rows;
                 auto t0 = std::chrono::steady_clock::now();
-                for (int i = 0; i < it; ++i) gu(f.gu_type, blob.data(), f.gu_row, f.up_off, (int) H, a, 1, f1, 0, (int) FF);
+                for (int i = 0; i < it; ++i)
+                    gu(f.gu_type, blob.data(), f.gu_row, f.up_off, (int) H, ak, 1, f1, 0, (int) FF);
                 auto t1 = std::chrono::steady_clock::now();
-                for (int i = 0; i < it; ++i) gu(f.gu_type, blob.data(), f.gu_row, f.up_off, (int) H, a, NT, ffp, 0, (int) FF);
+                for (int i = 0; i < it; ++i)
+                    gu(f.gu_type, blob.data(), f.gu_row, f.up_off, (int) H, ak, NT, ffp, 0, (int) FF);
                 auto t2 = std::chrono::steady_clock::now();
                 const double us1 = std::chrono::duration<double, std::micro>(t1 - t0).count() / it;
                 const double usn = std::chrono::duration<double, std::micro>(t2 - t1).count() / it;
@@ -194,6 +216,8 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             if (cpu::cpu_vnni_ok() && cpu::iq512_supported(f.gu_type)) check("avx512", true);
             if (cpu::cpu_avx2_ok() && cpu::iq256_supported(f.gu_type)) check("avx2", false);   // no AVX2: ggml-cpu only
         }
+        // The throughput loops use legacy kernels and overwrite ff, so restore the engine's rows before down.
+        cpu::native_gu_rows(f, blob.data(), a, NT, ffp, 0, (int) FF);
         for (int k = 0; k < NT; ++k) {
             cpu::native_quant_h(f, ff[k].data(), hq[k].data());
             hp[k] = hq[k].data();
@@ -204,9 +228,6 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             // against its row of the NT-token call above, bit for bit, gate/up and down
             size_t gu_diff = 0, dn_diff = 0;
             std::vector<float> one_ff(FF), one_out(H);
-            // the NT-token gate/up rows again: the throughput loops above overwrote ff with other kernels' rows
-            for (int k = 0; k < NT; ++k) ffp[k] = ff[k].data();
-            cpu::native_gu_rows(f, blob.data(), a, NT, ffp, 0, (int) FF);
             for (int k = 0; k < NT; ++k) {
                 const void* a1[1] = {a[k]};
                 float* f1[1] = {one_ff.data()};
@@ -335,17 +356,23 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
                         cpu::cpu_vnni_ok() ? "AVX-512" : "AVX-2", rel(alt, got_c));
         }
         if (f.d_type == 20 && cpu::cpu_avx2_ok()) {
-            // (b3) the IQ4_NL multi-token AVX-2 kernel the pool now uses for IQ4_NL down projections,
+            // (b3) the IQ4_NL multi-token AVX-2 kernel (the pool's for IQ4_NL down projections with Q8_0 activations),
             // against ggml-cpu's single-token vec_dot on the SAME Q8_0 activations (h), plus timing.
+            std::vector<std::vector<uint8_t>> hqk(NT, std::vector<uint8_t>(cpu::kNativeHBytes));
+            const void* hk[NT];
+            for (int k = 0; k < NT; ++k) {
+                cpu::native_quant_h(fk, ff[k].data(), hqk[k].data());
+                hk[k] = hqk[k].data();
+            }
             std::vector<float> alt((size_t) NT * H), refd((size_t) NT * H);
             float* altp[NT];
             for (int k = 0; k < NT; ++k) altp[k] = alt.data() + k * H;
-            cpu::iq4nl256_down_rows(blob.data() + f.down_off, f.d_row, (int) FF, hp, NT, altp, 0, (int) H);
+            cpu::iq4nl256_down_rows(blob.data() + f.down_off, f.d_row, (int) FF, hk, NT, altp, 0, (int) H);
             const auto* tdc = ggml_get_type_traits_cpu((ggml_type) f.d_type);
             for (int k = 0; k < NT; ++k)
                 for (int64_t r = 0; r < H; ++r)
                     tdc->vec_dot((int) FF, refd.data() + k * H + r, 0,
-                                 blob.data() + f.down_off + (size_t) r * f.d_row, 0, hp[k], 0, 1);
+                                 blob.data() + f.down_off + (size_t) r * f.d_row, 0, hk[k], 0, 1);
             const double rdn = rel(alt, refd);
             std::printf("          iq4_nl AVX-2 multi-token down vs ggml down: rel %.2e\n", rdn);
             if (rdn > 1e-5) {   // measured 1e-7; same reasoning as the gate/up rows above
@@ -355,13 +382,13 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             const int it = 50;
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < it; ++i)
-                cpu::iq4nl256_down_rows(blob.data() + f.down_off, f.d_row, (int) FF, hp, NT, altp, 0, (int) H);
+                cpu::iq4nl256_down_rows(blob.data() + f.down_off, f.d_row, (int) FF, hk, NT, altp, 0, (int) H);
             const auto t1 = std::chrono::steady_clock::now();
             for (int i = 0; i < it; ++i)
                 for (int k = 0; k < NT; ++k)
                     for (int64_t r = 0; r < H; ++r)
                         tdc->vec_dot((int) FF, refd.data() + k * H + r, 0,
-                                    blob.data() + f.down_off + (size_t) r * f.d_row, 0, hp[k], 0, 1);
+                                    blob.data() + f.down_off + (size_t) r * f.d_row, 0, hk[k], 0, 1);
             const auto t2 = std::chrono::steady_clock::now();
             const double usn = std::chrono::duration<double, std::micro>(t1 - t0).count() / it;
             const double usg = std::chrono::duration<double, std::micro>(t2 - t1).count() / it;

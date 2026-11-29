@@ -31,6 +31,11 @@ inline float q8f_round32(const float* x, int8_t* q) {
 }
 /// Writes n values (n % 32 == 0) as a Q8F activation, q8f_round32's numbers.
 void q8f_quant(const float* x, int n, void* act);
+/// Writes n values (n % 32 == 0) as a Q8F activation rounded as the Qwen GPU kernels' q8_1 blocks. The scale is
+/// max|x| / 127 (at most 65504); q = x / scale rounded half away from zero (within +-127). Keeps the F16 scale.
+void q8f_quant_q8_1(const float* x, int n, void* act);
+/// The activation-type id of a Q8F activation where code keeps ggml type ids for activations (not a ggml type).
+inline constexpr int kQ8fAct = 100;
 
 /// Whether iq_q8f_rows takes this ggml type: the i-quants IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ4_NL, IQ3_S, IQ2_S,
 /// IQ4_XS and IQ1_M (16-23, 29).

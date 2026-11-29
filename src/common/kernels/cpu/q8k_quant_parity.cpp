@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     // the engine's entry points: an IQ3_S expert (type 21) quantizes both of its activations to Q8_K
     cpu::NativeFmt f;
     std::string err;
-    if (!cpu::native_fmt(21, 21, 2560, 512, f, err)) {
+    if (!cpu::native_fmt(21, 21, 2560, 512, f, err, true)) {
         std::printf("native_fmt: %s\n", err.c_str());
         return 1;
     }

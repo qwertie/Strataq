@@ -225,7 +225,7 @@ int type_of(const std::string& name) {
 int check_gate_up(int type) {
     cpu::NativeFmt f;
     std::string err;
-    if (!cpu::native_fmt(type, 20, kH, kFF, f, err)) {
+    if (!cpu::native_fmt(type, 20, kH, kFF, f, err, true)) {
         std::printf("  %-8s %s\n", type_name(type), err.c_str());
         return 1;
     }
@@ -291,7 +291,7 @@ int check_gate_up(int type) {
 int check_down(int d_type) {
     cpu::NativeFmt f;
     std::string err;
-    if (!cpu::native_fmt(16, d_type, kH, kFF, f, err)) {
+    if (!cpu::native_fmt(16, d_type, kH, kFF, f, err, true)) {
         std::printf("  %-8s %s\n", type_name(d_type), err.c_str());
         return 1;
     }
@@ -354,19 +354,20 @@ int check_down(int d_type) {
 }
 
 #if !defined(STRATA_IQ_PARITY_DISPATCH_ONLY)
-// #152 through the engine's dispatch: where native_gu_rows gives a format the multi-token kernel from one token on
-// (native_gu_mt_min 1: IQ3_S where its grid is gathered, or every format under STRATA_IQ_MT_MIN=1), each token's
-// gate/up rows must be the same alone and in any group.
+// #152 through the engine's dispatch: where native_gu_rows gives a format rows that do not depend on the group (the
+// Q8F rows, or with Q8_K activations native_gu_mt_min 1: IQ3_S where its grid is gathered, or every format under
+// STRATA_IQ_MT_MIN=1), each token's gate/up rows must be the same alone and in any group.
 int check_engine_width(int type) {
-    const int mt = cpu::native_gu_mt_min(type);
+    cpu::NativeFmt f;
+    std::string err;
+    if (!cpu::native_fmt(type, 20, kH, kFF, f, err))
+        return 1;
+    const int mt = f.gu_act == cpu::kQ8fAct ? 1 : cpu::native_gu_mt_min(type);
     if (mt != 1) {
         std::printf("  %-8s engine: ggml's dot below %d tokens, its one-token rows round differently (#152)\n",
                     type_name(type), mt);
         return 0;
     }
-    cpu::NativeFmt f;
-    std::string err;
-    if (!cpu::native_fmt(type, 20, kH, kFF, f, err)) return 1;
     std::vector<uint8_t> blob(f.bytes);
     uint64_t seed = 0xe9900000ull + (uint64_t) type;
     fill_blob(blob.data(), f, seed);
@@ -416,7 +417,7 @@ int bench(const std::vector<std::string>& pairs, const std::vector<int>& nts, in
         const int dt = slash == std::string::npos ? -1 : type_of(pair.substr(slash + 1));
         cpu::NativeFmt f;
         std::string err;
-        if (gt < 0 || dt < 0 || !cpu::native_fmt(gt, dt, kH, kFF, f, err) || !cpu::iq256_supported(gt) ||
+        if (gt < 0 || dt < 0 || !cpu::native_fmt(gt, dt, kH, kFF, f, err, true) || !cpu::iq256_supported(gt) ||
             (dt != 20 && dt != 42)) {
             std::printf("%s: not a gate/up i-quant with an IQ4_NL or Q2_0 down %s\n", pair.c_str(), err.c_str());
             return 2;

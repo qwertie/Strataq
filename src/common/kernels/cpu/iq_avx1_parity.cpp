@@ -91,7 +91,10 @@ struct Fixture {
 
 void make_fixture(Fixture& fx, int gu, int dn, int nt, uint64_t& seed) {
     std::string err;
-    if (!cpu::native_fmt(gu, dn, kH, kFF, fx.f, err)) { std::fprintf(stderr, "native_fmt: %s\n", err.c_str()); std::exit(1); }
+    if (!cpu::native_fmt(gu, dn, kH, kFF, fx.f, err, true)) {
+        std::fprintf(stderr, "native_fmt: %s\n", err.c_str());
+        std::exit(1);
+    }
     fx.blob.resize(fx.f.bytes);
     fill_blob(fx.blob.data(), fx.f, seed);
     fx.act.resize(nt); fx.hq.resize(nt); fx.x.resize(nt); fx.h.resize(nt);
