@@ -69,11 +69,6 @@ inline bool rocblas_table_allowed(const std::string& arch, const std::string& ve
     return !is_community_rocblas_table(arch, version) || tuning_on();
 }
 
-/// #3073: is the simt2 selector the default of this device?  gfx103x only (RX 6000), with the switch on.
-inline bool select_simt2_default(const char* gcn_arch) {
-    return tuning_on() && gcn_arch != nullptr && std::strncmp(gcn_arch, "gfx103", 6) == 0;
-}
-
 /// The one engine-log line.  Empty for every card the changes do not concern (anything but gfx1010 and gfx1030), so other cards log nothing.
 inline std::string startup_line(const char* gcn_arch) {
     const bool g1010 = strata::kernels::gfx_arch_is(gcn_arch, "gfx1010");

@@ -975,7 +975,7 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
     fk.dst_stride = HD;
     finish(d.kvr, T, HD, HD, fk, s);
     if (!l.mtp) ext_to_ring(d.ext, l.win, p0, g.win, T, HD, s, spec_win ? l.ring_bak : nullptr);
-    dump_sub(d, "kv_win", l.il, p0, T, d.ext + (size_t) g.win * HD, (size_t) T * HD * 4);
+    dump_sub(d, "kv_win", l.il, p0, T, d.ext + (size_t) g.win * HD, (size_t) T * HD * 2);
     dump_sub(d, "ext", l.il, p0, T, d.ext, ((size_t) g.win + T) * HD * 2);   // (BF16 rows: the ring's, then this window's)
     AttnRows ar;
     for (int t = 0; t < T; ++t) {
@@ -1204,7 +1204,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             ma.n_ff = FF;
             ma.limit = g.lim;
             const bool mx = lay.fmt == gg::kFmtMXFP4;
-            // DS4_TLOG2: the expert stage's three host spans (gate/up issue, the CPU-lane wait, down issue)
+            // ds4-tlog2: the expert stage's three host spans (gate/up issue, the CPU-lane wait, down issue)
             static const bool tlog2 = ds4_dbg("ds4-tlog2");
             static double t_moe_gu = 0, t_moe_wait = 0, t_moe_dn = 0; static long t_moe_n = 0; static bool t_moe_reg = false;
             if (tlog2 && !t_moe_reg) {

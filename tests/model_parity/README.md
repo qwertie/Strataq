@@ -88,6 +88,12 @@ So running experts on the CPU moves the answers about 1.6 times as much as reord
 Qwen3.8, and about 2.7 times for DeepSeek, whose answers move much more under either. DeepSeek's GPU path gives
 bitwise the same numbers however the rows are grouped, so only its own setting gives it a noise baseline.
 
+DeepSeek's noise floor is high because the model itself rounds coarsely, as DeepSeek's reference
+(`inference/model.py`) does: the attention output `o` is rounded to FP8 per 32 values, the window's KV rows are kept
+in FP8 and the compressed KV rows in FP4. A small change in the order of the sums can move a value across one of these
+roundings, and the next layers carry that step on. So judge a CPU-against-GPU difference for DeepSeek against
+`noise_env`, not against zero.
+
 - **The CPU rounds per 32** (`2edae7a38` DeepSeek, `137185291` Qwen3.8; 2026-11-29, the packs' snapshots of that
   date): the CPU's experts round their activations as the GPU does. Against `gpu` of the same run: DeepSeek `cpu`
   94.5%, 3.1e-2, 0.44; `mix80` 93.8%, 2.1e-2, 0.55; `mix20` 95.3%, 1.7e-2, 0.21. Qwen3.8 `cpu` 97.7%, 1.3e-3,

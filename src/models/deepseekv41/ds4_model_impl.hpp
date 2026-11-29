@@ -863,7 +863,7 @@ struct Model::Impl {
                                       // reasoning at a new user message re-renders the history from about there)
     // the restore points a request asked for (GEN marks= / shared=, restore_points.hpp; pin=N is shared=N): the start
     // of the last user message, a point near the prompt's tail, the end of a shared start - each a Check, taken where
-    // the read stopped for it; at most marks_cap() a conversation (DS4_RESTORE_POINTS), none unless a request asks.
+    // the read stopped for it; at most marks_cap() a conversation (ds4-restore-points), none unless a request asks.
     // Like ck, every one is at or before pos and holds the state of the conversation's own tokens up to it
     std::vector<Check> mk;
     uint64_t mark_clock = 0;
@@ -1627,8 +1627,9 @@ struct Model::Impl {
     // (Options::expert_pages) the CPU lane's entries from the caller's pool, kCpuLaneExperts experts at a time: the
     // pool keeps the blobs it gives for the layer in place while it gives no more than that many it does not hold.
     // Each group's entries computed as cpu_experts_mx computes them (an entry's rows do not depend on the others').
-    // An expert the pool could not read: its rows are 0, said once.
-    void cpu_experts_paged(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx);
+    // An expert the pool could not read: its rows are 0, said once.  Entries another GPU holds go to it first
+    // (run_expert_hop); returns how many experts were left to the CPU, the unreadable ones included.
+    int64_t cpu_experts_paged(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx);
     // the CPU lane's entries of layer l (cpu_experts_paged) for the rows of x, ldx floats apart (0: g.dim)
     void cpu_experts(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx = 0);
     /// Computes EXL3 experts held by the caller's RAM pool.

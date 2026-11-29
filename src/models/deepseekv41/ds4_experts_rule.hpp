@@ -219,7 +219,7 @@ inline bool store_feature_default(int env, bool v026 = false) {
     return !v026;
 }
 
-// DS4_SETTLE_STORE (the RAM store's post-prompt preload) when the variable is unset: 0.2.6 ran it (1), 0.2.7 does not (0: it cost a 4K prompt 4.7 s).
+// The RAM store's post-prompt preload: 0.2.6 ran it (1), 0.2.7 does not (0: it cost a 4K prompt 4.7 s).
 inline float settle_store_default(bool v026 = false) { return v026 ? 1.0f : 0.0f; }
 // The preload skips the experts the CPU lane already holds as a RAM copy (0.2.7); 0.2.6 did not.
 inline bool settle_skips_copy_experts(bool v026 = false) { return !v026; }

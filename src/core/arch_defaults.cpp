@@ -318,7 +318,8 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
         for (size_t i = 0; i < igpu.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", igpu[i].c_str());
         std::fprintf(stderr, ".  Turn one off with NAME=0 (for example STRATA_HC_UPMIX=0), all of them with STRATA_IGPU_PROMPT_SET=0");
 #if defined(_WIN32)
-        std::fprintf(stderr, ".  Not yet tested on Windows");
+        if (!strata::kernels::gfx_arch_is(gcn_arch, "gfx1151"))
+            std::fprintf(stderr, ".  On Windows it is tested only on gfx1151 (Strix Halo)");
 #endif
         std::fprintf(stderr, "\n");
         set.insert(set.end(), igpu.begin(), igpu.end());

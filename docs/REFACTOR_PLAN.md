@@ -168,9 +168,10 @@ second-pass review's fixes.
   `_HC_PERSIST`, `_FUSE_WAIT`, `_GDN_CHUNKED`, `_PIPED_MTP`, `_DF_PDL`); and a negative value that some numbers
   clamped to their lowest now counts as unset (for example `STRATA_GDN_CHUNKED=-1`, which was on).
 - **Answers** (Strix Halo, HIP): `model_parity --exact` is bitwise the `b26f591f7` snapshots at every placement for
-  Qwen3.8 IQ3_S (7 setups) and DeepSeek V4.1 IST-DAS 2.00 bpw (8; the `DS4_ATTN_SPLIT=1` start is still 94.5% top-1,
-  mean KL 1.22e-2 from `gpu`, as before, so the setting takes effect). The build before the step reproduced both
-  snapshots first. Qwen3.6-35B-A3B UD-Q4_K_XL: 64 greedy tokens after a 12-token prompt are the build before's.
+  Qwen3.8 IQ3_S (7 setups) and DeepSeek V4.1 IST-DAS 2.00 bpw (8; the `STRATA_DS4_ATTN_SPLIT=1` start is still
+  94.5% top-1, mean KL 1.22e-2 from `gpu`, as before, so the setting takes effect). The build before the step
+  reproduced both snapshots first. Qwen3.6-35B-A3B UD-Q4_K_XL: 64 greedy tokens after a 12-token prompt are the
+  build before's.
 - **Speed** (paired starts of the builds before and after, interleaved, 30 s apart, 3 rounds, medians; decode timed
   by the client from the stream, because the server's timings came back empty for most requests with both builds):
   Qwen3.8 (`strata-iq3_s.json`; three short chats and a 6.4K-token prompt) decode 66.4 / 40.1 / 43.2 / 36.9 tok/s
@@ -290,7 +291,7 @@ Found during the work; each needs a decision or a later step.
   tokens: 10,800 rows of random logits, and 136 sampled draws of the engine replayed from its logits, gave the same
   token from DeepSeek's old kernel and from each of the shared sampler's three paths, 2026-10-29, Strix Halo).
   `src/models/deepseekv41/vendor/sampler.cu` keeps the speculative sampling of the NextN / DSpark drafts (`SpecList`,
-  `sample_draft`, `sample_verify`, `DS4_DSPARK_SAMPLE=1`). The shared sampler's probabilistic acceptance
+  `sample_draft`, `sample_verify`, `STRATA_DS4_DSPARK_SAMPLE=1`). The shared sampler's probabilistic acceptance
   (`spec_draft_sample`, `sample_tokens_spec`, `STRATA_SPEC_PROB=1`) does the same job differently: one draft row at a
   time through a ring of mapped memory, and other Philox streams (the counter, not the seed, is tagged), so moving
   DeepSeek onto it would change its sampled tokens and add the ring set-up to the engine. Not done.
@@ -383,10 +384,10 @@ a standard model; check with `nvidia-smi`), 48 GB of RAM. Both cards are sm_86.
   (`sampler_greedy_cluster_kernel`, never run on AMD), sampled rows the split top_k. Run `sampler_parity --selftest`
   and `decode_cluster_parity`; then the DeepSeek engine with `--expert-profile none --no-expert-cache`: greedy
   requests, sampled requests with a fixed `seed` (for example `temperature=0.8 top_p=0.9 top_k=30 min_p=0.05
-  seed=7`), each with `--dspark auto` and `--dspark none`, and once with `DS4_DSPARK_SAMPLE=1`. The tokens must be
-  the same as before the step wherever two runs of the build before agree with each other (on the Strix Halo some
-  sampled answers did not, see the open issue on DeepSeek). Speed: the decode tok/s of a 128-token greedy answer,
-  three runs a build, alternating.
+  seed=7`), each with `--dspark auto` and `--dspark none`, and once with `STRATA_DS4_DSPARK_SAMPLE=1`.
+  The tokens must be the same as before the step wherever two runs of the build before agree with each other (on the
+  Strix Halo some sampled answers did not, see the open issue on DeepSeek). Speed: the decode tok/s of a 128-token
+  greedy answer, three runs a build, alternating.
 - **B2, `ds4_iq_cpu.cpp`**: no NVIDIA-only code changed (the removed rows were never compiled).
 - **B1, the split of `src/kernels/` and `src/prefill/`**: files moved, no kernel code changed, so no sm-specific path
   changed. The one code change is a compile-time check: the CPU expert path's widths are checked against
