@@ -19,11 +19,12 @@ python tools/model_parity.py compare results/parity/q38.json.gz     # again, aga
 ```
 
 `--config` is a run config (`strata-<model>.json`, as setup writes it; a snapshot's `meta` holds the engine arguments
-and environment it was made with); arguments after `--` go to the engine last. The run starts the engine once (twice
-with `--noise-env`), takes about 2.5 minutes for Qwen3.8 and 5 minutes for DeepSeek with `--noise-env` on the Strix
-Halo, and ends with a table and PASS or FAIL against the pack's newest snapshot. Add `--exact` when the change should
-change nothing: then only bitwise equal numbers pass. Compare runs made with the same engine arguments: the rows a
-step runs, for example, change the order of the sums. `--save` keeps the run as the pack's newest snapshot.
+and environment it was made with); arguments after `--` go to the engine last. Each of `--noise-env` and `--gpu-stream`
+adds an engine start. Without `--gpu-stream`, a run takes about 2.5 minutes for Qwen3.8 and 5 minutes for DeepSeek
+with `--noise-env` on the Strix Halo, and ends with a table and PASS or FAIL against the pack's newest snapshot.
+Add `--exact` when the change should change nothing: then only bitwise equal numbers pass. Compare runs made with
+the same engine arguments: the rows a step runs, for example, change the order of the sums. `--save` keeps the run
+as the pack's newest snapshot.
 `tools/measure_rows.py --parity` runs the same check during its warm-up, before it measures speed.
 
 ## How it works
@@ -46,6 +47,7 @@ setup places them (`EXPERT_PLACE`; [contracts/requests.md](../../contracts/reque
 | `mix20` | the other 20% on the GPU, 80% on the CPU; those layers wholly on the CPU |
 | `cpu` | none on the GPU |
 | `noise_env` | with `--noise-env`: `gpu` in a second start with a setting that changes only the order of the sums |
+| `gpu_stream` | with `--gpu-stream`: normal GPU placement, RAM copies for missing experts; all computed on the GPU |
 
 The route prior and the tail skip are off during the check, since they make the routing depend on where the experts
 are. The table gives, for each setup, how many layers had all their experts on one side, so you can see whether the
@@ -57,8 +59,9 @@ over the positions; from the 20 listed tokens, the rest counted as one), and whe
 setup passes when it is bitwise the snapshot's, or (without `--exact`) when its mean KL from the snapshot is at most
 twice the snapshot's own `cpu`-against-`gpu` KL.
 
-If a setup's requested GPU placement did not fit in either run, it is reported as not comparable. The other setups
-are still checked. A snapshot's optional `noise_env` setup is skipped when the new run did not request it.
+If a setup's requested GPU placement did not fit in either run, or `gpu_stream` used the CPU, it is reported as not
+comparable. The other setups are still checked. A snapshot's optional `noise_env` or `gpu_stream` setup is skipped
+when the new run did not request it.
 
 A position's logits depend only on the tokens up to it, so `--tokens N` runs a short check of the snapshot's first N
 positions and compares with those.
@@ -95,57 +98,53 @@ bitwise the same numbers however the rows are grouped, so only its own setting g
   `--gpu-mib 5632 --ram-mib 10240` and DeepSeek with `--gpu-mib 7680` start and run the check. But 16 tokens reach
   6,155 Qwen3.8 experts and 2,598 DeepSeek experts, and those GPUs hold about 1,075 and 280 of them, so no setup but
   `cpu` can be placed as on the big machine. Those are reported as not comparable. `cpu` was bitwise the same as the
-  snapshot's first 16 positions for both models, so a small machine can check a refactor through `cpu` alone.
+  snapshot's first 16 positions for both models. Since 4a03828d6, `--gpu-stream` checks a small machine's GPU too
+  ([below](#a-small-machine-every-expert-on-the-gpu)).
 
-## Planned: every expert on the GPU, on a small machine
+## A small machine: every expert on the GPU
 
-This is a design, not built yet. Nothing in it is measured.
+On a GPU too small for the experts an answer reaches, `--gpu-stream` still has the GPU compute every one of them, so
+that a small machine can compare its GPU's answers with a big machine's `gpu` snapshot:
 
-The goal is a setup, `gpu_stream`, in which the GPU's kernels compute every routed expert, also on a GPU too small to
-hold them. A small machine could then compare its GPU's answers with a big machine's `gpu` snapshot. The experts stay
-where the engine puts them (`EXPERT_PLACE default`), so the adaptive tier still swaps them by popularity. An expert
-that is not in VRAM is read by the GPU from host memory.
+```sh
+python tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38-small --tokens 16 --gpu-stream
+```
 
-**What the engines can do today** (2026-11-28, read from the code):
+The run adds an engine start with the setting `gpu-experts-only` (`--gpu-experts-only`). The engine then
+lets the GPUs read missing experts from copies in the RAM pool's page-locked memory. They use the same kernels and
+order of sums as for their own experts. The check tests whether this gives the same bits as experts in VRAM. An expert
+in neither pool is left to the CPU, as is one in RAM that the engine could not page-lock. The adaptive tier still
+moves experts into the GPU's pool by popularity.
 
-- **Qwen3.8** has a PCIe share (`--pcie-frac`, `--pcie-mode`). The host plans each verify window's layer
-  (`expert_pool_dispatch`, `src/core/expert_source.cpp`), and up to `pcie_frac` of the misses go to the GPU. The GPU
-  computes them with the same grouped kernel as its VRAM experts (`native_expert_grouped`, `Verifier::run`'s
-  `grouped`), into the same rows, before the same combine. So it should give the same bits as a VRAM expert.
-  Three things keep it from taking every miss:
-  1. On an integrated GPU (the Strix Halo) the GPU plans its own experts, and that plan has no PCIe share
-     (`start_lane`, `set_gpu_plan`).
-  2. At most 16 experts a layer and window (`kStagingBlobs`), also in `direct` mode, which needs no staging. A short
-     prompt is read in windows of `--rows` tokens, and 8 tokens can route to up to 80 experts in a layer.
-  3. Only experts in pinned host memory can go (`ExpertSource::pinned`). Those read from the model's files (the RAM
-     tier is full) stay on the CPU. Windows lets a program pin only about half of the RAM.
-- **DeepSeek V4.1** has no such path at decode. A pick whose address in the layer's table is 0 is skipped by the GPU
-  and computed by the CPU lane (`route_publish_kernel`, `ds4_kernels.cu`). The prompt path streams experts through
-  VRAM, but only for prompts of 96 tokens or more, and with other kernels than decode's.
-  The GPU kernels take an expert from whatever address the table holds (`set_expert_addresses`, `ds4_load.cu`), and
-  the combine adds every pick in order, with 0 for a CPU pick. So if `PagedDeepSeek::publish_residency` put the host
-  address of an expert in pinned RAM into the table, the GPU would compute it with the same kernels and in the same
-  order as a VRAM expert, and should give the same bits. Experts that are not pinned cannot go that way: the GPU
-  picks the address itself, with no host step in which to copy them.
+The `gpu_stream` setup asks the RAM's pool to hold every expert the answer reaches (`EXPERT_PLACE ram=`), those the
+GPUs lack first, and runs the answer. If the CPU computed any (`EXPERT_RECORD`'s `cpu_computed`), it adds newly reached
+experts and repeats, at most eight runs. It stops earlier if the RAM list did not fit or no new experts were reached.
+It is compared with the snapshot's `gpu_stream` when present, otherwise its `gpu`.
 
-**Proposed design:**
+A partial RAM list is enough if every expert still runs on a GPU. If any run on the CPU, the setup is reported as
+not comparable. The machine needs page-locked RAM for the experts the GPUs lack, besides the engine's other memory.
+In the 16-token checks below, the full list takes about 13 GB for Qwen3.8 IQ3_S and about 22 GB for DeepSeek V4.1
+IST-DAS 2.00 bpw. While the list holds the RAM's pool, a paused conversation goes to the SSD so it does not push
+the experts out.
 
-1. One setting for both engines, read at start: `STRATA_GPU_EXPERTS_ONLY=1`. Each engine turns it into its own
-   switches. Qwen3.8: the host's plan also on an integrated GPU, the share 1 (`--pcie-frac 1`, the PCIe balance and
-   the share's refinement off), `direct` mode with room for every expert of a window. DeepSeek: the host addresses
-   of the pinned experts in the decode table.
-2. `EXPERT_RECORD stop` also says how many experts the CPU computed since the start
-   (`PagedModel::get_cpu_experts`), so the tool can check that it was none.
-3. The experts the answer reaches must be in VRAM or in pinned RAM. On a small machine the RAM tier holds the
-   popular experts, not the ones the check needs. `EXPERT_PLACE` would get a second list, `ram=`, for the experts
-   the RAM tier must hold. 16 tokens reach about 6,200 Qwen3.8 experts and 2,600 DeepSeek experts.
-4. `tools/model_parity.py --gpu-stream` starts the engine a second time with the setting and runs `gpu_stream`. On
-   the big machine it should be bitwise the same as `gpu`; on a small machine it is compared with the snapshot's
-   `gpu`.
+Measured on the Strix Halo (Radeon 8060S, Windows, HIP), 2026-11-28 and 29, with memory caps to simulate small
+machines:
 
-Steps 1 and 2 use paths that exist. The DeepSeek part of step 1 and the `ram=` list are new data paths. A copy of
-experts that are not pinned into a pinned bounce buffer would work for Qwen3.8's host plan, but not for DeepSeek's
-decode without a new host step in each layer.
+- **Small machine, 16 tokens.** Qwen3.8 IQ3_S with `--gpu-mib 5632 --ram-mib 14336` and DeepSeek V4.1 IST-DAS
+  2.00 bpw with `--gpu-mib 7680 --ram-mib 24576`: `gpu_stream` is bitwise the snapshot's `gpu` for both. Decode
+  tok/s, `gpu_stream` / `cpu` of the same run: Qwen3.8 27.6 / 14.3, DeepSeek 20.0 / 9.3.
+- **Big machine, 128 tokens.** Qwen3.8 (`--gpu-mib 55800 --ram-mib 14472`): `gpu_stream` is bitwise its `gpu`; the
+  RAM's pool held 7,151 of the 9,603 experts and the CPU computed none. DeepSeek
+  (`--gpu-mib 57000 --ram-mib 36864`): not comparable, as the RAM's pool held 4,403 of the 4,777 experts and the CPU
+  computed 2 that neither pool held when they were needed (mean KL 9e-5 from `gpu`).
+- **The setting off.** Every other setup is bitwise the snapshot's with `--exact`, for both models. Serving is as
+  before: in paired starts of 4a03828d6 and its parent, 4 prompts of 256 greedy tokens each, the answers were the
+  same tokens and the decode speed was within the starts' noise. Qwen3.8 at `--gpu-mib 55800`: 1.000 times the parent's
+  (median of 5 pairs), at `--gpu-mib 30000` 0.993. DeepSeek: 0.996 (mean of 4 pairs, the pairs 0.93 to 1.04).
+
+The `gpu_stream` and `cpu` speeds are of single parity runs, so they only show the order of magnitude. On
+the Strix Halo the GPU's memory and the RAM are the same chips. A separate card reads the RAM's pool over PCIe;
+that case was not measured.
 
 ## Snapshots
 

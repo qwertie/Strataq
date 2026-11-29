@@ -227,9 +227,9 @@ private:
     /// where a hop beats the CPU (is_hop_wanted).  The experts it no longer holds leave now; the start-up fill brings
     /// in the others while it runs.
     void place_card_experts(bool lend);
-    /// Gives the GPUs' pools `experts` (sorted) and no others, and the RAM's pool `ram` and no others, and waits until
-    /// they hold them (as many as fit); frozen (pinned_, ram_placed_) until a null list puts back that pool's usual
-    /// experts.  False (and `err`) when an expert failed to load.
+    /// Places the sorted `experts` on the GPUs, then `ram` in RAM, as many as fit. RAM first makes room for experts
+    /// no GPU holds. Lent experts count as held on a GPU. Each pool keeps only its list until null restores its usual
+    /// ranking (pinned_, ram_placed_). Returns false (and `err`) when an expert failed to load.
     bool pin_experts(const std::vector<strata::core::ExpertKey>* experts,
                      const std::vector<strata::core::ExpertKey>* ram, std::string& err);
     /// Fills the pools with the experts pin_experts gave them, until none can take more, and publishes where they are;
@@ -3249,8 +3249,6 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
     using strata::core::ExpertKey;
     const bool ram_was_placed = ram_placed_;
     ram_placed_ = ram != nullptr;
-    if (ram_placed_)
-        ram_.place(ram);
     pinned_ = experts != nullptr;
     if (!pinned_) {
         place_card_experts(true);
@@ -3265,13 +3263,24 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
     }
     if (!fill_placed(err))
         return false;
-    if (ram_placed_ || !ram_was_placed)
+    if (ram_placed_) {
+        std::vector<ExpertKey> order(*ram);
+        const auto split = std::stable_partition(order.begin(), order.end(), [&](ExpertKey k) {
+            return !is_on_gpus(k);
+        });
+        // Refill uses free pages only, so retained GPU copies must give way before the full list is ranked.
+        const std::vector<ExpertKey> missing(order.begin(), split);
+        ram_.place(&missing);
+        ram_.place(&order);
+    } else if (ram_was_placed) {
+        ram_.place(nullptr);   // as after the start-up fill: the RAM's pool leaves the GPUs' experts to them
+        const std::vector<int32_t>& residency = model_.get_residency();
+        ram_.pages().stop_wanting_if([&](ExpertKey k) {
+            return residency[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
+        });
+    } else {
         return true;
-    ram_.place(nullptr);   // as after the start-up fill: the RAM's pool leaves the GPUs' experts to them
-    const std::vector<int32_t>& residency = model_.get_residency();
-    ram_.pages().stop_wanting_if([&](ExpertKey k) {
-        return residency[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
-    });
+    }
     return fill_placed(err);
 }
 

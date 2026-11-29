@@ -73,9 +73,8 @@ public:
         const std::unique_lock lock(mu_);
         pages_.give_back();
     }
-    /// Makes the pool hold `experts` (sorted or not) and no other, as far as they fit, until it is called with null,
-    /// which wants the ranking `open` was given again; `refill` then brings them in.  The paged engine's EXPERT_PLACE
-    /// ram= list.
+    /// Sets the paged engine's EXPERT_PLACE ram= ranking. Retains listed experts already held and removes others;
+    /// `refill` brings in missing experts in list order while pages remain free. Null restores `open`'s ranking.
     void place(const std::vector<ExpertKey>* experts);
     /// Counts the changes of where the pool's experts are (one came in, left or moved), so that a caller that hands out
     /// their addresses (device_alias) can tell when to hand them out again.
