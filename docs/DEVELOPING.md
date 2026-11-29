@@ -72,9 +72,10 @@ Two things to know on Windows:
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.
 
-The settings below are environment variables, which a run config can set in its `"env"`.
+The settings below are environment variables, which a run config can set in its `"env"`. Only strata-q38
+(Qwen-3.8-Flash-Next) reads them; strata-ds41 and strata-q36 ignore them.
 
-#### Integrated Radeons
+#### Qwen-3.8-Flash-Next: Integrated Radeons
 
 On a Radeon that shares the PC's memory, strata-q38 can read the prompt on the matrix cores with five switches:
 `STRATA_HIP_WMMA`, `STRATA_PF_GEMM`, `STRATA_PA_FAST`, `STRATA_SELECT_WMMA` and `STRATA_HC_UPMIX` (Strix Halo on
@@ -85,7 +86,7 @@ turns it off whatever else is set, and each switch takes `=0`. The answers chang
 prompts 1.6x (1K tokens) and 2.0x (4K) faster on a Radeon 780M (Ryzen 7 255, Q2_0, six pairs), decode unchanged. The
 start log names what it set.
 
-#### 8-bit hyper-connection weights
+#### Qwen-3.8-Flash-Next: 8-bit hyper-connection weights
 
 `STRATA_HC_Q8` makes strata-q38 read the hyper-connection down and up projections as 8-bit (Q8_0) weights instead of
 bf16: the file's own Q8_0 bytes, or a copy made when a bf16 pack loads. Unset or `auto`, it is on for Strix Halo
@@ -94,7 +95,7 @@ on gfx12. `1` turns it on, any other value off. The answers are not the same: a 
 a near tie. Upstream measured decode about 9% faster on Strix Halo, and on an RTX A4000 (IQ3_XXS, five texts of 1,000
 tokens) the same top token as bf16 at 95.4% of positions, KL 0.025.
 
-#### Community AMD changes
+#### Qwen-3.8-Flash-Next: Community AMD changes
 
 Four changes come from contributors whose cards nobody here has. They are on by default under
 `STRATA_AMD_COMMUNITY_TUNING`; `0`, `off`, `false` or `no` turns them off. Each acts on one kind of card only:
@@ -109,7 +110,7 @@ Four changes come from contributors whose cards nobody here has. They are on by 
 strata-q38 logs one line on these cards that says what is on. The speed numbers in upstream's guide are the
 contributors' own; nobody has repeated them.
 
-#### Linux: "verify: timed out at layer N"
+#### Qwen-3.8-Flash-Next: Linux "verify: timed out at layer N"
 
 Upstream found that this can happen while Linux takes back host memory the GPU has pinned. Two users found a fix, one
 machine each, for upstream's engine. Neither is a default, and neither was reported for Strataq's engines or Windows:
