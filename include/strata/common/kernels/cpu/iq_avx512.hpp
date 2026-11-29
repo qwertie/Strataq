@@ -25,6 +25,12 @@ bool iq512x_supported(int ggml_type) noexcept;
 void iq512x_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                  float* const* out, int r0, int r1);
 
+/// Whether the CPU has what iq512_q8f_rows needs beyond cpu_avx512_ok(): AVX512_VPOPCNTDQ.
+bool iq512_q8f_ok() noexcept;
+/// iq_q8f_rows (iq_q8f.hpp) in 512-bit lanes, 1-8 tokens a pass.  The caller checks cpu_avx512_ok() and iq512_q8f_ok().
+void iq512_q8f_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+                    float* const* out, int r0, int r1);
+
 /// Singleton-equivalent accumulation for types 18, 21 and 22 (the linked ggml AVX2 order, one token or many); the caller
 /// checks the linked ggml ISA.  Used only for window-invariant native arithmetic.
 void iq512_reference_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n,

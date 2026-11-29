@@ -260,7 +260,7 @@ endmacro()
 macro(strata_cpu_native_experts)
   # part of strata_kernels_cpu (the pool calls these and they call its CPU probe: one library, so GNU ld's
   # one-pass static linking has no cycle to resolve)
-  target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/native_expert.cpp)
+  target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/native_expert.cpp src/common/kernels/cpu/iq_q8f.cpp)
   if(STRATA_CPU_X86)
     target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/iq_avx512.cpp src/common/kernels/cpu/iq_avx2.cpp
                                              src/common/kernels/cpu/kq_avx2.cpp src/common/kernels/cpu/kq_avx1.cpp

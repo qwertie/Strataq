@@ -4,6 +4,7 @@
 #include "ds4_gguf_cpu.hpp"
 
 #include "strata/base/settings.hpp"
+#include "strata/common/kernels/cpu/iq_q8f.hpp"
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
 
 #include <algorithm>
@@ -166,15 +167,10 @@ void quant_scalar(const float* x, int b0, int b1, uint8_t* act, int k) {
     float* dx = (float*) (act + act_qbytes(k));
     int32_t* corr = (int32_t*) (act + act_qbytes(k) + 32 * act_groups(k));
     for (int b = b0; b < b1; ++b, x += kBlock) {
-        float am = 0.0f;
-        for (int j = 0; j < kBlock; ++j) am = std::max(am, std::fabs(x[j]));
-        const float sc = am / 127.0f;
         int8_t v[kBlock];
+        const float sc = strata::kernels::cpu::q8f_round32(x, v);
         int s = 0;
-        for (int j = 0; j < kBlock; ++j) {
-            v[j] = am > 0.0f ? (int8_t) (int) std::nearbyint(x[j] / sc) : (int8_t) 0;
-            s += v[j];
-        }
+        for (int j = 0; j < kBlock; ++j) s += v[j];
         int8_t* lo = q + (b >> 2) * 128 + 16 * (b & 3);
         for (int j = 0; j < 16; ++j) {
             lo[j] = v[j];

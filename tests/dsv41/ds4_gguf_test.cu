@@ -1675,8 +1675,8 @@ void test_kv_pack(cudaStream_t s) {
 
 }  // namespace
 
-// The low-bit experts' activations as the CPU lane rounds them (act_q8k: ggml's Q8_K, the GPU's unless STRATA_DS4_IQ_Q8K=0):
-// the int8 values and scales byte for byte the CPU lane's (iq_cpu_quant to Q8_K), ties and an all-zero block among
+// The low-bit experts' activations as ggml's Q8_K rounds them (act_q8k, the GPU's with STRATA_DS4_IQ_Q8K=1):
+// the int8 values and scales byte for byte ggml's (iq_cpu_quant to Q8_K), ties and an all-zero block among
 // them; then each low-bit pair's expert on the GPU (as this process's STRATA_DS4_IQ_Q8K has it) against the CPU lane's
 // (gg::iq_cpu_*), the largest difference of the output relative to its largest value
 void test_q8k(cudaStream_t s) {
@@ -1706,7 +1706,7 @@ void test_q8k(cudaStream_t s) {
         }
     }
     if (bad) ++g_fail;
-    std::printf("%-44s %s  %zu of %d values / scales differ\n", "q8k: the GPU's Q8_K = the CPU lane's", bad ? "FAIL" : "ok  ",
+    std::printf("%-44s %s  %zu of %d values / scales differ\n", "q8k: the GPU's Q8_K = ggml's", bad ? "FAIL" : "ok  ",
                 bad, rows * k + rows * k / 32);
     cudaFree(dx), cudaFree(dq), cudaFree(dd);
     const char* on = std::getenv("STRATA_DS4_IQ_Q8K");
