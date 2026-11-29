@@ -4,18 +4,24 @@
 // bit pattern with a sane F16 scale is one.  This is the H2 gate for a new type (IQ2_XS first): the kernel's integer sums
 // must equal ggml's weights times the same activations.
 //   iq_expert_test [--type 16,17,18,21,22,23,29] [--bench] [--iq256 0|1]
+//   iq_expert_test --real <pack folder> <layer> <expert,expert,..> [x.f32]   a pack's experts against a float reference
 #include "../../src/models/deepseekv41/ds4_gguf_cpu.hpp"
 #include "../../src/models/deepseekv41/ds4_iq.cuh"
 
 #include "strata/models/deepseekv41/hip_or_cuda.h"   // HIP names on a HIP build, the CUDA runtime otherwise
 
+#include "strata/common/artifact/tensor_directory.hpp"
+
 #include "ggml.h"   // ggml_get_type_traits(type)->to_float: ggml's decode of the same blocks
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -327,11 +333,232 @@ static void bench_light(int type, int nexp, int rows, bool tiles = false) {
     hipFree(w);
 }
 
+// Checks a pack's experts for --real, as native_expert_parity measures Qwen3.8's: (a) a float
+// reference (ggml's decode of the weights, double sums, the activations unrounded), (b) the CPU lane (Q8_K: one scale
+// per 256 activations), (c) the device kernels with the activations rounded as the engine's default does (per 32) and
+// (d) as DS4_IQ_Q8K=1 does (the CPU lane's Q8_K values).  Prints each expert's relative L1 error of the down output.
+static int check_real_weights(const std::string& pack, int layer, const std::vector<int>& experts, const char* xfile) {
+    const int E = 5120, FF = 2304, NT = 3;
+    const float lim = 10.0f;   // This mode uses DeepSeek V4.1's fixed geometry and SwiGLU clamp.
+    std::string model_dir;
+    {
+        std::ifstream in(pack + "/ds4.txt");
+        for (std::string key, rest; in >> key;) {
+            if (key == "model_dir")
+                in >> std::ws;
+            std::getline(in, key == "model_dir" ? model_dir : rest);
+        }
+    }
+    if (!model_dir.empty() && model_dir.back() == '\r')
+        model_dir.pop_back();
+    strata::artifact::TensorDirectory directory;
+    std::string err;
+    if (model_dir.empty() || !directory.load(pack + "/tensors.txt", err)) {
+        std::printf("cannot load pack: %s\n", model_dir.empty() ? "missing model_dir in ds4.txt" : err.c_str());
+        return 2;
+    }
+    std::vector<float> x((size_t) NT * E);
+    if (xfile) {
+        std::ifstream in(xfile, std::ios::binary);
+        if (!in.read((char*) x.data(), (std::streamsize) (x.size() * 4))) {
+            std::printf("cannot read %d x %d floats from %s\n", NT, E, xfile);
+            return 2;
+        }
+    } else {
+        std::mt19937_64 rng(11);
+        std::normal_distribution<float> nd(0.f, 1.f);
+        for (auto& v : x)
+            v = nd(rng);
+    }
+    auto rel = [](const std::vector<float>& a, const std::vector<float>& b) {
+        double n = 0, d = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            n += std::fabs((double) a[i] - b[i]);
+            d += std::fabs((double) b[i]);
+        }
+        return n / (d + 1e-30);
+    };
+    std::printf("layer %d, %s activations, %d tokens: relative L1 error of the expert's output\n", layer,
+                xfile ? xfile : "N(0,1)", NT);
+    std::printf("expert gate/up  down     cpu-ref   gpu-ref   cpu-gpu   gpuq8k-ref cpu-gpuq8k\n");
+    int fails = 0;
+    for (size_t ei = 0; ei < experts.size(); ++ei) {
+        const strata::artifact::TensorEntry* t[3] = {};
+        int types[3] = {-1, -1, -1};
+        const int roles[3] = {1, 3, 2};
+        const std::string pre = "layers." + std::to_string(layer) + ".ffn.experts." +
+                                std::to_string(experts[ei]) + ".w";
+        for (int r = 0; r < 3; ++r) {
+            const auto it = directory.tensors.find(pre + std::to_string(roles[r]) + ".weight");
+            if (it == directory.tensors.end())
+                continue;
+            t[r] = &it->second;
+            std::string type = t[r]->dtype;
+            for (char& c : type)
+                c = (char) std::tolower((unsigned char) c);
+            for (int c = 0; c < GGML_TYPE_COUNT; ++c) {
+                const char* name = ggml_type_name((ggml_type) c);
+                if (name && type == name)
+                    types[r] = c;
+            }
+        }
+        if (!iq::supported(types[0]) || types[1] != types[0] || !iq::supported(types[2])) {
+            std::printf("%6d: no i-quant gate, up and down of one gate/up type found\n", experts[ei]);
+            ++fails;
+            continue;
+        }
+        const int tg = types[0], td = types[2];
+        const auto* gate_traits = ggml_get_type_traits((ggml_type) tg);
+        const auto* down_traits = ggml_get_type_traits((ggml_type) td);
+        if (!gate_traits || !gate_traits->to_float || !down_traits || !down_traits->to_float) {
+            std::printf("%6d: no ggml float decoder for gate/up or down\n", experts[ei]);
+            ++fails;
+            continue;
+        }
+        const size_t rg = iq::row_bytes(tg, E), rd = iq::row_bytes(td, FF);
+        for (int r = 0; r < 3; ++r) {
+            const std::vector<int64_t> shape = r == 2 ? std::vector<int64_t>{E, FF} :
+                                                       std::vector<int64_t>{FF, E};
+            if (t[r]->file < 0 || (size_t) t[r]->file >= directory.files.size() ||
+                directory.files[t[r]->file].empty() || t[r]->shape != shape ||
+                t[r]->bytes != (r == 2 ? E * rd : FF * rg)) {
+                std::printf("%6d: invalid file, shape or byte count for w%d\n", experts[ei], roles[r]);
+                return 2;
+            }
+        }
+        auto al = [](size_t n) { return (n + 255) / 256 * 256; };
+        const size_t off[3] = {0, al(t[0]->bytes), al(t[0]->bytes) + al(t[1]->bytes)};
+        std::vector<uint8_t> blob(off[2] + al(t[2]->bytes));
+        for (int r = 0; r < 3; ++r) {
+            const std::string path = model_dir + "/" + directory.files[t[r]->file];
+            std::ifstream in(path, std::ios::binary);
+            if (!in.seekg((std::streamoff) t[r]->off).read((char*) &blob[off[r]], (std::streamsize) t[r]->bytes)) {
+                std::printf("cannot read %s\n", path.c_str());
+                return 2;
+            }
+        }
+        // (a) the float reference
+        std::vector<float> G((size_t) FF * E), U((size_t) FF * E), D((size_t) E * FF);
+        for (int r = 0; r < FF; ++r) {
+            gate_traits->to_float(&blob[off[0] + r * rg], &G[(size_t) r * E], E);
+            gate_traits->to_float(&blob[off[1] + r * rg], &U[(size_t) r * E], E);
+        }
+        for (int r = 0; r < E; ++r)
+            down_traits->to_float(&blob[off[2] + r * rd], &D[(size_t) r * FF], FF);
+        std::vector<float> ref((size_t) NT * E), cpu((size_t) NT * E), gpu((size_t) NT * E), gq8k((size_t) NT * E);
+        for (int k = 0; k < NT; ++k) {
+            const float* xk = &x[(size_t) k * E];
+            std::vector<float> h(FF);
+            for (int r = 0; r < FF; ++r)
+                h[r] = (float) swiglu(dotd(&G[(size_t) r * E], xk, E), dotd(&U[(size_t) r * E], xk, E), lim);
+            for (int r = 0; r < E; ++r)
+                ref[(size_t) k * E + r] = (float) dotd(&D[(size_t) r * FF], h.data(), FF);
+        }
+        // (b) the CPU lane
+        gg::IqCpu fm;
+        if (!gg::iq_cpu_fmt(tg, td, E, FF, fm, err)) {
+            std::printf("cpu lane: %s\n", err.c_str());
+            return 2;
+        }
+        for (int k = 0; k < NT; ++k) {
+            std::vector<float> h(FF);
+            std::vector<uint8_t> xa(fm.act_bytes), ha(fm.h_bytes);
+            float* hp[1] = {h.data()};
+            float* yp[1] = {&cpu[(size_t) k * E]};
+            const void* ap[1] = {xa.data()};
+            const void* hap[1] = {ha.data()};
+            gg::iq_cpu_quant(fm.gu_act, &x[(size_t) k * E], E, xa.data());
+            gg::iq_cpu_gate_up(fm, &blob[off[0]], &blob[off[1]], ap, 1, hp, 0, FF, lim);
+            gg::iq_cpu_quant(fm.d_act, h.data(), FF, ha.data());
+            gg::iq_cpu_down(fm, &blob[off[2]], hap, 1, yp, 0, E);
+        }
+        // (c), (d) the device, given int8 values and a scale per 32 (Q8_K's one scale repeated over its eight 32s)
+        uint8_t* dblob = up(blob);
+        std::vector<unsigned long long> plan = {(unsigned long long) dblob};
+        float *dh, *dp;
+        CK(hipMalloc(&dh, FF * 4));
+        CK(hipMalloc(&dp, E * 4));
+        iq::Args a{};
+        a.plan_ptr = up(plan); a.n_embd = E; a.n_ff = FF; a.limit = lim; a.tg = tg; a.td = td; a.h = dh; a.part = dp;
+        for (int r = 0; r < 3; ++r)
+            a.tr[r] = off[r];
+        auto round_for_device = [](bool q8k, const float* v, int k, const int8_t*& dq, const float*& dd) {
+            Q8 r = quant(v, k);
+            if (q8k) {
+                std::vector<uint8_t> b(ggml_row_size(GGML_TYPE_Q8_K, k));
+                gg::iq_cpu_quant(GGML_TYPE_Q8_K, v, k, b.data());
+                const size_t bs = b.size() / (size_t) (k / 256);   // {float d; int8 qs[256]; int16 bsums[16]}
+                for (int i = 0; i < k / 32; ++i)
+                    std::memcpy(&r.d[i], &b[(size_t) (i / 8) * bs], 4);
+                for (int i = 0; i < k; ++i)
+                    r.q[i] = (int8_t) b[(size_t) (i / 256) * bs + 4 + i % 256];
+            }
+            dq = up(r.q);
+            dd = up(r.d);
+        };
+        for (bool q8k : {false, true})
+            for (int k = 0; k < NT; ++k) {
+                round_for_device(q8k, &x[(size_t) k * E], E, a.xq, a.xd);
+                if (!iq::gate_up(a, 1, 1, 0)) {
+                    std::printf("gate_up refused\n");
+                    return 2;
+                }
+                CK(hipDeviceSynchronize());
+                round_for_device(q8k, down_(dh, FF).data(), FF, a.hq, a.hd);
+                if (!iq::down(a, 1, 1, 0)) {
+                    std::printf("down refused\n");
+                    return 2;
+                }
+                CK(hipDeviceSynchronize());
+                const std::vector<float> y = down_(dp, E);
+                std::copy(y.begin(), y.end(), (q8k ? gq8k : gpu).begin() + (size_t) k * E);
+                for (const void* p : {(const void*) a.xq, (const void*) a.xd, (const void*) a.hq, (const void*) a.hd})
+                    CK(hipFree((void*) p));
+            }
+        for (const void* p : {(const void*) dblob, (const void*) dh, (const void*) dp, (const void*) a.plan_ptr})
+            CK(hipFree((void*) p));
+        std::printf("%6d %-7s %-7s  %.2e  %.2e  %.2e  %.2e   %.2e\n", experts[ei], ggml_type_name((ggml_type) tg),
+                    ggml_type_name((ggml_type) td), rel(cpu, ref), rel(gpu, ref), rel(cpu, gpu), rel(gq8k, ref),
+                    rel(cpu, gq8k));
+    }
+    return fails;
+}
+
 int main(int argc, char** argv) {
     std::vector<int> types = {16, 17, 22, 18, 21, 23, 29};
     std::vector<int> devs;
     for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--bench-tiles") {   // [types] [n_exp] [rows list]: the prompt sets' tensor-core tiles
+        if (std::string(argv[i]) == "--real") {
+            if (i + 3 >= argc || i + 5 < argc) {
+                std::printf("usage: --real <pack folder> <layer> <expert,expert,..> [x.f32]\n");
+                return 2;
+            }
+            auto parse_index = [](const char* begin, const char* end, int& value) {
+                const auto result = std::from_chars(begin, end, value);
+                return result.ec == std::errc{} && result.ptr == end && value >= 0;
+            };
+            int layer;
+            if (!parse_index(argv[i + 2], argv[i + 2] + std::strlen(argv[i + 2]), layer)) {
+                std::printf("invalid layer: %s\n", argv[i + 2]);
+                return 2;
+            }
+            std::vector<int> ex;
+            for (const char* p = argv[i + 3];;) {
+                const char* end = std::strchr(p, ',');
+                if (!end)
+                    end = p + std::strlen(p);
+                int expert;
+                if (!parse_index(p, end, expert)) {
+                    std::printf("invalid expert list: %s\n", argv[i + 3]);
+                    return 2;
+                }
+                ex.push_back(expert);
+                if (!*end)
+                    break;
+                p = end + 1;
+            }
+            return check_real_weights(argv[i + 1], layer, ex, i + 4 < argc ? argv[i + 4] : nullptr);
+        } else if (std::string(argv[i]) == "--bench-tiles") {   // [types] [n_exp] [rows list]: the prompt sets' tensor-core tiles
             std::vector<int> bt, rl = {32, 128};
             int nexp = 48;
             if (i + 1 < argc && argv[i + 1][0] != '-') { for (const char* p = argv[++i]; *p;) { bt.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; } }
