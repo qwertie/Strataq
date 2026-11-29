@@ -103,7 +103,9 @@ These replace practices that the old code has, and that new code must not copy:
   `STRATA_KV_GROW`), and they set a value with `settings().set` or `set_default`, never with the C library. Every
   setting is listed once, by hand, in `src/common/settings_list.cpp` with its kind, owner, status and what it does;
   the command-line option `--kv-grow` and the variable `STRATA_KV_GROW` come from the name, and the command line
-  wins ([SETTINGS.md](SETTINGS.md)). An option that is only a setting is not parsed by the engine itself.
+  wins ([SETTINGS.md](SETTINGS.md)). An option that is only a setting is not parsed by the engine itself. Older
+  names of settings and engine options are aliases in the same file, which the start resolves to the primary name
+  (`get_primary_option` for an engine's own options).
   `tests/architecture/test_settings_reader.py` and `test_settings_list.py` check it
   ([REFACTOR_PLAN.md](REFACTOR_PLAN.md#d-3-one-settings-reader)).
 - **Model-specific code does not go in a folder called `core` or `common`.**

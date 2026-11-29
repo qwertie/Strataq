@@ -310,8 +310,8 @@ int main() {
     auto names = [](const char* why, const char* what) { return why != nullptr && std::strstr(why, what) != nullptr; };
     expect(names(rs::held_off(false, false, 1, false), "STRATA_PREFILL_ISSUER=0"), "inline issuer named");
     expect(names(rs::held_off(true, true, 1, false), "--peer-device"), "peer ring named");
-    expect(names(rs::held_off(true, false, 4, false), "prefill-copy-event-every") &&
-               names(rs::held_off(true, false, 1, true), "prefill-copy-wait-dedupe"),
+    expect(names(rs::held_off(true, false, 4, false), "STRATA_PREFILL_COPY_EVENT_EVERY") &&
+               names(rs::held_off(true, false, 1, true), "STRATA_PREFILL_COPY_WAIT_DEDUPE"),
            "copy policies named");
 
     // the gate

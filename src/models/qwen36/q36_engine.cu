@@ -24,7 +24,6 @@
 #include "strata/common/artifact/gguf_reader.hpp"
 #include "strata/models/common/family_layout.hpp"
 #include "strata/common/serve/loop.hpp"
-#include "strata/common/serve/option_names.hpp"
 #include "strata/common/serve/request.hpp"
 #include "strata/common/state/state_layout.hpp"
 #include "strata/common/state/token_listing.hpp"
@@ -3647,7 +3646,7 @@ int strata::qwen35::run(int argc, char** argv) {
     if (!strata::take_setting_args(argc, argv, "strata-q36"))
         return 2;
     for (int i = 1; i < argc; ++i) {
-        const std::string a = strata::serve::get_primary_option(argv[i]);
+        const std::string a = strata::get_primary_option(argv[i]);
         auto next = [&]() -> std::string {
             if (i + 1 >= argc) { std::fprintf(stderr, "strata-q36: %s needs a value\n", a.c_str()); std::exit(2); }
             return argv[++i];

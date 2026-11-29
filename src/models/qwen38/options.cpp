@@ -11,7 +11,7 @@
 #include "strata/base/platform/aux_cpus.hpp"
 #include "strata/base/platform/host_limits.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
-#include "strata/common/serve/option_names.hpp"
+#include "strata/common/settings_list.hpp"
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/nv_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
@@ -308,7 +308,7 @@ void print_usage() {
 int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
     bool have_logits_stride = false;
     for (int i = 1; i < argc; ++i) {
-        const std::string a = strata::serve::get_primary_option(argv[i]);
+        const std::string a = strata::get_primary_option(argv[i]);
         auto next = [&](const char* what) -> const char* {
             if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", what); std::exit(2); }
             return argv[++i];

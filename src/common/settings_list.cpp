@@ -1,8 +1,9 @@
 // src/common/settings_list.cpp - every setting the engines read, kept by hand: its name, kind, owner, status and what it
-// does (docs/SETTINGS.md). A setting `name` is also the command-line option --name and the environment variable
-// STRATA_NAME (include/strata/base/settings.hpp, get_variable_name); the command line wins. The DS4_* names do not
-// follow that rule yet and are read by their variable. A setting's default is chosen where it is read; the doc
-// describes it. tests/architecture/test_settings_list.py checks the list against the code.
+// does (docs/SETTINGS.md), then the other names of settings and engine options. A setting `name` is also the
+// command-line option --name and the environment variable STRATA_NAME (include/strata/base/settings.hpp,
+// get_variable_name); the command line wins. The DS4_* names do not follow that rule yet and are read by their
+// variable. A setting's default is chosen where it is read; the doc describes it. tests/architecture/
+// test_settings_list.py checks the list against the code.
 #include "strata/common/settings_list.hpp"
 
 #include "strata/base/settings.hpp"
@@ -10,6 +11,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
+#include <map>
+#include <vector>
 
 namespace strata {
 
@@ -1547,6 +1550,19 @@ constexpr SettingInfo kSettings[] = {
     {"grp-reps", Int, Tests, Debug, "Sets the repetitions of the GR parity test. Default 200."},
 };
 
+constexpr SettingAlias kAliases[] = {
+    // older names of engine options: strata-dsv41's and strata-q36's, and the Qwen engines' --prefill and --native,
+    // which setup, the Terminal and the app still write (strata_common/user_args.py MODEL_FLAGS)
+    {"reserve-mib", "vram-reserve-mib", true},
+    {"eos", "eos-ids", true},
+    {"slots", "batch", true},
+    {"n", "max-new", true},
+    {"ctx", "max-context", true},
+    {"chunk", "prefill-chunk", true},
+    {"prefill", "prefill-chunk", true},
+    {"native", "model", true},
+};
+
 /// The names that the other Strata programs (the server, the Terminal, the app, setup) use, which reach an engine
 /// through the environment of the program that starts it; one ending in '-' begins names made at run time.
 constexpr std::string_view kOtherPrograms[] = {
@@ -1604,6 +1620,30 @@ bool is_other_programs_name(std::string_view name) {
     });
 }
 
+/// Gets the alias called `name`, or nullptr.
+const SettingAlias* find_alias(std::string_view name) {
+    const auto it = std::find_if(std::begin(kAliases), std::end(kAliases),
+                                 [&](const SettingAlias& a) { return name == a.name; });
+    return it != std::end(kAliases) ? &*it : nullptr;
+}
+
+/// Gives each listed setting the value of an alias's variable when its own variable has none (the primary wins when
+/// both have one, with a warning naming both).
+void take_alias_variables(const std::string& program) {
+    for (const SettingAlias& a : kAliases) {
+        const char* value = find_setting(a.primary) != nullptr ? settings().text(a.name) : nullptr;
+        if (value == nullptr)
+            continue;
+        const char* own = settings().text(a.primary);
+        if (own == nullptr)
+            settings().set(a.primary, value);
+        else if (std::string_view(own) != value)
+            std::fprintf(stderr, "%s: %s and %s are both set; using %s\n", program.c_str(),
+                         get_variable_name(a.name).c_str(), get_variable_name(a.primary).c_str(),
+                         get_variable_name(a.primary).c_str());
+    }
+}
+
 /// Tells whether `text` is a value of a switch, so that a bare switch option does not take the next argument.
 bool is_switch_word(std::string_view text) {
     return text.size() == 1 && std::string_view("01yYnN").find(text[0]) != std::string_view::npos;
@@ -1617,12 +1657,28 @@ const SettingInfo* find_setting(std::string_view name) {
     return it != std::end(kSettings) ? &*it : nullptr;
 }
 
+const char* get_primary_option(const char* option) {
+    static const std::vector<std::string> primaries = [] {
+        std::vector<std::string> v;
+        for (const SettingAlias& a : kAliases)
+            v.push_back(std::string("--") + a.primary);
+        return v;
+    }();
+    const std::string_view arg = option;
+    const SettingAlias* a = arg.starts_with("--") ? find_alias(arg.substr(2)) : nullptr;
+    return a != nullptr ? primaries[a - kAliases].c_str() : option;
+}
+
 bool take_setting_args(int& argc, char** argv, const std::string& program) {
+    take_alias_variables(program);
+    std::map<std::string, std::string, std::less<>> given;   // each setting given here, by the spelling used
     int out = 1;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const size_t eq = arg.find('=');
-        const std::string name(arg.starts_with("--") ? arg.substr(2, eq == arg.npos ? arg.npos : eq - 2) : "");
+        const std::string spelled(arg.starts_with("--") ? arg.substr(2, eq == arg.npos ? arg.npos : eq - 2) : "");
+        const SettingAlias* alias = find_alias(spelled);
+        const std::string name = alias != nullptr ? alias->primary : spelled;
         const SettingInfo* s = is_setting_name(name) ? find_setting(name) : nullptr;
         if (s == nullptr || s->status == Retired) {
             argv[out++] = argv[i];
@@ -1636,9 +1692,12 @@ bool take_setting_args(int& argc, char** argv, const std::string& program) {
         else if (i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--"))
             value = argv[++i];
         else {
-            std::fprintf(stderr, "%s: --%s needs a value\n", program.c_str(), name.c_str());
+            std::fprintf(stderr, "%s: --%s needs a value\n", program.c_str(), spelled.c_str());
             return false;
         }
+        if (const auto [it, first] = given.emplace(name, spelled); !first && it->second != spelled)
+            std::fprintf(stderr, "%s: --%s and --%s are both given; using --%s\n", program.c_str(),
+                         it->second.c_str(), spelled.c_str(), spelled.c_str());
         settings().set(name.c_str(), value.c_str());
     }
     argc = out;

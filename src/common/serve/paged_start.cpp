@@ -103,7 +103,7 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
                        {"--decode-share-percent", &s.decode_share_percent},
                        {"--prompt-turn-ms", &s.prompt_turn_ms},
                        {"--gpu-mib", nullptr, &gpu_mib},      {"--ram-mib", &s.ram_mib},
-                       {"--vram-reserve-mib", &s.vram_reserve_mib}, {"--reserve-mib", &s.vram_reserve_mib},
+                       {"--vram-reserve-mib", &s.vram_reserve_mib},
                        {"--ssd-pause-mib", &s.ssd_pause_mib}, {"--rows", &rows},
                        {"--mtp-max-t", &mtp_rows},            {"--lookup-chain", &s.lookup_chain},
                        {"--lookup-chain-min", &s.lookup_chain_min},
@@ -124,7 +124,9 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
     int out = 1;
     for (int i = 1; i < argc; ++i) {
         const Own* o = std::find_if(std::begin(own), std::end(own),
-                                    [&](const Own& x) { return std::strcmp(argv[i], x.name) == 0; });
+                                    [&](const Own& x) {
+                                        return std::strcmp(strata::get_primary_option(argv[i]), x.name) == 0;
+                                    });
         if (o == std::end(own)) {
             argv[out++] = argv[i];
             continue;
@@ -141,6 +143,7 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
     argc = out;
     if (!strata::take_setting_args(argc, argv, program))
         return 2;
+    s.gpu_experts_only = strata::settings().is_on("gpu-experts-only", false);
     if (step_profile == "0" || step_profile == "1")
         step_profile = step_profile == "1" ? "on" : "off";
     if (s.vram_reserve_mib < 0 || s.vram_reserve_mib > INT32_MAX) {

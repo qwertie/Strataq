@@ -34,6 +34,11 @@ A setting called `kv-grow` can be given in two ways:
 When both are given, the command line wins. The engine's own per-card defaults fill only settings that you did not give.
 In the Terminal, `strata launch --set NAME=value` puts a variable in the model's run configuration.
 
+A setting or an engine option can also have older names (aliases), listed at the end of the same file, such as
+`--native` for `--model`. An alias works in both ways, `--native` and `STRATA_NATIVE`; a hidden one is left out of
+listings. When two names of one setting are given in the same place, the engine says so; on the command line the later
+one wins, in the environment the setting's own name wins.
+
 DeepSeek's older settings still have names that start with `DS4_` and are set only as environment variables.
 
 ## Values

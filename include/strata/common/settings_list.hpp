@@ -1,5 +1,6 @@
 // include/strata/common/settings_list.hpp - the list of every setting the engines read (src/common/settings_list.cpp),
-// the command line's way to set them and the engines' warning about settings that no Strata program reads.
+// their other names, the command line's way to set them and the engines' warning about settings that no Strata program
+// reads.
 #pragma once
 
 #include <cstdint>
@@ -46,14 +47,30 @@ struct SettingInfo {
     const char* doc;
 };
 
-/// Gets the listed setting called `name`, or nullptr.
+/// Another name of a setting, or of an engine's own command-line option, such as an older one that setup still writes.
+/// It follows the same rule: alias `n` is the option --n and the variable STRATA_N.
+struct SettingAlias {
+    const char* name;
+    /// The name it stands for: a listed setting's, or an engine option's without the "--"
+    const char* primary;
+    /// Left out of listings such as --help (an old name kept so that old run configs still work)
+    bool hidden;
+};
+
+/// Gets the listed setting called `name`, or nullptr. Aliases are not resolved: engine code reads the primary name.
 const SettingInfo* find_setting(std::string_view name);
+
+/// Gets the name an engine's parser compares command-line option `option` (such as "--native") with: its primary's
+/// option ("--model") when it is an alias, else `option` itself.
+const char* get_primary_option(const char* option);
 
 /// Takes the listed settings out of the command line `argv` and gives them to `strata::settings()`: `--name value`,
 /// `--name=value`, and for a switch also a bare `--name` (on); an argument that begins with `--` is never a value. A
 /// value given here replaces the environment's, and the engine's own defaults fill only settings that neither gives.
-/// Leaves every other argument in place and returns false (after saying why on stderr, after `program`) when a setting
-/// has no value. Called first by each engine's start.
+/// An alias stands for its primary, on the command line and in the environment. When two names of one setting are
+/// given in one place, it says so on stderr, and the later option, or the primary's variable, wins. Leaves every
+/// other argument in place and returns false (after saying why on stderr, after `program`) when a setting has no
+/// value. Called first by each engine's start.
 ///
 /// A setting read into a variable at namespace scope (a few kernel switches, such as iq-gather and verify-coherent) is
 /// read when the program loads, before this runs, and sees only the environment. Reading each of them later would put

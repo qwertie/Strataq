@@ -2,7 +2,7 @@
 "One settings reader").
 
 Fails when engine code reads a setting the list does not have, when the list has one that no code reads (unless it is
-Retired), when a setting is read as a kind other than the listed one, when its owner is not the code that reads it, when
+Retired), when an alias is unsound, when a setting is read as a kind other than the listed one, when its owner is not the code that reads it, when
 engine code names a setting by its environment variable, when a setting has the name of an engine's own command-line
 option, or when the list of names that other Strata programs use is out of step with their code.
 
@@ -31,6 +31,7 @@ READ = re.compile(r'(?:(?:\.|->)\s*(is_on|tri|int_or|i64_or|double_or|text)|\b(s
 KIND_OF_READER = {"is_on": "Switch", "tri": "Switch", "int_or": "Int", "i64_or": "Int", "double_or": "Number",
                   "text": "Text", "sm75_switch": "Switch"}
 ENTRY = re.compile(r'^\s*\{"([^"]+)",\s*(\w+),\s*(\w+),\s*(\w+),', re.MULTILINE)
+ALIAS = re.compile(r'^\s*\{"([^"]+)",\s*"([^"]+)",\s*(true|false)\},', re.MULTILINE)
 OWNER_FOLDERS = {"src/models/qwen38/": "Qwen38", "include/strata/models/qwen38/": "Qwen38",
                  "src/models/deepseekv41/": "DSV41", "include/strata/models/deepseekv41/": "DSV41",
                  "src/models/qwen36/": "Qwen36", "include/strata/models/qwen36/": "Qwen36"}
@@ -81,8 +82,7 @@ def test_engine_code_names_settings_by_name():
 
 
 def test_no_setting_is_an_engine_option():
-    options = {m[1] for _, text in read_code() for m in OPTION.finditer(text)}
-    clash = sorted(set(find_listed()) & options - PENDING_RENAME)
+    clash = sorted(set(find_listed()) & find_options() - PENDING_RENAME)
     assert not clash, "these settings have the name of an engine's own option; read the setting instead: " + \
         ", ".join(clash)
 
@@ -92,6 +92,16 @@ def test_other_programs_names_are_listed():
     want = {get_setting_name(v) for v in find_other_code_variables()} - listed
     have = set(find_other_programs_names())
     assert want == have, f"kOtherPrograms in {LIST.name}: add {sorted(want - have)}, remove {sorted(have - want)}"
+
+
+def test_aliases_are_sound():
+    listed, options = set(find_listed()), find_options()
+    aliases = find_aliases()
+    names = [name for name, _ in aliases]
+    bad = sorted({n for n in names if names.count(n) > 1} | (set(names) & listed))
+    assert not bad, "an alias may not repeat or be a setting's name: " + ", ".join(bad)
+    lost = sorted(f"{n} -> {p}" for n, p in aliases if p not in listed and p not in options)
+    assert not lost, "aliases of nothing (neither a listed setting nor an engine option): " + ", ".join(lost)
 
 
 def test_name_rule():
@@ -111,6 +121,17 @@ def get_setting_name(variable: str) -> str:
 def find_listed() -> dict[str, tuple[str, str, str]]:
     """Gets each listed setting's (kind, owner, status) by name."""
     return {m[1]: (m[2], m[3], m[4]) for m in ENTRY.finditer(LIST.read_text(encoding="utf-8"))}
+
+
+def find_aliases() -> list[tuple[str, str]]:
+    """Gets (alias, primary) for each entry of kAliases."""
+    return [(m[1], m[2]) for m in ALIAS.finditer(LIST.read_text(encoding="utf-8"))]
+
+
+@functools.cache
+def find_options() -> set[str]:
+    """Gets the names of the options the engines parse themselves, without the "--"."""
+    return {m[1] for _, text in read_code() for m in OPTION.finditer(text)}
 
 
 def find_other_programs_names() -> list[str]:

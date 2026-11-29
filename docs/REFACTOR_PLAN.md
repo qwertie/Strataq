@@ -106,8 +106,11 @@ status and a one-line doc that says what it does and its default (owner decision
 and doc mentions an agent can get from `git grep` and `git log`). A setting has one name, such as `kv-grow`; the
 command-line option `--kv-grow` and the variable `STRATA_KV_GROW` follow from it (`get_variable_name`), engine code
 uses only the name, and the command line wins (`take_setting_args`, called first by each engine's start). The
-`DS4_*` names do not follow the rule yet and are read by their variable. The list also names the variables the other
-Strata programs use, which reach the engine through their environment. `tests/architecture/test_settings_list.py`
+`DS4_*` names do not follow the rule yet and are read by their variable. Older names are aliases (`kAliases`: name,
+primary, hidden), resolved at the start, so engine code reads only the primary; the engines' older option names
+(`--native`, `--prefill`, `--reserve-mib` ...), which `include/strata/common/serve/option_names.hpp` held, are aliases
+there too. The list also names the variables the other Strata programs use, which reach the engine through their
+environment. `tests/architecture/test_settings_list.py`
 fails when code reads a setting the list does not have, when the list has one no code names that is not Retired, when
 a read's kind is not the listed one (a `text` read beside a typed one is allowed: a keyword checked first, or the value
 in a message), when the owner is not the code that reads it, when engine code names a setting by its variable, and
