@@ -197,9 +197,9 @@ void emit_line(const std::string& line) {
                 request_id.clear();
             }
         }
-        if (telemetry)
-            id.clear();
     }
+    if (telemetry)   // the server reads them apart from any request (a step may run inside a prompt read's scope)
+        id.clear();
     std::lock_guard<std::mutex> lock(output_mutex);
     if (!id.empty())
         std::printf("R %s ", id.c_str());

@@ -16,6 +16,7 @@
 #include "strata/common/serve/conversation_residency.hpp"
 #include "strata/common/serve/gpu_fatal.hpp"
 #include "strata/common/serve/loop.hpp"
+#include "strata/common/serve/step_telemetry.hpp"
 #include "strata/common/serve/token_budget.hpp"
 #include "strata/common/state/pause_file.hpp"
 #include "strata/common/state/progress.hpp"
@@ -531,6 +532,7 @@ private:
     PagedSettings settings_;
     strata::serve::Input input_;
     strata::spec::Step step_;
+    strata::serve::StepTelemetry telemetry_;   ///< the decode steps' BSTAT and PSTAT lines
     strata::serve::TokenBudget gpu_token_budget_; ///< Outlives the reservations owned by held_.
     std::vector<std::unique_ptr<Held>> held_;   ///< by session index
     /// Maps scheduler positions to lazily created conversation state.
@@ -819,6 +821,13 @@ int PagedEngine::serve() {
     if (std::string err; !publish_residency(err)) {
         say("publishing the initial expert addresses: %s\n", err.c_str());
         return 1;
+    }
+    if (cards_.size() > 1) {   // The server's stage-plan parser requires this spelling, including CUDA on HIP.
+        std::string plan;
+        for (const PagedCard& card : cards_)
+            plan += (plan.empty() ? "" : ", ") + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) +
+                    " (CUDA" + std::to_string(card.dev) + ")";
+        std::fprintf(stderr, "strata serve: layer split: layers %s, one hand-off per window\n", plan.c_str());
     }
     model_.print_info(get_most_concurrent(), step_.settings.lookahead > 0 ?
                          std::min(step_.settings.rows, step_.settings.lookahead + 1) : 0);
@@ -1698,6 +1707,7 @@ bool PagedEngine::decode_step() {
         }
         finish_request(*h, d.finish);
     }
+    telemetry_.print_due(!is_decoding());
     strata::core::progress_beat();
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
         [&] { return adapt_experts() && (!filling_since_ || fill_experts()); });
@@ -3479,8 +3489,11 @@ strata::spec::StepModel PagedEngine::get_step_model() {
         for (const auto& row : rows)
             histories.push_back(&held_[(size_t) row.session]->live);
         model_.set_step_histories(histories);
-        return time_step_if(settings_.step_profile, verify_ms_,
-                            [&] { return model_.run_rows(rows, picks, err); });
+        const Clock::time_point t0 = Clock::now();
+        if (!time_step_if(settings_.step_profile, verify_ms_, [&] { return model_.run_rows(rows, picks, err); }))
+            return false;
+        telemetry_.add_window(rows, t0, Clock::now());
+        return true;
     };
     if (model_.get_pipeline_stages() > 1) {
         model.run_groups = [this](std::vector<strata::spec::StepGroup>& groups, std::string& err) {
@@ -3494,10 +3507,17 @@ strata::spec::StepModel PagedEngine::get_step_model() {
                 return g.rows.empty() || model_.prepare_group(group, g.rows, err);
             };
             stages.launch = [this](int stage, int group, std::string& err) {
-                return model_.launch_group(stage, group, err);
+                const Clock::time_point started = Clock::now();
+                if (!model_.launch_group(stage, group, err))
+                    return false;
+                telemetry_.start_stage(stage, started);
+                return true;
             };
             stages.poll = [this](int stage, int group, strata::spec::StepGroup& g, std::string& err) {
-                return model_.poll_group(stage, group, g.picks, err);
+                const int done = model_.poll_group(stage, group, g.picks, err);
+                if (done == 1)
+                    telemetry_.end_stage(stage, Clock::now());
+                return done;
             };
             stages.finish = [this](int group, strata::spec::StepGroup& g, std::string& err) {
                 return model_.finish_group(group, g.picks, err);
@@ -3507,8 +3527,14 @@ strata::spec::StepModel PagedEngine::get_step_model() {
             // No admission, page trade, restore or settings command runs until this wave has drained.
             int peak = 0;
             stages.peak_in_flight = &peak;
+            const Clock::time_point t0 = Clock::now();
             const bool ok = time_step_if(settings_.step_profile, verify_ms_,
                 [&] { return strata::spec::run_stage_groups(std::move(stages), groups, err); });
+            if (ok) {
+                const Clock::time_point drained = Clock::now();
+                for (const auto& g : groups)
+                    telemetry_.add_window(g.rows, t0, drained);
+            }
             if (peak > pipeline_peak_) {
                 pipeline_peak_ = peak;
                 say("pipeline: groups=%zu stages=%d peak_in_flight=%d\n", groups.size(),

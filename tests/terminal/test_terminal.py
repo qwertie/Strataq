@@ -201,7 +201,9 @@ class ContractTests(unittest.TestCase):
     def test_batch_window_sample_distinguishes_processed_rows_from_active_slots(self):
         self.assertEqual(parse_batch_window_sample("BSTAT 3 18 9 1000\n"),
                          {"windows": 3, "processed_rows": 18, "active_rows": 9, "elapsed_ms": 1000})
-        for invalid in ("BSTAT 0 2 1 100", "BSTAT 1 9 1 100", "BSTAT 1 4 5 100", "BSTAT 2 2 0 100",
+        self.assertEqual(parse_batch_window_sample("BSTAT 1 16 4 1000\n"),
+                         {"windows": 1, "processed_rows": 16, "active_rows": 4, "elapsed_ms": 1000})
+        for invalid in ("BSTAT 0 2 1 100", "BSTAT 1 17 1 100", "BSTAT 1 4 5 100", "BSTAT 2 2 0 100",
                         "BSTAT 1 1 1 0", "BSTAT 1 1 1 extra", "BSTAT " + "9" * 100):
             self.assertIsNone(parse_batch_window_sample(invalid))
         sample = four_gpu_snapshot()
@@ -217,7 +219,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(clean["quality"]["batch_window_source"], "engine_bstat")
         serving = render_view(clean, "serving", 110, 30)
         self.assertIn("6.0 processed / 3.0 active", serving)
-        sample["work"]["batch_sample_rows"] = 25
+        sample["work"]["batch_sample_rows"] = 49
         rejected = sanitize_telemetry(sample)
         self.assertIsNone(rejected["work"]["effective_rows_window"])
         self.assertEqual(rejected["quality"]["batch_window_rows"], "unavailable")
