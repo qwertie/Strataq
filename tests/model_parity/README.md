@@ -97,6 +97,56 @@ bitwise the same numbers however the rows are grouped, so only its own setting g
   `cpu` can be placed as on the big machine. Those are reported as not comparable. `cpu` was bitwise the same as the
   snapshot's first 16 positions for both models, so a small machine can check a refactor through `cpu` alone.
 
+## Planned: every expert on the GPU, on a small machine
+
+This is a design, not built yet. Nothing in it is measured.
+
+The goal is a setup, `gpu_stream`, in which the GPU's kernels compute every routed expert, also on a GPU too small to
+hold them. A small machine could then compare its GPU's answers with a big machine's `gpu` snapshot. The experts stay
+where the engine puts them (`EXPERT_PLACE default`), so the adaptive tier still swaps them by popularity. An expert
+that is not in VRAM is read by the GPU from host memory.
+
+**What the engines can do today** (2026-11-28, read from the code):
+
+- **Qwen3.8** has a PCIe share (`--pcie-frac`, `--pcie-mode`). The host plans each verify window's layer
+  (`expert_pool_dispatch`, `src/core/expert_source.cpp`), and up to `pcie_frac` of the misses go to the GPU. The GPU
+  computes them with the same grouped kernel as its VRAM experts (`native_expert_grouped`, `Verifier::run`'s
+  `grouped`), into the same rows, before the same combine. So it should give the same bits as a VRAM expert.
+  Three things keep it from taking every miss:
+  1. On an integrated GPU (the Strix Halo) the GPU plans its own experts, and that plan has no PCIe share
+     (`start_lane`, `set_gpu_plan`).
+  2. At most 16 experts a layer and window (`kStagingBlobs`), also in `direct` mode, which needs no staging. A short
+     prompt is read in windows of `--rows` tokens, and 8 tokens can route to up to 80 experts in a layer.
+  3. Only experts in pinned host memory can go (`ExpertSource::pinned`). Those read from the model's files (the RAM
+     tier is full) stay on the CPU. Windows lets a program pin only about half of the RAM.
+- **DeepSeek V4.1** has no such path at decode. A pick whose address in the layer's table is 0 is skipped by the GPU
+  and computed by the CPU lane (`route_publish_kernel`, `ds4_kernels.cu`). The prompt path streams experts through
+  VRAM, but only for prompts of 96 tokens or more, and with other kernels than decode's.
+  The GPU kernels take an expert from whatever address the table holds (`set_expert_addresses`, `ds4_load.cu`), and
+  the combine adds every pick in order, with 0 for a CPU pick. So if `PagedDeepSeek::publish_residency` put the host
+  address of an expert in pinned RAM into the table, the GPU would compute it with the same kernels and in the same
+  order as a VRAM expert, and should give the same bits. Experts that are not pinned cannot go that way: the GPU
+  picks the address itself, with no host step in which to copy them.
+
+**Proposed design:**
+
+1. One setting for both engines, read at start: `STRATA_GPU_EXPERTS_ONLY=1`. Each engine turns it into its own
+   switches. Qwen3.8: the host's plan also on an integrated GPU, the share 1 (`--pcie-frac 1`, the PCIe balance and
+   the share's refinement off), `direct` mode with room for every expert of a window. DeepSeek: the host addresses
+   of the pinned experts in the decode table.
+2. `EXPERT_RECORD stop` also says how many experts the CPU computed since the start
+   (`PagedModel::get_cpu_experts`), so the tool can check that it was none.
+3. The experts the answer reaches must be in VRAM or in pinned RAM. On a small machine the RAM tier holds the
+   popular experts, not the ones the check needs. `EXPERT_PLACE` would get a second list, `ram=`, for the experts
+   the RAM tier must hold. 16 tokens reach about 6,200 Qwen3.8 experts and 2,600 DeepSeek experts.
+4. `tools/model_parity.py --gpu-stream` starts the engine a second time with the setting and runs `gpu_stream`. On
+   the big machine it should be bitwise the same as `gpu`; on a small machine it is compared with the snapshot's
+   `gpu`.
+
+Steps 1 and 2 use paths that exist. The DeepSeek part of step 1 and the `ram=` list are new data paths. A copy of
+experts that are not pinned into a pinned bounce buffer would work for Qwen3.8's host plan, but not for DeepSeek's
+decode without a new host step in each layer.
+
 ## Snapshots
 
 The snapshots are gzipped JSON, about 140 to 160 KB each. Each holds the prompt, the forced answer, the engine and its
