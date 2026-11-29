@@ -45,6 +45,15 @@ void iq256_gu_rows_v(int variant, int ggml_type, const uint8_t* blob, size_t gu_
 void iq256_rows_v(int variant, int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act,
                   int nt, float* const* out, int r0, int r1);
 
+/// iq_q8f_rows (iq_q8f.hpp) in 256-bit lanes, 1-4 tokens a pass.  The caller checks AVX2 support.
+void iq256_q8f_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+                    float* const* out, int r0, int r1);
+/// The same in a given variant (only the kIq256Gather bit matters here).
+void iq256_q8f_rows_v(int variant, int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act,
+                      int nt, float* const* out, int r0, int r1);
+/// q8f_quant (iq_q8f.hpp) in 256-bit lanes, the same bytes.  The caller checks AVX2 support.
+void q8f_quant_avx2(const float* x, int n, void* act);
+
 /// ggml's quantize_row_q8_K (x86 runs the scalar reference), byte-identical, in AVX-2: n values -> n/256 block_q8_K.
 void q8k_quant_avx2(const float* x, void* y, int64_t n);
 

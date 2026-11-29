@@ -297,7 +297,7 @@ def _batch_sample(work: dict) -> dict | None:
     age = _number(work.get("batch_sample_age_s"))
     span = _number(work.get("batch_sample_span_s"))
     if (not all(type(v) is int for v in (windows, rows, active)) or
-            not 1 <= windows <= 1_000_000_000 or not 1 <= active <= rows <= windows * 8 or
+            not 1 <= windows <= 1_000_000_000 or not 1 <= active <= rows <= windows * 16 or
             age is None or not 0 <= age <= 86_400 or span is None or not 0 < span <= 86_400):
         return None
     return {"effective_rows_window": rows / windows, "batch_active_rows_window": active / windows,

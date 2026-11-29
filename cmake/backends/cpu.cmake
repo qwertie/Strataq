@@ -22,7 +22,7 @@ add_library(strata_spec STATIC src/common/spec/suffix_drafter.cpp
 target_include_directories(strata_spec PUBLIC include)
 # The engine side of the server's line protocol (src/common/serve): no GPU.
 add_library(strata_serve STATIC src/common/serve/loop.cpp src/common/serve/request.cpp
-  src/common/serve/request_output.cpp)
+  src/common/serve/request_output.cpp src/common/serve/step_telemetry.cpp)
 target_include_directories(strata_serve PUBLIC include)
 target_link_libraries(strata_serve PUBLIC Threads::Threads)
 # The page pool (src/common/state): no GPU, the caller allocates its chunks.
@@ -71,6 +71,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(request_test src/common/serve/request_test.cpp)
   target_link_libraries(request_test PRIVATE strata_serve)
   add_test(NAME request_test COMMAND request_test)
+  add_executable(step_telemetry_test src/common/serve/step_telemetry_test.cpp)
+  target_link_libraries(step_telemetry_test PRIVATE strata_serve)
+  add_test(NAME step_telemetry_test COMMAND step_telemetry_test)
   add_executable(decode_selection_test src/common/serve/decode_selection_test.cpp)
   target_include_directories(decode_selection_test PRIVATE include)
   add_test(NAME decode_selection_test COMMAND decode_selection_test)
@@ -260,7 +263,7 @@ endmacro()
 macro(strata_cpu_native_experts)
   # part of strata_kernels_cpu (the pool calls these and they call its CPU probe: one library, so GNU ld's
   # one-pass static linking has no cycle to resolve)
-  target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/native_expert.cpp)
+  target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/native_expert.cpp src/common/kernels/cpu/iq_q8f.cpp)
   if(STRATA_CPU_X86)
     target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/iq_avx512.cpp src/common/kernels/cpu/iq_avx2.cpp
                                              src/common/kernels/cpu/kq_avx2.cpp src/common/kernels/cpu/kq_avx1.cpp

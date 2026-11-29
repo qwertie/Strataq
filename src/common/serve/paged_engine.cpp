@@ -17,6 +17,7 @@
 #include "strata/common/serve/conversation_residency.hpp"
 #include "strata/common/serve/gpu_fatal.hpp"
 #include "strata/common/serve/loop.hpp"
+#include "strata/common/serve/step_telemetry.hpp"
 #include "strata/common/serve/token_budget.hpp"
 #include "strata/common/settings_list.hpp"
 #include "strata/common/state/pause_file.hpp"
@@ -238,9 +239,9 @@ private:
     /// where a hop beats the CPU (is_hop_wanted).  The experts it no longer holds leave now; the start-up fill brings
     /// in the others while it runs.
     void place_card_experts(bool lend);
-    /// Gives the GPUs' pools `experts` (sorted) and no others, and the RAM's pool `ram` and no others, and waits until
-    /// they hold them (as many as fit); frozen (pinned_, ram_placed_) until a null list puts back that pool's usual
-    /// experts.  False (and `err`) when an expert failed to load.
+    /// Places the sorted `experts` on the GPUs, then `ram` in RAM, as many as fit. RAM first makes room for experts
+    /// no GPU holds. Lent experts count as held on a GPU. Each pool keeps only its list until null restores its usual
+    /// ranking (pinned_, ram_placed_). Returns false (and `err`) when an expert failed to load.
     bool pin_experts(const std::vector<strata::core::ExpertKey>* experts,
                      const std::vector<strata::core::ExpertKey>* ram, std::string& err);
     /// Fills the pools with the experts pin_experts gave them, until none can take more, and publishes where they are;
@@ -550,6 +551,7 @@ private:
     PagedSettings settings_;
     strata::serve::Input input_;
     strata::spec::Step step_;
+    strata::serve::StepTelemetry telemetry_;   ///< the decode steps' BSTAT and PSTAT lines
     strata::serve::TokenBudget gpu_token_budget_; ///< Outlives the reservations owned by held_.
     std::vector<std::unique_ptr<Held>> held_;   ///< by session index
     /// Maps scheduler positions to lazily created conversation state.
@@ -843,6 +845,13 @@ int PagedEngine::serve() {
     if (std::string err; !publish_residency(err)) {
         say("publishing the initial expert addresses: %s\n", err.c_str());
         return 1;
+    }
+    if (cards_.size() > 1) {   // The server's stage-plan parser requires this spelling, including CUDA on HIP.
+        std::string plan;
+        for (const PagedCard& card : cards_)
+            plan += (plan.empty() ? "" : ", ") + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) +
+                    " (CUDA" + std::to_string(card.dev) + ")";
+        std::fprintf(stderr, "strata serve: layer split: layers %s, one hand-off per window\n", plan.c_str());
     }
     model_.print_info(get_most_concurrent(), step_.settings.lookahead > 0 ?
                          std::min(step_.settings.rows, step_.settings.lookahead + 1) : 0);
@@ -1722,6 +1731,7 @@ bool PagedEngine::decode_step() {
         }
         finish_request(*h, d.finish);
     }
+    telemetry_.print_due(!is_decoding());
     strata::core::progress_beat();
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
         [&] { return adapt_experts() && (!filling_since_ || fill_experts()) && admit_claims(); });
@@ -3325,8 +3335,6 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
     using strata::core::ExpertKey;
     const bool ram_was_placed = ram_placed_;
     ram_placed_ = ram != nullptr;
-    if (ram_placed_)
-        ram_.place(ram);
     pinned_ = experts != nullptr;
     if (!pinned_) {
         place_card_experts(true);
@@ -3343,13 +3351,24 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
         update_room();
     if (!fill_placed(err))
         return false;
-    if (ram_placed_ || !ram_was_placed)
+    if (ram_placed_) {
+        std::vector<ExpertKey> order(*ram);
+        const auto split = std::stable_partition(order.begin(), order.end(), [&](ExpertKey k) {
+            return !is_on_gpus(k);
+        });
+        // Refill uses free pages only, so retained GPU copies must give way before the full list is ranked.
+        const std::vector<ExpertKey> missing(order.begin(), split);
+        ram_.place(&missing);
+        ram_.place(&order);
+    } else if (ram_was_placed) {
+        ram_.place(nullptr);   // as after the start-up fill: the RAM's pool leaves the GPUs' experts to them
+        const std::vector<int32_t>& residency = model_.get_residency();
+        ram_.pages().stop_wanting_if([&](ExpertKey k) {
+            return residency[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
+        });
+    } else {
         return true;
-    ram_.place(nullptr);   // as after the start-up fill: the RAM's pool leaves the GPUs' experts to them
-    const std::vector<int32_t>& residency = model_.get_residency();
-    ram_.pages().stop_wanting_if([&](ExpertKey k) {
-        return residency[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
-    });
+    }
     return fill_placed(err);
 }
 
@@ -3570,8 +3589,11 @@ strata::spec::StepModel PagedEngine::get_step_model() {
         for (const auto& row : rows)
             histories.push_back(&held_[(size_t) row.session]->live);
         model_.set_step_histories(histories);
-        return time_step_if(settings_.step_profile, verify_ms_,
-                            [&] { return model_.run_rows(rows, picks, err); });
+        const Clock::time_point t0 = Clock::now();
+        if (!time_step_if(settings_.step_profile, verify_ms_, [&] { return model_.run_rows(rows, picks, err); }))
+            return false;
+        telemetry_.add_window(rows, t0, Clock::now());
+        return true;
     };
     if (model_.get_pipeline_stages() > 1) {
         model.run_groups = [this](std::vector<strata::spec::StepGroup>& groups, std::string& err) {
@@ -3585,10 +3607,17 @@ strata::spec::StepModel PagedEngine::get_step_model() {
                 return g.rows.empty() || model_.prepare_group(group, g.rows, err);
             };
             stages.launch = [this](int stage, int group, std::string& err) {
-                return model_.launch_group(stage, group, err);
+                const Clock::time_point started = Clock::now();
+                if (!model_.launch_group(stage, group, err))
+                    return false;
+                telemetry_.start_stage(stage, started);
+                return true;
             };
             stages.poll = [this](int stage, int group, strata::spec::StepGroup& g, std::string& err) {
-                return model_.poll_group(stage, group, g.picks, err);
+                const int done = model_.poll_group(stage, group, g.picks, err);
+                if (done == 1)
+                    telemetry_.end_stage(stage, Clock::now());
+                return done;
             };
             stages.finish = [this](int group, strata::spec::StepGroup& g, std::string& err) {
                 return model_.finish_group(group, g.picks, err);
@@ -3598,8 +3627,14 @@ strata::spec::StepModel PagedEngine::get_step_model() {
             // No admission, page trade, restore or settings command runs until this wave has drained.
             int peak = 0;
             stages.peak_in_flight = &peak;
+            const Clock::time_point t0 = Clock::now();
             const bool ok = time_step_if(settings_.step_profile, verify_ms_,
                 [&] { return strata::spec::run_stage_groups(std::move(stages), groups, err); });
+            if (ok) {
+                const Clock::time_point drained = Clock::now();
+                for (const auto& g : groups)
+                    telemetry_.add_window(g.rows, t0, drained);
+            }
             if (peak > pipeline_peak_) {
                 pipeline_peak_ = peak;
                 say("pipeline: groups=%zu stages=%d peak_in_flight=%d\n", groups.size(),

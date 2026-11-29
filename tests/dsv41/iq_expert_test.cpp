@@ -3,7 +3,7 @@
 // (grouped entries), the prompt sets (gate/up and down), and the CPU lane on the same experts.  Random legal blocks: any
 // bit pattern with a sane F16 scale is one.  This is the H2 gate for a new type (IQ2_XS first): the kernel's integer sums
 // must equal ggml's weights times the same activations.
-//   iq_expert_test [--type 16,17,18,21,22,23,29] [--bench] [--iq256 0|1]
+//   iq_expert_test [--type 16,17,18,21,22,23,29] [--bench]
 //   iq_expert_test --real <pack folder> <layer> <expert,expert,..> [x.f32]   a pack's experts against a float reference
 #include "../../src/models/deepseekv41/ds4_gguf_cpu.hpp"
 #include "../../src/models/deepseekv41/ds4_iq.cuh"
@@ -68,9 +68,15 @@ static double swiglu(double g, double u, double lim) {
 static double dotd(const float* w, const float* x, int k, double* sabs = nullptr) {
     double s = 0, sa = 0; for (int i = 0; i < k; ++i) { const double t = (double) w[i] * x[i]; s += t; sa += std::fabs(t); } if (sabs) *sabs = sa; return s;
 }
-// an activation buffer of a ggml type (Q8_K for the i-quant rows) decoded by ggml itself
+// an activation buffer of the CPU lane (Q8F, or a ggml type: Q8_K for the K-quant rows) decoded
 static std::vector<float> act_values(int type, const void* act, int k) {
     std::vector<float> v((size_t) k);
+    if (type == gg::kActQ8F) {   // k / 32 F32 scales, then k int8
+        const float* d = (const float*) act;
+        const int8_t* q = (const int8_t*) act + k / 8;
+        for (int i = 0; i < k; ++i) v[(size_t) i] = d[i / 32] * (float) q[i];
+        return v;
+    }
     if (type == 15) {   // Q8_K: float d, int8 qs[256], int16 bsums[16] - no to_float (an intermediate type)
         const int nb = k / 256;
         const size_t bs = ggml_row_size((ggml_type) type, k) / (size_t) nb;
@@ -334,9 +340,10 @@ static void bench_light(int type, int nexp, int rows, bool tiles = false) {
 }
 
 // Checks a pack's experts for --real, as native_expert_parity measures Qwen3.8's: (a) a float
-// reference (ggml's decode of the weights, double sums, the activations unrounded), (b) the CPU lane (Q8_K: one scale
-// per 256 activations), (c) the device kernels with the activations rounded as the engine's default does (per 32) and
-// (d) as STRATA_DS4_IQ_Q8K=1 does (the CPU lane's Q8_K values).  Prints each expert's relative L1 error of the down output.
+// reference (ggml's decode of the weights, double sums, the activations unrounded), (b) the CPU lane (Q8F for the
+// i-quants: the device's rounding), (c) the device kernels with the activations rounded as the engine's default does
+// (per 32) and (d) as STRATA_DS4_IQ_Q8K=1 does (ggml's Q8_K: one scale per 256 values).  Prints each expert's relative
+// L1 error of the down output.
 static int check_real_weights(const std::string& pack, int layer, const std::vector<int>& experts, const char* xfile) {
     const int E = 5120, FF = 2304, NT = 3;
     const float lim = 10.0f;   // This mode uses DeepSeek V4.1's fixed geometry and SwiGLU clamp.
@@ -597,8 +604,6 @@ int main(int argc, char** argv) {
             g_cmp = std::fopen(argv[++i], "rb"); if (!g_cmp) { std::printf("cannot read %s\n", argv[i]); return 2; }
         } else if (std::string(argv[i]) == "--type" && i + 1 < argc) {
             types.clear(); for (const char* p = argv[++i]; *p;) { types.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; }
-        } else if (std::string(argv[i]) == "--iq256" && i + 1 < argc) {
-            gg::gg_cpu_set_iq256(std::atoi(argv[++i]));
         }
     }
     int fails = 0;
@@ -662,6 +667,7 @@ int main(int argc, char** argv) {
         for (int e = 0; e < NEXP; ++e) qh[e] = quant(&href[(size_t) e * FF], FF);
 
         // ---- token path (device; skipped for a type with no device kernel)
+        std::vector<float> dev_h, dev_part;   // (token 0's h and down outputs, for the CPU lane's check against them)
         if (dev) {
             std::vector<unsigned long long> plan(NEXP);
             for (int e = 0; e < NEXP; ++e) plan[e] = (unsigned long long) (dblob + e * blob);
@@ -672,6 +678,7 @@ int main(int argc, char** argv) {
             if (!iq::gate_up(a, NEXP, 1, 0)) { std::printf("gate_up refused\n"); return 1; }
             CK(hipDeviceSynchronize());
             const auto h = down_(dh, (size_t) NEXP * FF);
+            dev_h = h;
             bits("token h", type, h.data(), h.size() * 4);
             double worst = 0;
             for (int e = 0; e < NEXP; ++e)
@@ -688,6 +695,7 @@ int main(int argc, char** argv) {
             if (!iq::down(a, NEXP, 1, 0)) { std::printf("down refused\n"); return 1; }
             CK(hipDeviceSynchronize());
             const auto part = down_(dp, (size_t) NEXP * E);
+            dev_part = part;
             bits("token part", type, part.data(), part.size() * 4);
             worst = 0;
             for (int e = 0; e < NEXP; ++e)
@@ -793,17 +801,18 @@ int main(int argc, char** argv) {
             }
         }
 
-        // ---- the CPU lane on the same experts and inputs (ggml-cpu's rows, or Strata's AVX2 ones with STRATA_DS4_GG_IQ256=1)
+        // ---- the CPU lane on the same experts and inputs; with Q8F activations (the device's rounding) also against
+        // the device's outputs, which differ from the CPU lane's only in the order of the float sums
         {
             gg::IqCpu fm; std::string err;
             if (!gg::iq_cpu_fmt(type, type, E, FF, fm, err)) { std::printf("%-7s cpu lane: %s\n", iq::name(type), err.c_str()); ++fails; }
             else {
                 std::vector<uint8_t> act(fm.act_bytes), hact(fm.h_bytes);
                 gg::iq_cpu_quant(fm.gu_act, x.data(), E, act.data());
-                // (the CPU lane rounds the activation to its own type - Q8_K, one F32 scale per 256 values - so the
-                //  reference is that quantized activation, not the device's per-32 one)
+                // (the reference is the activation as the CPU lane rounds it: the device's rounding only for Q8F)
                 const std::vector<float> xhat = act_values(fm.gu_act, act.data(), E);
-                double wg = 0, wd = 0;
+                const bool vs_dev = !dev_h.empty() && fm.gu_act == gg::kActQ8F && fm.d_act == gg::kActQ8F;
+                double wg = 0, wd = 0, xg = 0, xd = 0;
                 for (int e = 0; e < NEXP; ++e) {
                     std::vector<float> hc(FF), yc(E);
                     float* hp[1] = {hc.data()}; float* yp[1] = {yc.data()};
@@ -814,15 +823,27 @@ int main(int argc, char** argv) {
                         const double g = dotd(&G[e].w[(size_t) r * E], xhat.data(), E, &sg);
                         const double u = dotd(&U[e].w[(size_t) r * E], xhat.data(), E, &su);
                         wg = std::max(wg, std::fabs(hc[r] - swiglu(g, u, lim)) / (sg + su + 1e-30));
+                        if (vs_dev)
+                            xg = std::max(xg, std::fabs(hc[r] - dev_h[(size_t) e * FF + r]) / (sg + su + 1e-30));
                     }
                     gg::iq_cpu_quant(fm.d_act, &href[(size_t) e * FF], FF, hact.data());
                     const std::vector<float> hhat = act_values(fm.d_act, hact.data(), FF);
                     const void* hpp[1] = {hact.data()};
                     gg::iq_cpu_down(fm, &blobs[e * blob + off[2]], hpp, 1, yp, 0, E);
-                    for (int r = 0; r < E; ++r) { double sa; const double ref = dotd(&D[e].w[(size_t) r * FF], hhat.data(), FF, &sa); wd = std::max(wd, std::fabs(yc[r] - ref) / (sa + 1e-30)); }
+                    for (int r = 0; r < E; ++r) {
+                        double sa;
+                        const double ref = dotd(&D[e].w[(size_t) r * FF], hhat.data(), FF, &sa);
+                        wd = std::max(wd, std::fabs(yc[r] - ref) / (sa + 1e-30));
+                        if (vs_dev)
+                            xd = std::max(xd, std::fabs(yc[r] - dev_part[(size_t) e * E + r]) / (sa + 1e-30));
+                    }
                 }
                 report("cpu gate_up vs ref", type, wg, 1e-5);
                 report("cpu down vs ref", type, wd, 1e-5);
+                if (vs_dev) {
+                    report("cpu vs device gate_up", type, xg, 1e-6);
+                    report("cpu vs device down", type, xd, 1e-6);
+                }
             }
         }
         CK(hipFree(dblob));

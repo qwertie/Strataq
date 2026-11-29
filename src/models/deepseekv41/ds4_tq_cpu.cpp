@@ -12,6 +12,7 @@
 #include <vector>
 
 #if defined(STRATA_DSV41_TQ_CPU)
+#include "strata/common/kernels/cpu/iq_q8f.hpp"
 #include "strata/common/kernels/cpu/tq_cpu.hpp"
 #endif
 
@@ -30,11 +31,6 @@ int kbits_of(int type) {
         default: return 0;
     }
 }
-constexpr int kActTq = 100;   // IqCpu::gu_act / d_act of these types: the layout below
-
-// an activation of k values: k / 32 F32 scales, then k int8
-size_t act_bytes_of(int k) { return (size_t) k / 32 * 4 + (size_t) k; }
-
 void unpack(const void* act, int k, kc::tq_detail::TqAct& a) {
     const uint8_t* p = (const uint8_t*) act;
     std::memcpy(a.d, p, (size_t) k / 32 * 4);
@@ -75,26 +71,12 @@ bool tq_cpu_fmt(int tg, int td, int n_embd, int n_ff, IqCpu& f, std::string& err
     f.td = td;
     f.n_embd = n_embd;
     f.n_ff = n_ff;
-    f.gu_act = f.d_act = kActTq;
+    f.gu_act = f.d_act = kActQ8F;
     f.gu_row = (size_t) (n_embd / 128) * (2 + 4 * kbits_of(tg));
     f.d_row = (size_t) (n_ff / 128) * (2 + 4 * kbits_of(td));
-    f.act_bytes = act_bytes_of(n_embd);
-    f.h_bytes = act_bytes_of(n_ff);
+    f.act_bytes = kc::q8f_bytes(n_embd);
+    f.h_bytes = kc::q8f_bytes(n_ff);
     return true;
-}
-
-// x (k values) -> the layout above (the device's q8_quant: sc = max|x| / 127, q = round-half-even(x / sc))
-void tq_cpu_quant(const float* x, int k, void* dst) {
-    float* d = (float*) dst;
-    int8_t* q = (int8_t*) ((uint8_t*) dst + (size_t) k / 32 * 4);
-    for (int b = 0; b < k / 32; ++b) {
-        const float* xb = x + b * 32;
-        float am = 0.0f;
-        for (int j = 0; j < 32; ++j) am = std::max(am, std::fabs(xb[j]));
-        const float sc = am / 127.0f;
-        d[b] = sc;
-        for (int j = 0; j < 32; ++j) q[b * 32 + j] = (int8_t) (am > 0.0f ? (int) std::nearbyint(xb[j] / sc) : 0);
-    }
 }
 
 void tq_cpu_gate_up(const IqCpu& f, const uint8_t* gate, const uint8_t* up, const void* const* act, int nt, float* const* ff,
@@ -122,17 +104,14 @@ void tq_cpu_down(const IqCpu& f, const uint8_t* down, const void* const* hq, int
     dots(f.td, down, f.d_row, f.n_ff, hq, nt, out, r0, r1);
 }
 bool tq_cpu_type(int type) { return kbits_of(type) > 0; }
-int tq_cpu_act() { return kActTq; }
 #else
 bool tq_cpu_fmt(int, int, int, int, IqCpu&, std::string& err) {
     err = "this build has no CPU trellis kernels (STRATA_NATIVE_EXPERTS=OFF)";
     return false;
 }
-void tq_cpu_quant(const float*, int, void*) {}
 void tq_cpu_gate_up(const IqCpu&, const uint8_t*, const uint8_t*, const void* const*, int, float* const*, int, int, float) {}
 void tq_cpu_down(const IqCpu&, const uint8_t*, const void* const*, int, float* const*, int, int) {}
 bool tq_cpu_type(int) { return false; }
-int tq_cpu_act() { return 100; }
 #endif
 
 }  // namespace strata::ds4::gguf

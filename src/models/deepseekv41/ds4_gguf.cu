@@ -199,12 +199,13 @@ void q8_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, 
     strata_ds4_launch(q8_quant_kernel, grid, kThreads, 0, s, x, ldx, k, q, d);
 }
 
-// ---- the low-bit experts' activations as the CPU lane rounds them (ggml's Q8_K, quantize_row_q8_K_ref, ggml-cpu's
-// on x86): per 256 values max = the signed value of the largest magnitude (the first one), iscale = -127 / max, q =
+// ---- the low-bit experts' activations as ggml's Q8_K rounds them (quantize_row_q8_K_ref, ggml-cpu's on x86): per 256
+// values max = the signed value of the largest magnitude (the first one), iscale = -127 / max, q =
 // min(127, nearest_int(iscale x)) - the product rounded to F32 before the magic-number rounding, as the source does
 // (src/kernels/cuda/quantize_act.cu's note) - and d = 1 / iscale, written to each of the 256's eight 32-blocks of d:
-// the kernels' sums then take the CPU lane's int8 values and scale, so an expert gives the same sums on either lane
-// (up to their order, as MXFP4's do) wherever the placement, the expert cache or the PCIe lane puts it: Maya-S's
+// in Maya, whose CPU lane takes ggml's Q8_K, an expert then gives the same sums on either lane (up to their order, as
+// MXFP4's do) wherever the placement, the expert cache or the PCIe lane puts it.  Strata's CPU lane rounds per 32 as
+// the kernels do by default (iq_q8f.hpp), so here this only coarsens the device's rounding.  Measured in Maya: Maya-S's
 // tokens no longer depend on the placement (Strix Halo, --vram-experts 1.0 vs 0.85: 96 of 96 tokens the same, 50 with
 // the per-32 rounding), the KL against the FP8 reference the same (0.162 against 0.171, two sequences), the kernels
 // as fast (6 IQ2_XXS / IQ3_XXS experts 275 against 280 us).  STRATA_DS4_IQ_Q8K=0: the per-32 rounding (q8_1's), as before
@@ -251,7 +252,7 @@ __global__ void __launch_bounds__(256) q8k_quant_kernel(const float* __restrict_
 void q8k_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
     strata_ds4_launch(q8k_quant_kernel, dim3((unsigned) (k / 256), (unsigned) rows), 256, 0, s, x, ldx, k, q, d);
 }
-// the low-bit experts' activations: Q8_K's rounding (the CPU lane's; STRATA_DS4_IQ_Q8K=1 turns it on; off: q8_1's, per 32)
+// the low-bit experts' activations: Q8_K's rounding (STRATA_DS4_IQ_Q8K=1 turns it on; off: q8_1's, per 32)
 bool iq_q8k() {
     // (Strata: opt-in until its KL gate has run; Maya has it on)
     static const bool on = strata::settings().is_on("ds4-iq-q8k", false);

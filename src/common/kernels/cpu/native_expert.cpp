@@ -1,4 +1,4 @@
-// Native (GGUF-form) experts: ggml activation quantizers and format-specific CPU row kernels.
+// Native (GGUF-form) experts: Q8F and ggml activation quantizers with matching CPU row kernels.
 // Default keeps the existing dispatch. WindowInvariant preserves that dispatch's single-token arithmetic
 // while retaining shared weight decoding where the grouped kernel gives the same result.
 #include "strata/base/settings.hpp"
@@ -7,6 +7,7 @@
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
 #include "strata/common/kernels/cpu/iq_avx1.hpp"
+#include "strata/common/kernels/cpu/iq_q8f.hpp"
 #include "strata/common/kernels/cpu/kq_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx512.hpp"
@@ -255,7 +256,15 @@ bool iq256_supported(int type) noexcept {
 
 bool kq256_supported(int type) noexcept { return type == 12 || type == 7 || type == 8; }
 
-bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err) {
+namespace {
+/// Selects Q8F for native projections that have vector rows; older CPUs keep ggml's dot kernels.
+int get_act_type(int type, int64_t n, ggml_type vec_dot_type);
+/// Gets the storage needed by one native activation row.
+size_t get_act_size(int act, int64_t n);
+}  // namespace
+
+bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                bool ggml_acts) {
     init_once();
     // The trellis types (Gyro, ggml types 144-146) are not in a ggml built from upstream (and an upstream ggml indexes its
     // type table by the id, so asking it about 144 reads past the table): their geometry and activation format (Q8_0)
@@ -284,8 +293,8 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     }
     f.gu_type = gu_type;
     f.d_type = d_type;
-    f.gu_act = (int) vdt_g;
-    f.d_act = (int) vdt_d;
+    f.gu_act = ggml_acts ? (int) vdt_g : get_act_type(gu_type, n_embd, vdt_g);
+    f.d_act = ggml_acts ? (int) vdt_d : get_act_type(d_type, n_ff, vdt_d);
     f.n_embd = n_embd;
     f.n_ff = n_ff;
     f.gu_row = tq_g ? (size_t) (n_embd / kTqBlock) * tq_block_bytes(gu_type) : ggml_row_size((ggml_type) gu_type, n_embd);
@@ -299,8 +308,8 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
         f.tail_off = f.bytes;
         f.bytes += kNvfp4Tail;
     }
-    f.act_bytes = ggml_row_size(vdt_g, n_embd);
-    f.h_bytes = ggml_row_size(vdt_d, n_ff);
+    f.act_bytes = get_act_size(f.gu_act, n_embd);
+    f.h_bytes = get_act_size(f.d_act, n_ff);
     if (f.act_bytes > kNativeActBytes || f.h_bytes > kNativeHBytes) {
         err = "native experts: activation larger than the pool's buffers";
         return false;
@@ -309,8 +318,8 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
 }
 
 namespace {
-// Q8_K (the activations of every i-quant row): ggml-cpu's x86 quantizer is the scalar reference, ~3 us per token
-// and layer on the host before the pool can start; q8k_quant_avx2 writes the same bytes.  cpu_avx2_ok() too:
+// Q8_K (ggml's activation format for i-quants and K-quants): its x86 quantizer is the scalar reference, ~3 us per
+// token and layer on the host before the pool can start; q8k_quant_avx2 writes the same bytes. cpu_avx2_ok() too:
 // iq_avx2.cpp is compiled for AVX2 (an AVX-only CPU, or STRATA_FORCE_ISA=avx, keeps ggml's).  STRATA_NO_Q8K_AVX2=1:
 // ggml's on any CPU.
 bool q8k_avx2(int type) {
@@ -415,6 +424,10 @@ void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
         x = tmp.data();
     }
     if (act_dump().on) act_dump_record(f.layer, 0, x, f.n_embd);
+    if (f.gu_act == kQ8fAct) {
+        q8f_quant_q8_1(x, (int) f.n_embd, dst);
+        return;
+    }
     if (q8k_avx2(f.gu_act)) { q8k_quant_avx2(x, dst, f.n_embd); return; }
     if (q8k_avx1(f.gu_act)) { q8k_quant_avx1(x, dst, f.n_embd); return; }
     traits(f.gu_act)->from_float(x, dst, f.n_embd);
@@ -428,10 +441,20 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
         h = tmp.data();
     }
     if (act_dump().on) act_dump_record(f.layer, 1, h, f.n_ff);
+    if (f.d_act == kQ8fAct) {
+        q8f_quant_q8_1(h, (int) f.n_ff, dst);
+        return;
+    }
     if (q8k_avx2(f.d_act)) { q8k_quant_avx2(h, dst, f.n_ff); return; }
     if (q8k_avx1(f.d_act)) { q8k_quant_avx1(h, dst, f.n_ff); return; }
     traits(f.d_act)->from_float(h, dst, f.n_ff);
 }
+
+namespace {
+/// Computes SwiGLU for native experts whose two input projections consume Q8F activations.
+void q8f_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff, int r0,
+                 int r1);
+}  // namespace
 
 int native_gu_mt_min(int gu_type) {
     // #152: from how many tokens the multi-token kernels run (ggml's vec_dot below that).  The default 2 is the
@@ -456,6 +479,10 @@ int native_gu_mt_min(int gu_type) {
 template <NativeArithmetic Arithmetic>
 void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1) {
+    if (f.gu_act == kQ8fAct) {
+        q8f_gu_rows(f, blob, act, nt, ff, r0, r1);
+        return;
+    }
     // the multi-token kernels decode the weights once for all tokens: 2.0-2.4x ggml-cpu at three tokens, no faster
     // at one (all are bound by the codebook lookups, ~5 GB/s per core), measured by native_expert_parity.  AVX-512
     // first, then the AVX-2 one (Zen 2/3, Intel 12th-14th gen).  STRATA_NO_IQ512 drops an AVX-512 CPU to the
@@ -637,6 +664,10 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
 template <NativeArithmetic Arithmetic>
 void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,
                       int r0, int r1) {
+    if (f.d_act == kQ8fAct) {
+        iq_q8f_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        return;
+    }
     // IQ4_NL down rows: the AVX-2 multi-token kernel decodes the nibbles and absolutises the weights once per
     // block instead of once per token; ggml-cpu's dot is single-token.  STRATA_NO_IQ4NL falls back to it.
     static const bool iq4nl_mt = !strata::settings().is_on("no-iq4nl", false);
@@ -725,5 +756,32 @@ void native_down_rows_invariant(const NativeFmt& f, const uint8_t* blob, const v
                                 float* const* out, int r0, int r1) {
     native_down_rows_impl<NativeArithmetic::WindowInvariant>(f, blob, hq, nt, out, r0, r1);
 }
+
+namespace {
+int get_act_type(int type, int64_t n, ggml_type vec_dot_type) {
+    return iq_q8f_supported(type) && n % 256 == 0 && cpu_avx2_ok() ? kQ8fAct : (int) vec_dot_type;
+}
+
+size_t get_act_size(int act, int64_t n) {
+    return act == kQ8fAct ? q8f_bytes((int) n) : ggml_row_size((ggml_type) act, n);
+}
+
+void q8f_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff, int r0,
+                 int r1) {
+    thread_local std::vector<float> up;
+    thread_local std::vector<float*> uo;
+    up.resize((size_t) nt * (size_t) r1);
+    uo.resize((size_t) nt);
+    for (int t = 0; t < nt; ++t)
+        uo[(size_t) t] = up.data() + (size_t) t * (size_t) r1;
+    iq_q8f_rows(f.gu_type, blob, f.gu_row, (int) f.n_embd, act, nt, ff, r0, r1);
+    iq_q8f_rows(f.gu_type, blob + f.up_off, f.gu_row, (int) f.n_embd, act, nt, uo.data(), r0, r1);
+    for (int t = 0; t < nt; ++t)
+        for (int r = r0; r < r1; ++r) {
+            const float g = ff[t][r];
+            ff[t][r] = (g / (1.f + std::exp(-g))) * uo[(size_t) t][r];
+        }
+}
+}  // namespace
 
 }  // namespace strata::kernels::cpu

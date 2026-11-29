@@ -719,7 +719,8 @@ def read_engine_stage_log(path: str | None, start: int, limit: int = 2 << 20) ->
 
 
 def parse_batch_window_sample(line: str) -> dict | None:
-    """Read an opt-in engine BSTAT sample; rows are verifier work, not emitted tokens."""
+    """Read an engine BSTAT sample; rows are verifier work, not emitted tokens, at most 16 a window (the largest
+    build's STRATA_VERIFY_MAX_T)."""
     if len(line) > 80:
         return None
     match = re.fullmatch(r"BSTAT ([1-9][0-9]{0,8}) ([1-9][0-9]{0,9}) "
@@ -727,7 +728,7 @@ def parse_batch_window_sample(line: str) -> dict | None:
     if match is None:
         return None
     windows, rows, active, elapsed_ms = map(int, match.groups())
-    if rows > windows * 8 or active > rows or elapsed_ms > 86_400_000:
+    if rows > windows * 16 or active > rows or elapsed_ms > 86_400_000:
         return None
     return {"windows": windows, "processed_rows": rows, "active_rows": active,
             "elapsed_ms": elapsed_ms}
