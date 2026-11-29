@@ -1,5 +1,4 @@
 // src/core/arch_defaults_test.cpp - the per-architecture default table (no GPU needed).
-#include "strata/base/platform/env.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/core/arch_defaults.hpp"
 #include "strata/base/gpu/gfx12_platform_defaults.hpp"

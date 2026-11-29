@@ -1,5 +1,4 @@
 // CPU-only task partition parity. Optional real expert: pool_tasks_test GU_TYPE DOWN_TYPE BLOB_FILE
-#include "strata/base/platform/env.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"

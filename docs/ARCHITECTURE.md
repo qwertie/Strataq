@@ -100,7 +100,8 @@ These replace practices that the old code has, and that new code must not copy:
   `src/models/qwen38/layer.cpp`). Pass settings in a struct.
 - **One settings reader.** Engines do not each read or parse their own environment variables: they ask
   `strata::settings()` (`include/strata/base/settings.hpp`), whose names are listed in
-  `data/settings-register.json`. Being introduced in step D-3
+  `data/settings-register.json`, and they set a value with `settings().set` or `set_default`, never with the C
+  library. `tests/architecture/test_settings_reader.py` checks it
   ([REFACTOR_PLAN.md](REFACTOR_PLAN.md#d-3-one-settings-reader)).
 - **Model-specific code does not go in a folder called `core` or `common`.**
 - **`main()` calls a library.** It is not the engine itself: `strata-q38`'s `main()` is one call to

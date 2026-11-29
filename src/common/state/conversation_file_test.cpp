@@ -1,6 +1,5 @@
 // CPU-only tests for the on-disk session format (include/strata/common/state/conversation_file.hpp).
 // Built with -DSTRATA_BUILD_CONVERSATION_TESTS=ON; no CUDA, no model.
-#include "strata/base/platform/env.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/common/state/conversation_file.hpp"
 

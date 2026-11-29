@@ -602,6 +602,10 @@ def render_page(entries):
         "A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`",
         "puts it in the model's run configuration.",
         "",
+        "A switch is on with `1` or `Y` and off with `0` or `N`. A number is only the number. The engine ignores any other",
+        "value: it says so once when it starts reading the setting and keeps the default. At start it also lists any",
+        "`STRATA_` or `DS4_` variable that no Strata program reads, such as a misspelt name.",
+        "",
         f"## Switches you can turn on ({len(optin)})",
         "",
         "Off unless you set them. The last column says where each one is described.",
@@ -635,7 +639,8 @@ def engine_names() -> set[str]:
 
 
 def _merge_parse(sites):
-    kinds = [s["parse"] for s in sites]
+    # a text read beside typed ones checks a keyword or prints the value: the typed reads say what kind it is
+    kinds = [s["parse"] for s in sites if s["parse"] != "string"] or [s["parse"] for s in sites]
     kind = next((k for k in ("int", "float", "flag", "string", "debug-gated") if k in kinds), "string")
     if len(set(kinds)) > 1:
         kind = collections.Counter(kinds).most_common(1)[0][0]

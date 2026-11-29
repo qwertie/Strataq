@@ -19,7 +19,7 @@ COMMENT_OR_STRING = re.compile(
     r'R"(?P<delimiter>[^\s()\\]{0,16})\(.*?\)(?P=delimiter)"|'
     r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|(?<!\w)(?:u8|[uUL])?\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
 # The reader itself
-READER = {"include/strata/base/settings.hpp", "include/strata/base/platform/env.hpp"}
+READER = {"include/strata/base/settings.hpp"}
 # Tests, parity and bench programs have their own knobs; src/split/ is sFNX, a separate third-party program
 EXEMPT_NAME = re.compile(r"_(test|parity|bench|screen)\.(cpp|cu)$")
 EXEMPT_FOLDERS = ("src/split/",)

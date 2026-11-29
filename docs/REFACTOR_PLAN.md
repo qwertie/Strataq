@@ -65,13 +65,13 @@ conversations, route prior 0 and 1000; one with DSpark drafting), and by decode 
 |---|---|---|
 | D-1 | Delete what `strata-dsv41` alone used from `ds4::Model`: its API, `--parallel`, the slots, its RAM store, the PCIe lane, the VRAM swaps, the lookahead, tensor-parallel sums | done: `ds4_model.cu` 16,139 → about 9,200 lines; the kernels only it called went too |
 | D-2 | Split `ds4_model.cu` by job (loading, prompt path, CPU lane, DSpark, window decode, paged entry points) behind a private header | done: `ds4_model_impl.hpp` and `ds4_{model,load,prefill,verify,cpu_lane,dspark,engram,vision_tower,checkpoints}.cu`; function bodies unchanged |
-| D-3 | One settings reader for every family ([design below](#d-3-one-settings-reader)); CUDA calls through `src/base/gpu` | settings: designed, waiting on the owner's two decisions below. CUDA calls: not done: Qwen3.8 breaks that rule as much as DeepSeek (about 420 CUDA runtime calls in `verify.cpp` and `model.cpp`), and `src/base/gpu` offers only memory, copies and stream waits; it needs a wider runtime interface for both families first |
+| D-3 | One settings reader for every family ([design below](#d-3-one-settings-reader)); CUDA calls through `src/base/gpu` | settings: done ([results](#d-3-results)); no engine file reads or writes the environment itself. CUDA calls: not done: Qwen3.8 breaks that rule as much as DeepSeek (about 420 CUDA runtime calls in `verify.cpp` and `model.cpp`), and `src/base/gpu` offers only memory, copies and stream waits; it needs a wider runtime interface for both families first |
 | D-4 | Share per-card execution through `CardStage` (`launch`, `poll`, `wait_writes`) and `CardPipelineModel`, which both paged models derive from | done: `include/strata/models/common/card_stage.hpp`; preparing, finishing and keeping a group stay in each family, which do them for the whole group |
 | D-5 | A shared CPU-expert service | done: `CpuExpertLane` (`src/models/common/cpu_lane.cpp`, its kernels in `src/models/common/kernels/cuda/cpu_lane.cu`). The GPU plans its own experts from its residency table, publishes each layer's routing to a mailbox in mapped memory and goes on; the service's thread has the engine compute the CPU's share, adds the rows up, weighted, for each token and answers; the GPU adds each token's sum to its own (DeepSeek in its combine, as before: the same tokens; Qwen3.8 after it). The variants were compared in each engine (see the open issue, now decided). Qwen3.8's answers change (approved by the owner, 2026-11-28) |
 
 ### D-3: one settings reader
 
-**Today** (counted at `c7cdc239`, leaving out tests, parity and bench programs and `src/split/`): engine code calls
+**Before the step** (counted at `c7cdc239`, leaving out tests, parity and bench programs and `src/split/`): engine code calls
 `getenv` 928 times on 870 lines in 113 files (Qwen3.8 465 lines, `src/common` 154, DeepSeek 102, `src/core` 69,
 Qwen3.6 17, the rest in `src/base` and `include/`), and the readers of `env.hpp` on about 200 more lines. Each read
 parses its own value: the 194 reads written as one-line lambdas alone use 54 different expressions. A switch is on
@@ -80,54 +80,82 @@ when its value starts with `1` (59 of them), when it is a number other than 0 (2
 environment, as a channel from the command line and the per-card defaults (`options.cpp`, `arch_defaults.cpp`,
 `nv_defaults.cpp`, `paged_start.cpp`, `q36_engine.cu`) to the kernels.
 
-**The reader.** `strata::Settings` (`include/strata/base/settings.hpp`, layer 0: it knows no setting's name).
-`strata::settings()` returns the one store of the process: a copy of the environment, taken on first use, plus what
-the engine sets. Its readers give one meaning per kind, defined once: `text` (not set or empty is `nullptr`), `is_on`
-(set and not starting with `0`), `is_off` (starts with `0`), `int_or`, `i64_or`, `double_or`, `tri` (-1 when not set).
-A value that is not a number where a number is read gets one warning naming the setting, and the default. `set` and
-`unset` change the store and the environment (which the GPU runtime and child programs read). The values stay alive
-for the process, so a `const char*` from `text` stays valid. `env.hpp` keeps only `set_env` and `unset_env`, for the
-variables that the GPU runtime reads (`GPU_MAX_HW_QUEUES`, `CUDA_MODULE_LOADING`, …).
+**The reader.** `strata::Settings` (`include/strata/base/settings.hpp`, layer 0: it knows no setting's name) is an
+abstract source of settings, and `strata::settings()` gets the one the process uses: the one a test installed with
+`install_settings`, else `EnvironmentSettings`, a copy of the environment taken on first use plus what the engine
+sets. It is header-only, so that none of the ~225 programs and tests that compile a file reading a setting needs a
+new library. One meaning per kind, defined once (the owner's decision 1): `is_on(name, default)` and `tri` read a
+switch, on for `1`, `y` or `Y` and off for `0`, `n` or `N`; `int_or`, `i64_or` and `double_or` read a number, the
+whole text (spaces around it allowed); `text` gets the value (nullptr when unset or empty). Any other value is said
+once on stderr, naming the setting, and the reader returns its default. `set`, `set_default` and `unset` change the
+store and the environment (which the GPU runtime and child programs read); `env.hpp` is gone. On Windows a name is
+matched without case, as the environment does. A `const char*` from `text` stays valid for the process.
 
-**Where values reach model code.** Model code calls `strata::settings()` where it reads today. The reads that keep
-the value in a `static` (at least 298 lines) keep doing so. A store lookup replaces the C library's `getenv` (on Windows a lock and a
-walk through the whole environment), so the reads that are not kept should not get slower; this is checked by the
-step's speed runs. A settings object handed down from the serve code, or an abstract source, was considered: most
-reads sit in kernel launchers far below any object that could carry it, and there is only one source, so it would
-add parameters to hundreds of functions and change no behavior. The store can take a second source (the command
-line, a file) later, in one place.
+**Where values reach model code.** Model code calls `strata::settings()` where it called `getenv`; reads kept in a
+`static` stay so. A settings object handed down from the serve code was considered: most reads sit in kernel
+launchers far below any object that could carry it, so it would add parameters to hundreds of functions and change
+no behavior. Where one name is read with a default that depends on the place (a backend, a card), it is read with
+`tri` and the place applies its default.
 
 **Live changes** stay as they are: `CHANGE_SETTINGS` goes to the paged engine's `settings_` struct and from there to
 the model's setters (`route_prior_pct`). They do not go through the environment or the store.
 
 **Declaring a setting.** The register (`data/settings-register.json`, generated by `tools/settings_register.py`
 from the code, with a hand-kept status, owner and note) stays the one list of names, and `docs/SETTINGS.md` is
-generated from it. The scan learns the `DS4_` prefix and the new readers. It also writes the known names to
-`src/common/settings_names.inc`, which `tools/test_settings_register.py` checks is in step with the register, and
-fails when one name is read with two different defaults or kinds. A setting's default stays in the code where it is
-read: many defaults are chosen per card at run time (`arch_defaults.cpp`), and generating typed accessors for 800
-names from the register would be a framework of its own.
+generated from it. The scan knows `DS4_` names and the readers of `strata::Settings` (their kind and default
+exactly), and writes `src/common/settings_names.inc`: the register's names and those the other Strata programs use,
+which reach the engine through their environment. `tools/test_settings_register.py` fails when that table is stale,
+and when one name is read through `settings()` as two kinds or with two defaults (a `text` read beside a typed one
+is allowed: a keyword checked first, or the value in a message). A setting's default stays in the code where it is
+read.
 
-**Unknown and malformed settings.** At engine start, the shared start code (`paged_start.cpp`, and Qwen3.6's start)
-prints one line listing the `STRATA_*` and `DS4_*` variables in the environment that the register does not know.
-Malformed numbers are warned when read (above).
+**Unknown settings.** Each engine prints one line at start (`report_unknown_settings`, from `take_paged_options` and
+strata-q36's start) listing the `STRATA_*` and `DS4_*` variables that no Strata program reads.
 
-**Enforced by** `tests/architecture`: a `getenv` (or `env.hpp` reader) in `src/` or `include/` fails, except in
-`src/base/settings.cpp`; in tests, parity and bench programs (their own knobs; they set engine settings through
-`settings().set`); and in `src/split/` (sFNX, third-party, its own Linux-only executable that nothing else uses).
+**Enforced by** `tests/architecture/test_settings_reader.py`: `getenv`, an environment write or a reader of the old
+`env.hpp` in `src/` or `include/` fails, except in `settings.hpp`; in tests, parity, bench and screen programs (their
+own knobs; they set engine settings through `settings().set`); and in `src/split/` (sFNX, third-party, its own
+Linux-only executable). `src/base/platform/` may include `src/base/settings.hpp`.
 
-**Order:** the reader, the register scan and the test with an allow-list of the files still to convert; then
-`src/base` and `src/common`, Qwen3.8, DeepSeek and Qwen3.6, one commit each, the allow-list shrinking with each.
-Every commit is checked by greedy tokens and decode speed of the build before and after.
+**Owner decisions** (2026-11-28): 1. one meaning per kind, as above: values a setting documents read as before,
+others may read differently (below). 2. an abstract interface and one global pointer; the work is several sessions.
 
-**Owner decisions needed before the code:**
+### D-3 results
 
-1. *One meaning per kind.* With one reader, `STRATA_X=2` or `=yes` for a switch read as "starts with `1`" turns it
-   on, and `=abc` for a number reads the default instead of 0. Values a setting documents (`0`, `1`, numbers) read
-   the same; no tokens change at any documented setting. Alternative: the reader gives only `text`, and each read
-   keeps its own parsing. That is exact, but parsing stays in the engines and the rule is only half followed.
-2. *Size.* Converting about 1,100 lines in 113 files, one family per commit with token and speed checks for each, is
-   several sessions of work.
+The reader and its checks, the shared code, Qwen3.8, DeepSeek V4.1 and Qwen3.6, one commit each, each followed by a
+second-pass review's fixes.
+
+- **getenv:** 928 calls on 870 lines in 113 files, and the `env.hpp` readers on about 200 more, before; none after.
+  What remains is 105 calls in tests, parity and bench programs (their own knobs, or a check of what the engine
+  wrote) and 55 in `src/split/`. `strata::settings()` is called about 1,060 times.
+- **The register:** 83 `DS4_*` names and two PCIe rule names (`STRATA_PCIE_K_RULE`, `_SHARE_MAX`) came in, each with
+  a status; three names that no code read any more left (`STRATA_DOORBELL_STORE`, `STRATA_SPLIT_OWN_PLACE`,
+  `STRATA_VERIFY_DEVICE_PLAN`). 792 names.
+- **Values that read differently** (from reading the code, not measured; documented values read as before): about
+  70 switches that any value turned on (debug, trace and A/B switches, about 17 of them `DS4_*`) read `=0` as off; a
+  switch set to `2`, `yes` or `on`, and a number with text after it, warn and read the default;
+  `STRATA_AMD_COMMUNITY_TUNING` no longer takes `off`, `false` or `no` (AMD_HIP.md documents `=0`);
+  `STRATA_EXPERT_NIBBLE=2` and a malformed `STRATA_MEMORY_LIMIT_MIB` warn instead of ending the engine; settings that
+  some places read as a level are read as a number everywhere (`STRATA_TRACE`, `_VERIFY_NODES`, `_HC_SPLIT`,
+  `_HC_PERSIST`, `_FUSE_WAIT`, `_GDN_CHUNKED`, `_PIPED_MTP`, `_DF_PDL`); and a negative value that some numbers
+  clamped to their lowest now counts as unset (for example `STRATA_GDN_CHUNKED=-1`, which was on).
+- **Answers** (Strix Halo, HIP): `model_parity --exact` is bitwise the `b26f591f7` snapshots at every placement for
+  Qwen3.8 IQ3_S (7 setups) and DeepSeek V4.1 IST-DAS 2.00 bpw (8; the `DS4_ATTN_SPLIT=1` start is still 94.5% top-1,
+  mean KL 1.22e-2 from `gpu`, as before, so the setting takes effect). The build before the step reproduced both
+  snapshots first. Qwen3.6-35B-A3B UD-Q4_K_XL: 64 greedy tokens after a 12-token prompt are the build before's.
+- **Speed** (paired starts of the builds before and after, interleaved, 30 s apart, 3 rounds, medians; decode timed
+  by the client from the stream, because the server's timings came back empty for most requests with both builds):
+  Qwen3.8 (`strata-iq3_s.json`; three short chats and a 6.4K-token prompt) decode 66.4 / 40.1 / 43.2 / 36.9 tok/s
+  before, 66.1 / 40.4 / 43.4 / 36.6 after, prompt 1,134 / 1,141 tok/s: within noise. DeepSeek V4.1 (`--gpu-mib
+  57000`): 3.8 / 3.9 / 3.8 / 3.9 before, 3.8 / 3.9 / 4.3 / 3.9 after, but slowing from round to round and far below
+  D-5's 15 tok/s: a game ran on the GPU, so this shows only that the builds did not differ. Qwen3.6 (`--bench-pp 2048
+  --bench-tg 128`, with the game running): tg128 11.9 before, 11.1 after; pp2048 378 before, 363 after. Both need a
+  run on an idle machine.
+- **Checks:** HIP build of every target; CUDA build in Docker; the 28 CPU ctests and 17 GPU parity ctests that the
+  step touches; `tools/test_settings_register.py`, `tools/test_model_parity.py`, `tests/architecture`.
+- **Left:** helpers that take a setting's text and parse it themselves (the route-prior, PCIe share, chunk ceiling,
+  PLE and layer-major rules in `src/core` and `src/common`; Qwen3.8's `routed_stream`, `warm_gemm_wanted` and
+  `two_pass`): their tests pass strings, and the route-prior logic was to stay untouched.
 
 ## Checks for every step
 
