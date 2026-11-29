@@ -850,7 +850,8 @@ constexpr SettingInfo kSettings[] = {
     {"hc-persist", Int, Qwen38, OptIn,
      "Turns on the persistent hyper-connection read kernel (3 = double-pump). For measuring on gfx103x."},
     {"hc-q8", Switch, Qwen38, Default,
-     "Reads the hyper-connection projections from the GGUF Q8_0 bytes (1, 0, auto). On if the GGUF has Q8_0."},
+     "Reads the hyper-connection projections as Q8_0 (1, 0, auto). Auto: on for HIP gfx1151 and gfx12 (unless "
+     "gfx12-defaults=0), else off."},
     {"hc-q8-all-stages", Switch, Qwen38, Rollback,
      "Copies the Q8_0 hyper-connection rows of every layer to every split stage. Off (stage-local)."},
     {"hc-q8-inject", Switch, Qwen38, Experimental,

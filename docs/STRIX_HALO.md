@@ -91,7 +91,7 @@ chunk's summation order changes, not the model (the repo's chunk-size KL check: 
 How it uses the memory: the GPU's expert tier and the RAM store are the same memory, so the engine keeps a store of about 22-23 GB,
 sized after the weights are on the GPU, and reads the other experts from the model files when a word needs them. It does not copy the
 CPU lane's experts into RAM on an integrated GPU: on this box that copy overcommits the shared memory and an 8K prompt stalls (found
-on Strix on 2026-10-25, fixed for 0.2.7; `DS4_COPY_ALL=1` forces the old behaviour for a test). `--ssd-cache N` sets the store size.
+on Strix on 2026-10-25, fixed for 0.2.7). `--ssd-cache N` sets the store size.
 
 Known limits: the 128 GB machine was tested. A 64 GB or 32 GB Strix Halo gets a smaller store and is slower, and setup says so (it never
 refuses). Linux on Strix Halo has no DeepSeek engine package yet. WSL is not supported: the AMD engines hang there.

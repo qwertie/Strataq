@@ -275,15 +275,19 @@ bool Model::Impl::run_expert_hop(const Layer& l, const float* x, size_t ldx, std
     return true;
 }
 
-void Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx) {
+int64_t Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx) {
     std::vector<Ent> local = ents;
     std::string why;
     if (!run_expert_hop(l, x, ldx, local, why)) {
         std::fprintf(stderr, "strata-ds41: expert hop failed, computing on CPU: %s\n", why.c_str());
         local = ents;
     }
+    // an expert with more tokens than an entry holds takes adjacent entries (ent_cap)
+    int64_t count = 0;
+    for (size_t i = 0; i < local.size(); ++i)
+        count += i == 0 || local[i].e != local[i - 1].e;
     if (local.empty())
-        return;
+        return 0;
     strata::core::ExpertSource& pool = *o.expert_pages;
     std::vector<int32_t> ids;
     for (const Ent& en : local)
@@ -318,16 +322,12 @@ void Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std::v
             std::memset(c_yd.data() + (size_t) en.slot0 * g.dim, 0, (size_t) en.n * g.dim * 4);
         }
     }
+    return count;
 }
 
 void Model::Impl::cpu_experts(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx) {
     if (ldx == 0) ldx = (size_t) g.dim;
-    // an expert with more tokens than an entry holds takes adjacent entries (ent_cap)
-    int64_t count = 0;
-    for (size_t i = 0; i < ents.size(); ++i)
-        count += i == 0 || ents[i].e != ents[i - 1].e;
-    cpu_expert_count += count;
-    cpu_experts_paged(l, x, ents, ldx);
+    cpu_expert_count += cpu_experts_paged(l, x, ents, ldx);
 }
 
 void Model::Impl::cpu_experts_exl3(const Layer& l, const float* x, const std::vector<Ent>& ents, size_t ldx) {

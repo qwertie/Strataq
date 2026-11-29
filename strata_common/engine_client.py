@@ -720,7 +720,7 @@ def read_engine_stage_log(path: str | None, start: int, limit: int = 2 << 20) ->
 
 def parse_batch_window_sample(line: str) -> dict | None:
     """Read an engine BSTAT sample; rows are verifier work, not emitted tokens, at most 16 a window (the largest
-    build's STRATA_VERIFY_MAX_T)."""
+    build's kWindowMaxT, window_limits.hpp)."""
     if len(line) > 80:
         return None
     match = re.fullmatch(r"BSTAT ([1-9][0-9]{0,8}) ([1-9][0-9]{0,9}) "

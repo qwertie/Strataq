@@ -359,7 +359,7 @@ public:
     /// Keep the state at the current position as a restore point a request asked for (GEN marks= / shared=, pin=: the
     /// start of the last user message, a point near the prompt's tail, the end of a shared start - shared: given up
     /// last), besides the three above: restore() goes back to these too.  At most marks_cap() a conversation
-    /// (DS4_RESTORE_POINTS, 4; 0: none kept), the least recently used giving way; each check_bytes() of host RAM.
+    /// (ds4-restore-points, 4; 0: none kept), the least recently used giving way; each check_bytes() of host RAM.
     void mark(bool shared = false);
     int marks_cap() const;
     size_t check_bytes() const;
