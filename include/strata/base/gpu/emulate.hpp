@@ -15,7 +15,7 @@ namespace strata {
 /// the emulated compute capability as 10 * major + minor, or 0 (off)
 inline int emulated_cc() {
     static const int cc = [] {
-        const int v = strata::settings().int_or("STRATA_EMULATE_CC", 0);
+        const int v = strata::settings().int_or("emulate-cc", 0);
         return v >= 75 && v < 120 ? v : 0;
     }();
     return cc;

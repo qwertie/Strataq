@@ -131,10 +131,10 @@ int test_mapped_multi(std::mt19937& rng, cudaStream_t s) {
             copy_i32_from_mapped(d_ref[i] + off[i], d_src[i] + off[i], words[i], s);
         mc[i] = {d_out[i] + off[i], d_src[i] + off[i], words[i]};
     }
-    const char* prev = strata::settings().text("STRATA_MTP_MULTI_COPY");
+    const char* prev = strata::settings().text("mtp-multi-copy");
     const std::string saved = prev ? prev : "";
     for (const char* mode : {"1", "0"}) {
-        strata::settings().set("STRATA_MTP_MULTI_COPY", mode);
+        strata::settings().set("mtp-multi-copy", mode);
         for (int i = 0; i < 7; ++i) check(cudaMemsetAsync(d_out[i], 0x5a, (size_t) (words[i] + off[i]) * 4, s), "poison");
         copy_from_mapped_multi(mc, 7, s);
         check(cudaStreamSynchronize(s), "mapped_multi");
@@ -144,7 +144,7 @@ int test_mapped_multi(std::mt19937& rng, cudaStream_t s) {
             if (r != o) ++bad;
         }
     }
-    strata::settings().set("STRATA_MTP_MULTI_COPY", prev ? saved.c_str() : nullptr);
+    strata::settings().set("mtp-multi-copy", prev ? saved.c_str() : nullptr);
     for (int i = 0; i < 7; ++i) {
         (void) cudaFreeHost(h_src[i]);
         (void) cudaFree(d_ref[i]);

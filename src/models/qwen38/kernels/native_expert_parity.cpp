@@ -917,7 +917,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     // #152's width check tests the opt-in rule (the multi-token kernels from one token on)
-    strata::settings().set_default("STRATA_IQ_MT_MIN", "1");
+    strata::settings().set_default("iq-mt-min", "1");
     int failures = 0;
     cudaStream_t s;
     cudaStreamCreate(&s);

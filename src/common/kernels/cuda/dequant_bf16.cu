@@ -285,7 +285,7 @@ __global__ void dequant_wide_kernel(const uint8_t* __restrict__ blocks, int64_t 
 bool wide_type(int type) { return type == 12 || type == 13 || type == 14 || type == 23; }
 int g_dequant_wide = -1;   // dequant_set_wide (the parity test); -1 = STRATA_DEQUANT_WIDE, else the card's default
 bool dequant_wide_on() {
-    static const int env = strata::settings().tri("STRATA_DEQUANT_WIDE");
+    static const int env = strata::settings().tri("dequant-wide");
     if (g_dequant_wide >= 0) return g_dequant_wide != 0;
     if (env >= 0) return env != 0;
     // 0 unknown, 1 no, 2 yes: sm_61 (measured on a Tesla P40), sm_86 (RTX 3060 / A4000, 0.1.45: short-prompt TTFT -12..-17%,

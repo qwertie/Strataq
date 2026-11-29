@@ -183,7 +183,7 @@ inline float hsum8(__m256 v) {
 // the gate/up phase, +1.0 GB/s over the rows, -1.3% ms/round end to end.  The non-temporal hint measured
 // worse than T0 at the same distance, so this keeps T0.
 int prefetch_distance() {
-    static const int d = strata::settings().int_or("STRATA_IQ_PREFETCH", 2048);
+    static const int d = strata::settings().int_or("iq-prefetch", 2048);
     return d;
 }
 

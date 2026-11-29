@@ -147,7 +147,7 @@ bool PeerExperts::open(int device, const std::vector<std::pair<int32_t, int32_t>
         int a = 0, b = 0;
         cudaDeviceCanAccessPeer(&a, primary_device(), device);
         cudaDeviceCanAccessPeer(&b, device, primary_device());
-        if (strata::settings().is_on("STRATA_PEER_NO_P2P", false)) a = 0;   // test knob: pretend the pair has no P2P
+        if (strata::settings().is_on("peer-no-p2p", false)) a = 0;   // test knob: pretend the pair has no P2P
         p2p_ = a && b;
         if (p2p_) {
             OnDevice on0(primary_device());
@@ -278,7 +278,7 @@ bool PeerExperts::open_buffers(int device, std::string& err) {
 }
 
 bool PeerExperts::direct_mode() {
-    static const bool v = strata::settings().is_on("STRATA_PEER_DIRECT", true);
+    static const bool v = strata::settings().is_on("peer-direct", true);
     return v;
 }
 

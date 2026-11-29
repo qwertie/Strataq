@@ -186,7 +186,7 @@ private:
 /// The process-wide manifest: on when STRATA_MANIFEST names a file.
 inline Manifest& instance() {
     static Manifest m([] {
-        const char* v = strata::settings().text("STRATA_MANIFEST");
+        const char* v = strata::settings().text("manifest");
         return std::string(v != nullptr ? v : "");
     }());
     return m;

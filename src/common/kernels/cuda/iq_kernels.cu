@@ -911,7 +911,7 @@ template<int TY> inline constexpr bool kSplit = false;
 // The K-quant / Q8_0 / Q5_1 formats (UD-Q4_K_XL) have Split traits (SplitK below), but their decode-once multi kernels
 // run only with STRATA_KQ_SPLIT=1 until the A/B on the measured cards decides (bitwise the old kernels either way).
 template<int TY> inline constexpr bool kq_type = (TY == 12 || TY == 13 || TY == 8);   // not Q5_1: its Split apply is not bitwise the old dot (FMA contraction), see notes-151-amd
-inline bool g_kq_split = strata::settings().is_on("STRATA_KQ_SPLIT", false);
+inline bool g_kq_split = strata::settings().is_on("kq-split", false);
 template<int TY> inline bool split_off() { return kq_type<TY> && !g_kq_split; }
 template<int TY> inline constexpr bool kTqType = (TY == 144 || TY == 145 || TY == 146);
 // the trellis types stage their int8 codebook (4 KB) too, but only where it pays: tq_stage_on() below (compute capability 6.0)
@@ -3415,14 +3415,14 @@ bool gu_split(int t) {
 }
 
 // STRATA_OLD_IQ_MMVQ=1 keeps the per-column kernels (bitwise equal to the new ones; kept for A/B timing)
-bool g_old_kernels = strata::settings().is_on("STRATA_OLD_IQ_MMVQ", false);
-bool g_no_sub16_gu = strata::settings().is_on("STRATA_NO_SUB16_GU", false);
+bool g_old_kernels = strata::settings().is_on("old-iq-mmvq", false);
+bool g_no_sub16_gu = strata::settings().is_on("no-sub16-gu", false);
 // STRATA_IQ_STAGE_GRID=0 disables staging 64-bit i-quant codebook tables into shared memory
-bool g_stage_grid = strata::settings().is_on("STRATA_IQ_STAGE_GRID", true);
+bool g_stage_grid = strata::settings().is_on("iq-stage-grid", true);
 // The single-matrix mmvq (128-thread blocks, one per 4 rows) pays the 2-8 KB staging per block: on the RTX 5070 its
 // IQ2_XS / IQ2_S / IQ1_M calls were 10-20% slower staged at 3-8 columns (iq_multi_parity --bench), while the grouped
 // expert kernels gain.  So mmvq stages only with STRATA_IQ_STAGE_GRID_MMVQ=1 (bitwise the same either way).
-bool g_stage_grid_mmvq = g_stage_grid && strata::settings().is_on("STRATA_IQ_STAGE_GRID_MMVQ", false);
+bool g_stage_grid_mmvq = g_stage_grid && strata::settings().is_on("iq-stage-grid-mmvq", false);
 // IQ3_XXS's and IQ3_S's codebooks and sign-mask tables staged in shared memory by the grouped expert kernels (the
 // single-matrix mmvq does not): bitwise the same either way.  OPT-IN: STRATA_IQ_STAGE_TABLES=1.  The PR (#1424) made it
 // the default on compute capability 6.0 (GP100: no __dp4a, these kernels decode-bound at 70-140 GB/s); on a Tesla P100
@@ -3430,7 +3430,7 @@ bool g_stage_grid_mmvq = g_stage_grid && strata::settings().is_on("STRATA_IQ_STA
 // it is not on by default.  On an RTX 3090 Ti, forced on, the IQ3_S layers took 3-13% longer.
 bool stage_tables_on() {
     if (!g_stage_grid) return false;
-    static const bool on = strata::settings().is_on("STRATA_IQ_STAGE_TABLES", false);
+    static const bool on = strata::settings().is_on("iq-stage-tables", false);
     return on;
 }
 
@@ -3439,7 +3439,7 @@ bool stage_tables_on() {
 // weight in the decode, the global lookups are replayed per distinct line) and leave it in global memory elsewhere
 // (the newer cards' L1 absorbs it).  STRATA_TQ_STAGE=1 / 0 forces it either way; bitwise the same result both ways.
 bool tq_stage_on() {
-    static const int env = strata::settings().tri("STRATA_TQ_STAGE");
+    static const int env = strata::settings().tri("tq-stage");
     if (env >= 0) return env == 1 && g_stage_grid;
 #if defined(__HIPCC__)
     return false;
@@ -3466,15 +3466,15 @@ bool tq_sub8_on() {
 #if defined(__HIPCC__)
     return false;
 #else
-    static const bool on = strata::settings().tri("STRATA_TQ_STAGE") != 0 &&
-                           strata::settings().is_on("STRATA_TQ_SUB8", true);
+    static const bool on = strata::settings().tri("tq-stage") != 0 &&
+                           strata::settings().is_on("tq-sub8", true);
     return on && g_stage_grid && !g_no_sub16_gu && !tq_stage_on();
 #endif
 }
 // row chunks per block of the staged trellis gate/up and down kernels (STRATA_TQ_ROWCH, default 4)
 int tq_row_chunks() {
     static const int n = [] {
-        const int k = strata::settings().int_or("STRATA_TQ_ROWCH", 4);
+        const int k = strata::settings().int_or("tq-rowch", 4);
         return k < 1 ? 1 : k > 32 ? 32 : k;
     }();
     return n;
@@ -4061,30 +4061,30 @@ void s27_launch_ts(bool ts, const NativeExpertLayout& L, int64_t cap_groups, cud
 int g_expdec = -1;
 int expdec_mode() {
     if (g_expdec < 0)
-        g_expdec = strata::settings().is_on("STRATA_EXPDEC", false) ? 1 : 0;
+        g_expdec = strata::settings().is_on("expdec", false) ? 1 : 0;
     return g_expdec;
 }
 // gate/up rows per lane: 1, 2 (bench: R=1 wins on the 2080 Ti)
-int g_expdec_r = strata::settings().int_or("STRATA_EXPDEC_R", 1);
+int g_expdec_r = strata::settings().int_or("expdec-r", 1);
 // down rows per lane: 1, 2, 4 (Q2_0: R=4 wins on both cards)
-int g_expdec_dr = strata::settings().int_or("STRATA_EXPDEC_DR", 4);
+int g_expdec_dr = strata::settings().int_or("expdec-dr", 4);
 // gate/up __launch_bounds__ min blocks: 2 (<= 128 regs) or 4 (<= 64)
-int g_expdec_minb = strata::settings().int_or("STRATA_EXPDEC_MINB", STRATA_EXPDEC_MINB);
+int g_expdec_minb = strata::settings().int_or("expdec-minb", STRATA_EXPDEC_MINB);
 // 1: EXPDEC also for the IQ4_NL down (bench: no gain, default kernel)
-int g_expdec_d20 = strata::settings().int_or("STRATA_EXPDEC_D20", 0);
+int g_expdec_d20 = strata::settings().int_or("expdec-d20", 0);
 // 1: EXPDEC for the down too (Q2_0; IQ4_NL with _D20).  Default 0: in the engine (nsys of a 131k decode on a 2080 Ti) the Q2_0 down
 // with EXPDEC was ~10% slower than the default kernel although the bench alone had it at 0.78.  Read at first use, so a per-architecture
 // default set at start (arch_defaults.cpp: gfx12) is seen; native_expert_set_expdec_params overrides.
 int g_expdec_down = -1;
 int expdec_down_on() {
     if (g_expdec_down < 0)
-        g_expdec_down = strata::settings().is_on("STRATA_EXPDEC_DOWN", false) ? 1 : 0;
+        g_expdec_down = strata::settings().is_on("expdec-down", false) ? 1 : 0;
     return g_expdec_down;
 }
-int g_expdec_rb = strata::settings().int_or("STRATA_EXPDEC_RB", 0);        // gate/up rows per block (0 = auto)
-int g_expdec_drb = strata::settings().int_or("STRATA_EXPDEC_DRB", 0);      // down rows per block (0 = auto)
+int g_expdec_rb = strata::settings().int_or("expdec-rb", 0);        // gate/up rows per block (0 = auto)
+int g_expdec_drb = strata::settings().int_or("expdec-drb", 0);      // down rows per block (0 = auto)
 // auto: the most rows per block that keep this many blocks
-int g_expdec_minblk = strata::settings().int_or("STRATA_EXPDEC_MINBLK", 800);
+int g_expdec_minblk = strata::settings().int_or("expdec-minblk", 800);
 int expdec_r() { return g_expdec_r == 2 ? 2 : 1; }
 int expdec_dr() { return g_expdec_dr == 1 || g_expdec_dr == 2 ? g_expdec_dr : 4; }
 
@@ -4244,7 +4244,7 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
 // capability 12.0 card (sm120_series.hpp; RTX PRO 5000, 6 pairs: decode +0.6% story, +0.9% code, +0.5% 8K, 6/6 each, the
 // same tokens), off elsewhere; STRATA_GU_SWIGLU=0 turns it off.
 bool gu_swiglu_on() {
-    static const int env = strata::settings().tri("STRATA_GU_SWIGLU");
+    static const int env = strata::settings().tri("gu-swiglu");
     if (env >= 0) return env != 0;
 #if defined(__HIPCC__)
     return false;
@@ -4581,7 +4581,7 @@ __global__ void __launch_bounds__(256, 4) native_down_ws_kernel(const unsigned l
 // STRATA_DOWN_WS=1 on a compute capability 6.0 device: the IQ4_NL / Q2_0 down rows at n_ff 640 take
 // native_down_ws_kernel (whatever the expert mode: it is bitwise mode 0's, and mode 8's matches mode 0)
 bool down_ws_on(const NativeExpertLayout& L) {
-    static const bool env = strata::settings().is_on("STRATA_DOWN_WS", false);
+    static const bool env = strata::settings().is_on("down-ws", false);
     if (!env || g_old_kernels || g_no_sub16_gu || L.n_ff != 640 || (L.d_type != 20 && L.d_type != 42)) return false;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -4930,7 +4930,7 @@ int g_nib_variant = -1;   // native_expert_nib_set_variant (the bench / parity);
 // once per two row blocks with 16-byte loads, the production row dot).  Read once.
 int nib_gu_proto_env() {
     static const int v = [] {
-        int id = strata::settings().int_or("STRATA_NIB_GU_PROTO", 0);
+        int id = strata::settings().int_or("nib-gu-proto", 0);
         if (id == 1) id = 31;
         if (id != 31) id = 0;
         if (id != 0) std::fprintf(stderr, "native_expert_grouped: STRATA_NIB_GU_PROTO: 4-bit gate/up kernel gu-proto %d\n", id);
@@ -6145,7 +6145,7 @@ bool gfx1151_exp8(int dev) {
     if (dev < 0 || dev >= 64) return false;
     if (!per_dev[dev]) {
         cudaDeviceProp p;
-        per_dev[dev] = strata::settings().is_on("STRATA_GFX1151_EXP8", true) &&
+        per_dev[dev] = strata::settings().is_on("gfx1151-exp8", true) &&
                        cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
                                strata::kernels::gfx_arch_is_gfx1151(p.gcnArchName) ? 2 : 1;
         (void) cudaGetLastError();
@@ -6158,7 +6158,7 @@ bool gfx1151_exp8(int dev) {
 }
 int g_exp_mode = -1;   // native_expert_set_mode (the bench); -1 = STRATA_EXP_MODE, else the card's default
 int exp_mode() {
-    static const int m = strata::settings().int_or("STRATA_EXP_MODE", -1);
+    static const int m = strata::settings().int_or("exp-mode", -1);
     if (g_exp_mode >= 0) return g_exp_mode;
     if (m >= 0) return m;
 #if defined(STRATA_HIP_GFX906)
@@ -6176,21 +6176,21 @@ int exp_mode() {
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
         // PR 1401: Volta's mode 8 is opt-in until confirmed on a V100
-        const bool sm70 = strata::settings().is_on("STRATA_SM70_TABLE", false);
+        const bool sm70 = strata::settings().is_on("sm70-table", false);
         // Pascal GP100 (sm_60): mode 8 too, on by default (Tesla P100: bitwise equal on the model's layers, the down
         // projection 116 -> 94 us and IQ3_S gate/up 360 -> 229 us in a 28-group VRAM call); STRATA_SM60_TABLE=0 keeps the CUDA layout
-        const bool p100 = major == 6 && minor == 0 && strata::settings().is_on("STRATA_SM60_TABLE", true);
+        const bool p100 = major == 6 && minor == 0 && strata::settings().is_on("sm60-table", true);
         // Pascal with dp4a (sm_61): mode 8 as well, on by default (Tesla P40, native_expert_bench on the IQ3_S pack's
         // layers, an 18-group call at 2 tokens: IQ3_S 390 -> 255 us, IQ3_XXS 345 -> 252 us, IQ2_S 290 -> 238 us,
         // IQ4_XS 328 -> 261 us, bitwise equal); STRATA_SM61_TABLE=0 keeps the CUDA layout
-        const bool p40 = major == 6 && minor == 1 && strata::settings().is_on("STRATA_SM61_TABLE", true);
+        const bool p40 = major == 6 && minor == 1 && strata::settings().is_on("sm61-table", true);
         const bool gb10 = major == 12 && minor == 1 && !strata::defaults_026() &&
-                          strata::settings().is_on("STRATA_SM121_PERF", true);
+                          strata::settings().is_on("sm121-perf", true);
         // Turing (sm_75): mode 4 (native_expert_bench, real Q2_0 rows of Flash-Next, bitwise equal to mode 0 on an RTX
         // 2080 Ti: 10 experts x 1 entry 47.3 -> 41.4 us, 30 x 1 120.2 -> 100.2 us); the down projection keeps the CUDA
         // layout in windows of 4+ tokens (sm75_down_em below).  STRATA_SM75_EXP=0 keeps the CUDA layout.
         // (off unless STRATA_SM75_PERF=1; STRATA_SM75_EXP=0 / 1 forces it off / on)
-        const bool turing = strata::sm75_switch("STRATA_SM75_EXP", major, minor);
+        const bool turing = strata::sm75_switch("sm75-exp", major, minor);
         per_dev[dev] = 1 + ((major == 7 && minor == 0 && sm70) || p100 || p40 || gb10
                             ? 8 : turing ? 4 : kExpModeDefault);
     }
@@ -6203,7 +6203,7 @@ int g_exp_phase = 0;   // the bench: 0 all, 1 gate/up + swiglu + quantize only, 
 // The down projection's mode on Turing's default: mode 4 is slower than the CUDA layout once groups have 3+ entries
 // (12 x 3: 36.5 -> 40.8 us, 16 x 4: 56.9 -> 68.9) - windows of 4+ tokens (cap_groups > 30) keep mode 0 there.
 int sm75_down_em(int em0, int64_t cap_groups) {
-    if (em0 != 4 || g_exp_mode >= 0 || strata::settings().text("STRATA_EXP_MODE") != nullptr || cap_groups <= 30)
+    if (em0 != 4 || g_exp_mode >= 0 || strata::settings().text("exp-mode") != nullptr || cap_groups <= 30)
         return em0;
     int dev = 0, major = 0, minor = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) return em0;
@@ -6225,7 +6225,7 @@ void native_expert_set_mode(int mode, int phase) {
 }
 
 namespace {
-bool g_grouped_v1 = strata::settings().is_on("STRATA_GROUPED_V1", false);
+bool g_grouped_v1 = strata::settings().is_on("grouped-v1", false);
 }  // namespace
 
 void native_grouped_set_v1(bool v1) { g_grouped_v1 = v1; }
@@ -6282,10 +6282,10 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #endif
     // STRATA_EXPERT_NIBBLE (nib_layout): only the gate/up step below takes another kernel (launch_gu_nib, in place of
     // launch_gu); SwiGLU, the q8_1 quantization and the down rows (GGUF, at L.down_off) are the layout's own
-    static const bool v2 = strata::settings().is_on("STRATA_EXPERT_V2", false);
+    static const bool v2 = strata::settings().is_on("expert-v2", false);
     if (v2 && !nib_layout(L) && L.gu_type == 21 && L.d_type == 20 && L.n_embd == 2560 && L.n_ff == 640) {   // S26: see s26_gu_l_kernel
         // S26 STRATA_TSUM=1: the sums as one transposed butterfly per warp (s26_tsum.cuh; bitwise the same values)
-        static const bool ts = strata::settings().is_on("STRATA_TSUM", false);
+        static const bool ts = strata::settings().is_on("tsum", false);
         // (+ down rows' items spread evenly over the lanes, one load group: bitwise, harness 1.09-1.12x vs 1.03-1.06x;
         // the same for gate / up was 0.6-0.8x)
         if (ts) s26_launch_l<true, true, 4, 4, true, true, true, 1>(L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h,
@@ -6300,7 +6300,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     // pairs: story +1.2% 5/5, code +0.8% 5/5, after 6K +0.2% 4/5) and, since round 0215, on Windows gfx1151 (below);
     // STRATA_EXPERT_V2K=0 turns it off, =1 turns it on elsewhere (not measured on other cards)
     static const bool v2k = [] {
-        if (const int on = strata::settings().tri("STRATA_EXPERT_V2K"); on >= 0) return on == 1;
+        if (const int on = strata::settings().tri("expert-v2k"); on >= 0) return on == 1;
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
         int dev = 0;
         cudaDeviceProp p;
@@ -6323,7 +6323,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     const bool q36geo = L.n_embd == 2048 && L.n_ff == 512 && L.d_type == 13;
     if (v2k && (L.gu_type == 12 || L.gu_type == 13) &&
         (((L.d_type == 7 || L.d_type == 8) && L.n_embd == 2560 && L.n_ff == 640) || q36geo)) {
-        static const bool ts = strata::settings().is_on("STRATA_TSUM", false);
+        static const bool ts = strata::settings().is_on("tsum", false);
         const long long nh = (long long) cap_entries * L.n_ff;
 #define STRATA_V2K(G, D) s27_launch_ts<G, D>(ts, L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh)
         if (q36geo) {
@@ -6455,7 +6455,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #if defined(STRATA_HIP_GFX906)
     // gfx906: the separate SwiGLU and q8_1 passes stay the default (the A/B baseline); the RDNA one-pass
     // kernel (bitwise the same) with STRATA_HIP_SWIGLU_FUSED=1
-    static const bool sw_fused = strata::settings().is_on("STRATA_HIP_SWIGLU_FUSED", false);
+    static const bool sw_fused = strata::settings().is_on("hip-swiglu-fused", false);
     const bool sw_v1 = v1 || !sw_fused;
 #else
     const bool sw_v1 = v1;
@@ -7027,7 +7027,7 @@ __global__ void __launch_bounds__(W2_NT, 2) gemm_iq_f16_w2_kernel(const uint8_t*
 }
 
 bool w2_on() {
-    static const bool v = strata::settings().is_on("STRATA_PF_WMMA2", false);
+    static const bool v = strata::settings().is_on("pf-wmma2", false);
     return v;
 }
 }  // namespace

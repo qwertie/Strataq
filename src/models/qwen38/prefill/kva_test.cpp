@@ -19,9 +19,9 @@ static int fails = 0;
 static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
 static void unset_env(const char* name) { strata::settings().unset(name); }
 static void clear_all() {
-    for (const char* k : {"STRATA_KVA", "STRATA_KVA_SPLIT", "STRATA_KVA_SUFFIX", "STRATA_KVA_MIN_PROMPT", "STRATA_KVA_PARITY",
-                          "STRATA_KVA_CAPTURE", "STRATA_KVA_CAPTURE_FP32", "STRATA_KVA_ORACLE", "STRATA_KVA_ORACLE_FP32",
-                          "STRATA_KVA_PROJECTOR", "STRATA_KVA_MODE", "STRATA_KVA_ONLY", "STRATA_KVA_DRAFT_FLOOR", "STRATA_KVA_SKIP", "STRATA_KVA_ANY_MODEL"})
+    for (const char* k : {"kva", "kva-split", "kva-suffix", "kva-min-prompt", "kva-parity",
+                          "kva-capture", "kva-capture-fp32", "kva-oracle", "kva-oracle-fp32",
+                          "kva-projector", "kva-mode", "kva-only", "kva-draft-floor", "kva-skip", "kva-any-model"})
         unset_env(k);
 }
 static bool is(const char* got, const char* want) { return got != nullptr && std::strcmp(got, want) == 0; }
@@ -38,33 +38,33 @@ int main() {
         CHECK(!c.wants_cell_floor(eng, true));
         CHECK(is(c.decline(eng, 0, 30000, 0, -1, 48), "off (STRATA_KVA is not 1)"));   // a 30K cold prompt is read exactly
     }
-    set_env("STRATA_KVA", "0");
+    set_env("kva", "0");
     { const KvaConfig c = get_kva_config(); CHECK(!c.on && !c.explicit_on); }
-    set_env("STRATA_KVA", "1");
+    set_env("kva", "1");
     { const KvaConfig c = get_kva_config(); CHECK(c.on && c.explicit_on); }
-    set_env("STRATA_KVA", "");   // an empty value is "not set"
+    set_env("kva", "");   // an empty value is "not set"
     { const KvaConfig c = get_kva_config(); CHECK(!c.on && !c.explicit_on); }
     clear_all();
-    set_env("STRATA_KVA", "1");   // everything below runs with KVA switched on
+    set_env("kva", "1");   // everything below runs with KVA switched on
 
     // ---- switched on: split 36 and a 2048-token tail (the configuration measured), or STRATA_KVA_SPLIT / STRATA_KVA_SUFFIX
     {
         const KvaConfig c = get_kva_config();
         CHECK(c.on && c.split == 36 && c.effective_suffix() == kKvaSuffixDefault && kKvaSuffixDefault == 2048);
-        set_env("STRATA_KVA_SPLIT", "30");
+        set_env("kva-split", "30");
         CHECK(get_kva_config().split == 30);
-        unset_env("STRATA_KVA_SPLIT");
-        set_env("STRATA_KVA_SUFFIX", "3000");
+        unset_env("kva-split");
+        set_env("kva-suffix", "3000");
         const KvaConfig e = get_kva_config();
         CHECK(e.effective_suffix() == 3000);
-        unset_env("STRATA_KVA_SUFFIX");
+        unset_env("kva-suffix");
     }
 
-    for (const char* key : {"STRATA_KVA_SPLIT", "STRATA_KVA_SUFFIX", "STRATA_KVA_MIN_PROMPT"}) {
+    for (const char* key : {"kva-split", "kva-suffix", "kva-min-prompt"}) {
         set_env(key, "4294967296");
         const KvaConfig c = get_kva_config();
-        CHECK((key == std::string("STRATA_KVA_SPLIT") ? c.split :
-               key == std::string("STRATA_KVA_SUFFIX") ? c.suffix_env : c.min_prompt) == 4294967296LL);
+        CHECK((key == std::string("kva-split") ? c.split :
+               key == std::string("kva-suffix") ? c.suffix_env : c.min_prompt) == 4294967296LL);
         unset_env(key);
     }
 
@@ -81,11 +81,11 @@ int main() {
         // short prompts and a prompt the tail would swallow: routine
         CHECK(is(c.decline(eng, 0, 3000, 0, -1, 48, false, false, &routine), "the prompt is shorter than STRATA_KVA_MIN_PROMPT") && routine);
         CHECK(c.decline(eng, 0, 4096, 0, -1, 48) == nullptr);   // 4096 is the first prompt that is long enough
-        set_env("STRATA_KVA_SUFFIX", "5000");   // a longer tail swallows a prompt of 5000 and not one of 5065
+        set_env("kva-suffix", "5000");   // a longer tail swallows a prompt of 5000 and not one of 5065
         { const KvaConfig s = get_kva_config();
           CHECK(is(s.decline(eng, 0, 5000, 0, -1, 48, false, false, &routine), "the suffix leaves too few positions to approximate") && routine);
           CHECK(s.decline(eng, 0, 5065, 0, -1, 48) == nullptr); }
-        unset_env("STRATA_KVA_SUFFIX");
+        unset_env("kva-suffix");
         // not routine: the user may want to know
         CHECK(is(c.decline(eng, 0, 14600, 24, -1, 48, false, false, &routine), "a layer split (not the whole trunk)") && !routine);
         CHECK(is(c.decline(eng, 0, 14600, 0, 24, 48), "a layer split (not the whole trunk)"));
@@ -100,29 +100,29 @@ int main() {
         CHECK(is(c.decline(eng, 0, 14600, 0, -1, 40, false, false, &routine, true), kKvaShapeReason) && !routine);
         CHECK(is(c.decline(eng, 0, 3000, 0, -1, 40, false, false, &routine, true), "the prompt is shorter than STRATA_KVA_MIN_PROMPT") && routine);
         CHECK(c.decline(eng, 0, 14600, 0, -1, 48, false, false, &routine, false) == nullptr);   // the measured shape applies
-        set_env("STRATA_KVA_ANY_MODEL", "1");   // the research override allows it (prefill.cpp then warns once)
+        set_env("kva-any-model", "1");   // the research override allows it (prefill.cpp then warns once)
         {
             const KvaConfig a = get_kva_config();
             CHECK(a.any_model && a.decline(eng, 0, 14600, 0, -1, 40, false, false, nullptr, true) == nullptr);
         }
-        unset_env("STRATA_KVA_ANY_MODEL");
+        unset_env("kva-any-model");
         CHECK(!get_kva_config().any_model);
         // capture wins over the rest
-        set_env("STRATA_KVA_CAPTURE", "/tmp/kva-cap");
+        set_env("kva-capture", "/tmp/kva-cap");
         {
             const KvaConfig o = get_kva_config();
             CHECK(o.capture && is(o.decline(eng, 0, 14600, 0, -1, 48), "capture mode"));
         }
-        unset_env("STRATA_KVA_CAPTURE");
+        unset_env("kva-capture");
     }
     clear_all();
 
     // ---- the research modes still parse
-    set_env("STRATA_KVA_ORACLE", "/tmp/o");
-    set_env("STRATA_KVA_ORACLE_FP32", "1");
-    set_env("STRATA_KVA_ONLY", "qsa");
-    set_env("STRATA_KVA_SPLIT", "30");
-    set_env("STRATA_KVA_MIN_PROMPT", "1024");
+    set_env("kva-oracle", "/tmp/o");
+    set_env("kva-oracle-fp32", "1");
+    set_env("kva-only", "qsa");
+    set_env("kva-split", "30");
+    set_env("kva-min-prompt", "1024");
     {
         const KvaConfig c = get_kva_config();
         CHECK(c.mode == KvaConfig::Mode::Oracle && c.oracle_fp32 && c.oracle_dir == "/tmp/o");
@@ -133,29 +133,29 @@ int main() {
     // ---- STRATA_KVA_SKIP: the default is the state-only form; "moe" runs the attention halves and skips the MoE half
     {
         CHECK(get_kva_config().skip == KvaConfig::Skip::StateOnly);
-        set_env("STRATA_KVA_SKIP", "moe");
+        set_env("kva-skip", "moe");
         CHECK(get_kva_config().skip == KvaConfig::Skip::Moe);
-        set_env("STRATA_KVA_SKIP", "state");
+        set_env("kva-skip", "state");
         CHECK(get_kva_config().skip == KvaConfig::Skip::StateOnly);
-        set_env("STRATA_KVA_SKIP", "bogus");
+        set_env("kva-skip", "bogus");
         CHECK(get_kva_config().skip == KvaConfig::Skip::StateOnly);
-        unset_env("STRATA_KVA_SKIP");
+        unset_env("kva-skip");
     }
     // ---- "not applied => identical to STRATA_KVA=0", the parts that need no GPU
     // (1) by default the draft layer is 0.2.6's own code; the cell floor is a research option, wired only when asked
     {
         KvaEngine eng;
-        set_env("STRATA_KVA", "1");
+        set_env("kva", "1");
         const KvaConfig on = get_kva_config();
         CHECK(on.on && !on.draft_floor && !on.wants_cell_floor(eng, true));
-        set_env("STRATA_KVA_DRAFT_FLOOR", "1");
+        set_env("kva-draft-floor", "1");
         const KvaConfig fl = get_kva_config();
         CHECK(fl.draft_floor && fl.wants_cell_floor(eng, true));
         CHECK(!fl.wants_cell_floor(eng, false));          // no draft layer: nothing to wire
         KvaEngine blocked;
         blocked.blocked = "batch slots (--batch)";
         CHECK(!fl.wants_cell_floor(blocked, true));       // ruled out for the process: 0.2.6's own attention code
-        set_env("STRATA_KVA", "0");
+        set_env("kva", "0");
         const KvaConfig off = get_kva_config();
         CHECK(!off.wants_cell_floor(eng, true));          // STRATA_KVA=0: untouched
         clear_all();

@@ -538,7 +538,7 @@ std::atomic<int> g_last_path{-1};
 bool old_kernels() {
     const int s = g_select_old.load(std::memory_order_relaxed);
     if (s >= 0) return s != 0;
-    static const bool env = strata::settings().is_on("STRATA_OLD_GROUPED", false);
+    static const bool env = strata::settings().is_on("old-grouped", false);
     return env;
 }
 
@@ -548,7 +548,7 @@ bool old_kernels() {
 // the same either way; default 0 (always the new kernels).  Ignored while `moe_grouped_select_old` forces a choice.
 long long pair_min_hits() {
     if (g_select_old.load(std::memory_order_relaxed) >= 0) return 0;
-    static const long long n = strata::settings().i64_or("STRATA_GROUPED_PAIR_MIN_HITS", 0);
+    static const long long n = strata::settings().i64_or("grouped-pair-min-hits", 0);
     return n;
 }
 
@@ -586,7 +586,7 @@ void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_inde
 }
 
 bool swiglu_q8_on() {
-    static const bool on = strata::settings().is_on("STRATA_S2_SWIGLU_Q8", true);
+    static const bool on = strata::settings().is_on("s2-swiglu-q8", true);
     return on;
 }
 

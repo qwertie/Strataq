@@ -48,7 +48,7 @@ bool kq_ok() {
 #if defined(STRATA_KQ_DSO)
     return kq::available();
 #else
-    static const bool on = strata::settings().is_on("STRATA_MMQ_KQ", false);
+    static const bool on = strata::settings().is_on("mmq-kq", false);
     return on;
 #endif
 }
@@ -309,7 +309,7 @@ bool built() { return true; }
 
 Nvfp4Mode nvfp4_mode() {
     static const Nvfp4Mode m = [] {
-        const char* e = strata::settings().text("STRATA_PREFILL_NVFP4");
+        const char* e = strata::settings().text("prefill-nvfp4");
         if (e == nullptr || std::strcmp(e, "w4a8") == 0) return Nvfp4Mode::W4A8;
         if (std::strcmp(e, "w4a4") == 0) return Nvfp4Mode::W4A4;
         if (std::strcmp(e, "fp16") == 0) return Nvfp4Mode::FP16;
@@ -455,7 +455,7 @@ void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols,
 void quantize_scatter(const float* x, const int32_t* slot, const int32_t* src, void* xq, int t, int64_t cols, int64_t ld,
                       int64_t tokens, int k_used, void* stream) {
     if (tokens <= 0 || k_used <= 0) return;
-    static const bool gather = strata::settings().is_on("STRATA_QUANT_GATHER", false);
+    static const bool gather = strata::settings().is_on("quant-gather", false);
     if (gather) {
         quantize(x, src, xq, t, cols, ld, tokens * k_used, stream);
         return;
@@ -660,7 +660,7 @@ bool launch_splits_k(int t, int64_t w_rows, int64_t max_rows, int n_experts) {
 
 int direct_mode() {
     static const int mode = [] {
-        const int m = strata::settings().int_or("STRATA_MMQ_DIRECT", 0);
+        const int m = strata::settings().int_or("mmq-direct", 0);
         if (m != 1 && m != 2) return 0;
         if (!tab_built()) {
             std::fprintf(stderr, "strata: STRATA_MMQ_DIRECT=%d is ignored: this build has no pointer-table MMQ "

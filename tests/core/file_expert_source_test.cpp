@@ -428,7 +428,7 @@ void test_pin_pacing() {
     require(pin_depends_on_reclaim(numa_pin_free(90 * GiB, {88 * GiB, 2 * GiB}), 26 * GiB, 4 * GiB),
             "an unbalanced two-node host was not paced");
     require(page_cache_hint(info).find("drop_caches") != std::string::npos &&
-            page_cache_hint(info).find("STRATA_DROP_CACHE_ON_EXIT") != std::string::npos &&
+            page_cache_hint(info).find("drop-cache-on-exit") != std::string::npos &&
             page_cache_hint(info).find("52.0 GiB") != std::string::npos, "the cache hint is incomplete");
     require(page_cache_hint("MemFree: 100 kB\nCached: 1000 kB\n").empty(), "a small cache was reported");
 }
@@ -607,10 +607,10 @@ void test_unbuffered_reads() {
     }
     FileExpertSource source;
     require(source.open(dir.path.string(), layers, experts, err), "could not map the synthetic pack: " + err);
-    set_env("STRATA_UNBUFFERED_LOAD", "1");
+    set_env("unbuffered-load", "1");
     std::string why;
     const bool unbuffered = source.set_unbuffered(0, why);
-    set_env("STRATA_UNBUFFERED_LOAD", nullptr);
+    set_env("unbuffered-load", nullptr);
 #if defined(_WIN32) || defined(__linux__)
     if (!unbuffered) {
         std::cout << "file_expert_source_test: unbuffered reads skipped (" << why << ")\n";
@@ -811,7 +811,7 @@ void test_io_prefetch() {
 void test_rotating_source(bool rotate, bool pin) {
     using namespace strata::core;
     using namespace strata::kernels::cpu;
-    strata::settings().set("STRATA_EXCHANGE_ROTATE", rotate ? "1" : "0");
+    strata::settings().set("exchange-rotate", rotate ? "1" : "0");
     TempDirectory dir;
     std::string err;
     require(expert_layout_load(dir.path.string(), 1, 5, err), err);
@@ -897,7 +897,7 @@ void test_rotating_source(bool rotate, bool pin) {
 void test_foresight_exchange(bool two_phase) {
     using namespace strata::core;
     using namespace strata::kernels::cpu;
-    strata::settings().set("STRATA_EXCHANGE_ROTATE", "0");
+    strata::settings().set("exchange-rotate", "0");
     TempDirectory dir;
     std::string err;
     require(expert_layout_load(dir.path.string(), 1, 5, err), err);
@@ -982,7 +982,7 @@ void test_foresight_exchange(bool two_phase) {
 void test_replace_resident(bool pin) {
     using namespace strata::core;
     using namespace strata::kernels::cpu;
-    strata::settings().set("STRATA_EXCHANGE_ROTATE", "0");
+    strata::settings().set("exchange-rotate", "0");
     TempDirectory dir;
     std::string err;
     require(expert_layout_load(dir.path.string(), 1, 5, err), err);
@@ -1053,9 +1053,9 @@ void test_replace_resident(bool pin) {
     require(!src.replace_resident_staged(0, 4, 3) && src.has_resident(0, 3) && src.ram_adapts() == 2,
             "an unstaged expert moved");
     std::string why;
-    set_env("STRATA_UNBUFFERED_LOAD", "1");
+    set_env("unbuffered-load", "1");
     const bool unbuffered = src.set_unbuffered(0, why);
-    set_env("STRATA_UNBUFFERED_LOAD", nullptr);
+    set_env("unbuffered-load", nullptr);
     if (unbuffered && src.stages_blobs()) {
         require(!src.replace_resident_staged(0, 4, 3) && holds(3), "moved before any demand read");
         require(!src.has_resident(0, 4) && holds(4), "demand read wrong");   // leaves 4 in a stage buffer

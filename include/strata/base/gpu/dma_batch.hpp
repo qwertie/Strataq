@@ -29,7 +29,7 @@ namespace strata::core {
 /// The mode: STRATA_DMA_BATCH (0, 1, 2); unset = the engine's default (`default_mode`, set at the call site's first
 /// use; 0 until a measured win makes it 1).
 inline int dma_batch_mode(int default_mode = 0) {
-    static const int mode = strata::settings().int_or("STRATA_DMA_BATCH", default_mode);
+    static const int mode = strata::settings().int_or("dma-batch", default_mode);
     return mode;
 }
 

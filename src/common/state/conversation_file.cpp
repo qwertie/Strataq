@@ -338,7 +338,7 @@ bool free_space(const std::string& path, uint64_t& out) {
 #endif
 
 bool buffered_forced() {
-    return strata::settings().is_on("STRATA_SESSION_BUFFERED", false);
+    return strata::settings().is_on("session-buffered", false);
 }
 
 static_assert(sizeof(off_t) >= 8, "session files need 64-bit file offsets (large-file support)");

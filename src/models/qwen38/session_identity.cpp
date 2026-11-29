@@ -57,7 +57,7 @@ uint64_t get_session_config_fingerprint(const Model& m) {
     c.kv = o.kv;
     c.kv_resident = o.kv_resident;
     c.mtp_window = o.mtp.empty() ? -1 : o.mtp_window;
-    c.kv_rot = strata::settings().is_on("STRATA_KV_ROT", false);
+    c.kv_rot = strata::settings().is_on("kv-rot", false);
     const strata::kernels::RopeScaling& rope = m.rope_cfg;
     c.rope = {(int64_t) rope.type, rope.freq_base, rope.factor, rope.freq_scale(), rope.orig_ctx,
               rope.ext_factor, rope.attn_factor, rope.beta_fast, rope.beta_slow};

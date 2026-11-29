@@ -385,9 +385,9 @@ int main(int argc, char** argv) {
         // for a strided one; the two sum in a different order, so "bitwise equal to v1" does not hold between them there (summation
         // order only: round 0214 diagnosis, RESULTS-ENGAMD.md).  Pin the CUDA layout for both runs unless the caller chose a mode.
         cudaDeviceProp prop;
-        if (strata::settings().text("STRATA_EXP_MODE") == nullptr && cudaGetDeviceProperties(&prop, 0) == cudaSuccess &&
+        if (strata::settings().text("exp-mode") == nullptr && cudaGetDeviceProperties(&prop, 0) == cudaSuccess &&
             std::strstr(prop.gcnArchName, "gfx1151") != nullptr) {
-            strata::settings().set("STRATA_EXP_MODE", "0");
+            strata::settings().set("exp-mode", "0");
             std::printf("gfx1151: STRATA_EXP_MODE=0 pinned for both runs (mode 8 and the CUDA layout differ in summation order)\n");
         }
     }

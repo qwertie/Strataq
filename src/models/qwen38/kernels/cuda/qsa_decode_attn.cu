@@ -470,7 +470,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* 
 }
 bool attn_v3_on() {
     static int on[16] = {};   // by device ordinal: 0 unknown, 1 yes, -1 no
-    static const int env = strata::settings().tri("STRATA_ATTN_V3");
+    static const int env = strata::settings().tri("attn-v3");
     if (env >= 0) return env == 1;
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) return false;
@@ -837,7 +837,7 @@ bool query_swizzle_gfx906_device() {
 #if defined(__HIPCC__)
     return false;
 #else
-    static const int env = strata::settings().tri("STRATA_ATTN_DAILY");
+    static const int env = strata::settings().tri("attn-daily");
     if (env >= 0) return env != 0;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -858,7 +858,7 @@ bool query_swizzle_gfx906_device() {
 // (per device: a layer split can mix cards).
 // STRATA_ATTN_PRE75=0 turns PR #540's kernel off (A/B); on HIP =1 also runs it on another wave32 card.
 bool pre75_attn() {
-    static const int env = strata::settings().tri("STRATA_ATTN_PRE75");
+    static const int env = strata::settings().tri("attn-pre75");
     if (env == 0) return false;
 #if !defined(__HIPCC__) && !defined(STRATA_EXPERIMENTAL_SM60)
     return daily_attn();   // the ready-made engine: upstream's attn_chunk_kernel unless STRATA_ATTN_DAILY=1
@@ -904,7 +904,7 @@ bool pre75_attn() {
 
 // S25: STRATA_ATTN_LANECELL=1 - the score phase one cell per thread (bit-identical scores, no shuffle reductions)
 bool lane_cell_attn() {
-    static const bool on = strata::settings().is_on("STRATA_ATTN_LANECELL", false);
+    static const bool on = strata::settings().is_on("attn-lanecell", false);
     return on;
 }
 
@@ -916,7 +916,7 @@ int attn_kv_mode(const QsaAttnPools& p) {
 // STRATA_ATTN_MERGE_V2: 1 merges with attn_merge_v2_kernel, 0 with attn_merge_kernel.  Unset it follows
 // STRATA_ATTN_DAILY (the Daily had it on by default on NVIDIA), so upstream's merger stays the default.
 int attn_merge_v2() {
-    static const int env = strata::settings().tri("STRATA_ATTN_MERGE_V2");
+    static const int env = strata::settings().tri("attn-merge-v2");
     return env >= 0 ? env : (daily_attn() ? 1 : 0);
 }
 
@@ -951,10 +951,10 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
     // S25: STRATA_ATTN_LANECELL=1 - the score phase one cell per thread (bit-identical scores, no shuffle reductions)
     const bool lane_cell = kernel < 0 && lane_cell_attn();
 #if defined(STRATA_HIP_GFX906)
-    static const bool query_swizzle = strata::settings().is_on("STRATA_GFX906_ATTN_QUERY_SWIZZLE", false);
+    static const bool query_swizzle = strata::settings().is_on("gfx906-attn-query-swizzle", false);
     const bool use_query_swizzle = kernel < 0 && query_swizzle && !lane_cell && kv_mode == 1 &&
                                    query_swizzle_gfx906_device();
-    static const bool query_swizzle_trace = strata::settings().is_on("STRATA_GFX906_ATTN_QUERY_SWIZZLE_TRACE", false);
+    static const bool query_swizzle_trace = strata::settings().is_on("gfx906-attn-query-swizzle-trace", false);
     static thread_local bool query_swizzle_said = false;
     if (query_swizzle_trace && !query_swizzle_said) {
         query_swizzle_said = true;
@@ -977,11 +977,11 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
     if (use_query_swizzle) {
         // use_query_swizzle already requires INT8, warp scoring, and the calling
         // thread's current device to be exactly gfx906 with a 64-lane wavefront.
-        static const bool reduce12 = strata::settings().is_on("STRATA_GFX906_ATTN_REDUCE12", false);
+        static const bool reduce12 = strata::settings().is_on("gfx906-attn-reduce12", false);
         if (reduce12) {
             attn_chunk_kernel<1, false, true, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps,
                 (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
-            static const bool trace = strata::settings().is_on("STRATA_GFX906_ATTN_REDUCE12_TRACE", false);
+            static const bool trace = strata::settings().is_on("gfx906-attn-reduce12-trace", false);
             static thread_local bool said = false;
             if (trace && !said) {
                 said = true;
@@ -1071,7 +1071,7 @@ bool qsa_decode_attn_slots(const float* q, const QsaAttnSlotPools& pools, const 
     if (!lane_cell && pre75_attn()) return false;
 #endif
 #if defined(STRATA_HIP_GFX906)
-    static const bool query_swizzle = strata::settings().is_on("STRATA_GFX906_ATTN_QUERY_SWIZZLE", false);
+    static const bool query_swizzle = strata::settings().is_on("gfx906-attn-query-swizzle", false);
     if (query_swizzle && !lane_cell && kv_mode == 1 && query_swizzle_gfx906_device()) return false;
 #endif
     const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
@@ -1126,7 +1126,7 @@ void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
     cudaStream_t st = (cudaStream_t) stream;
     // The plain kernel is what qsa_decode_attn_batch runs unless one of its variants is on (lane-cell scoring, the
     // pre-sm_75 / gfx103x kernel, the gfx906 swizzle): there each row goes through that call, one launch per row.
-    static const bool lane_cell_rows = strata::settings().is_on("STRATA_ATTN_LANECELL", false);
+    static const bool lane_cell_rows = strata::settings().is_on("attn-lanecell", false);
     bool per_row = lane_cell_rows;
 #if defined(STRATA_ATTN_PRE75_BUILT)
     per_row = per_row || pre75_attn();

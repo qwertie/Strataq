@@ -144,13 +144,13 @@ struct VramKv {
 VramKv& vram_kv() { static VramKv v; return v; }
 size_t park_vram_budget() {
     static const size_t b = [] {
-        const long long mib = strata::settings().i64_or("STRATA_PARK_VRAM_MIB", 0);
+        const long long mib = strata::settings().i64_or("park-vram-mib", 0);
         return mib > 0 ? (size_t) mib << 20 : (size_t) 0;
     }();
     return b;
 }
 bool park_trace() {
-    static const bool on = strata::settings().is_on("STRATA_PARK_TRACE", false);
+    static const bool on = strata::settings().is_on("park-trace", false);
     return on;
 }
 void vram_kv_free(VramKvSlot& s) {
@@ -242,7 +242,7 @@ bool park_async_on() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const bool on = strata::settings().is_on("STRATA_PARK_ASYNC", false);
+    static const bool on = strata::settings().is_on("park-async", false);
     return on;
 #endif
 }
@@ -261,7 +261,7 @@ bool on_device(const void* p) {
 struct KvSaveTrace { double attrs = 0, resize = 0, copy = 0; };
 KvSaveTrace& kv_save_trace() { static KvSaveTrace t; return t; }
 bool park_trace_on() {
-    static const bool on = strata::settings().is_on("STRATA_PARK_TRACE", false);
+    static const bool on = strata::settings().is_on("park-trace", false);
     return on;
 }
 

@@ -940,7 +940,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     if (le != cudaSuccess) { err = std::string("session_run_token: launch: ") + cudaGetErrorString(le); return false; }
     (void) cudaStreamQuery(cs);                     // one flush, so WDDM submits the graph now
     // 24 Sep: 0 flushes run as fast as 5 us ones; this only notices faults
-    static const int flush_us = strata::settings().int_or("STRATA_TG_FLUSH_US", 2000);
+    static const int flush_us = strata::settings().int_or("tg-flush-us", 2000);
     volatile uint32_t* const seq = s.db->h_seq;
     volatile uint32_t* const flag = s.db->h_flag;
     using Clock = std::chrono::steady_clock;

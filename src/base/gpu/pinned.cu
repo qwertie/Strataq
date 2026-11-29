@@ -266,7 +266,7 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
     // fails with ERROR_PRIVILEGE_NOT_HELD.  That is the EXPECTED outcome on a desktop, not an error.
     SIZE_T large = GetLargePageMinimum();
     // A/B switch: STRATA_NO_LARGEPAGES=1 skips the large-page attempt, same run, same boot.
-    if (large > 0 && !strata::settings().is_on("STRATA_NO_LARGEPAGES", false)) {
+    if (large > 0 && !strata::settings().is_on("no-largepages", false)) {
         // MEM_LARGE_PAGES requires the allocation size to be an exact multiple of the large page size -
         // anything else is ERROR_INVALID_PARAMETER (87), which reads like a privilege problem but is not.
         // Round up: the slack is under 2 MB and the tail stays unused.
@@ -283,7 +283,7 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
         note = "large pages refused for " + std::to_string((unsigned long long) lbytes) + " B (GetLargePageMinimum=" +
                std::to_string((unsigned long long) large) + ", VirtualAlloc error " +
                std::to_string((unsigned long long) GetLastError()) + "); using 4 KB pages";
-    } else if (strata::settings().is_on("STRATA_NO_LARGEPAGES", false)) {
+    } else if (strata::settings().is_on("no-largepages", false)) {
         note = "large pages skipped (STRATA_NO_LARGEPAGES); using 4 KB pages";
     } else {
         note = "this system has no large-page minimum; using 4 KB pages";
@@ -434,7 +434,7 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
 
     // STRATA_NO_LARGEPAGES=1 is the same-run A/B switch the Windows branch documents; honor it
     // here too, so the large-page path can be compared without changing the pool or rebooting.
-    if (strata::settings().is_on("STRATA_NO_LARGEPAGES", false)) {
+    if (strata::settings().is_on("no-largepages", false)) {
         note = "large pages skipped (STRATA_NO_LARGEPAGES); using 4 KB pages";
     } else {
         void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
@@ -485,8 +485,8 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
         }
         std::fclose(f);
     }
-    const bool no_thp = strata::settings().is_on("STRATA_NO_ARENA_THP", false);
-    const bool large_ok = !strata::settings().is_on("STRATA_NO_LARGEPAGES", false);
+    const bool no_thp = strata::settings().is_on("no-arena-thp", false);
+    const bool large_ok = !strata::settings().is_on("no-largepages", false);
     const bool skip_thp_request = no_thp || thp_mode == "always";
     if (large_ok && skip_thp_request) {
         const std::string four_k = "; using 4 KB pages";
@@ -495,7 +495,7 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
         note += no_thp
                     ? "; transparent huge pages skipped (STRATA_NO_ARENA_THP)"
                     : "; transparent huge pages are on for every mapping (THP always): MADV_HUGEPAGE not requested";
-    } else if (large_ok && !strata::settings().is_on("STRATA_ARENA_THP", false) &&
+    } else if (large_ok && !strata::settings().is_on("arena-thp", false) &&
                free_huge_bytes() < bytes / 2) {
         // #2126: THP "madvise" + defrag "madvise" makes every fault of a MADV_HUGEPAGE mapping reclaim and compact
         // until it finds a 2 MiB block.  When less than half of the arena could be backed by blocks that are free
@@ -562,17 +562,17 @@ void set_held_address_space(std::vector<uint64_t> bases) {
 
 bool arena_no_register() {
     // an explicit setting wins over the engine's flag
-    if (const char* e = strata::settings().text("STRATA_ARENA_PIN_GIB"))
+    if (const char* e = strata::settings().text("arena-pin-gib"))
         return std::string(e) == "none";
     return arena_uma_no_register_flag().load(std::memory_order_relaxed);
 }
 
 int arena_pin_cap_gib() {
-    const char* e = strata::settings().text("STRATA_ARENA_PIN_GIB");
+    const char* e = strata::settings().text("arena-pin-gib");
     if (e == nullptr) return -1;
     if (std::string(e) == "none") return -1;   // 153-igpu: handled by arena_no_register(); no cap otherwise
     if (std::string(e) == "auto") return -2;   // #243: the Windows shared-memory budget sets the sliced pin's cap
-    const int v = strata::settings().int_or("STRATA_ARENA_PIN_GIB", -1);
+    const int v = strata::settings().int_or("arena-pin-gib", -1);
     return v < 0 ? -1 : v;
 }
 
@@ -748,7 +748,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
         slice_bytes = 1;   // "sliced" with no slice registered: the destructor unlocks from offset registered_bytes (0)
         if (backing == PageBacking::LargePages) {
             note = "large pages are resident without a lock; " + note;
-        } else if (strata::settings().is_on("STRATA_ARENA_LOCK", true)) {
+        } else if (strata::settings().is_on("arena-lock", true)) {
             const strata::platform::LockResult lr = strata::platform::lock_resident((uint8_t*) base, bytes);
             locked_bytes = lr.locked_bytes;
             note = lr.note + "; " + note;
@@ -808,7 +808,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
             if (registered_bytes < bytes) {
                 if (backing == PageBacking::LargePages) {   // #779: large pages cannot be paged out: nothing to lock
                     note = "large pages are resident without a lock; " + note;
-                } else if (strata::settings().is_on("STRATA_ARENA_LOCK", true)) {
+                } else if (strata::settings().is_on("arena-lock", true)) {
                     const strata::platform::LockResult lr =
                         strata::platform::lock_resident((uint8_t*) base + registered_bytes, bytes - registered_bytes);
                     locked_bytes = lr.locked_bytes;
@@ -835,7 +835,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
             // special privilege. STRATA_ARENA_LOCK=0 is the A/B arm.
             if (backing == PageBacking::LargePages) {       // #779: large pages cannot be paged out: nothing to lock
                 note = "large pages are resident without a lock; " + note;
-            } else if (strata::settings().is_on("STRATA_ARENA_LOCK", true)) {
+            } else if (strata::settings().is_on("arena-lock", true)) {
                 const strata::platform::LockResult lr = strata::platform::lock_resident(base, bytes);
                 locked_bytes = lr.locked_bytes;
                 note = lr.note + "; " + note;
@@ -923,7 +923,7 @@ PinnedArena::PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uin
     if (backing == PageBacking::LargePages) {   // #779: large pages cannot be paged out: nothing to lock
         note = "large pages are resident without a lock; " + note;
         locked_ranges.clear();
-    } else if (!strata::settings().is_on("STRATA_ARENA_LOCK", true)) {
+    } else if (!strata::settings().is_on("arena-lock", true)) {
         note = "arena lock disabled (STRATA_ARENA_LOCK=0); " + note;
         locked_ranges.clear();
     } else {
@@ -966,7 +966,7 @@ void PinnedArena::register_slices(std::atomic<int>& ready) {
     if (i < n && base != nullptr) {   // the rest stays resident through the working-set lock, as the sliced fallback does
         if (backing == PageBacking::LargePages) {           // #779: large pages cannot be paged out: nothing to lock
             note = "large pages are resident without a lock; " + note;
-        } else if (strata::settings().is_on("STRATA_ARENA_LOCK", true)) {
+        } else if (strata::settings().is_on("arena-lock", true)) {
             const strata::platform::LockResult lr =
                 strata::platform::lock_resident((uint8_t*) base + registered_bytes, capacity - registered_bytes);
             locked_bytes = lr.locked_bytes;
@@ -1084,8 +1084,8 @@ LoadStats load_experts_direct(const std::string& path, uint8_t* dst, const std::
 
 bool experts_unbuffered(const std::vector<std::string>& files, uint64_t arena_bytes, std::string& why,
                         bool cache_counts, uint64_t read_bytes) {
-    if (const int on = strata::settings().tri("STRATA_UNBUFFERED_LOAD"); on >= 0) {
-        why = std::string("STRATA_UNBUFFERED_LOAD=") + strata::settings().text("STRATA_UNBUFFERED_LOAD");
+    if (const int on = strata::settings().tri("unbuffered-load"); on >= 0) {
+        why = std::string("STRATA_UNBUFFERED_LOAD=") + strata::settings().text("unbuffered-load");
         return on != 0;
     }
 #ifdef _WIN32

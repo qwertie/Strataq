@@ -1058,14 +1058,14 @@ spec_verify_merge_kernel(const int2* __restrict__ cand, int n_blocks, int n_voca
 enum class SampledPath { Split, OneBlock, Old };
 
 bool gumbel_env() {
-    static const bool on = strata::settings().is_on("STRATA_SPEC_GUMBEL", false);
+    static const bool on = strata::settings().is_on("spec-gumbel", false);
     return on;
 }
 
 SampledPath sampled_path() {
     static const SampledPath path =
-        strata::settings().is_on("STRATA_OLD_SAMPLER", false)         ? SampledPath::Old
-        : strata::settings().is_on("STRATA_SAMPLER_ONE_BLOCK", false) ? SampledPath::OneBlock
+        strata::settings().is_on("old-sampler", false)         ? SampledPath::Old
+        : strata::settings().is_on("sampler-one-block", false) ? SampledPath::OneBlock
                                                                       : SampledPath::Split;
     return path;
 }
@@ -1204,7 +1204,7 @@ void sample_tokens(const float* logits, int n_tokens, int n_vocab, const int* hi
     if (p.greedy || p.temperature <= 0.0f) {
         // Without penalties (shmem == 0: no window) on sm_90+, a cluster of CTAs per token - the same token; see
         // `sampler_greedy_cluster_kernel`.  STRATA_ARGMAX_MULTI=0: always the one-block kernel.
-        static const bool multi = strata::settings().is_on("STRATA_ARGMAX_MULTI", true);
+        static const bool multi = strata::settings().is_on("argmax-multi", true);
         // One block per token, 1,024 threads over the vocabulary.  See `sampler_greedy_kernel`.
         const int gthreads = 1024;
         if (!(multi && shmem == 0 && !p.logit_bias && sample_greedy_cluster(logits, n_tokens, n_vocab, out, stream)))

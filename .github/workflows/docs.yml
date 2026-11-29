@@ -1,8 +1,8 @@
 name: Docs
 
 # The documentation checks (python tools/check --only docs): every local link in the current pages resolves, the version lines and
-# installer names agree with docs/data/release.json, the capability table and its summaries are what docs/data/capabilities.json says, and the
-# settings page matches the register.  Python standard library only; nothing is built, downloaded or run on a GPU.
+# installer names agree with docs/data/release.json, and the capability table and its summaries are what docs/data/capabilities.json says.
+# Python standard library only; nothing is built, downloaded or run on a GPU.
 # Archived pages (history/, release notes, bench/results) are not checked; their baseline is history/LINK-BASELINE.md.
 
 on:
@@ -13,13 +13,11 @@ on:
       - '**/*.md'
       - docs/data/release.json
       - docs/data/capabilities.json
-      - data/settings-register.json
       - tools/check
       - tools/check_links.py
       - tools/doc_pages.py
       - tools/release_manifest.py
       - tools/capability_table.py
-      - tools/settings_register.py
       - strata_cli/__init__.py
       - CMakeLists.txt
       - apps/host/package.json
@@ -30,13 +28,11 @@ on:
       - '**/*.md'
       - docs/data/release.json
       - docs/data/capabilities.json
-      - data/settings-register.json
       - tools/check
       - tools/check_links.py
       - tools/doc_pages.py
       - tools/release_manifest.py
       - tools/capability_table.py
-      - tools/settings_register.py
       - strata_cli/__init__.py
       - CMakeLists.txt
       - apps/host/package.json

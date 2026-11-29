@@ -48,7 +48,7 @@ constexpr Ue4m3Table kUe4m3;
 // software prefetch distance in bytes (STRATA_NVFP4_PREFETCH, 0 = off), as the AVX-512 rows
 // (read on first use, behind the CPU check: a static initialiser here would run on every CPU, see above)
 inline int prefetch_distance() {
-    static const int v = strata::settings().int_or("STRATA_NVFP4_PREFETCH", 2048);
+    static const int v = strata::settings().int_or("nvfp4-prefetch", 2048);
     return v;
 }
 

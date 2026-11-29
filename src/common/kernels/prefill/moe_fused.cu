@@ -618,7 +618,7 @@ DevInfo g_dev[32];
 // WGPs), 8192 tokens x top 10, IQ3_S / IQ4_NL, one layer: 1 block per WGP 60.7 ms, 2 44.7, 3 49.9, 4 45.2 (the same
 // work items and arithmetic: the results do not change).  STRATA_PF_OCC=N sets the blocks per WGP (an experiment knob).
 static int wgp_blocks(int occ) {
-    static const int env = strata::settings().int_or("STRATA_PF_OCC", 0);
+    static const int env = strata::settings().int_or("pf-occ", 0);
     return env > 0 ? env : 2 * std::max(occ, 1);
 }
 #endif
@@ -657,7 +657,7 @@ const DevInfo& dev_info() {
     cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
     d.cc = 10 * strata::cc_major_of(major) + strata::cc_minor_of(minor);   // STRATA_EMULATE_CC counts (tests)
     // Turing (sm_75): the same kernels with plain copies and m8n8k16 MMAs, opt-in (STRATA_PF_FUSED_SM75=1)
-    static const bool sm75 = strata::settings().is_on("STRATA_PF_FUSED_SM75", false);
+    static const bool sm75 = strata::settings().is_on("pf-fused-sm75", false);
     if (d.cc < 75 || (d.cc < 80 && !sm75)) { d.cc = d.cc < 80 ? 0 : d.cc; return d; }
     // the device code of this card's arch must have the kernels (a build without an sm_75+ target has an empty body)
     cudaFuncAttributes fa{};
@@ -687,7 +687,7 @@ bool available() { return dev_info().cc >= 75; }
 // (moe_fused_iq) stay opt-in: STRATA_PF_FUSED=1 (requested()).
 bool enabled() {
     static const bool env = [] {
-        const int v = strata::settings().tri("STRATA_PF_FUSED");
+        const int v = strata::settings().tri("pf-fused");
 #if defined(__HIPCC__)
         return v == 1;   // Aurora: the gfx11 WMMA kernels are opt-in (STRATA_PF_FUSED=1)
 #else
@@ -697,7 +697,7 @@ bool enabled() {
     return env && available() && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
 }
 bool requested() {
-    static const bool env = strata::settings().tri("STRATA_PF_FUSED") == 1;
+    static const bool env = strata::settings().tri("pf-fused") == 1;
     return env && available() && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
 }
 

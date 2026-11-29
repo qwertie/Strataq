@@ -192,7 +192,7 @@ int main() {
     std::puts("SKIP: the two-pass scorer is CUDA-only");
     return 77;
 #endif
-    strata::settings().set_default("STRATA_SELECT_TWO_PASS", "1");   // read once, at the first call
+    strata::settings().set_default("select-two-pass", "1");   // read once, at the first call
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::puts("SKIP: no CUDA device");

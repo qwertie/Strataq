@@ -54,7 +54,7 @@ T* dev(size_t n) {
 
 int main(int argc, char** argv) {
     const bool off = argc > 1 && std::strcmp(argv[1], "--off") == 0;
-    strata::settings().set("STRATA_HC_PERSIST", off ? nullptr : "1");
+    strata::settings().set("hc-persist", off ? nullptr : "1");
     k::fused_gr_check();
     k::fused_gr_persist_init();
 

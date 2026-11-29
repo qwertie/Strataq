@@ -150,7 +150,7 @@ inline float hsum_ps(__m256 v) {
 // products built for eight blocks at a time; the weight-independent correction is one FMA per eight blocks.
 // The sum order differs from the 256-bit kernel (last-bit differences); the verify window and plain decode both
 // use this kernel, so speculative decode still reproduces plain decode exactly.
-static const bool kZmm = !strata::settings().is_on("STRATA_CPU_YMM", false);
+static const bool kZmm = !strata::settings().is_on("cpu-ymm", false);
 
 inline __m512i unpack64_q2_0_ms(const uint8_t* codes) {
     const __m128i packed = _mm_loadu_si128((const __m128i*) codes);          // 8 u16 = 64 codes

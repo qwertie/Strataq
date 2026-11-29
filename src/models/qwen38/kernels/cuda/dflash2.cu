@@ -1032,7 +1032,7 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
     cudaStream_t st = (cudaStream_t) stream;
     if (mats[0].q4) {   // the Q4_0 pack: 4 warps a block when the rows allow, else 2; the rows-a-warp variants (bitwise the same results) by matrix size
         // 0: the table; 1: 8 rows a warp as before; 10 and up: that variant for every matrix (bench / A/B)
-        static const int tune4 = strata::settings().int_or("STRATA_DF2_GEMM4", 0);
+        static const int tune4 = strata::settings().int_or("df2-gemm4", 0);
         int v4 = g_gemm_variant != 0 ? g_gemm_variant : tune4 >= 10 ? tune4 : tune4 != 0 ? 1 : DF2_Q4_AUTO(rows);
 #define DF2_ROWS4_CASE(V, W, R, U) case V: gemm4_rows_kernel<W, R, U><<<(rows / 8) * (8 / R) / W, W * 32, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
         switch (v4) {
@@ -1081,7 +1081,7 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
         return;
     }
     // 1 (default): rows a warp by matrix size, bitwise the same results; 0: 8 rows a warp as before
-    static const int tune = strata::settings().int_or("STRATA_DF2_GEMM", 1);
+    static const int tune = strata::settings().int_or("df2-gemm", 1);
     const int variant = g_gemm_variant != 0 ? g_gemm_variant
                         : tune == 0         ? (rows % 32 == 0 ? 1 : 2)
                         : rows <= 1024      ? 20

@@ -49,7 +49,7 @@ constexpr Ue4m3Table kUe4m3;
 // pages, where the hardware prefetchers stop at every page boundary; the IQ kernel's E-2 knob, same default
 // (read on first use, behind the CPU check: a static initialiser here would run on every CPU, see above)
 inline int prefetch_distance() {
-    static const int v = strata::settings().int_or("STRATA_NVFP4_PREFETCH", 2048);
+    static const int v = strata::settings().int_or("nvfp4-prefetch", 2048);
     return v;
 }
 

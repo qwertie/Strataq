@@ -351,7 +351,7 @@ void quantize_q8_0_scaled(const float* x, uint8_t* blocks, float* scales, int64_
     }
     const long long nb = n / QK8_0;
     const int threads = 128;
-    static const bool old_q80 = strata::settings().is_on("STRATA_OLD_Q80_SCALED", false);
+    static const bool old_q80 = strata::settings().is_on("old-q80-scaled", false);
     if (old_q80) {
         const unsigned grid = (unsigned) ((nb + threads - 1) / threads);
         quantize_q8_0_scaled_thread_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(x, blocks, scales, nb);

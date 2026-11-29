@@ -471,7 +471,7 @@ __global__ void __launch_bounds__(kThreads) mv_kernel(const MvJob j) {
 // 32-bit stream loads (STRATA_DS4_TQ_WORDS=1) or the 16-bit ones (default)
 bool use_words() {
     // (no gain measured on the R9700: 13.8 vs 14.2 ms a token)
-    static const bool on = strata::settings().is_on("STRATA_DS4_TQ_WORDS", false);
+    static const bool on = strata::settings().is_on("ds4-tq-words", false);
     return on;
 }
 

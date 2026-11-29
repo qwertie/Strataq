@@ -257,7 +257,7 @@ inline bool ok_device() {   // gfx12 unless STRATA_DS4_HIPK=0
         const bool ok = cudaGetDeviceProperties(&prop, dev) == cudaSuccess;
         const bool gfx12 = ok && std::strncmp(prop.gcnArchName, "gfx12", 5) == 0;
         const bool gfx11 = ok && std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
-        const int hipk = strata::settings().int_or("STRATA_DS4_HIPK", -1);
+        const int hipk = strata::settings().int_or("ds4-hipk", -1);
         v = gfx12 && hipk != 0 ? 1 : 2;   // (on by default on gfx12; STRATA_DS4_HIPK=0 off)
         // gfx11: the register-weights tiles only.  On by default on gfx1151 (Strix Halo: prompts +22..29% at the same KL, measured), opt-in
         // (STRATA_DS4_HIPK=1) on the other gfx11 parts, which were not measured; STRATA_DS4_HIPK=0 turns it off everywhere
@@ -302,7 +302,7 @@ inline bool launch(const SetArgs& a, cudaStream_t s) {
         const int K = GU ? a.n_embd : a.n_ff, N = GU ? a.n_ff : a.n_embd;
         if (K % 256 != 0 || N % 64 != 0 || a.ldx % 8 != 0 || a.ldo % 2 != 0) return false;
         if (((uintptr_t) (GU ? (const void*) a.xf : (const void*) a.xh) & 15) != 0) return false;
-        static const int var = strata::settings().int_or("STRATA_DS4_HIPK", -1);
+        static const int var = strata::settings().int_or("ds4-hipk", -1);
         if (is_g11() && var == 2) return false;   // (the shared-memory weights kernel is gfx12 only)
         if (var != 2) {   // 2: the shared-memory weights kernel
             static const int cfg = strata::settings().int_or("HIPK_CFG", 0);

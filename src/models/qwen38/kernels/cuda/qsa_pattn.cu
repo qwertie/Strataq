@@ -35,7 +35,7 @@ namespace strata::kernels {
 // STRATA_PATTN_SM60=1 turns it on (a tester switch, read once).  In a build without the sm_6x kernels it says so and stays off.
 int pattn_mode() {
     static const int m = [] {
-        const int x = strata::settings().int_or("STRATA_PATTN_SM60", 0);
+        const int x = strata::settings().int_or("pattn-sm60", 0);
         if (x == 0) return 0;
 #if STRATA_PATTN_BUILT
         std::fprintf(stderr, "strata pattn: STRATA_PATTN_SM60=%d: the prompt path's QSA attention on the sm_6x score / "

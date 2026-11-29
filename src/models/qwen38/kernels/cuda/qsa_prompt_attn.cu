@@ -2232,9 +2232,9 @@ __global__ void __launch_bounds__(THREADS) prompt_attn_wmma_kernel(const float* 
 // the process (the caller then runs the FP32 kernel) instead of ending it.
 int hip_wmma_mode_env() {   // -1 unset (the arch default), 0 off, 1 forced, 2 auto
     static const int mode = [] {
-        const char* e = strata::settings().text("STRATA_HIP_WMMA");
+        const char* e = strata::settings().text("hip-wmma");
         if (e != nullptr && !std::strcmp(e, "auto")) return 2;
-        return strata::settings().tri("STRATA_HIP_WMMA");
+        return strata::settings().tri("hip-wmma");
     }();
     return mode;
 }
@@ -2268,8 +2268,8 @@ int hip_wmma_arch(int dev) {
 // it only when forced with =1.
 bool hip_wmma_auto_pick(int arch, int64_t n_q, int64_t cap) {
     if (arch != 2) return false;
-    static const int64_t min_q = strata::settings().i64_or("STRATA_HIP_WMMA_MIN_Q", 64);
-    static const int64_t min_cap = strata::settings().i64_or("STRATA_HIP_WMMA_MIN_CAP", 0);
+    static const int64_t min_q = strata::settings().i64_or("hip-wmma-min-q", 64);
+    static const int64_t min_cap = strata::settings().i64_or("hip-wmma-min-cap", 0);
     return n_q >= min_q && cap >= min_cap;
 }
 bool hip_wmma_usable(int64_t n_q, int64_t cap) {
@@ -2291,8 +2291,8 @@ constexpr int PA_TRIM_DEFAULT = 2;
 template <bool SPLIT, bool GATE>
 void pa_launch(dim3 grid, cudaStream_t st, const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                int n_kv_heads, int page_size, float scale_log2, float* attn, int cap, const float* qf, uint16_t* o16, int64_t ld16) {
-    static const int trim = strata::settings().int_or("STRATA_PA_TRIM", PA_TRIM_DEFAULT);
-    static const bool rpf = strata::settings().is_on("STRATA_PA_RPF", true);
+    static const int trim = strata::settings().int_or("pa-trim", PA_TRIM_DEFAULT);
+    static const bool rpf = strata::settings().is_on("pa-rpf", true);
 #define STRATA_PA_L(R, T) prompt_attn_wmma_kernel<SPLIT, GATE, R, T><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, n_kv_heads, page_size, scale_log2, attn, cap, qf, o16, ld16)
     if (trim >= 2) { if (rpf) STRATA_PA_L(true, 2); else STRATA_PA_L(false, 2); }
     else if (trim == 1) { if (rpf) STRATA_PA_L(true, 1); else STRATA_PA_L(false, 1); }
@@ -2304,7 +2304,7 @@ bool launch_wmma(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
                  const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st, const float* gate_qf = nullptr,
                  uint16_t* gate_o16 = nullptr, int64_t gate_ld = 0) {
     {   // STRATA_QSA_STAT=1 (diagnostic): how much consecutive queries' selections overlap (the row-union attention's sharing factor)
-        static const bool stat_on = strata::settings().is_on("STRATA_QSA_STAT", false);
+        static const bool stat_on = strata::settings().is_on("qsa-stat", false);
         static int stat_calls = 0;
         if (stat_on && n_q >= 2048 && stat_calls < 4) {
             ++stat_calls;
@@ -2334,8 +2334,8 @@ bool launch_wmma(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
     const float scale_log2 = 1.4426950408889634f / sqrtf((float) HD);
     for (int64_t q0 = 0; q0 < n_q; q0 += 65535) {
         const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
-        static const bool fast = strata::settings().is_on("STRATA_PA_FAST", false);
-        static const int64_t min_t = (int64_t) strata::settings().i64_or("STRATA_PF_SWITCH_MIN_T", 0);
+        static const bool fast = strata::settings().is_on("pa-fast", false);
+        static const int64_t min_t = (int64_t) strata::settings().i64_or("pf-switch-min-t", 0);
         const dim3 grid((unsigned) nb, (unsigned) s.n_head_kv);
         const float* qq = q + q0 * s.n_head * HD;
         const int32_t* idq = ids + q0 * cap;
@@ -2483,7 +2483,7 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
             // and newer), as RTX 20 runs them.  A card below sm_75 has no m16n8k8: its builds hold a __trap() in those
             // kernels, so forcing them there killed the engine ("prefill copy_i32: unspecified launch failure" on a
             // Tesla P100); such a card ignores the switch and keeps the kernel it runs without it.
-            const char* w = strata::settings().text("STRATA_QSA_WARP");
+            const char* w = strata::settings().text("qsa-warp");
             const bool warp = w && (!std::strcmp(w, "1") || !std::strcmp(w, "attn"));
             const int real_cc = 10 * strata::cc_major_of(major) + strata::cc_minor_of(minor);
             cc[dev] = warp && real_cc >= 75 ? 75 : real_cc;
@@ -2508,10 +2508,10 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         return false;
     cudaStream_t st = (cudaStream_t) stream;
     if (pools.k_q4 != nullptr) {   // Q4_0 K and V (--kv q4_0): mode 4.  STRATA_PROMPT_ATTN_Q4=0: the old kernel (A/B)
-        static const bool q4_off = !strata::settings().is_on("STRATA_PROMPT_ATTN_Q4", true);
+        static const bool q4_off = !strata::settings().is_on("prompt-attn-q4", true);
         // Turing runs mode 4 as pairs of m16n8k8 MMAs (another summation order than the FP32 kernel it replaces): manual
         // opt-in STRATA_PROMPT_ATTN_Q4_TC=1 (#1581, c3c: qsa_prompt_attn_parity at 4096/512 and 1500/512 on an RTX 2080 Super).
-        static const bool q4_tc = strata::settings().is_on("STRATA_PROMPT_ATTN_Q4_TC", false);
+        static const bool q4_tc = strata::settings().is_on("prompt-attn-q4-tc", false);
         if (q4_off || volta || (turing && !q4_tc) || pools.v_q4 == nullptr) return false;
         return launch<4>(q, pools, ids, steps, cap, s, attn, n_q, st);
     }
@@ -2525,15 +2525,15 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         // STRATA_PROMPT_ATTN_V1=1 (debug): the first version, same accuracy, another summation order - the control
         // for how far the model amplifies an FP32-level change.  Turing always takes it: v2's cp.async does not
         // exist before sm_80.
-        static const bool v1 = strata::settings().is_on("STRATA_PROMPT_ATTN_V1", false);
+        static const bool v1 = strata::settings().is_on("prompt-attn-v1", false);
         if (volta) return launch70<1>(q, pools, ids, steps, cap, s, attn, n_q, st);
         // Turing: v2 with register staging instead of cp.async, opt-in (STRATA_PA_V2T=1) until measured
-        static const bool v2t = strata::settings().is_on("STRATA_PA_V2T", false);
+        static const bool v2t = strata::settings().is_on("pa-v2t", false);
         if (v1 || (turing && !v2t)) {
             // #1821 (xrip): v1 with the next chunk's rows prefetched in registers and K/V sharing one buffer (two blocks an
             // SM), the same bits.  STRATA_PA_V1_PREFETCH=0 / 1 forces it off / on; unset: a Turing card with
             // STRATA_SM75_PERF=1.
-            static const int pf_env = strata::settings().tri("STRATA_PA_V1_PREFETCH");
+            static const int pf_env = strata::settings().tri("pa-v1-prefetch");
             if (pf_env == 1 || (pf_env < 0 && t75 && strata::sm75_series())) return launch<1, true>(q, pools, ids, steps, cap, s, attn, n_q, st);
             return launch<1>(q, pools, ids, steps, cap, s, attn, n_q, st);
         }
@@ -2543,7 +2543,7 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         // 5 pairs each; another summation order (~1e-7), so a near-tie can flip a prompt's first token.  Sm_80, 8.9, 9.0 and the datacentre
         // Blackwells run the same kernel unmeasured.  STRATA_PROMPT_ATTN_IMMA=0 is the off switch (the v2 i8 kernel of 0.2.6), =1 as the default.
         if (g_pa_imma < 0) {
-            const int on = strata::settings().tri("STRATA_PROMPT_ATTN_IMMA");
+            const int on = strata::settings().tri("prompt-attn-imma");
             g_pa_imma = on < 0 ? 2 : on;   // 2: the default (on where the kernel can run)
         }
         if (!turing && (g_pa_imma == 1 || (g_pa_imma == 2 && strata::prompt_attn_imma_default(false, 80, strata::defaults_026())))) return launch_i8v3(q, pools, ids, steps, cap, s, attn, n_q, st);

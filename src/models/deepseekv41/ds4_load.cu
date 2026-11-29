@@ -1759,7 +1759,7 @@ std::vector<std::unique_ptr<Pool>> Model::Impl::pools_for(const LaneCfg& c) cons
         // when the lane would take every logical CPU and --cpu-threads is not given.
         // STRATA_DS4_LANE_FREE: the cores left free (2 by default, 0: as before)
         {
-            static const int lane_free = std::max(0, strata::settings().int_or("STRATA_DS4_LANE_FREE", 2));
+            static const int lane_free = std::max(0, strata::settings().int_or("ds4-lane-free", 2));
             size_t lane_cpus = 0;
             for (const auto& cv : c.cpus) lane_cpus += cv.size();
             const bool lane_takes_all = lane_cpus >= (size_t) std::max(1u, std::thread::hardware_concurrency());
@@ -1776,7 +1776,7 @@ std::vector<std::unique_ptr<Pool>> Model::Impl::pools_for(const LaneCfg& c) cons
 void Model::Impl::make_pools() {
     const std::vector<LaneCfg> cfgs = lane_cfgs();
     size_t pick = 0;
-    if (const char* v = strata::settings().text("STRATA_DS4_CPU_LANE"))
+    if (const char* v = strata::settings().text("ds4-cpu-lane"))
         for (size_t i = 0; i < cfgs.size(); ++i)
             if (cfgs[i].name == v) pick = i;
     pools = pools_for(cfgs[pick]);

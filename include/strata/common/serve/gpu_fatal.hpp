@@ -33,10 +33,10 @@ namespace strata::serve {
 /// error; STRATA_INJECT_FATAL_ONCE=<file> makes that happen once across restarts (the file is made when it fires; while
 /// it exists nothing is injected).
 inline void exit_if_gpu_fatal(const std::string& err) {
-    static const long long inject = strata::settings().i64_or("STRATA_INJECT_FATAL", 0);
+    static const long long inject = strata::settings().i64_or("inject-fatal", 0);
     static long calls = 0;
     if (inject > 0 && ++calls == inject) {
-        const char* once = strata::settings().text("STRATA_INJECT_FATAL_ONCE");
+        const char* once = strata::settings().text("inject-fatal-once");
         bool fire = true;
         if (once != nullptr) {
             if (std::FILE* t = std::fopen(once, "rb")) {

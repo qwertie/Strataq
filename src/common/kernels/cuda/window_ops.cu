@@ -69,7 +69,7 @@ bool pdl_supported() {
         // that off), where the verifier asks for it for the all-resident graph only (BW-MEASURE, E21: +0.3..+0.5% decode there, bit-identical;
         // -1.6% .. -4.5% in the doorbell graph of a partly resident cache)
         static const int env_mode = [] {
-            const int v = strata::settings().int_or("STRATA_DF_PDL", -1);
+            const int v = strata::settings().int_or("df-pdl", -1);
             return v < 0 ? -1 : v != 0 ? 1 : 0;
         }();
         int major = 0, minor = 0;
@@ -117,7 +117,7 @@ bool pdl_launch_ok(const void* kernel, cudaStream_t stream) {
     // kernel nodes): never after a memcpy, memset, host or event node.  A join of branches gives several kernels, a
     // programmatic edge from each; STRATA_DF_PDL=2 allows a single predecessor only.
     static const int mode = [] {
-        const int v = strata::settings().int_or("STRATA_DF_PDL", -1);
+        const int v = strata::settings().int_or("df-pdl", -1);
         return v < 0 ? 1 : v;
     }();
     cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;

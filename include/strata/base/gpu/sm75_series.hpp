@@ -24,7 +24,7 @@ namespace strata {
 
 /// STRATA_SM75_PERF=1 (read once)
 inline bool sm75_series() {
-    static const bool on = strata::settings().is_on("STRATA_SM75_PERF", false);
+    static const bool on = strata::settings().is_on("sm75-perf", false);
     return on;
 }
 

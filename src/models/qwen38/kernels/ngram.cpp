@@ -278,7 +278,7 @@ struct PleTable::Impl {
     uint64_t table_offset = 0;
     mutable int check_reports = 0;
     static bool check_on() {
-        static const bool on = strata::settings().is_on("STRATA_PLE_CHECK", false);
+        static const bool on = strata::settings().is_on("ple-check", false);
         return on;
     }
     /// One decoded row (`out160`, from `raw`): when a value is not finite or beyond 1e5 (a real PLE value is orders smaller; the

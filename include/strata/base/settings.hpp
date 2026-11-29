@@ -1,6 +1,7 @@
 // include/strata/base/settings.hpp - the one reader of the engines' settings (docs/ARCHITECTURE.md, "One settings
-// reader"). Engine and model code asks `strata::settings()` for a setting instead of calling getenv, and each kind of
-// value is read one way, here. It knows no setting's name: those are listed in data/settings-register.json.
+// reader"). Engine and model code asks `strata::settings()` for a setting by its name, such as "gpu-experts-only",
+// instead of calling getenv, and each kind of value is read one way, here. It knows no setting's name: those are listed
+// in src/common/settings_list.cpp, which also takes them from the command line.
 //
 // Header-only, so that every program and test that compiles a file reading a setting gets the reader without a
 // library to link.
@@ -29,25 +30,60 @@ extern "C" char** environ;
 
 namespace strata {
 
+/// Tells whether `name` is the name of a Strata setting: lower-case words of letters and digits joined by '-'.
+inline bool is_setting_name(std::string_view name) {
+    if (name.empty() || name.front() == '-' || name.back() == '-' || name.find("--") != std::string_view::npos)
+        return false;
+    for (const char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+/// Gets the environment variable that holds setting `name`: STRATA_ and the name in capitals, '_' for '-'
+/// ("gpu-experts-only": STRATA_GPU_EXPERTS_ONLY). Any other `name`, such as CUDA_VISIBLE_DEVICES, is a variable of
+/// another program and is returned as it is.
+inline std::string get_variable_name(std::string_view name) {
+    if (!is_setting_name(name))
+        return std::string(name);
+    std::string out = "STRATA_";
+    for (const char c : name)
+        out += c == '-' ? '_' : c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+    return out;
+}
+
+/// Gets the setting that environment variable `variable` holds ("STRATA_GPU_EXPERTS_ONLY": "gpu-experts-only"), or ""
+/// when it holds none.
+inline std::string get_setting_name(std::string_view variable) {
+    if (variable.substr(0, 7) != "STRATA_")
+        return "";
+    std::string out;
+    for (const char c : variable.substr(7))
+        out += c == '_' ? '-' : c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    return is_setting_name(out) ? out : "";
+}
+
 /// A source of named settings, such as the environment variables of the process. Code reads it through
 /// `settings()`; tests can install their own source with `install_settings`.
 ///
-/// The typed readers give one meaning to each kind of value. A switch is on for `1`, `y` or `Y` and off for `0`, `n`
-/// or `N`; a number is the whole text (spaces around it allowed). Any other value is reported once per setting on
-/// stderr, and the reader returns its default.
+/// A setting is named as `is_setting_name` says and kept in the variable `get_variable_name` gives; any other name is
+/// read as a variable of another program. The typed readers give one meaning to each kind of value. A switch is on for
+/// `1`, `y` or `Y` and off for `0`, `n` or `N`; a number is the whole text (spaces around it allowed). Any other value
+/// is reported once per setting on stderr, and the reader returns its default.
 class Settings {
 public:
     virtual ~Settings() = default;
 
     /// Gets the value of setting `name`, or nullptr when it has none or an empty one. The text stays valid while this
     /// source lives, also after the setting changes.
-    virtual const char* text(const char* name) const = 0;
+    const char* text(const char* name) const { return variable_text(get_variable_name(name).c_str()); }
     /// Gives setting `name` the value `value`; nullptr or "" removes it.
-    virtual void set(const char* name, const char* value) = 0;
+    void set(const char* name, const char* value) { set_variable(get_variable_name(name).c_str(), value); }
     /// Removes setting `name`.
     void unset(const char* name) { set(name, nullptr); }
-    /// Gets the names of the settings that have a value.
-    virtual std::vector<std::string> names() const = 0;
+    /// Gets the environment variables that have a value.
+    virtual std::vector<std::string> variable_names() const = 0;
 
     /// Gives setting `name` the value `value` unless it has one: a default that the person's own choice overrides.
     /// Returns whether it gave the value. Callers serialize this with other writes to the same setting.
@@ -141,10 +177,16 @@ private:
         std::lock_guard<std::mutex> hold(lock);
         if (warned.emplace(name).second) {
             const char* value = text(name);
-            std::fprintf(stderr, "strata: %s=\"%s\" %s; using the default\n", name,
+            std::fprintf(stderr, "strata: %s=\"%s\" %s; using the default\n", get_variable_name(name).c_str(),
                          value != nullptr ? value : "", problem);
         }
     }
+
+protected:
+    /// Gets the value of environment variable `variable`, as `text` describes.
+    virtual const char* variable_text(const char* variable) const = 0;
+    /// Gives environment variable `variable` the value `value`, as `set` describes.
+    virtual void set_variable(const char* variable, const char* value) = 0;
 };
 
 /// Settings read from a copy of the environment, taken when the source is made, plus what the process sets. A change
@@ -170,13 +212,22 @@ public:
         }
     }
 
-    const char* text(const char* name) const override {
+    std::vector<std::string> variable_names() const override {
+        std::shared_lock<std::shared_mutex> hold(lock_);
+        std::vector<std::string> out;
+        for (const auto& kv : values_)
+            out.push_back(kv.first);
+        return out;
+    }
+
+protected:
+    const char* variable_text(const char* name) const override {
         std::shared_lock<std::shared_mutex> hold(lock_);
         const auto it = values_.find(get_name(name));
         return it != values_.end() ? it->second : nullptr;
     }
 
-    void set(const char* name, const char* value) override {
+    void set_variable(const char* name, const char* value) override {
         const bool has = value != nullptr && value[0] != '\0';
         std::unique_lock<std::shared_mutex> hold(lock_);
         if (has)
@@ -191,14 +242,6 @@ public:
         else
             unsetenv(name);
 #endif
-    }
-
-    std::vector<std::string> names() const override {
-        std::shared_lock<std::shared_mutex> hold(lock_);
-        std::vector<std::string> out;
-        for (const auto& kv : values_)
-            out.push_back(kv.first);
-        return out;
     }
 
 private:

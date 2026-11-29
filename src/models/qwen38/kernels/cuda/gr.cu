@@ -465,7 +465,7 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
 }
 
 static bool no_multi_gr() {
-    static const bool off = strata::settings().is_on("STRATA_NO_MULTI_GR", false);
+    static const bool off = strata::settings().is_on("no-multi-gr", false);
     return off;
 }
 

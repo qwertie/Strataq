@@ -383,7 +383,7 @@ using Cfg3 = Cfg<96, 2, 1, 1, 72, 1>;
 
 int cfg_index() {
     static const int c = [] {
-        const int i = strata::settings().int_or("STRATA_W4A8_CFG", 0);
+        const int i = strata::settings().int_or("w4a8-cfg", 0);
         return i >= 0 && i <= 3 ? i : 0;
     }();
     return c;
@@ -439,7 +439,7 @@ static bool arch_ok(int cc) { return (cc >= 80 && cc < 89) || cc == 120; }
 void report_counts();
 int iq4_w4a8_mode() {
     static const int m = [] {
-        const int r = strata::settings().int_or("STRATA_IQ4_W4A8", 0);
+        const int r = strata::settings().int_or("iq4-w4a8", 0);
         if (r == 1 || r == 2)
             std::fprintf(stderr, "strata: prompt experts: the IQ4 W4A8 kernel runs %s (STRATA_IQ4_W4A8=%d, config %d; "
                                  "MMQ's bits)\n", r == 1 ? "the IQ4_XS and IQ4_NL products" : "the IQ4_NL (down) products",

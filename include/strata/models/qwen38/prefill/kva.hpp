@@ -132,36 +132,36 @@ struct KvaConfig {
 inline KvaConfig get_kva_config() {
     const strata::Settings& s = strata::settings();
     KvaConfig k;
-    k.on = s.is_on("STRATA_KVA", false);
+    k.on = s.is_on("kva", false);
     k.explicit_on = k.on;
-    k.split = s.i64_or("STRATA_KVA_SPLIT", kKvaSplitDefault);
-    k.suffix_env = std::max<int64_t>(0, s.i64_or("STRATA_KVA_SUFFIX", 0));
-    k.min_prompt = s.i64_or("STRATA_KVA_MIN_PROMPT", 4096);
-    k.parity = s.is_on("STRATA_KVA_PARITY", false);
-    k.draft_floor = s.is_on("STRATA_KVA_DRAFT_FLOOR", false);
-    k.any_model = s.is_on("STRATA_KVA_ANY_MODEL", false);
-    if (const char* d = s.text("STRATA_KVA_CAPTURE")) {
+    k.split = s.i64_or("kva-split", kKvaSplitDefault);
+    k.suffix_env = std::max<int64_t>(0, s.i64_or("kva-suffix", 0));
+    k.min_prompt = s.i64_or("kva-min-prompt", 4096);
+    k.parity = s.is_on("kva-parity", false);
+    k.draft_floor = s.is_on("kva-draft-floor", false);
+    k.any_model = s.is_on("kva-any-model", false);
+    if (const char* d = s.text("kva-capture")) {
         k.capture = true;
         k.capture_dir = d;
-        k.capture_fp32 = s.is_on("STRATA_KVA_CAPTURE_FP32", false);
+        k.capture_fp32 = s.is_on("kva-capture-fp32", false);
     }
-    if (const char* d = s.text("STRATA_KVA_ORACLE")) {
+    if (const char* d = s.text("kva-oracle")) {
         k.oracle_dir = d;
         k.mode = KvaConfig::Mode::Oracle;
-        k.oracle_fp32 = s.is_on("STRATA_KVA_ORACLE_FP32", false);
+        k.oracle_fp32 = s.is_on("kva-oracle-fp32", false);
     }
-    if (const char* d = s.text("STRATA_KVA_PROJECTOR")) {
+    if (const char* d = s.text("kva-projector")) {
         k.projector = d;
         k.mode = KvaConfig::Mode::Linear;
     }
-    if (const char* m = s.text("STRATA_KVA_MODE")) {
+    if (const char* m = s.text("kva-mode")) {
         if (std::string(m) == "oracle") k.mode = KvaConfig::Mode::Oracle;
         else if (std::string(m) == "linear") k.mode = KvaConfig::Mode::Linear;
         else k.mode = KvaConfig::Mode::Identity;
     }
-    if (const char* sk = s.text("STRATA_KVA_SKIP"); sk != nullptr && std::string(sk) == "moe")
+    if (const char* sk = s.text("kva-skip"); sk != nullptr && std::string(sk) == "moe")
         k.skip = KvaConfig::Skip::Moe;
-    if (const char* o = s.text("STRATA_KVA_ONLY")) {
+    if (const char* o = s.text("kva-only")) {
         if (std::string(o) == "gdn") k.only = KvaConfig::Only::Gdn;
         else if (std::string(o) == "qsa") k.only = KvaConfig::Only::Qsa;
         else k.only = KvaConfig::Only::All;

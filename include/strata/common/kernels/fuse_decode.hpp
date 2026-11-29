@@ -8,7 +8,7 @@
 
 namespace strata::kernels {
 inline bool fuse_decode() {
-    static const bool on = strata::settings().is_on("STRATA_FUSE_DECODE", false);
+    static const bool on = strata::settings().is_on("fuse-decode", false);
     return on;
 }
 }  // namespace strata::kernels

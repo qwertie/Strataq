@@ -46,8 +46,8 @@ int64_t get_layer_of(const std::string& name) {
 }
 /// Gets STRATA_HC_Q8 as Settings::tri reads it, with "auto" read as no choice.
 int get_hc_q8_choice() {
-    const char* v = strata::settings().text("STRATA_HC_Q8");
-    return v != nullptr && std::strcmp(v, "auto") == 0 ? -1 : strata::settings().tri("STRATA_HC_Q8");
+    const char* v = strata::settings().text("hc-q8");
+    return v != nullptr && std::strcmp(v, "auto") == 0 ? -1 : strata::settings().tri("hc-q8");
 }
 // S23 experiment (STRATA_HC_Q8=1): the hyper-connection projections' Q8_0 bytes for the verify read
 bool hc_q8_env() {
@@ -71,7 +71,7 @@ bool hc_q8_env() {
                 return true;
             }
         }
-        if (!strata::settings().is_on("STRATA_GFX12_DEFAULTS", true)) return false;
+        if (!strata::settings().is_on("gfx12-defaults", true)) return false;
         int dev = 0;
         cudaDeviceProp p;
         const bool g12 = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
@@ -88,7 +88,7 @@ bool hc_q8_env() {
 }
 // STRATA_HC_Q8_ALL_STAGES=1: the Q8_0 hyper-connection rows of every layer are copied to every stage (the behaviour before #3559)
 bool hc_q8_stage_local() {
-    static const bool on = !strata::settings().is_on("STRATA_HC_Q8_ALL_STAGES", false);
+    static const bool on = !strata::settings().is_on("hc-q8-all-stages", false);
     return on;
 }
 bool hc_q8_name(const std::string& name) {
@@ -229,7 +229,7 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
                 if (l >= 0 && (l < lb || l >= le))
                     continue;
                 if (hc_q8_env() && hc_q8_name(tensor.name) && tensor.shape.size() == 2) {
-                    const bool f32_inject = strata::settings().is_on("STRATA_HC_Q8_INJECT", false) &&
+                    const bool f32_inject = strata::settings().is_on("hc-q8-inject", false) &&
                                             tensor.type == 0 && tensor.name.ends_with("_inject.weight");
                     if ((tensor.type == 8 || f32_inject) && hc_seen.insert(tensor.name).second)
                         total += alloc_bytes(tensor.shape[0] / 32 * 34 * tensor.shape[1]);
@@ -510,7 +510,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 for (const auto& tensor : gguf.tensors()) {
                     // S25: the F32 inject rows hold BF16-exact values: the read takes the pack's BF16 rows unless
                     // STRATA_HC_Q8_INJECT=1 asks for a Q8_0 copy
-                    static const bool q8_inject = strata::settings().is_on("STRATA_HC_Q8_INJECT", false);
+                    static const bool q8_inject = strata::settings().is_on("hc-q8-inject", false);
                     const bool f32_inject = q8_inject && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
                     if ((tensor.type != 8 && !f32_inject) || !hc_q8_name(tensor.name) || tensor.shape.size() != 2) continue;
                     // Additive loads must retain layer ownership even when the single-load diagnostic asks for all stages.

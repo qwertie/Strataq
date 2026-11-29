@@ -117,10 +117,9 @@ public:
     /// has stream_all_min tokens or more): the chunk count with the pipeline's least time, see the definition. `cap`
     /// when that is today's split or not 3% better than it. A function of its arguments only.
     static int64_t pipeline_chunk(int64_t n, int64_t cap, int stages, double ratio);
-    /// --prefill-pipe for this run: 0 off (the buffers' chunks), 1 today's chunk count evened out (STRATA_PREFILL_EQUAL's
-    /// rule), a number > 1 the rig's b/a in tokens (setup's --calibrate measures it). Default: STRATA_PREFILL_PIPE, else 0.
-    static void set_pipe(double value);
-    /// The same for the next prompts only (the `pipe=` request key, setup's calibration); < 0 = the run's own value.
+    /// Sets the pipeline sizing for the next prompts only (the `pipe=` request key, setup's calibration); < 0 = the
+    /// run's own: the setting prefill-pipe (0 off, the buffers' chunks; 1 today's chunk count evened out, as
+    /// prefill-equal does; a number > 1 the rig's b/a in tokens, which setup's --calibrate measures; default 0).
     static void set_pipe_request(double value);
     /// The --prefill-pipe value in force (the request's, else the run's).
     static double pipe_setting();

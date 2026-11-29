@@ -30,7 +30,7 @@ static uint16_t bf16(float x) {
 }
 
 int main(int argc, char** argv) {
-    strata::settings().set("STRATA_GR_V3", "1");
+    strata::settings().set("gr-v3", "1");
     setvbuf(stdout, nullptr, _IONBF, 0);
     K::fused_gr_v3_print_resources();
     if (argc > 1 && std::string(argv[1]) == "--resources") return 0;

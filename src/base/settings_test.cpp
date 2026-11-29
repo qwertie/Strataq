@@ -9,16 +9,27 @@ namespace {
 /// A source with one setting, to check that install_settings replaces the environment's.
 class OneSetting final : public strata::Settings {
 public:
-    const char* text(const char* name) const override { return std::strcmp(name, "ONE") == 0 ? "7" : nullptr; }
-    void set(const char*, const char*) override {}
-    std::vector<std::string> names() const override { return {"ONE"}; }
+    std::vector<std::string> variable_names() const override { return {"ONE"}; }
+
+protected:
+    const char* variable_text(const char* name) const override { return std::strcmp(name, "ONE") == 0 ? "7" : nullptr; }
+    void set_variable(const char*, const char*) override {}
 };
 
 }  // namespace
 
 int main() {
     strata::Settings& s = strata::settings();
-    const char* k = "STRATA_SETTINGS_TEST_VALUE";
+    const char* k = "settings-test-value";
+    const std::string variable = strata::get_variable_name(k);
+    // the name rule: a setting's variable, and back; any other name is a variable of its own
+    if (variable != "STRATA_SETTINGS_TEST_VALUE" || strata::get_setting_name(variable) != k ||
+        strata::get_variable_name("CUDA_VISIBLE_DEVICES") != "CUDA_VISIBLE_DEVICES" ||
+        !strata::get_setting_name("DS4_CHUNK").empty() || !strata::get_setting_name("STRATA_A__B").empty() ||
+        strata::is_setting_name("-a") || strata::is_setting_name("a_b") || !strata::is_setting_name("sm120-perf")) {
+        std::printf("FAIL: the name rule\n");
+        return 1;
+    }
     // value nullptr: not set. A value that is not a switch or not a number reads the default (false/true, 7, 2.5)
     struct Case { const char* value; int tri; int num; double dec; };
     const Case cases[] = {{nullptr, -1, 7, 2.5}, {"", -1, 7, 2.5},     {"1", 1, 1, 1.0},    {"0", 0, 0, 0.0},
@@ -57,19 +68,19 @@ int main() {
         ++failed;
     }
 #endif
-    const char* env = std::getenv(k);
+    const char* env = std::getenv(variable.c_str());
     if (std::strcmp(before, "4294967296") != 0 || env == nullptr || std::strcmp(env, "3") != 0) {
         std::printf("FAIL: a change moved an old value or did not reach the environment\n");
         ++failed;
     }
     s.unset(k);
     s.set_default(k, "5");
-    if (s.int_or(k, 7) != 5 || std::getenv(k) == nullptr) {
+    if (s.int_or(k, 7) != 5 || std::getenv(variable.c_str()) == nullptr) {
         std::printf("FAIL: set_default did not fill a missing value\n");
         ++failed;
     }
     s.unset(k);
-    if (std::getenv(k) != nullptr || s.text(k) != nullptr) {
+    if (std::getenv(variable.c_str()) != nullptr || s.text(k) != nullptr) {
         std::printf("FAIL: unset left a value\n");
         ++failed;
     }

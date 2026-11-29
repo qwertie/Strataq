@@ -505,15 +505,15 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(dflash2_attn_bench PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
-  # The engines' start-up line about settings no Strata program reads (both command loops)
-  add_library(strata_settings_names STATIC src/common/settings_names.cpp)
-  target_include_directories(strata_settings_names PRIVATE include)
+  # The list of settings: the engines take them from the command line and warn about ones no Strata program reads
+  add_library(strata_settings_list STATIC src/common/settings_list.cpp)
+  target_include_directories(strata_settings_list PRIVATE include)
 
   # The paged engine (src/common/serve/paged_engine.cpp): conversations in page pools, over any model's PagedModel
   add_library(strata_paged STATIC src/common/serve/paged_engine.cpp src/common/serve/paged_start.cpp)
   target_include_directories(strata_paged PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_paged PUBLIC strata_engine strata_serve strata_spec strata_state strata_split
-                        strata_settings_names ${_strata_gpu_runtime_target})
+                        strata_settings_list ${_strata_gpu_runtime_target})
   if(STRATA_BUILD_TESTS)
     add_executable(paged_start_test src/common/serve/paged_start_test.cpp)
     target_include_directories(paged_start_test PRIVATE ${_strata_gpu_include_directories})
@@ -547,7 +547,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_qwen35 STATIC src/models/qwen36/q36_engine.cu)
   target_include_directories(strata_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_qwen35 PRIVATE strata_prefill strata_kernels strata_serve strata_warnings
-                        strata_settings_names ${_strata_gpu_runtime_target})
+                        strata_settings_list ${_strata_gpu_runtime_target})
   if(STRATA_NATIVE_EXPERTS)
     # the hybrid mode (experts that do not all fit in VRAM): the CPU expert pool on ggml-cpu's arithmetic
     target_link_libraries(strata_qwen35 PRIVATE strata_kernels_cpu)

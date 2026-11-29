@@ -55,7 +55,7 @@ uint64_t clamp_resident_budget(uint64_t requested, uint64_t physical, uint64_t c
 
 size_t get_uma_free_bytes(size_t gpu_free, uint64_t host_available) {
     static const long gib = [] {
-        const int v = strata::settings().int_or("STRATA_UMA_HEADROOM_GIB", 6);
+        const int v = strata::settings().int_or("uma-headroom-gib", 6);
         if (v >= 0 && v <= 1024)
             return (long) v;
         std::fprintf(stderr, "strata: STRATA_UMA_HEADROOM_GIB=%d is not 0-1024 GiB: using 6\n", v);

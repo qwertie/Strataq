@@ -1133,7 +1133,7 @@ bool tc_ok() {   // as ds4_gguf.cu's: sm_70 and later, STRATA_DS4_NO_TC=1 keeps 
     if (v == 0) {
         int major = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        v = major >= 7 && !strata::settings().is_on("STRATA_DS4_NO_TC", false) ? 1 : 2;
+        v = major >= 7 && !strata::settings().is_on("ds4-no-tc", false) ? 1 : 2;
         state[dev].store(v, std::memory_order_relaxed);
     }
     return v == 1;
@@ -1269,7 +1269,7 @@ LightBuf* light_buf(cudaStream_t s, int k) {
     return &b;
 }
 bool light_on() {   // STRATA_DS4_NO_LIGHT=1: every set through the GEMM tiles
-    static const bool on = !strata::settings().is_on("STRATA_DS4_NO_LIGHT", false);
+    static const bool on = !strata::settings().is_on("ds4-no-light", false);
     return on;
 }
 template <int T, bool GU>

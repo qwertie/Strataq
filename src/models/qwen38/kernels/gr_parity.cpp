@@ -340,7 +340,7 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
     };
     // the split read (STRATA_GR_V3=1) sums in another order than the single-token kernel: equal within float
     // rounding, not to the bit, so it is compared with a relative tolerance; the default kernels bit for bit
-    static const bool v3 = strata::settings().tri("STRATA_GR_V3") == 1;
+    static const bool v3 = strata::settings().tri("gr-v3") == 1;
     auto close = [](const std::vector<float>& x, const std::vector<float>& y) {
         double worst = 0.0, mag = 1e-30;
         for (size_t i = 0; i < x.size(); ++i) {
@@ -465,9 +465,9 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
         // and must return false without writing when STRATA_QFUSE_HC_LOCAL=0 and q8_cnt == nullptr.
         if (!v3) {
             int cf_bad = 0;
-            const char* prev_loc = strata::settings().text("STRATA_QFUSE_HC_LOCAL");
+            const char* prev_loc = strata::settings().text("qfuse-hc-local");
             const std::string saved_loc = prev_loc ? prev_loc : "";
-            strata::settings().set("STRATA_QFUSE_HC_LOCAL", "1");
+            strata::settings().set("qfuse-hc-local", "1");
             for (int tt = 1; tt <= T && !cf_bad; ++tt) {
                 std::vector<FusedGrArgs> qa(args.begin(), args.begin() + tt);
                 for (int t = 0; t < tt; ++t) { qa[t].q8_mixed = d_q + (size_t) t * (N / 32) * 36; qa[t].q8_cnt = nullptr; }
@@ -497,7 +497,7 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
                     if (!wrote || std::memcmp(hq.data(), hr.data(), (size_t) tt * (N / 32) * 36) != 0) ++cf_bad;
                 }
             }
-            strata::settings().set("STRATA_QFUSE_HC_LOCAL", "0");
+            strata::settings().set("qfuse-hc-local", "0");
             {
                 std::vector<FusedGrArgs> qa(args.begin(), args.begin() + 2);
                 for (int t = 0; t < 2; ++t) { qa[t].q8_mixed = d_q + (size_t) t * (N / 32) * 36; qa[t].q8_cnt = nullptr; }
@@ -509,7 +509,7 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
                 for (size_t i = 0; i < (size_t) 2 * (N / 32) * 36; ++i) untouched = untouched && (hq[i] == 0xa5);
                 if (wrote || !untouched) ++cf_bad;
             }
-            strata::settings().set("STRATA_QFUSE_HC_LOCAL", prev_loc ? saved_loc.c_str() : nullptr);
+            strata::settings().set("qfuse-hc-local", prev_loc ? saved_loc.c_str() : nullptr);
             std::printf("  fused GR counter-free q8_1 (q8_cnt == nullptr), T 1..8, direct/graph + LOCAL=0 guard: %s\n",
                         cf_bad ? "FAIL" : "pass");
             bad += cf_bad;
@@ -526,8 +526,8 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
     // native_quantize_q8_1 makes of `mixed`, nothing outside the written ranges changed, and the counters are back at zero.
     if (!v3) {
         // (STRATA_GRP_REPS=N more repetitions, STRATA_GRP_KEEP_GOING=1 counts every failure instead of stopping at the first: to measure a rare one)
-        const int REPS = std::max(1, strata::settings().int_or("STRATA_GRP_REPS", 200));
-        const bool keep_going = strata::settings().is_on("STRATA_GRP_KEEP_GOING", false);
+        const int REPS = std::max(1, strata::settings().int_or("grp-reps", 200));
+        const bool keep_going = strata::settings().is_on("grp-keep-going", false);
         const size_t B = (size_t) (N / 32) * 36;   // one token's q8_1 image
         uint8_t *d_qa = nullptr, *d_qb = nullptr, *d_qabs = nullptr, *d_ref2 = nullptr;
         unsigned* d_cnt2 = nullptr;
@@ -667,7 +667,7 @@ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const ui
 
 int main(int argc, char** argv) {
     // this test compares the default kernels bit for bit; the split read (a default on a 12.0 card since 0.2.7) is STRATA_GR_V3=1 below
-    strata::settings().set_default("STRATA_GR_V3", "0");
+    strata::settings().set_default("gr-v3", "0");
     bool selftest = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--selftest") selftest = true;

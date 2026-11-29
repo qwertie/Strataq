@@ -1053,7 +1053,7 @@ bool tc_ok() {   // sm_70 and later (WMMA F16) / AMD gfx11, gfx12 (wave32 WMMA);
         cudaGetDevice(&dev);
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) return false;
-        if (strata::settings().is_on("STRATA_DS4_NO_TC", false)) return false;
+        if (strata::settings().is_on("ds4-no-tc", false)) return false;
         const char* arch = prop.gcnArchName;
         for (const char* p : {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1200", "gfx1201"})
             if (std::strncmp(arch, p, 7) == 0) return true;
@@ -1065,7 +1065,7 @@ bool tc_ok() {   // sm_70 and later (WMMA F16) / AMD gfx11, gfx12 (wave32 WMMA);
         int dev = 0, major = 0;
         cudaGetDevice(&dev);
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        return major >= 7 && !strata::settings().is_on("STRATA_DS4_NO_TC", false);
+        return major >= 7 && !strata::settings().is_on("ds4-no-tc", false);
     }();
     return ok;
 #endif

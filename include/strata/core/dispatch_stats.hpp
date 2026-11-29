@@ -107,7 +107,7 @@ public:
         return o;
     }
     void write_report() {
-        const char* p = strata::settings().text("STRATA_DISPATCH_REPORT");
+        const char* p = strata::settings().text("dispatch-report");
         if (!on_ || p == nullptr) return;
         const std::string j = json();
         if (std::FILE* f = std::fopen(p, "wb")) { std::fwrite(j.data(), 1, j.size(), f); std::fclose(f); }
@@ -115,7 +115,7 @@ public:
 
 private:
     Stats() {
-        on_ = strata::settings().is_on("STRATA_DISPATCH_STATS", true);
+        on_ = strata::settings().is_on("dispatch-stats", true);
         for (auto& r : launches_) for (auto& c : r) c.store(0);
         if (on_) std::atexit([] { Stats::get().write_report(); });
     }

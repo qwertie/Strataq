@@ -129,7 +129,7 @@ size_t device_free_bytes() {
 #endif
 #if defined(STRATA_EC_NVML_FREE)
     static const bool device_wide = [] {
-        const char* v = strata::settings().text("STRATA_VRAM_FREE");
+        const char* v = strata::settings().text("vram-free");
         return v != nullptr && std::strcmp(v, "device") == 0;
     }();
     if (device_wide) {

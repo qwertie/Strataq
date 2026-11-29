@@ -31,7 +31,7 @@ int main() {
     was = strata::platform::restore_normal_io_priority(nullptr);
     if (was != 2 || io_prio() != 2) { std::printf("FAIL normal: was=%d now=%lu\n", was, io_prio()); ++bad; }
     // 3. STRATA_KEEP_IO_PRIORITY=1 leaves a low value alone
-    strata::settings().set("STRATA_KEEP_IO_PRIORITY", "1");
+    strata::settings().set("keep-io-priority", "1");
     set_io_prio(1);
     was = strata::platform::restore_normal_io_priority(nullptr);
     if (was != -1 || io_prio() != 1) { std::printf("FAIL keep: was=%d now=%lu\n", was, io_prio()); ++bad; }

@@ -1285,7 +1285,7 @@ bool use_legacy() {
     if (c == 0) {
         int major = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        const char* v = strata::settings().text("STRATA_GLM_EXL3_DECODE");
+        const char* v = strata::settings().text("glm-exl3-decode");
         c = v != nullptr && std::strcmp(v, "legacy") == 0 ? 1 : v != nullptr && std::strcmp(v, "new") == 0 ? 2
             : major < 8                                    ? 1
                                                            : 2;

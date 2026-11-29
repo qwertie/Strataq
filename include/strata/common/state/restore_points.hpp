@@ -179,7 +179,7 @@ private:
     // STRATA_DS4_RESTORE_TAIL_AUTO (1): the tail point is left out where its cost is measured higher than reading its
     // tokens again; 0: kept on every read that reaches it
     static bool is_weighed() {
-        static const bool on = strata::settings().is_on("STRATA_DS4_RESTORE_TAIL_AUTO", true);
+        static const bool on = strata::settings().is_on("ds4-restore-tail-auto", true);
         return on;
     }
 };

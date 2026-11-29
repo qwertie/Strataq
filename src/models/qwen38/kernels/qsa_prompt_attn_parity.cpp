@@ -356,7 +356,7 @@ int main(int argc, char** argv) {
             std::printf("SKIP: %s is not gfx11 / gfx12 (the matrix-core prompt attention)\n", prop.gcnArchName);
             return 77;
         }
-        strata::settings().set("STRATA_HIP_WMMA", "1");
+        strata::settings().set("hip-wmma", "1");
     }
 #endif
     const int64_t ctx = argc > 1 ? std::atoll(argv[1]) : 32768;

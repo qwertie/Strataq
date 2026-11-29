@@ -144,7 +144,7 @@ void rows_bp(const uint8_t* w, size_t row_bytes, int npairs, const ActQ* const* 
     }
 }
 
-const bool kBitplane = strata::settings().is_on("STRATA_Q2_BITPLANE", false);
+const bool kBitplane = strata::settings().is_on("q2-bitplane", false);
 
 }  // namespace
 

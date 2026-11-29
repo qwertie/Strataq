@@ -56,7 +56,7 @@ int mode() {
     const int o = g_mode_override.load(std::memory_order_relaxed);
     if (o >= 0) return o;
     static const int m = [] {
-        if (strata::settings().int_or("STRATA_MMQ_WS", 0) != 1) return 0;   // opt-in
+        if (strata::settings().int_or("mmq-ws", 0) != 1) return 0;   // opt-in
         // GP100 (cc 6.0) only: tuned and checked there (any visible GPU that is not: off for all)
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess || n <= 0) { cudaGetLastError(); return 0; }
@@ -80,7 +80,7 @@ int fast() {
     const int o = g_fast_override.load(std::memory_order_relaxed);
     if (o >= 0) return o;
     static const int f = [] {
-        return strata::settings().int_or("STRATA_WS_FAST", 0) == 1 ? 1 : 0;   // opt-in
+        return strata::settings().int_or("ws-fast", 0) == 1 ? 1 : 0;   // opt-in
     }();
     return f;
 }

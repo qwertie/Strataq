@@ -185,8 +185,8 @@ void run_case(int64_t T, uint64_t seed) {
         y_fast(y_ref.size()), st_fast(st0.size()), y_fma(y_ref.size()), st_fma(st0.size());
     auto run = [&](const char* chunk, const char* warp, std::vector<float>& y, std::vector<float>& st,
                    std::vector<float>* y16f = nullptr) {
-        strata::settings().set("STRATA_GDN_CHUNK", chunk);
-        strata::settings().set("STRATA_GDN_REC_WARP", warp);
+        strata::settings().set("gdn-chunk", chunk);
+        strata::settings().set("gdn-rec-warp", warp);
         check(cudaMemcpy(d_st, d_st0, st0.size() * 4, cudaMemcpyDeviceToDevice), "D2D");
         strata::prefill::gdn_recurrence(d_st, d_h, d_g, d_b, d_z, d_ga, eps, d_y, d_y16, T, nullptr);
         check(cudaDeviceSynchronize(), "sync");

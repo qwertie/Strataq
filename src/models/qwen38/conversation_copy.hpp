@@ -118,7 +118,7 @@ inline bool copy_stream_ready(int dev) {
 /// STRATA_TEST_COPY_FAIL_AT=N (tests only, #3350): the N-th snapshot / checkpoint copy of the process fails with
 /// cudaErrorMemoryAllocation, as when a card has no memory left for the copy.  Unset: nothing.
 inline long test_copy_fail_at() {
-    static const long v = (long) strata::settings().i64_or("STRATA_TEST_COPY_FAIL_AT", 0);
+    static const long v = (long) strata::settings().i64_or("test-copy-fail-at", 0);
     return v;
 }
 
@@ -161,7 +161,7 @@ inline cudaError_t copy_nonblocking(void* dst, const void* src, size_t bytes, bo
 /// STRATA_TEST_SLOW_COPY_US=N (tests only): every 1 MiB slice of a checkpoint copy takes N microseconds more, as when
 /// the OS has paged the checkpoints out and each slice is read back from the drive.  Unset: no delay.
 inline long test_slow_copy_us() {
-    static const long v = (long) strata::settings().i64_or("STRATA_TEST_SLOW_COPY_US", 0);
+    static const long v = (long) strata::settings().i64_or("test-slow-copy-us", 0);
     return v;
 }
 

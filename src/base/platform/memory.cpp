@@ -272,7 +272,7 @@ constexpr uint64_t kAdviseStep = 128ull << 10;
 }
 
 bool read_ahead_enabled() {
-    static const bool on = strata::settings().is_on("STRATA_READ_AHEAD", true);
+    static const bool on = strata::settings().is_on("read-ahead", true);
     return on;
 }
 

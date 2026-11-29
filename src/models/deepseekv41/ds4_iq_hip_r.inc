@@ -216,7 +216,7 @@ inline bool runr(const SetArgs& a, cudaStream_t s) {
     const dim3 grid((unsigned) ((a.max_rows + BM - 1) / BM), (unsigned) (N / BN), (unsigned) a.n_exp);
     static const int dbg = strata::settings().int_or("HIPK_DBG", 0);
     // STRATA_DS4_X16=0: gate / up read the F32 rows as before (A/B)
-    static const bool x16 = strata::settings().is_on("STRATA_DS4_X16", true);
+    static const bool x16 = strata::settings().is_on("ds4-x16", true);
     if constexpr (GU) {
         if (x16 && a.xf16 != nullptr) {
             set_kernel_r<T, GU, BM, NW, NTW, true><<<grid, NW * 32, 0, s>>>(a, dbg);

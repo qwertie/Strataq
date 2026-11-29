@@ -1575,12 +1575,12 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
 }
 #endif  // !__HIPCC__
 bool scores_multi_on() {
-    static const bool on = strata::settings().is_on("STRATA_SCORES_MULTI", true);
+    static const bool on = strata::settings().is_on("scores-multi", true);
     return on;
 }
 // STRATA_QSA_EARLY_EXIT=0 keeps the old staging (every CTA loads the queries first); the scores are the same bits
 bool scores_early_exit() {
-    static const bool on = strata::settings().is_on("STRATA_QSA_EARLY_EXIT", true);
+    static const bool on = strata::settings().is_on("qsa-early-exit", true);
     return on;
 }
 
@@ -2088,7 +2088,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_halve_kernel(co
 // STRATA_SM75_PERF=1 (the P100 gain measured here is +1..3% at 30-60K tokens, under the 3% bar for a new default);
 // STRATA_SCORES_THREAD=1 turns it on, =0 off, on any CUDA card
 bool scores_thread_on() {
-    static const int env = strata::settings().tri("STRATA_SCORES_THREAD");
+    static const int env = strata::settings().tri("scores-thread");
     if (env >= 0) return env != 0;
     static int ok[64] = {};   // 0 unknown, 1 yes, 2 no
     int dev = 0;
@@ -2103,7 +2103,7 @@ bool scores_thread_on() {
 }
 
 bool scores_halve_on() {
-    static const int env = strata::settings().tri("STRATA_SCORES_HALVE");
+    static const int env = strata::settings().tri("scores-halve");
     if (env >= 0) return env != 0;
     static int ok[64] = {};   // 0 unknown, 1 yes, 2 no
     int dev = 0;
@@ -2128,7 +2128,7 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
     // a block past a query's n_bid returns at once: the grid need only reach the batch's largest n_bid (C-1)
     if (scores_multi_on() && nq <= MQ && active_blocks <= 0) {   // no active count: decode (captured or not) and prefill's pooled16
         // QSAROWS: STRATA_QSA_ROWS=1 (exactly) takes block_scores_rows_kernel for calls of up to 4 queries - the same bits
-        static const bool rows_env = strata::settings().is_on("STRATA_QSA_ROWS", false);
+        static const bool rows_env = strata::settings().is_on("qsa-rows", false);
         if (rows_env && qsa_block_scores_rows(pooled, dead, q_idx, steps, nq, max_blocks, s, scores, stream, units))
             return;
         if (scores_halve_on()) {   // Turing: block_scores_halve_kernel, the same bits
@@ -2173,12 +2173,12 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
 #if defined(__HIPCC__)
     // STRATA_SCORES_THREAD: 1 = on (gfx1100, gfx12), 0 = off, unset = on for gfx12 only (gfx1100: off, nothing measured here)
-    static const int thread_env = strata::settings().tri("STRATA_SCORES_THREAD");
+    static const int thread_env = strata::settings().tri("scores-thread");
     // The bound is the ACTUAL live extent. A reserved 256K context never enables this by itself.
     if (thread_env != 0 && active_blocks >= 16385 && active_blocks <= max_blocks && nq >= 64 &&
         (scores_thread_arch() == 2 || (thread_env == 1 && scores_thread_arch() == 1))) {
         static thread_local bool logged = false;
-        if (!logged && (thread_env == -1 || strata::settings().is_on("STRATA_SCORES_THREAD_TRACE", false))) {
+        if (!logged && (thread_env == -1 || strata::settings().is_on("scores-thread-trace", false))) {
             std::fprintf(stderr, "qsa exact thread: the prompt's block scorer runs as the four-lanes-per-query kernel (nq=%lld active_blocks=%lld "
                                  "capacity=%lld; the same scores bit for bit; STRATA_SCORES_THREAD=0 turns it off)\n",
                          (long long)nq, (long long)active_blocks, (long long)max_blocks);
@@ -2246,7 +2246,7 @@ void qsa_block_scores_rows(const QsaScoreRows& rows, const float* q_idx, const i
         std::fprintf(stderr, "qsa_block_scores_rows: unsupported geometry\n");
         std::exit(1);
     }
-    static const bool early = strata::settings().is_on("STRATA_QSA_EARLY_EXIT", true);
+    static const bool early = strata::settings().is_on("qsa-early-exit", true);
     block_scores_multi_kernel<<<256, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(nullptr, nullptr, nullptr, q_idx,
                                                                                  steps, (int) nq, max_blocks, scores,
                                                                                  early, rows);
@@ -2262,7 +2262,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
 #if defined(__HIPCC__)
     // AMD: the gfx12 (RDNA4) WMMA scorer, opt-in (STRATA_SELECT_WMMA=1): it selects slightly differently from the warp
     // kernel (254/256 queries the same), so the default keeps the warp kernel; every other target keeps it too (false)
-    static const bool wmma_on = strata::settings().is_on("STRATA_SELECT_WMMA", false);
+    static const bool wmma_on = strata::settings().is_on("select-wmma", false);
     // any HIP card: the FP32 tiled scorer, opt-in as on CUDA (STRATA_SELECT_SIMT=1; another summation order than the
     // warp kernel, so the default keeps the warp kernel).  RX 6900 XT, 256 queries at 128K: 2.71 -> 0.587 ms
     // STRATA_SELECT_SIMT=2 (#2071): block_scores_simt2_kernel, 32 x 128 tiles with the next K chunk in registers (the same
@@ -2270,7 +2270,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
     // unset: -1.  The community switch (strata/core/amd_community.hpp, STRATA_AMD_COMMUNITY_TUNING, on by default) makes mode 2
     // the default on gfx103x only (RX 6000, where #3073's contributor measured it: 119K prompt -6.5%); any value of the variable wins.
     static const int simt_env = [] {
-        const int v = strata::settings().int_or("STRATA_SELECT_SIMT", -1);
+        const int v = strata::settings().int_or("select-simt", -1);
         return v < 0 ? -1 : v == 1 || v == 2 ? v : 0;
     }();
     static const bool community_on = strata::amd_community::tuning_on();
@@ -2280,7 +2280,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
     // there, so the gfx12 default sets it (arch_defaults.cpp); the community simt2 default of gfx103x starts at 28,672 tokens, just under the
     // 31K its contributor measured.  Unset: no limit for a scorer the user asked for.
     static const int64_t alt_min_env = [] {
-        return (int64_t) strata::settings().i64_or("STRATA_SELECT_ALT_MIN_TOKENS", -1);
+        return (int64_t) strata::settings().i64_or("select-alt-min-tokens", -1);
     }();
     if (simt_v != 0 || wmma_on) {
         const int64_t reach_all = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
@@ -2332,7 +2332,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
                 return false;
             }
             // STRATA_QSA_WARP=1|select (an A/B arm): the pre-sm_80 kernels on any card, as RTX 20 runs them
-            const char* w = strata::settings().text("STRATA_QSA_WARP");
+            const char* w = strata::settings().text("qsa-warp");
             const bool warp = w && (!std::strcmp(w, "1") || !std::strcmp(w, "select"));
             cc_major[dev] = warp ? 7 : strata::cc_major_of(major);
         }
@@ -2341,14 +2341,14 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
             // warp kernel's, so the default stays the caller's warp kernel and the output bytes stay the same
             // STRATA_SELECT_SIMT=2: block_scores_simt2_kernel (the same bits as =1, larger tiles)
             static const int simt = [] {
-                const int v = strata::settings().int_or("STRATA_SELECT_SIMT", -1);
+                const int v = strata::settings().int_or("select-simt", -1);
                 return v == 1 || v == 2 ? v : 0;
             }();
             if (!simt) return false;
             const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
             if (simt == 2) {
                 // STRATA_SIMT2_TILE=2: 64 x 64 tiles (measured slower: 400K 3.00 vs 2.82 ms)
-                static const int tile = strata::settings().int_or("STRATA_SIMT2_TILE", 1);
+                static const int tile = strata::settings().int_or("simt2-tile", 1);
                 if (tile != 2) {
                     const dim3 grid((unsigned) ((reach + 127) / 128), (unsigned) ((nq + 31) / 32));
                     if (grid.y > 65535) return false;
@@ -2710,7 +2710,7 @@ __global__ void __launch_bounds__(SP_T) topk_split_emit_kernel(const float* __re
 
 bool topk_split_device() {
     static int ok[64] = {};   // 0 unknown, 1 yes, 2 no
-    static const int env = strata::settings().tri("STRATA_TOPK_SPLIT");
+    static const int env = strata::settings().tri("topk-split");
     if (env == 0) return false;
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
@@ -2942,7 +2942,7 @@ __global__ void __launch_bounds__(TK_T) block_topk_sample_kernel(const float* __
 // of the series (STRATA_SM75_PERF=1).  (As submitted in #2093 it was on for every CUDA card; same ids, but only measured
 // on an RTX 2080 Ti, so the other cards keep the wide kernel.)
 bool topk_sample_on() {
-    static const int env = strata::settings().tri("STRATA_TOPK_SAMPLE");
+    static const int env = strata::settings().tri("topk-sample");
     if (env >= 0) return env != 0;
     static int ok[64] = {};   // 0 unknown, 1 yes, 2 no
     int dev = 0;
@@ -2961,12 +2961,12 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
                     const QsaShapes& s, int32_t* ids, void* stream, int64_t active_blocks) {
     // keys in registers when every query's blocks fit (contexts up to ~135K cells), else (CUDA) the same threads
     // reading them from memory; the same ids. STRATA_TOPK_OLD=1: the original kernel
-    static const bool old = strata::settings().is_on("STRATA_TOPK_OLD", false);
+    static const bool old = strata::settings().is_on("topk-old", false);
     if (nq <= 0) return;
 #if !defined(__HIPCC__)
     // sm_90+: a cluster of CL_N CTAs per query for the calls of a few queries (decode windows); the same ids.
     // STRATA_QSA_CLUSTER=0: the one-CTA kernels below
-    static const bool cluster = strata::settings().is_on("STRATA_QSA_CLUSTER", true);
+    static const bool cluster = strata::settings().is_on("qsa-cluster", true);
     if (cluster && !old && nq <= CL_MAXQ && qsa_block_topk_cluster(scores, steps, nq, max_blocks, cap, s, ids, stream))
         return;
 #endif
@@ -2989,10 +2989,10 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     // TK_T * TK_PER registers. Use the prefill bound on sm_75, keeping max_blocks as the score-row stride.
     // Other CUDA devices keep 0.1.32's capacity rule: #337 was measured on RDNA4, and RTX 5070 64K prompts were
     // 1-3% slower. Decode/captured graphs omit the bound and never query the device here.
-    static const bool capacity_guard = strata::settings().is_on("STRATA_TOPK_CAPACITY_GUARD", false);
+    static const bool capacity_guard = strata::settings().is_on("topk-capacity-guard", false);
     // STRATA_TOPK_ACTIVE_ANY=1 (tests): the Turing dispatch on any CUDA card, so qsa_topk_active_parity checks it
     // on whatever card runs the tests (the kernels are the same on every architecture)
-    static const bool any_card = strata::settings().is_on("STRATA_TOPK_ACTIVE_ANY", false);
+    static const bool any_card = strata::settings().is_on("topk-active-any", false);
     const bool counted = !capacity_guard && active_blocks > 0 && active_blocks <= max_blocks &&
                          (any_card || topk_active_turing_device());
 #endif
@@ -3002,7 +3002,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     // gfx1201: below ~28K cells (7,168 blocks) the 1,024-thread kernel's fixed cost loses to the ref.  STRATA_TOPK_REG_MIN_BLOCKS
     // moves the line (0: the register kernel always); gfx1151's table sets 4096, the crossover with the cooperative scan
     static const int64_t kRegMinBlocks = [] {
-        return (int64_t) strata::settings().i64_or("STRATA_TOPK_REG_MIN_BLOCKS", 7168);
+        return (int64_t) strata::settings().i64_or("topk-reg-min-blocks", 7168);
     }();
     const bool too_small = counted && reach < kRegMinBlocks;
     // campaign3: `reach > fit` no longer forces the ref radix - the wide kernel below takes it (same ids).
@@ -3024,7 +3024,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     // same ids.  STRATA_TOPK_STREAM=0 restores the register kernel there.
     // campaign3: on HIP too (was CUDA-only; gfx11 has no sm_90 cluster path and fell to the ref radix past the
     // register kernel's reach - the deep-decode top-k cost).  Same ids as the ref kernel.
-    static const bool turing_wide = strata::settings().is_on("STRATA_TOPK_STREAM", true);
+    static const bool turing_wide = strata::settings().is_on("topk-stream", true);
     if (reach > fit || (turing_wide && counted && reach > 22528)) {   // past the register kernel's reach, or Turing's band
 #if !defined(__HIPCC__)
         if (counted && nq <= TS_MAXQ && reach > 28672 && topk_sample_on()) {   // one read of the scores (below ~115K cells the wide kernel is as fast)
@@ -3046,7 +3046,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
 // STRATA_SCORES_DX: 0 off, 1 on for any CUDA card; unset: on for compute capability 6.x (block_scores_dx_kernel).
 // `sms`: the device's multiprocessors (the grid: as many CTAs as fit on each).
 static bool scores_dx_device(int& sms) {
-    static const int env = strata::settings().int_or("STRATA_SCORES_DX", -1);
+    static const int env = strata::settings().int_or("scores-dx", -1);
     if (env == 0) return false;
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) { cudaGetLastError(); return false; }
@@ -3108,7 +3108,7 @@ static bool qsa_block_scores_dx(const float* pooled, const float* dead, const fl
 // STRATA_TOPK_MULTI: 0 off, 1 on for any CUDA card and capacity; unset: on for compute capability 6.x past the register
 // kernel's reach (GP100: 0.39 -> 0.04 ms per call at 300K cells; see block_topk_multi_hist_kernel)
 static int topk_multi_mode() {
-    static const int env = strata::settings().int_or("STRATA_TOPK_MULTI", -1);
+    static const int env = strata::settings().int_or("topk-multi", -1);
     if (env >= 0) return env != 0 ? 1 : 0;
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) { cudaGetLastError(); return 0; }
@@ -3128,7 +3128,7 @@ static bool qsa_block_topk_multi(const float* scores, const int32_t* steps, int6
                                  int32_t* ids, void* stream, int32_t* scratch) {
     // CTAs per query from the capacity (the grid is fixed in a captured graph; each CTA's share follows n_bid): one per
     // 2,048 blocks, at most MT_NMAX. STRATA_TOPK_MULTI_N: a fixed count (tests)
-    static const int n_env = strata::settings().int_or("STRATA_TOPK_MULTI_N", 0);
+    static const int n_env = strata::settings().int_or("topk-multi-n", 0);
     int64_t n = n_env > 0 ? n_env : (max_blocks + 2047) / 2048;
     n = n < 1 ? 1 : n > MT_NMAX ? MT_NMAX : n;
     const dim3 grid((unsigned) n, (unsigned) nq);
@@ -3160,7 +3160,7 @@ void qsa_block_topk_long(const float* scores, const int32_t* steps, int64_t nq, 
                          const QsaShapes& s, int32_t* ids, void* stream, int64_t active_blocks, int32_t* multi_scratch) {
 #if !defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)
     // several CTAs per query through the caller's scratch (decode calls: no active count, a few queries)
-    static const bool old = strata::settings().is_on("STRATA_TOPK_OLD", false);
+    static const bool old = strata::settings().is_on("topk-old", false);
     if (nq > 0 && multi_scratch != nullptr && !old && active_blocks <= 0 && nq <= MT_MAXQ && s.idx_block == R &&
         cap >= qsa_selection_width(kTopkMaxCells, s)) {
         const int mode = topk_multi_mode();
@@ -3809,7 +3809,7 @@ bool tp_device_ok() {
     if (ok[dev] == 0) {
         int major = 0;
         bool good = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess;
-        const char* w = strata::settings().text("STRATA_QSA_WARP");
+        const char* w = strata::settings().text("qsa-warp");
         const bool warp = w && (!std::strcmp(w, "1") || !std::strcmp(w, "select"));
         const int cc = warp ? 7 : strata::cc_major_of(major);
         const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
@@ -3825,7 +3825,7 @@ bool tp_device_ok() {
 }  // namespace
 
 bool qsa_two_pass_on() {
-    static two_pass::RequestStatus status(strata::settings().is_on("STRATA_SELECT_TWO_PASS", false));
+    static two_pass::RequestStatus status(strata::settings().is_on("select-two-pass", false));
     if (!status.requested()) return false;
     // the card current at this call (a layer split can mix cards): sm_75 or STRATA_QSA_WARP=1|select keep the other
     // scorer there, so the switch says once that it is not used; checked here too, so a short prompt says it as well
@@ -3834,13 +3834,13 @@ bool qsa_two_pass_on() {
 }
 bool qsa_two_pass_check_on() {
     static const bool on = [] {
-        return strata::settings().is_on("STRATA_SELECT_TWO_PASS_CHECK", false);
+        return strata::settings().is_on("select-two-pass-check", false);
     }();
     return on;
 }
 int64_t qsa_two_pass_min_blocks() {
     static const int64_t v = [] {
-        const long long x = strata::settings().i64_or("STRATA_SELECT_TWO_PASS_MIN", two_pass::kMinBlocksDefault);
+        const long long x = strata::settings().i64_or("select-two-pass-min", two_pass::kMinBlocksDefault);
         return (int64_t) (x < 0 ? 0 : x);
     }();
     return v;
@@ -3939,7 +3939,7 @@ bool qsa_two_pass_stats(unsigned long long* out, bool reset, void* stream) {
 }
 #else   // HIP: the two-pass scorer is CUDA-only (the gfx12 WMMA scorer has another arithmetic); nothing runs
 bool qsa_two_pass_on() {   // false; a set switch says once that it is not used here
-    static two_pass::RequestStatus status(strata::settings().is_on("STRATA_SELECT_TWO_PASS", false));
+    static two_pass::RequestStatus status(strata::settings().is_on("select-two-pass", false));
     return status.on("HIP");
 }
 bool qsa_two_pass_check_on() { return false; }

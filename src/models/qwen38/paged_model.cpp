@@ -412,7 +412,7 @@ int run_paged_engine(int argc, char** argv) {
     }
     strata::serve::set_paged_runtime_env(settings, !o.layer_split.empty() && hop_refusal.empty());
     prime_gpu_queues();
-    const bool shared_stream_override = strata::settings().text("STRATA_SH_STREAM") != nullptr;
+    const bool shared_stream_override = strata::settings().text("sh-stream") != nullptr;
     if (const int status = apply_device_defaults(o, true); status >= 0) return status;
     const int slots = strata::kernels::kVerifyMaxT;
     if (settings.step.concurrent < 0)
@@ -448,7 +448,6 @@ int run_paged_engine(int argc, char** argv) {
         o.mtp.clear();
     o.draft.clear();
     o.spec = strata::kernels::kVerifyMaxT;   // the verify windows' room: --rows may change up to it
-    o.kv_grow = false;
     o.kv_resident = 0;
     // strata-q38 does not pipeline verify windows across cards; 0 also keeps the drafter on the last card (mtp_first)
     o.pipeline_windows = 0;

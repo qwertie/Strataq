@@ -86,7 +86,7 @@ bool RemoteExperts::preflight(int device, double& free_gib, std::string& err) {
     // costs more than a small expert batch takes (measured: ~0.3 ms per round trip on Windows).  Only possible
     // before the device's context exists, so first thing; STRATA_REMOTE_SPIN=0 keeps the driver's default.
 #if !defined(STRATA_USE_HIP)
-    if (strata::settings().is_on("STRATA_REMOTE_SPIN", true))
+    if (strata::settings().is_on("remote-spin", true))
         cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0);
     cudaGetLastError();
 #endif
@@ -246,7 +246,7 @@ bool RemoteExperts::open(int device, int slots, int64_t layers, int64_t experts,
     }
     // Zero-copy: the helper reads its input from, and writes its compact rows into, the pinned host buffers
     // directly - two copies fewer per layer, each of which is a PCIe round trip.  STRATA_REMOTE_ZEROCOPY=0 copies.
-    zero_copy_ = strata::settings().is_on("STRATA_REMOTE_ZEROCOPY", true) &&
+    zero_copy_ = strata::settings().is_on("remote-zerocopy", true) &&
                  cudaHostGetDevicePointer((void**) &z_x_, h_x_, 0) == cudaSuccess &&
                  cudaHostGetDevicePointer((void**) &z_out_, h_out_, 0) == cudaSuccess;
     cudaGetLastError();
@@ -382,7 +382,7 @@ bool RemoteExperts::finish(float* out, std::string& err) {
     // device keeps its default policy.  STRATA_REMOTE_SPIN=0 keeps the blocking sync (the same switch the CUDA
     // branch reads).
 #if defined(STRATA_USE_HIP)   // HIP only: the CUDA branch's cudaInitDevice(ScheduleSpin) already makes the sync spin
-    static const bool spin = strata::settings().is_on("STRATA_REMOTE_SPIN", true);
+    static const bool spin = strata::settings().is_on("remote-spin", true);
     if (spin) {
         cudaError_t e;
         while ((e = cudaStreamQuery(stream_)) == cudaErrorNotReady) {

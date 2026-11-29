@@ -12,7 +12,7 @@
 namespace strata::prefill::detail {
 
 inline bool mmq_resident_sort_requested() {
-    static const bool on = strata::settings().is_on("STRATA_MMQ_RESIDENT_SORT_NE", false);
+    static const bool on = strata::settings().is_on("mmq-resident-sort-ne", false);
     return on;
 }
 
@@ -22,7 +22,7 @@ inline bool mmq_resident_sort_requested() {
 // width: each expert's rows get the same bits in any full group. The partial group can take the stream-k split, whose
 // K boundaries depend on the group's tile count - leaving it unchanged keeps the prompt's bits.
 inline bool mmq_group_sort_requested() {
-    static const bool on = strata::settings().is_on("STRATA_MMQ_GROUP_SORT", false);
+    static const bool on = strata::settings().is_on("mmq-group-sort", false);
     return on;
 }
 

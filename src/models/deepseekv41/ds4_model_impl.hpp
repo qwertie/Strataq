@@ -890,13 +890,13 @@ struct Model::Impl {
     // weights is below this and that the caller's pool does not hold now (in_ram), so a token waits on the SSD only for
     // the experts that weigh; the weight it carried is lost (no renormalisation).  On layers from
     // STRATA_DS4_DISK_SKIP_FROM (0) on.  An expert left out still counts as used (the profile).
-    const float disk_skip_w = std::max(0.0f, (float) strata::settings().double_or("STRATA_DS4_DISK_SKIP_W", 0.0));
+    const float disk_skip_w = std::max(0.0f, (float) strata::settings().double_or("ds4-disk-skip-w", 0.0));
     // STRATA_DS4_RAM_SKIP_W (experimental opt-in, CHANGES THE ANSWERS; 0 = off): the same rule for every routed expert
     // VRAM does not hold - in RAM or not: a token goes without the light ones the link or the CPU lane would read.
     // Where the experts all sit in RAM the decode is bound by the RAM's bandwidth, and each one left out is a
     // streamed or CPU-lane expert's bytes not read; DISK_SKIP_W then does nothing
-    const float ram_skip_w = std::max(0.0f, (float) strata::settings().double_or("STRATA_DS4_RAM_SKIP_W", 0.0));
-    const int disk_skip_from = std::max(0, strata::settings().int_or("STRATA_DS4_DISK_SKIP_FROM", 0));
+    const float ram_skip_w = std::max(0.0f, (float) strata::settings().double_or("ds4-ram-skip-w", 0.0));
+    const int disk_skip_from = std::max(0, strata::settings().int_or("ds4-disk-skip-from", 0));
     // --route-tail-skip (Model::set_route_tail_skip; 0 = off, CHANGES THE ANSWERS): on the trunk's layers the decode
     // leaves out a routed expert VRAM does not hold when no token of the window ranks it, by weight, among its top this
     // many (mark_lane_skips): the CPU lane does not read it
@@ -932,10 +932,10 @@ struct Model::Impl {
     //  - off for good, mid-answer too, once that share stops falling (no new low by 5% for
     //    STRATA_DS4_DISK_SKIP_SETTLE (64) tokens: this PC's warm level, not a fixed bar) or falls under 2%, or after
     //    STRATA_DS4_DISK_SKIP_BUDGET (512) tokens of skipping
-    const bool disk_skip_auto = disk_skip_w > 0.0f && strata::settings().is_on("STRATA_DS4_DISK_SKIP_AUTO", false);
-    const int disk_skip_window = std::max(4, strata::settings().int_or("STRATA_DS4_DISK_SKIP_WINDOW", 32));
-    const int disk_skip_settle = std::max(4, strata::settings().int_or("STRATA_DS4_DISK_SKIP_SETTLE", 64));
-    const int disk_skip_budget = std::max(1, strata::settings().int_or("STRATA_DS4_DISK_SKIP_BUDGET", 512));
+    const bool disk_skip_auto = disk_skip_w > 0.0f && strata::settings().is_on("ds4-disk-skip-auto", false);
+    const int disk_skip_window = std::max(4, strata::settings().int_or("ds4-disk-skip-window", 32));
+    const int disk_skip_settle = std::max(4, strata::settings().int_or("ds4-disk-skip-settle", 64));
+    const int disk_skip_budget = std::max(1, strata::settings().int_or("ds4-disk-skip-budget", 512));
     struct SkipAuto {
         std::atomic<bool> on{true};
         // a layer's (heavy routed experts, of them on the CPU lane and not in RAM, tokens, of them on the CPU lane)

@@ -56,14 +56,14 @@ namespace strata::core {
 inline constexpr int kCoupledHistCap = 4096;
 
 inline bool& coupled_draft_state() {
-    static bool on = strata::settings().is_on("STRATA_SPEC_COUPLED", false);
+    static bool on = strata::settings().is_on("spec-coupled", false);
     return on;
 }
 
 /// STRATA_SPEC_PROB=1: probabilistic draft acceptance (core/spec_prob.hpp).  It runs on the coupled drafter's
 /// machinery (the chain's sampling over the draft head, the penalty ring), so it switches that setup on too.
 inline bool spec_prob_env() {
-    static const bool on = strata::settings().is_on("STRATA_SPEC_PROB", false);
+    static const bool on = strata::settings().is_on("spec-prob", false);
     return on;
 }
 

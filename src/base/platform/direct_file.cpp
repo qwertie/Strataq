@@ -64,7 +64,7 @@ struct Pending {
 /// STRATA_DIRECT_FILE_PREAD_THREADS (Linux, macOS: each thread does one blocking pread, so the thread count is the
 /// queue depth).
 int io_threads(int dflt) {
-    return std::clamp(strata::settings().int_or("STRATA_IO_THREADS", dflt), 1, 64);
+    return std::clamp(strata::settings().int_or("io-threads", dflt), 1, 64);
 }
 }  // namespace
 

@@ -17,12 +17,14 @@ static int fails = 0;
 /// Sets or removes setting `name` where the engine reads it.
 static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
 static void unset_env(const char* name) { strata::settings().unset(name); }
+/// Gets what the environment holds for setting `name` (nullptr: nothing).
+static const char* env_of(const char* name) { return std::getenv(strata::get_variable_name(name).c_str()); }
 
 int main() {
     using namespace strata::core;
-    unset_env("STRATA_GFX1151_DEFAULTS");
+    unset_env("gfx1151-defaults");
     // 0.2.10: the parallel-request stack, Windows gfx1151 with 2 or more batch slots only
-    unset_env("STRATA_GFX1151_DEFAULTS");
+    unset_env("gfx1151-defaults");
     CHECK(parallel_default_env("gfx1151", true, 4).size() == 9);
     CHECK(parallel_default_env("gfx1151:sramecc-:xnack-", true, 2).size() == 9);
     CHECK(parallel_default_env("gfx1151", true, 1).empty());
@@ -30,10 +32,10 @@ int main() {
     CHECK(parallel_default_env("gfx1151", false, 4).empty());      // Linux: the launcher sets its own stack
     CHECK(parallel_default_env("gfx1201", true, 4).empty());
     CHECK(parallel_default_env("", true, 4).empty());
-    set_env("STRATA_GFX1151_DEFAULTS", "0");
+    set_env("gfx1151-defaults", "0");
     CHECK(parallel_default_env("gfx1151", true, 4).empty());
-    unset_env("STRATA_GFX1151_DEFAULTS");
-    for (const auto& kv : parallel_default_env("gfx1151", true, 4)) CHECK(kv.first != "STRATA_BATCH_CONCURRENT_READ");
+    unset_env("gfx1151-defaults");
+    for (const auto& kv : parallel_default_env("gfx1151", true, 4)) CHECK(kv.first != "batch-concurrent-read");
     // the same nine on Linux CUDA with 2 or more slots (was serve/server.py PARALLEL_STACK_ENV)
     CHECK(parallel_default_env_cuda(true, 2).size() == 9);
     CHECK(parallel_default_env_cuda(true, 8).size() == 9);
@@ -41,12 +43,12 @@ int main() {
     CHECK(parallel_default_env_cuda(true, 0).empty());
     CHECK(parallel_default_env_cuda(false, 4).empty());            // HIP, Windows builds
 
-    for (const auto& kv : parallel_default_env_cuda(true, 4)) CHECK(kv.first != "STRATA_BATCH_CONCURRENT_READ");
+    for (const auto& kv : parallel_default_env_cuda(true, 4)) CHECK(kv.first != "batch-concurrent-read");
     {
         const auto cuda = parallel_default_env_cuda(true, 4), gfx = parallel_default_env("gfx1151", true, 4);
         CHECK(cuda == gfx);                                         // one table for both
-        unset_env("STRATA_QSA_SLOTS");
-        set_env("STRATA_CKPT_POOL", "0");                               // the user's =0 stays
+        unset_env("qsa-slots");
+        set_env("ckpt-pool", "0");                               // the user's =0 stays
         const auto set = apply_parallel_defaults_cuda(true, 4);
         CHECK(set.size() == 8);
         CHECK(std::getenv("STRATA_CKPT_POOL") != nullptr && std::string(std::getenv("STRATA_CKPT_POOL")) == "0");
@@ -59,10 +61,10 @@ int main() {
     CHECK(gdn_default_env_cuda(true).size() == 2);
     CHECK(gdn_default_env_cuda(false).empty());
     {
-        unset_env("STRATA_GDN_TC"); set_env("STRATA_GDN_CONVL2", "0");
+        unset_env("gdn-tc"); set_env("gdn-convl2", "0");
         CHECK(apply_gdn_defaults_cuda(true).size() == 1);
         CHECK(std::string(std::getenv("STRATA_GDN_TC")) == "1" && std::string(std::getenv("STRATA_GDN_CONVL2")) == "0");
-        unset_env("STRATA_GDN_TC"); unset_env("STRATA_GDN_CONVL2");
+        unset_env("gdn-tc"); unset_env("gdn-convl2");
         CHECK(apply_gdn_defaults_cuda(false).empty() && std::getenv("STRATA_GDN_TC") == nullptr);
     }
     // the chunked GDN scan: Linux, every card gfx12
@@ -70,22 +72,22 @@ int main() {
     CHECK(gdn_chunked_default_env(true, false).empty());
     CHECK(gdn_chunked_default_env(false, true).empty());
     {
-        unset_env("STRATA_GDN_CHUNKED");
+        unset_env("gdn-chunked");
         CHECK(apply_gdn_chunked_default(true, true).size() == 1 && std::string(std::getenv("STRATA_GDN_CHUNKED")) == "1");
-        set_env("STRATA_GDN_CHUNKED", "0");
+        set_env("gdn-chunked", "0");
         CHECK(apply_gdn_chunked_default(true, true).empty() && std::string(std::getenv("STRATA_GDN_CHUNKED")) == "0");
-        unset_env("STRATA_GDN_CHUNKED");
+        unset_env("gdn-chunked");
     }
     // 0.2.10 (STRIX-TDR): the helper-thread launch, Windows gfx1151 only
-    unset_env("STRATA_GFX1151_DEFAULTS");
-    CHECK(launch_default_env("gfx1151", true).size() == 1 && launch_default_env("gfx1151", true)[0].first == "STRATA_VERIFY_ASYNC_LAUNCH");
+    unset_env("gfx1151-defaults");
+    CHECK(launch_default_env("gfx1151", true).size() == 1 && launch_default_env("gfx1151", true)[0].first == "verify-async-launch");
     CHECK(launch_default_env("gfx1151:sramecc-:xnack-", true).size() == 1);
     CHECK(launch_default_env("gfx1151", false).empty());
     CHECK(launch_default_env("gfx1201", true).empty());
     CHECK(launch_default_env("", true).empty());
-    set_env("STRATA_GFX1151_DEFAULTS", "0");
+    set_env("gfx1151-defaults", "0");
     CHECK(launch_default_env("gfx1151", true).empty());
-    unset_env("STRATA_GFX1151_DEFAULTS");
+    unset_env("gfx1151-defaults");
     // other architectures (and CUDA, which passes an empty name): nothing
     CHECK(arch_default_env("gfx1100").empty());
     CHECK(arch_default_env("gfx1150").empty());
@@ -98,9 +100,9 @@ int main() {
         const auto t = arch_default_env(a);
         CHECK(t.size() >= 10);
         for (const auto& kv : t) {
-            CHECK(kv.first.rfind("STRATA_", 0) == 0);
-            for (const char* bits : {"STRATA_PF_GEMM", "STRATA_PF_FUSED", "STRATA_HC_UPMIX", "STRATA_PA_FAST", "STRATA_HIP_WMMA",
-                                     "STRATA_SELECT_WMMA", "STRATA_HC_Q8", "STRATA_PF_HCDOWN", "STRATA_WMMA_GEMM"})
+            CHECK(strata::is_setting_name(kv.first));
+            for (const char* bits : {"pf-gemm", "pf-fused", "hc-upmix", "pa-fast", "hip-wmma",
+                                     "select-wmma", "hc-q8", "pf-hcdown", "wmma-gemm"})
                 CHECK(kv.first != bits);
         }
     }
@@ -116,18 +118,18 @@ int main() {
             const auto win = arch_default_env(a, false, true);
             const auto lin26 = arch_default_env(a, true, false);
             const auto win26 = arch_default_env(a, true, true);
-            const std::string* l = find(lin, "STRATA_SH_STREAM");
+            const std::string* l = find(lin, "sh-stream");
             CHECK(l != nullptr && *l == "1");                      // Linux gfx1151: unchanged, the fork is on
-            CHECK(find(win, "STRATA_SH_STREAM") == nullptr);       // Windows gfx1151: not in the table, so the HIP default (off) applies
-            CHECK(find(win26, "STRATA_SH_STREAM") != nullptr);     // STRATA_DEFAULTS=026: v0.2.6's table on Windows too
-            CHECK(find(lin26, "STRATA_SH_STREAM") != nullptr);
+            CHECK(find(win, "sh-stream") == nullptr);       // Windows gfx1151: not in the table, so the HIP default (off) applies
+            CHECK(find(win26, "sh-stream") != nullptr);     // STRATA_DEFAULTS=026: v0.2.6's table on Windows too
+            CHECK(find(lin26, "sh-stream") != nullptr);
             CHECK(win26 == lin26 && win26 == lin);                 // under 026 and on Linux the whole table is the same
             CHECK(win.size() == lin.size() + 1);                   // Windows loses SH_STREAM and gains the two round-0215 decode switches
-            CHECK(find(win, "STRATA_SMALL_UNR") != nullptr && *find(win, "STRATA_SMALL_UNR") == "3" && find(lin, "STRATA_SMALL_UNR") == nullptr);
-            CHECK(find(win, "STRATA_GR_Q8_PFS") != nullptr && *find(win, "STRATA_GR_Q8_PFS") == "1" && find(lin, "STRATA_GR_Q8_PFS") == nullptr);
-            CHECK(find(win26, "STRATA_SMALL_UNR") == nullptr && find(win26, "STRATA_GR_Q8_PFS") == nullptr);   // STRATA_DEFAULTS=026 keeps v0.2.6's table
+            CHECK(find(win, "small-unr") != nullptr && *find(win, "small-unr") == "3" && find(lin, "small-unr") == nullptr);
+            CHECK(find(win, "gr-q8-pfs") != nullptr && *find(win, "gr-q8-pfs") == "1" && find(lin, "gr-q8-pfs") == nullptr);
+            CHECK(find(win26, "small-unr") == nullptr && find(win26, "gr-q8-pfs") == nullptr);   // STRATA_DEFAULTS=026 keeps v0.2.6's table
             for (const auto& kv : win) {
-                if (kv.first == "STRATA_SMALL_UNR" || kv.first == "STRATA_GR_Q8_PFS") continue;
+                if (kv.first == "small-unr" || kv.first == "gr-q8-pfs") continue;
                 CHECK(find(lin, kv.first.c_str()) != nullptr && *find(lin, kv.first.c_str()) == kv.second);
             }
         }
@@ -138,27 +140,27 @@ int main() {
         }
         CHECK(arch_default_env(nullptr, false, true).empty());
         // the build's own platform answers like the explicit form (the one-argument form reads STRATA_DEFAULTS, unset here)
-        unset_env("STRATA_DEFAULTS");
+        unset_env("defaults");
 #if defined(_WIN32)
         CHECK(arch_default_env("gfx1151") == arch_default_env("gfx1151", false, true));
-        CHECK(find(arch_default_env("gfx1151"), "STRATA_SH_STREAM") == nullptr);
+        CHECK(find(arch_default_env("gfx1151"), "sh-stream") == nullptr);
 #else
         CHECK(arch_default_env("gfx1151") == arch_default_env("gfx1151", false, false));
-        CHECK(find(arch_default_env("gfx1151"), "STRATA_SH_STREAM") != nullptr);
+        CHECK(find(arch_default_env("gfx1151"), "sh-stream") != nullptr);
 #endif
         // applying the table: an explicit STRATA_SH_STREAM=1 stays 1, an explicit 0 stays 0, and the Windows table does not set it
-        unset_env("STRATA_QFUSE");
-        set_env("STRATA_SH_STREAM", "1");
+        unset_env("qfuse");
+        set_env("sh-stream", "1");
         apply_arch_defaults("gfx1151");
         CHECK(std::getenv("STRATA_SH_STREAM") != nullptr && std::string(std::getenv("STRATA_SH_STREAM")) == "1");
-        set_env("STRATA_SH_STREAM", "0");
+        set_env("sh-stream", "0");
         apply_arch_defaults("gfx1151");
         CHECK(std::string(std::getenv("STRATA_SH_STREAM")) == "0");
-        unset_env("STRATA_SH_STREAM");
-        unset_env("STRATA_QFUSE");
+        unset_env("sh-stream");
+        unset_env("qfuse");
         const auto applied = apply_arch_defaults("gfx1151");
         bool sh_set = false;
-        for (const auto& n : applied) sh_set = sh_set || n == "STRATA_SH_STREAM";
+        for (const auto& n : applied) sh_set = sh_set || n == "sh-stream";
 #if defined(_WIN32)
         CHECK(!sh_set);
         CHECK(std::getenv("STRATA_SH_STREAM") == nullptr || std::string(std::getenv("STRATA_SH_STREAM")).empty());
@@ -166,51 +168,51 @@ int main() {
         CHECK(sh_set);
         CHECK(std::getenv("STRATA_SH_STREAM") != nullptr && std::string(std::getenv("STRATA_SH_STREAM")) == "1");
 #endif
-        unset_env("STRATA_SH_STREAM");
-        unset_env("STRATA_QFUSE");
-        unset_env("STRATA_TSUM");
+        unset_env("sh-stream");
+        unset_env("qfuse");
+        unset_env("tsum");
     }
     // AMD-Q: the CPU prefill share is a default of a gfx12 card only (the caller adds single card / experts missing)
-    unset_env("STRATA_GFX12_DEFAULTS");
+    unset_env("gfx12-defaults");
     CHECK(gfx12_prefill_share_default("gfx1201", false) && gfx12_prefill_share_default("gfx1200", false) &&
           gfx12_prefill_share_default("gfx1201:sramecc-:xnack-", false));
     CHECK(!gfx12_prefill_share_default("gfx1201", true));   // STRATA_DEFAULTS=026
     for (const char* a : {"gfx1151", "gfx1150", "gfx1103", "gfx1100", "gfx1030", "gfx906", "gfx90a", ""}) CHECK(!gfx12_prefill_share_default(a, false));
-    set_env("STRATA_GFX12_DEFAULTS", "0");
+    set_env("gfx12-defaults", "0");
     CHECK(!gfx12_prefill_share_default("gfx1201", false));
-    unset_env("STRATA_GFX12_DEFAULTS");
+    unset_env("gfx12-defaults");
     // gfx12: the five prompt switches and seven bit-identical decode switches, no bit-changing one
-    unset_env("STRATA_GFX12_DEFAULTS");
+    unset_env("gfx12-defaults");
     for (const char* a : {"gfx1200", "gfx1201", "gfx1201:sramecc-:xnack-"}) {
         const auto t = arch_default_env(a);
         CHECK(t.size() == 12);
         bool attn_lane = false, attn_merge = false, tsum = false, expdec = false;
         for (const auto& kv : t) {
-            if (kv.first == "STRATA_ATTN_LANECELL") attn_lane = kv.second == "1";
-            if (kv.first == "STRATA_ATTN_MERGE_V2") attn_merge = kv.second == "1";
-            if (kv.first == "STRATA_TSUM") tsum = kv.second == "1";
-            if (kv.first == "STRATA_EXPDEC") expdec = kv.second == "1";
+            if (kv.first == "attn-lanecell") attn_lane = kv.second == "1";
+            if (kv.first == "attn-merge-v2") attn_merge = kv.second == "1";
+            if (kv.first == "tsum") tsum = kv.second == "1";
+            if (kv.first == "expdec") expdec = kv.second == "1";
         }
         CHECK(attn_lane && attn_merge && tsum && expdec);   // the 0.2.7 R9700 decode measurement, bit-identical
-        for (const auto& kv : t) CHECK(kv.first != "STRATA_HCD_EXACT");
+        for (const auto& kv : t) CHECK(kv.first != "hcd-exact");
         for (const auto& kv : t) {
-            CHECK(kv.first != "STRATA_Q8_PACKED" && kv.first != "STRATA_SH_STREAM" && kv.first != "STRATA_PF_GEMM" &&
-                  kv.first != "STRATA_PF_FUSED");
+            CHECK(kv.first != "q8-packed" && kv.first != "sh-stream" && kv.first != "pf-gemm" &&
+                  kv.first != "pf-fused");
         }
     }
     CHECK(arch_default_env("gfx12010").empty());
-    set_env("STRATA_GFX12_DEFAULTS", "0");
+    set_env("gfx12-defaults", "0");
     CHECK(arch_default_env("gfx1201").empty());
-    unset_env("STRATA_GFX12_DEFAULTS");
+    unset_env("gfx12-defaults");
     // a user's setting wins, whatever it is; the rest are set
-    set_env("STRATA_TSUM", "0");
-    unset_env("STRATA_QFUSE");
+    set_env("tsum", "0");
+    unset_env("qfuse");
     const auto set = apply_arch_defaults("gfx1151");
     CHECK(std::getenv("STRATA_TSUM") != nullptr && std::string(std::getenv("STRATA_TSUM")) == "0");
     CHECK(std::getenv("STRATA_QFUSE") != nullptr && std::string(std::getenv("STRATA_QFUSE")) == "1");
-    for (const auto& n : set) CHECK(n != "STRATA_TSUM");
+    for (const auto& n : set) CHECK(n != "tsum");
     // the opt-out
-    set_env("STRATA_GFX1151_DEFAULTS", "0");
+    set_env("gfx1151-defaults", "0");
     CHECK(arch_default_env("gfx1151").empty());
     CHECK(apply_arch_defaults("gfx1151").empty());
     // the two approved gfx12 prompt defaults (WMMA attention, Q2_0 fused experts): on for Linux, off for Windows
@@ -241,8 +243,8 @@ int main() {
         {"an integrated gfx1201 would not get it", "gfx1201",              true,  false},
         {"CUDA (no gcn name)",                  "",                        true,  false},
     };
-    unset_env("STRATA_IGPU_DEFAULTS");
-    unset_env("STRATA_IGPU_PROMPT_SET");
+    unset_env("igpu-defaults");
+    unset_env("igpu-prompt-set");
     // 021-minipc: with nothing set the prompt set is the default of the Radeon 780M only (gfx1103, integrated, not Windows)
     CHECK(kIgpuPromptSetDefaultOn);
     CHECK(igpu_prompt_set_enabled("gfx1103", false));
@@ -262,26 +264,26 @@ int main() {
 #endif
     }
 #if !defined(_WIN32)
-    for (const char* k : {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA", "STRATA_HC_UPMIX"}) unset_env(k);
+    for (const char* k : {"hip-wmma", "pf-gemm", "pa-fast", "select-wmma", "hc-upmix"}) unset_env(k);
     CHECK(apply_arch_defaults("gfx1103", true).size() == 5);       // a 780M gets the set with nothing set
-    for (const char* k : {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA", "STRATA_HC_UPMIX"}) unset_env(k);
+    for (const char* k : {"hip-wmma", "pf-gemm", "pa-fast", "select-wmma", "hc-upmix"}) unset_env(k);
     CHECK(apply_arch_defaults("gfx1150", true).empty());           // 880M / 890M: no hardware, stays as it was
-    for (const char* k : {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA", "STRATA_HC_UPMIX"}) unset_env(k);
+    for (const char* k : {"hip-wmma", "pf-gemm", "pa-fast", "select-wmma", "hc-upmix"}) unset_env(k);
 #endif
     // the off switches
-    set_env("STRATA_IGPU_PROMPT_SET", "0");
+    set_env("igpu-prompt-set", "0");
     CHECK(!igpu_prompt_set_enabled("gfx1103", false));
     CHECK(igpu_default_env("gfx1103", true).empty());
-    unset_env("STRATA_IGPU_PROMPT_SET");
-    set_env("STRATA_IGPU_DEFAULTS", "0");
+    unset_env("igpu-prompt-set");
+    set_env("igpu-defaults", "0");
     CHECK(!igpu_prompt_set_enabled("gfx1103", false));
-    unset_env("STRATA_IGPU_DEFAULTS");
+    unset_env("igpu-defaults");
     // opt-in per run for the other arches: STRATA_IGPU_PROMPT_SET=1; the checks below run with it on (every mock arch of the list)
-    set_env("STRATA_IGPU_PROMPT_SET", "1");
+    set_env("igpu-prompt-set", "1");
     CHECK(igpu_prompt_set_enabled("gfx1150", false));
-    set_env("STRATA_IGPU_DEFAULTS", "0");
+    set_env("igpu-defaults", "0");
     CHECK(!igpu_prompt_set_enabled("gfx1150", false));   // the whole-set off switch wins
-    unset_env("STRATA_IGPU_DEFAULTS");
+    unset_env("igpu-defaults");
     for (const Mock& m : mocks) {
         const auto t = igpu_default_env(m.gcn, m.integrated);
         CHECK(t.empty() == !m.expect_on);
@@ -291,16 +293,16 @@ int main() {
             halo_win = std::string(m.gcn).rfind("gfx1151", 0) == 0;
 #endif
             CHECK(t.size() == (halo_win ? 8u : 5u));
-            std::vector<const char*> want = {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_HC_UPMIX"};
-            want.push_back("STRATA_SELECT_WMMA");
-            if (halo_win) { want.push_back("STRATA_PF_FUSED"); want.push_back("STRATA_PF_F16"); want.push_back("STRATA_PF_DM16"); }
+            std::vector<const char*> want = {"hip-wmma", "pf-gemm", "pa-fast", "hc-upmix"};
+            want.push_back("select-wmma");
+            if (halo_win) { want.push_back("pf-fused"); want.push_back("pf-f16"); want.push_back("pf-dm16"); }
             for (const char* w : want) {
                 bool found = false;
                 for (const auto& kv : t) found = found || (kv.first == w && kv.second == "1");
                 CHECK(found);
             }
-            for (const auto& kv : t) CHECK(kv.first != "STRATA_HC_Q8" && kv.first != "STRATA_PF_HCDOWN");
-            if (!halo_win) { for (const auto& kv : t) CHECK(kv.first != "STRATA_PF_FUSED"); }
+            for (const auto& kv : t) CHECK(kv.first != "hc-q8" && kv.first != "pf-hcdown");
+            if (!halo_win) { for (const auto& kv : t) CHECK(kv.first != "pf-fused"); }
         }
         if (!m.expect_on) std::printf("  (not on) %s\n", m.name);
     }
@@ -310,48 +312,48 @@ int main() {
     // the exact tables are untouched: gfx1103 / gfx1150 stay out of arch_default_env, gfx1151 keeps no bit-changing switch
     CHECK(arch_default_env("gfx1103").empty());
     // the opt-out of the whole set
-    set_env("STRATA_IGPU_DEFAULTS", "0");
+    set_env("igpu-defaults", "0");
     CHECK(igpu_default_env("gfx1103", true).empty());
-    unset_env("STRATA_IGPU_DEFAULTS");
-    set_env("STRATA_IGPU_PROMPT_SET", "0");
+    unset_env("igpu-defaults");
+    set_env("igpu-prompt-set", "0");
     CHECK(igpu_default_env("gfx1103", true).empty());
-    set_env("STRATA_IGPU_PROMPT_SET", "1");
+    set_env("igpu-prompt-set", "1");
     // apply: a discrete card sets nothing, an iGPU sets the five, a switch the user set (even to 0) is kept
-    const char* five[] = {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA", "STRATA_HC_UPMIX"};
+    const char* five[] = {"hip-wmma", "pf-gemm", "pa-fast", "select-wmma", "hc-upmix"};
     for (const char* k : five) unset_env(k);
     CHECK(apply_arch_defaults("gfx1100", false).empty());
     // gfx12: a discrete RDNA4 card gets its own twelve switches (five prompt, seven decode); a second call has nothing to do
-    const char* g12[] = {"STRATA_GDN_HEAD", "STRATA_GDN_PP",  "STRATA_GDN_CONVL2",    "STRATA_GDN_NOY", "STRATA_CVEC_FUSE",
-                         "STRATA_ATTN_LANECELL", "STRATA_ATTN_MERGE_V2", "STRATA_TSUM", "STRATA_EXPDEC"};
+    const char* g12[] = {"gdn-head", "gdn-pp",  "gdn-convl2",    "gdn-noy", "cvec-fuse",
+                         "attn-lanecell", "attn-merge-v2", "tsum", "expdec"};
     for (const char* k : g12) unset_env(k);
-    unset_env("STRATA_SMALL_UNR"); unset_env("STRATA_GR_Q32_G"); unset_env("STRATA_GR_Q8_PFS");
+    unset_env("small-unr"); unset_env("gr-q32-g"); unset_env("gr-q8-pfs");
     const auto g12set = apply_arch_defaults("gfx1201", false);
     CHECK(g12set.size() == 12);
     for (const char* k : g12) {
-        CHECK(std::getenv(k) != nullptr);
-        CHECK(std::string(std::getenv(k)) == (std::strcmp(k, "STRATA_GDN_PP") == 0 ? "2" : "1"));
+        CHECK(env_of(k) != nullptr);
+        CHECK(std::string(env_of(k)) == (std::strcmp(k, "gdn-pp") == 0 ? "2" : "1"));
     }
     CHECK(std::string(std::getenv("STRATA_SMALL_UNR")) == "3" && std::string(std::getenv("STRATA_GR_Q32_G")) == "2" &&
           std::string(std::getenv("STRATA_GR_Q8_PFS")) == "1");
     CHECK(apply_arch_defaults("gfx1201", false).empty());
-    unset_env("STRATA_SELECT_WMMA"); unset_env("STRATA_SELECT_ALT_MIN_TOKENS"); unset_env("STRATA_HEAD_MIX_MULTI");   // gfx12_extra.hpp's defaults (own test: gfx12_extra_test)
+    unset_env("select-wmma"); unset_env("select-alt-min-tokens"); unset_env("head-mix-multi");   // gfx12_extra.hpp's defaults (own test: gfx12_extra_test)
     CHECK(apply_arch_defaults("gfx1103", false).empty());   // integrated == false: a mixed box (iGPU + dGPU) keeps the old defaults
-    for (const char* k : five) CHECK(std::getenv(k) == nullptr);
-    set_env("STRATA_HC_UPMIX", "0");
+    for (const char* k : five) CHECK(env_of(k) == nullptr);
+    set_env("hc-upmix", "0");
     const auto on = apply_arch_defaults("gfx1103", true);
     CHECK(on.size() == 4);
-    for (const char* k : {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA"})
-        CHECK(std::getenv(k) != nullptr && std::string(std::getenv(k)) == "1");
+    for (const char* k : {"hip-wmma", "pf-gemm", "pa-fast", "select-wmma"})
+        CHECK(env_of(k) != nullptr && std::string(env_of(k)) == "1");
     CHECK(std::getenv("STRATA_HC_UPMIX") != nullptr && std::string(std::getenv("STRATA_HC_UPMIX")) == "0");
     for (const char* k : five) unset_env(k);
-    unset_env("STRATA_IGPU_PROMPT_SET");
+    unset_env("igpu-prompt-set");
 #if defined(_WIN32)
     // 0.2.8: Strix Halo (gfx1151) on Windows gets the matrix-core prompt set with nothing asked.  Measured on the strix
     // box (Qwen3.8-Flash-Next IQ3_S, engine 0.1.52, 4K / 8K ids prompts): 4K 690 -> 1,090, 8K 785 -> 1,183 (x1.58 /
     // x1.51), KL 0.0088 mean against the HC_Q8 bar of 0.0228.  The set is HIP_WMMA + PF_GEMM + PA_FAST + HC_UPMIX +
     // PF_FUSED (0.2.9 adds SELECT_WMMA and PF_F16 to the Windows gfx1151 set), and the 780M / 890M keep exactly what was measured on them.
-    unset_env("STRATA_IGPU_DEFAULTS");
-    unset_env("STRATA_GFX1151_DEFAULTS");   // the 19-switch gfx1151 table is live in this block (the checks above turned it off)
+    unset_env("igpu-defaults");
+    unset_env("gfx1151-defaults");   // the 19-switch gfx1151 table is live in this block (the checks above turned it off)
     CHECK(igpu_prompt_set_enabled("gfx1151", true));
     CHECK(igpu_prompt_set_enabled("gfx1151:sramecc-:xnack-", true));
     CHECK(!igpu_prompt_set_enabled("gfx1151", false));      // Linux gfx1151: still opt-in
@@ -364,46 +366,46 @@ int main() {
             for (const auto& kv : t) if (kv.first == k) return kv.second == "1";
             return false;
         };
-        CHECK(has("STRATA_HIP_WMMA") && has("STRATA_PF_GEMM") && has("STRATA_PA_FAST") && has("STRATA_HC_UPMIX") &&
-              has("STRATA_PF_FUSED") && has("STRATA_SELECT_WMMA") && has("STRATA_PF_F16") && has("STRATA_PF_DM16"));
+        CHECK(has("hip-wmma") && has("pf-gemm") && has("pa-fast") && has("hc-upmix") &&
+              has("pf-fused") && has("select-wmma") && has("pf-f16") && has("pf-dm16"));
         CHECK(igpu_default_env("gfx1151", false).empty());   // a gfx1151 reported as a discrete card
         CHECK(igpu_default_env("gfx1150", true).empty());    // 890M: unchanged
         CHECK(igpu_default_env("gfx1103", true).empty());    // 780M on Windows: unchanged
     }
     {
-        const char* halo[] = {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_HC_UPMIX", "STRATA_PF_FUSED",
-                              "STRATA_SELECT_WMMA", "STRATA_PF_F16", "STRATA_PF_DM16"};
+        const char* halo[] = {"hip-wmma", "pf-gemm", "pa-fast", "hc-upmix", "pf-fused",
+                              "select-wmma", "pf-f16", "pf-dm16"};
         for (const char* k : halo) unset_env(k);
         const auto set = apply_arch_defaults("gfx1151", true);
         for (const char* k : halo) {
             bool in = false;
             for (const auto& n : set) in = in || n == k;
             CHECK(in);
-            CHECK(std::getenv(k) != nullptr && std::string(std::getenv(k)) == "1");
+            CHECK(env_of(k) != nullptr && std::string(env_of(k)) == "1");
         }
         // a switch the user set (even to 0) is kept, and the whole set turns off with either switch
         for (const char* k : halo) unset_env(k);
-        set_env("STRATA_HC_UPMIX", "0");
+        set_env("hc-upmix", "0");
         const auto set2 = apply_arch_defaults("gfx1151", true);
         CHECK(std::getenv("STRATA_HC_UPMIX") != nullptr && std::string(std::getenv("STRATA_HC_UPMIX")) == "0");
-        for (const auto& n : set2) CHECK(n != "STRATA_HC_UPMIX");
+        for (const auto& n : set2) CHECK(n != "hc-upmix");
         CHECK(std::getenv("STRATA_PF_FUSED") != nullptr);
-        unset_env("STRATA_HC_UPMIX");
+        unset_env("hc-upmix");
         for (const char* k : halo) unset_env(k);
-        set_env("STRATA_IGPU_PROMPT_SET", "0");
+        set_env("igpu-prompt-set", "0");
         CHECK(igpu_default_env("gfx1151", true).empty());
-        unset_env("STRATA_IGPU_PROMPT_SET");
-        set_env("STRATA_IGPU_DEFAULTS", "0");
+        unset_env("igpu-prompt-set");
+        set_env("igpu-defaults", "0");
         CHECK(igpu_default_env("gfx1151", true).empty());
-        unset_env("STRATA_IGPU_DEFAULTS");
-        set_env("STRATA_GFX1151_DEFAULTS", "0");   // back to the state this block found (the 026 checks below rely on it)
+        unset_env("igpu-defaults");
+        set_env("gfx1151-defaults", "0");   // back to the state this block found (the 026 checks below rely on it)
     }
 #endif
     // 021-minipc: UMA mode is NOT a default (slower, resets not fixed): off with nothing asked; the logic below runs with on=true
     CHECK(!kIgpuUmaArenaDefaultOn);
     CHECK(!igpu_uma_arena_default("gfx1103", true, false));
     // 021-minipc: UMA mode (the expert arena stays unregistered) is chosen for the Radeon 780M only: gfx1103 + integrated + not Windows
-    unset_env("STRATA_UMA_REGISTER");
+    unset_env("uma-register");
     CHECK(igpu_uma_arena_default("gfx1103", true, false, true));
     CHECK(igpu_uma_arena_default("gfx1103:sramecc-:xnack-", true, false, true));
     CHECK(!igpu_uma_arena_default("gfx1103", true, true, true));      // Windows: not measured
@@ -418,13 +420,13 @@ int main() {
     for (const char* g : {"gfx1150", "gfx1152", "gfx1103", "gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1030", "", "gfx90a"})
         CHECK(!igpu_uma_arena_default(g, true, true));
     CHECK(!igpu_uma_arena_default(nullptr, true, true));
-    set_env("STRATA_UMA_REGISTER", "1");
+    set_env("uma-register", "1");
     CHECK(!igpu_uma_arena_default("gfx1151", true, true));
-    unset_env("STRATA_UMA_REGISTER");
+    unset_env("uma-register");
     CHECK(!igpu_uma_arena_default(nullptr, true, false, true));
-    set_env("STRATA_UMA_REGISTER", "1");
+    set_env("uma-register", "1");
     CHECK(!igpu_uma_arena_default("gfx1103", true, false, true));     // the user registers the arena as before
-    unset_env("STRATA_UMA_REGISTER");
+    unset_env("uma-register");
     // both platforms: no Windows guard on the iGPU set (the owner wants it there too; untested on Windows is only said in the log)
     // ---- STRATA_DEFAULTS=026 (defaults_026.hpp): every 0.2.7 Qwen default gives v0.2.6's answer; an explicit variable is decided by the caller first
     {
@@ -476,11 +478,11 @@ int main() {
                 return false;
             };
             CHECK(t26.size() == 5 && t27.size() == 12);
-            CHECK(has(t26, "STRATA_GDN_HEAD") && has(t26, "STRATA_CVEC_FUSE"));
-            CHECK(!has(t26, "STRATA_ATTN_LANECELL") && !has(t26, "STRATA_ATTN_MERGE_V2") && !has(t26, "STRATA_TSUM") && !has(t26, "STRATA_EXPDEC"));
-            CHECK(has(t27, "STRATA_ATTN_LANECELL") && has(t27, "STRATA_ATTN_MERGE_V2") && has(t27, "STRATA_TSUM") && has(t27, "STRATA_EXPDEC"));
-            CHECK(has(t27, "STRATA_SMALL_UNR") && has(t27, "STRATA_GR_Q32_G") && has(t27, "STRATA_GR_Q8_PFS"));   // AMD-Q: bitwise load-ordering switches
-            CHECK(!has(t26, "STRATA_SMALL_UNR") && !has(t26, "STRATA_GR_Q32_G") && !has(t26, "STRATA_GR_Q8_PFS"));
+            CHECK(has(t26, "gdn-head") && has(t26, "cvec-fuse"));
+            CHECK(!has(t26, "attn-lanecell") && !has(t26, "attn-merge-v2") && !has(t26, "tsum") && !has(t26, "expdec"));
+            CHECK(has(t27, "attn-lanecell") && has(t27, "attn-merge-v2") && has(t27, "tsum") && has(t27, "expdec"));
+            CHECK(has(t27, "small-unr") && has(t27, "gr-q32-g") && has(t27, "gr-q8-pfs"));   // AMD-Q: bitwise load-ordering switches
+            CHECK(!has(t26, "small-unr") && !has(t26, "gr-q32-g") && !has(t26, "gr-q8-pfs"));
             CHECK(strata::core::arch_default_env("gfx1200", true).size() == 5);
             CHECK(strata::core::arch_default_env("gfx1151", true) == strata::core::arch_default_env("gfx1151", false));
             CHECK(strata::core::arch_default_env("gfx1100", true).empty() && strata::core::arch_default_env("gfx1100", false).empty());

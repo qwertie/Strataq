@@ -294,7 +294,7 @@ bool Model::Impl::alloc_chunks(std::string& err) {
             unified = cudaGetDeviceProperties(&ip, d.id) == cudaSuccess && ip.integrated != 0;
         }
         static const size_t a_mb_env = [] {
-            const int mb = strata::settings().int_or("STRATA_DS4_A_MB", INT_MIN);
+            const int mb = strata::settings().int_or("ds4-a-mb", INT_MIN);
             return mb != INT_MIN ? (size_t) std::max(1, mb) : size_t{0};
         }();
         const size_t a_mb = strata::ds4::attn_slab_base_mb(unified, a_mb_env, defaults_026());
@@ -383,7 +383,7 @@ bool Model::Impl::gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, 
                        float beta, std::string& err) {
     if (rows <= 0) return true;
 #if defined(STRATA_USE_HIP)   // (wmma_gemm.cu is part of the AMD builds only: a CUDA build has no such kernel and keeps cuBLAS)
-    static const bool pf = strata::ds4::dense_pfgemm_default(strata::settings().tri("STRATA_DENSE_PFGEMM"),
+    static const bool pf = strata::ds4::dense_pfgemm_default(strata::settings().tri("dense-pfgemm"),
                                                           defaults_026());
 #endif
     const int cols = std::max(128, (int) std::min<size_t>((size_t) m.n, c.w16_elems / (size_t) m.k) / 128 * 128);
@@ -1935,7 +1935,7 @@ void Model::Impl::lm_end() {
 int Model::Impl::yoco_mode() {
     static const int m = [] {
         const int asked = strata::settings().int_or("DS4_YOCO", INT_MIN);
-        return asked != INT_MIN ? asked : strata::settings().int_or("STRATA_DS4_PROMPT_SKIP", 1);
+        return asked != INT_MIN ? asked : strata::settings().int_or("ds4-prompt-skip", 1);
     }();
     return m;
 }

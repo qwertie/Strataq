@@ -239,10 +239,10 @@ inline bool parse_list(const char* s, std::vector<int64_t>& out) {
 inline const Config& config() {
     static const Config c = [] {
         Config r;
-        r.on = strata::settings().is_on("STRATA_EXPERT_NIBBLE", false);
-        r.recheck = strata::settings().is_on("STRATA_EXPERT_NIBBLE_RECHECK", false);
+        r.on = strata::settings().is_on("expert-nibble", false);
+        r.recheck = strata::settings().is_on("expert-nibble-recheck", false);
         std::vector<int64_t> v;
-        if (const char* f = strata::settings().text("STRATA_EXPERT_NIBBLE_FMTS")) {
+        if (const char* f = strata::settings().text("expert-nibble-fmts")) {
             if (!detail::parse_list(f, v)) {
                 if (r.error.empty()) r.error = std::string("STRATA_EXPERT_NIBBLE_FMTS=") + f + ": expected ggml types, e.g. 22,18,21";
             } else {
@@ -255,7 +255,7 @@ inline const Config& config() {
                 }
             }
         }
-        if (const char* k = strata::settings().text("STRATA_EXPERT_NIBBLE_SKIP")) {
+        if (const char* k = strata::settings().text("expert-nibble-skip")) {
             if (!detail::parse_list(k, r.skip) && r.error.empty())
                 r.error = std::string("STRATA_EXPERT_NIBBLE_SKIP=") + k + ": expected layer numbers, e.g. 40,44";
         }
@@ -271,14 +271,14 @@ inline const Config& config() {
 /// path's own (MMQ on every converted layer) is Prefill::nibble_prompt_check.
 inline std::string env_conflicts() {
     const strata::Settings& s = strata::settings();
-    if (s.int_or("STRATA_MMQ_DIRECT", 0) != 0)
+    if (s.int_or("mmq-direct", 0) != 0)
         return "STRATA_MMQ_DIRECT (the prompt MMQ would read a converted slot in place as GGUF blocks)";
-    if (s.tri("STRATA_PREFILL_MMQ") == 0) return "STRATA_PREFILL_MMQ=0 (the FP16 prompt path reads GGUF blocks)";
-    if (s.tri("STRATA_PF_FUSED") == 1) return "STRATA_PF_FUSED=1 (the fused prompt kernels read GGUF blocks)";
-    if (s.int_or("STRATA_FS_SLOTS", 0) > 0) return "STRATA_FS_SLOTS (Foresight swaps GGUF blobs into slots)";
-    if (s.tri("STRATA_EXPERT_V2") == 1) return "STRATA_EXPERT_V2=1 (the S26 kernels, not the CUDA layout, on IQ3_S)";
-    if (s.tri("STRATA_KV_GROW") == 1) return "STRATA_KV_GROW (the elastic K/V moves slots at their GGUF size)";
-    if (const int mode = s.int_or("STRATA_EXP_MODE", -1); mode > 0 && mode != 8)
+    if (s.tri("prefill-mmq") == 0) return "STRATA_PREFILL_MMQ=0 (the FP16 prompt path reads GGUF blocks)";
+    if (s.tri("pf-fused") == 1) return "STRATA_PF_FUSED=1 (the fused prompt kernels read GGUF blocks)";
+    if (s.int_or("fs-slots", 0) > 0) return "STRATA_FS_SLOTS (Foresight swaps GGUF blobs into slots)";
+    if (s.tri("expert-v2") == 1) return "STRATA_EXPERT_V2=1 (the S26 kernels, not the CUDA layout, on IQ3_S)";
+    if (s.tri("kv-grow") == 1) return "STRATA_KV_GROW (the elastic K/V moves slots at their GGUF size)";
+    if (const int mode = s.int_or("exp-mode", -1); mode > 0 && mode != 8)
         return "STRATA_EXP_MODE other than 0 or 8 (another layout's gate/up kernels)";
     return {};
 }

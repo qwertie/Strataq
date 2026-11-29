@@ -30,7 +30,7 @@ namespace strata {
 
 /// STRATA_SM120_PERF (read once): unset or anything but "0" = on
 inline bool sm120_series() {
-    static const bool on = strata::settings().is_on("STRATA_SM120_PERF", true);
+    static const bool on = strata::settings().is_on("sm120-perf", true);
     return on;
 }
 

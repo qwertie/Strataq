@@ -108,7 +108,7 @@ const Lib& lib() {
 }  // namespace
 
 bool wanted() {
-    static const bool on = strata::settings().is_on("STRATA_MMQ_KQ", false);
+    static const bool on = strata::settings().is_on("mmq-kq", false);
     return on;
 }
 

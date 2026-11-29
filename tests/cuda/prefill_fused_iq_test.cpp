@@ -655,11 +655,11 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i)
             if (std::strcmp(argv[i], "--unset-pf-fused") == 0) unset_pf = true;
         if (unset_pf)
-            strata::settings().unset("STRATA_PF_FUSED");
+            strata::settings().unset("pf-fused");
         else
-            strata::settings().set("STRATA_PF_FUSED", "1");
-        strata::settings().set("STRATA_PF_FUSED_KQ", "1");   // (the HIP build's Q4_K / Q5_K / Q5_1 / Q8_0 pairs)
-        strata::settings().set("STRATA_PF_FUSED_Q50", "1");  // (gfx12's Q5_0 down pairs)
+            strata::settings().set("pf-fused", "1");
+        strata::settings().set("pf-fused-kq", "1");   // (the HIP build's Q4_K / Q5_K / Q5_1 / Q8_0 pairs)
+        strata::settings().set("pf-fused-q50", "1");  // (gfx12's Q5_0 down pairs)
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
         // gfx12: only the native kernels exist (fused::available() is the Q2_0 pack's), so they decide there

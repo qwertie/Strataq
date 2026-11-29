@@ -20,7 +20,7 @@ static void put(const char* k, const char* v) { strata::settings().set(k, v); }
 
 int main() {
     namespace ac = strata::amd_community;
-    const char* kSwitch = "STRATA_AMD_COMMUNITY_TUNING";
+    const char* kSwitch = "amd-community-tuning";
 
     // the switch: on by default, off for 0 / off / false / no, on for anything else
     unset(kSwitch);

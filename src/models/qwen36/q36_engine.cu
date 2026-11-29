@@ -18,7 +18,7 @@
 // Modes: --serve (strata_server/server.py's engine protocol: READY / GEN / T / DONE / STOP / PP), --tokens IDS [--n N]
 // [--force IDS] [--dump-full-logits F] (tools/qwen35/kl.py's reference interface), --bench-pp N / --bench-tg N.
 #include "strata/base/settings.hpp"
-#include "strata/common/settings_names.hpp"
+#include "strata/common/settings_list.hpp"
 #include "strata/base/gpu/memory_info.hpp"
 #include "strata/base/gpu/shape_graph_cache.hpp"
 #include "strata/common/artifact/gguf_reader.hpp"
@@ -1402,7 +1402,7 @@ struct Engine {
         k16 = dalloc_t<__half>((size_t) g.n_head_kv * ctx * g.head_dim);
         v16 = dalloc_t<__half>((size_t) g.n_head_kv * ctx * g.head_dim);
         q16 = dalloc_t<__half>(T * g.n_head * g.head_dim);
-        use_mmq = MMQ::built() && !strata::settings().is_on("STRATA_Q36_NO_MMQ", false);
+        use_mmq = MMQ::built() && !strata::settings().is_on("q36-no-mmq", false);
         auto mmq_ok = [&](const Layer& L) {
             return MMQ::supported(L.L.gu_type) && MMQ::supported(L.L.d_type) && MMQ::fits(L.L.gu_type, 2 * g.n_ff) &&
                    MMQ::fits(L.L.d_type, g.n_embd);
@@ -1559,7 +1559,7 @@ struct Engine {
             return;
         }
         // The hipBLAS / cuBLAS SGEMM (A/B).
-        static const bool blas_f32 = strata::settings().is_on("STRATA_Q36_BLAS_F32", false);
+        static const bool blas_f32 = strata::settings().is_on("q36-blas-f32", false);
         if (!blas_f32 && n_in % 4 == 0) {
             // K split so that about 128 blocks run (the partials summed in a fixed order: deterministic); TM = 4 rows per
             // thread for the 256-wide router, 1 for the narrow ones (alpha / beta 32, the gate 1)
@@ -1597,8 +1597,8 @@ struct Engine {
     /// x [T][n] -> its q8_1 image (T contiguous columns: one vector of T * n), for every matrix that reads x.
     void quant(const float* xin, int n, int T, void* q) { K::native_quantize_q8_1(xin, q, n * T, 1, st); }
     // ---- decode kernels of this engine (q36_kernels.cuh), each the old kernel's bits (STRATA_Q36_VERIFY=1 compares)
-    bool fast_k = !strata::settings().is_on("STRATA_Q36_OLD_KERNELS", false);
-    bool verify_k = strata::settings().is_on("STRATA_Q36_VERIFY", false);
+    bool fast_k = !strata::settings().is_on("q36-old-kernels", false);
+    bool verify_k = strata::settings().is_on("q36-verify", false);
     float* vbuf = nullptr;                       // verify scratch
     long long v_calls = 0, v_bad = 0;
     std::map<std::string, long long> v_by;   // mismatches per check
@@ -1659,7 +1659,7 @@ struct Engine {
         K::native_quantize_q8_1(hsrc, vq, N * T, 1, st);
         const long long before = v_bad;
         verify_cmp(what, (const float*) xq, (const float*) vq, qb * (size_t) T / 4, tag);
-        if (v_bad != before && strata::settings().is_on("STRATA_Q36_VDEBUG", false) && v_by[what] <= 2) {
+        if (v_bad != before && strata::settings().is_on("q36-vdebug", false) && v_by[what] <= 2) {
             std::vector<uint8_t> a(qb * (size_t) T), b(qb * (size_t) T);
             std::vector<float> hv((size_t) N * T);
             CK(cudaMemcpy(a.data(), xq, a.size(), cudaMemcpyDeviceToHost));
@@ -2027,7 +2027,7 @@ struct Engine {
         const bool one = T == 1;
         // a decode batch of up to 8 rows takes the router and the shared expert's gate in one product too (rows of 257) when the fused
         // router follows; the prompt chunks and the checks keep the separate products
-        const bool ext = one || (fast_k && !strata::settings().is_on("STRATA_Q36_NO_EXT", false) && !verify_k &&
+        const bool ext = one || (fast_k && !strata::settings().is_on("q36-no-ext", false) && !verify_k &&
                                  T <= kGemmT && g.n_expert == 256 && Kp == 8);
         if (ext) f32mm(L.router_ext, h, logits_r, N, (int) g.n_expert + 1, T);
         else f32mm(L.router, h, logits_r, N, (int) g.n_expert, T);
@@ -2202,7 +2202,7 @@ struct Engine {
         // the experts with a VRAM slot come from it (device to device, at VRAM speed), only the others over PCIe; runs
         // of consecutive experts from the same source in one copy each.  STRATA_Q36_STREAM_ALL=1: the whole layer from
         // host memory (the first version: PCIe-bound)
-        static const bool all = strata::settings().is_on("STRATA_Q36_STREAM_ALL", false);
+        static const bool all = strata::settings().is_on("q36-stream-all", false);
         const int ne = (int) m->g.n_expert;
         const Hy& H = hy[(size_t) stream_seq[(size_t) i]];
         // fewer than half the experts resident (a 12 GB card): the one whole-layer copy is faster than many small ones
@@ -2322,7 +2322,7 @@ struct Engine {
     /// over all layers, between forwards (the copies are on the engine's stream).
     void rebalance(int max_swaps) {
         // Fixed placement keeps slot comparisons reproducible in tests.
-        static const bool off = strata::settings().is_on("STRATA_Q36_FIXED_SLOTS", false);
+        static const bool off = strata::settings().is_on("q36-fixed-slots", false);
         if (!m->hybrid || off || warming) return;
         const int64_t ne = m->g.n_expert;
         int left = max_swaps;
@@ -2812,10 +2812,10 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     size_t main_need = 0;   // the main layers' experts (the MTP block's can go to the CPU, see below)
     for (Layer& L : m.layers) main_need += L.stride * (size_t) ne + kMmqTail;
     const size_t slack = ((size_t) 512 << 20) + (E.kAttScoreFloats - ((size_t) 16 << 20)) * 6;   // reserve + scores
-    const bool mtp_cpu_ok = m.has_mtp && !strata::settings().is_on("STRATA_Q36_NO_MTP_CPU", false);
+    const bool mtp_cpu_ok = m.has_mtp && !strata::settings().is_on("q36-no-mtp-cpu", false);
     if (slots <= 0 && vram_gib < 0 && total > budget && packed_bytes > 0 &&
         (total <= budget + packed_bytes || (mtp_cpu_ok && main_need <= budget + packed_bytes + slack)) &&
-        !strata::settings().is_on("STRATA_Q36_KEEP_PACKED", false)) {
+        !strata::settings().is_on("q36-keep-packed", false)) {
         CK(cudaDeviceSynchronize());
         for (const auto& pk : m.packed) {
             K::native_q8_0_packed_unregister(std::get<0>(pk));
@@ -3122,7 +3122,7 @@ struct Serve {
     int read_windows = 1;
 
     explicit Serve(Engine& e) : E(e), slots((size_t) e.n_sess) {
-        read_windows = std::clamp(strata::settings().int_or("STRATA_Q36_READ_WINDOWS", read_windows), 0, 64);
+        read_windows = std::clamp(strata::settings().int_or("q36-read-windows", read_windows), 0, 64);
     }
 
     /// BSTOP / BYIELD lines among the queued ones: applied now (a window is a moment away at most).
@@ -3470,7 +3470,7 @@ struct Serve {
         std::mt19937_64 rng(smp.seed);
         // #4590: the penalties count the reply's tokens (and the fed-back last prompt token), not the prompt; STRATA_PENALTY_PROMPT=1
         // restores the old window.  `ids` is the request's full prompt whether or not the session was resumed.
-        static const bool pen_prompt = strata::settings().is_on("STRATA_PENALTY_PROMPT", false);
+        static const bool pen_prompt = strata::settings().is_on("penalty-prompt", false);
         std::vector<int32_t> hist = strata::qwen35::penalty_history_start(ids, pen_prompt);
         const auto d0 = Clock::now();
         long long produced = 0, offered = 0, accepted = 0;
@@ -3643,7 +3643,9 @@ int strata::qwen35::run(int argc, char** argv) {
     double expert_vram = -1.0;
     bool warm = true;
     int expert_slots = 0, batch = 0, draft_vocab = -1;
-    bool serve_mode = false, graph = true, vision = false, batch_mtp = false;
+    bool serve_mode = false, graph = true, vision = false;
+    if (!strata::take_setting_args(argc, argv, "strata-q36"))
+        return 2;
     for (int i = 1; i < argc; ++i) {
         const std::string a = strata::serve::get_primary_option(argv[i]);
         auto next = [&]() -> std::string {
@@ -3681,7 +3683,6 @@ int strata::qwen35::run(int argc, char** argv) {
         else if (a == "--draft-vocab") draft_vocab = std::atoi(next().c_str());   // the MTP drafts pick among the first N token ids
         else if (a == "--vision") vision = true;                                  // pictures (GENI): the encoder is strata-vision's
         else if (a == "--batch") batch = std::atoi(next().c_str());                     // sessions decoding together
-        else if (a == "--batch-mtp") batch_mtp = true;                                  // ... each verifying an MTP proposal
         else if (a == "--expert-vram") expert_vram = std::atof(next().c_str());   // GiB for the routed experts
         else if (a == "--cpu-threads") cpu_threads = std::atoi(next().c_str());
         else if (a == "--expert-slots") expert_slots = std::atoi(next().c_str());
@@ -3706,9 +3707,9 @@ int strata::qwen35::run(int argc, char** argv) {
     strata::report_unknown_settings("strata-q36");
     // Every kernel loaded with the context, not in the first prompt.
     strata::settings().set_default("CUDA_MODULE_LOADING", "EAGER");
-    strata::settings().set_default("STRATA_Q8_PACKED", "1");
+    strata::settings().set_default("q8-packed", "1");
     // The K-quant MMQ prompt kernels (every expert of this family is a K-quant).
-    strata::settings().set_default("STRATA_MMQ_KQ", "1");
+    strata::settings().set_default("mmq-kq", "1");
     if (mtp_d < 0 || mtp_d > 7) { std::fprintf(stderr, "strata-q36: --mtp takes 0 .. 7 drafts\n"); return 2; }
     if (chunk < 0 || chunk > 4096 || ctx < 256) { std::fprintf(stderr, "strata-q36: bad --prefill / --max-context\n"); return 2; }
     Model m;
@@ -3760,9 +3761,9 @@ int strata::qwen35::run(int argc, char** argv) {
             const double fr_gib = (double) fr / GiB;
             chunk = fr_gib >= 7.5 ? 2048 : fr_gib >= 5.5 ? 1024 : 512;
         }
-        if (const int forced = strata::settings().int_or("STRATA_Q36_CHUNK", -1); forced >= 0)
+        if (const int forced = strata::settings().int_or("q36-chunk", -1); forced >= 0)
             chunk = std::clamp(forced, 256, 4096);
-        if (strata::settings().is_on("STRATA_Q36_PLACE_DEBUG", false))
+        if (strata::settings().is_on("q36-place-debug", false))
             std::fprintf(stderr, "strata-q36: chunk rule: free %.2f GiB (raw %.2f, with %.2f packed), main experts %.2f GiB, chunk %d\n",
                          fr / 1073741824.0, fr_raw / 1073741824.0, packed / 1073741824.0, experts / 1073741824.0, chunk);
     }
@@ -3787,9 +3788,10 @@ int strata::qwen35::run(int argc, char** argv) {
     } report{E};
     E.reset();
     E.mtp_d = m.has_mtp ? mtp_d : 0;
-    if (draft_vocab < 0) draft_vocab = strata::settings().int_or("STRATA_Q36_DRAFT_VOCAB", draft_vocab);
+    if (draft_vocab < 0) draft_vocab = strata::settings().int_or("q36-draft-vocab", draft_vocab);
     E.draft_n = std::max(0, draft_vocab);
-    E.bmtp = (batch_mtp || strata::settings().is_on("STRATA_BATCH_MTP", false)) && E.n_sess > 1 && E.mtp_d > 0;
+    const bool batch_mtp = strata::settings().is_on("batch-mtp", false);
+    E.bmtp = batch_mtp && E.n_sess > 1 && E.mtp_d > 0;
     if (batch_mtp && !E.bmtp) std::fprintf(stderr, "strata-q36: --batch-mtp needs --batch N (2 or more) and --mtp N: ignored\n");
     if (warm) E.warmup();
     if (serve_mode) return Serve(E).run();

@@ -65,14 +65,14 @@ constexpr float EPS = 1e-6f;
 
 // #783 PR-i: STRATA_MTP_CATCHUP_ALL=1 catches the drafter's K/V up for the whole verified window, rejected rows included
 bool mtp_catchup_all() {
-    static const bool on = strata::settings().is_on("STRATA_MTP_CATCHUP_ALL", false);
+    static const bool on = strata::settings().is_on("mtp-catchup-all", false);
     return on;
 }
 // STRATA_MTP_Q8_SM60=1 (opt-in, with STRATA_Q8_SM60=1): the drafter's own Q8_0 matrices (the draft head's subset,
 // the projections) run on the Pascal GEMV too (the drafts differ in rounding only: the Pascal kernel sums in another
 // order; the replies do not depend on the drafts)
 bool mtp_q8_sm60() {
-    static const bool on = strata::settings().is_on("STRATA_MTP_Q8_SM60", false);
+    static const bool on = strata::settings().is_on("mtp-q8-sm60", false);
     return on;
 }
 constexpr int GGML_Q8_0 = 8;
@@ -515,7 +515,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     // on stage 0 waits for it, so its stream gets the highest priority there (STRATA_MTP_PRIORITY=0: the default)
     bool prio = false;
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)   // (HIP: the default priority)
-    static const bool hi_prio = strata::settings().is_on("STRATA_MTP_PRIORITY", true);
+    static const bool hi_prio = strata::settings().is_on("mtp-priority", true);
     int prio_lo = 0, prio_hi = 0;
     if (force_on_ && hi_prio && cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi) == cudaSuccess)
         prio = cudaStreamCreateWithPriority(&cs_, cudaStreamNonBlocking, prio_hi) == cudaSuccess;
@@ -529,7 +529,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     // 5.8 -> 3.5 ms a window (notes-latency.md).
     {
         static const bool hip_prio = [] {
-            if (const int on = strata::settings().tri("STRATA_MTP_HIP_PRIO"); on >= 0) return on != 0;
+            if (const int on = strata::settings().tri("mtp-hip-prio"); on >= 0) return on != 0;
             int dev = 0;
             cudaDeviceProp prop{};
             return cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
@@ -561,7 +561,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         cudaDeviceProp prop{};
         bool on = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
                   std::strncmp(prop.gcnArchName, "gfx103", 6) == 0;
-        on = strata::settings().is_on("STRATA_MTP_SIDE_STREAM", on);
+        on = strata::settings().is_on("mtp-side-stream", on);
         if (on && cudaStreamCreateWithFlags(&side_, cudaStreamNonBlocking) != cudaSuccess) {
             err = "mtp: streams";
             return false;
@@ -587,13 +587,13 @@ namespace {
 // STRATA_MTP_FULL_HEAD=1 (a diagnostic): draft over the whole vocabulary (the main head itself) instead of
 // rt/draft_vocab.bin's subset - the reference head, to measure what the subset costs in acceptance
 bool full_head_env() {
-    static const bool on = strata::settings().is_on("STRATA_MTP_FULL_HEAD", false);
+    static const bool on = strata::settings().is_on("mtp-full-head", false);
     return on;
 }
 }  // namespace
 
 bool MtpDrafter::top2_env() {
-    static const bool on = strata::settings().is_on("STRATA_MTP_TOP2", false);
+    static const bool on = strata::settings().is_on("mtp-top2", false);
     return on;
 }
 
@@ -927,7 +927,7 @@ struct MtpProf {
     double sum[2][kMpSlots] = {};
     int64_t n[2] = {0, 0};
     MtpProf() {
-        on = strata::settings().is_on("STRATA_MTP_PROFILE", false);
+        on = strata::settings().is_on("mtp-profile", false);
     }
     void init() {
         if (!on || d != nullptr) return;
@@ -979,7 +979,7 @@ MtpProf g_mp;
 
 // STRATA_VERIFY_NODES=1 also lists the draft graphs' nodes (kernel names on HIP; counts on CUDA)
 void mtp_list_nodes(cudaGraph_t graph, const char* what) {
-    if (strata::settings().int_or("STRATA_VERIFY_NODES", 0) <= 0 || graph == nullptr) return;
+    if (strata::settings().int_or("verify-nodes", 0) <= 0 || graph == nullptr) return;
 #if defined(STRATA_USE_HIP)
     using NodeT = hipGraphNode_t;
     using NodeTypeT = hipGraphNodeType;
@@ -1027,7 +1027,7 @@ bool mtp_qfuse_hc_on() {
     // only STRATA_QFUSE_HC (not STRATA_QFUSE, which the gfx1151 table sets): the draft layer's q8_1 images from the
     // hyper-connection read were run on gfx1201 only (#3264), so every other target keeps the separate quantize unless
     // asked
-    static const int env = strata::settings().tri("STRATA_QFUSE_HC");
+    static const int env = strata::settings().tri("qfuse-hc");
     if (env >= 0) return env != 0;
 #if defined(STRATA_USE_HIP)
     static int per_dev[64];
@@ -1047,10 +1047,10 @@ bool mtp_qfuse_hc_on() {
 bool mtp_head_mix_multi_on() {
 #if defined(STRATA_USE_HIP)
     // HIP: opt-in (=1); the gfx12 table sets it
-    static const bool on = strata::settings().tri("STRATA_HEAD_MIX_MULTI") == 1;
+    static const bool on = strata::settings().tri("head-mix-multi") == 1;
     return on;
 #else
-    static const bool on = strata::settings().tri("STRATA_HEAD_MIX_MULTI") != 0;
+    static const bool on = strata::settings().tri("head-mix-multi") != 0;
     return on;
 #endif
 }
@@ -1131,7 +1131,7 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
         native_mmvq(wt_v_proj, wp_v_proj, xq_, vcur_, (int) N, (int) (NKV * HD), T, cs);
         // #783 PR-d (stuchapin909): the T tokens' K norm, K/V rotation and K/V append each run once over all T rows
         // (every row is independent; the rope keeps its per-token positions). STRATA_NO_BATCH_KV_STEP=1 appends per token.
-        static const bool no_batch_kv = strata::settings().is_on("STRATA_NO_BATCH_KV_STEP", false);
+        static const bool no_batch_kv = strata::settings().is_on("no-batch-kv-step", false);
         // #783 PR-f (stuchapin909): the per-head RMSNorm and the rope fused (bit-identical to the pair, rope_parity
         // check 6; STRATA_NO_NORM_ROPE=1 keeps the two; off on HIP until its parity check passes). K rows of one token
         // are consecutive in `pos`, tokens are NH apart, so a one-token window is the fusable case.
@@ -1224,7 +1224,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
             window_ids_floor(const_cast<int32_t*>(step), T, window_ > 0 ? (int) window_ : 0x7fffffff, ident_, cap_, m_floor_, cs);
         else if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
         // STRATA_QSA_SPLIT_ATTN=1: the draft layer's attention over its window, split the same way
-        static const bool split_attn = strata::settings().is_on("STRATA_QSA_SPLIT_ATTN", false);
+        static const bool split_attn = strata::settings().is_on("qsa-split-attn", false);
         if (!(split_attn && qsa_decode_attn_split(qcur_, pools, ident_, step, cap_, s, attn_scratch_, (uint64_t) attn_scratch_floats_, attn_, T, cs)))
         qsa_decode_attn_batch(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs);
         if (st_.kv_rot) fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
@@ -1262,7 +1262,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (q8_mlp && T == 1) nsw.x_q8_1 = xq_;
         const SForm none{};
         const bool need_bf16_x = !shared_expert_native_bf16_enabled();
-        static const bool fuse_head_gr = strata::settings().is_on("STRATA_FUSE_HEAD_GR", false);
+        static const bool fuse_head_gr = strata::settings().is_on("fuse-head-gr", false);
         const bool head_mix_multi_on = mtp_head_mix_multi_on();
         // the shared expert only reads mixed_ / xq_ and writes shared_: a branch beside the router and the routed
         // experts, joined before the combine (CUDA; HIP keeps one stream: STRATA_MTP_SHARED_BRANCH=0 does too)
@@ -1270,7 +1270,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
 #if defined(STRATA_USE_HIP)
             return false;
 #else
-            return strata::settings().is_on("STRATA_MTP_SHARED_BRANCH", true);
+            return strata::settings().is_on("mtp-shared-branch", true);
 #endif
         }();
         cudaStream_t sh_cs = cs;
@@ -1330,7 +1330,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         }
         g_mp.stamp(11, cs);
         // #783 PR-g: STRATA_NO_MULTI_GR=1 keeps the per-token GR calls
-        static const bool no_multi_gr = strata::settings().is_on("STRATA_NO_MULTI_GR", false);
+        static const bool no_multi_gr = strata::settings().is_on("no-multi-gr", false);
         for (int t = 0; t < T; ++t) {
             if (!(T > 1 && native_moe_combine_enabled())) {
                 if (native_moe_combine_enabled())
@@ -1574,7 +1574,7 @@ bool MtpDrafter::prepare_prefill(std::string& err) {
 // STRATA_MTP_PREFILL_SYNC: the prompt pass's per-group loop (see MtpDrafter::prefill); HIP's default
 static bool prefill_per_group_sync() {
     static const bool v = [] {
-        if (const int on = strata::settings().tri("STRATA_MTP_PREFILL_SYNC"); on >= 0) return on != 0;
+        if (const int on = strata::settings().tri("mtp-prefill-sync"); on >= 0) return on != 0;
 #if defined(STRATA_USE_HIP)
         return true;
 #else
@@ -1712,7 +1712,7 @@ struct DraftTiming {
     double pre_ms = 0, launch_ms = 0, ple_ms = 0, wait0_ms = 0, waitj_ms = 0;   // host: staging, graph launch calls, PLE prefetch, spins
     int64_t rounds = 0, steps = 0;
     DraftTiming() {
-        on = strata::settings().is_on("STRATA_DRAFT_TIMING", false);
+        on = strata::settings().is_on("draft-timing", false);
     }
     void init() {
         if (!on || eb[0] != nullptr) return;

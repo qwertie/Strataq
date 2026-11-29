@@ -555,7 +555,7 @@ bool WeightTable::load_hc_q8(const std::string& pack_dir, uint64_t& bytes, std::
     std::vector<float> sc;
     uint64_t at = 0;
     for (WeightRef* w : todo) {
-        if (!read_bf16(pack_dir, *w, h, err, "STRATA_HC_REQ8"))
+        if (!read_bf16(pack_dir, *w, h, err, "hc-req8"))
             return false;
         src.resize(h.size());
         for (size_t i = 0; i < h.size(); ++i) {

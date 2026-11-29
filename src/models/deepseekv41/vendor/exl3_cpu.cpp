@@ -1028,7 +1028,7 @@ int tier_mask() {
 }
 int detect_tier() {
     const int t = tier_mask();
-    if ((t & 4) && !strata::settings().is_on("STRATA_FORCE_AVX2", false)) return 2;
+    if ((t & 4) && !strata::settings().is_on("force-avx2", false)) return 2;
     return (t & 2) ? 1 : 0;
 }
 

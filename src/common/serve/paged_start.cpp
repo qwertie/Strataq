@@ -13,7 +13,7 @@
 #include "strata/common/experts/split_rules.hpp"
 #include "strata/common/serve/chunk_pieces.hpp"
 #include "strata/common/serve/request.hpp"
-#include "strata/common/settings_names.hpp"
+#include "strata/common/settings_list.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -139,6 +139,8 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
             *o->value = std::atoll(argv[++i]);
     }
     argc = out;
+    if (!strata::take_setting_args(argc, argv, program))
+        return 2;
     if (step_profile == "0" || step_profile == "1")
         step_profile = step_profile == "1" ? "on" : "off";
     if (s.vram_reserve_mib < 0 || s.vram_reserve_mib > INT32_MAX) {
@@ -229,7 +231,7 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
     }
     // Each model reads its switch at its first prompt (STRATA_LM_HIP: Qwen3.8's opt-in on AMD); one the user set wins.
     if (s.prompt_order != "auto")
-        for (const char* name : {"STRATA_PREFILL_LAYER_MAJOR", "DS4_LAYER_MAJOR", "STRATA_LM_HIP"})
+        for (const char* name : {"prefill-layer-major", "DS4_LAYER_MAJOR", "lm-hip"})
             strata::settings().set_default(name, s.prompt_order == "layer" ? "1" : "0");
 }
 

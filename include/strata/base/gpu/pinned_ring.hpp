@@ -176,7 +176,7 @@ private:
         bool pending = false;
     };
     static bool pageable_forced() {
-        static const bool v = strata::settings().is_on("STRATA_TEST_PAGEABLE", false);
+        static const bool v = strata::settings().is_on("test-pageable", false);
         return v;
     }
     Slot slots_[kSlots];

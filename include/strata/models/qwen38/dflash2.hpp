@@ -56,7 +56,7 @@ public:
     bool bind(const WeightTable& wt, const NativeHead* head, const std::string& vocab_file, std::string& err, int head_device = -1);
     /// STRATA_DF2_HEAD=native (CUDA / HIP): bind() ignores the vocabulary file and runs the draft head on the target's whole head (no pruned copy).
     static bool head_native() {
-        const char* e = strata::settings().text("STRATA_DF2_HEAD");
+        const char* e = strata::settings().text("df2-head");
         return e != nullptr && e[0] == 'n';
     }
     /// DF-05: before bind, the MTP drafter's gathered draft-head rows and vocabulary (device pointers it keeps owning) when they are the same bytes this

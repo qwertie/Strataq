@@ -56,7 +56,7 @@ constexpr int GU_ACT_LD = kMoeEmbd / 64 * AB, H_LD = kMoeFF / 64 * AB;   // byte
 
 /// STRATA_PF_F16=1 (on top of STRATA_PF_FUSED=1): the covered formats take the F16 kernels on gfx11.
 inline bool requested() {
-    static const bool on = strata::settings().is_on("STRATA_PF_F16", false);
+    static const bool on = strata::settings().is_on("pf-f16", false);
     return on;
 }
 
@@ -66,7 +66,7 @@ inline bool requested() {
 /// STRATA_PF_F16_BN=64|128 forces one.
 inline int pick_bn(int64_t n, int n_expert) {
     static const int forced = [] {
-        const int t = strata::settings().int_or("STRATA_PF_F16_BN", 0);
+        const int t = strata::settings().int_or("pf-f16-bn", 0);
         return t == kTileRows || t == 2 * kTileRows ? t : 0;
     }();
     if (forced) return forced;

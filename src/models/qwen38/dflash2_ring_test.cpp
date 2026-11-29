@@ -97,7 +97,7 @@ int count_bad(Dflash2Drafter& d, const std::vector<float>& ref, int64_t lo, int6
 int main(int argc, char** argv) {
     if (argc < 2) { std::printf("usage: dflash2_ring_test PACK [device]\n"); return 2; }
     const int device = argc > 2 ? std::atoi(argv[2]) : 0;
-    const bool log_off_run = !strata::settings().is_on("STRATA_DF2_RING_LOG", true);
+    const bool log_off_run = !strata::settings().is_on("df2-ring-log", true);
     cudaSetDevice(device);
     std::string err;
     const int64_t P = 4227, N = 4232;   // the resumed prefix and the prompt (the agent prompt's numbers)
@@ -188,10 +188,10 @@ int main(int argc, char** argv) {
     }
     {   // ---- 5 evicted
         std::printf("5 evicted (stash budget 0)\n");
-        strata::settings().set("STRATA_DF2_LOG_MIB", "0");
+        strata::settings().set("df2-log-mib", "0");
         Dflash2Drafter d;
         if (!fresh(d)) return 2;
-        strata::settings().unset("STRATA_DF2_LOG_MIB");
+        strata::settings().unset("df2-log-mib");
         if (!feed(d, dev, 1, 0, P, err)) return 2;
         const std::vector<int32_t> idsB = ids_of(2, 3000);
         bool cold = false;

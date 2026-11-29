@@ -34,7 +34,7 @@ int main() {
     const auto label = strata::serve::get_expert_labels(40);
     check(label({39, 7}, 1 << 20).category == "experts", "trunk experts' category");
     check(label({40, 7}, 1 << 20).category == "drafter_experts", "drafter experts' category");
-    const char* const names[] = {"STRATA_PREFILL_LAYER_MAJOR", "STRATA_LM_HIP", "DS4_LAYER_MAJOR"};
+    const char* const names[] = {"prefill-layer-major", "lm-hip", "DS4_LAYER_MAJOR"};
     for (const char* order : {"auto", "layer", "chunk"}) {
         strata::serve::PagedSettings settings;
         char program[] = "paged_start_test", flag[] = "--prompt-order";
@@ -47,7 +47,7 @@ int main() {
             strata::settings().unset(name);
         strata::serve::set_paged_runtime_env(settings, false);
         for (const char* name : names) {
-            const char* actual = std::getenv(name);
+            const char* actual = std::getenv(strata::get_variable_name(name).c_str());
             check(settings.prompt_order == "auto" ? actual == nullptr :
                   actual != nullptr && std::string(actual) == (settings.prompt_order == "layer" ? "1" : "0"),
                   "map prompt order");
@@ -57,7 +57,8 @@ int main() {
                 strata::settings().set(name, explicit_value);
             strata::serve::set_paged_runtime_env(settings, false);
             for (const char* name : names)
-                check(std::string(std::getenv(name)) == explicit_value, "keep explicit environment");
+                check(std::string(std::getenv(strata::get_variable_name(name).c_str())) == explicit_value,
+                      "keep explicit environment");
         }
     }
     std::puts("paged_start_test: passed");

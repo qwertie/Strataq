@@ -155,7 +155,7 @@ __global__ void kv_gather_q8_wide_kernel(const int8_t* __restrict__ k_q, const i
 // 8-wide gather off (A/B).  The wide kernel is bitwise identical, so this only decides speed.  Mirrors
 // qsa_decode_attn.cu's pre75_attn.
 bool pre75_q8_gather() {
-    static const bool off = !strata::settings().is_on("STRATA_Q8_GATHER_WIDE", true);
+    static const bool off = !strata::settings().is_on("q8-gather-wide", true);
     static int cc[64] = {};
     int dev = 0;
     if (off) return false;

@@ -151,7 +151,7 @@ bool same_scaling(const RopeScaling& a, const RopeScaling& b) {
 }
 // opt-in: STRATA_ROPE_TABLE=1 (the table's angles differ from the fast-math ones in the last bits, so outputs move)
 bool rope_table_enabled() {
-    static const bool on = strata::settings().is_on("STRATA_ROPE_TABLE", false);
+    static const bool on = strata::settings().is_on("rope-table", false);
     return on;
 }
 }  // namespace
@@ -172,10 +172,10 @@ void native_rope_set_enabled(bool value) { enabled.store(value, std::memory_orde
 bool native_rope_enabled() { return enabled.load(std::memory_order_relaxed); }
 bool native_norm_rope_usable(int head_dim, int n_rot) {
     static const bool on = [] {
-        if (strata::settings().is_on("STRATA_NO_NORM_ROPE", false)) return false;
+        if (strata::settings().is_on("no-norm-rope", false)) return false;
 #if defined(__HIPCC__)
         // AMD: opt in until rope_parity check 6 passes there
-        return strata::settings().is_on("STRATA_NORM_ROPE", false);
+        return strata::settings().is_on("norm-rope", false);
 #else
         return true;
 #endif

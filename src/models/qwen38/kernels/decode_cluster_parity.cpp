@@ -371,8 +371,8 @@ int bench() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    set_env("STRATA_QSA_CLUSTER", "0");     // the dispatchers: the one-CTA kernels (the cluster ones called directly)
-    set_env("STRATA_ARGMAX_MULTI", "0");
+    set_env("qsa-cluster", "0");     // the dispatchers: the one-CTA kernels (the cluster ones called directly)
+    set_env("argmax-multi", "0");
     const bool do_bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
     const bool verbose = argc > 2 && std::strcmp(argv[2], "-v") == 0;
     int dev = 0, major = 0;
