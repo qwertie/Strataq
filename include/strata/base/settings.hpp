@@ -270,6 +270,34 @@ private:
     std::deque<std::string> texts_;
 };
 
+/// Settings held only in memory, never in the environment: a change checked before it is made (the paged engine's
+/// CHANGE_SETTINGS), or a test's.  Not thread-safe.
+class MemorySettings final : public Settings {
+public:
+    std::vector<std::string> variable_names() const override {
+        std::vector<std::string> out;
+        for (const auto& kv : values_)
+            out.push_back(kv.first);
+        return out;
+    }
+
+protected:
+    const char* variable_text(const char* variable) const override {
+        const auto it = values_.find(variable);
+        return it != values_.end() ? it->second : nullptr;
+    }
+    void set_variable(const char* variable, const char* value) override {
+        if (value != nullptr && value[0] != '\0')
+            values_[variable] = texts_.emplace_back(value).c_str();
+        else
+            values_.erase(variable);
+    }
+
+private:
+    std::map<std::string, const char*, std::less<>> values_;   ///< each setting with a value, pointing into texts_
+    std::deque<std::string> texts_;   ///< every value given; never shrinks, so that a text returned stays valid
+};
+
 namespace detail {
 /// The source given to install_settings, or nullptr for the environment's.
 inline std::atomic<Settings*> installed_settings{nullptr};

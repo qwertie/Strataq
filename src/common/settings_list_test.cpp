@@ -56,6 +56,19 @@ int main() {
     s.set("half-limit-mib", "5");
     check(take({}, halves).empty() && s.int_or("memory-limit-mib", 0) == 10, "a variable's value converted");
     s.unset("half-limit-mib");
+
+    // --route-tail-skip R keeps each token's top R: expert-skip-hack -R; 0 stays off
+    s.unset("expert-skip-hack");
+    check(take({"--route-tail-skip", "9"}).empty() && s.int_or("expert-skip-hack", 1) == -9, "route-tail-skip 9");
+    check(take({"--route-tail-skip", "0"}).empty() && s.int_or("expert-skip-hack", 1) == 0, "route-tail-skip 0");
+    take({"--route-tail-skip", "9223372036854775808"});   // past any count: given on unchanged, for the reader
+    check(std::string(s.text("expert-skip-hack")) == "9223372036854775808", "route-tail-skip out of range");
+    s.unset("expert-skip-hack");
+
+    // the paged engines' live settings are listed as such; a start-only one is not live
+    check(strata::find_setting("expert-skip-hack")->live && strata::find_setting("route-prior-pct")->live &&
+              strata::find_setting("rows")->live && !strata::find_setting("pause-dir")->live,
+          "live settings");
     std::puts("settings_list_test: passed");
     return 0;
 }

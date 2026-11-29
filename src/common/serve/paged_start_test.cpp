@@ -9,7 +9,8 @@
 namespace {
 /// Stops the test at the first failed condition.
 void check(bool ok, const char* description);
-/// Parses one option with a fresh settings object and verifies that unowned arguments survive.
+/// Parses one option into fresh PagedSettings, then removes it from strata::settings(), and verifies that unowned
+/// arguments survive.
 int parse_option(const char* flag, const char* value);
 }  // namespace
 
@@ -19,9 +20,9 @@ int main() {
         for (const char* value : {"auto", "on", "off", "layer", "chunk", "", "AUTO", "a", "on|off",
                                   "auto|on", "auto|layer", "|on", "off|"}) {
             const std::string f = flag, v = value;
-            const bool valid = f == "--prompt-order" ? (v == "auto" || v == "layer" || v == "chunk") :
-                (v == "on" || v == "off" ||
-                 (v == "auto" && (f == "--copy-back" || f == "--remote-experts")));
+            const bool valid = v.empty() ||   // (an empty value is none: the setting keeps its default)
+                (f == "--prompt-order" ? v == "auto" || v == "layer" || v == "chunk" :
+                 v == "on" || v == "off" || (v == "auto" && (f == "--copy-back" || f == "--remote-experts")));
             check(parse_option(flag, value) == (valid ? -1 : 2), "word-choice acceptance");
         }
     }
@@ -30,6 +31,15 @@ int main() {
         const std::string v = value;
         const bool valid = v != "top-0" && v != "top-100" && v != "on";   // (empty: the model's rule)
         check(parse_option("--draft-rule", value) == (valid ? -1 : 2), "draft-rule acceptance");
+    }
+    {   // --expert-half-life -1 keeps the popularity decay unset, as when it is not given
+        strata::serve::PagedSettings settings;
+        std::string program = "paged_start_test", flag = "--expert-half-life", value = "-1";
+        char* argv[] = {program.data(), flag.data(), value.data(), nullptr};
+        int argc = 3;
+        check(strata::serve::take_paged_options(argc, argv, program, settings) == -1 &&
+                  settings.popularity_decay == 0, "expert-half-life -1");
+        strata::settings().unset("expert-half-life");
     }
     const auto label = strata::serve::get_expert_labels(40);
     check(label({39, 7}, 1 << 20).category == "experts", "trunk experts' category");
@@ -79,6 +89,7 @@ int parse_option(const char* flag, const char* value) {
     int argc = 4;
     strata::serve::PagedSettings settings;
     const int status = strata::serve::take_paged_options(argc, argv, program, settings);
+    strata::settings().unset(option.c_str() + 2);   // (the settings outlive one start)
     if (status == -1)
         check(argc == 2 && std::string(argv[1]) == unowned, "preserve unowned arguments");
     return status;

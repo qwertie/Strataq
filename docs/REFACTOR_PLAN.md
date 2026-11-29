@@ -97,8 +97,28 @@ launchers far below any object that could carry it, so it would add parameters t
 no behavior. Where one name is read with a default that depends on the place (a backend, a card), it is read with
 `tri` and the place applies its default.
 
-**Live changes** stay as they are: `CHANGE_SETTINGS` goes to the paged engine's `settings_` struct and from there to
-the model's setters (`route_prior_pct`). They do not go through the environment or the store.
+**Live changes** (owner decision, 2026-11-29: "only one system, and live changes supported in it, with optional
+persistence"). The paged engines' own options (`--rows`, `--expert-skip-hack`, `--route-prior-pct` ...) were a second
+list with a parser of its own in `paged_start.cpp`, and `CHANGE_SETTINGS` changed a struct beside the reader. Now:
+- Each of them is an entry of the one list; an entry that may change while the engine runs is marked `live`. The
+  command line and the environment give its start value through `take_setting_args`, as for every other setting.
+- `CHANGE_SETTINGS` and `GET_MEMORY_USE` name a setting by its name with `_` for `-` (`expert_skip_hack`); three
+  fields keep older names because they report memory pools (`memory_mib.<card>`: `gpu-mib`, one size per card;
+  `memory_mib.ram`: `ram-mib`) or a limit the panel calls so (`context`: `conversation-tokens`). A field whose setting
+  is not live is refused.
+- One function reads every paged setting by name from a settings source (`read_paged_settings`). At the start the
+  source is `strata::settings()`; for a change it is the change alone (`MemorySettings`) read over the engine's
+  current settings, so a change is read, checked and refused exactly as a start value, and nothing changes on a
+  refusal. A change the engine accepts is then
+  written to the reader (`Settings::set`), so the reader holds every setting's current value. The engine reacts in
+  the same call (pool resizes, the drafter, the model's setters), on its own thread between two steps, as before; no
+  other code changes a live setting, so nothing polls for changes.
+- Persistence stays per change and stays the server's (the engine writes no files): `POST /v1/memory` with
+  `"save": "default"` writes the setting as its own option, `--<name> <value>`, into the run config's `args` and
+  `user_args`, so the next start reads it through the same list. The server derives the option from the field name
+  (`runconfig.get_live_flag`) instead of keeping a second table of options.
+- Not folded yet: `prefill_chunk`, which each model takes as its own option (`--prefill-chunk`) and whose start
+  value is the model's prompt ceiling; and the server's own checks of a change's value before it reaches the engine.
 
 **Declaring a setting.** `src/common/settings_list.cpp` lists every setting once, by hand: its name, kind, owner,
 status and a one-line doc that says what it does and its default (owner decision, 2026-11-28: a source module of about

@@ -97,6 +97,12 @@ int main() {
                                               skip, claim_12) == 0);
         CHECK(asked == 0);
     }
+    {   // --expert-skip-hack's count: N as given, -R the picks after each token's top R (as --route-tail-skip R)
+        using strata::core::get_expert_skip_count;
+        CHECK(get_expert_skip_count(3, 10) == 3 && get_expert_skip_count(0, 10) == 0);
+        CHECK(get_expert_skip_count(-9, 10) == 1 && get_expert_skip_count(-7, 10) == 3);
+        CHECK(get_expert_skip_count(-10, 10) == 0 && get_expert_skip_count(-12, 6) == 0);
+    }
     if (failed == 0)
         std::printf("expert_skips_test: ok\n");
     return failed == 0 ? 0 : 1;

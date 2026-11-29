@@ -45,6 +45,9 @@ struct SettingInfo {
     SettingStatus status;
     /// What the setting does and its default, in one or two sentences.
     const char* doc;
+    /// May change while the engine runs: the paged engines' CHANGE_SETTINGS names it with '_' for '-'
+    /// (src/common/serve/paged_engine.cpp)
+    bool live = false;
 };
 
 /// Another name of a setting, or of an engine's own command-line option, such as an older one that setup still writes.

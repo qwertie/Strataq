@@ -150,7 +150,8 @@ const CONTROLS = [["concurrent", () => 1, (s) => Math.min(s.slots ?? 8, s.rows ?
                   ["tokens_max", (s) => s.tokens_min ?? 0, () => Infinity],
                   ["context", () => 1, (s) => s.context_capacity ?? s.context ?? Infinity],
                   ["vram_reserve_mib", () => 0, () => Infinity],
-                  ["expert_skip_hack", () => 0, (s) => s.expert_skip_hack_max ?? 9],
+                  // (-R keeps each token's top R; the engine reports the count that leaves out)
+                  ["expert_skip_hack", (s) => -(s.expert_skip_hack_max ?? 9) - 1, (s) => s.expert_skip_hack_max ?? 9],
                   ["expert_drop_pct_hack", () => 0, () => 100],
                   ["disk_skip_hack", () => 0, (s) => s.expert_skip_hack_max ?? 9],
                   ["route_prior_pct", () => 0, () => 10000],
@@ -686,7 +687,9 @@ function describeControl(key, settings, details) {
       "Qwen3.8-Flash-Next we recommend at most 3 (the top 7 of its 10 always used). At 3, the most likely next " +
       "token matched a run without skipping 97.5-98.2% of the time (top-1 agreement; perplexity x1.005-1.011). " +
       "Measured with engine 0.1.42 on 28 chat prompts: RTX 3060 12 GB, IQ3_XXS, and RTX A4000 16 GB, Q2_0 " +
-      "(as --route-tail-skip 7, the older form of this setting). 0 turns it off.";
+      "(as --route-tail-skip 7, the older form of this setting). A negative number -R keeps each token's top R " +
+      "experts instead (-7 is 3 here, as --route-tail-skip 7); the box then shows the count it leaves out. " +
+      "0 turns it off.";
   if (key === "expert_drop_pct_hack")
     return EXPERT_SKIP_HELP + " An expert may be left out when its share of the token's weight is below this " +
       "percent. 0 turns it off.";

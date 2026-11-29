@@ -1,6 +1,7 @@
 // src/common/serve/paged_engine.cpp - the paged engine: conversations in page pools, several decoding at once, over
 // any PagedModel (paged_engine.hpp).
 #include "strata/common/serve/paged_engine.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/serve/request_output.hpp"
 
 #include "strata/base/gpu/memory_info.hpp"
@@ -17,6 +18,7 @@
 #include "strata/common/serve/gpu_fatal.hpp"
 #include "strata/common/serve/loop.hpp"
 #include "strata/common/serve/token_budget.hpp"
+#include "strata/common/settings_list.hpp"
 #include "strata/common/state/pause_file.hpp"
 #include "strata/common/state/progress.hpp"
 #include "strata/common/state/restore_points.hpp"
@@ -182,13 +184,22 @@ public:
     int serve();
 
 private:
-    /// Changes the settings CHANGE_SETTINGS names (memory_report.hpp): the pools' sizes, the token limits, the SSD's
-    /// budget, the drafter and its confidence cuts, the conversations at once, the rows, the lookahead, the route tail
-    /// skip and the experts' copy back and popularity half-life.  Gets why not, having changed
+    /// Changes the settings CHANGE_SETTINGS names (memory_report.hpp): the pools' sizes (memory_mib.*), the prompt
+    /// chunk and each live setting of the list (src/common/settings_list.cpp), named with '_' for '-'
+    /// (get_setting_of_field), which it then writes to strata::settings().  Gets why not, having changed
     /// nothing, or an empty string.  When a memory gives less than asked (a failed allocation, or a GPU's pool larger
     /// than get_largest_gpu with `past_dedicated`), the change is made as far as it goes, the report shows the sizes
     /// it reached, and `shortfall` says what was missing.
     std::string change_settings(const SettingValues& values, std::string& shortfall);
+    /// Gets the setting CHANGE_SETTINGS field `field` names: its name with '-' for '_', but `context`, the panel's
+    /// name for conversation-tokens.
+    static std::string get_setting_of_field(const std::string& field);
+    /// Tells whether listed setting `name` is live and applies to this engine's model and cards.
+    bool is_live_here(const std::string& name) const;
+    /// Gets what listed setting `name` takes when `text` is not such a value ("" when it is): for a whole number, one
+    /// of at least 0 but for expert-skip-hack; change_settings' check before read_paged_settings, whose reader would
+    /// take a bad number as no value.
+    static std::string get_value_problem(const std::string& name, const std::string& text);
     /// Takes or gives back chunks of `card`'s pool so that it holds `bytes`.  When the conversations' pages do not fit
     /// the smaller pool, conversations are paused until they do: those that do not decode first (those in the chunks
     /// it gives back before the others), then batch slots' decoding ones in those chunks, the lowest priority first,
@@ -2763,91 +2774,40 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     std::vector<std::optional<uint64_t>> gpu_bytes(cards_.size());   // per card: its pool and dense weights
     std::optional<uint64_t> ram_bytes;
     bool shared_ok = false;   // this change's GPU pools may grow into shared memory (one change only: no setting)
-    strata::core::ExpertSkips skips;
-    const bool has_skips = model_.get_expert_skips(skips);
-    for (const auto& [name, text] : values) {
-        if (name == "copy_back") {
-            if (text != "auto" && text != "on" && text != "off")
-                return "copy_back takes auto, on or off, not " + text;
-            s.copy_back = text;
-            continue;
-        }
-        if (name == "drafter" || name == "save_on_shutdown" || name == "shared_memory" || name == "step_profile") {
+    strata::MemorySettings change;   // the change's settings, read as the start reads them (read_paged_settings)
+    for (const auto& [field, text] : values) {
+        if (field == "shared_memory") {
             if (text != "on" && text != "off")
-                return name + " takes on or off, not " + text;
-            (name == "drafter"         ? s.drafter
-             : name == "shared_memory" ? shared_ok
-             : name == "step_profile"  ? s.step_profile
-                                       : s.save_on_shutdown) = text == "on";
+                return field + " takes on or off, not " + text;
+            shared_ok = text == "on";
             continue;
         }
-        if (name == "draft_rule") {
-            strata::kernels::DraftRule rule;
-            if (!strata::kernels::parse_draft_rule(text, rule))
-                return std::string("draft_rule takes ") + strata::kernels::kDraftRuleChoices + ", not " + text;
-            s.draft_rule = rule;
-            continue;
-        }
-        char* end = nullptr;
-        const long long v = std::strtoll(text.c_str(), &end, 10);
-        if (text.empty() || *end != '\0' || v < 0 || v > INT32_MAX)
-            return name + " takes a whole number from 0 to " + std::to_string(INT32_MAX) + ", not " + text;
         const auto card = std::find_if(cards_.begin(), cards_.end(),
-                                       [&](const PagedCard& c) { return name == "memory_mib." + c.id; });
-        if (card != cards_.end())
-            gpu_bytes[card->index] = (uint64_t) v << 20;
-        else if (name == "memory_mib.ram")
-            ram_bytes = round_to_chunks(ram_.pages().pool(), std::max((uint64_t) v << 20, ram_.ring_bytes()) -
-                                                              ram_.ring_bytes()) + ram_.ring_bytes();
-        else if (name == "context")
-            s.conversation_context = v;
-        else if (name == "suffix_draft")
-            s.suffix_draft = v;
-        else if (name == "lookup_chain")
-            s.lookup_chain = v;
-        else if (name == "tokens_min")
-            s.tokens_min = v;
-        else if (name == "tokens_max")
-            s.tokens_max = v;
-        else if (name == "ssd_pause_mib")
-            s.ssd_pause_mib = v;
-        else if (name == "vram_reserve_mib")
-            s.vram_reserve_mib = v;
-        else if (name == "concurrent")
-            s.step.concurrent = (int) v;
-        else if (name == "vram_conversations")
-            s.vram_conversations = v;
-        else if (name == "conversation_idle_seconds")
-            s.conversation_idle_seconds = v;
-        else if (name == "decode_share_percent")
-            s.decode_share_percent = v;
-        else if (name == "prompt_turn_ms")
-            s.prompt_turn_ms = v;
-        else if (name == "prefill_chunk" && settings_.prompt_chunk > 0)
-            s.prompt_chunk = v;
-        else if (name == "rows")
-            s.step.rows = (int) v;
-        else if (name == "lookahead")
-            s.step.lookahead = (int) v;
-        else if (name == "batch_groups" && cards_.size() > 1)
-            s.batch_groups = v;
-        else if (name == "expert_skip_hack" && has_skips)
-            s.expert_skip_hack = v;
-        else if (name == "expert_drop_pct_hack" && has_skips)
-            s.expert_drop_pct_hack = v;
-        else if (name == "disk_skip_hack" && has_skips)
-            s.disk_skip_hack = v;
-        else if (name == "route_prior_pct" && model_.get_route_prior_pct() >= 0)
-            s.route_prior_pct = v;
-        else if (name == "draft_confidence_pct")
-            s.draft_confidence_pct = v;
-        else if (name == "draft_cumulative_pct")
-            s.draft_cumulative_pct = v;
-        else if (name == "expert_half_life")
-            s.popularity_decay = get_popularity_decay(v);
-        else
-            return facts_.name + " has no setting " + name;
+                                       [&](const PagedCard& c) { return field == "memory_mib." + c.id; });
+        const bool memory = card != cards_.end() || field == "memory_mib.ram";
+        if (memory || (field == "prefill_chunk" && settings_.prompt_chunk > 0)) {
+            char* end = nullptr;
+            const long long v = std::strtoll(text.c_str(), &end, 10);
+            if (text.empty() || *end != '\0' || v < 0 || v > INT32_MAX)
+                return field + " takes a whole number from 0 to " + std::to_string(INT32_MAX) + ", not " + text;
+            if (card != cards_.end())
+                gpu_bytes[card->index] = (uint64_t) v << 20;
+            else if (memory)
+                ram_bytes = round_to_chunks(ram_.pages().pool(), std::max((uint64_t) v << 20, ram_.ring_bytes()) -
+                                                                  ram_.ring_bytes()) + ram_.ring_bytes();
+            else
+                s.prompt_chunk = v;
+            continue;
+        }
+        const std::string name = get_setting_of_field(field);
+        if (!is_live_here(name))
+            return facts_.name + " has no setting " + field;
+        if (const std::string why = get_value_problem(name, text); !why.empty())
+            return field + " takes " + why + ", not " + text;
+        change.set(name.c_str(), text.c_str());
     }
+    if (const std::string why = read_paged_settings(change, s); !why.empty())
+        return why;
     // every check first, so that a refusal changes nothing
     const auto gib = [](uint64_t b) {
         char text[32];
@@ -2866,15 +2826,11 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
         return "this engine has no drafter: it needs " + facts_.drafter_start + " at its start";
     // (a start-time count past the model's highest may stay: other changes keep it)
     if (const int most = model_.get_experts_per_token() - 1;
-        (s.expert_skip_hack > most && s.expert_skip_hack != settings_.expert_skip_hack) ||
+        (s.expert_skip_hack != settings_.expert_skip_hack && (*s.expert_skip_hack > most ||
+                                                               *s.expert_skip_hack < -most - 1)) ||
         (s.disk_skip_hack > most && s.disk_skip_hack != settings_.disk_skip_hack))
-        return "expert_skip_hack and disk_skip_hack take 0 (off) to " + std::to_string(most) + " experts";
-    if (s.expert_drop_pct_hack > 100)
-        return "expert_drop_pct_hack takes 0 (off) to 100 percent";
-    if (s.route_prior_pct > 10000)
-        return "route_prior_pct takes 0 (off) to 10000";
-    if (std::max(s.draft_confidence_pct, s.draft_cumulative_pct) > 100)
-        return "the drafts' confidence cuts take 0 to 100 percent";
+        return "expert_skip_hack takes " + std::to_string(-most - 1) + " (keep the top " + std::to_string(most + 1) +
+               ") to " + std::to_string(most) + ", disk_skip_hack 0 (off) to " + std::to_string(most);
     const int64_t prompt_ceiling = model_.get_prompt_ceiling();
     const int64_t prompt_minimum = std::min(kPromptChunkStep, prompt_ceiling);
     if (s.prompt_chunk < prompt_minimum)
@@ -2981,9 +2937,55 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     if (s.tokens_min != min_first)
         note("", set_token_limits(s.tokens_min, s.tokens_max, s.conversation_context));
     apply_settings();
+    // the reader holds every setting's value now: the change as given (expert-skip-hack keeps its -R), but the two
+    // values the engine may not take as given, and the pools' sizes as they came out
+    for (const std::string& variable : change.variable_names()) {
+        const std::string name = strata::get_setting_name(variable);
+        const std::string value = name == "lookup-chain" ? std::to_string(settings_.lookup_chain)   // (0 to 7)
+                                  : name == "drafter"    ? (settings_.drafter ? "on" : "off")   // (switch_drafter)
+                                                         : change.text(name.c_str());
+        strata::settings().set(name.c_str(), value.c_str());
+    }
+    if (ram_bytes)
+        strata::settings().set(
+            "ram-mib", std::to_string((ram_.pages().pool().report().total.bytes + ram_.ring_bytes()) >> 20).c_str());
+    if (std::any_of(gpu_bytes.begin(), gpu_bytes.end(), [](const auto& b) { return b.has_value(); })) {
+        std::string mib;
+        for (const PagedCard& card : cards_)
+            mib += (mib.empty() ? "" : ",") +
+                   std::to_string((card.experts.pool().report().total.bytes + get_card_weight_bytes(card)) >> 20);
+        strata::settings().set("gpu-mib", mib.c_str());
+    }
     if (!shortfall.empty())
         say("CHANGE_SETTINGS changed less than asked: %s\n", shortfall.c_str());
     return {};
+}
+
+std::string PagedEngine::get_setting_of_field(const std::string& field) {
+    std::string name = field == "context" ? "conversation-tokens" : field;
+    std::replace(name.begin(), name.end(), '_', '-');
+    return name;
+}
+
+bool PagedEngine::is_live_here(const std::string& name) const {
+    const strata::SettingInfo* info = strata::find_setting(name);
+    strata::core::ExpertSkips skips;
+    if (info == nullptr || !info->live || name == "gpu-mib" || name == "ram-mib")   // (memory_mib.* instead)
+        return false;
+    if (name == "expert-skip-hack" || name == "expert-drop-pct-hack" || name == "disk-skip-hack")
+        return model_.get_expert_skips(skips);
+    return name == "batch-groups" ? cards_.size() > 1 : name != "route-prior-pct" || model_.get_route_prior_pct() >= 0;
+}
+
+std::string PagedEngine::get_value_problem(const std::string& name, const std::string& text) {
+    if (strata::find_setting(name)->kind != strata::SettingKind::Int)   // (the live ones are whole numbers or words)
+        return {};
+    char* end = nullptr;
+    const long long v = std::strtoll(text.c_str(), &end, 10);
+    const long long least = name == "expert-skip-hack" ? -INT32_MAX : 0;
+    return text.empty() || *end != '\0' || v < least || v > INT32_MAX
+               ? "a whole number from " + std::to_string(least) + " to " + std::to_string(INT32_MAX)
+               : "";
 }
 
 std::string PagedEngine::resize_gpu(PagedCard& card, uint64_t bytes, bool shared_ok) {
@@ -3480,11 +3482,8 @@ void PagedEngine::apply_settings() {
     if (settings_.draft_cumulative_pct >= 0)
         draft_limits_.cumulative = (float) settings_.draft_cumulative_pct / 100.0f;
     if (strata::core::ExpertSkips skips; model_.get_expert_skips(skips)) {
-        const int k = model_.get_experts_per_token();
-        if (settings_.route_tail_skip >= 0)
-            skips.skip = settings_.route_tail_skip > 0 ? std::max(0, k - (int) settings_.route_tail_skip) : 0;
-        if (settings_.expert_skip_hack >= 0)
-            skips.skip = (int) settings_.expert_skip_hack;
+        if (settings_.expert_skip_hack)
+            skips.skip = strata::core::get_expert_skip_count(*settings_.expert_skip_hack, model_.get_experts_per_token());
         if (settings_.expert_drop_pct_hack >= 0)
             skips.drop_pct = (int) settings_.expert_drop_pct_hack;
         if (settings_.disk_skip_hack >= 0)
@@ -3492,7 +3491,7 @@ void PagedEngine::apply_settings() {
         model_.set_expert_skips(skips);
         // the room only once a setting turned a skip on: strata-q38's own default (set_expert_skip_default) keeps its
         // answers as they were
-        const bool rooming = (skips.skip > 0 && std::max(settings_.route_tail_skip, settings_.expert_skip_hack) >= 0) ||
+        const bool rooming = (skips.skip > 0 && settings_.expert_skip_hack) ||
                              (skips.drop_pct > 0 && settings_.expert_drop_pct_hack >= 0) ||
                              (skips.disk_skip > 0 && settings_.disk_skip_hack >= 0);
         if (rooming != (room_ != nullptr)) {   // (between steps: no model thread claims now)

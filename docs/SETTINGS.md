@@ -43,6 +43,14 @@ command line the later one wins, in the environment the setting's own name wins.
 DeepSeek's settings were called `DS4_<NAME>` until 2026-11-29; they are `ds4-<name>` now, so the variable is
 `STRATA_DS4_<NAME>`. An old name has no effect, and the engine names it, with its new name, when it starts.
 
+## Settings that change while the engine runs
+
+Some of the page-pool engines' settings (strata-q38, strata-ds41), such as `rows`, `tokens-min` or `expert-skip-hack`,
+are marked live in the list. The Memory panel changes them while the engine runs: the panel sends the setting's name
+with `_` for `-` (`expert_skip_hack`), and the engine checks the new value as it checks one given at the start. A change
+lasts until the engine ends. The panel's "Save as default" also writes it to the model's run configuration as the
+setting's own option (`--expert-skip-hack 3`), which the next start reads.
+
 ## Values
 
 - A switch is on with `1` or `Y` and off with `0` or `N`.

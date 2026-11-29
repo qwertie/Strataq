@@ -59,6 +59,10 @@
 #include <string>
 #include <vector>
 
+namespace strata {
+class Settings;
+}
+
 namespace strata::serve {
 
 /// The conversation tokens whose pages experts leave free when --tokens-min is not given.
@@ -83,7 +87,8 @@ constexpr int64_t kDefaultVramReserveMib = 256;
 /// (lend_prompt_buffers in paged_engine.cpp).
 constexpr int64_t kPromptChunkStep = 256;
 
-/// The paged engine's own options.
+/// The paged engine's own settings (src/common/settings_list.cpp, "The paged engines"; read_paged_settings), each
+/// named below by its setting; a live one may change while the engine runs (CHANGE_SETTINGS).
 struct PagedSettings {
     int64_t tokens_min = kDefaultTokensMin;        ///< --tokens-min
     int64_t tokens_max = -1;                       ///< combined GPU logical tokens; -1: --max-context
@@ -125,14 +130,14 @@ struct PagedSettings {
     /// 0: --adapt-decay's (a factor per 4 steps) to the power 0.25.  --expert-half-life (live: expert_half_life)
     /// sets it as the decode steps that halve a count (get_popularity_decay).
     double popularity_decay = 0;
-    /// The expert skips (PagedModel::set_expert_skips, strata::core::ExpertSkips; change the answers; 0: off; -1:
-    /// the model's default): --expert-skip-hack (live: expert_skip_hack), how many of each token's lowest-ranked picks
-    /// may be left out; --expert-drop-pct-hack (live: expert_drop_pct_hack), the share of a token's route weight,
-    /// in percent, under which a pick may be; --disk-skip-hack (live: disk_skip_hack), as expert_skip_hack for the
-    /// picks that would be read from the SSD.
-    int64_t expert_skip_hack = -1, expert_drop_pct_hack = -1, disk_skip_hack = -1;
-    /// --route-tail-skip R, the older form of --expert-skip-hack: each token's top R picks are kept (0: off).
-    int64_t route_tail_skip = -1;
+    /// The expert skips (PagedModel::set_expert_skips, strata::core::ExpertSkips; change the answers): --expert-skip-hack
+    /// (live: expert_skip_hack), how many of each token's lowest-ranked picks may be left out, or -R to keep each
+    /// token's top R (its alias --route-tail-skip R; strata::core::get_expert_skip_count); unset: the model's default.
+    std::optional<int64_t> expert_skip_hack;
+    /// --expert-drop-pct-hack (live: expert_drop_pct_hack), the share of a token's route weight, in percent, under
+    /// which a pick may be left out; --disk-skip-hack (live: disk_skip_hack), as expert_skip_hack's count for the picks
+    /// that would be read from the SSD.  0: off; -1: the model's default.
+    int64_t expert_drop_pct_hack = -1, disk_skip_hack = -1;
     /// --route-prior-pct (live: route_prior_pct): how much more likely, in percent, picking a token's experts treats
     /// those already on the GPU as being (PagedModel::set_route_prior_pct; changes the answers); 0: none; -1: the
     /// model's default.
@@ -177,10 +182,14 @@ int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExp
 
 // ---- a model's start (paged_start.cpp): what every model's start does before serve_paged_model
 
-/// Removes the engine's own options (PagedSettings: --tokens-min, --gpu-mib, --rows, ...) from `argv` and reads them
-/// into `s`; what is left is the model's.  `program` starts its error messages.  Gets -1 to go on, else the exit
-/// status.
+/// Takes the listed settings out of `argv` (strata::take_setting_args) and reads the engine's own (PagedSettings:
+/// tokens-min, gpu-mib, rows, ...) into `s`; what is left is the model's.  `program` starts its error messages.  Gets
+/// -1 to go on, else the exit status.
 int take_paged_options(int& argc, char** argv, const std::string& program, PagedSettings& s);
+/// Reads into `s` each of the engine's own settings that `from` has a value for, leaving the others as they are: at
+/// the start from strata::settings(), for a live change from the change alone (PagedEngine::change_settings).  Gets
+/// why a value cannot be used (`s` then partly read), or "".
+std::string read_paged_settings(const strata::Settings& from, PagedSettings& s);
 /// Sets the GPU runtime's environment for the engine, before the runtime starts (an explicit setting wins): on HIP on
 /// Windows, no resource cache, so that the pools can shrink; when `hops_possible` (stages on separate GPUs) and
 /// `s.remote_experts` is not off, more hardware queues; the models' prompt-order switches for `s.prompt_order`.

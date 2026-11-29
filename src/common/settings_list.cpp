@@ -8,9 +8,13 @@
 #include "strata/base/settings.hpp"
 
 #include <algorithm>
+#include <cerrno>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace strata {
@@ -449,9 +453,6 @@ constexpr SettingInfo kSettings[] = {
      "Prints which rocBLAS or hipBLASLt solution each GEMM uses. Off by default."},
     {"route-dump", Text, Shared, Debug,
      "Appends every routing decision to the file named by the value, for offline placement replay."},
-    {"route-tail-skip", Int, Shared, Retired,
-     "Was: the variable of strata-q38's expert skip; the paged engines' --expert-skip-hack and --route-tail-skip "
-     "options set it since 0.2.14."},
     {"router-block", Switch, Shared, Experimental,
      "Uses the block router kernel instead of the wave kernel on gfx906. Off by default."},
     {"s2-swiglu-q8", Switch, Shared, Rollback,
@@ -542,6 +543,81 @@ constexpr SettingInfo kSettings[] = {
     {"wmma-bf16", Switch, Shared, Experimental,
      "Lets the WMMA GEMM take BF16 weights. On by default; 0 excludes BF16."},
     {"wmma-gemm", Switch, Shared, Experimental, "Uses the RDNA3 WMMA dense GEMM before hipBLASLt. Off by default."},
+    // ---- The paged engines (strata-q38, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
+    {"batch-groups", Text, Shared, Default,
+     "Splits a step's conversations into this many groups that run on different cards of a layer split at once; "
+     "auto (or 0): the most that divide them, up to one per card. Default 1.", true},
+    {"concurrent", Int, Shared, Default,
+     "Sets how many conversations decode together. Default: the engine's batch slots.", true},
+    {"conversation-idle-seconds", Int, Shared, Default,
+     "Sets the age after which an idle conversation may leave the GPU when memory is short. Default 66.", true},
+    {"conversation-tokens", Int, Shared, Default,
+     "Sets the most tokens one conversation may hold (live as `context`). Default: the loaded capacity.", true},
+    {"copy-back", Text, Shared, Default,
+     "Copies experts the GPU's pool evicts to the RAM's pool: auto (where faster than the SSD), on or off.", true},
+    {"decode-share-percent", Int, Shared, Default,
+     "Lets decoding conversations take this percent of each prompt turn's time. Default 50; 0 waits.", true},
+    {"disk-skip-hack", Int, Shared, Experimental,
+     "Lets each token leave out this many of its lowest-ranked experts that would come from the SSD. Changes "
+     "answers. Default 0.", true},
+    {"draft-confidence-pct", Int, Shared, Default,
+     "Stops a draft before a token the drafter is less sure of than this percent. Default: the model's.", true},
+    {"draft-cumulative-pct", Int, Shared, Default,
+     "Stops a draft before the drafted tokens together fall below this percent. Default: the model's.", true},
+    {"draft-rule", Text, Shared, Default,
+     "Chooses which drafts a sampled request keeps (exact, speculative, typical, lower-temperature, top-N). "
+     "Default: the model's.", true},
+    {"drafter", Text, Shared, Default, "Loads the model's drafter: on or off. Default on.", true},
+    {"expert-drop-pct-hack", Int, Shared, Experimental,
+     "Lets a token leave out a missing expert under this percent of its route weight. Changes answers. Default 0.",
+     true},
+    {"expert-half-life", Int, Shared, Default,
+     "Sets the decode steps after which an expert's use counts half for the adaptive tier. Default: "
+     "expert-popularity-decay's.", true},
+    {"expert-popularity-decay", Number, Shared, Default,
+     "Sets the factor each decode step multiplies the experts' use counts by. Default: --adapt-decay's per step."},
+    {"expert-skip-hack", Int, Shared, Experimental,
+     "Lets each token leave out this many of its lowest-ranked experts that the GPU lacks; -R keeps its top R "
+     "instead. Changes answers. Default: the model's (strata-q38: 3 where it helps).", true},
+    {"gpu-mib", Text, Shared, Default,
+     "Sets each card's memory for its pool and dense weights in MiB, one per card (live as memory_mib.<card>). "
+     "Default: what the GPU has free.", true},
+    {"lookahead", Int, Shared, Default, "Sets how many drafted tokens a conversation's step checks.", true},
+    {"lookup-chain", Int, Shared, Default,
+     "Sets how many tokens a lookup in the conversation may draft (0 to 7). Default 0, off.", true},
+    {"lookup-chain-min", Int, Shared, Default, "Sets the shortest match a lookup drafts from. Default 3."},
+    {"mtp-max-t", Int, Shared, Default, "Sets the rows a model drafter's step may take. Default: the model's."},
+    {"pause-dir", Text, Shared, Default,
+     "Sets the folder for conversations paused to the SSD. Default: the temporary folder's <program name>."},
+    {"prompt-order", Text, Shared, Default,
+     "Reads a long prompt layer by layer or chunk by chunk: auto (the model's rule), layer or chunk."},
+    {"prompt-turn-ms", Int, Shared, Default,
+     "Sets the least time one turn of a prompt read lasts. Default 0: one chunk a turn.", true},
+    {"ram-mib", Int, Shared, Default,
+     "Sets the RAM's pool in MiB (live as memory_mib.ram). Default: the room the RAM has.", true},
+    {"remote-experts", Text, Shared, Default,
+     "Lets a card compute experts of other cards' layers in one hop: auto, on or off. Default auto."},
+    {"route-prior-pct", Int, Shared, Experimental,
+     "Treats experts already on the GPU as this many percent more likely when a token's experts are picked. "
+     "Changes answers. Default 0.", true},
+    {"rows", Int, Shared, Default, "Sets the rows one step runs for all its conversations and drafts.", true},
+    {"save-on-shutdown", Text, Shared, Default,
+     "Saves the conversations to the SSD when the engine ends, for the next start: on or off. Default off.", true},
+    {"ssd-pause-mib", Int, Shared, Default,
+     "Sets the SSD space paused conversations may take in MiB. Default 8192.", true},
+    {"step-profile", Text, Shared, Debug,
+     "Prints how long each decode step's host work took, by part: on or off. Default off.", true},
+    {"suffix-draft", Int, Shared, Default,
+     "Sets the least repeated context a prompt lookup drafts from. Default 0, off.", true},
+    {"tokens-max", Int, Shared, Default,
+     "Sets the conversation tokens all GPUs hold together. Default: --max-context.", true},
+    {"tokens-min", Int, Shared, Default,
+     "Sets the conversation tokens whose pages experts leave free. Default 8192.", true},
+    {"vram-conversations", Int, Shared, Default,
+     "Sets how many conversations the GPUs hold at once. Default: as many as fit.", true},
+    {"vram-reserve-mib", Int, Shared, Default,
+     "Sets the memory each GPU's pool leaves free for other programs and the engine's own buffers. Default 256.",
+     true},
     // ---- Qwen3.8 (strata-q38)
     {"adapt-callback-warmup", Switch, Qwen38, Default,
      "On by default; makes the driver start its host-callback thread early, avoiding slow callbacks."},
@@ -1550,6 +1626,16 @@ constexpr SettingInfo kSettings[] = {
     {"grp-reps", Int, Tests, Debug, "Sets the repetitions of the GR parity test. Default 200."},
 };
 
+/// Gets the negative of whole number `value` from 0 to INT32_MAX ("7": "-7"; "0" stays); any other text as it is, for
+/// the reader to refuse or take as it is.
+std::string negate(std::string_view value) {
+    const std::string v(value);
+    char* end = nullptr;
+    errno = 0;
+    const long long n = std::strtoll(v.c_str(), &end, 10);
+    return end != v.c_str() && *end == '\0' && errno == 0 && n >= 0 && n <= INT32_MAX ? std::to_string(-n) : v;
+}
+
 constexpr SettingAlias kAliases[] = {
     // older names of engine options: strata-dsv41's and strata-q36's, and the Qwen engines' --prefill and --native,
     // which setup, the Terminal and the app still write (strata_common/user_args.py MODEL_FLAGS)
@@ -1561,6 +1647,8 @@ constexpr SettingAlias kAliases[] = {
     {"chunk", "prefill-chunk", true},
     {"prefill", "prefill-chunk", true},
     {"native", "model", true},
+    // keep each token's top R experts: expert-skip-hack -R (0 stays 0, off)
+    {"route-tail-skip", "expert-skip-hack", true, negate},
 };
 
 /// The names that the other Strata programs (the server, the Terminal, the app, setup) use, which reach an engine

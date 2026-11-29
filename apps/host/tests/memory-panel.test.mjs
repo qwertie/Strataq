@@ -674,7 +674,7 @@ test('the expert skips, draft cuts and expert half-life are number boxes the eng
     disk_skip_hack: 0, expert_skip_hack_max: 9, draft_confidence_pct: 50, draft_cumulative_pct: 0,
     expert_half_life: 8}};
   const {calls, onChange} = recorder(), {element, fire} = mount(view, onChange);
-  assert.match(element.innerHTML, /data-setting="expert_skip_hack" value="3" min="0" max="9"/);
+  assert.match(element.innerHTML, /data-setting="expert_skip_hack" value="3" min="-10" max="9"/);
   assert.match(element.innerHTML, /data-setting="expert_drop_pct_hack" value="0" min="0" max="100"/);
   assert.match(element.innerHTML, /data-setting="disk_skip_hack" value="0" min="0" max="9"/);
   assert.match(element.innerHTML, /data-setting="draft_confidence_pct" value="50" min="0" max="100"/);
@@ -688,9 +688,13 @@ test('the expert skips, draft cuts and expert half-life are number boxes the eng
   apply(fire);
   await settle();
   assert.deepEqual(calls, [[{expert_skip_hack: 0}, 'session']]);
+  fire('change', {target: target('-7')});   // keeps each token's top 7 (as --route-tail-skip 7)
+  apply(fire);
+  await settle();
+  assert.deepEqual(calls.at(-1), [{expert_skip_hack: -7}, 'session']);
   assert.match(element.querySelector('[data-setting="expert_skip_hack"]').title, /^--expert-skip-hack: /);
   const fewer = mount({...view, settings: {...view.settings, expert_skip_hack_max: 5}}, onChange).element;
-  assert.match(fewer.innerHTML, /data-setting="expert_skip_hack" value="3" min="0" max="5"/);
+  assert.match(fewer.innerHTML, /data-setting="expert_skip_hack" value="3" min="-6" max="5"/);
 });
 
 test('the expert skips and the expert bias are under Performance hacks, after the other settings', () => {

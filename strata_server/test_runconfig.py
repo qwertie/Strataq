@@ -97,12 +97,19 @@ class Apply(unittest.TestCase):
     def test_expert_skip_hacks_are_live_and_saved_as_their_flags(self):
         values = runconfig.check_live({"expert_skip_hack": 3, "expert_drop_pct_hack": 5, "disk_skip_hack": 2}, True)
         new, changed = runconfig.apply_live({"args": ["--route-tail-skip", "7"]}, values)
-        self.assertEqual(new["args"], ["--route-tail-skip", "7", "--expert-skip-hack", "3",
-                                       "--expert-drop-pct-hack", "5", "--disk-skip-hack", "2"])
+        self.assertEqual(new["args"], ["--expert-skip-hack", "3", "--expert-drop-pct-hack", "5",
+                                       "--disk-skip-hack", "2"])   # (the older spelling gives way)
         self.assertEqual(len(changed), 3)
-        for bad in ({"expert_drop_pct_hack": 101}, {"expert_skip_hack": -1}, {"disk_skip_hack": -1}):
+        for bad in ({"expert_drop_pct_hack": 101}, {"disk_skip_hack": -1}):
             with self.assertRaises(ValueError):
                 runconfig.check_live(bad, True)
+
+    def test_expert_skip_hack_takes_minus_r_as_route_tail_skip_r(self):
+        self.assertEqual(runconfig.check_live({"expert_skip_hack": -7}, True), {"expert_skip_hack": -7})
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "strata-x.json"
+            path.write_text(json.dumps({"args": ["--route-tail-skip", "9"]}), encoding="utf-8")
+            self.assertEqual(runconfig.read_live_defaults(path)["expert_skip_hack"], -9)
 
     def test_step_profile_is_a_switch_saved_as_on_or_off(self):
         new, changed = runconfig.apply_live({"args": ["--step-profile", "1"]},

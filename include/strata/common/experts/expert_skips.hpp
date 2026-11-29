@@ -13,8 +13,8 @@ namespace strata::core {
 /// when any setting allows it (disk_skip only for an expert that would come from the SSD); an expert is left out only
 /// when every token of the window that routes to it may go without it, so one token that needs it gives it to all.
 struct ExpertSkips {
-    /// How many of each token's lowest-ranked picks it may go without (--expert-skip-hack; --route-tail-skip R is
-    /// k - R of them, k being the picks per token).
+    /// How many of each token's lowest-ranked picks it may go without (--expert-skip-hack, get_expert_skip_count;
+    /// --route-tail-skip R is k - R of them, k being the picks per token).
     int skip = 0;
     /// The share, in percent, of its token's route weight under which the token may go without a pick
     /// (--expert-drop-pct-hack).
@@ -24,6 +24,12 @@ struct ExpertSkips {
 
     bool is_on() const { return skip > 0 || drop_pct > 0 || disk_skip > 0; }
 };
+
+/// Gets ExpertSkips::skip for --expert-skip-hack `given` and `k` picks per token: `given` itself, or for -R the picks
+/// after each token's top R (none when R >= k).
+inline int get_expert_skip_count(int64_t given, int k) {
+    return (int) (given >= 0 ? given : std::max<int64_t>(0, k + given));
+}
 
 /// The most entries (tokens times routed experts per token) a window passed to mark_expert_skips may have.
 constexpr int kMaxExpertSkipEntries = 256;

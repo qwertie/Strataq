@@ -92,7 +92,8 @@ def test_no_setting_is_an_engine_option():
 
 
 def test_other_programs_names_are_listed():
-    listed = set(find_listed())
+    # (an alias of a listed setting is one of its names, as report_unknown_settings takes it)
+    listed = set(find_listed()) | {alias for alias, primary, _ in find_aliases() if primary in find_listed()}
     # an old DS4_* name of a setting (STRATA_DS4_*) that other programs clean up: the start-up line names it
     want = {get_setting_name(v) for v in find_other_code_variables()
             if not (v.startswith("DS4_") and get_setting_name("STRATA_" + v) in listed)} - listed

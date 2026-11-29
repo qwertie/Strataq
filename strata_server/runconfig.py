@@ -42,25 +42,26 @@ EDITABLE = [
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
 
-# The settings the Memory panel changes live (POST /v1/memory sends them to the engine as CHANGE_SETTINGS), each with
-# the engine flag in "args" that holds its default.  Not in EDITABLE: the memory endpoint is their one writer.  A GPU
-# other than the first (memory_mib.gpu<N>) can be changed live, but has no flag to save it to.
-LIVE_FLAGS = {"memory_mib.gpu0": "--gpu-mib", "memory_mib.ram": "--ram-mib", "tokens_min": "--tokens-min",
-              "context": "--conversation-tokens",
-              "vram_conversations": "--vram-conversations",
-              "conversation_idle_seconds": "--conversation-idle-seconds",
-              "decode_share_percent": "--decode-share-percent", "prompt_turn_ms": "--prompt-turn-ms",
-              "prefill_chunk": "--prefill-chunk",
-              "tokens_max": "--tokens-max", "ssd_pause_mib": "--ssd-pause-mib", "rows": "--rows",
-              "suffix_draft": "--suffix-draft", "lookup_chain": "--lookup-chain",
-              "lookahead": "--lookahead", "concurrent": "--concurrent", "drafter": "--drafter",
-              "save_on_shutdown": "--save-on-shutdown", "vram_reserve_mib": "--vram-reserve-mib",
-              "batch_groups": "--batch-groups", "expert_skip_hack": "--expert-skip-hack",
-              "expert_drop_pct_hack": "--expert-drop-pct-hack", "disk_skip_hack": "--disk-skip-hack",
-              "route_prior_pct": "--route-prior-pct",
-              "draft_confidence_pct": "--draft-confidence-pct", "draft_cumulative_pct": "--draft-cumulative-pct",
-              "expert_half_life": "--expert-half-life", "copy_back": "--copy-back",
-              "step_profile": "--step-profile", "draft_rule": "--draft-rule"}
+# The settings the Memory panel changes live (POST /v1/memory sends them to the engine as CHANGE_SETTINGS). Each is the
+# engine setting of its name with "-" for "_" (src/common/settings_list.cpp, live entries), and its default is that
+# setting's own option in "args" (get_live_flag). Not in EDITABLE: the memory endpoint is their one writer. A GPU other
+# than the first (memory_mib.gpu<N>) can be changed live, but has no flag to save it to.
+LIVE_SETTINGS = ("memory_mib.gpu0", "memory_mib.ram", "tokens_min", "context", "vram_conversations",
+                 "conversation_idle_seconds", "decode_share_percent", "prompt_turn_ms", "prefill_chunk", "tokens_max",
+                 "ssd_pause_mib", "rows", "suffix_draft", "lookup_chain", "lookahead", "concurrent", "drafter",
+                 "save_on_shutdown", "vram_reserve_mib", "batch_groups", "expert_skip_hack", "expert_drop_pct_hack",
+                 "disk_skip_hack", "route_prior_pct", "draft_confidence_pct", "draft_cumulative_pct",
+                 "expert_half_life", "copy_back", "step_profile", "draft_rule")
+# The live settings whose engine setting has another name: the pools' sizes and the panel's per-conversation limit.
+_FIELD_SETTINGS = {"memory_mib.gpu0": "gpu-mib", "memory_mib.ram": "ram-mib", "context": "conversation-tokens"}
+
+
+def get_live_flag(key: str) -> str:
+    """Gets the engine option that holds live setting `key`'s default in "args": --<its engine setting>."""
+    return "--" + _FIELD_SETTINGS.get(key, key.replace("_", "-"))
+
+
+LIVE_FLAGS = {key: get_live_flag(key) for key in LIVE_SETTINGS}
 # The live settings that are switches: CHANGE_SETTINGS and the run config spell them "on" or "off".
 _LIVE_SWITCHES = ("drafter", "save_on_shutdown", "shared_memory", "step_profile")
 # The live settings that take one of a few words, with those words.
@@ -74,10 +75,15 @@ _ONE_CHANGE = ("shared_memory",)
 # against its batch slots, lookahead against rows, rows against its verify windows: 8, or 16 in a wide build).
 _LIVE_RANGE = {"rows": (1, 16), "concurrent": (1, None), "context": (1, None), "vram_conversations": (1, None),
                "expert_drop_pct_hack": (0, 100), "route_prior_pct": (0, 10000),
+               "expert_skip_hack": (-2147483647, None),   # (-R: keep each token's top R)
                "draft_confidence_pct": (0, 100), "draft_cumulative_pct": (0, 100),
                "expert_half_life": (0, 2147483647)}
 # Alternate spellings accepted by the page-pool engines, removed when their canonical flag is saved.
-_LIVE_ALIASES = {"--vram-reserve-mib": ("--reserve-mib",), "--prefill-chunk": ("--chunk",)}
+_LIVE_ALIASES = {"--vram-reserve-mib": ("--reserve-mib",), "--prefill-chunk": ("--chunk",),
+                 "--expert-skip-hack": ("--route-tail-skip",)}
+# The alternate spellings whose value counts other units, with the conversion to the canonical flag's (the engines'
+# converting aliases): --route-tail-skip R keeps each token's top R, which --expert-skip-hack spells -R.
+_ALIAS_VALUES = {"--route-tail-skip": lambda r: -r}
 # Alternate spellings that a saved default writes over in place instead: setup and its tools find Qwen's prompt chunk
 # by --prefill (setup_config.py, vram_fit.py, tune_knobs.py).
 _KEPT_ALIASES = {"--prefill-chunk": ("--prefill",)}
@@ -88,8 +94,8 @@ def _arg(cfg: dict, flag: str):
     flags = (flag, *_LIVE_ALIASES.get(flag, ()), *_KEPT_ALIASES.get(flag, ()))
     for group in reversed(user_args.groups(cfg.get("args"))):
         if group[0] in flags and len(group) > 1:
-            v = group[1]
-            return int(v) if v.isdigit() else v
+            v = int(group[1]) if re.fullmatch(r"-?[0-9]+", group[1]) else group[1]
+            return _ALIAS_VALUES[group[0]](v) if group[0] in _ALIAS_VALUES and isinstance(v, int) else v
     return None
 
 
