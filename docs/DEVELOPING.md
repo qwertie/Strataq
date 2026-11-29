@@ -72,6 +72,54 @@ Two things to know on Windows:
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.
 
+The settings below are environment variables, which a run config can set in its `"env"`.
+
+#### Integrated Radeons
+
+On a Radeon that shares the PC's memory, strata-q38 can read the prompt on the matrix cores with five switches:
+`STRATA_HIP_WMMA`, `STRATA_PF_GEMM`, `STRATA_PA_FAST`, `STRATA_SELECT_WMMA` and `STRATA_HC_UPMIX` (Strix Halo on
+Windows gets three more). The set is on by default on a Radeon 780M (gfx1103) on Linux and on Strix Halo (gfx1151) on
+Windows, and opt-in on the 890M / 880M (gfx1150) and on Strix Halo on Linux. It is off when a discrete card is among
+the visible GPUs. `STRATA_IGPU_PROMPT_SET=1` turns it on for these three, `=0` turns it off; `STRATA_IGPU_DEFAULTS=0`
+turns it off whatever else is set, and each switch takes `=0`. The answers change in the last bits. Upstream measured
+prompts 1.6x (1K tokens) and 2.0x (4K) faster on a Radeon 780M (Ryzen 7 255, Q2_0, six pairs), decode unchanged. The
+start log names what it set.
+
+#### 8-bit hyper-connection weights
+
+`STRATA_HC_Q8` makes strata-q38 read the hyper-connection down and up projections as 8-bit (Q8_0) weights instead of
+bf16: the file's own Q8_0 bytes, or a copy made when a bf16 pack loads. Unset or `auto`, it is on for Strix Halo
+(gfx1151) and RDNA4 (gfx12) cards, and off on every other card, NVIDIA included; `STRATA_GFX12_DEFAULTS=0` keeps it off
+on gfx12. `1` turns it on, any other value off. The answers are not the same: a greedy answer can take another token at
+a near tie. Upstream measured decode about 9% faster on Strix Halo, and on an RTX A4000 (IQ3_XXS, five texts of 1,000
+tokens) the same top token as bf16 at 95.4% of positions, KL 0.025.
+
+#### Community AMD changes
+
+Four changes come from contributors whose cards nobody here has. They are on by default under
+`STRATA_AMD_COMMUNITY_TUNING`; `0`, `off`, `false` or `no` turns them off. Each acts on one kind of card only:
+
+- gfx1010 (RX 5700 / 5700 XT): a faster integer dot product. It is GPU code, so the variable cannot turn it off; a
+  build with `-DSTRATA_AMD_COMMUNITY_TUNING=OFF` leaves it out.
+- gfx1030 (RX 6800 / 6900): two rocBLAS tables in `tools/hip/`, each for one exact rocBLAS build. strata-q38 loads one
+  only with `STRATA_HIP_PROMPT_F16=1` and `STRATA_ROCBLAS_TUNING` pointing at it.
+- gfx103x (RX 6000): strata-q38's simt2 block scorer for prompts past 28,672 tokens. A `STRATA_SELECT_SIMT` you set
+  wins.
+
+strata-q38 logs one line on these cards that says what is on. The speed numbers in upstream's guide are the
+contributors' own; nobody has repeated them.
+
+#### Linux: "verify: timed out at layer N"
+
+Upstream found that this can happen while Linux takes back host memory the GPU has pinned. Two users found a fix, one
+machine each, for upstream's engine. Neither is a default, and neither was reported for Strataq's engines or Windows:
+
+- Two R9700, ROCm 7.2: `"HSA_USERPTR_FOR_PAGED_MEM": "0"` in the run config's `"env"`.
+- RX 6800, ROCm 7.2.4, 31 GiB RAM, `--mmap-experts`: `"GPU_PINNED_MIN_XFER_SIZE": "1048576"`.
+
+strata-q38 sets `GPU_PINNED_MIN_XFER_SIZE=1000000` itself on Linux when `STRATA_ARENA_MMAP=1`. Without it ROCm kept
+every copied expert's pages locked, and a 32 GB PC ran short of RAM. A value you set wins.
+
 ## GPU tests
 
 ```sh
