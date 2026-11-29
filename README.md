@@ -132,7 +132,8 @@ From a source checkout, use `python strata.py` in place of `strata` in the comma
 - `strata monitor` shows the server's activity in the terminal, and `strata --help` lists the other commands.
 
 The server listens on `127.0.0.1` only. `--access lan` (or `cloudflare`, `tailscale`) makes it reachable from other
-computers and creates an API key.
+computers and creates an API key. What Strataq downloads, when it uses the internet and how downloads are checked:
+[SAFETY.md](docs/SAFETY.md).
 
 ## Ready-made packages
 
