@@ -333,7 +333,7 @@ function Invoke-DeepSeek {
     if (-not $Quick) {
         Invoke-Pairs ds-dspark-none ds strata-dsv41.exe 86 "$base `"--args=$plain --dspark none`""
         Invoke-Pairs ds-dspark-sample ds strata-dsv41.exe 86 (
-            "$base `"--args=$plain --dspark auto`" --env DS4_DSPARK_SAMPLE=1")
+            "$base `"--args=$plain --dspark auto`" --env STRATA_DS4_DSPARK_SAMPLE=1")
     }
     Invoke-Pairs ds-speed ds strata-dsv41.exe 86 "$base `"--args=--dspark auto`"" ($Runs + 1)
 }

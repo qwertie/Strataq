@@ -155,7 +155,7 @@ public:
         for (auto& t : th_) t.join();
         th_.clear();
         if (check_n_.load() > 0)
-            std::fprintf(stderr, "ds4 Engram check (DS4_EG_CHECK): %lld rows read unbuffered, %lld differed from a buffered read\n",
+            std::fprintf(stderr, "ds4 Engram check (STRATA_DS4_EG_CHECK): %lld rows read unbuffered, %lld differed from a buffered read\n",
                          (long long) check_n_.load(), (long long) check_bad_.load());
     }
     int threads() const { return (int) th_.size(); }
@@ -225,7 +225,7 @@ private:
             if (u != platform::kBadFd && platform::pread_unbuffered(u, al, r.n, r.off)) {
                 const uint8_t* src = al + r.off % platform::kDirectAlign;
                 // (each row read buffered too)
-                static const bool check = strata::settings().is_on("DS4_EG_CHECK", false);
+                static const bool check = strata::settings().is_on("ds4-eg-check", false);
                 if (check) {
                     std::vector<uint8_t> ref(r.n);
                     platform::fd_t& f2 = fds[(size_t) r.file];
@@ -271,7 +271,7 @@ private:
     std::vector<char> direct_;
 
 public:
-    std::atomic<int64_t> check_n_{0}, check_bad_{0};   // (DS4_EG_CHECK: rows compared, rows that differed)
+    std::atomic<int64_t> check_n_{0}, check_bad_{0};   // (STRATA_DS4_EG_CHECK: rows compared, rows that differed)
     std::vector<std::thread> th_;
     std::mutex mu_;
     std::condition_variable cv_;

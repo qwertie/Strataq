@@ -23,12 +23,13 @@ ENV = {      # what each switch writes outside its default
     "faster_long_prompts": {"STRATA_KVA": "1"},
     "faster_12gb_nvidia": {"STRATA_ROUTE_PRIOR": "1.5"},
     "faster_radeon_9000": {"STRATA_PCIE_FRAC_DEFAULT": "old"},
-    "deepseek_speedups": {"STRATA_DEFAULTS": "026", "DS4_FAST_ATTN": "0", "DS4_ATTN_SLAB": "0", "DS4_COPY_PIN": "0", "DS4_COPY_HUGETLB": "0",
-                          "DS4_STORE_SPARE": "0", "DS4_STORE_PUT": "0"},
+    "deepseek_speedups": {"STRATA_DEFAULTS": "026", "STRATA_DS4_FAST_ATTN": "0", "STRATA_DS4_ATTN_SLAB": "0", "DS4_COPY_PIN": "0",
+                          "DS4_COPY_HUGETLB": "0", "DS4_STORE_SPARE": "0", "DS4_STORE_PUT": "0"},
     "qwen_defaults_026": {"STRATA_DEFAULTS": "026"},         # the Terminal's troubleshooting switch: not in the app
 }
 DEFAULT = {"faster_long_prompts": "off", "faster_12gb_nvidia": "off", "faster_radeon_9000": "on", "deepseek_speedups": "on", "qwen_defaults_026": "off"}
-SIX = ("DS4_FAST_ATTN", "DS4_ATTN_SLAB", "DS4_COPY_PIN", "DS4_COPY_HUGETLB", "DS4_STORE_SPARE", "DS4_STORE_PUT")
+SIX = ("STRATA_DS4_FAST_ATTN", "STRATA_DS4_ATTN_SLAB", "DS4_COPY_PIN", "DS4_COPY_HUGETLB", "DS4_STORE_SPARE", "DS4_STORE_PUT")
+OLD_SIX = ("DS4_FAST_ATTN", "DS4_ATTN_SLAB", "DS4_COPY_PIN", "DS4_COPY_HUGETLB", "DS4_STORE_SPARE", "DS4_STORE_PUT")   # 0.2.7-0.2.13
 RTX3060 = {"name": "NVIDIA GeForce RTX 3060", "vendor": "nvidia", "arch": "86", "vram_gb": 12.0}
 RTX4070S = {"name": "NVIDIA GeForce RTX 4070 SUPER", "vendor": "nvidia", "arch": "89", "vram_gb": 12.0}
 RTX4060TI16 = {"name": "NVIDIA GeForce RTX 4060 Ti 16GB", "vendor": "nvidia", "arch": "89", "vram_gb": 16.0}
@@ -39,7 +40,7 @@ RTX = {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "arch": "89"}
 # A Qwen3.8-Flash-Next run config (the original, Swift, Coder, Unsloth, Gyro, NVFP4): setup writes no "arch" for it.  Qwen3.6-35B-A3B has an engine path of its own: "arch".
 QWEN = {"model_name": "qwen3.8-flash-next-iq3_s", "backend": "cuda", "args": ["--native", "m.gguf"], "env": {"PATH": "/bin"}}
 QWEN36 = {"arch": "qwen35moe", "model_name": "qwen3.6-35b-a3b-ud-q4_k_xl", "backend": "cuda", "args": ["--native", "m.gguf"], "env": {"PATH": "/bin"}}
-DEEPSEEK = {"arch": "deepseek41", "exe": "C:/s/engine-dsv41/0.1.52-win/strata-dsv41.exe", "args": ["--pack", "p"], "env": {"DS4_ASYNC_T": "4"}}
+DEEPSEEK = {"arch": "deepseek41", "exe": "C:/s/engine-dsv41/0.1.52-win/strata-dsv41.exe", "args": ["--pack", "p"], "env": {"STRATA_DS4_ASYNC_T": "4"}}
 
 
 def ids(cfg, gpus, backend=None):
@@ -114,18 +115,18 @@ class Contract(unittest.TestCase):
         self.assertIn("long agent sessions it can repeat itself", sw.effect)
 
     def test_deepseek_off_writes_the_master_switch_and_the_six_and_on_removes_all_seven(self):
-        env = {"DS4_ASYNC_T": "4"}
+        env = {"STRATA_DS4_ASYNC_T": "4"}
         off = W.set_switch(env, "deepseek_speedups", False)
-        self.assertEqual(list(off)[:2], ["DS4_ASYNC_T", "STRATA_DEFAULTS"], "the master switch first")
-        self.assertEqual(off, {"DS4_ASYNC_T": "4", "STRATA_DEFAULTS": "026", **{k: "0" for k in SIX}})
+        self.assertEqual(list(off)[:2], ["STRATA_DS4_ASYNC_T", "STRATA_DEFAULTS"], "the master switch first")
+        self.assertEqual(off, {"STRATA_DS4_ASYNC_T": "4", "STRATA_DEFAULTS": "026", **{k: "0" for k in SIX}})
         self.assertFalse(W.is_on(off, "deepseek_speedups"))
         self.assertEqual(W.set_switch(off, "deepseek_speedups", True), env)
         # 0.2.7-0.2.13 wrote DS4_DEFAULTS=026 and the six: it still reads as off, and turning it on removes all of them
-        six = {**env, **{k: "0" for k in SIX}}
+        six = {**env, **{k: "0" for k in OLD_SIX}}
         self.assertFalse(W.is_on(six, "deepseek_speedups"))
         self.assertEqual(W.set_switch(six, "deepseek_speedups", True), env)
         self.assertTrue(W.is_on({"DS4_DEFAULTS": "026"}, "deepseek_speedups"))
-        old = {"DS4_ASYNC_T": "4", "DS4_DEFAULTS": "026", **{k: "0" for k in SIX}}
+        old = {"STRATA_DS4_ASYNC_T": "4", "DS4_DEFAULTS": "026", **{k: "0" for k in OLD_SIX}}
         self.assertFalse(W.is_on(old, "deepseek_speedups"))
         self.assertEqual(W.set_switch(old, "deepseek_speedups", True), env)
         self.assertTrue(W.is_on({"STRATA_DEFAULTS": "026"}, "deepseek_speedups"), "the master switch alone is not the whole switch: a hand-edited file is left alone")
@@ -153,7 +154,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(ids(DEEPSEEK, [RTX]), ["deepseek_speedups"])
 
     def test_outside_the_default_and_back_is_the_identical_environment(self):
-        env = {"PATH": "/bin", "STRATA_PREFILL": "2", "DS4_ASYNC_T": "4"}
+        env = {"PATH": "/bin", "STRATA_PREFILL": "2", "STRATA_DS4_ASYNC_T": "4"}
         for s in W.SWITCHES:
             other = W.set_switch(env, s, s.default != "on")           # KVA on, the other two off
             self.assertEqual(other, {**env, **ENV[s.id]})
@@ -169,7 +170,7 @@ class Contract(unittest.TestCase):
         self.assertFalse(W.is_on({"STRATA_KVA": "yes"}, "faster_long_prompts"), "only 1 turns it on")
         self.assertEqual(W.set_switch({"PATH": "/bin", "STRATA_KVA": "0"}, "faster_long_prompts", False), {"PATH": "/bin"}, "choosing Off cleans it up")
         self.assertTrue(W.is_on({}, "deepseek_speedups"))
-        self.assertTrue(W.is_on({"DS4_FAST_ATTN": "0"}, "deepseek_speedups"), "only some of the entries reads as the default (on)")
+        self.assertTrue(W.is_on({"STRATA_DS4_FAST_ATTN": "0"}, "deepseek_speedups"), "only some of the entries reads as the default (on)")
 
 
 class Terminal(unittest.TestCase):

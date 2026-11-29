@@ -1,5 +1,5 @@
 """predsim.py - token-level prediction of a decode step's experts from the token history (n-gram match), as a prefetch into an LRU
-cache, on DS4_TRACE decode traces.
+cache, on STRATA_DS4_TRACE decode traces.
 
   predsim.py <trace> <prompt ids file> <output ids file> [--cap GB] [--warm N] [--budget MB] [--k 2]
 

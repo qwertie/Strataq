@@ -287,7 +287,7 @@ template <int T, bool GU, int BM, int BN, int WM, int WN>
 inline bool run(const SetArgs& a, cudaStream_t s) {
     const int N = GU ? a.n_ff : a.n_embd;
     const dim3 grid((unsigned) ((a.max_rows + BM - 1) / BM), (unsigned) (N / BN), (unsigned) a.n_exp);
-    static const int dbg = strata::settings().int_or("HIPK_DBG", 0);
+    static const int dbg = strata::settings().int_or("hipk-dbg", 0);
     set_kernel<T, GU, BM, BN, WM, WN><<<grid, 256, 0, s>>>(a, dbg);
     launches().fetch_add(1, std::memory_order_relaxed);
     return cudaPeekAtLastError() == cudaSuccess;

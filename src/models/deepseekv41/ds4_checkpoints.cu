@@ -54,11 +54,7 @@ void Model::Impl::snap_into(Check& c) {
 }
 
 int Model::Impl::marks_cap() {
-    static const int n = [] {
-        const int asked = strata::settings().int_or("ds4-restore-points", INT_MIN);
-        const int points = asked != INT_MIN ? asked : strata::settings().int_or("DS4_RESTORE_POINTS", 4);
-        return std::clamp(points, 0, kMarksMax);
-    }();
+    static const int n = std::clamp(strata::settings().int_or("ds4-restore-points", 4), 0, kMarksMax);
     return n;
 }
 

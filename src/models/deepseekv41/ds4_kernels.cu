@@ -1306,11 +1306,11 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_packed_kernel(const floa
     }
 }
 
-// DS4_FAST_ATTN=1: the chunked prompt's packed-KV attention on the matrix cores (gfx11/gfx12 WMMA; the R9700's gfx12).
+// STRATA_DS4_FAST_ATTN=1: the chunked prompt's packed-KV attention on the matrix cores (gfx11/gfx12 WMMA; the R9700's gfx12).
 // The matrix's rows are 16 heads of ONE query, so a block stages a 16-key tile once for all of them: Q (16 heads x 512
 // dims) is the A operand of the scores' product, the key tile is B, and the same tile is B of the values' product (the
 // heads' softmaxes and their 512-dim outputs are its rows).  The QK and PV sums are the matrix cores' order, not
-// sparse_attn_packed_kernel's scalar lanes' - hence opt-in (DS4_FAST_ATTN).
+// sparse_attn_packed_kernel's scalar lanes' - hence opt-in (STRATA_DS4_FAST_ATTN).
 // (HIP only: the CUDA build keeps the scalar kernels, so this and the dispatch below compile out there.)
 #if defined(STRATA_USE_HIP)
 constexpr int kFaHeads = 16;   // heads a tile (the matrix's rows)
@@ -1917,15 +1917,15 @@ namespace {
 constexpr int kSplitG = 4, kSplitR = 40, kSplitCap = 24, kSplitMaxT = 5;
 bool split_enabled() {
     // opt-in: no gain measured on 4x R9700 (21.8 vs 21.9 tok/s)
-    static const bool on = strata::settings().is_on("DS4_ATTN_SPLIT", false);
+    static const bool on = strata::settings().is_on("ds4-attn-split", false);
     return on;
 }
-// DS4_FAST_ATTN: the chunked prompt's packed-KV attention on the matrix cores (sparse_attn_wmma_kernel).  The
+// STRATA_DS4_FAST_ATTN: the chunked prompt's packed-KV attention on the matrix cores (sparse_attn_wmma_kernel).  The
 // QK/PV sums are the matrix cores' order, so the outputs differ from the scalar kernel's in the last places (the owner
 // approved the trade for the prefill; the decode path stays on the scalar kernels).
 // 0.2.7: ON by default on gfx1200 / gfx1201 (RDNA4: the R9700, RX 9000), where it was measured and gated (KL 0.0003 against the
-// 0.006 gate, ids identical); gfx11 and gfx1151 (Strix Halo) are untested and keep the scalar kernels.  DS4_FAST_ATTN=0 is the
-// off switch (exactly the 0.2.6 arithmetic), DS4_FAST_ATTN=1 turns it on elsewhere.  Decided per device (the first call there).
+// 0.006 gate, ids identical); gfx11 and gfx1151 (Strix Halo) are untested and keep the scalar kernels.  STRATA_DS4_FAST_ATTN=0 is the
+// off switch (exactly the 0.2.6 arithmetic), STRATA_DS4_FAST_ATTN=1 turns it on elsewhere.  Decided per device (the first call there).
 // The Marlin stream measured it ON on 4x R9700 (gfx1201), 2.25 bpw, 8K code prompts: 1180 -> 1354 ppts (+14.7%), the same ids,
 // KL 0.10833 against 0.10925 for the scalar path.  gfx1151 on Windows was the untested part; measured on Strix Halo 2026-10-28
 // (32K prompt, 2.00 bpw): 101.6 -> 70.8 s (+43.6%), the sparse-attention stage 38.3 -> 7.0 s, the same greedy first token
@@ -1964,7 +1964,7 @@ bool device_is_gfx1151win() {
 #endif
 #endif
 bool fast_attn_enabled() {
-    static const int env = strata::settings().tri("DS4_FAST_ATTN");
+    static const int env = strata::settings().tri("ds4-fast-attn");
 #if defined(STRATA_USE_HIP)
 #if defined(_WIN32)
     return strata::ds4::fast_attn_default(env, device_is_gfx12(), device_is_gfx1151win(), strata::ds4::defaults_026());
@@ -2194,7 +2194,7 @@ void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const i
     }
     // a decode step / short verify window of packed rows: the split-KV kernel (Strata's CUDA lab, ds4_attn_split.cuh; 2.9x at
     // one query on an A4000).  The same inputs; the merge sums the chunks in another order, so the bits differ in the last
-    // place (4e-7 against a double reference).  DS4_ATTN_SPLIT=1 turns it on (off by default: no measurable decode gain on the R9700 box, the decode is bound elsewhere).
+    // place (4e-7 against a double reference).  STRATA_DS4_ATTN_SPLIT=1 turns it on (off by default: no measurable decode gain on the R9700 box, the decode is bound elsewhere).
     if (ckv_fmt == kKvFp4 && a.gen == 0 && T >= 1 && T <= kSplitMaxT && heads % kSplitG == 0 && split_enabled()) {
         int total_max = 0;
         for (int t = 0; t < T; ++t) total_max = std::max(total_max, a.nwin[t] + a.nsel[t]);
@@ -2215,7 +2215,7 @@ void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const i
         sparse_attn_unpacked(q, win, a, sink, heads, d, T, scale, out, *scr, s);
         return;
     }
-    // DS4_FAST_ATTN=1: the chunked prompt's matrix-core path (16 heads a block, a 16-key tile).  The decode and the
+    // STRATA_DS4_FAST_ATTN=1: the chunked prompt's matrix-core path (16 heads a block, a 16-key tile).  The decode and the
     // verify windows keep the scalar kernels: one query's heads are not the matrix's rows there.
 #if defined(STRATA_USE_HIP)
     if (fast_attn_enabled() && a.gen != 0 && T >= kFaKeys && heads % kFaHeads == 0) {
@@ -2336,7 +2336,7 @@ void xfer_put(const Xfer& x, unsigned* flag, unsigned seq, unsigned* cnt, cudaSt
 }
 void win_submit(cudaStream_t s) {
 #if defined(_WIN32)
-    static const bool on = strata::settings().is_on("DS4_WIN_SUBMIT", true);
+    static const bool on = strata::settings().is_on("ds4-win-submit", true);
     if (on) {
         (void) cudaStreamQuery(s);
         (void) cudaGetLastError();

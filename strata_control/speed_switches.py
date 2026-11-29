@@ -49,10 +49,11 @@ SWITCHES: tuple[Switch, ...] = (
     Switch("deepseek_speedups", "DeepSeek speed-ups",
            "Reads long prompts faster and loads the parts of the model it needs faster. "
            "Turn off if DeepSeek stops working or its answers look wrong; it then runs as in version 0.2.6.",
-           # STRATA_DEFAULTS=026: the engines' master switch back to the 0.2.6 defaults; the six are what older engines read.
+           # STRATA_DEFAULTS=026: the engines' master switch back to the 0.2.6 defaults; the six are what older engines read
+           # (strata-ds41 reads the first two: the DeepSeek settings were DS4_* until 2026-11-29).
            # DS4_DEFAULTS=026 is what 0.2.7-0.2.13 wrote as the master switch.
-           (("STRATA_DEFAULTS", "026"), ("DS4_FAST_ATTN", "0"), ("DS4_ATTN_SLAB", "0"), ("DS4_COPY_PIN", "0"), ("DS4_COPY_HUGETLB", "0"),
-            ("DS4_STORE_SPARE", "0"), ("DS4_STORE_PUT", "0")), "deepseek",
+           (("STRATA_DEFAULTS", "026"), ("STRATA_DS4_FAST_ATTN", "0"), ("STRATA_DS4_ATTN_SLAB", "0"), ("DS4_COPY_PIN", "0"),
+            ("DS4_COPY_HUGETLB", "0"), ("DS4_STORE_SPARE", "0"), ("DS4_STORE_PUT", "0")), "deepseek",
            legacy=(("DS4_FAST_ATTN", "0"), ("DS4_ATTN_SLAB", "0"), ("DS4_COPY_PIN", "0"), ("DS4_COPY_HUGETLB", "0"),
                    ("DS4_STORE_SPARE", "0"), ("DS4_STORE_PUT", "0")), cleanup_env=("DS4_DEFAULTS",)),
     # Troubleshooting only, in the Terminal's Advanced table and nowhere else: every Qwen 0.2.7 default back to its 0.2.6 behaviour.

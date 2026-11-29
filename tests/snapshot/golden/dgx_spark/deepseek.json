@@ -50,7 +50,7 @@
     "port": 8080,
     "engine_ready_s": 3600,
     "env": {
-     "DS4_ASYNC_T": "4"
+     "STRATA_DS4_ASYNC_T": "4"
     }
    },
    "engine": {
@@ -72,7 +72,7 @@
      "16384"
     ],
     "env_set": {
-     "DS4_ASYNC_T": "4",
+     "STRATA_DS4_ASYNC_T": "4",
      "STRATA_DS4_SLOT_DIR": "<REPO>/ds4-slots",
      "STRATA_DS4_SLOT_GB": "2",
      "STRATA_DS4_SLOT_KEEP": "1"

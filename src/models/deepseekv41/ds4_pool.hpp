@@ -151,13 +151,13 @@ public:
         uint8_t* keep = nullptr;        // non-null (a read): the len bytes read copied here as well
         bool exact = false;             // the len bytes land exactly at dst (a ring slot: no staging slack around them)
         std::atomic<bool>* cancel = nullptr;   // set before the job starts: it is dropped unread (bad is set, left counted down)
-        std::chrono::steady_clock::time_point pushed{};   // (DS4_IO_STATS: when it was queued)
+        std::chrono::steady_clock::time_point pushed{};   // (STRATA_DS4_IO_STATS: when it was queued)
     };
     explicit IoQueue(int n) {
         for (int i = 0; i < n; ++i) th_.emplace_back([this] { loop(); });
     }
     ~IoQueue() {
-        if (st_n_.load() > 0 && strata::settings().is_on("DS4_IO_STATS", false))
+        if (st_n_.load() > 0 && strata::settings().is_on("ds4-io-stats", false))
             std::fprintf(stderr, "io stats: %llu jobs, mean queue wait %.2f ms, read %.2f ms, copy %.2f ms, %.2f MB a job\n",
                          (unsigned long long) st_n_.load(), st_q_.load() / 1000.0 / (double) st_n_.load(),
                          st_r_.load() / 1000.0 / (double) st_n_.load(), st_m_.load() / 1000.0 / (double) st_n_.load(),
@@ -194,7 +194,7 @@ private:
     void loop() {
 #if defined(_WIN32)
         // (a read in flight is the lane's critical path)
-        if (strata::settings().is_on("DS4_IO_PRIO", false))
+        if (strata::settings().is_on("ds4-io-prio", false))
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 #endif
         for (;;) {
@@ -249,7 +249,7 @@ private:
             const auto t_rd = std::chrono::steady_clock::now();
             if (ok && j.keep != nullptr && j.mem == nullptr) std::memmove(j.keep, j.exact ? j.dst : j.dst + lead, (size_t) j.len);   // (keep may overlap dst: the store reads in place and moves up)
             {
-                static const bool stats = strata::settings().is_on("DS4_IO_STATS", false);
+                static const bool stats = strata::settings().is_on("ds4-io-stats", false);
                 if (stats && j.mem == nullptr && j.cancel == nullptr) {   // (demand reads only)
                     const auto t_end = std::chrono::steady_clock::now();
                     using us = std::chrono::microseconds;
@@ -279,7 +279,7 @@ private:
     uint64_t done_ = 0;
     bool quit_ = false;
     std::atomic<uint64_t> busy_us_{0}, direct_{0}, buffered_{0};
-    std::atomic<uint64_t> st_n_{0}, st_q_{0}, st_r_{0}, st_m_{0}, st_b_{0};   // DS4_IO_STATS: jobs, queue wait / read / copy us, bytes
+    std::atomic<uint64_t> st_n_{0}, st_q_{0}, st_r_{0}, st_m_{0}, st_b_{0};   // STRATA_DS4_IO_STATS: jobs, queue wait / read / copy us, bytes
 };
 
 }  // namespace strata::ds4

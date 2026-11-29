@@ -207,7 +207,7 @@ void q8_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, 
 // (up to their order, as MXFP4's do) wherever the placement, the expert cache or the PCIe lane puts it: Maya-S's
 // tokens no longer depend on the placement (Strix Halo, --vram-experts 1.0 vs 0.85: 96 of 96 tokens the same, 50 with
 // the per-32 rounding), the KL against the FP8 reference the same (0.162 against 0.171, two sequences), the kernels
-// as fast (6 IQ2_XXS / IQ3_XXS experts 275 against 280 us).  DS4_IQ_Q8K=0: the per-32 rounding (q8_1's), as before
+// as fast (6 IQ2_XXS / IQ3_XXS experts 275 against 280 us).  STRATA_DS4_IQ_Q8K=0: the per-32 rounding (q8_1's), as before
 __device__ __forceinline__ int q8k_nearest(float fval) {   // ggml's nearest_int
     const float val = __fadd_rn(fval, 12582912.0f);
     int i;
@@ -251,10 +251,10 @@ __global__ void __launch_bounds__(256) q8k_quant_kernel(const float* __restrict_
 void q8k_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
     strata_ds4_launch(q8k_quant_kernel, dim3((unsigned) (k / 256), (unsigned) rows), 256, 0, s, x, ldx, k, q, d);
 }
-// the low-bit experts' activations: Q8_K's rounding (the CPU lane's; DS4_IQ_Q8K=1 turns it on; off: q8_1's, per 32)
+// the low-bit experts' activations: Q8_K's rounding (the CPU lane's; STRATA_DS4_IQ_Q8K=1 turns it on; off: q8_1's, per 32)
 bool iq_q8k() {
     // (Strata: opt-in until its KL gate has run; Maya has it on)
-    static const bool on = strata::settings().is_on("DS4_IQ_Q8K", false);
+    static const bool on = strata::settings().is_on("ds4-iq-q8k", false);
     return on;
 }
 void iq_act_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
@@ -289,7 +289,7 @@ __global__ void __launch_bounds__(kThreads) q8_quant_multi_kernel(QuantItems it)
 }
 // adds an item unless an identical one is queued; returns the item whose result to read (its q and d)
 int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_t* q, float* d) {
-    static const bool nodedup = strata::settings().is_on("DS4_QUANT_NODEDUP", false);
+    static const bool nodedup = strata::settings().is_on("ds4-quant-nodedup", false);
     for (int i = 0; i < it.n && !nodedup; ++i)
         if (it.x[i] == x && it.ldx[i] == ldx && it.rows[i] == rows && it.k[i] == k) return i;
     const int i = it.n++;
@@ -303,7 +303,7 @@ int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_
 }
 void quant_flush(const QuantItems& it, cudaStream_t s) {
     if (it.n <= 0) return;
-    static const bool single = strata::settings().is_on("DS4_QUANT_SINGLE", false);
+    static const bool single = strata::settings().is_on("ds4-quant-single", false);
     if (single) {
         for (int i = 0; i < it.n; ++i) q8_quant(it.x[i], it.ldx[i], it.rows[i], it.k[i], it.q[i], it.d[i], s);
         return;

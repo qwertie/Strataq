@@ -1,4 +1,4 @@
-// Strata. The DeepSeek V4.1 engine's prompt-path rule (src/models/deepseekv41/ds4_pick_rule.hpp): by length only, one number, DS4_PICK_MIN moves it.
+// Strata. The DeepSeek V4.1 engine's prompt-path rule (src/models/deepseekv41/ds4_pick_rule.hpp): by length only, one number, STRATA_DS4_PICK_MIN moves it.
 #include "ds4_pick_rule.hpp"
 
 #include <cstdio>
@@ -32,7 +32,7 @@ int main() {
         CHECK(prompt_uses_flow(300, m));
         CHECK(prompt_uses_flow(8192, m));
     }
-    CHECK(prompt_uses_flow(100, 2) && !prompt_uses_flow(100, 100000));   // DS4_PICK_MIN=2 / 100000: always flow / always windows
+    CHECK(prompt_uses_flow(100, 2) && !prompt_uses_flow(100, 100000));   // STRATA_DS4_PICK_MIN=2 / 100000: always flow / always windows
     if (fails == 0) std::printf("prompt path rule: ok\n");
     return fails == 0 ? 0 : 1;
 }

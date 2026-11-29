@@ -234,7 +234,7 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
     }
     // Each model reads its switch at its first prompt (STRATA_LM_HIP: Qwen3.8's opt-in on AMD); one the user set wins.
     if (s.prompt_order != "auto")
-        for (const char* name : {"prefill-layer-major", "DS4_LAYER_MAJOR", "lm-hip"})
+        for (const char* name : {"prefill-layer-major", "ds4-layer-major", "lm-hip"})
             strata::settings().set_default(name, s.prompt_order == "layer" ? "1" : "0");
 }
 

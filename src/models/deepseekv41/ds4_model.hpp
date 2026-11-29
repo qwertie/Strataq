@@ -114,7 +114,7 @@ struct Stats {
     int skip_on = -1;                 // DISK_SKIP_AUTO: 1 skipping, 0 off (warm), -1 not in use
     int64_t skip_switches = 0;        // ... the times it switched
     double skip_cold = 0.0;           // ... the cold share over its window (while skipping)
-    double prof_ms[6] = {};          // DS4_PROF: the GPU's time in decode by stage (between layers, attention, routing +
+    double prof_ms[6] = {};          // STRATA_DS4_PROF: the GPU's time in decode by stage (between layers, attention, routing +
     int64_t prof_tokens = 0;         // shared expert, experts' gate / up, the wait for the CPU lane, down + post)
     int64_t drafts_offered = 0, drafts_accepted = 0, drafts_rounds = 0;
     // per draft position (the 1st .. 8th of a round): verified with all the drafts before it accepted, and accepted
@@ -135,7 +135,7 @@ inline std::string describe_decode_counters(const Stats& a, const Stats& b) {
         (b.cpu_ms - a.cpu_ms) / n, (b.head_ms - a.head_ms) / n, (b.engram_ms - a.engram_ms) / n,
         (double) (b.experts - a.experts) / n, (double) (b.cpu_experts - a.cpu_experts) / n);
     if (const double pt = (double) (b.prof_tokens - a.prof_tokens); pt > 0 && at > 0 && at < (int) sizeof text)
-        std::snprintf(text + at, sizeof text - (size_t) at, "; GPU (DS4_PROF) between %.2f attention %.2f routing %.2f "
+        std::snprintf(text + at, sizeof text - (size_t) at, "; GPU (STRATA_DS4_PROF) between %.2f attention %.2f routing %.2f "
                       "gate/up %.2f CPU wait %.2f down %.2f", (b.prof_ms[0] - a.prof_ms[0]) / pt,
                       (b.prof_ms[1] - a.prof_ms[1]) / pt, (b.prof_ms[2] - a.prof_ms[2]) / pt,
                       (b.prof_ms[3] - a.prof_ms[3]) / pt, (b.prof_ms[4] - a.prof_ms[4]) / pt,
@@ -284,7 +284,7 @@ public:
     /// (y: the token at pos(), not fed yet) with their confidences, and the verification of [y, drafts]: how many of the
     /// drafts stand and the token after them (the state then holds y and the accepted drafts).  The drafts are the
     /// drafter's argmax; a sampled request passes its chain (the same temperature / top_p / top_k / min_p / seed /
-    /// counter as its verify_rows()) so that with DS4_DSPARK_SAMPLE=1 they are drawn from the drafter's distribution,
+    /// counter as its verify_rows()) so that with STRATA_DS4_DSPARK_SAMPLE=1 they are drawn from the drafter's distribution,
     /// as DeepSeek's reference does.  verify_rows() keeps a draft d with probability min(1, p(d) / q(d)) over the
     /// request's chain - the speculative-sampling rule, so every token is still distributed as the model's own draw.
     int draft_block() const;

@@ -41,9 +41,12 @@ NOT_SETTINGS = {"STRATA_HIPBLASLT_TUNING_V1", "STRATA_ROCBLAS_TUNING_V1"}
 OTHER_CODE_SUFFIXES = (".py", ".mjs", ".js", ".cjs", ".ts", ".rs", ".sh", ".ps1", ".bat", ".cmd")
 OTHER_TEST_NAME = re.compile(r"(^|/)(tests?|node_modules|__pycache__)/|(^|/)(test_[^/]*|conftest\.py|[^/]*_test\.py|"
                              r"[^/]*\.(test|spec)\.m?js)$")
+# Records and third-party code, which start no engine
+OLD_RECORDS = ("third_party/", "bench/results/", "history/")
 VARIABLE = re.compile(r"(?:STRATA|DS4)_[A-Z0-9_]+(?![A-Z0-9_])")
-# Engine options that share a name with a setting that means something else; each waits for a rename the owner approves
-PENDING_RENAME = {"lookahead", "route-tail-skip"}
+# Engine options that share a name with a setting that means something else: --route-tail-skip, until the
+# route-policy-ds41 merge retires the variable and makes the option an alias of expert-skip-hack
+PENDING_RENAME = {"route-tail-skip"}
 
 
 def test_code_reads_only_listed_settings():
@@ -77,7 +80,7 @@ def test_owners_match_the_code():
 
 def test_engine_code_names_settings_by_name():
     bad = sorted({f"{rel}: {text}" for rel, text in find_strings() if not TEST_NAME.search(rel)
-                  and re.fullmatch(r"STRATA_[A-Z0-9_]+", text) and text not in NOT_SETTINGS})
+                  and re.fullmatch(r"(STRATA|DS4)_[A-Z0-9_]+", text) and text not in NOT_SETTINGS})
     assert not bad, "name these settings as the reader does (\"gpu-experts-only\", not its variable):\n" + "\n".join(bad)
 
 
@@ -89,7 +92,9 @@ def test_no_setting_is_an_engine_option():
 
 def test_other_programs_names_are_listed():
     listed = set(find_listed())
-    want = {get_setting_name(v) for v in find_other_code_variables()} - listed
+    # an old DS4_* name of a setting (STRATA_DS4_*) that other programs clean up: the start-up line names it
+    want = {get_setting_name(v) for v in find_other_code_variables()
+            if not (v.startswith("DS4_") and get_setting_name("STRATA_" + v) in listed)} - listed
     have = set(find_other_programs_names())
     assert want == have, f"kOtherPrograms in {LIST.name}: add {sorted(want - have)}, remove {sorted(have - want)}"
 
@@ -102,8 +107,8 @@ def test_aliases_are_sound():
     assert not bad, "an alias may not repeat or be a setting's name: " + ", ".join(bad)
     lost = sorted(f"{n} -> {p}" for n, p, convert in aliases
                   if p not in listed and (p not in options or convert))
-    assert not lost, "aliases of nothing (neither a listed setting nor an engine option; one that converts its value " \
-                     "must stand for a setting): " + ", ".join(lost)
+    assert not lost, ("aliases of nothing (neither a listed setting nor an engine option; one that converts its "
+                      "value must stand for a setting): " + ", ".join(lost))
 
 
 def test_name_rule():
@@ -127,7 +132,8 @@ def find_listed() -> dict[str, tuple[str, str, str]]:
 
 def find_aliases() -> list[tuple[str, str, str | None]]:
     """Gets (alias, primary, conversion function or None) for each entry of kAliases."""
-    return [(m[1], m[2], m[4]) for m in ALIAS.finditer(LIST.read_text(encoding="utf-8"))]
+    return [(m[1], m[2], None if m[4] in (None, "nullptr") else m[4])
+            for m in ALIAS.finditer(LIST.read_text(encoding="utf-8"))]
 
 
 @functools.cache
@@ -150,7 +156,7 @@ def find_reads() -> dict[str, list[tuple[str, str]]]:
     for rel, text in read_code():
         for m in READ.finditer(text):
             name = get_setting_name(m[3])
-            if re.fullmatch(r"[a-z0-9-]+|DS4_[A-Z0-9_]+", name):
+            if re.fullmatch(r"[a-z0-9-]+", name):
                 reads[name].append((KIND_OF_READER[m[1] or m[2]], rel))
     return reads
 
@@ -191,7 +197,7 @@ def find_other_code_variables() -> set[str]:
     setup), leaving out their tests."""
     out = set()
     for rel in git_files("."):
-        if rel.endswith(OTHER_CODE_SUFFIXES) and not rel.startswith(CODE_FOLDERS + ("third_party/",)) and \
+        if rel.endswith(OTHER_CODE_SUFFIXES) and not rel.startswith(CODE_FOLDERS + OLD_RECORDS) and \
                 not OTHER_TEST_NAME.search(rel) and (ROOT / rel).exists():
             out.update(VARIABLE.findall((ROOT / rel).read_text(encoding="utf-8", errors="replace")))
     return out

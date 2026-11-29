@@ -2,13 +2,13 @@
 # Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 """dumpcmp.py - two maya-ds4 runs' debug dumps side by side (the prompt path's numerics: where two runs part).
 
-  layers A B [--pos P]       DS4_DUMP_L files: each layer record's relative error between the runs - the median over
+  layers A B [--pos P]       STRATA_DS4_DUMP_L files: each layer record's relative error between the runs - the median over
                              the positions, the worst position, and position P's
-  route R --pos P            a DS4_DUMP_R file: position P's experts a layer (virtual slot, the expert's rows, P's row)
-  gate R... --pos P          DS4_DUMP_R files: position P's router a layer - its picks and the margin between the k-th
+  route R --pos P            a STRATA_DS4_DUMP_R file: position P's experts a layer (virtual slot, the expert's rows, P's row)
+  gate R... --pos P          STRATA_DS4_DUMP_R files: position P's router a layer - its picks and the margin between the k-th
                              pick's score and the next expert's (sqrt(softplus(logit)) + bias)
   sets A B --pos P --route RA RB
-                             DS4_DUMP_Y files (and each run's DS4_DUMP_R): each layer's set rows' h / y error between
+                             STRATA_DS4_DUMP_Y files (and each run's STRATA_DS4_DUMP_R): each layer's set rows' h / y error between
                              the runs (rows matched by token and expert), the worst row and position P's, with their
                              expert's rows and the piece they were computed in
 """
@@ -87,7 +87,7 @@ def row_keys(r):
 
 def sets(a):
     """Each layer: the set rows' y / h error between run A and run B, a row matched to the other run's by its (token,
-    expert) - DS4_DUMP_R of each run (--route RA RB: the routing may differ) - the median, the worst row, position P's
+    expert) - STRATA_DS4_DUMP_R of each run (--route RA RB: the routing may differ) - the median, the worst row, position P's
     rows, with the expert's rows, the row's place in them and the piece it was computed in (row0+rows/experts x max)."""
     RA, RB = (read_r(f) for f in a.route)
     YB = read_y(a.files[1], a.ff, a.dim)

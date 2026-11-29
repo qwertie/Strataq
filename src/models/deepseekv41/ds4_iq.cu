@@ -1175,9 +1175,9 @@ int resident_ctas() {   // (a static a kernel: the occupancy differs by the code
         int sms = 0, per = 0;
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
         cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, Kernel, kThreads, 0);
-        // (DS4_IQ_MAX_SMS, benchmarking: a smaller card)
-        sms = std::min(sms, std::max(1, strata::settings().int_or("DS4_IQ_MAX_SMS", sms)));
-        per = std::min(per, std::max(1, strata::settings().int_or("DS4_IQ_CTA_PER_SM", per)));
+        // (STRATA_DS4_IQ_MAX_SMS, benchmarking: a smaller card)
+        sms = std::min(sms, std::max(1, strata::settings().int_or("ds4-iq-max-sms", sms)));
+        per = std::min(per, std::max(1, strata::settings().int_or("ds4-iq-cta-per-sm", per)));
         v = std::max(1, sms * std::max(per, 1));
         cache[dev].store(v, std::memory_order_relaxed);
     }
@@ -1349,7 +1349,7 @@ void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s) {
 // (value = d s q - m of its half, ggml's dequantize_row_*), rounded to BF16 (bf16) or F16.
 // The 32 values go through shared memory and are written coalesced (a warp's 32 threads cover 1024 contiguous values): a
 // thread writing its own 32 values straight to dst wrote 2 bytes every 64 (a warp's store touches 32 cache lines), which
-// measured 0.5 G weights/s on the R9700 - the 8K prompt's q_b stage 4 s.  DS4_DQ_OLD=1 keeps the old kernel for A/B.
+// measured 0.5 G weights/s on the R9700 - the 8K prompt's q_b stage 4 s.  STRATA_DS4_DQ_OLD=1 keeps the old kernel for A/B.
 template <int T>
 __global__ void __launch_bounds__(kThreads) dq_rows_kernel2(const uint8_t* __restrict__ raw, size_t ld, int k, int n,
                                                             uint16_t* __restrict__ dst, bool bf16) {
@@ -1397,7 +1397,7 @@ __global__ void __launch_bounds__(kThreads) dq_rows_kernel2(const uint8_t* __res
 // The row-per-lane dq_rows_kernel is only for a type its staging serves: a codebook-free type whose 32 sub-blocks (4 blocks of 256 values) are
 // at most the 44-uint4 (704 byte) shared buffer a warp has and a multiple of 16 bytes (Q4_K 576, Q5_K 704, Q2_K 336).  Q6_K (840) overflowed the
 // buffer into the next warp's and gave wrong, run-to-run varying rows on a gfx11 device (UD-IQ1_S: garbage on every chunked prompt); every
-// other type reads through dq_rows_kernel2, whatever the device or DS4_DQ_OLD says.
+// other type reads through dq_rows_kernel2, whatever the device or STRATA_DS4_DQ_OLD says.
 template <int T>
 __host__ __device__ constexpr bool dq_old_ok() {
     return Ty<T>::TAB == 0 && (kQK<T> == 32 ? 32 : 4) * Ty<T>::B <= 44 * 16 && ((kQK<T> == 32 ? 32 : 4) * Ty<T>::B) % 16 == 0;
@@ -1472,9 +1472,9 @@ __global__ void __launch_bounds__(kThreads) dq_rows_kernel(const uint8_t* __rest
 // row-per-lane dq_rows_kernel, which main's fd33cb6ee gave 16-byte stores and a staged input.  That kernel gave different dense weights on
 // every run on a gfx11 device (Strix Halo: layer 0 of a 200-token prompt differed by 27% between two runs of the same engine on the 2.25
 // pack, 26% on UD-IQ1_S, where its Q6_K matrices also overflowed the staging buffer), so a gfx11 device no longer defaults to it - it
-// was picked there for speed (4K prompt 79.5 -> 88.5 tok/s) - and STRATA_DEFAULTS=026 does not reach it there either.  DS4_DQ_OLD=1 still
-// forces it, and only for the types its staging serves (dq_old_ok); anywhere else DS4_DQ_OLD=0 forces kernel2 and STRATA_DEFAULTS=026 /
-// DS4_DQ_OLD=1 keep 0.2.6's kernel.  The detection is the device's gcnArchName (HIP only; a CUDA build has no gfx11).
+// was picked there for speed (4K prompt 79.5 -> 88.5 tok/s) - and STRATA_DEFAULTS=026 does not reach it there either.  STRATA_DS4_DQ_OLD=1 still
+// forces it, and only for the types its staging serves (dq_old_ok); anywhere else STRATA_DS4_DQ_OLD=0 forces kernel2 and STRATA_DEFAULTS=026 /
+// STRATA_DS4_DQ_OLD=1 keep 0.2.6's kernel.  The detection is the device's gcnArchName (HIP only; a CUDA build has no gfx11).
 static bool dq_device_is_gfx11() {
 #if defined(STRATA_USE_HIP)
     static std::atomic<int> cache[64];   // 0 unknown, 1 no, 2 yes
@@ -1494,7 +1494,7 @@ static bool dq_device_is_gfx11() {
 #endif
 }
 static bool dq_use_old_kernel() {
-    const int env = strata::settings().tri("DS4_DQ_OLD");
+    const int env = strata::settings().tri("ds4-dq-old");
     if (dq_device_is_gfx11()) return env == 1;
     const bool v026 = strata::ds4::defaults_026();   // STRATA_DEFAULTS=026: 0.2.6's row-per-lane dequantizer (the same values, bit for bit)
     return strata::ds4::dq_old_default(env, false, v026);

@@ -4380,7 +4380,7 @@ int Model::load() {
     // from the file tier, and its Linux defaults (io prefetch, the decode gate) and the routing-aware prefetch only cost time.
     // Measured on 2x W7900D (gfx1100), IQ3_S experts.bin, a layer split holding 24576 of 24576: decode 57 -> 80 tok/s, the
     // output byte-identical.  Only what the defaults switched on is touched: STRATA_IO_PREFETCH=1 keeps io prefetch and the
-    // look-ahead as before, STRATA_LOOKAHEAD=1 keeps the look-ahead.  The check runs here, again at every request's start and
+    // look-ahead as before, STRATA_ROUTER_LOOKAHEAD=1 keeps the look-ahead.  The check runs here, again at every request's start and
     // after a VRAM resize (a smaller cache, a loan that was not refilled, an adaptive swap), so a later eviction turns them
     // back on.  STRATA_FILE_TIER_IDLE=0 turns the whole policy off.
     file_tier_idle_ok = strata::settings().is_on("file-tier-idle", true);
@@ -4396,16 +4396,16 @@ int Model::load() {
                          (long long) gpu_held_now, (long long) (g.n_layers * g.n_expert));
         }
     }
-    const int la_env = strata::settings().tri("lookahead");
+    const int la_env = strata::settings().tri("router-lookahead");
     la_asked = la_env == 1 || strata::settings().tri("io-prefetch") == 1;
     // CS-T: routing-aware prefetch of the file tier (the GGUF in place): the next layer's router on this layer's MoE
-    // input predicts its experts and their pages are warmed meanwhile.  It only warms pages; STRATA_LOOKAHEAD=0 is
-    // the A/B arm, STRATA_LOOKAHEAD_K the experts per token (default 10).
+    // input predicts its experts and their pages are warmed meanwhile.  It only warms pages; STRATA_ROUTER_LOOKAHEAD=0 is
+    // the A/B arm, STRATA_ROUTER_LOOKAHEAD_K the experts per token (default 10).
     // #1348, one prefetch design: with the Foresight swap space on (STRATA_FS_SLOTS) the look-ahead also runs on the pinned-RAM
     // tiers, where there are no pages to warm, and feeds its predictions to the swap space (STRATA_FS_AHEAD=0: not)
     fs_ahead = srcp != nullptr && strata::settings().int_or("fs-slots", 0) > 0 &&
                strata::settings().is_on("fs-ahead", true);
-    // STRATA_LOOKAHEAD_STATS=1 (measurement only): run the predictor on any tier and score it against the real routing
+    // STRATA_ROUTER_LOOKAHEAD_STATS=1 (measurement only): run the predictor on any tier and score it against the real routing
     la_stats = srcp != nullptr && strata::settings().is_on("lookahead-stats", false);
     if (srcp != nullptr && ((srcp == &src && src.warms()) || fs_ahead || la_stats) &&
         la_env != 0) {
@@ -4430,7 +4430,7 @@ int Model::load() {
             la_started = true;
             if (srcp == &src && gpu_holds_all && !la_asked && !fs_ahead && !la_stats) {   // started, but not attached while nothing is read
                 drive.d.lookahead = nullptr;
-                std::fprintf(stderr, "strata generate: routing-aware prefetch off (every expert is in the GPU caches; STRATA_LOOKAHEAD=1 runs it)\n");
+                std::fprintf(stderr, "strata generate: routing-aware prefetch off (every expert is in the GPU caches; STRATA_ROUTER_LOOKAHEAD=1 runs it)\n");
             } else
                 std::fprintf(stderr, "strata generate: routing-aware prefetch on (the next layer's router%s)\n",
                              fs_ahead ? ", feeding the Foresight swap space" : ", file tier");

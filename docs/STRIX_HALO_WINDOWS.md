@@ -43,7 +43,7 @@ The prompt rows use the word-list prompt of `tools/strata_bench.py`; ordinary te
 and the other Qwen sizes were not measured for this page.
 
 The DeepSeek 4K prompt here (214 to 234 tok/s) is higher than the 87 tok/s on [STRIX_HALO.md](STRIX_HALO.md), which was measured on 2026-10-25 with an
-earlier build. The 0.2.7 DeepSeek defaults explain most of the gap (the same build with `DS4_DEFAULTS=026` reads 133 to 139 tok/s); the table there
+earlier build. The 0.2.7 DeepSeek defaults explain most of the gap (the same build with `STRATA_DS4_DEFAULTS=026` reads 133 to 139 tok/s); the table there
 changes one thing at a time.
 
 ## 2. Memory and the BIOS
@@ -75,7 +75,7 @@ What `strata launch` wrote for IQ3_S, with no switches of mine (these are the se
 --max-context 131072 --kv int8 --vision --vram-reserve-mib 700   (backend hip, GPU picture reader)
 ```
 
-and for DeepSeek 2.00 bpw: `--max-context 8192 --dspark auto --dspark-conf 0.65 --prefill-chunk 16384`, with `DS4_ASYNC_T=4` in the
+and for DeepSeek 2.00 bpw: `--max-context 8192 --dspark auto --dspark-conf 0.65 --prefill-chunk 16384`, with `STRATA_DS4_ASYNC_T=4` in the
 environment and the package's `rocm/bin` folder on the library path.
 
 ## 4. What is on by default

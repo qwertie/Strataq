@@ -130,6 +130,12 @@ class CarryOver(unittest.TestCase):
             setup.flush_typed_ahead()                      # a pipe: nothing touched
             stdin.fileno.assert_not_called()
 
+    def test_the_deepseek_settings_old_names_move_to_the_new(self):
+        old = {"env": {"DS4_ASYNC_T": "4", "DS4_FAST_ATTN": "0", "DS4_COPY_PIN": "0"}}
+        new = {"env": {"STRATA_DS4_ASYNC_T": "4"}}
+        setup.carry_over(old, new)
+        self.assertEqual(new["env"], {"STRATA_DS4_ASYNC_T": "4", "STRATA_DS4_FAST_ATTN": "0", "DS4_COPY_PIN": "0"})
+
     def test_a_learned_expert_profile_is_carried(self):
         # #775: --expert-profile / --expert-profile-save added by hand survive a setup run
         with tempfile.TemporaryDirectory() as d:

@@ -54,11 +54,11 @@ namespace strata::platform {
 
 /// Windows sleeps in 15.6 ms ticks unless a process asks for finer ones: the CPU lane's service thread naps (sleep_for 20 us)
 /// between tokens, and the device's first wait of the next token then waits out the tick.  1 ms for the process's life
-/// (Project Maya #358).  Off by default (owner PC, shipped profile, 3 pairs: not faster in every pair); DS4_TIMER_MS=1 turns it on.
+/// (Project Maya #358).  Off by default (owner PC, shipped profile, 3 pairs: not faster in every pair); STRATA_DS4_TIMER_MS=1 turns it on.
 /// Elsewhere nothing.
 inline void fine_timer() {
 #if defined(_WIN32)
-    const int ms = strata::settings().int_or("DS4_TIMER_MS", 0);
+    const int ms = strata::settings().int_or("ds4-timer-ms", 0);
     if (ms > 0) timeBeginPeriod((UINT) ms);
 #endif
 }
@@ -92,8 +92,8 @@ inline fd_t open_ro(const std::string& path) {
 inline fd_t open_direct(const std::string& path) {
 #if defined(_WIN32)
     // FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED: the disk straight into an aligned buffer, any number of reads in flight on
-    // one handle (DS4_WIN_DIRECT=0: none, the page cache's buffered reads as before)
-    static const bool off = !strata::settings().is_on("DS4_WIN_DIRECT", true);
+    // one handle (STRATA_DS4_WIN_DIRECT=0: none, the page cache's buffered reads as before)
+    static const bool off = !strata::settings().is_on("ds4-win-direct", true);
     if (off) return kBadFd;
     HANDLE h = CreateFileW(widen_utf8(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                            FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, nullptr);
@@ -104,7 +104,7 @@ inline fd_t open_direct(const std::string& path) {
 #if defined(__APPLE__)
     // (O_DIRECT is 0 here: without F_NOCACHE these reads went through the unified buffer cache at 3.4 GB/s; the disk does 10-18 GB/s
     // unbuffered, and the experts' pages no longer push the CPU lane's hot ones out of the cache)
-    if (!strata::settings().is_on("DS4_MAC_BUFFERED_READS", false)) fcntl(fd, F_NOCACHE, 1);
+    if (!strata::settings().is_on("ds4-mac-buffered-reads", false)) fcntl(fd, F_NOCACHE, 1);
 #endif
     return (fd_t) fd;
 #endif
@@ -129,9 +129,9 @@ inline bool pread_direct(fd_t f, void* dst, uint64_t n, uint64_t off) {
     if (ev.h == nullptr) return false;
     const uint64_t a0 = off & ~(kDirectAlign - 1), need = direct_span(off, n), want = (off - a0) + n;
     uint8_t* p = (uint8_t*) dst;
-    {   // DS4_READ_SPLIT (default 1): a read of 2 MB or more goes out as that many overlapped reads at once (a deeper queue for one
+    {   // STRATA_DS4_READ_SPLIT (default 1): a read of 2 MB or more goes out as that many overlapped reads at once (a deeper queue for one
         // expert matrix; on a file with no view the drive does 6.5 GB/s at a queue of 4 against 3.4 at 1)
-        static const int split = std::clamp(strata::settings().int_or("DS4_READ_SPLIT", 1), 1, 16);
+        static const int split = std::clamp(strata::settings().int_or("ds4-read-split", 1), 1, 16);
         if (split > 1 && need >= (2ull << 20) && need < (1ull << 30)) {
             const uint64_t seg = (((need + split - 1) / split) + kDirectAlign - 1) & ~(kDirectAlign - 1);
             struct SOv { OVERLAPPED ov; HANDLE h; uint64_t len; };
@@ -472,7 +472,7 @@ inline bool resident_sampled(const void* p, size_t bytes, int samples = 8) {
 /// pages costs ~1 us a matrix (a Core i5-12600T), less than the residency check (2.5 us): every range there
 inline void prefetch_cold(const std::vector<std::pair<const void*, size_t>>& ranges) {
 #if defined(_WIN32)
-    static const bool all = strata::settings().is_on("DS4_PF_ALL", false);   // (DS4_PF_ALL=1: every range, as before)
+    static const bool all = strata::settings().is_on("ds4-pf-all", false);   // (STRATA_DS4_PF_ALL=1: every range, as before)
     if (all) return prefetch(ranges);
     std::vector<std::pair<const void*, size_t>> cold;
     for (const auto& x : ranges)

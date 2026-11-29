@@ -3,7 +3,7 @@
 """tools/ds4/dspark_ref.py - DeepSeek-V4.1's DSpark drafter in torch, straight from DeepSeek's checkpoint, against what
 the engine's drafter computed (the engine's oracle for the drafter; ref.py / ref_gguf.py cover the trunk only).
 
-    DS4_DSPARK_DUMP=d.bin maya-ds4 --pack <pack> ... --n 64        (the engine: its drafter's inputs and outputs)
+    STRATA_DS4_DSPARK_DUMP=d.bin maya-ds4 --pack <pack> ... --n 64        (the engine: its drafter's inputs and outputs)
     python tools/ds4/dspark_ref.py --dump d.bin --shards <dir with model-00044..46-of-00048> --pack <pack>
                                    [--rounds 4] [--head]
 

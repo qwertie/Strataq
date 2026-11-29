@@ -38,7 +38,7 @@ cudaEvent_t Model::Impl::ek_ev() {
 }
 
 void Model::Impl::prof_mark(const Dev& d, int stage) {
-    if (ds4_dbg("DS4_TLOG")) {   // the host's own phase times (what the GPU meters do not see)
+    if (ds4_dbg("ds4-tlog")) {   // the host's own phase times (what the GPU meters do not see)
         static double t_last = 0, acc[5] = {0, 0, 0, 0, 0}; static long n = 0; static bool reg = false;
         if (!reg) {
             reg = true;
@@ -254,11 +254,11 @@ bool Model::Impl::router_nonfinite() {
 // ---- sampling
 int Model::Impl::tok_back(Dev& d) {
     int t = -1;
-    // (DS4_TEST_SAMPLE_FAIL=N: the Nth sample of the run fails as a CUDA error would - the test of #619's handling)
-    static const long fail_at = (long) strata::settings().i64_or("DS4_TEST_SAMPLE_FAIL", 0);
+    // (STRATA_DS4_TEST_SAMPLE_FAIL=N: the Nth sample of the run fails as a CUDA error would - the test of #619's handling)
+    static const long fail_at = (long) strata::settings().i64_or("ds4-test-sample-fail", 0);
     static long calls = 0;
     if (fail_at > 0 && ++calls == fail_at) {
-        std::fprintf(stderr, "ds4 sample: injected failure (DS4_TEST_SAMPLE_FAIL=%ld)\n", fail_at);
+        std::fprintf(stderr, "ds4 sample: injected failure (STRATA_DS4_TEST_SAMPLE_FAIL=%ld)\n", fail_at);
         return -1;
     }
     cudaError_t e = cudaMemcpyAsync(&t, d.tok, 4, cudaMemcpyDeviceToHost, d.st);

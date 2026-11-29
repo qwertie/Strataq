@@ -206,9 +206,9 @@ bool Model::Impl::compute_logits(Dev& d, const float* xn, int rows, std::string&
     // (an EXL3 head: as many activations at a time as its split-K partials fit the scratch - 8 for a shared head, 4
     // for a whole one, each pass reading the whole share; a GGUF's: 8, so that every window the engine can build (rows
     // <= kWin = 8) walks the head once instead of twice - measured on the drafter's fixed T=5: 4.55 -> 2.83 ms, its
-    // round 14.49 -> 13.46; the verify window's head 3.48 -> 2.68 ms, the same logits.  DS4_HEAD_PER overrides.)
+    // round 14.49 -> 13.46; the verify window's head 3.48 -> 2.68 ms, the same logits.  STRATA_DS4_HEAD_PER overrides.)
     const int per = d.head.fmt != 0
-                        ? strata::settings().int_or("DS4_HEAD_PER", strata::ds4::head_per_default(defaults_026()))
+                        ? strata::settings().int_or("ds4-head-per", strata::ds4::head_per_default(defaults_026()))
                         : std::max(1, x3::mv_cols(d.head));
     for (int c = 0; c < rows; c += per)
         if (!mv(d, {job(d.head, xn + (size_t) c * D, d.logits + (size_t) c * V, std::min(per, rows - c), D, V)},
@@ -541,20 +541,20 @@ void Model::Impl::dbg_h(const char* tag, Dev& d, int T) {
 bool Model::Impl::forward_serial(int64_t p0, int T, std::string& err) {
     const int D = g.dim, H = g.hc;
     int cur = L[0].dev;
-    if (ds4_dbg("DS4_SYNC_WIN")) cudaDeviceSynchronize();
+    if (ds4_dbg("ds4-sync-win")) cudaDeviceSynchronize();
     {
         Dev& d = devs[(size_t) cur];
         cudaSetDevice(d.id);
         CK(emb_upload(d.emb_rows, h_emb, (size_t) T * D * 2, d.st));
         embed(d.emb_rows, T, d.h, D, H, d.st);
-        if (ds4_dbg("DS4_DBG_EMB")) {
+        if (ds4_dbg("ds4-dbg-emb")) {
             float *hp = d.h;
             float hh[4] = {0,0,0,0};
             cudaMemcpy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
             std::fprintf(stderr, "DBG at embed site %d: h[0..3] = %g %g %g %g\n", __LINE__, hh[0], hh[1], hh[2], hh[3]);
         }
         init_pre(d.pre, T, d.st);
-        if (ds4_dbg("DS4_DBG_EMB")) dbg_h("after init_pre", d, T);
+        if (ds4_dbg("ds4-dbg-emb")) dbg_h("after init_pre", d, T);
     }
     std::vector<float> dump;
     if (dump_h != nullptr) dump.resize((size_t) T * g.nl * H * D);
@@ -583,9 +583,9 @@ bool Model::Impl::forward_serial(int64_t p0, int T, std::string& err) {
             cur = l.dev;
         }
         if (!tap(devs[(size_t) l.dev], il, T, err)) return false;
-        if (il == 0 && ds4_dbg("DS4_DBG_EMB")) dbg_h("after tap", devs[(size_t) l.dev], T);
+        if (il == 0 && ds4_dbg("ds4-dbg-emb")) dbg_h("after tap", devs[(size_t) l.dev], T);
         if (!layer(l, 0, p0, T, wplan, err)) return false;
-        if (dump_h != nullptr) {   // DS4_DUMP_H: every layer's residual stream, for tools/ds4/compare.py --layers
+        if (dump_h != nullptr) {   // STRATA_DS4_DUMP_H: every layer's residual stream, for tools/ds4/compare.py --layers
             Dev& dd = devs[(size_t) l.dev];
             std::vector<float> hv((size_t) T * H * D);
             cudaSetDevice(dd.id);
@@ -655,7 +655,7 @@ bool Model::Impl::run_dev(int di, int64_t p0, int T, const WinPlan& wp, std::str
             if (il == 0) {
                 CK(emb_upload(d.emb_rows, h_emb, (size_t) T * D * 2, s));
                 embed(d.emb_rows, T, d.h, D, H, s);
-                if (ds4_dbg("DS4_DBG_EMB")) {
+                if (ds4_dbg("ds4-dbg-emb")) {
                     float *hp = d.h;
                     float hh[4] = {0,0,0,0};
                     cudaMemcpy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
@@ -769,8 +769,8 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
     cudaSetDevice(d.id);
     cudaStream_t s = d.st;
     const int D = g.dim, H = g.hc, HD = g.hd, NHL = l.ahn, HQ = NHL * HD, OG = l.ogn;
-    if (ds4_dbg("DS4_TRACE_DISP")) std::fprintf(stderr, "TRACE layer %d p0=%lld T=%d\n", l.il, (long long) p0, T);
-    if (ds4_dbg("DS4_DBG_H") && mi == 0 && (l.il < 2 || ds4_dbg("DS4_DBG_ALL"))) {   // DBG
+    if (ds4_dbg("ds4-trace-disp")) std::fprintf(stderr, "TRACE layer %d p0=%lld T=%d\n", l.il, (long long) p0, T);
+    if (ds4_dbg("ds4-dbg-h") && mi == 0 && (l.il < 2 || ds4_dbg("ds4-dbg-all"))) {   // DBG
         std::vector<float> hv((size_t) T * H * D);
         cudaSetDevice(d.id);
         {
@@ -808,7 +808,7 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
         engram_dequant(d.eg_rows, sc, T * cols, ehd, d.eg_x, s, (int) eg_fmt[(size_t) l.eg]);
         dump_sub(d, "eg_rows", l.il, p0, T, d.eg_rows, (size_t) T * cols * ehd);
         dump_sub(d, "eg_x", l.il, p0, T, d.eg_x, (size_t) T * cols * ehd * 4);
-        if (ds4_dbg("DS4_DBG_EG")) {
+        if (ds4_dbg("ds4-dbg-eg")) {
             dbg_nf("eg_x", l.il, d.eg_x, (size_t) T * cols * ehd);
             const float* xv = (const float*) strata::gpu::host_view(d.eg_x);
             for (size_t i = 0; i < (size_t) T * cols * ehd; ++i)
@@ -823,13 +823,13 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
                 }
         }
         if (!mv(d, {job(l.eg_wkv, d.eg_x, d.eg_kv, T, (size_t) cols * ehd, (size_t) (H + 1) * D)}, err)) return false;
-        if (ds4_dbg("DS4_DBG_EG")) dbg_nf("eg_kv", l.il, d.eg_kv, (size_t) T * (H + 1) * D);
+        if (ds4_dbg("ds4-dbg-eg")) dbg_nf("eg_kv", l.il, d.eg_kv, (size_t) T * (H + 1) * D);
         dump_sub(d, "eg_kv", l.il, p0, T, d.eg_kv, (size_t) T * (H + 1) * D * 4);
         dump_sub(d, "eg_h0", l.il, p0, T, d.h, (size_t) T * H * D * 4);
         dump_sub(d, "eg_w", l.il, p0, 1, l.eg_w, (size_t) H * D * 4);
         engram_gate(d.h, d.eg_kv, l.eg_w, H, D, T, g.eps, s);
         dump_sub(d, "eg_h", l.il, p0, T, d.h, (size_t) T * H * D * 4);
-        if (ds4_dbg("DS4_DBG_EG")) dbg_nf("h_after_gate", l.il, d.h, (size_t) T * H * D);
+        if (ds4_dbg("ds4-dbg-eg")) dbg_nf("h_after_gate", l.il, d.h, (size_t) T * H * D);
     }
     dump_sub(d, "h_in", l.il, p0, T, d.h, (size_t) T * H * D * 4);
     dump_sub(d, "ring_in", l.il, p0, T, l.win, (size_t) g.win * kv_row_bytes(kKvFp8, HD));
@@ -942,7 +942,7 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
     dump_sub(d, "ao", l.il, p0, T, d.ao, (size_t) T * D * 4);
     hc_post(d.ao, d.h, d.a_post, d.a_comb, D, H, T, d.h2, s);
     std::swap(d.h, d.h2);
-    if (dump_l != nullptr && mi == 0) dump_layer(d, d.h, 1000 + l.il, p0, T);   // (DS4_DUMP_L: after the attention)
+    if (dump_l != nullptr && mi == 0) dump_layer(d, d.h, 1000 + l.il, p0, T);   // (STRATA_DS4_DUMP_L: after the attention)
     dump_sub(d, "h_attn", l.il, p0, T, d.h, (size_t) T * H * D * 4);
     prof_mark(d, 1);
     return true;
@@ -1202,7 +1202,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             ma.limit = g.lim;
             const bool mx = lay.fmt == gg::kFmtMXFP4;
             // DS4_TLOG2: the expert stage's three host spans (gate/up issue, the CPU-lane wait, down issue)
-            static const bool tlog2 = ds4_dbg("DS4_TLOG2");
+            static const bool tlog2 = ds4_dbg("ds4-tlog2");
             static double t_moe_gu = 0, t_moe_wait = 0, t_moe_dn = 0; static long t_moe_n = 0; static bool t_moe_reg = false;
             if (tlog2 && !t_moe_reg) {
                 t_moe_reg = true;
@@ -1272,7 +1272,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
         return true;
     }
     // (glog rows are 1024 apart: route reads them so)
-    static const bool phases = ds4_dbg("DS4_PHASES");   // debugging: where a decode layer's host time goes
+    static const bool phases = ds4_dbg("ds4-phases");   // debugging: where a decode layer's host time goes
     static double ph[8] = {0}, ph_prev = 0; static long ph_n = 0;
     const double ph0 = phases ? now_ms() : 0.0;
     gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
@@ -1289,10 +1289,10 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     CK(cudaEventRecord(d.ev, s));
     // the shared expert while the host looks at the picks
     if (!mv(d, {job(l.s1, d.x, d.sg, T, D, g.ff), job(l.s3, d.x, d.su, T, D, g.ff)}, err)) return false;
-    if (ds4_dbg("DS4_DBG_MOE")) { dbg_nf("x", l.il, d.x, (size_t) T * D); dbg_nf("sg", l.il, d.sg, (size_t) T * g.ff); dbg_nf("su", l.il, d.su, (size_t) T * g.ff);
+    if (ds4_dbg("ds4-dbg-moe")) { dbg_nf("x", l.il, d.x, (size_t) T * D); dbg_nf("sg", l.il, d.sg, (size_t) T * g.ff); dbg_nf("su", l.il, d.su, (size_t) T * g.ff);
         std::fprintf(stderr, "DBG s1 fmt=%d K=%d k=%d n=%d ld=%d raw=%p\n", l.s1.fmt, l.s1.K, l.s1.k, l.s1.n, l.s1.ld, (void*) l.s1.raw); }
     swiglu(d.sg, d.su, T * g.ff, g.lim, d.sh, s);
-    if (ds4_dbg("DS4_DBG_MOE")) dbg_nf("sh", l.il, d.sh, (size_t) T * g.ff);
+    if (ds4_dbg("ds4-dbg-moe")) dbg_nf("sh", l.il, d.sh, (size_t) T * g.ff);
     if (!mv(d, {job(l.s2, d.sh, d.sh_out, T, g.ff, D)}, err)) return false;
     const double tw = now_ms();
     CK(cudaEventSynchronize(d.ev));
@@ -1401,10 +1401,10 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     const double ph3 = phases ? now_ms() : 0.0;
     if (!ents.empty()) {
         const double tc = now_ms();
-        static const bool skip_cpu = ds4_dbg("DS4_SKIP_CPU");   // (timing only: the CPU lane's experts left out)
+        static const bool skip_cpu = ds4_dbg("ds4-skip-cpu");   // (timing only: the CPU lane's experts left out)
         if (!skip_cpu) cpu_experts(l, h_x, ents);
-        else if (ds4_dbg("DS4_FAKE_CPU_US"))   // (timing only)
-            std::this_thread::sleep_for(std::chrono::microseconds(strata::settings().int_or("DS4_FAKE_CPU_US", 0)));
+        else if (ds4_dbg("ds4-fake-cpu-us"))   // (timing only)
+            std::this_thread::sleep_for(std::chrono::microseconds(strata::settings().int_or("ds4-fake-cpu-us", 0)));
         std::fill(h_part, h_part + (size_t) T * D, 0.0f);
         for (int sl = 0; sl < nslots; ++sl) {
             float* o = h_part + (size_t) cpu_rows[(size_t) sl].first * D;
@@ -1412,9 +1412,9 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             const float* y = c_yd.data() + (size_t) sl * D;
             for (int e = 0; e < D; ++e) o[e] += wv * y[e];
         }
-        if (ds4_dbg("DS4_CPU_LOG")) { static double ms = 0; static long calls = 0, exps = 0; static bool reg = false;
+        if (ds4_dbg("ds4-cpu-log")) { static double ms = 0; static long calls = 0, exps = 0; static bool reg = false;
           ms += now_ms() - tc; ++calls; exps += (long) ents.size();
-          if (ds4_dbg("DS4_CPU_LOG") && !reg) { reg = true; std::atexit([] { std::fprintf(stderr, "cpu lane calls: %ld, experts %ld, %.1f ms (%.3f ms a call, %.3f ms an expert)%c", calls, exps, ms, ms / (double) calls, ms / (double) exps, 10); }); }
+          if (ds4_dbg("ds4-cpu-log") && !reg) { reg = true; std::atexit([] { std::fprintf(stderr, "cpu lane calls: %ld, experts %ld, %.1f ms (%.3f ms a call, %.3f ms an expert)%c", calls, exps, ms, ms / (double) calls, ms / (double) exps, 10); }); }
           (void) 0; (void) ms; }
         st.cpu_ms += now_ms() - tc;
         dump_sub_host("cpu_part", l.il, p0, T, h_part, (size_t) T * D * 4);
@@ -1423,7 +1423,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     }
     combine(d.ed, ents.empty() ? nullptr : d.cpu_part, d.sh_out, cm, T, D, d.moe_out, s);
     dump_sub(d, "moe_out", l.il, p0, T, d.moe_out, (size_t) T * D * 4);
-    if (ds4_dbg("DS4_DBG_MOE")) {
+    if (ds4_dbg("ds4-dbg-moe")) {
         float hp = 0.0f;
         for (size_t i = 0; i < (size_t) T * D; ++i) hp = std::max(hp, std::fabs(h_part[i]));
         std::fprintf(stderr, "DBG moe il=%d T=%d vram_rows=%d cpu_slots=%d max|h_part|=%.4g", l.il, T, nrows, nslots, (double) hp);

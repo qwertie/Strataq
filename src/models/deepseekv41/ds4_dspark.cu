@@ -28,7 +28,7 @@ bool Model::Impl::seed_drafter(int64_t p0, int n, int row0, std::string& err) {
         }
     if (!drafter_loaded)
         return true;
-    if (dump_d != nullptr) {   // DS4_DSPARK_DUMP: 'S', the first position, the rows, then the taps
+    if (dump_d != nullptr) {   // STRATA_DS4_DSPARK_DUMP: 'S', the first position, the rows, then the taps
         for (Dev& e : devs) {
             cudaSetDevice(e.id);
             CK(cudaStreamSynchronize(e.st));
@@ -133,13 +133,13 @@ bool Model::Impl::draft_(int y, std::vector<int>& out, std::vector<float>& conf,
     for (int t = 0; t < T; ++t) std::memcpy(h_emb + (size_t) t * D, embed_pinned + (size_t) tk[t] * D, (size_t) D * 2);
     CK(emb_upload(d.emb_rows, h_emb, (size_t) T * D * 2, d.st));
     embed(d.emb_rows, T, d.h, D, H, d.st);
-    if (ds4_dbg("DS4_DBG_EMB")) {
+    if (ds4_dbg("ds4-dbg-emb")) {
         float *hp = d.h;
         float hh[4] = {0,0,0,0};
         cudaMemcpy(hh, hp, sizeof(hh), cudaMemcpyDeviceToHost);
         std::fprintf(stderr, "DBG at embed site %d: h[0..3] = %g %g %g %g\n", __LINE__, hh[0], hh[1], hh[2], hh[3]);
     }
-    if (ds4_dbg("DS4_DBG_EMB")) {
+    if (ds4_dbg("ds4-dbg-emb")) {
         float hh[4] = {0, 0, 0, 0};
         cudaMemcpy(hh, d.h, sizeof(hh), cudaMemcpyDeviceToHost);
         std::fprintf(stderr, "DBG after embed: h[0..3] = %g %g %g %g\n", hh[0], hh[1], hh[2], hh[3]);

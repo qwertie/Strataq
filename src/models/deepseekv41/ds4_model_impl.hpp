@@ -403,7 +403,7 @@ struct Chunk {
     size_t stage_stride = 0;
     std::unique_ptr<Pool> readers;
     cublasHandle_t blas = nullptr;
-    // the busy experts' path (run_set, DS4_FAT_ROWS): one expert's weights as FP16 (gate and up, then down), the rows
+    // the busy experts' path (run_set, STRATA_DS4_FAT_ROWS): one expert's weights as FP16 (gate and up, then down), the rows
     // gathered for its GEMM, the GEMM's gate | up output - fat_r rows a piece; allocated at the first use
     uint16_t *fat_w = nullptr, *fat_x = nullptr;
     float* fat_gu = nullptr;
@@ -419,7 +419,7 @@ struct Chunk {
     uint8_t* eg_host[2] = {nullptr, nullptr};
     cudaEvent_t emb_ev[2] = {nullptr, nullptr}, eg_ev[2] = {nullptr, nullptr};
     double stream_bytes = 0;     // the experts streamed in, in all
-    // the flow (a GGUF's in-place experts, every layer of the device on it alone; DS4_FLOW=0: the batches above): a
+    // the flow (a GGUF's in-place experts, every layer of the device on it alone; STRATA_DS4_FLOW=0: the batches above): a
     // (chunk, layer)'s streamed experts are those it routes to - its likely ones (the profile's chance of a pick by the
     // chunk's tokens) queued once the layer before it routed, read while that one computes, the rest of its picks once
     // it routed itself; never an expert no token of the chunk picked unless it was a likely one.  Each item read by io
@@ -453,11 +453,11 @@ struct Chunk {
     int *bc_pin = nullptr, *bc_dev = nullptr;
     uint64_t n_batch = 0;
     double wait_ms = 0;                      // the compute waiting for a read
-    // (DS4_PROF: where copy_ahead's time goes - the host staging copy, the DMA issues, the waits for a slot)
+    // (STRATA_DS4_PROF: where copy_ahead's time goes - the host staging copy, the DMA issues, the waits for a slot)
     double dbg_stage_ms = 0, dbg_dma_ms = 0, dbg_evt_ms = 0;
     uint64_t it_file = 0, it_ram = 0, it_spec = 0, it_spec_unused = 0;
     uint64_t io_d0 = 0, io_b0 = 0;           // io's unbuffered / buffered bytes when the run started
-    double io_busy0 = 0;                     // io's busy time when the run started (DS4_PROF)
+    double io_busy0 = 0;                     // io's busy time when the run started (STRATA_DS4_PROF)
     bool buffered = false;                   // the run's reads all through the page cache (a short run: run_dev_chunks)
     // layer-major (a run of several chunks, every layer on this device): the layers one after another, each through
     // all the chunks; a chunk's state between its layers (h | pre | topk | cand, chunk k at k chunk_hand_bytes()) in
@@ -807,15 +807,15 @@ struct Model::Impl {
     static constexpr int kPenCap = 4096;
     int32_t* h_pen = nullptr;
     int32_t* d_pen = nullptr;
-    // (tests) DS4_DSPARK_SAMPLE=1: a sampled request's drafts drawn from the drafter's distribution through the
+    // (tests) STRATA_DS4_DSPARK_SAMPLE=1: a sampled request's drafts drawn from the drafter's distribution through the
     // request's chain, as DeepSeek's reference does (else its argmax: the same acceptance on Uranus, 31-32% of 5
-    // drafts a round either way); DS4_DSPARK_QTEMP=f: those draws at f x the request's temperature (any q keeps the
-    // rule exact); DS4_DSPARK_MAX=n: at most n drafts a round; DS4_DSPARK_DUMP=file: the drafter's inputs and outputs
+    // drafts a round either way); STRATA_DS4_DSPARK_QTEMP=f: those draws at f x the request's temperature (any q keeps the
+    // rule exact); STRATA_DS4_DSPARK_MAX=n: at most n drafts a round; STRATA_DS4_DSPARK_DUMP=file: the drafter's inputs and outputs
     // (tools/ds4/dspark_ref.py checks them against DeepSeek's checkpoint)
-    bool sample_drafts = strata::settings().is_on("DS4_DSPARK_SAMPLE", false);
-    float q_temp_scale = (float) strata::settings().double_or("DS4_DSPARK_QTEMP", 1.0);
-    int max_drafts = strata::settings().int_or("DS4_DSPARK_MAX", INT_MIN);
-    std::FILE* dump_d = open_dump_file(strata::settings().text("DS4_DSPARK_DUMP"));
+    bool sample_drafts = strata::settings().is_on("ds4-dspark-sample", false);
+    float q_temp_scale = (float) strata::settings().double_or("ds4-dspark-qtemp", 1.0);
+    int max_drafts = strata::settings().int_or("ds4-dspark-max", INT_MIN);
+    std::FILE* dump_d = open_dump_file(strata::settings().text("ds4-dspark-dump"));
     float* h_dump = nullptr;          // (the dump's pinned copies: each block's stream, each block's ring)
     uint16_t* h_dump_ring = nullptr;
 
@@ -877,13 +877,13 @@ struct Model::Impl {
     strata::models::CpuExpertLane lane;
     unsigned seq_issued = 0;
     std::atomic<bool> quit{false};
-    bool sync_decode = strata::settings().is_on("DS4_SYNC", false);
-    // a window of one through moe_gate_up / moe_down (DS4_MOE_TOKEN=0: win_experts, whose down rows run
+    bool sync_decode = strata::settings().is_on("ds4-sync", false);
+    // a window of one through moe_gate_up / moe_down (STRATA_DS4_MOE_TOKEN=0: win_experts, whose down rows run
     // before the wait for the CPU lane - the same bits, no faster)
-    bool moe_token_path = strata::settings().is_on("DS4_MOE_TOKEN", true);
-    // windows up to this (DS4_ASYNC_T=16 is Project Maya #608: windows of 9-16 rows on the async path too; not made
+    bool moe_token_path = strata::settings().is_on("ds4-moe-token", true);
+    // windows up to this (STRATA_DS4_ASYNC_T=16 is Project Maya #608: windows of 9-16 rows on the async path too; not made
     // the default - the logits test on p620 (phaseA-tests/maya-port/A2) still showed window-size dependence)
-    int async_max_t = strata::settings().int_or("DS4_ASYNC_T", 8);
+    int async_max_t = strata::settings().int_or("ds4-async-t", 8);
     size_t flow_part[3] = {0, 0, 0};   // the flow's staging room for each part: its largest over the trunk's layers
     // STRATA_DS4_DISK_SKIP_W (experimental opt-in, CHANGES THE ANSWERS; 0 = off): on the small windows (decode, a
     // draft's check - never the prompt path) the CPU lane leaves out a routed expert whose share of its token's route
@@ -947,16 +947,16 @@ struct Model::Impl {
     // a layer's count into the window (the serve thread); once a token (its first skip layer) the switch off
     void skip_auto_tick(int li, int T, int heavy, int cold, int heavy_cpu);
     std::vector<void*> host_allocs;
-    std::FILE* dump_h = open_dump_file(strata::settings().text("DS4_DUMP_H"));
-    // DS4_DUMP_L: (threads) every layer's residual streams as records [layer, p0, T, T x hc x dim floats], window or
+    std::FILE* dump_h = open_dump_file(strata::settings().text("ds4-dump-h"));
+    // STRATA_DS4_DUMP_L: (threads) every layer's residual streams as records [layer, p0, T, T x hc x dim floats], window or
     // chunk path (tests: where the two part)
-    std::FILE* dump_l = open_dump_file(strata::settings().text("DS4_DUMP_L"));
-    // DS4_DUMP_S: the sub-steps inside the layers named by DS4_DUMP_S_LAYERS (default 0,1,2,3), records
+    std::FILE* dump_l = open_dump_file(strata::settings().text("ds4-dump-l"));
+    // STRATA_DS4_DUMP_S: the sub-steps inside the layers named by STRATA_DS4_DUMP_S_LAYERS (default 0,1,2,3), records
     // [char name[16], int64 il, p0, T, nbytes][nbytes raw bytes] (window path)
-    std::FILE* dump_s = open_dump_file(strata::settings().text("DS4_DUMP_S"));
+    std::FILE* dump_s = open_dump_file(strata::settings().text("ds4-dump-s"));
     std::vector<int> dump_s_layers = [] {
         std::vector<int> v;
-        const char* e = strata::settings().text("DS4_DUMP_S_LAYERS");
+        const char* e = strata::settings().text("ds4-dump-s-layers");
         std::string str = e ? e : "0,1,2,3";
         size_t a = 0;
         while (a < str.size()) {
@@ -967,33 +967,33 @@ struct Model::Impl {
         }
         return v;
     }();
-    // DS4_DUMP_R: the chunk path's routing, a record a layer [layer, p0, T, k, n_exp, n_vs, n_slots, kPicks] (int64),
+    // STRATA_DS4_DUMP_R: the chunk path's routing, a record a layer [layer, p0, T, k, n_exp, n_vs, n_slots, kPicks] (int64),
     // then the picks' experts [T kPicks] (the first k of each token's), each expert's virtual slot [n_exp], the
     // slots' row bounds [n_vs + 1], the sorted rows' tokens [T k] (int32), the gate's logits [T n_exp] and its bias
     // [n_exp] (F32)
-    std::FILE* dump_r = open_dump_file(strata::settings().text("DS4_DUMP_R"));
-    // DS4_DUMP_Y=<layer>:<file> (layer -1: every layer): its expert sets on the chunk path, a record a piece [layer,
+    std::FILE* dump_r = open_dump_file(strata::settings().text("ds4-dump-r"));
+    // STRATA_DS4_DUMP_Y=<layer>:<file> (layer -1: every layer): its expert sets on the chunk path, a record a piece [layer,
     // row0, rows, n_exp, wbase kind (0 VRAM, 1 ring), max_rows] (int64), its bounds [n_exp + 1], its h rows [rows ff]
     // (F16) and y rows [rows dim] (F32)
-    int dump_y_layer = strata::settings().text("DS4_DUMP_Y") ? std::atoi(strata::settings().text("DS4_DUMP_Y")) : -1;
+    int dump_y_layer = strata::settings().text("ds4-dump-y") ? std::atoi(strata::settings().text("ds4-dump-y")) : -1;
     std::FILE* dump_y = [] {
-        const char* v = strata::settings().text("DS4_DUMP_Y");
+        const char* v = strata::settings().text("ds4-dump-y");
         const char* f = v != nullptr ? std::strchr(v, ':') : nullptr;
         return f != nullptr ? std::fopen(f + 1, "wb") : nullptr;
     }();
     std::mutex dump_mu;
-    // DS4_PROF: the GPU's time a decoded token by stage - events in stream order at a layer's start, after its
+    // STRATA_DS4_PROF: the GPU's time a decoded token by stage - events in stream order at a layer's start, after its
     // attention, after the routing and the shared expert, after the experts' gate / up, after the wait for the CPU
     // lane, after the down pass and the post - read after the token's sync, each the time since the mark before it
-    bool prof_on = strata::settings().is_on("DS4_PROF", false);
-    // DS4_PRED_DUMP=file (predictor data, the chunked prompt path): per layer and chunk u8 layer, u16 T, T x 384 fp16 router
-    // logits, T x 256 fp16 projection of the router input.  DS4_XIN_DUMP=file (expert similarity inputs): u8 layer, u16 T,
-    // T x D fp32 router inputs, the first DS4_XIN_N (1024) tokens of each layer.
-    std::FILE* pred_f = open_dump_file(strata::settings().text("DS4_PRED_DUMP"));
-    std::FILE* xin_f = open_dump_file(strata::settings().text("DS4_XIN_DUMP"));
-    int xin_n = strata::settings().int_or("DS4_XIN_N", 1024);
+    bool prof_on = strata::settings().is_on("ds4-prof", false);
+    // STRATA_DS4_PRED_DUMP=file (predictor data, the chunked prompt path): per layer and chunk u8 layer, u16 T, T x 384 fp16 router
+    // logits, T x 256 fp16 projection of the router input.  STRATA_DS4_XIN_DUMP=file (expert similarity inputs): u8 layer, u16 T,
+    // T x D fp32 router inputs, the first STRATA_DS4_XIN_N (1024) tokens of each layer.
+    std::FILE* pred_f = open_dump_file(strata::settings().text("ds4-pred-dump"));
+    std::FILE* xin_f = open_dump_file(strata::settings().text("ds4-xin-dump"));
+    int xin_n = strata::settings().int_or("ds4-xin-n", 1024);
     std::array<int, 64> xin_got{};
-    std::FILE* trace_f = open_dump_file(strata::settings().text("DS4_TRACE"));
+    std::FILE* trace_f = open_dump_file(strata::settings().text("ds4-trace"));
     struct ProfMark {
         int dev;
         cudaEvent_t ev;
@@ -1004,16 +1004,16 @@ struct Model::Impl {
     std::vector<std::vector<cudaEvent_t>> prof_pool;   // CUDA events belong to the device that created them
     bool prof_failed = false;
     bool prof_window = false;   // (synchronous decode windows)
-    const bool prof_sync_on = strata::settings().is_on("DS4_PROF_SYNC", false);
-    double prof_sync_t = 0;     // DS4_PROF_SYNC: the host clock at the last mark
+    const bool prof_sync_on = strata::settings().is_on("ds4-prof-sync", false);
+    double prof_sync_t = 0;     // STRATA_DS4_PROF_SYNC: the host clock at the last mark
     // ... and a run of chunks' (prof_chunk): a layer's start, after its attention, after the routing and the shared
     // expert, after its experts (the streamed ones' waits for their reads in it); printed after the run
     bool prof_chunk = false;
-    // DS4_PROF stages of the chunked prompt (finer ones than the decode's 0..5): 0 between layers, 1 attention rest (wq_b, wo,
+    // STRATA_DS4_PROF stages of the chunked prompt (finer ones than the decode's 0..5): 0 between layers, 1 attention rest (wq_b, wo,
     // hc_post), 2 router-side tail (shared expert), 3 experts (+ waits), 4 Engram, 5 attn mHC (mix, split, norm), 6 attention
     // projections (wq_a, wkv, compressor), 7 compressor + indexer, 8 q_b + rope, 9 sparse attention, 10 ffn mHC + router + sort
     double cprof_ms[16] = {};
-    // DS4_PROF: the experts' kernels alone, by type (events around the gate/up and down calls of run_set)
+    // STRATA_DS4_PROF: the experts' kernels alone, by type (events around the gate/up and down calls of run_set)
     struct EkMark {
         cudaEvent_t e0, e1, e2;
         int tg, td, nrows, nexp, maxrows, dev, ff;
@@ -1031,9 +1031,9 @@ struct Model::Impl {
             if (x == il) return true;
         return false;
     }
-    bool dump_s_name(const char* name) const {   // DS4_DUMP_S_NAMES=a,b,c: only these points (default all)
+    bool dump_s_name(const char* name) const {   // STRATA_DS4_DUMP_S_NAMES=a,b,c: only these points (default all)
         static const std::string names = [] {
-            const char* e = strata::settings().text("DS4_DUMP_S_NAMES");
+            const char* e = strata::settings().text("ds4-dump-s-names");
             return e != nullptr ? "," + std::string(e) + "," : std::string();
         }();
         return names.empty() || names.find(std::string(",") + name + ",") != std::string::npos;
@@ -1204,12 +1204,12 @@ struct Model::Impl {
     // next one.  Paid here instead, at load: the chunk GEMMs on tiny inputs into the chunk's own scratch buffers, or
     // (before a prompt lends them) small ones of the warm-up's own (the mHC mix GEMM in F32, the FP16 GEMM the
     // projections and the indexer weights use) - no engine state is touched (heat, profile, stats, positions, KV), so the
-    // answers are what they were.  DS4_WARM=0 turns it off.
+    // answers are what they were.  STRATA_DS4_WARM=0 turns it off.
     void warm_flow();
     // The warm-up runs once the model is loaded, on a thread of its own: it cannot hide inside the load; after it, a
     // person typing gives it the seconds it needs.  A chunked pass that starts first waits for it (warm_mu) - never
     // later than that pass would have been without it - and a warm-up that finds the flow already used does nothing.
-    // DS4_WARM=0 turns it off.
+    // STRATA_DS4_WARM=0 turns it off.
     std::mutex warm_mu;
     std::atomic<bool> flow_used{false};
     std::thread warm_bg;
@@ -1234,7 +1234,7 @@ struct Model::Impl {
     // this device's host-to-device link (bytes a second): 32 MB from pinned memory, the best of three (~10 ms on PCIe 3 x16), once a
     // device; 0: not measured.  The copies and their events on the legacy stream, as the ordinary load copies: timed on a stream of
     // their own they left decode ~20% slower for the whole run on 2x CMP 170HX (PCIe Gen2), though nothing used that stream again
-    // (Project Maya #609, mw00).  Only DS4_RING_MB=link asks for it.
+    // (Project Maya #609, mw00).  Only STRATA_DS4_RING_MB=link asks for it.
     std::map<int, double> link_bw;
     double link_h2d(Dev& d);
     size_t ring_mb_auto() const;
@@ -1288,7 +1288,7 @@ struct Model::Impl {
               std::string& err);
     // ---- the busy experts (run_set): an expert of many rows as FP16 GEMMs.  The tiles decode its weights again for
     // every 64 of its rows (a prompt's chunk gives a popular expert hundreds); decoded once, to the FP16 values the tiles
-    // multiply (iq::f16_rows), the library's GEMM takes them at its own speed.  DS4_FAT_ROWS=N (default 0, off; N:
+    // multiply (iq::f16_rows), the library's GEMM takes them at its own speed.  STRATA_DS4_FAT_ROWS=N (default 0, off; N:
     // the experts of N rows or more) takes the experts of N rows or more; the same products, only the sums' order differ
     // (3x V100, Maya-XS: 64 rows +6-8% on 8K / 32K prompts; KL vs the reference 0.276, the stock path 0.285 - the same;
     //  RTX 5090, ISTA-DAS 2.25 bpw: a 13K-token prompt 1,400 -> 1,625 tok/s at 64 rows, decode unchanged)
@@ -1320,7 +1320,7 @@ struct Model::Impl {
         std::vector<Batch> b;
         size_t cp = 0, kp = 0;        // the next batch to copy, to compute
         std::atomic<size_t> done{0};  // cp, for read_ahead's thread
-        // DS4_SKIP_UNPICKED_ROWS / DS4_SKIP_UNPICKED (Project Maya #691): a chunk of few rows streams only the experts some
+        // STRATA_DS4_SKIP_UNPICKED_ROWS / STRATA_DS4_SKIP_UNPICKED (Project Maya #691): a chunk of few rows streams only the experts some
         // row of it picked - the copies of its layer wait for the layer's routing (routed_layer / routed_chunk, the
         // experts' row bounds in routed_bounds), then copy the picked ones into the same slots and batches
         std::vector<char> skip_k;     // chunk k streams only its picks
@@ -1329,12 +1329,12 @@ struct Model::Impl {
         std::vector<int> routed_bounds;
         size_t skipped = 0, copied = 0;
     };
-    // chunks of up to this many rows stream only the experts they pick (DS4_SKIP_UNPICKED_ROWS=N; DS4_SKIP_UNPICKED=1:
+    // chunks of up to this many rows stream only the experts they pick (STRATA_DS4_SKIP_UNPICKED_ROWS=N; STRATA_DS4_SKIP_UNPICKED=1:
     // every chunk); 0 (default): every chunk streams every expert of its layers
     static int skip_unpicked_rows();
     // streamed experts: the batches' file regions read ahead of their copies - POSIX_FADV_WILLNEED, the kernel
     // reading them in the background in large requests, where the copies alone fault the pages in a few at a time -
-    // at most DS4_READAHEAD_MB (2048) beyond the batch being copied; each region by its layer's first member alone
+    // at most STRATA_DS4_READAHEAD_MB (2048) beyond the batch being copied; each region by its layer's first member alone
     void read_ahead(const Streamer& S, int di, const std::atomic<bool>& stop) const;
     bool copy_ahead(Chunk& c, Streamer& S, int di, std::string& err);
 
@@ -1357,7 +1357,7 @@ struct Model::Impl {
     }
     void flow_push(Chunk& c, const Layer& l, int mi, int k, int e, int v);
     // the likely experts of (chunk k, layer il) for T tokens, first in its stream: the CPU lane's experts whose chance
-    // to be picked at least once, 1 - (1 - share)^(picks), is at least DS4_SPEC_Q (0.9: the reads are what takes the
+    // to be picked at least once, 1 - (1 - share)^(picks), is at least STRATA_DS4_SPEC_Q (0.9: the reads are what takes the
     // time, an unpicked one costs a whole read, and the routing is known a few ms after the layer before is done -
     // early reads pay where a chunk's long attention keeps the disk otherwise idle, and there nearly every expert is
     // that likely), likeliest first, at most what the staging and the ring hold (no more can be read before the layer
@@ -1786,12 +1786,12 @@ struct Model::Impl {
     // (1 card); 100: 1164 / 5375, 3279 / 7299; 300: 2831 / 5874, 9018 / 9803; 600: 5304 / 6808, 16969 / 11327; 1500:
     // 13325 / 8012, 41547 / 18187 - the flow pays a fixed ~5 s the first time (its buffers and GEMM libraries), then
     // wins from about 400 tokens up.
-    // The length from which the flow is taken: one number for every box (ds4_pick_rule.hpp says why 96), DS4_PICK_MIN=N overrides.
+    // The length from which the flow is taken: one number for every box (ds4_pick_rule.hpp says why 96), STRATA_DS4_PICK_MIN=N overrides.
     int pick_flow_min();
     int pick_min_ = 0;
-    // Gets whether DS4_PICK=adaptive lets every read the flow could take (n >= chunk_min) take it
+    // Gets whether STRATA_DS4_PICK=adaptive lets every read the flow could take (n >= chunk_min) take it
     static bool is_pick_adaptive();
-    // Gets whether a read of n tokens goes through the chunked path (DS4_PICK=adaptive: any the flow could take;
+    // Gets whether a read of n tokens goes through the chunked path (STRATA_DS4_PICK=adaptive: any the flow could take;
     // else those of pick_flow_min()'s length and up), and the paged
     // engine lends the path its buffers for them (Model::can_read_chunked). Keeping more than a window's logits
     // requires the chunked path even below the usual length threshold.
@@ -1802,15 +1802,15 @@ struct Model::Impl {
     bool feed_windows(const int* tokens, int n, int logits_rows, std::string& err);
     // a run layer-major? - one device holding every layer on the flow, several chunks, and what the chunks after the
     // first would read from the files again more than the chunks' states moved to host memory and back at every layer
-    // (DS4_LAYER_MAJOR=0: never; any other number: whatever the cost; --prompt-order sets it); then its host memory:
+    // (STRATA_DS4_LAYER_MAJOR=0: never; any other number: whatever the cost; --prompt-order sets it); then its host memory:
     // the chunks' states (pinned, else pageable) and the layer cache, the largest layer's experts read from the files
-    // if RAM allows (ram_avail() less kRamMargin; DS4_LAYER_CACHE_MB sets it) - at least one expert, or not layer-major
+    // if RAM allows (ram_avail() less kRamMargin; STRATA_DS4_LAYER_CACHE_MB sets it) - at least one expert, or not layer-major
     bool lm_begin(const Run& run);
     void lm_end();
 
     // the first layer of a long prompt's second half (forward_chunks' two passes), or -1: the first with compress ratio 1
     // (V4.1: 20), every one after it ratio 1 too and owning no compressed KV or index keys of its own (they read its),
-    // every trunk layer on one GPU.  The settings' MAYA_DS4_PROMPT_SKIP (STRATA_DS4_PROMPT_SKIP; DS4_YOCO for tests):
+    // every trunk layer on one GPU.  The settings' MAYA_DS4_PROMPT_SKIP (STRATA_DS4_PROMPT_SKIP; STRATA_DS4_YOCO for tests):
     // 1 (the default) the exact skip, 2 DeepSeek's own serving's (the last 128 rows only: faster, the answers shift a
     // little), 0 off
     static int yoco_mode();
