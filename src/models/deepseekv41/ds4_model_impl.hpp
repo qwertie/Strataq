@@ -101,9 +101,8 @@ using strata::core::mark_victim;
 // The helpers and parts of the model that the ds4_*.cu files share.
 namespace detail {
 
-/// Opens for writing the file that setting `name` names (a dump or trace of the engine), or gets nullptr when unset.
-inline std::FILE* open_env_file(const char* name) {
-    const char* path = strata::settings().text(name);
+/// Opens an engine dump or trace for writing, or returns nullptr when no path is given.
+inline std::FILE* open_dump_file(const char* path) {
     return path != nullptr ? std::fopen(path, "wb") : nullptr;
 }
 
@@ -815,8 +814,8 @@ struct Model::Impl {
     // (tools/ds4/dspark_ref.py checks them against DeepSeek's checkpoint)
     bool sample_drafts = strata::settings().is_on("DS4_DSPARK_SAMPLE", false);
     float q_temp_scale = (float) strata::settings().double_or("DS4_DSPARK_QTEMP", 1.0);
-    int max_drafts = strata::settings().int_or("DS4_DSPARK_MAX", 0);
-    std::FILE* dump_d = open_env_file("DS4_DSPARK_DUMP");
+    int max_drafts = strata::settings().int_or("DS4_DSPARK_MAX", INT_MIN);
+    std::FILE* dump_d = open_dump_file(strata::settings().text("DS4_DSPARK_DUMP"));
     float* h_dump = nullptr;          // (the dump's pinned copies: each block's stream, each block's ring)
     uint16_t* h_dump_ring = nullptr;
 
@@ -948,13 +947,13 @@ struct Model::Impl {
     // a layer's count into the window (the serve thread); once a token (its first skip layer) the switch off
     void skip_auto_tick(int li, int T, int heavy, int cold, int heavy_cpu);
     std::vector<void*> host_allocs;
-    std::FILE* dump_h = open_env_file("DS4_DUMP_H");
+    std::FILE* dump_h = open_dump_file(strata::settings().text("DS4_DUMP_H"));
     // DS4_DUMP_L: (threads) every layer's residual streams as records [layer, p0, T, T x hc x dim floats], window or
     // chunk path (tests: where the two part)
-    std::FILE* dump_l = open_env_file("DS4_DUMP_L");
+    std::FILE* dump_l = open_dump_file(strata::settings().text("DS4_DUMP_L"));
     // DS4_DUMP_S: the sub-steps inside the layers named by DS4_DUMP_S_LAYERS (default 0,1,2,3), records
     // [char name[16], int64 il, p0, T, nbytes][nbytes raw bytes] (window path)
-    std::FILE* dump_s = open_env_file("DS4_DUMP_S");
+    std::FILE* dump_s = open_dump_file(strata::settings().text("DS4_DUMP_S"));
     std::vector<int> dump_s_layers = [] {
         std::vector<int> v;
         const char* e = strata::settings().text("DS4_DUMP_S_LAYERS");
@@ -972,7 +971,7 @@ struct Model::Impl {
     // then the picks' experts [T kPicks] (the first k of each token's), each expert's virtual slot [n_exp], the
     // slots' row bounds [n_vs + 1], the sorted rows' tokens [T k] (int32), the gate's logits [T n_exp] and its bias
     // [n_exp] (F32)
-    std::FILE* dump_r = open_env_file("DS4_DUMP_R");
+    std::FILE* dump_r = open_dump_file(strata::settings().text("DS4_DUMP_R"));
     // DS4_DUMP_Y=<layer>:<file> (layer -1: every layer): its expert sets on the chunk path, a record a piece [layer,
     // row0, rows, n_exp, wbase kind (0 VRAM, 1 ring), max_rows] (int64), its bounds [n_exp + 1], its h rows [rows ff]
     // (F16) and y rows [rows dim] (F32)
@@ -990,11 +989,11 @@ struct Model::Impl {
     // DS4_PRED_DUMP=file (predictor data, the chunked prompt path): per layer and chunk u8 layer, u16 T, T x 384 fp16 router
     // logits, T x 256 fp16 projection of the router input.  DS4_XIN_DUMP=file (expert similarity inputs): u8 layer, u16 T,
     // T x D fp32 router inputs, the first DS4_XIN_N (1024) tokens of each layer.
-    std::FILE* pred_f = open_env_file("DS4_PRED_DUMP");
-    std::FILE* xin_f = open_env_file("DS4_XIN_DUMP");
+    std::FILE* pred_f = open_dump_file(strata::settings().text("DS4_PRED_DUMP"));
+    std::FILE* xin_f = open_dump_file(strata::settings().text("DS4_XIN_DUMP"));
     int xin_n = strata::settings().int_or("DS4_XIN_N", 1024);
     std::array<int, 64> xin_got{};
-    std::FILE* trace_f = open_env_file("DS4_TRACE");
+    std::FILE* trace_f = open_dump_file(strata::settings().text("DS4_TRACE"));
     struct ProfMark {
         int dev;
         cudaEvent_t ev;

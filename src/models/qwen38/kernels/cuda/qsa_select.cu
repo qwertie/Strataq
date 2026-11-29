@@ -2333,7 +2333,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
             }
             // STRATA_QSA_WARP=1|select (an A/B arm): the pre-sm_80 kernels on any card, as RTX 20 runs them
             const char* w = strata::settings().text("STRATA_QSA_WARP");
-            const bool warp = w && (!std::strcmp(w, "select") || strata::settings().tri("STRATA_QSA_WARP") == 1);
+            const bool warp = w && (!std::strcmp(w, "1") || !std::strcmp(w, "select"));
             cc_major[dev] = warp ? 7 : strata::cc_major_of(major);
         }
         if (cc_major[dev] < 8) {
@@ -3810,7 +3810,7 @@ bool tp_device_ok() {
         int major = 0;
         bool good = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess;
         const char* w = strata::settings().text("STRATA_QSA_WARP");
-        const bool warp = w && (!std::strcmp(w, "select") || strata::settings().tri("STRATA_QSA_WARP") == 1);
+        const bool warp = w && (!std::strcmp(w, "1") || !std::strcmp(w, "select"));
         const int cc = warp ? 7 : strata::cc_major_of(major);
         const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
         good = good && cc >= 8 &&

@@ -293,9 +293,10 @@ bool Model::Impl::alloc_chunks(std::string& err) {
             cudaDeviceProp ip{};
             unified = cudaGetDeviceProperties(&ip, d.id) == cudaSuccess && ip.integrated != 0;
         }
-        static const size_t a_mb_env = (size_t) (strata::settings().text("STRATA_DS4_A_MB") != nullptr
-                                                     ? std::max(1, strata::settings().int_or("STRATA_DS4_A_MB", 1))
-                                                     : 0);
+        static const size_t a_mb_env = [] {
+            const int mb = strata::settings().int_or("STRATA_DS4_A_MB", INT_MIN);
+            return mb != INT_MIN ? (size_t) std::max(1, mb) : size_t{0};
+        }();
         const size_t a_mb = strata::ds4::attn_slab_base_mb(unified, a_mb_env, defaults_026());
         c.A = std::max(64, (int) ((a_mb << 20) / (size_t) c.HQ) / 64 * 64);
         // DS4_ATTN_SLAB=N: the attention slab's rows.  The dense projections (q_b, wo_a/b) are dequantized and GEMM'd
@@ -350,8 +351,8 @@ bool Model::Impl::alloc_chunks(std::string& err) {
                 std::fprintf(stderr, "ds4: CUDA%d prompt ring (DS4_RING_MB=link): %d slots of %.1f MB, %d a batch (%.0f MB) for its %.1f GB/s link\n",
                              d.id, c.ring_n, stride / 1048576.0, c.ring_n / Chunk::kParts, (double) c.ring_n * stride / 1048576.0, link / 1e9);
             } else {
-                const size_t mb =
-                    rm ? (size_t) std::max(0, strata::settings().int_or("DS4_RING_MB", 0)) : ring_mb_auto();
+                const int asked_mb = strata::settings().int_or("DS4_RING_MB", INT_MIN);
+                const size_t mb = asked_mb != INT_MIN ? (size_t) std::max(0, asked_mb) : ring_mb_auto();
                 c.ring_n = std::max(Chunk::kParts, (int) ((mb << 20) / stride) / Chunk::kParts * Chunk::kParts);
             }
         }
@@ -383,7 +384,7 @@ bool Model::Impl::gemm(Dev& d, Chunk& c, const x3::Mat& m, const uint16_t* x16, 
     if (rows <= 0) return true;
 #if defined(STRATA_USE_HIP)   // (wmma_gemm.cu is part of the AMD builds only: a CUDA build has no such kernel and keeps cuBLAS)
     static const bool pf = strata::ds4::dense_pfgemm_default(strata::settings().tri("STRATA_DENSE_PFGEMM"),
-                                                                  defaults_026());
+                                                          defaults_026());
 #endif
     const int cols = std::max(128, (int) std::min<size_t>((size_t) m.n, c.w16_elems / (size_t) m.k) / 128 * 128);
     for (int c0 = 0; c0 < m.n; c0 += cols) {
@@ -1933,7 +1934,8 @@ void Model::Impl::lm_end() {
 
 int Model::Impl::yoco_mode() {
     static const int m = [] {
-        return strata::settings().int_or("DS4_YOCO", strata::settings().int_or("STRATA_DS4_PROMPT_SKIP", 1));
+        const int asked = strata::settings().int_or("DS4_YOCO", INT_MIN);
+        return asked != INT_MIN ? asked : strata::settings().int_or("STRATA_DS4_PROMPT_SKIP", 1);
     }();
     return m;
 }

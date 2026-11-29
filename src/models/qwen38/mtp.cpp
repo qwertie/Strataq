@@ -1025,7 +1025,8 @@ void mtp_list_nodes(cudaGraph_t graph, const char* what) {
 
 bool mtp_qfuse_hc_on() {
     // only STRATA_QFUSE_HC (not STRATA_QFUSE, which the gfx1151 table sets): the draft layer's q8_1 images from the
-    // hyper-connection read were run on gfx1201 only (#3264), so every other target keeps the separate quantize unless asked
+    // hyper-connection read were run on gfx1201 only (#3264), so every other target keeps the separate quantize unless
+    // asked
     static const int env = strata::settings().tri("STRATA_QFUSE_HC");
     if (env >= 0) return env != 0;
 #if defined(STRATA_USE_HIP)

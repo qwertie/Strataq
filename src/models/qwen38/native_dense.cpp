@@ -229,8 +229,8 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
                 if (l >= 0 && (l < lb || l >= le))
                     continue;
                 if (hc_q8_env() && hc_q8_name(tensor.name) && tensor.shape.size() == 2) {
-                    const bool f32_inject = strata::settings().is_on("STRATA_HC_Q8_INJECT", false) && tensor.type == 0 &&
-                                            tensor.name.ends_with("_inject.weight");
+                    const bool f32_inject = strata::settings().is_on("STRATA_HC_Q8_INJECT", false) &&
+                                            tensor.type == 0 && tensor.name.ends_with("_inject.weight");
                     if ((tensor.type == 8 || f32_inject) && hc_seen.insert(tensor.name).second)
                         total += alloc_bytes(tensor.shape[0] / 32 * 34 * tensor.shape[1]);
                 }

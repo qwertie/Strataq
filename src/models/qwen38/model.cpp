@@ -371,7 +371,8 @@ int Model::load() {
         // --split-skip-if-fits keeps the loans (it can fall back to one GPU, which must stay as it is).
         const char* own_env = strata::settings().text("STRATA_SPLIT_OWN");
         const bool own_auto = own_env != nullptr && std::string(own_env) == "auto";
-        if (!o.no_prefill_borrow && !o.split_skip_if_fits && (own_auto || strata::settings().tri("STRATA_SPLIT_OWN") == 1)) {
+        if (!o.no_prefill_borrow && !o.split_skip_if_fits &&
+            (own_auto || strata::settings().tri("STRATA_SPLIT_OWN") == 1)) {
             const char* v = own_auto ? nullptr : own_env;
             bool own = true;
             // the buffers of a 2048-token chunk (or the --prefill one) + a 96-blob ring (as split_pf_mib prices them)
@@ -914,7 +915,8 @@ int Model::load() {
                          ? (strata::kernels::cpu::cpu_avx1_ok() && !strata::settings().is_on("STRATA_NO_IQ128", false)
                             ? "AVX1 (older-CPU build)"
                             : "ggml-cpu (older-CPU build)")
-                     : !strata::settings().is_on("STRATA_NO_IQ256", false) ? "AVX-2" : "ggml-cpu (STRATA_NO_IQ256 set)");
+                     : !strata::settings().is_on("STRATA_NO_IQ256", false)
+                         ? "AVX-2" : "ggml-cpu (STRATA_NO_IQ256 set)");
     // the compiled shape; a native model's file replaces it below with its own metadata (read_geometry), which a
     // pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from
     g = strata::core::kCompiledGeometry;
@@ -1761,7 +1763,8 @@ int Model::load() {
         } else if (!pw_auto && o.pipeline_windows >= 2 && split_devs.size() == 1) {
             // #2637: the default (above) takes two stages only with the draft layer on the first card (mtp_first); asked for by
             // hand it was taken without a word.  Recommend, never force: it stays on as asked, and the line says what it costs.
-            const bool first_card = mtp_first_ok && strata::settings().is_on("STRATA_MTP_STAGE0", mtp_first_default_on());
+            const bool first_card =
+                mtp_first_ok && strata::settings().is_on("STRATA_MTP_STAGE0", mtp_first_default_on());
             if (!first_card)
                 std::fprintf(stderr, "strata generate: note: --pipeline-windows %d on a layer split of two stages without the draft layer "
                                      "on the first card (%s): the draft chain then shares the last card with its window and the "
@@ -2822,9 +2825,12 @@ int Model::load() {
 #if defined(STRATA_HAVE_DFLASH2)
     // DF-05: with the MTP loaded and the same draft-head subset (the plain gather: no --mtp-q4 head, no repack) the DFlash2 shares the MTP's copy at bind
     // (STRATA_DF2_SHARE_HEAD_OFF=1: its own copy, the A/B), and the cache is sized without that second copy
-    df2_expect_share = !df2_solo && !strata::core::Dflash2Drafter::head_native() && !o.mtp.empty() && !strata::settings().is_on("STRATA_DF2_SHARE_HEAD_OFF", false) && o.mtp_q4 != "all" && o.mtp_q4 != "head" &&
-                       !strata::settings().is_on("STRATA_MTP_FULL_HEAD", false) && !strata::settings().is_on("STRATA_Q6_PACKED", false) && !strata::settings().is_on("STRATA_MTP_Q8_SM60", false) &&
-                       std::filesystem::exists(get_df2_vocab_path());
+    df2_expect_share = !df2_solo && !strata::core::Dflash2Drafter::head_native() && !o.mtp.empty() &&
+        !strata::settings().is_on("STRATA_DF2_SHARE_HEAD_OFF", false) && o.mtp_q4 != "all" && o.mtp_q4 != "head" &&
+        !strata::settings().is_on("STRATA_MTP_FULL_HEAD", false) &&
+        !strata::settings().is_on("STRATA_Q6_PACKED", false) &&
+        !strata::settings().is_on("STRATA_MTP_Q8_SM60", false) &&
+        std::filesystem::exists(get_df2_vocab_path());
 #endif
     logits.resize((size_t) n_vocab);
     mem_mark("the native head");
@@ -3576,7 +3582,8 @@ int Model::load() {
         // over PCIe: decode is about 3x slower (12.7 against 36.1 tok/s per user, 2 requests on a 12 GB mimic), but the start works.  Only a card that would otherwise
         // refuse; STRATA_HEAD_HOST_OFF=1 keeps the refusal.
         if (o.expert_cache == 0 && native_head.loaded() && !native_head.on_host() && !o.vram_reserve_given && !multi_gpu && stages.empty() &&
-            !strata::settings().is_on("STRATA_HEAD_HOST_OFF", false) && !strata::settings().is_on("STRATA_SPILL_OFF", false) &&
+            !strata::settings().is_on("STRATA_HEAD_HOST_OFF", false) &&
+            !strata::settings().is_on("STRATA_SPILL_OFF", false) &&
             spill_discrete_gpu()) {
             std::string herr;
             if (native_head.to_host(herr)) {
@@ -4049,7 +4056,8 @@ int Model::load() {
         // THE LAYER SPLIT'S SPILL WALK, STEP 5: THE OUTPUT HEAD ON THE HOST, LAST.  The card that holds the head (the last stage) has no room for a working cache beside it: the head
         // (0.41 GiB) moves to mapped pinned host memory and every logits row reads it over PCIe (decode is slower, the start works).  Only a card that would otherwise refuse.
         if (!open_stage_pages && &st == last_st && st.head.loaded() && !st.head.on_host() && !o.vram_reserve_given &&
-            !strata::settings().is_on("STRATA_HEAD_HOST_OFF", false) && !strata::settings().is_on("STRATA_SPILL_OFF", false) &&
+            !strata::settings().is_on("STRATA_HEAD_HOST_OFF", false) &&
+            !strata::settings().is_on("STRATA_SPILL_OFF", false) &&
             spill_discrete_gpu() &&
             room < strata::program::split_walk::kWorkingCacheSlots * (int64_t) lay.max_blob) {
             std::string herr;
@@ -5100,11 +5108,13 @@ void uma_refuse_chunk_if_full(int64_t chunk, bool borrows, double cache_gib) {
     (void) chunk; (void) borrows; (void) cache_gib;   // observed on the Strix Halo (HIP) only: CUDA builds are untouched
     return;
 #else
-    if (borrows || chunk <= 16384 || spill_discrete_gpu() || strata::settings().is_on("STRATA_PF_OWN_PROBE_OFF", false))
+    if (borrows || chunk <= 16384 || spill_discrete_gpu() ||
+        strata::settings().is_on("STRATA_PF_OWN_PROBE_OFF", false))
         return;
     std::string why;
     if (uma_launch_probe(why)) {
-        if (strata::settings().int_or("STRATA_TRACE", 0) > 0) std::fprintf(stderr, "strata trace: the launch probe passed with a %lld-token chunk\n", (long long) chunk);
+        if (strata::settings().int_or("STRATA_TRACE", 0) > 0)
+            std::fprintf(stderr, "strata trace: the launch probe passed with a %lld-token chunk\n", (long long) chunk);
         return;
     }
     const int64_t next = strata::core::gfx12_chunk_step_down(chunk);

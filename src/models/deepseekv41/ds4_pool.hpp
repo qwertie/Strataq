@@ -194,7 +194,8 @@ private:
     void loop() {
 #if defined(_WIN32)
         // (a read in flight is the lane's critical path)
-        if (strata::settings().is_on("DS4_IO_PRIO", false)) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        if (strata::settings().is_on("DS4_IO_PRIO", false))
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 #endif
         for (;;) {
             Job j;

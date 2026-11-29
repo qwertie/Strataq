@@ -362,15 +362,13 @@ bool sh_stream_on() {
 // first costs about 1.4% decode on gfx1151).  Mode 0: never, 1: every launch, 2: the first launch of each graph.  Default:
 // 2 on HIP, 0 elsewhere (the CUDA path is unchanged).  STRATA_VERIFY_EARLY_PLE_FLAG=0 / 1 / 2 forces a mode.
 int early_ple_flag_mode() {
-    static const int mode = [] {
-        if (strata::settings().text("STRATA_VERIFY_EARLY_PLE_FLAG") != nullptr)
-            return std::clamp(strata::settings().int_or("STRATA_VERIFY_EARLY_PLE_FLAG", 0), 0, 2);
 #if defined(STRATA_USE_HIP)
-        return 2;
+    constexpr int default_mode = 2;
 #else
-        return 0;
+    constexpr int default_mode = 0;
 #endif
-    }();
+    static const int mode =
+        std::clamp(strata::settings().int_or("STRATA_VERIFY_EARLY_PLE_FLAG", default_mode), 0, 2);
     return mode;
 }
 
@@ -1433,7 +1431,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     // (0 = zero-doorbell all-resident, 1 = doorbell graph with CPU / PCIe experts, 2 = batch)
     strata::dispatch::Scope dsp_scope(T, batch_rec_ ? 2 : (ar_on() ? 0 : 1));
     strata::dispatch::notef("win groups=%ld all_resident=%ld gpu_plan=%ld", (long) G, (long) ar_on(), (long) gpu_plan_);
-    strata::dispatch::notef("win pdl=%ld side_mixer=%ld side_proj=%ld", (long) (G == 1 && pdl_supported() && (strata::settings().text("STRATA_DF_PDL") != nullptr || (ar_on() && !batch_rec_))), (long) side_mixer_mode, (long) side_proj);
+    strata::dispatch::notef("win pdl=%ld side_mixer=%ld side_proj=%ld", (long) (G == 1 && pdl_supported() &&
+        (strata::settings().text("STRATA_DF_PDL") != nullptr || (ar_on() && !batch_rec_))), (long) side_mixer_mode,
+        (long) side_proj);
     strata::dispatch::notef("win df_branch=%ld sh_stream=%ld prof=%ld", (long) (df_branch_ && G == 1 && !batch_rec_ && !prof_on_ && !side_mixer), (long) sh_stream_on(), (long) prof_on_);
     // STRATA_DF_BRANCH: mixer work that reads only the layer's input runs on a side stream inside the graph.  fork(i)
     // makes side i depend on everything captured on `cs` so far, join(i) makes `cs` depend on everything captured on
@@ -2813,7 +2813,8 @@ bool Verifier::capture(int T, std::string& err) {
             } else if (ty == hipGraphNodeTypeMemcpy) name = "memcpy";
             else if (ty == hipGraphNodeTypeMemset) name = "memset";
             ++kinds[name];
-            if (strata::settings().int_or("STRATA_VERIFY_NODES", 0) >= 2 && shown++ < 400) seq += "\n  " + name.substr(0, 110);
+            if (strata::settings().int_or("STRATA_VERIFY_NODES", 0) >= 2 && shown++ < 400)
+                seq += "\n  " + name.substr(0, 110);
         }
         std::vector<std::pair<int, std::string>> v;
         for (auto& [k2, c] : kinds) v.push_back({c, k2});

@@ -677,7 +677,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             const int ty = gg_type_of(kv.second.dtype);
             if (ty >= 0) blk = std::max(blk, gg::type_block(ty));
         }
-        while (tp > 1 && (g.ff % tp != 0 || (g.ff / tp) % blk != 0 || (g.ff / tp) % strata::settings().int_or("DS4_TP_ALIGN", 128) != 0 ||
+        const int tp_align = strata::settings().int_or("DS4_TP_ALIGN", 128);
+        while (tp > 1 && (g.ff % tp != 0 || (g.ff / tp) % blk != 0 || (g.ff / tp) % tp_align != 0 ||
                           g.heads % tp != 0 ||
                           g.o_groups % tp != 0))
             --tp;
@@ -742,12 +743,13 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         std::fprintf(stderr, "ds4: prompts in chunks of 4096 tokens (the experts are copied into RAM, %.0f GiB of graphics memory; --prefill-chunk N changes it)\n",
                      (double) vmin_bytes / (double) (1ull << 30));
     // (DS4_CHUNK, tests: down to 16, a short prompt in several chunks)
-    const bool dc = strata::settings().text("DS4_CHUNK") != nullptr;
-    if (dc) chunk = prompt_par ? strata::settings().int_or("DS4_CHUNK", 0) : 0;
-    if (strata::settings().text("DS4_CHUNK_MIN") != nullptr)
-        chunk_min = std::max(1, strata::settings().int_or("DS4_CHUNK_MIN", chunk_min));
+    const int dc = strata::settings().int_or("DS4_CHUNK", INT_MIN);
+    if (dc != INT_MIN)
+        chunk = prompt_par ? dc : 0;
+    if (const int min = strata::settings().int_or("DS4_CHUNK_MIN", INT_MIN); min != INT_MIN)
+        chunk_min = std::max(1, min);
     if (chunk > 0) {
-        chunk = std::min(kMaxChunk, std::max(dc ? 16 : 256, chunk / 16 * 16));
+        chunk = std::min(kMaxChunk, std::max(dc != INT_MIN ? 16 : 256, chunk / 16 * 16));
         eg_cap = (size_t) chunk;
         tap_cap = std::max(kWin, 128);
     } else   // (only as asked for: --prefill-chunk 0, or --tp 1 with --threads off)
@@ -783,7 +785,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     }
     if (!o.dspark) g.n_mtp = 0;
     // (--dspark-block N: at most N drafts a round)
-    if (o.dspark_block > 0 && strata::settings().text("DS4_DSPARK_MAX") == nullptr) max_drafts = o.dspark_block;
+    if (max_drafts == INT_MIN)
+        max_drafts = o.dspark_block > 0 ? o.dspark_block : 0;
     L.resize((size_t) (g.nl + g.n_mtp));
     int last_src = -1;
     int experts_used = 1 << 20;
@@ -1372,7 +1375,8 @@ bool Model::Impl::finish_load(std::string& err) {
             // window, a page fault at a time) - DS4_CHUNK_MIN still overrides
             bool all_flow = true;
             for (const auto& cp : chunks) all_flow = all_flow && (cp == nullptr || cp->ring_n == 0 || cp->flow);
-            if (all_flow && strata::settings().text("DS4_CHUNK_MIN") == nullptr) chunk_min = kFlowChunkMin;
+            if (all_flow && strata::settings().int_or("DS4_CHUNK_MIN", INT_MIN) == INT_MIN)
+                chunk_min = kFlowChunkMin;
         }
         for (Layer& l : L) {
             if (l.mtp) continue;

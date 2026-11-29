@@ -366,7 +366,8 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
     const void* hw = head->weights();
     const int64_t row_bytes = (int64_t) head->row_bytes();
     int64_t head_rows = row_bytes > 0 ? (int64_t) (head->weight_bytes() / (uint64_t) row_bytes) : 0;
-    if (!vocab.empty() && shared_.rows != nullptr && !strata::settings().is_on("STRATA_DF2_SHARE_HEAD_OFF", false) && shared_.type == head->type() &&
+    if (!vocab.empty() && shared_.rows != nullptr && !strata::settings().is_on("STRATA_DF2_SHARE_HEAD_OFF", false) &&
+        shared_.type == head->type() &&
         shared_.n == (int64_t) vocab.size() && shared_.vocab_host != nullptr && *shared_.vocab_host == vocab && shared_.vocab_dev != nullptr) {
         // DF-05: the MTP drafter gathered these very rows (same vocabulary ids in the same order, the main head's own layout and type): use them
         dhead_ = const_cast<uint8_t*>(shared_.rows);
@@ -857,7 +858,9 @@ bool Dflash2Drafter::rebuild(int64_t lo, int64_t hi, int64_t* rebuilt, int64_t* 
         if (slot_pos_[(size_t) (p % kRing)] == (((int64_t) epoch_ << 32) | p)) continue;   // the ring already holds this row
         if (cur_.logged(p)) pos.push_back((int32_t) p);
         else {
-            if (++*missing <= 8 && strata::settings().is_on("STRATA_DF2_RING_STATS", false)) std::fprintf(stderr, "strata dflash2 ring: position %lld was never logged (hist %zu)\n", (long long) p, cur_.hist.size());
+            if (++*missing <= 8 && strata::settings().is_on("STRATA_DF2_RING_STATS", false))
+                std::fprintf(stderr, "strata dflash2 ring: position %lld was never logged (hist %zu)\n",
+                             (long long) p, cur_.hist.size());
         }
     }
     if (pos.empty()) return true;

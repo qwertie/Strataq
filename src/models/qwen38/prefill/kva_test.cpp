@@ -30,7 +30,7 @@ int main() {
     // ---- the switch: off unless STRATA_KVA=1 (0.2.7 ships KVA opt-in; unset is the exact 0.2.6 engine)
     clear_all();
     {
-        const KvaConfig c = kva_config_from_env();
+        const KvaConfig c = get_kva_config();
         CHECK(!c.on && !c.explicit_on);                                      // unset: off
         CHECK(c.split == 36 && c.min_prompt == 4096 && c.suffix_env == 0 && kKvaSplitDefault == 36);
         CHECK(c.mode == KvaConfig::Mode::Identity && c.only == KvaConfig::Only::All && !c.capture);
@@ -39,30 +39,30 @@ int main() {
         CHECK(is(c.decline(eng, 0, 30000, 0, -1, 48), "off (STRATA_KVA is not 1)"));   // a 30K cold prompt is read exactly
     }
     set_env("STRATA_KVA", "0");
-    { const KvaConfig c = kva_config_from_env(); CHECK(!c.on && !c.explicit_on); }
+    { const KvaConfig c = get_kva_config(); CHECK(!c.on && !c.explicit_on); }
     set_env("STRATA_KVA", "1");
-    { const KvaConfig c = kva_config_from_env(); CHECK(c.on && c.explicit_on); }
+    { const KvaConfig c = get_kva_config(); CHECK(c.on && c.explicit_on); }
     set_env("STRATA_KVA", "");   // an empty value is "not set"
-    { const KvaConfig c = kva_config_from_env(); CHECK(!c.on && !c.explicit_on); }
+    { const KvaConfig c = get_kva_config(); CHECK(!c.on && !c.explicit_on); }
     clear_all();
     set_env("STRATA_KVA", "1");   // everything below runs with KVA switched on
 
     // ---- switched on: split 36 and a 2048-token tail (the configuration measured), or STRATA_KVA_SPLIT / STRATA_KVA_SUFFIX
     {
-        const KvaConfig c = kva_config_from_env();
+        const KvaConfig c = get_kva_config();
         CHECK(c.on && c.split == 36 && c.effective_suffix() == kKvaSuffixDefault && kKvaSuffixDefault == 2048);
         set_env("STRATA_KVA_SPLIT", "30");
-        CHECK(kva_config_from_env().split == 30);
+        CHECK(get_kva_config().split == 30);
         unset_env("STRATA_KVA_SPLIT");
         set_env("STRATA_KVA_SUFFIX", "3000");
-        const KvaConfig e = kva_config_from_env();
+        const KvaConfig e = get_kva_config();
         CHECK(e.effective_suffix() == 3000);
         unset_env("STRATA_KVA_SUFFIX");
     }
 
     for (const char* key : {"STRATA_KVA_SPLIT", "STRATA_KVA_SUFFIX", "STRATA_KVA_MIN_PROMPT"}) {
         set_env(key, "4294967296");
-        const KvaConfig c = kva_config_from_env();
+        const KvaConfig c = get_kva_config();
         CHECK((key == std::string("STRATA_KVA_SPLIT") ? c.split :
                key == std::string("STRATA_KVA_SUFFIX") ? c.suffix_env : c.min_prompt) == 4294967296LL);
         unset_env(key);
@@ -70,7 +70,7 @@ int main() {
 
     // ---- who is turned away, and why (the first reason that holds is the one named)
     {
-        const KvaConfig c = kva_config_from_env();
+        const KvaConfig c = get_kva_config();
         KvaEngine eng;
         bool routine = false;
         // a cold 14.6K prompt on one device: applies (14600 > 2048 + 64)
@@ -82,7 +82,7 @@ int main() {
         CHECK(is(c.decline(eng, 0, 3000, 0, -1, 48, false, false, &routine), "the prompt is shorter than STRATA_KVA_MIN_PROMPT") && routine);
         CHECK(c.decline(eng, 0, 4096, 0, -1, 48) == nullptr);   // 4096 is the first prompt that is long enough
         set_env("STRATA_KVA_SUFFIX", "5000");   // a longer tail swallows a prompt of 5000 and not one of 5065
-        { const KvaConfig s = kva_config_from_env();
+        { const KvaConfig s = get_kva_config();
           CHECK(is(s.decline(eng, 0, 5000, 0, -1, 48, false, false, &routine), "the suffix leaves too few positions to approximate") && routine);
           CHECK(s.decline(eng, 0, 5065, 0, -1, 48) == nullptr); }
         unset_env("STRATA_KVA_SUFFIX");
@@ -101,12 +101,18 @@ int main() {
         CHECK(is(c.decline(eng, 0, 3000, 0, -1, 40, false, false, &routine, true), "the prompt is shorter than STRATA_KVA_MIN_PROMPT") && routine);
         CHECK(c.decline(eng, 0, 14600, 0, -1, 48, false, false, &routine, false) == nullptr);   // the measured shape applies
         set_env("STRATA_KVA_ANY_MODEL", "1");   // the research override allows it (prefill.cpp then warns once)
-        { const KvaConfig a = kva_config_from_env(); CHECK(a.any_model && a.decline(eng, 0, 14600, 0, -1, 40, false, false, nullptr, true) == nullptr); }
+        {
+            const KvaConfig a = get_kva_config();
+            CHECK(a.any_model && a.decline(eng, 0, 14600, 0, -1, 40, false, false, nullptr, true) == nullptr);
+        }
         unset_env("STRATA_KVA_ANY_MODEL");
-        CHECK(!kva_config_from_env().any_model);
+        CHECK(!get_kva_config().any_model);
         // capture wins over the rest
         set_env("STRATA_KVA_CAPTURE", "/tmp/kva-cap");
-        { const KvaConfig o = kva_config_from_env(); CHECK(o.capture && is(o.decline(eng, 0, 14600, 0, -1, 48), "capture mode")); }
+        {
+            const KvaConfig o = get_kva_config();
+            CHECK(o.capture && is(o.decline(eng, 0, 14600, 0, -1, 48), "capture mode"));
+        }
         unset_env("STRATA_KVA_CAPTURE");
     }
     clear_all();
@@ -118,7 +124,7 @@ int main() {
     set_env("STRATA_KVA_SPLIT", "30");
     set_env("STRATA_KVA_MIN_PROMPT", "1024");
     {
-        const KvaConfig c = kva_config_from_env();
+        const KvaConfig c = get_kva_config();
         CHECK(c.mode == KvaConfig::Mode::Oracle && c.oracle_fp32 && c.oracle_dir == "/tmp/o");
         CHECK(c.only == KvaConfig::Only::Qsa && c.split == 30 && c.min_prompt == 1024);
     }
@@ -126,13 +132,13 @@ int main() {
 
     // ---- STRATA_KVA_SKIP: the default is the state-only form; "moe" runs the attention halves and skips the MoE half
     {
-        CHECK(kva_config_from_env().skip == KvaConfig::Skip::StateOnly);
+        CHECK(get_kva_config().skip == KvaConfig::Skip::StateOnly);
         set_env("STRATA_KVA_SKIP", "moe");
-        CHECK(kva_config_from_env().skip == KvaConfig::Skip::Moe);
+        CHECK(get_kva_config().skip == KvaConfig::Skip::Moe);
         set_env("STRATA_KVA_SKIP", "state");
-        CHECK(kva_config_from_env().skip == KvaConfig::Skip::StateOnly);
+        CHECK(get_kva_config().skip == KvaConfig::Skip::StateOnly);
         set_env("STRATA_KVA_SKIP", "bogus");
-        CHECK(kva_config_from_env().skip == KvaConfig::Skip::StateOnly);
+        CHECK(get_kva_config().skip == KvaConfig::Skip::StateOnly);
         unset_env("STRATA_KVA_SKIP");
     }
     // ---- "not applied => identical to STRATA_KVA=0", the parts that need no GPU
@@ -140,17 +146,17 @@ int main() {
     {
         KvaEngine eng;
         set_env("STRATA_KVA", "1");
-        const KvaConfig on = kva_config_from_env();
+        const KvaConfig on = get_kva_config();
         CHECK(on.on && !on.draft_floor && !on.wants_cell_floor(eng, true));
         set_env("STRATA_KVA_DRAFT_FLOOR", "1");
-        const KvaConfig fl = kva_config_from_env();
+        const KvaConfig fl = get_kva_config();
         CHECK(fl.draft_floor && fl.wants_cell_floor(eng, true));
         CHECK(!fl.wants_cell_floor(eng, false));          // no draft layer: nothing to wire
         KvaEngine blocked;
         blocked.blocked = "batch slots (--batch)";
         CHECK(!fl.wants_cell_floor(blocked, true));       // ruled out for the process: 0.2.6's own attention code
         set_env("STRATA_KVA", "0");
-        const KvaConfig off = kva_config_from_env();
+        const KvaConfig off = get_kva_config();
         CHECK(!off.wants_cell_floor(eng, true));          // STRATA_KVA=0: untouched
         clear_all();
     }

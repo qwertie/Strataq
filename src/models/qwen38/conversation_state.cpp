@@ -382,7 +382,8 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
     staged = false;
     const auto j0 = std::chrono::steady_clock::now();
     conversation_checkpoint_join(nullptr);   // (the staging buffer is reused)
-    if (strata::settings().is_on("STRATA_PARK_TRACE", false)) std::fprintf(stderr, "strata parktrace: save join %.2f ms\n",
+    if (strata::settings().is_on("STRATA_PARK_TRACE", false))
+        std::fprintf(stderr, "strata parktrace: save join %.2f ms\n",
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - j0).count());
     ConversationStateSizes z;
     if (!checkpoint_targets(ss, g, c.ids.size(), z, error)) return false;

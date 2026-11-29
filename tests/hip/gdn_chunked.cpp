@@ -185,7 +185,8 @@ int main(int argc, char** argv) {
     const bool off = argc > 1 && (std::strcmp(argv[1], "--off") == 0 || std::strcmp(argv[1], "--default") == 0 || bench_default);
     strata::settings().set("STRATA_GDN_CHUNKED", off ? "0" : "1");
     strata::settings().set("STRATA_GDN_HEAD", "1"); strata::settings().set("STRATA_GDN_PP", "2");
-    if (argc > 1 && std::strncmp(argv[1], "--bench", 7) == 0) strata::settings().set("STRATA_GDN_NOY", "1");   // gfx1151's default
+    if (argc > 1 && std::strncmp(argv[1], "--bench", 7) == 0)
+        strata::settings().set("STRATA_GDN_NOY", "1");   // gfx1151's default
     strata::settings().unset("STRATA_GDN_REC_HEADS");
     if (argc > 1 && std::strcmp(argv[1], "--default") == 0) strata::settings().unset("STRATA_GDN_CHUNKED");
     int device = 0;

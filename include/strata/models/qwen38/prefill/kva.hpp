@@ -128,8 +128,8 @@ struct KvaConfig {
     }
 };
 
-/// The settings as strata::settings() says now (uncached: the tests call it after changing them).
-inline KvaConfig kva_config_from_env() {
+/// Gets KVA options from the current settings without caching them.
+inline KvaConfig get_kva_config() {
     const strata::Settings& s = strata::settings();
     KvaConfig k;
     k.on = s.is_on("STRATA_KVA", false);
@@ -159,7 +159,8 @@ inline KvaConfig kva_config_from_env() {
         else if (std::string(m) == "linear") k.mode = KvaConfig::Mode::Linear;
         else k.mode = KvaConfig::Mode::Identity;
     }
-    if (const char* sk = s.text("STRATA_KVA_SKIP"); sk != nullptr && std::string(sk) == "moe") k.skip = KvaConfig::Skip::Moe;
+    if (const char* sk = s.text("STRATA_KVA_SKIP"); sk != nullptr && std::string(sk) == "moe")
+        k.skip = KvaConfig::Skip::Moe;
     if (const char* o = s.text("STRATA_KVA_ONLY")) {
         if (std::string(o) == "gdn") k.only = KvaConfig::Only::Gdn;
         else if (std::string(o) == "qsa") k.only = KvaConfig::Only::Qsa;
@@ -170,7 +171,7 @@ inline KvaConfig kva_config_from_env() {
 
 /// The process's KVA settings, parsed once (the engine's own options are parsed once too).
 inline const KvaConfig& kva_config() {
-    static const KvaConfig c = kva_config_from_env();
+    static const KvaConfig c = get_kva_config();
     return c;
 }
 

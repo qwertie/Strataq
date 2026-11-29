@@ -7,6 +7,7 @@
 // lane's rows; and the KV caches' packed rows (ds4_kernels.cu) against the BF16 rows bit for bit.  Needs a GPU, no
 // model.
 // ds4_gguf_test [n_embd n_ff] | --kv (the caches alone) | --rows (batched matrix-vector rows)
+#include "strata/base/settings.hpp"
 #include "../../src/models/deepseekv41/ds4_gguf.cuh"
 #include "../../src/models/deepseekv41/ds4_gguf_cpu.hpp"
 #include "../../src/models/deepseekv41/ds4_iq.cuh"
@@ -117,8 +118,7 @@ std::vector<float> q8_round(const float* x, int k) {
 // value of the largest magnitude, the first one; iscale = -127 / max; q = min(127, round-half-even(iscale x)), the
 // product rounded to F32 first; d = 1 / iscale), or q8_round's per 32 unless DS4_IQ_Q8K=1 (Strata: opt-in) or k not a multiple of 256
 std::vector<float> act_round(const float* x, int k) {
-    const char* on = std::getenv("DS4_IQ_Q8K");
-    if ((on == nullptr || std::atoi(on) == 0) || k % 256 != 0) return q8_round(x, k);
+    if (!strata::settings().is_on("DS4_IQ_Q8K", false) || k % 256 != 0) return q8_round(x, k);
     std::vector<float> v(k, 0.0f);
     for (int b = 0; b < k / 256; ++b) {
         const float* xb = x + (size_t) b * 256;

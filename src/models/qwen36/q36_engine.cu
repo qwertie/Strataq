@@ -1558,7 +1558,8 @@ struct Engine {
             k_gemv_f32<<<dim3(rows8(n_out), T), kThreads, 0, st>>>(W, xin, out, n_in, n_out);
             return;
         }
-        static const bool blas_f32 = strata::settings().is_on("STRATA_Q36_BLAS_F32", false);   // the hipBLAS / cuBLAS SGEMM (A/B)
+        // The hipBLAS / cuBLAS SGEMM (A/B).
+        static const bool blas_f32 = strata::settings().is_on("STRATA_Q36_BLAS_F32", false);
         if (!blas_f32 && n_in % 4 == 0) {
             // K split so that about 128 blocks run (the partials summed in a fixed order: deterministic); TM = 4 rows per
             // thread for the 256-wide router, 1 for the narrow ones (alpha / beta 32, the gate 1)
@@ -1658,7 +1659,7 @@ struct Engine {
         K::native_quantize_q8_1(hsrc, vq, N * T, 1, st);
         const long long before = v_bad;
         verify_cmp(what, (const float*) xq, (const float*) vq, qb * (size_t) T / 4, tag);
-        if (v_bad != before && strata::settings().is_on("STRATA_Q36_VDEBUG", false) && v_by[what] <= 2) {   // a mismatching block, on the host
+        if (v_bad != before && strata::settings().is_on("STRATA_Q36_VDEBUG", false) && v_by[what] <= 2) {
             std::vector<uint8_t> a(qb * (size_t) T), b(qb * (size_t) T);
             std::vector<float> hv((size_t) N * T);
             CK(cudaMemcpy(a.data(), xq, a.size(), cudaMemcpyDeviceToHost));
@@ -2026,7 +2027,8 @@ struct Engine {
         const bool one = T == 1;
         // a decode batch of up to 8 rows takes the router and the shared expert's gate in one product too (rows of 257) when the fused
         // router follows; the prompt chunks and the checks keep the separate products
-        const bool ext = one || (fast_k && !strata::settings().is_on("STRATA_Q36_NO_EXT", false) && !verify_k && T <= kGemmT && g.n_expert == 256 && Kp == 8);
+        const bool ext = one || (fast_k && !strata::settings().is_on("STRATA_Q36_NO_EXT", false) && !verify_k &&
+                                 T <= kGemmT && g.n_expert == 256 && Kp == 8);
         if (ext) f32mm(L.router_ext, h, logits_r, N, (int) g.n_expert + 1, T);
         else f32mm(L.router, h, logits_r, N, (int) g.n_expert, T);
         // the hybrid rows path: a batch of up to hybrid_t rows; when only the MTP block is hybrid, its every batch
@@ -2319,7 +2321,8 @@ struct Engine {
     /// The slots to the experts the routing used most (the counts halved each time): at most max_swaps replacements
     /// over all layers, between forwards (the copies are on the engine's stream).
     void rebalance(int max_swaps) {
-        static const bool off = strata::settings().is_on("STRATA_Q36_FIXED_SLOTS", false);   // the slots as placed (tests)
+        // Fixed placement keeps slot comparisons reproducible in tests.
+        static const bool off = strata::settings().is_on("STRATA_Q36_FIXED_SLOTS", false);
         if (!m->hybrid || off || warming) return;
         const int64_t ne = m->g.n_expert;
         int left = max_swaps;
@@ -2834,7 +2837,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     size_t total_main = 0;
     for (Layer& L : m.layers) total_main += L.stride * (size_t) ne + kMmqTail;
     bool mtp_only = false;
-    if (slots <= 0 && vram_gib < 0 && m.has_mtp && total > budget2 && !strata::settings().is_on("STRATA_Q36_NO_MTP_CPU", false)) {
+    if (slots <= 0 && vram_gib < 0 && mtp_cpu_ok && total > budget2) {
         const size_t att_save = (E.kAttScoreFloats - ((size_t) 16 << 20)) * 6;   // att_s (4 B) + att_p16 (2 B)
         const size_t small_reserve = (size_t) 256 << 20;
         const size_t room = fr + att_save > small_reserve ? fr + att_save - small_reserve : 0;
@@ -3467,7 +3470,7 @@ struct Serve {
         std::mt19937_64 rng(smp.seed);
         // #4590: the penalties count the reply's tokens (and the fed-back last prompt token), not the prompt; STRATA_PENALTY_PROMPT=1
         // restores the old window.  `ids` is the request's full prompt whether or not the session was resumed.
-        static const bool pen_prompt = strata::kernels::penalty_counts_prompt(strata::settings().text("STRATA_PENALTY_PROMPT"));
+        static const bool pen_prompt = strata::settings().is_on("STRATA_PENALTY_PROMPT", false);
         std::vector<int32_t> hist = strata::qwen35::penalty_history_start(ids, pen_prompt);
         const auto d0 = Clock::now();
         long long produced = 0, offered = 0, accepted = 0;
@@ -3701,9 +3704,11 @@ int strata::qwen35::run(int argc, char** argv) {
     }
     if (model.empty()) { std::fprintf(stderr, "strata-q36: --model is required\n"); return 2; }
     strata::report_unknown_settings("strata-q36");
-    strata::settings().set_default("CUDA_MODULE_LOADING", "EAGER");   // every kernel loaded with the context, not in the first prompt
-    strata::settings().set_default("STRATA_Q8_PACKED", "1");   // the packed Q8_0 decode copy unless STRATA_Q8_PACKED is set otherwise
-    strata::settings().set_default("STRATA_MMQ_KQ", "1");      // the K-quant MMQ prompt kernels (every expert of this family is a K-quant)
+    // Every kernel loaded with the context, not in the first prompt.
+    strata::settings().set_default("CUDA_MODULE_LOADING", "EAGER");
+    strata::settings().set_default("STRATA_Q8_PACKED", "1");
+    // The K-quant MMQ prompt kernels (every expert of this family is a K-quant).
+    strata::settings().set_default("STRATA_MMQ_KQ", "1");
     if (mtp_d < 0 || mtp_d > 7) { std::fprintf(stderr, "strata-q36: --mtp takes 0 .. 7 drafts\n"); return 2; }
     if (chunk < 0 || chunk > 4096 || ctx < 256) { std::fprintf(stderr, "strata-q36: bad --prefill / --max-context\n"); return 2; }
     Model m;
@@ -3755,7 +3760,7 @@ int strata::qwen35::run(int argc, char** argv) {
             const double fr_gib = (double) fr / GiB;
             chunk = fr_gib >= 7.5 ? 2048 : fr_gib >= 5.5 ? 1024 : 512;
         }
-        if (const int forced = strata::settings().int_or("STRATA_Q36_CHUNK", -1); forced >= 0)   // force a chunk (512: the old default)
+        if (const int forced = strata::settings().int_or("STRATA_Q36_CHUNK", -1); forced >= 0)
             chunk = std::clamp(forced, 256, 4096);
         if (strata::settings().is_on("STRATA_Q36_PLACE_DEBUG", false))
             std::fprintf(stderr, "strata-q36: chunk rule: free %.2f GiB (raw %.2f, with %.2f packed), main experts %.2f GiB, chunk %d\n",

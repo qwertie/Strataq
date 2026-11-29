@@ -2484,7 +2484,7 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
             // kernels, so forcing them there killed the engine ("prefill copy_i32: unspecified launch failure" on a
             // Tesla P100); such a card ignores the switch and keeps the kernel it runs without it.
             const char* w = strata::settings().text("STRATA_QSA_WARP");
-            const bool warp = w && (!std::strcmp(w, "attn") || strata::settings().tri("STRATA_QSA_WARP") == 1);
+            const bool warp = w && (!std::strcmp(w, "1") || !std::strcmp(w, "attn"));
             const int real_cc = 10 * strata::cc_major_of(major) + strata::cc_minor_of(minor);
             cc[dev] = warp && real_cc >= 75 ? 75 : real_cc;
         }

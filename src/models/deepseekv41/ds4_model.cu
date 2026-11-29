@@ -18,6 +18,8 @@
 #include "strata/base/settings.hpp"
 #include "ds4_model_impl.hpp"
 
+#include <limits>
+
 namespace strata::ds4 {
 
 // ---- the profile, the debug dumps, the tear-down
@@ -549,9 +551,10 @@ int Model::draft_block() const { return p_->g.n_mtp > 0 ? p_->g.d_block : 0; }
 // 8065S (Strix Halo: decode +6.5%, the same tokens), a single datapoint, so Strix keeps 0 until it is measured; CUDA
 // measured flat, so CUDA keeps 0.
 float Model::get_default_cum() const {
-    static const bool has = strata::settings().text("STRATA_DS4_DSPARK_CUM") != nullptr;
-    static const float cum = (float) strata::settings().double_or("STRATA_DS4_DSPARK_CUM", 0.0);
-    return dspark_cum_value(has, cum, p_->rdna4(), defaults_026());
+    static const double cum = strata::settings().double_or("STRATA_DS4_DSPARK_CUM",
+                                                         std::numeric_limits<double>::lowest());
+    const bool has = cum != std::numeric_limits<double>::lowest();
+    return dspark_cum_value(has, has ? (float) cum : 0.0f, p_->rdna4(), defaults_026());
 }
 bool Model::draft(int y, std::vector<int>& d, std::vector<float>& c, std::string& err, float t, float tp, int tk,
                   float mp, uint64_t seed, uint64_t counter) {

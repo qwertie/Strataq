@@ -903,8 +903,8 @@ int check_load(const char* pack, const char* gguf) {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);   // keep the trail on a crash
-    if (const char* e = std::getenv("Q4KQ_PARITY_EMBD")) H = std::atoll(e);
-    if (const char* e = std::getenv("Q4KQ_PARITY_FF")) FF = std::atoll(e);
+    H = strata::settings().i64_or("Q4KQ_PARITY_EMBD", H);
+    FF = strata::settings().i64_or("Q4KQ_PARITY_FF", FF);
     if (argc < 2) {
         std::fprintf(stderr, "usage: native_expert_parity <shard.gguf> [layer ...]\n"
                              "       native_expert_parity --synthetic GU/DOWN ...   (ggml type names, e.g. q4_K/q5_1)\n"

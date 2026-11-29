@@ -141,7 +141,8 @@ static bool own_ok(int type, int impl) {
             for (int t = 0; t < nt; ++t)
                 if (std::memcmp(o0[(size_t) t].data(), o1[(size_t) t].data(), rows * sizeof(float)) != 0) {
                     if (dbg() || strata::settings().is_on("DS4_GG_VERBOSE", false))
-                        std::fprintf(stderr, "ds4: CPU lane type %d: AVX2 rows differ from ggml-cpu's dot at %d tokens, not used\n", type, nt);
+                        std::fprintf(stderr, "ds4: CPU lane type %d: AVX2 rows differ from ggml-cpu's dot at "
+                                             "%d tokens, not used\n", type, nt);
                     return;
                 }
         }
