@@ -25,6 +25,7 @@ Only the standard library is used.
 from __future__ import annotations
 
 import argparse
+import bisect
 import collections
 import json
 import os
@@ -51,10 +52,10 @@ PREFIX = r"(?:STRATA|DS4)_"
 NAME_RE = re.compile(PREFIX + r"[A-Z0-9_]+")
 # a call whose first argument is the name literal: getenv, env_on, env_int, pipe_dbg_env, il_env_on, kva_env_flag, and
 # the readers and writers of strata::Settings (settings().int_or("STRATA_X", 4), .set_default(...)) ...
-CALL_RE = re.compile(r'(\w*(?:getenv|env\w*|\w*_env\w*)\s*\(\s*|\.(?:' + "|".join(
+CALL_RE = re.compile(r'(\w*(?:getenv|env\w*|\w*_env\w*)\s*\(\s*|(?:\.|->)(?:' + "|".join(
     ("text", "is_on", "tri", "int_or", "i64_or", "double_or", "set", "set_default", "unset")) + r')\s*\(\s*)"('
     + PREFIX + r'[A-Z0-9_]+)"')
-WRITE_FN_RE = re.compile(r"put|set_env|unset|setenv|^\.set")
+WRITE_FN_RE = re.compile(r"put|set_env|unset|setenv|^(?:\.|->)set")
 #: The readers of strata::Settings, by the kind of value each reads
 SETTINGS_KINDS = {"is_on": "flag", "tri": "flag", "int_or": "int", "i64_or": "int", "double_or": "float",
                   "text": "string"}
@@ -240,16 +241,17 @@ _NUM = r"-?(?:0x[0-9a-fA-F]+|\d[\d.']*(?:e[+-]?\d+)?)[fFuUlL]*"
 
 
 def _num_clean(s: str) -> str:
-    return re.sub(r"[fFuUlL]+$", "", s.replace("'", ""))
+    suffix = r"[uUlL]+$" if s.lstrip("-+").startswith(("0x", "0X")) else r"[fFuUlL]+$"
+    return re.sub(suffix, "", s.replace("'", ""))
 
 
 def _analyze(lines, i, name, fn, col):
     """parse kind and code default for one read. i is the 0-based line index, col the column where the call starts."""
     fn0 = fn.strip().rstrip("(").strip()
-    short = fn0.split("::")[-1].lstrip(".")
+    short = fn0.split("::")[-1].removeprefix("->").lstrip(".")
     first = lines[i][col:]
     if short in SETTINGS_KINDS:
-        return _analyze_settings_read(short, _default_arg(first, name))
+        return _analyze_settings_read(short, _default_arg(first + "\n" + "\n".join(lines[i + 1:]), name))
     # arguments of a helper that takes a default: env_int("X", 5)
     argm = re.match(r'[^"]*"' + re.escape(name) + r'"\s*,\s*([^),;]+(?:\([^)]*\))?[^),;]*)\)', first)
     if short in FLAG_FNS or short in INT_FNS or short in FLOAT_FNS or short == "pipe_dbg_env":
@@ -328,16 +330,18 @@ def _default_arg(call: str, name: str):
     if not m:
         return None
     depth, out = 0, []
-    for ch in call[m.end():]:
-        if ch in "([{":
+    for match in re.finditer(r'"(?:\\.|[^"\\])*"|(?<!\w)\'(?:\\.|[^\'\\])*\'|.',
+                             call[m.end():], re.DOTALL):
+        token = match[0]
+        if token in "([{":
             depth += 1
-        elif ch in ")]}":
+        elif token in ")]}":
             if depth == 0:
                 break
             depth -= 1
-        elif ch == "," and depth == 0:
+        elif token == "," and depth == 0:
             break
-        out.append(ch)
+        out.append(token)
     return "".join(out).strip() or None
 
 
@@ -358,27 +362,31 @@ def scan_engine():
     sets = collections.defaultdict(list)
     for p in _files(ENGINE_DIRS):
         rel = _rel(p)
-        lines = _read_lines(p)
+        source = "\n".join(_read_lines(p))
+        # Preserve offsets so the register still points to the original source lines.
+        source = re.sub(r'"(?:\\.|[^"\\])*"|(?<!\w)\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/',
+                        lambda m: re.sub(r"[^\n]", " ", m[0]) if m[0].startswith(("//", "/*")) else m[0],
+                        source, flags=re.DOTALL)
+        lines = source.split("\n")
         if not any(NAME_RE.search(l) for l in lines):
             continue
         states = None
-        for i, l in enumerate(lines):
-            if not NAME_RE.search(l):
+        offsets = [0] + [m.end() for m in re.finditer("\n", source)]
+        for m in CALL_RE.finditer(source):
+            i = bisect.bisect_right(offsets, m.start()) - 1
+            fn, name = m.group(1), m.group(2)
+            if states is None:
+                states = _pp_states(lines)
+            if WRITE_FN_RE.search(fn.strip()):
+                sets[name].append({"file": rel, "line": i + 1})
                 continue
-            for m in CALL_RE.finditer(l):
-                fn, name = m.group(1), m.group(2)
-                if states is None:
-                    states = _pp_states(lines)
-                if WRITE_FN_RE.search(fn.strip()):
-                    sets[name].append({"file": rel, "line": i + 1})
-                    continue
-                kind, dstate, dflt = _analyze(lines, i, name, fn, m.start())
-                reads[name].append({
-                    "file": rel, "line": i + 1,
-                    "backend": _backend_of(rel, states[i])[0],
-                    "fn": fn.strip().rstrip("(").strip().split("::")[-1].lstrip("."),
-                    "parse": kind, "default_state": dstate, "code_default": dflt,
-                })
+            kind, dstate, dflt = _analyze(lines, i, name, fn, m.start() - offsets[i])
+            reads[name].append({
+                "file": rel, "line": i + 1,
+                "backend": _backend_of(rel, states[i])[0],
+                "fn": fn.strip().rstrip("(").strip().split("::")[-1].removeprefix("->").lstrip("."),
+                "parse": kind, "default_state": dstate, "code_default": dflt,
+            })
     return reads, sets
 
 

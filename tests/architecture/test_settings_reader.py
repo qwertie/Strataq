@@ -11,10 +11,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CPP_SUFFIXES = {".cpp", ".cc", ".c", ".hpp", ".h", ".inc", ".inl", ".cu", ".cuh"}
 # Calls that read or change the environment directly, and the readers and writers of the old env.hpp
-ENV_CALL = re.compile(r"(?<![\w.>])(?:std::|::)?(?:strata::platform::)?(getenv|secure_getenv|_dupenv_s|_putenv_s|_putenv|"
+ENV_CALL = re.compile(r"(?<![\w.>])(?:std::|::)?(?:strata::platform::)?"
+                      r"(getenv|secure_getenv|_dupenv_s|_putenv_s|_putenv|"
                       r"putenv|setenv|unsetenv|env_text|is_env_on|is_env_off|env_int|env_i64|env_double|env_tri|"
                       r"set_env|unset_env)\s*\(")
-COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.DOTALL)
+COMMENT_OR_STRING = re.compile(
+    r'R"(?P<delimiter>[^\s()\\]{0,16})\(.*?\)(?P=delimiter)"|'
+    r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|(?<!\w)(?:u8|[uUL])?\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
 # The reader itself
 READER = {"include/strata/base/settings.hpp", "include/strata/base/platform/env.hpp"}
 # Tests, parity and bench programs have their own knobs; src/split/ is sFNX, a separate third-party program
@@ -165,11 +168,15 @@ def test_not_yet_converted_files_still_need_it():
 
 
 def test_rule_catches_calls():
-    found = lambda text: [m.group(1) for m in ENV_CALL.finditer(COMMENT_OR_STRING.sub("", text))]
+    found = lambda text: [m.group(1) for m in ENV_CALL.finditer(COMMENT_OR_STRING.sub(" ", text))]
     assert found('const char* v = std::getenv("X");') == ["getenv"]
     assert found('if (strata::platform::is_env_on("X")) set_env("Y", "1");') == ["is_env_on", "set_env"]
     assert found('settings().is_on("X", false); s.text("getenv(");  // getenv("X")') == []
     assert found("my_getenv(x); obj.setenv(x);") == []
+    assert found('auto s = R"tag("getenv(x))tag"; getenv("X");') == ["getenv"]
+    assert found('char c = \'"\'; getenv("X");') == ["getenv"]
+    assert found('get/* separate tokens */env("X");') == []
+    assert found("int n = 1'000; getenv(x); int m = 2'000;") == ["getenv"]
 
 
 def find_env_calls():
@@ -180,6 +187,6 @@ def find_env_calls():
             if (path.suffix not in CPP_SUFFIXES or rel in READER or EXEMPT_NAME.search(rel)
                     or rel.startswith(EXEMPT_FOLDERS)):
                 continue
-            text = COMMENT_OR_STRING.sub("", path.read_text(encoding="utf-8", errors="replace"))
+            text = COMMENT_OR_STRING.sub(" ", path.read_text(encoding="utf-8", errors="replace"))
             for call in sorted({m.group(1) for m in ENV_CALL.finditer(text)}):
                 yield rel, call

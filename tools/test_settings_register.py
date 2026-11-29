@@ -5,7 +5,7 @@ Fails when
   * the register lists a setting that no engine code reads, unless its status is "retired" and it names the version in "retired_in";
   * an entry has no status, an unknown status, or a retire-candidate / unsure entry without a note that cites its evidence;
   * src/common/settings_names.inc, the engine's table of known names, is not in step with the register;
-  * one name is read through strata::settings() as two kinds of value, or with two different literal defaults.
+  * one name is read through strata::settings() as two kinds of value, or with two different defaults.
 
 Run:  python -m unittest tools.test_settings_register   (or pytest tools/test_settings_register.py)
 """
@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -75,14 +76,41 @@ class SettingsRegister(unittest.TestCase):
         reads, _ = sr.scan_engine()
         bad = []
         for name, sites in sorted(reads.items()):
+            # a text read beside a typed one is allowed: a keyword checked first, or the raw value in a message
             typed = [s for s in sites if s["fn"] in sr.SETTINGS_KINDS and s["fn"] != "text"]
             kinds = {s["parse"] for s in typed}
-            literals = {s["code_default"] for s in typed if s["fn"] != "tri" and s["code_default"] is not None
-                        and re.fullmatch(sr._NUM + "|true|false", s["code_default"])}
-            if len(kinds) > 1 or len(literals) > 1:
+            defaults = {re.sub(r"\s+", "", s["code_default"]) for s in typed
+                        if s["fn"] != "tri" and s["code_default"] is not None}
+            if len(kinds) > 1 or len(defaults) > 1:
                 bad.append(f"{name}: " + ", ".join(f'{s["file"]}:{s["line"]} {s["fn"]} {s["code_default"]}'
                                                   for s in typed))
         self.assertEqual(bad, [], "settings read as two kinds or with two defaults:\n" + "\n".join(bad))
+
+    def test_conflicts_are_found(self):
+        def sites(*reads):
+            return [{"file": "example.cpp", "line": 1, "fn": fn, "parse": sr.SETTINGS_KINDS[fn], "code_default": d}
+                    for fn, d in reads]
+        for reads in ((("int_or", "1"), ("is_on", "false")), (("int_or", "1"), ("int_or", "2"))):
+            with patch.object(sr, "scan_engine", return_value=({"STRATA_EXAMPLE": sites(*reads)}, {})):
+                with self.assertRaises(AssertionError):
+                    self.test_one_kind_and_default_per_name()
+        with patch.object(sr, "scan_engine", return_value=({"STRATA_EXAMPLE": sites(("text", None), ("int_or", "1"))}, {})):
+            self.test_one_kind_and_default_per_name()
+
+    def test_scan_sees_multiline_and_pointer_calls(self):
+        source = ['s->int_or(', '    "DS4_EXAMPLE",', '    std::max(1, 2));',
+                  's->set("DS4_WRITTEN", "1");', 's.unset("DS4_REMOVED");',
+                  '// s.int_or("DS4_COMMENT", 1);']
+        with patch.object(sr, "_files", return_value=[sr.ROOT / "example.cpp"]), \
+                patch.object(sr, "_read_lines", return_value=source):
+            reads, writes = sr.scan_engine()
+        self.assertEqual(set(reads), {"DS4_EXAMPLE"})
+        self.assertEqual(reads["DS4_EXAMPLE"][0]["code_default"], "std::max(1, 2)")
+        self.assertEqual(reads["DS4_EXAMPLE"][0]["fn"], "int_or")
+        self.assertEqual(set(writes), {"DS4_WRITTEN", "DS4_REMOVED"})
+
+    def test_hex_defaults_keep_their_digits(self):
+        self.assertEqual(sr._analyze_settings_read("int_or", "0xffU")[2], "0xff")
 
     def test_scan_sees_the_known_shapes(self):
         # guards the scanner itself: a plain getenv, a helper, and an off-switch

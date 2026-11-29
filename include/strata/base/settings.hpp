@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cerrno>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +50,7 @@ public:
     virtual std::vector<std::string> names() const = 0;
 
     /// Gives setting `name` the value `value` unless it has one: a default that the person's own choice overrides.
+    /// Callers serialize this with other writes to the same setting.
     void set_default(const char* name, const char* value) {
         if (text(name) == nullptr)
             set(name, value);
@@ -62,9 +64,10 @@ public:
 
     /// Gets switch `name` as 1 (on), 0 (off) or -1 (no value, or one that is not a switch).
     int tri(const char* name) const {
-        const std::string_view v = trimmed(text(name));
-        if (v.empty())
+        const char* raw = text(name);
+        if (raw == nullptr)
             return -1;
+        const std::string_view v = trimmed(raw);
         if (v.size() == 1) {
             switch (v[0]) {
                 case '1': case 'y': case 'Y': return 1;
@@ -93,7 +96,13 @@ public:
 
     /// Gets setting `name` as a decimal number, or `dflt` when it has no value or one that is not a number.
     double double_or(const char* name, double dflt) const {
-        return parse_or(name, dflt, "is not a number", [](const char* s, char** end) { return std::strtod(s, end); });
+        const double v = parse_or(name, dflt, "is not a number", [](const char* s, char** end) {
+            return std::strtod(s, end);
+        });
+        if (std::isfinite(v))
+            return v;
+        warn_once(name, "is not a finite number");
+        return dflt;
     }
 
 private:
@@ -110,13 +119,14 @@ private:
     /// Reads setting `name` with `parse` (a strtoll-like function), requiring it to take the whole trimmed text.
     template <class T, class Parse>
     T parse_or(const char* name, T dflt, const char* problem, Parse parse) const {
-        const std::string v(trimmed(text(name)));
-        if (v.empty())
+        const char* raw = text(name);
+        if (raw == nullptr)
             return dflt;
+        const std::string v(trimmed(raw));
         char* end = nullptr;
         errno = 0;
         const T x = parse(v.c_str(), &end);
-        if (end == v.c_str() + v.size() && errno != ERANGE)
+        if (end != v.c_str() && end == v.c_str() + v.size() && errno != ERANGE)
             return x;
         warn_once(name, problem);
         return dflt;
@@ -127,8 +137,11 @@ private:
         static std::mutex lock;
         static std::set<std::string, std::less<>> warned;
         std::lock_guard<std::mutex> hold(lock);
-        if (warned.emplace(name).second)
-            std::fprintf(stderr, "strata: %s=\"%s\" %s; using the default\n", name, text(name), problem);
+        if (warned.emplace(name).second) {
+            const char* value = text(name);
+            std::fprintf(stderr, "strata: %s=\"%s\" %s; using the default\n", name,
+                         value != nullptr ? value : "", problem);
+        }
     }
 };
 
@@ -157,7 +170,7 @@ public:
 
     const char* text(const char* name) const override {
         std::shared_lock<std::shared_mutex> hold(lock_);
-        const auto it = values_.find(std::string_view(name));
+        const auto it = values_.find(get_name(name));
         return it != values_.end() ? it->second : nullptr;
     }
 
@@ -167,7 +180,7 @@ public:
         if (has)
             keep(name, value);
         else
-            values_.erase(std::string(name));
+            values_.erase(get_name(name));
 #if defined(_WIN32)
         _putenv_s(name, has ? value : "");
 #else
@@ -191,7 +204,18 @@ private:
     void keep(std::string name, const char* value) {
         if (value[0] == '\0')
             return;
-        values_[std::move(name)] = texts_.emplace_back(value).c_str();
+        values_[get_name(name)] = texts_.emplace_back(value).c_str();
+    }
+
+    /// Uses Windows' case-insensitive spelling for environment names.
+    static std::string get_name(std::string name) {
+#if defined(_WIN32)
+        for (char& c : name) {
+            if (c >= 'a' && c <= 'z')
+                c -= 'a' - 'A';
+        }
+#endif
+        return name;
     }
 
     mutable std::shared_mutex lock_;
@@ -215,7 +239,7 @@ inline Settings& settings() {
 }
 
 /// Makes `source` the settings of this process (nullptr: the environment's again) and gets the one it replaces. The
-/// caller keeps `source` alive while it is installed. For tests.
+/// caller keeps `source` alive until all reads using it finish, even after replacing it. For tests.
 inline Settings* install_settings(Settings* source) {
     return detail::installed_settings.exchange(source, std::memory_order_acq_rel);
 }

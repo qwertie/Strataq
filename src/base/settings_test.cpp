@@ -25,7 +25,9 @@ int main() {
                           {"y", 1, 7, 2.5},      {"Y", 1, 7, 2.5},     {"n", 0, 7, 2.5},    {"N", 0, 7, 2.5},
                           {" 1 ", 1, 1, 1.0},    {"00", -1, 0, 0.0},   {"2", -1, 2, 2.0},   {"-2", -1, -2, -2.0},
                           {"yes", -1, 7, 2.5},   {"12junk", -1, 7, 2.5}, {"0.75", -1, 7, 0.75},
-                          {"4294967296", -1, 7, 4294967296.0}};
+                          {"4294967296", -1, 7, 4294967296.0}, {"   ", -1, 7, 2.5},
+                          {"nan", -1, 7, 2.5}, {"inf", -1, 7, 2.5}, {"-inf", -1, 7, 2.5},
+                          {"1e999", -1, 7, 2.5}, {"9223372036854775808", -1, 7, 9223372036854775808.0}};
     int failed = 0;
     for (const Case& c : cases) {
         s.set(k, c.value);
@@ -49,6 +51,12 @@ int main() {
         ++failed;
     }
     s.set(k, "3");
+#if defined(_WIN32)
+    if (s.int_or("strata_settings_test_value", 7) != 3) {
+        std::printf("FAIL: Windows setting names were case sensitive\n");
+        ++failed;
+    }
+#endif
     const char* env = std::getenv(k);
     if (std::strcmp(before, "4294967296") != 0 || env == nullptr || std::strcmp(env, "3") != 0) {
         std::printf("FAIL: a change moved an old value or did not reach the environment\n");
