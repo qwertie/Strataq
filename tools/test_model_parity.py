@@ -163,3 +163,55 @@ def test_pair_setup_uses_last_copy_even_when_it_finishes_first(monkeypatch):
     setup, reached = mp.run_setup(engine, [1], [5], conversations=2)
     assert len(commands) == 2 and setup["rows"][0][1] == "second" and setup["tok_s"] == 50
     assert reached == {"gpu": {(0, 1)}, "cpu": set()}
+
+
+def test_gpu_stream_compares_with_the_snapshots_gpu_and_needs_no_cpu_expert(capsys):
+    """Checks that a small machine's gpu_stream is held to a big machine's `gpu`, but only when the GPU computed all."""
+    row = mp.parse_lp("-0.5 5:-0.4 6:-1.2 h=00ff".split())
+    setup = {"rows": [row], "tok_s": 1, "reached": mp.count_layers({"gpu": {(0, 1)}, "cpu": set()})}
+    old = {"forced": [5], "prompt": {"ids": [1]}, "meta": {"pack": "test", "commit": "abc", "seed": 1},
+           "setups": {name: copy.deepcopy(setup) for name in ("gpu", "cpu")}}
+    new = copy.deepcopy(old)
+    stream = new["setups"]["gpu_stream"] = copy.deepcopy(setup)
+    stream.update(placed={"ram": 2, "listed": 2}, cpu_computed=0)
+    stream["reached"] = mp.count_layers({"gpu": set(), "cpu": {(0, 1)}})   # (not in VRAM: read from the RAM)
+    assert mp.report(new, old, exact=True)
+    assert "identical (its gpu)" in capsys.readouterr().out
+    stream["rows"] = [mp.parse_lp("-0.5 5:-0.4 6:-1.2 h=0100".split())]
+    assert not mp.report(new, old, exact=True)
+    capsys.readouterr()
+    stream["cpu_computed"] = 3
+    assert not mp.report(new, old, exact=True)
+    assert "FAIL: the `gpu_stream` setup used CPU experts" in capsys.readouterr().out
+    stream["placed"]["ram"] = 1
+    assert mp.report(new, old, exact=True)
+    out = capsys.readouterr().out
+    assert "note: the RAM's pool holds too few experts" in out and "not comparable: the CPU computed 3" in out
+    del new["setups"]["gpu_stream"]
+    old["setups"]["gpu_stream"] = stream
+    assert mp.report(new, old, exact=True)
+    assert "note: gpu_stream not run (--gpu-stream)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ram_full, expected_runs", [(False, 2), (True, 1)])
+def test_gpu_stream_retries_with_the_experts_it_reached(monkeypatch, ram_full, expected_runs):
+    placed, switched = [], []
+
+    def ask_line(e, command, reply):
+        listed = command.split("ram=", 1)[1].split(",")
+        placed.append(set(listed))
+        return f"PLACED 0 0 {len(listed) - int(ram_full)} {len(listed)}"
+
+    def run_setup(e, ids, forced, placed):
+        first = len(calls) == 0
+        calls.append(placed)
+        return {"cpu_computed": 4 if first else 0}, {"gpu": {(0, 0)}, "cpu": {(1, 2)} if first else set()}
+
+    calls = []
+    monkeypatch.setattr(mp, "ask_line", ask_line)
+    monkeypatch.setattr(mp, "run_setup", run_setup)
+    monkeypatch.setattr(mp, "switch_routing_off", switched.append)
+    setup = mp.run_streamed("engine", [1], [5], {(0, 0)})
+    assert switched == ["engine"] and len(calls) == expected_runs
+    assert placed[-1] == ({"0:0"} if ram_full else {"0:0", "1:2"})
+    assert setup["cpu_computed"] == (4 if ram_full else 0)

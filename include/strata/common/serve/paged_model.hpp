@@ -211,8 +211,11 @@ public:
     virtual std::vector<int32_t>& get_residency() = 0;
     /// Tells `card`'s kernels where its layers' experts are now, in the model's own form: Qwen3.8 copies the table to
     /// the card's device (its kernels take an expert at its pool's arena plus its slot); DeepSeek's kernels take a
-    /// table of addresses per layer (PagePool::page_address of each first page).
-    virtual bool publish_residency(const PagedCard& card, std::string& err) = 0;
+    /// table of addresses per layer (PagePool::page_address of each first page).  `host` (empty, or one per expert of
+    /// the trunk's layers): where the GPUs read an expert their pools lack in page-locked host memory, or null; the
+    /// GPUs compute such an expert there instead of the CPU (the engine's gpu-experts-only mode).
+    virtual bool publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                                   std::string& err) = 0;
     /// Gets the routings each expert (layer * n_expert + expert) of the trunk's PagedModelFacts::n_layers layers had
     /// in the decode steps, which the adaptive tier counts and decays; empty when the tier is off.  A model may count
     /// its drafter's experts too, as the layers after the trunk's (strata-q38's MTP draft layer; DeepSeek's DSpark

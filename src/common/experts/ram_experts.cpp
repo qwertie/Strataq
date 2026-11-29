@@ -81,10 +81,19 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
         e = "the RAM's page pool: an SSD read of " + std::to_string(n) + " experts failed";
         return false;
     };
-    hooks.moved = [this](ExpertKey key, int32_t first) { first_page_[index_of(key.layer, key.expert)] = first; };
+    hooks.moved = [this](ExpertKey key, int32_t first) { set_first_page(index_of(key.layer, key.expert), first); };
     pages_.set_hooks(std::move(hooks));
+    ranking_ = ranking;
     pages_.set_ranking(ranking, (int64_t) first_page_.size());   // (opened without a cache, it wants none until then)
     return true;
+}
+
+void RamExperts::place(const std::vector<ExpertKey>* experts) {
+    const std::unique_lock lock(mu_);
+    if (experts == nullptr)
+        pages_.set_ranking(ranking_, (int64_t) first_page_.size());
+    else
+        pages_.set_ranking(*experts, (int64_t) experts->size());
 }
 
 int RamExperts::refill(int max, uint64_t& wait_ms, std::string& err) {
@@ -294,7 +303,7 @@ bool RamExperts::read_in(const Reads& reads) {
         if (const ExpertKey key{reads.layers[i], reads.experts[i]}; holds(key.layer, key.expert)) {
             pages_.pool().remove_expert(key);
             --pages_.traffic().loads;
-            first_page_[index_of(key.layer, key.expert)] = kNotResident;
+            set_first_page(index_of(key.layer, key.expert), kNotResident);
         } else {
             ring_owner_[(size_t) (reads.dst[i] - ring_) / slot_bytes_] = -1;
         }
@@ -302,14 +311,20 @@ bool RamExperts::read_in(const Reads& reads) {
 }
 
 /// Gets where an expert read from the SSD goes: pages of the pool when it has room for it (the least recently used
-/// expert of its size giving way, unless the current layer used it), else the next buffer of the staging ring.
+/// expert of its size giving way, unless the current layer used it) and keep_places is off, else the next buffer of
+/// the staging ring.
 uint8_t* RamExperts::take_place(int64_t layer, int64_t expert) {
-    const int32_t first = pages_.admit(layer, expert, layer_t0_);
+    const int32_t first = keep_places_ ? kNotResident : pages_.admit(layer, expert, layer_t0_);
     if (first == kNotResident)
         return take_slot(layer, expert);
     ++pages_.traffic().loads;
-    first_page_[index_of(layer, expert)] = first;
+    set_first_page(index_of(layer, expert), first);
     return get_page(first);
+}
+
+void RamExperts::set_first_page(size_t index, int32_t first) {
+    first_page_[index] = first;
+    ++places_version_;
 }
 
 /// Gets the next buffer of the staging ring for an expert the pool does not hold; it keeps the expert's bytes until

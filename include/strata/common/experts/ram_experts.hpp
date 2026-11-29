@@ -73,6 +73,17 @@ public:
         const std::unique_lock lock(mu_);
         pages_.give_back();
     }
+    /// Makes the pool hold `experts` (sorted or not) and no other, as far as they fit, until it is called with null,
+    /// which wants the ranking `open` was given again; `refill` then brings them in.  The paged engine's EXPERT_PLACE
+    /// ram= list.
+    void place(const std::vector<ExpertKey>* experts);
+    /// Counts the changes of where the pool's experts are (one came in, left or moved), so that a caller that hands out
+    /// their addresses (device_alias) can tell when to hand them out again.
+    uint64_t get_places_version() const { return places_version_; }
+    /// While `on`, an expert a step reads from the SSD goes to the staging ring and takes no expert's pages, so that
+    /// the pool's experts stay where they are during the step: the paged engine's gpu-experts-only mode, whose GPUs
+    /// read them in place.  Pages still change between steps (refill, place, keep_copy, a paused conversation).
+    void keep_places(bool on) { keep_places_ = on; }
     /// Tells whether the pool holds expert (`layer`, `expert`).
     bool holds(int64_t layer, int64_t expert) const { return first_page_[index_of(layer, expert)] != kNotResident; }
     /// Gets the experts in the pool, which the paused conversations share.
@@ -117,6 +128,8 @@ private:
     bool read_from_ssd(const Reads& reads, uint64_t most = UINT64_MAX);
     bool read_in(const Reads& reads);
     uint8_t* take_place(int64_t layer, int64_t expert);
+    /// Invalidates the paged engine's published addresses when an expert changes pages.
+    void set_first_page(size_t index, int32_t first);
     uint8_t* take_slot(int64_t layer, int64_t expert);
     const uint8_t* find_staged(int64_t layer, int64_t expert) const;
 
@@ -136,7 +149,10 @@ private:
     ExpertPages pages_;   ///< (after views_: destroying the pool gives its chunks back through them)
     std::vector<uint64_t> blob_bytes_;
     int64_t n_expert_ = 0;
-    std::vector<int32_t> first_page_;      ///< per expert, its first page in the pool, or kNotResident
+    std::vector<int32_t> first_page_;      ///< per expert, its first page in the pool, or kNotResident (set_first_page)
+    std::vector<ExpertKey> ranking_;       ///< the ranking `open` was given, which place(nullptr) wants again
+    uint64_t places_version_ = 0;          ///< get_places_version
+    bool keep_places_ = false;             ///< keep_places
     uint8_t* ring_ = nullptr;
     uint64_t slot_bytes_ = 0;              ///< a staging buffer: the largest expert, rounded up to 4 KiB
     size_t ring_slots_ = 0, next_slot_ = 0;

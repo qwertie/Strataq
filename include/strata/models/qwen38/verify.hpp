@@ -128,6 +128,12 @@ public:
     /// pool plans the GPU's share (GpuPlanSink): what the PCIe share, the peer and helper GPUs, Foresight and
     /// STRATA_ADAPT_FETCH need.  Before the first window (its graphs are captured there).
     void set_gpu_plan(bool on) { gpu_plan_ = on; }
+    /// Gives the GPU's plan a table on this verifier's device (null: none), per expert (layer * n_expert + expert) of
+    /// the trunk's layers: the address of its copy in page-locked host memory where the GPU computes an expert its
+    /// pages lack from there, else 0.  Such experts run in the plan's second groups, with the same kernel as those in
+    /// VRAM.  The paged engine's gpu-experts-only mode (PagedQwen::publish_residency writes it).  Before the first
+    /// window, with set_gpu_plan(true).
+    void set_host_experts(const unsigned long long* table) { host_tab_ = table; }
     /// Answers one of this verifier's lane requests: the plan's and the pool's work for that layer (the lane's
     /// ServeFn, on the lane's thread or the caller's).
     void serve_request(const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
@@ -851,6 +857,7 @@ private:
     std::atomic<bool> serve_failed_{false};
     std::string serve_err_;               ///< why, when serve_failed_
     bool gpu_plan_ = true;                ///< set_gpu_plan
+    const unsigned long long* host_tab_ = nullptr;   ///< set_host_experts
 
     // device
     void* arena_ = nullptr;

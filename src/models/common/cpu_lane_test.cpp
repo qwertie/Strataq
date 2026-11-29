@@ -1,6 +1,7 @@
 // src/models/common/cpu_lane_test.cpp - the CPU-expert lane end to end on the GPU (no model): a kernel publishes a
 // layer's routing, the lane answers it on the host with rows the test knows, and lane_wait_add adds them to the
-// output, over more requests than the mailbox has slots and repeated windows with the same request numbers.
+// output, over more requests than the mailbox has slots and repeated windows with the same request numbers.  The
+// second window also gives a host table, whose experts the GPU computes from host memory (gpu-experts-only).
 #include "strata/models/common/cpu_lane.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 
@@ -24,6 +25,9 @@ void check(cudaError_t e, const char* what) {
 
 /// Gets whether the GPU holds expert e in this test (the even ones).
 bool resident(int e) { return e % 2 == 0; }
+
+/// Gets whether the second window's host table gives expert e an address in host memory.
+bool hosted(int e) { return e % 4 == 1; }
 
 /// Gets the CPU's row of expert e for request `seq` at an input value x.
 float cpu_row(uint32_t seq, int e, float x) { return x * (float) (e + 1) + (float) seq; }
@@ -52,6 +56,11 @@ int main() {
     std::vector<float> x(kT * kDim), w(kT * kK), out(kT * kDim);
     const std::vector<float> one(kT * kDim, 1.0f);
     for (int e = 0; e < kExperts; ++e) res[e] = resident(e) ? e : -1;
+    std::vector<unsigned long long> host(kExperts);
+    for (int e = 0; e < kExperts; ++e) host[e] = hosted(e) ? 0x1000ull * (unsigned long long) (e + 1) : 0;
+    unsigned long long* d_host;
+    check(cudaMalloc(&d_host, sizeof(unsigned long long) * kExperts), "malloc");
+    check(cudaMemcpy(d_host, host.data(), sizeof(unsigned long long) * kExperts, cudaMemcpyHostToDevice), "copy");
     int32_t *d_res, *d_ids;
     float *d_x, *d_w, *d_out;
     check(cudaMalloc(&d_res, sizeof(int32_t) * kExperts), "malloc");
@@ -78,7 +87,9 @@ int main() {
         check(cudaMemcpy(d_x, x.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
         check(cudaMemcpy(d_out, one.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
         const LaneSlot slot = box.device(seq);
-        lane_publish(slot, d_x, kDim, d_ids, d_w, d_res, kExperts, kT, kK, kDim, 5, 0, seq, st);
+        const bool with_host = request >= kRequests;
+        lane_publish(slot, d_x, kDim, d_ids, d_w, d_res, kExperts, kT, kK, kDim, 5, 0, seq, st,
+                     with_host ? d_host : nullptr);
         lane_wait_add(slot, seq, d_out, kDim, kT, kDim, st);
         check(cudaStreamSynchronize(st), "sync");
         check(cudaMemcpy(out.data(), d_out, sizeof(float) * kT * kDim, cudaMemcpyDeviceToHost), "copy");
@@ -86,7 +97,7 @@ int main() {
             for (int c = 0; c < kDim; ++c) {
                 double want = 1.0;
                 for (int j = 0; j < kK; ++j)
-                    if (!resident(ids[t * kK + j]))
+                    if (!resident(ids[t * kK + j]) && !(with_host && hosted(ids[t * kK + j])))
                         want += (double) w[t * kK + j] * cpu_row(seq, ids[t * kK + j], x[t * kDim + c]);
                 bad += std::fabs(out[t * kDim + c] - want) > 1e-4 * std::fabs(want);
             }

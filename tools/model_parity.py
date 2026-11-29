@@ -23,6 +23,11 @@ Where an engine gives `noise` and `pair` bitwise the same logits as `gpu` (strat
 how rows are grouped), `--noise-env NAME=VALUE` starts the engine a second time with a setting of its own that
 changes only the order of the sums (strata-ds41: DS4_ATTN_SPLIT=1) and runs `gpu` there as `noise_env`.
 
+`--gpu-stream` starts the engine once more with --gpu-experts-only and runs `gpu_stream`: the experts stay where the
+engine puts them (the adaptive tier still moves them), the RAM's pool holds every expert the answer reaches
+(EXPERT_PLACE ram=), and the GPU computes those its pool lacks from there.  It needs no GPU that holds them all, so a
+small machine compares its GPU's answers with a big machine's `gpu` snapshot.
+
 Each setup is compared with `gpu` of the same run and, with a snapshot (--snapshot, or the newest of the pack in
 tests/model_parity/), with the same setup there: top-1 agreement, the KL divergence of the next-token distribution
 (mean and max over positions; from the top 20, the rest as one bucket) and whether the logits are bitwise the same.
@@ -64,6 +69,7 @@ PURE_LAYERS = 0.1       # the chance that a mixed setup puts a layer wholly on t
 GPU_SHARE = {"mix80": 0.8, "mix20": 0.2, "cpu": 0.0}
 # How far a setup may move from its snapshot and still pass: this many times the snapshot's own cpu-vs-gpu KL.
 TOLERANCE = 2.0
+OPTIONAL = {"noise_env", "gpu_stream"}   # the setups of a start of their own, which a run may leave out
 
 
 def main() -> None:
@@ -82,6 +88,8 @@ def main() -> None:
     r.add_argument("--save", action="store_true", help="keep the result as the pack's newest snapshot")
     r.add_argument("--exact", action="store_true", help="pass only when every setup is bitwise the snapshot's")
     r.add_argument("--noise-env", metavar="NAME=VALUE", help="a second start with this setting runs `gpu` again")
+    r.add_argument("--gpu-stream", action="store_true",
+                   help="a start with --gpu-experts-only runs `gpu_stream`: the GPU computes every expert")
     r.add_argument("engine_args", nargs=argparse.REMAINDER, help="-- then engine arguments that go last")
     c = sub.add_parser("compare", help="compare two saved results")
     c.add_argument("result")
@@ -123,6 +131,10 @@ def run(a) -> bool:
             result["setups"]["noise_env"] = with_engine(
                 [exe, "--serve", *args], cfg.get("cwd"), dict(env, **{name: value}), out + "-noise",
                 lambda e: run_on_gpus(e, result["prompt"]["ids"], result["forced"], experts, routing_off=True)[0])
+        if a.gpu_stream:
+            result["setups"]["gpu_stream"] = with_engine(
+                [exe, "--serve", *args, "--gpu-experts-only"], cfg.get("cwd"), env, out + "-stream",
+                lambda e: run_streamed(e, result["prompt"]["ids"], result["forced"], experts))
     finally:
         shutil.rmtree(out + "-pause", ignore_errors=True)
         if private:
@@ -227,6 +239,23 @@ def run_on_gpus(e: measure_rows.Engine, ids: list[int], forced: list[int], exper
     return setup, reached
 
 
+def run_streamed(e: measure_rows.Engine, ids: list[int], forced: list[int], experts: set) -> dict:
+    """Runs the forced request on an engine started with --gpu-experts-only, `experts` in the RAM's pool and the GPUs'
+    pools as the engine fills them, then again with the experts it reached outside `experts` added, until the CPU
+    computed none (at most 8 runs) or the RAM's pool holds no more; gets the last run's setup."""
+    switch_routing_off(e)
+    for _ in range(8):
+        listed = ",".join(f"{l}:{x}" for l, x in sorted(experts))
+        held, total = map(int, ask_line(e, "EXPERT_PLACE ram=" + listed, "PLACED").split()[3:5])
+        if held < total:
+            print(f"  the RAM's pool holds {held} of the {total} experts placed in it", flush=True)
+        setup, reached = run_setup(e, ids, forced, placed={"ram": held, "listed": total})
+        if not setup["cpu_computed"] or held < total or reached["gpu"] | reached["cpu"] <= experts:
+            return setup
+        experts = experts | reached["gpu"] | reached["cpu"]
+    return setup
+
+
 def run_placed(e: measure_rows.Engine, ids: list[int], forced: list[int], experts: set, layers: set = frozenset(),
                **how) -> tuple[dict, dict]:
     """Puts `experts` and every expert of `layers` on the GPUs and no others (EXPERT_PLACE) and runs the forced request
@@ -242,7 +271,9 @@ def run_setup(e: measure_rows.Engine, ids: list[int], forced: list[int], rows: i
               placed: dict | None = None) -> tuple[dict, dict]:
     """Runs the forced request (`conversations` copies at once, `rows` forced tokens a step) with the experts as they
     are placed now, recording the experts it reaches; gets the setup's part of the result, with the last copy's rows
-    and decode speed, and the reached experts ({"gpu": set, "cpu": set} of (layer, expert))."""
+    and decode speed, and the reached experts ({"gpu": set, "cpu": set} of (layer, expert), by whether a GPU's pool
+    holds them).  Its cpu_computed is how many experts the CPU computed (each once a step; -1: an engine that does not
+    say)."""
     ask_line(e, "EXPERT_RECORD start", "RECORDING")
     rids = [f"p{next(e.ids)}" for _ in range(conversations)]
     for rid in rids:
@@ -254,11 +285,11 @@ def run_setup(e: measure_rows.Engine, ids: list[int], forced: list[int], rows: i
             out[rid].append(parse_lp(rest))
         elif kind == "DONE":
             done[rid] = rest
-    reached = {side: parse_experts(field.split("=", 1)[1])
-               for side, field in zip(("gpu", "cpu"), ask_line(e, "EXPERT_RECORD stop", "RECORDED").split()[1:])}
+    fields = dict(f.split("=", 1) for f in ask_line(e, "EXPERT_RECORD stop", "RECORDED").split()[1:])
+    reached = {side: parse_experts(fields[side]) for side in ("gpu", "cpu")}
     last = done[rids[-1]]
     setup = {"rows": out[rids[-1]], "tok_s": round(int(last[0]) * 1000 / max(float(last[3]), 1e-9), 2),
-             "reached": count_layers(reached)}
+             "reached": count_layers(reached), "cpu_computed": int(fields.get("cpu_computed", -1))}
     if placed:
         setup["placed"] = placed
     print(f"  {len(setup['rows'])} positions, {setup['tok_s']} tok/s, reached {setup['reached']}", flush=True)
@@ -289,21 +320,23 @@ def report(new: dict, old: dict | None, exact: bool = False) -> bool:
     print("|---|---:|---|---|---|")
     setups = new["setups"]
     ok, tolerance = True, None
-    for name in ("gpu", "noise", "pair", "noise_env"):
-        if name not in setups or not setups[name]["reached"]["cpu"]:
+    for name in ("gpu", "noise", "pair", "noise_env", "gpu_stream"):
+        if name not in setups or not (setups[name]["cpu_computed"] if name == "gpu_stream" else
+                                      setups[name]["reached"]["cpu"]):
             continue
         placed = setups[name].get("placed", {})
-        held = placed.get("gpu") == placed.get("listed")
-        print(("FAIL: " if held else "note: the GPUs hold too few experts, so ") +
+        pool = "RAM's pool holds" if name == "gpu_stream" else "GPUs hold"
+        held = placed.get("ram", placed.get("gpu")) == placed.get("listed")
+        print(("FAIL: " if held else f"note: the {pool} too few experts, so ") +
               f"the `{name}` setup used CPU experts")
         ok &= not held
     if old:
         missing = old["setups"].keys() - setups.keys() - {"probe"}
-        if missing - {"noise_env"}:
+        if missing - OPTIONAL:
             print("FAIL: setups missing from result: " + ", ".join(sorted(missing)))
             ok = False
-        elif missing:
-            print("note: noise_env not run (--noise-env)")
+        for name in sorted(missing & OPTIONAL):
+            print(f"note: {name} not run (--{name.replace('_', '-')})")
         tolerance = TOLERANCE * compare_rows(old["setups"]["cpu"]["rows"], old["setups"]["gpu"]["rows"])["kl_mean"]
         if (old["forced"][:len(new["forced"])] != new["forced"] or
                 old["prompt"]["ids"] != new["prompt"]["ids"] or old["meta"]["pack"] != new["meta"]["pack"]):
@@ -316,18 +349,19 @@ def report(new: dict, old: dict | None, exact: bool = False) -> bool:
             ok = False
         vs_gpu = describe(compare_rows(setup["rows"], setups["gpu"]["rows"])) if name != "gpu" else "-"
         vs_old = "-"
-        placed = setup.get("placed", {})
-        old_placed = old["setups"].get(name, {}).get("placed", {}) if old else {}
-        if old and placed.get("gpu") != placed.get("listed"):
-            vs_old = f"not comparable: the GPUs held {placed['gpu']} of {placed['listed']}"
-        elif old and old_placed.get("gpu") != old_placed.get("listed"):
-            vs_old = f"not comparable: the snapshot's GPUs held {old_placed['gpu']} of {old_placed['listed']}"
-        elif old and name in old["setups"] and name != "probe":
-            m = compare_rows(setup["rows"], old["setups"][name]["rows"][:len(new["forced"])])
+        # a snapshot without gpu_stream has its `gpu`, which should give the same numbers
+        old_name = name if not old or name in old["setups"] or name != "gpu_stream" else "gpu"
+        if old and (why := get_incomparability(setup)):
+            vs_old = f"not comparable: {why}"
+        elif old and (why := get_incomparability(old["setups"].get(old_name, {}))):
+            vs_old = f"not comparable: the snapshot's {why}"
+        elif old and old_name in old["setups"] and name != "probe":
+            m = compare_rows(setup["rows"], old["setups"][old_name]["rows"][:len(new["forced"])])
             passed = m["identical"] if exact else m["identical"] or m["kl_mean"] <= tolerance
-            passed &= len(setup["rows"]) == len(old["setups"][name]["rows"][:len(new["forced"])])
+            passed &= len(setup["rows"]) == len(old["setups"][old_name]["rows"][:len(new["forced"])])
             ok &= passed
             vs_old = ("identical" if m["identical"] else describe(m)) + ("" if passed else " FAIL")
+            vs_old += f" (its {old_name})" if old_name != name else ""
         elif old and name != "probe":
             ok = False
             vs_old = "FAIL: setup missing from snapshot"
@@ -339,6 +373,17 @@ def report(new: dict, old: dict | None, exact: bool = False) -> bool:
                 f"mean KL at most {tolerance:.2e}, {TOLERANCE}x the snapshot's cpu-vs-gpu")
         print(f"{'PASS' if ok else 'FAIL'} against {old['meta']['commit'][:9]} ({rule})")
     return ok
+
+
+def get_incomparability(setup: dict) -> str | None:
+    """Says why a setup did not run as it asked: its GPUs held too few of the experts placed on them, or (gpu_stream)
+    the CPU computed experts; None when it did."""
+    placed = setup.get("placed", {})
+    if "gpu" in placed and placed["gpu"] != placed["listed"]:
+        return f"the GPUs held {placed['gpu']} of {placed['listed']}"
+    if "ram" in placed and setup.get("cpu_computed"):
+        return f"the CPU computed {setup['cpu_computed']} experts (the RAM held {placed['ram']} of {placed['listed']})"
+    return None
 
 
 def compare_rows(a: list, b: list) -> dict:

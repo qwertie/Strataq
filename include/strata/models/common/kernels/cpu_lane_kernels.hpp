@@ -11,11 +11,11 @@
 namespace strata::models {
 
 /// Publishes a request: entries' experts `ids` and weights `w` (T * k, k apart), each entry's GPU decision (1 where
-/// res[ids] >= 0: the expert's slot in VRAM; res null: none), the inputs `x` (T rows ldx floats apart) of the tokens
-/// that have an entry the GPU does not compute, then `seq`.
+/// res[ids] >= 0: the expert's slot in VRAM, or host[ids] != 0: the GPU reads it from host memory; res null: none),
+/// the inputs `x` (T rows ldx floats apart) of the tokens that have an entry the GPU does not compute, then `seq`.
 void lane_publish(const LaneSlot& slot, const float* x, size_t ldx, const int32_t* ids, const float* w,
                   const int32_t* res, int n_expert, int T, int k, int dim, int layer, int tag, uint32_t seq,
-                  void* stream);
+                  void* stream, const unsigned long long* host = nullptr);
 /// Publishes a request whose ids, weights, decisions and inputs a kernel of the engine already wrote: its head, then
 /// `seq`.
 void lane_ring(const LaneSlot& slot, int T, int k, int layer, int tag, uint32_t seq, void* stream);

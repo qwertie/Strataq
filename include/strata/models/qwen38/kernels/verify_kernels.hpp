@@ -105,15 +105,17 @@ void copy_rows_strided(float* dst, const float* src, int64_t rows, int64_t w, in
 // ---- the GPU's plan of the experts it holds
 /// One group's plan of its n*k entries' resident experts, built on the device: the host pool's layout (counts | start |
 /// dst | tok | pad | ptr | ptr2 | start2, `capx` entries) and order (distinct experts in routing order, their entries
-/// ascending), no PCIe groups.  With `partial` (Verifier::set_gpu_plan), the entries whose expert is not in VRAM are
-/// left out (the CPU-expert lane computes them).  Otherwise every expert must be resident: *skip = ring when it was,
+/// ascending).  With `partial` (Verifier::set_gpu_plan), the entries whose expert is not in VRAM are left out (the
+/// CPU-expert lane computes them), except those whose `host` entry (the layer's Verifier::set_host_experts table, or
+/// null) is an address: they make the second groups (the host pool's PCIe groups: ptr2, start2, counts[2]), after the
+/// VRAM ones.  Otherwise every expert must be resident: *skip = ring when it was,
 /// else 0 and the plan is left alone.  #871: without `skip` (the all-resident graph) an entry whose expert is not in VRAM cannot be
 /// planned: the plan is left empty and *plan_err (mapped host memory) is set to 1, so the host sees it instead of running
 /// a stale plan.
 void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
                    long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr,
-                   bool partial = false);
+                   bool partial = false, const unsigned long long* host = nullptr);
 
 
 /// Rows of the S2/S4/S8 embedding for T token ids read from DEVICE memory; out (T, n).  Bitwise `embedding_gather`.

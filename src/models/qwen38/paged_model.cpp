@@ -93,6 +93,8 @@ struct ModelCard {
     strata::core::Verifier* ver = nullptr;
     strata::prefill::Prefill* sp = nullptr;
     int32_t* d_res = nullptr;                     ///< the residency table on its device
+    /// gpu-experts-only: the host addresses of the experts its pool lacks, on its device (Verifier::set_host_experts)
+    unsigned long long* d_host = nullptr;
     /// computes the experts of other cards' layers its pool holds (PagedCard::lent) that a verify window of their own
     /// card routes to
     strata::core::PeerExperts hop;
@@ -196,7 +198,8 @@ public:
     uint64_t get_drafter_weight_bytes(const PagedCard& card) const override;
     std::vector<strata::core::ExpertKey> get_card_ranking(int64_t lb, int64_t le, int64_t& max_experts) const override;
     std::vector<int32_t>& get_residency() override { return m_.host_res; }
-    bool publish_residency(const PagedCard& card, std::string& err) override;
+    bool publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                           std::string& err) override;
     std::vector<float>& get_usage() override { return m_.drive.d.usage; }
     int64_t get_cpu_experts() const override { return m_.drive.d.multi_misses; }
     bool set_card_layers(const PagedCard& card, std::string& err) override;
@@ -502,6 +505,17 @@ int run_paged_engine(int argc, char** argv) {
         mc.ver->set_batch_commit_async(drafting && !m.multi_gpu);
         if (has_drafter(m, mc))
             pool_experts = {mc.d_res + m.g.n_layers * m.g.n_expert, mc.cache->device_slot(0), mc.cache->slot_bytes()};
+    }
+    for (size_t k = 0; settings.gpu_experts_only && k < model_cards.size(); ++k) {
+        const strata::core::OnDevice on(cards[k].dev);
+        ModelCard& mc = model_cards[k];
+        mc.d_host = static_cast<unsigned long long*>(
+            strata::core::gpu_alloc_zeroed((size_t) (m.g.n_layers * m.g.n_expert) * sizeof(unsigned long long)));
+        if (mc.d_host == nullptr) {
+            std::fprintf(stderr, "strata-q38: no room for the host expert table\n");
+            return 1;
+        }
+        mc.ver->set_host_experts(mc.d_host);
     }
     if (const std::string why = get_unsupported_reason(m); !why.empty()) {
         std::fprintf(stderr, "strata-q38: %s\n", why.c_str());
@@ -817,11 +831,22 @@ std::vector<strata::core::ExpertKey> PagedQwen::get_card_ranking(int64_t lb, int
     return qwen38::get_card_ranking(m_, lb, le, max_experts);
 }
 
-bool PagedQwen::publish_residency(const PagedCard& card, std::string& err) {
+bool PagedQwen::publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                                  std::string& err) {
     const strata::core::OnDevice on(card.dev);
     if (const cudaError_t e = m_.put_residency(cards_[card.index].d_res); e != cudaSuccess) {
         err = "the expert residency table of " + card.id + ": " + cudaGetErrorString(e);
         return false;
+    }
+    if (unsigned long long* d_host = cards_[card.index].d_host) {
+        const int64_t ne = m_.g.n_expert;
+        std::vector<unsigned long long> at((size_t) (m_.g.n_layers * ne), 0);
+        for (size_t i = (size_t) (card.lb * ne); i < (size_t) (card.le * ne) && i < host.size(); ++i)
+            at[i] = (unsigned long long) host[i];
+        if (!strata::core::gpu_copy(d_host, at.data(), at.size() * sizeof at[0])) {
+            err = "the host expert table of " + card.id + " could not be written";
+            return false;
+        }
     }
     // the adaptive tier counts a prompt's routings too, which costs a download of its ids per layer: only while the
     // card lacks some of its layers' experts, since the tier can move none in otherwise
@@ -1805,7 +1830,8 @@ void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards
         // the GPU plans its own experts (on a Strix Halo 1.6-3.4% faster than the pool's plan with its PCIe share,
         // D-5) unless a discrete card's PCIe share needs the pool's plan (not measured on one)
         const bool integrated = strata::core::read_gpu_set_facts({cards[k].dev}).all_integrated;
-        ver->set_gpu_plan(integrated || (split != nullptr ? split->pcie_num[k] : m.drive.d.pcie_num) == 0);
+        ver->set_gpu_plan(integrated || (split != nullptr ? split->pcie_num[k] : m.drive.d.pcie_num) == 0 ||
+                          model_cards[k].d_host != nullptr);
         vers.push_back(ver);
     }
     // the lane's thread on the other logical processor of the host's core (the workers take one of each core), not

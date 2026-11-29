@@ -2280,13 +2280,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                           plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, nullptr, 0, cs, m_plan_err_);
         } else {
             const int32_t* layer_res = hits_.d_res != nullptr ? (hits_.d_res + l * g.n_expert) : nullptr;
+            const unsigned long long* layer_host = host_tab_ != nullptr ? host_tab_ + l * g.n_expert : nullptr;
             const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
             if (gpu_plan_) {   // the group's resident experts planned here; the lane computes the others
                 int32_t* pl = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16);
                 if (layer_res != nullptr)
                     resident_plan(ids_ + tb * K, n * (int) K, (int) K, layer_res, (int) g.n_expert, hits_.cache_base,
                                   slot_off_d_, (long long) hits_.blob, pl, (long long) max_t_ * K, nullptr, 0, cs, nullptr,
-                                  true);
+                                  true, layer_host);
                 else
                     cudaMemsetAsync(pl, 0, 8 * sizeof(int32_t), cs);   // (no VRAM tier: an empty plan)
             }
@@ -2294,7 +2295,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // the host's plan the helper GPUs (#578) and set_always_publish take every row's input
             strata::models::lane_publish(lane_box_.device(ring), xm, (size_t) N, ids_ + tb * K, w_ + tb * K,
                                          gpu_plan_ || !(remote_opt_ || always_publish_) ? layer_res : nullptr,
-                                         (int) g.n_expert, n, (int) K, (int) N, (int) l, grp | tb << 8, ring, cs);
+                                         (int) g.n_expert, n, (int) K, (int) N, (int) l, grp | tb << 8, ring, cs,
+                                         gpu_plan_ ? layer_host : nullptr);
             if (sh_fork_late) {
                 note_prio_fork(cs);
                 cudaEventRecord(ev_fork_, cs);
@@ -2426,6 +2428,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             stamp(l, 19, grp);
             grouped(p_ptr, p_start, p_counts, 0, hit_out, true);
             stamp(l, 20, grp);
+            if (gpu_plan_ && host_tab_ != nullptr)   // the experts read from host memory (set_host_experts)
+                grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRows, hit_out, false);
             if (!gpu_plan_) {   // the PCIe share, which only the host's plan gives
                 if (m_bal_ != nullptr)   // set_pcie_balance: the PCIe part starts
                     wait_flag_ge_stamped(m_flagB_, ring, m_bal_ + ((l - lb_) * 2 + grp) * 4 + 1, nullptr, cs);

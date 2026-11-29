@@ -40,16 +40,23 @@ place the experts between requests:
 
 ```text
 ASK c1 EXPERT_RECORD start                -> C c1 RECORDING
-ASK c2 EXPERT_RECORD stop                 -> C c2 RECORDED gpu=<layer:expert,...> cpu=<layer:expert,...>
-ASK c3 EXPERT_PLACE gpu=0:5,0:17,3:2      -> C c3 PLACED <listed experts on the GPUs> <listed experts>
-ASK c4 EXPERT_PLACE default               -> C c4 PLACED 0 0
+ASK c2 EXPERT_RECORD stop                 -> C c2 RECORDED gpu=<l:e,...> cpu=<l:e,...> cpu_computed=<n>
+ASK c3 EXPERT_PLACE gpu=0:5,0:17,3:2      -> C c3 PLACED <listed on the GPUs> <listed for them> 0 0
+ASK c4 EXPERT_PLACE ram=0:5,4:1           -> C c4 PLACED 0 0 <listed in the RAM's pool> <listed for it>
+ASK c5 EXPERT_PLACE default               -> C c5 PLACED 0 0 0 0
 ```
 
 `RECORDED` lists the experts routed since the record started (by the decode steps, and by prompt reads that route
-the same way), split by whether a GPU holds them now. `EXPERT_PLACE gpu=` puts the listed experts (`layer:*`: all of
-the layer's) on the GPUs (as
-many as fit) and no others (none for an empty list), and keeps them there: the adaptive tier moves none until
-`EXPERT_PLACE default` puts back the usual experts. The reply comes once the GPUs hold them.
+the same way), split by whether a GPU holds them now, and `cpu_computed` says how many experts the CPU computed
+meanwhile (each once a step). `EXPERT_PLACE gpu=` puts the listed experts (`layer:*`: all of the layer's) on the GPUs
+(as many as fit) and no others (none for an empty list), and keeps them there: the adaptive tier moves none until a
+placement without `gpu=` puts back the usual experts. `ram=` does the same for the RAM's pool, and the experts the GPUs
+evict are then not copied to it; a placement without `ram=` puts back its usual experts. Both lists may be given, with
+a space between. The reply comes once the pools hold them.
+
+With the setting `gpu-experts-only`, the GPUs compute every routed expert their pools lack from its copy in the RAM's
+pool, which is page-locked, with the kernels of their own experts; only an expert in neither pool is computed by the
+CPU (`cpu_computed`).
 
 `STARTED` means the engine has admitted the request. Queue deadlines remain
 active until then. `DONE` supplies the engine's existing statistics, including
@@ -149,6 +156,28 @@ not a maximum for every conversation or the current settings.
 tokens read and `prefill.ms` the time spent reading them, without the turns the
 prompt gives to conversations that decode meanwhile. Readers ignore keys they do not know, so that more statistics can be
 added.
+
+While conversations decode, the paged engine also writes untagged `BSTAT` and `PSTAT` lines, about once a second and
+once more when the last conversation stops decoding. Each covers the time since the one before:
+
+```text
+BSTAT <windows> <rows> <conversations> <ms>
+PSTAT <stages> <us> <us of stage 0> ... <us of the last stage>
+```
+
+A window is one pass of rows through the model: a decode step, or one pipeline group of a step on a layer split.
+`BSTAT` gives the windows, the rows they ran (guesses included), their conversations (each window's, summed), and the
+ms from the first window's start to the last one's end. `PSTAT` comes only from a layer split whose steps run pipeline
+groups (two or more conversations at once): for each card, in layer order, the µs between a group's launch on it and
+the poll that found it done, out of the sample's `us`. Both are counted on the host: `PSTAT`'s times include the poll's
+delay and are not GPU use.
+
+On a layer split, the engine's stderr says before `READY` where the layers are, in the older engines' words, which the
+server reads from its log (`CUDA<n>`: the engine's device number, also on HIP):
+
+```text
+strata serve: layer split: layers 0-19 (CUDA0), 20-39 (CUDA1), one hand-off per window
+```
 
 Python retains its old protocol client for installed engines that do not
 advertise `requests`. It never chooses that client for an updated engine.

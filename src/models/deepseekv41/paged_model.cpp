@@ -248,8 +248,10 @@ public:
     }
     std::vector<strata::core::ExpertKey> get_card_ranking(int64_t lb, int64_t le, int64_t& max_experts) const override;
     std::vector<int32_t>& get_residency() override { return residency_; }
-    bool publish_residency(const PagedCard& card, std::string& err) override;
+    bool publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                           std::string& err) override;
     std::vector<float>& get_usage() override { return m_.get_usage(); }
+    /// Includes experts sent through the CPU lane to a peer GPU.
     int64_t get_cpu_experts() const override { return m_.get_cpu_experts(); }
     bool set_card_layers(const PagedCard& card, std::string& err) override {
         return m_.set_stage_layers((int) card.index, (int) card.lb, (int) card.le, err);
@@ -446,7 +448,8 @@ private:
     const ProgramOptions x_;
     std::vector<uint64_t> blobs_;      ///< per layer (the trunk's, then the drafter's): one expert's bytes
     std::vector<int32_t> residency_;
-    std::vector<Part*> leads_;          ///< The lead stage's parts, by conversation.
+    std::vector<const uint8_t*> host_;  ///< the host addresses publish_residency was last given, for switch_drafter
+    std::vector<Part*> leads_;         ///< The lead stage's parts, by conversation.
     std::vector<PagedCard*> cards_;           ///< Stages in execution order.
     PagedCard* drafter_card_ = nullptr; ///< The last stage, which owns DSpark and its experts.
     Part* seated_ = nullptr;           ///< the conversation the model computes (Part::take_seat), or null
@@ -713,15 +716,21 @@ std::vector<strata::core::ExpertKey> PagedDeepSeek::get_pool_ranking(int64_t lb,
     return ranking;
 }
 
-bool PagedDeepSeek::publish_residency(const PagedCard& card, std::string& err) {
+bool PagedDeepSeek::publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                                      std::string& err) {
     const strata::core::PagePool& pool = card.experts.pool();
+    if (&host != &host_)
+        host_ = host;
     std::vector<const uint8_t*> at(residency_.size(), nullptr);
-    for (size_t i = 0; i < residency_.size(); ++i)
-        if (const size_t layer = i / (size_t) facts.n_expert;
-            residency_[i] != strata::core::kNotResident &&
+    for (size_t i = 0; i < residency_.size(); ++i) {
+        const size_t layer = i / (size_t) facts.n_expert;
+        if (residency_[i] != strata::core::kNotResident &&
             (layer >= (size_t) card.lb && layer < (size_t) card.le ||
              layer >= (size_t) facts.n_layers && card.index + 1 == cards_.size()))
             at[i] = pool.page_address((strata::core::PageId) residency_[i]);
+        else if (i < host.size() && layer >= (size_t) card.lb && layer < (size_t) card.le)
+            at[i] = host[i];   // (the kernels read an address in host memory as one in the pool)
+    }
     const strata::core::OnDevice on(card.dev);
     return m_.set_expert_addresses(at, err, (int) card.index);
 }
@@ -1188,7 +1197,7 @@ bool PagedDeepSeek::switch_drafter(bool on, std::string& err) {
         const auto ranking = get_pool_ranking(card->lb, card->le);
         const int64_t most = (int64_t) ranking.size();
         card->experts.set_ranking(ranking, on ? std::min(most, card->experts.count_fitting(ranking)) : most);
-        if (!publish_residency(*card, err))
+        if (!publish_residency(*card, host_, err))
             return false;
     }
     return true;
