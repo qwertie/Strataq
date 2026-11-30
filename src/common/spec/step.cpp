@@ -324,6 +324,16 @@ void Step::end_drafting(const Decoding& d) const {
         (void) model_.propose(d.session, d.next, d.pos, 0, nullptr, nullptr);
 }
 
+bool Step::will_repeat(const std::vector<Decoding*>& active) const {
+    const bool guessing = settings.lookahead > 0 && settings.rows > (int) active.size();
+    return std::none_of(active.begin(), active.end(), [&](const Decoding* d) {
+        // a forced token takes the drafter's place (prepare)
+        const bool several = d->produced + 1 < (int64_t) d->forced.size() ? d->forced_rows > 1 :
+            guessing && d->draft_enabled && (model_.propose || model_.propose_batch || d->planner);
+        return d->stop || d->produced + 1 >= d->max_new || several;
+    });
+}
+
 bool Step::is_forced(const Decoding& d) { return d.produced < (int64_t) d.forced.size(); }
 
 bool Step::is_end(int32_t token) const { return std::find(end_.begin(), end_.end(), (int64_t) token) != end_.end(); }

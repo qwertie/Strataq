@@ -201,6 +201,10 @@ public:
     /// Pipeline groups prepare separately and all drain before acceptance. A conversation that has `stop` set,
     /// or no room, ends without a row. False (with `err`) when the model failed.
     bool run(const std::vector<Decoding*>& active, std::string& err);
+    /// Tells whether the step after the next one, of the same `active` conversations, is expected to give each of
+    /// them one row again: none is stopping or reaching its token limit, and none can get guesses or several forced
+    /// rows (an end token picked meanwhile still ends one).  The paged engine's forecast for early launch.
+    bool will_repeat(const std::vector<Decoding*>& active) const;
 
 private:
     /// Keeps proposals alive until every group's stages have drained.

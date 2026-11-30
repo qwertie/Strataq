@@ -127,6 +127,15 @@ bool conversation_unpaged_save(const SessionState& session, const ModelGeometry&
 /// Puts what conversation_unpaged_save copied back into `session`, whose conversation holds the tokens `ids`.
 bool conversation_unpaged_restore(const std::vector<uint8_t>& saved, SessionState& session, const ModelGeometry& g,
                                   const std::vector<int32_t>& ids, std::string& error);
+/// Copies everything a decode window changes in place in `session` (its GDN rows, the PLE history, and per QSA layer
+/// the indexer's tail, dead key and block position) to `out`, through the private copy stream: it does not wait for
+/// all device streams, so it works while a window waits at its gate. For Verifier::drop_early.
+bool conversation_running_save(const SessionState& session, const ModelGeometry& g, std::vector<uint8_t>& out,
+                               std::string& error);
+/// Puts what conversation_running_save copied back into `session`, whose conversation holds `tokens` tokens; the
+/// host's PLE hash tokens (SessionState::ple_prev) stay as they are.
+bool conversation_running_restore(const std::vector<uint8_t>& saved, SessionState& session, const ModelGeometry& g,
+                                  int64_t tokens, std::string& error);
 
 struct ConversationView {
     const std::vector<int32_t>& ids;

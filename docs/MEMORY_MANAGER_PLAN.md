@@ -184,6 +184,35 @@ each row follows), accept, and update the pages. The model provides only:
 For GDN models the verify kernel keeps one running state per row for rollback, as today; a tree needs each row to
 start from its parent's state instead of the previous row's.
 
+### Early launch (Qwen3.8, the setting `early-launch`)
+
+A decode window of `strata-q38` is one HIP graph of about 1,400 nodes. On the Strix Halo (gfx1151, Windows) its
+kernels start only when the launch call returns, 2 to 4 ms after the host starts it, and the GPU waits meanwhile.
+With `early-launch` on, every batch window's graph starts with a gate: a one-thread kernel that waits until the host
+has opened that many windows (`wait_turn`). While window N runs, the host launches window N+1 for the same
+conversations one position on, its gate shut. When the next step asks for exactly those rows, the host writes their
+inputs (token, positions, PLE rows) and opens the gate: the window starts within a few microseconds. Only when every
+conversation has one row and the engine expects the same conversations' next step at once (no request or prompt
+waiting, no conversation at its token limit or able to get guesses: `Step::will_repeat`), on one GPU with every
+routed expert there.
+
+Anything else that comes first (an end token, a STOP, a new request, a command) goes through `wait_state`, which
+undoes the queued window: it saves the conversations' running state to RAM (GDN rows, PLE history, indexer tails),
+lets the window run on positions past their ends, and puts the state back. That costs one wasted window and two copies
+of about 115 MB a conversation, about once a request.
+
+A trap, measured on the Strix Halo: with the next window queued behind it, a HIP event recorded behind a window reads
+done about 5 ms after the GPU finished it, and a kernel queued behind the graph about 2 ms after; so the window's last
+kernel stamps mapped memory and the host spins on that. With the event the early launch was 3 to 6% slower than
+without it.
+
+Measured on the Strix Halo (Qwen3.8 IQ3_S, `--gpu-mib 55800`, every expert on the GPU), medians of 3 rounds of
+paired starts against the build before it: one conversation 32.6 → 33.6 tokens/s (+3%), two at once 50.7 → 52.8
+(+4%). The GPU's idle time between windows fell from 2.6–3.5 ms to 1.6–1.8 ms. It does not engage with the drafter
+(4 rows), with `--gpu-mib 30000` (experts on the CPU) or on prompts, and there the speed is unchanged. The setting
+stays off by default for now. It does not work with the stage profiler (`STRATA_VERIFY_PROFILE`); the verify trace
+was not tested with it.
+
 ### Experts leaving a memory
 
 RAM normally holds the experts the GPUs do not (the complement), so together they hold more different experts. An

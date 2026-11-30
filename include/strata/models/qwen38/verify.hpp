@@ -491,8 +491,16 @@ public:
     /// STRATA_ADAPT_FETCH's admissions).
     /// It gets this verifier's stream; false (with the message in `err`) fails the launch.
     void set_pre_launch(std::function<bool(cudaStream_t cs, std::string& err)> f) { pre_launch_ = std::move(f); }
-    /// the pool never plans a PCIe share (--pcie-frac 0): the window skips that path.  Before the first run.
-
+    /// Allows the next run_slot_rows call to queue a window for the same slots one position later, before its tokens
+    /// are known. That window waits until run_slot_rows supplies matching rows or drop_early discards it. The paged
+    /// model sets this before each step when it expects those slots to decode again immediately (early-launch).
+    void set_early_next(bool on) { early_next_ = on; }
+    /// Undoes a window launched early (set_early_next) that is not going to be used: saves its slots' running state,
+    /// lets the window run on inputs past the conversations' ends, then puts the state back.  Anything else that uses
+    /// this verifier's stream or its slots' state calls it first; nothing is left to undo otherwise.
+    bool drop_early(std::string& err);
+    /// Tells whether a window launched early waits at its gate.
+    bool has_early() const { return early_.pending; }
     /// The PCIe count of each layer from measured costs (PcieModel) instead of a fixed share: the spin kernels stamp
     /// each step's GPU work (the plan's arrival, the PCIe part's start, the wait for the CPU's rows; GPU clock), the host
     /// times its pool, and after each window *model (the dispatch's) takes the costs. One GPU, no batch slots. Set
@@ -505,6 +513,7 @@ public:
     bool pcie_balance_on() const { return bal_ != nullptr && m_bal_ != nullptr; }
 
     double ms_wait = 0, ms_pool = 0, ms_host = 0, ms_commit = 0;
+    int64_t early_used = 0, early_dropped = 0;   ///< windows launched early (set_early_next): opened, and undone
     int64_t windows = 0;
     /// STRATA_VERIFY_PROFILE=1 - GPU stage times of the windows since the last call (ms per
     /// window), as one line; empty when off.
@@ -604,7 +613,9 @@ private:
     std::vector<std::vector<int32_t>> slot_tail_;        ///< per slot: its reply tail for the penalty window (set_slot_history)
     int32_t* slot_hist_d_ = nullptr;                     ///< the penalty-history rows of the current batch window (device)
     size_t slot_hist_cap_ = 0;
-    bool sample_rows(int S, std::string& err);   ///< applies sampling and penalties to the last batch window
+    /// Applies sampling and penalties to the last batch window; with `wait` false it only queues them on cs_.
+    /// `queued` (may be null) gets whether any kernels were queued.
+    bool sample_rows(int S, std::string& err, bool wait = true, bool* queued = nullptr);
     /// Copies `n` drafts to the head of d_spec_ (allocated on first use) on cs_; null when it cannot.
     int32_t* stage_drafts(const int32_t* drafts, int n);
     int slot_row_draw(int S, int t, strata::kernels::SamplerParams& sp, const int32_t*& hist, int& hlen, std::vector<int32_t>& hrows, std::string& err);   ///< one row's draw from its slot's reply tail
@@ -615,6 +626,43 @@ private:
     int32_t* batch_image_table_ = nullptr; ///< Row coordinates independent of prompt and draft cell tables.
     int64_t last_pos_b_[strata::kernels::kWindowMaxT] = {};
     bool capture_batch(const int* rows, int S, int hbase, std::string& err);
+    /// Writes the token and position inputs of batch rows `tokens` at `pos` (S rows) into the mapped staging.
+    void stage_row_inputs(int S, const int32_t* tokens, const int64_t* pos);
+    /// Launches the captured batch graph of `key` on cs_ (`what` starts a failure's message).  With early launch its
+    /// gate is opened first, unless `open` is false (launch_early): the host opens it later (open_gates).
+    bool launch_batch_graph(const std::vector<int>& key, const char* what, std::string& err, bool open = true);
+
+    uint32_t* gate_turns_ = nullptr;     ///< device: the gated windows that have reached their gate; null: no gates
+    uint32_t* h_gate_ = nullptr; uint32_t* m_gate_ = nullptr;           ///< mapped: how many gates the host opened
+    uint32_t* h_gate_err_ = nullptr; uint32_t* m_gate_err_ = nullptr;   ///< mapped: a gate gave up waiting
+    uint32_t gate_launched_ = 0;         ///< the gated windows launched so far
+    bool early_next_ = false;            ///< Forecast for the next run_slot_rows call only.
+    /// The window launched ahead of its step (launch_early), while `pending`: its graph's key, and its rows' slots,
+    /// positions and stand-in tokens (the window it follows; drop_early runs it on them).
+    struct EarlyWindow {
+        bool pending = false;
+        int S = 0;
+        std::vector<int> key;
+        int rows[strata::kernels::kVerifyMaxT] = {};
+        int64_t pos[strata::kernels::kVerifyMaxT] = {};
+        int32_t tokens[strata::kernels::kVerifyMaxT] = {};
+    } early_;
+    /// mapped GPU clock stamps, 0 until written: [0] by the last kernel of each gated batch window, [1] behind its
+    /// sampling kernels when run_slot_rows queues any before an early launch
+    unsigned long long* h_done_ = nullptr; unsigned long long* m_done_ = nullptr;
+    /// Waits until h_done_[stamp] is written (the window before an early launch, or its sampling, ended); fails on a
+    /// GPU error or after 20 s.
+    bool wait_window_end(int stamp, std::string& err);
+    /// Lets each gate open up to `count` gated windows (the host's side of wait_turn).
+    void open_gates(uint32_t count);
+    /// Tells whether run_slot_rows may launch the window after this one early (set_early_next and the window's kind).
+    bool can_launch_early(const int* rows, int S, const int64_t* pos) const;
+    /// Launches the window that follows batch rows `rows` at `pos` with `tokens`, its gate shut.
+    bool launch_early(const int* rows, int S, const int32_t* tokens, const int64_t* pos, std::string& err);
+    /// Tells whether the window launched early is the one for `rows` at `pos`, as the graph that would run now.
+    bool is_early_match(const int* rows, int S, const int64_t* pos) const;
+    /// Fails (`err`) when a gate gave up waiting: its window then ran on inputs meant for another.
+    bool check_gates(std::string& err) const;
     // STRATA_PIPED_MTP (init_deferred_commit): the saved rows, laid out as the window scratch (global layer index) with
     // dc_rows_ rows per layer instead of max_t_; the slots' accepted prefixes (mapped and device, 2 + max_t_ per slot)
     int dc_rows_ = 0;

@@ -554,6 +554,33 @@ int main() {
             }
         }
     }
+    {   // will_repeat: the early launch's forecast
+        FakeModel fake;
+        StepModel hooks = fake.hooks();
+        fake.add_drafter(hooks);
+        Step step(hooks, {});
+        step.settings.rows = 2;
+        step.settings.lookahead = 1;
+        Decoding a = conversation(0, 5, 10, 100), b = conversation(1, 7, 20, 100);
+        check(step.will_repeat({&a, &b}), "two conversations filling every row repeat");
+        check(!step.will_repeat({&a}), "a conversation with a spare row and a drafter may get guesses");
+        a.draft_enabled = false;
+        check(step.will_repeat({&a}), "nor with drafting off for its request");
+        a.produced = 99;
+        check(!step.will_repeat({&a}), "a conversation at its token limit ends");
+        a.produced = 0;
+        b.stop = true;
+        check(!step.will_repeat({&a, &b}), "a stopping conversation ends");
+        b.stop = false;
+        b.forced = {1, 2, 3};
+        b.forced_rows = 2;
+        check(!step.will_repeat({&a, &b}), "forced tokens several to a step");
+        b.forced_rows = 1;
+        check(step.will_repeat({&a, &b}), "forced tokens one to a step");
+        a.draft_enabled = true;
+        a.forced = b.forced;
+        check(step.will_repeat({&a}), "a forced token leaves the drafter out");
+    }
     std::printf(g_fail ? "step_test: %d FAILED\n" : "step_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }
