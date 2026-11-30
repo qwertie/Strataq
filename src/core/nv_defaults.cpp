@@ -22,8 +22,6 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
         t = {
             // 148-nv, RTX 3060 + RTX A4000 (IQ3_XXS, default flags, 8 pairs): the stack +9.6% / +14.6% (8/8 each), identity gate IDENTICAL.
             // Each is in because removing it from the full stack cost speed on a card (drop-one, 4 rounds) and saved none on the other.
-            {"adapt-nowait", "1"},        // A4000 -6.3 points when removed (with ADAPT_LAG), 3060 -0.8
-            {"adapt-lag", "2"},
             {"cpu-iq-all-exact1", "1"},   // A4000 -3.3, 3060 -0.6
             {"side-mixer", "2"},          // A4000 -1.2, 3060 -2.3
             {"attn-daily", "1"},          // -1.2, -1.3
@@ -36,8 +34,6 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
         if (!strata::settings().is_on("sm60-perf", true)) return t;
         t = {
             // 148-nv, Tesla P100 (IQ3_XXS, default flags, 8 pairs): the stack +17.8% (8/8), identity gate IDENTICAL.
-            {"adapt-nowait", "1"},        // -10 points when removed (with ADAPT_LAG)
-            {"adapt-lag", "2"},
             {"side-mixer", "2"},          // -1.8
             {"fuse-wait", "2"},           // -1.6
             {"b6-mmvq-rows", "1"},        // -1.3

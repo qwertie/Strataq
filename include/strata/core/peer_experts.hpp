@@ -79,17 +79,6 @@ public:
     /// swapped-in expert becomes resident at `apply_pending`.  Call only between verify windows.
     bool adapt(const float* usage, const int32_t* res0, int max_swaps, std::string& err);
     void apply_pending(bool wait);
-    /// STRATA_ADAPT_OVERLAP=1 with a peer: adapt() then issues its copies in layer order and raises `*landed` to each
-    /// layer as that layer's copies land (host functions on the refill stream), marking `(*has)[layer]` and `*last`
-    /// first; the verify window holds such a layer's plan back until then (AdaptGate).  Call once after open().
-    /// `copy_signal`: the landing is told by a stream-ordered D2H copy of the layer number into a pinned int instead
-    /// (no callback thread to schedule beside the pool's spinning workers); that int is returned, null when host
-    /// functions are used.
-    volatile int32_t* set_overlap_gate(std::atomic<int32_t>* landed, std::vector<uint8_t>* has, int32_t* last,
-                                       bool copy_signal);
-    /// The pending swaps enter the residency table now, their copies still landing (the gate protects every read);
-    /// apply_pending(true) after the window still waits for them and clears the list.
-    void flip_pending();
     bool has_pending() const { return !pending_.empty(); }
 
     int64_t resident() const { return resident_; }
@@ -122,13 +111,6 @@ private:
     /// for another card only with --peer-device (set_peer_portable)
     bool attached_ = false;
     std::vector<std::pair<int32_t, int32_t>> pending_;   ///< (residency index, slot) once the copies land
-    struct Tick { std::atomic<int32_t>* counter; int32_t layer; };
-    std::atomic<int32_t>* gate_landed_ = nullptr;        ///< set_overlap_gate: the counter, per-layer marks and the last layer
-    std::vector<uint8_t>* gate_has_ = nullptr;
-    int32_t* gate_last_ = nullptr;
-    std::vector<Tick> ticks_;                            ///< one per layer (stable storage for the host functions)
-    int32_t* d_gate_vals_ = nullptr;                     ///< device [n_layers]: the layer numbers, the source of the signal copies
-    volatile int32_t* h_gate_ = nullptr;                 ///< pinned int those copies write (null: host functions)
     int64_t resident_ = 0, entries_ = 0, experts_ = 0, swaps_ = 0;
     cudaStream_t stream_ = nullptr, refill_ = nullptr;
     cudaEvent_t refill_ev_ = nullptr;

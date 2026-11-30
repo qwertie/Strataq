@@ -49,40 +49,6 @@ float get_route_prior();
 /// Changes the bonus for subsequent windows; negative values turn it off.
 void set_route_prior(float lambda);
 
-/// 0.1.43 (STRATA_ADAPT_OVERLAP): the adaptive tier's copies still landing while a decode window runs.  The window's
-/// residency tables are the baseline's (the swapped-in experts are resident from the window's first layer), but their
-/// bytes arrive layer by layer: `run` holds a layer's plan (the first thing that lets the GPU read the layer's expert
-/// slots) back until `landed >= layer` for a layer with a swap (`has[layer]`).  Set `active` only around one window.
-struct AdaptGate {
-    struct Tick { std::atomic<int32_t>* counter; int32_t layer; };
-    std::atomic<int32_t> landed{-1};      ///< the highest layer whose swap copies have landed (n_layers: all of them)
-    std::atomic<bool> active{false};
-    std::vector<uint8_t> has;             ///< per layer: a swap copies into this layer's slots
-    int32_t last = -1;                    ///< the highest layer with a swap this round (-1: none)
-    std::vector<Tick> ticks;              ///< host-function contexts, one per layer and the final one (stable storage)
-    const int32_t* dvals = nullptr;       ///< device [0..n_layers]: the source of those copies
-    volatile int32_t* hland = nullptr;   ///< pinned host int the copy stream writes (a D2H copy of the layer number), instead of a host function; null: host functions
-    int32_t reached() const {
-        const int32_t a = landed.load(std::memory_order_acquire);
-        if (hland == nullptr) return a;
-        const int32_t b = *hland;
-        return a > b ? a : b;
-    }
-    /// The peer tier's copies (--peer-device with STRATA_ADAPT_OVERLAP=1): its own counter, raised on its refill stream
-    /// in layer order the same two ways (`peer_hland`: the pinned int its D2H copies write; null: host functions); a
-    /// layer with a peer swap waits for it as well.
-    std::atomic<int32_t> peer_landed{-1};
-    std::vector<uint8_t> peer_has;
-    int32_t peer_last = -1;
-    volatile int32_t* peer_hland = nullptr;
-    int32_t peer_reached() const {
-        const int32_t a = peer_landed.load(std::memory_order_acquire);
-        if (peer_hland == nullptr) return a;
-        const int32_t b = *peer_hland;
-        return a > b ? a : b;
-    }
-};
-
 class NativeHead;
 class RemoteExpertOpt;
 
@@ -125,8 +91,8 @@ public:
     /// The CPU pool entry the lane's requests go to (run and run_slot_rows set it for their window).
     void set_pool(PoolMultiFn pool, void* user) { pool_ = pool, pool_user_ = user; }
     /// Whether the GPU plans the experts its pages hold itself (the default), leaving the others to the lane, or the
-    /// pool plans the GPU's share (GpuPlanSink): what the PCIe share, the peer and helper GPUs, Foresight and
-    /// STRATA_ADAPT_FETCH need.  Before the first window (its graphs are captured there).
+    /// pool plans the GPU's share (GpuPlanSink): what the PCIe share, the peer and helper GPUs and Foresight need.
+    /// Before the first window (its graphs are captured there).
     void set_gpu_plan(bool on) { gpu_plan_ = on; }
     /// Gives the GPU's plan a table on this verifier's device (null: none), per expert (layer * n_expert + expert) of
     /// the trunk's layers: the address of its copy in page-locked host memory where the GPU computes an expert its
@@ -411,12 +377,6 @@ public:
     /// resident. The adaptive tier can evict an expert on the host before the device table follows; callers must use
     /// set_gpu_plan(false) in that case. Before the first window (its graphs are captured there).
     void set_always_publish(bool on) { always_publish_ = on; }
-    /// 0.1.43: the adaptive tier's overlap gate (see AdaptGate).  The pointer must outlive the verifier's windows.
-    bool set_adapt_gate(AdaptGate* g) {
-        adapt_gate_ = g;
-        return true;
-    }
-    double ms_gate = 0;   ///< host time spent holding a layer's plan for the adaptive copies (decode timing prints it)
     cudaStream_t stream() const { return cs_; }
     int device() const { return device_; }
     /// Capture every window size and the commit graph now (a capture syncs the stream: never with a window in flight).
@@ -487,8 +447,7 @@ public:
     /// the CPU is RAM-bound, Q2_0).  Set before the first `run`.
     void set_pcie_mode(int mode) { sink_.pcie_mode = mode; }
     /// Called before every window this verifier launches (run, the batch and pipelined launches): the device's
-    /// residency table catches up with the host's (the adaptive tier's evictions while its copies are in flight,
-    /// STRATA_ADAPT_FETCH's admissions).
+    /// residency table catches up with the host's (the adaptive tier's evictions while its copies are in flight).
     /// It gets this verifier's stream; false (with the message in `err`) fails the launch.
     void set_pre_launch(std::function<bool(cudaStream_t cs, std::string& err)> f) { pre_launch_ = std::move(f); }
     /// Allows the next run_slot_rows call to queue a window for the same slots one position later, before its tokens
@@ -501,16 +460,6 @@ public:
     bool drop_early(std::string& err);
     /// Tells whether a window launched early waits at its gate.
     bool has_early() const { return early_.pending; }
-    /// The PCIe count of each layer from measured costs (PcieModel) instead of a fixed share: the spin kernels stamp
-    /// each step's GPU work (the plan's arrival, the PCIe part's start, the wait for the CPU's rows; GPU clock), the host
-    /// times its pool, and after each window *model (the dispatch's) takes the costs. One GPU, no batch slots. Set
-    /// before `init` (the stamps are captured). `paused`: a request's own --pcie-frac holds meanwhile.
-    void set_pcie_balance(PcieModel* model) { bal_ = model; }
-    void pause_pcie_balance(bool paused) {
-        bal_paused_ = paused;
-        if (bal_ != nullptr && m_bal_ != nullptr) bal_->on = !paused;
-    }
-    bool pcie_balance_on() const { return bal_ != nullptr && m_bal_ != nullptr; }
 
     double ms_wait = 0, ms_pool = 0, ms_host = 0, ms_commit = 0;
     int64_t early_used = 0, early_dropped = 0;   ///< windows launched early (set_early_next): opened, and undone
@@ -700,8 +649,6 @@ private:
     // pipelined windows (pl_launch ...)
     cudaStream_t ext_stream_ = nullptr;   ///< set_stream: the stage's shared stream (not destroyed here)
     bool always_publish_ = false;
-    bool adapt_gate_wait(int32_t layer, std::string& err);
-    AdaptGate* adapt_gate_ = nullptr;     ///< 0.1.43: STRATA_ADAPT_OVERLAP's gate (null: off)
     void pl_stage(int T, const int32_t* tokens, int64_t pos0, const int32_t ple_prev[2]);
     cudaEvent_t ev_done_ = nullptr, ev_commit_ = nullptr;
     unsigned long long* prof_pin_ = nullptr;   ///< pinned host copy of the stamps (pipelined windows)
@@ -868,16 +815,6 @@ private:
     uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;   // the PLE rows are staged (>= 1)
     uint32_t* h_flagA_ = nullptr; uint32_t* m_flagA_ = nullptr;  // the GPU plan is in place
     uint32_t* h_flagB_ = nullptr; uint32_t* m_flagB_ = nullptr;  // the PCIe share's DMA copies have landed
-    // set_pcie_balance: per step (layer x group, stride 2 groups) the GPU's clock as the plan arrives, as the PCIe
-    // part starts and as it waits for the CPU rows (4 words a step); the pool's ms, its experts, the PCIe ones, and
-    // whether the step had a plan
-    unsigned long long* h_bal_ = nullptr; unsigned long long* m_bal_ = nullptr;
-    std::vector<double> bal_p_;
-    std::vector<int32_t> bal_nc_, bal_np_;
-    std::vector<char> bal_ok_;
-    PcieModel* bal_ = nullptr;
-    bool bal_paused_ = false;
-    void pcie_balance_window(int64_t steps, int G);
     cudaEvent_t commit_done_ = nullptr;   // recorded after an async commit (set_commit_async); see wait_commit
     bool commit_pending_ = false;
     cudaStream_t copy_ = nullptr;                                 // the copy engine's stream (DMA of missed experts)
@@ -889,7 +826,6 @@ private:
     void raise_flag_b_ordered(uint32_t want);
     int32_t* h_plan_ = nullptr;  int32_t* m_plan_ = nullptr;     // counts | start | dst | tok | ptr (as int32 pairs)
     int64_t plan_i32_ = 0;                                        // int32 words in the plan block
-    int64_t dst2_off_ = 0;                                        // its PCIe groups' slot targets (GpuPlanSink::dst2)
     GpuPlanSink sink_;
     uint32_t cur_layer_ = 0;
     static void publish_plan(void* ctx);

@@ -221,7 +221,7 @@ env defaults; `split.py` refuses split serving with a paged engine. The paged en
 | `c62d5e3a..504b1433` (0.2.9 to 0.2.13.1: 1231 commits) | carry over, all of it | one merge commit on `local` | details below |
 | 8b166770 CMake split by backend | carry over | `cmake/**` | the fork's paths inside the macros |
 | 03627326, cc703b5e `--lookup-max-t`; 1ab4c2ce, 1db96cda, 4c5a5549 `--draft auto`; 6de7c8e3 window rule; c2b9218c deferred DFlash2 draft | carry over | `generate.cpp`, `WindowPlanner` (`set_mtp_rows`, `propose_lookup`, `take_lookup`, `begin(pos, WindowRuleIn)`) | `policy_idle` starts as a copy of `wplan.policy` |
-| 243fdb21 serve stop bound; d486fbe7 STRATA_FOLLOW; 89f4fa18 run manifest; 24c6c2f6 STRATA_ADAPT_FETCH; ecf7424b `g_lend_keep`; b537586e `--ram-keep-gib`; 62e861c9 `pen_from` | carry over | `generate.cpp` | the manifest flush runs in `hooks.before_line` |
+| 243fdb21 serve stop bound; d486fbe7 STRATA_FOLLOW; 89f4fa18 run manifest; ecf7424b `g_lend_keep`; b537586e `--ram-keep-gib`; 62e861c9 `pen_from` | carry over | `generate.cpp` | the manifest flush runs in `hooks.before_line` |
 | af7759b6 compiled geometry (`STRATA_GEOMETRY`) | carry over | `common/kernels/cpu/expert.hpp`, `native_expert.hpp`, `moe_fused.hpp` | listed in `KNOWN_UPWARD_INCLUDES` (common sized from `core/geometry.hpp`) |
 | 31c3a16f (#4590 Qwen3.6 penalties) | carry over | `include/strata/models/qwen36/sampling.hpp` | |
 | 216252f0 penalized DeepSeek verify; 29c2d574, 69896982, 169d5d6a DeepSeek `--parallel` | carry over | `vendor/sampler.cu`, `ds4_main.cpp`, `serve::Input` (`is_stop_requested`, `forget_stop` for `STOP <rid>`) | |

@@ -96,10 +96,6 @@ void wait_handoff(const uint32_t* flag, uint32_t value, uint32_t* err, unsigned 
 /// before its inputs are known starts once the host opens it.  After timeout_ns (0: no bound) it sets *err = 1
 /// (mapped) and returns.
 void wait_turn(uint32_t* turns, const uint32_t* opened, uint32_t* err, unsigned long long timeout_ns, void* stream);
-/// wait_flag_ge, also writing the GPU's clock (ns, gpu_stamp's) as the kernel starts into *t_in and as it returns
-/// into *t_out (either may be null): the verify window's PCIe-share balance, at no extra launch.
-void wait_flag_ge_stamped(const uint32_t* flag, uint32_t value, unsigned long long* t_in, unsigned long long* t_out,
-                          void* stream);
 /// Provides an empty graph node for measuring launch overhead.
 void gpu_noop(void* stream);
 /// dst[r][0, w) = src[r][0, w) for `rows` rows of source stride `src_w` floats (the query half of each q/gate head
@@ -142,19 +138,8 @@ void copy_indexed(float* dst, const float* src, int64_t stride, const int32_t* i
 /// into dst + k * blob_bytes with coalesced 16-byte loads - the PCIe share of a layer's missed experts, staged
 /// into VRAM before the grouped expert kernel reads them.  Launched for a capacity of `cap` blobs.
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream);
-/// The same with `dst2` (device memory, may be null): blob k goes to dst2[k] instead where that is not 0
-/// (STRATA_ADAPT_FETCH: a VRAM cache slot).
-
-void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream,
-                 const unsigned long long* dst2);
-/// table[pairs[2k]] = pairs[2k + 1] for k < n, `pairs` in mapped host memory: a residency table's changed entries,
-/// stream-ordered before the window that reads it, without the copy engine (where the tier's swaps may queue).
-void res_patch(int32_t* table, const int32_t* pairs, int n, void* stream);
 /// ptr[k] = base + k * blob_bytes for k < *n (the staged copies `fetch_blobs` made).
 void rebase_ptrs(unsigned long long* ptr, const int32_t* n, uint8_t* base, int64_t blob_bytes, void* stream);
-/// The same, or dst2[k] where `dst2` (may be null) is not 0 (fetch_blobs' second target).
-void rebase_ptrs(unsigned long long* ptr, const int32_t* n, uint8_t* base, int64_t blob_bytes, void* stream,
-                 const unsigned long long* dst2);
 
 // ---- the MTP draft layer (src/models/qwen38/mtp.cpp)
 /// R[t][c][:] = h[t][c][:] + e[t][:]  (the embedding branch added to every stream).

@@ -145,9 +145,9 @@ sums round differently.
 
 ## Tesla P100 (sm_60)
 
-On a Tesla P100 the engine turns on seven switches that change only how the work is scheduled, so answers stay bit for bit the
-same: `STRATA_ADAPT_NOWAIT=1`, `STRATA_ADAPT_LAG=2`, `STRATA_SIDE_MIXER=2`, `STRATA_FUSE_WAIT=2`, `STRATA_B6_MMVQ_ROWS=1`,
-`STRATA_FUSE_DECODE=1` and `STRATA_GR_UP75=1`. `STRATA_SM60_PERF=0` turns the whole set off, and a switch you set yourself, to
+On a Tesla P100 the engine turns on five switches that change only how the work is scheduled, so answers stay bit for bit the
+same: `STRATA_SIDE_MIXER=2`, `STRATA_FUSE_WAIT=2`, `STRATA_B6_MMVQ_ROWS=1`, `STRATA_FUSE_DECODE=1` and
+`STRATA_GR_UP75=1`. `STRATA_SM60_PERF=0` turns the whole set off, and a switch you set yourself, to
 any value, is kept. The set is used when every visible card has compute capability 6.0. The full list and per-switch results are
 in [DETAILS.md](DETAILS.md#rtx-30-series-sm_86-and-tesla-p100-sm_60-bitwise-decode-switches-on-by-default).
 
@@ -267,8 +267,7 @@ The GEMM route is opt-in because its equality is a property of the cuBLAS build,
 12.4.5.8 only. Run `gemm_f32_parity` (a build with `-DSTRATA_BUILD_TESTS=ON`; exit 0 = every size bitwise) with your toolkit's
 library before you set it.
 
-`STRATA_GR_FAST=1` is slower on the P40 below 5 tokens, and `STRATA_PREFILL_CPU_SHARE=auto` and `STRATA_ADAPT_OVERLAP=1` gave
-nothing there.
+`STRATA_GR_FAST=1` is slower on the P40 below 5 tokens, and `STRATA_PREFILL_CPU_SHARE=auto` gave nothing there.
 
 Two things to know when measuring on such a card:
 
