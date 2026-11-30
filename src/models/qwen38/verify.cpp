@@ -744,6 +744,9 @@ Verifier::~Verifier() {
         const OnDevice on_device(device_);
         strata::core::release_device(batch_history_device_);
     }
+    for (int32_t* h : {batch_history_host_, h_spec_})
+        if (h)
+            strata::core::release_host(h);
     if (h_commitb_)
         strata::core::release_host(h_commitb_);
     for (auto* m : {&save_bm_, &dcommit_bm_})
@@ -4627,12 +4630,19 @@ bool Verifier::reserve_batch_history(size_t tokens, std::string& err) {
         return true;
     if (batch_history_device_)
         (void) strata::core::release_device(batch_history_device_);
-    batch_history_device_ = nullptr;
+    if (batch_history_host_)
+        (void) strata::core::release_host(batch_history_host_);
+    batch_history_device_ = batch_history_host_ = nullptr;
     batch_history_capacity_ = 0;
     if (strata::core::allocate_device(&batch_history_device_, tokens * sizeof(int32_t),
         {"other", "Device allocations", "Verifier"}) != cudaSuccess) {
         err = "verify batch: the sampler's history does not fit";
         return false;
+    }
+    if (strata::core::host_alloc_guarded((void**) &batch_history_host_, tokens * sizeof(int32_t),
+                                         cudaHostAllocDefault) != cudaSuccess) {
+        (void) cudaGetLastError();
+        batch_history_host_ = nullptr;
     }
     batch_history_capacity_ = tokens;
     return true;
@@ -4733,12 +4743,9 @@ bool Verifier::sample_rows(int S, std::string& err, bool wait, bool* queued) {
         if (!history.empty()) {
             if (!reserve_batch_history(history.size(), err))
                 return false;
-            const cudaError_t e = b_snapshot_ ?
-                gpu::copy_async(batch_history_device_, history.data(), history.size() * sizeof(int32_t),
-                                cudaMemcpyHostToDevice, cs_) :
-                gpu::copy(batch_history_device_, history.data(), history.size() * sizeof(int32_t),
-                          cudaMemcpyHostToDevice);
-            if (e != cudaSuccess) {
+            if (const cudaError_t e = queue_host_copy(batch_history_device_, history.data(), history.size(),
+                                                      batch_history_host_);
+                e != cudaSuccess) {
                 err = std::string("verify batch: penalty history: ") + cudaGetErrorString(e);
                 return false;
             }
@@ -4788,11 +4795,26 @@ int32_t* Verifier::stage_drafts(const int32_t* drafts, int n) {
         (void) cudaGetLastError();
         d_spec_ = nullptr;
     }
-    if (d_spec_ == nullptr ||
-        (n > 0 && gpu::copy_async(d_spec_, drafts, (size_t) n * sizeof(int32_t), cudaMemcpyHostToDevice, cs_) !=
-                      cudaSuccess))
+    if (h_spec_ == nullptr &&
+        strata::core::host_alloc_guarded((void**) &h_spec_, (size_t) strata::kernels::kVerifyMaxT * sizeof(int32_t),
+                                         cudaHostAllocDefault) != cudaSuccess) {
+        (void) cudaGetLastError();
+        h_spec_ = nullptr;
+    }
+    if (d_spec_ == nullptr || (n > 0 && queue_host_copy(d_spec_, drafts, (size_t) n, h_spec_) != cudaSuccess))
         return nullptr;
     return d_spec_;
+}
+
+cudaError_t Verifier::queue_host_copy(int32_t* dev, const int32_t* src, size_t n, int32_t* pinned) const {
+    // Pinned staging lets the host queue sampling behind a running window without waiting for it. Its next writer
+    // must wait for the sampling stamp or stream sync. Paged pipeline windows (b_snapshot_) use the caller's memory.
+    if (pinned != nullptr && !b_snapshot_) {
+        std::memcpy(pinned, src, n * sizeof(int32_t));
+        src = pinned;
+    }
+    const cudaError_t e = gpu::copy_async(dev, src, n * sizeof(int32_t), cudaMemcpyHostToDevice, cs_);
+    return e == cudaSuccess && pinned == nullptr && !b_snapshot_ ? gpu::synchronize_stream(cs_) : e;
 }
 
 bool Verifier::prepare_slot_rows(const int* rows, int S, int base, const int32_t* tokens, const int64_t* pos,

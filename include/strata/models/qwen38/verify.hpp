@@ -558,6 +558,7 @@ private:
     std::vector<std::vector<int32_t>> batch_histories_; ///< histories for the next batch window
     int32_t* batch_history_device_ = nullptr; ///< the last stage's reusable sampler input
     size_t batch_history_capacity_ = 0; ///< number of int32 slots allocated on the device
+    int32_t* batch_history_host_ = nullptr; ///< pinned staging of batch_history_capacity_ ints (null: none)
     std::vector<float*> slot_bias_dev_;                  ///< per slot: its logit bias on the device (null = none)
     std::vector<std::vector<int32_t>> slot_tail_;        ///< per slot: its reply tail for the penalty window (set_slot_history)
     int32_t* slot_hist_d_ = nullptr;                     ///< the penalty-history rows of the current batch window (device)
@@ -567,6 +568,9 @@ private:
     bool sample_rows(int S, std::string& err, bool wait = true, bool* queued = nullptr);
     /// Copies `n` drafts to the head of d_spec_ (allocated on first use) on cs_; null when it cannot.
     int32_t* stage_drafts(const int32_t* drafts, int n);
+    /// Uploads sample_rows' inputs on cs_ through `pinned` (at least n ints), without waiting for earlier work.
+    /// Null staging waits for the stream; paged pipeline windows retain their pageable async copies.
+    cudaError_t queue_host_copy(int32_t* dev, const int32_t* src, size_t n, int32_t* pinned) const;
     int slot_row_draw(int S, int t, strata::kernels::SamplerParams& sp, const int32_t*& hist, int& hlen, std::vector<int32_t>& hrows, std::string& err);   ///< one row's draw from its slot's reply tail
     int32_t* h_commitb_ = nullptr; int32_t* m_commitb_ = nullptr;   // per slot [1, 0, pos, -1 ..], stride 2 + max_t
     int32_t* commitb_ = nullptr;
@@ -672,6 +676,7 @@ private:
     int spec_nq_ = 0;
     bool spec_measure_ = false;   ///< explicit per-call measure borrow
     int32_t* d_spec_ = nullptr;          ///< device: kVerifyMaxT draft ids, then kVerifyMaxT q rows
+    int32_t* h_spec_ = nullptr;          ///< pinned staging of kVerifyMaxT draft ids (null: none)
     /// set_draft_rule; Exact: a sampled batch row is drawn as without drafts and compared with its draft
     strata::kernels::DraftRule draft_rule_{strata::kernels::DraftRule::Exact};
     int hist_len_ = 0;
