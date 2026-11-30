@@ -3,8 +3,8 @@
 // The IQ2_XS / IQ3_XXS model files keep their experts in i-quant formats (IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS,
 // IQ3_S gate/up; Q2_0 or IQ4_NL down) whose values cannot be re-expressed in the Q2_0 pack form.  A native expert
 // blob is the three GGUF slices back to back, [gate rows | up rows | down rows]. Activations use Q8F for supported
-// i-quants on AVX2 CPUs and ggml's vec_dot_type otherwise. Dispatch selects the matching rows or ggml's per-token
-// dot. The arithmetic mode controls whether grouping tokens may change the selected row arithmetic.
+// i-quants and K-quants on AVX2 CPUs and ggml's vec_dot_type otherwise. Dispatch selects the matching rows or ggml's
+// per-token dot. The arithmetic mode controls whether grouping tokens may change the selected row arithmetic.
 #pragma once
 
 #include <cstddef>

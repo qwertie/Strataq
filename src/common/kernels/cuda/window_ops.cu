@@ -26,7 +26,7 @@ void check(const char* what) {
 // a GPU timestamp (ns, %globaltimer) into buf[i] - the verify window's stage profiler.  Pdl: launched inside a PDL
 // stretch, the stamp lets the next kernel launch at once and takes its time when the one before it has finished.
 namespace {
-template <bool Pdl>
+template <bool Pdl, bool Publish = false>
 __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
     if constexpr (Pdl) {
         pdl_trigger();
@@ -40,12 +40,22 @@ __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
 #else
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
 #endif
-    buf[i] = t;
+    if constexpr (Publish) {
+        __threadfence_system();
+        ((volatile unsigned long long*) buf)[i] = t;
+        __threadfence_system();
+    } else {
+        buf[i] = t;
+    }
 }
 }  // namespace
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     if (pdl_scope()) launch_pdl(gpu_stamp_kernel<true>, dim3(1), dim3(1), 0, (cudaStream_t) stream, buf, i);
     else gpu_stamp_kernel<false><<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
+}
+
+void publish_gpu_stamp(unsigned long long* buf, int i, void* stream) {
+    gpu_stamp_kernel<false, true><<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
 }
 
 // ---- programmatic dependent launch (pdl.hpp)

@@ -8,7 +8,8 @@
 // per block, times d_x * d_y * the format's constant - only the order of the float additions differs.
 //
 // Formats: IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ3_S (21), IQ2_S (22); the exact rows (iq512x_rows) also IQ4_XS
-// (23) and IQ1_M (29), the Q8F rows (iq_q8f.hpp) also IQ1_S (19), IQ4_NL (20), IQ4_XS and IQ1_M.
+// (23) and IQ1_M (29), the Q8F rows (q8f.hpp) also IQ1_S (19), IQ4_NL (20), IQ4_XS, IQ1_M and the K-quants Q2_K ..
+// Q6_K (10-14, kq_q8f.inl).
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
@@ -27,6 +28,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 namespace strata::kernels::cpu {
@@ -197,7 +199,7 @@ template <> struct Fmt<23> {
     }
 };
 
-// ---- the formats only the Q8F rows take (iq_q8f.hpp): IQ4_NL, IQ1_S and IQ1_M, as signed codes (g = |code|, m: the
+// ---- the formats only the Q8F rows take (q8f.hpp): IQ4_NL, IQ1_S and IQ1_M, as signed codes (g = |code|, m: the
 // negative ones)
 template <> struct Fmt<20> {   // IQ4_NL: eight 32-value blocks {d, qs[16]} as one 144-byte group
     static constexpr int bytes = 144;
@@ -673,8 +675,10 @@ void rows_m_nt(int nt, const uint8_t* w, size_t rb, int n, const void* const* ac
     }
 }
 
-// ---- the Q8F rows (iq_q8f.hpp), up to 8 tokens a pass: a 64-value chunk's lanes (the even half in lanes 0-7, the odd
-// one in 8-15) times their halves' scales into one accumulator, iq_q8f.cpp's order
+#include "kq_q8f.inl"
+
+// ---- the Q8F rows (q8f.hpp), up to 8 tokens a pass: a 64-value chunk's lanes (the even half in lanes 0-7, the odd
+// one in 8-15) times their halves' scales into one accumulator, q8f.cpp's order
 // Gets the F32 weight scale of each of a group's eight halves, the format's constant included.
 template <int TY> inline __m256 half_d(const uint8_t* b) {
     if constexpr (TY == 20) {
@@ -687,14 +691,43 @@ template <int TY> inline __m256 half_d(const uint8_t* b) {
         return _mm256_set1_ps(h2f(u16(b)) * Fmt<TY>::K);
     }
 }
+/// An i-quant group (FmtX) as q8f_rows reads a group: KqDec's members.
+template <int TY> struct IqDec {
+    static constexpr int bytes = FmtX<TY>::bytes;
+    static constexpr bool has_min = false;
+    const uint8_t* b;
+    explicit IqDec(const uint8_t* blk) : b(blk) {}
+    __m256 half_d() const { return strata::kernels::cpu::half_d<TY>(b); }
+    /// Gets chunk j's weight magnitudes, the mask of its negative weights and the scales of the lanes.
+    void decode(int j, __m512i& g, __mmask64& m, __m512i& sc) const { FmtX<TY>::decode(b, j, g, m, sc); }
+};
+/// A K-quant group as q8f_rows reads a group (unsigned codes: m is left unset and unused).
+template <int TY> struct KqDec : KqGroup<TY> {
+    using KqGroup<TY>::KqGroup;
+    __m256 half_d() const { return _mm256_set1_ps(this->d); }
+    void decode(int j, __m512i& g, __mmask64& m, __m512i& sc) const {
+        const __m512i q = _mm512_inserti64x4(_mm512_castsi256_si512(this->codes(2 * j)), this->codes(2 * j + 1), 1);
+        if constexpr (KqGroup<TY>::has_min) {
+            g = q;
+        } else {
+            g = _mm512_abs_epi8(q);
+            m = _mm512_movepi8_mask(q);
+        }
+        sc = scales4(this->s[4 * j], this->s[4 * j + 1], this->s[4 * j + 2], this->s[4 * j + 3]);
+    }
+};
 template <int TY, int NT>
 void q8f_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* act, float* const* out, int r0, int r1) {
+    using G = std::conditional_t<is_kq(TY), KqDec<TY>, IqDec<TY>>;
     const float* ad[NT];
     const int8_t* aq[NT];
+    const int16_t* sums[NT] = {};
     for (int t = 0; t < NT; ++t) {
         ad[t] = (const float*) act[t];
         aq[t] = (const int8_t*) act[t] + n / 8;
     }
+    if constexpr (G::has_min)
+        kq_sums16<NT>(act, n, sums);
     const __m512i zero = _mm512_setzero_si512();
     __m512i pick[4];   // chunk j: the scales of halves 2j and 2j + 1
     for (int j = 0; j < 4; ++j)
@@ -702,32 +735,42 @@ void q8f_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* act,
     for (int r = r0; r < r1; ++r) {
         const uint8_t* row = w + (size_t) r * row_bytes;
         __m512 acc[NT];
-        for (int t = 0; t < NT; ++t)
+        __m256 accm[NT];
+        for (int t = 0; t < NT; ++t) {
             acc[t] = _mm512_setzero_ps();
+            accm[t] = _mm256_setzero_ps();
+        }
         for (int i = 0; i < n / 256; ++i) {
-            const uint8_t* blk = row + (size_t) i * FmtX<TY>::bytes;
+            const uint8_t* blk = row + (size_t) i * G::bytes;
             if (prefetch_ahead > 0) {
                 _mm_prefetch((const char*) blk + prefetch_ahead, _MM_HINT_T0);
                 _mm_prefetch((const char*) blk + prefetch_ahead + 64, _MM_HINT_T0);
             }
-            const __m256 dv = half_d<TY>(blk);
+            const G grp(blk);
+            const __m256 dv = grp.half_d();
             __m512 s[NT];
             for (int t = 0; t < NT; ++t)
                 s[t] = _mm512_castps256_ps512(_mm256_mul_ps(dv, _mm256_loadu_ps(ad[t] + 8 * i)));
+            if constexpr (G::has_min)
+                for (int t = 0; t < NT; ++t)
+                    accm[t] = kq_min_term(grp, ad[t], sums[t], i, accm[t]);
             for (int j = 0; j < 4; ++j) {
                 __m512i g, sc;
                 __mmask64 m;
-                FmtX<TY>::decode(blk, j, g, m, sc);
+                grp.decode(j, g, m, sc);
                 for (int t = 0; t < NT; ++t) {
-                    const __m512i yv = _mm512_loadu_si512((const void*) (aq[t] + 256 * i + 64 * j));
-                    const __m512i ys = _mm512_mask_sub_epi8(yv, m, zero, yv);
-                    const __m512i lanes = _mm512_madd_epi16(_mm512_maddubs_epi16(g, ys), sc);
+                    __m512i y = _mm512_loadu_si512((const void*) (aq[t] + 256 * i + 64 * j));
+                    if constexpr (!G::has_min)
+                        y = _mm512_mask_sub_epi8(y, m, zero, y);
+                    const __m512i lanes = _mm512_madd_epi16(_mm512_maddubs_epi16(g, y), sc);
                     acc[t] = _mm512_fmadd_ps(_mm512_permutexvar_ps(pick[j], s[t]), _mm512_cvtepi32_ps(lanes), acc[t]);
                 }
             }
         }
-        for (int t = 0; t < NT; ++t)
-            out[t][r] = hsum8_ggml(_mm256_add_ps(_mm512_castps512_ps256(acc[t]), _mm512_extractf32x8_ps(acc[t], 1)));
+        for (int t = 0; t < NT; ++t) {
+            const __m256 sum = _mm256_add_ps(_mm512_castps512_ps256(acc[t]), _mm512_extractf32x8_ps(acc[t], 1));
+            out[t][r] = hsum8_ggml(G::has_min ? _mm256_sub_ps(sum, accm[t]) : sum);
+        }
     }
 }
 template <int TY>
@@ -807,6 +850,11 @@ void iq512_q8f_rows(int type, const uint8_t* w, size_t row_bytes, int n, const v
                     float* const* out, int r0, int r1) {
     void (*rows)(int, const uint8_t*, size_t, int, const void* const*, float* const*, int, int) = nullptr;
     switch (type) {
+        case 10: rows = q8f_rows_nt<10>; break;
+        case 11: rows = q8f_rows_nt<11>; break;
+        case 12: rows = q8f_rows_nt<12>; break;
+        case 13: rows = q8f_rows_nt<13>; break;
+        case 14: rows = q8f_rows_nt<14>; break;
         case 16: rows = q8f_rows_nt<16>; break;
         case 17: rows = q8f_rows_nt<17>; break;
         case 18: rows = q8f_rows_nt<18>; break;

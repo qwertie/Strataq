@@ -4,7 +4,7 @@
 #include "ds4_gguf_cpu.hpp"
 
 #include "strata/base/settings.hpp"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
 
 #include <algorithm>

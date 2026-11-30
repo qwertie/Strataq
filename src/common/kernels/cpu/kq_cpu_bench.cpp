@@ -5,7 +5,7 @@
 // fresh read from DRAM.  Prints the weight bytes per second against the --ram-gbs given (a separate read test).
 //
 //     kq_cpu_bench [--pairs q4_K/q5_1,q5_K/q8_0,q6_K/q8_0,q8_0/q8_0,iq3_s/iq4_nl] [--threads 1,8,16,32] [--nt 1,2,4]
-//                  [--mb 4096] [--reps 3] [--ram-gbs N] [--part both|gu|down] [--hot K]
+//                  [--mb 4096] [--reps 3] [--ram-gbs N] [--part both|gu|down] [--hot K] [--embd 2560] [--ff 640]
 //
 // --part times only the gate/up rows (gu) or only the down rows (down); --hot K walks only K distinct expert blobs over and
 // over (K=1: one expert, cache-resident: the arithmetic and instruction throughput; the default walks --mb of blobs: DRAM).
@@ -32,7 +32,7 @@ namespace cpu = strata::kernels::cpu;
 
 namespace {
 
-constexpr int64_t kH = 2560, kFF = 640;
+int64_t kH = 2560, kFF = 640;   // the experts' geometry: n_embd, expert width (--embd, --ff)
 constexpr int kMaxT = 8;
 
 int type_of(const std::string& s) {
@@ -97,10 +97,16 @@ int main(int argc, char** argv) {
         else if (a == "--ram-gbs" && more) ram = std::atof(argv[++i]);
         else if (a == "--part" && more) part = argv[++i];
         else if (a == "--hot" && more) hot = std::max(0, std::atoi(argv[++i]));
+        else if (a == "--embd" && more) kH = std::atoll(argv[++i]);
+        else if (a == "--ff" && more) kFF = std::atoll(argv[++i]);
         else {
             std::fprintf(stderr, "usage: kq_cpu_bench [--pairs a/b,...] [--threads 1,8] [--nt 1,2,4] [--mb 4096] [--reps 3] [--ram-gbs N]\n");
             return 2;
         }
+    }
+    if (kH <= 0 || kFF <= 0) {
+        std::fprintf(stderr, "kq_cpu_bench: --embd and --ff take positive numbers\n");
+        return 2;
     }
     const bool do_gu = part != "down", do_down = part != "gu";
     ggml_cpu_init();

@@ -8,7 +8,8 @@
 //         also the same at every width, #152); the scalar rows against ggml-cpu's vec_dot (Q2_0: a double
 //         reference), rel <= 1e-5; and where the engine's dispatch (native_gu_rows) takes the multi-token kernel from
 //         one token on (native_gu_mt_min), each token's rows the same alone and in a group.
-//         The Q8F rows (iq_q8f.hpp) of every i-quant: every ISA and variant, 1..9 tokens, bit for bit the scalar rows.
+//         The Q8F rows (q8f.hpp) of every i-quant and K-quant: every ISA and variant, 1..9 tokens, bit for bit the
+//         scalar rows.
 //     iq_avx2_parity --bench [--cpu N] [--nt 1,2,3,4] [--mb 256] [--reps 5] [--pairs iq3_s/iq4_nl,...] [--dispatch]
 //         ms per expert on one thread: each variant, ggml-cpu's per-token dot, and the engine's dispatch
 //         (native_gu_rows, native_down_rows / q2_rows_any) over --mb MB of expert blobs - far more than an L3 holds, so
@@ -21,7 +22,7 @@
 #include "strata/common/kernels/cpu/expert.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "strata/common/kernels/cpu/native_expert.hpp"
 
 #include "ggml.h"
@@ -49,6 +50,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -522,7 +524,7 @@ int bench(const std::vector<std::string>& pairs, const std::vector<int>& nts, in
 }
 
 #if !defined(STRATA_IQ_PARITY_DISPATCH_ONLY)
-// The Q8F rows (iq_q8f.hpp) of one i-quant type: q8f_quant's bytes the scalar rounding's (q8f_round32); the dispatch,
+// The Q8F rows (q8f.hpp) of one type: q8f_quant's bytes the scalar rounding's (q8f_round32); the dispatch,
 // each ISA and AVX2 variant at 1..9 tokens, each token's rows bit for bit the scalar rows for that token alone; the
 // scalar rows against a double reference (ggml's decode, the activation as Q8F holds it), rel <= 1e-5.
 int check_q8f(int type) {
@@ -541,34 +543,53 @@ int check_q8f(int type) {
             std::memcpy(&w[o + 48], sc, 8);
         }
     }
+    if (type >= 10 && type <= 14) {   // the K-quants keep their F16 d (and dmin) elsewhere
+        const size_t bs = ggml_type_size((ggml_type) type);
+        const int d_at = type == 10 ? 80 : type == 11 ? 108 : type == 14 ? 208 : 0;
+        const int dmin_at = type == 10 ? 82 : type == 12 || type == 13 ? 2 : -1;
+        for (size_t o = 0; o + bs <= w.size(); o += bs)
+            for (const int at : {d_at, dmin_at})
+                if (at >= 0) {
+                    const ggml_fp16_t h =
+                        ggml_fp32_to_fp16((0.5f + (float) (mix(seed) >> 40) * (1.f / 16777216.f)) * 1e-3f);
+                    std::memcpy(&w[o + (size_t) at], &h, 2);
+                }
+    }
     std::mt19937 rng(131u + (unsigned) type);
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<std::vector<uint8_t>> act(kT, std::vector<uint8_t>(cpu::q8f_bytes(n)));
     const void* ap[kT];
-    size_t quant_differ = 0;
+    size_t quant_differ = 0, q8_1_differ = 0;
+    std::vector<uint8_t> a8(cpu::q8f_bytes(n)), r8(a8.size());
     for (int t = 0; t < kT; ++t) {
         std::vector<float> x((size_t) n);
         for (auto& v : x)
             v = nd(rng) * (t == 1 ? 1e-3f : 1.f);
         std::fill_n(x.begin(), 32, 0.0f);                             // (an all-zero block)
-        x[32] = 127.0f, x[33] = 0.5f, x[34] = 1.5f, x[35] = -2.5f;   // (scale 1 and three ties: round half to even)
+        x[32] = 127.0f, x[33] = 0.5f, x[34] = 1.5f, x[35] = -2.5f;   // (scale 1 and three ties)
+        std::fill_n(x.begin() + 64, 32, 0.0f);                        // (a scale that underflows to 0)
+        x[64] = std::numeric_limits<float>::denorm_min();
         cpu::q8f_quant(x.data(), n, act[(size_t) t].data());
         std::vector<uint8_t> ref(act[(size_t) t].size());
         for (int b = 0; b < n / 32; ++b)
             ((float*) ref.data())[b] = cpu::q8f_round32(&x[(size_t) b * 32], (int8_t*) ref.data() + n / 8 + 32 * b);
         quant_differ += std::memcmp(ref.data(), act[(size_t) t].data(), ref.size()) != 0;
+        cpu::q8f_quant_q8_1(x.data(), n, a8.data());
+        for (int b = 0; b < n / 32; ++b)
+            ((float*) r8.data())[b] = cpu::q8f_round32_q8_1(&x[(size_t) b * 32], (int8_t*) r8.data() + n / 8 + 32 * b);
+        q8_1_differ += std::memcmp(a8.data(), r8.data(), a8.size()) != 0;
         ap[t] = act[(size_t) t].data();
     }
-    int failures = quant_differ != 0;
-    std::printf("  %-8s Q8F: q8f_quant vs q8f_round32: %zu of %d activations differ\n", type_name(type), quant_differ,
-                kT);
+    int failures = quant_differ != 0 || q8_1_differ != 0;
+    std::printf("  %-8s Q8F: q8f_quant vs q8f_round32: %zu of %d activations differ; q8f_quant_q8_1 vs "
+                "q8f_round32_q8_1: %zu\n", type_name(type), quant_differ, kT, q8_1_differ);
     // the scalar rows, a token alone, and the double reference
     std::vector<float> one((size_t) kT * R);
     double num = 0, den = 0;
     std::vector<float> wr((size_t) n);
     for (int t = 0; t < kT; ++t) {
         float* o = &one[(size_t) t * R];
-        cpu::iq_q8f_rows_isa(cpu::Q8fIsa::scalar, type, w.data(), rb, n, &ap[t], 1, &o, 0, R);
+        cpu::q8f_rows_isa(cpu::Q8fIsa::scalar, type, w.data(), rb, n, &ap[t], 1, &o, 0, R);
         const float* d = (const float*) ap[t];
         const int8_t* q = (const int8_t*) ap[t] + n / 8;
         for (int r = 0; r < R; ++r) {
@@ -586,7 +607,10 @@ int check_q8f(int type) {
         ++failures;
     struct Way { const char* name; std::function<void(int, float* const*)> run; };
     std::vector<Way> ways = {{"dispatch", [&](int nt, float* const* out) {
-                                  cpu::iq_q8f_rows(type, w.data(), rb, n, ap, nt, out, 0, R);
+                                  cpu::q8f_rows(type, w.data(), rb, n, ap, nt, out, 0, R);
+                              }},
+                              {"scalar", [&](int nt, float* const* out) {
+                                  cpu::q8f_rows_isa(cpu::Q8fIsa::scalar, type, w.data(), rb, n, ap, nt, out, 0, R);
                               }}};
     for (int v : {0, cpu::kIq256Gather})
         ways.push_back({v ? "AVX2 gather" : "AVX2", [&, v](int nt, float* const* out) {
@@ -594,7 +618,7 @@ int check_q8f(int type) {
                         }});
     if (cpu::q8f_isa_ok(cpu::Q8fIsa::avx512))
         ways.push_back({"AVX-512", [&](int nt, float* const* out) {
-                            cpu::iq_q8f_rows_isa(cpu::Q8fIsa::avx512, type, w.data(), rb, n, ap, nt, out, 0, R);
+                            cpu::q8f_rows_isa(cpu::Q8fIsa::avx512, type, w.data(), rb, n, ap, nt, out, 0, R);
                         }});
     for (const Way& way : ways) {
         size_t differ = 0;
@@ -669,7 +693,7 @@ int main(int argc, char** argv) {
     for (int type : {20, 42}) failures += check_down(type);
 #if !defined(STRATA_IQ_PARITY_DISPATCH_ONLY)
     for (int type : {16, 17, 22, 18, 21, 23}) failures += check_engine_width(type);
-    for (int type : {16, 17, 18, 19, 20, 21, 22, 23, 29}) failures += check_q8f(type);
+    for (int type : {10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29}) failures += check_q8f(type);
 #endif
     std::printf("iq_avx2_parity: %d failures\n", failures);
     return failures == 0 ? 0 : 1;

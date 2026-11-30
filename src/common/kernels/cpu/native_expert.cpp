@@ -7,7 +7,7 @@
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
 #include "strata/common/kernels/cpu/iq_avx1.hpp"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "strata/common/kernels/cpu/kq_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx512.hpp"
@@ -254,7 +254,7 @@ bool iq256_supported(int type) noexcept {
     return type == 16 || type == 17 || type == 18 || type == 21 || type == 22 || type == 23;
 }
 
-bool kq256_supported(int type) noexcept { return type == 12 || type == 7 || type == 8; }
+bool kq256_supported(int type) noexcept { return type == 7 || type == 8; }
 
 namespace {
 /// Selects Q8F for native projections that have vector rows; older CPUs keep ggml's dot kernels.
@@ -577,16 +577,6 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
     }
     const int mt_min = native_gu_mt_min(f.gu_type);   // #152
     const bool singleton_iq = Arithmetic == NativeArithmetic::WindowInvariant && mt_min > 1;
-    // Unsloth UD-Q4_K_XL's Q4_K gate/up: the multi-token kernel is bit-exact against ggml's per-token dot (any group
-    // size, no #152 rule).  Opt-in, STRATA_KQ256=1: measured no faster in the engine (a window's expert groups hold
-    // ~1.4 tokens and the weights stay in L1 across ggml's per-token calls; 1.01-1.13x in native_expert_parity).
-    static const bool kq = cpu_avx2_ok() && strata::settings().is_on("kq256", false);
-    // KQ matches the ggml AVX2/FMA dot; other builds keep their own singleton arithmetic.
-    if (kq && f.gu_type == 12 && nt >= 2 &&
-        (Arithmetic == NativeArithmetic::Default || (ggml_cpu_has_avx2() && ggml_cpu_has_fma()))) {   // one token: ggml's own dot below (the same bits, less overhead)
-        kq256_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
-        return;
-    }
     // The trellis types (TQ2_T / TQK6 / TQK7): Strata's own kernels (tq_cpu.hpp), for every group size - they decode
     // a block once for all the tokens and give each token the same bits whatever the group (no #152 rule needed).
     if (tq_rows_own(f.gu_type)) {
@@ -665,7 +655,7 @@ template <NativeArithmetic Arithmetic>
 void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,
                       int r0, int r1) {
     if (f.d_act == kQ8fAct) {
-        iq_q8f_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        q8f_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
     }
     // IQ4_NL down rows: the AVX-2 multi-token kernel decodes the nibbles and absolutises the weights once per
@@ -759,7 +749,7 @@ void native_down_rows_invariant(const NativeFmt& f, const uint8_t* blob, const v
 
 namespace {
 int get_act_type(int type, int64_t n, ggml_type vec_dot_type) {
-    return iq_q8f_supported(type) && n % 256 == 0 && cpu_avx2_ok() ? kQ8fAct : (int) vec_dot_type;
+    return q8f_supported(type) && n % 256 == 0 && cpu_avx2_ok() ? kQ8fAct : (int) vec_dot_type;
 }
 
 size_t get_act_size(int act, int64_t n) {
@@ -774,8 +764,8 @@ void q8f_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act
     uo.resize((size_t) nt);
     for (int t = 0; t < nt; ++t)
         uo[(size_t) t] = up.data() + (size_t) t * (size_t) r1;
-    iq_q8f_rows(f.gu_type, blob, f.gu_row, (int) f.n_embd, act, nt, ff, r0, r1);
-    iq_q8f_rows(f.gu_type, blob + f.up_off, f.gu_row, (int) f.n_embd, act, nt, uo.data(), r0, r1);
+    q8f_rows(f.gu_type, blob, f.gu_row, (int) f.n_embd, act, nt, ff, r0, r1);
+    q8f_rows(f.gu_type, blob + f.up_off, f.gu_row, (int) f.n_embd, act, nt, uo.data(), r0, r1);
     for (int t = 0; t < nt; ++t)
         for (int r = r0; r < r1; ++r) {
             const float g = ff[t][r];

@@ -1,7 +1,7 @@
-// Strata. The DeepSeek-V4.1 CPU lane's i-quant rows (src/models/deepseekv41/ds4_gg_cpu.cpp): ggml-cpu's row dot (Q8_K
-// activations, one scale per 256 values) against Strata's Q8F rows (iq_q8f.hpp: a scale per 32 values) on each ISA this
-// CPU runs, on random blocks.
-//   ds4_gg_bench [--type 16..23|29] [--threads N] [--mb M] [--nt 1..8] [--reps R]
+// Strata. The DeepSeek-V4.1 CPU lane's i-quant and K-quant rows (src/models/deepseekv41/ds4_gg_cpu.cpp): ggml-cpu's
+// row dot (Q8_K activations, one scale per 256 values) against Strata's Q8F rows (q8f.hpp: a scale per 32 values) on
+// each ISA this CPU runs, on random blocks.
+//   ds4_gg_bench [--type 10..14|16..23|29] [--threads N] [--mb M] [--nt 1..8] [--reps R]
 //   ds4_gg_bench --expert [--type T] [--dtype T] ...   the lane's expert pipeline (gate+up+SwiGLU, quantize h, down)
 // Checks first (every row, every token): the Q8F rows give the same bits on every ISA, and agree with a double
 // reference to 1e-5 of the products' L1 norm.  Then the time of a pass over M MB of weights (default 3072, far past L3)
@@ -10,7 +10,7 @@
 #include "ds4_gguf_cpu.hpp"
 
 #include "ggml-cpu.h"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "ggml.h"
 
 #include <algorithm>
@@ -40,7 +40,12 @@ static void fill_blocks(uint8_t* w, size_t bytes, int type, uint64_t seed) {
     const size_t bb = ggml_type_size((ggml_type) type);
     for (size_t o = 0; o + bb <= bytes; o += bb) {
         const ggml_fp16_t d = ggml_fp32_to_fp16(0.002f + 0.001f * (float) (next() % 16));
-        if (type == 29) {
+        if (type >= 10 && type <= 14) {   // the K-quants: d (and dmin) further in
+            const int d_at = type == 10 ? 80 : type == 11 ? 108 : type == 14 ? 208 : 0;
+            std::memcpy(w + o + d_at, &d, sizeof d);
+            if (type == 10 || type == 12 || type == 13)
+                std::memcpy(w + o + d_at + 2, &d, sizeof d);
+        } else if (type == 29) {
             uint16_t sc[4];
             std::memcpy(sc, w + o + 48, 8);
             for (int k = 0; k < 4; ++k) sc[k] = (uint16_t) ((sc[k] & 0x0fff) | ((d >> (4 * k)) & 0xf) << 12);
@@ -133,8 +138,8 @@ int main(int argc, char** argv) {
     ggml_cpu_init();
     const int n = 5120;   // a gate / up row
     const ggml_type_traits_cpu* tc = ggml_get_type_traits_cpu((ggml_type) type);
-    if (!kc::iq_q8f_supported(type) || tc == nullptr || tc->vec_dot == nullptr) {
-        std::fprintf(stderr, "type %d: not an i-quant both ggml-cpu and the Q8F rows take\n", type);
+    if (!kc::q8f_supported(type) || tc == nullptr || tc->vec_dot == nullptr) {
+        std::fprintf(stderr, "type %d: not a type both ggml-cpu and the Q8F rows take\n", type);
         return 2;
     }
     const size_t rb = ggml_row_size((ggml_type) type, n);
@@ -201,7 +206,7 @@ int main(int argc, char** argv) {
         Out o((size_t) nt, std::vector<float>((size_t) rows));
         std::vector<float*> po = ptrs(o);
         const auto job = [&](long r0, long r1) {
-            kc::iq_q8f_rows_isa(isa, type, w.data(), rb, n, afp.data(), nt, po.data(), (int) r0, (int) r1);
+            kc::q8f_rows_isa(isa, type, w.data(), rb, n, afp.data(), nt, po.data(), (int) r0, (int) r1);
         };
         if (isa == kc::Q8fIsa::scalar) {   // (the reference: run once, not timed)
             job(0, rows);
