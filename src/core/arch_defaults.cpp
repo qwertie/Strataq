@@ -100,9 +100,6 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         // every pair), alone +0.2% / +0.3%.  Small but consistent; Linux gfx1151 is unmeasured and keeps its table.
         t.push_back({"small-unr", "3"});
         t.push_back({"gr-q8-pfs", "1"});
-        // Early launch (docs/MEMORY_MANAGER_PLAN.md): Qwen3.8 IQ3_S, --gpu-mib 55800, 3 rounds of paired starts: one
-        // conversation 32.6 -> 33.6 tok/s, two 50.7 -> 52.8; never slower, answers bitwise identical.  CUDA unmeasured.
-        t.push_back({"early-launch", "1"});
     }
     return t;
 }

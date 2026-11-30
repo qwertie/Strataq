@@ -733,8 +733,8 @@ constexpr SettingInfo kSettings[] = {
      "Writes the first chunk's MoE input of one layer to this file, for testing products on real rows."},
     {"dump-moe-layer", Int, Qwen38, Debug, "Picks the layer whose MoE input dump-moe-input writes. Default 0."},
     {"early-launch", Switch, Qwen38, Default,
-     "Queues each decode step on the GPU while the step before it runs (one GPU, all experts on it). On by default "
-     "on Windows gfx1151 (Strix Halo), where it was measured; off elsewhere."},
+     "Queues each decode step on the GPU while the step before it runs (one GPU, all experts on it). On by default; "
+     "0 turns it off."},
     {"early-remote-contexts", Switch, Qwen38, Experimental,
      "Creates every extra GPU context up front, for WSL2 where later ones can run out of pinned memory."},
     {"emb-reuse-account", Switch, Qwen38, Experimental,

@@ -3901,7 +3901,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     batch_image_table_ = (int32_t*) ((uint8_t*) d + coordinates);
     commitb_ = (int32_t*) d;
     tail_snap_b_ = (float*) ((uint8_t*) d + a);
-    if (strata::settings().is_on("early-launch", false) && lb_ == 0 && next_ == nullptr && gate_turns_ == nullptr) {
+    if (strata::settings().is_on("early-launch", true) && lb_ == 0 && next_ == nullptr && gate_turns_ == nullptr) {
         if (strata::core::allocate_device((void**) &gate_turns_, 64, {"other", "Device allocations", "Verifier"}) !=
                 cudaSuccess || !mapped(64, (void**) &h_gate_, (void**) &m_gate_) ||
             !mapped(64, (void**) &h_gate_err_, (void**) &m_gate_err_) ||

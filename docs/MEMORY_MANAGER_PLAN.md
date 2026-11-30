@@ -210,7 +210,7 @@ Measured on the Strix Halo (Qwen3.8 IQ3_S, `--gpu-mib 55800`, every expert on th
 paired starts against the build before it: one conversation 32.6 → 33.6 tokens/s (+3%), two at once 50.7 → 52.8
 (+4%). The GPU's idle time between windows fell from 2.6–3.5 ms to 1.6–1.8 ms. It does not engage with the drafter
 (4 rows), with `--gpu-mib 30000` (experts on the CPU) or on prompts, and there the speed is unchanged. The setting
-is on by default on Windows gfx1151 (`arch_defaults.cpp`), the only card it was measured on. It does not work with the stage profiler (`STRATA_VERIFY_PROFILE`); the verify trace
+is on by default on every card, although only the Strix Halo has measured it (`STRATA_EARLY_LAUNCH=0` turns it off). It does not work with the stage profiler (`STRATA_VERIFY_PROFILE`); the verify trace
 was not tested with it.
 
 ### Experts leaving a memory
