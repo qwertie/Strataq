@@ -213,6 +213,16 @@ paired starts against the build before it: one conversation 32.6 → 33.6 tokens
 is on by default on every card, although only the Strix Halo has measured it (`STRATA_EARLY_LAUNCH=0` turns it off). It does not work with the stage profiler (`STRATA_VERIFY_PROFILE`); the verify trace
 was not tested with it.
 
+Why it stays off with the drafter: the drafter decides how many rows the next step needs only after the window before
+it ends, so a window launched early would have to hold the most rows each conversation can get and leave some unused.
+That was built and tested (branch `speed-early-launch-draft-padded`: unused rows compute no experts and are never
+kept; answers stayed bitwise the same) and it was slower. Measured on the Strix Halo (same model and settings, greedy,
+two rounds of each rule): an unused row still costs 1.7 to 2.9 ms of GPU time, half to two thirds of a used row, while
+the GPU's time between drafted windows fell only from 10.7–11.3 ms to 10.1–10.6 ms, because most of that time is the
+drafter's own work, not the launch. A step left about one row of four unused, so one chat with 4 rows went from 44.5
+to 43.6 tokens/s, two chats with 8 rows from 60.6 to 57.0 and one chat with 6 rows from 38.9 to 35.7 (story prompt).
+Even rows that cost nothing would gain at most about 1 ms a step (2%).
+
 ### Experts leaving a memory
 
 RAM normally holds the experts the GPUs do not (the complement), so together they hold more different experts. An
