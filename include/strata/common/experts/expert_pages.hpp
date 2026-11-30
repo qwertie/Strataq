@@ -60,6 +60,11 @@ public:
         std::function<void(ExpertKey key, int32_t first)> moved;
         /// Called with an expert's bytes (in the pool's memory) before its pages go to another use; may be empty.
         std::function<void(ExpertKey key, const uint8_t* bytes)> leaving;
+        /// Starts the copies `load` makes without waiting for them, for `land`'s queued batches; may be empty.
+        std::function<bool(const ExpertKey* keys, const int32_t* firsts, size_t n, std::string& err)> queue;
+        /// Called before an expert's pages go to another use or move (an eviction, a move for a lend or a shrink, a
+        /// replacement), so that the engine can first end the queued copies that read or write pages; may be empty.
+        std::function<void()> before_reuse;
     };
 
     /// Makes the pool over `cache`'s arena (open, with uniform slots of the page size and no expert yet), which is
@@ -137,6 +142,24 @@ public:
     /// has no free pages for it and does not hold `gone`; -1 (and `err`) when the copy failed: then `key` is not in
     /// the pool (nor `gone`, when it gave way).
     int replace(ExpertKey gone, ExpertKey key, std::string& err);
+    /// An expert that `claim` gave pages: `key`, in the pages at `slot` that expert `gone` gave up (free pages when
+    /// its layer is negative).
+    struct Claim {
+        ExpertKey gone, key;
+        int32_t slot;
+    };
+    /// Does `replace`'s work but for the copy: `key` gets pages (and `gone` leaves) and is added to `claims`, its bytes
+    /// not yet in, nor the engine told where it is; `land` does both for a batch.  Gets false when nothing changed.
+    bool claim(ExpertKey gone, ExpertKey key, std::vector<Claim>& claims);
+    /// Copies the `claims` experts' bytes in with one call of the `load` hook, so that their reads and copies run
+    /// together, and tells the engine where they are.  With `queued`, the `queue` hook only starts the copies, and
+    /// the engine hears of the experts at finish_landing.  Gets how many came in; -1 (and `err`) when the copy
+    /// failed: then none of them is in the pool, nor the experts they replaced.
+    int land(const std::vector<Claim>& claims, std::string& err, bool queued = false);
+    /// Tells whether `land` queued copies of experts the engine has not heard of yet (finish_landing).
+    bool is_landing() const { return !landing_.empty(); }
+    /// Tells the engine where the experts of the queued copies are, once it knows that the copies ended.
+    void finish_landing();
     /// Counts a use of an expert the pool holds, so that a conversation evicts it after the experts used less
     /// recently (nothing when the pool does not hold it).
     void note_use(ExpertKey key) { (void) pool_->use_expert(key); }
@@ -171,6 +194,15 @@ private:
     void want_missing();
     bool load(const ExpertKey* keys, const int32_t* firsts, size_t n, std::string& err);
     int32_t admit_free(ExpertKey key);
+    /// Gives `key` the pages of `gone` in the pool's books (the `leaving` hook first) and tells the engine `gone`
+    /// left; gets the slot of the pages, or kNotResident when the pool does not hold `gone`.
+    int32_t take_pages(ExpertKey gone, ExpertKey key);
+    /// Tells the engine where the claimed expert is, its bytes in place.
+    void announce(const Claim& claim);
+    void before_reuse() const {
+        if (hooks_.before_reuse)
+            hooks_.before_reuse();
+    }
     size_t index_of(ExpertKey key) const { return (size_t) key.layer * (size_t) n_expert_ + (size_t) key.expert; }
     /// Gets the clock time that stands for the last use of the expert of rank `rank`.
     uint64_t get_used_at(int32_t rank) const { return t0_ - (uint64_t) rank; }
@@ -189,6 +221,7 @@ private:
     std::vector<int32_t> rank_;          ///< per expert, its rank; -1 while it has none
     std::vector<ExpertKey> ranked_;      ///< the experts in rank order
     std::set<int32_t> evicted_;          ///< the ranks of the experts `refill` brings in: evicted, or not yet in
+    std::vector<Claim> landing_;         ///< the claims whose copies `land` queued (is_landing)
     /// The pool's free pages when `refill` last found no room and no page about to open; refills wait until that
     /// changes.  UINT64_MAX: not waiting.
     uint64_t blocked_at_free_ = UINT64_MAX;

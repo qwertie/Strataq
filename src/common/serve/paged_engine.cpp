@@ -464,6 +464,23 @@ private:
     /// layer when they beat it by --adapt-min-gain routings.  The routing counts then decay by
     /// settings_.popularity_decay per step.  False (ERR printed) when a copy failed.
     bool adapt_experts();
+    /// Moves experts into the GPUs' pools as `swaps` say (in order, at most `most` of them; ExpertSwap::out -1: into
+    /// free pages only).  With adapt-overlap each card's come in one batch: the experts they replace leave the
+    /// residency tables at once and are copied back to RAM together, and the new ones are copied in on the card's
+    /// own stream while the next steps run, entering the tables at land_moves.  Gets how many came in or were
+    /// queued, or -1 (ERR printed, after `what`) when a copy failed.
+    int move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what);
+    /// Puts the experts whose queued copies (move_experts) have ended into `card`'s residency table: those of every
+    /// copy queued so far, waiting for them when `wait`.  False (ERR printed) when the copies failed.
+    bool land_moves(PagedCard& card, bool wait);
+    /// Copies `n` experts into `card`'s pages (keys[i] to slot slots[i]) from the RAM's pool, or from the SSD through
+    /// staging, on `stream`: waits for them unless `stream` is a card's move stream and all of them came from the
+    /// RAM's pool, whose pages then wait for the copies before another use (wait_ram_readers).
+    bool copy_experts(const PagedCard& card, const strata::core::ExpertKey* keys, const int32_t* slots, size_t n,
+                      void* stream, std::string& err);
+    /// Waits for the move streams' copies while any may read the RAM's pool (RamExperts::set_before_reuse); called
+    /// from any thread that changes the RAM's pool.
+    void wait_ram_readers();
     /// Loads a batch of the start-up fill (fill_round), or waits until pages open to its experts.  The serve loop runs
     /// it between requests, and decode_step after each step, while the fill runs.  False on a load or residency
     /// upload failure (reported on stderr).
@@ -485,10 +502,6 @@ private:
     /// evicting, at most a refill's batch (PagedCard::refill_batch), so that admit_claims takes about a refill's time;
     /// none while EXPERT_PLACE pins the pools (pinned_).
     void update_room();
-    /// Copies `n` experts into `card`'s pool (its ExpertPages' `load` hook): keys[i] to slot slots[i], from the RAM's
-    /// pool or from one batch of SSD reads (RamExperts::use_blobs).  False (and `err`) when a read or a copy failed.
-    bool load_experts(const PagedCard& card, const strata::core::ExpertKey* keys, const int32_t* slots, size_t n,
-                      std::string& err);
     /// Tells whether a pool can take more of the start-up fill's experts now (ExpertPages::is_refill_wanted).
     bool is_fill_wanted() const;
     /// Uploads the cards' residency tables when experts came or left since the last upload, in gpu-experts-only mode
@@ -613,6 +626,13 @@ private:
     double adapt_ms_ = 0;              ///< the time those took, with update_room's
     int64_t copied_back_ = 0;          ///< the experts the GPU's pool evicted that were copied to RAM, since then
     double copy_back_ms_ = 0;          ///< the time the copies back took (all evictions', failed copies too)
+    /// Per card, the stream its moves' copies run on with adapt-overlap (move_experts; null until the first)
+    std::vector<void*> move_streams_;
+    /// A move stream's queued copies may read the RAM's pool (copy_experts)
+    std::atomic<bool> moves_read_ram_{false};
+    /// While move_experts claims pages with adapt-overlap: the experts leaving the pools then, whose copy back to RAM
+    /// it makes as one batch (its card's index with each)
+    std::optional<std::vector<std::pair<strata::core::RamExperts::Leaving, size_t>>> leaving_;
     double copy_back_gain_;            ///< see serve_paged_model; the one --copy-back auto uses
     /// Per card: its pool's last growth stopped where the GPU's dedicated memory ended (resize_gpu), for the Memory
     /// panel to offer shared memory.
@@ -750,7 +770,12 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
     for (PagedCard& card : cards_) {
         strata::core::ExpertPages::Hooks hooks;
         hooks.load = [this, &c = card](const strata::core::ExpertKey* keys, const int32_t* slots, size_t n,
-                                       std::string& err) { return load_experts(c, keys, slots, n, err); };
+                                       std::string& err) { return copy_experts(c, keys, slots, n, nullptr, err); };
+        hooks.queue = [this, &c = card](const strata::core::ExpertKey* keys, const int32_t* slots, size_t n,
+                                        std::string& err) {
+            return copy_experts(c, keys, slots, n, move_streams_[c.index], err);
+        };
+        hooks.before_reuse = [this, &c = card] { (void) land_moves(c, true); };
         // an expert of another card's layers goes to the card's `lent`, not to the residency table its layer's card
         // reads; an evicted one leaves whichever holds it.  A drafter's expert (a layer from n_layers on) is its card's.
         hooks.moved = [this, &c = card](strata::core::ExpertKey key, int32_t slot) {
@@ -765,6 +790,10 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
                 !strata::core::is_copy_back_worth(get_copy_back_gain_for(settings_.copy_back, copy_back_gain_),
                                                   lending_))
                 return;
+            if (leaving_) {
+                leaving_->push_back({{key, bytes}, c.index});
+                return;
+            }
             const Clock::time_point t0 = Clock::now();
             if (ram_.keep_copy(key, bytes, model_.get_usage())) {   // (keep_copy copies no drafter layer's expert)
                 ++copied_back_;
@@ -774,10 +803,19 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
         };
         card.experts.set_hooks(std::move(hooks));
     }
+    move_streams_.assign(cards_.size(), nullptr);
+    ram_.set_before_reuse([this] { wait_ram_readers(); });
 }
 
 PagedEngine::~PagedEngine() {
     (void) wait_model_state();
+    for (const PagedCard& card : cards_)
+        if (void* const stream = move_streams_[card.index]) {
+            const strata::core::OnDevice on(card.dev);
+            (void) strata::core::gpu_stream_synchronize(stream);
+            strata::core::gpu_stream_destroy(stream);
+        }
+    ram_.set_before_reuse(nullptr);
     model_.set_expert_room(nullptr);
     for (const Paused& p : paused_)
         drop_pages(p);
@@ -2363,6 +2401,16 @@ std::vector<Paused>::iterator PagedEngine::find_lowest(bool in_ram) {
 }
 
 bool PagedEngine::adapt_experts() {
+    bool landed = false;
+    for (PagedCard& card : cards_) {
+        landed = landed || card.experts.is_landing();
+        if (!land_moves(card, false))
+            return false;
+    }
+    if (std::string err; landed && !publish_residency(err)) {
+        print_error_or_exit(err);
+        return false;
+    }
     std::vector<float>& usage = model_.get_usage();
     if (usage.empty() || pinned_)
         return true;
@@ -2391,20 +2439,10 @@ bool PagedEngine::adapt_experts() {
     const std::vector<strata::core::ExpertSwap> swaps = strata::core::choose_expert_swaps(
         usage, residency, (int64_t) (usage.size() / (size_t) n_expert), n_expert, facts_.adapt_min_gain,
         [this](int64_t l, int32_t e) { return is_lent(l, e); }, true);
+    const int moved = move_experts(swaps, facts_.adapt_swaps, "moving an expert into the GPU's pool: ");
+    if (moved < 0)
+        return false;
     std::string err;
-    int moved = 0;
-    for (size_t i = 0; i < swaps.size() && moved < facts_.adapt_swaps; ++i) {
-        const strata::core::ExpertSwap& s = swaps[i];
-        PagedCard& card = get_card_of(s.layer);
-        // the holding card's device current: the eviction's copy-back (hooks_.leaving) reads its pages
-        const strata::core::OnDevice on(card.dev);
-        const int got = card.experts.replace({s.layer, s.out}, {s.layer, s.in}, err);
-        if (got < 0) {
-            print_error_or_exit("moving an expert into the GPU's pool: " + err);
-            return false;
-        }
-        moved += got;
-    }
     const float decay = (float) std::pow(settings_.popularity_decay, (double) (steps_ - adapted_at_));
     adapted_at_ = steps_;
     for (float& u : usage)
@@ -2417,6 +2455,108 @@ bool PagedEngine::adapt_experts() {
     swapped_ += moved;
     adapt_ms_ += get_ms_since(t0);
     return true;
+}
+
+int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what) {
+    if (swaps.empty() || most <= 0)
+        return 0;
+    std::string err;
+    int moved = 0;
+    if (!settings_.adapt_overlap) {
+        for (size_t i = 0; i < swaps.size() && moved < most; ++i) {
+            const strata::core::ExpertSwap& s = swaps[i];
+            PagedCard& card = get_card_of(s.layer);
+            // the holding card's device current: the eviction's copy-back (hooks_.leaving) reads its pages
+            const strata::core::OnDevice on(card.dev);
+            const int got = card.experts.replace({s.layer, s.out}, {s.layer, s.in}, err);
+            if (got < 0) {
+                print_error_or_exit(what + err);
+                return -1;
+            }
+            moved += got;
+        }
+        return moved;
+    }
+    // RAM reuse can inspect every stream from a worker thread once the first copy has been queued.
+    for (const PagedCard& card : cards_) {
+        const strata::core::OnDevice on(card.dev);
+        void*& stream = move_streams_[card.index];
+        if (stream == nullptr && (stream = strata::core::gpu_stream_create()) == nullptr) {
+            print_error_or_exit(std::string(what) + "no stream for " + card.id + "'s moves");
+            return -1;
+        }
+    }
+    std::vector<std::vector<strata::core::ExpertPages::Claim>> claims(cards_.size());
+    leaving_.emplace();
+    for (size_t i = 0; i < swaps.size() && moved < most; ++i) {
+        const strata::core::ExpertSwap& s = swaps[i];
+        PagedCard& card = get_card_of(s.layer);
+        moved += card.experts.claim({s.layer, s.out}, {s.layer, s.in}, claims[card.index]) ? 1 : 0;
+    }
+    const Clock::time_point t0 = Clock::now();
+    for (const PagedCard& card : cards_) {   // the copies back read the pages the new experts' copies overwrite
+        std::vector<strata::core::RamExperts::Leaving> leaving;
+        for (const auto& [l, at] : *leaving_)
+            if (at == card.index)
+                leaving.push_back(l);
+        if (leaving.empty())
+            continue;
+        const strata::core::OnDevice on(card.dev);
+        std::vector<bool> copied;
+        copied_back_ += ram_.keep_copies(leaving, model_.get_usage(), &copied);
+        for (size_t i = 0; i < leaving.size(); ++i)
+            if (copied[i])
+                strata::core::count_gpu_traffic(card.dev, 0, facts_.expert_bytes[(size_t) leaving[i].key.layer]);
+    }
+    leaving_.reset();
+    copy_back_ms_ += get_ms_since(t0);
+    if (!publish_residency(err)) {   // (the experts that left, before anything overwrites them)
+        print_error_or_exit(err);
+        return -1;
+    }
+    for (PagedCard& card : cards_) {
+        if (claims[card.index].empty())
+            continue;
+        const strata::core::OnDevice on(card.dev);
+        if (card.experts.land(claims[card.index], err, true) < 0) {
+            print_error_or_exit(what + err);
+            return -1;
+        }
+        // Lands the copies that ended already (those copy_experts waited for).  Under WDDM, its stream query also
+        // submits the copies, which otherwise wait in the driver's buffer until a driver call.
+        if (!land_moves(card, false))
+            return -1;
+    }
+    return moved;
+}
+
+bool PagedEngine::land_moves(PagedCard& card, bool wait) {
+    if (!card.experts.is_landing())
+        return true;
+    const strata::core::OnDevice on(card.dev);
+    void* const stream = move_streams_[card.index];
+    const int done = wait ? (strata::core::gpu_stream_synchronize(stream) ? 1 : -1)
+                          : strata::core::gpu_stream_query(stream);
+    if (done < 0) {
+        print_error_or_exit("copying experts into " + card.id + "'s pool failed");
+        return false;
+    }
+    if (done == 0)
+        return true;
+    card.experts.finish_landing();
+    if (std::none_of(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.experts.is_landing(); }))
+        moves_read_ram_ = false;
+    return true;
+}
+
+void PagedEngine::wait_ram_readers() {
+    if (!moves_read_ram_.exchange(false))
+        return;
+    for (const PagedCard& card : cards_)
+        if (void* const stream = move_streams_[card.index]) {
+            const strata::core::OnDevice on(card.dev);
+            (void) strata::core::gpu_stream_synchronize(stream);   // (a failure shows at land_moves)
+        }
 }
 
 bool PagedEngine::fill_experts() {
@@ -2524,22 +2664,34 @@ int PagedEngine::fill_round(uint64_t& wait_ms) {
     return loaded;
 }
 
-bool PagedEngine::load_experts(const PagedCard& card, const strata::core::ExpertKey* keys, const int32_t* slots,
-                               size_t n, std::string& err) {
+bool PagedEngine::copy_experts(const PagedCard& card, const strata::core::ExpertKey* keys, const int32_t* slots,
+                               size_t n, void* stream, std::string& err) {
     std::vector<uint64_t> bytes(n);
     for (size_t i = 0; i < n; ++i)
         bytes[i] = card.experts.get_expert_bytes(keys[i].layer);
     const bool loaded = ram_.use_blobs(keys, bytes.data(), n, [&](const uint8_t* const* from) {
         const strata::core::OnDevice on(card.dev);
-        for (size_t i = 0; i < n; ++i) {
-            if (!strata::core::gpu_copy(card.experts.get_slot_address(slots[i]), from[i], (size_t) bytes[i])) {
-                err = "copying layer " + std::to_string(keys[i].layer) + " expert " + std::to_string(keys[i].expert) +
-                      " to " + card.id + " failed";
-                return false;
-            }
-            strata::core::count_gpu_traffic(card.dev, bytes[i], 0, 1);
+        bool ok = true, staged = stream == nullptr;
+        for (size_t i = 0; i < n && ok; ++i) {
+            ok = stream == nullptr
+                ? strata::core::gpu_copy(card.experts.get_slot_address(slots[i]), from[i], (size_t) bytes[i])
+                : strata::core::gpu_copy_2d_async(card.experts.get_slot_address(slots[i]), 0, from[i], 0,
+                                                  (size_t) bytes[i], 1, stream);
+            if (ok)
+                strata::core::count_gpu_traffic(card.dev, bytes[i], 0, 1);
+            else
+                err = "copying layer " + std::to_string(keys[i].layer) + " expert " +
+                      std::to_string(keys[i].expert) + " to " + card.id + " failed";
+            staged = staged || !ram_.holds(keys[i].layer, keys[i].expert);
         }
-        return true;
+        // (`from`'s staging and, without `stream`, its pool pages hold only while this runs)
+        if (stream != nullptr && (staged || !ok) && !strata::core::gpu_stream_synchronize(stream) && ok) {
+            err = "copying " + std::to_string(n) + " experts to " + card.id + " failed";
+            ok = false;
+        }
+        if (ok && !staged)
+            moves_read_ram_ = true;
+        return ok;
     });
     if (!loaded && err.empty())
         err = "reading " + std::to_string(n) + " experts for " + card.id + " failed";
@@ -2741,6 +2893,7 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
     report.settings.emplace_back("drafter", settings_.drafter && facts_.has_drafter ? 1 : 0);
     report.settings.emplace_back("save_on_shutdown", settings_.save_on_shutdown ? 1 : 0);
     report.settings.emplace_back("step_profile", settings_.step_profile ? 1 : 0);
+    report.settings.emplace_back("adapt_overlap", settings_.adapt_overlap ? 1 : 0);
     report.settings.emplace_back("suffix_draft", settings_.suffix_draft);
     report.settings.emplace_back("lookup_chain", settings_.lookup_chain);
     if (const int64_t ceiling = model_.get_prompt_ceiling(); ceiling > 0)
@@ -2900,6 +3053,7 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     settings_.prompt_chunk = std::min(s.prompt_chunk, model_.get_prompt_ceiling());
     settings_.save_on_shutdown = s.save_on_shutdown;
     settings_.step_profile = s.step_profile;
+    settings_.adapt_overlap = s.adapt_overlap;
     settings_.vram_reserve_mib = s.vram_reserve_mib;
     settings_.copy_back = s.copy_back;
     settings_.popularity_decay = s.popularity_decay;

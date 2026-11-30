@@ -51,7 +51,7 @@ LIVE_SETTINGS = ("memory_mib.gpu0", "memory_mib.ram", "tokens_min", "context", "
                  "ssd_pause_mib", "rows", "suffix_draft", "lookup_chain", "lookahead", "concurrent", "drafter",
                  "save_on_shutdown", "vram_reserve_mib", "batch_groups", "expert_skip_hack", "expert_drop_pct_hack",
                  "disk_skip_hack", "route_prior_pct", "draft_confidence_pct", "draft_cumulative_pct",
-                 "expert_half_life", "copy_back", "step_profile", "draft_rule")
+                 "expert_half_life", "copy_back", "adapt_overlap", "step_profile", "draft_rule")
 # The live settings whose engine setting has another name: the pools' sizes and the panel's per-conversation limit.
 _FIELD_SETTINGS = {"memory_mib.gpu0": "gpu-mib", "memory_mib.ram": "ram-mib", "context": "conversation-tokens"}
 
@@ -63,7 +63,7 @@ def get_live_flag(key: str) -> str:
 
 LIVE_FLAGS = {key: get_live_flag(key) for key in LIVE_SETTINGS}
 # The live settings that are switches: CHANGE_SETTINGS and the run config spell them "on" or "off".
-_LIVE_SWITCHES = ("drafter", "save_on_shutdown", "shared_memory", "step_profile")
+_LIVE_SWITCHES = ("drafter", "save_on_shutdown", "shared_memory", "step_profile", "adapt_overlap")
 # The live settings that take one of a few words, with those words.
 _LIVE_WORDS = {"copy_back": ("auto", "on", "off")}
 # The texts the live draft_rule setting takes (include/strata/common/kernels/draft_rule.hpp, parse_draft_rule).

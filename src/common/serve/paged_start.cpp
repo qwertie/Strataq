@@ -129,7 +129,7 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
         s.pause_dir = v;
     // the settings that take one of a few words: (setting, its value given, its value now, the words)
     std::string drafter = s.drafter ? "on" : "off", save = s.save_on_shutdown ? "on" : "off";
-    std::string profile = s.step_profile ? "on" : "off";
+    std::string profile = s.step_profile ? "on" : "off", overlap = s.adapt_overlap ? "on" : "off";
     const char* profile_given = from.text("step-profile");   // (also 1 or 0)
     if (profile_given != nullptr && (profile_given == std::string("1") || profile_given == std::string("0")))
         profile_given = profile_given[0] == '1' ? "on" : "off";
@@ -139,7 +139,8 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
           {"prompt-order", from.text("prompt-order"), &s.prompt_order, "auto|layer|chunk"},
           {"drafter", from.text("drafter"), &drafter, "on|off"},
           {"save-on-shutdown", from.text("save-on-shutdown"), &save, "on|off"},
-          {"step-profile", profile_given, &profile, "on|off"}}) {
+          {"step-profile", profile_given, &profile, "on|off"},
+          {"adapt-overlap", from.text("adapt-overlap"), &overlap, "on|off"}}) {
         if (given != nullptr)
             *word = given;
         if (word->find('|') != std::string::npos ||
@@ -149,6 +150,7 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
     s.drafter = drafter == "on";
     s.save_on_shutdown = save == "on";
     s.step_profile = profile == "on";
+    s.adapt_overlap = overlap == "on";
     if (const char* v = from.text("draft-rule")) {
         strata::kernels::DraftRule rule;
         if (!strata::kernels::parse_draft_rule(v, rule))

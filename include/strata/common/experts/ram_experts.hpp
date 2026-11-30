@@ -8,6 +8,7 @@
 #include "strata/core/expert_source.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <shared_mutex>
 #include <string>
@@ -62,6 +63,18 @@ public:
     /// whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's pool
     /// holds) is never copied.
     bool keep_copy(ExpertKey key, const uint8_t* bytes, const std::vector<float>& usage);
+    /// An expert leaving a GPU's pool, for keep_copies: its bytes in the GPU's memory.
+    struct Leaving {
+        ExpertKey key;
+        const uint8_t* bytes;
+    };
+    /// Does keep_copy's work for several experts at once, the most used first: one search for the experts they may
+    /// replace, and one wait for the copies.  Gets how many it copied in; `copied` (when not null) which.
+    int keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
+                    std::vector<bool>* copied = nullptr);
+    /// Gives the pool the engine's wait for the GPU copies that may still read its pages (ExpertPages::Hooks::
+    /// before_reuse); it may run on any thread that changes the pool, a decode step's included.
+    void set_before_reuse(std::function<void()> wait) { before_reuse_ = std::move(wait); }
     /// Lends a run at the top of the pool for a prompt path's host buffers (ExpertPages::lend); a moved expert is read
     /// from its new pages.  Gets the run's address, or null (`lend.refusal` says why).
     uint8_t* lend(uint64_t bytes, PoolLend& lend) {
@@ -139,8 +152,10 @@ private:
     /// Where use_blobs reads experts for the GPUs' pools: as large as its largest batch so far
     uint8_t* gpu_staging_ = nullptr;
     uint64_t gpu_staging_bytes_ = 0;
-    /// While keep_copy runs, the bytes the `load` hook copies in instead of reading the SSD; null otherwise.
-    const uint8_t* copy_from_ = nullptr;
+    /// While keep_copies runs, the bytes the `load` hook copies in instead of reading the SSD, one per expert of the
+    /// batch; empty otherwise.
+    std::vector<const uint8_t*> copy_from_;
+    std::function<void()> before_reuse_;   ///< set_before_reuse
     ExpertSource* files_ = nullptr;
     /// The memory is page-locked (the GPU reads it in place), else pageable: decided by the first allocation.
     bool page_locked_ = true;

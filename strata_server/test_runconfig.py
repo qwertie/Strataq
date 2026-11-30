@@ -111,10 +111,11 @@ class Apply(unittest.TestCase):
             path.write_text(json.dumps({"args": ["--route-tail-skip", "9"]}), encoding="utf-8")
             self.assertEqual(runconfig.read_live_defaults(path)["expert_skip_hack"], -9)
 
-    def test_step_profile_is_a_switch_saved_as_on_or_off(self):
-        new, changed = runconfig.apply_live({"args": ["--step-profile", "1"]},
-                                            runconfig.check_live({"step_profile": False}, True))
-        self.assertEqual((new["args"], changed), (["--step-profile", "off"], ["step_profile"]))
+    def test_step_profile_and_adapt_overlap_are_switches_saved_as_on_or_off(self):
+        for key, flag in (("step_profile", "--step-profile"), ("adapt_overlap", "--adapt-overlap")):
+            with self.subTest(key):
+                new, changed = runconfig.apply_live({"args": [flag, "1"]}, runconfig.check_live({key: False}, True))
+                self.assertEqual((new["args"], changed), ([flag, "off"], [key]))
 
     def test_saving_conversations_on_shutdown_is_a_switch_saved_as_on_or_off(self):
         values = runconfig.check_live({"save_on_shutdown": True}, True)

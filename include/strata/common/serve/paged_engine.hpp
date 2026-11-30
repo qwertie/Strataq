@@ -118,6 +118,10 @@ struct PagedSettings {
     int64_t ssd_pause_mib = kDefaultSsdPauseMib;   ///< --ssd-pause-mib
     std::string pause_dir;                         ///< --pause-dir; empty: the temporary folder's <program name>
     std::string copy_back = "auto";                ///< --copy-back (live: copy_back): auto, on or off
+    /// --adapt-overlap on|off (live: adapt_overlap): the adaptive tier's copies into the GPUs' pools run while the
+    /// next decode steps do, the experts entering the residency tables once their copies have ended; off, each
+    /// copy is waited for as it is made.  strata-ds41 starts with it off.
+    bool adapt_overlap = true;
     /// --batch-groups (live: batch_groups): how many groups a step's conversations split into, each group running on
     /// a different card of a layer split at once; 0 (also --batch-groups auto): the largest divisor of live
     /// concurrency no greater than the stage count.  A count that does not divide live concurrency runs one group.

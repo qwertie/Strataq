@@ -21,6 +21,14 @@ bool gpu_copy_2d_async(void* dst, size_t dst_pitch, const void* src, size_t src_
 bool gpu_memset_async(void* p, int value, size_t bytes, void* stream);
 /// Waits for queued work on stream; false when the runtime reports a failure.
 bool gpu_stream_synchronize(void* stream);
+/// Creates a stream whose work does not wait for the legacy default stream's, on the current device; nullptr when the
+/// runtime refuses.
+void* gpu_stream_create();
+/// Releases a stream created by gpu_stream_create on the current device.
+void gpu_stream_destroy(void* stream);
+/// Tells, without waiting, whether the work queued on `stream` has ended: 1 it has, 0 not yet, -1 the runtime reports
+/// a failure.
+int gpu_stream_query(void* stream);
 /// Copies `bytes` between any two memories; false when the runtime refuses it. Pageable host sources may be staged
 /// before the device receives the bytes; synchronize the null stream before consuming them on another stream.
 bool gpu_copy(void* dst, const void* src, size_t bytes);

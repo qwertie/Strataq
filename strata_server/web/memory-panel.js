@@ -85,11 +85,12 @@ const SETTINGS = {context: "Per-conversation token limit", concurrent: "Conversa
                   draft_confidence_pct: "Min draft confidence per token (%)",
                   draft_cumulative_pct: "Minimum draft confidence (%)",
                   expert_half_life: "Expert popularity half-life steps",
-                  copy_back: "Experts the GPU evicts"};
+                  copy_back: "Experts the GPU evicts",
+                  adapt_overlap: "Move experts while decoding"};
 /** Engine flags whose names are not the setting's name with dashes; the drafter list sets three. */
 const FLAGS = {context: "--conversation-tokens", drafter: "--drafter, --suffix-draft, --lookup-chain"};
 /** The settings that are switches: the engine reports them as 1 or 0 and takes "on" or "off". */
-const SWITCHES = ["drafter", "save_on_shutdown", "step_profile"];
+const SWITCHES = ["drafter", "save_on_shutdown", "step_profile", "adapt_overlap"];
 /** Defines the Memory panel's prediction modes. Suffix guesses may replace model guesses; chained guesses follow
  * them. A null label uses the mode's own words instead of extending the model drafter's label.
  * @type {[choice: string, use: {model: boolean, suffix: boolean, chain: boolean}, label: string | null][]} */
@@ -717,6 +718,10 @@ function describeControl(key, settings, details) {
     return "What becomes of an expert that the GPU's memory gives up to make room. Copied back to RAM, it comes " +
       "back quickly the next time; dropped, it is read from the SSD again. The automatic choice copies it back " +
       "when Strata measured that faster than reading the SSD.";
+  if (key === "adapt_overlap")
+    return "The GPU's memory keeps the experts used most and swaps in others as use changes. When this is on, " +
+      "those swaps are copied while the next words are worked out, instead of the work waiting for them. " +
+      "Answers stay the same.";
   if (key === "vram_conversations")
     return "Limits active conversations and idle GPU caches together. " +
       (settings.conversation_bytes ? `Each takes ${size(settings.conversation_bytes)} of fixed state ` +

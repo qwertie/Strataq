@@ -40,6 +40,27 @@ bool gpu_stream_synchronize(void* stream) {
     return gpu::synchronize_stream((cudaStream_t) stream) == cudaSuccess;
 }
 
+void* gpu_stream_create() {
+    cudaStream_t s = nullptr;
+    if (gpu::create_stream_with_flags(&s, cudaStreamNonBlocking) == cudaSuccess)
+        return (void*) s;
+    (void) cudaGetLastError();
+    return nullptr;
+}
+
+void gpu_stream_destroy(void* stream) { (void) gpu::destroy_stream((cudaStream_t) stream); }
+
+int gpu_stream_query(void* stream) {
+    const cudaError_t e = gpu::query_stream((cudaStream_t) stream);
+    if (e == cudaSuccess)
+        return 1;
+    if (e == cudaErrorNotReady) {
+        (void) cudaGetLastError();   // (not an error of the next call)
+        return 0;
+    }
+    return -1;
+}
+
 bool gpu_copy(void* dst, const void* src, size_t bytes) {
     if (gpu::copy(dst, src, bytes, cudaMemcpyDefault) == cudaSuccess)
         return true;

@@ -544,6 +544,9 @@ constexpr SettingInfo kSettings[] = {
      "Lets the WMMA GEMM take BF16 weights. On by default; 0 excludes BF16."},
     {"wmma-gemm", Switch, Shared, Experimental, "Uses the RDNA3 WMMA dense GEMM before hipBLASLt. Off by default."},
     // ---- The paged engines (strata-q38, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
+    {"adapt-overlap", Text, Shared, Default,
+     "Copies the experts the adaptive tier moves into a GPU's pool while the next decode steps run: on or off. "
+     "Default on in strata-q38, off in strata-ds41.", true},
     {"batch-groups", Text, Shared, Default,
      "Splits a step's conversations into this many groups that run on different cards of a layer split at once; "
      "auto (or 0): the most that divide them, up to one per card. Default 1.", true},
