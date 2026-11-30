@@ -124,12 +124,13 @@ int main() {
             CHECK(find(win26, "sh-stream") != nullptr);     // STRATA_DEFAULTS=026: v0.2.6's table on Windows too
             CHECK(find(lin26, "sh-stream") != nullptr);
             CHECK(win26 == lin26 && win26 == lin);                 // under 026 and on Linux the whole table is the same
-            CHECK(win.size() == lin.size() + 1);                   // Windows loses SH_STREAM and gains the two round-0215 decode switches
+            CHECK(win.size() == lin.size() + 2);                   // Windows loses SH_STREAM, gains the two round-0215 decode switches and early launch
             CHECK(find(win, "small-unr") != nullptr && *find(win, "small-unr") == "3" && find(lin, "small-unr") == nullptr);
             CHECK(find(win, "gr-q8-pfs") != nullptr && *find(win, "gr-q8-pfs") == "1" && find(lin, "gr-q8-pfs") == nullptr);
             CHECK(find(win26, "small-unr") == nullptr && find(win26, "gr-q8-pfs") == nullptr);   // STRATA_DEFAULTS=026 keeps v0.2.6's table
+            CHECK(find(win, "early-launch") != nullptr && find(lin, "early-launch") == nullptr && find(win26, "early-launch") == nullptr);
             for (const auto& kv : win) {
-                if (kv.first == "small-unr" || kv.first == "gr-q8-pfs") continue;
+                if (kv.first == "small-unr" || kv.first == "gr-q8-pfs" || kv.first == "early-launch") continue;
                 CHECK(find(lin, kv.first.c_str()) != nullptr && *find(lin, kv.first.c_str()) == kv.second);
             }
         }
