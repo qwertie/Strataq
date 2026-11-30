@@ -12,7 +12,7 @@
 #include <vector>
 
 #if defined(STRATA_DSV41_TQ_CPU)
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "strata/common/kernels/cpu/tq_cpu.hpp"
 #endif
 

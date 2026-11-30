@@ -8,7 +8,7 @@
 //         also the same at every width, #152); the scalar rows against ggml-cpu's vec_dot (Q2_0: a double
 //         reference), rel <= 1e-5; and where the engine's dispatch (native_gu_rows) takes the multi-token kernel from
 //         one token on (native_gu_mt_min), each token's rows the same alone and in a group.
-//         The Q8F rows (iq_q8f.hpp) of every i-quant: every ISA and variant, 1..9 tokens, bit for bit the scalar rows.
+//         The Q8F rows (q8f.hpp) of every i-quant: every ISA and variant, 1..9 tokens, bit for bit the scalar rows.
 //     iq_avx2_parity --bench [--cpu N] [--nt 1,2,3,4] [--mb 256] [--reps 5] [--pairs iq3_s/iq4_nl,...] [--dispatch]
 //         ms per expert on one thread: each variant, ggml-cpu's per-token dot, and the engine's dispatch
 //         (native_gu_rows, native_down_rows / q2_rows_any) over --mb MB of expert blobs - far more than an L3 holds, so
@@ -21,7 +21,7 @@
 #include "strata/common/kernels/cpu/expert.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "strata/common/kernels/cpu/native_expert.hpp"
 
 #include "ggml.h"
@@ -522,7 +522,7 @@ int bench(const std::vector<std::string>& pairs, const std::vector<int>& nts, in
 }
 
 #if !defined(STRATA_IQ_PARITY_DISPATCH_ONLY)
-// The Q8F rows (iq_q8f.hpp) of one i-quant type: q8f_quant's bytes the scalar rounding's (q8f_round32); the dispatch,
+// The Q8F rows (q8f.hpp) of one i-quant type: q8f_quant's bytes the scalar rounding's (q8f_round32); the dispatch,
 // each ISA and AVX2 variant at 1..9 tokens, each token's rows bit for bit the scalar rows for that token alone; the
 // scalar rows against a double reference (ggml's decode, the activation as Q8F holds it), rel <= 1e-5.
 int check_q8f(int type) {
@@ -568,7 +568,7 @@ int check_q8f(int type) {
     std::vector<float> wr((size_t) n);
     for (int t = 0; t < kT; ++t) {
         float* o = &one[(size_t) t * R];
-        cpu::iq_q8f_rows_isa(cpu::Q8fIsa::scalar, type, w.data(), rb, n, &ap[t], 1, &o, 0, R);
+        cpu::q8f_rows_isa(cpu::Q8fIsa::scalar, type, w.data(), rb, n, &ap[t], 1, &o, 0, R);
         const float* d = (const float*) ap[t];
         const int8_t* q = (const int8_t*) ap[t] + n / 8;
         for (int r = 0; r < R; ++r) {
@@ -586,7 +586,7 @@ int check_q8f(int type) {
         ++failures;
     struct Way { const char* name; std::function<void(int, float* const*)> run; };
     std::vector<Way> ways = {{"dispatch", [&](int nt, float* const* out) {
-                                  cpu::iq_q8f_rows(type, w.data(), rb, n, ap, nt, out, 0, R);
+                                  cpu::q8f_rows(type, w.data(), rb, n, ap, nt, out, 0, R);
                               }}};
     for (int v : {0, cpu::kIq256Gather})
         ways.push_back({v ? "AVX2 gather" : "AVX2", [&, v](int nt, float* const* out) {
@@ -594,7 +594,7 @@ int check_q8f(int type) {
                         }});
     if (cpu::q8f_isa_ok(cpu::Q8fIsa::avx512))
         ways.push_back({"AVX-512", [&](int nt, float* const* out) {
-                            cpu::iq_q8f_rows_isa(cpu::Q8fIsa::avx512, type, w.data(), rb, n, ap, nt, out, 0, R);
+                            cpu::q8f_rows_isa(cpu::Q8fIsa::avx512, type, w.data(), rb, n, ap, nt, out, 0, R);
                         }});
     for (const Way& way : ways) {
         size_t differ = 0;

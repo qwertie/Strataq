@@ -5,7 +5,7 @@
 // call (mx_rows: int8 dots, the CPU's best vector tier at run time; a scalar loop otherwise).
 #pragma once
 
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -29,7 +29,7 @@ struct IqCpu {
     size_t act_bytes = 0, h_bytes = 0;         // bytes of x (n_embd) and of h (n_ff) as those
 };
 /// IqCpu::gu_act / d_act of an activation rounded as the device rounds it (ds4_gguf.cu's q8_quant: int8 with an F32
-/// scale per 32 values), in the Q8F layout of iq_q8f.hpp: what the trellis rows and the i-quant rows take, so those
+/// scale per 32 values), in the Q8F layout of q8f.hpp: what the trellis rows and the i-quant rows take, so those
 /// experts give the same sums on either lane up to their order.  Not a ggml type id.
 constexpr int kActQ8F = strata::kernels::cpu::kQ8fAct;
 /// The layer's geometry; false (err) when this build or ggml-cpu cannot take it.
@@ -49,7 +49,7 @@ void tq_cpu_gate_up(const IqCpu& f, const uint8_t* gate, const uint8_t* up, cons
                     int r0, int r1, float limit);
 void tq_cpu_down(const IqCpu& f, const uint8_t* down, const void* const* hq, int nt, float* const* out, int r0, int r1);
 
-/// ggml block types on the CPU lane (ds4_gg_cpu.cpp): the i-quants through the Q8F rows (iq_q8f.hpp) where the CPU has
+/// ggml block types on the CPU lane (ds4_gg_cpu.cpp): the i-quants through the Q8F rows (q8f.hpp) where the CPU has
 /// AVX2, the K-quants (and the i-quants on older CPUs) through ggml-cpu's row dots.
 bool gg_cpu_type(int type);
 /// One row of a GGUF block type (Q4_K / Q5_K / Q6_K / Q8_0 / any type ggml has a to_float for) -> k values as BF16

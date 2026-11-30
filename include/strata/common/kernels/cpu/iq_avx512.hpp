@@ -27,7 +27,7 @@ void iq512x_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const
 
 /// Whether the CPU has what iq512_q8f_rows needs beyond cpu_avx512_ok(): AVX512_VPOPCNTDQ.
 bool iq512_q8f_ok() noexcept;
-/// iq_q8f_rows (iq_q8f.hpp) in 512-bit lanes, 1-8 tokens a pass.  The caller checks cpu_avx512_ok() and iq512_q8f_ok().
+/// q8f_rows (q8f.hpp) in 512-bit lanes, 1-8 tokens a pass.  The caller checks cpu_avx512_ok() and iq512_q8f_ok().
 void iq512_q8f_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                     float* const* out, int r0, int r1);
 

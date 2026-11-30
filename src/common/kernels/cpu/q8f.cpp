@@ -1,11 +1,11 @@
-// src/common/kernels/cpu/iq_q8f.cpp - the Q8F activation and the i-quant rows' scalar form and dispatch
-// (iq_q8f.hpp).  The vector forms are in iq_avx2.cpp and iq_avx512.cpp.
+// src/common/kernels/cpu/q8f.cpp - the Q8F activation and the i-quant rows' scalar form and dispatch
+// (q8f.hpp).  The vector forms are in iq_avx2.cpp and iq_avx512.cpp.
 //
 // Every form sums in the same order, so they give the same bits: a 32-value half's integer weights times its int8
 // activations, four products a lane (eight lanes, each times the scale of its 16 values), times (the half's weight
 // scale x its activation scale) into one of 16 F32 accumulators (lane, even or odd half) by FMA, block after block;
 // then the two halves' lanes added and the eight lanes summed as ggml's AVX2 hsum does.
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 
@@ -233,7 +233,7 @@ void q8f_quant_q8_1(const float* x, int n, void* act) {
     }
 }
 
-bool iq_q8f_supported(int type) noexcept { return group_bytes(type) != 0; }
+bool q8f_supported(int type) noexcept { return group_bytes(type) != 0; }
 
 bool q8f_isa_ok(Q8fIsa isa) noexcept {
     switch (isa) {
@@ -246,8 +246,8 @@ bool q8f_isa_ok(Q8fIsa isa) noexcept {
     }
 }
 
-void iq_q8f_rows_isa(Q8fIsa isa, int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
-                     float* const* out, int r0, int r1) {
+void q8f_rows_isa(Q8fIsa isa, int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+                  float* const* out, int r0, int r1) {
     switch (isa) {
 #if defined(Q8F_X86)
         case Q8fIsa::avx512: return iq512_q8f_rows(type, w, row_bytes, n, act, nt, out, r0, r1);
@@ -257,12 +257,12 @@ void iq_q8f_rows_isa(Q8fIsa isa, int type, const uint8_t* w, size_t row_bytes, i
     }
 }
 
-void iq_q8f_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
-                 float* const* out, int r0, int r1) {
+void q8f_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+              float* const* out, int r0, int r1) {
     static const Q8fIsa isa = q8f_isa_ok(Q8fIsa::avx512) ? Q8fIsa::avx512
                               : q8f_isa_ok(Q8fIsa::avx2) ? Q8fIsa::avx2
                                                          : Q8fIsa::scalar;
-    iq_q8f_rows_isa(isa, type, w, row_bytes, n, act, nt, out, r0, r1);
+    q8f_rows_isa(isa, type, w, row_bytes, n, act, nt, out, r0, r1);
 }
 
 }  // namespace strata::kernels::cpu

@@ -205,7 +205,7 @@ void q8_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, 
 // (src/kernels/cuda/quantize_act.cu's note) - and d = 1 / iscale, written to each of the 256's eight 32-blocks of d:
 // in Maya, whose CPU lane takes ggml's Q8_K, an expert then gives the same sums on either lane (up to their order, as
 // MXFP4's do) wherever the placement, the expert cache or the PCIe lane puts it.  Strata's CPU lane rounds per 32 as
-// the kernels do by default (iq_q8f.hpp), so here this only coarsens the device's rounding.  Measured in Maya: Maya-S's
+// the kernels do by default (q8f.hpp), so here this only coarsens the device's rounding.  Measured in Maya: Maya-S's
 // tokens no longer depend on the placement (Strix Halo, --vram-experts 1.0 vs 0.85: 96 of 96 tokens the same, 50 with
 // the per-32 rounding), the KL against the FP8 reference the same (0.162 against 0.171, two sequences), the kernels
 // as fast (6 IQ2_XXS / IQ3_XXS experts 275 against 280 us).  STRATA_DS4_IQ_Q8K=0: the per-32 rounding (q8_1's), as before

@@ -9,7 +9,7 @@
 // with one, `vpsignb`.  The arithmetic is ggml's (ggml-cpu/quants.c, the `_generic` references) - only the
 // order of the float additions differs.
 //
-// Formats: IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ3_S (21), IQ2_S (22), IQ4_XS (23); the Q8F rows (iq_q8f.hpp)
+// Formats: IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ3_S (21), IQ2_S (22), IQ4_XS (23); the Q8F rows (q8f.hpp)
 // also IQ1_S (19), IQ4_NL (20) and IQ1_M (29).
 //
 // IQ3_XXS, IQ3_S and IQ2_S also have a gathered decode (Fmt32<118>, <121>, <122>): the grid indices built in a
@@ -366,7 +366,7 @@ template <> struct Fmt32<23> {   // IQ4_XS: d, scales_h, scales_l[4], qs[128] - 
     }
 };
 
-// ---- the formats only the Q8F rows take (iq_q8f.hpp): IQ4_NL, IQ1_S and IQ1_M.  Their weights come as signed codes,
+// ---- the formats only the Q8F rows take (q8f.hpp): IQ4_NL, IQ1_S and IQ1_M.  Their weights come as signed codes,
 // so g = |code| and the code itself is the sign vector (no code is 0).
 template <> struct Fmt32<20> {   // IQ4_NL: eight 32-value blocks {d, qs[16]} as one 144-byte group
     static constexpr int bytes = 144;
@@ -437,8 +437,8 @@ namespace vnni {
 
 bool vnni_on() { return STRATA_AVXVNNI && cpu_avxvnni_ok(); }
 
-// ---- the Q8F rows (iq_q8f.hpp), up to 4 tokens a pass: each half's lanes times its scale into the accumulator of its
-// parity, iq_q8f.cpp's order
+// ---- the Q8F rows (q8f.hpp), up to 4 tokens a pass: each half's lanes times its scale into the accumulator of its
+// parity, q8f.cpp's order
 // Gets the F32 weight scale of each of a group's eight halves, the format's constant included.
 template <int TY> inline __m256 half_d(const uint8_t* b) {
     if constexpr (TY == 20) {

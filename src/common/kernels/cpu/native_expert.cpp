@@ -7,7 +7,7 @@
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
 #include "strata/common/kernels/cpu/iq_avx1.hpp"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "strata/common/kernels/cpu/kq_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx2.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx512.hpp"
@@ -665,7 +665,7 @@ template <NativeArithmetic Arithmetic>
 void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,
                       int r0, int r1) {
     if (f.d_act == kQ8fAct) {
-        iq_q8f_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        q8f_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
     }
     // IQ4_NL down rows: the AVX-2 multi-token kernel decodes the nibbles and absolutises the weights once per
@@ -759,7 +759,7 @@ void native_down_rows_invariant(const NativeFmt& f, const uint8_t* blob, const v
 
 namespace {
 int get_act_type(int type, int64_t n, ggml_type vec_dot_type) {
-    return iq_q8f_supported(type) && n % 256 == 0 && cpu_avx2_ok() ? kQ8fAct : (int) vec_dot_type;
+    return q8f_supported(type) && n % 256 == 0 && cpu_avx2_ok() ? kQ8fAct : (int) vec_dot_type;
 }
 
 size_t get_act_size(int act, int64_t n) {
@@ -774,8 +774,8 @@ void q8f_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act
     uo.resize((size_t) nt);
     for (int t = 0; t < nt; ++t)
         uo[(size_t) t] = up.data() + (size_t) t * (size_t) r1;
-    iq_q8f_rows(f.gu_type, blob, f.gu_row, (int) f.n_embd, act, nt, ff, r0, r1);
-    iq_q8f_rows(f.gu_type, blob + f.up_off, f.gu_row, (int) f.n_embd, act, nt, uo.data(), r0, r1);
+    q8f_rows(f.gu_type, blob, f.gu_row, (int) f.n_embd, act, nt, ff, r0, r1);
+    q8f_rows(f.gu_type, blob + f.up_off, f.gu_row, (int) f.n_embd, act, nt, uo.data(), r0, r1);
     for (int t = 0; t < nt; ++t)
         for (int r = r0; r < r1; ++r) {
             const float g = ff[t][r];

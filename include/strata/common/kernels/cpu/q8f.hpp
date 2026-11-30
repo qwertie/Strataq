@@ -1,4 +1,4 @@
-// include/strata/common/kernels/cpu/iq_q8f.hpp - the i-quant expert rows against activations rounded per 32 values.
+// include/strata/common/kernels/cpu/q8f.hpp - the i-quant expert rows against activations rounded per 32 values.
 //
 // ggml-cpu's i-quant dots take Q8_K activations: one F32 scale per 256 values.  The GPU kernels round finer, with one
 // scale per 32 values, and so are more accurate.  These rows take the GPU's rounding (a Q8F activation), so an expert
@@ -37,20 +37,20 @@ void q8f_quant_q8_1(const float* x, int n, void* act);
 /// The activation-type id of a Q8F activation where code keeps ggml type ids for activations (not a ggml type).
 inline constexpr int kQ8fAct = 100;
 
-/// Whether iq_q8f_rows takes this ggml type: the i-quants IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ4_NL, IQ3_S, IQ2_S,
+/// Whether q8f_rows takes this ggml type: the i-quants IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ4_NL, IQ3_S, IQ2_S,
 /// IQ4_XS and IQ1_M (16-23, 29).
-bool iq_q8f_supported(int ggml_type) noexcept;
+bool q8f_supported(int ggml_type) noexcept;
 /// out[t][r] = (row r of W) . act[t] for rows [r0, r1) and nt tokens: W's rows hold n values (n % 256 == 0), row_bytes
 /// apart; act[t] is a Q8F activation of n values.  Takes the fastest ISA this CPU runs.
-void iq_q8f_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
-                 float* const* out, int r0, int r1);
+void q8f_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+              float* const* out, int r0, int r1);
 
-/// The ISAs of iq_q8f_rows, for tests and benchmarks.
+/// The ISAs of q8f_rows, for tests and benchmarks.
 enum class Q8fIsa { scalar, avx2, avx512 };
-/// Whether this CPU runs an ISA of iq_q8f_rows.
+/// Whether this CPU runs an ISA of q8f_rows.
 bool q8f_isa_ok(Q8fIsa isa) noexcept;
-/// iq_q8f_rows on one ISA (q8f_isa_ok(isa) must hold).
-void iq_q8f_rows_isa(Q8fIsa isa, int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act,
-                     int nt, float* const* out, int r0, int r1);
+/// q8f_rows on one ISA (q8f_isa_ok(isa) must hold).
+void q8f_rows_isa(Q8fIsa isa, int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act,
+                  int nt, float* const* out, int r0, int r1);
 
 }  // namespace strata::kernels::cpu

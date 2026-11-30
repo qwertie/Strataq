@@ -1,5 +1,5 @@
 // Strata. The DeepSeek-V4.1 CPU lane's i-quant rows (src/models/deepseekv41/ds4_gg_cpu.cpp): ggml-cpu's row dot (Q8_K
-// activations, one scale per 256 values) against Strata's Q8F rows (iq_q8f.hpp: a scale per 32 values) on each ISA this
+// activations, one scale per 256 values) against Strata's Q8F rows (q8f.hpp: a scale per 32 values) on each ISA this
 // CPU runs, on random blocks.
 //   ds4_gg_bench [--type 16..23|29] [--threads N] [--mb M] [--nt 1..8] [--reps R]
 //   ds4_gg_bench --expert [--type T] [--dtype T] ...   the lane's expert pipeline (gate+up+SwiGLU, quantize h, down)
@@ -10,7 +10,7 @@
 #include "ds4_gguf_cpu.hpp"
 
 #include "ggml-cpu.h"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "ggml.h"
 
 #include <algorithm>
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
     ggml_cpu_init();
     const int n = 5120;   // a gate / up row
     const ggml_type_traits_cpu* tc = ggml_get_type_traits_cpu((ggml_type) type);
-    if (!kc::iq_q8f_supported(type) || tc == nullptr || tc->vec_dot == nullptr) {
+    if (!kc::q8f_supported(type) || tc == nullptr || tc->vec_dot == nullptr) {
         std::fprintf(stderr, "type %d: not an i-quant both ggml-cpu and the Q8F rows take\n", type);
         return 2;
     }
@@ -201,7 +201,7 @@ int main(int argc, char** argv) {
         Out o((size_t) nt, std::vector<float>((size_t) rows));
         std::vector<float*> po = ptrs(o);
         const auto job = [&](long r0, long r1) {
-            kc::iq_q8f_rows_isa(isa, type, w.data(), rb, n, afp.data(), nt, po.data(), (int) r0, (int) r1);
+            kc::q8f_rows_isa(isa, type, w.data(), rb, n, afp.data(), nt, po.data(), (int) r0, (int) r1);
         };
         if (isa == kc::Q8fIsa::scalar) {   // (the reference: run once, not timed)
             job(0, rows);

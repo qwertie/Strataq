@@ -1,5 +1,5 @@
 // Strata. The CPU lane of the DeepSeek-V4.1 engine path for ggml's block types (IQ2_XXS .. Q4_K, the experts of a
-// requantized model).  The i-quants take Strata's Q8F rows (iq_q8f.hpp: the activations rounded per 32 values, as the
+// requantized model).  The i-quants take Strata's Q8F rows (q8f.hpp: the activations rounded per 32 values, as the
 // device rounds them), the K-quants ggml-cpu's own row dots (type traits: vec_dot over the Q8_K activation of
 // vec_dot_type), one row at a time.
 #include "ds4_gguf_cpu.hpp"
@@ -15,7 +15,7 @@
 #include "ggml.h"
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
-#include "strata/common/kernels/cpu/iq_q8f.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 
 #include <mutex>
 #include <vector>
@@ -32,7 +32,7 @@ size_t row_size(int type, int64_t k) { return ggml_row_size((ggml_type) type, k)
 // type its vec_dot takes.  Not Q8F on a CPU without AVX2, where the scalar Q8F rows would be far slower than ggml-cpu's
 // dot.
 int act_type(int type, const ggml_type_traits_cpu* t, int k) {
-    return kc::iq_q8f_supported(type) && k % 256 == 0 && kc::cpu_avx2_ok() ? kActQ8F : (int) t->vec_dot_type;
+    return kc::q8f_supported(type) && k % 256 == 0 && kc::cpu_avx2_ok() ? kActQ8F : (int) t->vec_dot_type;
 }
 // Gets the bytes of an activation of k values.
 size_t act_size(int act, int k) { return act == kActQ8F ? kc::q8f_bytes(k) : row_size(act, k); }
@@ -97,7 +97,7 @@ void iq_cpu_quant(int act, const float* x, int k, void* dst) {
 static void dots(int type, int atype, const uint8_t* w, size_t rb, int n, const void* const* act, int nt,
                  float* const* out, int r0, int r1) {
     if (atype == kActQ8F) {
-        kc::iq_q8f_rows(type, w, rb, n, act, nt, out, r0, r1);
+        kc::q8f_rows(type, w, rb, n, act, nt, out, r0, r1);
         return;
     }
     const ggml_type_traits_cpu* tc = ggml_get_type_traits_cpu((ggml_type) type);

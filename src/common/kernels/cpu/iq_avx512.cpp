@@ -8,7 +8,7 @@
 // per block, times d_x * d_y * the format's constant - only the order of the float additions differs.
 //
 // Formats: IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ3_S (21), IQ2_S (22); the exact rows (iq512x_rows) also IQ4_XS
-// (23) and IQ1_M (29), the Q8F rows (iq_q8f.hpp) also IQ1_S (19), IQ4_NL (20), IQ4_XS and IQ1_M.
+// (23) and IQ1_M (29), the Q8F rows (q8f.hpp) also IQ1_S (19), IQ4_NL (20), IQ4_XS and IQ1_M.
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
@@ -197,7 +197,7 @@ template <> struct Fmt<23> {
     }
 };
 
-// ---- the formats only the Q8F rows take (iq_q8f.hpp): IQ4_NL, IQ1_S and IQ1_M, as signed codes (g = |code|, m: the
+// ---- the formats only the Q8F rows take (q8f.hpp): IQ4_NL, IQ1_S and IQ1_M, as signed codes (g = |code|, m: the
 // negative ones)
 template <> struct Fmt<20> {   // IQ4_NL: eight 32-value blocks {d, qs[16]} as one 144-byte group
     static constexpr int bytes = 144;
@@ -673,8 +673,8 @@ void rows_m_nt(int nt, const uint8_t* w, size_t rb, int n, const void* const* ac
     }
 }
 
-// ---- the Q8F rows (iq_q8f.hpp), up to 8 tokens a pass: a 64-value chunk's lanes (the even half in lanes 0-7, the odd
-// one in 8-15) times their halves' scales into one accumulator, iq_q8f.cpp's order
+// ---- the Q8F rows (q8f.hpp), up to 8 tokens a pass: a 64-value chunk's lanes (the even half in lanes 0-7, the odd
+// one in 8-15) times their halves' scales into one accumulator, q8f.cpp's order
 // Gets the F32 weight scale of each of a group's eight halves, the format's constant included.
 template <int TY> inline __m256 half_d(const uint8_t* b) {
     if constexpr (TY == 20) {
