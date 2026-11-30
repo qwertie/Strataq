@@ -2666,7 +2666,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     }
     stamp(g.n_layers, 1, 0);
     if (batch_rec_ && gate_turns_ != nullptr)
-        gpu_stamp(m_done_, 0, cs);
+        publish_gpu_stamp(m_done_, 0, cs);
     if (tap_on_ && tap_file_ != nullptr)
         copy_from_mapped(m_tap_, tap_dev_, (int64_t) T * (int64_t) tap_layers_.size() * N, cs);
     return true;
@@ -4621,7 +4621,7 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
             if (!sample_rows(S, err, false, &sampled))
                 return false;
             if (sampled)
-                gpu_stamp(m_done_, 1, cs_);
+                publish_gpu_stamp(m_done_, 1, cs_);
             if (!launch_early(rows, S, tokens, pos, err) || !wait_window_end(sampled ? 1 : 0, err))
                 return false;
         } else if (const cudaError_t se = gpu::synchronize_stream(cs_); se != cudaSuccess) {
@@ -5512,8 +5512,10 @@ bool Verifier::drop_early(std::string& err) {
     const int S = early_.S;
     std::vector<std::vector<uint8_t>> saved((size_t) S);
     for (int t = 0; t < S; ++t)
-        if (!strata::core::conversation_running_save(*slots_[(size_t) early_.rows[t]], *g_, saved[(size_t) t], err))
+        if (!strata::core::conversation_running_save(*slots_[(size_t) early_.rows[t]], *g_, saved[(size_t) t], err)) {
+            err += released_note(release_gpu_waits(5000));
             return false;
+        }
     const strata::kernels::RoutingPause paused;   // (its routing is no step's)
     stage_row_inputs(S, early_.tokens, early_.pos);
     *(volatile uint32_t*) h_flag_ = 1u;   // (the PLE rows its layer 1 waits for do not matter)
@@ -5568,7 +5570,7 @@ bool Verifier::wait_window_end(int stamp, std::string& err) {
         if ((++spins & 1023u) != 0)
             continue;
         if (const cudaError_t q = gpu::query_stream(cs_); q != cudaErrorNotReady && q != cudaSuccess) {
-            err = std::string("verify batch: ") + cudaGetErrorString(q);
+            err = std::string("verify batch: ") + cudaGetErrorString(q) + released_note(release_gpu_waits(5000));
             return false;
         }
         if (Clock::now() - t0 > std::chrono::seconds(20)) {
@@ -5576,6 +5578,7 @@ bool Verifier::wait_window_end(int stamp, std::string& err) {
             return false;
         }
     }
+    std::atomic_thread_fence(std::memory_order_acquire);
     return true;
 }
 
