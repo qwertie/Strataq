@@ -60,6 +60,27 @@ inline void set_routing_counting(bool on) {
         routing_detail::get_switches(routing_detail::host)->counting = on;
 }
 
+/// Turns the counts and the record (set_routing_counting, record_routed_experts) off while it lives, then puts both
+/// switches back: for GPU work whose routing belongs to no step (strata-q38's undone early window).
+class RoutingPause {
+public:
+    RoutingPause() {
+        if (routing_detail::host) {
+            saved_ = *routing_detail::get_switches(routing_detail::host);
+            *routing_detail::get_switches(routing_detail::host) = {};
+        }
+    }
+    ~RoutingPause() {
+        if (routing_detail::host)
+            *routing_detail::get_switches(routing_detail::host) = saved_;
+    }
+    RoutingPause(const RoutingPause&) = delete;
+    RoutingPause& operator=(const RoutingPause&) = delete;
+
+private:
+    routing_detail::Switches saved_;
+};
+
 /// Starts (`on`, forgetting what an earlier record saw) or stops a record of which experts the steps and the prompt
 /// reads through the same routing reach; the paged engine's EXPERT_RECORD.  Call it between steps.
 inline void record_routed_experts(bool on) {

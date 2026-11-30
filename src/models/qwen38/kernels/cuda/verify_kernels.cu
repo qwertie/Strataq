@@ -1351,6 +1351,21 @@ __global__ void wait_handoff_kernel(const volatile uint32_t* flag, uint32_t valu
     __threadfence_system();
 }
 
+__global__ void wait_turn_kernel(uint32_t* turns, const volatile uint32_t* opened, uint32_t* err,
+                                 unsigned long long timeout_ns) {
+    const uint32_t turn = ++*turns;
+    const unsigned long long t0 = timeout_ns ? strata_now_ns() : 0ull;
+    while ((int32_t) (*opened - turn) < 0) {   // (the counts wrap)
+        strata_spin_pause();
+        if (timeout_ns && strata_now_ns() - t0 > timeout_ns) {
+            *(volatile uint32_t*) err = 1u;
+            __threadfence_system();
+            return;
+        }
+    }
+    __threadfence_system();
+}
+
 __global__ void handoff_publish_kernel(float* dst, const float* __restrict__ a, int64_t na, const float* __restrict__ b,
                                        int64_t nb, const float* __restrict__ c, int64_t nc, uint32_t* counter,
                                        uint32_t* flag, const volatile uint32_t* drop) {
@@ -1386,6 +1401,11 @@ __global__ void wait_flag_ge_stamped_kernel(const volatile uint32_t* flag, uint3
 void wait_handoff(const uint32_t* flag, uint32_t value, uint32_t* err, unsigned long long timeout_ns, void* stream) {
     wait_handoff_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(flag, value, err, timeout_ns);
     check("wait_handoff");
+}
+
+void wait_turn(uint32_t* turns, const uint32_t* opened, uint32_t* err, unsigned long long timeout_ns, void* stream) {
+    wait_turn_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(turns, opened, err, timeout_ns);
+    check("wait_turn");
 }
 
 void handoff_publish(float* dst, const float* a, int64_t na, const float* b, int64_t nb, const float* c, int64_t nc,

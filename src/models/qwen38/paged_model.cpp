@@ -259,9 +259,18 @@ public:
     void set_step_histories(const std::vector<const std::vector<int32_t>*>& histories) override {
         histories_ = histories;
     }
+    void expect_repeat_step(bool likely) override { repeat_ = likely; }
     bool run_rows(const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
                   std::string& err) override {
-        if (!run_rows(rows, histories_, picks, err))
+        conv_.ver.set_early_next(std::exchange(repeat_, false) && can_launch_early(rows));
+        // The drafter's reads must finish before the queued window can overwrite its source buffers.
+        if (conv_.ver.has_early() && m_.mtp.stream() && !strata::core::gpu_stream_synchronize(m_.mtp.stream())) {
+            err = "the drafter's reads of the last window did not complete";
+            return false;
+        }
+        const bool ok = run_rows(rows, histories_, picks, err);
+        conv_.ver.set_early_next(false);
+        if (!ok)
             return false;
         refine_pcie_shares();
         return true;
@@ -332,6 +341,10 @@ private:
         PagedQwen& model_;
         const size_t k_;
     };
+    /// Tells whether this step's window may launch the next step's early (Verifier::set_early_next) as far as the
+    /// conversations go: one card, no pictures, and the next token's pages already held.
+    bool can_launch_early(const std::vector<strata::spec::StepRow>& rows) const;
+    bool repeat_ = false;   ///< expect_repeat_step's, for the next decode step's run_rows only
     /// Converts the shared step's chains to the verifier's row arguments.
     static bool get_row_inputs(const std::vector<strata::spec::StepRow>& rows, RowInputs& inputs, std::string& err);
     /// Verifies `rows` in one window. `tails[r]` holds the tokens row r's conversation had read before the row's
@@ -1518,6 +1531,13 @@ int PagedQwen::propose(strata::serve::PagedPart& last, int session, int32_t, int
     return got;
 }
 
+bool PagedQwen::can_launch_early(const std::vector<strata::spec::StepRow>& rows) const {
+    return cards_.size() == 1 && !m_.o.vision &&
+           std::all_of(rows.begin(), rows.end(), [this](const strata::spec::StepRow& row) {
+               return leads_[(size_t) row.session]->can_reserve_without_growth(row.pos + 2);
+           });
+}
+
 bool PagedQwen::get_row_inputs(const std::vector<strata::spec::StepRow>& rows, RowInputs& inputs,
                                std::string& err) {
     if (rows.size() > strata::kernels::kVerifyMaxT) {
@@ -1628,6 +1648,9 @@ void PagedQwen::print_done(const strata::serve::RequestDone& d) const {
                 (long long) d.produced, (long long) d.prompt, d.prompt_ms, d.decode_ms, d.finish,
                 (long long) d.guessed_right, (long long) d.guessed, (long long) d.resumed, (long long) d.read,
                 (long long) conv_.sp.chunk());
+    if (conv_.ver.early_used + conv_.ver.early_dropped > 0)
+        std::fprintf(stderr, "strata-q38: early launch: %lld windows so far opened at their step, %lld undone\n",
+                     (long long) conv_.ver.early_used, (long long) conv_.ver.early_dropped);
 }
 
 /// Gets why the cards of `o`'s layer split may not compute experts in hops, or an empty
@@ -1865,8 +1888,6 @@ uint64_t read_size(const std::vector<uint8_t>& bytes, size_t& at) {
 }
 
 bool PagedQwen::wait_state(std::string& err) {
-    if (!CardPipelineModel::wait_state(err))
-        return false;
     if (m_.mtp.stream()) {
         const strata::core::OnDevice on(m_.mtp.device());
         if (!strata::core::gpu_stream_synchronize(m_.mtp.stream())) {
@@ -1874,7 +1895,11 @@ bool PagedQwen::wait_state(std::string& err) {
             return false;
         }
     }
-    return true;
+    // Discarding an early window overwrites scratch and PLE state that the drafter may still be reading.
+    for (ModelCard& card : cards_)
+        if (!card.ver->drop_early(err))
+            return false;
+    return CardPipelineModel::wait_state(err);
 }
 
 

@@ -103,15 +103,14 @@ StateBuffers get_running_state(const ConversationCheckpoint& c, const Conversati
     return b;
 }
 
-/// Puts running state `from` (a checkpoint's or another session's) into session `ss` after the tokens `ids`: its
-/// regions, its dead rows into the pooled rows the next token fills too, and the PLE's token window.
-bool put_running_state(const StateBuffers& from, SessionState& ss, const std::vector<int32_t>& ids,
-                       const ModelGeometry& g, const ConversationStateSizes& z, std::string& error,
-                       bool queued = false) {
+/// Puts running state `from` into session `ss`, whose conversation holds `tokens` tokens: its regions, and its dead
+/// rows into the pooled rows the next token fills too.
+bool put_running_regions(const StateBuffers& from, SessionState& ss, size_t tokens, const ModelGeometry& g,
+                         const ConversationStateSizes& z, std::string& error, bool queued = false) {
     StateLayout layout = describe_running_state(ss, z);
     StateBuffers source = from, target = get_running_state(ss);
-    const size_t row = ids.size() / strata::kernels::qsa_real_shapes().idx_block;
-    for (size_t j = 0; j < owned_qsa(ss) && !ids.empty(); ++j) {
+    const size_t row = tokens / strata::kernels::qsa_real_shapes().idx_block;
+    for (size_t j = 0; j < owned_qsa(ss) && tokens > 0; ++j) {
         const QsaState& state = owned(ss, j);
         uint8_t* pooled = nullptr;
         if (state.units != nullptr) {
@@ -126,7 +125,15 @@ bool put_running_state(const StateBuffers& from, SessionState& ss, const std::ve
         source.at.push_back(from.at[2 + 3 * j + 1]);   // layer j's dead row, in describe_running_state's order
         target.at.push_back(pooled);
     }
-    if (!copy_running_state(layout, source, target, error, queued))
+    return copy_running_state(layout, source, target, error, queued);
+}
+
+/// Puts running state `from` (a checkpoint's or another session's) into session `ss` after the tokens `ids`:
+/// put_running_regions, and the PLE's token window.
+bool put_running_state(const StateBuffers& from, SessionState& ss, const std::vector<int32_t>& ids,
+                       const ModelGeometry& g, const ConversationStateSizes& z, std::string& error,
+                       bool queued = false) {
+    if (!put_running_regions(from, ss, ids.size(), g, z, error, queued))
         return false;
     ss.ple_prev[0] = ids.size() >= 2 ? ids[ids.size() - 2] : -1;
     ss.ple_prev[1] = ids.empty() ? -1 : ids.back();
@@ -535,6 +542,28 @@ bool conversation_unpaged_restore(const std::vector<uint8_t>& saved, SessionStat
         return false;
     z.gdn = 0;
     return sync(error) && put_running_state(get_host_image(layout, 0, from.data()), ss, ids, g, z, error);
+}
+
+bool conversation_running_save(const SessionState& ss, const ModelGeometry& g, std::vector<uint8_t>& out,
+                               std::string& error) {
+    ConversationStateSizes z;
+    if (!conversation_session_sizes(g, ss, z, error))
+        return false;
+    const StateLayout layout = describe_running_state(ss, z);
+    out.resize(layout.bytes_for(0));
+    return copy_running_state(layout, get_running_state(ss), get_host_image(layout, 0, out.data()), error);
+}
+
+bool conversation_running_restore(const std::vector<uint8_t>& saved, SessionState& ss, const ModelGeometry& g,
+                                  int64_t tokens, std::string& error) {
+    ConversationStateSizes z;
+    if (!conversation_session_sizes(g, ss, z, error))
+        return false;
+    const StateLayout layout = describe_running_state(ss, z);
+    if (saved.size() != layout.bytes_for(0))
+        return fail(error, "the saved running state has the wrong size");
+    auto& from = const_cast<std::vector<uint8_t>&>(saved);   // only read: StateBuffers serves as a target too
+    return put_running_regions(get_host_image(layout, 0, from.data()), ss, (size_t) tokens, g, z, error);
 }
 
 bool conversation_snapshot_bytes(const ConversationView& view, const SessionState& ss,
