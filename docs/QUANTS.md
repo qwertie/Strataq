@@ -34,9 +34,9 @@ SHA-256), so a PC that has one of them can link those two shards instead of down
 
 | Format (role) | CUDA decode (grouped experts) | CUDA prompt | CPU pool | AMD (HIP) decode | AMD prompt |
 |---|---|---|---|---|---|
-| Q4_K (gate/up) | yes | FP16 path; MMQ with `STRATA_MMQ_KQ=1` | ggml AVX2 dot; multi-token AVX2 (`STRATA_KQ256=1`) | yes (CUDA layout; `STRATA_EXPERT_V2K=1` bitwise) | FP16 path; MMQ with `STRATA_MMQ_KQ=1`; gfx11 fused (`STRATA_PF_FUSED_KQ=1`) |
-| Q5_K (gate/up) | yes | as Q4_K | ggml AVX2 dot | as Q4_K | as Q4_K |
-| Q6_K (gate/up) | yes (since this change; was `-DSTRATA_Q6K_EXPERTS=ON`) | FP16 path; MMQ with `STRATA_MMQ_KQ=1` | ggml AVX2 dot | yes (CUDA layout) | FP16 path; MMQ with `STRATA_MMQ_KQ=1` |
+| Q4_K (gate/up) | yes | FP16 path; MMQ with `STRATA_MMQ_KQ=1` | Q8F rows (AVX2, AVX-512: the activations rounded per 32 values, as on the GPU); ggml's dot without AVX2 | yes (CUDA layout; `STRATA_EXPERT_V2K=1` bitwise) | FP16 path; MMQ with `STRATA_MMQ_KQ=1`; gfx11 fused (`STRATA_PF_FUSED_KQ=1`) |
+| Q5_K (gate/up) | yes | as Q4_K | as Q4_K | as Q4_K | as Q4_K |
+| Q6_K (gate/up) | yes (since this change; was `-DSTRATA_Q6K_EXPERTS=ON`) | FP16 path; MMQ with `STRATA_MMQ_KQ=1` | as Q4_K | yes (CUDA layout) | FP16 path; MMQ with `STRATA_MMQ_KQ=1` |
 | Q5_1 (down) | yes | as Q4_K | ggml AVX2 dot; multi-token AVX2 (`STRATA_KQ256=1`) | yes (CUDA layout; V2K) | as Q4_K |
 | Q8_0 (gate/up, down) | yes | MMQ | ggml AVX2 dot; multi-token AVX2 down (`STRATA_KQ256=1`) | yes (CUDA layout; V2K down) | MMQ |
 
@@ -124,8 +124,12 @@ The CPU pool's expert rows (`kq_cpu_bench`, the engine's own calls on T threads 
 | Q8_0 / Q8_0 | 96% | 90% | 100% | 100% | 99% | 64% |
 
 One token per expert (most of decode) is at the RAM bound on all three; older CPUs fall behind with several tokens per
-expert (ggml's dot decodes the weights once per token; `STRATA_KQ256=1`, bit-exact, takes 11-20% off Q4_K at 3-4
-tokens).
+expert (ggml's dot decodes the weights once per token).
+
+The table was measured with ggml's dot for the K-quant gate/up rows. They now take the Q8F rows, which round the
+activations per 32 values as the GPU does: on a Ryzen AI Max+ 395 (16 threads, `ds4_gg_bench`, 3 GB of rows), the
+AVX-512 rows read Q4_K, Q5_K and Q6_K at 1.12-1.23x ggml's speed with 1 token and 1.18-1.47x with 2 tokens; the
+AVX2 rows 0.92-1.20x.
 
 **Dense Q8_0 GEMVs** (`q8_gemv_bench`, the engine's shapes, 2-4 columns): one row per block where it was measured
 faster, the same bits as two (R9700: 2560 -> 10240 / 6144 / 12288 at 76-86% of 644 GB/s instead of 51-80%; RTX A4000:

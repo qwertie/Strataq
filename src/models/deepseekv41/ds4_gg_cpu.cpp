@@ -1,7 +1,7 @@
-// Strata. The CPU lane of the DeepSeek-V4.1 engine path for ggml's block types (IQ2_XXS .. Q4_K, the experts of a
-// requantized model).  The i-quants take Strata's Q8F rows (q8f.hpp: the activations rounded per 32 values, as the
-// device rounds them), the K-quants ggml-cpu's own row dots (type traits: vec_dot over the Q8_K activation of
-// vec_dot_type), one row at a time.
+// Strata. The CPU lane of the DeepSeek-V4.1 engine path for ggml's block types (Q2_K .. IQ1_M, the experts of a
+// requantized model).  Where the CPU has AVX2 they take Strata's Q8F rows (q8f.hpp: the activations rounded per 32
+// values, as the device rounds them), otherwise ggml-cpu's own row dots (type traits: vec_dot over the Q8_K
+// activation of vec_dot_type), one row at a time.
 #include "ds4_gguf_cpu.hpp"
 
 #include <cmath>

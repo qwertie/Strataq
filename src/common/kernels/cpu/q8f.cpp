@@ -1,10 +1,13 @@
-// src/common/kernels/cpu/q8f.cpp - the Q8F activation and the i-quant rows' scalar form and dispatch
-// (q8f.hpp).  The vector forms are in iq_avx2.cpp and iq_avx512.cpp.
+// src/common/kernels/cpu/q8f.cpp - the Q8F activation and the expert rows' scalar form and dispatch (q8f.hpp).  The
+// vector forms are in iq_avx2.cpp and iq_avx512.cpp.
 //
 // Every form sums in the same order, so they give the same bits: a 32-value half's integer weights times its int8
 // activations, four products a lane (eight lanes, each times the scale of its 16 values), times (the half's weight
-// scale x its activation scale) into one of 16 F32 accumulators (lane, even or odd half) by FMA, block after block;
-// then the two halves' lanes added and the eight lanes summed as ggml's AVX2 hsum does.
+// scale x its activation scale) into one of 16 F32 accumulators (lane, even or odd half) by FMA, block after block.
+// The K-quants with a min (Q2_K, Q4_K, Q5_K) add the min term of each half into a third set of eight accumulators,
+// lane = half: (dmin x the activation scale) times (the mins times the sums of the activation's int8 values of their
+// 16 values) by FMA.  Then the two halves' lanes are added, the min lanes subtracted and the eight lanes summed as
+// ggml's AVX2 hsum does.
 #include "strata/common/kernels/cpu/q8f.hpp"
 
 #include "strata/common/kernels/cpu/expert_layout.hpp"
@@ -46,6 +49,11 @@ float h2f(uint16_t h) {   // exact, subnormals included
 /// Bytes of a 256-value group of a type's blocks (IQ4_NL: eight 32-value blocks).
 size_t group_bytes(int type) {
     switch (type) {
+        case 10: return 84;
+        case 11: return 110;
+        case 12: return 144;
+        case 13: return 176;
+        case 14: return 210;
         case 16: return 66;
         case 17: return 74;
         case 18: return 98;
@@ -59,13 +67,33 @@ size_t group_bytes(int type) {
     }
 }
 
+/// Whether a type's weights subtract a min (Q2_K, Q4_K, Q5_K).
+bool has_min(int type) { return type == 10 || type == 12 || type == 13; }
+
 /// A 32-value half of a group as signed integer weights; weight v's value is w[v] times s0 (v < 16) or s1 (v >= 16)
-/// times the half's F32 scale d.  ggml's dequantize_row_* with the scales kept apart.
+/// times the half's F32 scale d, minus dmin times m0 (v < 16) or m1 (v >= 16) where has_min(type).  ggml's
+/// dequantize_row_* with the scales kept apart.
 struct Half {
     int8_t w[32];
     int s0, s1;
     float d;
+    int m0 = 0, m1 = 0;
+    float dmin = 0.0f;
 };
+/// Gets the 6-bit scale and min of 32-value sub-block j of a Q4_K / Q5_K group (ggml's get_scale_min_k4).
+void scale_min_k4(const uint8_t* q, int j, int& sc, int& m) {
+    if (j < 4) {
+        sc = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        sc = (q[j + 4] & 15) | ((q[j - 4] >> 6) << 4);
+        m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+/// Gets 16-value scale k of a Q3_K group from its 12 scale bytes q: a signed 6-bit value.
+int scale_q3k(const uint8_t* q, int k) {
+    return ((k < 8 ? q[k] & 15 : q[k - 8] >> 4) | (((q[8 + (k & 3)] >> (2 * (k >> 2))) & 3) << 4)) - 32;
+}
 void decode_half(int type, const uint8_t* b, int h, Half& o) {
     const auto signed_grid = [&](const uint8_t* g, int at, int n, uint8_t signs) {   // n grid bytes, signs from bit 0
         for (int j = 0; j < n; ++j)
@@ -170,6 +198,48 @@ void decode_half(int type, const uint8_t* b, int h, Half& o) {
             o.d = h2f(d16) * 0.125f;
             break;
         }
+        case 12:     // Q4_K: d, dmin, scales[12], qs[128]: half h the low (even h) or high nibbles of qs[32 (h / 2) ..]
+        case 13: {   // Q5_K: d, dmin, scales[12], qh[32], qs[128]: the same nibbles plus bit h of qh[v] as 16
+            const uint8_t* qs = b + (type == 12 ? 16 : 48) + 32 * (h / 2);
+            for (int v = 0; v < 32; ++v)
+                o.w[v] = (int8_t) (((qs[v] >> (4 * (h & 1))) & 15) | (type == 13 ? ((b[16 + v] >> h) & 1) << 4 : 0));
+            scale_min_k4(b + 4, h, o.s0, o.m0);
+            o.s1 = o.s0;
+            o.m1 = o.m0;
+            o.d = h2f(u16(b));
+            o.dmin = h2f(u16(b + 2));
+            break;
+        }
+        case 14: {   // Q6_K: ql[128], qh[64], scales int8[16], d: half 4n + k = 6-bit codes - 32 (ql at 64n, qh 32n)
+            const int n = h / 4, k = h & 3;
+            for (int v = 0; v < 32; ++v)
+                o.w[v] = (int8_t) ((((b[64 * n + 32 * (k & 1) + v] >> (4 * (k >> 1))) & 15) |
+                                    (((b[128 + 32 * n + v] >> (2 * k)) & 3) << 4)) - 32);
+            o.s0 = (int8_t) b[192 + 2 * h];
+            o.s1 = (int8_t) b[193 + 2 * h];
+            o.d = h2f(u16(b + 208));
+            break;
+        }
+        case 10:     // Q2_K: scales[16] (scale | min << 4), qs[64], d, dmin: half 4n + k = bits 2k of qs[16 + 32n ..]
+        case 11: {   // Q3_K: hmask[32], qs[64], scales[12], d: the same 2 bits, minus 4 where hmask[v] bit 4n + k is 0
+            const int n = h / 4, k = h & 3;
+            const uint8_t* qs = b + (type == 10 ? 16 : 32) + 32 * n;
+            for (int v = 0; v < 32; ++v)
+                o.w[v] = (int8_t) (((qs[v] >> (2 * k)) & 3) - (type == 11 && !((b[v] >> (4 * n + k)) & 1) ? 4 : 0));
+            if (type == 10) {
+                o.s0 = b[2 * h] & 15;
+                o.s1 = b[2 * h + 1] & 15;
+                o.m0 = b[2 * h] >> 4;
+                o.m1 = b[2 * h + 1] >> 4;
+                o.d = h2f(u16(b + 80));
+                o.dmin = h2f(u16(b + 82));
+            } else {
+                o.s0 = scale_q3k(b + 96, 2 * h);
+                o.s1 = scale_q3k(b + 96, 2 * h + 1);
+                o.d = h2f(u16(b + 108));
+            }
+            break;
+        }
         default: break;
     }
 }
@@ -177,11 +247,12 @@ void decode_half(int type, const uint8_t* b, int h, Half& o) {
 void rows_scalar(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                  float* const* out, int r0, int r1) {
     const size_t gb = group_bytes(type);
+    const bool mins = has_min(type);
     for (int r = r0; r < r1; ++r)
         for (int t = 0; t < nt; ++t) {
             const float* ad = (const float*) act[t];
             const int8_t* aq = (const int8_t*) act[t] + n / 8;
-            float acc[2][8] = {};
+            float acc[2][8] = {}, accm[8] = {};
             for (int i = 0; i < n / 256; ++i)
                 for (int h = 0; h < 8; ++h) {
                     Half hv;
@@ -194,10 +265,18 @@ void rows_scalar(int type, const uint8_t* w, size_t row_bytes, int n, const void
                             lane += hv.w[v] * q[v];
                         acc[h & 1][m] = std::fma(s, (float) (lane * (m < 4 ? hv.s0 : hv.s1)), acc[h & 1][m]);
                     }
+                    if (mins) {
+                        int y0 = 0, y1 = 0;
+                        for (int v = 0; v < 16; ++v) {
+                            y0 += q[v];
+                            y1 += q[v + 16];
+                        }
+                        accm[h] = std::fma(hv.dmin * ad[8 * i + h], (float) (hv.m0 * y0 + hv.m1 * y1), accm[h]);
+                    }
                 }
             float s8[8];
             for (int m = 0; m < 8; ++m)
-                s8[m] = acc[0][m] + acc[1][m];
+                s8[m] = mins ? (acc[0][m] + acc[1][m]) - accm[m] : acc[0][m] + acc[1][m];
             float s4[4];
             for (int m = 0; m < 4; ++m)
                 s4[m] = s8[m] + s8[m + 4];
@@ -219,18 +298,24 @@ void q8f_quant(const float* x, int n, void* act) {
 }
 
 void q8f_quant_q8_1(const float* x, int n, void* act) {
+#if defined(Q8F_X86)
+    if (cpu_avx2_ok())
+        return q8f_quant_q8_1_avx2(x, n, act);
+#endif
     float* d = (float*) act;
     int8_t* q = (int8_t*) act + n / 8;
-    for (int b = 0; b < n / 32; ++b, x += 32) {
-        float am = 0.0f;
-        for (int j = 0; j < 32; ++j)
-            am = std::max(am, std::fabs(x[j]));
-        const float sc = std::min(am / 127.0f, 65504.0f);
-        for (int j = 0; j < 32; ++j)
-            q[32 * b + j] = am == 0.0f ? (int8_t) 0
-                                      : (int8_t) std::clamp(std::round(x[j] / sc), -127.0f, 127.0f);
-        d[b] = ggml_fp16_to_fp32(ggml_fp32_to_fp16(sc));
-    }
+    for (int b = 0; b < n / 32; ++b)
+        d[b] = q8f_round32_q8_1(x + 32 * b, q + 32 * b);
+}
+
+float q8f_round32_q8_1(const float* x, int8_t* q) {
+    float am = 0.0f;
+    for (int j = 0; j < 32; ++j)
+        am = std::max(am, std::fabs(x[j]));
+    const float sc = std::min(am / 127.0f, 65504.0f);
+    for (int j = 0; j < 32; ++j)
+        q[j] = sc > 0.0f ? (int8_t) std::clamp(std::round(x[j] / sc), -127.0f, 127.0f) : (int8_t) 0;
+    return ggml_fp16_to_fp32(ggml_fp32_to_fp16(sc));
 }
 
 bool q8f_supported(int type) noexcept { return group_bytes(type) != 0; }

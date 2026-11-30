@@ -252,7 +252,7 @@ constexpr SettingInfo kSettings[] = {
     {"kq-split", Switch, Shared, Experimental,
      "Uses the decode-once multi-column kernels for K-quant and Q8_0 formats on the GPU; off by default."},
     {"kq256", Switch, Shared, Experimental,
-     "Uses the AVX2 multi-token K-quant (Q4_K) expert kernel; measured no faster in the engine. Off by default."},
+     "Uses the AVX2 multi-token Q5_1 / Q8_0 expert down kernels; measured no faster in the engine. Off by default."},
     {"kv-grow", Switch, Shared, OptIn,
      "Turns on the elastic K/V cache that grows into expert slots as context grows. Off by default."},
     {"lookup-chain-fixed", Switch, Shared, Experimental,

@@ -53,6 +53,8 @@ void iq256_q8f_rows_v(int variant, int ggml_type, const uint8_t* w, size_t row_b
                       int nt, float* const* out, int r0, int r1);
 /// q8f_quant (q8f.hpp) in 256-bit lanes, the same bytes.  The caller checks AVX2 support.
 void q8f_quant_avx2(const float* x, int n, void* act);
+/// q8f_quant_q8_1 (q8f.hpp) in 256-bit lanes, the same bytes.  The caller checks AVX2 support.
+void q8f_quant_q8_1_avx2(const float* x, int n, void* act);
 
 /// ggml's quantize_row_q8_K (x86 runs the scalar reference), byte-identical, in AVX-2: n values -> n/256 block_q8_K.
 void q8k_quant_avx2(const float* x, void* y, int64_t n);
