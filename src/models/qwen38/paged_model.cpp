@@ -342,7 +342,8 @@ private:
         const size_t k_;
     };
     /// Tells whether this step's window may launch the next step's early (Verifier::set_early_next) as far as the
-    /// conversations go: one card, no pictures, and the next token's pages already held.
+    /// conversations go: the setting early-launch on now, one card, no pictures, and the next token's pages already
+    /// held.
     bool can_launch_early(const std::vector<strata::spec::StepRow>& rows) const;
     bool repeat_ = false;   ///< expect_repeat_step's, for the next decode step's run_rows only
     /// Converts the shared step's chains to the verifier's row arguments.
@@ -1532,7 +1533,7 @@ int PagedQwen::propose(strata::serve::PagedPart& last, int session, int32_t, int
 }
 
 bool PagedQwen::can_launch_early(const std::vector<strata::spec::StepRow>& rows) const {
-    return cards_.size() == 1 && !m_.o.vision &&
+    return strata::settings().is_on("early-launch", true) && cards_.size() == 1 && !m_.o.vision &&
            // The verifier's ar_on covers trunk layers; tier moves can also refill missing drafter experts.
            std::all_of(m_.host_res.begin(), m_.host_res.end(), [](int32_t slot) { return slot >= 0; }) &&
            std::all_of(rows.begin(), rows.end(), [this](const strata::spec::StepRow& row) {

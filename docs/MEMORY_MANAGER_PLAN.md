@@ -210,18 +210,28 @@ Measured on the Strix Halo (Qwen3.8 IQ3_S, `--gpu-mib 55800`, every expert on th
 paired starts against the build before it: one conversation 32.6 → 33.6 tokens/s (+3%), two at once 50.7 → 52.8
 (+4%). The GPU's idle time between windows fell from 2.6–3.5 ms to 1.6–1.8 ms. It does not engage with the drafter
 (4 rows), with `--gpu-mib 30000` (experts on the CPU) or on prompts, and there the speed is unchanged. The setting
-is on by default on every card, although only the Strix Halo has measured it (`STRATA_EARLY_LAUNCH=0` turns it off). It does not work with the stage profiler (`STRATA_VERIFY_PROFILE`); the verify trace
+is on by default on every card, although only the Strix Halo has measured it (`STRATA_EARLY_LAUNCH=0` turns it off; it is a live setting). It does not work with the stage profiler (`STRATA_VERIFY_PROFILE`); the verify trace
 was not tested with it.
 
 Why it stays off with the drafter: the drafter decides how many rows the next step needs only after the window before
 it ends, so a window launched early would have to hold the most rows each conversation can get and leave some unused.
-That was built and tested (branch `speed-early-launch-draft-padded`: unused rows compute no experts and are never
-kept; answers stayed bitwise the same) and it was slower. Measured on the Strix Halo (same model and settings, greedy,
-two rounds of each rule): an unused row still costs 1.7 to 2.9 ms of GPU time, half to two thirds of a used row, while
-the GPU's time between drafted windows fell only from 10.7–11.3 ms to 10.1–10.6 ms, because most of that time is the
-drafter's own work, not the launch. A step left about one row of four unused, so one chat with 4 rows went from 44.5
-to 43.6 tokens/s, two chats with 8 rows from 60.6 to 57.0 and one chat with 6 rows from 38.9 to 35.7 (story prompt).
-Even rows that cost nothing would gain at most about 1 ms a step (2%).
+That was built and tested (branch `speed-early-launch-draft-padded-mm`: unused rows compute no experts and are never
+kept; answers stayed bitwise the same). Measured on the Strix Halo (same model and settings, 128-token answers, the
+two arms alternated in one engine by the live settings `early-launch` and `early-launch-drafts`):
+
+- An unused row costs about 1.4–1.5 ms of GPU time: its experts are skipped, but every dense step does a little more
+  work per row (the stage profile: 23.2 ms of non-expert work at one row, 27.5 ms at four, about 6% more a row; the
+  hyper-connection up projections and the head grow most). A used row adds 2–3 ms of experts on top.
+- With 3 or more guesses a step (4 to 8 rows), about one row in four went unused and drafted early launch was 0.4–11%
+  slower (greedy; separate engine starts, 3 rounds).
+- With one guess a conversation a step (lookahead 1), 93–95% of the rows were used. Greedy, it was 1.5% faster with
+  one chat (39.6 → 40.2 tokens/s), 2% with two (60.0 → 61.2) and the same with four (69.5 → 69.8). At temperature 0.8
+  it was slower: 43.2 → 41.6, 62.5 → 57.1 and 76.2 → 70.1. There the GPU's time between windows grew (7.0 → 8.3 ms
+  with one chat) instead of shrinking; the step profile puts the extra time in the step's verify part, not in the
+  drafter, and the sampler's history copy is not the cause (copying it without blocking changed nothing). The cause is
+  not known.
+
+Early launch without the drafter works at temperature 0.8 too (one chat 32.7 → 33.0 tokens/s, two 49.4 → 50.2).
 
 ### Experts leaving a memory
 

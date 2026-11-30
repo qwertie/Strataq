@@ -737,7 +737,7 @@ constexpr SettingInfo kSettings[] = {
     {"dump-moe-layer", Int, Qwen38, Debug, "Picks the layer whose MoE input dump-moe-input writes. Default 0."},
     {"early-launch", Switch, Qwen38, Default,
      "Queues each decode step on the GPU while the step before it runs (one GPU, all experts on it). On by default; "
-     "0 turns it off."},
+     "0 turns it off. Turning it on while the engine runs works only if it was on at the start.", true},
     {"early-remote-contexts", Switch, Qwen38, Experimental,
      "Creates every extra GPU context up front, for WSL2 where later ones can run out of pinned memory."},
     {"emb-reuse-account", Switch, Qwen38, Experimental,
