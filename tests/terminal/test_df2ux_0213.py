@@ -128,7 +128,9 @@ class AnAutomaticFetch(unittest.TestCase):
 
     def test_a_miss_less_than_twelve_hours_old_skips_the_feed(self):
         (self.data / "dflash2" / drafting_fetch.MISS_MARK).write_text("x")
-        with serving(), hardware(STRIX), mock.patch.object(drafting_fetch, "tuned_from_feed") as feed, mock.patch.object(drafting_fetch.acquisition, "require"):
+        # Offline for the stock drafter too: online, ensure_for falls back to downloading the real 1.2 GB drafter.
+        with serving(), hardware(STRIX), mock.patch.object(drafting_fetch, "tuned_from_feed") as feed, mock.patch.object(drafting_fetch.acquisition, "require"), \
+                mock.patch.object(drafting_fetch, "online", return_value=False):
             code, _out, _ = self.fetch("--throttle")
         self.assertEqual(code, 0)
         feed.assert_not_called()
