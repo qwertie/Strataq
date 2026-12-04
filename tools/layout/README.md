@@ -42,9 +42,9 @@ A branch made before the move merges badly into a tree after it: files it adds t
 to `terminal/tools/`, and new code that names an old path merges cleanly and then fails. Instead:
 
 1. Merge the commit before the move into the branch, if it is not there yet.
-2. Run the script on the branch (a copy from the commit of the move, as above) and commit the result.
-3. Merge the commit of the move into the branch. Both sides made the same renames and the same edits, so only real
-   conflicts are left.
+2. Run the script on the branch (a copy from the latest layout fix, as above) and commit the result.
+3. Merge the commit of the move, then the layout fixes after it, into the branch. Both sides made the same renames
+   and the same edits, so only real conflicts are left.
 4. Run the checks below on the result.
 
 ## Checks
