@@ -6,7 +6,6 @@
 // the AVX-512 kernels': codes 0..3 against the int8 activation per 32-value chunk, times the weight scale and the
 // chunk scale, minus the weight scale times the chunk's `hx` (the -1 code offset); the quantizer is the scalar rule,
 // bit for bit.
-#include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/expert.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 
@@ -144,7 +143,7 @@ void rows_bp(const uint8_t* w, size_t row_bytes, int npairs, const ActQ* const* 
     }
 }
 
-const bool kBitplane = strata::settings().is_on("q2-bitplane", false);
+const bool kBitplane = is_kernel_setting_on("q2-bitplane", false);
 
 }  // namespace
 

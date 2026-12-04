@@ -72,6 +72,12 @@ const char* isa_floor_build();
 /// STRATA_IQ256_GATHER, the AVX-2 i-quant kernels' gathered grid decode (iq_avx2.cpp): -1 unset (auto, see
 /// cpu_gather_fast_here), 0 the scalar decode on every core, 1 the gathered one on every core.
 int iq256_gather_setting();
+/// Reads a switch setting, as strata::settings().is_on does, for the files compiled above the baseline ISA (expert.cpp,
+/// iq_avx512.cpp, q2_avx2.cpp, ...). They must not include strata/base/settings.hpp: its inline functions would be
+/// compiled there with AVX-512 or AVX, and the linker may keep that copy for every caller (tools/check_isa_guard.py).
+bool is_kernel_setting_on(const char* name, bool fallback);
+/// Reads an integer setting, as strata::settings().int_or does, for the same files as is_kernel_setting_on.
+int get_kernel_setting_int(const char* name, int fallback);
 /// Whether this CPU's performance cores gather the IQ grid entries faster than they assemble them from scalar loads:
 /// an Intel CPU with AVX-VNNI, i.e. Alder Lake / Sapphire Rapids or newer, and not one of the E-core-only parts.
 /// The older Intel cores gather slowly (Haswell, Broadwell) or under the Downfall (GDS) microcode (Skylake to Tiger
