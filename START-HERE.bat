@@ -6,6 +6,12 @@ rem Python reads and writes text as UTF-8, not in the Windows code page (cp1251,
 set "PYTHONUTF8=1"
 title Strata
 cd /d "%~dp0"
+rem A checkout in upstream's layout keeps the Terminal, and everything setup writes, in terminal\.
+rem An older checkout's .venv moves there once (Python cannot move the folder it runs from).
+if exist "terminal\setup.py" (
+  if not exist "terminal\.venv" if exist ".venv\Scripts\python.exe" move ".venv" "terminal\.venv" >nul
+  cd /d "%~dp0terminal"
+)
 rem A bundled Python runtime (the python\ folder of the terminal archive) is used when it is there: nothing to find,
 rem install or download. SETUP.bat and UPDATE.bat run this file, so they use it too.
 if exist "python\python.exe" goto bundled

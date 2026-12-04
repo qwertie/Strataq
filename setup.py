@@ -74,6 +74,7 @@ from strata_common import engine_component as EC
 from strata_common.engine_component import AMD_IGPU_PCI
 from strata_base.memory import read_ram, windows_memory_status
 from strata_base.path_compare import same_drive, same_folder
+from strata_common.paths import find_engine_source, find_strata_folder
 from strata_control import dsv41_context
 from strata_base import sysinfo
 from strata_control.discovery import config_files, has_own_settings_file, in_trash, own_settings_file as settings_path
@@ -105,6 +106,11 @@ _CONTROL_HOME = Path(os.environ["STRATA_INSTALL_DIR"]).resolve() if CONTROL and 
 def home() -> Path:
     """Where an install writes (see above). A function, not a constant, so ROOT stays the one thing a caller can point elsewhere."""
     return _CONTROL_HOME or ROOT
+
+
+def default_data_dir() -> Path:
+    """Gets the model files' default folder: Strata-data beside the folder the person sees as Strata."""
+    return find_strata_folder(home()).parent / "Strata-data"
 
 
 WIN = os.name == "nt"
@@ -4325,7 +4331,7 @@ def build_engine_hip(gpu, llama, vision="none", programs=()) -> Path:
              "10-20 minutes, once) ...")
     bdir = ROOT / "build-hip"
     files = [*programs, *(["strata-device.exe"] if WIN else [])]   # hip_card asks strata-device on Windows
-    compile_hip(ROOT, bdir, cmake_targets(files), root, dirs,
+    compile_hip(find_engine_source(ROOT), bdir, cmake_targets(files), root, dirs,
                 [*hip_engine_defs(archs, llama, programs), *isa_floor_defs(floor, bdir, meta)], "build-strata-hip.bat")
     if stale_binary(bdir / Q38EXE):                          # #2054: no stamp for a binary of another version
         fail(f"the engine build finished without a new engine ({Q38EXE} is version "
@@ -5380,9 +5386,10 @@ def source_hash(parts) -> str:
     changes them, the engine is compiled again (issue #31)."""
     h = hashlib.sha256(LLAMA_CPP_COMMIT.encode())
     for part in parts:
-        base = ROOT / part
+        top = ROOT if part.startswith("tools/") else find_engine_source(ROOT)
+        base = top / part
         for f in [base] if base.is_file() else sorted(x for x in base.rglob("*") if x.is_file()):
-            h.update(f.relative_to(ROOT).as_posix().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n"))
+            h.update(f.relative_to(top).as_posix().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
 
 
@@ -5515,7 +5522,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None, programs=()) -> Path:
             ("  Compiling the engine's other programs beside it (a few minutes) ..." if meta.get("src") == src else
              "  The engine's source changed: compiling it again (only what changed, a few minutes) ...")
             if local and (eng / Q38EXE).exists() else "  Compiling the Strata engine for your GPU (10-20 minutes, once) ...")
-        cmake_build(ROOT, bdir, cmake_targets(programs),
+        cmake_build(find_engine_source(ROOT), bdir, cmake_targets(programs),
                     ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_BUILD_TESTS=OFF", "-DSTRATA_Q6K_EXPERTS=ON", "-DSTRATA_MMQ_KQUANTS=ON",
                      f"-DCMAKE_CUDA_ARCHITECTURES={cuda_archs}",
                      f"-DCMAKE_CUDA_COMPILER={nvcc}", *toolkit_root_defs(nvcc), f"-DSTRATA_GGML_DIR={llama}",
@@ -5917,15 +5924,15 @@ def data_folder(requested: str | None, move: bool = False, yes: bool = True, set
     --data-dir the model files of this folder and of earlier Strata folders on the same drive are gathered into the
     remembered data folder and their configs point there (that is the data folder's own job)."""
     settings = load_settings()
-    remembered = Path(settings["data_dir"]) if settings.get("data_dir") else home().parent / "Strata-data"
+    remembered = Path(settings["data_dir"]) if settings.get("data_dir") else default_data_dir()
     dest = Path(requested).expanduser().resolve() if requested else remembered
     from strata_control import folders
     bad = folders.problem(dest)
     if bad and requested:
         fail(folders.without_nothing_changed(bad)[:400], "Nothing was downloaded or changed, and the folder was not saved as your data folder.")
     if bad and settings.get("data_dir"):                # an unusable folder saved earlier: go back to the default and say so; never keep it
-        warn(f"The data folder saved before cannot be used ({bad[0]}) Using {home().parent / 'Strata-data'} instead.")
-        remembered = dest = home().parent / "Strata-data"
+        warn(f"The data folder saved before cannot be used ({bad[0]}) Using {default_data_dir()} instead.")
+        remembered = dest = default_data_dir()
         settings = {k: v for k, v in settings.items() if k != "data_dir"}
     try:
         dest.mkdir(parents=True, exist_ok=True)
@@ -6012,10 +6019,10 @@ def data_folder_in_place() -> tuple:
     the settings and nothing else: no folder is created, nothing is moved or copied, no setting is saved.  The run
     configs name their model files, so an install made by an earlier Strata starts from where it is."""
     settings = load_settings()
-    dest = Path(settings["data_dir"]) if settings.get("data_dir") else home().parent / "Strata-data"
+    dest = Path(settings["data_dir"]) if settings.get("data_dir") else default_data_dir()
     from strata_control import folders
     if settings.get("data_dir") and folders.problem(dest):      # a folder saved earlier that cannot be used: the default, and it is not kept
-        dest = home().parent / "Strata-data"
+        dest = default_data_dir()
     return dest, []
 
 
@@ -6399,7 +6406,7 @@ def source_version() -> str:
     Terminal carries no CMakeLists.txt (it ships VERSION and BUNDLE.json), and a missing file was a FileNotFoundError out of
     prebuilt_bases() that ended the whole setup (#4188)."""
     try:
-        m = re.search(r"project\(strata VERSION ([\d.]+)", (ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
+        m = re.search(r"project\(strata VERSION ([\d.]+)", (find_engine_source(ROOT) / "CMakeLists.txt").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return "0"
     return m.group(1) if m else "0"
@@ -8665,6 +8672,7 @@ def main() -> int:
                          "Linux or Windows (chosen by itself when the PC has no NVIDIA card Strata can use)")
     ap.add_argument("--skip-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    move_over_old_layout()
     if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in MULTI_FILE_FAMILIES:
         ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **MULTI_FILE_FAMILIES}.items()
                                                               if a.model in d["models"]))
@@ -9573,10 +9581,83 @@ def start_installed(cfg_path: Path, a, gpu) -> int:
             fail(f"--build compiles a model's engine in the folder it was built in, and {exe} was not built there",
                  f"to compile setup's own engine instead: {'START-HERE.bat' if WIN else './setup.sh'} --setup --build")
         say(f"  Compiling {exe.name} again in {exe.parent} (only what changed) ...")
-        cmake_build(ROOT, exe.parent, exe.stem, None, find_vcvars() if WIN else None, "build-strata.bat")
+        cmake_build(find_engine_source(ROOT), exe.parent, exe.stem, None, find_vcvars() if WIN else None,
+                    "build-strata.bat")
     return start(cfg_path, a.port, gpu, yes=a.yes, layer_split=a.layer_split,
                  keep={"host": a.host, "api_key": a.api_key, "draft_vocab": a.draft_vocab,
                        "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser})
+
+
+#: What setup writes into the folder it runs in: a checkout made before the move to upstream's layout has these at its
+#: top; since the move they are in terminal/. move_over_old_layout() reads these tables.
+OLD_LAYOUT_FILES = ("strata-*.json", "strata-*.log", "run-*.bat", "run-*.sh", "build-strata*.bat")
+OLD_LAYOUT_DIRS = ("models", "packs", "mtp", "marks", ".strata-mcp", "engine-cuda12", "engine-dsv41", "engine-feed",
+                   "engine-image")
+#: The tracked entries of engine/ since the move; anything else in it is an engine an older setup downloaded or compiled
+ENGINE_SOURCE_ENTRIES = {"src", "include", "cmake", "third_party", "tests", "bench", "CMakeLists.txt",
+                         "CMakePresets.json"}
+#: The Terminal's own files, which a run config or run script of the old layout names at the checkout's top
+TERMINAL_ENTRIES = ("strata.py", "setup.py", "strata_base", "strata_cli", "strata_common", "strata_control",
+                    "strata_server", "tools", "data", "ref", "bin", ".venv")
+
+
+def move_over_old_layout() -> list:
+    """Carries setup's state from the checkout's top into terminal/ on the first run after the move to upstream's
+    layout: the run configs, logs and run scripts, the model and pack folders, the MCP state, the downloads in
+    third_party/ and the engine that setup put in engine/ (the engine's source folder now). Paths inside the moved
+    run configs and run scripts are changed to the new places. Nothing is moved when terminal/ has a run config of
+    its own, and nothing is replaced. START-HERE.bat and setup.sh move .venv before Python starts.
+    Returns the (old, new) pairs moved. Adapted from upstream's setup.py (0.2.16)."""
+    old = ROOT.parent
+    if find_engine_source(ROOT) == ROOT or any(ROOT.glob("strata-*.json")):
+        return []
+    pairs = [(f, ROOT / f.name) for pat in OLD_LAYOUT_FILES for f in sorted(old.glob(pat)) if f.is_file()]
+    pairs += [(old / d, ROOT / d) for d in OLD_LAYOUT_DIRS if (old / d).is_dir()]
+    if (old / "third_party").is_dir():                  # its tracked files moved to engine/: the rest are downloads
+        pairs += [(e, ROOT / "third_party" / e.name) for e in sorted((old / "third_party").iterdir())]
+    eng = old / "engine"
+    if not (ROOT / "engine").exists():
+        pairs += [(e, ROOT / "engine" / e.name) for e in sorted(eng.iterdir())
+                  if e.name not in ENGINE_SOURCE_ENTRIES and not e.name.startswith(("build", "."))]
+    moved = []
+    for src, dst in pairs:
+        if dst.exists():
+            continue
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            # a rename only, never a copy: models/ and packs/ can hold hundreds of GB. A rename that fails (another
+            # disk, files in use) leaves the entry where it is, with the warning.
+            os.rename(src, dst)
+            moved.append((src, dst))
+        except OSError as e:
+            warn(f"{src} could not be moved to {dst}: {e}")
+    if not moved:
+        return []
+    swaps = sorted({(str(a), str(b)) for a, b in moved} | {(str(old / n), str(ROOT / n)) for n in TERMINAL_ENTRIES}
+                   | ({(str(eng), str(ROOT / "engine"))} if any(a.parent == eng for a, _ in moved) else set()),
+                   key=lambda ab: -len(ab[0]))
+
+    def rebase(text: str) -> str:
+        for a, b in swaps:
+            for sa, sb in ((a, b), (a.replace("\\", "/"), b.replace("\\", "/"))):
+                text = re.sub(re.escape(sa) + r"(?=$|[\\/\"'\s;,])", lambda _m, sb=sb: sb, text)
+        return text
+
+    def walk(v):
+        return rebase(v) if isinstance(v, str) else [walk(x) for x in v] if isinstance(v, list) else \
+            {k: walk(x) for k, x in v.items()} if isinstance(v, dict) else v
+    for _, dst in moved:
+        try:
+            if dst.is_file() and dst.name.startswith("strata-") and dst.suffix == ".json":
+                data = json.loads(dst.read_text(encoding="utf-8-sig"))
+                dst.write_text(json.dumps(walk(data), indent=2) + "\n", encoding="utf-8")
+            elif dst.is_file() and dst.name.startswith("run-"):
+                text = dst.read_bytes().decode("utf-8", "surrogateescape")
+                dst.write_bytes(rebase(text).encode("utf-8", "surrogateescape"))
+        except (OSError, ValueError) as e:
+            warn(f"{dst}: the paths in it could not be updated: {e}")
+    say(f"  Strata's folders were rearranged in this version: your settings and engine moved from {old} into {ROOT}.")
+    return moved
 
 
 if __name__ == "__main__":

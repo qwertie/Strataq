@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from strata_base.memory import read_ram                             # noqa: E402
 from strata_base.path_compare import nearest_existing               # noqa: E402
 from strata_common import catalog, cfg_paths                        # noqa: E402
+from strata_common.paths import find_strata_folder                  # noqa: E402
 from strata_control.discovery import config_files, own_settings_file  # noqa: E402
 
 PROTOCOL = "2025-06-18"
@@ -544,7 +545,7 @@ class Strata:
         except (OSError, ValueError):
             s = {}
         d = s.get("data_dir") if isinstance(s, dict) else None
-        return Path(d) if d else self.root.parent / "Strata-data"
+        return Path(d) if d else find_strata_folder(self.root).parent / "Strata-data"
 
     def allowed_roots(self) -> list[Path]:
         return [norm(self.root), norm(self.data_dir())]
@@ -1989,7 +1990,7 @@ class Tools:
             raise ToolError("data_dir must not contain '..'")
         n = norm(p)
         current = norm(s.data_dir())
-        if n == current or is_inside(n, norm(s.root)) or n == norm(s.root.parent / "Strata-data"):
+        if n == current or is_inside(n, norm(s.root)) or n == norm(find_strata_folder(s.root).parent / "Strata-data"):
             pass
         else:
             if not p.name.lower().startswith("strata"):
