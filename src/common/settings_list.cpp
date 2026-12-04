@@ -748,6 +748,10 @@ constexpr SettingInfo kSettings[] = {
     {"early-launch", Switch, Qwen38, Default,
      "Queues each decode step on the GPU while the step before it runs (one GPU, all experts on it). On by default; "
      "0 turns it off. Turning it on while the engine runs works only if it was on at the start.", true},
+    {"window-launch", Text, Qwen38, Default,
+     "How a decode step's window reaches the GPU (one GPU, every expert on it): graph (one prerecorded graph) or "
+     "direct (its kernels one by one, with the step's sampling right behind them; with early-launch a helper thread "
+     "queues the next window behind its gate). Default graph.", true},
     {"early-remote-contexts", Switch, Qwen38, Experimental,
      "Creates every extra GPU context up front, for WSL2 where later ones can run out of pinned memory."},
     {"emb-reuse-account", Switch, Qwen38, Experimental,

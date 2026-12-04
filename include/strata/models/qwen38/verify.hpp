@@ -37,6 +37,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <thread>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -579,11 +580,32 @@ private:
     int32_t* batch_image_table_ = nullptr; ///< Row coordinates independent of prompt and draft cell tables.
     int64_t last_pos_b_[strata::kernels::kWindowMaxT] = {};
     bool capture_batch(const int* rows, int S, int hbase, std::string& err);
+    /// Records the batch window over slots `rows` (S rows, hbase as stage_batch) on cs_: into the graph capture_batch
+    /// captures, or as the window itself with direct windows.
+    bool record_batch(const int* rows, int S, int hbase, std::string& err);
     /// Writes the token and position inputs of batch rows `tokens` at `pos` (S rows) into the mapped staging.
     void stage_row_inputs(int S, const int32_t* tokens, const int64_t* pos);
     /// Launches the captured batch graph of `key` on cs_ (`what` starts a failure's message).  With early launch its
     /// gate is opened first, unless `open` is false (launch_early): the host opens it later (open_gates).
     bool launch_batch_graph(const std::vector<int>& key, const char* what, std::string& err, bool open = true);
+    /// Puts the batch window over `rows` (S rows) on cs_: its graph (launch_batch_graph), or with direct windows its
+    /// kernels one by one. The gate as launch_batch_graph's.
+    bool launch_window(const int* rows, int S, const char* what, std::string& err, bool open = true);
+    /// Whether run_slot_rows' windows go to the GPU kernel by kernel (the setting window-launch, read at each step):
+    /// the whole model on one GPU with every expert there, so that no host doorbell waits behind the launches.
+    bool direct_ = false;
+    /// The helper thread that queues a window launched early when direct_ (its kernels can fill the GPU's queue behind
+    /// the shut gate, so never the thread that opens it), its result, and its failure.
+    std::thread early_record_;
+    /// While early_record_ queues: nothing else flushes cs_ then, since on HIP each flush starts a submission and the
+    /// GPU pauses about 1 ms between submissions (measured on the Strix Halo)
+    std::atomic<bool> early_recording_{false};
+    bool early_record_ok_ = true;
+    std::string early_record_err_;
+    /// Waits for early_record_ to finish queueing; false with its failure. Called before the gate opens: the GPU's
+    /// queue held a whole window behind the shut gate on the Strix Halo (2.5-3.3 ms of queueing); a queue that filled
+    /// would hold this until the gate's timeout (kEarlyGateNs), and the step would then fail (check_gates).
+    bool join_early_record(std::string& err);
 
     uint32_t* gate_turns_ = nullptr;     ///< device: the gated windows that have reached their gate; null: no gates
     uint32_t* h_gate_ = nullptr; uint32_t* m_gate_ = nullptr;           ///< mapped: how many gates the host opened
