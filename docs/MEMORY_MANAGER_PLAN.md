@@ -225,7 +225,7 @@ kept; answers stayed bitwise the same). Measured on the Strix Halo (same model a
 - With 3 or more guesses a step (4 to 8 rows), about one row in four went unused and drafted early launch was 0.4–11%
   slower (greedy; separate engine starts, 3 rounds).
 - With one guess a conversation a step (lookahead 1), the two arms alternated in one engine by the live settings
-  `early-launch` and `early-launch-drafts`. 93–95% of the rows were used. At first, greedy was 1.5% faster with one
+  `early-launch` and `early-launch-guesses`. 93–95% of the rows were used. At first, greedy was 1.5% faster with one
   chat (39.6 → 40.2 tokens/s), 2% with two and the same with four, but temperature 0.8 was 4–9% slower, for two
   reasons. The host spent the whole running window in sample_rows (a host-to-device copy waited for the window,
   most likely the drafts' copy), so the next window was queued only after this one had ended. The drafts and history

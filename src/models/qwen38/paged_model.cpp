@@ -263,9 +263,11 @@ public:
     bool run_rows(const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
                   std::string& err) override {
         std::vector<int> next = std::exchange(repeat_rows_, {});
+        // (a window launched early holds every row a step may use; with more than one guess a conversation the rows
+        // a step leaves unused cost more GPU time than early launch saves, measured on the Strix Halo)
+        const int guesses = strata::settings().int_or("early-launch-guesses", 1);
         if (!can_launch_early(rows, next) ||
-            (!strata::settings().is_on("early-launch-drafts", true) &&
-             std::any_of(next.begin(), next.end(), [](int n) { return n > 1; })))
+            std::any_of(next.begin(), next.end(), [guesses](int n) { return n - 1 > guesses; }))
             next.clear();
         conv_.ver.set_early_next(std::move(next));
         // The drafter's reads must finish before the queued window can overwrite its source buffers.

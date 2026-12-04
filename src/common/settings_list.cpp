@@ -752,9 +752,9 @@ constexpr SettingInfo kSettings[] = {
      "How a decode step's window reaches the GPU (one GPU, every expert on it): graph (one prerecorded graph) or "
      "direct (its kernels one by one, with the step's sampling right behind them; with early-launch a helper thread "
      "queues the next window behind its gate). Default graph.", true},
-    {"early-launch-drafts", Switch, Qwen38, Experimental,
-     "With early-launch, also queues a step that may hold drafts, with the most rows each conversation can get. "
-     "On; 0 queues only steps of one row a conversation.", true},
+    {"early-launch-guesses", Int, Qwen38, Default,
+     "With early-launch, the most guesses a conversation may have in a step queued early, which holds every row the "
+     "step may use. Default 1; 0 queues only steps of one row a conversation.", true},
     {"early-remote-contexts", Switch, Qwen38, Experimental,
      "Creates every extra GPU context up front, for WSL2 where later ones can run out of pinned memory."},
     {"emb-reuse-account", Switch, Qwen38, Experimental,
