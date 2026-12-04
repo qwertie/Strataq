@@ -602,10 +602,11 @@ private:
     std::atomic<bool> early_recording_{false};
     bool early_record_ok_ = true;
     std::string early_record_err_;
-    /// Waits for early_record_ to finish queueing; false with its failure. Called before the gate opens: the GPU's
-    /// queue held a whole window behind the shut gate on the Strix Halo (2.5-3.3 ms of queueing); a queue that filled
-    /// would hold this until the gate's timeout (kEarlyGateNs), and the step would then fail (check_gates).
+    /// Waits for early_record_ to finish queueing; false with its failure. Called after the window's gate opens,
+    /// since early_record_ waits for the gate when the GPU's launch queue fills.
     bool join_early_record(std::string& err);
+    /// Clears the window-end stamps (h_done_) and opens the gate of the window launched early.
+    void open_early_window();
 
     uint32_t* gate_turns_ = nullptr;     ///< device: the gated windows that have reached their gate; null: no gates
     uint32_t* h_gate_ = nullptr; uint32_t* m_gate_ = nullptr;           ///< mapped: how many gates the host opened
@@ -685,6 +686,11 @@ private:
     int32_t pl_prev_[2] = {-1, -1};
     std::vector<uint32_t> pl_ple_rows_;   ///< the window's PLE rows (T x PLE_N_HEADS), gathered when layer 0 is served
     bool capture_commit_batch(const int* rows, int S, int hbase, std::string& err);
+    /// Writes a batch window's inputs for the GPU (tokens, positions, PLE rows, the slots' prefixes) and readies the
+    /// expert lane and the host flags; touches nothing a window's recording reads, so early_record_ may still run.
+    bool stage_window_inputs(const int* rows, int S, const int32_t* tokens, const int64_t* pos, std::string& err);
+    /// Remembers the batch window just staged (last_rows_, last_tokens_, row_base_ and the rest) for its commit.
+    void note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos);
     bool stage_batch(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
                      std::string& err, bool capture = true);
     strata::kernels::SamplerParams sampling_ = [] {
@@ -717,6 +723,9 @@ private:
     bool ar_off_ = false;
     bool ar_on() const { return has_resident_graph_ && !ar_off_; }
     void refresh_ar();
+    /// Tells whether some of this stage's layers have experts out of VRAM in the host residency table now: the
+    /// value refresh_ar gives ar_off_.
+    bool is_ar_off_now() const;
     uint32_t* h_plan_err_ = nullptr; uint32_t* m_plan_err_ = nullptr;   // set by resident_plan on a -1 (all-resident graph)
     const int32_t* h_res_ = nullptr;      ///< the host residency table (VerifyHits::h_res)
     unsigned* qcnt_ = nullptr;             ///< S26 STRATA_QFUSE: the HC read's q8_1 group counters (n_embd / 32)

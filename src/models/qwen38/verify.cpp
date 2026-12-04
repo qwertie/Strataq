@@ -2734,15 +2734,18 @@ std::string Verifier::profile_report() {
 // #871: is the zero-doorbell graph right for the next window?  Only while every expert of [lb_, le_) is in VRAM now
 // (the host table is the one the device copy was uploaded from; a loan, a VRAM shrink or a swap in flight has
 // marked some -1).  Not: the doorbell graph, which asks the pool for what the device does not hold.
-void Verifier::refresh_ar() {
-    if (!has_resident_graph_ || h_res_ == nullptr || g_ == nullptr) return;
+bool Verifier::is_ar_off_now() const {
+    if (!has_resident_graph_ || h_res_ == nullptr || g_ == nullptr) return ar_off_;
     const int64_t ne = g_->n_expert;
     const int32_t* r = h_res_ + lb_ * ne;
     const int64_t n = (le_ < 0 ? g_->n_layers : le_) * ne - lb_ * ne;
     int32_t lo = 0;
     for (int64_t i = 0; i < n; ++i) lo = std::min(lo, r[i]);
-    const bool off = lo < 0;
-    if (off != ar_off_) {
+    return lo < 0;
+}
+
+void Verifier::refresh_ar() {
+    if (const bool off = is_ar_off_now(); off != ar_off_) {
         ar_off_ = off;
         std::fprintf(stderr, "strata verify: layers [%lld, %lld) %s\n", (long long) lb_, (long long) (le_ < 0 ? g_->n_layers : le_),
                      off ? "have experts out of VRAM (a prompt loan, a shrink or a swap): the doorbell graph runs the windows"
@@ -4447,6 +4450,16 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
         return false;
     }
     const Clock::time_point t0 = Clock::now();
+    if (!stage_window_inputs(rows, S, tokens, pos, err))
+        return false;
+    note_window(rows, S, hbase, tokens, pos);
+    ms_host += ms_since(t0);
+    return true;
+}
+
+bool Verifier::stage_window_inputs(const int* rows, int S, const int32_t* tokens, const int64_t* pos,
+                                   std::string& err) {
+    using namespace strata::kernels;
     stage_row_inputs(S, tokens, pos);
     const bool do_ple = ss_->ple.ready() && ple_stage();
     if (do_ple) {
@@ -4473,13 +4486,15 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
     *(volatile uint32_t*) h_flagA_ = 0;
     *(volatile uint32_t*) h_flagB_ = 0;
     std::atomic_thread_fence(std::memory_order_seq_cst);
+    return true;
+}
+
+void Verifier::note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos) {
     last_t_ = S;
     for (int t = 0; t < S; ++t) last_rows_[t] = rows[t];
     row_base_ = hbase;   // the graphs' key (and nothing else) reads it until the next stage_batch
     last_batch_ = true;
     for (int t = 0; t < S; ++t) { last_tokens_[t] = tokens[t]; last_pos_b_[t] = pos[t]; }
-    ms_host += ms_since(t0);
-    return true;
 }
 
 bool Verifier::run_slots(int S, const int32_t* tokens, const int64_t* pos, PoolMultiFn pool, void* user, int32_t* out,
@@ -4496,25 +4511,42 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     const ModelGeometry& g = *g_;
     set_pool(pool, user);
     b_snapshot_ = false;
-    if (!join_early_record(err))
+    // (the residency picks the window's variant, but refresh_ar waits until early_record_ no longer reads it)
+    const bool early = is_ar_off_now() == ar_off_ && is_early_match(rows, S, pos);
+    // early_record_ may still be queuing the window, and with the launch queue full it waits for the gate: the
+    // window's inputs go in and its gate opens before the join (the window was checked as the one it follows)
+    const bool opened = early && early_record_.joinable();
+    if (opened) {
+        if (!wait_commit(err) || !stage_window_inputs(rows, S, tokens, pos, err))
+            return false;
+        open_early_window();
+    }
+    if (!(early ? join_early_record(err) : drop_early(err)))
         return false;
     refresh_ar();
     const char* launch = strata::settings().text("window-launch");
-    direct_ = launch != nullptr && std::strcmp(launch, "direct") == 0 && lb_ == 0 && next_ == nullptr && ar_on();
-    const bool early = is_early_match(rows, S, pos);
-    if (!early && !drop_early(err))
-        return false;
+    // (a window launched early runs as it was queued: a changed setting applies from the next window)
+    const bool direct =
+        launch != nullptr && std::strcmp(launch, "direct") == 0 && lb_ == 0 && next_ == nullptr && ar_on();
+    if (!early)
+        direct_ = direct;
     if (pre_launch_ && !pre_launch_(cs_, err)) return false;
-    if (!stage_batch(rows, S, 0, tokens, pos, err, !early))
+    if (opened)
+        note_window(rows, S, 0, tokens, pos);
+    else if (!stage_batch(rows, S, 0, tokens, pos, err, !early))
         return false;
-    if (h_done_ != nullptr)
-        h_done_[0] = h_done_[1] = 0;
     if (early) {
-        open_gates(gate_launched_);
+        if (!opened)
+            open_early_window();
         early_.pending = false;
         ++early_used;
-    } else if (!launch_window(rows, S, "verify: batch launch: ", err))
-        return false;
+    } else {
+        if (h_done_ != nullptr)
+            h_done_[0] = h_done_[1] = 0;
+        if (!launch_window(rows, S, "verify: batch launch: ", err))
+            return false;
+    }
+    direct_ = direct;
     // with the next window launched early, the sampling is queued before it and the host waits for this one only
     const bool ahead = ar_on() && can_launch_early(rows, S, pos);
     // direct windows: the sampling joins the window's submission (the flush below), so it starts as the window ends
@@ -5447,8 +5479,6 @@ void Verifier::absorb_stats(Verifier& o) {
 }
 
 bool Verifier::drop_early(std::string& err) {
-    if (!join_early_record(err))
-        return false;
     if (!early_.pending)
         return true;
     const OnDevice on_device(device_);
@@ -5467,6 +5497,8 @@ bool Verifier::drop_early(std::string& err) {
     open_gates(gate_launched_);
     early_.pending = false;
     ++early_dropped;
+    if (!join_early_record(err))
+        return false;
     const cudaError_t se = gpu::synchronize_stream(cs_);
     if (se != cudaSuccess) {
         err = std::string("verify: the window launched early: ") + cudaGetErrorString(se);
@@ -5517,6 +5549,12 @@ bool Verifier::launch_early(const int* rows, int S, const int32_t* tokens, const
     return true;
 }
 
+void Verifier::open_early_window() {
+    if (h_done_ != nullptr)
+        h_done_[0] = h_done_[1] = 0;
+    open_gates(gate_launched_);
+}
+
 bool Verifier::join_early_record(std::string& err) {
     if (!early_record_.joinable())
         return true;
@@ -5550,9 +5588,10 @@ bool Verifier::wait_window_end(int stamp, std::string& err) {
     const Clock::time_point t0 = Clock::now();
     for (uint32_t spins = 0; ((volatile unsigned long long*) h_done_)[stamp] == 0;) {
         strata_cpu_pause();
-        if ((++spins & 1023u) != 0 || early_recording_.load())
+        if ((++spins & 1023u) != 0)
             continue;
-        if (const cudaError_t q = gpu::query_stream(cs_); q != cudaErrorNotReady && q != cudaSuccess) {
+        if (const cudaError_t q = early_recording_.load() ? cudaSuccess : gpu::query_stream(cs_);
+            q != cudaErrorNotReady && q != cudaSuccess) {
             err = std::string("verify batch: ") + cudaGetErrorString(q) + released_note(release_gpu_waits(5000));
             return false;
         }
