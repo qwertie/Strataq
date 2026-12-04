@@ -215,9 +215,14 @@ public:
     /// the card's device (its kernels take an expert at its pool's arena plus its slot); DeepSeek's kernels take a
     /// table of addresses per layer (PagePool::page_address of each first page).  `host` (empty, or one per expert of
     /// the trunk's layers): where the GPUs read an expert their pools lack in page-locked host memory, or null; the
-    /// GPUs compute such an expert there instead of the CPU (the engine's gpu-experts-only mode).
+    /// GPUs compute such an expert there instead of the CPU: every one in the engine's gpu-experts-only mode, else
+    /// the model's own share (reads_ram_experts).
     virtual bool publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
                                    std::string& err) = 0;
+    /// Tells whether the GPUs compute a share of the experts their pools lack from the RAM pool's copies now, so that
+    /// the engine passes their addresses to publish_residency and keeps the RAM pool's experts in place during a step.
+    /// Asked before each step and prompt piece, and when residency is published.
+    virtual bool reads_ram_experts() const { return false; }
     /// Gets the routings each expert (layer * n_expert + expert) of the trunk's PagedModelFacts::n_layers layers had
     /// in the decode steps, which the adaptive tier counts and decays; empty when the tier is off.  A model may count
     /// its drafter's experts too, as the layers after the trunk's (strata-q38's MTP draft layer; DeepSeek's DSpark

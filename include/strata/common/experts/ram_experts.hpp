@@ -94,8 +94,14 @@ public:
     uint64_t get_places_version() const { return places_version_; }
     /// While `on`, an expert a step reads from the SSD goes to the staging ring and takes no expert's pages, so that
     /// the pool's experts stay where they are during the step: the paged engine's gpu-experts-only mode, whose GPUs
-    /// read them in place.  Pages still change between steps (refill, place, keep_copy, a paused conversation).
+    /// read them in place.  Pages still change between steps (refill, place, keep_copy, admit_staged, a paused
+    /// conversation).
     void keep_places(bool on) { keep_places_ = on; }
+    /// Brings the experts that the staging ring holds and the pool lacks (read from the SSD while keep_places kept
+    /// the pool's places) into the pool, as a read without keep_places would have: each into free pages or those of
+    /// the least recently used expert of its size.  Gets how many came in.  Between steps, while no GPU reads the
+    /// pool's experts in place.
+    int admit_staged();
     /// Tells whether the pool holds expert (`layer`, `expert`).
     bool holds(int64_t layer, int64_t expert) const { return first_page_[index_of(layer, expert)] != kNotResident; }
     /// Gets the experts in the pool, which the paused conversations share.

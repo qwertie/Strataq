@@ -371,6 +371,28 @@ uint8_t* RamExperts::take_place(int64_t layer, int64_t expert) {
     return get_page(first);
 }
 
+int RamExperts::admit_staged() {
+    const std::unique_lock lock(mu_);
+    const uint64_t now = pages_.get_time();
+    int admitted = 0;
+    for (size_t slot = 0; slot < ring_slots_; ++slot) {
+        const int64_t i = ring_owner_[slot];
+        if (i < 0 || first_page_[(size_t) i] != kNotResident)
+            continue;
+
+        const int64_t layer = i / n_expert_;
+        const int32_t first = pages_.admit(layer, i % n_expert_, now);
+        if (first == kNotResident)
+            continue;
+
+        std::memcpy(get_page(first), ring_ + slot * slot_bytes_, (size_t) blob_bytes_[(size_t) layer]);
+        ++pages_.traffic().loads;
+        set_first_page((size_t) i, first);
+        ++admitted;
+    }
+    return admitted;
+}
+
 void RamExperts::set_first_page(size_t index, int32_t first) {
     first_page_[index] = first;
     ++places_version_;

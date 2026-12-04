@@ -8,6 +8,12 @@
 
 namespace strata {
 
+/// The share on an integrated GPU, whose "link" is the RAM itself: every missed expert the RAM pool holds.  Measured on
+/// a Strix Halo (Radeon 8060S, Windows, HIP), Qwen3.8 IQ3_S, --gpu-mib 30000 --ram-mib 30000, one conversation,
+/// 256-token greedy answers: 37.8 tok/s, against 33.5 at 0 and 34.3 at 0.55 (the probe's share); what holds a window up
+/// is each layer's round trip to the CPU lane more than the CPU's experts.
+inline constexpr double kPcieShareIntegrated = 1.0;
+
 /// The shipped ceiling and the 0.95 of the rule that follows the pool.
 inline constexpr double kPcieCeilingShipped = 0.60;
 inline constexpr double kPcieCeilingFollow  = 0.95;

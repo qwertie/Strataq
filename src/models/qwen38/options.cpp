@@ -476,7 +476,6 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--trim-stage-weights") {}   // accepted for older run configs: every split now loads only each card's layers
         else if (a == "--mtp") o.mtp = next("--mtp");
         else if (a == "--mtp-window") o.mtp_window = std::atoll(next("--mtp-window"));
-        else if (a == "--pcie-frac") o.pcie_frac = std::atof(next("--pcie-frac"));
         else if (a == "--adapt-every") { o.adapt_every = std::atoi(next("--adapt-every")); o.adapt_every_given = true; }
         else if (a == "--adapt-decay") o.adapt_decay = strata::program::adapt_decay_checked(std::atof(next("--adapt-decay")));   // #1284: outside 0..1 -> 0.7, said
         else if (a == "--adapt-min-gain") o.adapt_min_gain = (float) std::atof(next("--adapt-min-gain"));
@@ -631,6 +630,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         }
         }
     }
+    o.pcie_frac = strata::settings().double_or("pcie-frac", -1.0);
     {   // ram-keep-gib W: the RAM to leave free.  It also raises the headroom of the explicit RAM modes
         // (--resident-budget-gib, --resident-experts) to at least W, unless resident-headroom-gib is set (that value wins).
         if (const double gib = strata::settings().double_or("ram-keep-gib", 0); gib > 0.0)

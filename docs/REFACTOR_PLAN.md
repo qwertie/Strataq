@@ -316,8 +316,12 @@ Found during the work; each needs a decision or a later step.
   as before none did (14 of 14 the same, 1, 2 and 4 conversations and DSpark). Qwen3.8's answers change either way:
   8 of 8 differ from the build before, from tokens 5-59, still coherent, where two starts of one build agree on 6 to
   8 of 8; the old build with only `--pcie-frac 0` (the PCIe share's experts then computed on the CPU, as under the
-  GPU's plan) already changes 7 of 8. Qwen3.8 keeps the pool's plan (`Verifier::set_gpu_plan(false)`) only on a
-  discrete card with a PCIe share, which the GPU's plan does not give: not measured on one. An own thread on the
+  GPU's plan) already changes 7 of 8. Qwen3.8 kept the pool's plan (`Verifier::set_gpu_plan(false)`) on a discrete
+  card with a PCIe share, which the GPU's plan did not give. Since 2026-12-04 the GPU's plan has the PCIe share and
+  the expert skips too, chosen as the pool's plan chooses them, and every single-GPU card uses it (the setting
+  `gpu-expert-plan 0` goes back to the pool's plan); a layer split's cards with a PCIe share keep the pool's plan. On
+  the Strix Halo the two plans gave the same tokens and the same speed with the same share and skip (Qwen3.8 IQ3_S,
+  `--gpu-mib 30000`); a discrete card is not measured yet ([TEST_REQUESTS.md](TEST_REQUESTS.md)). An own thread on the
   host's core slowed the expert copies between windows 3x (0.66 to 2.1-3.2 s a 256-token answer); on the core's
   other logical processor it does not. Not shared: the worker pools (see above) and the format kernels.
 - **DeepSeek's draft sampling is its own.** Since B2, DeepSeek's plain draw is the shared `sample_tokens` (the same

@@ -1,11 +1,17 @@
 // include/strata/common/experts/expert_skips.hpp - the expert skips (--expert-skip-hack, --expert-drop-pct-hack,
 // --disk-skip-hack; CHANGE THE ANSWERS): which of a window's routed experts that are missing from the GPU are left out,
-// neither copied nor computed, their weight lost. Shared by Qwen3.8's verify windows (src/core/expert_source.cpp) and
-// DeepSeek V4.1's decode (ds4_model.cu).
+// neither copied nor computed, their weight lost. Shared by Qwen3.8's verify windows (src/core/expert_source.cpp and,
+// in the GPU's own plan, resident_plan in verify_kernels.cu) and DeepSeek V4.1's decode (ds4_model.cu).
 #pragma once
 
 #include <algorithm>
 #include <cstdint>
+
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#define STRATA_SKIPS_HD __host__ __device__
+#else
+#define STRATA_SKIPS_HD
+#endif
 
 namespace strata::core {
 
@@ -22,8 +28,31 @@ struct ExpertSkips {
     /// As `skip`, for the experts that would be read from the SSD (--disk-skip-hack).
     int disk_skip = 0;
 
-    bool is_on() const { return skip > 0 || drop_pct > 0 || disk_skip > 0; }
+    STRATA_SKIPS_HD bool is_on() const { return skip > 0 || drop_pct > 0 || disk_skip > 0; }
 };
+
+/// What ExpertSkips lets one token go without: one of its picks (mark_expert_skips's rule for a single pick).
+struct PickSkip {
+    bool anywhere = false;   ///< the expert, wherever it would come from
+    bool from_ssd = false;   ///< the expert, if it would come from the SSD
+};
+
+/// Gets the sum of the route weights of the `k` picks of a token at ids[row], weights[row] whose expert ids are in
+/// [0, n_expert): what ExpertSkips::drop_pct is a share of.
+STRATA_SKIPS_HD inline float get_route_weight_sum(const int32_t* ids, const float* weights, int row, int k,
+                                                  int32_t n_expert) {
+    float sum = 0.0f;
+    for (int i = 0; i < k; ++i)
+        sum += ids[row + i] >= 0 && ids[row + i] < n_expert ? weights[row + i] : 0.0f;
+    return sum;
+}
+
+/// Gets what `s` lets a token go without for its pick of 0-based rank `rank` among its `k`, whose route weight is
+/// *weight (null: unknown, so drop_pct allows nothing) of the token's `sum` (get_route_weight_sum).
+STRATA_SKIPS_HD inline PickSkip get_pick_skip(const ExpertSkips& s, int rank, int k, const float* weight, float sum) {
+    const bool light = s.drop_pct > 0 && weight != nullptr && *weight * 100.0f < sum * s.drop_pct;
+    return {(s.skip > 0 && rank >= k - s.skip) || light, s.disk_skip > 0 && rank >= k - s.disk_skip};
+}
 
 /// Gets ExpertSkips::skip for --expert-skip-hack `given` and `k` picks per token: `given` itself, or for -R the picks
 /// after each token's top R (none when R >= k).
@@ -62,19 +91,15 @@ int mark_expert_skips(const int32_t* ids, const float* weights, bool rank_by_wei
     const auto has = [](const int32_t* list, int n, int32_t e) { return std::find(list, list + n, e) != list + n; };
     for (int t = 0; t < n_tok; ++t) {
         const int row = t * stride;
-        float sum = 0.0f;   // (the token's route weight)
-        if (s.drop_pct > 0 && weights != nullptr)
-            for (int i = 0; i < k; ++i)
-                sum += ids[row + i] >= 0 && ids[row + i] < n_expert ? weights[row + i] : 0.0f;
+        const float sum = s.drop_pct > 0 && weights != nullptr ? get_route_weight_sum(ids, weights, row, k, n_expert)
+                                                               : 0.0f;
         for (int i = 0; i < k; ++i) {
             const int32_t e = ids[row + i];
             const int rank = get_pick_rank(rank_by_weight ? weights : nullptr, row, k, i);
-            const bool light = s.drop_pct > 0 && weights != nullptr && weights[row + i] * 100.0f < sum * s.drop_pct;
-            const bool gpu_minor = (s.skip > 0 && rank >= k - s.skip) || light;
-            const bool disk_minor = s.disk_skip > 0 && rank >= k - s.disk_skip;
+            const PickSkip minor = get_pick_skip(s, rank, k, weights != nullptr ? weights + row + i : nullptr, sum);
             // (for now: whether this token may go without e)
-            skip[row + i] = e >= 0 && e < n_expert && (gpu_minor || disk_minor) && is_missing(e) &&
-                            (gpu_minor || is_read_from_ssd(e));
+            skip[row + i] = e >= 0 && e < n_expert && (minor.anywhere || minor.from_ssd) && is_missing(e) &&
+                            (minor.anywhere || is_read_from_ssd(e));
             if (!skip[row + i])
                 kept[n_kept++] = e;
         }
@@ -112,3 +137,5 @@ inline int get_pick_rank(const float* weights, int row, int k, int i) {
 }
 
 }  // namespace strata::core
+
+#undef STRATA_SKIPS_HD

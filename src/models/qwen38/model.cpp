@@ -879,6 +879,11 @@ int Model::load() {
             o.pcie_frac = base;
             std::fprintf(stderr, "strata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
         }
+        if (!spill_discrete_gpu()) {
+            o.pcie_frac = strata::kPcieShareIntegrated;
+            o.pcie_frac_auto = false;
+            std::fprintf(stderr, "strata generate: integrated GPU -> pcie_frac default %.2f\n", o.pcie_frac);
+        }
     }
     // the canonical Q2_0 pack's CPU kernels are AVX-512 only; a native pack runs on AVX2 CPUs as well
     if (!native_pack) {

@@ -91,16 +91,20 @@ public:
     int lane_id() const { return lane_id_; }
     /// The CPU pool entry the lane's requests go to (run and run_slot_rows set it for their window).
     void set_pool(PoolMultiFn pool, void* user) { pool_ = pool, pool_user_ = user; }
-    /// Whether the GPU plans the experts its pages hold itself (the default), leaving the others to the lane, or the
-    /// pool plans the GPU's share (GpuPlanSink): what the PCIe share, the peer and helper GPUs and Foresight need.
-    /// Before the first window (its graphs are captured there).
+    /// Whether the GPU plans each layer's experts itself (the default): those its pages hold and its share of the
+    /// others (set_ram_share), leaving the rest to the lane; or the pool plans the GPU's share (GpuPlanSink): what the
+    /// peer and helper GPUs and Foresight need.  Between windows (each plan has its own graphs).
     void set_gpu_plan(bool on) { gpu_plan_ = on; }
+    bool is_gpu_plan() const { return gpu_plan_; }
     /// Gives the GPU's plan a table on this verifier's device (null: none), per expert (layer * n_expert + expert) of
-    /// the trunk's layers: the address of its copy in page-locked host memory where the GPU computes an expert its
-    /// pages lack from there, else 0.  Such experts run in the plan's second groups, with the same kernel as those in
-    /// VRAM.  The paged engine's gpu-experts-only mode (PagedQwen::publish_residency writes it).  Before the first
-    /// window, with set_gpu_plan(true).
+    /// the trunk's layers: the address of its copy in page-locked host memory where the GPU may compute an expert its
+    /// pages lack from there, else 0.  The share it computes (set_ram_share) runs in the plan's second groups, with
+    /// the same kernel as those in VRAM.  PagedQwen::publish_residency writes it.  Before the first window.
     void set_host_experts(const unsigned long long* table) { host_tab_ = table; }
+    /// Sets the share, in 256ths, of each layer's experts missing from VRAM that the GPU's plan reads from the
+    /// set_host_experts table's copies (MissShare::share); the default 0 leaves them all to the lane.  Between windows.
+    void set_ram_share(int share) { ram_share_ = share; }
+    int get_ram_share() const { return ram_share_; }
     /// Answers one of this verifier's lane requests: the plan's and the pool's work for that layer (the lane's
     /// ServeFn, on the lane's thread or the caller's).
     void serve_request(const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
@@ -449,7 +453,8 @@ public:
     /// Plan v0.3 P6: how the PCIe share of the misses reaches the GPU: 0 = DMA into staging (the copy engine works
     /// beside the CPU; best when the CPU is compute-bound, the i-quants), 1 = the grouped kernel reads the mapped
     /// arena directly, 2 = a copy kernel stages it inside the graph (no API calls on the pool's thread; best when
-    /// the CPU is RAM-bound, Q2_0).  Set before the first `run`.
+    /// the CPU is RAM-bound, Q2_0).  The GPU's own plan (set_gpu_plan) has no DMA: 0 reads in place as 1 does.  Set
+    /// before the first `run`.
     void set_pcie_mode(int mode) { sink_.pcie_mode = mode; }
     /// Called before every window this verifier launches (run, the batch and pipelined launches): the device's
     /// residency table catches up with the host's (the adaptive tier's evictions while its copies are in flight).
@@ -521,6 +526,9 @@ private:
         static_assert(sizeof(prior_bits) == sizeof(prior));
         std::memcpy(&prior_bits, &prior, sizeof(prior));
         k.push_back(prior_bits);
+        const strata::kernels::MissShare miss = get_miss_share(1);
+        for (const int v : {(int) gpu_plan_, miss.share, miss.skips.skip, miss.skips.drop_pct, miss.skips.disk_skip})
+            k.push_back(v);
         return k;
     }
     static std::vector<int> batch_key(const int* rows, int S, int hbase) {
@@ -936,6 +944,7 @@ private:
     std::string serve_err_;               ///< why, when serve_failed_
     bool gpu_plan_ = true;                ///< set_gpu_plan
     const unsigned long long* host_tab_ = nullptr;   ///< set_host_experts
+    int ram_share_ = 0;                   ///< set_ram_share
 
     // device
     void* arena_ = nullptr;
@@ -958,6 +967,15 @@ private:
     int32_t* plan_ = nullptr;                                     // device copy of the plan block
     uint8_t* staging_ = nullptr;                                  // VRAM slots for the PCIe share of the misses
     static constexpr int64_t kStagingBlobs = 16;
+    /// Gets the staging blobs a token group of a window with `G` groups has.
+    static int64_t get_staging_room(int G) { return G == 2 ? kStagingBlobs / 2 : kStagingBlobs; }
+    /// Gets the GPU plan's MissShare for a window of `G` token groups: none under the host's plan or without the host
+    /// table; the expert skips only with a share (they change no plan without one).
+    strata::kernels::MissShare get_miss_share(int G) const {
+        if (!gpu_plan_ || host_tab_ == nullptr || ram_share_ == 0)
+            return {};
+        return {ram_share_, sink_.pcie_mode == 2 ? (int) get_staging_room(G) : 0, strata::core::get_expert_skips()};
+    }
     static constexpr int64_t kPcieGroupRows = 4;                  // the PCIe call's groups side by side (of <= 16)
     uint8_t* hit_xq_ = nullptr;
     uint8_t* nat_xq_ = nullptr;   // plan v0.3 P6: q8_1 activations for a native pack's grouped experts

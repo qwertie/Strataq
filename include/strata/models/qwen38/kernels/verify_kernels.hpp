@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstdint>
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/kernels/window_ops.hpp"
 
 namespace strata::kernels {
@@ -109,19 +110,32 @@ void gpu_noop(void* stream);
 void copy_rows_strided(float* dst, const float* src, int64_t rows, int64_t w, int64_t src_w, void* stream);
 
 // ---- the GPU's plan of the experts it holds
+/// Which of a layer's routed experts that are missing from VRAM the GPU's own plan (resident_plan with `partial`)
+/// reads from host memory, chosen as the host pool's plan chooses its PCIe share (expert_pool_dispatch_multi): first
+/// the expert skips leave out the misses that every token of theirs may go without, then of the misses left, in
+/// routing order, the last `share`/256 whose copy is in host memory go to the GPU, the first `most` of those at most.
+struct MissShare {
+    int share = 0;   ///< in 256ths; 0: the GPU computes none of its misses
+    int most = 0;    ///< the room for them in the GPU's staging buffer; 0: no limit (the GPU reads them in place)
+    /// the skips of the host pool's plan, without ExpertRoom's claims (the CPU-expert lane applies those)
+    strata::core::ExpertSkips skips;
+};
 /// One group's plan of its n*k entries' resident experts, built on the device: the host pool's layout (counts | start |
 /// dst | tok | pad | ptr | ptr2 | start2, `capx` entries) and order (distinct experts in routing order, their entries
-/// ascending); an id of -1 is no entry (drop_unused_routes).  With `partial` (Verifier::set_gpu_plan), the entries whose expert is not in VRAM are left out (the
-/// CPU-expert lane computes them), except those whose `host` entry (the layer's Verifier::set_host_experts table, or
-/// null) is an address: they make the second groups (the host pool's PCIe groups: ptr2, start2, counts[2]), after the
-/// VRAM ones.  Otherwise every expert must be resident: *skip = ring when it was,
+/// ascending); an id of -1 is no entry (drop_unused_routes).  With `partial` (Verifier::set_gpu_plan), the entries
+/// whose expert is not in VRAM are left out (the CPU-expert lane computes them), except those that `miss` gives the
+/// GPU, whose `host` entry (the layer's Verifier::set_host_experts table, or null) is an address: they make the second
+/// groups (the host pool's PCIe groups: ptr2, start2, counts[2]), after the VRAM ones.  `weights` (the entries' route
+/// weights) are read only for ExpertSkips::drop_pct.  Otherwise every expert must be resident: *skip = ring when it
+/// was,
 /// else 0 and the plan is left alone.  #871: without `skip` (the all-resident graph) an entry whose expert is not in VRAM cannot be
 /// planned: the plan is left empty and *plan_err (mapped host memory) is set to 1, so the host sees it instead of running
 /// a stale plan.
 void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
                    long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr,
-                   bool partial = false, const unsigned long long* host = nullptr);
+                   bool partial = false, const unsigned long long* host = nullptr, const float* weights = nullptr,
+                   const MissShare& miss = {});
 
 
 /// Rows of the S2/S4/S8 embedding for T token ids read from DEVICE memory; out (T, n).  Bitwise `embedding_gather`.

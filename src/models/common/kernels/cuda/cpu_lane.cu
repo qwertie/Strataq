@@ -36,15 +36,20 @@ __device__ void ring(const LaneSlot& s, int T, int k, int layer, int tag, uint32
 __global__ void lane_publish_kernel(LaneSlot s, const float* __restrict__ x, size_t ldx,
                                     const int32_t* __restrict__ ids, const int32_t* __restrict__ uids,
                                     const float* __restrict__ w, const int32_t* __restrict__ res,
-                                    const unsigned long long* __restrict__ host, int n_expert, int T, int k, int dim,
-                                    int layer, int tag, uint32_t seq) {
+                                    const int32_t* __restrict__ planned, const int32_t* __restrict__ n_planned,
+                                    int n_expert, int T, int k, int dim, int layer, int tag, uint32_t seq) {
     __shared__ int miss[64];
+    __shared__ bool in_plan[kMaxPlannedEntries];
     for (int t = threadIdx.x; t < T; t += blockDim.x) miss[t] = 0;
+    if (planned != nullptr) {
+        for (int i = threadIdx.x; i < T * k; i += blockDim.x) in_plan[i] = false;
+        __syncthreads();
+        for (int j = threadIdx.x; j < *n_planned; j += blockDim.x) in_plan[planned[j]] = true;
+    }
     __syncthreads();
     for (int i = threadIdx.x; i < T * k; i += blockDim.x) {
         const int32_t e = ids[i];
-        const int on_gpu =
-            res != nullptr && e >= 0 && e < n_expert && (res[e] >= 0 || (host != nullptr && host[e] != 0));
+        const int on_gpu = planned != nullptr ? in_plan[i] : res != nullptr && e >= 0 && e < n_expert && res[e] >= 0;
         s.ids[i] = e;
         s.uids[i] = uids != nullptr ? uids[i] : e;
         s.w[i] = w[i];
@@ -94,13 +99,13 @@ __global__ void lane_wait_add_kernel(LaneSlot s, uint32_t seq, float* out, size_
 
 void lane_publish(const LaneSlot& slot, const float* x, size_t ldx, const int32_t* ids, const int32_t* uids,
                   const float* w, const int32_t* res, int n_expert, int T, int k, int dim, int layer, int tag,
-                  uint32_t seq, void* stream, const unsigned long long* host) {
-    if (T > 64) {
-        std::fprintf(stderr, "lane_publish: at most 64 tokens a request\n");
+                  uint32_t seq, void* stream, const int32_t* planned, const int32_t* n_planned) {
+    if (T > 64 || (planned != nullptr && T * k > kMaxPlannedEntries)) {
+        std::fprintf(stderr, "lane_publish: at most 64 tokens and %d entries a request\n", kMaxPlannedEntries);
         std::exit(1);
     }
-    lane_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(slot, x, ldx, ids, uids, w, res, host, n_expert, T, k,
-                                                                dim, layer, tag, seq);
+    lane_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(slot, x, ldx, ids, uids, w, res, planned, n_planned,
+                                                                n_expert, T, k, dim, layer, tag, seq);
     check("lane_publish");
 }
 

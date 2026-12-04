@@ -1,7 +1,7 @@
 // src/models/common/cpu_lane_test.cpp - the CPU-expert lane end to end on the GPU (no model): a kernel publishes a
 // layer's routing, the lane answers it on the host with rows the test knows, and lane_wait_add adds them to the
 // output, over more requests than the mailbox has slots and repeated windows with the same request numbers.  The
-// second window also gives a host table, whose experts the GPU computes from host memory (gpu-experts-only).
+// second window gives the GPU's own plan instead, which also lists experts the GPU reads from host memory.
 #include "strata/models/common/cpu_lane.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 
@@ -26,7 +26,7 @@ void check(cudaError_t e, const char* what) {
 /// Gets whether the GPU holds expert e in this test (the even ones).
 bool resident(int e) { return e % 2 == 0; }
 
-/// Gets whether the second window's host table gives expert e an address in host memory.
+/// Gets whether the second window's plan has the GPU read expert e from host memory.
 bool hosted(int e) { return e % 4 == 1; }
 
 /// Gets the CPU's row of expert e for request `seq` at an input value x.
@@ -56,15 +56,12 @@ int main() {
     std::vector<float> x(kT * kDim), w(kT * kK), out(kT * kDim);
     const std::vector<float> one(kT * kDim, 1.0f);
     for (int e = 0; e < kExperts; ++e) res[e] = resident(e) ? e : -1;
-    std::vector<unsigned long long> host(kExperts);
-    for (int e = 0; e < kExperts; ++e) host[e] = hosted(e) ? 0x1000ull * (unsigned long long) (e + 1) : 0;
-    unsigned long long* d_host;
-    check(cudaMalloc(&d_host, sizeof(unsigned long long) * kExperts), "malloc");
-    check(cudaMemcpy(d_host, host.data(), sizeof(unsigned long long) * kExperts, cudaMemcpyHostToDevice), "copy");
-    int32_t *d_res, *d_ids;
+    std::vector<int32_t> planned;   // (the count, then the entries the GPU computes)
+    int32_t *d_res, *d_ids, *d_planned;
     float *d_x, *d_w, *d_out;
     check(cudaMalloc(&d_res, sizeof(int32_t) * kExperts), "malloc");
     check(cudaMalloc(&d_ids, sizeof(int32_t) * kT * kK), "malloc");
+    check(cudaMalloc(&d_planned, sizeof(int32_t) * (kT * kK + 1)), "malloc");
     check(cudaMalloc(&d_x, sizeof(float) * kT * kDim), "malloc");
     check(cudaMalloc(&d_w, sizeof(float) * kT * kK), "malloc");
     check(cudaMalloc(&d_out, sizeof(float) * kT * kDim), "malloc");
@@ -86,10 +83,16 @@ int main() {
         check(cudaMemcpy(d_w, w.data(), sizeof(float) * kT * kK, cudaMemcpyHostToDevice), "copy");
         check(cudaMemcpy(d_x, x.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
         check(cudaMemcpy(d_out, one.data(), sizeof(float) * kT * kDim, cudaMemcpyHostToDevice), "copy");
-        const LaneSlot slot = box.device(seq);
         const bool with_host = request >= kRequests;
+        planned.assign(1, 0);
+        for (int i = 0; i < kT * kK; ++i)
+            if (resident(ids[i]) || hosted(ids[i]))
+                planned.push_back(i);
+        planned[0] = (int32_t) planned.size() - 1;
+        check(cudaMemcpy(d_planned, planned.data(), sizeof(int32_t) * planned.size(), cudaMemcpyHostToDevice), "copy");
+        const LaneSlot slot = box.device(seq);
         lane_publish(slot, d_x, kDim, d_ids, nullptr, d_w, d_res, kExperts, kT, kK, kDim, 5, 0, seq, st,
-                     with_host ? d_host : nullptr);
+                     with_host ? d_planned + 1 : nullptr, with_host ? d_planned : nullptr);
         lane_wait_add(slot, seq, d_out, kDim, kT, kDim, st);
         check(cudaStreamSynchronize(st), "sync");
         check(cudaMemcpy(out.data(), d_out, sizeof(float) * kT * kDim, cudaMemcpyDeviceToHost), "copy");

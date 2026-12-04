@@ -9,7 +9,6 @@
 
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
-#include "strata/base/gpu/gpu_set.hpp"
 #include "strata/common/artifact/gguf_reader.hpp"
 #include "strata/common/experts/auto_cache.hpp"
 #include "strata/base/gpu/runtime.hpp"
@@ -94,7 +93,8 @@ struct ModelCard {
     strata::core::Verifier* ver = nullptr;
     strata::prefill::Prefill* sp = nullptr;
     int32_t* d_res = nullptr;                     ///< the residency table on its device
-    /// gpu-experts-only: the host addresses of the experts its pool lacks, on its device (Verifier::set_host_experts)
+    /// One card or gpu-experts-only: the host addresses of the experts its pool lacks, on its device (null: none;
+    /// Verifier::set_host_experts)
     unsigned long long* d_host = nullptr;
     /// computes the experts of other cards' layers its pool holds (PagedCard::lent) that a verify window of their own
     /// card routes to
@@ -280,7 +280,13 @@ public:
         if (!ok)
             return false;
         refine_pcie_shares();
+        apply_plan_settings();
         return true;
+    }
+    bool reads_ram_experts() const override {
+        return std::any_of(cards_.begin(), cards_.end(), [](const ModelCard& mc) {
+            return mc.d_host != nullptr && mc.ver->is_gpu_plan() && mc.ver->get_ram_share() > 0;
+        });
     }
     bool get_expert_skips(strata::core::ExpertSkips& skips) const override {
         skips = strata::core::get_expert_skips();
@@ -393,6 +399,13 @@ private:
     /// Feeds a finished decode window to pcie_auto_ and, when it picks a new share, gives every card its own share
     /// for its link against the CPU pool's measured rate (as the older engine's layer split does).
     void refine_pcie_shares();
+    /// Applies, for the next window, the live settings of where the missing experts are computed (pcie-frac; on one
+    /// card gpu-expert-plan) and gives the cards that plan their own experts their PCIe share
+    /// (Verifier::set_ram_share).
+    void apply_plan_settings();
+    double given_pcie_frac_ = -1.0;   ///< the pcie-frac setting apply_plan_settings last applied (-1: none)
+    /// gpu-experts-only: the GPUs plan every missing expert themselves, whatever pcie-frac says
+    const bool every_miss_ = strata::settings().is_on("gpu-experts-only", false);
     /// Does read_prompt's work; read_prompt then keeps the prompt's missed experts out of pcie_auto_'s readings.
     bool read_prompt_core(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n,
                           bool drafting, const PromptControl& control, int64_t& took, std::string& err);
@@ -416,7 +429,11 @@ bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, 
               std::string& err);
 bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, SplitDrive& split,
                      int handoff_rows, std::string& err);
-void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards, SplitDrive* split);
+void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split);
+/// Tells whether card k's verify windows plan its experts on the GPU (Verifier::set_gpu_plan): always in
+/// gpu-experts-only mode; on one card (`split` null) as the setting gpu-expert-plan says; on a layer split only with no
+/// PCIe share, which the GPU's plan does not give a split's cards (their share and peer GPUs: the pool's plan).
+bool is_gpu_plan_chosen(const SplitDrive* split, size_t k);
 std::string get_unsupported_reason(const Model& m);
 /// Selects the single-gfx1151 IQ3_S policy; the verifier applies it only to fully resident batch graphs.
 bool should_inline_resident_shared(const Model& m);
@@ -480,6 +497,8 @@ int run_paged_engine(int argc, char** argv) {
     o.kv_resident = 0;
     // strata-q38 does not pipeline verify windows across cards; 0 also keeps the drafter on the last card (mtp_first)
     o.pipeline_windows = 0;
+    if (settings.gpu_experts_only)   // (the GPU reads every missing expert in place: no staging room limits them)
+        o.pcie_mode = "direct";
     // Paged caches cannot lend the contiguous expert arena that the prompt-buffer planner assumes; the engine lends
     // the prompt paths their buffers from the page pools instead, for each prompt the largest chunk up to --prefill
     // (a ceiling here) that they can lend then
@@ -532,7 +551,9 @@ int run_paged_engine(int argc, char** argv) {
         if (has_drafter(m, mc))
             pool_experts = {mc.d_res + m.g.n_layers * m.g.n_expert, mc.cache->device_slot(0), mc.cache->slot_bytes()};
     }
-    for (size_t k = 0; settings.gpu_experts_only && k < model_cards.size(); ++k) {
+    // the GPU's own plan reads its share of the missing experts through the table (one card; a layer split's cards
+    // use the host's plan, but in gpu-experts-only mode)
+    for (size_t k = 0; (settings.gpu_experts_only || model_cards.size() == 1) && k < model_cards.size(); ++k) {
         const strata::core::OnDevice on(cards[k].dev);
         ModelCard& mc = model_cards[k];
         mc.d_host = static_cast<unsigned long long*>(
@@ -654,6 +675,27 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
         for (const uint64_t b : facts.expert_bytes)
             sum += (double) b;
         pcie_auto_.blob_bytes = sum / (double) facts.expert_bytes.size();
+    }
+    given_pcie_frac_ = strata::settings().double_or("pcie-frac", -1.0);   // (the start's, already in o.pcie_frac)
+    apply_plan_settings();
+}
+
+void PagedQwen::apply_plan_settings() {
+    if (const double frac = strata::settings().double_or("pcie-frac", -1.0); frac >= 0.0 && frac != given_pcie_frac_) {
+        given_pcie_frac_ = frac;
+        pcie_auto_.on = false;
+        m_.o.pcie_frac = frac;
+        m_.drive.d.pcie_num = get_pcie_num(frac);
+        for (size_t k = 0; k < cards_.size(); ++k) {   // (as a --pcie-frac given at the start: every card's share)
+            if (cards_[k].stage != nullptr)
+                cards_[k].stage->pcie_frac = frac;
+            split_.pcie_num[k] = m_.drive.d.pcie_num;
+        }
+        std::fprintf(stderr, "%s: PCIe share: pcie_frac %.2f (pcie-frac)\n", kProgram.c_str(), frac);
+    }
+    for (size_t k = 0; k < cards_.size(); ++k) {
+        cards_[k].ver->set_gpu_plan(is_gpu_plan_chosen(cards_.size() > 1 ? &split_ : nullptr, k));
+        cards_[k].ver->set_ram_share(every_miss_ ? 256 : m_.drive.d.pcie_num);
     }
 }
 
@@ -1837,7 +1879,7 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     if (!conv.init_decode(m, m.ss, o.spec, err))
         return false;
     if (n == 1) {
-        start_lane(m, cards, model_cards, nullptr);
+        start_lane(m, model_cards, nullptr);
         return true;
     }
     split.base = &m.drive;
@@ -1854,13 +1896,13 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
             mc.ver->set_next(model_cards[k + 1].ver, &split);
     }
     conv.set_split_drive(&split);
-    start_lane(m, cards, model_cards, &split);
+    start_lane(m, model_cards, &split);
     return true;
 }
 
 /// Starts the CPU-expert lane that answers every card's verify windows (`split`: the layer split's pool entry, which
 /// the pipelined windows use; null: one card, using the model's pool).
-void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards, SplitDrive* split) {
+void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split) {
     m.lane = std::make_unique<strata::models::CpuExpertLane>();
     std::vector<strata::core::Verifier*> vers;
     for (size_t k = 0; k < model_cards.size(); ++k) {
@@ -1870,11 +1912,7 @@ void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards
             ver->set_pool(&drive_pool_split, split);
         else
             ver->set_pool(&drive_pool_multi, &m.drive);
-        // the GPU plans its own experts (on a Strix Halo 1.6-3.4% faster than the pool's plan with its PCIe share,
-        // D-5) unless a discrete card's PCIe share needs the pool's plan (not measured on one)
-        const bool integrated = strata::core::read_gpu_set_facts({cards[k].dev}).all_integrated;
-        ver->set_gpu_plan(integrated || (split != nullptr ? split->pcie_num[k] : m.drive.d.pcie_num) == 0 ||
-                          model_cards[k].d_host != nullptr);
+        ver->set_gpu_plan(is_gpu_plan_chosen(split, k));
         vers.push_back(ver);
     }
     // the lane's thread on the other logical processor of the host's core (the workers take one of each core), not
@@ -1889,6 +1927,11 @@ void start_lane(Model& m, const PagedCards& cards, const ModelCards& model_cards
     m.lane->start([vers](const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
         vers[(size_t) r.box]->serve_request(r, a);
     }, cpus);
+}
+
+bool is_gpu_plan_chosen(const SplitDrive* split, size_t k) {
+    return strata::settings().is_on("gpu-experts-only", false) ||
+           (split == nullptr ? strata::settings().is_on("gpu-expert-plan", true) : split->pcie_num[k] == 0);
 }
 
 /// Reads a size append_state_u64 wrote at `at` in `bytes` and moves `at` past it.

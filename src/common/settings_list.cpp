@@ -836,6 +836,9 @@ constexpr SettingInfo kSettings[] = {
      "Turns on the 12-way reduction decode attention kernel on gfx906 (needs the swizzle). Off by default."},
     {"gfx906-attn-reduce12-trace", Switch, Qwen38, Debug,
      "Prints a message once when the gfx906 12-way reduction attention kernel is used."},
+    {"gpu-expert-plan", Switch, Qwen38, Rollback,
+     "One GPU plans each layer's experts itself: those in its pool and its pcie-frac share of the others. On by "
+     "default; 0 has the CPU plan them, as on a layer split.", true},
     {"gr-down-max4", Switch, Qwen38, Experimental,
      "Holds 4 tokens' sums per thread in the fused down projection for launches of up to 4 tokens. Off."},
     {"gr-down-tg", Int, Qwen38, OptIn,
@@ -1066,6 +1069,9 @@ constexpr SettingInfo kSettings[] = {
      "Turns on the canonical automatic PCIe share on Windows CUDA. Off by default (3% slower on an RTX 5070)."},
     {"pcie-auto-split", Switch, Qwen38, Rollback,
      "Sets the automatic PCIe share on a layer split; 0 keeps the fixed probe share on CUDA."},
+    {"pcie-frac", Number, Qwen38, Default,
+     "Sets the share, 0 to 1, of each layer's experts missing from the GPU's pool that the GPU reads from the RAM "
+     "pool; the CPU computes the others. Default: 1 on an integrated GPU, else from a probe of the link.", true},
     {"pcie-frac-default", Text, Qwen38, OptIn,
      "Set to old to keep the earlier starting PCIe share (the probe only) instead of the newer per-card start."},
     {"pcie-k-rule", Switch, Qwen38, Rollback,

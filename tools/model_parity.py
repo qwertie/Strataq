@@ -35,6 +35,7 @@ A snapshot also gives the prompt and the answer, so that the runs compare the sa
 as the pack's newest snapshot.  `compare` prints the same summary for two saved results and exits 1 on a FAIL.
 
 Route prior and expert skips are set to 0 during the run (they make routing depend on placement) and put back after.
+`run` starts strata-q38 with --pcie-frac 0, so that its GPU computes no expert a setup places on the CPU.
 """
 from __future__ import annotations
 
@@ -113,6 +114,8 @@ def run(a) -> bool:
     out = os.path.abspath(a.out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     shown = [x for x in cfg["args"] if x != "--vision"] + ["--save-on-shutdown", "off"]
+    if "q38" in os.path.basename(exe):
+        shown += ["--pcie-frac", "0"]
     shown += [x for x in a.engine_args if x != "--"]
     pack = get_arg(shown, "--pack")
     private = copy_small_pack(os.path.join(cfg.get("cwd") or ".", pack) if pack else None, out + "-pack")

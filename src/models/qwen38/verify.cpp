@@ -2291,23 +2291,25 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             const int32_t* layer_res = hits_.d_res != nullptr ? (hits_.d_res + l * g.n_expert) : nullptr;
             const unsigned long long* layer_host = host_tab_ != nullptr ? host_tab_ + l * g.n_expert : nullptr;
             const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
-            if (gpu_plan_) {   // the group's resident experts planned here; the lane computes the others
-                int32_t* pl = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16);
+            int32_t* pl = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16);
+            if (gpu_plan_) {   // the group's resident experts and its share of the others planned here
                 if (layer_res != nullptr)
                     resident_plan(ids_ + tb * K, n * (int) K, (int) K, layer_res, (int) g.n_expert, hits_.cache_base,
                                   slot_off_d_, (long long) hits_.blob, pl, (long long) max_t_ * K, nullptr, 0, cs, nullptr,
-                                  true, layer_host);
+                                  true, layer_host, w_ + tb * K, get_miss_share(G));
                 else
                     gpu::set_bytes_async(pl, 0, 8 * sizeof(int32_t), cs);   // (no VRAM tier: an empty plan)
             }
             // the lane's request: the rows' routing (with the router's own picks for the use counts) and the inputs
-            // of those with an expert the GPU does not hold; under the host's plan the helper GPUs (#578) and
+            // of those with an expert the GPU does not compute (under the GPU's plan: the entries outside the plan's
+            // dst list, laid out as post() reads it); under the host's plan the helper GPUs (#578) and
             // set_always_publish take every row's input
             strata::models::lane_publish(lane_box_.device(ring), xm, (size_t) N, ids_ + tb * K,
                                          biased ? uids_ + tb * K : nullptr, w_ + tb * K,
-                                         gpu_plan_ || !(remote_opt_ || always_publish_) ? layer_res : nullptr,
+                                         !(remote_opt_ || always_publish_) ? layer_res : nullptr,
                                          (int) g.n_expert, n, (int) K, (int) N, (int) l, grp | tb << 8, ring, cs,
-                                         gpu_plan_ ? layer_host : nullptr);
+                                         gpu_plan_ ? pl + 5 + (int64_t) max_t_ * K : nullptr,
+                                         gpu_plan_ ? pl + 1 : nullptr);
             if (sh_fork_late) {
                 note_prio_fork(cs);
                 gpu::record_event(ev_fork_, cs);
@@ -2437,12 +2439,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             stamp(l, 19, grp);
             grouped(p_ptr, p_start, p_counts, 0, hit_out, true);
             stamp(l, 20, grp);
-            if (gpu_plan_ && host_tab_ != nullptr)   // the experts read from host memory (set_host_experts)
-                grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRows, hit_out, false);
-            if (!gpu_plan_) {   // the PCIe share, which only the host's plan gives
-                wait_flag_ge(m_flagB_, ring, cs);   // the PCIe share is in staging (DMA) or mapped
+            if (!gpu_plan_ || get_miss_share(G).share > 0) {   // the PCIe share: the experts read from host memory
+                if (!gpu_plan_)
+                    wait_flag_ge(m_flagB_, ring, cs);   // the pool's share is in staging (DMA) or mapped
                 if (sink_.pcie_mode == 2) {                        // stage it with a copy kernel, then point at staging
-                    const int64_t per = G == 2 ? kStagingBlobs / 2 : kStagingBlobs;
+                    const int64_t per = get_staging_room(G);
                     uint8_t* stage = staging_ + (size_t) (grp * per) * lay.max_blob;
                     fetch_blobs(p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), (int) per, cs);
                     rebase_ptrs((unsigned long long*) p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), cs);
@@ -3597,7 +3598,7 @@ void Verifier::set_plan_slot(int grp) {
     sink_.ptr2 = sink_.ptr + cap;
     sink_.start2 = base + ptr_off + 4 * cap;
     const int G = last_batch_ ? 1 : (groups_[last_t_] > 0 ? groups_[last_t_] : 1);
-    const int64_t per = G == 2 ? kStagingBlobs / 2 : kStagingBlobs;
+    const int64_t per = get_staging_room(G);
     sink_.staging = (unsigned long long) (staging_ + (size_t) (grp * per) * strata::kernels::cpu::expert_layout().max_blob);
     sink_.staging_cap = per;
 }

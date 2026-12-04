@@ -1420,14 +1420,16 @@ __global__ void __launch_bounds__(NT) resident_plan_kernel(const int32_t* __rest
                                      int n_expert, const uint8_t* cache_base, const unsigned long long* slot_off,
                                      long long blob, int32_t* __restrict__ pl, long long capx, uint32_t* skip,
                                      uint32_t ring, volatile uint32_t* plan_err, bool partial,
-                                     const unsigned long long* __restrict__ host) {
+                                     const unsigned long long* __restrict__ host, const float* __restrict__ weights,
+                                     MissShare miss) {
     constexpr int NW = NT / 32;
     __shared__ int32_t s_ids[NT];
     __shared__ int32_t s_excl[NT], s_excl_h[NT];
     __shared__ int32_t s_wsum[NW], s_wsum_h[NW];
-    __shared__ int s_bad;
+    __shared__ bool s_flag[NT];
+    __shared__ int s_bad, s_cut;
     const int tid = threadIdx.x;
-    if (tid == 0) s_bad = 0;
+    if (tid == 0) s_bad = 0, s_cut = -1;
     __syncthreads();
 
     int32_t eid = -1;
@@ -1461,10 +1463,6 @@ __global__ void __launch_bounds__(NT) resident_plan_kernel(const int32_t* __rest
         }
     }
     const bool is_first = (tid < n && first_j == tid && slot >= 0);
-    // an expert not in VRAM whose copy the GPU reads from host memory (`host`): a group of the second list
-    const unsigned long long at_host =
-        tid < n && slot < 0 && host != nullptr && eid >= 0 && eid < n_expert ? host[eid] : 0;
-    const bool is_first_h = tid < n && first_j == tid && at_host != 0;
     const int lane = tid & 31;
     const int warp = tid >> 5;
     // packs (entries << 16 | groups) of the first occurrences before each thread, per warp, then the warps' sums
@@ -1479,9 +1477,6 @@ __global__ void __launch_bounds__(NT) resident_plan_kernel(const int32_t* __rest
         excl[tid] = pref - mine;
         if (lane == 31) wsum[warp] = pref;
     };
-    scan(is_first, s_excl, s_wsum);
-    if (host != nullptr) scan(is_first_h, s_excl_h, s_wsum_h);
-    __syncthreads();
     // the packed sum of the first occurrences before thread j
     const auto before = [&](int j, const int32_t* excl, const int32_t* wsum) {
         int tot = excl[j];
@@ -1490,6 +1485,35 @@ __global__ void __launch_bounds__(NT) resident_plan_kernel(const int32_t* __rest
             if (w < (j >> 5)) tot += wsum[w];
         return tot;
     };
+    // the misses `miss` gives the GPU (MissShare), whose copies it reads from host memory: a group of the second list
+    const bool missing = tid < n && slot < 0 && eid >= 0 && eid < n_expert;
+    unsigned long long at_host = 0;
+    if (host != nullptr && miss.share > 0) {
+        const int row = tid / k * k, rank = tid % k;
+        const float sum = miss.skips.drop_pct > 0 && weights != nullptr && missing
+                              ? strata::core::get_route_weight_sum(ids, weights, row, k, n_expert)
+                              : 0.0f;
+        const strata::core::PickSkip minor = strata::core::get_pick_skip(
+            miss.skips, rank, k, weights != nullptr && missing ? weights + tid : nullptr, sum);
+        s_flag[tid] = missing && (minor.anywhere || (minor.from_ssd && host[eid] == 0));
+        __syncthreads();
+        bool skipped = missing;   // (every token routing to the expert may go without it)
+        for (int j = 0; skipped && j < n; ++j)
+            skipped = s_ids[j] != eid || s_flag[j];
+        const bool kept_miss = missing && first_j == tid && !skipped;
+        scan(kept_miss, s_excl_h, s_wsum_h);
+        __syncthreads();
+        int n_miss = 0;
+        for (int w = 0; w < NW; ++w) n_miss += s_wsum_h[w] & 0xffff;
+        const int rank_miss = before(tid, s_excl_h, s_wsum_h) & 0xffff;
+        s_flag[tid] = kept_miss && rank_miss >= n_miss - ((n_miss * miss.share) >> 8) && host[eid] != 0;
+        __syncthreads();
+        at_host = missing && s_flag[first_j] ? host[eid] : 0;
+    }
+    const bool is_first_h = tid < n && first_j == tid && at_host != 0;
+    scan(is_first, s_excl, s_wsum);
+    if (host != nullptr) scan(is_first_h, s_excl_h, s_wsum_h);
+    __syncthreads();
 
     int32_t* counts = pl;
     int32_t* start = pl + 4;
@@ -1520,22 +1544,33 @@ __global__ void __launch_bounds__(NT) resident_plan_kernel(const int32_t* __rest
         for (int w = 0; w < NW; ++w) packed += s_wsum[w];
     }
     const int groups = packed & 0xffff, entries = packed >> 16;   // (entries == n unless `partial` left some out)
-    // the second list (the host layout's PCIe groups): its groups at ptr2, its entries after the VRAM ones
+    // the second list (the host layout's PCIe groups) after the VRAM entries; past MissShare::most groups the rest stay
+    // the lane's: a prefix of the list, so the kept groups keep their places
     int packed_h = 0;
     if (host != nullptr) {
         unsigned long long* ptr2 = ptr + capx;
         if (is_first_h) {
             const int tot = before(tid, s_excl_h, s_wsum_h);
-            ptr2[tot & 0xffff] = at_host;
-            start2[tot & 0xffff] = entries + (tot >> 16);
+            if (miss.most == 0 || (tot & 0xffff) < miss.most) {
+                ptr2[tot & 0xffff] = at_host;
+                start2[tot & 0xffff] = entries + (tot >> 16);
+            } else if ((tot & 0xffff) == miss.most) {
+                s_cut = tot;
+            }
         }
         if (at_host != 0) {
-            const int out_idx = entries + (before(first_j, s_excl_h, s_wsum_h) >> 16) + rank_in_group;
-            dst[out_idx] = tid;
-            tok[out_idx] = tid / k;
+            const int tot = before(first_j, s_excl_h, s_wsum_h);
+            if (miss.most == 0 || (tot & 0xffff) < miss.most) {
+                const int out_idx = entries + (tot >> 16) + rank_in_group;
+                dst[out_idx] = tid;
+                tok[out_idx] = tid / k;
+            }
         }
+        __syncthreads();
 #pragma unroll
         for (int w = 0; w < NW; ++w) packed_h += s_wsum_h[w];
+        if (s_cut >= 0)
+            packed_h = s_cut;
     }
     if (tid == 0) {
         start[groups] = entries;
@@ -1620,18 +1655,20 @@ __global__ void resident_plan_par_kernel(const int32_t* __restrict__ ids, int n,
 void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
                    long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err, bool partial,
-                   const unsigned long long* host) {
+                   const unsigned long long* host, const float* weights, const MissShare& miss) {
     if (n_entries > kResidentPlanNarrow) {   // a 9..16-row window (kResidentPlanMax == 256 only in a wide build)
         if (kResidentPlanMax > kResidentPlanNarrow && n_entries <= kResidentPlanMax)
             resident_plan_kernel<kResidentPlanMax><<<1, kResidentPlanMax, 0, (cudaStream_t) stream>>>(ids, n_entries, k, res_layer, n_expert, cache_base, slot_off,
-                                                              blob, plan, capx, skip, ring, plan_err, partial, host);
+                                                              blob, plan, capx, skip, ring, plan_err, partial, host,
+                                                              weights, miss);
         else {
             std::fprintf(stderr, "resident_plan: %d entries, at most %d\n", n_entries, kResidentPlanMax);
             std::exit(1);
         }
     } else {
         resident_plan_kernel<kResidentPlanNarrow><<<1, kResidentPlanNarrow, 0, (cudaStream_t) stream>>>(ids, n_entries, k, res_layer, n_expert, cache_base, slot_off,
-                                                              blob, plan, capx, skip, ring, plan_err, partial, host);
+                                                              blob, plan, capx, skip, ring, plan_err, partial, host,
+                                                              weights, miss);
     }
     check("resident_plan");
 }

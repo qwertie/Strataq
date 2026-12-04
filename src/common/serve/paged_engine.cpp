@@ -504,9 +504,17 @@ private:
     void update_room();
     /// Tells whether a pool can take more of the start-up fill's experts now (ExpertPages::is_refill_wanted).
     bool is_fill_wanted() const;
-    /// Uploads the cards' residency tables when experts came or left since the last upload, in gpu-experts-only mode
-    /// also when experts came, left or moved in the RAM's pool (host_at_).
+    /// Uploads the cards' residency tables when experts came or left since the last upload; while the GPUs read
+    /// experts from the RAM's pool (is_ram_read) also when experts came, left or moved there (host_at_), and keeps them
+    /// in place during the steps (RamExperts::keep_places), bringing in the ones read from the SSD between them
+    /// (RamExperts::admit_staged).
     bool publish_residency(std::string& err);
+    /// Tells whether the GPUs read experts their pools lack from the RAM's pool in place: in gpu-experts-only mode
+    /// every one, else the model's share (PagedModel::reads_ram_experts).
+    bool is_ram_read() const { return settings_.gpu_experts_only || model_.reads_ram_experts(); }
+    /// Tells whether publish_residency runs before each step and prompt piece: while is_ram_read, or until the GPUs'
+    /// tables of RAM addresses are cleared after it.
+    bool publishes_each_step() const { return is_ram_read() || !host_at_.empty(); }
     /// Carries targeted cancellations into the scheduler before its next model step.
     void poll_cancellations();
     /// Tells whether any conversation decodes.
@@ -585,8 +593,8 @@ private:
     strata::serve::Loop* command_loop_ = nullptr; ///< The active serve loop, used at prompt-chunk boundaries.
     std::string fatal_error_; ///< Stops serving when the model cannot recover its layer ownership.
     bool residency_changed_ = false;   ///< the model's residency table changed since the devices' were uploaded
-    /// gpu-experts-only: per expert of the trunk's layers, where the GPUs read its copy in the RAM's pool when their
-    /// pools lack it (RamExperts::device_alias), else null; and the RAM's places it was made from
+    /// While is_ram_read (else empty): per expert of the trunk's layers, where the GPUs read its copy in the RAM's pool
+    /// when their pools lack it (RamExperts::device_alias), else null; and the RAM's places it was made from
     std::vector<const uint8_t*> host_at_;
     uint64_t host_places_ = UINT64_MAX;
     /// get_cpu_experts when EXPERT_RECORD started
@@ -879,7 +887,6 @@ int PagedEngine::serve() {
         seen_ = usage;
     }
     residency_changed_ = true;   // no expert has moved yet, but the devices need their first, empty tables
-    ram_.keep_places(settings_.gpu_experts_only);
     if (std::string err; !publish_residency(err)) {
         say("publishing the initial expert addresses: %s\n", err.c_str());
         return 1;
@@ -1603,7 +1610,7 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
             n = cuts[next_cut].pos - q;
         control.should_yield = settings_.decode_share_percent > 0 && is_decoding()
                                    ? should_yield : std::function<bool()>{};
-        ok = model_.wait_state(err) && (!settings_.gpu_experts_only || publish_residency(err));
+        ok = model_.wait_state(err) && (!publishes_each_step() || publish_residency(err));
         if (ok && filling_since_ && q + n < to) {
             // Expert refills can change the prompt's cache between the two measured runs.
             measure_tail = false;
@@ -1700,7 +1707,7 @@ bool PagedEngine::decode_step() {
                                                               [](const auto& h) { return h->decoding; });
     model_.expect_repeat_step(alone ? step_.get_repeat_rows(active) : std::vector<int>{});
     strata::kernels::set_routing_counting(true);   // (a step's routing is done when it returns: its picks are known)
-    const bool ran = (!settings_.gpu_experts_only || publish_residency(err)) && step_.run(active, err);
+    const bool ran = (!publishes_each_step() || publish_residency(err)) && step_.run(active, err);
     strata::kernels::set_routing_counting(false);
     if (!ran) {
         print_error_or_exit(err);
@@ -2704,7 +2711,15 @@ bool PagedEngine::is_fill_wanted() const {
 }
 
 bool PagedEngine::publish_residency(std::string& err) {
-    if (settings_.gpu_experts_only && (residency_changed_ || ram_.get_places_version() != host_places_)) {
+    const bool ram_read = is_ram_read();
+    ram_.keep_places(ram_read);
+    if (ram_read && !ram_placed_)
+        ram_.admit_staged();
+    if (!ram_read && !host_at_.empty()) {
+        host_at_.clear();
+        residency_changed_ = true;
+    }
+    if (ram_read && (residency_changed_ || host_at_.empty() || ram_.get_places_version() != host_places_)) {
         const std::vector<int32_t>& residency = model_.get_residency();
         host_at_.assign((size_t) (facts_.n_layers * facts_.n_expert), nullptr);
         for (size_t i = 0; i < host_at_.size(); ++i)
