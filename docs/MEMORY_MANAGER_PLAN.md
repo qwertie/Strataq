@@ -225,12 +225,16 @@ kept; answers stayed bitwise the same). Measured on the Strix Halo (same model a
 - With 3 or more guesses a step (4 to 8 rows), about one row in four went unused and drafted early launch was 0.4–11%
   slower (greedy; separate engine starts, 3 rounds).
 - With one guess a conversation a step (lookahead 1), the two arms alternated in one engine by the live settings
-  `early-launch` and `early-launch-drafts`. 93–95% of the rows were used. Greedy, it was 1.5% faster with
-  one chat (39.6 → 40.2 tokens/s), 2% with two (60.0 → 61.2) and the same with four (69.5 → 69.8). At temperature 0.8
-  it was slower: 43.2 → 41.6, 62.5 → 57.1 and 76.2 → 70.1. There the GPU's time between windows grew (7.0 → 8.3 ms
-  with one chat) instead of shrinking; the step profile puts the extra time in the step's verify part, not in the
-  drafter, and the sampler's history copy is not the cause (copying it without blocking changed nothing). The cause is
-  not known.
+  `early-launch` and `early-launch-drafts`. 93–95% of the rows were used. At first, greedy was 1.5% faster with one
+  chat (39.6 → 40.2 tokens/s), 2% with two and the same with four, but temperature 0.8 was 4–9% slower, for two
+  reasons. The host spent the whole running window in sample_rows (a host-to-device copy waited for the window,
+  most likely the drafts' copy), so the next window was queued only after this one had ended. The drafts and history
+  now go through pinned staging (Verifier::queue_host_copy). And a conversation could reach its token limit by
+  keeping a guess in its last step, so the window launched early for the step after had to be undone (140–235 ms);
+  Step::get_repeat_rows now counts the guesses a step may keep. After both, one chat was 3.5% faster greedy (39.9 →
+  41.2) and 1.4% at temperature 0.8 (43.9 → 44.5), two chats 1.8% (60.5 → 61.6) and the same (63.1 → 62.9), four chats
+  the same (70.1 → 70.1) and 1.5% slower (77.2 → 76.0). At temperature 0.8 the sampling kernels queued behind the
+  window's graph start about 0.8 ms after it ends, which greedy does not pay.
 
 Early launch without the drafter works at temperature 0.8 too (one chat 32.7 → 33.0 tokens/s, two 49.4 → 50.2).
 

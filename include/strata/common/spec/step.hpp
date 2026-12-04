@@ -201,10 +201,11 @@ public:
     /// Pipeline groups prepare separately and all drain before acceptance. A conversation that has `stop` set,
     /// or no room, ends without a row. False (with `err`) when the model failed.
     bool run(const std::vector<Decoding*>& active, std::string& err);
-    /// Tells whether the step after the next one, of the same `active` conversations, is expected to give each of
-    /// them one row again: none is stopping or reaching its token limit, and none can get guesses or several forced
-    /// rows (an end token picked meanwhile still ends one).  The paged engine's forecast for early launch.
-    bool will_repeat(const std::vector<Decoding*>& active) const;
+    /// Gets the most rows each of the same `active` conversations can get in the step after the next one (its token
+    /// and its share of guesses or forced rows), or nothing when that step may not hold them all: one is stopping or
+    /// may reach its token limit in the step before (an end token picked meanwhile still ends one). The paged
+    /// engine's forecast for early launch.
+    std::vector<int> get_repeat_rows(const std::vector<Decoding*>& active) const;
 
 private:
     /// Keeps proposals alive until every group's stages have drained.
@@ -225,6 +226,9 @@ private:
     void end_drafting(const Decoding& d) const;
     /// Tells whether `d`'s next token is a forced one (Decoding::forced).
     static bool is_forced(const Decoding& d);
+    /// Gets how many of `going`'s first conversations share the first one's priority: they take turns at the rows
+    /// share_guess_rows cannot split evenly.
+    static int get_ties(const std::vector<Decoding*>& going);
     /// Tells whether `token` is one of the end tokens.
     bool is_end(int32_t token) const;
 

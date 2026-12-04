@@ -96,6 +96,11 @@ void wait_handoff(const uint32_t* flag, uint32_t value, uint32_t* err, unsigned 
 /// before its inputs are known starts once the host opens it.  After timeout_ns (0: no bound) it sets *err = 1
 /// (mapped) and returns.
 void wait_turn(uint32_t* turns, const uint32_t* opened, uint32_t* err, unsigned long long timeout_ns, void* stream);
+/// Empties the routed-expert picks of each of the n_tok window rows whose live[row] (device) is 0: ids (and own_ids,
+/// the router's own picks, if not null) -1 and weights 0, so that resident_plan and the routing counts leave the row
+/// out. For rows a window holds but its step does not use (Verifier's early launch with drafts).
+void drop_unused_routes(int32_t* ids, float* weights, int32_t* own_ids, int n_tok, int k, const int32_t* live,
+                        void* stream);
 /// Provides an empty graph node for measuring launch overhead.
 void gpu_noop(void* stream);
 /// dst[r][0, w) = src[r][0, w) for `rows` rows of source stride `src_w` floats (the query half of each q/gate head
@@ -106,7 +111,7 @@ void copy_rows_strided(float* dst, const float* src, int64_t rows, int64_t w, in
 // ---- the GPU's plan of the experts it holds
 /// One group's plan of its n*k entries' resident experts, built on the device: the host pool's layout (counts | start |
 /// dst | tok | pad | ptr | ptr2 | start2, `capx` entries) and order (distinct experts in routing order, their entries
-/// ascending).  With `partial` (Verifier::set_gpu_plan), the entries whose expert is not in VRAM are left out (the
+/// ascending); an id of -1 is no entry (drop_unused_routes).  With `partial` (Verifier::set_gpu_plan), the entries whose expert is not in VRAM are left out (the
 /// CPU-expert lane computes them), except those whose `host` entry (the layer's Verifier::set_host_experts table, or
 /// null) is an address: they make the second groups (the host pool's PCIe groups: ptr2, start2, counts[2]), after the
 /// VRAM ones.  Otherwise every expert must be resident: *skip = ring when it was,

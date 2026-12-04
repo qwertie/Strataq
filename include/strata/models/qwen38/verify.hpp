@@ -131,8 +131,12 @@ public:
     /// Row t of the last window (a batch window: each slot's own rows) held a non-finite logit.
     bool nonfinite_in(int t) const {
         if (next_ != nullptr && !last_stage()) return next_->nonfinite_in(t);
+        t = window_row(t);
         return t >= 0 && t < 32 && ((nf_mask_ >> t) & 1u) != 0;
     }
+    /// Gets the row of the last window that holds row `t` of the rows its caller passed (they differ only in a
+    /// window launched early that held rows the step did not use).
+    int window_row(int t) const { return padded_ && t >= 0 && t < rows_used_ ? row_of_[t] : t; }
     static bool nan_guard_on();
     /// The most tokens one window holds (`init`'s `max_t`; 0 before it).
     int max_t() const { return max_t_; }
@@ -451,10 +455,12 @@ public:
     /// residency table catches up with the host's (the adaptive tier's evictions while its copies are in flight).
     /// It gets this verifier's stream; false (with the message in `err`) fails the launch.
     void set_pre_launch(std::function<bool(cudaStream_t cs, std::string& err)> f) { pre_launch_ = std::move(f); }
-    /// Allows the next run_slot_rows call to queue a window for the same slots one position later, before its tokens
-    /// are known. That window waits until run_slot_rows supplies matching rows or drop_early discards it. The paged
-    /// model sets this before each step when it expects those slots to decode again immediately (early-launch).
-    void set_early_next(bool on) { early_next_ = on; }
+    /// Allows the next run_slot_rows call to queue the window of the same slots' next step before its tokens are
+    /// known, holding up to `rows[i]` rows for the i-th slot of that call (empty: no such window). The queued window
+    /// waits until run_slot_rows supplies rows that fit or drop_early discards it; a row it holds that the step does
+    /// not use computes no experts and is never kept. The paged model sets this before each step when it expects
+    /// the same slots to decode again at once (early-launch).
+    void set_early_next(std::vector<int> rows) { early_next_ = std::move(rows); }
     /// Undoes a window launched early (set_early_next) that is not going to be used: saves its slots' running state,
     /// lets the window run on inputs past the conversations' ends, then puts the state back.  Anything else that uses
     /// this verifier's stream or its slots' state calls it first; nothing is left to undo otherwise.
@@ -583,13 +589,14 @@ private:
     /// Records the batch window over slots `rows` (S rows, hbase as stage_batch) on cs_: into the graph capture_batch
     /// captures, or as the window itself with direct windows.
     bool record_batch(const int* rows, int S, int hbase, std::string& err);
-    /// Writes the token and position inputs of batch rows `tokens` at `pos` (S rows) into the mapped staging.
-    void stage_row_inputs(int S, const int32_t* tokens, const int64_t* pos);
-    /// Launches the captured batch graph of `key` on cs_ (`what` starts a failure's message).  With early launch its
-    /// gate is opened first, unless `open` is false (launch_early): the host opens it later (open_gates).
-    bool launch_batch_graph(const std::vector<int>& key, const char* what, std::string& err, bool open = true);
-    /// Puts the batch window over `rows` (S rows) on cs_: its graph (launch_batch_graph), or with direct windows its
-    /// kernels one by one. The gate as launch_batch_graph's.
+    /// Writes the token and position inputs of batch rows `tokens` at `pos` (S rows) into the mapped staging, and
+    /// which rows the step uses (`live`, null: all of them).
+    void stage_row_inputs(int S, const int32_t* tokens, const int64_t* pos, const int32_t* live = nullptr);
+    /// Launches a captured batch window or batch commit graph on cs_ (`what` starts a failure's message).  With early
+    /// launch its gate is opened first, unless `open` is false (launch_early): the host opens it later (open_gates).
+    bool launch_gated(cudaGraphExec_t exec, const char* what, std::string& err, bool open = true);
+    /// Puts the batch window over `rows` (S rows) on cs_: its graph (launch_gated), or with direct windows its kernels
+    /// one by one. The gate as launch_gated's.
     bool launch_window(const int* rows, int S, const char* what, std::string& err, bool open = true);
     /// Whether run_slot_rows' windows go to the GPU kernel by kernel (the setting window-launch, read at each step):
     /// the whole model on one GPU with every expert there, so that no host doorbell waits behind the launches.
@@ -611,32 +618,75 @@ private:
     uint32_t* gate_turns_ = nullptr;     ///< device: the gated windows that have reached their gate; null: no gates
     uint32_t* h_gate_ = nullptr; uint32_t* m_gate_ = nullptr;           ///< mapped: how many gates the host opened
     uint32_t* h_gate_err_ = nullptr; uint32_t* m_gate_err_ = nullptr;   ///< mapped: a gate gave up waiting
-    uint32_t gate_launched_ = 0;         ///< the gated windows launched so far
-    bool early_next_ = false;            ///< Forecast for the next run_slot_rows call only.
-    /// The window launched ahead of its step (launch_early), while `pending`: its graph's key, and its rows' slots,
-    /// positions and stand-in tokens (the window it follows; drop_early runs it on them).
+    /// Per batch row, 1 if the step uses it and 0 for a row a window launched early reserved but the step leaves
+    /// unused (fewer drafts than reserved): mapped staging and its device copy, which drop_unused_routes reads.
+    int32_t* h_live_ = nullptr; int32_t* m_live_ = nullptr; int32_t* live_ = nullptr;
+    uint32_t gate_launched_ = 0;         ///< the gated graphs (windows and commits) launched so far
+    std::vector<int> early_next_;        ///< set_early_next's, for the next run_slot_rows call only
+    /// The window launched ahead of its step (launch_early), while `pending`: its graph's key, the slot of each row
+    /// it holds, and stand-in positions and tokens past each conversation's end (drop_early runs it on them).
     struct EarlyWindow {
         bool pending = false;
+        /// The commit graph of the window before it is queued ahead of it, behind a gate of its own that
+        /// commit_slot_prefixes opens (`commit_open`) once the step has picked how many rows each slot keeps.
+        bool commit = false;
+        bool commit_open = false;
         int S = 0;
         std::vector<int> key;
         int rows[strata::kernels::kVerifyMaxT] = {};
         int64_t pos[strata::kernels::kVerifyMaxT] = {};
         int32_t tokens[strata::kernels::kVerifyMaxT] = {};
+        /// Per row: how many tokens its conversation holds once the commit before the window ran (drop_early puts
+        /// the conversation's running state back for that length).
+        int64_t length[strata::kernels::kVerifyMaxT] = {};
     } early_;
+    /// The last batch window held rows the step did not use (run_slot_rows of a window launched early): `rows_used_`
+    /// of them were the step's, the caller's row r was window row row_of_[r], and used_[t] tells whether window row
+    /// t was one of them.
+    bool padded_ = false;
+    int rows_used_ = 0;
+    int row_of_[strata::kernels::kVerifyMaxT] = {};
+    int32_t used_[strata::kernels::kVerifyMaxT] = {};
+    /// A commit graph launched early may not have copied its records (h_commitb_) yet: until the window after it
+    /// ends, stage_batch leaves them alone.
+    bool commit_reads_pending_ = false;
     /// mapped GPU clock stamps, 0 until written: [0] by the last kernel of each gated batch window, [1] behind its
-    /// sampling kernels when run_slot_rows queues any before an early launch
+    /// sampling kernels and row moves when run_slot_rows queues any before an early launch, [2] by the last kernel
+    /// of each gated batch commit
     unsigned long long* h_done_ = nullptr; unsigned long long* m_done_ = nullptr;
-    /// Waits until h_done_[stamp] is written (the window before an early launch, or its sampling, ended); fails on a
-    /// GPU error or after 20 s.
+    /// Waits until h_done_[stamp] is written (the window before an early launch, its sampling, or a commit ended);
+    /// fails on a GPU error or after 20 s.
     bool wait_window_end(int stamp, std::string& err);
     /// Lets each gate open up to `count` gated windows (the host's side of wait_turn).
     void open_gates(uint32_t count);
     /// Tells whether run_slot_rows may launch the window after this one early (set_early_next and the window's kind).
-    bool can_launch_early(const int* rows, int S, const int64_t* pos) const;
-    /// Launches the window that follows batch rows `rows` at `pos` with `tokens`, its gate shut.
-    bool launch_early(const int* rows, int S, const int32_t* tokens, const int64_t* pos, std::string& err);
-    /// Tells whether the window launched early is the one for `rows` at `pos`, as the graph that would run now.
-    bool is_early_match(const int* rows, int S, const int64_t* pos) const;
+    /// `used` (null: every row) marks the rows of `rows` the step uses.
+    bool can_launch_early(const int* rows, int S, const int64_t* pos, const int32_t* used = nullptr) const;
+    /// Gets the slot of each row of the window that follows batch rows `rows` (S of them) as set_early_next asks
+    /// for (empty when it does not fit a window).
+    std::vector<int> get_early_rows(const int* rows, int S) const;
+    /// Captures the graphs launch_early needs after batch rows `rows`: that window's and its commit's.  For
+    /// run_slot_rows before it stages: a capture waits for the stream.
+    bool capture_early_graphs(const int* rows, int S, std::string& err);
+    /// Launches the window that follows batch rows `rows` at `pos` with `tokens` (`used`: as can_launch_early's), its
+    /// gate shut, behind the gated commit graph of `rows` when those rows do not keep themselves.  A no-op when its
+    /// graphs are not captured.
+    bool launch_early(const int* rows, int S, const int32_t* tokens, const int64_t* pos, const int32_t* used,
+                      std::string& err);
+    /// Gets the last of the rows [first, end) of one slot that the step uses (`used`: as can_launch_early's).
+    static int get_last_used(const int32_t* used, int first, int end);
+    /// Tells whether the window launched early can take batch rows `rows` at `pos` (each slot's rows within the rows
+    /// it holds, its commit opened).
+    bool fits_early(const int* rows, int S, const int64_t* pos) const;
+    /// Spreads the step's batch rows over the rows the window launched early holds: `out_*` get that window's
+    /// tokens, positions and used flags (an unused row repeats its slot's last token, one position on), and
+    /// row_of_ / rows_used_ how the step's rows map onto them.
+    void spread_rows(const int* rows, int S, const int32_t* tokens, const int64_t* pos, int32_t* out_tokens,
+                     int64_t* out_pos, int32_t* out_live);
+    /// Moves the final residual rows (R_) of the step's rows to their own indices after a window that held rows the
+    /// step did not use, so that final_R_all() serves rows as the step numbered them; queued on cs_.  `moved` gets
+    /// whether it queued any move.
+    bool compact_residuals(bool& moved, std::string& err);
     /// Fails (`err`) when a gate gave up waiting: its window then ran on inputs meant for another.
     bool check_gates(std::string& err) const;
     // STRATA_PIPED_MTP (init_deferred_commit): the saved rows, laid out as the window scratch (global layer index) with
@@ -686,13 +736,18 @@ private:
     int32_t pl_prev_[2] = {-1, -1};
     std::vector<uint32_t> pl_ple_rows_;   ///< the window's PLE rows (T x PLE_N_HEADS), gathered when layer 0 is served
     bool capture_commit_batch(const int* rows, int S, int hbase, std::string& err);
-    /// Writes a batch window's inputs for the GPU (tokens, positions, PLE rows, the slots' prefixes) and readies the
-    /// expert lane and the host flags; touches nothing a window's recording reads, so early_record_ may still run.
-    bool stage_window_inputs(const int* rows, int S, const int32_t* tokens, const int64_t* pos, std::string& err);
-    /// Remembers the batch window just staged (last_rows_, last_tokens_, row_base_ and the rest) for its commit.
-    void note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos);
+    /// Writes a batch window's inputs for the GPU (tokens, positions, the used rows `live` as stage_row_inputs, PLE
+    /// rows, the slots' prefixes) and readies the expert lane and the host flags; touches nothing a window's
+    /// recording reads, so early_record_ may still run.
+    bool stage_window_inputs(const int* rows, int S, const int32_t* tokens, const int64_t* pos, const int32_t* live,
+                             std::string& err);
+    /// Remembers the batch window just staged (last_rows_, last_tokens_, row_base_, the used rows and the rest) for
+    /// its sampling and commit.
+    void note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
+                     const int32_t* live);
+    /// `live` (null: every row): which rows the step uses (stage_row_inputs).
     bool stage_batch(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
-                     std::string& err, bool capture = true);
+                     std::string& err, bool capture = true, const int32_t* live = nullptr);
     strata::kernels::SamplerParams sampling_ = [] {
         strata::kernels::SamplerParams s;
         s.greedy = true;

@@ -1325,6 +1325,17 @@ __global__ void wait_handoff_kernel(const volatile uint32_t* flag, uint32_t valu
     __threadfence_system();
 }
 
+__global__ void drop_unused_routes_kernel(int32_t* ids, float* weights, int32_t* own_ids, int k,
+                                          const int32_t* live) {
+    const int i = threadIdx.x;
+    if (live[i / k] != 0)
+        return;
+    ids[i] = -1;
+    weights[i] = 0.0f;
+    if (own_ids != nullptr)
+        own_ids[i] = -1;
+}
+
 __global__ void wait_turn_kernel(uint32_t* turns, const volatile uint32_t* opened, uint32_t* err,
                                  unsigned long long timeout_ns) {
     const uint32_t turn = ++*turns;
@@ -1374,6 +1385,12 @@ void wait_turn(uint32_t* turns, const uint32_t* opened, uint32_t* err, unsigned 
     check("wait_turn");
 }
 
+void drop_unused_routes(int32_t* ids, float* weights, int32_t* own_ids, int n_tok, int k, const int32_t* live,
+                        void* stream) {
+    drop_unused_routes_kernel<<<1, (unsigned) (n_tok * k), 0, (cudaStream_t) stream>>>(ids, weights, own_ids, k, live);
+    check("drop_unused_routes");
+}
+
 void handoff_publish(float* dst, const float* a, int64_t na, const float* b, int64_t nb, const float* c, int64_t nc,
                      uint32_t* counter, uint32_t* flag, void* stream, const uint32_t* drop) {
     const int64_t n = na + nb + nc;
@@ -1419,7 +1436,7 @@ __global__ void __launch_bounds__(NT) resident_plan_kernel(const int32_t* __rest
         eid = ids[tid];
         s_ids[tid] = eid;
         slot = (eid >= 0 && eid < n_expert) ? res[eid] : -1;
-        if (slot < 0) atomicOr(&s_bad, 1);
+        if (slot < 0 && eid != -1) atomicOr(&s_bad, 1);
     }
     __syncthreads();
     if (s_bad && !partial) {

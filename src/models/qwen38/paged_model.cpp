@@ -259,17 +259,22 @@ public:
     void set_step_histories(const std::vector<const std::vector<int32_t>*>& histories) override {
         histories_ = histories;
     }
-    void expect_repeat_step(bool likely) override { repeat_ = likely; }
+    void expect_repeat_step(const std::vector<int>& rows) override { repeat_rows_ = rows; }
     bool run_rows(const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
                   std::string& err) override {
-        conv_.ver.set_early_next(std::exchange(repeat_, false) && can_launch_early(rows));
+        std::vector<int> next = std::exchange(repeat_rows_, {});
+        if (!can_launch_early(rows, next) ||
+            (!strata::settings().is_on("early-launch-drafts", true) &&
+             std::any_of(next.begin(), next.end(), [](int n) { return n > 1; })))
+            next.clear();
+        conv_.ver.set_early_next(std::move(next));
         // The drafter's reads must finish before the queued window can overwrite its source buffers.
         if (conv_.ver.has_early() && m_.mtp.stream() && !strata::core::gpu_stream_synchronize(m_.mtp.stream())) {
             err = "the drafter's reads of the last window did not complete";
             return false;
         }
         const bool ok = run_rows(rows, histories_, picks, err);
-        conv_.ver.set_early_next(false);
+        conv_.ver.set_early_next({});
         if (!ok)
             return false;
         refine_pcie_shares();
@@ -341,11 +346,11 @@ private:
         PagedQwen& model_;
         const size_t k_;
     };
-    /// Tells whether this step's window may launch the next step's early (Verifier::set_early_next) as far as the
-    /// conversations go: the setting early-launch on now, one card, no pictures, and the next token's pages already
-    /// held.
-    bool can_launch_early(const std::vector<strata::spec::StepRow>& rows) const;
-    bool repeat_ = false;   ///< expect_repeat_step's, for the next decode step's run_rows only
+    /// Tells whether this step's window may launch the next step's early (Verifier::set_early_next), holding up to
+    /// next_rows[i] rows for the i-th conversation of `rows`, as far as the conversations go: the setting early-launch
+    /// on now, one card, no pictures, and the pages of those rows already held.
+    bool can_launch_early(const std::vector<strata::spec::StepRow>& rows, const std::vector<int>& next_rows) const;
+    std::vector<int> repeat_rows_;   ///< expect_repeat_step's, for the next decode step's run_rows only
     /// Converts the shared step's chains to the verifier's row arguments.
     static bool get_row_inputs(const std::vector<strata::spec::StepRow>& rows, RowInputs& inputs, std::string& err);
     /// Verifies `rows` in one window. `tails[r]` holds the tokens row r's conversation had read before the row's
@@ -1532,13 +1537,17 @@ int PagedQwen::propose(strata::serve::PagedPart& last, int session, int32_t, int
     return got;
 }
 
-bool PagedQwen::can_launch_early(const std::vector<strata::spec::StepRow>& rows) const {
-    return strata::settings().is_on("early-launch", true) && cards_.size() == 1 && !m_.o.vision &&
-           // The verifier's ar_on covers trunk layers; tier moves can also refill missing drafter experts.
-           std::all_of(m_.host_res.begin(), m_.host_res.end(), [](int32_t slot) { return slot >= 0; }) &&
-           std::all_of(rows.begin(), rows.end(), [this](const strata::spec::StepRow& row) {
-               return leads_[(size_t) row.session]->can_reserve_without_growth(row.pos + 2);
-           });
+bool PagedQwen::can_launch_early(const std::vector<strata::spec::StepRow>& rows,
+                                 const std::vector<int>& next_rows) const {
+    // The verifier's ar_on covers trunk layers; tier moves can also refill missing drafter experts.
+    if (!strata::settings().is_on("early-launch", true) || cards_.size() != 1 || m_.o.vision ||
+        !std::all_of(m_.host_res.begin(), m_.host_res.end(), [](int32_t slot) { return slot >= 0; }))
+        return false;
+    size_t c = 0;   // (a conversation's next rows start after its last row here at the latest)
+    return strata::spec::for_each_window(rows, [&](size_t, size_t end) {
+        return c < next_rows.size() &&
+               leads_[(size_t) rows[end - 1].session]->can_reserve_without_growth(rows[end - 1].pos + 1 + next_rows[c++]);
+    }) && c == next_rows.size();
 }
 
 bool PagedQwen::get_row_inputs(const std::vector<strata::spec::StepRow>& rows, RowInputs& inputs,

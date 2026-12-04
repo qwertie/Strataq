@@ -138,9 +138,7 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
         return;
     if (model_.begin)
         model_.begin((int) going.size());
-    const int ties = (int) (std::find_if(going.begin(), going.end(),
-                                         [&](const Decoding* d) { return d->priority != going[0]->priority; }) -
-                            going.begin());
+    const int ties = get_ties(going);
     int& rotation = group < 0 ? turn_ : group_turns_[(size_t) group];
     const int turn = rotation % ties;
     rotation = turn + 1;
@@ -324,14 +322,36 @@ void Step::end_drafting(const Decoding& d) const {
         (void) model_.propose(d.session, d.next, d.pos, 0, nullptr, nullptr);
 }
 
-bool Step::will_repeat(const std::vector<Decoding*>& active) const {
-    const bool guessing = settings.lookahead > 0 && settings.rows > (int) active.size();
-    return std::none_of(active.begin(), active.end(), [&](const Decoding* d) {
-        // a forced token takes the drafter's place (prepare)
-        const bool several = d->produced + 1 < (int64_t) d->forced.size() ? d->forced_rows > 1 :
-            guessing && d->draft_enabled && (model_.propose || model_.propose_batch || d->planner);
-        return d->stop || d->produced + 1 >= d->max_new || several;
-    });
+std::vector<int> Step::get_repeat_rows(const std::vector<Decoding*>& active) const {
+    if (active.empty() || std::any_of(active.begin(), active.end(), [this](const Decoding* d) {
+            const int guesses = d->draft_enabled && (model_.propose || model_.propose_batch || d->planner) ?
+                settings.lookahead : 0;
+            // (guesses may follow the forced tokens in the same step, as in the rows below)
+            const int64_t extra = std::max<int64_t>(guesses, is_forced(*d) ?
+                std::min<int64_t>(d->forced_rows - 1, (int64_t) d->forced.size() - d->produced - 1) : 0);
+            return d->stop || d->produced + 1 + extra >= d->max_new;
+        }))
+        return {};
+    const int n = (int) active.size(), ties = get_ties(active), turn = (turn_ % ties + 1) % ties;   // (prepare's next)
+    const std::vector<int> share = share_guess_rows(settings, n, ties, turn);
+    std::vector<int> rows((size_t) n);
+    for (int i = 0; i < n; ++i) {
+        const Decoding& d = *active[(size_t) i];
+        int most = d.draft_enabled && (model_.propose || model_.propose_batch || d.planner) ? share[(size_t) i] : 0;
+        if (d.produced + 1 < (int64_t) d.forced.size()) {   // forced tokens may take the guesses' place (prepare)
+            StepSettings forced = settings;
+            forced.lookahead = d.forced_rows - 1;
+            most = std::max(most, share_guess_rows(forced, n, ties, turn)[(size_t) i]);
+        }
+        rows[(size_t) i] = 1 + most;
+    }
+    return rows;
+}
+
+int Step::get_ties(const std::vector<Decoding*>& going) {
+    return (int) (std::find_if(going.begin(), going.end(),
+                               [&](const Decoding* d) { return d->priority != going[0]->priority; }) -
+                  going.begin());
 }
 
 bool Step::is_forced(const Decoding& d) { return d.produced < (int64_t) d.forced.size(); }

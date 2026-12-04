@@ -338,10 +338,11 @@ public:
                              bool drafting, const PromptControl& control, int64_t& took, std::string& err) = 0;
     /// Supplies the consumed tokens for each row's conversation, valid until run_rows returns.
     virtual void set_step_histories(const std::vector<const std::vector<int32_t>*>&) {}
-    /// Tells the model, before a decode step's run_rows, whether the engine expects the same conversations' next step,
-    /// one row each, to follow at once; such a model may then queue that step on the GPU while this one runs (the
-    /// setting early-launch) and undo it in wait_state when something else comes first.
-    virtual void expect_repeat_step(bool) {}
+    /// Tells the model, before a decode step's run_rows, the most rows each of the same conversations can get in the
+    /// next step when the engine expects that step to follow at once (empty: it does not); such a model may then queue
+    /// that step on the GPU while this one runs (the setting early-launch) and undo it in wait_state when something
+    /// else comes first.
+    virtual void expect_repeat_step(const std::vector<int>&) {}
     /// Runs a step's rows (spec::StepModel::run); picks[r] gets row r's next token, or -1 when its logits were not
     /// finite.
     virtual bool run_rows(const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,

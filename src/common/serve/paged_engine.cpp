@@ -1695,10 +1695,10 @@ bool PagedEngine::decode_step() {
     exit_if_gpu_fatal("");   // (the test hook counts steps here)
     step_rows_ = step_conversations_ = 0;
     // (every decoding conversation in this step, no prompt or request waiting to be read: nothing else comes next)
-    model_.expect_repeat_step(pending_.empty() && reading_ == nullptr && step_.settings.groups <= 1 &&
-                              going.size() == (size_t) std::count_if(held_.begin(), held_.end(),
-                                                                     [](const auto& h) { return h->decoding; }) &&
-                              step_.will_repeat(active));
+    const bool alone = pending_.empty() && reading_ == nullptr && step_.settings.groups <= 1 &&
+                       going.size() == (size_t) std::count_if(held_.begin(), held_.end(),
+                                                              [](const auto& h) { return h->decoding; });
+    model_.expect_repeat_step(alone ? step_.get_repeat_rows(active) : std::vector<int>{});
     strata::kernels::set_routing_counting(true);   // (a step's routing is done when it returns: its picks are known)
     const bool ran = (!settings_.gpu_experts_only || publish_residency(err)) && step_.run(active, err);
     strata::kernels::set_routing_counting(false);

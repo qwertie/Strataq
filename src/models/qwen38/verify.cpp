@@ -83,6 +83,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <numeric>
 #include <set>
 #include <mutex>
 #include <string>
@@ -803,8 +804,11 @@ Verifier::~Verifier() {
         strata::core::release_device(hcount_d_);
     if (gate_turns_)
         strata::core::release_device(gate_turns_);
+    if (live_)
+        strata::core::release_device(live_);
     void* hosts[] = {h_tok_,   h_step_,  h_pos_,      h_commit_, h_ple_,  h_out_,   h_flag_, h_flagA_,
-                     h_plan_,  h_flagB_, h_plan_err_, h_nf_,     herr_h_, hdrop_h_, h_gate_, h_gate_err_, h_done_};
+                     h_plan_,  h_flagB_, h_plan_err_, h_nf_,     herr_h_, hdrop_h_, h_gate_, h_gate_err_, h_done_,
+                     h_live_};
     for (void* h : hosts)
         if (h)
             strata::core::release_host(h);
@@ -1452,6 +1456,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 
     if (batch_rec_ && gate_turns_ != nullptr)
         wait_turn(gate_turns_, m_gate_, m_gate_err_, kEarlyGateNs, cs);
+    // a batch layout in which a slot owns several rows: a window launched early may leave some of them unused
+    const bool may_drop_rows = batch_rec_ && live_ != nullptr && !one_row_per_slot(brow_, T);
+    if (may_drop_rows)
+        copy_i32_from_mapped(live_, m_live_, T, cs);
     // ---- the window's inputs, from mapped staging.  With branches the steps and positions (first read by the first
     // layer's mixer) cross PCIe on side 1 beside the embedding and the first hyper-connection read.
     copy_i32_from_mapped(tok_, m_tok_, T, cs);
@@ -2267,6 +2275,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                       rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
             } catch (const std::exception& e) { err = "verify route-resident: " + std::string(e.what()); return false; }
         }
+        if (may_drop_rows)
+            drop_unused_routes(ids_ + tb * K, w_ + tb * K, biased ? uids_ + tb * K : nullptr, n, (int) K, live_ + tb, cs);
         strata::kernels::count_routing((biased ? uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
         if (rs_on_ && G == 1 && n <= 16 && T <= 16)
             strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
@@ -3816,7 +3826,10 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         if (strata::core::allocate_device((void**) &gate_turns_, 64, {"other", "Device allocations", "Verifier"}) !=
                 cudaSuccess || !mapped(64, (void**) &h_gate_, (void**) &m_gate_) ||
             !mapped(64, (void**) &h_gate_err_, (void**) &m_gate_err_) ||
-            !mapped(64, (void**) &h_done_, (void**) &m_done_)) {
+            !mapped(64, (void**) &h_done_, (void**) &m_done_) ||
+            !mapped(strata::kernels::kVerifyMaxT * sizeof(int32_t), (void**) &h_live_, (void**) &m_live_) ||
+            strata::core::allocate_device((void**) &live_, strata::kernels::kVerifyMaxT * sizeof(int32_t),
+                                          {"other", "Device allocations", "Verifier"}) != cudaSuccess) {
             err = "verify: the early launch's gate allocation failed";
             return false;
         }
@@ -3890,6 +3903,8 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
     }
     bool ok = true;
     try {
+        if (gate_turns_ != nullptr)   // (launch_gated: a commit launched early waits here for its records)
+            wait_turn(gate_turns_, m_gate_, m_gate_err_, kEarlyGateNs, cs_);
         for (int t = 0; t < S; ++t)
             if (t == 0 || rows[t] != rows[t - 1])
                 copy_i32_from_mapped(commitb_ + (size_t) rows[t] * CB, m_commitb_ + (size_t) rows[t] * CB, CB, cs_);
@@ -3970,6 +3985,8 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
                 copy_indexed(slots_[(size_t) rows[first]]->ple_hist, hist_snap_ + (size_t) first * HS,
                              HS, commitb_ + (size_t) rows[first] * CB + 1, HS, cs_);
             });
+        if (ok && gate_turns_ != nullptr)
+            publish_gpu_stamp(m_done_, 2, cs_);
     } catch (const std::exception& e) {
         err = std::string("verify batch commit: ") + e.what();
         ok = false;
@@ -4167,7 +4184,7 @@ bool Verifier::batch_launch_rows(const int* rows, int S, int hbase, const int32_
     staging_deferred_ = false;
     if (!staged || !capture_deferred(rows, S, hbase, err)) return false;
     const auto key = bkey(rows, S, hbase);
-    if (!launch_batch_graph(key, "verify: batch launch: ", err)) return false;
+    if (!launch_gated(exec_bm_[key], "verify: batch launch: ", err)) return false;
     const cudaError_t le = cudaGraphLaunch(save_bm_[key], cs_);   // the rows the commit replays, kept for it
     if (le != cudaSuccess) { err = std::string("verify: batch launch: ") + cudaGetErrorString(le); return false; }
     (void) gpu::query_stream(cs_);
@@ -4410,7 +4427,7 @@ bool Verifier::prepare(int T, bool& no_vram, std::string& err) {
 }
 
 bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
-                           std::string& err, bool capture) {
+                           std::string& err, bool capture, const int32_t* live) {
     using namespace strata::kernels;
     if (!wait_commit(err))
         return false;
@@ -4450,21 +4467,25 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
         return false;
     }
     const Clock::time_point t0 = Clock::now();
-    if (!stage_window_inputs(rows, S, tokens, pos, err))
+    if (!stage_window_inputs(rows, S, tokens, pos, live, err))
         return false;
-    note_window(rows, S, hbase, tokens, pos);
+    note_window(rows, S, hbase, tokens, pos, live);
     ms_host += ms_since(t0);
     return true;
 }
 
 bool Verifier::stage_window_inputs(const int* rows, int S, const int32_t* tokens, const int64_t* pos,
-                                   std::string& err) {
+                                   const int32_t* live, std::string& err) {
     using namespace strata::kernels;
-    stage_row_inputs(S, tokens, pos);
+    stage_row_inputs(S, tokens, pos, live);
     const bool do_ple = ss_->ple.ready() && ple_stage();
     if (do_ple) {
         uint32_t ple_rows[kVerifyMaxT * PLE_N_HEADS];   // (not `rows`: that is the slots of the window's rows)
         for (int t = 0; t < S; ++t) {
+            if (live != nullptr && live[t] == 0) {   // (an unused row follows one of its slot's: no gather of its own)
+                std::copy_n(ple_rows + (t - 1) * PLE_N_HEADS, PLE_N_HEADS, ple_rows + t * PLE_N_HEADS);
+                continue;
+            }
             const SessionState& sx = *slots_[(size_t) rows[t]];
             int32_t prev[2] = {sx.ple_prev[0], sx.ple_prev[1]};
             if (t > 0 && rows[t] == rows[t - 1]) {
@@ -4477,7 +4498,8 @@ bool Verifier::stage_window_inputs(const int* rows, int S, const int32_t* tokens
     }
     // Each slot owns a contiguous group. The default commit keeps all its rows; speculative
     // decoding may change the prefix length after comparing the draft with these picks.
-    (void) write_slot_prefixes(rows, S, nullptr, pos, h_commitb_, err);
+    if (!commit_reads_pending_)
+        (void) write_slot_prefixes(rows, S, nullptr, pos, h_commitb_, err);
     lane_->restart(lane_id_);
     // Layer 1's one wait for the PLE rows gathered above passes at once with the flag up before the launch; raised
     // after the launch call, the flag would hold that wait until the call returns (on gfx1151 Windows, ~1.7 ms into
@@ -4489,7 +4511,11 @@ bool Verifier::stage_window_inputs(const int* rows, int S, const int32_t* tokens
     return true;
 }
 
-void Verifier::note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos) {
+void Verifier::note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
+                           const int32_t* live) {
+    padded_ = live != nullptr;
+    if (padded_)
+        std::copy_n(live, S, used_);
     last_t_ = S;
     for (int t = 0; t < S; ++t) last_rows_[t] = rows[t];
     row_base_ = hbase;   // the graphs' key (and nothing else) reads it until the next stage_batch
@@ -4512,12 +4538,19 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     set_pool(pool, user);
     b_snapshot_ = false;
     // (the residency picks the window's variant, but refresh_ar waits until early_record_ no longer reads it)
-    const bool early = is_ar_off_now() == ar_off_ && is_early_match(rows, S, pos);
+    const bool early = is_ar_off_now() == ar_off_ && fits_early(rows, S, pos);
+    // The window launched early may hold more rows than the step uses: W of them, the step's spread over them.
+    const int W = early ? early_.S : S;
+    int32_t spread_tokens[kVerifyMaxT], spread_live[kVerifyMaxT];
+    int64_t spread_pos[kVerifyMaxT];
+    if (early)
+        spread_rows(rows, S, tokens, pos, spread_tokens, spread_pos, spread_live);
+    const int32_t* live = early && W > S ? spread_live : nullptr;
     // early_record_ may still be queuing the window, and with the launch queue full it waits for the gate: the
     // window's inputs go in and its gate opens before the join (the window was checked as the one it follows)
     const bool opened = early && early_record_.joinable();
     if (opened) {
-        if (!wait_commit(err) || !stage_window_inputs(rows, S, tokens, pos, err))
+        if (!wait_commit(err) || !stage_window_inputs(early_.rows, W, spread_tokens, spread_pos, live, err))
             return false;
         open_early_window();
     }
@@ -4531,9 +4564,12 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     if (!early)
         direct_ = direct;
     if (pre_launch_ && !pre_launch_(cs_, err)) return false;
+    if (!early && can_launch_early(rows, S, pos) && !capture_early_graphs(rows, S, err))
+        return false;
     if (opened)
-        note_window(rows, S, 0, tokens, pos);
-    else if (!stage_batch(rows, S, 0, tokens, pos, err, !early))
+        note_window(early_.rows, W, 0, spread_tokens, spread_pos, live);
+    else if (early ? !stage_batch(early_.rows, W, 0, spread_tokens, spread_pos, err, false, live)
+                   : !stage_batch(rows, S, 0, tokens, pos, err))
         return false;
     if (early) {
         if (!opened)
@@ -4548,10 +4584,12 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     }
     direct_ = direct;
     // with the next window launched early, the sampling is queued before it and the host waits for this one only
-    const bool ahead = ar_on() && can_launch_early(rows, S, pos);
+    // (the window's rows from here on: last_rows_ and its siblings, since launch_early rewrites early_)
+    const int32_t* used = padded_ ? used_ : nullptr;
+    const bool ahead = ar_on() && can_launch_early(last_rows_, W, last_pos_b_, used);
     // direct windows: the sampling joins the window's submission (the flush below), so it starts as the window ends
     const bool sampling_queued = direct_ && !ahead;
-    if (sampling_queued && !sample_rows(S, err, false))
+    if (sampling_queued && !sample_rows(W, err, false))
         return false;
     (void) gpu::query_stream(cs_);
     volatile uint32_t* const flag = h_flag_;
@@ -4567,16 +4605,18 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     // graph waits on host doorbells the skipped service never raises (GPU at 100%, host in the sync below).
     if (ar_on()) {
         const Clock::time_point wait_start = Clock::now();
+        bool moved = false;
         if (ahead) {
             // The host learns that the window (and its sampling) ended from a stamp in mapped memory: on HIP/Windows an
             // event with a window queued behind it reads done some 5 ms after the GPU finished, and a kernel queued
             // behind the graph ~2 ms after.
             bool sampled = false;
-            if (!sample_rows(S, err, false, &sampled))
+            if (!sample_rows(W, err, false, &sampled) || !compact_residuals(moved, err))
                 return false;
-            if (sampled)
+            if (sampled || moved)
                 publish_gpu_stamp(m_done_, 1, cs_);
-            if (!launch_early(rows, S, tokens, pos, err) || !wait_window_end(sampled ? 1 : 0, err))
+            if (!launch_early(last_rows_, W, last_tokens_, last_pos_b_, used, err) ||
+                !wait_window_end(sampled || moved ? 1 : 0, err))
                 return false;
         } else if (const cudaError_t se = gpu::synchronize_stream(cs_); se != cudaSuccess) {
             err = std::string("verify batch: ") + cudaGetErrorString(se);
@@ -4584,15 +4624,18 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
         }
         gpu::synchronize_stream(copy_);
         ms_wait += ms_since(wait_start);
+        commit_reads_pending_ = false;   // (a commit launched early ran before this window)
         if (!check_gates(err))
             return false;
         if (prof_on_) collect_profile();
         ++windows;
         if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_rows(rows, S, tokens, pos, pool, next_user_, out, err);
-        if (!ahead && !sampling_queued && !sample_rows(S, err)) return false;
+        if (!ahead && ((!sampling_queued && !sample_rows(W, err)) || !compact_residuals(moved, err) ||
+                       (moved && gpu::synchronize_stream(cs_) != cudaSuccess)))
+            return false;
         prefetch_next_ple(h_out_);
-        for (int t = 0; t < S; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
-        note_nonfinite(S, last_pos_b_);
+        for (int t = 0; t < S; ++t) out[t] = ((volatile int32_t*) h_out_)[window_row(t)];
+        note_nonfinite(W, last_pos_b_);
         progress_at("decode");
         progress_beat();
         return true;
@@ -4647,7 +4690,9 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
 
 bool Verifier::commit_slots(std::string& err) {
     std::vector<int> keep(slots_.size(), 0);
-    for (int t = 0; t < last_t_; ++t) ++keep[(size_t) last_rows_[t]];
+    for (int t = 0; t < last_t_; ++t)
+        if (!padded_ || used_[t] != 0)
+            ++keep[(size_t) last_rows_[t]];
     return commit_slot_prefixes(keep.data(), err);
 }
 
@@ -4661,12 +4706,23 @@ bool Verifier::commit_slot_prefixes(const int* keep, std::string& err, bool chai
         return false;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (!can_self_commit(last_rows_, S)) {   // (else the window has kept its rows)
-        if (!drop_early(err))
-            return false;
-        const cudaError_t le = cudaGraphLaunch(commit_bm_[bkey(last_rows_, S, row_base_)], cs_);
-        if (le != cudaSuccess) { err = std::string("verify: batch commit launch: ") + cudaGetErrorString(le); return false; }
-        if (!finish_commit_launch(batch_commit_async_ && g_commit_async, err))
-            return false;
+        if (early_.pending && early_.commit && !early_.commit_open) {
+            // the commit is queued ahead of the window launched early: its records are written, so let it run
+            h_done_[2] = 0;
+            open_gates(gate_launched_ - 1);
+            early_.commit_open = true;
+            commit_reads_pending_ = true;
+            int w = 0;
+            for_each_slot_group(last_rows_, 0, S, [&](int first, int) {
+                for (; w < early_.S && early_.rows[w] == last_rows_[first]; ++w)
+                    early_.length[w] = last_pos_b_[first] + keep[last_rows_[first]];
+            });
+        } else {
+            if (!drop_early(err) ||
+                !launch_gated(commit_bm_[bkey(last_rows_, S, row_base_)], "verify: batch commit launch: ", err) ||
+                !finish_commit_launch(batch_commit_async_ && g_commit_async, err))
+                return false;
+        }
     }
     if (ple_stage())
         advance_ple_prev(last_rows_, S, keep, last_tokens_);
@@ -4765,6 +4821,8 @@ bool Verifier::sample_rows(int S, std::string& err, bool wait, bool* queued) {
         // the old engine's slots: each row's history is built from its slot's reply tail (set_slot_history)
         std::vector<int32_t> hrows;
         for (int t = 0; t < S; ++t) {
+            if (padded_ && used_[t] == 0)
+                continue;
             strata::kernels::SamplerParams sp;
             const int32_t* hist = nullptr;
             int hlen = 0;
@@ -4778,14 +4836,24 @@ bool Verifier::sample_rows(int S, std::string& err, bool wait, bool* queued) {
             any = true;
         }
     } else {
-        // strata-q38: the caller's histories, one per row (set_batch_histories)
+        // strata-q38: the caller's histories, one per row the step uses (set_batch_histories); owners[t] is window row
+        // t's slot, or -1 for a row the step does not use, which then neither draws nor counts as a draft to judge
         std::vector<int32_t> history;
         std::vector<size_t> offsets((size_t) S);
-        std::vector<int> lengths((size_t) S);
+        std::vector<int> lengths((size_t) S), owners(last_rows_, last_rows_ + S), caller_row((size_t) S);
+        std::iota(caller_row.begin(), caller_row.end(), 0);
+        if (padded_) {
+            std::fill(caller_row.begin(), caller_row.end(), -1);
+            for (int r = 0; r < rows_used_; ++r)
+                caller_row[(size_t) row_of_[r]] = r;
+            for (int t = 0; t < S; ++t)
+                if (used_[t] == 0)
+                    owners[(size_t) t] = -1;
+        }
         for (int t = 0; t < S; ++t) {
             offsets[(size_t) t] = history.size();
-            if ((size_t) t < batch_histories_.size()) {
-                const auto& tokens = batch_histories_[(size_t) t];
+            if (const int r = caller_row[(size_t) t]; r >= 0 && (size_t) r < batch_histories_.size()) {
+                const auto& tokens = batch_histories_[(size_t) r];
                 lengths[(size_t) t] = (int) tokens.size();
                 history.insert(history.end(), tokens.begin(), tokens.end());
             }
@@ -4801,8 +4869,10 @@ bool Verifier::sample_rows(int S, std::string& err, bool wait, bool* queued) {
             }
         }
         int32_t* drafts = nullptr;   // device: drafts[t] is the token row t + 1 feeds, the draft row t judges
-        strata::sample::for_each_row_run(S, last_rows_, last_pos_b_, lengths.data(),
+        strata::sample::for_each_row_run(S, owners.data(), last_pos_b_, lengths.data(),
                                          [&](int t, int end, uint64_t counter) {
+            if (owners[(size_t) t] < 0)
+                return;
             strata::kernels::SamplerParams sp = slot_sp_[(size_t) last_rows_[t]];
             const int h = lengths[(size_t) t];
             if ((sp.greedy || sp.temperature <= 0.0f) && h == 0 && sp.logit_bias == nullptr)
@@ -4815,7 +4885,7 @@ bool Verifier::sample_rows(int S, std::string& err, bool wait, bool* queued) {
             const int32_t* hist = h ? batch_history_device_ + offsets[(size_t) t] : nullptr;
             any = true;
             // Penalty histories can split a window before its last draft.
-            const bool last_has_draft = strata::sample::has_next_window_row(S, last_rows_, last_pos_b_, end - 1);
+            const bool last_has_draft = strata::sample::has_next_window_row(S, owners.data(), last_pos_b_, end - 1);
             if ((end - t > 1 || last_has_draft) && draft_rule_.kind != strata::kernels::DraftRule::Exact) {
                 if (drafts == nullptr)
                     drafts = stage_drafts(last_tokens_ + 1, S - 1);
@@ -4978,7 +5048,7 @@ bool Verifier::launch_slot_rows(const int* rows, int S, int base, const int32_t*
     if (!drop_early(err) || (pre_launch_ && !pre_launch_(cs_, err)))
         return false;
     if (!stage_batch(rows, S, base, tokens, pos, err, false) ||
-        !launch_batch_graph(bkey(rows, S, base), "verify: stage launch: ", err))
+        !launch_gated(exec_bm_[bkey(rows, S, base)], "verify: stage launch: ", err))
         return false;
     b_snapshot_ = true;
     b_snapshot_queued_ = false;
@@ -4997,11 +5067,10 @@ bool Verifier::batch_launch(int base, int S, const int32_t* tokens, const int64_
     if (!drop_early(err) || (pre_launch_ && !pre_launch_(cs_, err)))
         return false;
     if (!stage_batch(rows, S, base, tokens, pos, err)) return false;
-    if (!launch_batch_graph(bkey(rows, S, base), "verify: batch launch: ", err)) return false;
-    if (!can_self_commit(rows, S)) {   // (else the window has kept its rows itself)
-        const cudaError_t le = cudaGraphLaunch(commit_bm_[bkey(rows, S, base)], cs_);
-        if (le != cudaSuccess) { err = std::string("verify: batch launch: ") + cudaGetErrorString(le); return false; }
-    }
+    if (!launch_gated(exec_bm_[bkey(rows, S, base)], "verify: batch launch: ", err) ||
+        (!can_self_commit(rows, S) &&   // (else the window has kept its rows itself)
+         !launch_gated(commit_bm_[bkey(rows, S, base)], "verify: batch launch: ", err)))
+        return false;
     (void) gpu::query_stream(cs_);
     if (ple_stage())   // the host's side of the commit (the hash's last two tokens)
         for (int t = 0; t < S; ++t) {
@@ -5162,7 +5231,7 @@ void Verifier::note_nonfinite(int T, const int64_t* pos_b) {
     if (!nan_guard_on() || h_nf_ == nullptr || !last_stage()) return;   // (a stage without the head checks nothing)
     const volatile uint32_t* f = h_nf_;
     for (int t = 0; t < T && t < strata::kernels::kVerifyMaxT; ++t)
-        for (int b = 0; b < strata::kernels::kNonfiniteBlocks; ++b)
+        for (int b = 0; b < strata::kernels::kNonfiniteBlocks && (!padded_ || used_[t] != 0); ++b)
             if (f[t * strata::kernels::kNonfiniteBlocks + b] != 0) { nf_mask_ |= 1u << t; break; }
     const std::vector<long long>& inject = nan_inject_list();
     if (!inject.empty()) {
@@ -5180,6 +5249,7 @@ void Verifier::note_nonfinite(int T, const int64_t* pos_b) {
 bool Verifier::copy_logits(int t, float* host) const {
     if (next_ != nullptr) return next_->copy_logits(t, host);   // a layer split: the head is on the last stage
     if (head_logits_ == nullptr || host == nullptr || t < 0 || n_vocab_ <= 0) return false;
+    t = window_row(t);
     count_gpu_traffic(device_, 0, (uint64_t) n_vocab_ * sizeof(float));
     return gpu::copy(host, head_logits_ + (size_t) t * (size_t) n_vocab_, (size_t) n_vocab_ * sizeof(float),
                      cudaMemcpyDeviceToHost) == cudaSuccess;
@@ -5482,15 +5552,25 @@ bool Verifier::drop_early(std::string& err) {
     if (!early_.pending)
         return true;
     const OnDevice on_device(device_);
+    // Only a step that failed before it kept any rows leaves the commit before the window shut: keep each slot's
+    // first row, which is the conversation's already.
+    if (early_.commit && !early_.commit_open && !commit_slot_prefixes(std::vector<int>(slots_.size(), 1).data(), err, false))
+        return false;
+    // the running state is copied on another stream: after the commit before the window, which writes it, has run
+    if (early_.commit && !wait_window_end(2, err))
+        return false;
     const int S = early_.S;
     std::vector<std::vector<uint8_t>> saved((size_t) S);
-    for (int t = 0; t < S; ++t)
-        if (!strata::core::conversation_running_save(*slots_[(size_t) early_.rows[t]], *g_, saved[(size_t) t], err)) {
-            err += released_note(release_gpu_waits(5000));
-            return false;
-        }
+    if (!for_each_slot_group(early_.rows, 0, S, [&](int first, int) {
+            return strata::core::conversation_running_save(*slots_[(size_t) early_.rows[first]], *g_,
+                                                           saved[(size_t) first], err);
+        })) {
+        err += released_note(release_gpu_waits(5000));
+        return false;
+    }
     const strata::kernels::RoutingPause paused;   // (its routing is no step's)
-    stage_row_inputs(S, early_.tokens, early_.pos);
+    const int32_t unused[strata::kernels::kVerifyMaxT] = {};   // (no row needs experts: a shorter run)
+    stage_row_inputs(S, early_.tokens, early_.pos, unused);
     *(volatile uint32_t*) h_flag_ = 1u;   // (the PLE rows its layer 1 waits for do not matter)
     *(volatile uint32_t*) h_flagA_ = 0;
     *(volatile uint32_t*) h_flagB_ = 0;
@@ -5504,45 +5584,94 @@ bool Verifier::drop_early(std::string& err) {
         err = std::string("verify: the window launched early: ") + cudaGetErrorString(se);
         return false;
     }
-    if (!check_gates(err))
-        return false;
-    for (int t = 0; t < S; ++t)
-        if (!strata::core::conversation_running_restore(saved[(size_t) t], *slots_[(size_t) early_.rows[t]], *g_,
-                                                        early_.pos[t], err))
-            return false;
-    return true;
+    commit_reads_pending_ = false;
+    return check_gates(err) && for_each_slot_group(early_.rows, 0, S, [&](int first, int) {
+        return strata::core::conversation_running_restore(saved[(size_t) first], *slots_[(size_t) early_.rows[first]],
+                                                          *g_, early_.length[first], err);
+    });
 }
 
-bool Verifier::can_launch_early(const int* rows, int S, const int64_t* pos) const {
-    if (!early_next_ || gate_turns_ == nullptr || le_ < g_->n_layers || prof_on_ || tap_on_ || pre_launch_ ||
-        !can_self_commit(rows, S))
+bool Verifier::can_launch_early(const int* rows, int S, const int64_t* pos, const int32_t* used) const {
+    if (early_next_.empty() || gate_turns_ == nullptr || le_ < g_->n_layers || prof_on_ || tap_on_ || pre_launch_ ||
+        get_early_rows(rows, S).empty())
         return false;
-    for (int t = 0; t < S; ++t)
-        if (pos[t] + 2 > slots_[(size_t) rows[t]]->max_cells)
-            return false;
-    return true;
+    size_t c = 0;   // each conversation's next rows end within its context
+    return for_each_slot_group(rows, 0, S, [&](int first, int end) {
+        const int last = get_last_used(used, first, end);
+        return pos[last] + 1 + early_next_[c++] <= slots_[(size_t) rows[last]]->max_cells;
+    });
 }
 
-bool Verifier::launch_early(const int* rows, int S, const int32_t* tokens, const int64_t* pos, std::string& err) {
-    early_.S = S;
-    for (int t = 0; t < S; ++t) {
-        early_.rows[t] = rows[t];
-        early_.pos[t] = pos[t] + 1;
-        early_.tokens[t] = tokens[t];
+std::vector<int> Verifier::get_early_rows(const int* rows, int S) const {
+    std::vector<int> next;
+    size_t c = 0;
+    const bool each = for_each_slot_group(rows, 0, S, [&](int first, int) {
+        if (c >= early_next_.size() || early_next_[c] < 1)
+            return false;
+        next.insert(next.end(), (size_t) early_next_[c++], rows[first]);
+        return true;
+    });
+    const int most = std::min(max_t_, strata::kernels::kVerifyMaxT);
+    if (!each || c != early_next_.size() || next.size() > (size_t) most)
+        return {};
+    std::vector<int64_t> pos(next.size());
+    std::iota(pos.begin(), pos.end(), 0);   // (consecutive within each slot, as the rows will be)
+    if (batch_rows_error(next.data(), (int) next.size(), pos.data(), (int) slots_.size(), most, 0,
+                         next_ != nullptr || lb_ > 0, handoff_rows_ > 0 ? handoff_rows_ : strata::kernels::kVerifyNarrowT))
+        return {};
+    return next;
+}
+
+bool Verifier::capture_early_graphs(const int* rows, int S, std::string& err) {
+    const std::vector<int> next = get_early_rows(rows, S);
+    if (next.empty())
+        return true;
+    bm_used_[bkey(next.data(), (int) next.size(), 0)] = ++bm_tick_;   // (the graph limit evicts the least used)
+    return wait_commit(err) && (direct_ || capture_batch(next.data(), (int) next.size(), 0, err)) &&
+           capture_commit_batch(next.data(), (int) next.size(), 0, err);
+}
+
+bool Verifier::launch_early(const int* rows, int S, const int32_t* tokens, const int64_t* pos, const int32_t* used,
+                            std::string& err) {
+    const std::vector<int> next = get_early_rows(rows, S);
+    const bool commit = !can_self_commit(rows, S);
+    const auto window = exec_bm_.find(bkey(next.data(), (int) next.size(), 0));
+    const auto commit_graph = commit_bm_.find(bkey(rows, S, 0));
+    if (next.empty() || (!direct_ && window == exec_bm_.end()) || (commit && commit_graph == commit_bm_.end()))
+        return true;   // (a graph it needs was evicted to make room for another)
+    early_.S = (int) next.size();
+    early_.key = bkey(next.data(), early_.S, 0);
+    int w = 0;   // each conversation's rows past its last one in this window, until a commit says how many it keeps
+    for_each_slot_group(rows, 0, S, [&](int first, int end) {
+        const int last = get_last_used(used, first, end);
+        for (int j = 0; w < early_.S && next[(size_t) w] == rows[first]; ++j, ++w) {
+            early_.rows[w] = rows[first];
+            early_.pos[w] = pos[last] + 1 + j;
+            early_.tokens[w] = tokens[last];
+            early_.length[w] = commit ? pos[first] + 1 : pos[last] + 1;
+        }
+    });
+    early_.commit = commit;
+    early_.commit_open = false;
+    if (commit) {
+        if (!launch_gated(commit_graph->second, "verify: early commit launch: ", err, false))
+            return false;
     }
-    early_.key = bkey(rows, S, 0);
     if (direct_) {
         ++gate_launched_;   // (the turn of the gate early_record_ queues first)
         early_recording_.store(true);
-        early_record_ = std::thread([this, S] {
+        early_record_ = std::thread([this] {
             const OnDevice on_device(device_);
-            early_record_ok_ = record_batch(early_.rows, S, 0, early_record_err_);
+            early_record_ok_ = record_batch(early_.rows, early_.S, 0, early_record_err_);
             (void) gpu::query_stream(cs_);   // (the window in one submission)
             early_recording_.store(false);
         });
     } else {
-        if (!launch_batch_graph(early_.key, "verify: early launch: ", err, false))
+        if (!launch_gated(window->second, "verify: early launch: ", err, false)) {
+            if (commit)
+                err += released_note(release_gpu_waits(5000));
             return false;
+        }
         (void) gpu::query_stream(cs_);   // (HIP submits the graph now rather than when its gate opens)
     }
     early_.pending = true;
@@ -5568,7 +5697,7 @@ bool Verifier::join_early_record(std::string& err) {
 
 bool Verifier::launch_window(const int* rows, int S, const char* what, std::string& err, bool open) {
     if (!direct_)
-        return launch_batch_graph(bkey(rows, S, 0), what, err, open);
+        return launch_gated(exec_bm_[bkey(rows, S, 0)], what, err, open);
     if (open && early_.pending) {   // (its gate would open too: drop_early first)
         err = std::string(what) + "a window launched early still waits";
         return false;
@@ -5604,23 +5733,73 @@ bool Verifier::wait_window_end(int stamp, std::string& err) {
     return true;
 }
 
-bool Verifier::is_early_match(const int* rows, int S, const int64_t* pos) const {
-    if (!early_.pending || S != early_.S || bkey(rows, S, 0) != early_.key)
+bool Verifier::fits_early(const int* rows, int S, const int64_t* pos) const {
+    if (!early_.pending || (early_.commit && !early_.commit_open) ||
+        bkey(early_.rows, early_.S, 0) != early_.key)   // (the route prior or the doorbell variant changed)
         return false;
-    for (int t = 0; t < S; ++t)
-        if (pos[t] != early_.pos[t])
+    int w = 0;
+    return for_each_slot_group(rows, 0, S, [&](int first, int end) {
+        int held = 0;
+        while (w + held < early_.S && early_.rows[w + held] == rows[first])
+            ++held;
+        if (held < end - first || pos[first] != early_.length[w])
             return false;
+        w += held;
+        return true;
+    }) && w == early_.S;
+}
+
+void Verifier::spread_rows(const int* rows, int S, const int32_t* tokens, const int64_t* pos, int32_t* out_tokens,
+                           int64_t* out_pos, int32_t* out_live) {
+    int w = 0;
+    for_each_slot_group(rows, 0, S, [&](int first, int end) {
+        for (int t = first; t < end; ++t, ++w) {
+            row_of_[t] = w;
+            out_tokens[w] = tokens[t];
+            out_pos[w] = pos[t];
+            out_live[w] = 1;
+        }
+        for (; w < early_.S && early_.rows[w] == rows[first]; ++w) {
+            out_tokens[w] = tokens[end - 1];
+            out_pos[w] = out_pos[w - 1] + 1;
+            out_live[w] = 0;
+        }
+    });
+    rows_used_ = S;
+}
+
+bool Verifier::compact_residuals(bool& moved, std::string& err) {
+    moved = false;
+    const size_t floats = (size_t) (g_->hc * g_->n_embd);
+    // (a step row only moves to a lower index, and rows move in index order: no row is overwritten before it moves)
+    for (int r = 0; padded_ && r < rows_used_; ++r) {
+        if (row_of_[r] == r)
+            continue;
+        if (gpu::copy_async(R_ + (size_t) r * floats, R_ + (size_t) row_of_[r] * floats, floats * sizeof(float),
+                            cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
+            err = "verify batch: the residual rows could not be moved";
+            return false;
+        }
+        moved = true;
+    }
     return true;
 }
 
-bool Verifier::launch_batch_graph(const std::vector<int>& key, const char* what, std::string& err, bool open) {
+int Verifier::get_last_used(const int32_t* used, int first, int end) {
+    int last = end - 1;
+    while (used != nullptr && last > first && used[last] == 0)
+        --last;
+    return last;
+}
+
+bool Verifier::launch_gated(cudaGraphExec_t exec, const char* what, std::string& err, bool open) {
     if (open && early_.pending) {   // (its gate would open too: drop_early first)
         err = std::string(what) + "a window launched early still waits";
         return false;
     }
     if (gate_turns_ != nullptr && open)
         open_gates(gate_launched_ + 1);
-    const cudaError_t le = cudaGraphLaunch(exec_bm_[key], cs_);
+    const cudaError_t le = cudaGraphLaunch(exec, cs_);
     if (le != cudaSuccess) {
         if (gate_turns_ != nullptr)
             open_gates(gate_launched_);   // (nothing was queued to take that turn)
@@ -5632,12 +5811,14 @@ bool Verifier::launch_batch_graph(const std::vector<int>& key, const char* what,
     return true;
 }
 
-void Verifier::stage_row_inputs(int S, const int32_t* tokens, const int64_t* pos) {
+void Verifier::stage_row_inputs(int S, const int32_t* tokens, const int64_t* pos, const int32_t* live) {
     const ModelGeometry& g = *g_;
     const strata::kernels::QsaShapes s = shapes_of(g);
     for (int t = 0; t < S; ++t) {
         const int32_t rotary = slot_image_tables_.empty() ? (int32_t) pos[t] : t;
         h_tok_[t] = tokens[t];
+        if (h_live_ != nullptr)
+            h_live_[t] = live == nullptr || live[t] != 0 ? 1 : 0;
         strata::kernels::qsa_step_fill(h_step_ + t * strata::kernels::kStepCount, pos[t], s);
         for (int64_t h = 0; h < g.n_head; ++h)
             h_pos_[t * g.n_head + h] = rotary;
@@ -5703,7 +5884,8 @@ void Verifier::prefetch_next_ple(const int32_t* picks) {
     if (!ss_->ple.ready() || !ple_stage()) return;
     for_each_slot_group(last_rows_, 0, last_t_, [&](int first, int end) {
         const SessionState& sx = *slots_[(size_t) last_rows_[first]];
-        const int last = end - 1;   // ple_prev advances at the commit, after this: the hash's history ends at `last`
+        // ple_prev advances at the commit, after this: the hash's history ends at the slot's last used row
+        const int last = get_last_used(padded_ ? used_ : nullptr, first, end);
         const int32_t prev[2] = {last > first ? last_tokens_[last - 1] : sx.ple_prev[1], last_tokens_[last]};
         uint32_t ple_rows[strata::kernels::PLE_N_HEADS];
         strata::kernels::ngram_rows(&picks[last], prev, 1, ss_->ple.consts, ple_rows);
