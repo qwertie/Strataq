@@ -63,7 +63,7 @@ That is the full list found in the code. Some details:
 - **The engine itself has no network code.** The part of Strataq that runs the model (`engine/src/`, `engine/include/`) contains no
   networking. The server's web page loads no fonts, scripts or trackers from the internet.
 - **Building from source** reaches more places: Python from python.org or winget (`START-HERE.bat`), Python packages
-  from PyPI (`requirements.txt`, pinned versions), NVIDIA's CUDA libraries from PyPI and, on Ubuntu and Debian, NVIDIA's
+  from PyPI (`terminal/requirements.txt`, pinned versions), NVIDIA's CUDA libraries from PyPI and, on Ubuntu and Debian, NVIDIA's
   apt key and packages, AMD's ROCm wheels, the Vulkan SDK from LunarG (for the image model), and llama.cpp and
   stable-diffusion.cpp source from GitHub. These run only while you run the setup.
 

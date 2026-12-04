@@ -58,7 +58,7 @@ C1 (share the other 77 SYCL copies of `engine/src/` files) and C2 (generate the 
 
 | Check | Where | How |
 |---|---|---|
-| Python tests | this PC | `.venv/Scripts/python -m pytest -n 16 terminal/tests/terminal tests/architecture strata_server --ignore=terminal/tests/terminal/test_lifecycle_matrix.py` (that file leaves Monitor windows open when its flaky tests fail; run it on its own), and the tests in `terminal/tools/`, `tests/desktop`, `terminal/tests/time_skip` and `terminal/tests/tuning` one file at a time (`for f in $(git ls-files 'terminal/tools/test_*.py' 'terminal/tools/**/test_*.py' 'tests/desktop/test_*.py' 'terminal/tests/time_skip/test_*.py' 'terminal/tests/tuning/test_*.py'); do .venv/Scripts/python -m pytest -q "$f"; done`: pytest-xdist cannot collect `terminal/tools/` as a whole). pytest and pytest-xdist are installed in the repo's `.venv`. At the baseline, about 75 tests in `terminal/tests/terminal` and 12 in `terminal/tools/` already failed on this PC (process handling on Windows, a missing llama.cpp `gguf-py`), and a few time-sensitive ones fail now and then under `-n 16`, so compare the failures by name with a run of the previous commit |
+| Python tests | this PC | `terminal/.venv/Scripts/python -m pytest -n 16 terminal/tests/terminal tools/test_layering.py terminal/strata_server --ignore=terminal/tests/terminal/test_lifecycle_matrix.py` (that file leaves Monitor windows open when its flaky tests fail; run it on its own), and the tests in `terminal/tools/`, `tests/desktop`, `terminal/tests/time_skip` and `terminal/tests/tuning` one file at a time (`for f in $(git ls-files 'terminal/tools/test_*.py' 'terminal/tools/**/test_*.py' 'tests/desktop/test_*.py' 'terminal/tests/time_skip/test_*.py' 'terminal/tests/tuning/test_*.py'); do terminal/.venv/Scripts/python -m pytest -q "$f"; done`: pytest-xdist cannot collect `terminal/tools/` as a whole). pytest and pytest-xdist are installed in `terminal/.venv`. At the baseline, about 75 tests in `terminal/tests/terminal` and 12 in `terminal/tools/` already failed on this PC (process handling on Windows, a missing llama.cpp `gguf-py`), and a few time-sensitive ones fail now and then under `-n 16`, so compare the failures by name with a run of the previous commit |
 | HIP build and GPU tests | this PC | `build-hip-win` (gfx1151, tests on): build the targets the step touches, run their `*_parity` and `*_test` programs |
 | CUDA compile | Docker on this PC | the command below; about 3 minutes after the first build |
 | Speed | this PC | decode and prompt speed within noise of a same-day run of the previous commit, for any step that touches engine code |
@@ -70,7 +70,7 @@ volume, so nothing is written to the checkout. From Git Bash:
 ```sh
 # CUDA: every target, both NVIDIA code families (sm_75, sm_120) and the test machine's sm_86, the DeepSeek engine
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/work/Strata" -v strata-cuda-build:/build strata-cuda-dev bash -c '
-  cd /work/Strata && ( [ -f /build/build.ninja ] || cmake -G Ninja -S . -B /build -DCMAKE_BUILD_TYPE=Release \
+  cd /work/Strata && ( [ -f /build/build.ninja ] || cmake -G Ninja -S engine -B /build -DCMAKE_BUILD_TYPE=Release \
     -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_DSV41=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_PORTABLE=ON \
     -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_MMQ_KQUANTS=ON "-DCMAKE_CUDA_ARCHITECTURES=75-real;86-real;120-real;120-virtual" \
     -DSTRATA_GGML_DIR=/work/Strata/third_party/llama.cpp ) && cmake --build /build -j 32 && cmake --build /build --target strata_kq'

@@ -5,15 +5,17 @@ the layers below it, never the ones above it. The layout is being introduced ste
 ([REFACTOR_PLAN.md](REFACTOR_PLAN.md)); until it is complete, some code is still in the old folders listed
 [at the end](#old-folders).
 
-Folder names are chosen so that, in alphabetical order, shared code comes before the code that uses it.
+Folder names are chosen so that, in alphabetical order, shared code comes before the code that uses it. The Python
+packages do not all follow this yet: `strata_cli` (layer 3) sorts before `strata_common` and `strata_control`.
 
 ## Two stacks that meet at run time
 
-- **The engine** is C++ (with CUDA or HIP for the GPU). Sources are in `engine/src/`, headers in `engine/include/strata/`, and the
-  two mirror each other: the headers of `engine/src/common/state/` are in `engine/include/strata/common/state/`.
-- **The programs around it** are Python packages at the top of the repository: the server, the `strata` command
-  (the Terminal) and setup. They are at the top because they are import roots, and the release packages ship them
-  under these names.
+- **The engine** is C++ (with CUDA or HIP for the GPU), in `engine/`. Sources are in `engine/src/`, headers in
+  `engine/include/strata/`, and the two mirror each other: the headers of `engine/src/common/state/` are in
+  `engine/include/strata/common/state/`.
+- **The programs around it** are Python packages in `terminal/`: the server, the `strata` command (the Terminal) and
+  setup. They are at the top of `terminal/` because they are import roots, and the release packages ship them under
+  these names: `terminal/` has the layout of an installed Terminal.
 - Neither stack imports the other. The server starts an engine program (built from `engine/src/program/`) and talks to
   it over the engine's standard input and output. What both sides must agree on is in `docs/contracts/`.
 
@@ -67,7 +69,7 @@ check which loop it means.
 | 2 | `terminal/strata_server/` | The API server (OpenAI and Anthropic compatible) and its web page | layers 0–1 |
 | 2 | `terminal/strata_control/` | The Terminal's library: launch, status, connect, benchmarks | layers 0–1 |
 | 3 | `terminal/strata_cli/` | The `strata` command's interface | layers 0–2 |
-| 4 | `setup.py`, `terminal/tools/` | Setup from a source checkout, developer scripts | any |
+| 4 | `terminal/setup.py`, `terminal/tools/` | Setup from a source checkout, developer scripts | any |
 
 Packages in the same layer do not import each other: what they share moves down a layer.
 

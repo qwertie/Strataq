@@ -8,13 +8,13 @@ every change runs are in [REFACTOR_PLAN.md](REFACTOR_PLAN.md#checks-for-every-st
 
 `./setup.sh --build` and `START-HERE.bat --build` compile the engine of the chosen model (`strata-q38` and `strata-q36`
 for Qwen, `strata-ds41` for DeepSeek) the way a release does. On Windows with an AMD card, ROCm comes from AMD's
-TheRock wheels (about 10 GB, installed into the checkout's `.venv`), or from a TheRock folder you already have: set
+TheRock wheels (about 10 GB, installed into the checkout's `terminal/.venv`), or from a TheRock folder you already have: set
 `ROCM_PATH` to it (`rocm-sdk path --root`). The release packages are built as [RELEASING.md](RELEASING.md) says.
 
 With CMake on Linux, for AMD (HIP):
 
 ```sh
-cmake -S . -B build-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
+cmake -S engine -B build-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
   -DSTRATA_BUILD_DSV41=ON -DCMAKE_HIP_ARCHITECTURES=gfx1100
 cmake --build build-hip --target strata-q38 strata-ds41 strata-q36 -j 8
 ```
@@ -154,7 +154,7 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 | Tool | What it does |
 | --- | --- |
 | `strata bench run --profile NAME` (or `--url ADDRESS`) | The standard benchmark (draft protocol `strata-qwen38-thinking-v1-draft.1`, Qwen3.8 only): the fixed prompts in `terminal/bench/prompts/standard-v1`, thinking on with the model card's sampling, a short, a 4K and a 16K prompt three times each and 12 sanity checks; about 2 to 4 minutes after the model has loaded on a fast card. It refuses a changed prompt file and marks a run `nonconforming` when, for example, the engine had already answered requests. Writes `results.json` with the hardware, the versions and every request. The rules it follows and the result format: [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md). |
-| `BENCH.bat`, `./bench.sh`, `terminal/tools/strata_bench.py` | A quick speed check of the settings you have (3 to 10 minutes): short chats, 4K and 16K prompts and an agent session, three runs each. `--compare OLD_FOLDER` puts an earlier run beside it. It is not the standard benchmark; do not label it as one. |
+| `tools\BENCH.bat`, `tools/bench.sh`, `terminal/tools/strata_bench.py` | A quick speed check of the settings you have (3 to 10 minutes): short chats, 4K and 16K prompts and an agent session, three runs each. `--compare OLD_FOLDER` puts an earlier run beside it. It is not the standard benchmark; do not label it as one. |
 | `terminal/tools/ab_engine.py` | Two engine builds or environments on one run config, alternating the arms over rounds. |
 | `terminal/tools/measure_rows.py` | strata-q38's decode speed by conversations at once and rows per step ([ENGINE_NOTES.md](ENGINE_NOTES.md#rows-per-step-lookahead-and-conversations-at-once-strata-q38)). |
 

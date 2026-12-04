@@ -7,7 +7,8 @@
 
 A "line" is a non-blank line; comment lines count. Files come from git, not the working tree, so the
 result does not depend on what is checked out. Copied third-party code, community benchmark results and
-the desktop app (apps/) are left out: see EXCLUDED.
+the desktop app (apps/) are left out: see EXCLUDED. A revision from before the move to upstream's layout
+(engine/, terminal/) is reported in the folders of after it, so that the two can be compared.
 """
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools" / "layout"))
+from moves import moved  # noqa: E402
 
 # Path prefixes that are not Strata's own code (is_counted also leaves out every */vendor/ folder)
 EXCLUDED = ("engine/third_party/", "sycl/third_party/", "sycl/include/dpct/", "docs/bench-results/", "apps/")
@@ -28,7 +31,10 @@ LANGUAGES = {
     ".js": "Web", ".mjs": "Web", ".css": "Web", ".html": "Web",
 }
 # Folders whose subfolders are separate areas in --detail
-DEEP_FOLDERS = ("engine/src/base/", "engine/src/common/", "engine/src/models/", "sycl/src/", "metal/src/", "tests/")
+DEEP_FOLDERS = ("engine/src/base/", "engine/src/common/", "engine/src/models/", "engine/tests/", "terminal/tests/",
+                "sycl/src/", "metal/src/")
+# Top folders that each hold a whole stack: the default report has one row per folder inside them
+STACKS = ("engine", "terminal")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,12 +53,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def count_lines(rev: str) -> dict[str, int]:
-    """Gets the non-blank line count of every counted file at `rev`, keyed by path."""
+    """Gets the non-blank line count of every counted file at `rev`, keyed by its path in upstream's layout."""
     blobs = {}
     # -z: paths are NUL-separated and never quoted
-    for entry in git("ls-tree", "-r", "-z", rev).decode("utf-8").split("\0")[:-1]:
-        meta, path = entry.split("\t", 1)
+    entries = [entry.split("\t", 1) for entry in git("ls-tree", "-r", "-z", rev).decode("utf-8").split("\0")[:-1]]
+    before_move = not any(path == "engine/CMakeLists.txt" for _, path in entries)
+    for meta, path in entries:
         mode, kind, sha = meta.split()
+        path = (moved(path) or path) if before_move else path
         if kind == "blob" and mode != "120000" and is_counted(path):  # not a submodule or a symlink
             blobs[path] = sha
     out = git("cat-file", "--batch", input="\n".join(blobs.values()).encode() + b"\n")
@@ -74,7 +82,7 @@ def is_counted(path: str) -> bool:
 def language_of(path: str) -> str | None:
     """Gets the language column that `path` is reported under, or None for a file that is not code."""
     name = path.rsplit("/", 1)[-1]
-    if name == "engine/CMakeLists.txt":
+    if name == "CMakeLists.txt":
         return "CMake"
     if name.endswith(".cu.in"):
         return "CUDA"
@@ -82,22 +90,23 @@ def language_of(path: str) -> str | None:
 
 
 def group_of(path: str) -> str:
-    """Gets the top folder that `path` is reported under by default ("(root)" for files at the top)."""
-    path = get_source_path(path)
-    return path.split("/", 1)[0] if "/" in path else "(root)"
+    """Gets the folder that `path` is reported under by default: its top folder, or for a stack's file the folder
+    inside the stack ("(root)" for files at the top)."""
+    parts = get_source_path(path).split("/")[:-1]
+    return "/".join(parts[:2] if parts[:1] and parts[0] in STACKS else parts[:1]) or "(root)"
 
 
 def area_of(path: str) -> str:
     """Gets the folder that `path` is reported under by --detail."""
     path = get_source_path(path)
     parts = path.split("/")
-    depth = 3 if path.startswith(DEEP_FOLDERS) else 2
+    depth = (3 if path.startswith(DEEP_FOLDERS) else 2) + (parts[0] in STACKS)
     return "/".join(parts[:min(depth, len(parts) - 1)]) or "(root)"
 
 
 def get_source_path(path: str) -> str:
-    """Maps a header in include/strata/X to src/X (sycl/include/strata/X to sycl/src/X), so that
-    headers are counted with their sources."""
+    """Maps a header in engine/include/strata/X to engine/src/X (sycl/include/strata/X to sycl/src/X), so
+    that headers are counted with their sources."""
     for headers, sources in (("engine/include/strata/", "engine/src/"), ("sycl/include/strata/", "sycl/src/")):
         if path.startswith(headers):
             return sources + path[len(headers):]

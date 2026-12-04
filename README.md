@@ -121,7 +121,7 @@ Python packages and refreshes the run configs; rebuild the engine with `--build`
 When the server is up, open the address it prints. The web page has the chat, the monitor and the Memory panel with
 the live settings. Any OpenAI- or Anthropic-compatible client can use the API.
 
-From a source checkout, use `python strata.py` in place of `strata` in the commands below
+From a source checkout, go to its `terminal` folder and use `python strata.py` in place of `strata` in the commands below
 (Windows: `.\.venv\Scripts\python.exe strata.py`; Linux: `.venv/bin/python strata.py`).
 
 - `strata connect` lists the apps it can set up (Claude Code, Codex CLI, OpenCode and others);

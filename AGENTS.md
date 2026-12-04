@@ -12,11 +12,15 @@ existing executable defaults may differ, so inspect the plan and choose the fami
 
 Strataq has two parts:
 
-- **The Terminal** (`strata.py`, `terminal/strata_cli/`, `terminal/strata_control/`): the `strata` command. It sets up a model, serves
-  it and watches it. Agents use this part.
-- **The engine and the server** (`engine/src/` and `engine/include/` for the C++/CUDA/HIP engine; `terminal/strata_server/` for the Python
-  server with an OpenAI- and Anthropic-compatible API and its web page in `terminal/strata_server/web`). `setup.py`, started by
-  `START-HERE.bat` or `setup.sh`, is setup from a source checkout; `--build` compiles the engine for the chosen model.
+- **The Terminal** (in `terminal/`: `strata.py`, `strata_cli/`, `strata_control/`): the `strata` command. It sets up
+  a model, serves it and watches it. Agents use this part.
+- **The engine and the server** (`engine/` for the C++/CUDA/HIP engine; `terminal/strata_server/` for the Python server
+  with an OpenAI- and Anthropic-compatible API and its web page in `terminal/strata_server/web`).
+  `terminal/setup.py`, started by `START-HERE.bat` or `setup.sh`, is setup from a source checkout; `--build` compiles
+  the engine for the chosen model.
+
+The top level has upstream's layout: `engine/`, `terminal/` (laid out as an installed Terminal), `tools/` (the
+repository's checks and packaging) and `docs/`; [tools/layout/README.md](tools/layout/README.md) says what is where.
 
 ## Installing Strataq for a user
 
@@ -83,9 +87,10 @@ Facts you must not invent:
   measurements: [docs/MEMORY_MANAGER_PLAN.md](docs/MEMORY_MANAGER_PLAN.md).
 - The paged engines' settings, monitor and measurements: [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md). Releases,
   packages and the signed update feed: [docs/RELEASING.md](docs/RELEASING.md).
-- Tests: the Terminal and Control tests are in `terminal/tests/terminal` (`python -m pytest terminal/tests/terminal`); the layering
-  rules are checked by `python -m pytest tests/architecture`; the server's tests are in `strata_server`. Setup's own
-  tests run without a GPU or downloads: `python tools/test_setup_<name>.py` (for example `terminal/tools/test_setup_amd.py`,
+- Tests: the Terminal and Control tests are in `terminal/tests/terminal` (`python -m pytest terminal/tests/terminal`);
+  the layering rules are checked by `python -m pytest tools/test_layering.py`; the server's tests are in
+  `terminal/strata_server`. Setup's own tests run without a GPU or downloads: `python -m pytest
+  terminal/tools/test_setup_<name>.py` (for example `terminal/tools/test_setup_amd.py`,
   `terminal/tools/test_setup_choices.py`). `python tools/check` runs the fast checks.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
   Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits
