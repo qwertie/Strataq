@@ -238,8 +238,8 @@ public:
     uint64_t count_expert_places(uint32_t pages, uint64_t most) const;
     /// Counts a use of an expert for eviction and gets its first page; no_page when the pool does not hold it.
     PageId use_expert(ExpertKey key);
-    /// Makes an expert the first of its size to give way to another (as if it was never used) and gets its first
-    /// page; no_page when the pool does not hold it.
+    /// Ranks an expert as if it had never been used, so that it is the first to be evicted (for another expert of its
+    /// size, or for a conversation), and gets its first page; no_page when the pool does not hold it.
     PageId demote_expert(ExpertKey key);
     /// Gets an expert's first page without counting a use; no_page when the pool does not hold it.
     PageId find_expert(ExpertKey key) const;

@@ -128,7 +128,6 @@ bool RamExperts::use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t 
     uint8_t* next = gpu_staging_;
     for (size_t i = 0; i < n; ++i)
         if (const ExpertKey& k = keys[i]; (size_t) k.layer < blob_bytes_.size() && holds(k.layer, k.expert)) {
-            // the GPU holds the expert from now on, so its copy here is the first to give way to another
             from[i] = get_page((int32_t) pages_.pool().demote_expert(k));
         } else {
             reads.add(k.layer, k.expert, next);
@@ -166,8 +165,12 @@ int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vect
     std::vector<size_t> from, waiting;   // `leaving`'s index of each claim; of each expert without free pages
     for (size_t i = 0; i < leaving.size(); ++i) {
         const ExpertKey k = leaving[i].key;
-        if ((size_t) k.layer >= blob_bytes_.size() || holds(k.layer, k.expert))
+        if ((size_t) k.layer >= blob_bytes_.size())
             continue;
+        if (holds(k.layer, k.expert)) {   // the GPU drops it: undo use_blobs' demotion
+            (void) pages_.pool().use_expert(k);
+            continue;
+        }
         if (pages_.claim({-1, -1}, k, claims))   // free pages, which need no search
             from.push_back(i);
         else

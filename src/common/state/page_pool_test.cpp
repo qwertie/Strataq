@@ -307,7 +307,8 @@ void test_replace() {
           "the new expert's use counts from the replacement");
 }
 
-/// Checks that routing refreshes both eviction orders without changing expert ownership or page totals.
+/// Checks that routing refreshes, and demotion resets, both eviction orders without changing expert ownership or page
+/// totals.
 void test_use_expert() {
     Fixture f(get_config(), get_kv_layout());
     f.add_experts(12);
