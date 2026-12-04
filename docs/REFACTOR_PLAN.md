@@ -341,7 +341,9 @@ Found during the work; each needs a decision or a later step.
   Q8F rows (`q8f.hpp`: the activations rounded with one scale per 32 values, as on the GPU). The older rows, which
   took ggml's Q8_K activations (one scale per 256 values), were deleted with their settings (now `Retired` in
   `settings_list.cpp`). A micro-benchmark of the old rows against the Q8F rows, reported when the old rows were deleted
-  (the machine and command were not recorded; `iq_avx2_parity --bench` now times the Q8F rows against ggml's dot),
+  (the Strix Halo's Ryzen AI Max+ 395, AVX-512, 16 threads, GB/s of weights read, two repeats each, with
+  `ds4_gg_bench` from `tests/dsv41/gg_dot_bench.cpp` at 2edae7a38, 2026-11-29; `iq_avx2_parity --bench` now times the
+  Q8F rows against ggml's dot),
   found the Q8F rows slower for IQ2_XS (-20 to -25% at 2-4 tokens) and IQ2_XXS (-6 to -13%), and faster for IQ1_M
   and the K-quants. What the old rows did that the Q8F rows do not:
   - Gate and up in one pass (`iq512-fused-max`, opt-in, AVX-512): each token's 64 activation bytes were loaded once
