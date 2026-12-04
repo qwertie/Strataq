@@ -34,7 +34,7 @@ REGISTER = ROOT / "terminal" / "data" / "settings-register.json"
 
 ENGINE_DIRS = ("engine/src", "engine/include")
 OLD_ENGINE_DIRS = ("src", "include")      # before the move to engine/: for the history
-LAUNCH_PATHS = ("terminal/strata_control", "terminal/strata_cli", "terminal/setup.py", "serve")
+LAUNCH_PATHS = ("terminal/strata_control", "terminal/strata_cli", "terminal/setup.py", "terminal/strata_server")
 DOC_PATHS = ("docs", "README.md", "AGENTS.md")
 LAUNCH_EXT = (".py",)
 SKIP_PARTS = ("/tests/", "/test/", "__pycache__")
@@ -347,7 +347,7 @@ _SET_PATTERNS = [
 
 def _is_test(rel: str) -> bool:
     b = os.path.basename(rel)
-    return (b.startswith("test_") or b.endswith(("_test.py", ".test.mjs", ".test.js", ".spec.mjs")) or b == "terminal/conftest.py"
+    return (b.startswith("test_") or b.endswith(("_test.py", ".test.mjs", ".test.js", ".spec.mjs")) or b == "conftest.py"
             or any(s in "/" + rel for s in SKIP_PARTS))
 
 

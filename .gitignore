@@ -31,6 +31,8 @@ td.log
 /terminal/build/
 /build/
 /engine/third_party/llama.cpp
+/terminal/third_party/llama.cpp
+/third_party/llama.cpp
 /terminal/models/
 /models/
 /terminal/packs/
@@ -73,6 +75,8 @@ build-vision-cuda12.bat
 /dist/
 *.done
 /engine/third_party/*.zip
+/terminal/third_party/*.zip
+/third_party/*.zip
 
 # IDEs
 .vscode/

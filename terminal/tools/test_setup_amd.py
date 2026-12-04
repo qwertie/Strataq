@@ -717,7 +717,8 @@ class DeviceAccess(unittest.TestCase):
             self.assertNotIn("/kfd", msg)
 
     def test_engine_names_the_permission_not_another_program(self):
-        src = (Path(setup.__file__).resolve().parent / "src/models/qwen38/model.cpp").read_text(encoding="utf-8")
+        src = (setup.find_engine_source(Path(setup.__file__).resolve().parent) /
+               "src/models/qwen38/model.cpp").read_text(encoding="utf-8")
         i = src.index("cannot open /dev/kfd")
         guard = src[src.rindex("#if", 0, i):i]
         self.assertIn("cudaGetDeviceCount", guard)
@@ -789,7 +790,9 @@ class TdrPointer(unittest.TestCase):
         src = Path(setup.__file__).read_text(encoding="utf-8")
         self.assertIn('WIN and str(gpu.get("arch") or "").startswith("gfx12")', src)
         self.assertIn("STRATA_KV_HOST_DMA", src)
-        self.assertIn("STRATA_KV_HOST_DMA", (Path(setup.__file__).resolve().parent / "src/models/qwen38/prefill/prefill.cpp").read_text(encoding="utf-8"))
+        engine = setup.find_engine_source(Path(setup.__file__).resolve().parent)
+        self.assertIn("STRATA_KV_HOST_DMA",
+                      (engine / "src/models/qwen38/prefill/prefill.cpp").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

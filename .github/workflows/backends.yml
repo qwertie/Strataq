@@ -82,7 +82,7 @@ jobs:
       - name: Configure (preset cuda-compile)
         run: |
           nvcc --version | tail -2
-          cmake --preset cuda-compile -B build -DSTRATA_GGML_DIR="$PWD/llama.cpp" \
+          cmake -S engine --preset cuda-compile -B build -DSTRATA_GGML_DIR="$PWD/llama.cpp" \
             "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.archs }}" -DSTRATA_EXPERIMENTAL_SM60=${{ matrix.sm60 }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
       - name: Build strata-q38, strata-q36 and strata_kq
@@ -118,7 +118,7 @@ jobs:
       - name: Configure (preset hip-compile)
         run: |
           /opt/rocm/llvm/bin/clang++ --version | head -1
-          cmake --preset hip-compile -B build -DSTRATA_GGML_DIR="$PWD/llama.cpp" \
+          cmake -S engine --preset hip-compile -B build -DSTRATA_GGML_DIR="$PWD/llama.cpp" \
             -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm -DCMAKE_PREFIX_PATH=/opt/rocm \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_HIP_COMPILER_LAUNCHER=ccache
       - name: Build strata-q38 and strata-q36

@@ -55,6 +55,7 @@ from strata_base.memory import read_ram             # noqa: E402
 from strata_cli.bench_facts import SECRET_KEY, base_if_path, redact_object, redactor, run_cmd, usable_key  # noqa: E402
 from strata_common.expert_fill import wait_for_http_experts  # noqa: E402
 from strata_common import cfg_paths  # noqa: E402
+from strata_common.paths import find_engine_source  # noqa: E402
 
 SCHEMA = 1
 CHAT_MAX_TOKENS = 100
@@ -554,7 +555,8 @@ def detect_quant(view: dict) -> str | None:
 def project_version() -> str | None:
     try:
         # UTF-8 as setup.py reads it, whatever the locale's code page (#2792)
-        m = re.search(r"project\(strata VERSION ([\d.]+)", (ROOT.parent / "engine" / "CMakeLists.txt").read_text(encoding="utf-8"))
+        m = re.search(r"project\(strata VERSION ([\d.]+)",
+                      (find_engine_source(ROOT) / "CMakeLists.txt").read_text(encoding="utf-8"))
         return m.group(1) if m else None
     except OSError:
         return None

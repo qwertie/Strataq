@@ -60,6 +60,7 @@ jobs:
           print(report.read_text())
           PY
       - name: Run full server suite without terminal packages
+        working-directory: terminal
         shell: bash
         run: |
           "$RUNNER_TEMP/strata-runtime-venv/bin/python" -m unittest discover -s strata_server -p 'test_*.py'

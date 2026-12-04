@@ -16,6 +16,43 @@ def rep(path, old, new, count=1):
     EDITS.append((path, old, new, count))
 
 
+# --------------------------------------------------------------------------------------------------------------- CI
+rep(".github/workflows/backends.yml", "cmake --preset ", "cmake -S engine --preset ", 2)
+rep(".github/workflows/terminal-minimal-server.yml",
+    "      - name: Run full server suite without terminal packages\n",
+    "      - name: Run full server suite without terminal packages\n        working-directory: terminal\n")
+for f, count in [("check.yml", 4), ("snapshot.yml", 3)]:
+    rep(".github/workflows/" + f, "requirements*.txt", "terminal/requirements*.txt", count)
+    rep(".github/workflows/" + f, "      - serve/**",
+        "      - terminal/strata_server/**\n      - terminal/strata_base/**\n      - terminal/strata_common/**", 2)
+rep(".github/workflows/check.yml", "      - tests/**",
+    "      - engine/tests/**\n      - terminal/tests/**", 2)
+REGEX_EDITS.append((".github/workflows/check.yml", r"(?m)^      - tools/check\r?$",
+                    "      - tools/check\n      - tools/test_*.py", 2))
+for path in ["llama.cpp", "*.zip"]:
+    rep(".gitignore", "/engine/third_party/" + path + "\n",
+        "/engine/third_party/" + path + "\n/terminal/third_party/" + path + "\n/third_party/" + path + "\n")
+
+rep("terminal/tools/test_setup_amd.py",
+    '        src = (Path(setup.__file__).resolve().parent / "src/models/qwen38/model.cpp").read_text(encoding="utf-8")',
+    '        src = (setup.find_engine_source(Path(setup.__file__).resolve().parent) /\n'
+    '               "src/models/qwen38/model.cpp").read_text(encoding="utf-8")')
+rep("terminal/tools/test_setup_amd.py",
+    '        self.assertIn("STRATA_KV_HOST_DMA", (Path(setup.__file__).resolve().parent / '
+    '"src/models/qwen38/prefill/prefill.cpp").read_text(encoding="utf-8"))',
+    '        engine = setup.find_engine_source(Path(setup.__file__).resolve().parent)\n'
+    '        self.assertIn("STRATA_KV_HOST_DMA",\n'
+    '                      (engine / "src/models/qwen38/prefill/prefill.cpp").read_text(encoding="utf-8"))')
+
+rep("terminal/tools/strata_bench.py", 'from strata_common import cfg_paths  # noqa: E402',
+    'from strata_common import cfg_paths  # noqa: E402\n'
+    'from strata_common.paths import find_engine_source  # noqa: E402')
+rep("terminal/tools/strata_bench.py",
+    '        m = re.search(r"project\\(strata VERSION ([\\d.]+)", '
+    '(ROOT.parent / "engine" / "CMakeLists.txt").read_text(encoding="utf-8"))',
+    '        m = re.search(r"project\\(strata VERSION ([\\d.]+)",\n'
+    '                      (find_engine_source(ROOT) / "CMakeLists.txt").read_text(encoding="utf-8"))')
+
 # ------------------------------------------------------------------------------------- scripts that moved into tools/
 # They run the Terminal's Python, which lives in terminal/ now (with its .venv)
 rep("tools/BENCH.bat", 'cd /d "%~dp0"', 'cd /d "%~dp0..\\terminal"')
@@ -39,6 +76,8 @@ rep("tools/check", 'step_pytest("py-tools", ["terminal/tools/test_*.py"])',
 rep("tools/check", 'step_pytest("snapshot", ["terminal/tests/snapshot"])',
     'step_pytest("snapshot", ["terminal/tests/snapshot"], cwd=TERMINAL)')
 rep("tools/check", "  py-tests        pytest tests/   (", "  py-tests        pytest terminal/tests/   (")
+rep("tools/check", "  py-serve        pytest serve/", "  py-serve        pytest terminal/strata_server/")
+rep("tools/check", '%s: terminal/tools/%s is not in this checkout', '%s: tools/%s is not in this checkout')
 rep("tools/check", "  py-tools        pytest terminal/tools/test_*.py", "  py-tools        pytest terminal/tools/test_*.py tools/test_*.py")
 # the CUDA toolkit's bin/ is not the Terminal's
 rep("tools/check_cuda_spills.py", "toolkit's cuobjdump when terminal/bin/ is not on PATH", "toolkit's cuobjdump when bin/ is not on PATH")
@@ -50,7 +89,8 @@ rep("tools/check_vendored.py", 'TREE = os.path.join("third_party", "strata-ggml"
 # ------------------------------------------------------------------------------------------- tools/settings_register.py
 rep("tools/settings_register.py", 'ENGINE_DIRS = ("src", "include")', 'ENGINE_DIRS = ("engine/src", "engine/include")')
 rep("tools/settings_register.py", 'LAUNCH_PATHS = ("strata_control", "strata_cli", "terminal/setup.py", "serve")',
-    'LAUNCH_PATHS = ("terminal/strata_control", "terminal/strata_cli", "terminal/setup.py", "serve")')
+    'LAUNCH_PATHS = ("terminal/strata_control", "terminal/strata_cli", "terminal/setup.py", "terminal/strata_server")')
+rep("tools/settings_register.py", 'b == "terminal/conftest.py"', 'b == "conftest.py"')
 REGEX_EDITS.append(("tools/settings_register.py", r'"src/core/', '"engine/src/core/', 3))
 # the benchmark results moved under docs/: they are records, not the documentation of a setting
 rep("tools/settings_register.py", "    for p in _files(DOC_PATHS, (\".md\",)):\n        rel = _rel(p)\n",

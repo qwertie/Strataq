@@ -8,7 +8,7 @@
   "terminal/strata_control",
   "terminal/strata_cli",
   "terminal/setup.py",
-  "serve"
+  "terminal/strata_server"
  ],
  "statuses": [
   "default",
@@ -3607,7 +3607,9 @@
    "code_default": "4",
    "engine_sets": [],
    "engine_defaults": [],
-   "launch_files": [],
+   "launch_files": [
+    "terminal/strata_server/server.py"
+   ],
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],

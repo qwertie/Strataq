@@ -20,11 +20,11 @@ checkout run in the new layout carries its old state into `terminal/` once: `STA
 
 ## Running it
 
-The script moves the tree it lives in, so run a copy of it on a clean checkout. Take the copy from the commit of the
-move, whose edit list is the final one:
+The script moves the tree it lives in, so run a copy of it on a clean checkout. Take the copy from the target branch's
+latest layout fix, so that its edit list includes the fixes found after the move:
 
 ```sh
-git archive <commit of the move> tools/layout | tar -x -C /tmp      # makes /tmp/tools/layout
+git archive <latest layout fix> tools/layout | tar -x -C /tmp      # makes /tmp/tools/layout
 python -I /tmp/tools/layout/move_top_level.py .   # git mv, then the path edits; nothing is committed
 ```
 
@@ -33,8 +33,8 @@ edited file and the kind of edit) and `layout-prose.tsv` (paths named in comment
 checkout. When an explicit edit (`move_top_level_edits.py`) no longer matches, it still makes all the others, then
 lists that edit and stops with exit code 3: make the listed edits by hand.
 
-The commit of the move also has edits the script does not make: pages whose text, not just their paths, describes the
-old layout.
+The follow-up commits also edit pages whose text, not just their paths, describes the old layout. The script does
+not make those prose edits.
 
 ## Bringing a branch across the move
 

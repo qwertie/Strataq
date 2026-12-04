@@ -5,7 +5,7 @@ Runs, each in its own step with its own timeout, in a scratch folder (build tree
 
   cmake-cpu       CMake preset `cpu-check` (engine/CMakePresets.json): configure, build, CTest. No GPU, no model, no network.
   py-tests        pytest terminal/tests/   (without terminal/tests/snapshot, which has its own step)
-  py-serve        pytest serve/
+  py-serve        pytest terminal/strata_server/
   py-tools        pytest terminal/tools/test_*.py tools/test_*.py
   py-optional     terminal/tools/dsv41, terminal/tools/trellis tests; need torch and are skipped without it
   snapshot        pytest terminal/tests/snapshot (the config snapshot of setup and `strata launch`)
@@ -331,7 +331,7 @@ def step_docs(ctx):
         path = os.path.join(ROOT, "tools", script)
         if not os.path.exists(path):
             r.skipped += 1
-            r.skips["%s: terminal/tools/%s is not in this checkout" % (label, script)] = 1
+            r.skips["%s: tools/%s is not in this checkout" % (label, script)] = 1
             continue
         rc, secs = run_cmd([sys.executable, path, *args], ROOT, ctx.scratch.env(), ctx.timeout("docs"), log)
         r.seconds += secs
