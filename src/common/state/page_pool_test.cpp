@@ -321,6 +321,10 @@ void test_use_expert() {
     check(f.pool.grow_conversation(1, 4).empty() && get_experts(f.evicted) == std::vector<int>{1, 2} &&
               f.pool.find_expert({0, 0}) == first && f.pool.report().experts.pages == 11,
           "a conversation protects the same recently routed expert");
+    f.pool.use_expert({0, 3});
+    check(f.pool.demote_expert({0, 3}) != no_page && f.pool.add_expert({0, 13}, 1) != no_page &&
+              get_experts(f.evicted) == std::vector<int>{1, 2, 3} && f.pool.demote_expert({0, 3}) == no_page,
+          "a demoted expert is the next to give way, however recently it was routed");
 }
 
 void test_holes() {

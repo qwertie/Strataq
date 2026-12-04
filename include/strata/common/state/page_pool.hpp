@@ -238,6 +238,9 @@ public:
     uint64_t count_expert_places(uint32_t pages, uint64_t most) const;
     /// Counts a use of an expert for eviction and gets its first page; no_page when the pool does not hold it.
     PageId use_expert(ExpertKey key);
+    /// Makes an expert the first of its size to give way to another (as if it was never used) and gets its first
+    /// page; no_page when the pool does not hold it.
+    PageId demote_expert(ExpertKey key);
     /// Gets an expert's first page without counting a use; no_page when the pool does not hold it.
     PageId find_expert(ExpertKey key) const;
     /// Frees an expert's pages at its owner's request (without calling `evicted`).
@@ -323,6 +326,7 @@ private:
     void open_due();
     bool is_open(const Run& r) const { return r.open_at <= now_; }
     PageId find_expert_place(uint32_t pages, uint64_t keep) const;
+    PageId set_expert_use(ExpertKey key, bool demote);
     PageId find_near(uint32_t pages, PageId home, PageId floor) const;
     PageId find_lowest(uint32_t pages, PageId end) const;
     PageId find_stretch(uint32_t pages, PageId end) const;

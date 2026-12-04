@@ -128,7 +128,8 @@ bool RamExperts::use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t 
     uint8_t* next = gpu_staging_;
     for (size_t i = 0; i < n; ++i)
         if (const ExpertKey& k = keys[i]; (size_t) k.layer < blob_bytes_.size() && holds(k.layer, k.expert)) {
-            from[i] = get_page((int32_t) pages_.pool().use_expert(k));
+            // the GPU holds the expert from now on, so its copy here is the first to give way to another
+            from[i] = get_page((int32_t) pages_.pool().demote_expert(k));
         } else {
             reads.add(k.layer, k.expert, next);
             from[i] = next;
@@ -155,6 +156,9 @@ int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vect
     const std::unique_lock lock(mu_);
     const auto usage_at = [&](size_t i) { return i < usage.size() ? usage[i] : 0.0f; };
     const auto count = [&](ExpertKey k) { return usage_at(index_of(k.layer, k.expert)); };
+    const auto is_on_gpu = [this](size_t i) {
+        return gpu_residency_ != nullptr && i < gpu_residency_->size() && (*gpu_residency_)[i] >= 0;
+    };
     const auto get_key = [this](size_t i) {
         return ExpertKey{(int32_t) (i / (size_t) n_expert_), (int32_t) (i % (size_t) n_expert_)};
     };
@@ -179,7 +183,7 @@ int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vect
         for (size_t i = 0; i < first_page_.size(); ++i)
             if (first_page_[i] != kNotResident)
                 if (const uint64_t bytes = blob_bytes_[i / (size_t) n_expert_]; wait_count.count(bytes))
-                    least[bytes].emplace_back(usage_at(i), i);
+                    least[bytes].emplace_back(is_on_gpu(i) ? -1.0f : usage_at(i), i);
         for (auto& [bytes, experts] : least) {
             const ptrdiff_t n = (ptrdiff_t) std::min(wait_count[bytes], experts.size());
             std::partial_sort(experts.begin(), experts.begin() + n, experts.end());

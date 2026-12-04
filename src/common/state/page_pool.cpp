@@ -264,6 +264,15 @@ uint64_t PagePool::count_expert_places(uint32_t pages, uint64_t most) const {
 }
 
 PageId PagePool::use_expert(ExpertKey key) {
+    return set_expert_use(key, false);
+}
+
+PageId PagePool::demote_expert(ExpertKey key) {
+    return set_expert_use(key, true);
+}
+
+/// Does use_expert's work, or demote_expert's when `demote`, keeping the eviction orders sorted.
+PageId PagePool::set_expert_use(ExpertKey key, bool demote) {
     open_due();
     const auto it = experts_.find(key);
     if (it == experts_.end())
@@ -271,8 +280,8 @@ PageId PagePool::use_expert(ExpertKey key) {
     const PageId first = it->second;
     Run& r = runs_.at(first);
     const auto before = std::make_tuple(r.last_use, r.uses, first);
-    r.last_use = now_;
-    ++r.uses;
+    r.last_use = demote ? 0 : now_;
+    r.uses = demote ? 0 : r.uses + 1;
     const auto after = std::make_tuple(r.last_use, r.uses, first);
     for (UseOrder* order : {&by_use_, &size_by_use_.at(r.pages)}) {
         auto node = order->extract(before);

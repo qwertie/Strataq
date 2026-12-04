@@ -170,6 +170,17 @@ int main() {
         check(full.keep_copy({0, 5}, gpu.data(), usage) && full.holds(0, 5) && !full.holds(2, 0) &&
                   is_expert(full.blob(0, 5), 0, 5) && full_ssd.reads == 9,
               "a copy takes the pages of the least used expert of its size when that is used less");
+        usage[0 * kExperts + 5] = 0.9f;
+        usage[0 * kExperts + 4] = 0.5f;
+        for (uint64_t i = 0; i < kPage; ++i)
+            gpu[i] = get_byte(0, 4, i);
+        check(!full.keep_copy({0, 4}, gpu.data(), usage), "every expert of its size is used more");
+        std::vector<int32_t> on_gpu(3 * kExperts, -1);
+        on_gpu[2 * kExperts + 1] = 0;   // (2, 1), used as much as any: a GPU holds it too
+        full.set_gpu_residency(&on_gpu);
+        check(full.keep_copy({0, 4}, gpu.data(), usage) && full.holds(0, 4) && !full.holds(2, 1),
+              "a copy takes the pages of an expert a GPU also holds first");
+        full.set_gpu_residency(nullptr);
     }
     {
         Ssd later_ssd;

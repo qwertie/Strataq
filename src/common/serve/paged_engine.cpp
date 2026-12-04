@@ -805,6 +805,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
     }
     move_streams_.assign(cards_.size(), nullptr);
     ram_.set_before_reuse([this] { wait_ram_readers(); });
+    ram_.set_gpu_residency(&model_.get_residency());
 }
 
 PagedEngine::~PagedEngine() {
@@ -816,6 +817,7 @@ PagedEngine::~PagedEngine() {
             strata::core::gpu_stream_destroy(stream);
         }
     ram_.set_before_reuse(nullptr);
+    ram_.set_gpu_residency(nullptr);
     model_.set_expert_room(nullptr);
     for (const Paused& p : paused_)
         drop_pages(p);
