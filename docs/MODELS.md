@@ -170,6 +170,16 @@ this way, and a 32 GB PC with a 12 to 16 GB GPU runs the Coder. With a small car
 is much slower; setup says so. A source checkout can force the mode with `--low-ram on|off`
 ([SOURCE_INSTALL.md](SOURCE_INSTALL.md)). `strata launch` has no `--low-ram` flag.
 
+**Where the SSD speed matters.** The experts that neither the card nor RAM holds are read from the SSD. This happens for
+every prompt, and less often while the answer is written. One measurement, on a 12 GB card with 46 GB of RAM: an RTX 3080
+with 11.5 GB free, a Ryzen 5 5600G and a WD SN570 on PCIe 3.0 x4 (2.6 GB/s for random 2 MB reads), Linux, 2026-12-04.
+
+- **IQ3_S:** 13 to 16 GiB of its experts were on the SSD only. An 8.6K-token prompt read about 24 GB from the SSD and ran
+  at 740 to 930 tok/s, so prompts are limited by the SSD. Answers read about 2.5 MB a token and decoded at
+  21 tok/s; the SSD costs about 2% of that.
+- **Q2_0:** it fits in VRAM and RAM. The same prompt read under 1 GB (the lookup table) and ran at 1,300 to 1,370
+  tok/s. Answers decoded at 38.7 tok/s.
+
 The download is 66 to 76 GB for the three smaller sizes ([details](DETAILS.md#which-model)). The first start also
 fetches the MTP draft layer (about 6 GB, 1 GB more with pictures).
 

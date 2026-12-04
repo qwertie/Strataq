@@ -137,6 +137,23 @@ that stays flat from 4K to 16K tokens is the sign of an idle card. On an unequal
 4K-only benchmark cannot see it. On x16 plus x4 rigs the link-miss scaling can move `auto` off the balanced placement;
 `STRATA_SPLIT_UNIFORM=1` (with `"gpu_order": "as_given"`) prices every link the same.
 
+An example of such a sweep. The PC has an RTX 3080 20 GB on PCIe 3.0 x16 as Main, and an RTX 3060 12 GB on a PCIe 3.0 x4
+slot behind the chipset (2.8 GB/s measured) as Helper. It has a Ryzen 5 5600G and 46 GB of RAM, and runs Linux with
+driver 595.112. The model is Qwen3.8 IQ3_S, with 400-token greedy answers and one or two starts per value (2026-12-04).
+
+| Layers on the 3060 | Decode tok/s | 37K-token prompt tok/s |
+| --- | ---: | ---: |
+| 4 (what `auto` chose) | 32.7, 30.0 | 1,273, 1,203 |
+| 8 | 35.2, 36.7 | 1,346, 1,288 |
+| 10 | 36.2 | 1,268 |
+| 12 | 31.5 | 1,115 |
+| 16 | 30.8 | 1,078 |
+
+With 4 layers, the 3060 used only 3.7 of the 10.4 GiB it had free. Up to 10 layers it holds every expert of its layers,
+so its narrow link carries only the hand-off. From 12 layers on, it misses experts and reads them over that link. The
+best split gives the card on the narrow link as many layers as it can hold every expert of. `"layer_split": "8"` decoded
+about 15% faster here than `auto`.
+
 ## Tuning options
 
 These are engine flags and environment variables. Put flags in the config's `"args"` and variables in its `"env"` object, then
