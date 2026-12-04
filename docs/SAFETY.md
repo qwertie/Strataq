@@ -30,7 +30,7 @@ Some things sound similar and stay on your PC:
 
 - The Monitor, `/metrics` and `/v1/telemetry` show hardware readings (temperature, speed, memory) to you. They are
   served from your own PC, and they need your API key when you set one. What each `/v1/telemetry` field means is
-  written in `strata_common/client.py` (`sanitize_telemetry`).
+  written in `terminal/strata_common/client.py` (`sanitize_telemetry`).
 - Engine logs are written to your disk. Nothing sends them; you decide whether to attach one to a bug report.
 
 Like any download, each connection below shows the other side your IP address and the file you asked for.
@@ -56,11 +56,11 @@ That is the full list found in the code. Some details:
   loaded it names the model, asks before stopping it, and downloads while the model keeps serving; a script is
   refused (exit 7) unless it passes `--stop-model`. One quiet exception, the launch monitor only: once a day it reads
   the signed update feed (a few KB, no engine, a 5 second limit, nothing shown if it fails or there is no connection)
-  so it can say "a new engine is available". `STRATA_UPDATE_CHECK=0` turns it off (`strata_control/engine_update.py`,
+  so it can say "a new engine is available". `STRATA_UPDATE_CHECK=0` turns it off (`terminal/strata_control/engine_update.py`,
   `start_daily_check`).
 - **Starting and serving never download.** A server that the Terminal starts runs with `STRATA_NO_ACQUIRE=1`, and the
-  downloaders refuse to run under it (`strata_common/acquisition.py`).
-- **The engine itself has no network code.** The part of Strataq that runs the model (`src/`, `include/`) contains no
+  downloaders refuse to run under it (`terminal/strata_common/acquisition.py`).
+- **The engine itself has no network code.** The part of Strataq that runs the model (`engine/src/`, `engine/include/`) contains no
   networking. The server's web page loads no fonts, scripts or trackers from the internet.
 - **Building from source** reaches more places: Python from python.org or winget (`START-HERE.bat`), Python packages
   from PyPI (`requirements.txt`, pinned versions), NVIDIA's CUDA libraries from PyPI and, on Ubuntu and Debian, NVIDIA's
@@ -71,10 +71,10 @@ That is the full list found in the code. Some details:
 
 - **Chats, prompts, attached files and pictures** are handled by the engine on your PC. Models are in the folder you
   chose.
-- **The server listens on `127.0.0.1`**, this PC only. That is the engine server's default (`strata_server/server.py`,
+- **The server listens on `127.0.0.1`**, this PC only. That is the engine server's default (`terminal/strata_server/server.py`,
   the `--host` option).
 - **Sharing is your choice.** `strata launch` makes an API key for you when you pick anything wider than this computer,
-  unless you pass `--no-api-key`. The bare engine server (`strata_server/server.py`) only prints a warning if you open
+  unless you pass `--no-api-key`. The bare engine server (`terminal/strata_server/server.py`) only prints a warning if you open
   it to your network without a key, so set one yourself in that case.
 - **Without an API key, the server protects itself from web pages.** It answers only the host names it expects (a
   guard against DNS rebinding), refuses API requests from other sites' pages, and sends no CORS headers unless the
@@ -87,7 +87,7 @@ That is the full list found in the code. Some details:
 **Updates for the engine, the Terminal and Control.**
 
 1. The release publishes `strata-feed.json` and `strata-feed.json.sig`, signed with Strataq's Ed25519 key. Every
-   installed Strataq carries the public keys it trusts (`strata_common/update_keys.json`): Strataq's and upstream
+   installed Strataq carries the public keys it trusts (`terminal/strata_common/update_keys.json`): Strataq's and upstream
    Strata's, because the feed may list upstream's signed engine packages. The private keys are kept off GitHub by
    their owners.
 2. Before it uses the feed, your PC checks the signature, that the feed has not expired and that it is not older than
@@ -112,8 +112,8 @@ is not the pinned size stops it before the download starts.
 - Files from ModelScope are checked against the same fixed SHA-256. ModelScope serves a repository's current files, so
   a file it has changed fails the check. A file without a pin is checked against the hash ModelScope publishes, and
   setup warns when it publishes none.
-  (`strata_common/catalog.py`: `REPO_PINS`; `setup.py`: `download`, `verify_sha256`; `tools/mtp_fetch.py`;
-  `tools/image/qimage.py`.)
+  (`terminal/strata_common/catalog.py`: `REPO_PINS`; `setup.py`: `download`, `verify_sha256`; `terminal/tools/mtp_fetch.py`;
+  `terminal/tools/image/qimage.py`.)
 
 **Engine in the source route.** `setup.py` checks the engine zip against the SHA-256 that GitHub's API publishes for
 that release file. If GitHub cannot say (offline, rate limit), setup warns and installs anyway. `STRATA_SKIP_SHA256=1`
@@ -122,7 +122,7 @@ switches the check off, and it is never on by default.
 **The one-line install** (`curl ... | sh`, `irm ... | iex`) checks the Terminal archive's SHA-256 and the signed feed
 with the Terminal it just unpacked. The checksum and the key come from the same release as the archive, so the first
 install trusts HTTPS and the `qwertie/Strataq` release itself. Read the script first if you want to know what it does
-(`packaging/install.sh`, `packaging/install.ps1`). Later updates are checked against the key already on your PC.
+(`tools/packaging/install.sh`, `tools/packaging/install.ps1`). Later updates are checked against the key already on your PC.
 
 **What the checks do not cover.** They catch a damaged or swapped download and a feed nobody signed with the release
 key. They cannot protect you if someone who can publish a release (or who holds the signing key) publishes something
@@ -140,9 +140,9 @@ and ideas can go to an [issue](https://github.com/qwertie/Strataq/issues).
 
 | Topic | Files |
 | --- | --- |
-| Model downloads and pins | `setup.py`, `strata_common/catalog.py`, `tools/mtp_fetch.py`, `tools/image/qimage.py` |
-| Update feed, signatures | `strata_control/feed.py`, `strata_control/updater.py`, `strata_common/signing.py`, `strata_common/update_keys.json`, `strata_base/transfer.py`, `strata_cli/update_cmd.py` |
-| Downloads refused while running | `strata_common/acquisition.py` |
-| Offline mode | `strata_common/offline.py`, `strata_server/server.py` (`--offline`) |
-| One-line installers | `packaging/install.sh`, `packaging/install.ps1` |
-| Sharing, tunnel, the server's guards | `strata_cli/launch/access.py`, `strata_server/server.py` |
+| Model downloads and pins | `setup.py`, `terminal/strata_common/catalog.py`, `terminal/tools/mtp_fetch.py`, `terminal/tools/image/qimage.py` |
+| Update feed, signatures | `terminal/strata_control/feed.py`, `terminal/strata_control/updater.py`, `terminal/strata_common/signing.py`, `terminal/strata_common/update_keys.json`, `terminal/strata_base/transfer.py`, `terminal/strata_cli/update_cmd.py` |
+| Downloads refused while running | `terminal/strata_common/acquisition.py` |
+| Offline mode | `terminal/strata_common/offline.py`, `terminal/strata_server/server.py` (`--offline`) |
+| One-line installers | `tools/packaging/install.sh`, `tools/packaging/install.ps1` |
+| Sharing, tunnel, the server's guards | `terminal/strata_cli/launch/access.py`, `terminal/strata_server/server.py` |

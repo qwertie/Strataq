@@ -9,7 +9,7 @@ if the engine does not exit in time it is killed. After either, the port and the
 
 | | Started by | Ends with | Stop it with |
 |---|---|---|---|
-| **Foreground** | `strata serve --profile NAME` (or `python strata_server/server.py`) | the terminal / the command | Ctrl+C, closing the window, `kill` |
+| **Foreground** | `strata serve --profile NAME` (or `python terminal/strata_server/server.py`) | the terminal / the command | Ctrl+C, closing the window, `kill` |
 | **Background service** (on purpose) | `strata runtime start --profile NAME` | nothing: it keeps serving after the terminal closes | `strata runtime stop --profile NAME` |
 
 The background service is a deliberate choice and stays one: `runtime start` starts an owner host that is not tied to
@@ -34,7 +34,7 @@ in that order instead of the engine dying under a request.
 | The server is killed (`taskkill /F`, `kill -9`, crash) | the engine is in a kill-on-close job object owned by the server: it ends at once | `PR_SET_PDEATHSIG` = SIGKILL, set before the engine starts, from one long-lived thread (the signal is tied to the thread that forks, not the process) |
 | The owner host (`runtime start`) is killed | the job object holding the server tree ends it | the server's owner pipe closes: it gets SIGTERM and a clean stop, SIGKILL after the grace period |
 
-`strata_common/procs.py` is the identity rule behind every "is this still the process I started": PID **and** start
+`terminal/strata_common/procs.py` is the identity rule behind every "is this still the process I started": PID **and** start
 time **and** command line, checked again at the moment of each signal. A PID alone is never signalled.
 
 ## Leftovers, and how they are found
@@ -56,9 +56,9 @@ checks off.
 
 ## Proving it
 
-`tests/terminal/lifecycle_matrix.py` runs every case above with a fake engine package, or a real engine
+`terminal/tests/terminal/lifecycle_matrix.py` runs every case above with a fake engine package, or a real engine
 (`--config RUN.json --components DIR --vram`), and asserts after each: no process of the tree is left, the port is
 free, the runtime lease can be taken, and with `--vram` that the GPU memory came back (it reads `nvidia-smi`, so
 NVIDIA only).
-`tests/terminal/test_lifecycle_matrix.py` is the pytest wrapper (the cases that need a console window run with
-`STRATA_MATRIX_CONSOLE=1`). `tests/terminal/ssh_disconnect.py` drops a real ssh session on a Linux box.
+`terminal/tests/terminal/test_lifecycle_matrix.py` is the pytest wrapper (the cases that need a console window run with
+`STRATA_MATRIX_CONSOLE=1`). `terminal/tests/terminal/ssh_disconnect.py` drops a real ssh session on a Linux box.

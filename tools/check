@@ -3,12 +3,12 @@
 
 Runs, each in its own step with its own timeout, in a scratch folder (build trees, temp files, logs):
 
-  cmake-cpu       CMake preset `cpu-check` (CMakePresets.json): configure, build, CTest. No GPU, no model, no network.
-  py-tests        pytest tests/   (without tests/snapshot, which has its own step)
+  cmake-cpu       CMake preset `cpu-check` (engine/CMakePresets.json): configure, build, CTest. No GPU, no model, no network.
+  py-tests        pytest terminal/tests/   (without terminal/tests/snapshot, which has its own step)
   py-serve        pytest serve/
-  py-tools        pytest tools/test_*.py
-  py-optional     tools/dsv41, tools/trellis tests; need torch and are skipped without it
-  snapshot        pytest tests/snapshot (the config snapshot of setup and `strata launch`)
+  py-tools        pytest terminal/tools/test_*.py tools/test_*.py
+  py-optional     terminal/tools/dsv41, terminal/tools/trellis tests; need torch and are skipped without it
+  snapshot        pytest terminal/tests/snapshot (the config snapshot of setup and `strata launch`)
   docs            local links in the current pages (tools/check_links.py) and the settings register (--check)
 
 Prints one table: passed / failed / skipped / not run, per step, with the reason for every skip and every "not run".
@@ -36,6 +36,8 @@ import time
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TERMINAL = os.path.join(ROOT, "terminal")
+ENGINE = os.path.join(ROOT, "engine")
 WIN = os.name == "nt"
 
 # step name -> default timeout in seconds (explicit, per step; --timeout-scale multiplies them)
@@ -73,7 +75,7 @@ class Scratch:
         env = dict(os.environ)
         tmp = self.path("tmp")
         env.update({"TMP": tmp, "TEMP": tmp, "TMPDIR": tmp, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
-                    "PYTHONUNBUFFERED": "1"})      # CI is left as the caller has it: some code asks whether a person can answer (strata_cli/launch/cmd.py)
+                    "PYTHONUNBUFFERED": "1"})      # CI is left as the caller has it: some code asks whether a person can answer (terminal/strata_cli/launch/cmd.py)
         env.update(extra or {})
         return env
 
@@ -239,7 +241,7 @@ def step_cmake(ctx):
     t0 = time.time()
     for label, cmd in (("configure", [cmake, "--preset", "cpu-check", "-B", build]),
                        ("build", [cmake, "--build", build, "--parallel", str(ctx.jobs)])):
-        rc, _ = run_cmd(cmd, ROOT, env, max(30, t - (time.time() - t0)), log)
+        rc, _ = run_cmd(cmd, ENGINE, env, max(30, t - (time.time() - t0)), log)
         if rc is None or rc != 0:
             r.seconds = time.time() - t0
             r.failures.append("cmake " + label + (" (timed out)" if rc is None else ""))
@@ -247,7 +249,7 @@ def step_cmake(ctx):
             return finish(r, rc if rc is not None else 1, rc is None, log)
     junit = ctx.scratch.path("ctest.xml")
     rc, _ = run_cmd([shutil.which("ctest"), "--test-dir", build, "--output-on-failure", "--parallel", str(min(ctx.jobs, 8)),
-                     "--timeout", "120", "--no-tests=error", "--output-junit", junit], ROOT, env, max(30, t - (time.time() - t0)), log)
+                     "--timeout", "120", "--no-tests=error", "--output-junit", junit], ENGINE, env, max(30, t - (time.time() - t0)), log)
     r.seconds = time.time() - t0
     if rc is None:
         return finish(r, 1, True, log)
@@ -314,9 +316,9 @@ def step_optional(ctx):
     r = Result("py-optional")
     for mod, what in (("torch", "torch"), ("gguf", "gguf (llama.cpp's gguf-py: pip install gguf)")):
         if not have_module(mod):
-            r.reason = "%s is not installed for %s (tools/dsv41 tests need torch and gguf)" % (what, sys.executable)
+            r.reason = "%s is not installed for %s (terminal/tools/dsv41 tests need torch and gguf)" % (what, sys.executable)
             return r
-    return step_pytest("py-optional", ["tools/dsv41", "tools/trellis"])(ctx)
+    return step_pytest("py-optional", ["terminal/tools/dsv41", "terminal/tools/trellis"], cwd=TERMINAL)(ctx)
 
 
 def step_docs(ctx):
@@ -325,11 +327,11 @@ def step_docs(ctx):
     log = ctx.scratch.path("docs.log")
     r.log = log
     for label, script, args in (("links", "check_links.py", ()), ("settings register", "settings_register.py", ("--check",)),
-                                ("vendored ggml (third_party/strata-ggml)", "check_vendored.py", ())):
+                                ("vendored ggml (engine/third_party/strata-ggml)", "check_vendored.py", ())):
         path = os.path.join(ROOT, "tools", script)
         if not os.path.exists(path):
             r.skipped += 1
-            r.skips["%s: tools/%s is not in this checkout" % (label, script)] = 1
+            r.skips["%s: terminal/tools/%s is not in this checkout" % (label, script)] = 1
             continue
         rc, secs = run_cmd([sys.executable, path, *args], ROOT, ctx.scratch.env(), ctx.timeout("docs"), log)
         r.seconds += secs
@@ -348,11 +350,12 @@ def step_docs(ctx):
 
 STEP_FUNCS = {
     "cmake-cpu": step_cmake,
-    "py-tests": step_pytest("py-tests", ["tests"], ["--ignore=" + os.path.join(ROOT, "tests", "snapshot")]),
-    "py-serve": step_pytest("py-serve", ["serve"]),
-    "py-tools": step_pytest("py-tools", ["tools/test_*.py"]),
+    "py-tests": step_pytest("py-tests", ["terminal/tests"], ["--ignore=" + os.path.join(ROOT, "terminal", "tests", "snapshot")],
+                         cwd=TERMINAL),
+    "py-serve": step_pytest("py-serve", ["terminal/strata_server"], cwd=TERMINAL),
+    "py-tools": step_pytest("py-tools", ["terminal/tools/test_*.py", "tools/test_*.py"], cwd=TERMINAL),
     "py-optional": step_optional,
-    "snapshot": step_pytest("snapshot", ["tests/snapshot"]),
+    "snapshot": step_pytest("snapshot", ["terminal/tests/snapshot"], cwd=TERMINAL),
     "docs": step_docs,
 }
 

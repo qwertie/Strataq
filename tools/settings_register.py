@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""The settings register: every STRATA_* environment setting the engine reads, in one file (data/settings-register.json).
+"""The settings register: every STRATA_* environment setting the engine reads, in one file (terminal/data/settings-register.json).
 
-    python tools/settings_register.py             # regenerate data/settings-register.json (keeps the hand-kept fields)
+    python tools/settings_register.py             # regenerate terminal/data/settings-register.json (keeps the hand-kept fields)
     python tools/settings_register.py --check     # scan only; print what is missing from / extra in the register; exit 1 on a difference
     python tools/settings_register.py --names     # print the names the engine reads, one per line
     python tools/settings_register.py --no-git    # regenerate without the git history fields (fast)
 
 What counts as "the engine reads it": the name is the string literal argument of a ``getenv`` call or of one of the engine's env
-helpers (``env_on``, ``env_int``, ``pipe_dbg_env`` ...) in src/ or include/. Calls that write or remove a
+helpers (``env_on``, ``env_int``, ``pipe_dbg_env`` ...) in engine/src/ or include/. Calls that write or remove a
 variable (``_putenv_s``, ``put_env``, ``set_env``, ``unset_env``) are not reads; they are listed as ``engine_sets``.
 
 Automatic fields (rebuilt on every run): backends, reads, parse, code_default, default_state, engine_sets, launch_sets, launch_reads,
@@ -30,10 +30,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REGISTER = ROOT / "data" / "settings-register.json"
+REGISTER = ROOT / "terminal" / "data" / "settings-register.json"
 
-ENGINE_DIRS = ("src", "include")
-LAUNCH_PATHS = ("strata_control", "strata_cli", "setup.py", "serve")
+ENGINE_DIRS = ("engine/src", "engine/include")
+OLD_ENGINE_DIRS = ("src", "include")      # before the move to engine/: for the history
+LAUNCH_PATHS = ("terminal/strata_control", "terminal/strata_cli", "terminal/setup.py", "serve")
 DOC_PATHS = ("docs", "README.md", "AGENTS.md")
 LAUNCH_EXT = (".py",)
 SKIP_PARTS = ("/tests/", "/test/", "__pycache__")
@@ -346,7 +347,7 @@ _SET_PATTERNS = [
 
 def _is_test(rel: str) -> bool:
     b = os.path.basename(rel)
-    return (b.startswith("test_") or b.endswith(("_test.py", ".test.mjs", ".test.js", ".spec.mjs")) or b == "conftest.py"
+    return (b.startswith("test_") or b.endswith(("_test.py", ".test.mjs", ".test.js", ".spec.mjs")) or b == "terminal/conftest.py"
             or any(s in "/" + rel for s in SKIP_PARTS))
 
 
@@ -390,8 +391,8 @@ def scan_launch(names):
 
 # ---------------------------------------------------------------- engine default tables
 
-DEFAULT_TABLE_FILES = ("src/core/arch_defaults.cpp", "src/core/nv_defaults.cpp", "src/core/amd_community.cpp", "src/core/gfx12_extra.cpp",
-                       "src/core/defaults_026.cpp")
+DEFAULT_TABLE_FILES = ("engine/src/core/arch_defaults.cpp", "engine/src/core/nv_defaults.cpp", "engine/src/core/amd_community.cpp", "engine/src/core/gfx12_extra.cpp",
+                       "engine/src/core/defaults_026.cpp")
 
 
 _ARCH_LABELS = (
@@ -437,6 +438,8 @@ def scan_docs(names):
     out = collections.defaultdict(list)
     for p in _files(DOC_PATHS, (".md",)):
         rel = _rel(p)
+        if rel.startswith("docs/bench-results/"):
+            continue
         for i, l in enumerate(_read_lines(p)):
             if "STRATA_" not in l:
                 continue
@@ -468,7 +471,8 @@ def _tag_of_commits():
 
 def scan_git(names):
     """first and last commit that adds or removes a line holding the name, in the engine directories."""
-    out = _git("log", "--reverse", "--no-color", "-U0", "--format=@@C %H %cs", "-G", "STRATA_[A-Z0-9_]+", "-p", "--", *ENGINE_DIRS)
+    out = _git("log", "--reverse", "--no-color", "-M", "-U0", "--format=@@C %H %cs", "-G", "STRATA_[A-Z0-9_]+", "-p",
+               "--", *ENGINE_DIRS, *OLD_ENGINE_DIRS)
     tagmap = _tag_of_commits()
     first, last = {}, {}
     cur = None

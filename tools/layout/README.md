@@ -20,16 +20,21 @@ checkout run in the new layout carries its old state into `terminal/` once: `STA
 
 ## Running it
 
-The script moves the tree it lives in, so run a copy, on a clean checkout:
+The script moves the tree it lives in, so run a copy of it on a clean checkout. Take the copy from the commit of the
+move, whose edit list is the final one:
 
 ```sh
-cp -r tools/layout /tmp/layout
-python -I /tmp/layout/move_top_level.py .     # git mv, then the path edits; nothing is committed
+git archive <commit of the move> tools/layout | tar -x -C /tmp      # makes /tmp/tools/layout
+python -I /tmp/tools/layout/move_top_level.py .   # git mv, then the path edits; nothing is committed
 ```
 
 `--plan` prints the moves and stops. `--no-edits` makes only the renames. The script writes `layout-edits.log` (each
 edited file and the kind of edit) and `layout-prose.tsv` (paths named in comments and page text, not edited) beside the
-checkout. It stops with exit code 3 and a list when an explicit edit (`move_top_level_edits.py`) no longer matches.
+checkout. When an explicit edit (`move_top_level_edits.py`) no longer matches, it still makes all the others, then
+lists that edit and stops with exit code 3: make the listed edits by hand.
+
+The commit of the move also has edits the script does not make: pages whose text, not just their paths, describes the
+old layout.
 
 ## Bringing a branch across the move
 
@@ -37,7 +42,7 @@ A branch made before the move merges badly into a tree after it: files it adds t
 to `terminal/tools/`, and new code that names an old path merges cleanly and then fails. Instead:
 
 1. Merge the commit before the move into the branch, if it is not there yet.
-2. Run the script on the branch (a copy of this folder, as above) and commit the result.
+2. Run the script on the branch (a copy from the commit of the move, as above) and commit the result.
 3. Merge the commit of the move into the branch. Both sides made the same renames and the same edits, so only real
    conflicts are left.
 4. Run the checks below on the result.

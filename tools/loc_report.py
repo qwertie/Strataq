@@ -2,7 +2,7 @@
 (docs/REFACTOR_PLAN.md) can show how much smaller each step made the code base.
 
     python tools/loc_report.py [REV]                       totals by top folder and language
-    python tools/loc_report.py --detail [REV]              by area (src/core, src/common/state, ...)
+    python tools/loc_report.py --detail [REV]              by area (engine/src/core, engine/src/common/state, ...)
     python tools/loc_report.py --compare BASE [REV]        BASE vs REV (default HEAD), with the change
 
 A "line" is a non-blank line; comment lines count. Files come from git, not the working tree, so the
@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # Path prefixes that are not Strata's own code (is_counted also leaves out every */vendor/ folder)
-EXCLUDED = ("third_party/", "sycl/third_party/", "sycl/include/dpct/", "bench/results/", "apps/")
+EXCLUDED = ("engine/third_party/", "sycl/third_party/", "sycl/include/dpct/", "docs/bench-results/", "apps/")
 LANGUAGES = {
     ".cpp": "C++", ".cc": "C++", ".c": "C++", ".hpp": "C++", ".h": "C++", ".inc": "C++",
     ".cu": "CUDA", ".cuh": "CUDA", ".metal": "Metal", ".mm": "Obj-C++", ".py": "Python",
@@ -28,7 +28,7 @@ LANGUAGES = {
     ".js": "Web", ".mjs": "Web", ".css": "Web", ".html": "Web",
 }
 # Folders whose subfolders are separate areas in --detail
-DEEP_FOLDERS = ("src/base/", "src/common/", "src/models/", "sycl/src/", "metal/src/", "tests/")
+DEEP_FOLDERS = ("engine/src/base/", "engine/src/common/", "engine/src/models/", "sycl/src/", "metal/src/", "tests/")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,7 +74,7 @@ def is_counted(path: str) -> bool:
 def language_of(path: str) -> str | None:
     """Gets the language column that `path` is reported under, or None for a file that is not code."""
     name = path.rsplit("/", 1)[-1]
-    if name == "CMakeLists.txt":
+    if name == "engine/CMakeLists.txt":
         return "CMake"
     if name.endswith(".cu.in"):
         return "CUDA"
@@ -98,7 +98,7 @@ def area_of(path: str) -> str:
 def get_source_path(path: str) -> str:
     """Maps a header in include/strata/X to src/X (sycl/include/strata/X to sycl/src/X), so that
     headers are counted with their sources."""
-    for headers, sources in (("include/strata/", "src/"), ("sycl/include/strata/", "sycl/src/")):
+    for headers, sources in (("engine/include/strata/", "engine/src/"), ("sycl/include/strata/", "sycl/src/")):
         if path.startswith(headers):
             return sources + path[len(headers):]
     return path

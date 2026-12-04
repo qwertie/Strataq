@@ -28,58 +28,15 @@ WT = os.path.abspath(sys.argv[1])
 PLAN = "--plan" in sys.argv
 NO_EDITS = "--no-edits" in sys.argv
 
-REQS = ["requirements.txt", "requirements-build.txt", "requirements-dev.txt", "requirements-monitor.txt",
-        "requirements-nvfp4-local.txt"]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # -I leaves out the script's own folder
+from moves import KEEP_IN_TOOLS, MOVES, REMOVE, moved   # noqa: E402
 
-# (old, new), applied in order.  Directory entries move whole; an entry listed before its parent moves first.
-MOVES = []
-# --- engine/: everything CMake builds, with the C++ tests and benches
-for e in ["src", "include", "cmake", "third_party", "CMakeLists.txt", "CMakePresets.json"]:
-    MOVES.append((e, "engine/" + e))
-for t in ["core", "cuda", "dsv41", "gdn", "hip", "platform", "prefill", "program"]:
-    MOVES.append(("tests/" + t, "engine/tests/" + t))
-MOVES.append(("tests/data/native_experts", "engine/tests/data/native_experts"))
-for b in ["micro", "gdn_chunk_bench.cpp", "qsa_prompt_attn_sm70_bench.cpp", "test_gfx906_qsa_query_swizzle_guard.py"]:
-    MOVES.append(("bench/" + b, "engine/bench/" + b))
-# --- docs/
-MOVES += [("bench/results", "docs/bench-results"), ("contracts", "docs/contracts")]
-# --- tools/ (the repository's own tooling)
-MOVES += [("packaging", "tools/packaging"), ("BENCH.bat", "tools/BENCH.bat"), ("bench.sh", "tools/bench.sh"),
-          ("tests/architecture/test_layering.py", "tools/test_layering.py")]
-# --- terminal/: the Terminal as it is installed (the archive keeps these paths), plus its tools and tests
-MOVES += [("bench/prompts", "terminal/bench/prompts")]
-for e in ["strata.py", "setup.py", "VERSION", "strata_base", "strata_cli", "strata_common", "strata_control",
-          "strata_server", "bin", "conftest.py", "data", "ref"] + REQS:
-    MOVES.append((e, "terminal/" + e))
-# the repository checks stay in tools/ (CI and the docs call them there; none is part of the Terminal)
-KEEP_IN_TOOLS = ["layout", "check", "check_links.py", "doc_pages.py", "settings_register.py", "check_vendored.py",
-                 "check_cuda_spills.py", "check_isa_guard.py", "loc_report.py", "test_check_links.py",
-                 "test_settings_register.py", "test_check_cuda_spills.py", "test_check_isa_guard.py"]
-for k in KEEP_IN_TOOLS:
-    MOVES.append(("tools/" + k, "tools/" + k))
-MOVES.append(("tools", "terminal/tools"))                      # the Python tools (model preparation, tests, checks)
-for t in ["snapshot", "terminal", "time_skip", "tuning", "data", "fixtures"]:
-    MOVES.append(("tests/" + t, "terminal/tests/" + t))
-MOVES += [("bench", "tools/bench")]                            # what is left of bench/ (profile corpus, bench_vs_llama.py)
-REMOVE = []
 
 def git(*a, check=True):
     return subprocess.run(["git", "-C", WT, *a], capture_output=True, text=True, encoding="utf-8", check=check)
 
 
 TRACKED = set(git("ls-files").stdout.splitlines())
-
-
-def moved(path):
-    """The new place of an OLD repo-relative path (longest matching prefix of MOVES), or None if it does not move."""
-    best = None
-    for old, new in MOVES:
-        if path == old or path.startswith(old + "/"):
-            if best is None or len(old) > len(best[0]):
-                best = (old, new)
-    if best is None:
-        return None
-    return best[1] + path[len(best[0]):]
 
 
 def new_of(path):
@@ -301,8 +258,8 @@ def map_join2(group, is_test, engine_fn=None):
             path = "/".join(parts[:k])
             if path in TRACKED or path in TRACKED_DIRS_ALL or path in REMOVE:
                 new = moved(path)
-                if path in REMOVE or (path == "third_party" and k < len(parts)):
-                    return m.group(0)       # not a tracked file: setup's downloads (llama.cpp ...) stay in its folder
+                if path in REMOVE or path == "third_party":
+                    return m.group(0)       # not a tracked file below it: setup's downloads stay in its folder
                 if new is None:
                     new = path              # a file or folder that stays at the repository root (README.md, START-HERE.bat, docs/...)
                 if not is_test and any(path == a or path.startswith(a + "/") for a in ARCHIVE_FROM_OUTSIDE):
@@ -432,7 +389,8 @@ def map_code(text):
 
 
 for p in sorted(NOW):
-    if not p.endswith(".md") or p.startswith(("docs/bench-results/", "engine/third_party/")) or "/vendor/" in p:
+    if not p.endswith(".md") or p.startswith(("docs/bench-results/", "engine/third_party/", "tools/layout/")) or \
+            "/vendor/" in p:                    # tools/layout's own page names the old paths on purpose
         continue
     text = read(p).decode("utf-8")
     pieces, at = [], 0
@@ -466,7 +424,6 @@ for p in sorted(NOW):
         write(p, text2.encode("utf-8"), sum(1 for a in GH.finditer(text) if gh(a) != a.group(0)), "github urls")
 
 # ------------------------------------------------------------------------------------------------- 2d. explicit edits
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from move_top_level_edits import EDITS, REGEX_EDITS          # noqa: E402
 
 missing = []

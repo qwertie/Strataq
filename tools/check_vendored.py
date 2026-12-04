@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify third_party/strata-ggml against its manifest (UPSTREAM.md).   python tools/check_vendored.py [--upstream <llama.cpp dir>]
+"""Verify engine/third_party/strata-ggml against its manifest (UPSTREAM.md).   python tools/check_vendored.py [--upstream <llama.cpp dir>]
 
 The vendored ggml / ggml-cuda sources are frozen at the llama.cpp commit named in UPSTREAM.md.  The manifest lists every file with its
 kind and sha256 (text files are hashed with LF line ends, so a Windows checkout agrees with a Linux one):
@@ -13,7 +13,7 @@ kind and sha256 (text files are hashed with LF line ends, so a Windows checkout 
   patched    the same, with additions (checked here: every line of the counterpart is still there, in order; only lines were added)
 
 Checks: every listed file exists and has the listed hash; no file of the tree is missing from the list; the pin equals
-third_party/ggml/VERSION.txt; the LICENSE is there; every `edited` row names its upstream hash.  With --upstream <dir> the upstream
+engine/third_party/ggml/VERSION.txt; the LICENSE is there; every `edited` row names its upstream hash.  With --upstream <dir> the upstream
 hashes are also checked against that checkout (the files at the pin, e.g. `git archive` of the commit): `upstream` rows must equal the file
 there, `edited` rows must carry its hash.  Standard library only.  Exit 0 clean, 1 on any problem.
 """
@@ -24,7 +24,7 @@ import re
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-TREE = os.path.join("third_party", "strata-ggml")
+TREE = os.path.join("engine", "third_party", "strata-ggml")
 BEGIN, END = "<!-- vendored-files:begin -->", "<!-- vendored-files:end -->"
 NOT_LISTED = {"UPSTREAM.md"}          # the manifest itself
 TEXT_SUFFIXES = {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp", ".txt", ".cmake", ".in", ".md", ".inc"}
@@ -87,11 +87,11 @@ def main(argv=None):
     tree = os.path.join(a.root, TREE)
     problems = []
     rows, pin = parse(os.path.join(tree, "UPSTREAM.md"))
-    ver = os.path.join(a.root, "third_party", "ggml", "VERSION.txt")
+    ver = os.path.join(a.root, "engine", "third_party", "ggml", "VERSION.txt")
     if os.path.exists(ver):
         vpin = open(ver, encoding="utf-8").read().split()[0]
         if vpin != pin:
-            problems.append("pin %s in UPSTREAM.md differs from third_party/ggml/VERSION.txt (%s)" % (pin, vpin))
+            problems.append("pin %s in UPSTREAM.md differs from engine/third_party/ggml/VERSION.txt (%s)" % (pin, vpin))
     if not os.path.exists(os.path.join(tree, "LICENSE")):
         problems.append("LICENSE is missing")
     listed = set()

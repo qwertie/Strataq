@@ -19,7 +19,7 @@ on its own engine, as in upstream.)
   and prompt processing, allowing old ones to be evicted. It's designed for running multiple conversations at once
   to increase total throughput. On an AMD Ryzen AI Max+ 395 (Strix Halo, Windows, no drafting), one Qwen3.8 IQ3_S
   conversation decoded at 33.4 tokens/s, and four at once with drafting at 85 tokens/s in total
-  ([measurements](bench/results/2026-11-05-old-local-vs-new/README.md)).
+  ([measurements](docs/bench-results/2026-11-05-old-local-vs-new/README.md)).
 - **Conversations are paused, not dropped.** A conversation that is not decoding moves down to RAM and then the SSD,
   and comes back when it is needed. Paused conversations survive an engine restart. Higher-priority requests decode
   first.
@@ -44,7 +44,7 @@ on its own engine, as in upstream.)
 
 Measured on the Strix Halo above: the new Qwen3.8 engine was faster than upstream's in all 12 single-conversation
 comparisons (by 4.6 to 41.9%) and gave the same greedy answers. The new DeepSeek engine was still 6 to 29% slower
-than upstream's for a single conversation ([details](bench/results/2026-11-05-old-local-vs-new/README.md)).
+than upstream's for a single conversation ([details](docs/bench-results/2026-11-05-old-local-vs-new/README.md)).
 
 Strataq dropped parts of upstream it does not maintain: the desktop app, the Mac (Metal) and Intel Arc (SYCL)
 engines, the all-cards split engine, the DFlash2 drafter, and the Docker, Nix and DGX Spark builds. Use
