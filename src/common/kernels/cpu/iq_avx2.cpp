@@ -1,23 +1,23 @@
-// src/common/kernels/cpu/iq_avx2.cpp - the i-quant expert rows in 256-bit lanes, several tokens at once.
+// src/common/kernels/cpu/iq_avx2.cpp - the expert rows in 256-bit lanes, several tokens at once: the Q8F rows
+// (q8f.hpp) of the i-quants and K-quants, the IQ4_NL down rows against Q8_0, and the activation quantizers.
 //
 // The AVX-512 kernels' (iq_avx512.cpp) multi-token scheme on the CPUs without AVX-512 (AMD Zen 2/3, Intel
 // Core 12th-14th gen and Core Ultra): each 32-value chunk is decoded once - grid lookups, one sign vector,
 // one scale vector - and every token of the verify window applies them with a load, a `sign`, a `maddubs`,
-// a `madd` and an `add`.  ggml-cpu's own AVX2 dot products for these formats are single-token: every token
+// a `madd` and an `fmadd`.  ggml-cpu's own AVX2 dot products for these formats are single-token: every token
 // re-does the codebook lookups and the sign expansion.  The sign vector is ggml's bit_selector pattern
 // (ggml-cpu/arch/x86/quants.c): pshufb-broadcast of each sign byte, AND with the bit selector, CMPEQ, OR
-// with one, `vpsignb`.  The arithmetic is ggml's (ggml-cpu/quants.c, the `_generic` references) - only the
-// order of the float additions differs.
+// with one, `vpsignb`.
 //
-// Formats: IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ3_S (21), IQ2_S (22), IQ4_XS (23); the Q8F rows (q8f.hpp)
-// also IQ1_S (19), IQ4_NL (20), IQ1_M (29) and the K-quants Q2_K .. Q6_K (10-14, kq_q8f.inl).
+// Q8F formats: IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ1_S (19), IQ4_NL (20), IQ3_S (21), IQ2_S (22), IQ4_XS (23),
+// IQ1_M (29) and the K-quants Q2_K .. Q6_K (10-14, kq_q8f.inl).
 //
 // IQ3_XXS, IQ3_S and IQ2_S also have a gathered decode (Fmt32<118>, <121>, <122>): the grid indices built in a
 // register and read with one vpgather, the same words into the same lanes, so the same bits.  Where it is faster
 // depends on the core, so STRATA_IQ256_GATHER picks it per thread (expert_layout.hpp, cpu_gather_fast_here).
 //
-// Where the CPU has AVX-VNNI (cpu_avxvnni_ok: Alder Lake, Sapphire Rapids and later) the row kernels take a second
-// copy with vpdpwssd / vpdpbusd (iq_avx2_rows.inl), the same integer sums.
+// Where the CPU has AVX-VNNI (cpu_avxvnni_ok: Alder Lake, Sapphire Rapids and later) the IQ4_NL down rows take a
+// second copy with vpdpbusd (iq_avx2_rows.inl), the same integer sums.
 //
 // This file is compiled for AVX2 and must not run anything before the engine's cpu_avx2_ok() check: no runtime
 // initializer at namespace scope (#391, 016ea2e), the switches are read on first use.
@@ -105,7 +105,7 @@ inline __m256i sc32(int s) { return _mm256_set1_epi16(s); }
 // Xeon) and GCC vectorised the loop into AVX2 (`vpbroadcastb`, found on an AVX-only Xeon E5 by the
 // Strata_Dirigo fork).  ksigns_iq2xs[i] is i's 7 bits plus an even-parity bit 7 (ggml-common.h); a const
 // array is not usable in a constant expression, so the byte is derived the same way here, and
-// native_expert_parity checks these kernels against ggml-cpu's.
+// iq_avx2_parity checks these rows against the scalar ones (q8f.cpp).
 struct EvenSigns {
     uint64_t v[128];
     constexpr EvenSigns() : v{} {
@@ -423,7 +423,7 @@ template <> struct Fmt32<29> {   // IQ1_M: qs[32], qh[16], scales[8] (3-bit scal
     }
 };
 
-// ---- the row kernels, twice: the AVX2 forms and the AVX-VNNI ones (iq_avx2_rows.inl)
+// ---- the IQ4_NL down rows, twice: the AVX2 forms and the AVX-VNNI ones (iq_avx2_rows.inl)
 namespace plain {
 #define STRATA_ROWS_VNNI 0
 #define STRATA_ROWS_FN
@@ -656,40 +656,6 @@ void q8k_quant_avx2(const float* x, void* vy, int64_t k) {
     }
 }
 
-void iq256_gu_rows_exact_one(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n,
-                             const void* act, float* ff, int r0, int r1) {
-    const auto* y = (const block_q8_K*) act;
-#if STRATA_AVXVNNI
-    if (vnni_on()) {
-        if (type == 16) vnni::gu_ggml_one<16>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        else if (type == 17) vnni::gu_ggml_one<17>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        else if (type == 18) {
-            if (iq256_variant() & kIq256Gather) vnni::gu_ggml_one<118>(blob, gu_row, up_off, n, y, ff, r0, r1);
-            else vnni::gu_ggml_one<18>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        } else if (type == 21) {
-            if (iq256_variant() & kIq256Gather) vnni::gu_ggml_one<121>(blob, gu_row, up_off, n, y, ff, r0, r1);
-            else vnni::gu_ggml_one<21>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        } else if (type == 22) {
-            if (iq256_variant() & kIq256Gather) vnni::gu_ggml_one<122>(blob, gu_row, up_off, n, y, ff, r0, r1);
-            else vnni::gu_ggml_one<22>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        }
-        return;
-    }
-#endif
-    if (type == 16) plain::gu_ggml_one<16>(blob, gu_row, up_off, n, y, ff, r0, r1);
-    else if (type == 17) plain::gu_ggml_one<17>(blob, gu_row, up_off, n, y, ff, r0, r1);
-    else if (type == 18) {
-        if (iq256_variant() & kIq256Gather) plain::gu_ggml_one<118>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        else plain::gu_ggml_one<18>(blob, gu_row, up_off, n, y, ff, r0, r1);
-    } else if (type == 21) {
-        if (iq256_variant() & kIq256Gather) plain::gu_ggml_one<121>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        else plain::gu_ggml_one<21>(blob, gu_row, up_off, n, y, ff, r0, r1);
-    } else if (type == 22) {
-        if (iq256_variant() & kIq256Gather) plain::gu_ggml_one<122>(blob, gu_row, up_off, n, y, ff, r0, r1);
-        else plain::gu_ggml_one<22>(blob, gu_row, up_off, n, y, ff, r0, r1);
-    }
-}
-
 int iq256_variant() noexcept {
     // STRATA_IQ256_GATHER=0/1 for every core; unset, where the calling thread's core gathers faster (per thread: a
     // hybrid CPU's pool runs on P- and E-cores).  AVX-VNNI where cpu_avxvnni_ok().  The same bits either way.
@@ -698,61 +664,6 @@ int iq256_variant() noexcept {
 }
 
 int iq256_variants() noexcept { return kIq256Gather | (vnni_on() ? kIq256Vnni : 0); }
-
-void iq256_gu_rows_v(int variant, int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n,
-                     const void* const* act, int nt, float* const* ff, int r0, int r1) {
-    const bool g = (variant & kIq256Gather) != 0;
-#if STRATA_AVXVNNI
-    if (variant & kIq256Vnni) {
-        if (g) vnni::gu_type<true>(type, nt, blob, gu_row, up_off, n, act, ff, r0, r1);
-        else vnni::gu_type<false>(type, nt, blob, gu_row, up_off, n, act, ff, r0, r1);
-        return;
-    }
-#endif
-    if (g) plain::gu_type<true>(type, nt, blob, gu_row, up_off, n, act, ff, r0, r1);
-    else plain::gu_type<false>(type, nt, blob, gu_row, up_off, n, act, ff, r0, r1);
-}
-
-void iq256_rows_v(int variant, int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
-                  float* const* out, int r0, int r1) {
-    const bool g = (variant & kIq256Gather) != 0;
-#if STRATA_AVXVNNI
-    if (variant & kIq256Vnni) {
-        if (g) vnni::dot_type<true>(type, nt, w, row_bytes, n, act, out, r0, r1);
-        else vnni::dot_type<false>(type, nt, w, row_bytes, n, act, out, r0, r1);
-        return;
-    }
-#endif
-    if (g) plain::dot_type<true>(type, nt, w, row_bytes, n, act, out, r0, r1);
-    else plain::dot_type<false>(type, nt, w, row_bytes, n, act, out, r0, r1);
-}
-
-void iq256_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt,
-                   float* const* ff, int r0, int r1) {
-    iq256_gu_rows_v(iq256_variant(), type, blob, gu_row, up_off, n, act, nt, ff, r0, r1);
-}
-
-void iq256_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out,
-                int r0, int r1) {
-    iq256_rows_v(iq256_variant(), type, w, row_bytes, n, act, nt, out, r0, r1);
-}
-
-bool iq256x_supported(int type) noexcept { return type == 16 || type == 17 || type == 18 || type == 21 || type == 22 || type == 29; }
-
-void iq256x_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out,
-                 int r0, int r1) {
-    const int variant = iq256_variant();
-    const bool g = (variant & kIq256Gather) != 0;
-#if STRATA_AVXVNNI
-    if (variant & kIq256Vnni) {
-        if (g) vnni::dot_type<true, true>(type, nt, w, row_bytes, n, act, out, r0, r1);
-        else vnni::dot_type<false, true>(type, nt, w, row_bytes, n, act, out, r0, r1);
-        return;
-    }
-#endif
-    if (g) plain::dot_type<true, true>(type, nt, w, row_bytes, n, act, out, r0, r1);
-    else plain::dot_type<false, true>(type, nt, w, row_bytes, n, act, out, r0, r1);
-}
 
 void iq256_q8f_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                     float* const* out, int r0, int r1) {

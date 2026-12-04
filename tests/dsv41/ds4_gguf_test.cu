@@ -114,26 +114,6 @@ std::vector<float> q8_round(const float* x, int k) {
     }
     return v;
 }
-// x rounded as the low-bit experts' kernels round it (iq_act_quant): ggml's Q8_K per 256 values (max = the signed
-// value of the largest magnitude, the first one; iscale = -127 / max; q = min(127, round-half-even(iscale x)), the
-// product rounded to F32 first; d = 1 / iscale), or q8_round's per 32 unless STRATA_DS4_IQ_Q8K=1 (Strata: opt-in) or k not a multiple of 256
-std::vector<float> act_round(const float* x, int k) {
-    if (!strata::settings().is_on("ds4-iq-q8k", false) || k % 256 != 0) return q8_round(x, k);
-    std::vector<float> v(k, 0.0f);
-    for (int b = 0; b < k / 256; ++b) {
-        const float* xb = x + (size_t) b * 256;
-        int at = 0;
-        for (int j = 1; j < 256; ++j)
-            if (std::fabs(xb[j]) > std::fabs(xb[at])) at = j;
-        if (xb[at] == 0.0f) continue;
-        const float iscale = -127.0f / xb[at], d = 1.0f / iscale;
-        for (int j = 0; j < 256; ++j) {
-            const float q = std::min(127.0f, std::nearbyint(iscale * xb[j]));
-            v[(size_t) b * 256 + j] = (float) ((double) q * d);
-        }
-    }
-    return v;
-}
 double swiglu(double g, double u, double lim) {
     if (lim > 0) {
         g = std::min(g, lim);
@@ -835,13 +815,13 @@ void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
     int* dflag = dev(cflag);
     std::vector<double> want((size_t) T * D, 0.0);
     for (int t = 0; t < T; ++t) {
-        const std::vector<float> xr = act_round(x.data() + (size_t) t * D, D);
+        const std::vector<float> xr = q8_round(x.data() + (size_t) t * D, D);
         for (int i = 0; i < k; ++i) {
             if (pp[t * 8 + i] == 0ull) continue;
             const int e = pick[t * 8 + i];
             std::vector<float> h(F);
             for (int f = 0; f < F; ++f) h[f] = (float) swiglu(E.dot(e, 0, f, xr.data()), E.dot(e, 1, f, xr.data()), lim);
-            const std::vector<float> hr = act_round(h.data(), F);
+            const std::vector<float> hr = q8_round(h.data(), F);
             for (int d = 0; d < D; ++d) want[(size_t) t * D + d] += pw[t * 8 + i] * E.dot(e, 2, d, hr.data());
         }
         for (int d = 0; d < D; ++d)
@@ -1675,90 +1655,6 @@ void test_kv_pack(cudaStream_t s) {
 
 }  // namespace
 
-// The low-bit experts' activations as ggml's Q8_K rounds them (act_q8k, the GPU's with STRATA_DS4_IQ_Q8K=1):
-// the int8 values and scales byte for byte ggml's (iq_cpu_quant to Q8_K), ties and an all-zero block among
-// them; then each low-bit pair's expert on the GPU (as this process's STRATA_DS4_IQ_Q8K has it) against the CPU lane's
-// (gg::iq_cpu_*), the largest difference of the output relative to its largest value
-void test_q8k(cudaStream_t s) {
-    const int k = 1024, rows = 6;
-    std::vector<float> x((size_t) rows * k);
-    for (auto& v : x) v = frand();
-    for (int j = 0; j < 256; ++j) x[(size_t) 1 * k + j] = 0.0f;                     // (an all-zero block)
-    x[(size_t) 2 * k + 3] = 2.5f, x[(size_t) 2 * k + 9] = -2.5f;                    // (a tie: the first one's sign)
-    for (int j = 0; j < 256; ++j) x[(size_t) 3 * k + 256 + j] = 0.5f * (float) (j % 7) - 1.5f;   // (exact halves)
-    float* dx = dev(x);
-    int8_t* dq = dev(std::vector<int8_t>((size_t) rows * k));
-    float* dd = dev(std::vector<float>((size_t) rows * k / 32));
-    gg::act_q8k(dx, rows, k, dq, dd, s);
-    CU(cudaStreamSynchronize(s));
-    const std::vector<int8_t> q = host(dq, (size_t) rows * k);
-    const std::vector<float> d = host(dd, (size_t) rows * k / 32);
-    size_t bad = 0;
-    std::vector<uint8_t> blk((size_t) (k / 256) * 292);
-    for (int r = 0; r < rows; ++r) {
-        gg::iq_cpu_quant(15 /* GGML_TYPE_Q8_K */, x.data() + (size_t) r * k, k, blk.data());
-        for (int b = 0; b < k / 256; ++b) {
-            float cd;
-            std::memcpy(&cd, blk.data() + (size_t) b * 292, 4);
-            const int8_t* cq = (const int8_t*) (blk.data() + (size_t) b * 292 + 4);
-            for (int j = 0; j < 256; ++j) bad += cq[j] != q[(size_t) r * k + b * 256 + j];
-            for (int c = 0; c < 8; ++c) bad += std::memcmp(&cd, &d[(size_t) r * (k / 32) + b * 8 + c], 4) != 0;
-        }
-    }
-    if (bad) ++g_fail;
-    std::printf("%-44s %s  %zu of %d values / scales differ\n", "q8k: the GPU's Q8_K = ggml's", bad ? "FAIL" : "ok  ",
-                bad, rows * k + rows * k / 32);
-    cudaFree(dx), cudaFree(dq), cudaFree(dd);
-    const char* on = std::getenv("STRATA_DS4_IQ_Q8K");
-    for (const auto& pr : kQPairs) {
-        const int D = 1024, F = 512;
-        const float lim = 10.0f;
-        QExperts Q = make_q(D, F, 1, pr.first, pr.second);
-        gg::IqCpu fm;
-        std::string err;
-        if (!gg::iq_cpu_fmt(pr.first, pr.second, D, F, fm, err)) continue;
-        std::vector<float> xs(D);
-        for (auto& v : xs) v = frand();
-        std::vector<uint8_t> aq((size_t) D * 4), hq((size_t) D * 4);
-        std::vector<float> hc(F), yc(D);
-        gg::iq_cpu_quant(fm.gu_act, xs.data(), D, aq.data());
-        const void* ap[1] = {aq.data()};
-        float* hp[1] = {hc.data()};
-        gg::iq_cpu_gate_up(fm, Q.mat(0, 0), Q.mat(0, 1), ap, 1, hp, 0, F, lim);
-        gg::iq_cpu_quant(fm.d_act, hc.data(), F, hq.data());
-        const void* hqp[1] = {hq.data()};
-        float* yp[1] = {yc.data()};
-        gg::iq_cpu_down(fm, Q.mat(0, 2), hqp, 1, yp, 0, D);
-        std::vector<unsigned long long> pp(8, 0ull);
-        pp[0] = (unsigned long long) Q.dev;
-        std::vector<float> w(8, 0.0f);
-        w[0] = 1.0f;
-        unsigned long long* dpp = dev(pp);
-        float *dw = dev(w), *dxs = dev(xs), *dh = dev(std::vector<float>((size_t) 8 * F));
-        float *dsh = dev(std::vector<float>(D, 0.0f)), *dout = dev(std::vector<float>(D));
-        x3::MoeArgs a;
-        a.plan_ptr = dpp;
-        a.plan_w = dw;
-        a.lay = Q.lay;
-        a.k = 1;
-        a.n_embd = D;
-        a.n_ff = F;
-        a.limit = lim;
-        gg::moe_gate_up(a, dxs, dh, s);
-        gg::moe_down(a, dh, dsh, dout, s);
-        CU(cudaStreamSynchronize(s));
-        const std::vector<float> yg = host(dout, D);
-        double mx = 0, worst = 0;
-        for (int i = 0; i < D; ++i) mx = std::max(mx, (double) std::fabs(yc[i]));
-        for (int i = 0; i < D; ++i) worst = std::max(worst, std::fabs((double) yc[i] - (double) yg[i]) / mx);
-        char what[96];
-        std::snprintf(what, sizeof what, "q8k: %s/%s expert, CPU lane vs GPU (%s)", tn(pr.first), tn(pr.second),
-                      on != nullptr && std::atoi(on) != 0 ? "Q8_K" : "per 32");
-        std::printf("%-56s max diff %.3g of the largest output\n", what, worst);
-        cudaFree(dpp), cudaFree(dw), cudaFree(dxs), cudaFree(dh), cudaFree(dsh), cudaFree(dout), cudaFree(Q.dev);
-    }
-}
-
 // ---------------------------------------------------------------- Engram rows in Q6_K
 __global__ void q6k_rows_kernel(const uint8_t* rows, int hd, float* out) {   // (engram_dequant's Q6_K branch)
     const int r = blockIdx.x;
@@ -1804,11 +1700,6 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--bench-cpu") == 0) {   // [threads]
         bench_cpu(argc >= 3 ? std::atoi(argv[2]) : 1);
         return 0;
-    }
-    if (argc >= 2 && std::strcmp(argv[1], "--q8k") == 0) {   // the low-bit activations' Q8_K rounding (STRATA_DS4_IQ_Q8K)
-        test_q8k(s);
-        std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "ALL OK", g_fail);
-        return g_fail ? 1 : 0;
     }
     if (argc >= 2 && std::strcmp(argv[1], "--rows") == 0) {   // each row's mv alone
         test_mv_rows(s);

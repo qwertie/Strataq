@@ -57,8 +57,9 @@ constexpr SettingInfo kSettings[] = {
      "Unset: 4 for a GGUF read in place on Linux, otherwise 0."},
     {"commit-growth", Switch, Shared, Experimental,
      "Windows: counts the page file's growth room as available memory. On by default; 0 ignores it."},
-    {"cpu-iq-all-exact1", Switch, Shared, Default,
-     "Uses exact single-token CPU dot rows for all i-quant types. The per-card defaults turn it on for sm_86."},
+    {"cpu-iq-all-exact1", Switch, Shared, Retired,
+     "Was: one-token i-quant gate/up rows in an AVX2 decode with ggml's float order on AVX2 CPUs without AVX-512 "
+     "(on by default for sm_86); not reachable on the Ryzen AI Max+ 395. The Q8F rows beat ggml's one-token dot."},
     {"cpu-ymm", Switch, Shared, Rollback,
      "Uses the 256-bit CPU expert kernel instead of the AVX-512 one. Off by default; 1 turns it on."},
     {"dbg-nan", Switch, Shared, Debug,
@@ -225,8 +226,8 @@ constexpr SettingInfo kSettings[] = {
     {"iq-gather", Switch, Shared, Experimental,
      "Turns the AVX-512 gather for IQ grid lookups on or off; on by default only where gathers are fast."},
     {"iq-mt-min", Int, Shared, Rollback,
-     "Sets the fewest tokens for the multi-token IQ kernels; 1 uses them always, so output ignores drafting. "
-     "Default 2, the older rounding; 1 costs 1-3% decode on IQ3_S."},
+     "Sets the fewest tokens for the multi-token CPU expert rows that take ggml's activations (IQ4_NL down rows "
+     "on AVX2, the AVX1 i-quant rows); 1 uses them always, so output ignores drafting. Default 2."},
     {"iq-prefetch", Int, Shared, Default,
      "Sets the CPU prefetch distance in bytes for IQ expert rows; 0 turns it off. Default 2048."},
     {"iq-stage-grid", Switch, Shared, Default,
@@ -237,16 +238,20 @@ constexpr SettingInfo kSettings[] = {
      "Stages the IQ3_XXS and IQ3_S sign and grid tables in shared memory; off by default (no gain measured)."},
     {"iq256-gather", Switch, Shared, Experimental,
      "Forces the AVX2 IQ3_S grid gather on (1) or off (0); unset lets the CPU check decide."},
-    {"iq3s-mt1", Switch, Shared, OptIn,
-     "Sends a single IQ3_S token to the multi-token AVX2 kernel on gather-fast AVX2 CPUs; off by default."},
+    {"iq3s-mt1", Switch, Shared, Retired,
+     "Was: sent one IQ3_S token to the multi-token AVX2 rows on gather-fast AVX2 CPUs; off by default and not "
+     "reachable on the Ryzen AI Max+ 395. The Q8F rows run every token count and gather per core (iq256-gather)."},
     {"iq4-w4a8", Int, Shared, OptIn,
      "Turns on the int8 W4A8 kernel for IQ4 prompt experts (1 or 2 picks the config); off by default."},
-    {"iq4xs512-min", Int, Shared, Default,
-     "Sets the fewest tokens for the 512-bit IQ4_XS rows on AVX-512 CPUs. Default 1."},
-    {"iq512-fused-max", Int, Shared, OptIn,
-     "Sets the largest token count (from 2) for the fused AVX-512 IQ gate/up rows; default 0 is off."},
-    {"iq512-fused-types", Text, Shared, Experimental,
-     "Lists the GGML type numbers the fused AVX-512 IQ rows cover. Default 18,21,22."},
+    {"iq4xs512-min", Int, Shared, Retired,
+     "Was: the fewest tokens (default 1) for the 512-bit IQ4_XS rows in ggml's order; on for every group on "
+     "the Ryzen AI Max+ 395 where they matched ggml's dot. The Q8F rows have their own 512-bit IQ4_XS form."},
+    {"iq512-fused-max", Int, Shared, Retired,
+     "Was: one pass over the activations for both gate and up rows of IQ3_XXS/IQ3_S/IQ2_S, 2 to N tokens; off "
+     "by default, also on the Ryzen AI Max+ 395. 1.27-1.34x at 2-3 tokens on Zen 4. Idea for the Q8F rows: fuse "
+     "gate and up."},
+    {"iq512-fused-types", Text, Shared, Retired,
+     "Was: the ggml types iq512-fused-max covered (default 18,21,22); off with it on the Ryzen AI Max+ 395."},
     {"keep-io-priority", Switch, Shared, Experimental,
      "Keeps the low I/O priority on Windows instead of restoring normal priority at start."},
     {"kq-split", Switch, Shared, Experimental,
@@ -304,16 +309,21 @@ constexpr SettingInfo kSettings[] = {
     {"no-avxvnni", Switch, Shared, OptIn, "Stops the engine using AVX-VNNI instructions on the CPU. Off by default."},
     {"no-iq128", Switch, Shared, Default,
      "Turns off the 128-bit IQ kernels used on CPUs without AVX2. They are on by default."},
-    {"no-iq256", Switch, Shared, Default,
-     "Turns off the AVX2 IQ expert kernels, falling back to ggml-cpu. They are on by default."},
+    {"no-iq256", Switch, Shared, Retired,
+     "Was: turned off the AVX2 multi-token i-quant rows on Q8_K activations (on by default; the Ryzen AI Max+ 395 "
+     "ran the AVX-512 ones). The Q8F rows replaced both."},
     {"no-iq4nl", Switch, Shared, Default,
      "Turns off the AVX2 multi-token IQ4_NL down kernel, falling back to ggml-cpu. It is on by default."},
-    {"no-iq4xs512", Switch, Shared, Default,
-     "Turns off the 512-bit IQ4_XS rows on AVX-512 CPUs, keeping ggml's dot. They are on by default."},
-    {"no-iq512", Switch, Shared, Rollback,
-     "Turns off the AVX-512 IQ multi-token kernels so AVX-512 CPUs use the AVX2 ones."},
-    {"no-iq512x1", Switch, Shared, Default,
-     "Turns off the single-token 512-bit IQ3 rows on gather-fast AVX-512 CPUs. They are on by default."},
+    {"no-iq4xs512", Switch, Shared, Retired,
+     "Was: turned off the 512-bit IQ4_XS rows in ggml's order (on by default, also on the Ryzen AI Max+ 395); went "
+     "with them. The Q8F rows have their own 512-bit IQ4_XS form."},
+    {"no-iq512", Switch, Shared, Retired,
+     "Was: sent AVX-512 CPUs to the AVX2 multi-token i-quant rows; off by default, so the Ryzen AI Max+ 395 ran the "
+     "AVX-512 ones. The Q8F rows replaced both."},
+    {"no-iq512x1", Switch, Shared, Retired,
+     "Was: turned off the one-token 512-bit IQ3_XXS/IQ3_S rows (ggml's order, gathered grid; 1.3x ggml's dot on a "
+     "Xeon 8468). They ran only where gathers are fast (Intel): not on the Ryzen AI Max+ 395. The Q8F rows gather "
+     "via iq-gather."},
     {"no-largepages", Switch, Shared, Experimental,
      "Skips the Windows large-page attempt for the pinned arena, for A/B runs. Off by default."},
     {"no-mmvq-rows2", Switch, Shared, Default,
@@ -1490,8 +1500,9 @@ constexpr SettingInfo kSettings[] = {
      "Caps the IQ kernels' blocks per multiprocessor, for benchmarking a smaller card. Default: no cap."},
     {"ds4-iq-max-sms", Int, DSV41, Experimental,
      "Caps the number of multiprocessors the IQ kernels use, for benchmarking a smaller card. Default: all."},
-    {"ds4-iq-q8k", Switch, DSV41, Experimental,
-     "Uses the Q8_K activation format in the IQ kernels. Off by default, until its quality gate has run."},
+    {"ds4-iq-q8k", Switch, DSV41, Retired,
+     "Was: rounded the GPU's low-bit expert activations as ggml's Q8_K (one scale per 256), to match a CPU lane on "
+     "Q8_K; off by default, also on the Ryzen AI Max+ 395. The CPU lane now rounds per 32 as the GPU does."},
     {"ds4-lane-free", Int, DSV41, Default,
      "Sets how many CPU cores the CPU lane leaves free. Default 2; 0 uses them all."},
     {"ds4-lane-skip", Switch, DSV41, Debug,

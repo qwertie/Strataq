@@ -334,9 +334,29 @@ Found during the work; each needs a decision or a later step.
   activations (an F16 scale) and its `vec_dot` arithmetic. Their arguments also differ: DeepSeek's take an expert's gate, up and down in
   one blob, groups of window entries and its MXFP4, trellis and prompt-set layouts. Using the shared kernels would
   change DeepSeek's numbers, so B2 kept them. The CPU lane already uses the shared CPU kernels (`ds4_gg_cpu.cpp`:
-  `iq256x_rows` / `iq512x_rows`; `ds4_tq_cpu.cpp`: the trellis rows of `tq_cpu.hpp`). Left for the owner: the gfx12
+  the Q8F rows of `q8f.hpp`; `ds4_tq_cpu.cpp`: the trellis rows of `tq_cpu.hpp`). Left for the owner: the gfx12
   WMMA trellis form `ds4_tqw.cuh` (138 lines) is used only by `tests/dsv41/tqw_hip_test.cpp`, which no build
   compiles.
+- **Ideas to port to the per-32 CPU rows.** Every CPU with AVX2 now computes the i-quant and K-quant experts with the
+  Q8F rows (`q8f.hpp`: the activations rounded with one scale per 32 values, as on the GPU). The older rows, which
+  took ggml's Q8_K activations (one scale per 256 values), were deleted with their settings (now `Retired` in
+  `settings_list.cpp`). A micro-benchmark of the old rows against the Q8F rows, reported when the old rows were deleted
+  (the machine and command were not recorded; `iq_avx2_parity --bench` now times the Q8F rows against ggml's dot),
+  found the Q8F rows slower for IQ2_XS (-20 to -25% at 2-4 tokens) and IQ2_XXS (-6 to -13%), and faster for IQ1_M
+  and the K-quants. What the old rows did that the Q8F rows do not:
+  - Gate and up in one pass (`iq512-fused-max`, opt-in, AVX-512): each token's 64 activation bytes were loaded once
+    for both rows; 1.27-1.34x the old 512-bit rows at 2-3 tokens on Zen 4. `q8f_gu_rows` makes two passes.
+  - ggml's vectorized IQ2_XS sign decode (the old AVX2 rows): the 8th sign bit from parity with shifts and a pshufb,
+    and the 16 half-scales of a block unpacked at once. The AVX2 Q8F rows (`Fmt32<17>`) look each sign index up in
+    `ksigns_iq2xs` and build the scales for each half.
+  - One float multiply-add per 256-value block: the old rows summed a block in integers, the Q8F rows convert and
+    scale every 32 values for each token (each 32 has its own activation scale). This costs most where the weight
+    decode is cheap, as for IQ2_XXS and IQ2_XS.
+
+  Nothing to port from the other retired settings: the Q8F rows gather their grid entries where `iq-gather` /
+  `iq256-gather` say so (`no-iq512x1`, `iq3s-mt1`), beat ggml's one-token dot and give the same bits at any token count
+  (`cpu-iq-all-exact1`, `iq3s-mt1`, `iq-mt-min` for these types), and have their own 512-bit IQ4_XS form
+  (`iq4xs512-min`, `no-iq4xs512`).
 - **Qwen3.6 drafts nothing at temperature 0.** The server adds the model card's `presence_penalty: 1.5` for
   `qwen35moe` (`MODEL_CARD_SAMPLING` in `strata_server/server.py`); any penalty sends the Qwen3.6 engine down its
   sampling path, which skips MTP drafting (`src/models/qwen36/q36_engine.cu`). Measured 2026-10-28 on the Strix Halo,

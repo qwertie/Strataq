@@ -110,46 +110,12 @@ void q2_0_gguf_rows_multi_avx2_v(bool, const uint8_t*, size_t, int, const ActQ* 
 }
 void s2_expert_scalar(const uint8_t*, const float*, float*, bool) { unsupported("the Q2_0 scalar oracle"); }
 
-void iq512_gu_rows(int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-512 i-quant kernel");
-}
-void iq512_rows(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-512 i-quant kernel");
-}
-bool iq512_gather_on() noexcept { return false; }
-bool iq512x_supported(int) noexcept { return false; }
-void iq512x_rows(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-512 exact i-quant kernel");
-}
 void q50_512_down_rows(const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
     unsupported("the AVX-512 Q5_0 down kernel");
 }
-bool iq512f_supported(int) noexcept { return false; }
 bool q2_rows_512_ok() { return false; }
-void iq512_reference_gu_rows(int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-512 reference gate/up kernel");
-}
-void iq512_fused_gu_rows(int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-512 fused gate/up kernel");
-}
-bool iq256x_supported(int) noexcept { return false; }   // (the DeepSeek CPU lane's multi-token rows: ggml-cpu's NEON dots instead)
-void iq256x_rows(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX2 multi-token i-quant rows");
-}
 int iq256_variant() noexcept { return 0; }
 int iq256_variants() noexcept { return 0; }
-void iq256_gu_rows_v(int, int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-2 i-quant kernel");
-}
-void iq256_rows_v(int, int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-2 i-quant kernel");
-}
-void iq256_gu_rows(int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-2 i-quant kernel");
-}
-void iq256_rows(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
-    unsupported("the AVX-2 i-quant kernel");
-}
 void iq4nl256_down_rows_v(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
     unsupported("the AVX-2 IQ4_NL kernel");
 }
@@ -204,7 +170,6 @@ void iq128_down_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, c
 bool iq128_down_supported(int ggml_type) noexcept { return false; }
 void iq128_gu_rows(int ggml_type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt, float* const* ff, int r0, int r1) { cpu_kernel_unreachable("iq128_gu_rows"); }
 bool iq128_supported(int ggml_type) noexcept { return false; }
-void iq256_gu_rows_exact_one(int ggml_type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* act, float* ff, int r0, int r1) { cpu_kernel_unreachable("iq256_gu_rows_exact_one"); }
 bool nvfp4_256_fits(int n) { return false; }
 void nvfp4_256_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt, float* const* ff, int r0, int r1, float s_gate, float s_up) { cpu_kernel_unreachable("nvfp4_256_gu_rows"); }
 void nvfp4_256_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out, int r0, int r1, float scale) { cpu_kernel_unreachable("nvfp4_256_rows"); }

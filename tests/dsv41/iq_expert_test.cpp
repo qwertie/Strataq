@@ -344,7 +344,7 @@ static void bench_light(int type, int nexp, int rows, bool tiles = false) {
 // Checks a pack's experts for --real, as native_expert_parity measures Qwen3.8's: (a) a float
 // reference (ggml's decode of the weights, double sums, the activations unrounded), (b) the CPU lane (Q8F where the
 // CPU has AVX2: the device's rounding), (c) the device kernels with the activations rounded as the engine's default
-// does (per 32), (d) the device as STRATA_DS4_IQ_Q8K=1 rounds (ggml's Q8_K: one scale per 256 values) and (e) the CPU
+// does (per 32), (d) the device fed ggml's Q8_K rounding (one scale per 256 values) and (e) the CPU
 // lane's rows on ggml's activations (ggml-cpu's dot over Q8_K, as on a CPU without AVX2).  as_type >= 0 first
 // requantizes the experts to that ggml type with ggml's quantizer (no importance matrix): K-quant experts of real
 // weights where no pack has them.  Prints each expert's relative L1 error of the down output ("-": the device has no

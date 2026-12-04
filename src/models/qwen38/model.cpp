@@ -907,8 +907,7 @@ int Model::load() {
                          ? (strata::kernels::cpu::cpu_avx1_ok() && !strata::settings().is_on("no-iq128", false)
                             ? "AVX1 (older-CPU build)"
                             : "ggml-cpu (older-CPU build)")
-                     : !strata::settings().is_on("no-iq256", false)
-                         ? "AVX-2" : "ggml-cpu (STRATA_NO_IQ256 set)");
+                     : "AVX-2");
     // the compiled shape; a native model's file replaces it below with its own metadata (read_geometry), which a
     // pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from
     g = strata::core::kCompiledGeometry;

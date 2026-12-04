@@ -48,7 +48,7 @@ class Policy(unittest.TestCase):
         self.assertIsNotNone(G.judge("?cpu_features@cpu@kernels@strata@@YA?AUCpuFeatures@123@XZ",
                                      "strata_kernels_cpu:expert.cpp.obj", "", False, False, False))
         self.assertIsNotNone(G.judge("strata::kernels::cpu::cpu_features()", None, "", False, False, True))
-        self.assertIsNotNone(G.judge("strata::kernels::cpu::iq512_supported(int)", None, "", False, False, True))
+        self.assertIsNotNone(G.judge("strata::kernels::cpu::kq256_supported(int)", None, "", False, False, True))
 
     def test_weak_symbol_is_a_violation_even_in_a_wide_file(self):
         why = G.judge("std::vector<float, std::allocator<float> >::_M_realloc_insert(float const&)", None, "", False,
