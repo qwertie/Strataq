@@ -85,11 +85,14 @@ export class OutputParser {
             }
             return true;
         }
-        const marks = this.mode === 'reasoning' ? [THINK_END, this.marks.callStart] : [THINK_START, this.marks.callStart];
+        const marks = this.mode === 'reasoning'
+            ? [THINK_END, this.marks.callStart]
+            : [THINK_START, this.marks.callStart];
         const found = findFirst(this.buffer, marks);
         if (found) {
             this.emitText(events, this.mode, this.buffer.slice(0, found.index));
-            this.buffer = this.buffer.slice(found.index + (found.mark === this.marks.callStart ? 0 : found.mark.length));
+            this.buffer = this.buffer.slice(
+                found.index + (found.mark === this.marks.callStart ? 0 : found.mark.length));
             if (found.mark === this.marks.callStart) {
                 this.mode = 'call';
                 this.spaceBeforeCall = this.pendingSpace;
@@ -200,11 +203,13 @@ function parseJson(block: string): RawCall[] {
 /** Reads DeepSeek's DSML: `<｜DSML｜invoke name="N"><｜DSML｜parameter name="P" string="true|false">V</…>`.
  *  Values marked string="false" are JSON. */
 function parseDsml(block: string): RawCall[] {
-    const invokes = block.matchAll(/<｜DSML｜\s*invoke\s+name\s*=\s*"([^"]*)"\s*>([\s\S]*?)<\/｜DSML｜\s*invoke\s*>/g);
+    const invokes = block.matchAll(
+        /<｜DSML｜\s*invoke\s+name\s*=\s*"([^"]*)"\s*>([\s\S]*?)<\/｜DSML｜\s*invoke\s*>/g);
     return [...invokes].map(([, name, body]) => ({
         name,
-        arguments: Object.fromEntries([...body.matchAll(
-            /<｜DSML｜\s*parameter\s+name\s*=\s*"([^"]*)"(?:\s+string\s*=\s*"(true|false)")?\s*>([\s\S]*?)<\/｜DSML｜\s*parameter\s*>/g)]
+        arguments: Object.fromEntries([...body.matchAll(new RegExp(
+            /<｜DSML｜\s*parameter\s+name\s*=\s*"([^"]*)"(?:\s+string\s*=\s*"(true|false)")?\s*>/.source
+            + /([\s\S]*?)<\/｜DSML｜\s*parameter\s*>/.source, 'g'))]
             .map(([, key, isString, value]) => [key, isString === 'false' ? parseJsonOr(value) : value])),
     }));
 }

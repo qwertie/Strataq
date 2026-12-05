@@ -39,7 +39,8 @@ function Fact(p: { label: string; value: string }) {
         <FlexRow align="center">
             <span className="muted" style={{ width: 160 }}>{p.label}</span>
             <code>{p.value}</code>
-            <Button className="icon-button" title="Copy" onClick={() => navigator.clipboard?.writeText(p.value)}>⧉</Button>
+            <Button className="icon-button" title="Copy"
+                onClick={() => navigator.clipboard?.writeText(p.value)}>⧉</Button>
         </FlexRow>);
 }
 

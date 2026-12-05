@@ -5,7 +5,8 @@ import { parseMemoryReport } from '../src/engine/memory-report.ts';
 describe('parseMemoryReport', () => {
     it('reads memories, blocks, settings, details and conversations', () => {
         const report = parseMemoryReport([
-            'MEMORY gpu0 total=1000 free=200 setting=600 smallest=100 largest=900 setting_weights=50 kept_free=10 name=AMD Radeon 8060S',
+            'MEMORY gpu0 total=1000 free=200 setting=600 smallest=100 largest=900 setting_weights=50 kept_free=10 '
+            + 'name=AMD Radeon 8060S',
             'MEMORY_BLOCK gpu0 300 experts Expert%20pool Layer%201',
             'MEMORY_BLOCK gpu0 100 weights ~ Dense',
             'MEMORY_BLOCK gpu0 50 experts Expert%20pool Layer%202',

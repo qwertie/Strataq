@@ -76,7 +76,8 @@ function parseBlocks(text: string): ReactNode[] {
             continue;
         }
         const para: string[] = [];
-        for (; i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|[-*+]\s|\d+[.)]\s|\|)/.test(lines[i]); i++)
+        for (; i < lines.length && lines[i].trim()
+            && !/^\s*(```|~~~|#{1,6}\s|>|[-*+]\s|\d+[.)]\s|\|)/.test(lines[i]); i++)
             para.push(lines[i]);
         if (!para.length)
             para.push(lines[i++]);
@@ -87,7 +88,8 @@ function parseBlocks(text: string): ReactNode[] {
 
 /** Inline markup, in the order of precedence: code spans, links, bold, italics. `_italics_` is left out, as it
  *  would mangle snake_case names. */
-const INLINE = /(`+)([\s\S]*?)\1|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\n]+)\*/g;
+const INLINE =
+    /(`+)([\s\S]*?)\1|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\n]+)\*/g;
 
 function parseInline(text: string): ReactNode[] {
     const out: ReactNode[] = [];

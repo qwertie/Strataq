@@ -59,7 +59,10 @@ export async function sendMessage(text: string) {
     try {
         const res = await fetch('/v1/chat/completions', {
             method: 'POST', signal: current.signal, body: JSON.stringify(body),
-            headers: { 'Content-Type': 'application/json', ...(getApiKey() ? { Authorization: `Bearer ${getApiKey()}` } : {}) },
+            headers: {
+                'Content-Type': 'application/json',
+                ...(getApiKey() ? { Authorization: `Bearer ${getApiKey()}` } : {}),
+            },
         });
         if (!res.ok)
             throw new Error((await res.json().catch(() => ({})))?.error?.message ?? `${res.status} ${res.statusText}`);

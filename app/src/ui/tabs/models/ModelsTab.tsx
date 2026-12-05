@@ -65,8 +65,8 @@ export const ModelsTab = observer(function ModelsTab() {
                             {isSelectedLoaded ? 'Unload model' : 'Load model'}
                         </Button>
                     </FlexRow>
-                    {(error || status?.loadError) &&
-                        <div className="error-box">{error || `The model could not be loaded: ${status?.loadError}`}</div>}
+                    {(error || status?.modelError) &&
+                        <div className="error-box">{error || status?.modelError}</div>}
                 </FlexColumn>
             </Section>
             <ConnectSection/>
@@ -104,9 +104,14 @@ const COLUMNS: DataTableColumn<PresetEntry>[] = [
     { name: 'name', heading: 'Name', width: 180 },
     {
         name: 'model', heading: 'Model', width: 330,
-        getValue: e => e.error ? `⚠ ${e.error}` : getFileName(getArg(e.preset.args, '--native') ?? getArg(e.preset.args, '--pack')),
+        getValue: e => e.error
+            ? `⚠ ${e.error}`
+            : getFileName(getArg(e.preset.args, '--native') ?? getArg(e.preset.args, '--pack')),
     },
-    { name: 'family', heading: 'Family', width: 110, getValue: e => FAMILY_NAMES[e.preset.arch ?? getFamily(e.preset)] },
+    {
+        name: 'family', heading: 'Family', width: 110,
+        getValue: e => FAMILY_NAMES[e.preset.arch ?? getFamily(e.preset)],
+    },
     {
         name: 'context', heading: 'Max context', width: 110,
         getValue: e => Number(getArg(e.preset.args, '--max-context')) || undefined,

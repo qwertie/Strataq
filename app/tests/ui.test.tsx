@@ -17,7 +17,8 @@ const STATUS: ServerStatus = {
     stats: { seconds: 2, decode: { steps: 10, rows: 20, conversations: 10 } },
 };
 const MEMORY: MemoryReport = {
-    memories: [{ id: 'gpu0', name: 'Radeon', total: 64 * 2 ** 30, free: 8 * 2 ** 30, unified: true, setting: 50 * 2 ** 30,
+    memories: [{
+        id: 'gpu0', name: 'Radeon', total: 64 * 2 ** 30, free: 8 * 2 ** 30, unified: true, setting: 50 * 2 ** 30,
         smallest: 2 ** 30, largest: 60 * 2 ** 30, uses: { weights: 10 * 2 ** 30, experts: 30 * 2 ** 30 }, blocks: [],
         extra: {} }],
     settings: { concurrent: 2, rows: 8, drafter: 1, copy_back: 2, tokens_max: 401000 },

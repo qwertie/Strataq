@@ -88,7 +88,7 @@ deleted later. Rows are grouped by step; `{a,b}` lists several files of one fold
 | `_gpu_numbers` in `serve/server.py`, `_int_list` in `strata_control/gpu_roles.py` | `terminal/strata_common/gpu_roles.py`: `card_numbers` | A2 | done |
 | the CUDA driver probe in `gpu_speed_scores` (`serve/server.py`) | `terminal/strata_common/gpu_roles.py`: `nvidia_speeds`, which `gpu_speed_scores` (`terminal/strata_common/engine_client.py`) calls | A2 | done |
 | `rope` in `terminal/tools/dsv41/ref.py` | `terminal/tools/dsv41/dspark_ref.py`: `rope` | A2 | done |
-| the arm parsing and per-arm server start in `terminal/tools/agent_turns_bench.py` | `app/scripts/ab-engine.ts`: `parse_arms`, `arm_server` | A2 | done |
+| the arm parsing and per-arm server start in `terminal/tools/agent_turns_bench.py` | `app/scripts/ab-engine.ts`: `parseArm`, `applyArm`, `main` | A2 | done |
 | the GGUF opening and sign vectors in `engine/tools/trellis/{gyro_column_profile,gyro_error_profile,gyro_vs_original,proxy_diag_error,proxy_ldl}.py` | `tools/trellis/build_swap.py`: `open_rotated`, `hadamard_signs` | A2 | done |
 | `src/platform/`, `include/strata/platform/` (except `hip_compat/`) | `engine/src/base/platform/`, `engine/include/strata/base/platform/` | A3 | done |
 | `include/strata/hip_compat/`, `include/strata/platform/hip_compat/` | `engine/include/strata/base/gpu/hip_compat/` (the wave32 HIP backend's) and `engine/include/strata/base/gpu/hip_compat_gfx906/` (gfx906's): two different sets | A3 | done |

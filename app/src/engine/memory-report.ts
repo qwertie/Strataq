@@ -68,7 +68,8 @@ function parseMemoryLine(f: string[]): MemoryInfo {
     return {
         id: f[1], name: nameAt < 0 ? undefined : f.slice(nameAt).join(' ').slice('name='.length),
         total: take('total'), free: take('free'), unified: !!take('unified'),
-        setting: take('setting'), smallest: take('smallest'), largest: take('largest'), poolOffset: take('pool_offset'),
+        setting: take('setting'), smallest: take('smallest'), largest: take('largest'),
+        poolOffset: take('pool_offset'),
         pausedCount: take('paused_count'), pausedBudget: take('paused_budget'),
         extra: Object.fromEntries(EXTRA_KEYS.filter(k => k in values).map(k => [k, take(k)!])),
         // Older engines send category totals as numeric fields instead of MEMORY_BLOCK lines

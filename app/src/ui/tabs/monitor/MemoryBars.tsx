@@ -62,10 +62,12 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>
             </FlexRow>
             <div className="memory-bar" ref={bar}>
                 {segments.map(([cat, bytes, color]) =>
-                    <div key={cat} className="memory-segment" style={{ width: `${100 * bytes / total}%`, background: color }}
+                    <div key={cat} className="memory-segment"
+                        style={{ width: `${100 * bytes / total}%`, background: color }}
                         title={`${cat}: ${formatBytes(bytes)}${CATEGORIES[cat] ? ` (${CATEGORIES[cat][1]})` : ''}`}/>)}
                 {dividerAt != null &&
-                    <Draggable className="memory-divider" tabIndex={0} style={{ left: `${100 * Math.min(1, dividerAt)}%` }}
+                    <Draggable className="memory-divider" tabIndex={0}
+                        style={{ left: `${100 * Math.min(1, dividerAt)}%` }}
                         title={`Drag to resize the engine's pool (${key})`}
                         xValue={{ get: () => dividerMiB!, set: v => dragging.current && setDragMiB(clamp(v)) }}
                         onStartDrag={() => (dragging.current = true)}
@@ -78,7 +80,8 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>
                                 void apply();
                         }}
                         onKeyDown={e => {
-                            const step = (e.shiftKey ? 1024 : 256) * (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0);
+                            const step = (e.shiftKey ? 1024 : 256)
+                                * (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0);
                             if (step)
                                 setDragMiB(clamp((dragMiB ?? dividerMiB!) + step));
                             else if (e.key === 'Enter')
@@ -89,7 +92,9 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>
             </div>
             <FlexRow wrap gap={12} className="small muted">
                 {segments.map(([cat, bytes, color]) =>
-                    <span key={cat}><span className="legend-swatch" style={{ background: color }}/>{cat} {formatBytes(bytes)}</span>)}
+                    <span key={cat}>
+                        <span className="legend-swatch" style={{ background: color }}/>{cat} {formatBytes(bytes)}
+                    </span>)}
             </FlexRow>
             {error && <div className="error-box">{error}</div>}
         </FlexColumn>);

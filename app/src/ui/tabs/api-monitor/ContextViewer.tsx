@@ -17,7 +17,7 @@ const TOKENS_PER_PAGE = 8000;
  *  briefly. */
 export const ContextViewer = observer(function ContextViewer() {
     const [conversations, setConversations] = useState<HeldConversation[]>();
-    const [context, setContext] = useState<{ id: string; tokens: number[]; pieces: string[] }>();
+    const [context, setContext] = useState<{ id: string; tokens: number[]; text: string; pieces: string[] }>();
     const [asTokens, setAsTokens] = useState(false);
     const [page, setPage] = useState(0);
     const [error, setError] = useState('');
@@ -32,7 +32,8 @@ export const ContextViewer = observer(function ContextViewer() {
                 setConversations(await callApi<HeldConversation[]>('GET', '/api/context')))}>Refresh</Button>}>
             <FlexColumn gap={10}>
                 {error && <div className="error-box">{error}</div>}
-                {conversations && <Table<HeldConversation, string> list={conversations} columns={COLUMNS} selection={selection}
+                {conversations && <Table<HeldConversation, string> list={conversations} columns={COLUMNS}
+                    selection={selection}
                     selMode="single" getSelKey={c => c.id} getKey={c => c.id} maxHeight="25vh"
                     onClickItem={node => void run(async () => {
                         setContext(await callApi('GET', `/api/context/${encodeURIComponent(node.item.id)}`));
@@ -47,20 +48,23 @@ export const ContextViewer = observer(function ContextViewer() {
                         <div style={{ flex: 1 }}/>
                         {asTokens && context.tokens.length > TOKENS_PER_PAGE && <>
                             <Button disabled={page === 0} onClick={() => setPage(page - 1)}>◀</Button>
-                            <span className="small">page {page + 1} of {Math.ceil(context.tokens.length / TOKENS_PER_PAGE)}</span>
+                            <span className="small">
+                                page {page + 1} of {Math.ceil(context.tokens.length / TOKENS_PER_PAGE)}
+                            </span>
                             <Button disabled={(page + 1) * TOKENS_PER_PAGE >= context.tokens.length}
                                 onClick={() => setPage(page + 1)}>▶</Button>
                         </>}
-                        <Button onClick={() => download(context.id, context.pieces.join(''))}>Save .txt</Button>
+                        <Button onClick={() => download(context.id, context.text)}>Save .txt</Button>
                     </FlexRow>
                     <div className="token-view">
                         {asTokens
-                            ? context.pieces.slice(page * TOKENS_PER_PAGE, (page + 1) * TOKENS_PER_PAGE).map((piece, i) => {
+                            ? context.pieces.slice(page * TOKENS_PER_PAGE, (page + 1) * TOKENS_PER_PAGE)
+                                .map((piece, i) => {
                                 const id = context.tokens[page * TOKENS_PER_PAGE + i];
                                 return <span key={i} className="token" title={`token ${id}`}
                                     style={{ background: `hsl(${(id * 47) % 360} 70% 55% / 0.28)` }}>{piece}</span>;
                             })
-                            : context.pieces.join('')}
+                            : context.text}
                     </div>
                 </>}
             </FlexColumn>
@@ -81,7 +85,10 @@ const COLUMNS: DataTableColumn<HeldConversation>[] = [
     { name: 'id', heading: 'Conversation', width: 140 },
     { name: 'place', heading: 'Where', width: 70 },
     { name: 'state', heading: 'State', width: 90 },
-    { name: 'count', heading: 'Tokens', width: 140, getValue: c => `${formatInt(c.count)} / ${formatInt(c.capacity)}` },
+    {
+        name: 'count', heading: 'Tokens', width: 140,
+        getValue: c => `${formatInt(c.count)} / ${formatInt(c.capacity)}`,
+    },
     { name: 'bytes', heading: 'Size', width: 90, renderCell: (_, p) => formatBytes(p.value as number) },
     {
         name: 'lastTokensAt', heading: 'Last used', width: 100,

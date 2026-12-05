@@ -84,7 +84,9 @@ export function fromAnthropic(req: AnthropicRequest, family: ModelFamily): Conve
         }
         if (parts.length || calls.length || reasoning.length) {
             const hasImage = parts.some(p => p.type === 'image');
-            const out: ChatMessage = { role: m.role as ChatMessage['role'], content: hasImage ? parts : getText(parts) };
+            const out: ChatMessage = {
+                role: m.role as ChatMessage['role'], content: hasImage ? parts : getText(parts),
+            };
             if (reasoning.length)
                 out.reasoning_content = reasoning.join('');
             if (calls.length)
@@ -181,7 +183,9 @@ function isImagePart(p: RawPart) {
 function getImageSource(p: RawPart): string {
     if (p.type === 'image') {
         const src = p.source ?? {};
-        return src.type === 'base64' ? `data:${src.media_type ?? 'image/png'};base64,${src.data ?? ''}` : src.url ?? '';
+        return src.type === 'base64'
+            ? `data:${src.media_type ?? 'image/png'};base64,${src.data ?? ''}`
+            : src.url ?? '';
     }
     return typeof p.image_url === 'string' ? p.image_url : p.image_url?.url ?? '';
 }

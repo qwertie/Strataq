@@ -66,7 +66,8 @@ pre { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; overflo
 .section { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
 .section-title { margin-bottom: 10px; }
 .expander-head {
-    background: none; border: none; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; padding: 4px 0;
+    background: none; border: none; color: var(--text); font: inherit; font-weight: 600; cursor: pointer;
+    padding: 4px 0;
 }
 .expander-body { padding: 6px 0 0 16px; }
 

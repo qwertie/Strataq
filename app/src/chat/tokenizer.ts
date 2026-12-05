@@ -60,7 +60,8 @@ export class Tokenizer {
             if (type === 3 || type === 4)
                 this.specialIds.set(tokens[i], i);
         });
-        this.alwaysRe = makeAlternation([...this.specialIds.keys()].filter(t => tokenTypes[this.specialIds.get(t)!] === 4));
+        this.alwaysRe = makeAlternation(
+            [...this.specialIds.keys()].filter(t => tokenTypes[this.specialIds.get(t)!] === 4));
         this.specialRe = makeAlternation([...this.specialIds.keys()]);
     }
 
@@ -68,7 +69,8 @@ export class Tokenizer {
     static async load(folder: string): Promise<Tokenizer> {
         const read = (name: string) => readFile(path.join(folder, name), 'utf8');
         const [vocabJson, merges, typesJson, settingsJson] = await Promise.all([
-            read('vocab.json'), read('merges.txt'), read('token_type.json'), read('tokenizer.json').catch(() => '{}')]);
+            read('vocab.json'), read('merges.txt'), read('token_type.json'),
+            read('tokenizer.json').catch(() => '{}')]);
         const vocab = JSON.parse(vocabJson) as Record<string, number>;
         const tokens: string[] = [];
         for (const [token, id] of Object.entries(vocab))
@@ -223,7 +225,8 @@ const DEEPSEEK3_PATTERNS = [
     '[一-龥぀-ゟ゠-ヿ]+',
     // (a backtick cannot appear in String.raw, hence the '`')
     String.raw`[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_` + '`' + String.raw`{|}~][A-Za-z]+`
-        + String.raw`|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\p{White_Space}*[\r\n]+|\p{White_Space}+(?!\P{White_Space})`
+        + String.raw`|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\p{White_Space}*[\r\n]+`
+        + String.raw`|\p{White_Space}+(?!\P{White_Space})`
         + String.raw`|\p{White_Space}+`,
 ];
 

@@ -87,6 +87,10 @@ export class Engine extends EventEmitter {
                 this.logTail.shift();
         });
         this.child.on('exit', code => this.onExit(code));
+        this.child.on('error', error => {
+            this.logTail.push(error.message);
+            this.onExit(null);
+        });
     }
 
     /** Starts an engine and waits until it is ready. Throws with the end of its log if it exits first or does
@@ -126,8 +130,10 @@ export class Engine extends EventEmitter {
             };
             lines.on('line', onLine);
         });
-        if (!engine.caps.has('requests'))
+        if (!engine.caps.has('requests')) {
+            await engine.stop();
             throw new Error('This engine is too old: it does not speak the request-ID protocol.');
+        }
         if (!engine.info.request_queue)
             engine.slots.limit = Number(engine.info.request_capacity) || 1;
         return engine;
@@ -144,15 +150,21 @@ export class Engine extends EventEmitter {
         const id = `r${this.nextId++}`;
         const queue = new AsyncQueue<string>();
         const onAbort = () => this.write(`CANCEL ${id}`);
+        options.signal?.throwIfAborted();
         await this.slots.acquire();
-        this.requests.set(id, queue);
-        options.signal?.addEventListener('abort', onAbort);
         let finished = false;
         try {
+            options.signal?.throwIfAborted();
+            if (!this.isRunning)
+                throw new Error('The engine stopped.');
+            this.requests.set(id, queue);
+            options.signal?.addEventListener('abort', onAbort);
             const output: number[] = [];
             let total: LegStats | undefined;
             for (let prompt = tokens; ;) {
                 this.write(this.formatRun(id, prompt, options.maxNew - output.length, options));
+                if (options.signal?.aborted)
+                    onAbort();
                 const stats = yield* this.readEvents(queue, output);
                 total = total ? addStats(total, stats) : stats;
                 if (stats.finish !== 'preempted')
@@ -298,6 +310,8 @@ export class Engine extends EventEmitter {
     }
 
     private onExit(code: number | null) {
+        if (!this.isRunning)
+            return;
         this.exitCode = code;
         this.log?.end(`[strataq] ${new Date().toISOString()} engine exited with code ${code}\n`);
         const error = new Error(`The engine stopped (exit code ${code}).`);

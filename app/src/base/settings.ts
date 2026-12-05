@@ -53,8 +53,10 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'The model\'s first GGUF file (the one named …-00001-of-0000N.gguf).',
     },
     {
-        flag: '--max-context', label: 'Max context per conversation', kind: 'int', unit: 'tokens', basic: true, min: 256,
-        help: 'The longest conversation (prompt and answer together, in tokens) the model is loaded for. Memory for it '
+        flag: '--max-context', label: 'Max context per conversation', kind: 'int', unit: 'tokens', basic: true,
+        min: 256,
+        help: 'The longest conversation (prompt and answer together, in tokens) the model is loaded for. Memory for '
+            + 'it '
             + 'is set aside as conversations grow. To use a smaller limit for now and raise it later without '
             + 'reloading, set "Per-conversation token limit" below.',
     },
@@ -75,7 +77,9 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--kv', label: 'Context storage', kind: 'words', families: ['qwen'],
-        words: [['fp16', 'fp16 (exact)'], ['int8', 'int8 (half the memory)'], ['k8v4', 'k8v4'], ['q4_0', 'q4_0 (quarter)']],
+        words: [
+            ['fp16', 'fp16 (exact)'], ['int8', 'int8 (half the memory)'], ['k8v4', 'k8v4'], ['q4_0', 'q4_0 (quarter)'],
+        ],
         help: 'How the attention keys and values of each conversation are stored. int8 takes half the memory of '
             + 'fp16; q4_0 half of int8, slightly less precise; k8v4 keeps keys at int8 and values at 4 bits.',
     },
@@ -90,7 +94,8 @@ export const SETTINGS: readonly SettingInfo[] = [
             + 'conversations.',
     },
     {
-        flag: '--vram-reserve-mib', live: 'vram_reserve_mib', label: 'Reserve free VRAM', kind: 'int', unit: 'MiB', min: 0,
+        flag: '--vram-reserve-mib', live: 'vram_reserve_mib', label: 'Reserve free VRAM', kind: 'int', unit: 'MiB',
+        min: 0,
         help: 'Graphics memory left free on each GPU for other programs and for the engine\'s buffers outside the '
             + 'pools. Qwen3.8-Flash-Next\'s GPU picture reader needs about 1,536 MiB of it, so keep 2,048 MiB or more '
             + 'for pictures. A change applies when a pool next grows.',
@@ -108,7 +113,8 @@ export const SETTINGS: readonly SettingInfo[] = [
             + 'experts at once, so the more VRAM and RAM you have, the more rows you can afford.',
     },
     {
-        flag: '--vram-conversations', live: 'vram_conversations', label: 'Max conversations in VRAM', kind: 'int', min: 1,
+        flag: '--vram-conversations', live: 'vram_conversations', label: 'Max conversations in VRAM', kind: 'int',
+        min: 1,
         max: s => num(s.slots),
         help: 'Limits active conversations and idle GPU caches together. Extra conversations wait, or are paused to '
             + 'RAM or SSD; higher-priority requests run first.',
@@ -121,12 +127,14 @@ export const SETTINGS: readonly SettingInfo[] = [
             + 'If the largest two conversations do not fit, only one can run at a time.',
     },
     {
-        flag: '--tokens-min', live: 'tokens_min', label: 'Min conversation tokens', kind: 'int', unit: 'tokens', min: 0,
+        flag: '--tokens-min', live: 'tokens_min', label: 'Min conversation tokens', kind: 'int', unit: 'tokens',
+        min: 0,
         max: s => num(s.tokens_max),
         help: 'GPU memory always kept for conversations (shared by all), in tokens.',
     },
     {
-        flag: '--conversation-idle-seconds', live: 'conversation_idle_seconds', label: 'Idle conversation eviction age',
+        flag: '--conversation-idle-seconds', live: 'conversation_idle_seconds',
+        label: 'Idle conversation eviction age',
         kind: 'int', unit: 's', min: 0,
         help: 'Idle GPU conversations at least this old may move to RAM or SSD when experts or another conversation '
             + 'need the space. Age alone evicts nothing.',
@@ -138,7 +146,8 @@ export const SETTINGS: readonly SettingInfo[] = [
             + 'makes them wait for the whole prompt. On a GPU of 12 GB or less, try 0.',
     },
     {
-        flag: '--prompt-turn-ms', live: 'prompt_turn_ms', label: 'Prompt reading turn', kind: 'int', unit: 'ms', min: 0,
+        flag: '--prompt-turn-ms', live: 'prompt_turn_ms', label: 'Prompt reading turn', kind: 'int', unit: 'ms',
+        min: 0,
         help: 'The least time a prompt is read before answering conversations get their turn. 0 means one chunk.',
     },
     {
@@ -172,15 +181,18 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'The drafter stops before the guess that brings its confidence in all guesses together below this.',
     },
     {
-        flag: '--suffix-draft', live: 'suffix_draft', label: 'Suffix drafting', kind: 'int', min: 0, families: ['qwen'],
+        flag: '--suffix-draft', live: 'suffix_draft', label: 'Suffix drafting', kind: 'int', min: 0,
+        families: ['qwen'],
         help: 'Guess from an earlier repeat of the last N or more tokens of the conversation (0: off).',
     },
     {
         flag: '--lookup-chain', live: 'lookup_chain', label: 'Lookup chain', kind: 'int', min: 0, families: ['qwen'],
-        help: 'After the drafter\'s guesses, add up to this many guesses from earlier text that continue them (0: off).',
+        help: 'After the drafter\'s guesses, add up to this many guesses from earlier text that continue them '
+            + '(0: off).',
     },
     {
-        flag: '--ssd-pause-mib', live: 'ssd_pause_mib', label: 'SSD for paused conversations', kind: 'int', unit: 'MiB',
+        flag: '--ssd-pause-mib', live: 'ssd_pause_mib', label: 'SSD for paused conversations', kind: 'int',
+        unit: 'MiB',
         min: 0, help: 'Disk space conversations may be paused to when VRAM and RAM are full.',
     },
     {
@@ -213,7 +225,8 @@ export const SETTINGS: readonly SettingInfo[] = [
             + 'For Qwen3.8-Flash-Next we recommend at least 7. 0 uses all experts.',
     },
     {
-        flag: '--route-prior-pct', live: 'route_prior_pct', label: 'Bias toward loaded experts', kind: 'int', unit: '%',
+        flag: '--route-prior-pct', live: 'route_prior_pct', label: 'Bias toward loaded experts', kind: 'int',
+        unit: '%',
         min: 0, max: 10000, risky: true,
         help: 'Experts already in the GPU count as this many percent more likely when experts are chosen. It can '
             + 'speed up a GPU that holds few experts, but long agent sessions repeated themselves and solved fewer '

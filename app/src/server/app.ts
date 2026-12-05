@@ -13,7 +13,7 @@ import { getEngineCommand } from '../engine/launch.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { type ChatHost } from './chat-api.ts';
-import { HttpError, readJson, Router, sendJson, serveStatic } from './http.ts';
+import { HttpError, readJson, Router, sendHttpError, sendJson, serveStatic } from './http.ts';
 import { LoadedModel } from './model.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { PresetStore } from './presets-store.ts';
@@ -43,7 +43,7 @@ export class AppServer implements ChatHost {
     readonly options: AppOptions;
     model?: LoadedModel;
     private loading?: string;
-    private loadError?: string;
+    private modelError?: string;
     private readonly statsHistory: EngineStats[] = [];
     private readonly router = new Router();
     private url = '';
@@ -56,7 +56,8 @@ export class AppServer implements ChatHost {
 
     /** Starts listening; returns the address of the web UI. */
     async listen(): Promise<string> {
-        const server = createServer((req, res) => void this.handle(req, res));
+        const server = createServer(
+            (req, res) => void this.handle(req, res).catch(error => sendHttpError(res, error)));
         await new Promise<void>((resolve, reject) => {
             server.once('error', reject);
             server.listen(this.options.port, this.options.host, resolve);
@@ -81,20 +82,27 @@ export class AppServer implements ChatHost {
     async load(name: string) {
         if (this.loading)
             throw new HttpError(409, `"${this.loading}" is loading; wait for it to finish.`);
-        const entry = await this.presets.get(name);
         this.loading = name;
-        this.loadError = undefined;
+        this.modelError = undefined;
         try {
+            const entry = await this.presets.get(name);
             await this.unload();
-            this.model = await LoadedModel.load(entry, this.options.logsFolder);
+            const model = this.model = await LoadedModel.load(entry, this.options.logsFolder);
             this.statsHistory.length = 0;
-            this.model.engine.on('stats', (s: EngineStats) => {
+            model.engine.once('exit', code => {
+                if (this.model !== model)
+                    return;
+                this.model = undefined;
+                this.modelError = `The engine stopped by itself (exit code ${code}). Its log is in `
+                    + `${this.options.logsFolder}.`;
+            });
+            model.engine.on('stats', (s: EngineStats) => {
                 this.statsHistory.push(s);
                 if (this.statsHistory.length > STATS_HISTORY)
                     this.statsHistory.shift();
             });
         } catch (e) {
-            this.loadError = (e as Error).message;
+            this.modelError = `The model could not be loaded: ${(e as Error).message}`;
             throw e;
         } finally {
             this.loading = undefined;
@@ -114,7 +122,7 @@ export class AppServer implements ChatHost {
                 preset: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
                 info: m.engine.info, caps: [...m.engine.caps],
             },
-            loading: this.loading, loadError: this.loadError, active: this.monitor.getActive(),
+            loading: this.loading, modelError: this.modelError, active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
         };
     }
@@ -147,7 +155,8 @@ export class AppServer implements ChatHost {
             sendJson(res, 401, { error: { message: 'An API key is required.', type: 'authentication_error' } });
             return;
         }
-        if (!await this.router.handle(req, res) && !(req.method === 'GET' && serveStatic(this.options.webRoot, req, res)))
+        if (!await this.router.handle(req, res)
+            && !(req.method === 'GET' && serveStatic(this.options.webRoot, req, res)))
             sendJson(res, 404, { error: { message: `Nothing at ${req.method} ${url.pathname}.` } });
     }
 
@@ -179,6 +188,8 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, this.getStatus());
         });
         r.add('POST', '/api/unload', async (_, res) => {
+            if (this.loading)
+                throw new HttpError(409, 'Wait for the model to finish loading before unloading it.');
             await this.unload();
             sendJson(res, 200, this.getStatus());
         });
@@ -218,13 +229,14 @@ export class AppServer implements ChatHost {
             const tokens = (await model.engine.getContextWindows([p.id])).get(p.id);
             if (!tokens)
                 throw new HttpError(404, 'The engine no longer holds that conversation.');
-            sendJson(res, 200, { id: p.id, tokens, pieces: tokens.map(t => model.tokenizer.decode([t])) });
+            sendJson(res, 200, { id: p.id, tokens, text: model.tokenizer.decode(tokens),
+                pieces: tokens.map(t => model.tokenizer.decode([t])) });
         });
         r.add('GET', '/api/files', async (req, res) => {
             if (!isLoopback(req.socket.remoteAddress))
                 throw new HttpError(403, 'Files can be browsed only on this computer.');
-            sendJson(res, 200, await listFolder(new URL(req.url!, 'http://x').searchParams.get('path')
-                || this.options.presetsFolder));
+            const folder = new URL(req.url!, 'http://x').searchParams.get('path') || '.';
+            sendJson(res, 200, await listFolder(path.resolve(this.options.presetsFolder, folder)));
         });
     }
 
@@ -240,7 +252,7 @@ export class AppServer implements ChatHost {
                     : value === 'on' || Number(value) === 1 ? 'on' : 'off');
         }
         entry.preset.args = args;
-        await this.presets.save(entry.name, entry.preset);
+        await this.presets.save(entry.name, entry.preset, entry.name);
     }
 }
 
@@ -269,7 +281,8 @@ async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
 
 /** Lists a folder for the UI's file picker: its parent and its entries, folders first. */
 async function listFolder(folder: string) {
-    const full = path.resolve(folder);
+    const info = await stat(folder).catch(() => undefined);
+    const full = info?.isFile() ? path.dirname(folder) : folder;
     const names = await readdir(full).catch(() => [] as string[]);
     const entries = await Promise.all(names.map(async name => {
         const info = await stat(path.join(full, name)).catch(() => undefined);

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getPresetFileName, type Preset, type PresetEntry } from '../base/presets.ts';
@@ -37,9 +37,12 @@ export class PresetStore {
     }
 
     /** Writes a preset, replacing the file safely (a crash leaves the old or the new file, never half of one).
-     *  With `oldName`, the preset is renamed from that name. */
+     *  `oldName` is the name of the preset being edited (none for a new one); the preset is renamed from it.
+     *  Throws a `RangeError` rather than replace a different preset called `name`. */
     async save(name: string, preset: Preset, oldName?: string): Promise<PresetEntry> {
         const file = path.join(this.folder, getPresetFileName(name));
+        if (name !== oldName && await access(file).then(() => true, () => false))
+            throw new RangeError(`There is already a preset called "${name}".`);
         const temp = `${file}.tmp`;
         await writeFile(temp, JSON.stringify(preset, null, 1) + '\n');
         await rename(temp, file);

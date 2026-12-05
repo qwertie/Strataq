@@ -77,7 +77,9 @@ export const NumberField = observer(function NumberField(p: FieldProps<number | 
                     placeholder={p.placeholder}
                     onChange={e => {
                         setDraft(e.target.value);
-                        const v = e.target.value.trim() === '' ? undefined : Number(e.target.value.replaceAll(',', ''));
+                        const v = e.target.value.trim() === ''
+                            ? undefined
+                            : Number(e.target.value.replaceAll(',', ''));
                         if (v === undefined || Number.isFinite(v))
                             p.value.set(v);
                     }}
@@ -122,7 +124,8 @@ export const Select = observer(function Select<T extends string>(p: FieldProps<T
 /** Lays out a field: its label and InfoTip above the control, and its validation message below. A message
  *  from the enclosing `ValidatedContext` is shown unless the control reports its own `error`. */
 function Field(p: FieldProps<unknown> & { children: ReactNode; error?: string }) {
-    const issue = p.error ? { message: p.error, severity: 'error' } : useIssue(p.value);
+    const validationIssue = useIssue(p.value);
+    const issue = p.error ? { message: p.error, severity: 'error' } : validationIssue;
     return (
         <label className="field" style={p.style}>
             {p.label != null &&

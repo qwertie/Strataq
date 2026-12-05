@@ -52,9 +52,12 @@ const RequestView = observer(function RequestView(p: { id: string; active: boole
             <FlexColumn gap={10}>
                 <FlexRow wrap gap={18} className="small">
                     <Fact label="State" value={d.error ? `${d.state}: ${d.error}` : d.state}/>
-                    <Fact label="Wall-clock" value={formatSeconds(((d.finishedAt ?? Date.now()) - d.startedAt) / 1000)}/>
+                    <Fact label="Wall-clock"
+                        value={formatSeconds(((d.finishedAt ?? Date.now()) - d.startedAt) / 1000)}/>
                     <Fact label="First token" value={formatSeconds(d.firstTokenS)}/>
-                    <Fact label="Prompt" value={`${formatInt(d.promptTokens)} tokens${d.reused ? ` (${formatInt(d.reused)} reused)` : ''}`}/>
+                    <Fact label="Prompt"
+                        value={`${formatInt(d.promptTokens)} tokens`
+                            + (d.reused ? ` (${formatInt(d.reused)} reused)` : '')}/>
                     <Fact label="Output" value={`${formatInt(d.outputTokens)} tokens`}/>
                     <Fact label="Decode" value={`${formatRate(getDecodeRate(d))} tok/s`}/>
                     <Fact label="Finish" value={d.finish ?? '–'}/>
@@ -85,10 +88,14 @@ const COLUMNS: DataTableColumn<RequestSummary>[] = [
     { name: 'stream', heading: 'Stream', width: 70, getValue: r => (r.stream ? 'yes' : 'no') },
     { name: 'promptTokens', heading: 'Prompt', width: 85, renderCell: (_, p) => formatInt(p.value as number) },
     { name: 'outputTokens', heading: 'Output', width: 80, renderCell: (_, p) => formatInt(p.value as number) },
-    { name: 'decode', heading: 'tok/s', width: 70, getValue: r => getDecodeRate(r), renderCell: (_, p) => formatRate(p.value as number) },
+    {
+        name: 'decode', heading: 'tok/s', width: 70, getValue: r => getDecodeRate(r),
+        renderCell: (_, p) => formatRate(p.value as number),
+    },
     {
         name: 'duration', heading: 'Duration', width: 90,
-        getValue: r => ((r.finishedAt ?? Date.now()) - r.startedAt) / 1000, renderCell: (_, p) => formatSeconds(p.value as number),
+        getValue: r => ((r.finishedAt ?? Date.now()) - r.startedAt) / 1000,
+        renderCell: (_, p) => formatSeconds(p.value as number),
     },
 ];
 

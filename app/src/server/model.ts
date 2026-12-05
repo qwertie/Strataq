@@ -46,7 +46,9 @@ export class LoadedModel {
         this.template = template;
         this.family = getFamily(entry.preset);
         this.syntax = this.family === 'deepseek41' ? 'dsml' : getToolSyntax(template.source);
-        const endTexts = this.family === 'deepseek41' ? ['<｜end▁of▁sentence｜>'] : ['<|im_end|>', '<|endoftext|>'];
+        const endTexts = this.family === 'deepseek41'
+            ? ['<｜end▁of▁sentence｜>']
+            : ['<|im_end|>', '<|endoftext|>'];
         this.stopIds = new Set(endTexts.map(t => tokenizer.findId(t)).filter(id => id !== undefined));
     }
 
@@ -54,11 +56,10 @@ export class LoadedModel {
     static async load(entry: PresetEntry, logsFolder: string): Promise<LoadedModel> {
         const folder = getTokenizerFolder(entry);
         const family = getFamily(entry.preset);
-        const [tokenizer, engine] = await Promise.all([
-            Tokenizer.load(folder),
-            Engine.start(getEngineCommand(entry, logsFolder), entry.preset.engine_ready_s),
-        ]);
-        return new LoadedModel(entry, engine, tokenizer, ChatTemplate.load(folder, family));
+        const tokenizer = await Tokenizer.load(folder);
+        const template = ChatTemplate.load(folder, family);
+        const engine = await Engine.start(getEngineCommand(entry, logsFolder), entry.preset.engine_ready_s);
+        return new LoadedModel(entry, engine, tokenizer, template);
     }
 
     /** Gets the name the APIs answer to. */
@@ -79,24 +80,25 @@ export class LoadedModel {
     /** Generates the model's answer to a conversation, yielding it as parsed events. Throws a `RangeError`
      *  (a client error) if the prompt does not fit in the context. */
     async *chat(conversation: Conversation, options: ChatOptions): AsyncGenerator<ChatEvent> {
+        if (options.maxTokens != null && (!Number.isInteger(options.maxTokens) || options.maxTokens < 1))
+            throw new RangeError('The output token limit must be a positive whole number.');
         const text = this.renderPrompt(conversation);
         const tokens = this.tokenizer.encode(text, true);
-        yield { kind: 'prompt', text, tokens: tokens.length };
         const room = this.engine.maxContext - tokens.length - CONTEXT_SLACK;
         if (room < 1)
             throw new RangeError(`The prompt (${tokens.length} tokens) does not fit in the model's context `
                 + `(${this.engine.maxContext} tokens).`);
+        yield { kind: 'prompt', text, tokens: tokens.length };
         const thinking = /<think>\s*$/.test(text);
         const parser = new OutputParser(thinking, conversation.tools, this.syntax);
         const detokenizer = new Detokenizer(this.tokenizer);
         const stops = new StopMatcher(typeof options.stop === 'string' ? [options.stop] : options.stop ?? []);
         let sawToolCall = false, stoppedByText = false, lastToken = 0;
         const abort = new AbortController();
-        options.signal?.addEventListener('abort', () => abort.abort());
         const events = this.engine.generate(tokens, {
             maxNew: Math.min(options.maxTokens ?? room, room),
             keys: getSamplingKeys({ ...this.getDefaultSampling(thinking), ...options }),
-            signal: abort.signal,
+            signal: options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal,
         });
         for await (const e of events) {
             if (e.type === 'token') {

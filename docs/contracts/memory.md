@@ -33,11 +33,12 @@ The shared paged engine combines these records with each page pool's block repor
 Adding a category or sublabel requires no app changes.
 
 The app exposes `uses` (category totals) and `blocks` (category, pool, label, bytes).
-The web panel and desktop app share the same renderer. Segment and legend tooltips
-show all matching block labels and sizes. `other` is Strata's own miscellaneous
-allocations. `other_apps` is memory outside the engine's accounted use, and is
-drawn after free memory at the right of the bar. Where Windows provides the
-engine's dedicated usage, unclassified runtime bytes remain under Strata's Other.
+The web panel and desktop app share the same renderer. Bars show category totals;
+the app retains block labels in the API but does not show them in the bars yet.
+`other` is Strata's own miscellaneous allocations. `other_apps` is memory outside
+the engine's accounted use. The app estimates other programs' use from total,
+free and accounted bytes. Where Windows provides the engine's dedicated usage,
+unclassified runtime bytes remain under Strata's Other.
 
 With a layer split, `memory_mib.<card>` is the size of that card's pool, and the card's
 memory also holds the dense weights of its layers. When a pool change moves the layer
@@ -64,10 +65,10 @@ identical allocated sizes (`bytes / member count`). A group and member ID
 identify the same logical content across memories, independently of display
 labels. Page pools use expert category and layer as the group, and the expert
 index as the member ID. Readers that do not need residency can ignore these
-optional fields. The app's view preserves them as `identity_group` and `ids`.
+optional fields. The app currently ignores them.
 
-The diagram shades RAM experts also held by any GPU in darker teal. Those
-copies still count as allocated RAM. SSD experts mean experts held in neither
+The app does not yet shade copies shared between RAM and GPUs. Those copies
+still count as allocated RAM. SSD experts mean experts held in neither
 VRAM nor RAM, rather than the size of the complete model files on disk.
 
 `CONVERSATION` lines can append `last_tokens_at=<Unix seconds>` before the
@@ -76,7 +77,7 @@ reached that logical conversation. Pausing, copying and restoring preserve
 it. Missing times are unknown, including files written before this field
 was recorded. `PAUSE_DIRECTORY <path>` gives the engine's folder for its
 automatic SSD pause files, with spaces retained to the end of the line.
-The memory view passes it through as `pause_directory`.
+The memory view passes it through as `pauseDirectory`.
 
 Paged engines report three distinct token settings. `tokens_max` is the combined
 logical token allowance for conversations resident on the GPUs; a conversation

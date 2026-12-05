@@ -45,8 +45,7 @@ function FilePicker(p: { kind: 'file' | 'folder'; start: string; onPick(path: st
             setListing(l);
             setError('');
         }, e => setError((e as Error).message));
-    // Start in the folder of a file that is already chosen
-    useEffect(() => void open(p.start.replace(/[\\/][^\\/]*\.[^\\/]*$/, '')), []);
+    useEffect(() => void open(p.start), []);
     const join = (name: string) => listing!.path.replace(/[\\/]$/, '') + listing!.separator + name;
 
     return (
@@ -64,7 +63,8 @@ function FilePicker(p: { kind: 'file' | 'folder'; start: string; onPick(path: st
                 <div className="data-table-wrap" style={{ height: '50vh', padding: 4 }}>
                     {listing?.entries.map(e =>
                         <div key={e.name} className="file-entry"
-                            onClick={() => (e.folder ? open(join(e.name)) : p.kind === 'file' && p.onPick(join(e.name)))}>
+                            onClick={() =>
+                                (e.folder ? open(join(e.name)) : p.kind === 'file' && p.onPick(join(e.name)))}>
                             {e.folder ? '📁' : '📄'} {e.name}
                         </div>)}
                 </div>

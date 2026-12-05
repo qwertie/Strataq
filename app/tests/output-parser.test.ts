@@ -18,7 +18,8 @@ describe('OutputParser', () => {
     it.each([1000000, 3, 1])('reads DSML calls (fed %i characters at a time)', chunk => {
         const raw = 'Sure.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="get_weather">\n'
             + '<｜DSML｜ parameter name="city" string="true">Zagreb</｜DSML｜ parameter>\n'
-            + '<｜DSML｜ parameter name="days" string="false">3</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>';
+            + '<｜DSML｜ parameter name="days" string="false">3</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n'
+            + '</｜DSML｜ calls>';
         expect(parse(raw, false, 'dsml', chunk)).toEqual([
             ['content', 'Sure.', null, null], ['tool_call', '', 'get_weather', { city: 'Zagreb', days: 3 }]]);
     });

@@ -56,8 +56,8 @@ export interface ServerStatus {
     };
     /** Name of the preset being loaded, while its engine starts. */
     loading?: string;
-    /** Why the last load failed. */
-    loadError?: string;
+    /** Why no model is loaded: the last load failed or the model's engine stopped by itself. */
+    modelError?: string;
     /** Requests that have not finished. */
     active: RequestSummary[];
     stats?: EngineStats;

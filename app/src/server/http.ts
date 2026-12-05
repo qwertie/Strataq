@@ -31,20 +31,13 @@ export class Router {
     async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
         const parts = new URL(req.url ?? '/', 'http://x').pathname.split('/');
         for (const route of this.routes) {
-            const params = route.method === req.method ? matchParts(route.parts, parts) : undefined;
-            if (!params)
-                continue;
             try {
+                const params = route.method === req.method ? matchParts(route.parts, parts) : undefined;
+                if (!params)
+                    continue;
                 await route.handler(req, res, params);
             } catch (e) {
-                const status = e instanceof HttpError ? e.status : e instanceof RangeError || e instanceof TypeError
-                    || e instanceof SyntaxError ? 400 : 500;
-                if (status === 500)
-                    console.error(e);
-                if (!res.headersSent)
-                    sendJson(res, status, { error: { message: (e as Error).message, type: errorType(status) } });
-                else
-                    res.end();
+                sendHttpError(res, e);
             }
             return true;
         }
@@ -56,6 +49,19 @@ export function sendJson(res: ServerResponse, status: number, body: unknown) {
     const text = JSON.stringify(body);
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(text);
+}
+
+/** Answers failures from both route handlers and the server's request checks. */
+export function sendHttpError(res: ServerResponse, error: unknown) {
+    const status = error instanceof HttpError ? error.status
+        : error instanceof RangeError || error instanceof TypeError || error instanceof SyntaxError
+            || error instanceof URIError ? 400 : 500;
+    if (status === 500)
+        console.error(error);
+    if (!res.headersSent)
+        sendJson(res, status, { error: { message: (error as Error).message, type: errorType(status) } });
+    else
+        res.end();
 }
 
 /** Reads a request's JSON body, refusing bodies over `limit` bytes. */
@@ -84,14 +90,18 @@ export class EventStream {
 
     constructor(res: ServerResponse) {
         this.res = res;
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive',
+        });
         res.flushHeaders();
         this.keepAlive = setInterval(() => res.write(': keep-alive\n\n'), 15_000);
+        res.once('close', () => clearInterval(this.keepAlive));
     }
 
     /** Sends one event: `data` as JSON (or as is, if a string), optionally with an event name. */
     send(data: unknown, event?: string) {
-        this.res.write(`${event ? `event: ${event}\n` : ''}data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`);
+        const body = typeof data === 'string' ? data : JSON.stringify(data);
+        this.res.write(`${event ? `event: ${event}\n` : ''}data: ${body}\n\n`);
     }
 
     end() {
@@ -114,8 +124,10 @@ export function getDisconnectSignal(res: ServerResponse): AbortSignal {
  *  Returns false if `root` has no files. */
 export function serveStatic(root: string, req: IncomingMessage, res: ServerResponse): boolean {
     const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
-    let file = path.join(root, path.normalize(pathname).replace(/^([/\\])+/, ''));
-    if (!file.startsWith(root) || !existsSync(file) || statSync(file).isDirectory())
+    let file = path.resolve(root, pathname.replace(/^([/\\])+/, ''));
+    const relative = path.relative(root, file);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+        || !existsSync(file) || statSync(file).isDirectory())
         file = path.join(root, 'index.html');
     if (!existsSync(file))
         return false;
@@ -124,7 +136,7 @@ export function serveStatic(root: string, req: IncomingMessage, res: ServerRespo
         // The page is rebuilt in place, so index.html must not be cached; the hashed assets can be
         'Cache-Control': file.includes(`${path.sep}assets${path.sep}`) ? 'max-age=31536000, immutable' : 'no-cache',
     });
-    createReadStream(file).pipe(res);
+    createReadStream(file).on('error', error => res.destroy(error)).pipe(res);
     return true;
 }
 

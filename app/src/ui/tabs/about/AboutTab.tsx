@@ -18,7 +18,8 @@ export const AboutTab = observer(function AboutTab() {
                         <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noreferrer">Strata</a>.</div>
                     <div className="muted">Presets folder: <code>{server$.presetsFolder.get() || '–'}</code></div>
                     <div className="muted">API: <code>{status?.apiBase ?? '–'}</code></div>
-                    {status?.model && <div className="muted">Engine: <code>{String(status.model.info.engine ?? '–')}</code></div>}
+                    {status?.model &&
+                        <div className="muted">Engine: <code>{String(status.model.info.engine ?? '–')}</code></div>}
                 </FlexColumn>
             </Section>
             <Section title="API key" info={<>Only needed when this page is opened from another computer and the server
