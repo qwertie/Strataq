@@ -27,9 +27,11 @@ COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.DOTALL)
 STRING = re.compile(r'"((?:\\.|[^"\\\n])*)"')
 # An engine's own option: compared with an argument, or the first item of an option table's entry
 OPTION = re.compile(r'(?:==\s*|\{\s*)"--([a-z0-9-]+)"')
-READ = re.compile(r'(?:(?:\.|->)\s*(is_on|tri|int_or|i64_or|double_or|text)|\b(sm75_switch))\(\s*"([^"]+)"')
+READ = re.compile(r'(?:(?:\.|->)\s*(is_on|tri|int_or|i64_or|double_or|text)|'
+                  r'\b(sm75_switch|is_kernel_setting_on|get_kernel_setting_int))\(\s*"([^"]+)"')
 KIND_OF_READER = {"is_on": "Switch", "tri": "Switch", "int_or": "Int", "i64_or": "Int", "double_or": "Number",
-                  "text": "Text", "sm75_switch": "Switch"}
+                  "text": "Text", "sm75_switch": "Switch", "is_kernel_setting_on": "Switch",
+                  "get_kernel_setting_int": "Int"}
 ENTRY = re.compile(r'^\s*\{"([^"]+)",\s*(\w+),\s*(\w+),\s*(\w+),', re.MULTILINE)
 ALIAS = re.compile(r'^\s*\{"([^"]+)",\s*"([^"]+)",\s*(true|false)(?:,\s*(\w+))?\},', re.MULTILINE)
 OWNER_FOLDERS = {"src/models/qwen38/": "Qwen38", "include/strata/models/qwen38/": "Qwen38",
