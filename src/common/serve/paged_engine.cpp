@@ -3293,14 +3293,6 @@ std::vector<int64_t> PagedEngine::plan_cut() const {
                                                     std::min(tokens, facts_.context));
     for (const ExpertKey& key : facts_.split_ranking)
         problem.ranked_layers.push_back(key.layer);
-    problem.can_start = [&](const std::vector<SplitFill>& fills) {
-        for (size_t k = 0; k < fills.size(); ++k) {
-            const int64_t lb = fills[k].lb, le = fills[k].le;
-            if (!model_.can_run_layers(lb, le))
-                return false;
-        }
-        return true;
-    };
     problem.can_run = [&](int64_t lb, int64_t le) { return model_.can_run_layers(lb, le); };
     const SplitPlan plan = plan_layer_split(problem, (facts_.name + ": the layer cut: ").c_str());
     return plan.cuts.empty() || plan.start_unchecked ? get_cut() : plan.cuts;

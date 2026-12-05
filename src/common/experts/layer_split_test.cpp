@@ -117,9 +117,7 @@ int main() {
         const SplitPlan plan = plan_layer_split(p, log);
         CHECK(plan.cuts.size() == 1 && plan.cuts[0] >= strata::program::split_rules::kMinStageLayers);
     }
-    {   // each card needing a QSA layer (every fourth) as in strata-q38: decode time alone wants the 3060 at that
-        // rule's floor of four layers, which leaves most of its memory idle as a tiny stage would, so it gets its share
-        // of the layers by its room (on the CUDA PC: 4 layers 55 tok/s, 8 or 14 layers 59-61)
+    {   // A QSA minimum of four layers must not hide the tiny time-only pick from the share-of-room retry.
         SplitProblem p = get_3060_3080(11 * kGiB, 15 * kGiB);
         p.can_run = [](int64_t lb, int64_t le) {
             const int64_t qsa = le / 4 - lb / 4;
@@ -129,6 +127,48 @@ int main() {
         CHECK(plan.cuts.size() == 1 && plan.cuts[0] >= 8);
         check_fills(plan, kLayers);
         std::printf("... with a QSA layer per card and the 3080 at 15 GiB: K=%lld\n", (long long) plan.cuts[0]);
+    }
+    {   // No three-layer placement can run: the fallback must price runnable candidates again.
+        SplitProblem p = make_paged_split_problem(get_sizes(), {80 * kGiB, 80 * kGiB}, {5.0, 1.0}, {0, 0}, 1, 8192);
+        p.can_run = [](int64_t lb, int64_t le) { return le - lb == 1 || le - lb == 47; };
+        const SplitPlan plan = plan_layer_split(p, log);
+        CHECK(plan.cuts == std::vector<int64_t>{47});
+        CHECK(plan.tried == 47);
+        CHECK(plan.near_tie.empty());
+        check_fills(plan, kLayers);
+        p.can_run = [](int64_t, int64_t) { return false; };
+        CHECK(plan_layer_split(p, log).cuts.empty());
+    }
+    {   // A non-tiny first pick and its near tie must both obey the execution limit.
+        SplitProblem p = make_paged_split_problem(get_sizes(), {80 * kGiB, 80 * kGiB}, {1.0, 1.2}, {0, 0}, 1, 8192);
+        p.can_start = [](const std::vector<SplitFill>& f) { return f[0].le >= 10 && f[0].le <= 38; };
+        p.can_run = [](int64_t lb, int64_t le) { return (le - lb) % 4 == 0; };
+        p.near_tie_pct = 100;
+        const SplitPlan plan = plan_layer_split(p, log);
+        CHECK(plan.cuts == std::vector<int64_t>{36});
+        CHECK(plan.near_tie == std::vector<int64_t>{32});
+        CHECK(plan.tried == 57);
+        check_fills(plan, kLayers);
+        p.can_start = [](const std::vector<SplitFill>&) { return false; };
+        const SplitPlan unchecked = plan_layer_split(p, log);
+        CHECK(unchecked.start_unchecked && unchecked.cuts == std::vector<int64_t>{44});
+        CHECK(unchecked.near_tie == std::vector<int64_t>{40});
+    }
+    {   // The memoised search must apply execution limits after the tiny-stage retry too.
+        SplitProblem p = make_paged_split_problem(get_sizes(), std::vector<uint64_t>(4, 80 * kGiB),
+                                                  {5.0, 1.0, 1.0, 1.0}, std::vector<double>(4, 0), 1, 8192);
+        p.can_run = [](int64_t lb, int64_t le) { return (le - lb) % 4 == 0; };
+        const SplitPlan plan = plan_layer_split(p, log);
+        CHECK(plan.cuts.size() == 3);
+        for (const SplitFill& f : plan.fills)
+            CHECK(p.can_run(f.lb, f.le));
+        check_fills(plan, kLayers);
+        p.can_run = [](int64_t lb, int64_t le) { return le - lb == 1 || le - lb == 45; };
+        const SplitPlan fallback = plan_layer_split(p, log);
+        CHECK((fallback.cuts == std::vector<int64_t>{45, 46, 47}));
+        check_fills(fallback, kLayers);
+        p.can_run = [](int64_t, int64_t) { return false; };
+        CHECK(plan_layer_split(p, log).cuts.empty());
     }
     {   // four equal cards (the memoised search): the balanced placement
         SplitProblem p = make_paged_split_problem(get_sizes(), std::vector<uint64_t>(4, 40 * kGiB),
