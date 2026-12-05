@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from strata_common.paths import find_engine_source
+
 SCHEMA_VERSION = 1
 
 #: Identifies the Terminal release independently of the app and Control build.
@@ -20,7 +22,8 @@ def version() -> str:
         pass
     try:
         m = re.search(r"^\s*project\([^)]*?VERSION\s+([0-9]+(?:\.[0-9]+)+)",
-                      (root / "CMakeLists.txt").read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+                      (find_engine_source(root) / "CMakeLists.txt").read_text(encoding="utf-8", errors="replace"),
+                      re.MULTILINE)
         if m:
             return m.group(1)
     except OSError:

@@ -169,10 +169,6 @@ def parser() -> argparse.ArgumentParser:
     models_move.add_argument("--plan", action="store_true", help="say what would happen and change nothing")
     models_move.add_argument("--cancel-file", metavar="PATH", help="stop (safely) when this file appears")
     models_move.add_argument("--output", choices=("human", "json", "jsonl"), default="human")
-    from strata_cli import drafting_cmd
-    drafting_cmd.add_parser(sp)
-    from strata_cli import split_cmd
-    split_cmd.add_parser(sp)
     engine = sp.add_parser("engine", help="engine tuning and component actions")
     engine_sp = engine.add_subparsers(dest="engine_command", required=True)
     calibrate = engine_sp.add_parser("calibrate", help="measure, review and apply engine tuning")
@@ -292,14 +288,14 @@ def parser() -> argparse.ArgumentParser:
                               help="require the candidate run-config bytes shown in a restart recipe plan")
     bench = sp.add_parser("bench", help="explicit serving benchmark with local JSON evidence")
     bench_sp = bench.add_subparsers(dest="bench_command", required=True)
-    bench_run = bench_sp.add_parser("run", help="the standard benchmark (docs/BENCHMARK_PROTOCOL.md), or a serving suite")
+    bench_run = bench_sp.add_parser("run", help="the standard benchmark, or a serving suite")
     bench_source = bench_run.add_mutually_exclusive_group(required=True)
     bench_source.add_argument("--profile", help="saved serving profile or installed run config")
     bench_source.add_argument("--url", help="server root; remote connections require HTTPS")
     bench_run.add_argument("--suite", choices=("standard-v1", "serving-smoke", "parallel-mixed-v1", "parallel-overload-v1",
                                                "parallel-cancel-v1", "parallel-prefill-cancel-v1"),
                            default="standard-v1",
-                           help="standard-v1 (default) follows docs/BENCHMARK_PROTOCOL.md; the others are serving suites for your own comparisons")
+                           help="standard-v1 (default) is the standard benchmark; the others are serving suites for your own comparisons")
     bench_run.add_argument("--concurrency", type=int, default=None,
                            help="serving suites: simultaneous requests (1..16, or 1..64 for parallel-overload-v1; default 4)")
     bench_run.add_argument("--repeat", type=int, default=None, help="serving suites: repeat measured phases (1..5; default 1)")
@@ -314,7 +310,7 @@ def parser() -> argparse.ArgumentParser:
     bench_run.add_argument("--credential-env", default="STRATA_API_KEY")
     bench_run.add_argument("--telemetry-credential-env", default=None)
     bench_run.add_argument("--output", choices=("human", "json"), default="human")
-    standard = bench_run.add_argument_group("standard suite (docs/BENCHMARK_PROTOCOL.md)")
+    standard = bench_run.add_argument_group("standard suite")
     standard.add_argument("--optional-concurrency", action="store_true",
                           help="also run the optional stage: four short requests released together, three rounds")
     standard.add_argument("--no-start", action="store_true",
@@ -493,25 +489,11 @@ def parser() -> argparse.ArgumentParser:
     monitor_commands.add_monitor(sp)
     monitor_commands.add_logs(sp)
     monitor_commands.add_connections(sp)
-    code = sp.add_parser("code", help="coding client for the shared Desktop harness")
-    code.add_argument("--workspace")
-    code.add_argument("--resume")
-    code.add_argument("--quiet", action="store_true", help="suppress human informational output")
-    code_sp = code.add_subparsers(dest="code_command")
-    code_run = code_sp.add_parser("run", help="scripted harness turn (requires the shared harness component)")
-    code_run.add_argument("--prompt-file", required=True)
-    code_run.add_argument("--policy", required=True)
-    code_run.add_argument("--output", choices=("jsonl",), default="jsonl")
-    code_run.add_argument("--quiet", action="store_true", default=argparse.SUPPRESS,
-                          help="suppress human informational output")
-    code_sessions = code_sp.add_parser("sessions", help="shared harness sessions")
-    code_sessions.add_argument("action", choices=("list",))
-    code_sessions.add_argument("--output", choices=("human", "json"), default="human")
     for one_shot in (profile_create, profile_list, profile_show, profile_validate, profile_set,
                      profile_source, profile_edit, profile_history, profile_rollback, doctor,
                      components_verify, models_list, models_inspect, models_import, models_move, calibrate,
                      runtime_start, runtime_status, runtime_verify, runtime_stop, runtime_cleanup, runtime_restart,
-                     *ops_items, bench_run, bench_report, bench_compare, code_sessions, *update_parsers):
+                     *ops_items, bench_run, bench_report, bench_compare, *update_parsers):
         one_shot.add_argument("--json", action="store_true", help="alias for --output json")
         one_shot.add_argument("--quiet", action="store_true", default=argparse.SUPPRESS,
                               help="suppress human informational output")
@@ -1120,7 +1102,7 @@ def _usable_key(value):
 
 
 def _bench_standard(a: argparse.Namespace, machine: bool) -> int:
-    """`strata bench run` for docs/BENCHMARK_PROTOCOL.md: against a running server (--url, or a profile that is already serving),
+    """`strata bench run` for the standard benchmark: against a running server (--url, or a profile that is already serving),
     or by starting the profile's engine for the run and stopping it afterwards."""
     from strata_cli import bench_facts, bench_standard
     fixed = [name for name, value in (("--concurrency", a.concurrency), ("--repeat", a.repeat),
@@ -1945,7 +1927,7 @@ def _components_backends(a: argparse.Namespace) -> int:
         print(f"  {row['backend']:<6} {', '.join(row['platforms']):<45} {mark}")
     print()
     print("  Unsupported combinations are not attempted. A combination that is listed but has not")
-    print("  been qualified on real hardware is prepared, not claimed: see packaging/README.md.")
+    print("  been qualified on real hardware is prepared, not claimed.")
     return 0
 
 
@@ -1956,7 +1938,7 @@ def _install(a: argparse.Namespace) -> int:
     installer = Path(os.environ.get("STRATA_INSTALL_DIR") or ROOT) / "setup.py"
     if not installer.is_file():
         return _error("this folder has no installer (setup.py). Engines, models and updates are installed from a "
-                      "full Strata folder with SETUP.bat / ./setup.sh and UPDATE.bat / ./update.sh; "
+                      "full Strata folder with START-HERE.bat / ./setup.sh and UPDATE.bat / ./update.sh; "
                       "set STRATA_INSTALL_DIR to that folder to run it from here. To update the engine and Control "
                       "from the signed update feed, run `strata update`", 5)
     extra = [x for x in a.setup_args if x != "--"]
@@ -2029,12 +2011,6 @@ def _run(a: argparse.Namespace) -> int:
             return _models(a)
         if a.command == "engine":
             return _calibration(a)
-        if a.command == "drafting":
-            from strata_cli import drafting_cmd as _drafting_cmd
-            return _drafting_cmd.run(a)
-        if a.command == "split-engine":
-            from strata_cli import split_cmd as _split_cmd
-            return _split_cmd.run(a)
         if a.command == "bench":
             return _bench(a)
         if a.command == "timeskip":
@@ -2050,9 +2026,6 @@ def _run(a: argparse.Namespace) -> int:
             return _runtime(a)
         if a.command == "ops":
             return _ops(a)
-        if a.command == "code":
-            return _error("the shared Desktop harness component is not installed; coding sessions are unavailable", 5,
-                          getattr(a, "output", None) in ("json", "jsonl"))
         return monitor_commands.run(a)
     except ValueError as e:
         retried = _access_retry(a, e)

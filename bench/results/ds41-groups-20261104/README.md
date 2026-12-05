@@ -76,8 +76,8 @@ not a speed improvement claim. Startup order, system activity and the short work
 - Not run: CUDA/SYCL builds, real two-card NVIDIA inference/speed, or expert hops (remote experts stay off on
   this same-GPU split). No forbidden GPU tests or lifecycle-matrix tests were run.
 
-The friend's full command is in `tools/nvidia_session/README.md`. The kit keeps 96 output tokens per request and
-checks groups 1 versus auto with 1, 2, 3 and 4 conversations, DSpark on/off, and both physical card orders.
+The two-card check is still needed on an NVIDIA PC. It should keep 96 output tokens per request and
+check groups 1 versus auto with 1, 2, 3 and 4 conversations, DSpark on/off, and both physical card orders.
 
 ## Temporary validation files
 

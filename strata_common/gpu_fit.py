@@ -5,11 +5,10 @@ The rule (owner decision):
 2. Only when that does not fit, or would be too tight, offer to add the second card as a layer split.
 3. Let the person choose: every option comes with plain numbers and a recommended one is pre-selected (recommend, never force).
 
-The memory arithmetic is native-fit.ts `fitOn` (apps/host/src/lib/native-fit.ts) with the same constants (a test keeps them equal):
-the experts are held first in the graphics memory beyond about DENSE_GB (the dense weights, buffers and a 32K cache), then in RAM beyond
+The memory arithmetic is strata_cli/launch/catalog.py `fit_on` (a test keeps the two equal): the experts are held first in the
+graphics memory beyond about DENSE_GB (the dense weights, buffers and a 32K cache), then in RAM beyond
 about SYSTEM_ROOM_GB left for the system; whatever is left would be read from the SSD (`spill_gb`). A split adds the memory of the extra
-cards but every extra card holds its own dense layers and prompt buffers, so each one costs SPLIT_CARD_OVERHEAD_GB of that (an estimate:
-docs/MULTI_GPU.md says each card "holds the dense weights of its layers and its own prompt buffers").
+cards but every extra card holds its own dense layers and prompt buffers, so each one costs SPLIT_CARD_OVERHEAD_GB of that (an estimate).
 
 Cards that count: not integrated (an iGPU shares the system RAM and is ignored), at least MIN_CARD_GB of graphics memory, flagged usable by
 the caller's own driver checks (NVIDIA RTX 20 or newer, a supported AMD card, ...). A card needs SPLIT_MIN_VRAM_GB to share a model.
@@ -20,18 +19,17 @@ from __future__ import annotations
 
 from typing import Any
 
-DENSE_GB = 5.0                 # = native-fit.ts DENSE_GB
-SYSTEM_ROOM_GB = 10.0          # = native-fit.ts SYSTEM_ROOM_GB
-DENSE_EXTRA_GB = 1.0           # = native-fit.ts DENSE_EXTRA_GB
+DENSE_GB = 5.0
+SYSTEM_ROOM_GB = 10.0
+DENSE_EXTRA_GB = 1.0
 SPLIT_CARD_OVERHEAD_GB = 2.0   # each extra card of a split: its own dense layers and prompt buffers
 SPLIT_MIN_VRAM_GB = 8          # a card sharing a model holds the dense weights and its own prompt buffers too
-                               # (docs/MULTI_GPU.md)
 SPLIT_PROMPT_VRAM_GB = 12      # #448: a split stage lends a prompt chunk's buffers from its own cache; below this one
                                # cannot fund a 4096-token chunk (a 10 GB RTX 3080 beside a 32 GB card: 512 tokens,
                                # prompts 6.2x slower), while the big card alone could
 MIN_CARD_GB = 4.0              # under this a card cannot hold the dense weights: ignored (an iGPU, a display card)
 FITS_SPARE_RAM_GB = 4.0        # RAM left beyond the experts below which "fits" becomes "tight"
-SPLIT_PROMPT_GAIN = "about 20% faster"   # setup.py's own words for prompts read on two cards (docs/MULTI_GPU.md)
+SPLIT_PROMPT_GAIN = "about 20% faster"   # setup.py's own words for prompts read on two cards
 
 
 def _round1(x: float) -> float:
@@ -51,29 +49,19 @@ SECOND_MODEL_SENTENCE = ("Running two models at the same time, one on each make 
 #: The nvidia-smi command whose answer parse_nvidia_cards reads (setup.py and tools/strata_mcp.py run it).
 NVIDIA_SMI_CARDS = ["nvidia-smi", "--query-gpu=index,name,memory.total,compute_cap,driver_version",
                     "--format=csv,noheader,nounits"]
-#: The share of a unified memory (Strix Halo, DGX Spark) kept for the OS: what the engine's device_free_bytes() leaves.
+#: The share of a unified memory (Strix Halo) kept for the OS: what the engine's device_free_bytes() leaves.
 UMA_OS_LEFT_GB = 6
 
 
-def parse_nvidia_cards(text: str, ram_gb: float | None = None) -> list[dict]:
+def parse_nvidia_cards(text: str) -> list[dict]:
     """Reads the answer to NVIDIA_SMI_CARDS: one card per line, as {"index", "name", "vram_gb" (GiB), "arch" ("89" for
-    compute capability 8.9), "driver"}; a line that does not parse is skipped.  `ram_gb`: the installed RAM (GiB) on a
-    machine whose GPU may share the CPU's memory (arm64: a DGX Spark's GB10).  A card whose memory nvidia-smi gives as
-    [N/A] is then listed as "uma" with the RAM less UMA_OS_LEFT_GB, and no memory beside the RAM ("dedicated_gb" 0) so
-    the low-RAM rules do not count it twice.  None (x86): such a card is skipped."""
-    uma_gb = None if ram_gb is None else max(0.0, ram_gb - UMA_OS_LEFT_GB)
+    compute capability 8.9), "driver"}; a line that does not parse, such as a card whose memory is [N/A], is skipped."""
     found = []
     for line in text.strip().splitlines():
         try:
             idx, name, mem, cc, drv = [x.strip() for x in line.split(",")]
-            card = {"index": int(idx), "name": name, "arch": cc.replace(".", ""), "driver": drv}
-            try:
-                card["vram_gb"] = float(mem) / 1024.0           # nvidia-smi nounits: MiB
-            except ValueError:
-                if uma_gb is None:
-                    raise
-                card.update(vram_gb=uma_gb, uma=True, dedicated_gb=0.0, shared_gb=uma_gb)
-            found.append(card)
+            found.append({"index": int(idx), "name": name, "arch": cc.replace(".", ""), "driver": drv,
+                          "vram_gb": float(mem) / 1024.0})          # nvidia-smi nounits: MiB
         except ValueError:
             continue
     return found
@@ -163,7 +151,7 @@ def other_vendor_note(cards: list[dict], vendor: str | None) -> str | None:
 
 
 def memory_needed(variant: dict) -> float:
-    """RAM + VRAM the model asks for (native-fit.ts memoryNeeded)."""
+    """Gets the combined RAM and VRAM the model needs."""
     if isinstance(variant.get("memory_gb"), (int, float)):
         return float(variant["memory_gb"])
     if variant.get("mem_total") and isinstance(variant.get("ram_needed_gb"), (int, float)):
@@ -172,7 +160,10 @@ def memory_needed(variant: dict) -> float:
 
 
 def fit(memory_gb: float, ram_gb: float | None, vram_gb: float) -> dict[str, Any]:
-    """native-fit.ts `fitOn` for a given memory need: where the weights go. Keys: vram_use_gb, ram_use_gb, spill_gb, spare_ram_gb, known."""
+    """Works out where the weights go for a given memory need.
+
+    Returns vram_use_gb, ram_use_gb, spill_gb, spare_ram_gb and known.
+    """
     vram = float(vram_gb or 0)
     if not ram_gb or ram_gb <= 0:
         return {"vram_use_gb": 0.0, "ram_use_gb": 0.0, "spill_gb": 0.0, "spare_ram_gb": 0.0, "known": False}
@@ -261,7 +252,7 @@ def _option(key: str, cards: list[dict], memory_gb: float, ram_gb: float | None)
         words = f"fits: needs {memory_gb:.0f} GB of the {have:.0f} GB available"
     notes = []
     if n >= 2:
-        notes.append(f"prompts are read {SPLIT_PROMPT_GAIN}; the cards share the layers (docs/MULTI_GPU.md)")
+        notes.append(f"prompts are read {SPLIT_PROMPT_GAIN}; the cards share the layers")
         small = [c for c in cards[1:] if float(c.get("vram_gb") or 0) < SPLIT_PROMPT_VRAM_GB - 0.5]
         if small and float(cards[0].get("vram_gb") or 0) >= SPLIT_PROMPT_VRAM_GB - 0.5:
             notes.append(f"{_name(small[0])} is small: it can make prompts slower than the first card alone")

@@ -15,7 +15,7 @@
 //   linear    a fitted low-rank projector (STRATA_KVA_PROJECTOR=<file>; not implemented in this step).
 //
 // 0.2.7: the read is OFF unless STRATA_KVA=1 is set (the quality runs found lost records and invented rows in long
-// extraction and agent tasks, docs/KVA.md).  Unset, nothing here runs and the engine is 0.2.6's.  Switched on, it applies
+// extraction and agent tasks).  Unset, nothing here runs and the engine is 0.2.6's.  Switched on, it applies
 // to a cold prompt of STRATA_KVA_MIN_PROMPT tokens or more on one CUDA/HIP device, approximating only the layers from
 // 36 on, with a 2048-token exact tail (the configuration the 0.2.7 quality runs found cleanest; STRATA_KVA_SPLIT and
 // STRATA_KVA_SUFFIX override).  Everything is read from the environment once per process.
@@ -96,11 +96,11 @@ struct KvaConfig {
     }
 
     /// Why this read cannot take the approximate path, or nullptr when it can: a cold read of one prompt (not a
-    /// continuation, no layer split, no pictures, no DFlash2 taps), on an engine that allows it, long enough for a
+    /// continuation, no layer split, no pictures), on an engine that allows it, long enough for a
     /// suffix to leave approximated positions behind it.  `routine` (optional) is set when the reason is an
     /// everyday one (a continuation, a short prompt) that is not worth a log line.
     const char* decline(const KvaEngine& e, int64_t pos0, int64_t n, int64_t lb, int64_t le, int64_t n_layers,
-                        bool pictures = false, bool taps = false, bool* routine = nullptr,
+                        bool pictures = false, bool* routine = nullptr,
                         bool unmeasured_shape = false) const {
         if (routine) *routine = false;
         if (!on) return "off (STRATA_KVA is not 1)";
@@ -112,7 +112,6 @@ struct KvaConfig {
         }
         if (lb != 0 || (le >= 0 && le != n_layers)) return "a layer split (not the whole trunk)";
         if (pictures) return "a prompt with pictures";
-        if (taps) return "the DFlash2 drafter reads the late layers' hidden states";
         if (n < min_prompt) {
             if (routine) *routine = true;
             return "the prompt is shorter than STRATA_KVA_MIN_PROMPT";

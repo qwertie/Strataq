@@ -1,4 +1,4 @@
-"""Tests for setup.py's Unsloth choices (docs/UNSLOTH_Q4.md): UD-IQ4_XS (regular from 0.1.39) and the experimental
+"""Tests for setup.py's Unsloth choices: UD-IQ4_XS (regular from 0.1.39) and the experimental
 UD-Q4_K_XL: the four pinned shards with
 their sizes and SHA-256, the RAM budget from the PC's RAM, the pack with --compat-bf16 (never experts.bin), the
 engine version it needs, one GPU, no images.  Mocked - no GPU, no downloads, nothing written outside a temp folder.
@@ -282,7 +282,7 @@ class Main(Base):
 
     def test_amd_is_not_asked(self):
         """#429 is closed by MODEL-UPDATE Phase 2: UD-Q4_K_XL ran on an R9700 (quality yardstick, decode and prompt
-        numbers in docs/QUANTS.md), so AMD is no longer asked before the download."""
+        numbers), so AMD is no longer asked before the download."""
         r9700 = [{"index": 0, "name": "AMD Radeon AI PRO R9700", "vram_gb": 31.9, "arch": "gfx1201",
                   "driver": "amdgpu"}]
         with mock.patch.object(setup, "get_prebuilt_hip", lambda *a, **k: self.t / "engine"),                 mock.patch.object(setup, "build_engine_hip", lambda *a, **k: self.t / "engine"):
@@ -678,14 +678,6 @@ class StrixHaloCache(Base):
         self.assertTrue(setup.unsloth_budget("UD-IQ2_XS", 63.7, self.HALO64[0], asked=24.0))   # --resident-budget-gib N is still honoured
         asked = self.run_halo(63.7, ("--context", "8192", "--resident-budget-gib", "24"), amd=self.HALO64, m="UD-IQ2_XS", version="0.1.57")[2]["args"]
         self.assertIn("--resident-budget-gib", asked)                                    # the budget the person asked for is written (setup's own pool check may lower it, as before)
-
-    def test_the_spark_profile(self):
-        """A DGX Spark (GB10, unified memory, 128 GB): the old sets keep the budget plan, a v3.1 set that fits the pool has all of its experts in it."""
-        spark = {"vram_gb": 119.0, "uma": True, "arch": "121"}
-        for model in ("UD-IQ4_XS", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "Q8_0"):
-            self.assertTrue(setup.unsloth_budget(model, 121.0, spark), model)
-        for model in ("UD-IQ1_M", "UD-IQ2_XS", "UD-IQ3_XXS", "UD-Q3_K_XL", "UD-IQ4_XS-v31"):
-            self.assertFalse(setup.unsloth_budget(model, 121.0, spark), model)
 
     def test_nvidia_plans_are_the_same_for_every_set(self):
         for model in ("UD-IQ4_XS", "UD-Q4_K_XL", "UD-IQ1_M", "UD-IQ4_XS-v31"):

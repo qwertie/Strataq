@@ -1,10 +1,9 @@
 """The model catalog, the computer's figures and the fit words for `strata launch`.
 
-There is ONE catalog: strata_common/catalog.py's MODELS / FAMILIES / CONTEXTS, which the desktop app reads through
-tools/strata_mcp.py (`Strata.model_table`, `Strata.hardware`, `Strata.recommend`; the app page's own fit arithmetic is
-apps/host/src/lib/native-fit.ts `fitOn`). This module loads that same strata_mcp.py from the installer folder and ports `fitOn` line
-by line; it holds no table of its own. Without the installer files (a Terminal bundle made before launch existed) it says so in
-words instead of guessing.
+There is ONE catalog: strata_common/catalog.py's MODELS / FAMILIES / CONTEXTS, which tools/strata_mcp.py serves
+(`Strata.model_table`, `Strata.hardware`, `Strata.recommend`). This module loads that strata_mcp.py from the installer
+folder and adds the fit arithmetic (`fit_on`); it holds no table of its own. Without the installer files (a Terminal
+bundle made before launch existed) it says so in words instead of guessing.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ def _round1(n: float) -> float:
 
 
 def fit_on(v: dict, ram_gb: float | None, vram_gb: float | None) -> dict[str, Any]:
-    """native-fit.ts `fitOn`: where the weights go on this computer. Returns memoryGb, vramUseGb, ramUseGb, spillGb, known."""
+    """Works out where the weights go on this computer. Returns memoryGb, vramUseGb, ramUseGb, spillGb, known."""
     memory = gpu_fit.memory_needed(v)
     f = gpu_fit.fit(memory, ram_gb, vram_gb)
     return {"memoryGb": memory, "vramUseGb": f["vram_use_gb"], "ramUseGb": f["ram_use_gb"], "spillGb": f["spill_gb"],
@@ -153,7 +152,7 @@ def install_places(explicit: str | os.PathLike | None = None, src: str | os.Path
 
 def install_root(explicit: str | os.PathLike | None = None, src: str | os.PathLike | None = None) -> Path:
     """Where run configs of installed models live: the main place found by the shared discovery, else the folder a new model is
-    installed into (beside the components folder, what the app uses)."""
+    installed into (beside the components folder)."""
     from strata_control import discovery
     if explicit:
         return Path(explicit)
@@ -224,7 +223,7 @@ class Catalog:
         if any(g.get("usable", True) for g in gpus):
             return gpus
         return [({**g, "usable": True, "problem": None,
-                  "note": "experimental: the CUDA 12 engine (docs/OLDER_GPUS.md)"} if g in old else g) for g in gpus]
+                  "note": "experimental: the CUDA 12 engine"} if g in old else g) for g in gpus]
 
     def computer(self, fresh: bool = False) -> Computer:
         hw = self.hardware(fresh)
@@ -348,10 +347,6 @@ class Catalog:
             near = S.closest(family, list(families))
             raise ValueError(f"There is no model family called '{family}'." + (f" Did you mean '{near}'?" if near else "")
                              + " Families: " + ", ".join(families) + ".")
-        from strata_control import dsv41_fit
-        line = dsv41_fit.not_here(match)
-        if line:
-            raise ValueError(line + " Use ist-das-2.00bpw or ist-das-2.25bpw.")
         offered = [f for f in families if match in self.strata.sizes_of(models, f)]
         if family is not None:
             if family not in offered:
@@ -462,7 +457,7 @@ class Catalog:
         return None
 
     def data_dir_choice(self) -> tuple[Path, str]:
-        """(the data folder, where it came from): the person's own setting, the desktop app's folder, a Documents/Strata that holds models,
+        """(the data folder, where it came from): the person's own setting, a Documents/Strata that holds models,
         else the default beside the install. The same rule for every command."""
         from strata_control import discovery
         return discovery.data_dir(Path(self._mcp_data_dir()))

@@ -1,7 +1,11 @@
-"""Per-user state locations, one rule for the terminal and the host.
+"""Where Strata's folders are, one rule for every part of Strata.
 
-POSIX keeps $XDG_STATE_HOME (default ~/.local/state) under ``strata/``. Windows has no such place: state goes to
-``%LOCALAPPDATA%\\Strata``. The Node host (apps/host/server/platform-paths.mjs) resolves the same folders.
+Per-user state: POSIX keeps $XDG_STATE_HOME (default ~/.local/state) under ``strata/``. Windows has no such place:
+state goes to ``%LOCALAPPDATA%\\Strata``.
+
+A source checkout keeps the Terminal (setup.py, strata.py, the Python packages) in ``terminal/`` and the engine's
+sources in ``engine/``, as upstream Strata does since 0.2.16. A checkout made before that move has both at its top,
+and an installed Terminal has no engine sources at all.
 """
 
 from __future__ import annotations
@@ -19,3 +23,17 @@ def state_base(environ=None, *, windows: bool | None = None, home: Path | None =
         local = environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
         return Path(local) / "Strata"
     return Path(environ.get("XDG_STATE_HOME") or str(home / ".local" / "state")) / "strata"
+
+
+def find_engine_source(terminal: Path) -> Path:
+    """Gets the folder that holds the engine's CMakeLists.txt, given the Terminal's folder (the one with setup.py):
+    engine/ beside it in a source checkout, else `terminal` itself (an older checkout, or an installed Terminal,
+    which has no engine sources)."""
+    beside = terminal.parent / "engine"
+    return beside if terminal.name == "terminal" and (beside / "CMakeLists.txt").is_file() else terminal
+
+
+def find_strata_folder(terminal: Path) -> Path:
+    """Gets the folder a person sees as their Strata, given the Terminal's folder: the checkout around `terminal`,
+    else `terminal` itself. The default data folder, Strata-data, is placed beside it."""
+    return terminal.parent if find_engine_source(terminal) != terminal else terminal

@@ -9,7 +9,6 @@
 #include "strata/base/platform/memory.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/base/gpu/device.hpp"
-#include "strata/core/remote_expert_opt.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/common/experts/expert_profile.hpp"
 #include "strata/common/state/conversation_file.hpp"
@@ -54,9 +53,6 @@
 #include "strata/models/qwen38/native_head.hpp"
 #include "strata/models/qwen38/verify.hpp"
 #include "strata/models/qwen38/mtp.hpp"
-#if defined(STRATA_HAVE_DFLASH2)
-#include "strata/models/qwen38/draft_cap.hpp"
-#endif
 #include "strata/models/qwen38/prefill/kva.hpp"
 #include "strata/models/qwen38/prefill/prefill.hpp"
 #include "strata/models/qwen38/prefill/share_rules.hpp"
@@ -75,7 +71,6 @@
 #endif
 #include "strata/common/artifact/gguf_reader.hpp"
 #include "strata/models/common/family_layout.hpp"
-#include "strata/common/spec/draft_vocab.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/pcie_share_rule.hpp"
@@ -140,7 +135,6 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
                 float* out);
 bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g, std::string& summary,
                           uint64_t& digest, std::string& err);
-bool mtp_first_default_on();
 bool pcie_auto_fork_arch_ok();
 double probe_pcie_h2d_gbps(std::string* samples = nullptr);
 double pcie_frac_for_gbps(double gbps, double base);
@@ -322,9 +316,9 @@ int Model::load() {
     // swap copies an evicted expert back from the card that owns its layer (resident_stage_swaps).
     // The helper-GPU caches are allowed beside the resident RAM mode too: their experts are left out of the RAM copy
     // like a stage's (below), the helpers' refills read through the source (the RAM copy when it holds the bytes),
-    // and the two adaptive tiers already keep each other's experts out (helper_holds in the primary's candidates,
-    // RemoteExpertOpt::adapt's resident table).  Measured on RX 6800 + RX 6600, Windows (docs/SECOND_GPU.md).
-    // the helper-GPU expert caches (--expert-cache-remote, docs/SECOND_GPU.md): CUDA1..3 on one GPU; with a layer
+    // and the two adaptive tiers already keep each other's experts out (helper_holds in the primary's candidates).
+    // Measured on RX 6800 + RX 6600, Windows.
+    // the helper-GPU expert caches (--expert-cache-remote): CUDA1..3 on one GPU; with a layer
     // split, the visible GPUs no stage runs on, in order
     int remote_dev[3] = {1, 2, 3};
     if (primary_device != 0) {
@@ -607,10 +601,6 @@ int Model::load() {
         std::fprintf(stderr, "strata generate: --expert-cache-remote-placement must be stripe or layer\n");
         return 2;
     }
-    if (o.remote_expert_opt && !o.serve) {
-        std::fprintf(stderr, "strata generate: --remote-expert-opt requires --serve\n");
-        return 2;
-    }
     // the peer tier is the second card's only user: a layer split or a remote expert cache would put a second engine
     // part (and a second copy of the same experts) on it
     if (o.peer_device >= 1 && (!o.layer_split.empty() || o.expert_cache_remote[0] > 0)) {
@@ -669,7 +659,7 @@ int Model::load() {
         std::fprintf(stderr, "strata generate: this CPU (%s) does not support AVX2 with FMA and F16C, which this engine's "
                              "CPU expert kernels need; Strata runs on Intel Haswell (2013), AMD Zen (2017) or newer. "
                              "Older CPUs are EXPERIMENTAL and slow: setup compiles an engine for them on this PC "
-                             "(STRATA_ISA_FLOOR, see \"Older CPUs\" in docs/INSTALL.md)\n",
+                             "(STRATA_ISA_FLOOR)\n",
                      strata::kernels::cpu::cpu_name().c_str());
         return 2;
     }
@@ -1114,7 +1104,7 @@ int Model::load() {
             const int nd = (int) devs.size();
             wm.session_mib = (int64_t) (strata::core::session_bytes(g, o.max_context, K, 0, (g.n_layers + nd - 1) / nd) >> 20);
             if (!o.native_head_gguf.empty()) wm.head_mib = 410;   // the Q5_K head of this model family (0.41 GiB); the exact figure is read once the head loads
-            wm.drafter_mib = (!o.mtp.empty() || o.draft == "dflash2") ? strata::program::stage_reserve::kDrafterMib : 0;
+            wm.drafter_mib = !o.mtp.empty() ? strata::program::stage_reserve::kDrafterMib : 0;
             wm.slot_mib = 3;
             const int64_t later_reserve = (o.vram_reserve_later_mib >= 0 ? o.vram_reserve_later_mib : o.vram_reserve_mib) + strata::program::stage_reserve::kWindowMib;
             wm.reserve_mib = later_reserve;
@@ -1660,116 +1650,6 @@ int Model::load() {
         }
     }
     strata::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
-    // --draft-fallback none: the MTP layer is not loaded and every "is there an MTP" test below sees --mtp as absent; DFlash2 drafts alone.  The draft
-    // vocabulary file is taken from the --mtp directory first.  Anything DFlash2 cannot do here is an error at start (below), never a silent MTP.
-    if (o.draft == "dflash2" && o.draft_auto && o.draft_fallback == "none") {
-        std::fprintf(stderr, "strata generate: --draft auto keeps both drafters (a request picks one); --draft-fallback none is for --draft dflash2\n");
-        return 2;
-    }
-    if (o.draft == "dflash2" && !o.draft_auto && o.draft_fallback != "mtp") {   // (unset or none)
-        if ((o.mtp.empty() && o.mtp_draft_vocab.empty()) || o.spec < 2 || o.draft_model.empty()) {   // --mtp-draft-vocab FILE alone is enough: no MTP folder is needed
-            std::fprintf(stderr, "strata generate: --draft dflash2 drafts without the MTP layer (--draft-fallback mtp loads it too) and needs --draft-model PACK, --spec 2 or more and --mtp-draft-vocab FILE (or --mtp DIR, for DIR/draft_vocab.bin)\n");
-            return 2;
-        }
-        if (!strata::core::Dflash2Drafter::head_native()) {   // without the vocabulary subset the DFlash2 would run its head over all of the target's rows (+0.7 ms a round measured on Metal) without a word.
-            const strata::spec::Df2Vocab dv = strata::spec::df2_vocab_resolve(o.mtp, o.mtp_draft_vocab, [](const std::string& p) {
-                std::error_code vec;
-                return std::filesystem::exists(p, vec);
-            });
-            if (!dv.ok) {
-                std::fprintf(stderr, "strata generate: %s\n", dv.why.c_str());
-                return 2;
-            }
-            df2_vocab_file = dv.path;
-        }
-        o.mtp.clear();
-        df2_solo = true;
-    }
-    // --pipeline-windows (opt-in): one conversation's windows with the two stages of a layer split overlapped.  Decided
-    // here, before any stage sizes its expert cache (the second verifier per stage and the snapshots are allocated
-    // after the caches, so their room is kept out of them).  What it does not support turns it off, said once.
-    // 0.1.43: not asked for (-1) = on (2) for gfx12 layer splits of three or more stages, where it was measured (4x R9700);
-    // with two stages it loses (the drafter's chain shares the last card with its window).  STRATA_PIPELINE_AUTO=0 keeps
-    // it off, --pipeline-windows N asks for it as before.  Anything it does not support leaves it off, said nothing.
-    // 0.1.44: the drafter can sit on the first stage's card (see mtp_first below) when its draft head is the subset file: the main head
-    // stays on the last card and only the subset's rows are copied over once
-    const bool mtp_first_ok = [&] {
-        if (o.mtp.empty() || o.spec < 2) return false;
-        if (strata::settings().is_on("mtp-full-head", false)) return false;
-        std::error_code ec;
-        return o.mtp_draft_vocab.empty() ? std::filesystem::exists(std::filesystem::path(o.mtp) / "draft_vocab.bin", ec)
-                                         : std::filesystem::exists(o.mtp_draft_vocab, ec);
-    }();
-    // --batch with the solo path pipelined (opt-in, STRATA_PW_WITH_BATCH=1).  With slots, a request that is alone runs the solo
-    // path (GEN, with drafts; serve/server.py goes back to it when a slot is left alone, #857), and that path can keep
-    // --pipeline-windows: both parities' verifiers share the stage's session (ver_b.init(.., gs.ss, ..)), so when the solo
-    // request is STOPped for a newcomer, copy_to_slot reads a whole state from `ss` after the pipeline has drained.  Batch
-    // windows never use the second verifiers.  With --batch-mtp the slot drafters go where the solo drafter is: the first
-    // stage's card when mtp_first (they share its weights and draft head, and copy the last stage's rows over as it does).
-    // Without this, --batch turns --pipeline-windows off and a request alone loses its overlap (2x RX 6900 XT, IQ3_S, 0.1.45:
-    // 75 -> 66.5 tok/s at 32K with "parallel": 2).
-    const bool pw_with_batch = [] {
-        return strata::settings().is_on("pw-with-batch", false);
-    }();
-    const bool batch_blocks_pw = o.batch != 0 && !pw_with_batch;
-    const bool pw_auto = o.pipeline_windows < 0;
-    if (pw_auto) {
-        static const bool pipeline_auto = strata::settings().is_on("pipeline-auto", true);
-        static const int min_stages = strata::settings().int_or("pipeline-auto-min-stages", -1);
-        // two stages pay off only with the drafter on the first card (0.1.44, mtp_first): its chain no longer shares the last card with the window
-        const size_t min_st = min_stages >= 0 ? (size_t) std::max(2, min_stages)
-                                              : (mtp_first_ok && mtp_first_default_on() ? 2 : 3);
-        bool on = o.serve && multi_gpu && !split_same && split_devs.size() + 1 >= min_st && pipeline_auto;
-#if defined(STRATA_USE_HIP)
-        on = on && decode_defaults_arch_ok();
-#else
-        on = false;
-#endif
-        const bool df2_alone = o.draft == "dflash2" && !o.draft_auto && o.draft_fallback != "mtp";
-        if (on && df2_alone)
-            std::fprintf(stderr, "strata generate: --pipeline-windows is off by default here: DFlash2 drafts from the finished window's taps on "
-                                 "every stage (--draft mtp keeps the pipeline)\n");
-        on = on && !o.mtp.empty() && o.spec >= 2 && !batch_blocks_pw && o.peer_device < 0 && !remote_caches &&
-             !o.adapt_async && !df2_alone;
-        o.pipeline_windows = on ? 2 : 0;
-        if (on)
-            std::fprintf(stderr, "strata generate: --pipeline-windows 2 is on by default for a layer split of %zu stages "
-                                 "(--pipeline-windows 0 or STRATA_PIPELINE_AUTO=0 turns it off)\n", split_devs.size() + 1);
-    }
-    if (o.pipeline_windows > 0) {
-        const char* off = !o.serve ? "it needs --serve"
-                        : split_same ? "it needs each stage of the layer split on its own GPU"
-                        : !multi_gpu ? "it needs a layer split on two GPUs"
-                        : split_devs.empty() ? "it needs a layer split into two or more stages"
-                        : split_devs.size() > 1 && o.pipeline_windows == 1 ? "--pipeline-windows 1 needs exactly two stages"
-                        : split_devs.size() > 1 && o.adapt_async ? "not with --adapt-async on three or more stages"
-                        : o.draft == "dflash2" && !o.draft_auto && o.draft_fallback != "mtp"
-                              ? "DFlash2 drafts from the finished window's taps on every stage, so the next window's drafts cannot exist while this one still runs (the speculative window the MTP's chain makes has no DFlash2 counterpart; see RESULTS-DF2MGPU.md)"
-                        : o.mtp.empty() || o.spec < 2 ? "it needs the MTP drafter (--mtp, --spec)"
-                        : batch_blocks_pw ? "not with --batch slots (STRATA_PW_WITH_BATCH=1 keeps it for the solo path)"
-                        : o.peer_device >= 1 ? "not with --peer-device"
-                        : remote_caches ? "not with the helper caches (--expert-cache-device1..3, --remote-expert-opt)"
-                        : nullptr;
-        if (off != nullptr) {
-            std::fprintf(stderr, "strata generate: --pipeline-windows %d is off: %s\n", o.pipeline_windows, off);
-            o.pipeline_windows = 0;
-        } else if (o.batch != 0) {
-            std::fprintf(stderr, "strata generate: --pipeline-windows %d stays on for the solo path beside %d batch slots "
-                                 "(STRATA_PW_WITH_BATCH=1); batch windows run without it\n", o.pipeline_windows, o.batch);
-        } else if (!pw_auto && o.pipeline_windows >= 2 && split_devs.size() == 1) {
-            // #2637: the default (above) takes two stages only with the draft layer on the first card (mtp_first); asked for by
-            // hand it was taken without a word.  Recommend, never force: it stays on as asked, and the line says what it costs.
-            const bool first_card =
-                mtp_first_ok && strata::settings().is_on("mtp-stage0", mtp_first_default_on());
-            if (!first_card)
-                std::fprintf(stderr, "strata generate: note: --pipeline-windows %d on a layer split of two stages without the draft layer "
-                                     "on the first card (%s): the draft chain then shares the last card with its window and the "
-                                     "pipeline lost to the serial loop on 2x R9700 before 0.1.44 (docs/MULTI_GPU.md); kept as asked, "
-                                     "--pipeline-windows 0 turns it off\n", o.pipeline_windows,
-                             !mtp_first_ok ? "it needs --mtp with --spec 2 or more and the draft head's subset file (draft_vocab.bin)"
-                                           : "STRATA_MTP_STAGE0=1 asks for it");
-        }
-    }
     // ---- layer split across GPUs: each later stage's own copy of the dense weights, its session and (the last) the
     // head, made on its device before the host arena is mapped (as the drafter below, for the same WDDM reason)
     // A later stage's dense weights on its device (the caller has made it current): the model-wide tensors in one
@@ -1865,22 +1745,6 @@ int Model::load() {
         }
     }
     last_st = stages.empty() ? nullptr : stages.back().get();
-    // 0.1.44: the drafter on the FIRST stage's card, for a two-stage pipelined decode.  Its chain then runs while that card is idle
-    // (stage 0 has finished the window the chain follows), not beside the last stage's window on the last card, where the two
-    // streams share the card and each takes ~2x as long (stage-1 window 11 -> 25 ms, chain 7 -> 21 ms, 2x R9700).  The chain's
-    // source rows are copied over once per chain (stage_source_R), the draft head's rows once at load.
-    mtp_first = [&] {
-        if (!mtp_first_ok || o.pipeline_windows < 2 || stages.empty() || batch_blocks_pw) return false;
-        // 0 keeps the drafter on the last card, 1 asks for the first
-        return strata::settings().is_on("mtp-stage0", mtp_first_default_on());
-    }();
-    // DFlash2 on a layer split: its card is the LAST stage's by default (the head rows, the embedding path and the Main role are there; only the
-    // earlier stages' taps cross, a few KB a window), or the FIRST stage's with STRATA_DF2_STAGE=first (a measurement seam, not a default).
-    df2_first = [&] {
-        if (!multi_gpu || stages.empty() || o.draft != "dflash2" || o.draft_auto) return false;
-        const char* e = strata::settings().text("df2-stage");
-        return e != nullptr && std::string(e) == "first";
-    }();
 
     if (!o.expert_profile.empty()) {
         int64_t pslots = 0;
@@ -1927,7 +1791,7 @@ int Model::load() {
     // CUDA0's pairs in `profile` below).  Empty without --expert-profile-save.
     if (!o.expert_profile_save.empty()) profile_loaded = profile;
     // ---- layer split across GPUs: "auto" places the split points by a cost model of one decode window, measured on
-    // the 5080 + 3090 rig (bench/results/2026-09-29-layer-split):
+    // the 5080 + 3090 rig:
     //   - every layer costs its GPU a time inversely proportional to SMs x clock (0.33 ms on an RTX 5080, 0.50 on a
     //     3090: the per-layer round trip and kernels, not the bytes - both cards have ~950 GB/s);
     //   - an expert no cache holds costs ~190 ms per unit of routed mass: the CPU pool in decode and the PCIe stream
@@ -1974,12 +1838,6 @@ int Model::load() {
     // (the arithmetic is models/qwen38/stage_reserve.hpp's: 96 MiB for the verify windows - 75 MiB measured, rounded
     // up - and 1000 MiB for the MTP drafter and the head on the last stage only; pinned by
     // tests/program/stage_reserve_test.cpp)
-    // --pipeline-windows: a second verifier on every stage (its arena alone is 70-75 MiB and its graphs come on top:
-    // 64 MiB left two RTX 5070 Ti under Linux short of it) and, with the decode pipelined, two copies of the first
-    // stage's GDN state (sized from its session where the first card's cache is sized; this is the split search's
-    // estimate).  Allocated after the caches, so kept out of them.
-    pipe_window_mib = o.pipeline_windows > 0 ? 160 : 0;
-    const int64_t kPipeSnapMib = o.pipeline_windows >= 2 ? 96 : 0;   // ~3 MiB per GDN layer, twice, ~15 layers
     // ---- `--layer-split auto`: the cards' layer weights (and a later card's model-wide tensors) load after this search,
     // so they are not in `cudaMemGetInfo` yet and are priced from the pack for each candidate range [lb, le): each
     // layer's arena and native projections as load_card_layers allocates them (get_layer_bytes), a later card's
@@ -2024,8 +1882,6 @@ int Model::load() {
         rin.prompt_buffers_mib = pf;
         rin.later = later;
         rin.drafter = drafter;
-        rin.pipe_window_mib = pipe_window_mib;
-        rin.pipe_snap_mib = kPipeSnapMib;
         return strata::program::stage_reserve::room_bytes((int64_t) fb, rin);
     };
     if (multi_gpu && split_auto) {
@@ -2040,7 +1896,7 @@ int Model::load() {
         std::vector<double> layer_ms((size_t) ns);
         for (int i = 0; i < ns; ++i) {
             const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
-            cap[(size_t) i] = stage_room(i == 0 ? -1 : dev, i > 0, (mtp_first || df2_first) ? i == 0 : i + 1 == ns, true);
+            cap[(size_t) i] = stage_room(i == 0 ? -1 : dev, i > 0, i + 1 == ns, true);
             int sms = 0, khz = 0;
             cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
             if (cudaDeviceGetAttribute(&khz, cudaDevAttrClockRate, dev) != cudaSuccess || khz <= 0) khz = 1800000;
@@ -2445,26 +2301,10 @@ int Model::load() {
         bin.mtp_piped = strata::settings().int_or("piped-mtp", 0) != 0;
         return strata::program::batch_groups::resolve(bin);
     };
-    // DFlash2 slot drafts (the default for --draft dflash2 with --batch; STRATA_BATCH_DF2=0 turns them off): every batch slot gets its own drafter (the pack,
-    // embedding and draft head shared, its own K/V ring and buffers).  A window carries each slot's token plus drafts only in the rows the active slots leave
-    // spare, and a round with no spare row does no drafter work (the committed rows wait on the host and are replayed when spare rows return).  Measured on 2x
-    // A6000 (RESULTS-DF2MGPU.md section 3): +25% / +9% over no drafts at 2 / 3 active slots, level at 4, within 1.5% at 8 and with users joining and leaving.
-    // They run through the serial windows (one group); a layer split whose slots would be pipelined in groups by default keeps its groups and its undrafted
-    // slots (the pipelined groups carry no drafts), and so does an explicit --batch-groups above 1.  One card: on with the explicit pair (STRATA_BATCH_DF2=1 forces them on).
-    const bool batch_df2_wanted = [&] {
-        const int choice = strata::settings().tri("batch-df2");
-        const bool off = choice == 0;
-        const bool forced = choice == 1;
-        if (off || !(o.draft == "dflash2" && !o.draft_auto && o.batch >= 2 && o.serve && !split_same)) return false;
-        if (forced) return true;
-        // an explicit --draft dflash2 with --batch N turns the slots' drafts on (the launcher sends that pair only when the user picks DFlash2; --draft auto and the MTP
-        // draft layer are unchanged).  On one card that is all; on a layer split only where the slots would run as one group (the pipelined groups carry no drafts)
-        return stages.empty() || batch_groups_for(false).groups <= 1;
-    }();
-    batch_mtp = strata::settings().is_on("batch-mtp", false) || batch_df2_wanted;
+    batch_mtp = strata::settings().is_on("batch-mtp", false);
     if (batch_mtp) {
         // (--pipeline-windows is already off with --batch slots)
-        const char* why = o.batch < 2 ? "it needs --batch 2 or more" : o.mtp.empty() && !batch_df2_wanted ? "it needs --mtp"
+        const char* why = o.batch < 2 ? "it needs --batch 2 or more" : o.mtp.empty() ? "it needs --mtp"
                         : o.spec < 2 ? "it needs --spec T (T >= 2)" : split_same
                         ? "it needs each stage of a layer split on its own GPU"
                         : !o.serve ? "it needs --serve" : nullptr;
@@ -2477,12 +2317,11 @@ int Model::load() {
                   "STRATA_BATCH_MTP_SERIAL=1 keeps --batch-mtp with serial windows (fewer streams, or when prompts arrive "
                   "rarely, it can be the faster choice)"
                 : "it does not combine with --batch-groups (pipelined slot groups) yet";
-        // (a layer split with helper-GPU expert caches has not been run with slot drafters.  --remote-expert-opt alone does
-        // not count: its object is only made with a helper cache on CUDA0 (`remote_opt` below), so without one it does nothing)
+        // (a layer split with helper-GPU expert caches has not been run with slot drafters)
         if (why == nullptr && !stages.empty() && remote_caches)
             why = "it is not run with helper expert caches on a layer split";
         if (why != nullptr) {
-            std::fprintf(stderr, "strata generate: WARNING: %s is off: %s\n", batch_df2_wanted ? "STRATA_BATCH_DF2 (the slots' DFlash2 drafts)" : "--batch-mtp", why);
+            std::fprintf(stderr, "strata generate: WARNING: --batch-mtp is off: %s\n", why);
             batch_mtp = false;
         }
     }
@@ -2612,7 +2451,7 @@ int Model::load() {
             o.batch = fit;
             resolve_groups_auto();   // (the slots that fit may not be the ones asked for)
             if (o.batch_groups > 1 && o.batch % o.batch_groups != 0) o.batch_groups = 1;
-            // the sessions' VRAM is the expert cache's: say what it costs (docs/BATCHING.md has the measured trade)
+            // the sessions' VRAM is the expert cache's: say what it costs
             std::fprintf(stderr, "strata generate: --batch %d: the slot sessions take %.2f GiB of VRAM on CUDA0 that the "
                                  "expert cache would otherwise hold\n", o.batch,
                          (double) bytes0 * o.batch / 1073741824.0);
@@ -2666,7 +2505,7 @@ int Model::load() {
     }
     // Secure MTP's CUDA0 allocations before the large host arena is registered with both CUDA contexts.
     // In particular WDDM can refuse the draft weights after mapping tens of GiB of host pages.
-    if (!o.mtp.empty() || df2_solo) {   // (df2_solo: o.mtp is empty and no MTP layer is loaded; only the DFlash2 block below runs)
+    if (!o.mtp.empty()) {
         if (o.spec < 2) {
             std::fprintf(stderr, "strata generate: --mtp is ignored without --spec T (T >= 2)\n");
             o.mtp.clear();
@@ -2682,92 +2521,7 @@ int Model::load() {
         }
         // the batch slots' drafters below go on the drafter's GPU too
         const strata::core::OnDevice on_mtp(get_drafter_stage() != nullptr ? get_drafter_stage()->dev : -1);
-#if defined(STRATA_HAVE_DFLASH2)
-        if (o.draft == "dflash2") {
-            const char* why = o.mtp.empty() && !df2_solo ? "it needs --mtp (the fallback) and --spec 2 or more"
-                              : !native_pack ? "it needs a native pack"
-                              : o.draft_auto && (!split_devs.empty() || o.batch > 0) ? "--draft auto (both drafters) is for one card and one request at a time; --draft dflash2 runs on a layer split"
-                              : o.pipeline_windows > 0 ? "it does not run beside --pipeline-windows (the MTP's speculative next window has no DFlash2 counterpart); --pipeline-windows 0"
-                              : o.draft_model.empty() ? "it needs --draft-model PACK (tools/dflash2_pack.py)" : nullptr;
-            if (why == nullptr) {
-                if (df2.load(o.draft_model, multi_gpu && last_st != nullptr && !df2_first ? last_st->dev : 0, err)) {
-                    use_df2 = true;
-                    // Per card class, from the measured A/Bs (notes-dflash2-p1.md, RESULTS-CONF.md 11-08; the numbers are in core/draft_cap.hpp): Strix Halo 8, Blackwell cc 12.0 with
-                    // at least 48 GB 8, other Blackwell 6; a 12 GB NVIDIA card is slower with DFlash2 than with the MTP at every cap but code, which only the user can know.
-                    // Recommend, never force: the window is capped for the card unless --draft-cap says otherwise, and a small NVIDIA card gets one plain line.
-                    cudaDeviceProp dp{};
-                    if (cudaGetDeviceProperties(&dp, df2.device()) == cudaSuccess) {
-#if defined(STRATA_USE_HIP)
-                        const bool uma = strata::kernels::gfx_arch_is_gfx1151(dp.gcnArchName);
-#else
-                        const bool uma = false;
-#endif
-#if defined(STRATA_USE_HIP)
-                        const int cc_major = 0;
-#else
-                        const int cc_major = dp.major;
-#endif
-#if defined(STRATA_USE_HIP)
-                        const int cc_minor = 0;
-                        const size_t card_bytes = 0;
-#else
-                        const int cc_minor = dp.minor;
-                        const size_t card_bytes = dp.totalGlobalMem;
-#endif
-                        const int cap = o.draft_cap > 0 ? o.draft_cap : strata::core::dflash2_auto_cap(uma, cc_major, cc_minor, card_bytes);
-                        if (cap > 0 && o.spec > cap) {
-                            std::fprintf(stderr, "strata generate: --draft dflash2: windows capped at %d tokens (%s; --draft-cap N changes it)\n", cap,
-                                         o.draft_cap > 0 ? "as asked" : "the width measured best on this card");
-                            o.spec = cap;
-                        }
-#if !defined(STRATA_USE_HIP)
-                        if (o.draft_cap == 0 && strata::core::dflash2_small_nvidia(true, dp.totalGlobalMem))
-                            std::fprintf(stderr, "strata generate: --draft dflash2: on a 12 GB NVIDIA card the MTP drafter was faster in most measurements "
-                                                 "(code prompts at a window of 6 gained 3%%); continuing as asked\n");
-#endif
-                    }
-                } else if (df2_solo) {
-                    std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: %s. DFlash2 needs about 1.2 GiB of VRAM; there is no MTP to draft instead, so the start ends here%s\n",
-                                 err.c_str(), vram_free_note().c_str());
-                    return 1;
-                } else {
-                    std::fprintf(stderr, "strata generate: --draft dflash2: %s. DFlash2 needs about 1.2 GiB of VRAM (the pack 0.76 GiB, its buffers and K/V ring "
-                                         "0.25 GiB, a draft head 0.2 GiB); start with --vram-reserve-mib 1900 to keep it (the expert cache then gives up about 2.5%% "
-                                         "of its experts to the CPU), or a smaller --max-context. The MTP drafts instead.\n", err.c_str());
-                }
-            } else if (df2_solo) {
-                std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: DFlash2 is off here: %s; there is no MTP to draft instead, so the start ends here\n", why);
-                return 1;
-            } else {
-                std::fprintf(stderr, "strata generate: --draft dflash2 is off: %s; the MTP drafts instead\n", why);
-            }
-            // DFlash2 did not start: the MTP drafts, with its own window (the wider --spec was DFlash2's), when --draft-mtp-spec names it
-            if (!use_df2 && o.draft_mtp_spec_set && o.spec > o.draft_mtp_spec) o.spec = o.draft_mtp_spec;
-        }
-        if (batch_df2_wanted && batch_mtp) {   // the slots' DFlash2 drafters: streams and buffers now (the cache is sized around them); the head binds later
-            if (use_df2) {
-                std::string e2;
-                for (int b = 0; b < o.batch; ++b) {
-                    auto d = std::make_unique<strata::core::Dflash2Drafter>();
-                    if (!d->clone_alloc(df2, e2)) {
-                        std::fprintf(stderr, "strata generate: STRATA_BATCH_DF2: slot %d drafter: %s%s\n", b, e2.c_str(), vram_free_note().c_str());
-                        return 1;
-                    }
-                    slot_df2.push_back(std::move(d));
-                }
-                batch_df2 = true;
-                size_t fb = 0, tb = 0;
-                cudaMemGetInfo(&fb, &tb);
-                std::fprintf(stderr, "strata generate: STRATA_BATCH_DF2: %d slot drafters on CUDA%d (%.0f MiB of private K/V ring and buffers each, sharing the "
-                                     "solo drafter's pack); %.2f GiB free there\n", (int) slot_df2.size(), df2.device(),
-                             (double) slot_df2.front()->vram_bytes() / 1048576.0, (double) fb / 1073741824.0);
-            } else {
-                std::fprintf(stderr, "strata generate: WARNING: STRATA_BATCH_DF2 is off: DFlash2 is not running\n");
-                batch_mtp = false;
-            }
-        }
-#endif
-        if (batch_mtp && !batch_df2_wanted) {
+        if (batch_mtp) {
             // Slot b's drafter lives where the solo drafter does (the guard above: the last stage's GPU), carved from the
             // LAST stage's slot-b session (bslot_ss.back(): stage 0's on one GPU): it borrows that session's context
             // length and RoPE table, which are on that device.  Its PLE history is the first stage's slot session: PLE
@@ -2777,8 +2531,7 @@ int Model::load() {
                 // STRATA_PIPED_MTP: the slot's proposal is drafted as an asynchronous chain (chain_launch), so the
                 // pipeline goes on while it runs: the chain graphs carry the forcing kernel (a no-op here)
                 if (piped_mtp) d->set_force_capture(true);
-                // (mtp_first: the solo drafter is on the first stage's card, so slot b's is carved from its first-stage session)
-                strata::core::SessionState& slot_s = mtp_first ? *bslot_ss[0][(size_t) b] : *bslot_ss.back()[(size_t) b];
+                strata::core::SessionState& slot_s = *bslot_ss.back()[(size_t) b];
                 if (!d->load(o.mtp, draft_geometry, slot_s, o.spec, err, o.mtp_window, &mtp)) {
                     std::fprintf(stderr, "strata generate: batch MTP slot %d: %s%s\n", b, err.c_str(),
                                  vram_free_note().c_str());
@@ -2817,16 +2570,6 @@ int Model::load() {
                      (unsigned long long) native_head.weight_bytes(),
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - head_t0).count());
     }
-#if defined(STRATA_HAVE_DFLASH2)
-    // DF-05: with the MTP loaded and the same draft-head subset (the plain gather: no --mtp-q4 head, no repack) the DFlash2 shares the MTP's copy at bind
-    // (STRATA_DF2_SHARE_HEAD_OFF=1: its own copy, the A/B), and the cache is sized without that second copy
-    df2_expect_share = !df2_solo && !strata::core::Dflash2Drafter::head_native() && !o.mtp.empty() &&
-        !strata::settings().is_on("df2-share-head-off", false) && o.mtp_q4 != "all" && o.mtp_q4 != "head" &&
-        !strata::settings().is_on("mtp-full-head", false) &&
-        !strata::settings().is_on("q6-packed", false) &&
-        !strata::settings().is_on("mtp-q8-sm60", false) &&
-        std::filesystem::exists(get_df2_vocab_path());
-#endif
     logits.resize((size_t) n_vocab);
     mem_mark("the native head");
     if (strata::core::allocate_device(&d_logits, (size_t) n_vocab * 4,
@@ -2839,7 +2582,6 @@ int Model::load() {
         const char* why = !o.serve ? "it needs --serve"
                         : multi_gpu || !stages.empty() ? "it supports one GPU only"
                         : o.batch > 0 ? "it does not support --batch"
-                        : o.pipeline_windows > 0 ? "it does not support --pipeline-windows"
                         : o.short_read > 0 ? "it needs --short-read 0"
                         : o.expert_cache != 1 && o.expert_cache >= 0 ? "it needs --expert-cache 1 or auto"
                         : o.mtp.empty() ? "it needs --mtp"
@@ -3079,7 +2821,7 @@ int Model::load() {
             if (src.io_prefetch()) {   // recommend, never force: the engine runs as asked
                 if (strata::settings().is_on("io-pf-stage", false))
                     std::fprintf(stderr, "strata generate: note: STRATA_IO_PF_STAGE=1 (staging) measured faster only on a 32 GB-class "
-                                         "box (+25%% on an RTX 3060, 32 GB); it was slower at 16 GB and on an iGPU (docs/DETAILS.md, file tier I/O)\n");
+                                         "box (+25%% on an RTX 3060, 32 GB); it was slower at 16 GB and on an iGPU\n");
 #if defined(STRATA_USE_HIP)
                 int igpu_dev = 0;
                 cudaDeviceProp igpu_p{};
@@ -3147,15 +2889,10 @@ int Model::load() {
                         const int64_t pf_mib = (o.prefill_chunk > 0 && !pf_borrow) ? 160 + (o.prefill_chunk * 680) / 1024 : 0;
                         int64_t mtp_b = (!o.mtp.empty() && native_head.loaded())
                                             ? (int64_t) mtp.bind_bytes(native_head.row_bytes(), n_vocab) : 0;
-#if defined(STRATA_HAVE_DFLASH2)
-                        if (use_df2 && native_head.loaded()) mtp_b += get_df2_head_bytes() + (48 << 20) + (o.serve ? (112 << 20) : 0);   // DFlash2's own draft head and logits (serve: and the prompt staging)
-#endif
                         if (stages.empty())
                             for (const auto& d : slot_mtp) mtp_b += (int64_t) d->bind_bytes(native_head.row_bytes(), n_vocab);
-                        const int64_t pipe_b = o.pipeline_windows <= 0 ? 0
-                            : (pipe_window_mib << 20) + (o.pipeline_windows >= 2 ? 2 * (int64_t) gdn_snapshot_bytes(ss) : 0);
                         const int64_t room = (int64_t) strata::core::device_free_bytes() -
-                                             ((((int64_t) o.vram_reserve_mib + pf_mib) << 20) + mtp_b + pipe_b);
+                                             ((((int64_t) o.vram_reserve_mib + pf_mib) << 20) + mtp_b);
                         cap_bytes = room > 0 ? (uint64_t) room : 0;
                     }
                     cap_bytes = cap_bytes / 100 * 98;
@@ -3276,16 +3013,14 @@ int Model::load() {
         // A rate under ~0.2 GiB/s is not the hardware.  Task Scheduler / service contexts throttle this
         // read+fill about 24x (measured 0.05 vs 1.42 GiB/s for the same binary, args and cache state; the
         // scheduler's defaults - Below normal priority and a least-privilege token - were the only
-        // difference between the runs).  Say so instead of letting the user blame the disk; see
-        // docs/DETAILS.md, "Running it at startup (Task Scheduler)".
+        // difference between the runs).  Say so instead of letting the user blame the disk.
 #ifdef _WIN32   // a Windows launch context; elsewhere a load this slow is the disk
         if (arena_src.load_gib_per_second() > 0.0 && arena_src.load_gib_per_second() < 0.2) {
             std::fprintf(stderr,
                          "strata generate: hint: ~24x below what this hardware streams from a normal "
                          "launch. If Strata is started by Task Scheduler or a service, register the task "
                          "with Priority 4 (Normal) and 'Run with highest privileges' - the scheduler's "
-                         "defaults (Below normal + a least-privilege token) throttle the load. See "
-                         "docs/DETAILS.md ('Running it at startup').\n");
+                         "defaults (Below normal + a least-privilege token) throttle the load.\n");
         }
 #endif
         srcp = &arena_src;
@@ -3356,13 +3091,6 @@ int Model::load() {
     mem_mark("the weights, the session and the drafter");
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
     auto_cache = o.expert_cache < 0;
-    // --pipeline-windows: what it allocates on CUDA0 after the cache (see pipe_window_mib)
-    const int64_t pipe_first = o.pipeline_windows <= 0 ? 0
-        : (pipe_window_mib << 20) + (o.pipeline_windows >= 2 ? 2 * (int64_t) gdn_snapshot_bytes(ss) : 0);
-    if (pipe_first > 0)
-        std::fprintf(stderr, "strata generate: --pipeline-windows %d: %lld MiB of CUDA0 kept out of the expert cache "
-                             "(the second verifier%s)\n", o.pipeline_windows, (long long) (pipe_first >> 20),
-                     o.pipeline_windows >= 2 ? ", the GDN snapshots" : "");
     // The MiB the prompt path's OWN buffers (no loan) take, which the cache sizing leaves out.  0.1.39's rule is
     // 160 + chunk * 680 / 1024 (~16 GiB at 24576 against ~2.4 GiB really allocated); STRATA_OWNED_PRICE=exact prices the
     // real allocation instead (Prefill::bytes_needed_owned: 2 MiB pages, the ring in one piece, as PR #796 measured)
@@ -3448,16 +3176,12 @@ int Model::load() {
         // the draft layer's head and logits are allocated when it binds, after this: 0.1.27's CJK subset made them
         // ~110-180 MiB larger, and out of the reserve they left 16 GB cards below the stall line (#199)
         int64_t mtp_bind = (!o.mtp.empty() && native_head.loaded())
-                               ? (int64_t) mtp.bind_bytes(native_head.row_bytes(), n_vocab)
-                               : (mtp_first && last_st->head.loaded()) ? (int64_t) mtp.bind_bytes(last_st->head.row_bytes(), n_vocab) : 0;
+                               ? (int64_t) mtp.bind_bytes(native_head.row_bytes(), n_vocab) : 0;
         // (with a layer split the slot drafters bind on the last stage, whose cache is sized from what is free there)
         if (stages.empty())
             for (const auto& d : slot_mtp)
                 mtp_bind += (int64_t) d->bind_bytes(native_head.row_bytes(), n_vocab);
-#if defined(STRATA_HAVE_DFLASH2)
-        if (use_df2 && native_head.loaded()) mtp_bind += get_df2_head_bytes() + (48 << 20) + (o.serve ? (112 << 20) : 0);   // DFlash2's own draft head and logits (serve: and the prompt staging), bound after this
-#endif
-        const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first;
+        const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind;
         const int64_t blob = (int64_t) nibble_max_slot_bytes();   // max_blob (STRATA_EXPERT_NIBBLE: or a larger 4-bit slot)
         // #496: the least a working cache needs (the verify window cannot start without one, #174): a cache too small to lend the prompt path a
         // 256-token chunk's buffers (plus the 128 slots a loan leaves; one slot without --prefill) makes it allocate its own on top
@@ -3529,10 +3253,10 @@ int Model::load() {
         constexpr int kSmallReserveMib = 300;
         if (o.expert_cache < min_slots && !o.vram_reserve_given && o.vram_reserve_mib > kSmallReserveMib) {
             // the largest reserve (in MiB) that still leaves min_slots
-            const int64_t fit_mib = ((int64_t) free_b - mtp_bind - pipe_first - min_slots * blob) / (1 << 20) - prefill_mib;
+            const int64_t fit_mib = ((int64_t) free_b - mtp_bind - min_slots * blob) / (1 << 20) - prefill_mib;
             if (fit_mib >= kSmallReserveMib) {
                 const int r = (int) std::min<int64_t>(fit_mib, o.vram_reserve_mib);
-                int64_t s2 = ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind + pipe_first)) / blob;
+                int64_t s2 = ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind)) / blob;
                 if (!profile.empty()) s2 = std::min<int64_t>(s2, (int64_t) profile.size());
                 std::fprintf(stderr, "strata generate: expert cache auto: the %d MiB reserve leaves too few slots on "
                                      "this card (a working cache needs %lld): a %d MiB reserve instead -> %lld slots\n",
@@ -3544,7 +3268,7 @@ int Model::load() {
         }
         // SHORT OF VRAM: THE PROMPT PATH GETS ITS OWN SMALL BUFFERS, NOT A LOAN.  A cache below min_slots cannot lend the prompt path its chunk, so the
         // path allocates its own buffers after the cache, and nothing above priced them: the cache took what was left, and the first prompt (or the
-        // verify arena, or DFlash2's staging) stopped with "do not fit" (8 GB NVIDIA, 128K, 2 requests: a 74-slot cache and 35 MiB left).  Price them
+        // verify arena) stopped with "do not fit" (8 GB NVIDIA, 128K, 2 requests: a 74-slot cache and 35 MiB left).  Price them
         // here instead, at the largest chunk that still leaves a cache (1024, 512, 256 tokens), and give the cache the rest: slower (a smaller
         // cache, smaller prompt chunks), never a refused start.  Not with a split, a cache or chunk given on the command line, or STRATA_SPILL_OFF=1.
         if (auto_cache && pf_borrow && o.prefill_auto && !o.vram_reserve_given && o.expert_cache < min_slots && !profile.empty() &&
@@ -3554,7 +3278,7 @@ int Model::load() {
             for (const int64_t c : {(int64_t) 1024, (int64_t) 512, (int64_t) 256}) {
                 const int64_t own = ((int64_t) strata::prefill::Prefill::bytes_needed_owned(g, ss, c, srcp != nullptr) >> 20) + 64;
                 const int64_t late = strata::defaults_026() ? 0 : (int64_t) strata::core::kLateAllocMib;
-                const int64_t room = (int64_t) free_b - mtp_bind - pipe_first - ((own + late + kSpillFloorMib) << 20);
+                const int64_t room = (int64_t) free_b - mtp_bind - ((own + late + kSpillFloorMib) << 20);
                 const int64_t s = room > 0 ? std::min<int64_t>(room / blob, (int64_t) profile.size()) : 0;
                 if (s >= 64 || (s >= 1 && pick_slots < 64)) { pick_chunk = c; pick_slots = s; pick_own = own; pick_late = late; }
                 if (s >= 64) break;
@@ -3587,10 +3311,10 @@ int Model::load() {
                 int64_t s4 = a2.slots;
                 if (!profile.empty()) s4 = std::min<int64_t>(s4, (int64_t) profile.size());
                 if (s4 < min_slots && o.vram_reserve_mib > kSmallReserveMib) {   // the reserve lowered for the smaller cache, as above
-                    const int64_t fit_mib = ((int64_t) free_b - mtp_bind - pipe_first - min_slots * blob) / (1 << 20) - prefill_mib;
+                    const int64_t fit_mib = ((int64_t) free_b - mtp_bind - min_slots * blob) / (1 << 20) - prefill_mib;
                     if (fit_mib >= kSmallReserveMib) {
                         const int r = (int) std::min<int64_t>(fit_mib, o.vram_reserve_mib);
-                        s4 = ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind + pipe_first)) / blob;
+                        s4 = ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind)) / blob;
                         if (!profile.empty()) s4 = std::min<int64_t>(s4, (int64_t) profile.size());
                         o.vram_reserve_mib = r;
                         reserve_adapted = true;
@@ -3607,7 +3331,7 @@ int Model::load() {
             // what is short, and what makes room: the numbers a small card picks from
             const int64_t at_reserve = o.vram_reserve_given ? o.vram_reserve_mib
                                                             : std::min(o.vram_reserve_mib, kSmallReserveMib);
-            const int64_t need_b = (((int64_t) at_reserve + prefill_mib) << 20) + mtp_bind + pipe_first + min_slots * blob;
+            const int64_t need_b = (((int64_t) at_reserve + prefill_mib) << 20) + mtp_bind + min_slots * blob;
             const int64_t short_mib = std::max<int64_t>(1, (need_b - (int64_t) free_b + (1 << 20) - 1) >> 20);
             const int64_t session_mib =
                 (int64_t) (strata::core::session_bytes(g, o.max_context, K, 0, g.n_layers) >> 20);
@@ -3631,7 +3355,7 @@ int Model::load() {
         // slots instead and `prefill_mib` is 0, so only the reserve is checked)
         size_t free_b = strata::core::device_free_bytes();
         const int64_t prefill_mib = owned_prefill_mib();
-        const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + pipe_first;
+        const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20);
         const int64_t fit = std::max<int64_t>(((int64_t) free_b - reserve) / (int64_t) nibble_max_slot_bytes(), 0);
         if (o.expert_cache > fit) {
             // a WARNING that names the knob: the user asked for this size, and gets fewer slots
@@ -3683,7 +3407,7 @@ int Model::load() {
         // held one slot fewer than asked (--expert-cache 1: none)
         const uint64_t budget = (uint64_t) o.expert_cache * ((nibble_max_slot_bytes() + 255) / 256 * 256);
         uint64_t used = 0;
-        const size_t keep_free = ((size_t) o.vram_reserve_mib << 20) + (size_t) pipe_first;
+        const size_t keep_free = ((size_t) o.vram_reserve_mib << 20);
         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         for (const auto& pr : profile) {
@@ -3718,7 +3442,7 @@ int Model::load() {
                 const int64_t chunk = std::min<int64_t>(kNoBorrowChunk, std::max<int64_t>(256, o.prefill_auto_max));
                 const int64_t own_mib = ((int64_t) strata::prefill::Prefill::bytes_needed_owned(g, ss, chunk, srcp != nullptr) >> 20) + 64;
                 const size_t fb = strata::core::device_free_bytes();
-                const int64_t room_mib = fb > used_b ? (int64_t) ((fb - used_b) >> 20) - o.vram_reserve_mib - (int64_t) (pipe_first >> 20) : 0;
+                const int64_t room_mib = fb > used_b ? (int64_t) ((fb - used_b) >> 20) - o.vram_reserve_mib : 0;
                 const bool fits = room_mib >= own_mib + kNoBorrowKeepMib;
                 std::fprintf(stderr, "strata generate: every expert fits the cache; the prompt path's own buffers (%lld MiB for a %lld-token chunk) %s "
                                      "(%lld MiB left beside the %d MiB reserve, %lld MiB kept free)%s\n",
@@ -3858,7 +3582,7 @@ int Model::load() {
             gpu::set_bytes(xcache.device_slot(0), 0, (size_t) xcache.bytes());
             gpu::synchronize_device();
             size_t free_b = strata::core::device_free_bytes();
-            const int64_t want = ((int64_t) o.vram_reserve_mib << 20) + pipe_first;
+            const int64_t want = ((int64_t) o.vram_reserve_mib << 20);
             if ((int64_t) free_b >= want - (64ll << 20)) break;
             // short by (want - free); a figure of 0 only says "at least": the first two such reads give back 1 GiB
             // each (under WDDM the free figure read before the allocation runs ~0.7 GiB high), later ones a quarter
@@ -3885,12 +3609,11 @@ int Model::load() {
         // token 0). That fault was fixed long since (native_expert_parity, expert_parity, the grouped kernels'
         // tests), and the warning outlived it (issue #23). What remains is rounding: a GPU expert and the CPU's
         // compute the same quantized expert with different float order, so a near-tie can flip. Measured teacher-
-        // forced on 2,557 tokens (bench/results/2026-09-27-cache-parity): 95-98% same top-1, and perplexity equal
+        // forced on 2,557 tokens: 95-98% same top-1, and perplexity equal
         // (on - off = -0.005 +- 0.005 nats). Neither output is more correct than the other.
         std::fprintf(stderr,
                      "strata generate: the GPU computes the experts in the cache; it rounds differently from the CPU,\n"
-                     "                 so a reply can differ slightly from a run without the cache (same quality:\n"
-                     "                 bench/results/2026-09-27-cache-parity).\n");
+                     "                 so a reply can differ slightly from a run without the cache (same quality).\n");
         if (o.expert_cache_per_layer) {
             int64_t lo = 0, hi = 0;
             xcache.layer_slot_range(0, lo, hi);
@@ -4039,15 +3762,6 @@ int Model::load() {
         // the drafter and the head are already allocated by now (they load above, before this), so what is left
         // to hold back is the windows - and `free_b` has already lost the drafter.
         int64_t room = open_stage_pages ? 0 : stage_room(st.dev, true, false);
-        int64_t df2_after = 0;   // what DFlash2 binds on this card after its cache
-#if defined(STRATA_HAVE_DFLASH2)
-        // DFlash2's own draft head and logits (and, in serve, the prompt staging) are bound on its card AFTER the caches, as the single card prices them (mtp_bind above): without
-        // this term the last stage ended its load with 130-400 MiB less than the plan kept (the serve check's LOW at 8 and 12 GB).  Not under STRATA_DEFAULTS=026.
-        if (use_df2 && &st == last_st && !df2_first && !strata::defaults_026()) {
-            df2_after = get_df2_head_bytes() + (48 << 20) + (o.serve ? (112 << 20) : 0);
-            room = std::max<int64_t>(room - df2_after, 0);
-        }
-#endif
         // THE LAYER SPLIT'S SPILL WALK, STEP 5: THE OUTPUT HEAD ON THE HOST, LAST.  The card that holds the head (the last stage) has no room for a working cache beside it: the head
         // (0.41 GiB) moves to mapped pinned host memory and every logits row reads it over PCIe (decode is slower, the start works).  Only a card that would otherwise refuse.
         if (!open_stage_pages && &st == last_st && st.head.loaded() && !st.head.on_host() && !o.vram_reserve_given &&
@@ -4058,7 +3772,7 @@ int Model::load() {
             std::string herr;
             const uint64_t head_mib = st.head.weight_bytes() >> 20;
             if (st.head.to_host(herr)) {
-                room = std::max<int64_t>(stage_room(st.dev, true, false) - df2_after, 0);
+                room = std::max<int64_t>(stage_room(st.dev, true, false), 0);
                 std::fprintf(stderr, "strata generate: short of GPU memory: CUDA%d: the cache would have no room, so the output head (%llu MiB) moves to pinned host memory and is read over "
                                      "PCIe for every logits row: decode is slower; the room for experts is now %.2f GiB\n",
                              st.dev, (unsigned long long) head_mib, (double) room / 1073741824.0);
@@ -4265,7 +3979,6 @@ int Model::load() {
         }
     }
 
-    if (o.remote_expert_opt && o.expert_cache_remote[0] > 0) remote_opt = std::make_unique<strata::core::RemoteExpertOpt>();
     const bool multi_remote = o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
     if (o.expert_cache_remote[0] > 0) {
         if (o.expert_cache <= 0 || profile.empty() || o.no_pool) {
@@ -4338,7 +4051,6 @@ int Model::load() {
                 if (st->cache.slot_of(pr.first, pr.second) >= 0)
                     claimed[(size_t) pr.first * (size_t) g.n_expert + (size_t) pr.second] = 1;
         for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0) {
-            if (remote_opt) remote_opt->attach(remote_experts[(size_t) r]);
             if (!remote_experts[(size_t) r].open(remote_dev[r], o.expert_cache_remote[(size_t) r],
                      g.n_layers, g.n_expert, by_device[(size_t) r], xcache, *srcp, claimed, err,
                      o.expert_cache_remote_auto[(size_t) r])) {
@@ -4369,7 +4081,6 @@ int Model::load() {
                      (long long) (peer.resident() + xcache.slots()), (long long) (g.n_layers * g.n_expert));
     }
 
-    if (remote_opt && !remote_opt->init(err)) { std::fprintf(stderr, "strata generate: %s\n", err.c_str()); return 1; }
     for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
         drive.d.remote[drive.d.remote_count++] = &remote_experts[(size_t) r];
     drive.d.peer = peer.valid() ? &peer : nullptr;
@@ -4741,12 +4452,9 @@ bool Model::load_drafter(std::string& err) {
     mtp.set_hnorm_per_stream(o.mtp_hnorm_stream);   // --mtp-hnorm stream (opt-in), before any capture
     mtp.set_q4(o.mtp_q4 == "all" || o.mtp_q4 == "proj", o.mtp_q4 == "all" || o.mtp_q4 == "head");   // before load
     if (!o.mtp_draft_vocab.empty()) mtp.set_draft_vocab(o.mtp_draft_vocab);
-    // --pipeline-windows 2: 8 rows (the chain runs on past the window in flight: its drafts, its bonus token and
-    // the next window's drafts), and the round/step graphs carry the forcing kernel.  The draft layer's kernels are
-    // built for the narrow window; strata-q38's --spec is its batch windows' room, which a HIP build makes wider.
-    const int mtp_t = o.pipeline_windows >= 2 ? strata::kernels::kVerifyNarrowT
-                                              : std::min<int>(o.spec, strata::kernels::kVerifyNarrowT);
-    if (o.pipeline_windows >= 2) mtp.set_force_capture(true);
+    // The draft layer's kernels are built for the narrow window; strata-q38's --spec is its batch windows' room, which a
+    // HIP build makes wider.
+    const int mtp_t = std::min<int>(o.spec, strata::kernels::kVerifyNarrowT);
     if (!mtp.load(o.mtp, draft_geometry, st != nullptr ? st->ss : ss, mtp_t, err, o.mtp_window))
         return false;
     mtp.set_ple_session(&ss);
@@ -4765,26 +4473,6 @@ int64_t Model::count_gpu_held() const {
         }
     }
     return held;
-}
-
-std::string Model::get_df2_vocab_path() const {
-    return df2_solo ? df2_vocab_file : o.mtp_draft_vocab.empty() ? o.mtp + "/draft_vocab.bin" : o.mtp_draft_vocab;
-}
-
-int64_t Model::get_df2_head_bytes() const {
-    if (df2_expect_share) return 0;   // (its logits are in the 48 MiB the callers add)
-#if defined(STRATA_HAVE_DFLASH2)
-    if (strata::core::Dflash2Drafter::head_native()) return (int64_t) 7 * n_vocab * (int64_t) sizeof(float);   // STRATA_DF2_HEAD=native: no pruned copy, the logits of every row
-#endif
-    if (!df2_solo) return (int64_t) mtp.bind_bytes(native_head.row_bytes(), n_vocab);
-    int64_t bytes = (int64_t) std::min(o.spec, (int) strata::kernels::kVerifyNarrowT) * n_vocab * (int64_t) sizeof(float);
-    if (FILE* f = std::fopen(get_df2_vocab_path().c_str(), "rb")) {
-        std::fseek(f, 0, SEEK_END);
-        const long size = std::ftell(f);
-        std::fclose(f);
-        if (size >= 4 && size % 4 == 0) bytes += (int64_t) (size / 4) * (int64_t) native_head.row_bytes() + (int64_t) size;
-    }
-    return bytes;
 }
 
 strata::core::VerifyHits Model::get_verify_hits() const {
@@ -4914,11 +4602,6 @@ int Model::stage_of(int64_t l) const {
     int st = 0;
     while (st < (int) split_at.size() && l >= split_at[(size_t) st]) ++st;
     return st;
-}
-
-size_t Model::gdn_snapshot_bytes(const strata::core::SessionState& s0) const {
-    return (size_t) s0.gdn_alloc * ((size_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
-                                    (size_t) g.ssm_conv_channels * (g.ssm_d_conv - 1)) * sizeof(float);
 }
 
 std::set<std::string> Model::get_layer_names(int64_t lb, int64_t le) const {
@@ -5181,7 +4864,7 @@ void set_expert_skip_default(const Model& m, int64_t gpu_experts, const char* wh
     const bool all_experts_resident = n_experts > 0 && gpu_experts >= n_experts;
     // ON BY DEFAULT on CUDA builds (owner decision, 0.1.42) and on HIP gfx1200/gfx1201 (0.1.43): a missed expert that
     // every token of a verify window routes at rank 7 or lower (the last 3 of Qwen3.8's 10 picks) is neither copied
-    // nor computed (answers differ slightly from 0.1.41, KL ~0.003-0.006; docs/DETAILS.md).  --expert-skip-hack 0
+    // nor computed (answers differ slightly from 0.1.41, KL ~0.003-0.006).  --expert-skip-hack 0
     // restores 0.1.41's bytes.  Nothing to do, so no default and no line, when every expert is in VRAM; off with
     // --batch slots (a window then mixes requests, and one request's skip would depend on another's tokens) and, as in
     // the dispatch, with a peer or helper GPU.  A layer split is fine: each stage skips by itself.  The paged engine's
@@ -5451,16 +5134,6 @@ bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g
     std::fprintf(stderr, "strata generate: control vector mode = %s, dir = %s, layers %d..%d (%d steered)\n",
                  o.cvec_mode == 0 ? "project" : "add", single >= 0 ? "single" : "per-layer", first, last, steered);
     return true;
-}
-
-/// 0.1.44: the pipelined decode puts the drafter on the first stage's card by default where it was measured (gfx12; the HIP builds
-/// only).  STRATA_MTP_STAGE0=0 / 1 decides either way.
-[[maybe_unused]] bool mtp_first_default_on() {
-#if defined(STRATA_USE_HIP)
-    return decode_defaults_arch_ok();
-#else
-    return false;
-#endif
 }
 
 /// 0.2.7: gfx12 native packs start their decode miss split at 0.15 instead of the x16 share 0.55.  Measured on an R9700

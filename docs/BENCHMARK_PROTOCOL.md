@@ -4,16 +4,17 @@
 Result format: `strata-standard-benchmark`, schema version `1`.
 
 This document specifies a repeatable community benchmark and the data a future website can consume. The
-required suite took **2 to 4 minutes after model loading** on the two machines it has been run on (RTX 3060 and
-2x RTX A4000, IQ3_XXS, Strata 0.2.1: 3 min 22 s and 2 min 22 s; the optional concurrency stage added 1.5 to 2 minutes).
+required suite took **2 to 4 minutes after model loading** on the two machines upstream Strata ran it on (RTX
+3060 and 2x RTX A4000, IQ3_XXS, Strata 0.2.1: 3 min 22 s and 2 min 22 s; the optional concurrency stage added 1.5
+to 2 minutes).
 Slower machines take longer; everyone runs the same work. Downloads, installation, compilation, and model loading are
 excluded; so is the hashing of the model files that the runner does first (about 1 to 5 minutes for a 44 to 71 GB model).
 Report their duration separately if measured.
 
-`strata bench run` implements this protocol from Strata 0.2.1. It sends the frozen fixtures in
-`bench/prompts/standard-v1` (corpus SHA-256 `e75eff8b9feea04f745520b392c4c17d97aefc1ba185e222aa6740efa8f68407`)
+`strata bench run` (`strata_cli/bench_standard.py`) implements this protocol from Strata 0.2.1. It sends the
+frozen fixtures in `bench/prompts/standard-v1` (corpus SHA-256 `e75eff8b9feea04f745520b392c4c17d97aefc1ba185e222aa6740efa8f68407`)
 and writes the result format below. `BENCH.bat`, `./bench.sh`, and `tools/strata_bench.py` do not implement it.
-They stay the quick speed check described in the [community guide](COMMUNITY_BENCHMARKS.md). Do not rename their
+They stay the quick speed check described in [DEVELOPING.md](DEVELOPING.md#measuring). Do not rename their
 output or add a protocol ID to make it appear standard. The draft becomes final only after the measured pilot in the
 [activation checklist](#activation-checklist). The approved manifest described here does not exist yet.
 
@@ -48,7 +49,8 @@ and keys are replaced, but the runner cannot know everything you consider privat
 
 Options that describe what the engine cannot tell the runner: `--track`, `--track-notes`, `--model-revision`,
 `--source-revision`, `--tokenizer-revision`, `--quantization`, `--custom-pack`, `--background` (repeatable), and
-`--build-options`. The runner never guesses these; an unset value is `null` with a reason.
+`--build-options`. The runner never guesses these; an unset value is `null` with a reason. `--skip-model-hash` skips
+hashing the model files and makes the run `nonconforming`.
 
 ## Profile and settings
 
@@ -436,9 +438,9 @@ with the JSON; derived summaries can always be rebuilt from request records.
 
 ## Submit and review
 
-Follow [CONTRIBUTING.md](../CONTRIBUTING.md). If a log or output shows a vulnerability or a secret, report it privately as
-[SECURITY.md](../SECURITY.md) describes instead of putting it in a pull request. During the draft phase, submit pilot data clearly labelled with
-the draft protocol ID. Existing reports remain welcome under the [community guide](COMMUNITY_BENCHMARKS.md).
+If a log or output shows a vulnerability or a secret, report it privately to the maintainers instead of putting it in
+a pull request. During the draft phase, submit pilot data clearly labelled with the draft protocol ID. Existing
+reports in other formats remain welcome.
 
 1. Run one hardware/model/quant/configuration combination and retain every scheduled outcome. Add a separate
    run for another configuration or baseline; do not select only the best repetitions.
@@ -448,7 +450,7 @@ the draft protocol ID. Existing reports remain welcome under the [community guid
 3. The report states the protocol/status, hardware, model/quant, commit/configuration, actual duration, counts,
    per-case performance, passed/12 sanity score, failures, and limitations. Link raw evidence. Use `not measured`
    in prose and null with a reason in JSON. Do not paste hypothetical performance numbers into examples.
-4. Open a results-only PR against `Niko1221/Strata:main`. Suggested title:
+4. Open a results-only pull request against this repository's `main`. Suggested title:
    `benchmark: <GPU> / <model> / <quant> / <protocol-id>`. The body links the report, names required versus optional
    stages, and states any failed, skipped, missing, or nonconforming measurements. Keep engine changes separate.
 5. Maintainers check the exact revision, profile and corpus, artifact hashes, counts, formulas, scores, logs,

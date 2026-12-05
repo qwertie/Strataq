@@ -1,42 +1,42 @@
 name: Docs
 
-# The documentation checks (python tools/check --only docs): every local link in the current pages resolves, the version lines and
-# installer names agree with docs/data/release.json, and the capability table and its summaries are what docs/data/capabilities.json says.
-# Python standard library only; nothing is built, downloaded or run on a GPU.
-# Archived pages (history/, release notes, bench/results) are not checked; their baseline is history/LINK-BASELINE.md.
+# A GitHub Actions workflow: GitHub runs it on its own machines and shows the result as a check on the commit or
+# pull request. It runs on pushes to main and on pull requests that change a Markdown page or a file the checks read
+# (the paths below).
+#
+# Why a separate workflow: check.yml runs the tests only when code changes, so a pull request that changes only .md
+# files would get no checks at all. This one is small (Python's standard library; nothing is built, downloaded or run
+# on a GPU), so it can run on every change to the docs. check.yml does not run these checks.
+#
+# What `python tools/check --only docs` catches:
+#   - links: a local link in a current page that points at a file that is not there (tools/check_links.py; archived
+#     pages such as bench/results are skipped, see tools/doc_pages.py).
+#   - settings register: a STRATA_* setting the engine's C++ code (src/, include/) reads that
+#     data/settings-register.json does not list, or a listed one that it no longer reads and that is not marked
+#     retired (tools/settings_register.py --check; fix with `python tools/settings_register.py`).
+#   - vendored ggml: a file in third_party/strata-ggml that differs from its hash in UPSTREAM.md, or is missing from
+#     that list (tools/check_vendored.py).
+#
+# Run the same thing on your PC:  python tools/check --only docs
 
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - .github/workflows/docs.yml
       - '**/*.md'
-      - docs/data/release.json
-      - docs/data/capabilities.json
+      - data/settings-register.json
       - tools/check
       - tools/check_links.py
       - tools/doc_pages.py
-      - tools/release_manifest.py
-      - tools/capability_table.py
-      - strata_cli/__init__.py
-      - CMakeLists.txt
-      - apps/host/package.json
-      - apps/desktop/package.json
+      - tools/settings_register.py
+      - tools/check_vendored.py
+      - src/**
+      - include/**
+      - third_party/strata-ggml/**
+      - third_party/ggml/VERSION.txt
   pull_request:
-    paths:
-      - .github/workflows/docs.yml
-      - '**/*.md'
-      - docs/data/release.json
-      - docs/data/capabilities.json
-      - tools/check
-      - tools/check_links.py
-      - tools/doc_pages.py
-      - tools/release_manifest.py
-      - tools/capability_table.py
-      - strata_cli/__init__.py
-      - CMakeLists.txt
-      - apps/host/package.json
-      - apps/desktop/package.json
+    paths: *paths
 
 permissions:
   contents: read
@@ -47,7 +47,7 @@ concurrency:
 
 jobs:
   docs:
-    name: Links, release manifest, capability table
+    name: Links, settings register, vendored ggml
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

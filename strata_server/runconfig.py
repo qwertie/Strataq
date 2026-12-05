@@ -85,7 +85,7 @@ _LIVE_ALIASES = {"--vram-reserve-mib": ("--reserve-mib",), "--prefill-chunk": ("
 # converting aliases): --route-tail-skip R keeps each token's top R, which --expert-skip-hack spells -R.
 _ALIAS_VALUES = {"--route-tail-skip": lambda r: -r}
 # Alternate spellings that a saved default writes over in place instead: setup and its tools find Qwen's prompt chunk
-# by --prefill (setup_config.py, vram_fit.py, tune_knobs.py).
+# by --prefill (setup_config.py, tune_knobs.py).
 _KEPT_ALIASES = {"--prefill-chunk": ("--prefill",)}
 
 
@@ -273,7 +273,7 @@ def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
 
 def _set_arg(cfg: dict, flag: str, v) -> None:
     """Sets engine option `flag` to `v` (None: removes it) in cfg's "args", in place, as the person's own (user_args),
-    so that it survives setup and the app writing "args" again."""
+    so that it survives setup writing "args" again."""
     mine = user_args.capture(cfg)
     a = list(cfg.get("args") or [])
     kept = _KEPT_ALIASES.get(flag, ())

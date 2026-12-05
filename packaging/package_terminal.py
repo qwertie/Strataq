@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the self-contained Strata Terminal distribution for Windows x64, Linux x86_64, Linux aarch64 (the DGX Spark) or macOS arm64.
+"""Build the self-contained Strata Terminal distribution for Windows x64 or Linux x86_64.
 
 The requirement this exists for (checklist P04, and the owner's rule that starting or serving never fetches Python
 packages from the internet): a user installs the terminal without Desktop, and needs no development checkout, no
@@ -20,11 +20,11 @@ What goes in
 * the read-only tooling under `tools/` that the terminal paths import. Everything else under `tools/` is engine
   installation and preparation work and is deliberately excluded: the serving import graph must not pull it in
   (tests/terminal/test_no_acquisition.py checks that);
-* launchers: `bin/strata.cmd` and `bin/strata.ps1` (Windows), `bin/strata` (Linux, macOS).
+* launchers: `bin/strata.cmd` and `bin/strata.ps1` (Windows), `bin/strata` (Linux).
 
 What does NOT go in
 -------------------
-* the engine binary. That is a separate, independently versioned component (`packaging/README.md`);
+* the engine binary. That is a separate, independently versioned component;
 * model weights or prepared data;
 * `node_modules` or the UI. The terminal does not need a browser.
 
@@ -77,16 +77,6 @@ PYTHON_PINS = {
         "sha256": "5864001bf969db329fadc2b654c4878c6027d170c6bd77e28f88666260bcaf63",
         "python": "python/bin/python3", "archive": "tar.gz",
     },
-    "linux-aarch64": {
-        "file": f"cpython-{PYTHON_VERSION}+{PBS_RELEASE}-aarch64-unknown-linux-gnu-install_only.tar.gz",
-        "sha256": "b342ccfb577fda349d0237c98b24848234ca767c10f034628a5ff9fc858d662f",
-        "python": "python/bin/python3", "archive": "tar.gz",
-    },
-    "darwin-arm64": {
-        "file": f"cpython-{PYTHON_VERSION}+{PBS_RELEASE}-aarch64-apple-darwin-install_only.tar.gz",
-        "sha256": "83dcb04777c798bd95f3687acf9ae84b09860272ee6bdfb05be8bcf9447f75b8",
-        "python": "python/bin/python3", "archive": "tar.gz",
-    },
 }
 for _pin in PYTHON_PINS.values():
     _pin["url"] = PBS_BASE + _pin["file"].replace("+", "%2B")
@@ -101,8 +91,7 @@ PAYLOAD = (
     "strata_server",
     "requirements.txt",
     "requirements-monitor.txt",
-    "docs/MANAGEMENT_PROTOCOL.md",
-    "docs/TERMINAL_LAUNCH.md",         # the README below points at it (`strata launch`); it used to be missing from the archive
+    "README.md",                       # the README below points at it (`strata launch`)
     "data/gguf_fingerprints.json",     # `strata models import --plan` names a known file set from this table
     "bench/prompts/standard-v1",       # `strata bench run` (the standard benchmark) sends these frozen requests; hashed byte for byte
 )
@@ -111,14 +100,12 @@ PAYLOAD = (
 #: installation/preparation code out of the serving import graph.
 TOOLS_SUBSET = (
     "strata_tokenizer.py",
-    "dflash2_pack.py",     # the DFlash2 drafter: strata_control/drafting_fetch.py packs the download with it (numpy only)
 )
 
-#: What `strata launch` and the desktop app's installer need on top of the read-only terminal: the model catalog and GPU probe
+#: What `strata launch` needs on top of the read-only terminal: the model catalog and GPU probe
 #: (tools/strata_mcp.py reads setup.py's tables) and the install job, which downloads the model the user chose, prepares it with
 #: the bundled tools and writes a run config naming "component:strata-engine". setup.py runs in its CONTROL mode there
 #: (STRATA_CONTROL_INSTALL=1: no pip, no engine fetch, no compiler). Entry points; their local imports under tools/ come with them.
-#: The same list the app's Control component stages (apps/desktop/scripts/stage-control.py uses these names).
 INSTALLER_FILES = ("setup.py", "ref/load.py")   # ref/load.py: strata_pack.py (the Q2_0 AVX-512 repack) imports it
 #: calibrate: setup.py imports it after a tune (calibrate_config, and the earlier tuning that a rerun applies); it was missing from this
 #: list in 0.1.47, so every launch after a tune failed (#3613, #3467). setup_tool_imports() below also reads setup.py itself, so a tools/
@@ -142,10 +129,6 @@ def host_target() -> str:
         return "windows-x86_64"
     if sys.platform.startswith("linux") and machine in ("x86_64", "amd64"):
         return "linux-x86_64"
-    if sys.platform.startswith("linux") and machine in ("aarch64", "arm64"):
-        return "linux-aarch64"
-    if sys.platform == "darwin" and machine in ("arm64", "aarch64"):
-        return "darwin-arm64"
     raise SystemExit(f"no terminal target for {sys.platform}/{machine}")
 
 
@@ -309,10 +292,9 @@ def write_archive(root: Path, name: str, out_dir: Path, kind: str) -> Path:
 
 
 def build_commit(explicit: str | None = None) -> str | None:
-    """The full commit this archive is built from: --commit, the STRATA_COMMIT variable, STRATA_BUILD_COMMIT (a Docker build
-    copies the files without .git and without git), or `git rev-parse HEAD` of the source tree. None when none of them gives
-    40 hex digits (a tree copy without .git)."""
-    for candidate in (explicit, os.environ.get("STRATA_COMMIT"), os.environ.get("STRATA_BUILD_COMMIT")):
+    """The full commit this archive is built from: --commit, the STRATA_COMMIT variable, or `git rev-parse HEAD` of the source
+    tree. None when none of them gives 40 hex digits (a tree copy without .git)."""
+    for candidate in (explicit, os.environ.get("STRATA_COMMIT")):
         if candidate and re.fullmatch(r"[0-9a-fA-F]{40}", candidate.strip()):
             return candidate.strip().lower()
     try:
@@ -331,7 +313,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, help="directory to write the archive into")
     ap.add_argument("--target", choices=sorted(PYTHON_PINS), default=None,
-                    help="windows-x86_64, linux-x86_64, linux-aarch64 or darwin-arm64 (default: this machine's)")
+                    help="windows-x86_64 or linux-x86_64 (default: this machine's)")
     ap.add_argument("--version", default=None, help="version label (default: read from the source)")
     ap.add_argument("--skip-deps", action="store_true",
                     help="skip the locked install (layout checks only; the result is NOT distributable)")
@@ -504,8 +486,7 @@ Put `bin/` on your PATH to get the `strata` command everywhere:
 """
     ram = ("    Task Manager > Performance > Memory > Available, or in PowerShell:\n"
            "    [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)   # GB free" if win else
-           "    free -g" if not target.startswith("darwin") else
-           "    Activity Monitor > Memory, or:  vm_stat   (free + inactive pages x 16 KB)")
+           "    free -g")
     return f"""Strata Terminal {version} ({target})
 {'=' * (len(version) + len(target) + 18)}
 
@@ -535,7 +516,7 @@ downloads the one you choose (the installer files setup.py and tools/ are in thi
 
 Useful commands
 ---------------
-    strata launch                     choose a model, tune it, serve it and watch it (guided screens; docs/TERMINAL_LAUNCH.md)
+    strata launch                     choose a model, tune it, serve it and watch it (guided screens; README.md)
     strata connect opencode           the setup for a coding app on the running server (also codex, claude-code, omp, pi, hermes, openclaw)
     strata --version                  the version and the interpreter it runs on
     strata doctor                     read-only component inventory

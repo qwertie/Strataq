@@ -86,7 +86,7 @@ def _supported() -> None:
     POSIX uses an owner-private ``AF_UNIX`` socket. Windows uses a loopback-only TCP listener whose
     authority rests on the 256-bit control token plus a ``0700`` state directory, because the Python
     standard library cannot create a named pipe with a security descriptor; the difference is
-    recorded in ``owner_transport`` and in ``history/docs/work/IMPLEMENTATION_STATUS.md`` rather than being
+    recorded in ``owner_transport`` rather than being
     presented as equivalent. Anything else is refused.
     """
     if os.name == "nt" or (os.name == "posix" and hasattr(socket, "AF_UNIX")):
@@ -561,7 +561,7 @@ def _repair_config_paths(name: str) -> tuple[str | None, str | None]:
 def _repair_dsv41_paths(name: str) -> None:
     """Before a start: a saved profile that runs the DeepSeek engine from an engine-dsv41/ folder an update has replaced is pointed at the newest
     installed package of its own kind (every saved profile's run config, so the next start of another one is repaired too).  Local only: it never
-    looks at the feed and fetches nothing - engine updates are the explicit `strata update` / the app's "Update engine".  Never fails a start;
+    looks at the feed and fetches nothing - engine updates are the explicit `strata update`.  Never fails a start;
     one line of what it did goes to the profile's host log."""
     try:
         from strata_common import dsv41_paths
@@ -597,7 +597,7 @@ def start(name: str, *, wait: float = 300, shutdown_timeout: float = 30,
 
     The owner host is a background service: it is not tied to the terminal or the process that ran this command and
     keeps serving after they end. It stops on `runtime stop`, when its server ends, or - only if `die_with_pid`
-    names a process - when that process is gone (the desktop app uses this for the engines it starts)."""
+    names a process - when that process is gone."""
     name = _name(name)
     die_with = None
     if die_with_pid is not None:
@@ -1407,10 +1407,11 @@ class Host:
         return not self.starting and self.last_error is not None
 
     def _die_with_gone(self) -> bool:
-        """Whether the process this instance lives for (the desktop app's host) is gone. A look that cannot read the process (the macOS
-        `ps` that timed out, a handle that was refused) is not an answer: the engine used to be stopped on it, cleanly and without a word,
-        hours into an idle session (#4973). A different start time is a later process with that number: gone at once. Nothing found is
-        confirmed against a plain liveness check, and has to repeat DIE_WITH_MISSES times."""
+        """Checks whether the process named by `die_with_pid` has ended.
+
+        An unreadable process is not evidence of exit. A different start time means the PID was reused;
+        an absent process must also fail the liveness check DIE_WITH_MISSES times.
+        """
         pid, token = self.die_with
         found = procs.start_token(pid)
         if found == token:

@@ -255,7 +255,7 @@ strata-cuda-build` and build again.
 - A commit that fills a new folder also updates that folder's README and the path map in
   [UPSTREAM_PORTING.md](UPSTREAM_PORTING.md).
 - The commit message says what the step changed in `loc_report.py --compare`.
-- Upstream's [CONTRIBUTING.md](../CONTRIBUTING.md) rules about byte-identical default paths and agreeing a
+- Upstream's CONTRIBUTING.md rules about byte-identical default paths and agreeing a
   refactor in an issue first do not apply to this fork; the scope will be raised in an upstream issue.
 
 ## Open issues
@@ -386,8 +386,8 @@ What the NVIDIA session has to run for the phase B steps done so far. It was wri
 engine (`strata`, `src/program/generate.cpp`) and the old DeepSeek engine (`strata-dsv41`) were deleted; the runs
 through the engine's `--serve` below meant those engines. Build as in [the checks](#checks-for-every-step)
 (CUDA, `-DSTRATA_BUILD_DSV41=ON -DSTRATA_NATIVE_EXPERTS=ON`); compare each against the same run of the commit before
-the step. [tools/nvidia_session](../tools/nvidia_session/README.md) runs the whole list in one session, against the
-build of `87d20a5c` (before any C++ moved), and names the commits to bisect where they differ.
+the step. One scripted session ran the whole list, against the
+build of `87d20a5c` (before any C++ moved), and named the commits to bisect where they differ.
 
 The machine (a friend's, as told on 2026-10-29): Windows 11, an RTX 3060 12 GB and an RTX 3080 said to have 20 GB (not
 a standard model; check with `nvidia-smi`), 48 GB of RAM. Both cards are sm_86.
@@ -459,7 +459,7 @@ a standard model; check with `nvidia-smi`), 48 GB of RAM. Both cards are sm_86.
 
 ## Running engines and GPU tests on this PC
 
-Windows loads the driver's `System32mdhip64_7.dll` before anything on `PATH`, so an engine or GPU test run from
+Windows loads the driver's `System32\amdhip64_7.dll` before anything on `PATH`, so an engine or GPU test run from
 `build-hip-win` gets the wrong HIP runtime (the engine exits with 0xC0000139; tests hang or crash). Copy the program
 into a folder together with `engine\*.dll` (as `engine\strata.exe` is installed) and run it there. End-to-end checks
 use a copy of the run config with `"exe"` pointing at the engine under test and the server on another port (8091), with

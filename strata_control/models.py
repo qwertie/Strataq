@@ -6,7 +6,7 @@ engine compatibility are reported separately.
 
 Finding an existing install: a terminal archive is a new folder with no run configs in it. The places where Strata
 installs keep run configs (the Terminal's own folder, the folders earlier installs remembered in the user's settings file,
-and the desktop app's install folder, which the Terminal shares) are searched read-only by strata_control/discovery.py,
+and the default install folder) are searched read-only by strata_control/discovery.py,
 the same function the launch screens use; the first place that has any is the main one. Nothing is copied or moved:
 the configs name their engine and model files by absolute path, so the old install and its data folder keep
 serving the models.
@@ -46,8 +46,7 @@ SUPPORTED_SELECTIONS = frozenset({"qwen/Q2_0", "qwen/IQ2_XS", "qwen/IQ3_XXS", "q
 
 def settings_path() -> Path:
     """The user's Strata settings file: the same place setup.py writes it (%APPDATA%/Strata/settings.json, or
-    $XDG_CONFIG_HOME/strata/settings.json). The desktop app sets STRATA_SETTINGS_FILE to a file of its own (in its data folder), so it
-    never reads an older command-line install's list of Strata folders."""
+    $XDG_CONFIG_HOME/strata/settings.json), or STRATA_SETTINGS_FILE."""
     return discovery.own_settings_file()
 
 
@@ -66,8 +65,8 @@ def _has_configs(directory: Path) -> bool:
 
 def resolve_install(override: str | None = None) -> tuple[Path, str]:
     """(the main install folder, how it was found): explicit (an argument or STRATA_INSTALL_DIR), here (this folder has run
-    configs), remembered (an earlier install from the settings file), app (the desktop app's install folder, shared with the
-    Terminal) or default (the app's folder, with no model in it yet)."""
+    configs), remembered (an earlier install from the settings file) or default (discovery.default_install_dir, with or
+    without a model in it)."""
     raw = override or os.environ.get("STRATA_INSTALL_DIR")
     if raw is not None:
         path = Path(raw).expanduser()
@@ -340,7 +339,6 @@ def _already_set_up(shards: list[Path], candidate: dict | None) -> dict | None:
 
 
 ISSUE_WORDS = {
-    "not_on_this_spark": "Unsloth's 1-bit DeepSeek sets were not tested on a DGX Spark yet; the 2.00 and 2.25 sets were",
     "multiple_model_groups": "the folder holds more than one model",
     "incomplete_or_invalid_shard_set": "some parts of the model are missing",
     "unrecognized_or_unsupported_model_variant": "this is not a model size Strata knows",
@@ -369,11 +367,6 @@ _REASON_WORDS = (
     ("unsupported_architecture", "this model type is not supported by the Strata engine (add it as a Custom model API with llama-server instead)"),
     ("symlink", "this is a shortcut (symbolic link) that cannot be followed"),
 )
-
-
-def _not_here(model: str) -> str | None:
-    from strata_control import dsv41_fit
-    return dsv41_fit.not_here(model)
 
 
 def plain_issue(code: str) -> str:
@@ -681,11 +674,6 @@ def _dsv41_plan(path: Path, details) -> dict | None:
         candidate = {"family": dsv41_sets.FAMILY, "model": row["model"], "basis": "known_names_and_sizes", "expected_expert_types": [],
                      "expected_tensor_count": None,
                      "setup_args_hint": ["--family", dsv41_sets.FAMILY, "--model", row["model"], "--gguf-dir", str(place)]}
-        line = _not_here(row["model"])
-        if line:       # recommend, never force: say what does work and stop before anything is copied or packed
-            issues.append("not_on_this_spark")
-            candidate = None
-            messages.append(line)
         messages.append(f"This is DeepSeek-V4.1-Flash, {row['label']}: all {len(row['present'])} model files are here"
                         + (", and the n-gram table." if row["engram"] else "."))
         if not row["engram"]:

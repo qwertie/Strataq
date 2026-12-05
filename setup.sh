@@ -1,9 +1,15 @@
 #!/bin/sh
 # Strata for Linux: the first run installs everything and starts the model; later runs just start it.
-# Needs only an NVIDIA driver (or, for an AMD Radeon card, the kernel's amdgpu driver: see docs/AMD_HIP.md).
+# Needs only an NVIDIA driver (or, for an AMD Radeon card, the kernel's amdgpu driver).
 # Python (with venv) is installed through apt/dnf if it is missing (asks for sudo).
 # NixOS (or STRATA_UV=1) with uv installed: uv makes the project venv; every other Linux uses the standard venv.
 cd "$(dirname "$0")" || exit 1
+# A checkout in upstream's layout keeps the Terminal, and everything setup writes, in terminal/.
+# An older checkout's .venv moves there once (Python cannot move the folder it runs from).
+if [ -f terminal/setup.py ]; then
+  [ -e terminal/.venv ] || { [ -x .venv/bin/python ] && mv .venv terminal/.venv; }
+  cd terminal || exit 1
+fi
 if [ "$(uname -s)" = Darwin ]; then
   echo "Strata does not run on a Mac: it runs on NVIDIA and AMD graphics cards, on Windows and Linux."
   exit 1

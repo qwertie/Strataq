@@ -422,15 +422,4 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
     return true;
 }
 
-void PeerExperts::apply_pending(bool wait) {
-    if (pending_.empty()) return;
-    {
-        OnDevice on(device_);
-        if (wait) cudaEventSynchronize(refill_ev_);
-        else if (cudaEventQuery(refill_ev_) != cudaSuccess) return;
-    }
-    for (const auto& [i, slot] : pending_) res_[(size_t) i] = slot;
-    pending_.clear();
-}
-
 }  // namespace strata::core
