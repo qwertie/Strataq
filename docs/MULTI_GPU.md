@@ -257,8 +257,9 @@ memory), and the last line shown is the engine's own reason.
 - The older helper-GPU caches (`--expert-cache-device1..3`, [SECOND_GPU.md](SECOND_GPU.md)) take the visible GPUs no stage runs on.
   A weak helper can make decoding slower, because its per-layer round trip costs more than the CPU pool needs for those experts.
 - `--mmap-experts` needs a canonical pack (`experts.bin`); a native (IQ) pack says so at start.
-- The prompt path has its own buffers on every card (1.5 GB each at the default 2048-token chunk; `--prefill 1024` halves that).
-  An explicit `--expert-cache` on the first card is capped to leave room for them.
+- The paged engines lend prompt buffers from each card's page pool; the split search withholds no separate prompt
+  reserve. Engines using separate prompt buffers need room on every card (1.5 GB each at a 2048-token chunk;
+  `--prefill 1024` halves that). Their explicit `--expert-cache` on the first card is capped to leave room for them.
 - More cards pay off when the model's routed experts do not fit the faster ones. An extra slow card costs its own round per
   window and can make a good pair slower.
 - The paged `strata-ds41` engine supports `--batch-groups 1|N|auto` through the shared scheduler, as `strata-q38`

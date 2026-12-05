@@ -252,7 +252,8 @@ public:
     std::vector<std::pair<int32_t, int32_t>> profile;          ///< CUDA0's (layer, expert) pairs, hottest first
     std::vector<std::pair<int32_t, int32_t>> profile_loaded;   ///< --expert-profile-save: the whole ranking as loaded
     bool pf_borrow = false;           ///< the prompt path borrows expert-cache slots instead of owning its buffers
-    int64_t split_pf_mib = 0;         ///< a layer split's own prompt buffers per stage, MiB (0: none or borrowed)
+    /// Separately allocated prompt buffers per stage, MiB (0: none or pool/cache loans).
+    int64_t split_pf_mib = 0;
     int64_t pipe_window_mib = 0;      ///< --pipeline-windows: the second verifier each stage allocates, MiB
     std::vector<std::pair<int32_t, int32_t>> profile_all;      ///< a layer split's whole ranking, before stages' shares
     /// The layer ranges a session is carved in, one per stage (the engine's own session and each batch slot's alike)

@@ -51,6 +51,20 @@ SplitProblem get_3060_3080(uint64_t mem_3060, uint64_t mem_3080) {
     return p;
 }
 
+/// Gets a representative IQ3_S split for the NVIDIA test PC: the 3080 (17 GiB free, x16 at 13.4 GB/s) then
+/// the 3060 (11 GiB free, x4 at 2.8 GB/s), each card's room less model.cpp's reserves: 256 MiB on both; on the last
+/// card also the late allocations (250), the verify windows (96), the drafter and head (1,000) and the model-wide
+/// weights (700).  `prompt_mib` is withheld from each card for prompt buffers.
+SplitProblem get_3080_3060(uint64_t prompt_mib) {
+    constexpr uint64_t kMiB = 1ull << 20;
+    const uint64_t mem_3080 = 17 * kGiB - (256 + prompt_mib) * kMiB;
+    const uint64_t mem_3060 = 11 * kGiB - (256 + 250 + 96 + 1000 + 700 + prompt_mib) * kMiB;
+    SplitProblem p = make_paged_split_problem(get_sizes(), {mem_3080, mem_3060},
+                                              {get_layer_ms(68, 1.71), get_layer_ms(28, 1.777)}, {13.4, 2.8}, 1, 8192);
+    p.ranked_layers = get_ranked_layers();
+    return p;
+}
+
 /// Checks that each card of `plan` holds no more than its room and runs the layers of its cut.
 void check_fills(const SplitPlan& plan, int64_t n_layers) {
     CHECK(!plan.fills.empty());
@@ -98,6 +112,16 @@ int main() {
         const SplitPlan small = plan_layer_split(get_3060_3080(3 * kGiB, 19 * kGiB), log);
         CHECK(small.cuts.size() == 1 && small.cuts[0] <= plan.cuts[0]);
         check_fills(small, kLayers);
+    }
+    {   // The reported upstream split gives the 3060 about 14 layers; representative sizes should stay near it.
+        const SplitPlan plan = plan_layer_split(get_3080_3060(0), log);
+        CHECK(plan.cuts.size() == 1 && kLayers - plan.cuts[0] >= 13 && kLayers - plan.cuts[0] <= 15);
+        check_fills(plan, kLayers);
+        std::printf("3080 x16 (17 GiB) + 3060 x4 (11 GiB): the 3060 runs %lld layers\n",
+                    (long long) (kLayers - plan.cuts[0]));
+        // Reserving 5,844 MiB per card for an 8,192-token prompt chunk reproduces the small 3060 share.
+        const SplitPlan reserved = plan_layer_split(get_3080_3060(5844), log);
+        CHECK(reserved.cuts.size() == 1 && kLayers - reserved.cuts[0] <= 8);
     }
     {   // a placement the engine cannot start is not chosen; with none startable, the fastest is (without the
         // three-layer retry, which looks only among startable placements), and it says so
