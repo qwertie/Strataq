@@ -912,7 +912,9 @@ bool PagedQwen::publish_residency(const PagedCard& card, const std::vector<const
         std::vector<unsigned long long> at((size_t) (m_.g.n_layers * ne), 0);
         for (size_t i = (size_t) (card.lb * ne); i < (size_t) (card.le * ne) && i < host.size(); ++i)
             at[i] = (unsigned long long) host[i];
-        if (!strata::core::gpu_copy(d_host, at.data(), at.size() * sizeof at[0])) {
+        // waits for its own DMA as put_residency does: the windows' non-blocking streams would not wait for it
+        if (!strata::core::gpu_copy(d_host, at.data(), at.size() * sizeof at[0]) ||
+            gpu::synchronize_stream(nullptr) != cudaSuccess) {
             err = "the host expert table of " + card.id + " could not be written";
             return false;
         }
