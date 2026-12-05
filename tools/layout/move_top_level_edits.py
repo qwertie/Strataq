@@ -44,11 +44,25 @@ rep("tools/check", "  py-tools        pytest terminal/tools/test_*.py", "  py-to
 rep("tools/check_cuda_spills.py", "toolkit's cuobjdump when terminal/bin/ is not on PATH", "toolkit's cuobjdump when bin/ is not on PATH")
 rep("tools/check_cuda_spills.py", "the CUDA toolkit's terminal/bin/ on PATH", "the CUDA toolkit's bin/ on PATH")
 
+rep("tools/check_vendored.py", 'TREE = os.path.join("third_party", "strata-ggml")',
+    'TREE = os.path.join("engine", "third_party", "strata-ggml")')
+
 # ------------------------------------------------------------------------------------------- tools/settings_register.py
 rep("tools/settings_register.py", 'ENGINE_DIRS = ("src", "include")', 'ENGINE_DIRS = ("engine/src", "engine/include")')
 rep("tools/settings_register.py", 'LAUNCH_PATHS = ("strata_control", "strata_cli", "terminal/setup.py", "serve")',
     'LAUNCH_PATHS = ("terminal/strata_control", "terminal/strata_cli", "terminal/setup.py", "serve")')
 REGEX_EDITS.append(("tools/settings_register.py", r'"src/core/', '"engine/src/core/', 3))
+# the benchmark results moved under docs/: they are records, not the documentation of a setting
+rep("tools/settings_register.py", "    for p in _files(DOC_PATHS, (\".md\",)):\n        rel = _rel(p)\n",
+    "    for p in _files(DOC_PATHS, (\".md\",)):\n        rel = _rel(p)\n        if rel.startswith(\"docs/bench-results/\"):\n"
+    "            continue\n")
+# the history of each setting goes back past the move: the old folders too, and renames (-M) are not changes
+rep("tools/settings_register.py",
+    '    out = _git("log", "--reverse", "--no-color", "-U0", "--format=@@C %H %cs", "-G", "STRATA_[A-Z0-9_]+", "-p", "--", *ENGINE_DIRS)',
+    '    out = _git("log", "--reverse", "--no-color", "-M", "-U0", "--format=@@C %H %cs", "-G", "STRATA_[A-Z0-9_]+", "-p",\n'
+    '               "--", *ENGINE_DIRS, *OLD_ENGINE_DIRS)')
+rep("tools/settings_register.py", 'ENGINE_DIRS = ("engine/src", "engine/include")',
+    'ENGINE_DIRS = ("engine/src", "engine/include")\nOLD_ENGINE_DIRS = ("src", "include")      # before the move to engine/: for the history')
 
 # ------------------------------------------------------------------------------------------------ tools/test_layering.py
 # It moved from tests/architecture/ to tools/: it reads the engine in engine/ and the Python packages in terminal/, and
