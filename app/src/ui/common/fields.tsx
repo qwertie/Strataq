@@ -33,13 +33,24 @@ export const TextField = observer(function TextField(p: FieldProps<string | unde
         </Field>);
 });
 
-/** A multi-line text box. */
-export const TextArea = observer(function TextArea(p: FieldProps<string | undefined> & { rows?: number }) {
+/** A multi-line text box. With `commitOnBlur`, the text is stored only when the box loses focus: use it when
+ *  the holder reformats what it stores (one item per line, say), which would otherwise fight the typing. */
+export const TextArea = observer(function TextArea(p: FieldProps<string | undefined> & {
+    rows?: number;
+    commitOnBlur?: boolean;
+}) {
+    const [draft, setDraft] = useState<string>();
+    const store = (text: string) => p.value.set(text === '' ? undefined : text);
     return (
         <Field {...p}>
-            <textarea className="mono" rows={p.rows ?? 4} value={p.value.get() ?? ''} disabled={p.disabled}
+            <textarea className="mono" rows={p.rows ?? 4} value={draft ?? p.value.get() ?? ''} disabled={p.disabled}
                 placeholder={p.placeholder}
-                onChange={e => p.value.set(e.target.value === '' ? undefined : e.target.value)}/>
+                onChange={e => (p.commitOnBlur ? setDraft(e.target.value) : store(e.target.value))}
+                onBlur={() => {
+                    if (draft !== undefined)
+                        store(draft);
+                    setDraft(undefined);
+                }}/>
         </Field>);
 });
 

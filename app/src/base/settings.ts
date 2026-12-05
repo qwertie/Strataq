@@ -16,7 +16,9 @@ export interface SettingInfo {
     label: string;
     /** What it does, shown in an InfoTip. A function gets the live values, for help that quotes them. */
     help: string | ((s: LiveValues) => string);
-    kind: 'int' | 'number' | 'switch' | 'path' | 'text' | 'words';
+    /** `switch`: a flag with the value on/off; `flag`: a flag that is present or absent; `file`, `folder`: a
+     *  path. */
+    kind: 'int' | 'number' | 'switch' | 'flag' | 'file' | 'folder' | 'text' | 'words';
     /** The choices of a `words` setting: the value and its label. */
     words?: readonly (readonly [string, string])[];
     unit?: string;
@@ -43,11 +45,11 @@ const DRAFT_RULE_HELP = 'Which of the drafter\'s guessed words an answer keeps. 
 /** Every setting Strataq shows, basic ones first, then in the order of the preset editor's advanced part. */
 export const SETTINGS: readonly SettingInfo[] = [
     {
-        flag: '--pack', label: 'Model pack folder', kind: 'path', basic: true,
+        flag: '--pack', label: 'Model pack folder', kind: 'folder', basic: true,
         help: 'The folder made from the model for Strata: its converted weights, expert layout and tokenizer.',
     },
     {
-        flag: '--native', label: 'Model file (GGUF)', kind: 'path', basic: true, families: ['qwen'],
+        flag: '--native', label: 'Model file (GGUF)', kind: 'file', basic: true, families: ['qwen'],
         help: 'The model\'s first GGUF file (the one named …-00001-of-0000N.gguf).',
     },
     {
@@ -64,11 +66,11 @@ export const SETTINGS: readonly SettingInfo[] = [
             + '"Max context per conversation" and reload the model.',
     },
     {
-        flag: '--ple-gguf', label: 'PLE table file', kind: 'path', families: ['qwen'],
+        flag: '--ple-gguf', label: 'PLE table file', kind: 'file', families: ['qwen'],
         help: 'The model\'s second GGUF file, which holds its per-layer token table.',
     },
     {
-        flag: '--mtp', label: 'Drafter (MTP) folder', kind: 'path', families: ['qwen'],
+        flag: '--mtp', label: 'Drafter (MTP) folder', kind: 'folder', families: ['qwen'],
         help: 'Folder of the multi-token-prediction layer, which guesses several tokens ahead to speed up answers.',
     },
     {
@@ -222,15 +224,20 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'Writes the host times of each decode step to the model\'s log. The log grows quickly.',
     },
     {
+        flag: '--resident-experts', label: 'Low-RAM resident mode', kind: 'flag', families: ['qwen'],
+        help: 'For PCs with little RAM: the experts\' file is mapped and the CPU\'s experts stay in RAM (page-locked '
+            + 'when possible), leaving 4 GiB free. Gives the same answers.',
+    },
+    {
         flag: '--spec', label: 'Drafter window', kind: 'int', min: 1, families: ['qwen'],
         help: 'How many tokens the MTP drafter proposes per check.',
     },
     {
-        flag: '--expert-profile', label: 'Expert profile file', kind: 'path',
-        help: 'Which experts are used most often, so that they are loaded into the GPU first.',
+        flag: '--expert-profile', label: 'Expert profile file', kind: 'file',
+        help: 'Fills the GPU with the experts this profile lists at start, instead of learning them from use.',
     },
     {
-        flag: '--vision', label: 'Read pictures', kind: 'switch',
+        flag: '--vision', label: 'Read pictures', kind: 'flag',
         help: 'Lets the model read pictures in messages (needs the vision encoder).',
     },
 ];

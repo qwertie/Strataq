@@ -74,6 +74,23 @@ export function splitArgs(args: readonly string[]): [flag: string, values: strin
     return out;
 }
 
+/** Formats engine arguments one flag per line, with its values, for editing as text. */
+export function formatArgLines(parts: readonly [string, string[]][]): string {
+    return parts.map(([flag, values]) => [flag, ...values].filter(Boolean).join(' ')).join('\n');
+}
+
+/** Parses arguments written one flag per line: the flag, then its value (the rest of the line, which may hold
+ *  spaces) or, for a flag that takes two values, two words. */
+export function parseArgLines(text: string): string[] {
+    return text.split('\n').map(line => line.trim()).filter(Boolean).flatMap(line => {
+        const space = line.search(/\s/);
+        if (space < 0)
+            return [line];
+        const flag = line.slice(0, space), rest = line.slice(space).trim();
+        return [flag, ...(PAIR_FLAGS.has(flag) ? rest.split(/\s+/) : [rest])];
+    });
+}
+
 /** Gets the value of `flag` in `args` (the last one if it is repeated): its value, `true` for a switch, or
  *  `undefined` if absent. */
 export function getArg(args: readonly string[] | undefined, flag: string): string | true | undefined {

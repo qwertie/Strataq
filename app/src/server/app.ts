@@ -181,8 +181,13 @@ export class AppServer implements ChatHost {
             await this.unload();
             sendJson(res, 200, this.getStatus());
         });
-        r.add('GET', '/api/presets/:name/engine-help', async (_, res, p) => {
-            const command = getEngineCommand(await this.presets.get(p.name), this.options.logsFolder);
+        r.add('POST', '/api/engine-help', async (req, res) => {
+            // Runs a program the request names, so only for the reader's own computer
+            if (!isLoopback(req.socket.remoteAddress))
+                throw new HttpError(403, 'Engine help can be read only on this computer.');
+            const { preset } = await readJson<{ preset: Preset }>(req);
+            const entry = { name: 'help', file: path.join(this.presets.folder, 'help.json'), preset };
+            const command = getEngineCommand(entry, this.options.logsFolder);
             sendJson(res, 200, await getEngineHelp(command.exe, command.cwd, command.env));
         });
 
@@ -229,8 +234,8 @@ export class AppServer implements ChatHost {
         for (const [key, value] of Object.entries(values)) {
             const setting = SETTINGS.find(s => s.live === key);
             if (setting)
-                args = setArg(args, setting.flag, setting.kind === 'switch' ? (Number(value) ? 'on' : 'off')
-                    : String(value));
+                args = setArg(args, setting.flag, setting.kind !== 'switch' ? String(value)
+                    : value === 'on' || Number(value) === 1 ? 'on' : 'off');
         }
         entry.preset.args = args;
         await this.presets.save(entry.name, entry.preset);

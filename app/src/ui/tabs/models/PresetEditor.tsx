@@ -1,0 +1,232 @@
+import { type Observable } from '@legendapp/state';
+import { observer, useObservable } from '@legendapp/state/react';
+import { useEffect, useState } from 'react';
+
+import {
+    formatArgLines, getArg, getFamily, parseArgLines, setArg, splitArgs, type Preset, type PresetEntry
+} from '../../../base/presets.ts';
+import { SETTINGS, type SettingInfo } from '../../../base/settings.ts';
+import { Dialog } from '../../common/Dialog.tsx';
+import { Button, NumberField, Select, TextArea, TextField } from '../../common/fields.tsx';
+import { type Holder } from '../../common/holders.ts';
+import { InfoTip } from '../../common/InfoTip.tsx';
+import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
+import { ValidatedContext, ValidationIssues } from '../../common/validation.ts';
+import { callApi, refreshPresets, server$ } from '../../data/server.ts';
+import { PathField } from '../../parts/PathField.tsx';
+import { SettingField } from '../../parts/SettingField.tsx';
+
+/** What the preset editor edits: the preset's name and its file's contents. */
+interface Editing {
+    name: string;
+    preset: Preset;
+}
+
+/** A dialog that creates or edits a preset. `original` is the preset being edited (undefined for a new one);
+ *  `template` supplies a new preset's engine settings. */
+export const PresetEditor = observer(function PresetEditor(p: {
+    original?: PresetEntry;
+    template?: Preset;
+    onClose(): void;
+}) {
+    const editing$ = useObservable<Editing>(() => ({
+        name: p.original?.name ?? '',
+        preset: structuredClone(p.original?.preset ?? newPresetFrom(p.template)),
+    }));
+    const preset$ = editing$.preset;
+    const editing = editing$.get();
+    const family = getFamily(editing.preset);
+    const [saveError, setSaveError] = useState('');
+    const issues = validate(editing, p.original?.name);
+    const startFolder = server$.presetsFolder.get();
+    const fits = (s: SettingInfo) => !s.families || s.families.includes(family);
+    const field = (s: SettingInfo) =>
+        <SettingField key={s.flag} setting={s} value={holdArg(preset$.args, s.flag)} startFolder={startFolder}/>;
+
+    return (
+        <Dialog title={p.original ? `Edit preset "${p.original.name}"` : 'New preset'} onClose={p.onClose} width={900}
+            buttons={<>
+                {saveError && <span className="error-box">{saveError}</span>}
+                <Button onClick={p.onClose}>Cancel</Button>
+                <Button variant="primary" disabled={issues.hasErrors()} onClick={save}>Save</Button>
+            </>}>
+            <ValidatedContext.Provider value={issues}>
+                <FlexColumn gap={12}>
+                    <div className="form-grid">
+                        <TextField label="Preset name" value={editing$.name} placeholder="e.g. qwen-iq3"
+                            info="Shown in the table and used in the file name: strata-<name>.json."/>
+                        <PathField label="Engine program" kind="file" value={preset$.exe} startFolder={startFolder}
+                            info={'The engine for the model\'s family: strata-q38 for Qwen3.8, strata-ds41 for '
+                                + 'DeepSeek V4.1, strata-q36 for Qwen3.6.'}/>
+                        {SETTINGS.filter(s => s.basic && fits(s)).map(field)}
+                    </div>
+                    <Expander title="Advanced settings">
+                        <FlexColumn gap={14}>
+                            <div className="form-grid">{SETTINGS.filter(s => !s.basic && fits(s)).map(field)}</div>
+                            <h3>Files and environment</h3>
+                            <div className="form-grid">
+                                <TextField label="Model name for the APIs" value={preset$.model_name}
+                                    placeholder={editing.name || 'the preset name'}
+                                    info="The name clients send as `model`; any name is accepted while it is loaded."/>
+                                <PathField label="Tokenizer folder" kind="folder" value={preset$.tokenizer}
+                                    startFolder={startFolder} placeholder="<model pack>/tokenizer"
+                                    info="Folder with vocab.json, merges.txt and chat_template.jinja."/>
+                                <PathField label="Working folder" kind="folder" value={preset$.cwd} placeholder="."
+                                    startFolder={startFolder}
+                                    info="Folder the engine runs in; relative paths start from it."/>
+                                <PathField label="Log file" kind="file" value={preset$.log} startFolder={startFolder}
+                                    placeholder="logs/<preset name>.log"/>
+                                <Select label="Model family" value={preset$.arch} emptyLabel="(from the engine's name)"
+                                    choices={[['qwen4exp', 'Qwen3.8'], ['qwen35moe', 'Qwen3.6'],
+                                        ['deepseek41', 'DeepSeek V4.1']]}
+                                    info="Decides the chat template, tool-call format and sampling defaults."/>
+                                <Select label="GPU type" value={preset$.backend} emptyLabel="NVIDIA (CUDA)"
+                                    choices={[['hip', 'AMD (HIP)']]}/>
+                                <TextField label="GPUs" value={holdText(preset$.gpu)} placeholder="all"
+                                    info="GPU numbers the engine may use, e.g. 0 or 0,1."/>
+                                <NumberField label="Loading time limit" unit="s" value={preset$.engine_ready_s}
+                                    placeholder="900" min={10}/>
+                            </div>
+                            <div className="form-grid">
+                                <TextArea label="Library folders (one per line)" rows={3} commitOnBlur
+                                    value={holdLines(preset$.lib_dirs)}
+                                    info="Added to PATH (Windows) or LD_LIBRARY_PATH (Linux), e.g. the ROCm folder."/>
+                                <TextArea label="Environment variables (NAME=value per line)" rows={3} commitOnBlur
+                                    value={holdEnv(preset$.env)}/>
+                            </div>
+                            <h3>Default sampling</h3>
+                            <div className="form-grid">
+                                <NumberField label="Temperature" value={preset$.sampling.temperature} min={0}
+                                    placeholder="model card"/>
+                                <NumberField label="Top-p" value={preset$.sampling.top_p} min={0} max={1}
+                                    placeholder="model card"/>
+                                <NumberField label="Top-k" value={preset$.sampling.top_k} min={1} max={64}
+                                    placeholder="model card"/>
+                            </div>
+                            <OtherArguments args$={preset$.args} preset={editing.preset}/>
+                        </FlexColumn>
+                    </Expander>
+                </FlexColumn>
+            </ValidatedContext.Provider>
+        </Dialog>);
+
+    async function save() {
+        try {
+            const preset = editing$.preset.peek();
+            if (preset.sampling && !Object.values(preset.sampling).some(v => v != null))
+                delete preset.sampling;
+            await callApi('PUT', `/api/presets/${encodeURIComponent(editing.name)}`,
+                { preset, oldName: p.original?.name });
+            await refreshPresets();
+            p.onClose();
+        } catch (e) {
+            setSaveError((e as Error).message);
+        }
+    }
+});
+
+/** Edits the engine arguments that the settings catalog does not cover, one flag per line, and explains each
+ *  with the engine's own `--help` text. */
+const OtherArguments = observer(function OtherArguments(p: { args$: Observable<string[] | undefined>;
+    preset: Preset }) {
+    const known = new Set(SETTINGS.map(s => s.flag));
+    const others = splitArgs(p.args$.get() ?? []).filter(([flag]) => !known.has(flag));
+    const [help, setHelp] = useState<Record<string, string>>({});
+    useEffect(() => {
+        if (p.preset.exe)
+            callApi<Record<string, string>>('POST', '/api/engine-help', { preset: p.preset }).then(setHelp, () => {});
+    }, [p.preset.exe]);
+    const value: Holder<string | undefined> = {
+        get: () => formatArgLines(others),
+        set: text => {
+            const kept = splitArgs(p.args$.peek() ?? []).filter(([flag]) => known.has(flag));
+            p.args$.set([...kept.flatMap(([f, v]) => (f ? [f, ...v] : v)), ...parseArgLines(text ?? '')]);
+        },
+    };
+    return (
+        <FlexColumn gap={6}>
+            <TextArea label="Other engine arguments (one per line)" rows={6} commitOnBlur value={value}
+                info="Engine flags that the fields above do not cover, passed to the engine as they are."/>
+            {others.length > 0 &&
+                <FlexRow wrap gap={10} className="small">
+                    {others.filter(([f]) => f).map(([flag]) =>
+                        <span key={flag}><code>{flag}</code> <InfoTip>{help[flag] ?? 'The engine does not describe '
+                            + 'this flag (or its --help could not be read).'}</InfoTip></span>)}
+                </FlexRow>}
+        </FlexColumn>);
+});
+
+/** Gets a holder of one engine flag's value in an argument list; see `SettingField`. Its field path is the
+ *  flag, so validation messages can be keyed by flag. */
+function holdArg(args$: Observable<string[] | undefined>, flag: string): Holder<string | true | undefined> {
+    return {
+        get: () => getArg(args$.get(), flag),
+        set: value => args$.set(setArg(args$.peek(), flag, value)),
+        name: flag,
+    };
+}
+
+/** Gets a holder that edits a list of strings as lines of text. */
+function holdLines(list$: Observable<string[] | undefined>): Holder<string | undefined> {
+    return {
+        get: () => list$.get()?.join('\n'),
+        set: text => list$.set(text ? text.split('\n').map(l => l.trim()).filter(Boolean) : undefined),
+    };
+}
+
+/** Gets a holder that edits environment variables as `NAME=value` lines. */
+function holdEnv(env$: Observable<Record<string, string> | undefined>): Holder<string | undefined> {
+    return {
+        get: () => Object.entries(env$.get() ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'),
+        set: text => {
+            const pairs = (text ?? '').split('\n').map(l => l.trim()).filter(l => l.includes('='))
+                .map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1)]);
+            env$.set(pairs.length ? Object.fromEntries(pairs) : undefined);
+        },
+    };
+}
+
+/** Gets a holder that edits a value as text (the `gpu` key may be a number, a list or text in old files). */
+function holdText(value$: Observable<Preset['gpu']>): Holder<string | undefined> {
+    return {
+        get: () => {
+            const v = value$.get();
+            return v == null ? undefined : Array.isArray(v) ? v.join(',') : String(v);
+        },
+        set: text => value$.set(text?.trim() || undefined),
+        name: 'gpu',
+    };
+}
+
+/** Gets a new preset with the engine settings of `template` (another preset of the same machine) but no
+ *  model, so that the reader only has to choose the model. */
+function newPresetFrom(template?: Preset): Preset {
+    if (!template)
+        return { args: ['--max-context', '65536'] };
+    const keep = ['exe', 'cwd', 'lib_dirs', 'env', 'backend', 'gpu', 'arch'] as const;
+    const preset: Preset = Object.fromEntries(keep.filter(k => template[k] != null).map(k => [k, template[k]]));
+    preset.args = ['--max-context', String(getArg(template.args, '--max-context') ?? 65536)];
+    return preset;
+}
+
+/** Checks a preset being edited; `originalName` is the name it had (undefined if new). */
+function validate(editing: Editing, originalName?: string): ValidationIssues {
+    const issues = new ValidationIssues();
+    const { name, preset } = editing;
+    if (!name)
+        issues.add('name', 'Give the preset a name.');
+    else if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
+        issues.add('name', 'Use only letters, digits, "-", "_" and ".".');
+    else if (name !== originalName && server$.presets.peek().some(e => e.name === name))
+        issues.add('name', 'Another preset has this name.');
+    if (!preset.exe)
+        issues.add('preset.exe', 'Choose the engine program.');
+    if (typeof getArg(preset.args, '--pack') !== 'string')
+        issues.add('--pack', 'Choose the model\'s pack folder.');
+    if (getFamily(preset) === 'qwen' && preset.arch !== 'qwen35moe' && getArg(preset.args, '--native') === undefined)
+        issues.add('--native', 'Qwen3.8 needs its GGUF file.', 'warning');
+    const context = Number(getArg(preset.args, '--max-context'));
+    if (!(context >= 256))
+        issues.add('--max-context', 'Set the context size (256 tokens or more).');
+    return issues;
+}
