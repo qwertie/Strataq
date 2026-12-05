@@ -324,11 +324,10 @@ void Step::end_drafting(const Decoding& d) const {
 
 std::vector<int> Step::get_repeat_rows(const std::vector<Decoding*>& active) const {
     if (active.empty() || std::any_of(active.begin(), active.end(), [this](const Decoding* d) {
-            const int guesses = d->draft_enabled && (model_.propose || model_.propose_batch || d->planner) ?
-                settings.lookahead : 0;
-            // (guesses may follow the forced tokens in the same step, as in the rows below)
-            const int64_t extra = std::max<int64_t>(guesses, is_forced(*d) ?
-                std::min<int64_t>(d->forced_rows - 1, (int64_t) d->forced.size() - d->produced - 1) : 0);
+            // the most tokens past its first that this step may keep: forced ones or guesses (prepare)
+            const int64_t extra = is_forced(*d) ?
+                std::min<int64_t>(d->forced_rows - 1, (int64_t) d->forced.size() - d->produced - 1) :
+                d->draft_enabled && (model_.propose || model_.propose_batch || d->planner) ? settings.lookahead : 0;
             return d->stop || d->produced + 1 + extra >= d->max_new;
         }))
         return {};
@@ -337,7 +336,11 @@ std::vector<int> Step::get_repeat_rows(const std::vector<Decoding*>& active) con
     std::vector<int> rows((size_t) n);
     for (int i = 0; i < n; ++i) {
         const Decoding& d = *active[(size_t) i];
-        int most = d.draft_enabled && (model_.propose || model_.propose_batch || d.planner) ? share[(size_t) i] : 0;
+        // a conversation still forced next step takes forced tokens there and no guesses (prepare): this step keeps
+        // at most forced_rows of them
+        const bool stays_forced = d.produced + d.forced_rows < (int64_t) d.forced.size();
+        int most = !stays_forced && d.draft_enabled && (model_.propose || model_.propose_batch || d.planner) ?
+            share[(size_t) i] : 0;
         if (d.produced + 1 < (int64_t) d.forced.size()) {   // forced tokens may take the guesses' place (prepare)
             StepSettings forced = settings;
             forced.lookahead = d.forced_rows - 1;

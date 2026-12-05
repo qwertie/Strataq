@@ -597,7 +597,12 @@ int main() {
         b.max_new = 100;
         a.draft_enabled = true;
         a.forced = b.forced;
-        check(step.get_repeat_rows({&a}) == Rows{2}, "the guesses may follow the forced tokens");
+        check(step.get_repeat_rows({&a}) == Rows{1}, "a conversation still forced next step gets no guess there");
+        a.produced = 2;
+        check(step.get_repeat_rows({&a}) == Rows{2}, "past its last forced token the guesses come back");
+        a.produced = 98;
+        a.forced.assign(100, 1);
+        check(step.get_repeat_rows({&a}) == Rows{1}, "a forced step keeps no guess, so another step follows");
     }
     std::printf(g_fail ? "step_test: %d FAILED\n" : "step_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
