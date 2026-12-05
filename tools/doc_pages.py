@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_DIRS = {".git", "node_modules", "third_party", "dist", "target", "build", "__pycache__", ".venv", "venv"}
 
 # Archived material: dated measurement reports.  They keep the links they had when they were written.
-ARCHIVE_PREFIXES = ("bench/results/",)
+ARCHIVE_PREFIXES = ("docs/bench-results/",)
 
 
 def rel(path):

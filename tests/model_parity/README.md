@@ -1,6 +1,6 @@
 # Whole-model answers by where the experts run
 
-`tools/model_parity.py` checks two things about the paged engines (`strata-q38` for Qwen3.8, `strata-ds41` for
+`terminal/tools/model_parity.py` checks two things about the paged engines (`strata-q38` for Qwen3.8, `strata-ds41` for
 DeepSeek V4.1):
 
 - Do the experts computed on the CPU give essentially the same answers as the experts computed on the GPU?
@@ -13,9 +13,9 @@ kept, named by date and commit.
 ## Run it
 
 ```sh
-python tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38
-python tools/model_parity.py run --config strata-ds41.json --out results/parity/ds41 --noise-env STRATA_DS4_ATTN_SPLIT=1
-python tools/model_parity.py compare results/parity/q38.json.gz     # again, against the newest snapshot
+python terminal/tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38
+python terminal/tools/model_parity.py run --config strata-ds41.json --out results/parity/ds41 --noise-env STRATA_DS4_ATTN_SPLIT=1
+python terminal/tools/model_parity.py compare results/parity/q38.json.gz     # again, against the newest snapshot
 ```
 
 `--config` is a run config (`strata-<model>.json`, as setup writes it; a snapshot's `meta` holds the engine arguments
@@ -25,7 +25,7 @@ with `--noise-env` on the Strix Halo, and ends with a table and PASS or FAIL aga
 Add `--exact` when the change should change nothing: then only bitwise equal numbers pass. Compare runs made with
 the same engine arguments: the rows a step runs, for example, change the order of the sums. `--save` keeps the run
 as the pack's newest snapshot.
-`tools/measure_rows.py --parity` runs the same check during its warm-up, before it measures speed.
+`terminal/tools/measure_rows.py --parity` runs the same check during its warm-up, before it measures speed.
 
 ## How it works
 
@@ -36,7 +36,7 @@ the forced token's log probability and a hash of all the logits. So every setup 
 one different expert sum cannot make the rest of the answer go elsewhere.
 
 First a probe at the engine's own placement records which experts the answer reaches (`EXPERT_RECORD`). Then each
-setup places them (`EXPERT_PLACE`; [contracts/requests.md](../../contracts/requests.md)) and runs again:
+setup places them (`EXPERT_PLACE`; [contracts/requests.md](../../docs/contracts/requests.md)) and runs again:
 
 | Setup | Experts the answer reaches |
 |---|---|
@@ -119,7 +119,7 @@ On a GPU too small for the experts an answer reaches, `--gpu-stream` still has t
 that a small machine can compare its GPU's answers with a big machine's `gpu` snapshot:
 
 ```sh
-python tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38-small --tokens 16 --gpu-stream
+python terminal/tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38-small --tokens 16 --gpu-stream
 ```
 
 The run adds an engine start with the setting `gpu-experts-only` (`--gpu-experts-only`). The engine then

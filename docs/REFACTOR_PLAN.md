@@ -11,8 +11,8 @@ less code to read, change and test. Success is measured in lines of code (below)
 ## Measuring
 
 `python tools/loc_report.py` counts the non-blank lines of Strata's own code at a git revision. It leaves out
-copied third-party code (`third_party/`, `*/vendor/`, Intel's `sycl/include/dpct/`), community results
-(`bench/results/`) and the desktop app (`apps/`, which this work does not touch).
+copied third-party code (`engine/third_party/`, `*/vendor/`, Intel's `sycl/include/dpct/`), community results
+(`docs/bench-results/`) and the desktop app (`apps/`, which this work does not touch).
 
 **Baseline:** `06fcbe98`, the last commit before this work: **493,148 lines** (C++ 249,138, Python 155,555,
 CUDA 72,947, other 15,508).
@@ -34,24 +34,24 @@ session on an NVIDIA machine. Changes nobody can test come last.
 |---|---|---:|---|
 | A0 | `tools/loc_report.py`, the baseline, this plan | — | done |
 | A1 | Skeleton: the new folders with a README each, [ARCHITECTURE.md](ARCHITECTURE.md), [UPSTREAM_PORTING.md](UPSTREAM_PORTING.md), the layering test | — | done |
-| A2 | Python: `strata_base/`, `strata_common/`; `serve/` becomes `strata_server/`; remove the import cycles between `serve/`, `strata_control/` and `strata_cli/`; one copy of the helpers repeated in `setup.py` and `tools/` | 2–5K | |
-| A3 | Move every whole file whose new place is already clear, without changing it: the folders `src/platform`, `src/artifact`, `src/spec`, `src/dsv41`, `src/qwen35`, `src/ngram`, `src/plan`; from `src/core/`, the runtime files to `src/base/gpu`, the conversation files to `src/common/state` and the Qwen3.8-only files to `src/models/qwen38`; the matching files in `sycl/`. Files that must be split wait for their step. | 0 | |
-| A4 | DeepSeek's own copies of host code: `ds4_os.hpp`, `ds4_pool.hpp`, `include/strata/models/deepseekv41/sampler.hpp` | ~1K | `ds4_os.hpp` done; the pool and the sampler wait (open issues) |
-| A5 | The `src/base/gpu` runtime interface (the shared code must not call the CUDA runtime directly), then `src/common/state`, `src/common/serve`, `src/common/spec` and the one-GPU parts of `src/common/experts`. These are also the base for the planned paged-KV engine. | 3–7K | serve: all three engines; state: descriptor done, Qwen3.6 and Qwen3.8's running state on it, Qwen3.8's K/V left; spec: window planner; experts: one-GPU helpers (ExpertCache waits for the runtime interface) |
-| A6 | SYCL: the 7 files that are 95% or more the same as their `src/` original become shared | ~2.4K | done: 8 files; moot since `sycl/` was deleted |
+| A2 | Python: `terminal/strata_base/`, `terminal/strata_common/`; `serve/` becomes `terminal/strata_server/`; remove the import cycles between `serve/`, `terminal/strata_control/` and `terminal/strata_cli/`; one copy of the helpers repeated in `setup.py` and `terminal/tools/` | 2–5K | |
+| A3 | Move every whole file whose new place is already clear, without changing it: the folders `src/platform`, `src/artifact`, `src/spec`, `src/dsv41`, `src/qwen35`, `src/ngram`, `src/plan`; from `engine/src/core/`, the runtime files to `engine/src/base/gpu`, the conversation files to `engine/src/common/state` and the Qwen3.8-only files to `engine/src/models/qwen38`; the matching files in `sycl/`. Files that must be split wait for their step. | 0 | |
+| A4 | DeepSeek's own copies of host code: `ds4_os.hpp`, `ds4_pool.hpp`, `engine/include/strata/models/deepseekv41/sampler.hpp` | ~1K | `ds4_os.hpp` done; the pool and the sampler wait (open issues) |
+| A5 | The `engine/src/base/gpu` runtime interface (the shared code must not call the CUDA runtime directly), then `engine/src/common/state`, `engine/src/common/serve`, `engine/src/common/spec` and the one-GPU parts of `engine/src/common/experts`. These are also the base for the planned paged-KV engine. | 3–7K | serve: all three engines; state: descriptor done, Qwen3.6 and Qwen3.8's running state on it, Qwen3.8's K/V left; spec: window planner; experts: one-GPU helpers (ExpertCache waits for the runtime interface) |
+| A6 | SYCL: the 7 files that are 95% or more the same as their `engine/src/` original become shared | ~2.4K | done: 8 files; moot since `sycl/` was deleted |
 
 ### Phase B: changes NVIDIA-only code; one batched test session on an NVIDIA machine
 
 | Step | Work | Est. | Status |
 |---|---|---:|---|
-| B1 | Split `src/kernels/` and `src/prefill/` by what they depend on; remove Qwen's `geometry.hpp` from the 12 shared kernels | small | done: moves only; the 11 GPU kernels that include `geometry.hpp` are Qwen3.8's (or the Qwen families') and moved to `src/models/`, the CPU expert path's check moved to Qwen3.8's session |
+| B1 | Split `src/kernels/` and `src/prefill/` by what they depend on; remove Qwen's `geometry.hpp` from the 12 shared kernels | small | done: moves only; the 11 GPU kernels that include `geometry.hpp` are Qwen3.8's (or the Qwen families') and moved to `engine/src/models/`, the CPU expert path's check moved to Qwen3.8's session |
 | B2 | DeepSeek's own quant kernels (`ds4_iq`, `ds4_gguf`, `ds4_tq`) and its sampler (`vendor/sampler.cu`) replaced by the shared ones | 3–5K | sampler's plain draw shared; quant kernels kept (open issues); unbuilt CPU rows removed |
-| B3 | The multi-GPU parts of `src/common/experts` (`peer_experts`, `remote_experts`) | ~0.5K | kept in `src/core` (they use Qwen3.8's kernels and the CUDA runtime directly); duplicates merged, the SYCL copy of `peer_experts.hpp` dropped |
+| B3 | The multi-GPU parts of `engine/src/common/experts` (`peer_experts`, `remote_experts`) | ~0.5K | kept in `engine/src/core` (they use Qwen3.8's kernels and the CUDA runtime directly); duplicates merged, the SYCL copy of `peer_experts.hpp` dropped |
 | B✓ | Test session on an RTX 30-series machine with several cards: parity tests on sm_86, sm_75/80 through `STRATA_EMULATE_CC`, multi-GPU, a DeepSeek speed comparison. Ada (sm_89) and Blackwell (sm_120, NVFP4) stay untested unless such a card is found. | | |
 
 ### Phase C: removed
 
-C1 (share the other 77 SYCL copies of `src/` files) and C2 (generate the SYCL kernels from the `.cu` sources) are moot:
+C1 (share the other 77 SYCL copies of `engine/src/` files) and C2 (generate the SYCL kernels from the `.cu` sources) are moot:
 `sycl/` was deleted.
 
 ### Phase D: DeepSeek V4.1 shaped like Qwen3.8
@@ -65,22 +65,22 @@ conversations, route prior 0 and 1000; one with DSpark drafting), and by decode 
 |---|---|---|
 | D-1 | Delete what `strata-dsv41` alone used from `ds4::Model`: its API, `--parallel`, the slots, its RAM store, the PCIe lane, the VRAM swaps, the lookahead, tensor-parallel sums | done: `ds4_model.cu` 16,139 → about 9,200 lines; the kernels only it called went too |
 | D-2 | Split `ds4_model.cu` by job (loading, prompt path, CPU lane, DSpark, window decode, paged entry points) behind a private header | done: `ds4_model_impl.hpp` and `ds4_{model,load,prefill,verify,cpu_lane,dspark,engram,vision_tower,checkpoints}.cu`; function bodies unchanged |
-| D-3 | One settings reader for every family ([design below](#d-3-one-settings-reader)); CUDA calls through `src/base/gpu` | settings: done ([results](#d-3-results)); no engine file reads or writes the environment itself. CUDA calls: copies, waits, events and streams done ([results](#d-3-results-cuda-calls)), through thin stand-ins (`include/strata/base/gpu/runtime_calls.hpp`) rather than a wider interface; graphs, kernel launches and device queries are still made directly |
-| D-4 | Share per-card execution through `CardStage` (`launch`, `poll`, `wait_writes`) and `CardPipelineModel`, which both paged models derive from | done: `include/strata/models/common/card_stage.hpp`; preparing, finishing and keeping a group stay in each family, which do them for the whole group |
-| D-5 | A shared CPU-expert service | done: `CpuExpertLane` (`src/models/common/cpu_lane.cpp`, its kernels in `src/models/common/kernels/cuda/cpu_lane.cu`). The GPU plans its own experts from its residency table, publishes each layer's routing to a mailbox in mapped memory and goes on; the service's thread has the engine compute the CPU's share, adds the rows up, weighted, for each token and answers; the GPU adds each token's sum to its own (DeepSeek in its combine, as before: the same tokens; Qwen3.8 after it). The variants were compared in each engine (see the open issue, now decided). Qwen3.8's answers change (approved by the owner, 2026-11-28) |
+| D-3 | One settings reader for every family ([design below](#d-3-one-settings-reader)); CUDA calls through `engine/src/base/gpu` | settings: done ([results](#d-3-results)); no engine file reads or writes the environment itself. CUDA calls: copies, waits, events and streams done ([results](#d-3-results-cuda-calls)), through thin stand-ins (`engine/include/strata/base/gpu/runtime_calls.hpp`) rather than a wider interface; graphs, kernel launches and device queries are still made directly |
+| D-4 | Share per-card execution through `CardStage` (`launch`, `poll`, `wait_writes`) and `CardPipelineModel`, which both paged models derive from | done: `engine/include/strata/models/common/card_stage.hpp`; preparing, finishing and keeping a group stay in each family, which do them for the whole group |
+| D-5 | A shared CPU-expert service | done: `CpuExpertLane` (`engine/src/models/common/cpu_lane.cpp`, its kernels in `engine/src/models/common/kernels/cuda/cpu_lane.cu`). The GPU plans its own experts from its residency table, publishes each layer's routing to a mailbox in mapped memory and goes on; the service's thread has the engine compute the CPU's share, adds the rows up, weighted, for each token and answers; the GPU adds each token's sum to its own (DeepSeek in its combine, as before: the same tokens; Qwen3.8 after it). The variants were compared in each engine (see the open issue, now decided). Qwen3.8's answers change (approved by the owner, 2026-11-28) |
 
 ### D-3: one settings reader
 
 **Before the step** (counted at `c7cdc239`, leaving out tests, parity and bench programs and `src/split/`): engine code calls
-`getenv` 928 times on 870 lines in 113 files (Qwen3.8 465 lines, `src/common` 154, DeepSeek 102, `src/core` 69,
-Qwen3.6 17, the rest in `src/base` and `include/`), and the readers of `env.hpp` on about 200 more lines. Each read
+`getenv` 928 times on 870 lines in 113 files (Qwen3.8 465 lines, `engine/src/common` 154, DeepSeek 102, `engine/src/core` 69,
+Qwen3.6 17, the rest in `engine/src/base` and `engine/include/`), and the readers of `env.hpp` on about 200 more lines. Each read
 parses its own value: the 194 reads written as one-line lambdas alone use 54 different expressions. A switch is on
 when its value starts with `1` (59 of them), when it is a number other than 0 (25), or when it does not start with
 `0`. About 800 names are read: about 700 `STRATA_*` and about 100 `DS4_*`. Engine code also writes settings into the
 environment, as a channel from the command line and the per-card defaults (`options.cpp`, `arch_defaults.cpp`,
 `nv_defaults.cpp`, `paged_start.cpp`, `q36_engine.cu`) to the kernels.
 
-**The reader.** `strata::Settings` (`include/strata/base/settings.hpp`, layer 0: it knows no setting's name) is an
+**The reader.** `strata::Settings` (`engine/include/strata/base/settings.hpp`, layer 0: it knows no setting's name) is an
 abstract source of settings, and `strata::settings()` gets the one the process uses: the one a test installed with
 `install_settings`, else `EnvironmentSettings`, a copy of the environment taken on first use plus what the engine
 sets. It is header-only, so that none of the ~225 programs and tests that compile a file reading a setting needs a
@@ -120,7 +120,7 @@ list with a parser of its own in `paged_start.cpp`, and `CHANGE_SETTINGS` change
 - Not folded yet: `prefill_chunk`, which each model takes as its own option (`--prefill-chunk`) and whose start
   value is the model's prompt ceiling; and the server's own checks of a change's value before it reaches the engine.
 
-**Declaring a setting.** `src/common/settings_list.cpp` lists every setting once, by hand: its name, kind, owner,
+**Declaring a setting.** `engine/src/common/settings_list.cpp` lists every setting once, by hand: its name, kind, owner,
 status and a one-line doc that says what it does and its default (owner decision, 2026-11-28: a source module of about
 1,500 lines replaced a generated 31,000-line register, `data/settings-register.json`, whose read sites, commits, dates
 and doc mentions an agent can get from `git grep` and `git log`). A setting has one name, such as `kv-grow`; the
@@ -141,9 +141,9 @@ when an engine parses an option of a setting's name itself. A setting's default 
 strata-q36's start) listing the `STRATA_*` and `DS4_*` variables that no Strata program reads.
 
 **Enforced by** `tests/architecture/test_settings_reader.py`: `getenv`, an environment write or a reader of the old
-`env.hpp` in `src/` or `include/` fails, except in `settings.hpp`; in tests, parity, bench and screen programs (their
+`env.hpp` in `engine/src/` or `engine/include/` fails, except in `settings.hpp`; in tests, parity, bench and screen programs (their
 own knobs; they set engine settings through `settings().set`); and in `src/split/` (sFNX, third-party, its own
-Linux-only executable). `src/base/platform/` may include `src/base/settings.hpp`.
+Linux-only executable). `engine/src/base/platform/` may include `src/base/settings.hpp`.
 
 **Owner decisions** (2026-11-28): 1. one meaning per kind, as above: values a setting documents read as before,
 others may read differently (below). 2. an abstract interface and one global pointer; the work is several sessions.
@@ -182,7 +182,7 @@ second-pass review's fixes.
   run on an idle machine.
 - **Checks:** HIP build of every target; CUDA build in Docker; the 28 CPU ctests and 17 GPU parity ctests that the
   step touches; `tools/test_settings_register.py` (since replaced by `tests/architecture/test_settings_list.py`),
-  `tools/test_model_parity.py`, `tests/architecture`.
+  `terminal/tools/test_model_parity.py`, `tests/architecture`.
 - **Follow-up:** the helpers that took a setting's text and parsed it themselves (the PCIe share, chunk ceiling, PLE
   and layer-major rules; Qwen3.8's `routed_stream`, `warm_gemm_wanted` and `two_pass`) take the reader's kinds. Left:
   the route-prior helpers, whose logic another piece of work owns. The register gave way to the hand-kept list and
@@ -198,9 +198,9 @@ event and stream create, record, destroy and timing call. A call site changes on
 hook, if a tool installed one (`set_call_hook`), before and after its call; without one it adds one load and one
 branch.
 
-- **Calls moved:** 1,370 in 60 files: Qwen3.8 867, DeepSeek 272, Qwen3.6 137, `src/common` 81 and its headers 12,
-  `src/models/common` 1. A script moved all but 10 `hip*` calls in HIP-only branches, which were moved by hand.
-  `src/base/gpu/runtime.cu` uses the stand-ins too.
+- **Calls moved:** 1,370 in 60 files: Qwen3.8 867, DeepSeek 272, Qwen3.6 137, `engine/src/common` 81 and its headers 12,
+  `engine/src/models/common` 1. A script moved all but 10 `hip*` calls in HIP-only branches, which were moved by hand.
+  `engine/src/base/gpu/runtime.cu` uses the stand-ins too.
   `tests/architecture/test_gpu_calls.py` keeps it so.
 - **Left raw:** test, parity and bench programs, the reference and harness programs (`q36ref.cu`, `sampler_stat`),
   the DeepSeek tests' shim `hip_or_cuda.h`, and llama.cpp's MMQ units (`moe_mmq.cu`, `mmq_nvfp4_w4a4.cu`), which
@@ -227,11 +227,11 @@ branch.
 
 | Check | Where | How |
 |---|---|---|
-| Python tests | this PC | `.venv/Scripts/python -m pytest -n 16 tests/terminal tests/architecture strata_server --ignore=tests/terminal/test_lifecycle_matrix.py` (that file leaves Monitor windows open when its flaky tests fail; run it on its own), and the tests in `tools/`, `tests/desktop`, `tests/time_skip` and `tests/tuning` one file at a time (`for f in $(git ls-files 'tools/test_*.py' 'tools/**/test_*.py' 'tests/desktop/test_*.py' 'tests/time_skip/test_*.py' 'tests/tuning/test_*.py'); do .venv/Scripts/python -m pytest -q "$f"; done`: pytest-xdist cannot collect `tools/` as a whole). pytest and pytest-xdist are installed in the repo's `.venv`. At the baseline, about 75 tests in `tests/terminal` and 12 in `tools/` already failed on this PC (process handling on Windows, a missing llama.cpp `gguf-py`), and a few time-sensitive ones fail now and then under `-n 16`, so compare the failures by name with a run of the previous commit |
+| Python tests | this PC | `.venv/Scripts/python -m pytest -n 16 terminal/tests/terminal tests/architecture strata_server --ignore=terminal/tests/terminal/test_lifecycle_matrix.py` (that file leaves Monitor windows open when its flaky tests fail; run it on its own), and the tests in `terminal/tools/`, `tests/desktop`, `terminal/tests/time_skip` and `terminal/tests/tuning` one file at a time (`for f in $(git ls-files 'terminal/tools/test_*.py' 'terminal/tools/**/test_*.py' 'tests/desktop/test_*.py' 'terminal/tests/time_skip/test_*.py' 'terminal/tests/tuning/test_*.py'); do .venv/Scripts/python -m pytest -q "$f"; done`: pytest-xdist cannot collect `terminal/tools/` as a whole). pytest and pytest-xdist are installed in the repo's `.venv`. At the baseline, about 75 tests in `terminal/tests/terminal` and 12 in `terminal/tools/` already failed on this PC (process handling on Windows, a missing llama.cpp `gguf-py`), and a few time-sensitive ones fail now and then under `-n 16`, so compare the failures by name with a run of the previous commit |
 | HIP build and GPU tests | this PC | `build-hip-win` (gfx1151, tests on): build the targets the step touches, run their `*_parity` and `*_test` programs |
 | CUDA compile | Docker on this PC | the command below; about 3 minutes after the first build |
 | Speed | this PC | decode and prompt speed within noise of a same-day run of the previous commit, for any step that touches engine code |
-| Answers | this PC | `python tools/model_parity.py run --config <run config> --out <dir> --exact` for Qwen3.8 IQ3_S and DeepSeek V4.1 IST-DAS 2.00 bpw: every comparable placement bitwise the pack's newest snapshot in `tests/model_parity` ([README](../tests/model_parity/README.md)), for any step that touches engine code and should not change answers |
+| Answers | this PC | `python terminal/tools/model_parity.py run --config <run config> --out <dir> --exact` for Qwen3.8 IQ3_S and DeepSeek V4.1 IST-DAS 2.00 bpw: every comparable placement bitwise the pack's newest snapshot in `tests/model_parity` ([README](../tests/model_parity/README.md)), for any step that touches engine code and should not change answers |
 
 The CUDA image is made once with an inline Dockerfile (`nvidia/cuda:13.0.0-devel-ubuntu24.04` plus
 build-essential, git, python3-venv, cmake 4.4.3 and ninja 1.13.2), tagged `strata-cuda-dev`. It builds into a Docker
@@ -264,29 +264,29 @@ Found during the work; each needs a decision or a later step.
 
 - **Two rules for the model folder.** `setup.py` (started by `START-HERE.bat`) picks the data folder with
   `data_folder` (default `Strata-data` beside the checkout's parent) and ignores the app's saved choice and
-  `Documents/Strata`; `strata_control/discovery.py` (`data_dir`) reads both. A source install and the app can therefore
+  `Documents/Strata`; `terminal/strata_control/discovery.py` (`data_dir`) reads both. A source install and the app can therefore
   use different model folders. `strata launch` is not affected (it always passes `--data-dir`). The owner wants one
   rule; not yet scheduled.
 - **Ready-made engines in a source checkout** (deferred to phase B, needs NVIDIA testing and an owner decision):
   `setup.py` still downloads GitHub zips into `engine/` and keeps `engine/.previous`, while the Terminal and the app use
   the signed feed and the per-user components folder. Unifying them would remove about 600–850 lines, but drops
   `setup.py --prebuilt <mirror or dist folder>` and may affect the CUDA 12 engine.
-- **A test that downloads for real.** `tools/test_setup_dsv41.py::*::test_no_engine_stops_before_the_download` (4
+- **A test that downloads for real.** `terminal/tools/test_setup_dsv41.py::*::test_no_engine_stops_before_the_download` (4
   tests) reaches the live signed feed; since a DeepSeek engine 0.1.52 package for Windows AMD appeared there, each run
   downloads it (137 MB) and the tests fail, at the baseline commit too. The test needs a local fake feed.
-- **A third AMD reader.** `strata_common/telemetry.py` has its own Windows display-adapter reader, which works
+- **A third AMD reader.** `terminal/strata_common/telemetry.py` has its own Windows display-adapter reader, which works
   differently from `engine_component`'s (it keeps cards with 2 GB or more and reads the vendor from the provider name).
 - **Two CPU worker pools, not merged.** They share an idea (one 64-bit claim word tagged with the batch, so a
   late worker cannot take a job of the next batch; spin, then sleep), but differ where the speed is decided:
 
-  | | DeepSeek `ds4::Pool` (`ds4_pool.hpp`) | Qwen `ExpertPool` (`src/common/kernels/cpu/pool.cpp`) |
+  | | DeepSeek `ds4::Pool` (`ds4_pool.hpp`) | Qwen `ExpertPool` (`engine/src/common/kernels/cpu/pool.cpp`) |
   |---|---|---|
   | Jobs | any `fn(i)` through `std::function`; `start`/`help`/`wait` run two pools (two NUMA nodes) at once | expert jobs in 7 modes (whole experts, row parts, native rows), one scratch per worker |
   | Claim | `generation << 32 \| index`, the job count in its own atomic | `epoch \| njobs \| index`; per NUMA slice with `STRATA_NUMA_SPLIT` |
   | End of a batch | the caller waits for `done` | the host waits for `done` and for every worker to park |
   | Idle workers | spin 20 ms (the CPU lane) or 50 µs (the prompt path's readers), then sleep | spin 20 ms (`STRATA_POOL_SPIN_US`), then sleep |
   | Placement | the caller's CPU list, hard affinity, Windows processor group 0 | its own: topology, hybrid cores, `--pool-cores`, `--host-core`, processor groups |
-  | Stalls | none | 60 s without progress stops the engine through the watchdog hooks of `include/strata/common/state/progress.hpp` |
+  | Stalls | none | 60 s without progress stops the engine through the watchdog hooks of `engine/include/strata/common/state/progress.hpp` |
 
   What the two have in common is only the waiting: the threads, the spin, the sleep and the wake-up. A
   `WorkerPool` with that and nothing else was written on 2026-10-29 (not compiled or run): every other row of the
@@ -327,14 +327,14 @@ Found during the work; each needs a decision or a later step.
 - **DeepSeek's draft sampling is its own.** Since B2, DeepSeek's plain draw is the shared `sample_tokens` (the same
   tokens: 10,800 rows of random logits, and 136 sampled draws of the engine replayed from its logits, gave the same
   token from DeepSeek's old kernel and from each of the shared sampler's three paths, 2026-10-29, Strix Halo).
-  `src/models/deepseekv41/vendor/sampler.cu` keeps the speculative sampling of the NextN / DSpark drafts (`SpecList`,
+  `engine/src/models/deepseekv41/vendor/sampler.cu` keeps the speculative sampling of the NextN / DSpark drafts (`SpecList`,
   `sample_draft`, `sample_verify`, `STRATA_DS4_DSPARK_SAMPLE=1`). The shared sampler's probabilistic acceptance
   (`spec_draft_sample`, `sample_tokens_spec`, `STRATA_SPEC_PROB=1`) does the same job differently: one draft row at a
   time through a ring of mapped memory, and other Philox streams (the counter, not the seed, is tagged), so moving
   DeepSeek onto it would change its sampled tokens and add the ring set-up to the engine. Not done.
 - **DeepSeek's quant kernels are not copies of the shared ones.** `ds4_iq.cu`, `ds4_gguf.cu` and `ds4_tq.cu` round
   the activations to int8 with an F32 scale per 32 values and sum each 32-value block exactly in integers; the
-  shared kernels (`src/common/kernels/cuda/iq_kernels.cu`, `src/common/kernels/prefill/`) take llama.cpp's `q8_1`
+  shared kernels (`engine/src/common/kernels/cuda/iq_kernels.cu`, `engine/src/common/kernels/prefill/`) take llama.cpp's `q8_1`
   activations (an F16 scale) and its `vec_dot` arithmetic. Their arguments also differ: DeepSeek's take an expert's gate, up and down in
   one blob, groups of window entries and its MXFP4, trellis and prompt-set layouts. Using the shared kernels would
   change DeepSeek's numbers, so B2 kept them. The CPU lane already uses the shared CPU kernels (`ds4_gg_cpu.cpp`:
@@ -346,7 +346,7 @@ Found during the work; each needs a decision or a later step.
   took ggml's Q8_K activations (one scale per 256 values), were deleted with their settings (now `Retired` in
   `settings_list.cpp`). A micro-benchmark of the old rows against the Q8F rows, reported when the old rows were deleted
   (the Strix Halo's Ryzen AI Max+ 395, AVX-512, 16 threads, GB/s of weights read, two repeats each, with
-  `ds4_gg_bench` from `tests/dsv41/gg_dot_bench.cpp` at 2edae7a38, 2026-11-29; `iq_avx2_parity --bench` now times the
+  `ds4_gg_bench` from `engine/tests/dsv41/gg_dot_bench.cpp` at 2edae7a38, 2026-11-29; `iq_avx2_parity --bench` now times the
   Q8F rows against ggml's dot),
   found the Q8F rows slower for IQ2_XS (-20 to -25% at 2-4 tokens) and IQ2_XXS (-6 to -13%), and faster for IQ1_M
   and the K-quants. What the old rows did that the Q8F rows do not:
@@ -364,8 +364,8 @@ Found during the work; each needs a decision or a later step.
   (`cpu-iq-all-exact1`, `iq3s-mt1`, `iq-mt-min` for these types), and have their own 512-bit IQ4_XS form
   (`iq4xs512-min`, `no-iq4xs512`).
 - **Qwen3.6 drafts nothing at temperature 0.** The server adds the model card's `presence_penalty: 1.5` for
-  `qwen35moe` (`MODEL_CARD_SAMPLING` in `strata_server/server.py`); any penalty sends the Qwen3.6 engine down its
-  sampling path, which skips MTP drafting (`src/models/qwen36/q36_engine.cu`). Measured 2026-10-28 on the Strix Halo,
+  `qwen35moe` (`MODEL_CARD_SAMPLING` in `terminal/strata_server/server.py`); any penalty sends the Qwen3.6 engine down its
+  sampling path, which skips MTP drafting (`engine/src/models/qwen36/q36_engine.cu`). Measured 2026-10-28 on the Strix Halo,
   UD-Q4_K_XL, 2,000-token prompt: 47 tok/s decode with the penalty, 65 tok/s with `presence_penalty: 0`. Older than the
   refactor; may be intended.
 - **A Qwen3.6 prompt read that never ended.** On 2026-10-28, in one of four server runs of the build before
@@ -405,15 +405,15 @@ a standard model; check with `nvidia-smi`), 48 GB of RAM. Both cards are sm_86.
 
 - **B3, the multi-GPU expert paths and the page-locked RAM copy.** What changed, each meant to make the same CUDA calls
   with the same arguments in the same order:
-  - `src/core/peer_experts.cpp` (`--peer-device`): its own device switch `On` became the shared `OnDevice`. The
+  - `engine/src/core/peer_experts.cpp` (`--peer-device`): its own device switch `On` became the shared `OnDevice`. The
     `cudaSetDevice` calls are the same; the redundant `cudaGetDevice` queries before each switch back are gone.
   - `src/program/generate.cpp`: the helper caches' context start-up (`RemoteExperts::preflight`, two loops: with and
     without `STRATA_EARLY_REMOTE_CONTEXTS=1`), a later stage's `VerifyHits` (two places: the stage's verifier and its
     `--pipeline-windows` twin) and the `STRATA_SPLIT_OWN_BUFFERS` switch (two places) are each written once.
-  - `src/core/expert_cache.cpp` (`--vram-elastic`, NVIDIA only): the driver functions are looked up through
-    `find_driver_entry` of `src/base/gpu/vmm.cpp` (the same query `--kv-grow` uses). Never run on AMD: HIP builds
+  - `engine/src/core/expert_cache.cpp` (`--vram-elastic`, NVIDIA only): the driver functions are looked up through
+    `find_driver_entry` of `engine/src/base/gpu/vmm.cpp` (the same query `--kv-grow` uses). Never run on AMD: HIP builds
     have no segmented cache.
-  - `src/core/expert_source.cpp` (`pin_cache_complement`): the two ways of page-locking a prefix of the resident RAM
+  - `engine/src/core/expert_source.cpp` (`pin_cache_complement`): the two ways of page-locking a prefix of the resident RAM
     copy (the stepped one of `STRATA_PIN_GUARD`, Linux only; `STRATA_PARTIAL_PIN=1` with `--resident-budget-gib`)
     share `cut_at_blob` and `register_prefix`.
 
@@ -438,7 +438,7 @@ a standard model; check with `nvidia-smi`), 48 GB of RAM. Both cards are sm_86.
   5. The page-locked RAM copy on Windows: `--resident-experts --resident-budget-gib 30` with `STRATA_PARTIAL_PIN=1`;
      the log's "GiB of it registered for the GPU (the hottest)" must give the same size as the build before. The
      stepped path (`STRATA_PIN_GUARD=2`) runs only on Linux (WSL2 will do).
-- **B2, DeepSeek's sampler** (`include/strata/models/deepseekv41/sampler.hpp`): the plain draw went from DeepSeek's
+- **B2, DeepSeek's sampler** (`engine/include/strata/models/deepseekv41/sampler.hpp`): the plain draw went from DeepSeek's
   one-block kernel to the shared `sample_tokens`: greedy rows take the cluster argmax on sm_90 and later
   (`sampler_greedy_cluster_kernel`, never run on AMD), sampled rows the split top_k. Run `sampler_parity --selftest`
   and `decode_cluster_parity`; then the DeepSeek engine with `--expert-profile none --no-expert-cache`: greedy
@@ -450,7 +450,7 @@ a standard model; check with `nvidia-smi`), 48 GB of RAM. Both cards are sm_86.
 - **B2, `ds4_iq_cpu.cpp`**: no NVIDIA-only code changed (the removed rows were never compiled).
 - **B1, the split of `src/kernels/` and `src/prefill/`**: files moved, no kernel code changed, so no sm-specific path
   changed. The one code change is a compile-time check: the CPU expert path's widths are checked against
-  `core/geometry.hpp` in `src/models/qwen38/session.cpp` instead of in `common/kernels/cpu/expert.hpp`. Run the whole
+  `core/geometry.hpp` in `engine/src/models/qwen38/session.cpp` instead of in `common/kernels/cpu/expert.hpp`. Run the whole
   `ctest` once to see that every moved test is still built and registered; the moved ones that only a CUDA build has
   were not run on the AMD PC: `decode_cluster_parity`, `dequant_wide_parity`, `gdn_rec_parity`, `gemm_bf16_parity`,
   `gr_upmix_parity`, `mmvq_il_parity`, `mmvq_multi_parity`, `pdl_parity`, `pf_wmma_parity`, `verify_parity`, and the
@@ -476,26 +476,26 @@ alternating runs of the two builds. Models on this PC: Qwen3.8 IQ3_S (`strata-iq
 | A2 | `f743b698` | 493,434 | +286 | moves only: imports split where some names moved |
 | A2 | `6333ec2a` | 493,526 | +378 | the engine client moved out of `serve/server.py` (8,901 → about 6,100 lines) |
 | A2 | `27d2e2eb` | 493,565 | +417 | last upward Python imports removed (launch plan, bench, status client, gguf_reader) |
-| A2 | `5d272302` | 493,565 | +417 | `serve/` renamed `strata_server/` |
+| A2 | `5d272302` | 493,565 | +417 | `serve/` renamed `terminal/strata_server/` |
 | A2 | `f63a0488` | 493,170 | +22 | one copy of each duplicated Python helper (−395) |
 | A2 | `4e991378` | 493,009 | −139 | setup.py uses the shared settings, file, RAM and DeepSeek helpers |
-| A2 | `906b00b2` | 492,982 | −166 | model catalog moved to `strata_common/catalog.py` |
+| A2 | `906b00b2` | 492,982 | −166 | model catalog moved to `terminal/strata_common/catalog.py` |
 | A2 | `87d20a5c` | 492,885 | −263 | setup.py's AMD detection built on `engine_component` |
 | A3 | `d1b2c555` | 492,894 | −254 | whole C++ folders moved (moves only) |
-| A3 | `0bb91482` | 492,909 | −239 | 98 files moved out of `src/core` (moves only) |
+| A3 | `0bb91482` | 492,909 | −239 | 98 files moved out of `engine/src/core` (moves only) |
 | A4 | `874ed84c` | 492,906 | −242 | DeepSeek's OS helpers moved to `base/platform`; pools not merged (see open issues) |
 | A6 | `89a96beb` | 491,154 | −1,994 | 8 SYCL copies replaced by the shared sources (−1,752) |
-| A5 | `b17c98fd` | 491,394 | −1,754 | the shared command loop (`src/common/serve`), Qwen3.8 on it |
+| A5 | `b17c98fd` | 491,394 | −1,754 | the shared command loop (`engine/src/common/serve`), Qwen3.8 on it |
 | A5 | `57a2e1e0` | 491,316 | −1,832 | Qwen3.6 on the shared command loop |
 | A5 | `9f3ac8a3` | 491,505 | −1,643 | the state descriptor (`state_layout.hpp`), Qwen3.6 on it |
 | A5 | `27083334` | 491,519 | −1,629 | Qwen3.8's running state on the descriptor (its K/V not yet) |
-| A5 | `dc7d7c9f` | 491,494 | −1,654 | one window planner for both Qwen3.8 decode loops (`src/common/spec`) |
-| A5 | `268c2fd2` | 490,818 | −2,330 | one-GPU expert-store helpers shared (`src/common/experts`), SYCL copies dropped |
+| A5 | `dc7d7c9f` | 491,494 | −1,654 | one window planner for both Qwen3.8 decode loops (`engine/src/common/spec`) |
+| A5 | `268c2fd2` | 490,818 | −2,330 | one-GPU expert-store helpers shared (`engine/src/common/experts`), SYCL copies dropped |
 | A5 | `62bb0aac` | 490,952 | −2,196 | DeepSeek on the shared command loop (after the DeepSeek 6-shard support, +146, and two DeepSeek fixes) |
 | A2b | `043ccf2e` | 490,670 | −2,478 | a second Python sweep: shared atomic writers, hashing, GPU probes, test fixtures |
 | B2 | `b1002bd0` | 489,879 | −3,269 | DeepSeek's plain draw on the shared sampler; ~710 never-compiled lines removed |
 | B1 | `35311604` | 486,846 | −6,302 | `src/kernels` and `src/prefill` split into the layered folders; 5 never-compiled SYCL copies removed |
-| B3 | `46a56add` | 486,724 | −6,424 | multi-GPU expert code's duplicates merged (it stays in `src/core`) |
+| B3 | `46a56add` | 486,724 | −6,424 | multi-GPU expert code's duplicates merged (it stays in `engine/src/core`) |
 | D-1 | `7f4789df6` | 493,274 | +126 | the old DeepSeek engine's code left in `ds4::Model` deleted (−8,409; the merge of `main` before it had added Strataq's later work) |
 | D-1 | `4349f4c4f` | 493,302 | +154 | the kernels only the old DeepSeek engine called deleted (−384); counted after D-2 (+296, `82d2bb514`) and D-4 (+77, `69accdf9f`) |
 | D-5 | `d934f799d` to `dccebeb03` | 493,580 | +432 | the shared CPU-expert lane and its test, DeepSeek on it (+394); Qwen3.8 on it, E-6 and the kernels it left unused deleted (-136); the review's fixes (+20) |

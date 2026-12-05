@@ -21,20 +21,20 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
 ## Code and data
 
 - [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT): the i-quant formats, the GPU dot products and
-  dequantizers transcribed in `src/common/kernels/cuda/iq_kernels.cu`, the CPU backend linked for the i-quant experts,
-  the `mtmd` library behind the image encoder (`tools/vision/`), and `gguf-py` used by the tools. See
-  `third_party/ggml/LICENSE` and `third_party/strata-ggml/LICENSE`.
+  dequantizers transcribed in `engine/src/common/kernels/cuda/iq_kernels.cu`, the CPU backend linked for the i-quant experts,
+  the `mtmd` library behind the image encoder (`terminal/tools/vision/`), and `gguf-py` used by the tools. See
+  `engine/third_party/ggml/LICENSE` and `engine/third_party/strata-ggml/LICENSE`.
 - [Project Maya](https://github.com/mw00/project-maya) by Peasant Smith (mw00) and its contributors (MIT): the
-  DeepSeek-V4.1 engine. See `third_party/project-maya/NOTICE.md`.
+  DeepSeek-V4.1 engine. See `engine/third_party/project-maya/NOTICE.md`.
 - [libstrix](https://github.com/asf0/libstrix) by asf0 (MIT): the workgroup barrier of the gfx1151 fused prompt experts.
-  See `third_party/libstrix/NOTICE.md`.
+  See `engine/third_party/libstrix/NOTICE.md`.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen).
 - The web page's font: [Outfit](https://github.com/Outfitio/Outfit-Fonts) (SIL Open Font License 1.1, see
-  `strata_server/web/fonts/OFL.txt`). Math is drawn by [KaTeX](https://katex.org) (MIT, vendored in
-  `strata_server/web/vendor/katex`). The Monitor tab started from @code-martin's dashboard idea (PR #22). The chat
+  `terminal/strata_server/web/fonts/OFL.txt`). Math is drawn by [KaTeX](https://katex.org) (MIT, vendored in
+  `terminal/strata_server/web/vendor/katex`). The Monitor tab started from @code-martin's dashboard idea (PR #22). The chat
   page's wide-window layout, svg/html preview, math, Load/Unload, saved chats, edit and rewind came from PRs #3176
   (@mnott), #1628 (@thoives), #2972 and #2974 (@CC-David-CC), #3550 (@sakuumomo), #1787 (@Scotty-Hudson) and #2615
   (@uppet), and the rewind choice and sending while answering from issues #3823 and #4004 (@xvcezrqpbxtpzblrt).
-- The experimental speed projection's vector (`data/experimental-speed-projection/`): Qwen Community License 1.0, made
+- The experimental speed projection's vector (`terminal/data/experimental-speed-projection/`): Qwen Community License 1.0, made
   from the model's activations (see its README).

@@ -1,8 +1,8 @@
 # GDN prompt-path contract (Flash-Next, CUDA reference)
 
-Audited on main `870aedd9e` (v0.2.8), `src/models/qwen38/prefill/kernels.cu` and
-`src/models/qwen38/prefill/prefill.cpp`. Everything below is read from that source; the harness (`gdn_harness`,
-`tests/gdn/gdn_fixture.hpp`) checks it against an FP64 oracle that starts from the raw inputs, so a wrong reading shows
+Audited on main `870aedd9e` (v0.2.8), `engine/src/models/qwen38/prefill/kernels.cu` and
+`engine/src/models/qwen38/prefill/prefill.cpp`. Everything below is read from that source; the harness (`gdn_harness`,
+`engine/tests/gdn/gdn_fixture.hpp`) checks it against an FP64 oracle that starts from the raw inputs, so a wrong reading shows
 up as a failed parity case.
 
 ## Shapes
@@ -78,8 +78,8 @@ change).
 `STRATA_GDN_REC_WARP` and `STRATA_GDN_CHUNK` exist only in `STRATA_EXPERIMENTAL_SM60` builds and act only on a cc 7.0
 device at run time (`gdn_chunk_available()`): they do nothing on sm_60, sm_86 or sm_120.
 
-`src/models/qwen38/options.cpp` sets `STRATA_GDN_TC=1` on Linux CUDA, and `STRATA_GDN_CHUNKED` on Linux when every
-card is gfx12, unless the user set them (`include/strata/core/arch_defaults.hpp` says why).
+`engine/src/models/qwen38/options.cpp` sets `STRATA_GDN_TC=1` on Linux CUDA, and `STRATA_GDN_CHUNKED` on Linux when every
+card is gfx12, unless the user set them (`engine/include/strata/core/arch_defaults.hpp` says why).
 
 ## Numerical tiers (gdn-research 06)
 
@@ -94,6 +94,6 @@ over ALL heads, tokens and state elements.
 
 ## Test hook
 
-`include/strata/models/qwen38/prefill/gdn_probe.hpp`: a thread-local `GdnProbe` installed by a test selects/forces a
+`engine/include/strata/models/qwen38/prefill/gdn_probe.hpp`: a thread-local `GdnProbe` installed by a test selects/forces a
 path, a smaller chunked scratch segment (`gsb`), or the SM-count bypass, and reads back `selected`, `wanted` and the
 fallback `reason`. With no probe installed the dispatch is unchanged. The engine never installs one.

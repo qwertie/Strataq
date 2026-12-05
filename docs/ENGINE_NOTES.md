@@ -6,7 +6,7 @@ and the page-pool engines (`strata-q38`, `strata-ds41`, `strata-q36`). How the c
 
 ## Engine options with an older name
 
-Engines built from `src/` accept both names below wherever they support the setting. Use the first name;
+Engines built from `engine/src/` accept both names below wherever they support the setting. Use the first name;
 the older name is deprecated. Aliases do not add settings to engines that lack them. Installed older engines
 may accept only their original names. Launchers keep those spellings for compatibility.
 
@@ -29,7 +29,7 @@ windows of 16 tokens.
 ## API request monitor
 
 Off by default, because it keeps prompts and answers in memory. Turn it on with `"api_monitor": true` or
-`strata_server/server.py --api-monitor`; otherwise its endpoints answer 404. `/api-monitor` shows the model state, load and unload
+`terminal/strata_server/server.py --api-monitor`; otherwise its endpoints answer 404. `/api-monitor` shows the model state, load and unload
 controls, active and queued requests, request bodies, output, separate reasoning and response bodies, with load, queue,
 first-token and decode timings. `GET /api/requests` returns summaries and `GET /api/requests?id=<id>` one request. The
 monitor keeps the newest 100 requests in memory until restart, 262,144 characters per field, with visible truncation flags.
@@ -275,7 +275,7 @@ Both, and the conversations at once, change while the engine runs (the Memory pa
 Measured on the Strix Halo (Radeon 8060S) on Windows 11, Qwen3.8 IQ3_S, 204,800 context, int8 K/V, the MTP drafter
 (`--spec-min-p 0.5`), temperature 0, 160 tokens per conversation, 2026-11-01. Three prompts: a story, a Python module
 and a travel question ("chat"). One engine start per memory case, the settings changed live between runs, three rounds
-with the order reversed every other round, medians (`tools/measure_rows.py`). The memory cases: **GPU**, a 48 GiB GPU
+with the order reversed every other round, medians (`terminal/tools/measure_rows.py`). The memory cases: **GPU**, a 48 GiB GPU
 pool, every expert on the GPU; **RAM**, a 16 GiB GPU pool and a 32 GiB RAM pool, two thirds of the experts read by the
 GPU from RAM; **SSD**, a 16 GiB GPU pool and a 4 GiB RAM pool, about 26 GiB of experts read from the SSD.
 
@@ -412,7 +412,7 @@ The final matrix's minimum free commit was 3.538 GiB; minimum free physical RAM 
 Observed system commit increases were 56.657-62.471 GiB for the original and 63.204-64.854 GiB for the
 replacement. These include background application changes; they are not an exact per-process attribution.
 The commit limit stayed at 127.295 GiB. Do not add GPU use to system charge on unified memory.
-[The full report](../bench/results/2026-11-03-q38-realistic/README.md) gives exact flags, round times,
+[The full report](bench-results/2026-11-03-q38-realistic/README.md) gives exact flags, round times,
 per-case memory floors, load-path source locations, profiling, identity failures and validation limits.
 The initial pass stopped at a preflight with 64.479 GiB free commit
 against a revised 68 GiB requirement, despite 23.879 GiB free physical RAM. The retained exploratory logs
@@ -434,7 +434,7 @@ The adapter now honors short reads with the original window width and final turn
 the drafter from verified residuals using its own prefill pass. All 41 captured story prompt/decode rows
 then matched exactly across 47 completed-layer HC means and all 248,320 logits per row. The verifier's
 existing layer-tap exporter also supports batch rows and their actual positions. Raw dumps and their
-hashes are retained in the [full report](../bench/results/2026-11-03-q38-realistic/README.md).
+hashes are retained in the [full report](bench-results/2026-11-03-q38-realistic/README.md).
 
 Single-conversation batch windows reuse the ordinary QSA attention, grouped K/V and indexer appends,
 and combined GDN convolution/gate kernels. Per-slot recurrence writes quantized outputs directly.
@@ -464,7 +464,7 @@ resident, measured seasons at 26.50/31.85 tok/s old/new without drafts and
 36.46/42.37 with MTP. New was faster in all 12 standalone prompt/mode comparisons, by 11.3% to 40.2%.
 New three-conversation aggregate rates were 60.09 without drafts and
 65.65 with MTP. The full suffix matrix, exact answers, memory floors and
-passed/failed/not-run checks are in the [paired report](../bench/results/2026-11-03-q38-realistic/README.md).
+passed/failed/not-run checks are in the [paired report](bench-results/2026-11-03-q38-realistic/README.md).
 Suffix-history and concurrent-layout differences remain; these measurements do not promise universal identity.
 
 ## Pictures in the page-pool engines
@@ -555,7 +555,7 @@ concurrency 4 -> 2 -> 4 and a cut move 10 -> 20. A separate DSpark test used a 7
 confidence 0 to force draft verification; concurrency 1 -> 2 -> 1 matched standalone in all six rounds.
 A one-group comparison with rebuilt original DeepSeek components showed no consistent regression across
 opposite-order short runs. Setup, samples and limits are in
-[the local report](../bench/results/ds41-groups-20261104/README.md). None of these runs measures two-card overlap.
+[the local report](bench-results/ds41-groups-20261104/README.md). None of these runs measures two-card overlap.
 
 A check of strata-q38 on an NVIDIA PC with two cards is still needed, in both card orders. It should compare
 `--batch-groups 1` with `auto` on two actual cards, using four conversations, a cut at layer 24, the fixed
@@ -633,7 +633,7 @@ answers: `typical` (Medusa's typical acceptance, ε = 0.09, δ = 0.3) keeps a gu
 least as likely as the model's own draw, and `lower-temperature` (top-0) only the latter. A guess they reject is
 replaced by the token decoding without guesses writes there. The defaults are each engine's earlier rule: `exact` in
 `strata-q38`, `speculative` in `strata-ds41`. Both engines decide in one shared function, `pick_verified_token` in
-`include/strata/common/kernels/draft_rule.hpp`. How much each rule changes speed has not been measured yet.
+`engine/include/strata/common/kernels/draft_rule.hpp`. How much each rule changes speed has not been measured yet.
 
 In `strata-ds41`, the Memory panel's Drafter switch (`CHANGE_SETTINGS drafter=off|on`) also releases and
 reloads DSpark's dense tensors. `--drafter off` and `--dspark off` start with those tensors released;
@@ -711,7 +711,7 @@ without per-round clock or temperature logs. In a separate 32 GiB requested-RAM 
 concurrent and live 1→2→1 answers match standalone
 through 256 tokens; SSD restore also matches. Full ranges, per-conversation draft counts, expert reads,
 fresh controls, drafter timings and validation limits are in the
-[batched drafting report](../bench/results/2026-11-05-ds41-drafting/README.md).
+[batched drafting report](bench-results/2026-11-05-ds41-drafting/README.md).
 
 * on Windows (users have seen Strix Halo much faster on Linux)
 
@@ -723,7 +723,7 @@ when selecting a page-pool engine. Source files stay read-only. Keep `--native S
 and head, including with a canonical Q2_0 pack. Ready packs also retain their explicit `--native-dense-gguf`,
 `--embd-gguf` and `--ple-gguf` paths through server/launcher argument translation.
 
-Inventory from `setup.py`, `strata_common/catalog.py`, the shared expert-layout reader and both model loaders:
+Inventory from `setup.py`, `terminal/strata_common/catalog.py`, the shared expert-layout reader and both model loaders:
 
 | Family | Model files / quantization | Pack / reader | Local files and validation |
 |---|---|---|---|
@@ -773,7 +773,7 @@ DeepSeek old 55.51/25.95, new 54.91/26.31. Initial old DeepSeek runs with `--ssd
 by the physical-RAM watchdog; the bounded-store retry passed. The harness stages runtime DLLs beside each
 test executable; an initial unstaged launch failed before model load.
 
-File-free checks: 33 `tools/test_iq_pack.py` tests, the native manifest fixtures in `expert_layout_test`,
+File-free checks: 33 `terminal/tools/test_iq_pack.py` tests, the native manifest fixtures in `expert_layout_test`,
 `file_expert_source_test`, and 343 `ds4_expert_files_test` checks (including nine EXL3 pieces across two files).
 Two launch-argument regressions and five architecture checks pass. HIP sources compile and the four selected
 targets link; a direct rebuild reports no work. The local Visual Studio environment script prints a missing
@@ -843,4 +843,4 @@ The owner reports 96–99 °C under load, quiet fan; clocks were not logged per 
 and different greedy answers limit comparisons. Some seasons/story answers also change within each engine.
 No production optimization was applied. A restarted new-off segment preserves completed samples.
 Exact flags, misses, reads, memory minimums, identity checks and validation are in the
-[full report](../bench/results/2026-11-04-ds41-realistic/README.md). Port 8080 and the user's server were untouched.
+[full report](bench-results/2026-11-04-ds41-realistic/README.md). Port 8080 and the user's server were untouched.

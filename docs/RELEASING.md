@@ -9,12 +9,12 @@ The Terminal, the engines and the signed update feed are published as the files 
 ## Keys
 
 The feed is signed with the fork's key (key id `f8aabae844c8ba19`; the secret `feed-key.json` is in
-`C:\Users\qwert\strata-keys`, outside git, and must be backed up). `strata_common/update_keys.json` trusts that key and
+`C:\Users\qwert\strata-keys`, outside git, and must be backed up). `terminal/strata_common/update_keys.json` trusts that key and
 upstream's `5d1bc23abbeffd0d`, so the fork's feed may list upstream's signed packages it does not rebuild under their
 absolute upstream URLs. All signing happens on the release PC, on the finished files; build boxes have no key.
 
 Only release keys live in `update_keys.json`. A tester or local-test key is passed with `STRATA_UPDATE_TRUSTED_KEYS` (a
-file of extra public keys; `packaging/make_local_feed.py` writes one as `test-trust.json`). A build whose
+file of extra public keys; `tools/packaging/make_local_feed.py` writes one as `test-trust.json`). A build whose
 `update_keys.json` is empty refuses every feed with "this build trusts no update key".
 
 ## Versions
@@ -32,10 +32,10 @@ file of extra public keys; `packaging/make_local_feed.py` writes one as `test-tr
 Qwen packages carry `strata-q38` and `strata-q36`; DeepSeek packages carry `strata-ds41`. Setup selects the program for
 the chosen model family.
 
-* Windows AMD: `tools\hip\build_release.py` per variant (`STRATA_HIP_ARCHS`: rdna3 = gfx1100;gfx1101;gfx1102;gfx1151,
+* Windows AMD: `terminal\tools\hip\build_release.py` per variant (`STRATA_HIP_ARCHS`: rdna3 = gfx1100;gfx1101;gfx1102;gfx1151,
   rx9070 = gfx1200;gfx1201, rdna2 = gfx1030;gfx1031), then `package_engine.py --variant <name>`; the rdna3 build also
   yields the Windows AMD DeepSeek package.
-* Linux: `packaging/build_hip_linux.sh` and `build_cuda_linux.sh` in an Ubuntu 22.04 environment (the packages must run
+* Linux: `tools/packaging/build_hip_linux.sh` and `build_cuda_linux.sh` in an Ubuntu 22.04 environment (the packages must run
   on 22.04's glibc), `build_dsv41_*.sh` for DeepSeek.
 * The Terminal archives (`package_terminal.py`, one per platform) and `install-manifest.txt` go in the same release.
 
@@ -54,12 +54,12 @@ packages from the file header, so they can be packed on Windows.
 
 `build-feed` also writes `RELEASE/install-manifest.txt`, the file the one-line installers read: one line per Control
 package, `platform version url sha256 size`, taken from the `*.entry.json` files in `RELEASE/control`. The Control
-package is the Terminal that `install.sh` unpacks (it must hold `bin/strata`). `install.sh` unpacks with `tar -xzf` and
+package is the Terminal that `install.sh` unpacks (it must hold `terminal/bin/strata`). `install.sh` unpacks with `tar -xzf` and
 `install.ps1` with `Expand-Archive`, so `windows-x86_64` must be packed with `--format zip` and `linux-x86_64` as
 `tar.gz`; `build-feed` leaves a pack in the wrong format out of the manifest and says so. A platform with no line gets
 "this release has no Terminal for <platform>".
 
-Copy `install.sh` and `install.ps1` from `packaging/` into RELEASE unchanged (their built-in address is the release
+Copy `install.sh` and `install.ps1` from `tools/packaging/` into RELEASE unchanged (their built-in address is the release
 folder), then upload the files as flat assets (PowerShell):
 
     $assets = Get-ChildItem RELEASE -Recurse -File | Where-Object { $_.Name -notlike '*.entry.json' }

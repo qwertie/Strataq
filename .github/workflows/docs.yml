@@ -10,11 +10,11 @@ name: Docs
 #
 # What `python tools/check --only docs` catches:
 #   - links: a local link in a current page that points at a file that is not there (tools/check_links.py; archived
-#     pages such as bench/results are skipped, see tools/doc_pages.py).
-#   - settings register: a STRATA_* setting the engine's C++ code (src/, include/) reads that
+#     pages such as docs/bench-results are skipped, see tools/doc_pages.py).
+#   - settings register: a STRATA_* setting the engine's C++ code (engine/src/, engine/include/) reads that
 #     data/settings-register.json does not list, or a listed one that it no longer reads and that is not marked
 #     retired (tools/settings_register.py --check; fix with `python tools/settings_register.py`).
-#   - vendored ggml: a file in third_party/strata-ggml that differs from its hash in UPSTREAM.md, or is missing from
+#   - vendored ggml: a file in engine/third_party/strata-ggml that differs from its hash in UPSTREAM.md, or is missing from
 #     that list (tools/check_vendored.py).
 #
 # Run the same thing on your PC:  python tools/check --only docs
@@ -31,10 +31,10 @@ on:
       - tools/doc_pages.py
       - tools/settings_register.py
       - tools/check_vendored.py
-      - src/**
-      - include/**
-      - third_party/strata-ggml/**
-      - third_party/ggml/VERSION.txt
+      - engine/src/**
+      - engine/include/**
+      - engine/third_party/strata-ggml/**
+      - engine/third_party/ggml/VERSION.txt
   pull_request:
     paths: *paths
 
