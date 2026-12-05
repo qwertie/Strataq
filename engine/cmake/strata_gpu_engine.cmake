@@ -415,7 +415,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_compile_definitions(strata_prefill PRIVATE STRATA_HIPBLASLT_AVAILABLE=1)
     target_link_libraries(strata_prefill PRIVATE roc::hipblaslt)
 
-    add_executable(tune_hipblaslt ../terminal/tools/hip/tune_hipblaslt.cpp)
+    add_executable(tune_hipblaslt tools/hip/tune_hipblaslt.cpp)
     target_link_libraries(tune_hipblaslt PRIVATE hip::host roc::hipblas roc::hipblaslt)
   endif()
   if(STRATA_ENABLE_HIP AND STRATA_ROCBLAS_AVAILABLE)
@@ -423,7 +423,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_compile_definitions(strata_prefill PRIVATE STRATA_ROCBLAS_AVAILABLE=1)
     target_link_libraries(strata_prefill PRIVATE roc::rocblas)
 
-    add_executable(tune_rocblas ../terminal/tools/hip/tune_rocblas.cpp)
+    add_executable(tune_rocblas tools/hip/tune_rocblas.cpp)
     target_link_libraries(tune_rocblas PRIVATE hip::host roc::rocblas)
   endif()
 
@@ -593,14 +593,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       endif()
       set_source_files_properties(tests/dsv41/tq_expert_test.cpp PROPERTIES LANGUAGE ${_ds4_test_lang})
       add_executable(ds4_tq_test tests/dsv41/tq_expert_test.cpp ${_ds4}/ds4_tq.cu ${_ds4}/ds4_iq.cu
-                     ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_iq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp ../terminal/tools/trellis/tqenc.cpp)
+                     ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_iq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp tools/trellis/tqenc.cpp)
       target_include_directories(ds4_tq_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories}
                                  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml ${CMAKE_CURRENT_SOURCE_DIR}/src/common/kernels/cpu)
       target_link_libraries(ds4_tq_test PRIVATE strata_kernels_cpu ${_strata_gpu_runtime_target} Threads::Threads)
       target_compile_definitions(ds4_tq_test PRIVATE STRATA_DSV41_TQ_CPU=1)
       # the same with the plain-FMA tile instead of the gfx12 WMMA one (what CUDA and gfx11 builds run)
       add_executable(ds4_tq_test_portable tests/dsv41/tq_expert_test.cpp ${_ds4}/ds4_tq.cu ${_ds4}/ds4_iq.cu
-                     ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_iq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp ../terminal/tools/trellis/tqenc.cpp)
+                     ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_iq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp tools/trellis/tqenc.cpp)
       target_include_directories(ds4_tq_test_portable PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories}
                                  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml ${CMAKE_CURRENT_SOURCE_DIR}/src/common/kernels/cpu)
       target_link_libraries(ds4_tq_test_portable PRIVATE strata_kernels_cpu ${_strata_gpu_runtime_target} Threads::Threads)
@@ -828,8 +828,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # BUILD directory (the source tree is not touched).  The CTest fixture makes generation-to-test order
   # explicit even under parallel execution; a fixture-generation failure fails iq_parity with it.
   find_package(Python3 COMPONENTS Interpreter QUIET)
-  # the generator needs an interpreter WITH numpy: probe the configured one, the setup's .venv, and the
-  # system python3; -DIQ_FIXTURE_PYTHON=... overrides the search outright.
+  # the generator needs an interpreter WITH numpy: probe the configured one and the
+  # system python3; -DIQ_FIXTURE_PYTHON=... overrides the search outright.  Python is optional: without it
+  # only this test is left out.
   set(_iq_python "")
   set(_iq_candidates "")
   if(IQ_FIXTURE_PYTHON)
@@ -838,10 +839,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     if(Python3_Interpreter_FOUND)
       list(APPEND _iq_candidates ${Python3_EXECUTABLE})
     endif()
-    list(APPEND _iq_candidates "${CMAKE_CURRENT_SOURCE_DIR}/../terminal/.venv/bin/python"
-                                "${CMAKE_CURRENT_SOURCE_DIR}/../terminal/.venv/Scripts/python.exe"
-                                /usr/bin/python3
-                                python3)
+    list(APPEND _iq_candidates /usr/bin/python3 python3)
   endif()
   foreach(_cand IN LISTS _iq_candidates)
     if(_cand STREQUAL "")
@@ -855,7 +853,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endforeach()
   if(NOT _iq_python STREQUAL "")
     add_test(NAME iq_parity_fixtures
-             COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/../terminal/tools/iq_fixture.py
+             COMMAND ${_iq_python} ${CMAKE_CURRENT_SOURCE_DIR}/tools/iq_fixture.py
                      --out ${CMAKE_CURRENT_BINARY_DIR}/iq_fixture)
     # exit 3: numpy or the vendored gguf-py is missing (a trimmed third_party) - a skip, not a failure
     set_tests_properties(iq_parity_fixtures PROPERTIES FIXTURES_SETUP iq_fixture_data SKIP_RETURN_CODE 3)

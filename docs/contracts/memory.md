@@ -16,7 +16,7 @@ MEMORY_BLOCK gpu0 1048576 drafter Device%20allocations Drafter
 The fields are memory ID, bytes, category, pool name and block label.
 The last three fields are percent-encoded UTF-8; `~` represents an empty string.
 Categories are engine-provided strings. There is no category allowlist in the
-shared engine, Python parser or web panel. Older engines may still send category
+shared engine, app parser or web panel. Older engines may still send category
 totals as numeric fields on `MEMORY`, without block details.
 
 Blocks are disjoint totals, grouped by matching labels. Backing allocations for a
@@ -30,9 +30,9 @@ The GPU and pinned-host allocators retain allocation lifetimes through
 `base/gpu/managed_memory.hpp` and the shared `MemoryManager`. Page pools use the
 same label type. Engines name significant allocations at their allocation sites.
 The shared paged engine combines these records with each page pool's block report.
-Adding a category or sublabel requires no Python or UI changes.
+Adding a category or sublabel requires no app changes.
 
-Python exposes `uses` (category totals) and `blocks` (category, pool, label, bytes).
+The app exposes `uses` (category totals) and `blocks` (category, pool, label, bytes).
 The web panel and desktop app share the same renderer. Segment and legend tooltips
 show all matching block labels and sizes. `other` is Strata's own miscellaneous
 allocations. `other_apps` is memory outside the engine's accounted use, and is
@@ -54,7 +54,7 @@ or shortfall response.
 Manual RAM resizing uses available physical RAM and remaining commit capacity.
 The headroom used to choose an automatic startup size does not limit manual changes.
 Memory queries and settings changes wait up to 30 seconds for a reply. A paged
-request yields prefill at a chunk boundary when settings are queued; Python
+request yields prefill at a chunk boundary when settings are queued; the app
 resumes its request identity after the engine applies the change.
 
 Blocks may append an identity group and comma-separated unsigned member IDs:
@@ -64,7 +64,7 @@ identical allocated sizes (`bytes / member count`). A group and member ID
 identify the same logical content across memories, independently of display
 labels. Page pools use expert category and layer as the group, and the expert
 index as the member ID. Readers that do not need residency can ignore these
-optional fields. The Python view preserves them as `identity_group` and `ids`.
+optional fields. The app's view preserves them as `identity_group` and `ids`.
 
 The diagram shades RAM experts also held by any GPU in darker teal. Those
 copies still count as allocated RAM. SSD experts mean experts held in neither
@@ -102,7 +102,7 @@ With decode concurrency one, these defaults are two and three. DeepSeek keeps
 the smaller default to leave more space for experts. Explicit settings are preserved. The residency limit must be at least
 `concurrent` and at most the engine's `slots`; conflicting edits are rejected.
 `--vram-conversations` saves its default. `INFO vram_conversations` advertises
-support and lets Python wait before admitting work that cannot fit. The engine
+support and lets the app wait before admitting work that cannot fit. The engine
 enforces the limit before allocating or restoring fixed state, reclaiming idle
 caches first. Lowering the limit can pause the lowest-priority running requests.
 Layer-split state counts as one conversation across all cards. Empty fixed
@@ -160,7 +160,7 @@ from its former GPU-checkpoint layout are rejected without changing them. DeepSe
 existing host-state file layout is unchanged.
 
 The report may include `MEMORY_DETAIL <key> <percent-encoded-value>` lines.
-Python exposes these as the `details` dictionary. The paged engines supply
+The app exposes these as the `details` dictionary. The paged engines supply
 `drafter_label`, `drafter_details`, `suffix_label` and `kv_quantization` for
 settings help. While enabled, drafter cost includes allocations in the GPUs'
 `drafter` category (weights, working buffers and snapshots) and any separately

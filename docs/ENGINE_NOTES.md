@@ -1,5 +1,8 @@
 # Engine and server notes
 
+> Parts of this page describe the Python programs (`terminal/`), which Strataq has replaced with the TypeScript app
+> in `app/`. The engine parts still apply.
+
 Settings and measurements written for this fork: the engine options, the API request monitor, the memory panel
 and the page-pool engines (`strata-q38`, `strata-ds41`, `strata-q36`). How the code is laid out is in
 [ARCHITECTURE.md](ARCHITECTURE.md); the memory manager's steps are in [MEMORY_MANAGER_PLAN.md](MEMORY_MANAGER_PLAN.md).

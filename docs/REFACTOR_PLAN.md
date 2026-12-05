@@ -1,5 +1,8 @@
 # The code-sharing refactor
 
+> Parts of this page describe the Python programs (`terminal/`), which Strataq has replaced with the TypeScript app
+> in `app/`. The engine parts still apply.
+
 This fork reorganizes Strata so that code is written once and shared: between the three model engines
 (Qwen3.8-Flash-Next, Qwen3.6-35B-A3B, DeepSeek V4.1-Flash), between the GPU backends (CUDA and HIP)
 and between the Python programs. The SYCL (Intel) and Metal (Mac) backends have since been deleted. The goal is

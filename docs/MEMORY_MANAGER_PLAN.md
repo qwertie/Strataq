@@ -1,5 +1,8 @@
 # The memory manager
 
+> Parts of this page describe the Python programs (`terminal/`), which Strataq has replaced with the TypeScript app
+> in `app/`. The engine parts still apply.
+
 A plan for a new Qwen3.8 engine whose memory and parallelism can be seen and changed while it runs. It is built on the
 shared code of the refactor ([REFACTOR_PLAN.md](REFACTOR_PLAN.md)) and adds to it, so that Qwen3.6 and DeepSeek can
 move onto it later. Status: M0 to M7 done, M8 in part (strata-q38 on a layer split), M9 in a first version (the cut moves while it

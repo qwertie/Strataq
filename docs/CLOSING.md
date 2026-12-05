@@ -1,5 +1,8 @@
 # Closing: what ends the engine, and when
 
+> Parts of this page describe the Python programs (`terminal/`), which Strataq has replaced with the TypeScript app
+> in `app/`. The engine parts still apply.
+
 The rule: **a Strata server, and the engine it started, end when whatever started them ends, however that ends.** There
 is a clean path (the engine finishes or cancels its request, frees its memory, exits) and, behind it, a guarantee that
 does not need any Strata code to run (a crash, `kill -9`, the console closed, logoff). The clean path is tried first;

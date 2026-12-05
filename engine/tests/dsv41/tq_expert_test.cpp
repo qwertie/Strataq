@@ -5,7 +5,7 @@
 //   tq_expert_test [--type 145,146,...]
 #include "../../src/models/deepseekv41/ds4_gguf_cpu.hpp"
 #include "../../src/models/deepseekv41/ds4_iq.cuh"
-#include "../../../terminal/tools/trellis/tqenc.hpp"
+#include "../../tools/trellis/tqenc.hpp"
 
 #include "strata/models/deepseekv41/hip_or_cuda.h"   // HIP names on a HIP build, the CUDA runtime otherwise
 

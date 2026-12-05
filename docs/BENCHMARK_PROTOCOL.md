@@ -1,5 +1,8 @@
 # Strata standard benchmark protocol
 
+> Parts of this page describe the Python programs (`terminal/`), which Strataq has replaced with the TypeScript app
+> in `app/`. The engine parts still apply.
+
 **Status: draft, implemented in `strata bench run`; pilot validation pending.** Protocol ID: `strata-qwen38-thinking-v1-draft.1`.
 Result format: `strata-standard-benchmark`, schema version `1`.
 

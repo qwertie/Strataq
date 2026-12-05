@@ -5,17 +5,16 @@ the layers below it, never the ones above it. The layout is being introduced ste
 ([REFACTOR_PLAN.md](REFACTOR_PLAN.md)); until it is complete, some code is still in the old folders listed
 [at the end](#old-folders).
 
-Folder names are chosen so that, in alphabetical order, shared code comes before the code that uses it. The Python
-packages do not all follow this yet: `strata_cli` (layer 3) sorts before `strata_common` and `strata_control`.
+Folder names are chosen so that, in alphabetical order, shared code comes before the code that uses it.
 
 ## Two stacks that meet at run time
 
 - **The engine** is C++ (with CUDA or HIP for the GPU), in `engine/`. Sources are in `engine/src/`, headers in
   `engine/include/strata/`, and the two mirror each other: the headers of `engine/src/common/state/` are in
   `engine/include/strata/common/state/`.
-- **The programs around it** are Python packages in `terminal/`: the server, the `strata` command (the Terminal) and
-  setup. They are at the top of `terminal/` because they are import roots, and the release packages ship them under
-  these names: `terminal/` has the layout of an installed Terminal.
+- **The app around it** is TypeScript in `app/` (with a little Rust for the desktop window): the server, the page
+  and the desktop window. The server runs on Node.js 24 straight from its `.ts` files (Node strips the types), so
+  only the page needs a build.
 - Neither stack imports the other. The server starts an engine program (built from `engine/src/program/`) and talks to
   it over the engine's standard input and output. What both sides must agree on is in `docs/contracts/`.
 
@@ -55,33 +54,40 @@ server does not have to know which one it started.
 
 Both expose the same [request-ID protocol](contracts/requests.md). The paged engine owns placement and creates
 conversation state when it is needed. Qwen3.6's loop keeps its execution structures behind a shared adapter.
-The Python client does not choose a solo path or an execution slot for an updated engine.
+The app's engine client does not choose an execution slot.
 
 `engine/src/common/serve/README.md` lists which parts each one uses. When code says "session", "slot" or "`--batch`",
 check which loop it means.
 
-## The Python layers
+## The app's layers
 
-| Layer | Package | What belongs here | May import |
+| Layer | Folder | What belongs here | May use |
 |---|---|---|---|
-| 0 | `terminal/strata_base/` | All-purpose code: processes, files, HTTP, hashing, downloads | nothing of Strata's |
-| 1 | `terminal/strata_common/` | Strata-wide code: GPU detection, installing and finding engines, the model family catalog (`catalog.py`: the families, sizes, contexts and file pins), the GGUF reader, the engine protocol client, the client of the server's status API | `strata_base` |
-| 2 | `terminal/strata_server/` | The API server (OpenAI and Anthropic compatible) and its web page | layers 0–1 |
-| 2 | `terminal/strata_control/` | The Terminal's library: launch, status, connect, benchmarks | layers 0–1 |
-| 3 | `terminal/strata_cli/` | The `strata` command's interface | layers 0–2 |
-| 4 | `terminal/setup.py`, `terminal/tools/` | Setup from a source checkout, developer scripts | any |
+| 0 | `app/src/base/` | What the server and the page share: the API and engine-report types, presets and their engine arguments, the settings catalog (labels, help, ranges), formatting | nothing |
+| 1 | `app/src/chat/` | The model's text side: the tokenizer, chat templates, converting API requests into messages, parsing the model's output (reasoning, tool calls) | `base/` |
+| 1 | `app/src/engine/` | Starting an engine program and its line protocol (`docs/contracts/`) | `base/` |
+| 2 | `app/src/server/` | The HTTP server: the OpenAI and Anthropic APIs, preset files, the loaded model, the API monitor | layers 0–1 |
+| 2 | `app/src/ui/` | The page (React and Legend-State) | `base/` |
+| 3 | `app/scripts/` | Developer tools run with `node` (the A/B speed tool) | anything |
 
-Packages in the same layer do not import each other: what they share moves down a layer.
+Inside `app/src/ui/`: `common/` (widgets that know nothing of Strataq) comes before `data/` (talking to the server),
+`parts/` (widgets that know Strataq's settings) and `tabs/` (one folder per tab). A tab is built from those widgets:
+when two tabs need the same kind of thing, it moves down to `parts/` or `common/`. Widgets take *holders* (anything
+with `get` and `set`, Legend-State observables included), and validation messages are found by the holder's field
+path (`common/validation.ts`).
+
+`app/desktop/` is the desktop window. It does not include the page: it starts the server (or uses one that is
+already running) and shows the server's page, so the browser and the window always show the same thing.
 
 ## Language-neutral
 
-`docs/contracts/` holds what the C++ and Python sides must agree on: the engine protocol and the model
-family catalog. It depends on nothing.
+`docs/contracts/` holds what the engine and the app must agree on: the engine protocol and the memory reports. It
+depends on nothing.
 
 ## Where does new code go?
 
-1. Would a program that is not an inference engine want it? Then `engine/src/base/` or `terminal/strata_base/`.
-2. Would every model use it? Then `engine/src/common/` or `terminal/strata_common/`.
+1. Would a program that is not an inference engine want it? Then `engine/src/base/` or `app/src/base/`.
+2. Would every model use it? Then `engine/src/common/` (or, in the app, `app/src/chat/` and `app/src/engine/`).
 3. Do two or more model families use it? Then `engine/src/models/common/`.
 4. Otherwise, the family's folder in `engine/src/models/`.
 
@@ -99,9 +105,7 @@ These replace practices that the old code has, and that new code must not copy:
 - **Model-specific code does not go in a folder called `core` or `common`.**
 - **`main()` calls a library.** It is not the engine itself: `strata-q38`'s `main()` is one call to
   `strata::qwen38::run_paged_engine`, which parses the options with `parse_options` (`engine/src/models/qwen38/`).
-- **No import or include cycles,** and no reaching up a layer, also not at run time (loading `setup.py` or a
-  `terminal/tools/` script through `importlib` or `sys.path`). `tools/test_layering.py` checks the new folders;
-  its `KNOWN_UPWARD_LOADS` lists the files that still do it.
+- **No import or include cycles,** and no reaching up a layer.
 
 ## Old folders
 
@@ -113,5 +117,3 @@ each file goes is listed in [UPSTREAM_PORTING.md](UPSTREAM_PORTING.md#path-map).
 | `engine/src/core/` | split. Done (A3): `engine/src/base/gpu/`, `engine/src/common/state/`, `engine/src/common/sample/`, `engine/src/models/common/`, `engine/src/models/qwen38/`, `engine/src/program/`. Done (A5): the expert store's host-only parts, to `engine/src/common/experts/`. Left: the expert store's parts that call the CUDA runtime directly (`expert_cache`, `expert_source`), for `engine/src/common/experts/` once `engine/src/base/gpu/` offers those calls; its multi-GPU parts (`peer_experts`, `remote_experts`, `remote_expert_opt`), which use the shared S2 expert backend in `engine/src/models/common/kernels/` (B3 kept them); and the files that must be split first (A5) |
 | `src/kernels/` | split. Done (B1): `engine/src/common/kernels/`, `engine/src/models/common/kernels/`, `engine/src/models/qwen38/kernels/`; the folder is gone |
 | `src/prefill/` | split. Done (B1): `engine/src/common/kernels/prefill/`, `engine/src/models/qwen38/prefill/`; the folder is gone |
-| `serve/` | `terminal/strata_server/`; its all-purpose modules to `terminal/strata_base/` |
-| parts of `terminal/strata_control/`, `setup.py`, `terminal/tools/` | `terminal/strata_base/`, `terminal/strata_common/` |

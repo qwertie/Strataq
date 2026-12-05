@@ -1,6 +1,6 @@
 # Engine requests and command replies
 
-An engine advertises `requests` on its `READY` line. Python then uses this
+An engine advertises `requests` on its `READY` line. The app then uses this
 protocol for every generation, including when only one request is running.
 There is no solo request, client-selected execution slot, admission handoff,
 or promotion between generation modes.
@@ -12,7 +12,7 @@ CANCEL <request-id>
 ASK <command-id> <command>
 ```
 
-IDs contain letters, digits, underscores and hyphens. Python assigns IDs per
+IDs contain letters, digits, underscores and hyphens. The app assigns IDs per
 engine process. A generation keeps its identity if it resumes after preemption.
 Sampling options and picture files have the same meanings as before.
 
@@ -34,7 +34,7 @@ penalties and temperature.
 `STARTED` means the engine has admitted the request. Queue deadlines remain
 active until then. `DONE` supplies the engine's existing statistics, including
 its optional model-specific tail. A `preempted` completion preserves output:
-Python resubmits the same identity with the accepted output appended to its
+The app resubmits the same identity with the accepted output appended to its
 prompt and the remaining output allowance. It combines the segment statistics.
 Cancellation targets that identity, including while it waits for admission.
 An unknown or already-completed cancellation has no effect.
@@ -49,14 +49,14 @@ C c1 SETTINGS rows=4 ...
 C c1 END_MEMORY
 ```
 
-Python routes each identity to its own queue. A generation does not hold a
+The app routes each identity to its own queue. A generation does not hold a
 command lock. A timed-out command's late reply is discarded, so it cannot be
 mistaken for a later command's answer. Process exit wakes all queues; requests
 from a previous process cannot write into its successor.
 
 The paged engine chooses execution placement and admission priority. Its
 `request_capacity` is a scheduling capacity, not a set of empty conversations.
-`request_queue=1` tells Python to let the engine queue and preempt requests.
+`request_queue=1` tells the app to let the engine queue and preempt requests.
 Conversation state and working buffers are created on demand. No extra state
 is reserved for a distinguished request. Cached contexts have independent
 `conversation<N>` addresses for inspection.
@@ -73,7 +73,7 @@ operation still outlasts its caller's timeout.
 
 Queued settings make prefill yield at its next completed chunk. The engine
 returns `DONE ... preempted`, retaining the processed prefix, and handles the
-settings through its ordinary command loop. Python resubmits the same request
+settings through its ordinary command loop. The app resubmits the same request
 identity and combines its statistics, as with other scheduler preemptions.
 
 The older Qwen3.8, Qwen3.6, DeepSeek and SYCL handlers use the shared transport
@@ -130,13 +130,12 @@ tokens read and `prefill.ms` the time spent reading them, without the turns the
 prompt gives to conversations that decode meanwhile. Readers ignore keys they do not know, so that more statistics can be
 added.
 
-Python retains its old protocol client for installed engines that do not
-advertise `requests`. It never chooses that client for an updated engine.
+The app refuses an engine that does not advertise `requests`.
 
 Build `request_protocol_driver` and `request_test` to exercise the shared C++
 transport without loading a model.
-Run `python -m pytest terminal/strata_server/test_request_protocol.py`. Set `STRATA_REQUEST_PROTOCOL_DRIVER` to
+Run `npm test` in `app/` (`tests/engine.test.ts`). Set `STRATAQ_PROTOCOL_DRIVER` to
 the executable's full path when the build is outside `build` or `build-hip-win`.
-These checks cover event routing, settings during generation, lazy startup,
-cancellation, preemption continuation, admission deadlines and late replies.
+These checks cover concurrent generations, preemption continuation, cancellation,
+live settings and refusals.
 They do not establish model-backed GPU correctness.

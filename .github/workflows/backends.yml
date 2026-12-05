@@ -4,7 +4,7 @@ name: Backend compile checks
 # exists for another backend (or an API a toolkit version dropped) fails here instead of on a user's machine.  Hardware runs are separate.
 #   CUDA 12.9 and 13.0   nvidia/cuda devel container   targets strata-q38, strata-q36, strata_kq   (CMake preset cuda-compile)
 #   HIP (ROCm 7.2)       rocm/dev container            targets strata-q38, strata-q36              (CMake preset hip-compile)
-# llama.cpp (ggml) comes at the commit pinned in terminal/setup.py (LLAMA_CPP_COMMIT), the same one the release builds use.
+# llama.cpp (ggml) comes at the commit pinned in engine/third_party/llama.cpp.commit.
 # Architectures are fewer than the release package's (compile time); the flags that decide which sources and defines are built are the release's.
 
 on:
@@ -18,7 +18,7 @@ on:
       - engine/src/**
       - engine/include/**
       - engine/third_party/**
-      - terminal/setup.py
+      - engine/third_party/llama.cpp.commit
       - tools/packaging/build_cuda_linux.sh
       - tools/packaging/build_hip_linux.sh
   pull_request:
@@ -30,7 +30,7 @@ on:
       - engine/src/**
       - engine/include/**
       - engine/third_party/**
-      - terminal/setup.py
+      - engine/third_party/llama.cpp.commit
       - tools/packaging/build_cuda_linux.sh
       - tools/packaging/build_hip_linux.sh
   workflow_dispatch:
@@ -70,7 +70,7 @@ jobs:
           persist-credentials: false
       - name: llama.cpp (ggml) at the pinned commit
         run: |
-          commit=$(sed -n 's/^LLAMA_CPP_COMMIT = "\(.*\)"/\1/p' terminal/setup.py)
+          commit=$(cat engine/third_party/llama.cpp.commit)
           mkdir llama.cpp && cd llama.cpp && git init -q
           git remote add origin https://github.com/ggml-org/llama.cpp.git
           git fetch -q --depth 1 origin "$commit" && git checkout -q FETCH_HEAD
@@ -106,7 +106,7 @@ jobs:
           persist-credentials: false
       - name: llama.cpp (ggml) at the pinned commit
         run: |
-          commit=$(sed -n 's/^LLAMA_CPP_COMMIT = "\(.*\)"/\1/p' terminal/setup.py)
+          commit=$(cat engine/third_party/llama.cpp.commit)
           mkdir llama.cpp && cd llama.cpp && git init -q
           git remote add origin https://github.com/ggml-org/llama.cpp.git
           git fetch -q --depth 1 origin "$commit" && git checkout -q FETCH_HEAD

@@ -10,64 +10,32 @@ compatible pack that fits the selected model and hardware. ISTA-DASLab is the de
 memory-saving fallback and is currently slower. Honor an explicit user choice. This is recommendation policy;
 existing executable defaults may differ, so inspect the plan and choose the family explicitly.
 
-Strataq has two parts:
+Strataq has two parts, which meet only at run time:
 
-- **The Terminal** (in `terminal/`: `strata.py`, `strata_cli/`, `strata_control/`): the `strata` command. It sets up
-  a model, serves it and watches it. Agents use this part.
-- **The engine and the server** (`engine/` for the C++/CUDA/HIP engine; `terminal/strata_server/` for the Python server
-  with an OpenAI- and Anthropic-compatible API and its web page in `terminal/strata_server/web`).
-  `terminal/setup.py`, started by `START-HERE.bat` or `setup.sh`, is setup from a source checkout; `--build` compiles
-  the engine for the chosen model.
+- **The engine** (`engine/`): the C++/CUDA/HIP engine programs. `engine/tools/` holds C++ tools built with it (the
+  picture reader `strata-vision`, AMD tuning tables and tools, the trellis encoder).
+- **The app** (`app/`, TypeScript and a little Rust; no Python): the server with an OpenAI- and Anthropic-compatible
+  API, the page (React), and the desktop window (`app/desktop`, Tauri), which shows the same page. The server starts an
+  engine program and talks to it over its standard input and output (`docs/contracts/`).
 
-The top level has upstream's layout: `engine/`, `terminal/` (laid out as an installed Terminal), `tools/` (the
-repository's checks and packaging) and `docs/`; [tools/layout/README.md](tools/layout/README.md) says what is where.
+Other top-level folders: `data/` (data files that presets pass to the engine, such as expert profiles), `docs/` and
+`tools/`. Strata's Python programs (setup, downloads, the `strata` command, release packaging) were removed; take
+anything you need from them out of the history (the last commit that has them is the parent of the one that deleted
+`terminal/`).
 
-## Installing Strataq for a user
+## Running Strataq for a user
 
-Source setup is the main path for now: `./setup.sh --build` or `START-HERE.bat --build` in a clone (see the README).
-The Terminal installer below installs the last release (0.2.50) with ready-made engines. For an agent that has a
-shell, the short version is:
+Strataq does not download engines or models. The user needs an engine program built for their card (see
+[docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)) and a model pack.
 
-1. Install the Terminal. It needs no administrator rights.
+1. Start it: `Strataq.cmd` (Windows) or `./strataq.sh` (Linux) in the checkout, or `npm start` in `app/`. The first
+   start needs `npm ci` and `npm run build` in `app/`, which the launchers do.
+2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the engine program, its
+   arguments and the tokenizer folder; see `app/src/base/presets.ts`. Create one on the Models tab, or write the file.
+3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --load <name>`.
 
-   ```sh
-   curl -fsSL https://github.com/qwertie/Strataq/releases/latest/download/install.sh -o install.sh && sh install.sh   # Linux
-   irm https://github.com/qwertie/Strataq/releases/latest/download/install.ps1 | iex                                   # Windows PowerShell
-   ```
-
-   On Windows, open a new terminal afterwards so that `strata` is on the PATH.
-2. Check what would happen. Nothing is changed:
-
-   ```sh
-   strata launch --plan --family qwen --model q2_0
-   ```
-
-3. Set up and serve without questions. It downloads the engine for the card and the model (tens of GB), starts the
-   server, prints the addresses and returns. The server keeps running.
-
-   ```sh
-   strata launch --family qwen --model q2_0 --yes --no-tui
-   ```
-
-   Useful flags (all of them: `strata launch --help`): `--family`, `--model-path` (files the user already has),
-   `--data-dir`, `--context 32k|64k|128k`, `--vision off|on|gpu|cpu`, `--parallel N`, `--gpu 0,1`,
-   `--access local|lan|cloudflare|tailscale`, `--port`, `--api-key-env NAME`, `--new-key`, `--save-preset NAME`,
-   `--speed faster|full` (DeepSeek), `--output json`. `strata launch --status` shows what is serving,
-   `strata launch --stop` stops it, and `strata launch --show-key` prints the API key.
-4. Connect the user's apps: `strata connect` lists them, `strata connect <app> --check` sends one prompt and one tool
-   call the way that app does.
-
-Keep the server on `127.0.0.1` unless the user asks for more. Beyond it an API key is recommended: `--access lan`
-makes one for you, and `--no-api-key` serves without one (a warning, never a refusal; on a public tunnel the warning
-is stronger). Source setup does not make an unsupported model or backend compatible. `terminal/tools/strata_mcp.py` is an MCP
-server that offers the same steps as tools.
-
-Check the result before you report success: `strata launch --status`, then `/health` and `/v1/models` at the printed
-address, then one real request or `strata connect <app> --check`. A launch can end with exit code 0 after downloading
-a model it cannot start (no usable engine): report that as downloaded, not installed. `--yes` does not authorize
-`--restart` or `--stop` of a model that is already running; look at its state first. `strata launch` takes
-`--gpu 0,1`; source setup's `--gpus` is a different flag. Tell the user which model runs, where its files are, its
-address, how the check went and what is limited.
+Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real
+request. Keep the server on `127.0.0.1` unless the user asks for more; beyond it, start it with `--api-key`.
 
 Facts you must not invent:
 
@@ -75,8 +43,8 @@ Facts you must not invent:
   measurements, test results or download links.
 - Do not carry one model family's quantization names, sizes or speeds over to another (Qwen3.8's to DeepSeek, say).
   RAM, graphics memory, unified memory (count it once), download size and disk space are different quantities.
-- The server's default address is `http://127.0.0.1:8080`. OpenAI clients use `/v1` (`/v1/chat/completions`,
-  `/v1/responses`); Anthropic clients use the root and add `/v1/messages` themselves.
+- The server's default address is `http://127.0.0.1:8080`. OpenAI clients use `/v1` (`/v1/chat/completions`);
+  Anthropic clients use the root and add `/v1/messages` themselves. There is no `/v1/responses` yet.
 
 ## Working on the code
 
@@ -85,13 +53,11 @@ Facts you must not invent:
   practices not to copy. The steps are in [docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md); how to carry an upstream
   change over is in [docs/UPSTREAM_PORTING.md](docs/UPSTREAM_PORTING.md). The memory manager's design and
   measurements: [docs/MEMORY_MANAGER_PLAN.md](docs/MEMORY_MANAGER_PLAN.md).
-- The paged engines' settings, monitor and measurements: [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md). Releases,
-  packages and the signed update feed: [docs/RELEASING.md](docs/RELEASING.md).
-- Tests: the Terminal and Control tests are in `terminal/tests/terminal` (`python -m pytest terminal/tests/terminal`);
-  the layering rules are checked by `python -m pytest tools/test_layering.py`; the server's tests are in
-  `terminal/strata_server`. Setup's own tests run without a GPU or downloads: `python -m pytest
-  terminal/tools/test_setup_<name>.py` (for example `terminal/tools/test_setup_amd.py`,
-  `terminal/tools/test_setup_choices.py`). `python tools/check` runs the fast checks.
+- The paged engines' settings, monitor and measurements: [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md).
+- Tests: in `app/`, `npm test` (vitest; the tokenizer, template and engine tests use a model pack and the engine's
+  `request_protocol_driver` where they find them, and are skipped otherwise), `npm run typecheck`. The engine's CPU
+  checks: `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check` in `engine/`.
+  Engine speed A/B: `npm run ab -- <preset> A:exe=... B:exe=...` in `app/`.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
   Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits
   for its timeout.

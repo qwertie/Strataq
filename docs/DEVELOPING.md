@@ -1,15 +1,13 @@
 # Building, testing and measuring
 
 How to build the engines by hand, check a change, measure it and report what you did. It is written for agents and
-contributors; the README covers building for everyday use. The Python test commands and the CUDA compile check that
-every change runs are in [REFACTOR_PLAN.md](REFACTOR_PLAN.md#checks-for-every-step).
+contributors; the README covers everyday use. The app's tests are in [AGENTS.md](../AGENTS.md#working-on-the-code).
 
 ## Building by hand
 
-`./setup.sh --build` and `START-HERE.bat --build` compile the engine of the chosen model (`strata-q38` and `strata-q36`
-for Qwen, `strata-ds41` for DeepSeek) the way a release does. On Windows with an AMD card, ROCm comes from AMD's
-TheRock wheels (about 10 GB, installed into the checkout's `terminal/.venv`), or from a TheRock folder you already have: set
-`ROCM_PATH` to it (`rocm-sdk path --root`). The release packages are built as [RELEASING.md](RELEASING.md) says.
+Build the engine of your model (`strata-q38` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
+Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
+The llama.cpp commit that the CUDA prompt kernels are tested with is in `engine/third_party/llama.cpp.commit`.
 
 With CMake on Linux, for AMD (HIP):
 
@@ -32,10 +30,10 @@ cmake --build build-hip --target strata-q38 strata-ds41 strata-q36 -j 8
 ### A hand-built AMD engine has no tuning table
 
 The packaged engines carry `tuning/<arch>-hipblaslt-<version>.txt` beside the program. A build made with plain CMake
-and started with `terminal/strata_server/server.py` has none, and the prompt's matrix products fall back to plain hipBLAS. On
+has none, and the prompt's matrix products fall back to plain hipBLAS. On
 Strix Halo (gfx1151) that read prompts 20-25% slower in one upstream report (1,043 against 826 tokens/s at 8K tokens,
 hipBLASLt 1.4.1, one run per arm, not a paired comparison). Point `STRATA_HIPBLASLT_TUNING` at the matching file in
-`terminal/tools/hip/`, or copy it into a `tuning/` folder next to the program. The start log then says
+`engine/tools/hip/`, or copy it into a `tuning/` folder next to the program. The start log then says
 `prefill gemm: hipBLASLt tuning enabled (N rows, <arch>, version V)`; without that line no table was taken.
 
 A hipBLASLt table holds solution ids that are valid for one GPU architecture and one hipBLASLt version, so make it on
@@ -43,18 +41,18 @@ the card, with the ROCm the engine runs with (a few minutes):
 
 ```sh
 cmake --build build-hip --target tune_hipblaslt
-CASES=$(awk 'NR>2 {printf " --case %s,%s,%s,%s,%s", $1, $5, $2, $3, $4}' terminal/tools/hip/gfx1100-hipblaslt-100200.txt)
+CASES=$(awk 'NR>2 {printf " --case %s,%s,%s,%s,%s", $1, $5, $2, $3, $4}' engine/tools/hip/gfx1100-hipblaslt-100200.txt)
 ./build-hip/tune_hipblaslt $CASES --tuning-out table.txt
 ```
 
-The file's second line names the architecture and the version; save it as `terminal/tools/hip/<arch>-hipblaslt-<version>.txt`.
+The file's second line names the architecture and the version; save it as `engine/tools/hip/<arch>-hipblaslt-<version>.txt`.
 Compare the prompt speed with and without it before you keep it. `STRATA_HIPBLASLT_VERBOSE=1` reports fallbacks (look
 for `fallbacks=0`). The test `hip_prefill_hipblaslt_gemm` checks 2 rows only: it does not prove that every solution id
 is valid. Time a heavy case first: the first case of a fresh `tune_hipblaslt` process times its baseline while the
 clocks are still ramping up.
 
 On RDNA2 (gfx103x) the prompt runs through rocBLAS instead. `tune_rocblas --tuning-out table.txt` makes its table for
-one rocBLAS build (about 5 minutes); save it as `terminal/tools/hip/<arch>-rocblas-<version>.txt` or name it with
+one rocBLAS build (about 5 minutes); save it as `engine/tools/hip/<arch>-rocblas-<version>.txt` or name it with
 `STRATA_ROCBLAS_TUNING`. `STRATA_ROCBLAS_VERBOSE=1` prints what was picked.
 
 ### More about AMD cards
@@ -102,7 +100,7 @@ Four changes come from contributors whose cards nobody here has. They are on by 
 
 - gfx1010 (RX 5700 / 5700 XT): a faster integer dot product. It is GPU code, so the variable cannot turn it off; a
   build with `-DSTRATA_AMD_COMMUNITY_TUNING=OFF` leaves it out.
-- gfx1030 (RX 6800 / 6900): two rocBLAS tables in `terminal/tools/hip/`, each for one exact rocBLAS build. strata-q38 loads one
+- gfx1030 (RX 6800 / 6900): two rocBLAS tables in `engine/tools/hip/`, each for one exact rocBLAS build. strata-q38 loads one
   only with `STRATA_HIP_PROMPT_F16=1` and `STRATA_ROCBLAS_TUNING` pointing at it.
 - gfx103x (RX 6000): strata-q38's simt2 block scorer for prompts past 28,672 tokens. A `STRATA_SELECT_SIMT` you set
   wins.
@@ -153,10 +151,7 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 
 | Tool | What it does |
 | --- | --- |
-| `strata bench run --profile NAME` (or `--url ADDRESS`) | The standard benchmark (draft protocol `strata-qwen38-thinking-v1-draft.1`, Qwen3.8 only): the fixed prompts in `terminal/bench/prompts/standard-v1`, thinking on with the model card's sampling, a short, a 4K and a 16K prompt three times each and 12 sanity checks; about 2 to 4 minutes after the model has loaded on a fast card. It refuses a changed prompt file and marks a run `nonconforming` when, for example, the engine had already answered requests. Writes `results.json` with the hardware, the versions and every request. The rules it follows and the result format: [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md). |
-| `tools\BENCH.bat`, `tools/bench.sh`, `terminal/tools/strata_bench.py` | A quick speed check of the settings you have (3 to 10 minutes): short chats, 4K and 16K prompts and an agent session, three runs each. `--compare OLD_FOLDER` puts an earlier run beside it. It is not the standard benchmark; do not label it as one. |
-| `terminal/tools/ab_engine.py` | Two engine builds or environments on one run config, alternating the arms over rounds. |
-| `terminal/tools/measure_rows.py` | strata-q38's decode speed by conversations at once and rows per step ([ENGINE_NOTES.md](ENGINE_NOTES.md#rows-per-step-lookahead-and-conversations-at-once-strata-q38)). |
+| `npm run ab` in `app/` (`app/scripts/ab-engine.ts`) | Two engine builds or environments on one preset, alternating the arms over rounds; decode and prompt speeds from the engine's own statistics. |
 
 ### Switches that were measured and left off
 

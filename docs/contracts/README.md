@@ -1,7 +1,6 @@
 # contracts/
 
-What the C++ engine, the Python programs and the app must agree on, written once: the engine protocol and the model
-family catalog. It depends on nothing.
+What the C++ engine and the app must agree on, written once: the engine protocol and the memory reports. It depends on nothing.
 
 **A2** adds the family catalog (read by `strata_common`); **A5** adds the protocol specification.
 

@@ -29,7 +29,7 @@ on its own engine, as in upstream.)
   with little RAM to one that holds every expert on the GPU, no specialized modes or code paths. Experts move
   between the GPU and RAM by how often they are used.
 - **Live settings.** Most settings (conversations at once, token budgets, the VRAM reserve, pool sizes, drafting,
-  prompt chunk size and more) change while the model runs, from the Memory panel of the web page. Each setting has a
+  prompt chunk size and more) change while the model runs, from the Monitor tab. Each setting has a
   tooltip that says what it is for and how to use it.
 - **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
@@ -46,9 +46,10 @@ Measured on the Strix Halo above: the new Qwen3.8 engine was faster than upstrea
 comparisons (by 4.6 to 41.9%) and gave the same greedy answers. The new DeepSeek engine was still 6 to 29% slower
 than upstream's for a single conversation ([details](docs/bench-results/2026-11-05-old-local-vs-new/README.md)).
 
-Strataq dropped parts of upstream it does not maintain: the desktop app, the Mac (Metal) and Intel Arc (SYCL)
-engines, the all-cards split engine, the DFlash2 drafter, and the Docker, Nix and DGX Spark builds. Use
-[Strata](https://github.com/Niko1221/Strata) for those.
+Strataq dropped parts of upstream it does not maintain: the Mac (Metal) and Intel Arc (SYCL) engines, the all-cards
+split engine, the DFlash2 drafter, the Docker, Nix and DGX Spark builds, and the Python programs (the `strata`
+command, setup, downloads and release packages). The server, page and desktop window were rewritten in TypeScript.
+Use [Strata](https://github.com/Niko1221/Strata) for the rest.
 
 ## What it runs on
 
@@ -61,97 +62,64 @@ The sizes below are the model's weights in RAM plus graphics memory. Leave room 
 on a PC whose graphics card shares the RAM (Strix Halo), count the memory once. If RAM is short, the engine reads
 experts from the SSD instead, which works but is much slower.
 
-**Qwen3.8-Flash-Next** (`--family qwen`, ISTA-DASLab packs; the default recommendation):
+**Qwen3.8-Flash-Next** (ISTA-DASLab packs; the default recommendation):
 
-| `--model` | Memory for the model | Notes |
+| Pack | Memory for the model | Notes |
 | --- | ---: | --- |
 | `Q2_0` | 37.6 GB | fastest |
 | `IQ2_XS` | 39.2 GB | |
 | `IQ3_XXS` | 47.0 GB | |
 | `IQ3_S` | 54.8 GB | best quality of the four |
 
-Other Qwen3.8 packs: `--family unsloth` (UD-IQ4_XS to Q8_0, about 72 to 136 GB for all experts in RAM),
-`--family gyro` (Gyro-S and Gyro-M: the least memory, slower), `--family coder` (IQ1_M, for coding, around 32 GB of
-RAM), `--family swift` and `--family nvfp4` (NVIDIA cards). When several fit, prefer ISTA-DASLab, then Unsloth, then
-Gyro.
+Other Qwen3.8 packs: Unsloth (UD-IQ4_XS to Q8_0, about 72 to 136 GB for all experts in RAM), Gyro (Gyro-S and
+Gyro-M: the least memory, slower), Coder (IQ1_M, for coding, around 32 GB of RAM), Swift and NVFP4 (NVIDIA cards).
+When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 
-**Qwen3.6-35B-A3B** (`--family qwen36`, Unsloth files): `UD-Q4_K_XL` (22.9 GB file, setup plans for 32 GB of RAM),
+**Qwen3.6-35B-A3B** (Unsloth files): `UD-Q4_K_XL` (22.9 GB file; plan for 32 GB of RAM),
 `UD-Q6_K_XL` (32.6 GB, 44 GB) and `Q8_0` (37.8 GB, 52 GB).
 
-**DeepSeek V4.1-Flash** (`--family deepseek41`, ISTA-DAS sets): `IST-DAS-1.75bpw` (239 GB download),
+**DeepSeek V4.1-Flash** (ISTA-DAS sets): `IST-DAS-1.75bpw` (239 GB download),
 `IST-DAS-2.00bpw` (257 GB), `IST-DAS-2.25bpw` (274 GB) and `ISTA-DAS-Coder` (191 GB). It needs a graphics card with
 12 GB or more, at least 46 GB of RAM (64 GB is comfortable) and an NVMe SSD.
 
-The models can read pictures (`--vision`), with a reader on the GPU or the CPU.
+The engines can read pictures, but the new server does not send pictures to them yet.
 
-## Get started: build from source
+## Get started
 
-You need Git and Python 3, plus a compiler for your GPU:
+Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window. You need:
 
-- **Windows:** the Visual Studio 2022 Build Tools with the C++ workload, and the
-  [CUDA toolkit](https://developer.nvidia.com/cuda-downloads) (13.x) for NVIDIA or the
-  [HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html) for AMD. If setup does not find the
-  build tools, set `STRATA_VCVARS` to the path of their `vcvars64.bat`.
-- **Linux:** a C++20 compiler, CMake, and the CUDA toolkit or ROCm/HIP. On Debian and Ubuntu, setup offers to install
-  missing packages.
+- [Node.js](https://nodejs.org) 24 or newer.
+- An engine program built for your card (`strata-q38` for Qwen3.8, `strata-ds41` for DeepSeek, `strata-q36` for
+  Qwen3.6): build it with CMake as [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says.
+- The model: a pack folder made for Strata (and for Qwen3.8 its GGUF files).
 
-Then clone the repository and let setup build the engine for your card and the model you pick, download the model
-and start the server:
+Then double-click **Strataq.cmd** (Windows) or run **./strataq.sh** (Linux) in the checkout. The first start installs
+the page's packages and builds it. It opens the desktop window if you built it (`npm run desktop` in `app/`, which
+needs Rust), and otherwise the same page in your browser.
 
-```sh
-git clone https://github.com/qwertie/Strataq.git
-cd Strataq
-./setup.sh --build              # Linux
-START-HERE.bat --build          # Windows (in PowerShell: .\START-HERE.bat --build)
-```
-
-Setup asks which model to use. Useful options (all of them: `--help`):
-
-- `--family qwen --model IQ3_S` picks the model up front; `--yes` accepts the recommended answers.
-- `--no-start` builds and prepares without serving; `--setup` adds another model or changes settings.
-- `--data-dir DIR` says where the model files go (default: `Strata-data` beside the checkout).
-- `--context 65536`, `--vision no|gpu|cpu`, `--gpus 0,1` (several cards of one make), `--backend cuda|hip`.
-
-Setup writes a run config (`strata-<model>.json`), a start script (`run-<model>.bat` or `.sh`) and logs in the
-checkout. To update, stop the server and run `UPDATE.bat` or `./update.sh`, which pulls the source, updates the
-Python packages and refreshes the run configs; rebuild the engine with `--build` after the C++ changed.
+On the **Models** tab, click **New preset**, choose the engine program, the model's pack folder (and GGUF file) and the
+largest context a conversation may have, and save. Select the preset and click **Load model**. Every other engine
+setting is under **Advanced**, each with an explanation behind its 🛈. A preset is a file, `strata-<name>.json`, in the
+checkout's folder; presets written by Strata's setup work too.
 
 ## Using it
 
-When the server is up, open the address it prints. The web page has the chat, the monitor and the Memory panel with
-the live settings. Any OpenAI- or Anthropic-compatible client can use the API.
+- **Chat** talks to the loaded model. **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
+  drag to resize the engine's pool while it runs, and the live settings. **API Monitor** shows each request to the
+  APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
+- Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions) or `http://127.0.0.1:8080` (Anthropic
+  Messages). The Models tab shows the addresses and examples for Claude Code and OpenAI-compatible apps.
+- Without the page: `node app/src/server/main.ts --load <preset name>` serves a preset from the command line
+  (`--help` lists the options).
 
-From a source checkout, go to its `terminal` folder and use `python strata.py` in place of `strata` in the commands below
-(Windows: `.\.venv\Scripts\python.exe strata.py`; Linux: `.venv/bin/python strata.py`).
-
-- `strata connect` lists the apps it can set up (Claude Code, Codex CLI, OpenCode and others);
-  `strata connect <app> --check` sends one prompt and one tool call the way that app does.
-- `strata launch` sets up, serves and monitors in guided screens. With flags it does the same without asking, for
-  example `strata launch --family qwen --model IQ3_S --yes --no-tui`. `--plan` prints what it would do and changes
-  nothing; `--status`, `--stop` and `--show-key` do what they say.
-- `strata monitor` shows the server's activity in the terminal, and `strata --help` lists the other commands.
-
-The server listens on `127.0.0.1` only. `--access lan` (or `cloudflare`, `tailscale`) makes it reachable from other
-computers and creates an API key. What Strataq downloads, when it uses the internet and how downloads are checked:
-[SAFETY.md](docs/SAFETY.md).
-
-## Ready-made packages
-
-A new release of Strataq is being prepared. The [previous release](https://github.com/qwertie/Strataq/releases/latest)
-(Terminal 0.2.50) installs the `strata` command and ready-made engines for Windows AMD and Linux NVIDIA:
-
-```sh
-curl -fsSL https://github.com/qwertie/Strataq/releases/latest/download/install.sh -o install.sh && sh install.sh   # Linux
-irm https://github.com/qwertie/Strataq/releases/latest/download/install.ps1 | iex                                   # Windows
-```
-
-Then run `strata launch`.
+The server listens on `127.0.0.1` only. `--host 0.0.0.0 --api-key KEY` makes it reachable from other computers, which
+must then send the key.
 
 ## Working on the code
 
 How the code is organized and where new code goes: [ARCHITECTURE.md](docs/ARCHITECTURE.md). The rules for agents and
 contributors, and how to run the tests: [AGENTS.md](AGENTS.md). Engine settings and measurements:
-[ENGINE_NOTES.md](docs/ENGINE_NOTES.md). Making a release: [RELEASING.md](docs/RELEASING.md).
+[ENGINE_NOTES.md](docs/ENGINE_NOTES.md).
 
 ## License and credits
 
