@@ -40,6 +40,9 @@
             export CUDA_HOME=${cuda}
             export CUDA_PATH=${cuda}
             export CUDAHOSTCXX=${stdenv.cc}/bin/c++
+            # Nix's compiler wrapper drops -march=native unless this is 0, and ggml-cpu (GGML_NATIVE: the CPU experts'
+            # one-token IQ4_NL dot) would then build for plain x86-64, without AVX2.
+            export NIX_ENFORCE_NO_NATIVE=0
             # The pip wheels in .venv (numpy, pillow, ...) need libstdc++ and zlib; the engine needs the driver's libcuda.
             export LD_LIBRARY_PATH=/run/opengl-driver/lib:${pkgs.lib.makeLibraryPath [ stdenv.cc.cc.lib pkgs.zlib ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
           '';
