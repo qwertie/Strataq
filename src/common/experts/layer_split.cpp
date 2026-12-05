@@ -111,9 +111,11 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
     std::vector<int64_t> stage_floors;   // #2644: each card's share of the room (empty: off)
     // #1428: 2 and 3 cards - every placement priced, so the near tie can name a really different one
     std::vector<std::pair<double, std::vector<int64_t>>> priced;
-    // a hard rule (SplitProblem::can_run): every card must be able to run its range, whatever the gate says
+    // a hard rule (SplitProblem::can_run): every card must be able to run its range, whatever the gate says.  Off in
+    // the first search only, which finds the placement the decode time alone wants (see #1616 below)
+    bool check_run = false;
     const auto runnable = [&](const std::vector<int64_t>& cuts) {
-        if (!p.can_run) return true;
+        if (!p.can_run || !check_run) return true;
         for (int i = 0; i < ns; ++i) {
             const int64_t lb = i == 0 ? 0 : cuts[(size_t) i - 1], le = i + 1 < ns ? cuts[(size_t) i] : L;
             if (!p.can_run(lb, le)) return false;
@@ -240,7 +242,12 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
     search();
     // ---- #1616: a card with one or two layers holds a handful of experts, and the prompt chunk of every card is
     // clamped to what the smallest pool can lend: look again among placements with at least kMinStageLayers per card.
-    if (!best.empty() && rules::restriction_possible(L, ns) && rules::has_tiny_stage(best, L)) {
+    // Upstream's rule, which knows no can_run: a can_run floor of four layers (strata-q38) must not hide such a pick,
+    // because the four layers leave that card's memory as idle as one layer would (3060 + 3080: K=4, 55 tok/s; 8 or
+    // 14 layers on the 3060, 59-61)
+    const bool tiny = !best.empty() && rules::restriction_possible(L, ns) && rules::has_tiny_stage(best, L);
+    check_run = true;
+    if (tiny) {
         const std::vector<int64_t> first = best;
         const double first_ms = best_ms;
         // #2644 (two cards): first a placement in which each card owns at least its share of the layers by its room
@@ -273,12 +280,12 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
             search();
             min_stage_layers = 1;
             if (best.empty()) {
-                best = first;
-                best_ms = first_ms;
-                std::fprintf(stderr, "%sK=%s gives a stage fewer than %lld layers (a tiny expert cache clamps the "
-                                     "prompt chunk, #1616), but no placement with at least that many layers can "
-                                     "start; keeping it\n", log_prefix, format_cuts(first).c_str(),
-                             (long long) rules::kMinStageLayers);
+                search();   // `first` again, unless the cards cannot run it
+                if (!best.empty())
+                    std::fprintf(stderr, "%sK=%s gives a stage fewer than %lld layers (a tiny expert cache clamps "
+                                         "the prompt chunk, #1616), but no placement with at least that many layers "
+                                         "can start; keeping it\n", log_prefix, format_cuts(best).c_str(),
+                                 (long long) rules::kMinStageLayers);
             } else {
                 std::fprintf(stderr, "%sK=%s would give a stage fewer than %lld layers (a tiny expert cache there "
                                      "clamps the prompt chunk of every card, #1616); chose K=%s instead (%.1f ms per "
@@ -286,6 +293,9 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
                              (long long) rules::kMinStageLayers, format_cuts(best).c_str(), best_ms, first_ms);
             }
         }
+    } else if (p.can_run) {   // the first pick again, unless the cards cannot run it
+        reset_best();
+        search();
     }
     if (best.empty() && gate_on && p.choose_unchecked) {
         // recommend, never force: with nothing startable on paper the search runs again without the check

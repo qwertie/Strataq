@@ -117,6 +117,19 @@ int main() {
         const SplitPlan plan = plan_layer_split(p, log);
         CHECK(plan.cuts.size() == 1 && plan.cuts[0] >= strata::program::split_rules::kMinStageLayers);
     }
+    {   // each card needing a QSA layer (every fourth) as in strata-q38: decode time alone wants the 3060 at that
+        // rule's floor of four layers, which leaves most of its memory idle as a tiny stage would, so it gets its share
+        // of the layers by its room (on the CUDA PC: 4 layers 55 tok/s, 8 or 14 layers 59-61)
+        SplitProblem p = get_3060_3080(11 * kGiB, 15 * kGiB);
+        p.can_run = [](int64_t lb, int64_t le) {
+            const int64_t qsa = le / 4 - lb / 4;
+            return qsa != 0 && qsa != le - lb;
+        };
+        const SplitPlan plan = plan_layer_split(p, log);
+        CHECK(plan.cuts.size() == 1 && plan.cuts[0] >= 8);
+        check_fills(plan, kLayers);
+        std::printf("... with a QSA layer per card and the 3080 at 15 GiB: K=%lld\n", (long long) plan.cuts[0]);
+    }
     {   // four equal cards (the memoised search): the balanced placement
         SplitProblem p = make_paged_split_problem(get_sizes(), std::vector<uint64_t>(4, 40 * kGiB),
                                                   std::vector<double>(4, 1.0), std::vector<double>(4, 0), 1, 8192);
