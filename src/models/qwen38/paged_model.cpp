@@ -1917,19 +1917,22 @@ void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split) {
         ver->set_gpu_plan(is_gpu_plan_chosen(split, k));
         vers.push_back(ver);
     }
-    // the lane's thread on the other logical processor of the host's core (the workers take one of each core), not
-    // on the host's own: it spins through the decode, and the host copies experts between windows. The pool's host
-    // core and layout, because this runs on the host thread after it pinned itself, and logical_cpu_layout() would
-    // list only that one CPU. Without a sibling (no SMT) the lane inherits the host's CPU on Linux.
+    // The host spins through decode and copies experts between windows, so prefer its SMT sibling, else let the
+    // lane share the other CPUs with the workers. Use the pool's saved layout: Linux threads inherit affinity,
+    // and querying it here would see only the host's CPU. With just one allowed CPU, sharing it is unavoidable.
     const int host = m.cpu_pool->host_core();
     const std::vector<strata::kernels::cpu::LogicalCpuInfo>& layout = m.cpu_pool->cpu_layout();
     const auto at_host = std::find_if(layout.begin(), layout.end(), [&](const auto& c) { return c.cpu == host; });
     const auto sibling = std::find_if(layout.begin(), layout.end(), [&](const auto& c) {
         return at_host != layout.end() && at_host->core >= 0 && c.core == at_host->core && c.cpu != host;
     });
+    std::vector<int> cpus;
+    for (const strata::kernels::cpu::LogicalCpuInfo& c : layout)
+        if (sibling != layout.end() ? c.cpu == sibling->cpu : c.cpu != host)
+            cpus.push_back(c.cpu);
     m.lane->start([vers](const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
         vers[(size_t) r.box]->serve_request(r, a);
-    }, sibling != layout.end() ? std::vector<int>{sibling->cpu} : std::vector<int>{});
+    }, cpus);
 }
 
 bool is_gpu_plan_chosen(const SplitDrive* split, size_t k) {

@@ -614,17 +614,31 @@ inline void anon_free(void* p, size_t bytes) {
 #endif
 }
 
-/// The calling thread, or `t`, on logical CPU `cpu` (Windows: the first 64 CPUs, processor group 0).
-inline void pin_self(int cpu) {
+/// Lets the calling thread run only on the listed logical CPUs (Windows: those below 64, processor group 0); leaves
+/// its affinity unchanged if none of them can be set.
+inline void pin_self(const std::vector<int>& cpus) {
 #if defined(_WIN32)
-    if (cpu >= 0 && cpu < 64) SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu);
+    DWORD_PTR mask = 0;
+    for (int c : cpus)
+        if (c >= 0 && c < 64)
+            mask |= (DWORD_PTR) 1 << c;
+    if (mask != 0)
+        SetThreadAffinityMask(GetCurrentThread(), mask);
 #else
     cpu_set_t set;
     CPU_ZERO(&set);
-    CPU_SET(cpu, &set);
-    sched_setaffinity(0, sizeof set, &set);
+    bool any = false;
+    for (int c : cpus)
+        if (c >= 0 && c < (int) (8 * sizeof set)) {
+            CPU_SET(c, &set);
+            any = true;
+        }
+    if (any)
+        sched_setaffinity(0, sizeof set, &set);
 #endif
 }
+/// The calling thread, or `t`, on logical CPU `cpu` (Windows: the first 64 CPUs, processor group 0).
+inline void pin_self(int cpu) { pin_self(std::vector<int>{cpu}); }
 inline void pin_thread(std::thread& t, int cpu) {
 #if defined(_WIN32)
     if (cpu >= 0 && cpu < 64) SetThreadAffinityMask((HANDLE) t.native_handle(), (DWORD_PTR) 1 << cpu);

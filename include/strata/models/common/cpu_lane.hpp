@@ -113,7 +113,8 @@ public:
 
     /// Adds a mailbox whose first request is number 1; gets its index.  Before start().
     int add(LaneMailbox* box);
-    /// Starts answering on the service's thread, on logical CPU cpus[0] if given.
+    /// Starts answering on the service's thread, which runs only on the logical CPUs `cpus` if any are given
+    /// (platform::pin_self); with none it keeps the affinity the OS gives a new thread.
     void start(ServeFn serve, std::vector<int> cpus = {});
     /// Stops the service's thread.
     void stop();

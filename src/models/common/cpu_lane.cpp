@@ -105,7 +105,7 @@ void CpuExpertLane::start(ServeFn serve, std::vector<int> cpus) {
     serve_ = std::move(serve);
     quit_.store(false);
     thread_ = std::thread([this, cpus] {
-        if (!cpus.empty()) strata::platform::pin_self(cpus[0]);
+        strata::platform::pin_self(cpus);
         run_thread();
     });
 }
