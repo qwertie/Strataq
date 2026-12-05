@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest';
+
+import { parseMemoryReport } from '../src/engine/memory-report.ts';
+
+describe('parseMemoryReport', () => {
+    it('reads memories, blocks, settings, details and conversations', () => {
+        const report = parseMemoryReport([
+            'MEMORY gpu0 total=1000 free=200 setting=600 smallest=100 largest=900 setting_weights=50 kept_free=10 name=AMD Radeon 8060S',
+            'MEMORY_BLOCK gpu0 300 experts Expert%20pool Layer%201',
+            'MEMORY_BLOCK gpu0 100 weights ~ Dense',
+            'MEMORY_BLOCK gpu0 50 experts Expert%20pool Layer%202',
+            'MEMORY ram pool_pages=10 weights=70',
+            'SETTINGS concurrent=2 drafter=1 memory_mib.gpu0=600',
+            'MEMORY_DETAIL draft_rule typical',
+            'MEMORY_DETAIL drafter_label Use%20MTP%20drafter',
+            'CONVERSATION conversation0 vram holding 21 255000 1024 512 last_tokens_at=1796461795',
+            'PAUSE_DIRECTORY C:\Strata data\pause',
+        ]);
+        const [gpu, ram] = report.memories;
+        expect(gpu).toMatchObject({ id: 'gpu0', name: 'AMD Radeon 8060S', total: 1000, free: 200, setting: 600,
+            uses: { experts: 350, weights: 100 }, extra: { setting_weights: 50, kept_free: 10 } });
+        expect(gpu.blocks[0]).toEqual({ category: 'experts', pool: 'Expert pool', label: 'Layer 1', bytes: 300 });
+        // An older engine's category totals on the MEMORY line are its uses
+        expect(ram.uses).toEqual({ weights: 70 });
+        expect(report.settings).toEqual({ concurrent: 2, drafter: 1, 'memory_mib.gpu0': 600 });
+        expect(report.details).toEqual({ draft_rule: 'typical', drafter_label: 'Use MTP drafter' });
+        expect(report.conversations[0]).toMatchObject({ id: 'conversation0', place: 'vram', count: 21,
+            lastTokensAt: 1796461795 });
+        expect(report.pauseDirectory).toBe('C:\Strata data\pause');
+    });
+});

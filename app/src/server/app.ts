@@ -1,9 +1,10 @@
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, stat, statfs } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
-import { type EngineStats } from '../base/engine-types.ts';
+import { type EngineStats, type MemoryReport } from '../base/engine-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { setArg, type Preset } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
@@ -191,14 +192,15 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, await getEngineHelp(command.exe, command.cwd, command.env));
         });
 
-        r.add('GET', '/api/memory', async (_, res) => sendJson(res, 200, await this.requireModel().engine.getMemory()));
+        r.add('GET', '/api/memory', async (_, res) =>
+            sendJson(res, 200, await addSystemSizes(await this.requireModel().engine.getMemory())));
         r.add('POST', '/api/memory', async (req, res) => {
             const body = await readJson<{ set: Record<string, number | string>; save?: boolean }>(req);
             const model = this.requireModel();
             const report = await model.engine.changeSettings(body.set);
             if (body.save)
                 await this.saveLiveSettings(body.set);
-            sendJson(res, 200, report);
+            sendJson(res, 200, await addSystemSizes(report));
         });
         r.add('GET', '/api/stats', (_, res) => sendJson(res, 200, this.statsHistory));
 
@@ -240,6 +242,29 @@ export class AppServer implements ChatHost {
         entry.preset.args = args;
         await this.presets.save(entry.name, entry.preset);
     }
+}
+
+/** Adds the sizes the engine leaves to the system: the RAM's, and the SSD's (the disk of the engine's pause
+ *  folder, whose pool is the pause allowance `ssd_pause_mib`). */
+async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
+    const ram = report.memories.find(m => m.id === 'ram');
+    if (ram) {
+        ram.total ??= os.totalmem();
+        ram.free ??= os.freemem();
+    }
+    const ssd = report.memories.find(m => m.id === 'ssd');
+    const disk = ssd && report.pauseDirectory ? await statfs(report.pauseDirectory).catch(() => undefined) : undefined;
+    if (ssd && disk) {
+        ssd.total ??= disk.blocks * disk.bsize;
+        ssd.free ??= disk.bavail * disk.bsize;
+        const budget = report.settings.ssd_pause_mib;
+        if (budget != null && ssd.pausedBudget == null) {
+            ssd.pausedBudget = budget * 2 ** 20;
+            ssd.smallest ??= 0;
+            ssd.largest ??= ssd.free + ssd.pausedBudget;
+        }
+    }
+    return report;
 }
 
 /** Lists a folder for the UI's file picker: its parent and its entries, folders first. */

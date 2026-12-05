@@ -46,7 +46,7 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>
     const segments: [string, number, string][] = [
         ...Object.entries(m.uses).filter(([, b]) => b > 0)
             .map(([cat, b]) => [cat, b, CATEGORIES[cat]?.[0] ?? '#a0a8b5'] as [string, number, string]),
-        ...(others ? [['other programs', others, '#c7ccd4'] as [string, number, string]] : []),
+        ...(others ? [['used by others', others, '#c7ccd4'] as [string, number, string]] : []),
     ];
     const clamp = (mib: number) => Math.round(Math.min(Math.max(mib, (m.smallest ?? 0) / MIB),
         (m.largest ?? total) / MIB));

@@ -11,7 +11,7 @@ setReactivityAdapter({ ...plainReactivityAdapter, observer: observeComponent, ru
 
 /** A sortable, resizable table (datatable-tree's `DataTable`) in a bordered box. `K` is the type of the keys
  *  in `selection` (see `getSelKey`). `empty` is shown in place of the rows when there are none. */
-export function Table<T, K = T>(p: Omit<DataTableProps<T, K>, 'placeholder'> & {
+export function Table<T, K = T>(p: DataTableProps<T, K> & {
     maxHeight?: number | string;
     empty?: ReactNode;
 }) {

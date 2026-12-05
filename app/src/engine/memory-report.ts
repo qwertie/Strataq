@@ -17,6 +17,11 @@ export function parseMemoryReport(lines: readonly string[]): MemoryReport {
                 break;
             const [category, pool, label] = f.slice(3, 6).map(decodeField);
             const bytes = Number(f[2]);
+            // An engine that sends blocks puts other figures on its MEMORY line: those are not uses
+            if (!memory.blocks.length) {
+                Object.assign(memory.extra, memory.uses);
+                memory.uses = {};
+            }
             memory.uses[category] = (memory.uses[category] ?? 0) + bytes;
             memory.blocks.push({ category, pool, label, bytes });
             break;
