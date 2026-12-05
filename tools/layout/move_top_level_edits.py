@@ -21,14 +21,15 @@ rep(".github/workflows/backends.yml", "cmake --preset ", "cmake -S engine --pres
 rep(".github/workflows/terminal-minimal-server.yml",
     "      - name: Run full server suite without terminal packages\n",
     "      - name: Run full server suite without terminal packages\n        working-directory: terminal\n")
+# check.yml and snapshot.yml have CRLF line ends: the lines added to them do too
 for f, count in [("check.yml", 4), ("snapshot.yml", 3)]:
     rep(".github/workflows/" + f, "requirements*.txt", "terminal/requirements*.txt", count)
     rep(".github/workflows/" + f, "      - serve/**",
-        "      - terminal/strata_server/**\n      - terminal/strata_base/**\n      - terminal/strata_common/**", 2)
+        "      - terminal/strata_server/**\r\n      - terminal/strata_base/**\r\n      - terminal/strata_common/**", 2)
 rep(".github/workflows/check.yml", "      - tests/**",
-    "      - engine/tests/**\n      - terminal/tests/**", 2)
-REGEX_EDITS.append((".github/workflows/check.yml", r"(?m)^      - tools/check\r?$",
-                    "      - tools/check\n      - tools/test_*.py", 2))
+    "      - engine/tests/**\r\n      - terminal/tests/**", 2)
+REGEX_EDITS.append((".github/workflows/check.yml", r"(?m)^      - tools/check\r$",
+                    "      - tools/check\r\n      - tools/test_*.py\r", 2))
 for path in ["llama.cpp", "*.zip"]:
     rep(".gitignore", "/engine/third_party/" + path + "\n",
         "/engine/third_party/" + path + "\n/terminal/third_party/" + path + "\n/third_party/" + path + "\n")
