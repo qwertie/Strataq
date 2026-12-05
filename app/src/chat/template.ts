@@ -2,6 +2,7 @@ import { Template } from '@huggingface/jinja';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { type ModelFamily } from '../base/presets.ts';
 import { type ChatMessage, type ToolDefinition, getText } from './messages.ts';
 
 /** Template variables besides the messages, e.g. `enable_thinking` or `reasoning_effort`. */
@@ -21,7 +22,7 @@ export class ChatTemplate {
     /** Loads the template of a pack's tokenizer folder, or the bundled one for the model family when the pack
      *  has none. DeepSeek V4.1 always uses the bundled template: some packs spell tool calls differently from
      *  what the parser reads. */
-    static load(tokenizerFolder: string, family: 'qwen' | 'deepseek41'): ChatTemplate {
+    static load(tokenizerFolder: string, family: ModelFamily): ChatTemplate {
         const own = path.join(tokenizerFolder, 'chat_template.jinja');
         const file = family === 'qwen' && existsSync(own) ? own
             : new URL(`./templates/${family === 'qwen' ? 'qwen' : 'deepseek41'}.jinja`, import.meta.url);

@@ -1,0 +1,264 @@
+import { type ModelFamily } from './presets.ts';
+
+/** Values of live settings as the engine reports them (switches as 1/0, word choices as text where the engine
+ *  reports text). Help text and ranges may depend on them. */
+export type LiveValues = Record<string, number | string | undefined>;
+
+/**
+ *  An engine setting that a preset or the live settings panel can change: how it is shown, which engine flag
+ *  sets it at start, and which name changes it while the model runs (if it can).
+ */
+export interface SettingInfo {
+    /** Engine flag that sets it at start, e.g. `--max-context`. */
+    flag: string;
+    /** Name the engine reports it by and `CHANGE_SETTINGS` takes, if it can change while the model runs. */
+    live?: string;
+    label: string;
+    /** What it does, shown in an InfoTip. A function gets the live values, for help that quotes them. */
+    help: string | ((s: LiveValues) => string);
+    kind: 'int' | 'number' | 'switch' | 'path' | 'text' | 'words';
+    /** The choices of a `words` setting: the value and its label. */
+    words?: readonly (readonly [string, string])[];
+    unit?: string;
+    min?: number | ((s: LiveValues) => number | undefined);
+    max?: number | ((s: LiveValues) => number | undefined);
+    /** Shown outside the "Advanced" part of the preset editor. */
+    basic?: boolean;
+    /** Families whose engine takes it; all if absent. */
+    families?: ModelFamily[];
+    /** True if the engine ends up with a different answer distribution or worse answers when it is changed
+     *  carelessly; the UI marks it with ⚠. */
+    risky?: boolean;
+}
+
+/** Explains the choices of the draft acceptance rule. */
+const DRAFT_RULE_HELP = 'Which of the drafter\'s guessed words an answer keeps. At temperature 0 all options give the '
+    + 'same answers. Exact keeps a guess only when it is the word the model would pick anyway, so answers are word '
+    + 'for word the same as without guessing. Speculative sampling keeps more guesses; each word is exactly as likely '
+    + 'as without guessing. Typical acceptance also keeps a guess the model finds likely enough. Lower temperature '
+    + 'keeps a guess the model finds at least as likely as the word it picked. Top N% also keeps a guess among the '
+    + 'model\'s likeliest words that together hold N% of its probability. Options marked * change the output '
+    + 'distribution.';
+
+/** Every setting Strataq shows, basic ones first, then in the order of the preset editor's advanced part. */
+export const SETTINGS: readonly SettingInfo[] = [
+    {
+        flag: '--pack', label: 'Model pack folder', kind: 'path', basic: true,
+        help: 'The folder made from the model for Strata: its converted weights, expert layout and tokenizer.',
+    },
+    {
+        flag: '--native', label: 'Model file (GGUF)', kind: 'path', basic: true, families: ['qwen'],
+        help: 'The model\'s first GGUF file (the one named …-00001-of-0000N.gguf).',
+    },
+    {
+        flag: '--max-context', label: 'Max context per conversation', kind: 'int', unit: 'tokens', basic: true, min: 256,
+        help: 'The longest conversation (prompt and answer together, in tokens) the model is loaded for. Memory for it '
+            + 'is set aside as conversations grow. To use a smaller limit for now and raise it later without '
+            + 'reloading, set "Per-conversation token limit" below.',
+    },
+    {
+        flag: '--conversation-tokens', live: 'context', label: 'Per-conversation token limit', kind: 'int',
+        unit: 'tokens', min: 1, max: s => num(s.context_capacity),
+        help: s => 'The longest a conversation may get, up to the loaded capacity'
+            + (s.context_capacity ? ` (${fmt(s.context_capacity)} tokens)` : '') + '. To raise the capacity, change '
+            + '"Max context per conversation" and reload the model.',
+    },
+    {
+        flag: '--ple-gguf', label: 'PLE table file', kind: 'path', families: ['qwen'],
+        help: 'The model\'s second GGUF file, which holds its per-layer token table.',
+    },
+    {
+        flag: '--mtp', label: 'Drafter (MTP) folder', kind: 'path', families: ['qwen'],
+        help: 'Folder of the multi-token-prediction layer, which guesses several tokens ahead to speed up answers.',
+    },
+    {
+        flag: '--kv', label: 'Context storage', kind: 'words', families: ['qwen'],
+        words: [['fp16', 'fp16 (exact)'], ['int8', 'int8 (half the memory)'], ['k8v4', 'k8v4'], ['q4_0', 'q4_0 (quarter)']],
+        help: 'How the attention keys and values of each conversation are stored. int8 takes half the memory of '
+            + 'fp16; q4_0 half of int8, slightly less precise; k8v4 keeps keys at int8 and values at 4 bits.',
+    },
+    {
+        flag: '--gpu-mib', live: 'memory_mib.gpu0', label: 'GPU pool', kind: 'int', unit: 'MiB', min: 0,
+        help: 'Graphics memory the engine\'s pool takes for experts and conversations. Drag the GPU bar\'s divider '
+            + 'on the Monitor tab to change it while the model runs.',
+    },
+    {
+        flag: '--ram-mib', live: 'memory_mib.ram', label: 'RAM pool', kind: 'int', unit: 'MiB', min: 0,
+        help: 'System memory the engine\'s pool takes for experts that do not fit in the GPU and for paused '
+            + 'conversations.',
+    },
+    {
+        flag: '--vram-reserve-mib', live: 'vram_reserve_mib', label: 'Reserve free VRAM', kind: 'int', unit: 'MiB', min: 0,
+        help: 'Graphics memory left free on each GPU for other programs and for the engine\'s buffers outside the '
+            + 'pools. Qwen3.8-Flash-Next\'s GPU picture reader needs about 1,536 MiB of it, so keep 2,048 MiB or more '
+            + 'for pictures. A change applies when a pool next grows.',
+    },
+    {
+        flag: '--concurrent', live: 'concurrent', label: 'Conversations at once', kind: 'int', min: 1,
+        max: s => minOf(s.slots, s.rows, s.vram_conversations),
+        help: s => 'Most conversations generating in one step. Each uses at least one row. '
+            + (s.slots != null ? `The engine supports up to ${fmt(s.slots)}. ` : '')
+            + 'Also limited by "Rows per step" and "Max conversations in VRAM".',
+    },
+    {
+        flag: '--rows', live: 'rows', label: 'Rows per step', kind: 'int', min: s => num(s.concurrent) ?? 1, max: 8,
+        help: 'Most tokens computed in each pass through the model. More rows can raise throughput but need more '
+            + 'experts at once, so the more VRAM and RAM you have, the more rows you can afford.',
+    },
+    {
+        flag: '--vram-conversations', live: 'vram_conversations', label: 'Max conversations in VRAM', kind: 'int', min: 1,
+        max: s => num(s.slots),
+        help: 'Limits active conversations and idle GPU caches together. Extra conversations wait, or are paused to '
+            + 'RAM or SSD; higher-priority requests run first.',
+    },
+    {
+        flag: '--tokens-max', live: 'tokens_max', label: 'Max conversation tokens (all)', kind: 'int', unit: 'tokens',
+        min: s => num(s.tokens_min) ?? 0,
+        help: s => 'The GPU token budget shared by all conversations. '
+            + (s.token_bytes ? `Each token takes about ${fmt(s.token_bytes)} bytes. ` : '')
+            + 'If the largest two conversations do not fit, only one can run at a time.',
+    },
+    {
+        flag: '--tokens-min', live: 'tokens_min', label: 'Min conversation tokens', kind: 'int', unit: 'tokens', min: 0,
+        max: s => num(s.tokens_max),
+        help: 'GPU memory always kept for conversations (shared by all), in tokens.',
+    },
+    {
+        flag: '--conversation-idle-seconds', live: 'conversation_idle_seconds', label: 'Idle conversation eviction age',
+        kind: 'int', unit: 's', min: 0,
+        help: 'Idle GPU conversations at least this old may move to RAM or SSD when experts or another conversation '
+            + 'need the space. Age alone evicts nothing.',
+    },
+    {
+        flag: '--decode-share-percent', live: 'decode_share_percent', label: 'Decoding while a prompt is read',
+        kind: 'int', unit: '%', min: 0,
+        help: 'While a prompt is read, answering conversations get this percentage of each reading turn\'s time. 0 '
+            + 'makes them wait for the whole prompt. On a GPU of 12 GB or less, try 0.',
+    },
+    {
+        flag: '--prompt-turn-ms', live: 'prompt_turn_ms', label: 'Prompt reading turn', kind: 'int', unit: 'ms', min: 0,
+        help: 'The least time a prompt is read before answering conversations get their turn. 0 means one chunk.',
+    },
+    {
+        flag: '--prefill', live: 'prefill_chunk', label: 'Max prompt chunk', kind: 'int', unit: 'tokens', min: 256,
+        help: 'Most prompt tokens read in one pass through the model. Larger chunks read long prompts with fewer '
+            + 'expert reads but borrow more of the pools\' memory. "auto" in a preset file lets the engine choose.',
+    },
+    {
+        flag: '--lookahead', live: 'lookahead', label: 'Max lookahead', kind: 'int', min: 0,
+        max: s => (num(s.rows) ?? 1) - 1,
+        help: 'Most tokens the drafter guesses ahead for each conversation, within the rows that are free.',
+    },
+    {
+        flag: '--drafter', live: 'drafter', label: 'Drafter', kind: 'switch',
+        help: 'Multi-token prediction: guesses tokens ahead using rows that conversations are not using, which can '
+            + 'speed up answers.',
+    },
+    {
+        flag: '--draft-rule', live: 'draft_rule', label: 'Draft acceptance', kind: 'words', help: DRAFT_RULE_HELP,
+        words: [['exact', 'Exact'], ['speculative', 'Speculative sampling'], ['typical', 'Typical acceptance *'],
+            ['lower-temperature', 'Lower temperature *'], ['top-90', 'Top 90% *']],
+    },
+    {
+        flag: '--draft-confidence-pct', live: 'draft_confidence_pct', label: 'Min draft confidence per token',
+        kind: 'int', unit: '%', min: 0, max: 100,
+        help: 'The drafter stops guessing before a guess it is less sure of than this. 0 turns the limit off.',
+    },
+    {
+        flag: '--draft-cumulative-pct', live: 'draft_cumulative_pct', label: 'Min draft confidence (all)', kind: 'int',
+        unit: '%', min: 0, max: 100,
+        help: 'The drafter stops before the guess that brings its confidence in all guesses together below this.',
+    },
+    {
+        flag: '--suffix-draft', live: 'suffix_draft', label: 'Suffix drafting', kind: 'int', min: 0, families: ['qwen'],
+        help: 'Guess from an earlier repeat of the last N or more tokens of the conversation (0: off).',
+    },
+    {
+        flag: '--lookup-chain', live: 'lookup_chain', label: 'Lookup chain', kind: 'int', min: 0, families: ['qwen'],
+        help: 'After the drafter\'s guesses, add up to this many guesses from earlier text that continue them (0: off).',
+    },
+    {
+        flag: '--ssd-pause-mib', live: 'ssd_pause_mib', label: 'SSD for paused conversations', kind: 'int', unit: 'MiB',
+        min: 0, help: 'Disk space conversations may be paused to when VRAM and RAM are full.',
+    },
+    {
+        flag: '--save-on-shutdown', live: 'save_on_shutdown', label: 'Save conversations on shutdown', kind: 'switch',
+        help: 'When the model stops, conversations are written to the SSD (most recent first, up to the SSD '
+            + 'allowance) and the next start picks them up. Stopping takes a few seconds longer.',
+    },
+    {
+        flag: '--copy-back', live: 'copy_back', label: 'Experts the GPU evicts', kind: 'words',
+        words: [['off', 'Dropped (read from the SSD again)'], ['on', 'Copied back to RAM'],
+            ['auto', 'Copied back to RAM if faster']],
+        help: 'What becomes of an expert the GPU gives up to make room.',
+    },
+    {
+        flag: '--expert-half-life', live: 'expert_half_life', label: 'Expert popularity half-life', kind: 'int',
+        unit: 'steps', min: 0,
+        help: 'How quickly the GPU forgets which experts were used: after this many steps a use counts half. 0 never '
+            + 'forgets.',
+    },
+    {
+        flag: '--batch-groups', live: 'batch_groups', label: 'Batch groups', kind: 'int', min: 0,
+        help: 'With the model split over several GPUs, conversations decoding together can split into groups so '
+            + 'that the GPUs work on different groups at once. 1: off; 0: automatic.',
+    },
+    {
+        flag: '--route-tail-skip', live: 'route_tail_skip', label: 'Minimum experts per layer', kind: 'int', min: 0,
+        max: 9, risky: true,
+        help: 'With N, the top N experts of each token are always used, and lower-ranked ones that are not in the GPU '
+            + 'are left out. Speeds up decoding when experts are missing from the GPU and changes answers slightly. '
+            + 'For Qwen3.8-Flash-Next we recommend at least 7. 0 uses all experts.',
+    },
+    {
+        flag: '--route-prior-pct', live: 'route_prior_pct', label: 'Bias toward loaded experts', kind: 'int', unit: '%',
+        min: 0, max: 10000, risky: true,
+        help: 'Experts already in the GPU count as this many percent more likely when experts are chosen. It can '
+            + 'speed up a GPU that holds few experts, but long agent sessions repeated themselves and solved fewer '
+            + 'tasks in our checks. 0: off.',
+    },
+    {
+        flag: '--step-profile', live: 'step_profile', label: 'Log each step\'s timing', kind: 'switch',
+        help: 'Writes the host times of each decode step to the model\'s log. The log grows quickly.',
+    },
+    {
+        flag: '--spec', label: 'Drafter window', kind: 'int', min: 1, families: ['qwen'],
+        help: 'How many tokens the MTP drafter proposes per check.',
+    },
+    {
+        flag: '--expert-profile', label: 'Expert profile file', kind: 'path',
+        help: 'Which experts are used most often, so that they are loaded into the GPU first.',
+    },
+    {
+        flag: '--vision', label: 'Read pictures', kind: 'switch',
+        help: 'Lets the model read pictures in messages (needs the vision encoder).',
+    },
+];
+
+/** Gets the catalog entry for an engine flag. */
+export function findSetting(flag: string): SettingInfo | undefined {
+    return SETTINGS.find(s => s.flag === flag);
+}
+
+/** Gets a setting's help text for the current live values. */
+export function getHelp(setting: SettingInfo, values: LiveValues = {}): string {
+    return typeof setting.help === 'function' ? setting.help(values) : setting.help;
+}
+
+/** Gets a bound of a setting for the current live values. */
+export function getBound(bound: SettingInfo['min'], values: LiveValues = {}): number | undefined {
+    return typeof bound === 'function' ? bound(values) : bound;
+}
+
+function num(v: number | string | undefined) {
+    return typeof v === 'number' ? v : undefined;
+}
+
+function minOf(...values: (number | string | undefined)[]) {
+    const numbers = values.filter(v => typeof v === 'number');
+    return numbers.length ? Math.min(...numbers) : undefined;
+}
+
+function fmt(v: number | string | undefined) {
+    return typeof v === 'number' ? v.toLocaleString('en-US') : String(v);
+}

@@ -1,0 +1,259 @@
+import { readdir, stat } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { type AddressInfo } from 'node:net';
+import path from 'node:path';
+
+import { type EngineStats } from '../base/engine-types.ts';
+import { type ServerStatus } from '../base/monitor-types.ts';
+import { setArg, type Preset } from '../base/presets.ts';
+import { SETTINGS } from '../base/settings.ts';
+import { getEngineHelp } from '../engine/engine-help.ts';
+import { getEngineCommand } from '../engine/launch.ts';
+import { handleCountTokens, handleMessages } from './anthropic.ts';
+import { ApiMonitor } from './api-monitor.ts';
+import { type ChatHost } from './chat-api.ts';
+import { HttpError, readJson, Router, sendJson, serveStatic } from './http.ts';
+import { LoadedModel } from './model.ts';
+import { handleChatCompletions, handleModels } from './openai.ts';
+import { PresetStore } from './presets-store.ts';
+
+/** Where the server listens and where it keeps its files. */
+export interface AppOptions {
+    host: string;
+    port: number;
+    /** Folder of the preset files. */
+    presetsFolder: string;
+    /** Folder for engine logs of presets that name no log file. */
+    logsFolder: string;
+    /** Folder of the built web UI. */
+    webRoot: string;
+    /** Key that clients on other computers must send; clients on this computer need none. */
+    apiKey?: string;
+}
+
+/** Number of `STATS` lines kept for the Monitor tab's charts (one a second). */
+const STATS_HISTORY = 300;
+
+/** The Strataq server: the OpenAI- and Anthropic-compatible APIs, the web UI and the API the UI uses to manage
+ *  presets and the loaded model. One model is loaded at a time. */
+export class AppServer implements ChatHost {
+    readonly monitor = new ApiMonitor();
+    readonly presets: PresetStore;
+    readonly options: AppOptions;
+    model?: LoadedModel;
+    private loading?: string;
+    private loadError?: string;
+    private readonly statsHistory: EngineStats[] = [];
+    private readonly router = new Router();
+    private url = '';
+
+    constructor(options: AppOptions) {
+        this.options = options;
+        this.presets = new PresetStore(options.presetsFolder);
+        this.addRoutes();
+    }
+
+    /** Starts listening; returns the address of the web UI. */
+    async listen(): Promise<string> {
+        const server = createServer((req, res) => void this.handle(req, res));
+        await new Promise<void>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(this.options.port, this.options.host, resolve);
+        });
+        const { port } = server.address() as AddressInfo;
+        const host = this.options.host === '0.0.0.0' || this.options.host === '::' ? '127.0.0.1' : this.options.host;
+        return (this.url = `http://${host.includes(':') ? `[${host}]` : host}:${port}`);
+    }
+
+    requireModel(): LoadedModel {
+        if (!this.model?.engine.isRunning)
+            throw new HttpError(503, this.loading ? `The model "${this.loading}" is still loading.`
+                : 'No model is loaded. Open the Strataq page and load one on the Models tab.');
+        return this.model;
+    }
+
+    modelNames(): string[] {
+        return this.model ? [this.model.modelName] : [];
+    }
+
+    /** Loads a preset's model, unloading the current one first. */
+    async load(name: string) {
+        if (this.loading)
+            throw new HttpError(409, `"${this.loading}" is loading; wait for it to finish.`);
+        const entry = await this.presets.get(name);
+        this.loading = name;
+        this.loadError = undefined;
+        try {
+            await this.unload();
+            this.model = await LoadedModel.load(entry, this.options.logsFolder);
+            this.statsHistory.length = 0;
+            this.model.engine.on('stats', (s: EngineStats) => {
+                this.statsHistory.push(s);
+                if (this.statsHistory.length > STATS_HISTORY)
+                    this.statsHistory.shift();
+            });
+        } catch (e) {
+            this.loadError = (e as Error).message;
+            throw e;
+        } finally {
+            this.loading = undefined;
+        }
+    }
+
+    async unload() {
+        const model = this.model;
+        this.model = undefined;
+        await model?.unload();
+    }
+
+    getStatus(): ServerStatus {
+        const m = this.model;
+        return {
+            model: m && {
+                preset: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
+                info: m.engine.info, caps: [...m.engine.caps],
+            },
+            loading: this.loading, loadError: this.loadError, active: this.monitor.getActive(),
+            stats: m?.engine.stats, apiBase: `${this.url}/v1`,
+        };
+    }
+
+    private async handle(req: IncomingMessage, res: ServerResponse) {
+        const url = new URL(req.url ?? '/', 'http://x');
+        const local = isLoopback(req.socket.remoteAddress);
+        if (url.pathname.startsWith('/v1/')) {
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Access-Control-Allow-Headers', '*');
+        }
+        if (req.method === 'OPTIONS') {
+            res.writeHead(204).end();
+            return;
+        }
+        // A web page on another site must not drive this server through the visitor's browser: refuse names
+        // other than our own (DNS rebinding) and state changes from foreign origins
+        const hostName = (req.headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+        if (isLoopback(this.options.host) && !['localhost', '127.0.0.1', '::1'].includes(hostName)) {
+            sendJson(res, 403, { error: { message: 'Unexpected Host header.' } });
+            return;
+        }
+        if (url.pathname.startsWith('/api/') && req.method !== 'GET' && req.headers.origin
+            && new URL(req.headers.origin).host !== req.headers.host) {
+            sendJson(res, 403, { error: { message: 'Requests from other sites are refused.' } });
+            return;
+        }
+        if (this.options.apiKey && !local && !url.pathname.match(/^\/(health|assets\/|index\.html|$)/)
+            && getKey(req) !== this.options.apiKey) {
+            sendJson(res, 401, { error: { message: 'An API key is required.', type: 'authentication_error' } });
+            return;
+        }
+        if (!await this.router.handle(req, res) && !(req.method === 'GET' && serveStatic(this.options.webRoot, req, res)))
+            sendJson(res, 404, { error: { message: `Nothing at ${req.method} ${url.pathname}.` } });
+    }
+
+    private addRoutes() {
+        const r = this.router;
+        r.add('GET', '/health', (_, res) => sendJson(res, 200, { status: 'ok', loaded: !!this.model,
+            model: this.model?.modelName }));
+        r.add('GET', '/v1/models', (_, res) => handleModels(this, res));
+        r.add('POST', '/v1/chat/completions', (req, res) => handleChatCompletions(this, req, res));
+        r.add('POST', '/v1/messages', (req, res) => handleMessages(this, req, res));
+        r.add('POST', '/v1/messages/count_tokens', (req, res) => handleCountTokens(this, req, res));
+
+        r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
+        r.add('GET', '/api/presets', async (_, res) => sendJson(res, 200, {
+            folder: this.presets.folder, presets: await this.presets.list(), loaded: this.model?.entry.name,
+        }));
+        r.add('PUT', '/api/presets/:name', async (req, res, p) => {
+            const body = await readJson<{ preset: Preset; oldName?: string }>(req);
+            sendJson(res, 200, await this.presets.save(p.name, body.preset, body.oldName));
+        });
+        r.add('DELETE', '/api/presets/:name', async (_, res, p) => {
+            if (this.model?.entry.name === p.name)
+                throw new HttpError(409, 'Unload the model before deleting its preset.');
+            await this.presets.delete(p.name);
+            sendJson(res, 200, {});
+        });
+        r.add('POST', '/api/presets/:name/load', async (_, res, p) => {
+            await this.load(p.name);
+            sendJson(res, 200, this.getStatus());
+        });
+        r.add('POST', '/api/unload', async (_, res) => {
+            await this.unload();
+            sendJson(res, 200, this.getStatus());
+        });
+        r.add('GET', '/api/presets/:name/engine-help', async (_, res, p) => {
+            const command = getEngineCommand(await this.presets.get(p.name), this.options.logsFolder);
+            sendJson(res, 200, await getEngineHelp(command.exe, command.cwd, command.env));
+        });
+
+        r.add('GET', '/api/memory', async (_, res) => sendJson(res, 200, await this.requireModel().engine.getMemory()));
+        r.add('POST', '/api/memory', async (req, res) => {
+            const body = await readJson<{ set: Record<string, number | string>; save?: boolean }>(req);
+            const model = this.requireModel();
+            const report = await model.engine.changeSettings(body.set);
+            if (body.save)
+                await this.saveLiveSettings(body.set);
+            sendJson(res, 200, report);
+        });
+        r.add('GET', '/api/stats', (_, res) => sendJson(res, 200, this.statsHistory));
+
+        r.add('GET', '/api/requests', (_, res) => sendJson(res, 200, this.monitor.list()));
+        r.add('GET', '/api/requests/:id', (_, res, p) => {
+            const record = this.monitor.get(p.id);
+            if (!record)
+                throw new HttpError(404, 'That request is no longer kept.');
+            sendJson(res, 200, record);
+        });
+        r.add('GET', '/api/context', async (_, res) =>
+            sendJson(res, 200, await this.requireModel().engine.listConversations()));
+        r.add('GET', '/api/context/:id', async (_, res, p) => {
+            const model = this.requireModel();
+            const tokens = (await model.engine.getContextWindows([p.id])).get(p.id);
+            if (!tokens)
+                throw new HttpError(404, 'The engine no longer holds that conversation.');
+            sendJson(res, 200, { id: p.id, tokens, pieces: tokens.map(t => model.tokenizer.decode([t])) });
+        });
+        r.add('GET', '/api/files', async (req, res) => {
+            if (!isLoopback(req.socket.remoteAddress))
+                throw new HttpError(403, 'Files can be browsed only on this computer.');
+            sendJson(res, 200, await listFolder(new URL(req.url!, 'http://x').searchParams.get('path')
+                || this.options.presetsFolder));
+        });
+    }
+
+    /** Writes changed live settings into the loaded preset's engine arguments, as its new defaults. Settings
+     *  without an engine flag are left out. */
+    private async saveLiveSettings(values: Record<string, number | string>) {
+        const entry = this.requireModel().entry;
+        let args = entry.preset.args ?? [];
+        for (const [key, value] of Object.entries(values)) {
+            const setting = SETTINGS.find(s => s.live === key);
+            if (setting)
+                args = setArg(args, setting.flag, setting.kind === 'switch' ? (Number(value) ? 'on' : 'off')
+                    : String(value));
+        }
+        entry.preset.args = args;
+        await this.presets.save(entry.name, entry.preset);
+    }
+}
+
+/** Lists a folder for the UI's file picker: its parent and its entries, folders first. */
+async function listFolder(folder: string) {
+    const full = path.resolve(folder);
+    const names = await readdir(full).catch(() => [] as string[]);
+    const entries = await Promise.all(names.map(async name => {
+        const info = await stat(path.join(full, name)).catch(() => undefined);
+        return { name, folder: !!info?.isDirectory(), size: info?.size ?? 0 };
+    }));
+    entries.sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
+    return { path: full, parent: path.dirname(full), separator: path.sep, entries };
+}
+
+function isLoopback(address = '') {
+    return /^(127\.|::1$|::ffff:127\.|localhost$)/.test(address);
+}
+
+function getKey(req: IncomingMessage) {
+    return req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer\s+/i, '');
+}
+

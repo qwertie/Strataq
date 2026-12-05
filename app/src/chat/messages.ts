@@ -1,4 +1,5 @@
 import type { AnthropicRequest, JsonSchema, OpenAIChatRequest, RawPart } from '../base/dialects.ts';
+import type { ModelFamily } from '../base/presets.ts';
 
 export type { JsonSchema };
 
@@ -100,9 +101,6 @@ export function fromAnthropic(req: AnthropicRequest, family: ModelFamily): Conve
         : {};
     return { messages: moveLateSystemToUser(messages), tools: tools.length ? tools : undefined, kwargs };
 }
-
-/** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
-export type ModelFamily = 'qwen' | 'deepseek41';
 
 /** Converts a client's reasoning effort (a word, `false`, or for DeepSeek 1-100) into template variables.
  *  Throws (a 400 for the client) on an unknown word. */

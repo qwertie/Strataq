@@ -1,0 +1,113 @@
+/**
+ *  A preset is a run-config file (`strata-<name>.json`): which engine program to start, with which model and
+ *  settings. The format is the one Strata's setup wrote, so existing files work unchanged; keys Strataq does not
+ *  read are kept when a preset is saved.
+ */
+export interface Preset {
+    /** Engine program: a path, relative to `cwd`. */
+    exe?: string;
+    /** Engine arguments (without `--serve`), e.g. `["--pack", "../packs/iq3_s", "--max-context", "65536"]`. */
+    args?: string[];
+    /** Folder the engine runs in and that relative paths start from; relative to the preset file's folder. */
+    cwd?: string;
+    /** Folder with the model's tokenizer and chat template; default `<--pack>/tokenizer`. */
+    tokenizer?: string;
+    /** Model name the APIs answer to; default: the preset's name. */
+    model_name?: string;
+    /** `deepseek41` for DeepSeek V4.1, `qwen35moe` for Qwen3.6; otherwise guessed from the engine's name. */
+    arch?: string;
+    /** File the engine's log is appended to. */
+    log?: string;
+    /** Folders added to PATH (Windows) or LD_LIBRARY_PATH (Linux) for the engine's libraries. */
+    lib_dirs?: string[];
+    /** Extra environment variables for the engine. */
+    env?: Record<string, string>;
+    /** GPU indices the engine may use (sets CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES). */
+    gpu?: number | number[] | string;
+    /** `hip` for AMD; otherwise CUDA. */
+    backend?: string;
+    /** Seconds to wait for the engine to load the model (default 900). */
+    engine_ready_s?: number;
+    /** Default sampling for requests that do not choose their own. */
+    sampling?: { temperature?: number; top_p?: number; top_k?: number; min_p?: number };
+    [other: string]: unknown;
+}
+
+/** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
+export type ModelFamily = 'qwen' | 'deepseek41';
+
+/** A preset file as the server lists it. */
+export interface PresetEntry {
+    /** Name shown in the table and used in URLs: the file name without `strata-` and `.json`. */
+    name: string;
+    /** Full path of the file. */
+    file: string;
+    preset: Preset;
+    /** Error that made the file unreadable, if any (then `preset` is empty). */
+    error?: string;
+}
+
+/** Engine flags that take no value. Every other flag takes one (`--max-context 65536`); a few take two. */
+const SWITCH_FLAGS = new Set(['--vision', '--resident-experts', '--greedy', '--no-ple', '--kv-grow', '--batch-mtp',
+    '--prompt-cache-spread', '--no-capture', '--keep-canonical', '--stream-token', '--prefill-head-alias']);
+/** Engine flags that take two values. */
+const PAIR_FLAGS = new Set(['--control-vector-layer-range']);
+
+/** Splits engine arguments into flags with their values, in order. A value that is not preceded by a flag is
+ *  kept under an empty flag name. */
+export function splitArgs(args: readonly string[]): [flag: string, values: string[]][] {
+    const out: [string, string[]][] = [];
+    for (let i = 0; i < args.length; i++) {
+        const flag = args[i];
+        if (!flag.startsWith('--')) {
+            out.push(['', [flag]]);
+            continue;
+        }
+        const count = SWITCH_FLAGS.has(flag) ? 0 : PAIR_FLAGS.has(flag) ? 2 : 1;
+        // A flag followed by another flag (or nothing) is a switch, whatever its name
+        let n = 0;
+        while (n < count && i + 1 + n < args.length && !args[i + 1 + n].startsWith('--'))
+            n++;
+        out.push([flag, args.slice(i + 1, i + 1 + n)]);
+        i += n;
+    }
+    return out;
+}
+
+/** Gets the value of `flag` in `args` (the last one if it is repeated): its value, `true` for a switch, or
+ *  `undefined` if absent. */
+export function getArg(args: readonly string[] | undefined, flag: string): string | true | undefined {
+    const found = splitArgs(args ?? []).filter(([f]) => f === flag).at(-1);
+    return found && (found[1].length ? found[1].join(' ') : true);
+}
+
+/** Gets `args` with `flag` set to `value` (`true`: a switch; `undefined`/`false`: removed). An existing flag
+ *  keeps its position; a new one goes at the end. */
+export function setArg(args: readonly string[] | undefined, flag: string, value: string | boolean | undefined)
+    : string[] {
+    const parts = splitArgs(args ?? []);
+    const index = parts.findIndex(([f]) => f === flag);
+    const replacement: [string, string[]][] = value === undefined || value === false ? []
+        : [[flag, value === true ? [] : [value]]];
+    const kept = parts.filter(([f], i) => f !== flag || i === index);
+    const at = kept.findIndex(([f]) => f === flag);
+    if (at >= 0)
+        kept.splice(at, 1, ...replacement);
+    else
+        kept.push(...replacement);
+    return kept.flatMap(([f, values]) => (f ? [f, ...values] : values));
+}
+
+/** Gets the model family a preset runs: from `arch`, or guessed from the engine program's name. */
+export function getFamily(preset: Preset): ModelFamily {
+    if (preset.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(preset.exe ?? ''))
+        return 'deepseek41';
+    return 'qwen';
+}
+
+/** Gets the file name of the preset called `name`, refusing names that could leave the presets folder. */
+export function getPresetFileName(name: string): string {
+    if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
+        throw new RangeError('A preset name may contain only letters, digits, "-", "_" and ".".');
+    return `strata-${name}.json`;
+}

@@ -1,0 +1,54 @@
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { getPresetFileName, type Preset, type PresetEntry } from '../base/presets.ts';
+
+/** Reads and writes the preset files (`strata-<name>.json`) of one folder. */
+export class PresetStore {
+    readonly folder: string;
+
+    constructor(folder: string) {
+        this.folder = folder;
+    }
+
+    /** Lists the folder's presets by name; a file that cannot be read is listed with its error. */
+    async list(): Promise<PresetEntry[]> {
+        await mkdir(this.folder, { recursive: true });
+        const names = (await readdir(this.folder)).filter(f => /^strata-.+\.json$/.test(f)).sort();
+        return Promise.all(names.map(async f => {
+            const entry: PresetEntry = { name: f.slice('strata-'.length, -'.json'.length),
+                file: path.join(this.folder, f), preset: {} };
+            try {
+                entry.preset = JSON.parse(await readFile(entry.file, 'utf8'));
+            } catch (e) {
+                entry.error = (e as Error).message;
+            }
+            return entry;
+        }));
+    }
+
+    async get(name: string): Promise<PresetEntry> {
+        const entry = (await this.list()).find(e => e.name === name);
+        if (!entry)
+            throw new RangeError(`There is no preset called "${name}".`);
+        if (entry.error)
+            throw new RangeError(`The preset "${name}" cannot be read: ${entry.error}`);
+        return entry;
+    }
+
+    /** Writes a preset, replacing the file safely (a crash leaves the old or the new file, never half of one).
+     *  With `oldName`, the preset is renamed from that name. */
+    async save(name: string, preset: Preset, oldName?: string): Promise<PresetEntry> {
+        const file = path.join(this.folder, getPresetFileName(name));
+        const temp = `${file}.tmp`;
+        await writeFile(temp, JSON.stringify(preset, null, 1) + '\n');
+        await rename(temp, file);
+        if (oldName && oldName !== name)
+            await unlink(path.join(this.folder, getPresetFileName(oldName)));
+        return { name, file, preset };
+    }
+
+    async delete(name: string) {
+        await unlink(path.join(this.folder, getPresetFileName(name)));
+    }
+}
