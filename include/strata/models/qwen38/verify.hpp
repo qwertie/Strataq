@@ -517,6 +517,9 @@ private:
     uint64_t bm_tick_ = 0;
     size_t batch_graph_limit_ = 0;         ///< 0: keep every captured batch graph (0.1.39); N: LRU-evict beyond N layouts
     int last_rows_[strata::kernels::kWindowMaxT] = {};                ///< the slots of the last batch window's rows
+    /// The graphs' key (bkey) of the last batch window as it was staged; its commit runs under it, since the PCIe
+    /// share in the key can change between a window and its commit (PagedQwen refines the share then).
+    std::vector<int> last_key_;
     std::vector<int> bkey(const int* rows, int S, int hbase) const {   // #871: the doorbell variant has its own graphs
         std::vector<int> k = batch_key(rows, S, hbase);
         k.push_back(ar_off_ ? 1 : 0);
@@ -546,6 +549,7 @@ private:
         size_t bytes = 0;
         int32_t greedy[strata::kernels::kWindowMaxT] = {};
         uint32_t nonfinite = 0;
+        std::vector<int> key;   ///< the group's last_key_ as launch_slot_rows staged it, for its commit
     };
     std::map<int, GroupScratch> group_scratch_;
     bool b_snapshot_ = false; ///< Defers sampling and preserves scratch for a paged pipeline window.
@@ -749,8 +753,8 @@ private:
     /// recording reads, so early_record_ may still run.
     bool stage_window_inputs(const int* rows, int S, const int32_t* tokens, const int64_t* pos, const int32_t* live,
                              std::string& err);
-    /// Remembers the batch window just staged (last_rows_, last_tokens_, row_base_, the used rows and the rest) for
-    /// its sampling and commit.
+    /// Remembers the batch window just staged (last_rows_, last_key_, last_tokens_, row_base_, the used rows and the
+    /// rest) for its sampling and commit.
     void note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
                      const int32_t* live);
     /// `live` (null: every row): which rows the step uses (stage_row_inputs).

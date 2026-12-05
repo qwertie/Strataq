@@ -4519,7 +4519,8 @@ void Verifier::note_window(const int* rows, int S, int hbase, const int32_t* tok
         std::copy_n(live, S, used_);
     last_t_ = S;
     for (int t = 0; t < S; ++t) last_rows_[t] = rows[t];
-    row_base_ = hbase;   // the graphs' key (and nothing else) reads it until the next stage_batch
+    row_base_ = hbase;
+    last_key_ = bkey(rows, S, hbase);
     last_batch_ = true;
     for (int t = 0; t < S; ++t) { last_tokens_[t] = tokens[t]; last_pos_b_[t] = pos[t]; }
 }
@@ -4720,7 +4721,7 @@ bool Verifier::commit_slot_prefixes(const int* keep, std::string& err, bool chai
             });
         } else {
             if (!drop_early(err) ||
-                !launch_gated(commit_bm_[bkey(last_rows_, S, row_base_)], "verify: batch commit launch: ", err) ||
+                !launch_gated(commit_bm_[last_key_], "verify: batch commit launch: ", err) ||
                 !finish_commit_launch(batch_commit_async_ && g_commit_async, err))
                 return false;
         }
@@ -4962,6 +4963,7 @@ bool Verifier::restore_slot_commit_inputs(const int* rows, int S, int base, cons
                                 std::string& err) {
     last_t_ = S;
     row_base_ = base;
+    last_key_ = group_scratch_.at(base).key;
     last_batch_ = true;
     std::copy_n(rows, S, last_rows_);
     std::copy_n(tokens, S, last_tokens_);
@@ -5051,6 +5053,7 @@ bool Verifier::launch_slot_rows(const int* rows, int S, int base, const int32_t*
     if (!stage_batch(rows, S, base, tokens, pos, err, false) ||
         !launch_gated(exec_bm_[bkey(rows, S, base)], "verify: stage launch: ", err))
         return false;
+    group_scratch_[base].key = last_key_;
     b_snapshot_ = true;
     b_snapshot_queued_ = false;
     b_k_ = 0;
