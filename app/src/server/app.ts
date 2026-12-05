@@ -153,7 +153,7 @@ export class AppServer implements ChatHost {
 
     private addRoutes() {
         const r = this.router;
-        r.add('GET', '/health', (_, res) => sendJson(res, 200, { status: 'ok', loaded: !!this.model,
+        r.add('GET', '/health', (_, res) => sendJson(res, 200, { status: 'ok', server: 'strataq', loaded: !!this.model,
             model: this.model?.modelName }));
         r.add('GET', '/v1/models', (_, res) => handleModels(this, res));
         r.add('POST', '/v1/chat/completions', (req, res) => handleChatCompletions(this, req, res));
