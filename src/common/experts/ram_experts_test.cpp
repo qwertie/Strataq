@@ -182,6 +182,24 @@ int main() {
               "a copy takes the pages of an expert a GPU also holds first");
         full.set_gpu_residency(nullptr);
     }
+    {   // a copy use_blobs gave a GPU goes first, until use_if_held says the GPU dropped the expert
+        Ssd order_ssd;
+        RamExperts order;
+        check(order.open(order_ssd, 12 * kPage + 2 * 2 * kPage, 2, layout, config, kBlobs, kExperts, ranking, err),
+              err.c_str());
+        uint64_t ms = 0;
+        check(order.refill(16, ms, err) == 9 && order.pages().pool().report().free.pages == 0, "the pool fills");
+        const ExpertKey taken[] = {{0, 0}, {0, 1}};
+        const uint64_t bytes[] = {kPage, kPage};
+        check(order.use_blobs(taken, bytes, 2, [](const uint8_t* const*) { return true; }) &&
+                  order.use_if_held({0, 1}) && !order.use_if_held({0, 5}) && !order.use_if_held({3, 0}),
+              "use_if_held counts a use of the experts the pool holds only");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the pool's clock counts milliseconds
+        order.begin_layer(2, nullptr, 0);
+        check(is_expert(order.blob(2, 5), 2, 5) && is_expert(order.blob(2, 6), 2, 6) && order.holds(2, 5) &&
+                  order.holds(2, 6) && !order.holds(0, 0) && order.holds(0, 1),
+              "experts read from the SSD take the pages of the demoted copy, not of the one used again");
+    }
     {
         Ssd later_ssd;
         RamExperts later;

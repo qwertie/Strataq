@@ -57,11 +57,11 @@ public:
                    const std::function<bool(const uint8_t* const*)>& use);
     /// Takes or gives back chunks so that the pool and the staging ring hold `bytes` (ExpertPages::resize).
     PoolResize resize(uint64_t bytes) { return pages_.resize(bytes > ring_bytes() ? bytes - ring_bytes() : 0); }
-    /// Copies expert `key` in from `bytes` (any memory: a GPU's pages it is leaving) when the pool does not hold it
-    /// (when it does, counts a use of it, which ends use_blobs' demotion): into free pages, else into those of the
-    /// expert of its size used least, when that one's count in `usage` (the adaptive tier's decayed routing counts,
-    /// per layer * n_expert + expert; none counts 0) is below `key`'s.  An expert a GPU also holds
-    /// (set_gpu_residency) counts below every other, as the GPU serves it without this copy.  Tells whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's
+    /// Copies expert `key` in from `bytes` (any memory: a GPU's pages it is leaving) when the pool does not hold it:
+    /// into free pages, else into those of the expert of its size used least, when that one's count in `usage` (the
+    /// adaptive tier's decayed routing counts, per layer * n_expert + expert; none counts 0) is below `key`'s.  An
+    /// expert a GPU also holds (set_gpu_residency) counts below every other, as the GPU serves it without this copy.
+    /// Tells whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's
     /// pool holds) is never copied.
     bool keep_copy(ExpertKey key, const uint8_t* bytes, const std::vector<float>& usage);
     /// An expert leaving a GPU's pool, for keep_copies: its bytes in the GPU's memory.
@@ -73,6 +73,10 @@ public:
     /// replace, and one wait for the copies.  Gets how many it copied in; `copied` (when not null) which.
     int keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
                     std::vector<bool>* copied = nullptr);
+    /// Counts a use of expert `key` when the pool holds it, which ends use_blobs' demotion of it; tells whether the
+    /// pool holds it.  PagedEngine calls it when a GPU's pool evicts the expert, whose copy here is then the only one
+    /// off the SSD.
+    bool use_if_held(ExpertKey key);
     /// Gives the pool the engine's wait for the GPU copies that may still read its pages (ExpertPages::Hooks::
     /// before_reuse); it may run on any thread that changes the pool, a decode step's included.
     void set_before_reuse(std::function<void()> wait) { before_reuse_ = std::move(wait); }
@@ -182,8 +186,8 @@ private:
     /// one read from the SSD, as the layer's work may still read it (the previous layers' work is done).  0 before
     /// the first layer: only lower-ranked experts give way.
     uint64_t layer_t0_ = 0;
-    /// Held by blob, prefetch, refill, use_blobs and keep_copy, which change the pool and the ring; shared by
-    /// copy_blobs, which only reads them
+    /// Held by the members that change the pool and the ring (blob, prefetch, refill, use_blobs, keep_copies,
+    /// use_if_held and others); shared by copy_blobs, which only reads them
     mutable std::shared_mutex mu_;
 };
 

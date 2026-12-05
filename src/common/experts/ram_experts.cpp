@@ -165,12 +165,8 @@ int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vect
     std::vector<size_t> from, waiting;   // `leaving`'s index of each claim; of each expert without free pages
     for (size_t i = 0; i < leaving.size(); ++i) {
         const ExpertKey k = leaving[i].key;
-        if ((size_t) k.layer >= blob_bytes_.size())
+        if ((size_t) k.layer >= blob_bytes_.size() || holds(k.layer, k.expert))
             continue;
-        if (holds(k.layer, k.expert)) {   // the GPU drops it: undo use_blobs' demotion
-            (void) pages_.pool().use_expert(k);
-            continue;
-        }
         if (pages_.claim({-1, -1}, k, claims))   // free pages, which need no search
             from.push_back(i);
         else
@@ -217,6 +213,16 @@ int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vect
             (*copied)[from[j]] = true;
     }
     return std::max(got, 0);
+}
+
+bool RamExperts::use_if_held(ExpertKey key) {
+    if ((size_t) key.layer >= blob_bytes_.size())
+        return false;
+    const std::unique_lock lock(mu_);
+    if (!holds(key.layer, key.expert))
+        return false;
+    (void) pages_.pool().use_expert(key);
+    return true;
 }
 
 double RamExperts::time_ssd_reads(int round) {
