@@ -131,11 +131,11 @@ class DeviceAccess(unittest.TestCase):
             os.chmod(node, 0)
             if os.access(node, os.R_OK):
                 self.skipTest("running as a user that can open anything")
-            issue = doctor._device_access_issue("sycl", d)
+            issue = doctor._device_access_issue("hip", d)
             self.assertEqual(issue["code"], "GPU_DEVICE_ACCESS")
             self.assertIn("render", issue["message"])
             os.chmod(node, 0o666)
-            self.assertIsNone(doctor._device_access_issue("sycl", d))
+            self.assertIsNone(doctor._device_access_issue("hip", d))
             self.assertIsNone(doctor._device_access_issue("cuda", d))
             self.assertIsNone(doctor._device_access_issue("hip", tempfile.gettempdir() + "/none"))
 

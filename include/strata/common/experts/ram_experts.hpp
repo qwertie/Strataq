@@ -49,19 +49,20 @@ public:
     /// SSD in one batch of requests.  Gets how many, or -1 (with `err`) when the read failed; then none of them stays.
     int refill(int max, uint64_t& wait_ms, std::string& err);
     /// Gives `use` the bytes of `n` experts for GPU loading, keys[i] being bytes[i] long. Held experts use the
-    /// pool's pages; others use one batch of SSD reads, including layers past the pool's (DeepSeek's drafter).
-    /// Keeps the pages and staging buffer stable until `use` returns; `use` must not call this pool again or keep
-    /// the pointers. Counts each expert as a hit or a miss, as blob does. Returns false on allocation, read or
-    /// consumer failure.
+    /// pool's pages and become the pool's first to evict (PagePool::demote_expert), as a GPU will hold them; others
+    /// use one batch of SSD reads, including layers past the pool's (DeepSeek's drafter). Keeps the pages and staging
+    /// buffer stable until `use` returns; `use` must not call this pool again or keep the pointers. Counts each expert
+    /// as a hit or a miss, as blob does. Returns false on allocation, read or consumer failure.
     bool use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t n,
                    const std::function<bool(const uint8_t* const*)>& use);
     /// Takes or gives back chunks so that the pool and the staging ring hold `bytes` (ExpertPages::resize).
     PoolResize resize(uint64_t bytes) { return pages_.resize(bytes > ring_bytes() ? bytes - ring_bytes() : 0); }
     /// Copies expert `key` in from `bytes` (any memory: a GPU's pages it is leaving) when the pool does not hold it:
     /// into free pages, else into those of the expert of its size used least, when that one's count in `usage` (the
-    /// adaptive tier's decayed routing counts, per layer * n_expert + expert; none counts 0) is below `key`'s.  Tells
-    /// whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's pool
-    /// holds) is never copied.
+    /// adaptive tier's decayed routing counts, per layer * n_expert + expert; none counts 0) is below `key`'s.  An
+    /// expert a GPU also holds (set_gpu_residency) counts below every other, as the GPU serves it without this copy.
+    /// Tells whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's
+    /// pool holds) is never copied.
     bool keep_copy(ExpertKey key, const uint8_t* bytes, const std::vector<float>& usage);
     /// An expert leaving a GPU's pool, for keep_copies: its bytes in the GPU's memory.
     struct Leaving {
@@ -72,9 +73,17 @@ public:
     /// replace, and one wait for the copies.  Gets how many it copied in; `copied` (when not null) which.
     int keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
                     std::vector<bool>* copied = nullptr);
+    /// Counts a use of expert `key` when the pool holds it, which ends use_blobs' demotion of it; tells whether the
+    /// pool holds it.  PagedEngine calls it when a GPU's pool evicts the expert, whose copy here is then the only one
+    /// off the SSD.
+    bool use_if_held(ExpertKey key);
     /// Gives the pool the engine's wait for the GPU copies that may still read its pages (ExpertPages::Hooks::
     /// before_reuse); it may run on any thread that changes the pool, a decode step's included.
     void set_before_reuse(std::function<void()> wait) { before_reuse_ = std::move(wait); }
+    /// Gives the pool the GPUs' residency table (per layer * n_expert + expert: a GPU slot, or negative), which
+    /// keep_copy reads to give up a copy of a GPU's expert first; null: none is known.  It is read without a lock, so
+    /// it must change only on the thread that calls keep_copy and keep_copies (PagedEngine's).
+    void set_gpu_residency(const std::vector<int32_t>* residency) { gpu_residency_ = residency; }
     /// Lends a run at the top of the pool for a prompt path's host buffers (ExpertPages::lend); a moved expert is read
     /// from its new pages.  Gets the run's address, or null (`lend.refusal` says why).
     uint8_t* lend(uint64_t bytes, PoolLend& lend) {
@@ -162,6 +171,7 @@ private:
     /// batch; empty otherwise.
     std::vector<const uint8_t*> copy_from_;
     std::function<void()> before_reuse_;   ///< set_before_reuse
+    const std::vector<int32_t>* gpu_residency_ = nullptr;   ///< set_gpu_residency
     ExpertSource* files_ = nullptr;
     /// The memory is page-locked (the GPU reads it in place), else pageable: decided by the first allocation.
     bool page_locked_ = true;
@@ -182,8 +192,8 @@ private:
     /// one read from the SSD, as the layer's work may still read it (the previous layers' work is done).  0 before
     /// the first layer: only lower-ranked experts give way.
     uint64_t layer_t0_ = 0;
-    /// Held by blob, prefetch, refill, use_blobs and keep_copy, which change the pool and the ring; shared by
-    /// copy_blobs, which only reads them
+    /// Held by the members that change the pool and the ring (blob, prefetch, refill, use_blobs, keep_copies,
+    /// use_if_held and others); shared by copy_blobs, which only reads them
     mutable std::shared_mutex mu_;
 };
 

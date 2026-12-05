@@ -51,10 +51,10 @@ class FetchEngines(unittest.TestCase):
         self.assertIn("signature and every file verified", r.stderr)
 
     def test_a_flavor_without_a_package_is_an_error_unless_skipped(self):
-        r = self.run_script("--flavors", "cuda13,sycl")
+        r = self.run_script("--flavors", "cuda13,cuda12")
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("no linux-x86_64 package", r.stderr)
-        r = self.run_script("--flavors", "sycl", "--skip-missing")
+        r = self.run_script("--flavors", "cuda12", "--skip-missing")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip().split("\t")[-1], "SKIP")
 

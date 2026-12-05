@@ -304,6 +304,10 @@ int iq256_gather_setting() {
     return s;
 }
 
+bool is_kernel_setting_on(const char* name, bool fallback) { return strata::settings().is_on(name, fallback); }
+
+int get_kernel_setting_int(const char* name, int fallback) { return strata::settings().int_or(name, fallback); }
+
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 bool cpu_gather_fast() {
     static const bool ok = [] {
