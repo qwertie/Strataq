@@ -1977,6 +1977,12 @@ bool fast_attn_enabled() {
     return strata::ds4::fast_attn_default(env, false, false, strata::ds4::defaults_026());
 #endif
 }
+/// Checks whether sparse_attn can use its decoded-row buffer instead of a packed-row kernel.
+bool can_use_attn_scratch(int T, int sel_stride, int heads_per_block, const AttnScratch* scr) {
+    const bool few = heads_per_block == -1 || (heads_per_block == 0 && T <= kAttnScratchT);
+    return few && scr != nullptr && scr->rows != nullptr && T <= scr->max_t && sel_stride <= scr->cap;
+}
+
 attnsplit::AttnSplitScratch split_scratch(cudaStream_t s, int heads) {
     static std::mutex mu;
     static std::map<std::pair<int, cudaStream_t>, attnsplit::AttnSplitScratch> m;
@@ -2211,8 +2217,7 @@ void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const i
     }
     // a few queries (a decode step, a short window): their selected rows decoded once a query into the scratch, then
     // the BF16 rows' kernel itself (heads_per_block -1: this way at any T)
-    const bool few = heads_per_block == -1 || (heads_per_block == 0 && T <= kAttnScratchT);
-    if (few && scr != nullptr && scr->rows != nullptr && T <= scr->max_t && sel_stride <= scr->cap) {
+    if (can_use_attn_scratch(T, sel_stride, heads_per_block, scr)) {
         sparse_attn_unpack(ckv, sel, sel_stride, a, T, *scr, 0, s);
         sparse_attn_unpacked(q, win, a, sink, heads, d, T, scale, out, *scr, s);
         return;
@@ -2220,7 +2225,7 @@ void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const i
     // STRATA_DS4_FAST_ATTN=1: the chunked prompt's matrix-core path (16 heads a block, a 16-key tile).  The decode and the
     // verify windows keep the scalar kernels: one query's heads are not the matrix's rows there.
 #if defined(STRATA_USE_HIP)
-    if (fast_attn_enabled() && a.gen != 0 && T >= kFaKeys && heads % kFaHeads == 0) {
+    if (can_sparse_attn_use_fast(a, heads, T, sel_stride, heads_per_block, scr)) {
         strata_ds4_launch(sparse_attn_wmma_kernel, dim3(heads / kFaHeads, T), kThreads, 0, s, q, win, ckv, sel, sel_stride,
                                                                               a, sink, heads, scale, out);
         return;
@@ -2238,6 +2243,16 @@ void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const i
     else if (G == 4) strata_ds4_launch(sparse_attn_packed_kernel<4>, grid, kThreads, 0, s, q, win, c, sel, sel_stride, a, sink, heads, scale, out);
     else if (G == 2) strata_ds4_launch(sparse_attn_packed_kernel<2>, grid, kThreads, 0, s, q, win, c, sel, sel_stride, a, sink, heads, scale, out);
     else strata_ds4_launch(sparse_attn_packed_kernel<1>, grid, kThreads, 0, s, q, win, c, sel, sel_stride, a, sink, heads, scale, out);
+}
+
+bool can_sparse_attn_use_fast(const AttnRows& a, int heads, int T, int sel_stride, int heads_per_block,
+                             const AttnScratch* scr) {
+#if defined(STRATA_USE_HIP)
+    return a.gen != 0 && T >= kFaKeys && heads % kFaHeads == 0 &&
+           !can_use_attn_scratch(T, sel_stride, heads_per_block, scr) && fast_attn_enabled();
+#else
+    return false;
+#endif
 }
 
 bool can_sparse_attn_unpack(int T, int sel_stride, const AttnScratch& scr) {

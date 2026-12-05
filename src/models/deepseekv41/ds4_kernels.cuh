@@ -141,10 +141,11 @@ void cand_blocks(const float* score, long long stride, int T, const Rows& r, int
 
 /// Sparse attention, query t: heads x d values of q[t] against win rows win0[t] .. win0[t] + nwin[t] - 1 of the window
 /// buffer (d BF16 each) and the nsel[t] compressed rows ckv.row(sel[t][i]) (format ckv_fmt: the cache's kKvFp4, or
-/// kKvBf16 back to back from ckv.base); K = V, a learned sink logit per head.  The packed rows, the same bits either
-/// way: up to kAttnScratchT queries (with a scratch, heads_per_block 0; or -1, any T) decoded once a query into scr's
-/// BF16 rows for the BF16 rows' kernel; else a kernel that decodes each staged row once for heads_per_block heads of a
-/// query (1, 2, 4, 8; 0: as many as keep two blocks a multiprocessor).
+/// kKvBf16 back to back from ckv.base); K = V, a learned sink logit per head. Matrix-core and split-KV paths may
+/// differ in rounding. On the scalar paths, the same bits either way: up to kAttnScratchT queries (with a scratch,
+/// heads_per_block 0; or -1, any T) decoded once a query into scr's BF16 rows for the BF16 rows' kernel; else a kernel
+/// that decodes each staged row once for heads_per_block heads of a query (1, 2, 4, 8; 0: as many as keep two blocks a
+/// multiprocessor).
 struct AttnScratch {
     uint16_t* rows = nullptr;   // [max_t * cap][512] BF16
     int max_t = 0, cap = 0;     // queries, rows a query (at least the sel_stride)
@@ -160,6 +161,10 @@ struct AttnRows {
 void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const int* sel, int sel_stride,
                  const AttnRows& a, const float* sink, int heads, int d, int T, float scale, float* out, cudaStream_t s,
                  int ckv_fmt = kKvFp4, int heads_per_block = 0, const AttnScratch* scr = nullptr);
+/// Reports whether a valid kKvFp4 sparse_attn call uses HIP matrix cores, accounting for scratch dispatch and the
+/// current device's ds4-fast-attn setting. Used by ds4_gguf_test to allow rounding differences only on that path.
+bool can_sparse_attn_use_fast(const AttnRows& a, int heads, int T, int sel_stride, int heads_per_block,
+                             const AttnScratch* scr);
 /// Checks whether sparse_attn_unpack and sparse_attn_unpacked can attend T queries of kKvFp4 rows (sel_stride apart)
 /// through `scr`: sparse_attn's few-query path in two parts, which ds4_model.cu's run_attention uses to decode each
 /// conversation's selected rows on their own and then attend for all of them in one launch.  False on Metal and when

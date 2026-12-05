@@ -4,8 +4,8 @@
 // double-precision reference of random BF16 matrices and MXFP4 experts: the GEMVs (BF16 / MXFP4, 1..16 activations,
 // aligned or not), the token experts (gate / up / swiglu / down / combine, experts off the device, the CPU part, the
 // shared expert), a window's grouped experts (bit for bit the token path's), the prompt path's expert sets and the CPU
-// lane's rows; and the KV caches' packed rows (ds4_kernels.cu) against the BF16 rows bit for bit.  Needs a GPU, no
-// model.
+// lane's rows; and the KV caches' packed rows (ds4_kernels.cu) against the BF16 rows, allowing matrix-core rounding.
+// Needs a GPU, no model.
 // ds4_gguf_test [n_embd n_ff] | --kv (the caches alone) | --rows (batched matrix-vector rows)
 #include "strata/base/settings.hpp"
 #include "../../src/models/deepseekv41/ds4_gguf.cuh"
@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <thread>
 #include <cstdlib>
 #include <cstring>
@@ -122,21 +123,41 @@ double swiglu(double g, double u, double lim) {
     return g / (1.0 + std::exp(-g)) * u;
 }
 
+/// Gets the largest absolute error divided by the reference's largest magnitude; nonfinite inputs fail.
+/// Used by expect and test_kv_pack. When supplied, at receives an index attaining the error.
+template <class T>
+double get_max_relative_error(const float* got, const T* want, size_t n, size_t* at = nullptr);
+
 void expect(const char* what, const float* got, const double* want, size_t n, double rtol) {
-    double worst = 0, scale = 1e-30;
-    for (size_t i = 0; i < n; ++i) scale = std::max(scale, std::fabs(want[i]));
     size_t at = 0;
-    for (size_t i = 0; i < n; ++i) {
-        const double e = std::fabs(got[i] - want[i]) / scale;
-        if (!(e <= worst)) {
-            worst = e;
-            at = i;
-        }
-    }
+    const double worst = get_max_relative_error(got, want, n, &at);
     const bool ok = worst <= rtol;
-    if (!ok) ++g_fail;
+    if (!ok)
+        ++g_fail;
     std::printf("%-44s %s  max rel err %.2e (at %zu: %.6g vs %.6g)\n", what, ok ? "ok  " : "FAIL", worst, at,
                 (double) got[at], want[at]);
+}
+
+template <class T>
+double get_max_relative_error(const float* got, const T* want, size_t n, size_t* at) {
+    double worst = 0.0, scale = 1e-30;
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(got[i]) || !std::isfinite(want[i])) {
+            if (at != nullptr)
+                *at = i;
+            return std::numeric_limits<double>::infinity();
+        }
+        scale = std::max(scale, std::fabs((double) want[i]));
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const double e = std::fabs((double) got[i] - want[i]) / scale;
+        if (e > worst) {
+            worst = e;
+            if (at != nullptr)
+                *at = i;
+        }
+    }
+    return worst;
 }
 
 template <class T>
@@ -785,7 +806,7 @@ QExperts make_q(int D, int F, int n_exp, int tg, int td) {
 }
 
 // test_experts' checks for low-bit experts: the token path, the window (bit for bit the token path's), the prompt sets
-// and the CPU lane (ggml-cpu's arithmetic: Q8_K activations, so against a reference on those)
+// and the CPU lane (against a reference on the rounded activations it took)
 void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
     const int n_exp = 10, k = 6, T = 4;
     const float lim = 10.0f;
@@ -990,22 +1011,27 @@ void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
                 yp[i] = yo[i].data();
             }
             gg::iq_cpu_down(fm, E.mat(e, 2), hp, n, yp, 0, D);
-            // the reference on the Q8_K values the CPU took (block_q8_K: F32 d, int8 qs[256], int16 bsums[16])
-            auto q8k = [](const std::vector<uint8_t>& q, int kk) {
+            /// Decodes the CPU reference's Q8F (kk / 32 F32 scales, then kk int8) or ggml Q8_K activations
+            /// (block_q8_K: F32 d, int8 qs[256], int16 bsums[16]).
+            auto get_activation_values = [](int type, const std::vector<uint8_t>& q, int kk) {
                 std::vector<float> v(kk);
-                for (int b = 0; b < kk / 256; ++b) {
-                    const uint8_t* p = q.data() + (size_t) b * 292;
+                const bool q8f = type == gg::kActQ8F;
+                for (int i = 0; i < kk; ++i) {
+                    const size_t scale_at = q8f ? (size_t) i / 32 * 4 : (size_t) i / 256 * 292;
+                    const size_t value_at = q8f ? (size_t) kk / 32 * 4 + i : scale_at + 4 + i % 256;
                     float d;
-                    std::memcpy(&d, p, 4);
-                    for (int j = 0; j < 256; ++j) v[b * 256 + j] = d * (float) (int8_t) p[4 + j];
+                    std::memcpy(&d, q.data() + scale_at, 4);
+                    v[i] = d * (float) (int8_t) q[value_at];
                 }
                 return v;
             };
-            const bool k8 = fm.gu_act == GGML_TYPE_Q8_K && fm.d_act == GGML_TYPE_Q8_K;
+            auto is_known = [](int type) { return type == gg::kActQ8F || type == GGML_TYPE_Q8_K; };
+            const bool known = is_known(fm.gu_act) && is_known(fm.d_act);
             std::vector<float> got_h, got_y;
             std::vector<double> want_h, want_y;
-            for (int i = 0; i < n && k8; ++i) {
-                const std::vector<float> xa = q8k(aq[i], D), ha = q8k(hq[i], F);
+            for (int i = 0; i < n && known; ++i) {
+                const std::vector<float> xa = get_activation_values(fm.gu_act, aq[i], D),
+                                         ha = get_activation_values(fm.d_act, hq[i], F);
                 for (int f = 0; f < F; ++f) {
                     got_h.push_back(ff[i][f]);
                     want_h.push_back(swiglu(E.dot(e, 0, f, xa.data()), E.dot(e, 1, f, xa.data()), lim));
@@ -1015,12 +1041,12 @@ void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
                     want_y.push_back(E.dot(e, 2, d, ha.data()));
                 }
             }
-            if (!k8) {
+            if (!known) {
                 std::printf("%-44s FAIL  activation types %d / %d\n", "  CPU lane", fm.gu_act, fm.d_act);
                 ++g_fail;
             } else {
-                expect("  CPU lane gate/up (Q8_K)", got_h.data(), want_h.data(), want_h.size(), 1e-4);
-                expect("  CPU lane down (Q8_K)", got_y.data(), want_y.data(), want_y.size(), 1e-4);
+                expect("  CPU lane gate/up", got_h.data(), want_h.data(), want_h.size(), 1e-4);
+                expect("  CPU lane down", got_y.data(), want_y.data(), want_y.size(), 1e-4);
             }
         }
     }
@@ -1408,6 +1434,10 @@ void kv_same(const char* what, const void* a, const void* b, size_t bytes) {
     std::printf("%-44s %s  %zu bytes %s\n", what, ok ? "ok  " : "FAIL", bytes, ok ? "identical" : "DIFFER");
 }
 
+/// Allows FP16 rounding in test_kv_pack relative to the largest BF16-row result. Measured errors on a Radeon 8060S
+/// (gfx1151, Windows HIP): 4.4e-2 for 16 queries and 7.3e-2 for 256. This is a coarse equivalence check.
+constexpr double kFastAttnRtol = 0.15;
+
 void test_kv_pack(cudaStream_t s) {
     const int HD = 512, IX = 128, NC = 65536 / 4 + 1, WIN = 128;
     // the compressed KV (FP4, an E4M3 scale per 16) and the index keys (FP4, a power-of-two scale per 32)
@@ -1506,6 +1536,9 @@ void test_kv_pack(cudaStream_t s) {
         std::vector<int> sel((size_t) TM * SEL);
         for (int& v : sel) v = (int) (rng() % (unsigned) NC);
         std::vector<float> xw = kv_rows(WIN + TM, HD);
+        // Matrix-core attention converts window operands to FP16; kv_rows deliberately includes larger outliers.
+        for (float& v : xw)
+            v = std::clamp(v, -60000.0f, 60000.0f);
         float *d_q = dev(q), *d_sink = dev(sink), *d_xw = dev(xw), *o1 = nullptr, *o2 = nullptr;
         int* d_sel = dev(sel);
         uint16_t* ext = nullptr;
@@ -1549,12 +1582,19 @@ void test_kv_pack(cudaStream_t s) {
             dk::sparse_attn(d_q, ext, rc16, d_sel, SEL, ar, d_sink, NH, HD, T, scale, o1, s, dk::kKvBf16);
             CU(cudaStreamSynchronize(s));
             const std::vector<float> want = host(o1, n);
-            bool same = true;
+            bool same = true, ok = true;
+            double worst = 0.0;
             for (int g : {-1, 0, 1, 2, 4, 8}) {
                 CU(cudaMemset(o2, 0xff, n * 4));
                 dk::sparse_attn(d_q, ext, rc4, d_sel, SEL, ar, d_sink, NH, HD, T, scale, o2, s, dk::kKvFp4, g, &scr);
                 CU(cudaStreamSynchronize(s));
-                same = same && std::memcmp(want.data(), host(o2, n).data(), n * 4) == 0;
+                const std::vector<float> got = host(o2, n);
+                const bool identical = std::memcmp(want.data(), got.data(), n * 4) == 0;
+                const double error = get_max_relative_error(got.data(), want.data(), n);
+                const bool fast = dk::can_sparse_attn_use_fast(ar, NH, T, SEL, g, &scr);
+                same = same && identical;
+                worst = std::max(worst, error);
+                ok = ok && std::isfinite(error) && (fast ? error <= kFastAttnRtol : identical);
             }
             // the time: BF16 rows; packed as the engine runs it (0), through the scratch (-1), staged (its own G)
             float us[4];
@@ -1574,12 +1614,17 @@ void test_kv_pack(cudaStream_t s) {
                 CU(cudaEventElapsedTime(&ms, e0, e1));
                 us[w] = ms * 1000.0f / sh.iters;
             }
-            if (!same) ++g_fail;
-            char what[96];
+            if (!ok)
+                ++g_fail;
+            char what[96], how[48];
             std::snprintf(what, sizeof what, "kv pack: sparse attention, %s", sh.what);
+            if (same)
+                std::snprintf(how, sizeof how, "identical");
+            else
+                std::snprintf(how, sizeof how, "max rel err %.2e", worst);
             std::printf("%-44s %s  %s every way; BF16 rows %.1f us a call, packed %.1f (decoded once a query %.1f, "
                         "staged %.1f)\n",
-                        what, same ? "ok  " : "FAIL", same ? "identical" : "DIFFER", us[0], us[1], us[2], us[3]);
+                        what, ok ? "ok  " : "FAIL", how, us[0], us[1], us[2], us[3]);
         }
         CU(cudaEventDestroy(e0));
         CU(cudaEventDestroy(e1));
