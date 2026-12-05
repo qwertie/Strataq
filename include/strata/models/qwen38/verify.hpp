@@ -627,8 +627,7 @@ private:
     uint32_t* h_gate_ = nullptr; uint32_t* m_gate_ = nullptr;           ///< mapped: how many gates the host opened
     uint32_t* h_gate_err_ = nullptr; uint32_t* m_gate_err_ = nullptr;   ///< mapped: a gate gave up waiting
     /// Per batch row, 1 if the step uses it and 0 for a row a window launched early reserved but the step leaves
-    /// unused (fewer drafts than reserved): mapped staging and its device copy, which drop_unused_routes and the
-    /// multi-column GEMVs (MmvqLiveColumns) read.
+    /// unused (fewer drafts than reserved): mapped staging and its device copy, which drop_unused_routes reads.
     int32_t* h_live_ = nullptr; int32_t* m_live_ = nullptr; int32_t* live_ = nullptr;
     uint32_t gate_launched_ = 0;         ///< the gated graphs (windows and commits) launched so far
     std::vector<int> early_next_;        ///< set_early_next's, for the next run_slot_rows call only

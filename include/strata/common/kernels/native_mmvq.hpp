@@ -32,24 +32,6 @@ std::size_t native_q8_1_bytes(int n_in, int ncols = 1);
 // graph capture; captured graphs keep the kernels they captured.
 void native_mmvq_set_multi_exact(bool exact);
 bool native_mmvq_multi_exact();
-/// Gets / sets the calling thread's column mask (device; null: none): native_mmvq_multi_kernel skips column j where
-/// live[j] is 0 and writes 0 there; the other columns' results are unchanged. Set by MmvqLiveColumns.
-const int32_t* native_mmvq_live_cols();
-void native_mmvq_set_live_cols(const int32_t* live);
-
-/// Lets the calling thread's multi-column MMVQ launches skip the rows a batch window holds but its step leaves unused
-/// (the Qwen3.8 verifier, while it records such a window), then restores the mask before it.
-class MmvqLiveColumns {
-public:
-    explicit MmvqLiveColumns(const int32_t* live) : previous_(native_mmvq_live_cols()) {
-        native_mmvq_set_live_cols(live);
-    }
-    ~MmvqLiveColumns() { native_mmvq_set_live_cols(previous_); }
-    MmvqLiveColumns(const MmvqLiveColumns&) = delete;
-    MmvqLiveColumns& operator=(const MmvqLiveColumns&) = delete;
-private:
-    const int32_t* previous_;
-};
 // B6 (lab, opt-in STRATA_B6_MMVQ_ROWS=1): the exact multi-column layout with the activation blocks of every column
 // loaded once per weight block and reused across the block's rows (bitwise the same sums as the default exact
 // layout). 0 = off (default), 1 = 2 rows per block, 2 / 4 / 8 = that many rows. Q4_K, Q5_K, Q6_K and IQ4_XS only.

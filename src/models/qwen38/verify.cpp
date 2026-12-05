@@ -1460,8 +1460,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const bool may_drop_rows = batch_rec_ && live_ != nullptr && !one_row_per_slot(brow_, T);
     if (may_drop_rows)
         copy_i32_from_mapped(live_, m_live_, T, cs);
-    // gets the mask of rows tb.. for the multi-column GEMVs of a row group or head chunk that starts at row tb
-    auto live_from = [&](int tb) -> const int32_t* { return may_drop_rows ? live_ + tb : nullptr; };
     // ---- the window's inputs, from mapped staging.  With branches the steps and positions (first read by the first
     // layer's mixer) cross PCIe on side 1 beside the embedding and the first hyper-connection read.
     copy_i32_from_mapped(tok_, m_tok_, T, cs);
@@ -1520,7 +1518,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     // ---------------------------------------------------------------- pre(l, group): up to the ring
     auto pre = [&](int64_t l, int grp) -> bool {
         const int tb = tb_[grp], te = te_[grp], n = te - tb;
-        const strata::kernels::MmvqLiveColumns live_columns(live_from(tb));
         // Validated layouts keep each slot contiguous, so matching endpoints share one state.
         const bool one_chain = !batch_rec_ || brow_[tb] == brow_[te - 1];
         stamp(l, 0, grp);
@@ -2380,7 +2377,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                               !cvec().covers(g.n_layers - 1);
     auto post = [&](int64_t l, int grp) -> bool {
         const int tb = tb_[grp], te = te_[grp], n = te - tb;
-        const strata::kernels::MmvqLiveColumns live_columns(live_from(tb));
         const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
         const int64_t cap = (int64_t) n * K, capx = (int64_t) max_t_ * K;
         int32_t* pl = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16);
@@ -2551,7 +2547,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (!hn || !hd || !hu) { err = "verify: an output_hc_* weight is missing"; return false; }
       for (int h0 = 0; h0 < T; h0 += kFusedGrMaxT) {
         const int HT = std::min(T - h0, kFusedGrMaxT);   // this chunk's columns: h0 .. h0 + HT
-        const strata::kernels::MmvqLiveColumns live_columns(live_from(h0));
         // S25 (STRATA_HC_Q8=1): the final mixer from the GGUF's Q8_0 projections too, through the same multi read
         // (no pending write, no inject)
         const bool mix_q8 = hd->hc_q8 != nullptr && hu->hc_q8 != nullptr && head_ != nullptr && head_->loaded();
