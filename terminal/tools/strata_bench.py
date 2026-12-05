@@ -55,7 +55,7 @@ from strata_base.memory import read_ram             # noqa: E402
 from strata_cli.bench_facts import SECRET_KEY, base_if_path, redact_object, redactor, run_cmd, usable_key  # noqa: E402
 from strata_common.expert_fill import wait_for_http_experts  # noqa: E402
 from strata_common import cfg_paths  # noqa: E402
-from strata_common.paths import find_engine_source  # noqa: E402
+from strata_common.paths import find_checkout, find_engine_source  # noqa: E402
 
 SCHEMA = 1
 CHAT_MAX_TOKENS = 100
@@ -563,9 +563,10 @@ def project_version() -> str | None:
 
 
 def git_commit() -> str | None:
-    if not (ROOT / ".git").exists():
+    checkout = find_checkout(ROOT)
+    if checkout is None:
         return None
-    out = run_cmd(["git", "-C", str(ROOT), "rev-parse", "--short=8", "HEAD"]).strip()
+    out = run_cmd(["git", "-C", str(checkout), "rev-parse", "--short=8", "HEAD"]).strip()
     return out or None
 
 

@@ -37,3 +37,10 @@ def find_strata_folder(terminal: Path) -> Path:
     """Gets the folder a person sees as their Strata, given the Terminal's folder: the checkout around `terminal`,
     else `terminal` itself. The default data folder, Strata-data, is placed beside it."""
     return terminal.parent if find_engine_source(terminal) != terminal else terminal
+
+
+def find_checkout(terminal: Path) -> Path | None:
+    """Gets the git checkout that the Terminal in `terminal` runs from, or None for an installed Terminal or a
+    release archive."""
+    folder = find_strata_folder(terminal)
+    return folder if (folder / ".git").exists() else None

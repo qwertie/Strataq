@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Callable
 
 from strata_common import acquisition, cfg_paths, engine_component as ec, signing
+from strata_common.paths import find_engine_source
 from strata_control import components, feed as feedmod, preset_marks
 from strata_common import dsv41_paths
 from strata_base import longpath, loopback, transfer
@@ -1394,7 +1395,8 @@ def source_tree_version(root: Path | None = None) -> str | None:
     Used only to PRINT what a checkout runs (`update --check` said `Control  ?: available`); the decision to stage a Control copy does not use it."""
     root = root or Path(__file__).resolve().parents[1]
     try:
-        found = re.search(r"^\s*project\([^)]*?VERSION\s+([0-9]+(?:\.[0-9]+)+)", (root / "CMakeLists.txt").read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+        text = (find_engine_source(root) / "CMakeLists.txt").read_text(encoding="utf-8", errors="replace")
+        found = re.search(r"^\s*project\([^)]*?VERSION\s+([0-9]+(?:\.[0-9]+)+)", text, re.MULTILINE)
     except OSError:
         return None
     return found.group(1) if found else None

@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import setup  # noqa: E402
-from strata_common.paths import find_engine_source, find_strata_folder  # noqa: E402
+from strata_common.paths import find_checkout, find_engine_source, find_strata_folder  # noqa: E402
 
 
 class FolderTest(unittest.TestCase):
@@ -27,6 +27,9 @@ class FolderTest(unittest.TestCase):
             make_new_checkout(checkout)
             self.assertEqual(find_engine_source(checkout / "terminal"), checkout / "engine")
             self.assertEqual(find_strata_folder(checkout / "terminal"), checkout)
+            self.assertIsNone(find_checkout(checkout / "terminal"), "no .git: a copy, not a git checkout")
+            (checkout / ".git").mkdir()
+            self.assertEqual(find_checkout(checkout / "terminal"), checkout)
 
     def test_old_layout_and_installed_terminal(self):
         with tempfile.TemporaryDirectory() as d:

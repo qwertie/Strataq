@@ -22,6 +22,7 @@ from pathlib import Path
 from strata_base.hashing import sha256_file
 from strata_base.memory import read_ram
 from strata_base import sysinfo
+from strata_common.paths import find_checkout
 
 ROOT = Path(__file__).resolve().parents[1]
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -422,8 +423,8 @@ def os_info() -> dict:
 
 def git_commit(folder: Path = ROOT) -> str | None:
     """The full commit of this checkout, or the COMMIT file a release archive carries; None for neither."""
-    if (folder / ".git").exists():
-        out = run_cmd(["git", "-C", str(folder), "rev-parse", "HEAD"]).strip().lower()
+    if checkout := find_checkout(folder):
+        out = run_cmd(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip().lower()
         if HEX40.match(out):
             return out
     try:
@@ -462,7 +463,7 @@ def software(why: Why, machine: dict, *, engine_version: str | None, build_optio
     drivers = [{"name": "gpu-driver", "version": machine["driver"]}] if machine.get("driver") else []
     block = {"os": os_info(), "drivers": drivers or None, "runtime": runtime or None,
              "strata_commit": commit, "engine_version": engine_version,
-             "build_kind": "source" if (ROOT / ".git").exists() else "release",
+             "build_kind": "source" if find_checkout(ROOT) else "release",
              "runner_commit": commit, "build_options": build_options}
     if not drivers:
         why.add("/software/drivers", "no GPU driver version was reported by the local tools")

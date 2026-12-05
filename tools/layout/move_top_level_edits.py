@@ -204,3 +204,23 @@ rep("tools/packaging/package_terminal.py", "\n\ndef _source_version() -> str:",
     '    checkout\'s."""\n'
     '    return (REPO if item == "README.md" else ROOT) / item\n'
     '\n\ndef _source_version() -> str:')
+
+# tests that read files outside terminal/ by a name kept in a table or a helper
+rep('terminal/tests/terminal/test_bench_standard.py',
+    '            self.assertIn("strata.py bench run", (self.ROOT / name).read_text(encoding="utf-8"))',
+    '            self.assertIn("strata.py bench run", (self.ROOT.parent / "tools" / name).read_text(encoding="utf-8"))')
+rep('terminal/tests/terminal/test_install_scripts_env.py',
+    '            text = (ROOT / name).read_text(encoding="utf-8")',
+    '            text = (ROOT.parent / name).read_text(encoding="utf-8")')
+rep('terminal/tests/terminal/test_tui2_023_versions.py',
+    'first("CMakeLists.txt", ',
+    'first("../engine/CMakeLists.txt", ')
+rep('terminal/tools/test_cyrillic_paths.py',
+    '("START-HERE.bat", "bin/strata.cmd", "bin/strata.ps1")',
+    '("../START-HERE.bat", "bin/strata.cmd", "bin/strata.ps1")')
+rep('terminal/tools/test_qwen4_intake.py',
+    '    return (ROOT / rel).read_text(encoding="utf-8")',
+    '    return (ROOT.parent / "engine" / rel).read_text(encoding="utf-8")')
+rep('terminal/tests/terminal/test_bundle_imports.py',
+    'src, dst = ROOT / item, cls.root / item',
+    'src, dst = pt.source_of(item), cls.root / item')

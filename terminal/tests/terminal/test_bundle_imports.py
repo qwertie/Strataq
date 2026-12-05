@@ -37,7 +37,7 @@ class BundleImports(unittest.TestCase):
         cls.root.mkdir()
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
         for item in pt.PAYLOAD:
-            src, dst = ROOT / item, cls.root / item
+            src, dst = pt.source_of(item), cls.root / item
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
                 shutil.copytree(src, dst, ignore=ignore)

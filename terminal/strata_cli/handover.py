@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from strata_common.paths import find_checkout
+
 ENV_GUARD = "STRATA_HANDOVER"
 ENV_OFF = "STRATA_NO_HANDOVER"
 ENV_CHECKOUT = "STRATA_HANDOVER_IN_CHECKOUT"         # tests only: allow a hand-over from a source checkout
@@ -26,7 +28,7 @@ ENV_CHECKOUT = "STRATA_HANDOVER_IN_CHECKOUT"         # tests only: allow a hand-
 
 def running_from_checkout() -> bool:
     """True when this Terminal runs from a git checkout (the source route) rather than an installed bundle."""
-    return (Path(__file__).resolve().parents[1] / ".git").exists()
+    return find_checkout(Path(__file__).resolve().parents[1]) is not None
 _FOLDER = re.compile(r"^[\w.+-]+$")
 _VERSION = re.compile(r"^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z][0-9A-Za-z.]*)?$")     # 0.2.2, or a pre-release such as 0.2.2-rc1
 
