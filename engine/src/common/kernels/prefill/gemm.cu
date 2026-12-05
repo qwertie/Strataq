@@ -1,6 +1,8 @@
 // src/common/kernels/prefill/gemm.cu - see include/strata/common/kernels/prefill/gemm.hpp.
 #include "strata/base/gpu/managed_memory.hpp"
-#include "strata/base/platform/env.hpp"
+#include "strata/base/gpu/on_device.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/dequant_bf16.hpp"
 #if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
@@ -122,7 +124,7 @@ __global__ void bf16_to_f16_rows(const uint16_t* __restrict__ s, __half* __restr
 void gemm_set_f16_range(bool on) {
 #if defined(__HIPCC__)
     const int v = on ? 1 : 0;
-    if (cudaMemcpyToSymbol(g_f16_range_on_g, &v, sizeof v) != cudaSuccess) {
+    if (gpu::copy_to_symbol(g_f16_range_on_g, &v, sizeof v) != cudaSuccess) {
         std::fprintf(stderr, "prefill gemm: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
     }
@@ -133,12 +135,12 @@ void gemm_set_f16_range(bool on) {
 bool gemm_f16_range_read(float max_abs[2], unsigned long long over[2], bool reset) {
 #if defined(__HIPCC__)
     unsigned bits[2] = {0, 0}; unsigned long long o[2] = {0, 0};
-    if (cudaMemcpyFromSymbol(bits, g_f16_range_max_g, sizeof bits) != cudaSuccess ||
-        cudaMemcpyFromSymbol(o, g_f16_range_over_g, sizeof o) != cudaSuccess) { cudaGetLastError(); return false; }
+    if (gpu::copy_from_symbol(bits, g_f16_range_max_g, sizeof bits) != cudaSuccess ||
+        gpu::copy_from_symbol(o, g_f16_range_over_g, sizeof o) != cudaSuccess) { cudaGetLastError(); return false; }
     for (int k = 0; k < 2; ++k) { union { unsigned u; float f; } c; c.u = bits[k]; max_abs[k] = c.f; over[k] = o[k]; }
     if (reset) {
         const unsigned z[2] = {0, 0}; const unsigned long long zz[2] = {0, 0};
-        cudaMemcpyToSymbol(g_f16_range_max_g, z, sizeof z); cudaMemcpyToSymbol(g_f16_range_over_g, zz, sizeof zz);
+        gpu::copy_to_symbol(g_f16_range_max_g, z, sizeof z); gpu::copy_to_symbol(g_f16_range_over_g, zz, sizeof zz);
     }
     return true;
 #else
@@ -210,7 +212,7 @@ struct HipLtState {
     std::set<std::tuple<strata::prefill::hipblaslt::InputType, int, int, int, int>> fallback_shapes;
 
     ~HipLtState() {
-        if (std::getenv("STRATA_HIPBLASLT_VERBOSE")) {
+        if (strata::settings().is_on("hipblaslt-verbose", false)) {
             std::fprintf(stderr, "prefill gemm: hipBLASLt summary launches=%llu fallbacks=%llu unique_fallback_shapes=%zu\n",
                          (unsigned long long) lt_launches, (unsigned long long) fallbacks, fallback_shapes.size());
             for (const auto& shape : fallback_shapes) {
@@ -275,10 +277,11 @@ std::string own_tuning_dir() {
 
 std::unique_ptr<HipLtState> create_hipblaslt_state(void* workspace, size_t workspace_bytes) {
     std::string path_own;
-    const char* path = std::getenv("STRATA_HIPBLASLT_TUNING");
+    const char* path = strata::settings().text("hipblaslt-tuning");
     bool from_package = false, table_forced = false;
-    if (!path || !*path) {
-        const char* sw = std::getenv("STRATA_HIPBLASLT_TABLE");     // the launcher's switch (strata_control/hipblaslt_tuning.py): off / on / auto
+    if (!path) {
+        // the launcher's switch (strata_control/hipblaslt_tuning.py): off / on / auto
+        const char* sw = strata::settings().text("hipblaslt-table");
         std::string low = sw != nullptr ? sw : "";                   // trimmed and lower case, as the launcher reads it
         while (!low.empty() && std::isspace((unsigned char) low.back())) low.pop_back();
         while (!low.empty() && std::isspace((unsigned char) low.front())) low.erase(low.begin());
@@ -348,7 +351,7 @@ HipLtCachedAlgo resolve_hipblaslt_algo(HipLtState& state, strata::prefill::hipbl
     if (cached != state.cache.end()) return cached->second;
 
     HipLtCachedAlgo resolved;
-    const bool verbose = std::getenv("STRATA_HIPBLASLT_VERBOSE") != nullptr;
+    const bool verbose = strata::settings().is_on("hipblaslt-verbose", false);
     const auto* row = state.table.closest(type, n, k, ldy, t);
     if (!row) {
         if (verbose) {
@@ -428,7 +431,7 @@ bool try_hipblaslt(void* opaque_state, strata::prefill::hipblaslt::InputType typ
     if (resolved.workspace_bytes > state->workspace_bytes) {
         ++state->fallbacks;
         state->fallback_shapes.emplace(type, (int) t, (int) n, (int) k, (int) ldy);
-        if (std::getenv("STRATA_HIPBLASLT_VERBOSE")) {
+        if (strata::settings().is_on("hipblaslt-verbose", false)) {
             std::fprintf(stderr, "prefill gemm: Lt fallback; solution needs %zu workspace bytes, have %zu\n",
                          resolved.workspace_bytes, state->workspace_bytes);
         }
@@ -477,7 +480,7 @@ struct RocBlasState {
     uint64_t fallbacks = 0;
 
     ~RocBlasState() {
-        if (std::getenv("STRATA_ROCBLAS_VERBOSE")) {
+        if (strata::settings().is_on("rocblas-verbose", false)) {
             std::fprintf(stderr, "prefill gemm: rocBLAS tuning summary tuned_launches=%llu fallbacks=%llu\n",
                          (unsigned long long) tuned_launches, (unsigned long long) fallbacks);
         }
@@ -486,8 +489,8 @@ struct RocBlasState {
 };
 
 std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
-    const char* path = std::getenv("STRATA_ROCBLAS_TUNING");
-    if (!path || !*path) return nullptr;
+    const char* path = strata::settings().text("rocblas-tuning");
+    if (!path) return nullptr;
     auto state = std::make_unique<RocBlasState>();
     if (rocblas_create_handle(&state->handle) != rocblas_status_success) {
         std::fprintf(stderr, "prefill gemm: rocBLAS handle creation failed; its default kernels run\n");
@@ -537,7 +540,7 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
                                    tiny, rocblas_datatype_f16_r, 64, tiny + 64 * 64, rocblas_datatype_f16_r, 64, &zero,
                                    tiny + 2 * 64 * 64, rocblas_datatype_f16_r, 128, tiny + 2 * 64 * 64,
                                    rocblas_datatype_f16_r, 128, rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0);
-            (void) hipStreamSynchronize((hipStream_t) stream);
+            (void) gpu::synchronize_stream((cudaStream_t) stream);
             (void) hipFree(tiny);
         }
     }
@@ -562,7 +565,7 @@ bool try_rocblas_f16o(void* opaque_state, const uint16_t* X, const uint16_t* W, 
             pick.tuned = true;
             pick.solution = row->solution;
         }
-        if (std::getenv("STRATA_ROCBLAS_VERBOSE")) {
+        if (strata::settings().is_on("rocblas-verbose", false)) {
             if (pick.tuned)
                 std::fprintf(stderr, "prefill gemm: rocBLAS solution %d for T=%lld N=%lld K=%lld ldy=%lld\n",
                              pick.solution, (long long) T, (long long) N, (long long) K, (long long) ldy);
@@ -592,7 +595,7 @@ bool try_rocblas_f16o(void* opaque_state, const uint16_t* X, const uint16_t* W, 
                              "three times; the default kernel runs for this shape\n", it->second.solution, (int) status,
                      (long long) T, (long long) N, (long long) K, (long long) ldy);
         it->second.tuned = false;
-    } else if (std::getenv("STRATA_ROCBLAS_VERBOSE")) {
+    } else if (strata::settings().is_on("rocblas-verbose", false)) {
         std::fprintf(stderr, "prefill gemm: rocBLAS solution %d refused (status %d) for T=%lld N=%lld K=%lld ldy=%lld; "
                              "the default kernel this time\n", it->second.solution, (int) status, (long long) T,
                      (long long) N, (long long) K, (long long) ldy);
@@ -612,14 +615,14 @@ bool prompt_f16() {
     if (const int8_t c = cached[dev].load(std::memory_order_relaxed)) return c == 2;
     // Opt-in (#835): only STRATA_HIP_PROMPT_F16=1 turns it on.  It changes the prompt path's numbers (an FP16 rounding of
     // each 16-bit GEMM's output), so no card gets it unasked.  On gfx103x it is ~2x faster, so we say so once.
-    const char* e = std::getenv("STRATA_HIP_PROMPT_F16");
-    const bool on = e != nullptr && e[0] == '1';
+    const bool on = strata::settings().is_on("hip-prompt-f16", false);
     hipDeviceProp_t p{};
     if (hipGetDeviceProperties(&p, dev) != hipSuccess) { (void) hipGetLastError(); p.gcnArchName[0] = 0; }
     if (on) std::fprintf(stderr, "strata prefill: HIP device %d%s%s - STRATA_HIP_PROMPT_F16=1: the prompt's 16-bit GEMMs run FP16 in and out "
                                  "(rocBLAS is tuned only for that on gfx103x; not bit-identical to the default)%s",
                          dev, p.gcnArchName[0] ? " " : "", p.gcnArchName, "\n");
-    else if (e == nullptr && std::strncmp(p.gcnArchName, "gfx103", 6) == 0)
+    else if (strata::settings().text("hip-prompt-f16") == nullptr &&
+             std::strncmp(p.gcnArchName, "gfx103", 6) == 0)
         std::fprintf(stderr, "strata prefill: HIP device %d %s - tip: STRATA_HIP_PROMPT_F16=1 reads long prompts about 2x faster here "
                              "(FP16 prompt GEMMs, rocBLAS is tuned only for FP16 on gfx103x; the numbers differ slightly)%s",
                      dev, p.gcnArchName, "\n");
@@ -645,9 +648,9 @@ const uint16_t* Gemm::unpad_x(const uint16_t* X, int64_t T, int64_t K, int64_t l
         unpadded_x_ = (uint16_t*) p;
         unpadded_x_elems_ = need;
     }
-    if (cudaMemcpy2DAsync(unpadded_x_, (size_t) K * sizeof(uint16_t), X, (size_t) ldx * sizeof(uint16_t),
-                          (size_t) K * sizeof(uint16_t), (size_t) T, cudaMemcpyDeviceToDevice,
-                          (cudaStream_t) stream_) != cudaSuccess) {
+    if (gpu::copy_2d_async(unpadded_x_, (size_t) K * sizeof(uint16_t), X, (size_t) ldx * sizeof(uint16_t),
+                           (size_t) K * sizeof(uint16_t), (size_t) T, cudaMemcpyDeviceToDevice,
+                           (cudaStream_t) stream_) != cudaSuccess) {
         cudaGetLastError();
         return nullptr;
     }
@@ -658,7 +661,7 @@ bool gemm_dequant_side() {
 #if defined(__HIPCC__)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_DEQUANT_SIDE"); return v && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("dequant-side", false);
     return on;
 #endif
 }
@@ -666,10 +669,10 @@ bool gemm_dequant_side() {
 Gemm::~Gemm() {
     for (W16Entry& e : w16_) if (e.d) (void) cudaFree(e.d);
     for (void* e : side_ready_)
-        if (e) (void) cudaEventDestroy((cudaEvent_t) e);
+        if (e) (void) gpu::destroy_event((cudaEvent_t) e);
     for (void* e : side_free_)
-        if (e) (void) cudaEventDestroy((cudaEvent_t) e);
-    if (side_stream_) (void) cudaStreamDestroy((cudaStream_t) side_stream_);
+        if (e) (void) gpu::destroy_event((cudaEvent_t) e);
+    if (side_stream_) (void) gpu::destroy_stream((cudaStream_t) side_stream_);
 #if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
     delete static_cast<strata::prefill::mmq::Context*>(mmq_ctx_);
     if (mmq_buf_) strata::core::release_device(mmq_buf_);
@@ -698,6 +701,7 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
         return false;
     }
     handle_ = h;
+    cudaGetDevice(&device_);
     stream_ = stream;
     external_ = true;
     note(cublasSetStream(h, (cudaStream_t) stream), "cublasSetStream");
@@ -716,6 +720,7 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
 }
 
 void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes) {
+    const strata::core::OnDevice on(device_);
     scratch_ = scratch;
     scratch_elems_ = scratch_elems;
     workspace_ = workspace;
@@ -730,12 +735,13 @@ void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, siz
 }
 
 bool Gemm::set_dequant_side(uint16_t* scratch2, std::string& err) {
+    const strata::core::OnDevice on(device_);
     side_scratch_ = scratch2;
     side_cur_ = 0;
     if (scratch2 == nullptr) return true;
     if (side_stream_ == nullptr) {   // once: the stream and the four events outlive every rebind
         cudaStream_t s = nullptr;
-        if (const cudaError_t e = cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking); e != cudaSuccess) {
+        if (const cudaError_t e = gpu::create_stream_with_flags(&s, cudaStreamNonBlocking); e != cudaSuccess) {
             err = std::string("prefill gemm: dequant side stream: ") + cudaGetErrorString(e);
             side_scratch_ = nullptr;
             return false;
@@ -743,8 +749,8 @@ bool Gemm::set_dequant_side(uint16_t* scratch2, std::string& err) {
         side_stream_ = s;
         for (int i = 0; i < 2; ++i) {
             cudaEvent_t r = nullptr, f = nullptr;
-            const bool made = cudaEventCreateWithFlags(&r, cudaEventDisableTiming) == cudaSuccess &&
-                              cudaEventCreateWithFlags(&f, cudaEventDisableTiming) == cudaSuccess;
+            const bool made = gpu::create_event_with_flags(&r, cudaEventDisableTiming) == cudaSuccess &&
+                              gpu::create_event_with_flags(&f, cudaEventDisableTiming) == cudaSuccess;
             side_ready_[i] = r;   // kept even on a failure: the destructor frees what was made
             side_free_[i] = f;
             if (!made) {
@@ -757,7 +763,7 @@ bool Gemm::set_dequant_side(uint16_t* scratch2, std::string& err) {
     // both scratches are free once what the compute stream holds now is done (a rebind follows a stream sync, so
     // this is belt and braces; a wait on an event never recorded would pass anyway)
     for (int i = 0; i < 2; ++i)
-        (void) cudaEventRecord((cudaEvent_t) side_free_[i], (cudaStream_t) stream_);
+        (void) gpu::record_event((cudaEvent_t) side_free_[i], (cudaStream_t) stream_);
     return true;
 }
 
@@ -769,6 +775,7 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
         return false;
     }
     handle_ = h;
+    cudaGetDevice(&device_);
     stream_ = stream;
     note(cublasSetStream(h, (cudaStream_t) stream), "cublasSetStream");
     // A fixed workspace so the handle never allocates on the way (and graphs could capture it later).
@@ -857,7 +864,7 @@ int current_cc() {
 }
 // 0: cuBLAS's BF16 GEMM, 1: through FP16 (tensor cores), 2: through FP32 (Pascal)
 int bf16_path() {
-    static const int forced = strata::platform::env_int("STRATA_BF16_TC", -1);
+    static const int forced = strata::settings().int_or("bf16-tc", -1);
     const int cc = current_cc();
     if (forced == 2 && cc > 0) return 1;   // a test mode: the FP16 path on any card (gemm_bf16_parity on sm_80+)
     if (cc <= 0 || cc >= 80) return 0;
@@ -903,7 +910,7 @@ void f16_to_f32(const uint16_t* in, float* out, int64_t n, cudaStream_t st) {
 }
 int g_dense_f32 = -1;   // gemm_set_dense_f32 (the parity test: 0 / 1 on any card); -1 = STRATA_DENSE_F32
 bool dense_f32_on() {
-    static const bool env = strata::platform::env_tri("STRATA_DENSE_F32") == 1;
+    static const bool env = strata::settings().is_on("dense-f32", false);
     if (g_dense_f32 >= 0) return g_dense_f32 != 0;
     if (!env) return false;
     const int cc = current_cc();
@@ -988,10 +995,10 @@ void rdna2_widen(const uint16_t* in, float* out, int64_t n, bool bf16, cudaStrea
 // whether this GEMM runs as an SGEMM (see above)
 bool rdna2_sgemm_on(int64_t N) {
     static const int mode = [] {   // 0 off (unset), 1 gfx103x devices, 2 every AMD device
-        const char* v = std::getenv("STRATA_RDNA2_SGEMM");
-        if (v == nullptr || v[0] == '\0') return 0;
+        const char* v = strata::settings().text("rdna2-sgemm");
+        if (v == nullptr) return 0;
         if (std::strcmp(v, "all") == 0) return 2;
-        return std::atoi(v) > 0 ? 1 : 0;
+        return strata::settings().is_on("rdna2-sgemm", false) ? 1 : 0;
     }();
     if (mode == 0 || N < 64) return false;
     if (mode == 2) return true;
@@ -1030,7 +1037,7 @@ bool Gemm::rdna2_sgemm(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
     if (K <= 0 || !rdna2_sgemm_on(N)) return false;
     const int64_t rows = std::max<int64_t>(1, std::min<int64_t>(T, kRdna2SliceF32 / K));
     // growing frees a buffer an earlier GEMM on this stream may still read (as the sm_60 FP32 route does)
-    if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * rows * K) (void) hipStreamSynchronize((hipStream_t) stream_);
+    if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * rows * K) (void) gpu::synchronize_stream((cudaStream_t) stream_);
     if (!rdna2_grow(tc_w_, tc_w_elems_, N * K) || !rdna2_grow(tc_x_, tc_x_elems_, rows * K)) return false;
     float* const wf = reinterpret_cast<float*>(tc_w_);
     float* const xf = reinterpret_cast<float*>(tc_x_);
@@ -1061,14 +1068,15 @@ __global__ void f16_to_bf16_kernel(const __half* __restrict__ in, uint16_t* __re
 }
 void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                 float beta, int64_t ldx, bool x_f16) {
+    const strata::core::OnDevice on(device_);
     if (T <= 0 || N <= 0) return;
     if (ldy <= 0) ldy = N;
     if (ldx <= K) ldx = 0;
 #ifdef STRATA_USE_HIP
     // #313 (opt-in STRATA_WMMA_GEMM=1; STRATA_WMMA_BF16=0 excludes bf16): RDNA3 / RDNA3.5 WMMA dense GEMM, before
     // hipBLASLt; it returns false for shapes it does not take (and off gfx11) and this falls through
-    static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
-    static const bool bf16_on = [] { const char* v = std::getenv("STRATA_WMMA_BF16"); return !v || (v[0] != 0 && v[0] != '0'); }();
+    static const bool wmma_on = strata::settings().is_on("wmma-gemm", false);
+    static const bool bf16_on = strata::settings().is_on("wmma-bf16", true);
     if (wmma_on && bf16_on && ldx == 0 && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
         strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_)) {
         return;
@@ -1189,13 +1197,14 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
 
 void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                float beta) {
+    const strata::core::OnDevice on(device_);
     if (T <= 0 || N <= 0) return;
     if (ldy <= 0) ldy = N;
 #ifdef STRATA_USE_HIP
     // #313 (opt-in STRATA_WMMA_GEMM=1): RDNA3 / RDNA3.5 WMMA dense GEMM, before hipBLASLt (falls through when false)
-    static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
-    static const bool pf_on = [] { const char* v = std::getenv("STRATA_PF_GEMM"); return v && v[0] == '1'; }();
-    static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
+    static const bool wmma_on = strata::settings().is_on("wmma-gemm", false);
+    static const bool pf_on = strata::settings().is_on("pf-gemm", false);
+    static const int64_t pf_min_t = (int64_t) strata::settings().i64_or("pf-switch-min-t", 0);
     if (pf_on && T >= pf_min_t && strata_pf_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) return;   // S23: opt-in
     if (wmma_on && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
         strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) {
@@ -1219,7 +1228,7 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
         const int64_t n_sl = (T * K + kXSliceElems - 1) / kXSliceElems;   // even slices of at most 64 MiB as fp32
         const int64_t x_rows = (T + n_sl - 1) / n_sl;
         // grow() frees a buffer an earlier GEMM on this stream may still read
-        if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * x_rows * K) cudaStreamSynchronize((cudaStream_t) stream_);
+        if (tc_w_elems_ < 2 * N * K || tc_x_elems_ < 2 * x_rows * K) gpu::synchronize_stream((cudaStream_t) stream_);
         if (grow(tc_w_, tc_w_elems_, 2 * N * K) && grow(tc_x_, tc_x_elems_, 2 * x_rows * K)) {
             static bool said = false;
             if (!said) {
@@ -1279,10 +1288,7 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
                       int64_t ldy) {
     namespace mmq = strata::prefill::mmq;
     constexpr int64_t kRows = 1024, kMaxK = 8192;
-    static const bool enabled = [] {
-        const char* e = std::getenv("STRATA_DENSE_MMQ");
-        return e && e[0] == '1';
-    }();
+    static const bool enabled = strata::settings().is_on("dense-mmq", false);
     if (!enabled || mmq_failed_ || !mmq::built() || !mmq::fits(type, N)) return false;
     // K must be a multiple of 256: llama.cpp's MMQ loads the weights in 256-value K chunks, and the
     // chunk past a partial row reads past the row (the next row's bytes - or, for the last weight
@@ -1354,15 +1360,15 @@ void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
            "cublasGemmEx f16 out");
     }
-    static const bool dbg_nan = std::getenv("STRATA_DBG_NAN") != nullptr;
+    static const bool dbg_nan = strata::settings().is_on("dbg-nan", false);
     widen_rows_f16<<<(unsigned) T, 256, 0, (cudaStream_t) stream_>>>(Y, N, ldy, dbg_nan ? 1 : 0);
     if (dbg_nan) {   // debug only: a sync per GEMM
         unsigned long long bad = 0, zero_count = 0;
-        (void) hipStreamSynchronize((hipStream_t) stream_);
-        if (hipMemcpyFromSymbol(&bad, HIP_SYMBOL(g_f16_nonfinite), sizeof bad) == hipSuccess && bad != 0) {
+        (void) gpu::synchronize_stream((cudaStream_t) stream_);
+        if (gpu::copy_from_symbol(&bad, g_f16_nonfinite, sizeof bad) == hipSuccess && bad != 0) {
             std::fprintf(stderr, "strata prefill: STRATA_DBG_NAN: %llu non-finite FP16 GEMM outputs (T=%lld N=%lld K=%lld; FP16 ends at 65504)%s",
                          bad, (long long) T, (long long) N, (long long) K, "\n");
-            (void) hipMemcpyToSymbol(HIP_SYMBOL(g_f16_nonfinite), &zero_count, sizeof zero_count);
+            (void) gpu::copy_to_symbol(g_f16_nonfinite, &zero_count, sizeof zero_count);
         }
     }
 #else
@@ -1372,13 +1378,14 @@ void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T
 
 void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
                   int64_t ldy, float beta, int64_t ldx) {
+    const strata::core::OnDevice on(device_);
 #ifdef STRATA_USE_HIP
     // S23 (opt-in STRATA_PF_PAD=1, with STRATA_PF_GEMM=1 on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the weight
     // dequantized into the scratch with row stride K + 64 halves, so no 4 KB-multiple stride camps on the memory
     // channels (gemm_probe8: K 6144 19 -> 29 TFLOPS from W alone, 35 with X padded too).  Bitwise the same products.
-    static const bool pad_on = [] { const char* v = std::getenv("STRATA_PF_PAD"); return v && v[0] == '1'; }();
-    static const bool pf_on = [] { const char* v = std::getenv("STRATA_PF_GEMM"); return v && v[0] == '1'; }();
-    static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
+    static const bool pad_on = strata::settings().is_on("pf-pad", false);
+    static const bool pf_on = strata::settings().is_on("pf-gemm", false);
+    static const int64_t pf_min_t = (int64_t) strata::settings().i64_or("pf-switch-min-t", 0);
     // (strata_pf_padded_gemm_available(): the CURRENT device runs the padded gfx11 product.  On a gfx1151 + gfx1201 split the process-wide switch
     // is on for both stages; the gfx12 stage would dequantize the weight padded, find no product, and do it again unpadded below.)
     if (pad_on && pf_on && T >= pf_min_t && T >= 64 && N >= 512 && K % 32 == 0 && N * (K + 64) <= scratch_elems_ &&
@@ -1429,7 +1436,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     // prompt path uses (~6 GB for Qwen3.8).  STRATA_PF_W16_CACHE_MIB=N is an explicit budget (2 GiB kept free, as before),
     // =0 turns it off.
     if (w16_budget_ < 0) {
-        const char* v = std::getenv("STRATA_PF_W16_CACHE_MIB");
+        const char* v = strata::settings().text("pf-w16-cache-mib");
         if (v != nullptr && std::strcmp(v, "auto") == 0) {
             // STRATA_PF_W16_CACHE_MIB=auto (tester switch, round0212 item 7): the automatic sizing - weights are cached while the card
             // keeps kW16AutoReserve free afterwards, so a card whose expert cache fills it caches nothing.  Not bit-exact (see below),
@@ -1437,7 +1444,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
             w16_budget_ = 16ll << 30;
             w16_reserve_ = kW16AutoReserve;
         } else if (v != nullptr) {
-            w16_budget_ = (int64_t) std::atoll(v) * (1ll << 20);
+            w16_budget_ = (int64_t) strata::settings().i64_or("pf-w16-cache-mib", 0) * (1ll << 20);
             w16_reserve_ = 2ll << 30;
         } else {
             // INT3 turned the default off (11-01) because gemm_dequant_side_parity failed with it on sm_86 / sm_120 / sm_121.  That test builds its Gemm
@@ -1490,7 +1497,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
             f16(X, scratch_, Y + r0, T, n, K, ldy, beta);
         }
         // the side stream's next dequant into scratch_ waits for these slices' reads and writes of it
-        if (side_scratch_) (void) cudaEventRecord((cudaEvent_t) side_free_[0], (cudaStream_t) stream_);
+        if (side_scratch_) (void) gpu::record_event((cudaEvent_t) side_free_[0], (cudaStream_t) stream_);
         return;
     }
     if (side_scratch_) {
@@ -1500,12 +1507,12 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         // the serial form had it - the same kernels, the same bits - and the dequant runs while the kernels queued
         // ahead of this GEMM do.
         uint16_t* const s = side_cur_ == 0 ? scratch_ : side_scratch_;
-        (void) cudaStreamWaitEvent((cudaStream_t) side_stream_, (cudaEvent_t) side_free_[side_cur_], 0);
+        (void) gpu::queue_wait_for_event((cudaStream_t) side_stream_, (cudaEvent_t) side_free_[side_cur_], 0);
         strata::kernels::dequant_f16(ggml_type, W_blocks, 0, N, K, s, side_stream_);
-        (void) cudaEventRecord((cudaEvent_t) side_ready_[side_cur_], (cudaStream_t) side_stream_);
-        (void) cudaStreamWaitEvent((cudaStream_t) stream_, (cudaEvent_t) side_ready_[side_cur_], 0);
+        (void) gpu::record_event((cudaEvent_t) side_ready_[side_cur_], (cudaStream_t) side_stream_);
+        (void) gpu::queue_wait_for_event((cudaStream_t) stream_, (cudaEvent_t) side_ready_[side_cur_], 0);
         f16(X, s, Y, T, N, K, ldy, beta);
-        (void) cudaEventRecord((cudaEvent_t) side_free_[side_cur_], (cudaStream_t) stream_);
+        (void) gpu::record_event((cudaEvent_t) side_free_[side_cur_], (cudaStream_t) stream_);
         side_cur_ ^= 1;
         return;
     }

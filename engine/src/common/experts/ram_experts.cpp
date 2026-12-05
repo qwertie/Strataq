@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <iterator>
+#include <map>
 
 namespace strata::core {
 namespace {
@@ -66,11 +67,14 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
     }
     ExpertPages::Hooks hooks;
     hooks.load = [this](const ExpertKey* keys, const int32_t* firsts, size_t n, std::string& e) {
-        if (copy_from_ != nullptr) {   // (keep_copy's one expert)
-            if (gpu_copy(get_page(firsts[0]), copy_from_, (size_t) blob_bytes_[(size_t) keys[0].layer]))
+        if (!copy_from_.empty()) {   // (keep_copies' experts)
+            bool ok = true;
+            for (size_t i = 0; i < n && ok; ++i)
+                ok = gpu_copy_2d_async(get_page(firsts[i]), 0, copy_from_[i], 0,
+                                       (size_t) blob_bytes_[(size_t) keys[i].layer], 1, nullptr);
+            if (gpu_stream_synchronize(nullptr) && ok)
                 return true;
-            e = "copying layer " + std::to_string(keys[0].layer) + " expert " + std::to_string(keys[0].expert) +
-                " in failed";
+            e = "copying " + std::to_string(n) + " experts in failed";
             return false;
         }
         Reads reads;
@@ -81,10 +85,23 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
         e = "the RAM's page pool: an SSD read of " + std::to_string(n) + " experts failed";
         return false;
     };
-    hooks.moved = [this](ExpertKey key, int32_t first) { first_page_[index_of(key.layer, key.expert)] = first; };
+    hooks.moved = [this](ExpertKey key, int32_t first) { set_first_page(index_of(key.layer, key.expert), first); };
+    hooks.before_reuse = [this] {
+        if (before_reuse_)
+            before_reuse_();
+    };
     pages_.set_hooks(std::move(hooks));
+    ranking_ = ranking;
     pages_.set_ranking(ranking, (int64_t) first_page_.size());   // (opened without a cache, it wants none until then)
     return true;
+}
+
+void RamExperts::place(const std::vector<ExpertKey>* experts) {
+    const std::unique_lock lock(mu_);
+    if (experts == nullptr)
+        pages_.set_ranking(ranking_, (int64_t) first_page_.size());
+    else
+        pages_.set_ranking(*experts, (int64_t) experts->size());
 }
 
 int RamExperts::refill(int max, uint64_t& wait_ms, std::string& err) {
@@ -111,7 +128,7 @@ bool RamExperts::use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t 
     uint8_t* next = gpu_staging_;
     for (size_t i = 0; i < n; ++i)
         if (const ExpertKey& k = keys[i]; (size_t) k.layer < blob_bytes_.size() && holds(k.layer, k.expert)) {
-            from[i] = get_page((int32_t) pages_.pool().use_expert(k));
+            from[i] = get_page((int32_t) pages_.pool().demote_expert(k));
         } else {
             reads.add(k.layer, k.expert, next);
             from[i] = next;
@@ -130,28 +147,82 @@ bool RamExperts::use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t 
 }
 
 bool RamExperts::keep_copy(ExpertKey key, const uint8_t* bytes, const std::vector<float>& usage) {
+    return keep_copies({{key, bytes}}, usage) > 0;
+}
+
+int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
+                            std::vector<bool>* copied) {
     const std::unique_lock lock(mu_);
-    if ((size_t) key.layer >= blob_bytes_.size() || holds(key.layer, key.expert))
-        return false;
-    copy_from_ = bytes;
-    std::string err;
-    int got = pages_.replace({-1, -1}, key, err);   // free pages, which need no search
-    if (got == 0) {
-        const auto count = [&](ExpertKey k) {
-            const size_t i = index_of(k.layer, k.expert);
-            return i < usage.size() ? usage[i] : 0.0f;
-        };
-        ExpertKey least{-1, -1};
-        for (size_t i = 0; i < first_page_.size(); ++i)
-            if (const ExpertKey k{(int32_t) (i / (size_t) n_expert_), (int32_t) (i % (size_t) n_expert_)};
-                first_page_[i] != kNotResident && blob_bytes_[(size_t) k.layer] == blob_bytes_[(size_t) key.layer] &&
-                (least.layer < 0 || count(k) < count(least)))
-                least = k;
-        if (least.layer >= 0 && count(least) < count(key))
-            got = pages_.replace(least, key, err);
+    const auto usage_at = [&](size_t i) { return i < usage.size() ? usage[i] : 0.0f; };
+    const auto count = [&](ExpertKey k) { return usage_at(index_of(k.layer, k.expert)); };
+    const auto is_on_gpu = [this](size_t i) {
+        return gpu_residency_ != nullptr && i < gpu_residency_->size() && (*gpu_residency_)[i] >= 0;
+    };
+    const auto get_key = [this](size_t i) {
+        return ExpertKey{(int32_t) (i / (size_t) n_expert_), (int32_t) (i % (size_t) n_expert_)};
+    };
+    std::vector<ExpertPages::Claim> claims;
+    std::vector<size_t> from, waiting;   // `leaving`'s index of each claim; of each expert without free pages
+    for (size_t i = 0; i < leaving.size(); ++i) {
+        const ExpertKey k = leaving[i].key;
+        if ((size_t) k.layer >= blob_bytes_.size() || holds(k.layer, k.expert))
+            continue;
+        if (pages_.claim({-1, -1}, k, claims))   // free pages, which need no search
+            from.push_back(i);
+        else
+            waiting.push_back(i);
     }
-    copy_from_ = nullptr;
-    return got > 0;
+    if (!waiting.empty()) {
+        // per size of a waiting expert, how many wait, and the pool's experts of that size: as many least used ones
+        // first as wait (in index order on a tie)
+        std::map<uint64_t, size_t> wait_count;
+        for (const size_t i : waiting)
+            ++wait_count[blob_bytes_[(size_t) leaving[i].key.layer]];
+        std::map<uint64_t, std::vector<std::pair<float, size_t>>> least;
+        for (size_t i = 0; i < first_page_.size(); ++i)
+            if (first_page_[i] != kNotResident)
+                if (const uint64_t bytes = blob_bytes_[i / (size_t) n_expert_]; wait_count.count(bytes))
+                    least[bytes].emplace_back(is_on_gpu(i) ? -1.0f : usage_at(i), i);
+        for (auto& [bytes, experts] : least) {
+            const ptrdiff_t n = (ptrdiff_t) std::min(wait_count[bytes], experts.size());
+            std::partial_sort(experts.begin(), experts.begin() + n, experts.end());
+        }
+        // the most used leaving expert first, each into the next least used one's pages while it is used more
+        std::stable_sort(waiting.begin(), waiting.end(),
+                         [&](size_t a, size_t b) { return count(leaving[a].key) > count(leaving[b].key); });
+        std::map<uint64_t, size_t> next;
+        for (const size_t i : waiting) {
+            const ExpertKey k = leaving[i].key;
+            const uint64_t bytes = blob_bytes_[(size_t) k.layer];
+            const std::vector<std::pair<float, size_t>>& experts = least[bytes];
+            if (size_t& at = next[bytes]; at < experts.size() && experts[at].first < count(k) &&
+                                          pages_.claim(get_key(experts[at].second), k, claims)) {
+                ++at;
+                from.push_back(i);
+            }
+        }
+    }
+    for (const size_t i : from)
+        copy_from_.push_back(leaving[i].bytes);
+    std::string err;
+    const int got = pages_.land(claims, err);
+    copy_from_.clear();
+    if (copied != nullptr) {
+        copied->assign(leaving.size(), false);
+        for (size_t j = 0; j < from.size() && got > 0; ++j)
+            (*copied)[from[j]] = true;
+    }
+    return std::max(got, 0);
+}
+
+bool RamExperts::use_if_held(ExpertKey key) {
+    if ((size_t) key.layer >= blob_bytes_.size())
+        return false;
+    const std::unique_lock lock(mu_);
+    if (!holds(key.layer, key.expert))
+        return false;
+    (void) pages_.pool().use_expert(key);
+    return true;
 }
 
 double RamExperts::time_ssd_reads(int round) {
@@ -294,7 +365,7 @@ bool RamExperts::read_in(const Reads& reads) {
         if (const ExpertKey key{reads.layers[i], reads.experts[i]}; holds(key.layer, key.expert)) {
             pages_.pool().remove_expert(key);
             --pages_.traffic().loads;
-            first_page_[index_of(key.layer, key.expert)] = kNotResident;
+            set_first_page(index_of(key.layer, key.expert), kNotResident);
         } else {
             ring_owner_[(size_t) (reads.dst[i] - ring_) / slot_bytes_] = -1;
         }
@@ -302,14 +373,42 @@ bool RamExperts::read_in(const Reads& reads) {
 }
 
 /// Gets where an expert read from the SSD goes: pages of the pool when it has room for it (the least recently used
-/// expert of its size giving way, unless the current layer used it), else the next buffer of the staging ring.
+/// expert of its size giving way, unless the current layer used it) and keep_places is off, else the next buffer of
+/// the staging ring.
 uint8_t* RamExperts::take_place(int64_t layer, int64_t expert) {
-    const int32_t first = pages_.admit(layer, expert, layer_t0_);
+    const int32_t first = keep_places_ ? kNotResident : pages_.admit(layer, expert, layer_t0_);
     if (first == kNotResident)
         return take_slot(layer, expert);
     ++pages_.traffic().loads;
-    first_page_[index_of(layer, expert)] = first;
+    set_first_page(index_of(layer, expert), first);
     return get_page(first);
+}
+
+int RamExperts::admit_staged() {
+    const std::unique_lock lock(mu_);
+    const uint64_t now = pages_.get_time();
+    int admitted = 0;
+    for (size_t slot = 0; slot < ring_slots_; ++slot) {
+        const int64_t i = ring_owner_[slot];
+        if (i < 0 || first_page_[(size_t) i] != kNotResident)
+            continue;
+
+        const int64_t layer = i / n_expert_;
+        const int32_t first = pages_.admit(layer, i % n_expert_, now);
+        if (first == kNotResident)
+            continue;
+
+        std::memcpy(get_page(first), ring_ + slot * slot_bytes_, (size_t) blob_bytes_[(size_t) layer]);
+        ++pages_.traffic().loads;
+        set_first_page((size_t) i, first);
+        ++admitted;
+    }
+    return admitted;
+}
+
+void RamExperts::set_first_page(size_t index, int32_t first) {
+    first_page_[index] = first;
+    ++places_version_;
 }
 
 /// Gets the next buffer of the staging ring for an expert the pool does not hold; it keeps the expert's bytes until

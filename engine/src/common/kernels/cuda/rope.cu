@@ -25,6 +25,7 @@
 // `freq_scale`; YaRN blends extrapolation and interpolation along the pairs (ggml's `rope_yarn`) and folds
 // the mscale magnitude correction into the same cos/sin values.  All of it float64, in the reference's
 // order, so `rope_parity` can hold every variant to a bit-exact float64 transcription of the same spec.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/rope.hpp"
 #include "strata/common/kernels/mrope.hpp"
 
@@ -130,7 +131,7 @@ void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int
         std::fprintf(stderr, "rope_neox_apply launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) gpu::synchronize_device();
 }
 
 }  // namespace strata::kernels

@@ -19,6 +19,7 @@
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
 
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/base/gpu/pinned_ring.hpp"
 #include "strata/base/gpu/shape_graph_cache.hpp"
@@ -74,8 +75,9 @@ public:
     /// Before load (strata-q38): the 512 routed experts are the page pool's, where `*pool` says (filled by the
     /// caller before the first draft and kept as long as this drafter), not a block of this drafter's own, so load
     /// reads none.  A draft step's router then favors the experts in VRAM by the verify's route prior
-    /// (get_route_prior), and a routed expert that is not in VRAM is left out as the verify's tail skip would leave it
-    /// (tail_skip_rank); when it may not be, the chain ends before that step.
+    /// (get_route_prior), and a routed expert that is not in VRAM is left out as the verify's --expert-skip-hack would
+    /// leave it (strata::core::get_expert_skips); when it may not be, the chain ends before that step (the verify's
+    /// other expert skips are not mirrored here, so they end it too).
     void set_pool_experts(const PoolExperts* pool) { pool_ = pool; }
     const PoolExperts* get_pool_experts() const { return pool_; }
     /// With set_pool_experts: gets the expert ids the last draft's steps routed to, k per step, for the steps it ran
@@ -167,7 +169,7 @@ public:
     void enable_cell_floor(bool on) { floor_on_ = on; }
     int device() const { return device_; }
     bool idle(std::string& err) {
-        if (cs_ && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
+        if (cs_ && gpu::synchronize_stream(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
         return true;
     }
 
@@ -321,6 +323,7 @@ private:
     float* attn_scratch_ = nullptr;
     float *logits_ = nullptr, *w_ = nullptr, *shared_ = nullptr, *parts_ = nullptr, *y_ = nullptr, *sample_ = nullptr;
     int32_t *ids_ = nullptr, *hit_slot_ = nullptr, *hit_dst_ = nullptr, *hit_count_ = nullptr, *out_ids_ = nullptr;
+    int32_t* uids_ = nullptr;   ///< (set_pool_experts) the router's own picks, before the route prior: the use counts'
     uint8_t* hit_xq_ = nullptr;
     unsigned long long* grp_ptr_ = nullptr;
     int32_t *grp_start_ = nullptr, *grp_counts_ = nullptr;

@@ -5,6 +5,7 @@
 // bit, and every kept single-pass score must lie inside its bound (qsa_two_pass_check's counters).  Then, for the
 // larger cases, the time of each scorer (one synthetic run, not a benchmark).  Needs CUDA sm_80+ (77 = skipped
 // otherwise, and on HIP).
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/qsa.hpp"
 #include "strata/models/qwen38/kernels/qsa_select.hpp"
 #include "strata/models/qwen38/kernels/qsa_two_pass.hpp"
@@ -191,11 +192,7 @@ int main() {
     std::puts("SKIP: the two-pass scorer is CUDA-only");
     return 77;
 #endif
-#if defined(_WIN32)
-    if (std::getenv("STRATA_SELECT_TWO_PASS") == nullptr) _putenv_s("STRATA_SELECT_TWO_PASS", "1");
-#else
-    setenv("STRATA_SELECT_TWO_PASS", "1", 0);   // read once, at the first call
-#endif
+    strata::settings().set_default("select-two-pass", "1");   // read once, at the first call
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::puts("SKIP: no CUDA device");

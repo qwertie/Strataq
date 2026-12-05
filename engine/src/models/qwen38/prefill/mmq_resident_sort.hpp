@@ -1,6 +1,7 @@
 // Host-only opt-in grouping permutation. No HIP calls, device math, or precision changes.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -10,12 +11,8 @@
 
 namespace strata::prefill::detail {
 
-inline bool mmq_resident_sort_flag(const char* value) {
-    return value != nullptr && std::strcmp(value, "1") == 0;
-}
-
 inline bool mmq_resident_sort_requested() {
-    static const bool on = mmq_resident_sort_flag(std::getenv("STRATA_MMQ_RESIDENT_SORT_NE"));
+    static const bool on = strata::settings().is_on("mmq-resident-sort-ne", false);
     return on;
 }
 
@@ -25,7 +22,7 @@ inline bool mmq_resident_sort_requested() {
 // width: each expert's rows get the same bits in any full group. The partial group can take the stream-k split, whose
 // K boundaries depend on the group's tile count - leaving it unchanged keeps the prompt's bits.
 inline bool mmq_group_sort_requested() {
-    static const bool on = mmq_resident_sort_flag(std::getenv("STRATA_MMQ_GROUP_SORT"));
+    static const bool on = strata::settings().is_on("mmq-group-sort", false);
     return on;
 }
 

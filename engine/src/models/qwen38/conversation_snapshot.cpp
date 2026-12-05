@@ -1,3 +1,5 @@
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "conversation_checked.hpp"
@@ -143,13 +145,15 @@ struct VramKv {
 VramKv& vram_kv() { static VramKv v; return v; }
 size_t park_vram_budget() {
     static const size_t b = [] {
-        const char* v = std::getenv("STRATA_PARK_VRAM_MIB");
-        const long long mib = v != nullptr ? std::atoll(v) : 0;
+        const long long mib = strata::settings().i64_or("park-vram-mib", 0);
         return mib > 0 ? (size_t) mib << 20 : (size_t) 0;
     }();
     return b;
 }
-bool park_trace() { static const bool on = std::getenv("STRATA_PARK_TRACE") != nullptr; return on; }
+bool park_trace() {
+    static const bool on = strata::settings().is_on("park-trace", false);
+    return on;
+}
 void vram_kv_free(VramKvSlot& s) {
     int cur = s.dev;
     (void) cudaGetDevice(&cur);
@@ -239,7 +243,7 @@ bool park_async_on() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_PARK_ASYNC"); return v != nullptr && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("park-async", false);
     return on;
 #endif
 }
@@ -258,7 +262,7 @@ bool on_device(const void* p) {
 struct KvSaveTrace { double attrs = 0, resize = 0, copy = 0; };
 KvSaveTrace& kv_save_trace() { static KvSaveTrace t; return t; }
 bool park_trace_on() {
-    static const bool on = std::getenv("STRATA_PARK_TRACE") != nullptr;
+    static const bool on = strata::settings().is_on("park-trace", false);
     return on;
 }
 
@@ -625,17 +629,17 @@ bool conversation_park_async_begin(size_t need) {
     }
     if (a.stream != nullptr && a.dev != dev) {
         const int cur = dev;
-        (void) cudaSetDevice(a.dev); (void) cudaStreamDestroy(a.stream);
+        (void) cudaSetDevice(a.dev); (void) gpu::destroy_stream(a.stream);
         (void) cudaFreeHost(a.host[0]); (void) cudaFreeHost(a.host[1]); (void) cudaSetDevice(cur);
         a.stream = nullptr; a.host[0] = a.host[1] = nullptr;
     }
     a.dev = dev;
     if (a.stream == nullptr &&
-        (cudaStreamCreateWithFlags(&a.stream, cudaStreamNonBlocking) != cudaSuccess ||
+        (gpu::create_stream_with_flags(&a.stream, cudaStreamNonBlocking) != cudaSuccess ||
          cudaMallocHost(&a.host[0], kParkPiece) != cudaSuccess || cudaMallocHost(&a.host[1], kParkPiece) != cudaSuccess)) {
         if (a.host[0]) (void) cudaFreeHost(a.host[0]);
         if (a.host[1]) (void) cudaFreeHost(a.host[1]);
-        if (a.stream) (void) cudaStreamDestroy(a.stream);
+        if (a.stream) (void) gpu::destroy_stream(a.stream);
         a.stream = nullptr; a.host[0] = a.host[1] = nullptr;
         (void) cudaGetLastError();
         if (a.slot != nullptr) { vram_kv_release(*a.slot); a.slot = nullptr; a.slot_tag = 0; }   // (STRATA_PARK_VRAM_MIB)
@@ -668,7 +672,7 @@ void conversation_park_async_abandon() {
     a.active = false;
     a.items.clear();
     cudaStream_t s = nullptr;
-    if (conversation_detail::private_stream(s) == cudaSuccess) (void) cudaStreamSynchronize(s);   // nothing reads the stage after
+    if (conversation_detail::private_stream(s) == cudaSuccess) (void) gpu::synchronize_stream(s);   // nothing reads the stage after
     (void) cudaGetLastError();
     if (a.slot != nullptr) { vram_kv_release(*a.slot); a.slot = nullptr; a.slot_tag = 0; }   // (STRATA_PARK_VRAM_MIB)
 }
@@ -679,7 +683,7 @@ bool conversation_park_async_launch(std::string& error) {
     a.active = false;
     cudaStream_t s = nullptr;
     cudaError_t e = conversation_detail::private_stream(s);
-    if (e == cudaSuccess) e = cudaStreamSynchronize(s);   // the device-to-device copies into the stage
+    if (e == cudaSuccess) e = gpu::synchronize_stream(s);   // the device-to-device copies into the stage
     if (e != cudaSuccess) {
         a.items.clear();
         if (a.slot != nullptr) { vram_kv_release(*a.slot); a.slot = nullptr; a.slot_tag = 0; }   // (STRATA_PARK_VRAM_MIB)
@@ -701,14 +705,15 @@ bool conversation_park_async_launch(std::string& error) {
         conversation_detail::background_thread_placement();
         (void) cudaSetDevice(dev);
         cudaEvent_t done[2] = {nullptr, nullptr};
-        cudaError_t e = cudaEventCreateWithFlags(&done[0], cudaEventDisableTiming | cudaEventBlockingSync);
-        if (e == cudaSuccess) e = cudaEventCreateWithFlags(&done[1], cudaEventDisableTiming | cudaEventBlockingSync);
+        cudaError_t e = gpu::create_event_with_flags(&done[0], cudaEventDisableTiming | cudaEventBlockingSync);
+        if (e == cudaSuccess)
+            e = gpu::create_event_with_flags(&done[1], cudaEventDisableTiming | cudaEventBlockingSync);
         struct Piece { uint8_t* dst; size_t n; };
         Piece held[2] = {{nullptr, 0}, {nullptr, 0}};
         int b = 0;
         auto land = [&](int k) {
             if (held[k].dst == nullptr || e != cudaSuccess) return;
-            e = cudaEventSynchronize(done[k]);
+            e = gpu::synchronize_event(done[k]);
             if (e == cudaSuccess) std::memcpy(held[k].dst, host[k], held[k].n);
             held[k] = {nullptr, 0};
         };
@@ -716,14 +721,14 @@ bool conversation_park_async_launch(std::string& error) {
             for (size_t o = 0; e == cudaSuccess && o < it.n; o += kParkPiece) {
                 const size_t n = std::min(kParkPiece, it.n - o);
                 land(b);
-                if (e == cudaSuccess) e = cudaMemcpyAsync(host[b], stage + it.at + o, n, cudaMemcpyDeviceToHost, st);
-                if (e == cudaSuccess) e = cudaEventRecord(done[b], st);
+                if (e == cudaSuccess) e = gpu::copy_async(host[b], stage + it.at + o, n, cudaMemcpyDeviceToHost, st);
+                if (e == cudaSuccess) e = gpu::record_event(done[b], st);
                 if (e == cudaSuccess) held[b] = {it.dst + o, n};
                 b ^= 1;
             }
         land(b);
         land(b ^ 1);
-        for (cudaEvent_t d : done) if (d) (void) cudaEventDestroy(d);
+        for (cudaEvent_t d : done) if (d) (void) gpu::destroy_event(d);
         return e;
     });
     return true;

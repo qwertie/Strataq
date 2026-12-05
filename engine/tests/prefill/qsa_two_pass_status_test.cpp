@@ -1,5 +1,5 @@
 // STRATA_SELECT_TWO_PASS's request and its line where the two-pass scorer cannot run (qsa_two_pass_status.hpp).
-// GPU-free: the parse, quiet when unset or supported, one line per process where unsupported.
+// GPU-free: quiet when not requested or supported, one line per process where unsupported.
 #include "strata/models/qwen38/kernels/qsa_two_pass_status.hpp"
 
 #include <cstdio>
@@ -35,20 +35,15 @@ int main(int argc, char** argv) {
     FILE* log = std::fopen(argv[1], "w+");
     check(log != nullptr, "open the log");
 
-    // exactly "1" is on, as the scorer parsed it before; unset or anything else is off and prints nothing anywhere
-    check(tp::requested_from("1"), "1: on");
-    const char* off[] = {nullptr, "", "0", "01", "1x", "true", "1 ", "2"};
-    for (const char* flag : off) {
-        check(!tp::requested_from(flag), "not exactly 1: off");
-        tp::RequestStatus status(flag);
-        check(!status.requested(), "not requested");
-        check(!status.on("HIP", log), "off stays off where unsupported");
-        check(!status.on(nullptr, log), "off stays off where supported");
-    }
+    // not requested: off, and prints nothing anywhere
+    tp::RequestStatus off(false);
+    check(!off.requested(), "not requested");
+    check(!off.on("HIP", log), "off stays off where unsupported");
+    check(!off.on(nullptr, log), "off stays off where supported");
     check(output(log).empty(), "no line without the switch");
 
     // a supported path returns the request and prints nothing (the engine's per-segment line reports what ran)
-    tp::RequestStatus cuda("1");
+    tp::RequestStatus cuda(true);
     check(cuda.on(nullptr, log) && cuda.on(nullptr, log), "supported: on");
     check(output(log).empty(), "supported: no line");
 
@@ -57,7 +52,7 @@ int main(int argc, char** argv) {
                            "the layer-major prompt path"};
     std::string expected;
     for (const char* w : where) {
-        tp::RequestStatus status("1");
+        tp::RequestStatus status(true);
         check(!status.on(w, log), "unsupported: off");
         expected += line(w);
         check(output(log) == expected, "unsupported: one line naming the path");
@@ -66,7 +61,7 @@ int main(int argc, char** argv) {
     }
 
     // a layer split can mix cards: a supported query neither uses up the line nor is turned off by an unsupported one
-    tp::RequestStatus mixed("1");
+    tp::RequestStatus mixed(true);
     check(mixed.on(nullptr, log), "supported card first");
     check(!mixed.on("this CUDA card or with STRATA_QSA_WARP", log), "then an unsupported card");
     check(mixed.on(nullptr, log), "the supported card stays on");

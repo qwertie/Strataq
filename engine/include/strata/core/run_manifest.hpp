@@ -3,7 +3,7 @@
 // A diagnostic for testers and for the performance work: which fast paths a run took and why the others were declined,
 // the tensor formats the engine ended up holding (after any conversion at load), the engine choice and the memory
 // budgets.  OFF by default: `STRATA_MANIFEST=<file>` turns it on and names the file; with it unset every call below
-// returns at once (one cached getenv), prints nothing and costs nothing on the normal path.  The file is a JSON document
+// returns at once (one cached read), prints nothing and costs nothing on the normal path.  The file is a JSON document
 // with sorted keys and no timestamps, process ids or addresses, so two matched runs give files that differ only in the
 // values that really differ (a measured free-memory figure, a path chosen at run time).  It is written (replace by
 // rename) when the engine is ready and again after a request if something new was recorded.
@@ -18,6 +18,7 @@
 // a reason in plain words).  Recording the same (area, name) again replaces the entry.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -185,7 +186,7 @@ private:
 /// The process-wide manifest: on when STRATA_MANIFEST names a file.
 inline Manifest& instance() {
     static Manifest m([] {
-        const char* v = std::getenv("STRATA_MANIFEST");
+        const char* v = strata::settings().text("manifest");
         return std::string(v != nullptr ? v : "");
     }());
     return m;

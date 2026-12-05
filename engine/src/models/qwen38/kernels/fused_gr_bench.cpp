@@ -4,7 +4,7 @@
 //     build/fused_gr_bench [iters] [T min] [T max] [cold sets]
 // With "cold sets" > 1 it also times the read with the weights rotating over that many copies (a layer's weights are
 // cold in the engine) and prints the per-stage split (norm / down / up) from the GPU stamps.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/fused_gr.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 
@@ -57,7 +57,7 @@ static std::vector<uint8_t> q8_0_of_bf16(const std::vector<uint16_t>& w, size_t 
 
 int main(int argc, char** argv) {
     // the bench's contract is the default kernels' bitwise hashes; the split read (a default on a 12.0 card since 0.2.7) is another summation order
-    strata::platform::set_env("STRATA_GR_V3", "0", false);
+    strata::settings().set_default("gr-v3", "0");
     setvbuf(stdout, nullptr, _IONBF, 0);
     const int iters = argc > 1 ? std::atoi(argv[1]) : 500;
     const int t_lo = argc > 2 ? std::atoi(argv[2]) : 1, t_hi = argc > 3 ? std::atoi(argv[3]) : 6;
@@ -225,7 +225,7 @@ int main(int argc, char** argv) {
         uint8_t* dqm; unsigned* dcnt;   // the q8_1 image of mixed (STRATA_QFUSE_HC) as the engine asks for it
         cudaMalloc((void**) &dqm, (size_t) TM * (N / 32) * 36); cudaMalloc((void**) &dcnt, (N / 32) * 4);
         cudaMemset(dcnt, 0, (N / 32) * 4);
-        const bool with_q = std::getenv("STRATA_BENCH_QMIXED") != nullptr;
+        const bool with_q = strata::settings().is_on("bench-qmixed", false);
         unsigned long long* dst;
         cudaMalloc((void**) &dst, (size_t) iters * 4 * 8);
         std::vector<unsigned long long> hst((size_t) iters * 4);

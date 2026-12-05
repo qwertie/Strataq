@@ -1,3 +1,4 @@
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/window_ops.hpp"
 #include "strata/common/kernels/pdl.hpp"
 #include "strata/base/gpu/emulate.hpp"
@@ -21,26 +22,11 @@ void check(const char* what) {
         std::exit(1);
     }
 }
-__global__ void copy_or_zero_kernel(float4* __restrict__ dst, const volatile float4* src, long long n4,
-                                    const uint32_t* skip, uint32_t value) {
-    const bool zero = *skip == value;
-    for (long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (long long) gridDim.x * blockDim.x)
-        dst[i] = zero ? make_float4(0.f, 0.f, 0.f, 0.f) : const_cast<const float4*>(src)[i];
-}
 }  // namespace
-void copy_or_zero_from_mapped(float* dst, const float* src, long long n, const uint32_t* skip, uint32_t value,
-                              void* stream) {
-    if (n <= 0) return;
-    const long long n4 = n / 4;
-    const int blocks = (int) ((n4 + 255) / 256 < 64 ? (n4 + 255) / 256 : 64);
-    copy_or_zero_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const volatile float4*) src, n4, skip,
-                                                                    value);
-    check("copy_or_zero_from_mapped");
-}
 // a GPU timestamp (ns, %globaltimer) into buf[i] - the verify window's stage profiler.  Pdl: launched inside a PDL
 // stretch, the stamp lets the next kernel launch at once and takes its time when the one before it has finished.
 namespace {
-template <bool Pdl>
+template <bool Pdl, bool Publish = false>
 __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
     if constexpr (Pdl) {
         pdl_trigger();
@@ -54,12 +40,22 @@ __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
 #else
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
 #endif
-    buf[i] = t;
+    if constexpr (Publish) {
+        __threadfence_system();
+        ((volatile unsigned long long*) buf)[i] = t;
+        __threadfence_system();
+    } else {
+        buf[i] = t;
+    }
 }
 }  // namespace
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     if (pdl_scope()) launch_pdl(gpu_stamp_kernel<true>, dim3(1), dim3(1), 0, (cudaStream_t) stream, buf, i);
     else gpu_stamp_kernel<false><<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
+}
+
+void publish_gpu_stamp(unsigned long long* buf, int i, void* stream) {
+    gpu_stamp_kernel<false, true><<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
 }
 
 // ---- programmatic dependent launch (pdl.hpp)
@@ -82,7 +78,10 @@ bool pdl_supported() {
         // STRATA_DF_PDL: 1 / 2 = on for every window graph, 0 = off; unset = on for a compute capability 12.0 card (STRATA_SM120_PERF=0 turns
         // that off), where the verifier asks for it for the all-resident graph only (BW-MEASURE, E21: +0.3..+0.5% decode there, bit-identical;
         // -1.6% .. -4.5% in the doorbell graph of a partly resident cache)
-        static const int env_mode = [] { const char* v = std::getenv("STRATA_DF_PDL"); return v == nullptr ? -1 : (std::atoi(v) != 0 ? 1 : 0); }();
+        static const int env_mode = [] {
+            const int v = strata::settings().int_or("df-pdl", -1);
+            return v < 0 ? -1 : v != 0 ? 1 : 0;
+        }();
         int major = 0, minor = 0;
         cudaFuncAttributes fa{};
         const bool on_attr = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
@@ -127,7 +126,10 @@ bool pdl_launch_ok(const void* kernel, cudaStream_t stream) {
     // every node the next captured node will depend on is a kernel (CUDA allows a programmatic edge only between two
     // kernel nodes): never after a memcpy, memset, host or event node.  A join of branches gives several kernels, a
     // programmatic edge from each; STRATA_DF_PDL=2 allows a single predecessor only.
-    static const int mode = [] { const char* v = std::getenv("STRATA_DF_PDL"); return v ? std::atoi(v) : 1; }();
+    static const int mode = [] {
+        const int v = strata::settings().int_or("df-pdl", -1);
+        return v < 0 ? 1 : v;
+    }();
     cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
     const cudaGraphNode_t* deps = nullptr;
     const cudaGraphEdgeData* edges = nullptr;

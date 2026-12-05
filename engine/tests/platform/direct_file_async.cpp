@@ -1,5 +1,5 @@
-#include "strata/base/platform/env.hpp"
 #include "strata/base/platform/direct_file.hpp"
+#include "strata/base/settings.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -23,7 +23,8 @@ int main() {
         { std::ofstream f(name, std::ios::binary); std::string bytes(4096 * 16 + 17, 'x'); f.write(bytes.data(), bytes.size()); }
         DirectFile f;
         std::string error;
-        strata::platform::set_env("STRATA_IO_THREADS", "4");   // the pool's size (out-of-range values are clamped to 1..64)
+        // the pool's size (out-of-range values are clamped to 1..64)
+        strata::settings().set("io-threads", "4");
         check(f.open(name, error), error.c_str());
         check(!f.submit(1, memory, 4096, 0, error), "unaligned request accepted");
         for (unsigned i = 0; i < 17; ++i)

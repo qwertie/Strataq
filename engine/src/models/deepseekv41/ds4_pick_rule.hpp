@@ -17,7 +17,7 @@ namespace strata::ds4 {
 
 constexpr int kPromptFlowMin = 96;   // tokens from which a prompt goes through the chunked pass
 
-// env: DS4_PICK_MIN (null: the default)
+// env: STRATA_DS4_PICK_MIN (null: the default)
 inline int prompt_flow_min(const char* env) {
     if (env == nullptr || *env == 0) return kPromptFlowMin;
     const int v = std::atoi(env);

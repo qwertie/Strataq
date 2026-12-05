@@ -16,7 +16,7 @@
 #pragma once
 
 #include "strata/base/gpu/emulate.hpp"
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 
 #include <cstdlib>
 
@@ -24,7 +24,7 @@ namespace strata {
 
 /// STRATA_SM75_PERF=1 (read once)
 inline bool sm75_series() {
-    static const bool on = strata::platform::env_tri("STRATA_SM75_PERF") == 1;
+    static const bool on = strata::settings().is_on("sm75-perf", false);
     return on;
 }
 
@@ -34,11 +34,10 @@ inline bool is_sm75(int major, int minor) { return cc_major_of(major) == 7 && cc
 /// the default of a bitwise Turing kernel switch: on for a Turing card when STRATA_SM75_PERF=1
 inline bool sm75_default(int major, int minor) { return is_sm75(major, minor) && sm75_series(); }
 
-/// a Turing switch with its own variable: `name` set means 0 off / anything else on (Turing only); unset follows the series
+/// Gets whether a Turing feature is on: `name` overrides the series default, and other cards return false.
 inline bool sm75_switch(const char* name, int major, int minor) {
     if (!is_sm75(major, minor)) return false;
-    const char* v = std::getenv(name);
-    return v != nullptr ? std::atoi(v) != 0 : sm75_series();
+    return strata::settings().is_on(name, sm75_series());
 }
 
 }  // namespace strata

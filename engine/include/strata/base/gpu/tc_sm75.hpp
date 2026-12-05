@@ -19,7 +19,7 @@
 namespace strata::core {
 
 inline bool tc_sm75_enabled(int cc_major, int cc_minor) {
-    return strata::sm75_switch("STRATA_TC_SM75", cc_major, cc_minor);   // 7.5 and only 7.5 - never another SM model
+    return strata::sm75_switch("tc-sm75", cc_major, cc_minor);   // 7.5 and only 7.5 - never another SM model
 }
 
 }  // namespace strata::core

@@ -1,5 +1,5 @@
 // CPU-only task partition parity. Optional real expert: pool_tasks_test GU_TYPE DOWN_TYPE BLOB_FILE
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "ggml.h"
@@ -19,8 +19,9 @@
 #include <vector>
 
 namespace cpu = strata::kernels::cpu;
-using strata::platform::set_env;
-using strata::platform::unset_env;
+/// Sets or removes setting `name` where the engine reads it.
+static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
+static void unset_env(const char* name) { strata::settings().unset(name); }
 
 // a synthetic Strata-form (s2) expert: random codes, fp16 scales ~0.004-0.016 (as expert_multi_test's)
 static void make_s2_blob(uint8_t* b, std::mt19937& rng) {
@@ -107,8 +108,8 @@ int main(int argc, char** argv) {
             }
         // STRATA_NUMA_SPLIT=test: two slices without a real second node (thread j -> slice j % 2), every worker
         // sleeping between batches (spin 0) so the late-wake path of issue #29 runs constantly
-        set_env("STRATA_NUMA_SPLIT", "test");
-        set_env("STRATA_POOL_SPIN_US", "0");
+        set_env("numa-split", "test");
+        set_env("pool-spin-us", "0");
         for (bool host : {false, true}) for (int workers : {1, 2, 3, 5})
             for (int tasks : {0, 1, 41, cpu::ExpertPool::kMaxTasks}) {
                 cpu::ExpertPool pool(workers, false, host, cpu::PoolAffinity::All, tasks);
@@ -201,26 +202,26 @@ int main(int argc, char** argv) {
         } else if (n == 7) {
             std::printf("pool tasks: modes 0-4 interleaved under the split SKIPPED (%s)\n", feat.reason());
         }
-        unset_env("STRATA_NUMA_SPLIT");
-        unset_env("STRATA_POOL_SPIN_US");
+        unset_env("numa-split");
+        unset_env("pool-spin-us");
         if (cpu::active_numa_split().on) { std::fprintf(stderr, "numa-split plan outlived its pool\n"); return 1; }
     }
 #if defined(__linux__)
     {   // the real split refuses STRATA_EXCHANGE_ROTATE=1 (experts move between slots, the slices need fixed ones)
-        set_env("STRATA_NUMA_SPLIT", "1");
-        set_env("STRATA_EXCHANGE_ROTATE", "1");
+        set_env("numa-split", "1");
+        set_env("exchange-rotate", "1");
         bool refused = false;
         {
             cpu::ExpertPool pool(2, true, true);
             refused = !cpu::active_numa_split().on &&
                       cpu::active_numa_split().why.find("STRATA_EXCHANGE_ROTATE") != std::string::npos;
         }
-        unset_env("STRATA_EXCHANGE_ROTATE");
-        unset_env("STRATA_NUMA_SPLIT");
+        unset_env("exchange-rotate");
+        unset_env("numa-split");
         if (!refused) { std::fprintf(stderr, "numa-split did not refuse STRATA_EXCHANGE_ROTATE=1\n"); return 1; }
     }
     {   // the real split on any host: on means two distinct nodes and cores on both slices, off always says why
-        set_env("STRATA_NUMA_SPLIT", "1");
+        set_env("numa-split", "1");
         bool ok = false;
         {
             cpu::ExpertPool pool(4, true, true);
@@ -230,11 +231,11 @@ int main(int argc, char** argv) {
                            plan.cores[1].empty();
             std::printf("pool tasks: real split %s%s\n", plan.on ? "on" : "off: ", plan.why.c_str());
         }
-        unset_env("STRATA_NUMA_SPLIT");
+        unset_env("numa-split");
         if (!ok) { std::fprintf(stderr, "numa-split real-mode plan invariant broken\n"); return 1; }
         // the DEFAULT worker count under the split spans every socket (pool_plan.hpp span_packages): on a 2-socket
         // host the split must then be on, where 0.2.0's host-socket default alone would leave every thread on one node
-        set_env("STRATA_NUMA_SPLIT", "1");
+        set_env("numa-split", "1");
         {
             const int packages = (int) cpu::pool_plan_input(cpu::detect_cpu_topology(true, cpu::PoolAffinity::All))
                                      .cores_per_package.size();
@@ -244,17 +245,17 @@ int main(int argc, char** argv) {
                         pool.workers(), packages, plan.on ? "on" : "off: ", plan.why.c_str(), pool.plan_limit());
             ok = packages != 2 || (plan.on && plan.cores[0].size() > 0 && plan.cores[1].size() > 0);
         }
-        unset_env("STRATA_NUMA_SPLIT");
+        unset_env("numa-split");
         if (!ok) { std::fprintf(stderr, "numa-split: the default pool on a 2-socket host did not span both nodes\n"); return 1; }
         // a value other than 1 / test is off, with the value in the reason; "0" and "" are off silently
         for (const char* v : {"off", "yes"}) {
-            set_env("STRATA_NUMA_SPLIT", v);
+            set_env("numa-split", v);
             bool bad = false;
             {
                 cpu::ExpertPool pool(2, true, true);
                 bad = cpu::active_numa_split().on || cpu::active_numa_split().why.find(std::string("'") + v + "'") == std::string::npos;
             }
-            unset_env("STRATA_NUMA_SPLIT");
+            unset_env("numa-split");
             if (bad) { std::fprintf(stderr, "numa-split did not refuse STRATA_NUMA_SPLIT=%s\n", v); return 1; }
         }
     }
@@ -262,18 +263,18 @@ int main(int argc, char** argv) {
         // plan is empty on a host with one NUMA node (the code path of the pool before the split) and, on two or more, on only
         // when it says why or says the nodes (the pool then runs as before)
         for (const char* v : {"1", "test"}) {
-            set_env("STRATA_NUMA_POOL", "0");
-            set_env("STRATA_NUMA_SPLIT", v);
+            set_env("numa-pool", "0");
+            set_env("numa-split", v);
             bool off = false;
             {
                 cpu::ExpertPool pool(4, true, true);
                 off = !cpu::active_numa_split().on && cpu::active_numa_split().why.empty() && pool.numa_slices() == 0;
             }
-            unset_env("STRATA_NUMA_POOL");
-            unset_env("STRATA_NUMA_SPLIT");
+            unset_env("numa-pool");
+            unset_env("numa-split");
             if (!off) { std::fprintf(stderr, "STRATA_NUMA_POOL=0 did not switch the split off (STRATA_NUMA_SPLIT=%s)\n", v); return 1; }
         }
-        unset_env("STRATA_NUMA_SPLIT");
+        unset_env("numa-split");
         cpu::ExpertPool pool(4, true, true);
         const auto& plan = cpu::active_numa_split();
         std::printf("pool tasks: nothing set: split %s%s\n", plan.on ? "on" : "off", plan.why.empty() ? "" : (": " + plan.why).c_str());
@@ -303,9 +304,9 @@ int main(int argc, char** argv) {
                     std::ofstream(root / "devices/system/node" / ("node" + std::to_string(k)) / "cpulist") << list[(size_t) k] << "\n";
                 }
             };
-            set_env("STRATA_TEST_SYSFS_ROOT", root.string().c_str());
-            unset_env("STRATA_NUMA_SPLIT");
-            unset_env("STRATA_NUMA_POOL");
+            set_env("test-sysfs-root", root.string().c_str());
+            unset_env("numa-split");
+            unset_env("numa-pool");
             const int workers = (int) std::min<size_t>(cores.size(), 8) & ~1;   // even: the nodes get the same count
 
             build(2);   // two nodes, nothing set: the split runs by itself
@@ -318,13 +319,13 @@ int main(int argc, char** argv) {
                             plan.cores[0].size(), plan.cores[1].size());
                 if (!ok) { std::fprintf(stderr, "the automatic split did not run on a two-node machine\n"); return 1; }
             }
-            set_env("STRATA_NUMA_POOL", "0");   // the off switch
+            set_env("numa-pool", "0");   // the off switch
             {
                 cpu::ExpertPool pool(workers, true, true);
                 if (cpu::active_numa_split().on || pool.numa_slices() != 0) { std::fprintf(stderr, "STRATA_NUMA_POOL=0 did not switch the automatic split off\n"); return 1; }
             }
-            unset_env("STRATA_NUMA_POOL");
-            set_env("STRATA_EXCHANGE_ROTATE", "1");   // the split cannot run: the pool stays as it was, with no half-made plan
+            unset_env("numa-pool");
+            set_env("exchange-rotate", "1");   // the split cannot run: the pool stays as it was, with no half-made plan
             {
                 cpu::ExpertPool pool(workers, true, true);
                 if (cpu::active_numa_split().on || pool.numa_slices() != 0 || !cpu::active_numa_split().why.empty()) {
@@ -332,7 +333,7 @@ int main(int argc, char** argv) {
                     return 1;
                 }
             }
-            unset_env("STRATA_EXCHANGE_ROTATE");
+            unset_env("exchange-rotate");
             for (int nodes : {1, 3}) {   // one node: the pool before the split; three: not supported, the pool as it was
                 build(nodes);
                 cpu::ExpertPool pool(workers, true, true);
@@ -343,7 +344,7 @@ int main(int argc, char** argv) {
                 cpu::ExpertPool a(0, true, true);
                 const std::vector<int> a_cores = a.worker_cores();
                 const int a_workers = a.workers();
-                unset_env("STRATA_TEST_SYSFS_ROOT");
+                unset_env("test-sysfs-root");
                 cpu::ExpertPool b(0, true, true);
                 if (a_workers != b.workers() || a_cores != b.worker_cores()) {
                     std::fprintf(stderr, "a one-node fake machine changed the pool's workers or cores\n");
@@ -351,7 +352,7 @@ int main(int argc, char** argv) {
                 }
                 std::printf("pool tasks: one node: %d workers and the same cores as with no topology override\n", a_workers);
             }
-            unset_env("STRATA_TEST_SYSFS_ROOT");
+            unset_env("test-sysfs-root");
             fs::remove_all(root);
         }
     }

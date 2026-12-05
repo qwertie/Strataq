@@ -51,14 +51,18 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>
     const clamp = (mib: number) => Math.round(Math.min(Math.max(mib, (m.smallest ?? 0) / MIB),
         (m.largest ?? total) / MIB));
     const dividerMiB = dragMiB ?? (poolBytes != null ? poolBytes / MIB : undefined);
-    const dividerAt = dividerMiB == null ? undefined : ((m.poolOffset ?? 0) + dividerMiB * MIB) / total;
+    // The setting counts the card's dense weights, which the bar draws before the pool's start
+    const dividerAt = dividerMiB == null ? undefined
+        : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0) + dividerMiB * MIB) / total;
 
     return (
         <FlexColumn gap={4}>
             <FlexRow align="baseline">
                 <b>{m.name ?? m.id}</b>
                 <span className="muted small">{formatBytes(total)} · {formatBytes(m.free)} free
-                    {dividerMiB != null ? ` · pool ${formatInt(dividerMiB)} MiB` : ''}</span>
+                    {dividerMiB != null
+                        ? ` · ${m.settingWeights ? 'pool and dense weights' : 'pool'} ${formatInt(dividerMiB)} MiB`
+                        : ''}</span>
             </FlexRow>
             <div className="memory-bar" ref={bar}>
                 {segments.map(([cat, bytes, color]) =>

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 
+#include "strata/models/common/cpu_lane.hpp"
 #include "strata/models/deepseekv41/kv_rows.hpp"
 
 namespace strata::ds4 {
@@ -26,7 +27,7 @@ void embed(const uint16_t* rows_bf16, int T, float* h, int dim, int hc, cudaStre
 /// The per-vector finish: n_vec vectors of len values at x + v * stride, each in order
 ///   norm  (w != null): x = x * rsqrt(mean(x^2) + eps) * w
 ///   rope  (rd > 0): the last rd values as adjacent complex pairs rotated by pos_v * freqs[i] (inverse: the conjugate),
-///         pos_v = pos + (v / vpp) * pos_step
+///         pos_v = pos + (v / vpp) * pos_step, or rpos[v / vpp] when n_rpos > 0
 ///   quant 0 none, 1 FP8 E4M3 with a power-of-two scale per 32, 2 FP4 E2M1 with an E4M3 scale per 16, 3 FP4 with a
 ///         power-of-two scale per 32 (the reference kernels' act_quant / fp4_act_quant, inplace)
 /// and written back to x, or as BF16 to dst + v * dst_stride when dst is given, or packed (quant > 0: the cache format of
@@ -41,6 +42,9 @@ struct Finish {
     long long dst_stride = 0;
     KvRows pdst;
     int64_t pdst_row = 0;
+    // (last: Metal's FinishIn mirrors the fields above and ignores these; Metal never batches conversations)
+    int n_rpos = 0;          // > 0: the positions from rpos, not pos and pos_step (several conversations' rows)
+    int rpos[kWin] = {};
 };
 void finish(float* x, int n_vec, int len, long long stride, const Finish& f, cudaStream_t s);
 
@@ -80,14 +84,22 @@ void gemv_f16_rows(const uint16_t* W, const float* x, size_t ldx, int n, int k, 
 void gemv_f32(const float* W, const float* x, int n, int k, int T, float* y, int ldy, cudaStream_t s);
 
 /// The router, row t: scores = sqrt(softplus(logits[t])) (n experts, rows 1024 apart), the top `k` of scores + bias;
-/// weights from the unbiased scores, normalized to sum 1 (+1e-20) and times route_scale -> idx[t][i], w[t][i] (rows
-/// kPicks apart).  Rows of image tokens (bit t of vl) take bias_vl instead (training's noaux_tc_for_vl).
+/// weights from the unbiased scores, each pick's share of the top `k_model` picks' scores (+1e-20) times route_scale
+/// -> idx[t][i], w[t][i] (rows kPicks apart).  k_model is the model's own experts per token (k <= k_model <= kPicks):
+/// with k below it (--experts N), the picks kept keep their trained weights and the left-out ones' share is lost, not
+/// spread over the rest.  Spreading it gave nonsense with one expert a token, where the same expert at its trained
+/// weight stayed mostly coherent (DeepSeek V4.1 on Strix Halo, 26 November 2026).  Rows of image tokens (bit t of
+/// vl) take bias_vl instead (training's noaux_tc_for_vl).  With `prior` above 0 (--route-prior-pct / 100, CHANGES THE
+/// ANSWERS), the picking counts the score of an expert that `vram` (the layer's table; non-zero: on the device) holds
+/// 1 + prior times; the weights stay the unbiased scores'.  The Metal routers ignore `prior`: only strata-ds41 sets
+/// it, and the Mac does not build strata-ds41.
 constexpr int kVlRows = 8192;
 struct VlBits {
     uint32_t w[kVlRows / 32];
 };
-void route(const float* logits, const float* bias, int n, int k, int T, float route_scale, int* idx, float* w,
-           cudaStream_t s, const float* bias_vl = nullptr, const VlBits* vl = nullptr);
+void route(const float* logits, const float* bias, int n, int k, int k_model, int T, float route_scale, int* idx,
+           float* w, cudaStream_t s, const float* bias_vl = nullptr, const VlBits* vl = nullptr,
+           const unsigned long long* vram = nullptr, float prior = 0.0f);
 
 /// h = silu(min(g, lim)) * clamp(u, -lim, lim)  (lim <= 0: no clamp); n values.
 void swiglu(const float* g, const float* u, int n, float lim, float* h, cudaStream_t s);
@@ -148,6 +160,17 @@ struct AttnRows {
 void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const int* sel, int sel_stride,
                  const AttnRows& a, const float* sink, int heads, int d, int T, float scale, float* out, cudaStream_t s,
                  int ckv_fmt = kKvFp4, int heads_per_block = 0, const AttnScratch* scr = nullptr);
+/// Checks whether sparse_attn_unpack and sparse_attn_unpacked can attend T queries of kKvFp4 rows (sel_stride apart)
+/// through `scr`: sparse_attn's few-query path in two parts, which ds4_model.cu's run_attention uses to decode each
+/// conversation's selected rows on their own and then attend for all of them in one launch.  False on Metal and when
+/// STRATA_DS4_ATTN_SPLIT asks for the split kernel.
+bool can_sparse_attn_unpack(int T, int sel_stride, const AttnScratch& scr);
+/// Decodes the selected kKvFp4 rows of queries t < T (a's) into scr's rows of queries t0 + t.
+void sparse_attn_unpack(const KvRows& ckv, const int* sel, int sel_stride, const AttnRows& a, int T,
+                        const AttnScratch& scr, int t0, cudaStream_t s);
+/// Runs sparse_attn for T queries whose selected rows sparse_attn_unpack put in scr.
+void sparse_attn_unpacked(const float* q, const uint16_t* win, const AttnRows& a, const float* sink, int heads, int d,
+                          int T, float scale, float* out, const AttnScratch& scr, cudaStream_t s);
 /// The window buffer: ext[r] = ring[(p0 - n + r) % n] for the n rows before p0 (zeros before position 0); afterwards
 /// ring[(p0 + t) % n] = ext[n + t] for t < T.  The ring's rows kKvFp8 (each group of 32 at the smallest power-of-two
 /// scale its BF16 values fit under: exact for values on the FP8 grid, the window's), the window buffer's BF16 (p0 = n:
@@ -195,42 +218,18 @@ struct Combine {
 void combine(const float* ed, const float* cpu, const float* sh, const Combine& c, int T, int dim, float* out,
              cudaStream_t s);
 
-/// The mailboxes of a small window (decode, a draft's verification, the drafter's block): host-mapped memory, a ring of
-/// kRing.  The device publishes a layer's routing and its FFN inputs for the window's T tokens (seq written last, after
-/// a system fence); the host answers with the CPU lane's weighted part of each token that took a CPU-lane expert.
+/// The decode path's CPU-expert mailbox (strata/models/common/cpu_lane.hpp) has this many slots: more than the
+/// requests that can be in flight (a stage's layers, launched ahead of the stage before it).
 constexpr int kRing = 64;
-constexpr int kMaxDim = 8192;
-constexpr int kAhead1 = 16, kAhead = kAhead1 + kPicks;   // a token's guesses for the next layer, then the one after
-struct Req {
-    unsigned seq;
-    int T;
-    int na[2];   // lookahead: ahead[t][0 .. na[0]) the next layer's likely picks, ahead[t][kAhead1 ..) +na[1] the one after's
-    int ids[kWin][kPicks];
-    float w[kWin][kPicks];
-    int ahead[kWin][kAhead];
-    float x[kWin][kMaxDim];
-};
-struct Resp {
-    unsigned seq;
-    int pad[3];
-    int cpu[kWin];   // 1: part[t] is the CPU lane's weighted sum for token t
-    float part[kWin][kMaxDim];
-};
-/// route() for the T tokens of a window, plus: plan_ptr[t][i] = vram[idx[t][i]] (0: not on the device), each token's x
-/// (dim floats) and picks into the request slot, then T and seq (req null: no request, the plan alone).
-void route_publish(const float* logits, const float* bias, int n, int k, int T, float route_scale,
+/// route() (with its `prior` over `vram`) for the T tokens of a window, plus: plan_ptr[t][i] = vram[idx[t][i]] (0: not
+/// on the device); with a lane slot (`slot.seq` non-null), each pick, the router's own pick (`uidx`, the unbiased picks
+/// kPicks apart; null: the pick), its weight and whether the device computes it, and the x (dim floats) of each token
+/// that has a pick it does not, then the request `seq` of layer `layer` (lane_ring).
+void route_publish(const float* logits, const float* bias, int n, int k, int k_model, int T, float route_scale,
                    const unsigned long long* vram, const float* x, int dim, int* idx, float* w,
-                   unsigned long long* plan_ptr, Req* req, unsigned seq, cudaStream_t s, const float* bias_vl = nullptr,
-                   unsigned vl = 0, int na0 = 0, int na1 = 0);
-/// Lookahead: the m picks a later layer will likely make (its gate's logits on this layer's FFN input, the routing's
-/// score + bias, the m best of n) into req->ahead[t][off ..) for the T tokens - before route_publish, which publishes them.
-void route_ahead(const float* logits, const float* bias, int n, int m, int T, Req* req, int off, cudaStream_t s);
-/// The RAM store's picks for the device (a decode token's k plan pointers): those the VRAM table left at 0 whose expert zc_tab has (the
-/// slot's device address) are copied into stage slot i (stride apart, `bytes` each) and the plan then points there.
-void zc_stage(unsigned long long* plan, const int* idx, const unsigned long long* zc_tab, int k, uint8_t* stage, size_t stride, size_t bytes,
-              cudaStream_t s);
-/// Waits (one thread, on the device) until *seq_ptr == seq.
-void wait_seq(const unsigned* seq_ptr, unsigned seq, cudaStream_t s);
+                   unsigned long long* plan_ptr, const strata::models::LaneSlot& slot, unsigned seq, int layer,
+                   cudaStream_t s, const float* bias_vl = nullptr, unsigned vl = 0, float prior = 0.0f,
+                   const int* uidx = nullptr);
 /// True once if the router (route / route_publish) had no pick to make on this device since the last call - every score it was
 /// given NaN (a non-finite gate input) - and clears it; it took a stand-in expert so nothing read out of bounds, but the layer's
 /// output is garbage.  Waits for the stream: call it where the host has the stream's results anyway, not per kernel.
@@ -254,14 +253,6 @@ void iota_rows(int* out, int T, int n, int stride, cudaStream_t s);
 void markov_add(float* logits, const uint16_t* E, const uint16_t* H, const int* tok, int V, int R, cudaStream_t s);
 /// The same bias with the head quantised to Q8_0 blocks of 32 (34 B a block: F16 d and 32 int8, R a multiple of 32).
 void markov_add_q8(float* logits, const uint16_t* E, const uint8_t* Hq, const int* tok, int V, int R, cudaStream_t s);
-/// The markov bias over a head group: a member's rows [v0, v0 + vn) of it added to its share of a logits row (erow:
-/// the previous token's E row, BF16, on the device) - markov_add's sums; the share's argmax (the greedy sampler's rule)
-/// into a host-mapped slot {value, index, seq}; every member's slot of the step -> the global argmax into *tok and its
-/// E row (E host-mapped) into erow.
-void markov_share(float* logits, const uint16_t* H, const uint16_t* erow, int vn, int R, cudaStream_t s);
-void argmax_share(const float* row, int vn, int v0, unsigned* slot, unsigned seq, cudaStream_t s);
-void markov_pick(const unsigned* slots, int nm, unsigned seq, int* tok, const uint16_t* E, uint16_t* erow, int R,
-                 cudaStream_t s);
 /// The DSpark confidence: out[t] = sigmoid(w . [x[t] | E[tok[t]]]) (x rows dim floats, w F32 [dim + R]).
 void confidence(const float* x, const uint16_t* E, const int* tok, const float* w, int T, int dim, int R, float* out,
                 cudaStream_t s);
@@ -286,29 +277,12 @@ struct Xfer {
 };
 void xfer_put(const Xfer& x, unsigned* flag, unsigned seq, unsigned* cnt, cudaStream_t s, int device);
 // Windows (WDDM, CUDA and HIP alike) holds launches back until the host waits or queries the stream: the work queued on
-// `s` submitted now (cudaStreamQuery, which does not wait).  Elsewhere nothing.  DS4_WIN_SUBMIT=0: off (A/B tests)
+// `s` submitted now (cudaStreamQuery, which does not wait).  Elsewhere nothing.  STRATA_DS4_WIN_SUBMIT=0: off (A/B tests)
 void win_submit(cudaStream_t s);
 void xfer_get(const Xfer& x, const unsigned* flag, unsigned seq, cudaStream_t s, int device);
 /// Waits (one thread) until flags[i * stride] >= seq for i < n (a pipelined chunk's readers have taken a buffer);
 /// set_flag: *flag = v after a system fence (a reader's acknowledgement).
 void wait_flags(const unsigned* flags, int n, int stride, unsigned seq, cudaStream_t s);
 void set_flag(unsigned* flag, unsigned v, cudaStream_t s);
-/// tab_set: n (address, value) pairs, *pairs[2i] = pairs[2i + 1], in one launch (the expert cache's table entries).
-void tab_set(const unsigned long long* pairs, int n, cudaStream_t s);
-/// A tensor-parallel group's all-reduce: host-mapped rows data[member][slot] (stride floats), flags[member][slot]
-/// (32 apart).  x (n floats, n % 4 == 0: this member's partial) -> the sum of the nm members' partials in member order,
-/// the same bits on every member; seq counts the group's all-reduces (the same on each member), slot = seq % slots.
-struct ArGroup {
-    float* data = nullptr;
-    unsigned* flags = nullptr;
-    size_t stride = 0;
-    int nm = 1, slots = 4;
-    // three members or more: a reduce-scatter + all-gather (each member sums its chunk of every block's range, in
-    // member order, then reads the others' sums) - [slots][stride] sums, [2][nm][slots][kArBlocks][8] flags
-    float* sums = nullptr;
-    unsigned* bflags = nullptr;
-};
-constexpr int kArBlocks = 64;
-void allreduce(float* x, int n, const ArGroup& a, int mi, unsigned seq, unsigned* cnt, cudaStream_t s, int device);
 
 }  // namespace strata::ds4

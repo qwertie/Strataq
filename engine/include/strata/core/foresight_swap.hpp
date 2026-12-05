@@ -10,8 +10,8 @@
 // Safety: a slot is refilled only when every window that may have read it has finished: each plan reference stamps
 // the slot with the count of finished verify windows, and a slot is reusable once `depth` more windows finished
 // (STRATA_FS_DEPTH, default 4; --pipeline-windows 2 keeps at most two windows in flight).  A copy that has not landed
-// is simply not used (the CPU computes the expert as before).  Not with STRATA_VERIFY_DEVICE_PLAN (the device would
-// plan resident layers without the host).
+// is simply not used (the CPU computes the expert as before).  Only where the pool plans the GPU's share
+// (Verifier::set_gpu_plan(false)): the GPU's own plan does not use the swap space.
 //
 // With STRATA_FS_AHEAD=1 (default 1 when the swap space is on) the router look-ahead (RouterLookahead, one layer ahead on the
 // previous layer's MoE input) also feeds the slots, not only the page warming of the file tier.

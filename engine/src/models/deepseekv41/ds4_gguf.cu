@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_gguf.cu - a GGUF's BF16 matrices and MXFP4 experts on the device (see ds4_gguf.cuh).
@@ -41,11 +42,7 @@ void fail(const char* what) {
 constexpr int kWarps = 8, kThreads = kWarps * 32;
 constexpr int kMaxEnt = 16;   // a group's entries in one pass (a window's tokens at most)
 
-__device__ __forceinline__ float warp_sum(float v) {
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-    return v;
-}
+__device__ __forceinline__ float warp_sum(float v) { return wave_sum(v); }
 
 // ---------------------------------------------------------------- BF16 matrices
 struct BfJob {
@@ -192,8 +189,7 @@ __global__ void __launch_bounds__(kThreads) q8_quant_kernel(const float* __restr
     if (b * 32 >= k) return;
     const float v = x[(size_t) r * ldx + (size_t) b * 32 + lane];
     float am = fabsf(v);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+    am = wave_max(am);
     const float sc = am / 127.0f;
     q[(size_t) r * k + (size_t) b * 32 + lane] = (int8_t) (am > 0.0f ? __float2int_rn(v / sc) : 0);
     if (lane == 0) d[(size_t) r * (k / 32) + b] = sc;
@@ -201,71 +197,6 @@ __global__ void __launch_bounds__(kThreads) q8_quant_kernel(const float* __restr
 void q8_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
     const dim3 grid((unsigned) ((k / 32 + kWarps - 1) / kWarps), (unsigned) rows);
     strata_ds4_launch(q8_quant_kernel, grid, kThreads, 0, s, x, ldx, k, q, d);
-}
-
-// ---- the low-bit experts' activations as the CPU lane rounds them (ggml's Q8_K, quantize_row_q8_K_ref, ggml-cpu's
-// on x86): per 256 values max = the signed value of the largest magnitude (the first one), iscale = -127 / max, q =
-// min(127, nearest_int(iscale x)) - the product rounded to F32 before the magic-number rounding, as the source does
-// (src/kernels/cuda/quantize_act.cu's note) - and d = 1 / iscale, written to each of the 256's eight 32-blocks of d:
-// the kernels' sums then take the CPU lane's int8 values and scale, so an expert gives the same sums on either lane
-// (up to their order, as MXFP4's do) wherever the placement, the expert cache or the PCIe lane puts it: Maya-S's
-// tokens no longer depend on the placement (Strix Halo, --vram-experts 1.0 vs 0.85: 96 of 96 tokens the same, 50 with
-// the per-32 rounding), the KL against the FP8 reference the same (0.162 against 0.171, two sequences), the kernels
-// as fast (6 IQ2_XXS / IQ3_XXS experts 275 against 280 us).  DS4_IQ_Q8K=0: the per-32 rounding (q8_1's), as before
-__device__ __forceinline__ int q8k_nearest(float fval) {   // ggml's nearest_int
-    const float val = __fadd_rn(fval, 12582912.0f);
-    int i;
-    memcpy(&i, &val, 4);
-    return (i & 0x007fffff) - 0x00400000;
-}
-__global__ void __launch_bounds__(256) q8k_quant_kernel(const float* __restrict__ x, size_t ldx, int k,
-                                                        int8_t* __restrict__ q, float* __restrict__ d) {
-    __shared__ float s_am[8];
-    __shared__ int s_at[8];
-    const int r = blockIdx.y, j = (int) threadIdx.x, lane = j & 31, w = j >> 5;
-    const size_t at = (size_t) blockIdx.x * 256 + (size_t) j;
-    const float v = x[(size_t) r * ldx + at];
-    float am = fabsf(v);
-    int ix = j;   // (the first index of the largest magnitude: ties keep the lower one)
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
-        const float oa = __shfl_xor_sync(0xffffffffu, am, o);
-        const int oi = __shfl_xor_sync(0xffffffffu, ix, o);
-        if (oa > am || (oa == am && oi < ix)) am = oa, ix = oi;
-    }
-    if (lane == 0) s_am[w] = am, s_at[w] = ix;
-    __syncthreads();
-    if (j == 0) {
-        for (int i = 1; i < 8; ++i)
-            if (s_am[i] > s_am[0] || (s_am[i] == s_am[0] && s_at[i] < s_at[0])) s_am[0] = s_am[i], s_at[0] = s_at[i];
-    }
-    __syncthreads();
-    const float amax = s_am[0];
-    int8_t qv = 0;
-    float dv = 0.0f;
-    if (amax > 0.0f) {
-        const float mx = x[(size_t) r * ldx + (size_t) blockIdx.x * 256 + (size_t) s_at[0]];
-        const float iscale = __fdiv_rn(-127.0f, mx);
-        qv = (int8_t) min(127, q8k_nearest(__fmul_rn(iscale, v)));
-        dv = __fdiv_rn(1.0f, iscale);
-    }
-    q[(size_t) r * k + at] = qv;
-    if (lane == 0) d[(size_t) r * (k / 32) + at / 32] = dv;
-}
-void q8k_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
-    strata_ds4_launch(q8k_quant_kernel, dim3((unsigned) (k / 256), (unsigned) rows), 256, 0, s, x, ldx, k, q, d);
-}
-// the low-bit experts' activations: Q8_K's rounding (the CPU lane's; DS4_IQ_Q8K=1 turns it on; off: q8_1's, per 32)
-bool iq_q8k() {
-    static const bool on = [] {
-        const char* v = std::getenv("DS4_IQ_Q8K");
-        return v != nullptr && std::atoi(v) != 0;   // (Strata: opt-in until its KL gate has run; Maya has it on)
-    }();
-    return on;
-}
-void iq_act_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
-    if (iq_q8k() && k % 256 == 0) q8k_quant(x, ldx, rows, k, q, d, s);
-    else q8_quant(x, ldx, rows, k, q, d, s);
 }
 
 // Several activations' rounding in one launch (a GEMV call's jobs: wo_a's eight groups, the shared expert's two, ...): item z is
@@ -288,15 +219,14 @@ __global__ void __launch_bounds__(kThreads) q8_quant_multi_kernel(QuantItems it)
     if (r >= it.rows[z] || b * 32 >= k) return;
     const float v = it.x[z][(size_t) r * it.ldx[z] + (size_t) b * 32 + lane];
     float am = fabsf(v);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+    am = wave_max(am);
     const float sc = am / 127.0f;
     it.q[z][(size_t) r * k + (size_t) b * 32 + lane] = (int8_t) (am > 0.0f ? __float2int_rn(v / sc) : 0);
     if (lane == 0) it.d[z][(size_t) r * (k / 32) + b] = sc;
 }
 // adds an item unless an identical one is queued; returns the item whose result to read (its q and d)
 int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_t* q, float* d) {
-    static const bool nodedup = std::getenv("DS4_QUANT_NODEDUP") != nullptr;
+    static const bool nodedup = strata::settings().is_on("ds4-quant-nodedup", false);
     for (int i = 0; i < it.n && !nodedup; ++i)
         if (it.x[i] == x && it.ldx[i] == ldx && it.rows[i] == rows && it.k[i] == k) return i;
     const int i = it.n++;
@@ -310,7 +240,7 @@ int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_
 }
 void quant_flush(const QuantItems& it, cudaStream_t s) {
     if (it.n <= 0) return;
-    static const bool single = std::getenv("DS4_QUANT_SINGLE") != nullptr;
+    static const bool single = strata::settings().is_on("ds4-quant-single", false);
     if (single) {
         for (int i = 0; i < it.n; ++i) q8_quant(it.x[i], it.ldx[i], it.rows[i], it.k[i], it.q[i], it.d[i], s);
         return;
@@ -1060,8 +990,7 @@ bool tc_ok() {   // sm_70 and later (WMMA F16) / AMD gfx11, gfx12 (wave32 WMMA);
         cudaGetDevice(&dev);
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) return false;
-        const char* v = std::getenv("STRATA_DS4_NO_TC");
-        if (v != nullptr && v[0] == '1') return false;
+        if (strata::settings().is_on("ds4-no-tc", false)) return false;
         const char* arch = prop.gcnArchName;
         for (const char* p : {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1200", "gfx1201"})
             if (std::strncmp(arch, p, 7) == 0) return true;
@@ -1073,8 +1002,7 @@ bool tc_ok() {   // sm_70 and later (WMMA F16) / AMD gfx11, gfx12 (wave32 WMMA);
         int dev = 0, major = 0;
         cudaGetDevice(&dev);
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        const char* v = std::getenv("STRATA_DS4_NO_TC");
-        return major >= 7 && !(v != nullptr && v[0] == '1');
+        return major >= 7 && !strata::settings().is_on("ds4-no-tc", false);
     }();
     return ok;
 #endif
@@ -1341,11 +1269,6 @@ MxArgs mx_args(const x3::ExpertLayout& lay, int n_embd, int n_ff, float limit) {
 }
 }  // namespace
 
-void act_q8k(const float* x, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
-    q8k_quant(x, (size_t) k, rows, k, q, d, s);
-    check("act_q8k");
-}
-
 void moe_gate_up(const x3::MoeArgs& a, const float* x, float* h, cudaStream_t s) {
     if (!mx_geometry("moe_gate_up", a.k, a.n_embd, a.n_ff) || h == nullptr) return;
     Scratch* sc = scratch(s);
@@ -1357,7 +1280,7 @@ void moe_gate_up(const x3::MoeArgs& a, const float* x, float* h, cudaStream_t s)
         ia.h = h;
         ia.xq = sc->xq;
         ia.xd = sc->xd;
-        iq_act_quant(x, (size_t) a.n_embd, 1, a.n_embd, sc->xq, sc->xd, s);
+        q8_quant(x, (size_t) a.n_embd, 1, a.n_embd, sc->xq, sc->xd, s);
         iq::gate_up(ia, a.k, 1, s);
         check("moe_gate_up");
         return;
@@ -1383,7 +1306,7 @@ void moe_down(const x3::MoeArgs& a, const float* h, const float* sh_out, float* 
     m.part = sc->part;
     m.hq = sc->hq;
     m.hd = sc->hd;
-    (mx_experts(a.lay) ? q8_quant : iq_act_quant)(h, (size_t) a.n_ff, a.k, a.n_ff, sc->hq, sc->hd, s);
+    q8_quant(h, (size_t) a.n_ff, a.k, a.n_ff, sc->hq, sc->hd, s);
     if (!mx_experts(a.lay)) {   // low-bit experts: ds4_iq's down, then the same combine
         iq::Args ia;
         if (!iq_args(a.lay, a.n_embd, a.n_ff, a.limit, ia, "moe_down")) return;
@@ -1448,13 +1371,13 @@ bool win_experts(const x3::WinArgs& a, cudaStream_t s) {
         ia.hq = sc->hq;
         ia.hd = sc->hd;
     }
-    (mx_experts(a.lay) ? q8_quant : iq_act_quant)(a.x, a.x_stride, a.T, a.n_embd, sc->xq, sc->xd, s);
+    q8_quant(a.x, a.x_stride, a.T, a.n_embd, sc->xq, sc->xd, s);
     if (mx) {
         launch_groups<GateUpK>(m, a.n_ff, groups, a.T, s);
     } else {
         iq::gate_up(ia, groups, a.T, s);
     }
-    (mx_experts(a.lay) ? q8_quant : iq_act_quant)(a.h, (size_t) a.n_ff, a.T * 8, a.n_ff, sc->hq, sc->hd, s);   // (rows of picks not on the device: unused)
+    q8_quant(a.h, (size_t) a.n_ff, a.T * 8, a.n_ff, sc->hq, sc->hd, s);   // (rows of picks not on the device: unused)
     if (mx) {
         launch_groups<DownK>(m, a.n_embd, groups, a.T, s);
     } else {

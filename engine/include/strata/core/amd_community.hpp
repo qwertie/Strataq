@@ -26,15 +26,12 @@
 #include <vector>
 
 #include "strata/base/gpu/gfx_arch.hpp"
+#include "strata/base/settings.hpp"
 
 namespace strata::amd_community {
 
-/// STRATA_AMD_COMMUNITY_TUNING: on by default; "0", "off", "false" or "no" turns every change below off.
-inline bool tuning_on() {
-    const char* v = std::getenv("STRATA_AMD_COMMUNITY_TUNING");
-    if (v == nullptr || v[0] == '\0') return true;
-    return !(std::strcmp(v, "0") == 0 || std::strcmp(v, "off") == 0 || std::strcmp(v, "false") == 0 || std::strcmp(v, "no") == 0);
-}
+/// STRATA_AMD_COMMUNITY_TUNING: on by default; 0 or N turns every change below off.
+inline bool tuning_on() { return strata::settings().is_on("amd-community-tuning", true); }
 
 /// The dot product change is compiled in unless the build says otherwise (cmake -DSTRATA_AMD_COMMUNITY_TUNING=OFF defines
 /// STRATA_AMD_COMMUNITY_DOT_OFF for the device code).
@@ -70,11 +67,6 @@ inline bool is_community_rocblas_table(const std::string& arch, const std::strin
 /// one only with the switch on.  (The loader still refuses any table whose header differs from the running library.)
 inline bool rocblas_table_allowed(const std::string& arch, const std::string& version) {
     return !is_community_rocblas_table(arch, version) || tuning_on();
-}
-
-/// #3073: is the simt2 selector the default of this device?  gfx103x only (RX 6000), with the switch on.
-inline bool select_simt2_default(const char* gcn_arch) {
-    return tuning_on() && gcn_arch != nullptr && std::strncmp(gcn_arch, "gfx103", 6) == 0;
 }
 
 /// The one engine-log line.  Empty for every card the changes do not concern (anything but gfx1010 and gfx1030), so other cards log nothing.

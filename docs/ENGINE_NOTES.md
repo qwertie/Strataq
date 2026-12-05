@@ -336,6 +336,10 @@ copy measured 35-41 GB/s against 2.4-2.5 GB/s for an SSD read) took at most 40 m
 rounds of any configuration above, as the RAM pool seldom had room for a colder expert. The same measurement is still
 needed on an NVIDIA PC.
 
+Measured again on 2026-11-25 with every expert on the GPU, 1,024 tokens per conversation and up to four
+conversations at once: [report](bench-results/2026-11-25-q38-rows/README.md). DeepSeek's page-pool engine against
+the engine it replaced, 2026-11-26: [report](bench-results/2026-11-26-ds41-old-vs-new/README.md).
+
 * on Windows (users have seen Strix Halo much faster on Linux)
 
 ---
@@ -847,3 +851,55 @@ and different greedy answers limit comparisons. Some seasons/story answers also 
 No production optimization was applied. A restarted new-off segment preserves completed samples.
 Exact flags, misses, reads, memory minimums, identity checks and validation are in the
 [full report](bench-results/2026-11-04-ds41-realistic/README.md). Port 8080 and the user's server were untouched.
+
+## An RTX 3080 and an RTX 3060 on one PC (4 December 2026)
+
+The PC has an RTX 3080 20 GB on PCIe 3.0 x16 and an RTX 3060 12 GB on a PCIe 3.0 x4 slot behind the chipset (2.8 GB/s
+measured), a Ryzen 5 5600G, 46 GB of RAM and a WD SN570 SSD on PCIe 3.0 x4 (2.6 GB/s for random 2 MB reads). It runs
+Linux with driver 595.112. The model is Qwen3.8 on strata-q38, with greedy answers.
+
+**The layer split.** Both cards, IQ3_S, 400-token answers, one or two starts per value:
+
+| Layers on the 3060 | Decode tok/s | 37K-token prompt tok/s |
+| --- | ---: | ---: |
+| 4 (what `auto` chose) | 32.7, 30.0 | 1,273, 1,203 |
+| 8 | 35.2, 36.7 | 1,346, 1,288 |
+| 10 | 36.2 | 1,268 |
+| 12 | 31.5 | 1,115 |
+| 16 | 30.8 | 1,078 |
+
+With 4 layers, the 3060 used only 3.7 of the 10.4 GiB it had free. Up to 10 layers it holds every expert of its layers,
+so its narrow link carries only the hand-off. From 12 layers on, it misses experts and reads them over that link. The
+best split gives the card on the narrow link as many layers as it can hold every expert of: 8 layers decoded about 15%
+faster here than `auto`. On an unequal pair, try a few splits once, with long prompts as well as short ones.
+
+**Where the SSD speed matters.** The 3080 alone, with 11.5 GB free. The experts that neither the card nor RAM holds are
+read from the SSD, for every prompt and less often while the answer is written.
+
+- **IQ3_S:** 13 to 16 GiB of its experts were on the SSD only. An 8.6K-token prompt read about 24 GB from the SSD and ran
+  at 740 to 930 tok/s, so prompts are limited by the SSD. Answers read about 2.5 MB a token and decoded at 21 tok/s; the
+  SSD costs about 2% of that.
+- **Q2_0:** it fits in VRAM and RAM. The same prompt read under 1 GB (the lookup table) and ran at 1,300 to 1,370 tok/s.
+  Answers decoded at 38.7 tok/s.
+
+## Wanted: the GPU's own plan on a discrete card
+
+Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no
+longer waits in each layer for the CPU's plan (the pool's plan). On the Strix Halo both plans gave the same tokens and
+the same speed. It has not been measured on a discrete card, where it may be faster or slower. To measure it:
+
+1. Start strata-q38 on one card with a model that does not fit in VRAM (Qwen3.8 IQ3_S on 10-12 GB), one conversation,
+   your usual settings plus `--stats --step-profile on`. Write down the start's `PCIe probe ... -> pcie_frac` line
+   and any later `PCIe share:` line.
+2. In that one engine, switch between the plans with `CHANGE_SETTINGS gpu_expert_plan=1` and `gpu_expert_plan=0`,
+   each time also giving the same `pcie_frac=<the share from step 1>` and `expert_skip_hack=<your value>`. Run the
+   arms in the order 1, 0, 0, 1, 1, 0, 0, 1, each time two prompts of 256 tokens, greedy, and note the tok/s of each
+   answer (the DONE line) and the `verify=` milliseconds of the `step-profile` lines.
+3. With `gpu_expert_plan=1`, run `pcie_frac` 0, 0.25, the probe's share, 0.75 and 1 in the same way.
+4. Tokens: start again with `--adapt-every 0`, so that no expert moves between arms, and run both plans with
+   `pcie_frac=0.25` and the skip on. Their answers should be the same tokens. Say if they are not.
+
+Report the card, its PCIe generation and width, the CPU and RAM, `--gpu-mib` and `--ram-mib`, and whether the RAM
+pool held all the experts the GPU lacked (`GET_MEMORY_USE`). While the GPU reads experts from the RAM pool, the pool
+takes in the experts read from the SSD only after each step, with one more copy each, so a small RAM may make the
+GPU's plan slower.

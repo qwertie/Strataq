@@ -1,5 +1,7 @@
 #pragma once
 
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/state/conversation_cache.hpp"
 #include "strata/common/state/progress.hpp"
 #include "strata/base/platform/aux_cpus.hpp"
@@ -94,7 +96,7 @@ inline cudaError_t private_stream(cudaStream_t& s) {
             streams[(size_t) dev] = p.streams[(size_t) dev].back();
             p.streams[(size_t) dev].pop_back();
         } else {
-            e = cudaStreamCreateWithFlags(&streams[(size_t) dev], cudaStreamNonBlocking);
+            e = gpu::create_stream_with_flags(&streams[(size_t) dev], cudaStreamNonBlocking);
             if (e != cudaSuccess) { streams[(size_t) dev] = nullptr; return e; }
             ++p.streams_created;
         }
@@ -117,7 +119,7 @@ inline bool copy_stream_ready(int dev) {
 /// STRATA_TEST_COPY_FAIL_AT=N (tests only, #3350): the N-th snapshot / checkpoint copy of the process fails with
 /// cudaErrorMemoryAllocation, as when a card has no memory left for the copy.  Unset: nothing.
 inline long test_copy_fail_at() {
-    static const long v = [] { const char* e = std::getenv("STRATA_TEST_COPY_FAIL_AT"); return e ? std::atol(e) : 0L; }();
+    static const long v = (long) strata::settings().i64_or("test-copy-fail-at", 0);
     return v;
 }
 
@@ -145,9 +147,9 @@ inline cudaError_t copy_nonblocking(void* dst, const void* src, size_t bytes, bo
     cudaStream_t s = nullptr;
     cudaError_t e = private_stream(s);
     if (e != cudaSuccess) return e;
-    e = cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDefault, s);
+    e = gpu::copy_async(dst, src, bytes, cudaMemcpyDefault, s);
     if (e != cudaSuccess || queued) return e;
-    e = cudaStreamSynchronize(s);
+    e = gpu::synchronize_stream(s);
     core::progress_beat();   // #2049: a parked conversation is many of these; each one that lands is progress
     return e;
 }
@@ -160,7 +162,7 @@ inline cudaError_t copy_nonblocking(void* dst, const void* src, size_t bytes, bo
 /// STRATA_TEST_SLOW_COPY_US=N (tests only): every 1 MiB slice of a checkpoint copy takes N microseconds more, as when
 /// the OS has paged the checkpoints out and each slice is read back from the drive.  Unset: no delay.
 inline long test_slow_copy_us() {
-    static const long v = [] { const char* e = std::getenv("STRATA_TEST_SLOW_COPY_US"); return e ? std::atol(e) : 0L; }();
+    static const long v = (long) strata::settings().i64_or("test-slow-copy-us", 0);
     return v;
 }
 
@@ -259,14 +261,14 @@ inline cudaError_t order_after_queued() {
             events[(size_t) dev] = p.events[(size_t) dev].back();
             p.events[(size_t) dev].pop_back();
         } else {
-            e = cudaEventCreateWithFlags(&events[(size_t) dev], cudaEventDisableTiming);
+            e = gpu::create_event_with_flags(&events[(size_t) dev], cudaEventDisableTiming);
             if (e != cudaSuccess) { events[(size_t) dev] = nullptr; return e; }
             ++p.events_created;
         }
     }
-    e = cudaEventRecord(events[(size_t) dev], s);
+    e = gpu::record_event(events[(size_t) dev], s);
     if (e != cudaSuccess) return e;
-    return cudaStreamWaitEvent(nullptr, events[(size_t) dev], 0);
+    return gpu::queue_wait_for_event(nullptr, events[(size_t) dev], 0);
 }
 
 } // namespace strata::core::conversation_detail

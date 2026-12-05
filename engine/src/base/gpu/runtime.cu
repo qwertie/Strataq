@@ -2,7 +2,7 @@
 // src/base/gpu/runtime.cu - runtime.hpp on the CUDA runtime (HIP through the hip_compat headers).
 #include "strata/base/gpu/runtime.hpp"
 
-#include <cuda_runtime.h>
+#include "strata/base/gpu/runtime_calls.hpp"
 
 namespace strata::core {
 
@@ -10,7 +10,7 @@ void* gpu_alloc_zeroed(size_t bytes, const char* label) {
     void* p = gpu_alloc(bytes, label);
     if (p == nullptr)
         return nullptr;
-    if (cudaMemset(p, 0, bytes) == cudaSuccess) return p;
+    if (gpu::set_bytes(p, 0, bytes) == cudaSuccess) return p;
     (void) strata::core::release_device(p);
     return nullptr;
 }
@@ -27,21 +27,45 @@ bool gpu_copy_2d_async(void* dst, size_t dst_pitch, const void* src, size_t src_
                        void* stream) {
     // one row as a plain copy: HIP's 2D copy of pageable host memory is not ordered like the 1D one
     const cudaError_t e = height == 1
-        ? cudaMemcpyAsync(dst, src, width, cudaMemcpyDefault, (cudaStream_t) stream)
-        : cudaMemcpy2DAsync(dst, dst_pitch, src, src_pitch, width, height, cudaMemcpyDefault, (cudaStream_t) stream);
+        ? gpu::copy_async(dst, src, width, cudaMemcpyDefault, (cudaStream_t) stream)
+        : gpu::copy_2d_async(dst, dst_pitch, src, src_pitch, width, height, cudaMemcpyDefault, (cudaStream_t) stream);
     return e == cudaSuccess;
 }
 
 bool gpu_memset_async(void* p, int value, size_t bytes, void* stream) {
-    return cudaMemsetAsync(p, value, bytes, (cudaStream_t) stream) == cudaSuccess;
+    return gpu::set_bytes_async(p, value, bytes, (cudaStream_t) stream) == cudaSuccess;
 }
 
 bool gpu_stream_synchronize(void* stream) {
-    return cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess;
+    return gpu::synchronize_stream((cudaStream_t) stream) == cudaSuccess;
+}
+
+void* gpu_stream_create() {
+    cudaStream_t s = nullptr;
+    if (gpu::create_stream_with_flags(&s, cudaStreamNonBlocking) == cudaSuccess)
+        return (void*) s;
+    (void) cudaGetLastError();
+    return nullptr;
+}
+
+void gpu_stream_destroy(void* stream) { (void) gpu::destroy_stream((cudaStream_t) stream); }
+
+int gpu_stream_query(void* stream) {
+    const cudaError_t e = gpu::query_stream((cudaStream_t) stream);
+    if (e == cudaSuccess)
+        return 1;
+    if (e == cudaErrorNotReady) {
+        (void) cudaGetLastError();   // (not an error of the next call)
+        return 0;
+    }
+    return -1;
 }
 
 bool gpu_copy(void* dst, const void* src, size_t bytes) {
-    return cudaMemcpy(dst, src, bytes, cudaMemcpyDefault) == cudaSuccess;
+    if (gpu::copy(dst, src, bytes, cudaMemcpyDefault) == cudaSuccess)
+        return true;
+    (void) cudaGetLastError();   // reported by the return value: do not leave it for the next launch check to blame
+    return false;
 }
 
 void* gpu_host_alloc_mapped(size_t bytes, void** device_view) {

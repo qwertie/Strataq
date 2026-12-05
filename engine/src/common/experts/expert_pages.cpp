@@ -150,6 +150,7 @@ bool ExpertPages::open_pool(ChunkMemory memory, uint64_t bytes, const StateLayou
         hooks.get_own_room = memory_.get_own_room;
     hooks.evicted = [this](ExpertKey key, PageId first) { on_evicted(key, first); };
     hooks.copy = [this, page](PageId to, PageId from, uint32_t pages) {
+        before_reuse();
         return memory_.copy(pool_->page_address(to), pool_->page_address(from), pages * page);
     };
     hooks.relocated = [this](ExpertKey key, PageId to) { on_relocated(key, to); };
@@ -231,24 +232,62 @@ int32_t ExpertPages::admit(int64_t layer, int64_t expert, uint64_t used_at) {
 }
 
 int ExpertPages::replace(ExpertKey gone, ExpertKey key, std::string& err) {
+    std::vector<Claim> claims;
+    return claim(gone, key, claims) ? land(claims, err) : 0;
+}
+
+bool ExpertPages::claim(ExpertKey gone, ExpertKey key, std::vector<Claim>& claims) {
     if (pool_->find_expert(key) != no_page)
-        return 0;
-    if (const int32_t free_slot = admit_free(key); free_slot != kNotResident) {
-        if (!load(&key, &free_slot, 1, err)) {
-            pool_->remove_expert(key);
-            if (cache_ != nullptr)
-                cache_->evict(key.layer, key.expert);
-            return -1;
-        }
-        hooks_.moved(key, free_slot);
-        note_use(key);
-        return 1;
+        return false;
+    int32_t slot = admit_free(key);
+    if (slot != kNotResident) {
+        gone = {-1, -1};
+    } else {
+        slot = gone.layer < 0 ? kNotResident : take_pages(gone, key);
+        if (slot == kNotResident)
+            return false;
     }
-    if (gone.layer < 0)
-        return 0;
+    claims.push_back({gone, key, slot});
+    return true;
+}
+
+int ExpertPages::land(const std::vector<Claim>& claims, std::string& err, bool queued) {
+    std::vector<ExpertKey> keys;
+    std::vector<int32_t> slots;
+    for (const Claim& c : claims) {
+        keys.push_back(c.key);
+        slots.push_back(c.slot);
+    }
+    if (!claims.empty() && !(queued ? hooks_.queue(keys.data(), slots.data(), claims.size(), err)
+                                    : load(keys.data(), slots.data(), claims.size(), err))) {
+        for (const Claim& c : claims) {
+            pool_->remove_expert(c.key);
+            // (the cache files the slot under `gone` until announce)
+            if (const ExpertKey held = c.gone.layer < 0 ? c.key : c.gone; cache_ != nullptr)
+                cache_->evict(held.layer, held.expert);
+        }
+        return -1;
+    }
+    if (queued) {
+        traffic_.loads += claims.size();
+        landing_.insert(landing_.end(), claims.begin(), claims.end());
+    } else {
+        for (const Claim& c : claims)
+            announce(c);
+    }
+    return (int) claims.size();
+}
+
+void ExpertPages::finish_landing() {
+    for (const Claim& c : std::exchange(landing_, {}))
+        announce(c);
+}
+
+int32_t ExpertPages::take_pages(ExpertKey gone, ExpertKey key) {
+    before_reuse();
     const PageId first = pool_->replace_expert(gone, key);
     if (first == no_page)
-        return 0;
+        return kNotResident;
     if (hooks_.leaving)
         hooks_.leaving(gone, pool_->page_address(first));
     hooks_.moved(gone, kNotResident);
@@ -258,23 +297,27 @@ int ExpertPages::replace(ExpertKey gone, ExpertKey key, std::string& err) {
         rank = (int32_t) ranked_.size();
         ranked_.push_back(key);
     }
-    const int32_t slot = get_slot(first);
-    if (!load(&key, &slot, 1, err)) {
-        pool_->remove_expert(key);
-        if (cache_ != nullptr)
-            cache_->evict(gone.layer, gone.expert);
-        return -1;
+    return get_slot(first);
+}
+
+void ExpertPages::announce(const Claim& c) {
+    if (c.gone.layer < 0) {
+        hooks_.moved(c.key, c.slot);
+        note_use(c.key);
+        return;
     }
     if (cache_ != nullptr)
-        cache_->replace(key.layer, gone.expert, key.expert);
-    hooks_.moved(key, slot);
+        cache_->replace(c.key.layer, c.gone.expert, c.key.expert);
+    hooks_.moved(c.key, c.slot);
     ++traffic_.swaps;
-    return 1;
 }
 
 /// Brings `key` into free pages without evicting anything, for `refill` and `replace`: through the cache when there
 /// is one, so that the cache records the slot.  Gets the slot of its first page, or kNotResident.
 int32_t ExpertPages::admit_free(ExpertKey key) {
+    // A queued replacement keeps the cache entry under its victim until announce; those pages are already claimed.
+    if (cache_ != nullptr && cache_->slot_of(key.layer, key.expert) != kNotResident)
+        return kNotResident;
     free_only_ = true;
     const int32_t slot = cache_ != nullptr ? cache_->admit(key.layer, key.expert) : admit(key.layer, key.expert);
     free_only_ = false;
@@ -334,6 +377,7 @@ void ExpertPages::on_relocated(ExpertKey key, PageId to) {
 
 /// Forgets an expert whose pages (from `first`) the pool gives to another use, and keeps it for `refill`.
 void ExpertPages::on_evicted(ExpertKey key, PageId first) {
+    before_reuse();
     ++traffic_.evictions;
     if (hooks_.leaving)
         hooks_.leaving(key, pool_->page_address(first));

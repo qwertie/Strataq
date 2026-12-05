@@ -1,6 +1,7 @@
 // The router on a non-finite gate input: route() and route_publish() must give valid, distinct picks (no read past the
-// expert tables) whatever the logits hold, and the same picks as the host's top-k when they are finite.  Also times both
-// (DS4_ROUTE_TIMING=1) so a change to the kernels can be compared with an earlier build of this file.
+// expert tables) whatever the logits hold, and the same picks as the host's top-k when they are finite (with fewer
+// picks than the model takes, also their weights: shares of all the model's picks).  Also times both
+// (STRATA_DS4_ROUTE_TIMING=1) so a change to the kernels can be compared with an earlier build of this file.
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -29,6 +30,12 @@ static void check(bool ok, const char* what) {
     if (!ok) ++fails;
 }
 
+static void check_fewer_picks(const float* d_logits, const float* d_bias, const unsigned long long* d_vram, int* d_idx,
+                              float* d_w, unsigned long long* d_plan, const std::vector<float>& logits,
+                              const std::vector<float>& bias, int n, int k, int kept, int T, int which);
+static std::vector<int> get_host_ranking(const float* logits, const std::vector<float>& bias, int n);
+static float get_score(float logit);
+
 // n routed experts: 384 (every set so far) and 192 (the ISTA-DAS Coder: half of each layer's experts removed).  The entries past n hold a score no real
 // expert has (30, and a bias of 5), so a router that read one would pick it and the checks below would fail.
 static int run(int n) {
@@ -51,8 +58,8 @@ static int run(int n) {
     CK(cudaMemcpy(d_vram, vram.data(), 1024 * 8, cudaMemcpyHostToDevice));
 
     const float nan = std::nanf(""), inf = INFINITY;
-    // DS4_ROUTE_FINITE_ONLY=1: skip the non-finite cases (an old build faults in them, and the context with it) to get its timing
-    const int modes = std::getenv("DS4_ROUTE_FINITE_ONLY") != nullptr ? 1 : 6;
+    // STRATA_DS4_ROUTE_FINITE_ONLY=1: skip the non-finite cases (an old build faults in them, and the context with it) to get its timing
+    const int modes = std::getenv("STRATA_DS4_ROUTE_FINITE_ONLY") != nullptr ? 1 : 6;
     for (int mode = 0; mode < modes; ++mode) {
         const char* names[] = {"finite", "all NaN", "+inf everywhere", "-inf everywhere", "half NaN", "fewer than k finite"};
         unsigned s = 12345u;
@@ -72,9 +79,10 @@ static int run(int n) {
         for (int which = 0; which < 2; ++which) {
             CK(cudaMemset(d_idx, 0xff, (size_t) T * kPicks * 4));
             if (which == 0)
-                route(d_logits, d_bias, n, k, T, 1.5f, d_idx, d_w, 0);
+                route(d_logits, d_bias, n, k, k, T, 1.5f, d_idx, d_w, 0);
             else
-                route_publish(d_logits, d_bias, n, k, T, 1.5f, d_vram, nullptr, 0, d_idx, d_w, d_plan, nullptr, 0, 0);
+                route_publish(d_logits, d_bias, n, k, k, T, 1.5f, d_vram, nullptr, 0, d_idx, d_w, d_plan,
+                              nullptr, 0, 0);
             const cudaError_t er = cudaDeviceSynchronize();
             char what[160];
             std::snprintf(what, sizeof what, "%s: %s runs without a device error", names[mode], which ? "route_publish" : "route");
@@ -93,14 +101,9 @@ static int run(int n) {
                     for (int q = 0; q < r; ++q) distinct = distinct && idx[(size_t) t * kPicks + q] != e;
                 }
                 if (mode == 0) {   // the host's top-k of the same scores
-                    std::vector<std::pair<float, int>> sc;
-                    for (int i = 0; i < n; ++i) {
-                        const float l = logits[(size_t) t * 1024 + (size_t) i];
-                        const float sp = l > 20.0f ? l : std::log1p(std::exp(l));
-                        sc.push_back({std::sqrt(sp) + bias[(size_t) i], i});
-                    }
-                    std::stable_sort(sc.begin(), sc.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-                    for (int r = 0; r < k; ++r) same = same && sc[(size_t) r].second == idx[(size_t) t * kPicks + r];
+                    const std::vector<int> ranking = get_host_ranking(logits.data() + (size_t) t * 1024, bias, n);
+                    for (int r = 0; r < k; ++r)
+                        same = same && ranking[(size_t) r] == idx[(size_t) t * kPicks + r];
                 }
             }
             if (!valid || !distinct) {
@@ -137,10 +140,14 @@ static int run(int n) {
                 std::snprintf(what, sizeof what, "%s: route_publish's plan pointers are the table's entries of the picks", names[mode]);
                 check(plan_ok, what);
             }
+            if (mode == 0)
+                for (int kept : {1, 2, 5})
+                    check_fewer_picks(d_logits, d_bias, d_vram, d_idx, d_w, d_plan, logits, bias, n, k, kept, T,
+                                      which);
         }
     }
 
-    if (std::getenv("DS4_ROUTE_TIMING") != nullptr) {
+    if (std::getenv("STRATA_DS4_ROUTE_TIMING") != nullptr) {
         // finite logits again; T = 1 (a decode token) and T = 16 (a verify window), per launch with a kernel launch each
         unsigned s = 777u;
         for (size_t i = 0; i < logits.size(); ++i) {
@@ -157,13 +164,13 @@ static int run(int n) {
                 double best = 1e30;
                 for (int round = 0; round < 7; ++round) {
                     for (int i = 0; i < 500; ++i)
-                        which ? route_publish(d_logits, d_bias, n, k, tt, 1.5f, d_vram, nullptr, 0, d_idx, d_w, d_plan, nullptr, 0, 0)
-                              : route(d_logits, d_bias, n, k, tt, 1.5f, d_idx, d_w, 0);
+                        which ? route_publish(d_logits, d_bias, n, k, k, tt, 1.5f, d_vram, nullptr, 0, d_idx, d_w, d_plan, nullptr, 0, 0)
+                              : route(d_logits, d_bias, n, k, k, tt, 1.5f, d_idx, d_w, 0);
                     CK(cudaDeviceSynchronize());
                     CK(cudaEventRecord(e0));
                     for (int i = 0; i < reps; ++i)
-                        which ? route_publish(d_logits, d_bias, n, k, tt, 1.5f, d_vram, nullptr, 0, d_idx, d_w, d_plan, nullptr, 0, 0)
-                              : route(d_logits, d_bias, n, k, tt, 1.5f, d_idx, d_w, 0);
+                        which ? route_publish(d_logits, d_bias, n, k, k, tt, 1.5f, d_vram, nullptr, 0, d_idx, d_w, d_plan, nullptr, 0, 0)
+                              : route(d_logits, d_bias, n, k, k, tt, 1.5f, d_idx, d_w, 0);
                     CK(cudaEventRecord(e1));
                     CK(cudaEventSynchronize(e1));
                     float ms = 0;
@@ -174,6 +181,62 @@ static int run(int n) {
             }
     }
     return 0;
+}
+
+/// Checks that fewer picks retain their shares of all k scores and leave unused output slots untouched.
+/// which selects route() (0) or route_publish() (1).
+static void check_fewer_picks(const float* d_logits, const float* d_bias, const unsigned long long* d_vram, int* d_idx,
+                              float* d_w, unsigned long long* d_plan, const std::vector<float>& logits,
+                              const std::vector<float>& bias, int n, int k, int kept, int T, int which) {
+    const float scale = 1.5f;
+    CK(cudaMemset(d_idx, 0xff, (size_t) T * kPicks * sizeof(int)));
+    if (which == 0)
+        route(d_logits, d_bias, n, kept, k, T, scale, d_idx, d_w, 0);
+    else
+        route_publish(d_logits, d_bias, n, kept, k, T, scale, d_vram, nullptr, 0, d_idx, d_w, d_plan, nullptr, 0, 0);
+    CK(cudaDeviceSynchronize());
+    std::vector<int> idx((size_t) T * kPicks);
+    std::vector<float> w((size_t) T * kPicks);
+    CK(cudaMemcpy(idx.data(), d_idx, idx.size() * 4, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(w.data(), d_w, w.size() * 4, cudaMemcpyDeviceToHost));
+    bool ok = true;
+    for (int t = 0; t < T; ++t) {
+        const float* lt = logits.data() + (size_t) t * 1024;
+        const std::vector<int> ranking = get_host_ranking(lt, bias, n);
+        float sum = 0.0f;
+        for (int r = 0; r < k; ++r)
+            sum += get_score(lt[ranking[(size_t) r]]);
+        for (int r = 0; r < kept; ++r) {
+            const int e = ranking[(size_t) r];
+            const float want = get_score(lt[e]) / sum * scale;
+            const size_t at = (size_t) t * kPicks + r;
+            ok = ok && idx[at] == e && std::fabs(w[at] - want) <= 1e-4f * scale;
+        }
+        for (int r = kept; r < kPicks; ++r)
+            ok = ok && idx[(size_t) t * kPicks + r] == -1;
+    }
+    char what[160];
+    std::snprintf(what, sizeof what, "finite: %s with %d of %d picks keeps their shares of all %d",
+                  which ? "route_publish" : "route", kept, k, k);
+    check(ok, what);
+}
+
+/// Gets a token's n experts from its gate logits, best first, in the order the router picks them: score + bias, the
+/// lower index on a tie.
+static std::vector<int> get_host_ranking(const float* logits, const std::vector<float>& bias, int n) {
+    std::vector<std::pair<float, int>> sc;   // (score + bias, expert)
+    for (int i = 0; i < n; ++i)
+        sc.push_back({get_score(logits[i]) + bias[(size_t) i], i});
+    std::stable_sort(sc.begin(), sc.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<int> ranking;
+    for (const auto& e : sc)
+        ranking.push_back(e.second);
+    return ranking;
+}
+
+/// Gets the router's unbiased score of a gate logit: sqrt(softplus(logit)).
+static float get_score(float logit) {
+    return std::sqrt(logit > 20.0f ? logit : std::log1p(std::exp(logit)));
 }
 
 int main() {

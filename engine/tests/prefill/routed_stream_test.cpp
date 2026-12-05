@@ -281,15 +281,10 @@ static void threaded_case(unsigned seed, int depth) {
 }
 
 int main() {
-    // the switch and its depth
-    expect(!rs::enabled_from(nullptr), "unset: off");
-    expect(!rs::enabled_from(""), "empty: off");
-    expect(!rs::enabled_from("0"), "0: off");
-    expect(rs::enabled_from("1"), "1: on");
-    expect(rs::depth_from(nullptr) == rs::kDefaultDepth, "depth unset: default");
-    expect(rs::depth_from("8") == 8, "depth 8");
-    expect(rs::depth_from("0") == 1 && rs::depth_from("-4") == 1, "depth clamps to 1");
-    expect(rs::depth_from("100000") == rs::kMaxDepth, "depth clamps to the maximum");
+    // the depth
+    expect(rs::clamp_depth(8) == 8, "depth 8");
+    expect(rs::clamp_depth(0) == 1 && rs::clamp_depth(-4) == 1, "depth clamps to 1");
+    expect(rs::clamp_depth(100000) == rs::kMaxDepth, "depth clamps to the maximum");
 
     // Which chunks take the routed walk: the copy policies of STRATA_PREFILL_COPY_EVENT_EVERY > 1 and
     // STRATA_PREFILL_COPY_WAIT_DEDUPE=1 keep the default issuer.  Otherwise a sparse consumer's wait_copied would spin

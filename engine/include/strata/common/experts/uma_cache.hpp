@@ -8,20 +8,19 @@
 // kept as asked (the engine warns).  STRATA_UMA_RESERVE_GIB=N sets the reserve (0 = no reserve: the old sizing).
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include <cstdint>
 #include <cstdlib>
 
 namespace strata::core {
 
-/// The RAM an integrated GPU's expert cache leaves to the OS and the desktop: STRATA_UMA_RESERVE_GIB when set (0 = none), else the larger of
-/// 8 GiB and 8% of the installed RAM (a desktop session with a browser needs ~6 GiB; 8% is ~10 GiB on 128 GB).
-inline uint64_t uma_desktop_reserve_bytes(uint64_t total_ram, const char* env_gib = std::getenv("STRATA_UMA_RESERVE_GIB")) {
+/// Gets the RAM an integrated GPU's expert cache leaves to the OS and the desktop: `reserve_gib` GiB when nonnegative
+/// (STRATA_UMA_RESERVE_GIB; 0 = none), else the larger of 8 GiB and 8% of the installed RAM (a desktop session with a
+/// browser needs ~6 GiB; 8% is ~10 GiB on 128 GB).
+inline uint64_t uma_desktop_reserve_bytes(uint64_t total_ram,
+    double reserve_gib = strata::settings().double_or("uma-reserve-gib", -1)) {
     constexpr uint64_t GiB = 1ull << 30;
-    if (env_gib != nullptr && env_gib[0] != '\0') {
-        char* end = nullptr;
-        const double v = std::strtod(env_gib, &end);
-        if (end != env_gib && v >= 0.0) return (uint64_t) (v * (double) GiB);
-    }
+    if (reserve_gib >= 0.0) return (uint64_t) (reserve_gib * (double) GiB);
     const uint64_t pct = total_ram / 100 * 8;
     return pct > 8 * GiB ? pct : 8 * GiB;
 }

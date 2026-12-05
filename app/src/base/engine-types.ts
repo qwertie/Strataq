@@ -32,8 +32,12 @@ export interface MemoryInfo {
     uses: Record<string, number>;
     /** The labelled allocations that make up `uses`. */
     blocks: MemoryBlock[];
-    /** Size of the engine's resizable pool in this memory, set with `memory_mib.<id>` (or `ssd_pause_mib`). */
+    /** Size of the engine's resizable pool in this memory, set with `memory_mib.<id>` (or `ssd_pause_mib`). On a
+     *  GPU of the page-pool engines it includes the dense weights the card holds besides (`settingWeights`). */
     setting?: number;
+    /** The bytes of `setting` that are dense weights rather than the pool; a layer cut move trades them against
+     *  the pool. */
+    settingWeights?: number;
     /** Smallest and largest pool size the engine accepts now. */
     smallest?: number;
     largest?: number;

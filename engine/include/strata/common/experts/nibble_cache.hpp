@@ -4,6 +4,7 @@
 #pragma once
 
 #include "strata/base/gpu/on_device.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/expert_nibble.hpp"
 #include "strata/core/expert_cache.hpp"
@@ -67,13 +68,13 @@ struct NibbleCache {
         pending.assign((size_t) lay.n_layers, {});
         for (int64_t l = 0; l < lay.n_layers; ++l)
             if (nibble::layer(l).on) raw_max = std::max<uint64_t>(raw_max, nibble::layer(l).raw_bytes);
-        cudaError_t e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+        cudaError_t e = gpu::create_stream_with_flags(&stream, cudaStreamNonBlocking);
         if (e == cudaSuccess) e = cudaMallocHost((void**) &h_ptrs, (size_t) cap * 8);
         if (e == cudaSuccess) e = cudaMalloc((void**) &d_ptrs, (size_t) cap * 8);
         if (e == cudaSuccess) e = cudaMalloc((void**) &d_ref, (size_t) cap * 8);
         if (e == cudaSuccess) e = cudaMalloc((void**) &d_now, (size_t) cap * 8);
         if (e == cudaSuccess) e = cudaMalloc((void**) &d_bad, (size_t) lay.n_layers * 8);
-        if (e == cudaSuccess) e = cudaMemsetAsync(d_bad, 0, (size_t) lay.n_layers * 8, stream);
+        if (e == cudaSuccess) e = gpu::set_bytes_async(d_bad, 0, (size_t) lay.n_layers * 8, stream);
         if (e == cudaSuccess) e = cudaMalloc((void**) &staging, (size_t) ((uint64_t) kBatch * raw_max));
         if (e != cudaSuccess) {
             err = cuda_fail("the 4-bit fill's buffers", e);
@@ -113,11 +114,11 @@ struct NibbleCache {
                 return false;
             }
             h_ptrs[n + i] = (unsigned long long) (uintptr_t) dst;
-            e = cudaMemcpyAsync(staging + (uint64_t) i * L.raw_bytes, q[(size_t) i].blob, (size_t) L.raw_bytes,
+            e = gpu::copy_async(staging + (uint64_t) i * L.raw_bytes, q[(size_t) i].blob, (size_t) L.raw_bytes,
                                 cudaMemcpyHostToDevice, stream);
         }
         if (e == cudaSuccess)
-            e = cudaMemcpyAsync(d_ptrs + n, h_ptrs + n, (size_t) k * 8, cudaMemcpyHostToDevice, stream);
+            e = gpu::copy_async(d_ptrs + n, h_ptrs + n, (size_t) k * 8, cudaMemcpyHostToDevice, stream);
         if (e != cudaSuccess) {
             err = cuda_fail("the 4-bit fill's copies in", e);
             return false;
@@ -130,7 +131,7 @@ struct NibbleCache {
         if (!m2("transcoder", nibble::transcode(L, staging, k, d_ptrs + n, d_bad + layer, (void*) stream)))
             return false;
         for (int64_t i = 0; i < k && e == cudaSuccess; ++i)
-            e = cudaMemcpyAsync((uint8_t*) (uintptr_t) h_ptrs[n + i] + nibble::kDownOff,
+            e = gpu::copy_async((uint8_t*) (uintptr_t) h_ptrs[n + i] + nibble::kDownOff,
                                 staging + (uint64_t) i * L.raw_bytes + L.raw_down_off, (size_t) L.down_bytes,
                                 cudaMemcpyDeviceToDevice, stream);
         if (e != cudaSuccess) {
@@ -158,9 +159,9 @@ struct NibbleCache {
         for (int32_t l = 0; l < (int32_t) pending.size(); ++l)
             if (!flush(l, err)) return false;
         const auto t0 = std::chrono::steady_clock::now();
-        cudaError_t e = cudaStreamSynchronize(stream);
+        cudaError_t e = gpu::synchronize_stream(stream);
         std::vector<unsigned long long> bad(pending.size(), 0);
-        if (e == cudaSuccess) e = cudaMemcpy(bad.data(), d_bad, bad.size() * 8, cudaMemcpyDeviceToHost);
+        if (e == cudaSuccess) e = gpu::copy(bad.data(), d_bad, bad.size() * 8, cudaMemcpyDeviceToHost);
         if (staging != nullptr) (void) cudaFree(staging);
         staging = nullptr;
         seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -198,9 +199,9 @@ struct NibbleCache {
         const nibble::LayerVram& L = nibble::layer(layer);
         std::vector<uint8_t> got((size_t) L.hashed);
         unsigned long long h = 0;
-        cudaError_t e = cudaMemcpy(got.data(), cache->device_slot(slots[(size_t) at]), got.size(),
-                                   cudaMemcpyDeviceToHost);
-        if (e == cudaSuccess) e = cudaMemcpy(&h, d_ref + at, 8, cudaMemcpyDeviceToHost);
+        cudaError_t e = gpu::copy(got.data(), cache->device_slot(slots[(size_t) at]), got.size(),
+                                  cudaMemcpyDeviceToHost);
+        if (e == cudaSuccess) e = gpu::copy(&h, d_ref + at, 8, cudaMemcpyDeviceToHost);
         if (e != cudaSuccess) {
             err = cuda_fail("the 4-bit check's read back", e);
             return false;
@@ -232,9 +233,9 @@ struct NibbleCache {
             }
         }
         std::vector<unsigned long long> ref((size_t) n), now((size_t) n);
-        cudaError_t e = cudaStreamSynchronize(stream);
-        if (e == cudaSuccess) e = cudaMemcpy(ref.data(), d_ref, (size_t) n * 8, cudaMemcpyDeviceToHost);
-        if (e == cudaSuccess) e = cudaMemcpy(now.data(), d_now, (size_t) n * 8, cudaMemcpyDeviceToHost);
+        cudaError_t e = gpu::synchronize_stream(stream);
+        if (e == cudaSuccess) e = gpu::copy(ref.data(), d_ref, (size_t) n * 8, cudaMemcpyDeviceToHost);
+        if (e == cudaSuccess) e = gpu::copy(now.data(), d_now, (size_t) n * 8, cudaMemcpyDeviceToHost);
         if (e != cudaSuccess) {
             err = cuda_fail("the slot hash read back", e);
             return false;

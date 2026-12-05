@@ -1,6 +1,8 @@
 // strata/common/serve/request.cpp - see request.hpp.
 #include "strata/common/serve/request.hpp"
 
+#include "strata/base/hash.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -143,9 +145,10 @@ std::string format_logprob_line(const float* logits, int64_t vocab, int32_t toke
     return line + "\n";
 }
 
-void RowLogprobs::start(LogprobRequest r, int64_t first) {
+void RowLogprobs::start(LogprobRequest r, int64_t first, std::vector<int32_t> forced) {
     request_ = std::move(r);
     first_ = first;
+    forced_ = std::move(forced);
     lines_.clear();
 }
 
@@ -153,7 +156,16 @@ void RowLogprobs::note(int64_t pos, int32_t token, int64_t vocab, const std::fun
     if (request_.top < 0 || pos < first_ || token < 0)
         return;
     logits_.resize((size_t) vocab);
-    lines_[pos] = format_logprob_line(copy(logits_.data()) ? logits_.data() : nullptr, vocab, token, request_);
+    const float* logits = copy(logits_.data()) ? logits_.data() : nullptr;
+    const size_t answer = (size_t) (pos - first_);   // the answer token's index
+    std::string& line = lines_[pos] =
+        format_logprob_line(logits, vocab, answer < forced_.size() ? forced_[answer] : token, request_);
+    if (answer < forced_.size() && logits) {
+        char buf[24];
+        std::snprintf(buf, sizeof buf, " h=%016llx",
+                      (unsigned long long) strata::core::fnv1a64(logits, sizeof(float) * (size_t) vocab));
+        line.insert(line.size() - 1, buf);
+    }
 }
 
 std::string RowLogprobs::take(int64_t pos) {

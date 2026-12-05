@@ -7,6 +7,7 @@
 // Fixtures and the FP64 oracle are tests/gdn/gdn_fixture.hpp (shared with the other backends' harnesses).
 // Usage and output format: Desktop\30thOctober\results\gdn\HARNESS.md.
 #include "gdn_fixture.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/prefill/gdn_probe.hpp"
 #include "strata/models/qwen38/prefill/kernels.hpp"
 
@@ -447,9 +448,9 @@ int main(int argc, char** argv) {
     cudaRuntimeGetVersion(&rt);
     std::printf("gdn_harness sha=%s device=%s sms=%d cc=%d.%d driver=%d runtime=%d smem_optin=%zu\n", GDN_HARNESS_SHA, pr.name,
                 pr.multiProcessorCount, pr.major, pr.minor, drv, rt, (size_t) pr.sharedMemPerBlockOptin);
-    for (const char* e : {"STRATA_GDN_CHUNKED", "STRATA_GDN_TC", "STRATA_GDN_KEYHEAD", "STRATA_GDN_PIPELINE", "STRATA_GDN_REC_WARP",
-                          "STRATA_GDN_CONVL2", "STRATA_GDN_CONV_SERIAL", "STRATA_GDN_REC_HEADS", "STRATA_PF_PAD"})
-        if (const char* v = std::getenv(e)) std::printf("env %s=%s\n", e, v);
+    for (const char* e : {"gdn-chunked", "gdn-tc", "gdn-keyhead", "gdn-pipeline", "gdn-rec-warp",
+                          "gdn-convl2", "gdn-conv-serial", "gdn-rec-heads", "pf-pad"})
+        if (const char* v = strata::settings().text(e)) std::printf("env %s=%s\n", e, v);
     int fails = 0;
     for (int64_t T : a.Ts) {
         FixtureSpec s = a.fx;

@@ -10,7 +10,7 @@
 // then times both over a prompt chunk (the old one in batches of 32, as prefill.cpp calls it).
 // HIP builds (S6): the same checks for the RDNA4 matrix-core kernel (STRATA_HIP_WMMA), skipped (77) off gfx12.
 // Usage: qsa_prompt_attn_parity [context=32768] [queries=2048] [reps=5]
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/qsa.hpp"
 #include "strata/models/qwen38/kernels/qsa_decode_attn.hpp"
 #include "strata/models/qwen38/kernels/qsa_prompt_attn.hpp"
@@ -129,7 +129,7 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
     }
     // QA_SAME=1 (S23 probe): every query reads the same first-w cells - the best case of any K/V sharing between queries
     // (all loads hit the caches); QA_SAME=2: query i reads a window of w cells at i / 4 * 64 (neighbours share ~90%)
-    if (const char* sm = std::getenv("QA_SAME")) {
+    if (const char* sm = strata::settings().text("QA_SAME")) {
         const int mode = std::atoi(sm);
         for (int64_t i = 0; i < nq; ++i) {
             const int64_t w = steps[i * k::kStepCount + k::kStepWidth], nkv = ctx - nq + i + 1;
@@ -152,8 +152,8 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
     }
     // QA_DUMP=<file> QA_LAYER=n (S23 probe): the engine's own selections (STRATA_QSA_DUMP records {layer, pos0, T, cap} +
     // T*cap cells): the last record of that layer, whose T must be nq and pos0 + T ctx
-    if (const char* df = std::getenv("QA_DUMP")) {
-        const int want = std::getenv("QA_LAYER") ? std::atoi(std::getenv("QA_LAYER")) : 3;
+    if (const char* df = strata::settings().text("QA_DUMP")) {
+        const int want = strata::settings().int_or("QA_LAYER", 3);
         std::FILE* f = std::fopen(df, "rb");
         if (!f) { std::fprintf(stderr, "QA_DUMP: cannot open\n"); std::exit(2); }
         int32_t h[4];
@@ -356,7 +356,7 @@ int main(int argc, char** argv) {
             std::printf("SKIP: %s is not gfx11 / gfx12 (the matrix-core prompt attention)\n", prop.gcnArchName);
             return 77;
         }
-        strata::platform::set_env("STRATA_HIP_WMMA", "1");
+        strata::settings().set("hip-wmma", "1");
     }
 #endif
     const int64_t ctx = argc > 1 ? std::atoll(argv[1]) : 32768;

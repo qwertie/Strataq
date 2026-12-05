@@ -21,7 +21,8 @@
 // `w_down[k][i]` with i contiguous - `ref/gr.py`'s (hc_lr, hc*n_embd) row-major.  `hc_attn_up.weight` is
 // [320, 10240] so it holds `w_up[i][k]` with k contiguous - `ref/gr.py`'s (hc*n_embd, hc_lr) row-major.  Both
 // index with no permutation at all.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/gr.hpp"
 #include "strata/common/kernels/bf16_bits.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
@@ -456,7 +457,7 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
         std::exit(1);
     }
     if (stream == nullptr) {
-        const cudaError_t se = cudaDeviceSynchronize();
+        const cudaError_t se = gpu::synchronize_device();
         if (se != cudaSuccess) {
             std::fprintf(stderr, "gr_read: %s\n", cudaGetErrorString(se));
             std::exit(1);
@@ -465,7 +466,7 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
 }
 
 static bool no_multi_gr() {
-    static const bool off = strata::platform::is_env_on("STRATA_NO_MULTI_GR");
+    static const bool off = strata::settings().is_on("no-multi-gr", false);
     return off;
 }
 
@@ -492,7 +493,7 @@ void gr_read_multi(const float* R, const float* w_norm, const uint16_t* w_down, 
             std::exit(1);
         }
         if (stream == nullptr) {
-            const cudaError_t se = cudaDeviceSynchronize();
+            const cudaError_t se = gpu::synchronize_device();
             if (se != cudaSuccess) {
                 std::fprintf(stderr, "gr_read_multi: %s\n", cudaGetErrorString(se));
                 std::exit(1);
@@ -518,7 +519,7 @@ void gr_write(const float* R, const float* block_out, const float* inject, const
         gr_write_kernel<<<blocks, THREADS, (size_t) s.hc * sizeof(float), (cudaStream_t) stream>>>(
             R, block_out, inject, (int) s.n_embd, (int) s.hc, R_out);
     if (stream == nullptr) {
-        const cudaError_t e = cudaDeviceSynchronize();
+        const cudaError_t e = gpu::synchronize_device();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "gr_write: %s\n", cudaGetErrorString(e));
             std::exit(1);
@@ -532,7 +533,7 @@ void gr_write_multi(const float* R, const float* block_out, const float* inject,
     if (!no_multi_gr() && native_mmvf && n_tok > 1) {
         native_gr_post_multi(R, block_out, inject, R_out, (int) s.n_embd, (int) s.hc, n_tok, stream);
         if (stream == nullptr) {
-            const cudaError_t e = cudaDeviceSynchronize();
+            const cudaError_t e = gpu::synchronize_device();
             if (e != cudaSuccess) {
                 std::fprintf(stderr, "gr_write_multi: %s\n", cudaGetErrorString(e));
                 std::exit(1);

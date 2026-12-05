@@ -22,6 +22,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/native_rope.hpp"
 #include "strata/common/kernels/mrope.hpp"
 #include <cuda_runtime.h>
@@ -150,10 +151,7 @@ bool same_scaling(const RopeScaling& a, const RopeScaling& b) {
 }
 // opt-in: STRATA_ROPE_TABLE=1 (the table's angles differ from the fast-math ones in the last bits, so outputs move)
 bool rope_table_enabled() {
-    static const bool on = [] {
-        const char* e = std::getenv("STRATA_ROPE_TABLE");
-        return e != nullptr && e[0] == '1';
-    }();
+    static const bool on = strata::settings().is_on("rope-table", false);
     return on;
 }
 }  // namespace
@@ -174,11 +172,10 @@ void native_rope_set_enabled(bool value) { enabled.store(value, std::memory_orde
 bool native_rope_enabled() { return enabled.load(std::memory_order_relaxed); }
 bool native_norm_rope_usable(int head_dim, int n_rot) {
     static const bool on = [] {
-        const char* off = std::getenv("STRATA_NO_NORM_ROPE");
-        if (off != nullptr && off[0] != '\0' && off[0] != '0') return false;
+        if (strata::settings().is_on("no-norm-rope", false)) return false;
 #if defined(__HIPCC__)
-        const char* v = std::getenv("STRATA_NORM_ROPE");   // AMD: opt in until rope_parity check 6 passes there
-        return v != nullptr && v[0] != '\0' && v[0] != '0';
+        // AMD: opt in until rope_parity check 6 passes there
+        return strata::settings().is_on("norm-rope", false);
 #else
         return true;
 #endif

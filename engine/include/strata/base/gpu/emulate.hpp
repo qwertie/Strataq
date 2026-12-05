@@ -7,6 +7,7 @@
 // card would.  Speed under it says nothing about the real card; results do - the kernels are the real card's.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include <cstdlib>
 
 namespace strata {
@@ -14,8 +15,7 @@ namespace strata {
 /// the emulated compute capability as 10 * major + minor, or 0 (off)
 inline int emulated_cc() {
     static const int cc = [] {
-        const char* e = std::getenv("STRATA_EMULATE_CC");
-        const int v = e ? std::atoi(e) : 0;
+        const int v = strata::settings().int_or("emulate-cc", 0);
         return v >= 75 && v < 120 ? v : 0;
     }();
     return cc;

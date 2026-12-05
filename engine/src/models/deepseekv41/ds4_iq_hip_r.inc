@@ -90,7 +90,7 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
         for (int i = 0; i < MT; ++i)
 #pragma unroll
             for (int j = 0; j < NTW; ++j) acc[m][i][j] = fv8{0, 0, 0, 0, 0, 0, 0, 0};
-    uint32_t sink = 0;   // (HIPK_DBG=1: keeps the decode's registers alive when the MMA is switched off)
+    uint32_t sink = 0;   // (STRATA_HIPK_DBG=1: keeps the decode's registers alive when the MMA is switched off)
 
     {
         XR R0;
@@ -126,7 +126,7 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
                 for (int j = 0; j < NTW; ++j) {
                     int c0_, c1_;
                     float sc;
-                    if (!(dbg & 2)) {   // HIPK_DBG=2: no decode (the MMA path alone), =1: no MMA (the decode alone)
+                    if (!(dbg & 2)) {   // STRATA_HIPK_DBG=2: no decode (the MMA path alone), =1: no MMA (the decode alone)
                         step_dec<T, t>(cur[m][j], s, hi, tab, c0_, c1_, sc);
                     } else {
                         c0_ = (int) cur[m][j].w[0];
@@ -157,7 +157,7 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
 #endif
 #pragma unroll
             for (int i = 0; i < MT; ++i) {
-                if (i * 16 < nr && !(dbg & 1)) {   // (a tile past the rows: skipped, uniform; HIPK_DBG=1: no MMA)
+                if (i * 16 < nr && !(dbg & 1)) {   // (a tile past the rows: skipped, uniform; STRATA_HIPK_DBG=1: no MMA)
 #if defined(DS4_HIPK_G11)
                     const hv16 af = *(const hv16*) &xs[b][i * 16 + l16][kcol];
 #pragma unroll
@@ -205,7 +205,7 @@ __global__ void __launch_bounds__(NW * 32) set_kernel_r(const SetArgs a, int dbg
                 else a.y[lr * a.ldo + col] = acc[0][i][j][q];
             }
         }
-    if (sink == 0xdeadbeefu && tid == 0) a.y[0] = 0.0f;   // (HIPK_DBG=1 only: never true)
+    if (sink == 0xdeadbeefu && tid == 0) a.y[0] = 0.0f;   // (STRATA_HIPK_DBG=1 only: never true)
 }
 
 template <int T, bool GU, int BM, int NW, int NTW>
@@ -214,11 +214,9 @@ inline bool runr(const SetArgs& a, cudaStream_t s) {
     constexpr int BN = NW * 16 * NTW;
     if (N % BN != 0) return false;
     const dim3 grid((unsigned) ((a.max_rows + BM - 1) / BM), (unsigned) (N / BN), (unsigned) a.n_exp);
-    static const int dbg = std::getenv("HIPK_DBG") ? std::atoi(std::getenv("HIPK_DBG")) : 0;
-    static const bool x16 = [] {   // STRATA_DS4_X16=0: gate / up read the F32 rows as before (A/B)
-        const char* v = std::getenv("STRATA_DS4_X16");
-        return !(v != nullptr && v[0] == '0');
-    }();
+    static const int dbg = strata::settings().int_or("hipk-dbg", 0);
+    // STRATA_DS4_X16=0: gate / up read the F32 rows as before (A/B)
+    static const bool x16 = strata::settings().is_on("ds4-x16", true);
     if constexpr (GU) {
         if (x16 && a.xf16 != nullptr) {
             set_kernel_r<T, GU, BM, NW, NTW, true><<<grid, NW * 32, 0, s>>>(a, dbg);

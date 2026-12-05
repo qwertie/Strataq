@@ -90,8 +90,10 @@ std::string format_logprob_line(const float* logits, int64_t vocab, int32_t toke
 /// position replaces.
 class RowLogprobs {
 public:
-    /// Starts a request that asked for `r` and whose first answer token follows the row at `first`.
-    void start(LogprobRequest r, int64_t first);
+    /// Starts a request that asked for `r` and whose first answer token follows the row at `first`; `forced` are the
+    /// tokens its answer is made of (spec::Decoding::forced), whose LP lines replace the model's picks with them and
+    /// end with " h=" and a hash of the row's logits for checking bitwise equality (subject to hash collisions).
+    void start(LogprobRequest r, int64_t first, std::vector<int32_t> forced = {});
     /// Formats the LP line of `token`, picked after the row at `pos`, when the request asked for LP lines and the row
     /// is past its prompt; `copy` then writes that row's `vocab` head logits on the host (false: they are lost).
     void note(int64_t pos, int32_t token, int64_t vocab, const std::function<bool(float*)>& copy);
@@ -102,6 +104,7 @@ public:
 private:
     LogprobRequest request_;
     int64_t first_ = 0;
+    std::vector<int32_t> forced_;            ///< start's
     std::map<int64_t, std::string> lines_;   ///< by the row's position
     std::vector<float> logits_;              ///< note's host copy of one row
 };

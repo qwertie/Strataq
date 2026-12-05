@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_vision.cu - DeepSeek-V4.1's vision tower (see ds4_vision.cuh).
@@ -230,14 +231,14 @@ void VisionTower::free_device() {
     cudaGetDevice(&cur);
     cudaSetDevice(at_);
     for (int i = 0; i < 2; ++i) {
-        if (copied_[i]) cudaEventDestroy((cudaEvent_t) copied_[i]);
-        if (used_[i]) cudaEventDestroy((cudaEvent_t) used_[i]);
+        if (copied_[i]) gpu::destroy_event((cudaEvent_t) copied_[i]);
+        if (used_[i]) gpu::destroy_event((cudaEvent_t) used_[i]);
         copied_[i] = used_[i] = nullptr;
     }
     if (blas_) cublasDestroy((cublasHandle_t) blas_);
-    if (st_) cudaStreamDestroy((cudaStream_t) st_);
-    if (cs_) cudaStreamDestroy((cudaStream_t) cs_);
-    if (lent_) cudaDeviceSynchronize();   // (the loan's memory is the experts' again once this returns)
+    if (st_) gpu::destroy_stream((cudaStream_t) st_);
+    if (cs_) gpu::destroy_stream((cudaStream_t) cs_);
+    if (lent_) gpu::synchronize_device();   // (the loan's memory is the experts' again once this returns)
     for (void* p : dallocs_)
         strata::core::release_device(p);
     cudaSetDevice(cur);
@@ -420,7 +421,7 @@ bool VisionTower::acquire(std::string& err) {
     };
     for (const Small& sm : smalls_) {
         if (!dalloc(*sm.slot, sm.n, err)) return fail();
-        const cudaError_t e = cudaMemcpy(*sm.slot, small_host_.data() + sm.off, sm.n * 2, cudaMemcpyHostToDevice);
+        const cudaError_t e = gpu::copy(*sm.slot, small_host_.data() + sm.off, sm.n * 2, cudaMemcpyHostToDevice);
         if (e != cudaSuccess) {
             err = std::string("vision: cudaMemcpy: ") + cudaGetErrorString(e);
             return fail();
@@ -431,7 +432,7 @@ bool VisionTower::acquire(std::string& err) {
         std::vector<float> f(nf);
         for (int i = 0; i < nf; ++i) f[i] = 1.0f / std::pow(g.theta, (float) (2 * i) / (float) (hd / 2));
         if (!dalloc(inv_freq_, nf, err)) return fail();
-        const cudaError_t e = cudaMemcpy(inv_freq_, f.data(), nf * 4, cudaMemcpyHostToDevice);
+        const cudaError_t e = gpu::copy(inv_freq_, f.data(), nf * 4, cudaMemcpyHostToDevice);
         if (e != cudaSuccess) {
             err = std::string("vision: cudaMemcpy: ") + cudaGetErrorString(e);
             return fail();
@@ -473,9 +474,9 @@ bool VisionTower::acquire(std::string& err) {
     }
     blas_ = h;
     cudaStream_t st = nullptr, cs = nullptr;
-    if (bad(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "cudaStreamCreate")) return fail();
+    if (bad(gpu::create_stream_with_flags(&st, cudaStreamNonBlocking), "cudaStreamCreate")) return fail();
     st_ = st;
-    if (bad(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "cudaStreamCreate")) return fail();
+    if (bad(gpu::create_stream_with_flags(&cs, cudaStreamNonBlocking), "cudaStreamCreate")) return fail();
     cs_ = cs;
     if (cublasSetStream(h, st) != CUBLAS_STATUS_SUCCESS || cublasSetWorkspace(h, ws_, kWs) != CUBLAS_STATUS_SUCCESS) {
         err = "vision: cuBLAS setup failed";
@@ -483,9 +484,9 @@ bool VisionTower::acquire(std::string& err) {
     }
     for (int i = 0; i < 2; ++i) {
         cudaEvent_t a = nullptr, b = nullptr;
-        if (bad(cudaEventCreateWithFlags(&a, cudaEventDisableTiming), "cudaEventCreate")) return fail();
+        if (bad(gpu::create_event_with_flags(&a, cudaEventDisableTiming), "cudaEventCreate")) return fail();
         copied_[i] = a;
-        if (bad(cudaEventCreateWithFlags(&b, cudaEventDisableTiming), "cudaEventCreate")) return fail();
+        if (bad(gpu::create_event_with_flags(&b, cudaEventDisableTiming), "cudaEventCreate")) return fail();
         used_[i] = b;
     }
     ready_ = true;
@@ -559,29 +560,29 @@ bool VisionTower::encode(const uint8_t* rgb, int width, int height, std::vector<
         pcs.push_back({host_ + al2_off_ + (size_t) o0 * g.out, (size_t) std::min(r2, g.out - o0) * g.out});
     auto fetch = [&](size_t i) -> bool {
         const int k = (int) (i % 2);
-        VK(cudaStreamWaitEvent(cs, (cudaEvent_t) used_[k], 0));
-        VK(cudaMemcpyAsync(slot_[k], pcs[i].host, pcs[i].n * 2, cudaMemcpyHostToDevice, cs));
-        VK(cudaEventRecord((cudaEvent_t) copied_[k], cs));
+        VK(gpu::queue_wait_for_event(cs, (cudaEvent_t) used_[k], 0));
+        VK(gpu::copy_async(slot_[k], pcs[i].host, pcs[i].n * 2, cudaMemcpyHostToDevice, cs));
+        VK(gpu::record_event((cudaEvent_t) copied_[k], cs));
         return true;
     };
     size_t pi = 0;   // the piece being used
     auto take = [&]() -> const uint16_t* {   // the next piece's slot, once its copy is in (the one after it started)
         const int k = (int) (pi % 2);
         if (pi + 1 < pcs.size() && !fetch(pi + 1)) return nullptr;
-        if (cudaStreamWaitEvent(s, (cudaEvent_t) copied_[k], 0) != cudaSuccess) {
+        if (gpu::queue_wait_for_event(s, (cudaEvent_t) copied_[k], 0) != cudaSuccess) {
             err = "vision: waiting for a weight copy failed";
             return nullptr;
         }
         return slot_[k];
     };
     auto done = [&]() {   // the piece's work is queued: its slot is free once that ran
-        cudaEventRecord((cudaEvent_t) used_[pi % 2], s);
+        gpu::record_event((cudaEvent_t) used_[pi % 2], s);
         ++pi;
     };
     if (!fetch(0)) return false;
 
     // the patches
-    VK(cudaMemcpyAsync(rgb_, rgb, (size_t) N * 3 * P * P, cudaMemcpyHostToDevice, s));
+    VK(gpu::copy_async(rgb_, rgb, (size_t) N * 3 * P * P, cudaMemcpyHostToDevice, s));
     strata_ds4_launch(patchify_kernel, N, 3 * P * P, 0, s, rgb_, width, gw, P, patch_);
     if (!gemm(h, pe_w_, 3 * P * P, patch_, 3 * P * P, x_, CUDA_R_32F, D, N, 3 * P * P, D, 1.0f, err)) return false;
     strata_ds4_launch(add_rows_kernel, N, kT, 0, s, x_, nullptr, 0, pe_b_, D);
@@ -646,8 +647,8 @@ bool VisionTower::encode(const uint8_t* rgb, int width, int height, std::vector<
     }
     strata_ds4_launch(bias_act_kernel, dim3(cdiv(g.out, kT), L), kT, 0, s, y_, al2_b_, g.out, 0, outb_);
     rows.resize((size_t) L * g.out);
-    VK(cudaMemcpyAsync(rows.data(), outb_, rows.size() * 2, cudaMemcpyDeviceToHost, s));
-    VK(cudaStreamSynchronize(s));
+    VK(gpu::copy_async(rows.data(), outb_, rows.size() * 2, cudaMemcpyDeviceToHost, s));
+    VK(gpu::synchronize_stream(s));
     VK(cudaGetLastError());
     return true;
 }

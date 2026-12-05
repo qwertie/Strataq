@@ -257,13 +257,13 @@ inline bool ok_device() {   // gfx12 unless STRATA_DS4_HIPK=0
         const bool ok = cudaGetDeviceProperties(&prop, dev) == cudaSuccess;
         const bool gfx12 = ok && std::strncmp(prop.gcnArchName, "gfx12", 5) == 0;
         const bool gfx11 = ok && std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
-        const char* e = std::getenv("STRATA_DS4_HIPK");
-        v = gfx12 && !(e != nullptr && e[0] == '0') ? 1 : 2;   // (on by default on gfx12; STRATA_DS4_HIPK=0 off)
+        const int hipk = strata::settings().int_or("ds4-hipk", -1);
+        v = gfx12 && hipk != 0 ? 1 : 2;   // (on by default on gfx12; STRATA_DS4_HIPK=0 off)
         // gfx11: the register-weights tiles only.  On by default on gfx1151 (Strix Halo: prompts +22..29% at the same KL, measured), opt-in
         // (STRATA_DS4_HIPK=1) on the other gfx11 parts, which were not measured; STRATA_DS4_HIPK=0 turns it off everywhere
         if (gfx11) {
             const bool halo = std::strncmp(prop.gcnArchName, "gfx1151", 7) == 0;
-            v = (e != nullptr ? e[0] == '1' : halo) ? 3 : 2;
+            v = (hipk >= 0 ? hipk == 1 : halo) ? 3 : 2;
         }
         state[dev].store(v, std::memory_order_relaxed);
     }
@@ -287,7 +287,7 @@ template <int T, bool GU, int BM, int BN, int WM, int WN>
 inline bool run(const SetArgs& a, cudaStream_t s) {
     const int N = GU ? a.n_ff : a.n_embd;
     const dim3 grid((unsigned) ((a.max_rows + BM - 1) / BM), (unsigned) (N / BN), (unsigned) a.n_exp);
-    static const int dbg = std::getenv("HIPK_DBG") ? std::atoi(std::getenv("HIPK_DBG")) : 0;
+    static const int dbg = strata::settings().int_or("hipk-dbg", 0);
     set_kernel<T, GU, BM, BN, WM, WN><<<grid, 256, 0, s>>>(a, dbg);
     launches().fetch_add(1, std::memory_order_relaxed);
     return cudaPeekAtLastError() == cudaSuccess;
@@ -302,10 +302,10 @@ inline bool launch(const SetArgs& a, cudaStream_t s) {
         const int K = GU ? a.n_embd : a.n_ff, N = GU ? a.n_ff : a.n_embd;
         if (K % 256 != 0 || N % 64 != 0 || a.ldx % 8 != 0 || a.ldo % 2 != 0) return false;
         if (((uintptr_t) (GU ? (const void*) a.xf : (const void*) a.xh) & 15) != 0) return false;
-        static const int var = std::getenv("STRATA_DS4_HIPK") ? std::atoi(std::getenv("STRATA_DS4_HIPK")) : 0;
+        static const int var = strata::settings().int_or("ds4-hipk", -1);
         if (is_g11() && var == 2) return false;   // (the shared-memory weights kernel is gfx12 only)
         if (var != 2) {   // 2: the shared-memory weights kernel
-            static const int cfg = std::getenv("HIPK_CFG") ? std::atoi(std::getenv("HIPK_CFG")) : 0;
+            static const int cfg = strata::settings().int_or("HIPK_CFG", 0);
             if (cfg == 1 && a.max_rows <= 32) return runr<T, GU, 32, 4, 1>(a, s);
             if (cfg == 2 && a.max_rows <= 32) return runr<T, GU, 32, 8, 1>(a, s);
             if (cfg == 3 && a.max_rows <= 32) return runr<T, GU, 32, 2, 2>(a, s);

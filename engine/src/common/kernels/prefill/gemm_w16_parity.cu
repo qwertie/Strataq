@@ -10,6 +10,7 @@
 // ("auto"), each cached weight used twice.  Every output must be identical bit for bit.  A weight larger than the scratch (the 248320 x 2560
 // output head) is reported separately and is NOT part of the verdict: it never goes through Gemm::native in the prompt path.
 // Exit 77 without a CUDA device.
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 
 #include <cuda_fp16.h>
@@ -98,7 +99,7 @@ int main() {
         for (const int64_t T : Ts) {
             std::vector<uint8_t> out[2];
             for (int on = 0; on < 2; ++on) {
-                setenv("STRATA_PF_W16_CACHE_MIB", on ? "auto" : "0", 1);
+                strata::settings().set("pf-w16-cache-mib", on ? "auto" : "0");
                 strata::prefill::Gemm gemm;          // a fresh one reads the variable at its first native()
                 std::string err;
                 if (!gemm.init(st, scratch_elems, err)) { std::printf("FAIL: %s\n", err.c_str()); return 1; }

@@ -10,6 +10,8 @@
 
 #include "strata/base/gpu/links.hpp"
 #include "strata/common/experts/expert_pages.hpp"
+#include "strata/common/experts/expert_room.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/experts/layer_split.hpp"
 #include "strata/common/kernels/draft_rule.hpp"
 #include "strata/common/serve/request.hpp"
@@ -211,8 +213,16 @@ public:
     virtual std::vector<int32_t>& get_residency() = 0;
     /// Tells `card`'s kernels where its layers' experts are now, in the model's own form: Qwen3.8 copies the table to
     /// the card's device (its kernels take an expert at its pool's arena plus its slot); DeepSeek's kernels take a
-    /// table of addresses per layer (PagePool::page_address of each first page).
-    virtual bool publish_residency(const PagedCard& card, std::string& err) = 0;
+    /// table of addresses per layer (PagePool::page_address of each first page).  `host` (empty, or one per expert of
+    /// the trunk's layers): where the GPUs read an expert their pools lack in page-locked host memory, or null; the
+    /// GPUs compute such an expert there instead of the CPU: every one in the engine's gpu-experts-only mode, else
+    /// the model's own share (reads_ram_experts).
+    virtual bool publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                                   std::string& err) = 0;
+    /// Tells whether the GPUs compute a share of the experts their pools lack from the RAM pool's copies now, so that
+    /// the engine passes their addresses to publish_residency and keeps the RAM pool's experts in place during a step.
+    /// Asked before each step and prompt piece, and when residency is published.
+    virtual bool reads_ram_experts() const { return false; }
     /// Gets the routings each expert (layer * n_expert + expert) of the trunk's PagedModelFacts::n_layers layers had
     /// in the decode steps, which the adaptive tier counts and decays; empty when the tier is off.  A model may count
     /// its drafter's experts too, as the layers after the trunk's (strata-q38's MTP draft layer; DeepSeek's DSpark
@@ -333,22 +343,36 @@ public:
                              bool drafting, const PromptControl& control, int64_t& took, std::string& err) = 0;
     /// Supplies the consumed tokens for each row's conversation, valid until run_rows returns.
     virtual void set_step_histories(const std::vector<const std::vector<int32_t>*>&) {}
+    /// Tells the model, before a decode step's run_rows, the most rows each of the same conversations can get in the
+    /// next step when the engine expects that step to follow at once (empty: it does not); such a model may then queue
+    /// that step on the GPU while this one runs (the setting early-launch) and undo it in wait_state when something
+    /// else comes first.
+    virtual void expect_repeat_step(const std::vector<int>&) {}
     /// Runs a step's rows (spec::StepModel::run); picks[r] gets row r's next token, or -1 when its logits were not
     /// finite.
     virtual bool run_rows(const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
                           std::string& err) = 0;
     /// Gets the independently driven stage count; zero leaves pipeline groups unavailable.
     virtual int get_pipeline_stages() const { return 0; }
-    /// Gets the routing rank from which an expert missing from the GPUs is skipped when every token of a verify
-    /// window ranks it that low (0: never), or -1 when the model has no such skip.
-    virtual int get_route_tail_skip() const { return -1; }
-    /// Changes get_route_tail_skip's rank (0 to 9) for the steps after this; only for a model that has the skip.
-    virtual void set_route_tail_skip(int) {}
-    /// Gets the logit bonus that picking a token's experts gives those already on the GPU (0: none), or -1 when the
-    /// model has no such bonus.
-    virtual float get_route_prior() const { return -1; }
-    /// Changes get_route_prior's bonus for the steps after this; only for a model that has it.
-    virtual void set_route_prior(float) {}
+    /// Gets which routed experts missing from the GPUs the model leaves out (expert_skips.hpp) into `skips`, or false
+    /// when it cannot leave any out.
+    virtual bool get_expert_skips(strata::core::ExpertSkips& skips) const {
+        (void) skips;
+        return false;
+    }
+    /// Changes get_expert_skips's settings for the steps after this; only for a model that has them.
+    virtual void set_expert_skips(const strata::core::ExpertSkips&) {}
+    /// Gives the expert skips the GPUs' free room (null: none), so that they compute an expert they would leave out
+    /// while its pool can take it in (ExpertRoom::try_claim); the engine brings the claimed ones in after the step.
+    /// The engine calls it between steps, while it owns `room`; only for a model that has expert skips.
+    virtual void set_expert_room(strata::core::ExpertRoom*) {}
+    /// Gets how many routed experts each token takes (the expert skips' counts stay below it).
+    virtual int get_experts_per_token() const { return 0; }
+    /// Gets how much more likely, in percent, picking a token's experts treats those already on the GPU as being
+    /// (0: no bias), or -1 when the model has no such bias. Each model turns the percent into its own router's terms.
+    virtual int get_route_prior_pct() const { return -1; }
+    /// Changes get_route_prior_pct's percent for the steps after this; only for a model that has it.
+    virtual void set_route_prior_pct(int) {}
     /// Captures a group's graphs and stores its immutable row inputs before any stage launches.
     virtual bool prepare_group(int, const std::vector<strata::spec::StepRow>&, std::string&) { return false; }
     /// Starts one prepared group on an idle stage without waiting for its GPU.

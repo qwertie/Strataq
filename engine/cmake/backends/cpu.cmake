@@ -22,7 +22,7 @@ add_library(strata_spec STATIC src/common/spec/suffix_drafter.cpp
 target_include_directories(strata_spec PUBLIC include)
 # The engine side of the server's line protocol (src/common/serve): no GPU.
 add_library(strata_serve STATIC src/common/serve/loop.cpp src/common/serve/request.cpp
-  src/common/serve/request_output.cpp)
+  src/common/serve/request_output.cpp src/common/serve/step_telemetry.cpp)
 target_include_directories(strata_serve PUBLIC include)
 target_link_libraries(strata_serve PUBLIC Threads::Threads)
 # The page pool (src/common/state): no GPU, the caller allocates its chunks.
@@ -71,15 +71,18 @@ if(STRATA_BUILD_TESTS)
   add_executable(request_test src/common/serve/request_test.cpp)
   target_link_libraries(request_test PRIVATE strata_serve)
   add_test(NAME request_test COMMAND request_test)
+  add_executable(step_telemetry_test src/common/serve/step_telemetry_test.cpp)
+  target_link_libraries(step_telemetry_test PRIVATE strata_serve)
+  add_test(NAME step_telemetry_test COMMAND step_telemetry_test)
   add_executable(decode_selection_test src/common/serve/decode_selection_test.cpp)
   target_include_directories(decode_selection_test PRIVATE include)
   add_test(NAME decode_selection_test COMMAND decode_selection_test)
   add_executable(token_budget_test src/common/serve/token_budget_test.cpp)
   target_include_directories(token_budget_test PRIVATE include)
   add_test(NAME token_budget_test COMMAND token_budget_test)
-  add_executable(option_names_test src/common/serve/option_names_test.cpp)
-  target_include_directories(option_names_test PRIVATE include)
-  add_test(NAME option_names_test COMMAND option_names_test)
+  add_executable(settings_list_test src/common/settings_list_test.cpp src/common/settings_list.cpp)
+  target_include_directories(settings_list_test PRIVATE include)
+  add_test(NAME settings_list_test COMMAND settings_list_test)
   add_executable(rewind_checkpoint_test src/models/qwen38/rewind_checkpoint_test.cpp)
   target_include_directories(rewind_checkpoint_test PRIVATE include)
   add_test(NAME rewind_checkpoint_test COMMAND rewind_checkpoint_test)
@@ -250,7 +253,7 @@ endmacro()
 macro(strata_cpu_native_experts)
   # part of strata_kernels_cpu (the pool calls these and they call its CPU probe: one library, so GNU ld's
   # one-pass static linking has no cycle to resolve)
-  target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/native_expert.cpp)
+  target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/native_expert.cpp src/common/kernels/cpu/q8f.cpp)
   if(STRATA_CPU_X86)
     target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/iq_avx512.cpp src/common/kernels/cpu/iq_avx2.cpp
                                              src/common/kernels/cpu/kq_avx2.cpp src/common/kernels/cpu/kq_avx1.cpp
@@ -329,8 +332,7 @@ macro(strata_cpu_native_experts)
     add_test(NAME native_arithmetic_parity_kq256 COMMAND ${CMAKE_COMMAND} -E env
              STRATA_KQ256=1 $<TARGET_FILE:native_arithmetic_parity>)
     add_test(NAME native_arithmetic_parity_mt1 COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ_MT_MIN=1 $<TARGET_FILE:native_arithmetic_parity>)
-    add_test(NAME native_arithmetic_parity_no512 COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_IQ512=1 $<TARGET_FILE:native_arithmetic_parity>)
-    add_test(NAME native_arithmetic_parity_ggml COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_IQ512=1 STRATA_NO_IQ256=1 STRATA_NO_IQ4NL=1 $<TARGET_FILE:native_arithmetic_parity>)
+    add_test(NAME native_arithmetic_parity_ggml COMMAND ${CMAKE_COMMAND} -E env STRATA_NO_IQ4NL=1 $<TARGET_FILE:native_arithmetic_parity>)
     add_test(NAME native_arithmetic_parity_nvfp4_avx2 COMMAND ${CMAKE_COMMAND} -E env
              STRATA_NO_NVFP4_512=1 $<TARGET_FILE:native_arithmetic_parity>)
     add_test(NAME native_arithmetic_parity_nvfp4_ggml COMMAND ${CMAKE_COMMAND} -E env
@@ -342,18 +344,11 @@ macro(strata_cpu_native_experts)
     add_test(NAME router_dot_parity COMMAND router_dot_parity)
     add_test(NAME router_dot_parity_avx COMMAND ${CMAKE_COMMAND} -E env STRATA_FORCE_ISA=avx $<TARGET_FILE:router_dot_parity>)
   endif()
-  # the AVX-2 expert kernels' variants (iq_avx2.cpp, q2_avx2.cpp) bit for bit against each other at 1..8 tokens and
-  # against ggml-cpu's dot, on random blocks; --bench: ms per expert on one thread, the weights streamed from DRAM
+  # the Q8F rows of every ISA and variant (iq_avx2.cpp, iq_avx512.cpp) and the down variants (iq_avx2.cpp, q2_avx2.cpp)
+  # bit for bit against the scalar rows at 1..9 tokens, on random blocks; --bench: ms per expert on one thread, the
+  # weights streamed from DRAM
   add_executable(iq_avx2_parity src/common/kernels/cpu/iq_avx2_parity.cpp)
   target_link_libraries(iq_avx2_parity PRIVATE strata_kernels_cpu)
-  # the 512-bit i-quant rows against ggml-cpu's dot: the exact rows bit for bit at 1-4 tokens, the engine's multi-token rows to float
-  # rounding, with the grid lookups as scalar loads and as gathers (SKIP without AVX-512)
-  add_executable(iq512_gather_parity src/common/kernels/cpu/iq512_gather_parity.cpp)
-  target_link_libraries(iq512_gather_parity PRIVATE strata_kernels_cpu)
-  if(STRATA_BUILD_TESTS)
-    add_test(NAME iq512_gather_parity_scalar COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ_GATHER=0 $<TARGET_FILE:iq512_gather_parity>)
-    add_test(NAME iq512_gather_parity_gather COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ_GATHER=1 $<TARGET_FILE:iq512_gather_parity>)
-  endif()
   # MODEL-UPDATE: the pool's expert rows per format on T threads against the RAM bandwidth (a benchmark, no test)
   add_executable(kq_cpu_bench src/common/kernels/cpu/kq_cpu_bench.cpp)
   target_link_libraries(kq_cpu_bench PRIVATE strata_kernels_cpu)
@@ -365,7 +360,8 @@ macro(strata_cpu_native_experts)
   target_link_libraries(kq_window_bench PRIVATE strata_kernels_cpu)
   if(STRATA_BUILD_TESTS)
     add_test(NAME iq_avx2_parity COMMAND iq_avx2_parity)
-    add_test(NAME iq_avx2_parity_iq3s_mt1 COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ3S_MT1=1 $<TARGET_FILE:iq_avx2_parity>)
+    # the 512-bit Q8F rows with their grid lookups as gathers (the default only on Intel cores with fast gathers)
+    add_test(NAME iq_avx2_parity_gather COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ_GATHER=1 $<TARGET_FILE:iq_avx2_parity>)
   endif()
   # the older CPUs' AVX1 expert rows (iq_avx1.cpp) against ggml-cpu's dots and against their own one-token
   # rows at every width; --bench: ms per expert, the weights streamed from DRAM.  Runs on any AVX CPU:

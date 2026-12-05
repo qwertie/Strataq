@@ -30,6 +30,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -55,12 +56,11 @@ struct Drive {
 };
 
 /// Plan v0.3 P6: the pool for a verify window, with the CPU experts' Default arithmetic as every decode has always run.
-void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                      int64_t layer);
+void drive_pool_multi(void* user, const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 /// The same with the window-invariant CPU arithmetic that a probabilistic (STRATA_SPEC_PROB) decode uses, so a row's
 /// target distribution does not depend on its window.
-void drive_pool_multi_invariant(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, int64_t layer);
+void drive_pool_multi_invariant(void* user, const strata::models::LaneRequest& req,
+                                strata::models::LaneAnswer& answer);
 
 /// Layer split: every verify stage shares one Drive (its counters, usage and failure flags); the GPU plan, the expert
 /// cache and the PCIe share the pool uses for a layer are those of the stage that runs it.
@@ -79,11 +79,10 @@ struct SplitDrive {
     strata::core::PeerExperts* hop[kMax] = {};
 };
 /// Layer split: the pool for a verify window, routed to the stage that runs the layer (`user` is a SplitDrive).
-void drive_pool_split(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                      int64_t layer);
+void drive_pool_split(void* user, const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 /// drive_pool_split with the window-invariant CPU arithmetic (drive_pool_multi_invariant).
-void drive_pool_split_invariant(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, int64_t layer);
+void drive_pool_split_invariant(void* user, const strata::models::LaneRequest& req,
+                                strata::models::LaneAnswer& answer);
 
 /// Layer split across GPUs: a later stage on its own device, with its own copy of the dense weights, a session, an
 /// expert cache for its layers, a verify window and a prompt path; the last one also holds the head (the drafter
@@ -267,6 +266,8 @@ public:
     strata::core::ExpertSource* srcp = nullptr;   ///< the one of the two the engine reads experts from (null: none)
     /// The CPU expert pool. In an optional because it starts its threads when constructed, after the expert source
     std::optional<strata::kernels::cpu::ExpertPool> cpu_pool;
+    /// The CPU-expert lane that answers the verify windows' layers on `cpu_pool` (strata-q38: start_lane).
+    std::unique_ptr<strata::models::CpuExpertLane> lane;
     strata::core::ExpertCache xcache;   ///< CUDA0's expert cache (VRAM slots)
     /// strata-q38: opens `xcache` in the pages of the GPU's page pool, for at most the given number of experts, in
     /// place of the cache's own sizing; load() calls it when it would open the cache, before the profile fills it.
@@ -311,7 +312,7 @@ private:
     bool io_pf_by_default = false;    ///< the Linux file-tier defaults turned io prefetch on (no STRATA_IO_PREFETCH given)
     bool io_pf_suspended = false;     ///< the policy turned io prefetch off
     bool la_started = false;          ///< the routing-aware prefetch (`lookahead`) runs
-    bool la_asked = false;            ///< STRATA_LOOKAHEAD=1 or STRATA_IO_PREFETCH=1: the look-ahead stays on regardless
+    bool la_asked = false;            ///< STRATA_ROUTER_LOOKAHEAD=1 or STRATA_IO_PREFETCH=1: the look-ahead stays on regardless
     bool fs_ahead = false;            ///< the look-ahead feeds the Foresight swap space (STRATA_FS_SLOTS)
     bool la_stats = false;            ///< STRATA_LOOKAHEAD_STATS=1: the look-ahead scores its predictions
     strata::core::NativeEmbed native_embed;   ///< the native pack's embedding table, which set_native_embed points to
@@ -348,12 +349,64 @@ void mem_mark(const char* where);
 /// Tells whether PcieAuto also refines a layer split's shares (strata/core/pcie_share_rule.hpp: on for a discrete
 /// CUDA card, opt-in STRATA_PCIE_AUTO_SPLIT=1 on HIP and an integrated GPU).
 bool pcie_auto_split_ok();
+/// Gets the share of a layer's missed experts that a link of `link_gbps` GB/s should carry against a CPU pool computing
+/// `pool_gbps` GB/s of expert bytes: strata/core/pcie_share_rule.hpp's rule with this computer's ceiling and pool
+/// factor (0.2.10.1 on a discrete card: ceiling 0.95 and a factor falling with the pool rate - 2 workers 31 -> 63 tok/s,
+/// 4 workers 56 -> 79; an integrated GPU, whose "link" is the shared memory, and STRATA_DEFAULTS=026 keep 0.60 and
+/// 1.85; STRATA_PCIE_SHARE_MAX / STRATA_PCIE_K_RULE=0 or 1 set either by hand).
+double get_pcie_share(double link_gbps, double pool_gbps);
 /// Tells whether the HIP defaults of the decode speed push apply to the current card (gfx12; always on CUDA).
 bool decode_defaults_arch_ok();
-/// Enables rank-7 skipping of low-ranked missed experts when the environment leaves STRATA_ROUTE_TAIL_SKIP unset
-/// and the serving configuration allows it. Logs the choice with the prefix `who`. `gpu_experts` counts resident
-/// experts across all stages, or their total planned capacity for the paged engine's caches, which fill on demand.
-void set_tail_skip_default(const Model& m, int64_t gpu_experts, const char* who);
+/// Sets strata-q38's default --expert-skip-hack (strata::core::set_expert_skips): the picks after each token's first 7
+/// (3 of Qwen3.8's 10) may be left out when they are missing from the GPU, where the card and the serving
+/// configuration allow it, else none. Logs the choice with the prefix `who`. `gpu_experts` is the total planned
+/// capacity of the engine's expert caches, which fill on demand. Used by strata-q38's start-up when no setting gives
+/// the skip.
+void set_expert_skip_default(const Model& m, int64_t gpu_experts, const char* who);
+/// Refines the share of the missed experts that the PCIe link carries from what the CPU pool measures in the first
+/// decode windows (0.1.42; CUDA serve without --pcie-frac).  The balance share is link / (link + CPU rate): the link
+/// is the start-up probe, the CPU rate the expert bytes over the pool's wall time per missed expert
+/// (ExpertDispatch::ms_run / multi_misses).  The best shares measured with the route tail skip on (RTX 3060 0.15-0.20,
+/// Tesla P100 0.20, RTX A4000 flat from 0.15 to 0.40; the 0.1.41 rule gave 0.55, 0.29, 0.30) lie within one 0.05 step
+/// of link / (link + 1.85 x pool rate).  Three updates at most (after 48, then 96 and 96 more windows), each rounded to
+/// 0.05, so a noisy window cannot move the share by less than a step and it stops moving after the third.
+/// STRATA_PCIE_FRAC_DEFAULT=old keeps the 0.1.41 rule.  Used by strata-q38
+/// (paged_model.cpp).
+struct PcieAuto {
+    bool on = false;
+    double link_gbps = 0.0, blob_bytes = 0.0;   ///< the probed link; the experts' mean blob size
+    double mark_ms = 0.0;
+    int64_t mark_jobs = 0;
+    double acc_ms = 0.0;
+    int64_t acc_jobs = 0;
+    int acc_win = 0, updates = 0;
+    void mark(double ms_run, int64_t jobs) { mark_ms = ms_run; mark_jobs = jobs; }
+    /// After a decode window: gets the new share, or -1 while there is nothing to change.  `tc_us`/`rate` get the
+    /// reading (microseconds per missed expert, GB/s of expert bytes).
+    double window(double ms_run, int64_t jobs, double cur, double* tc_us, double* rate) {
+        if (!on) return -1.0;
+        acc_ms += ms_run - mark_ms;
+        acc_jobs += jobs - mark_jobs;
+        mark(ms_run, jobs);
+        ++acc_win;
+        if (acc_win < (updates == 0 ? 48 : 96)) return -1.0;
+        if (acc_jobs < 300) {          // too few missed experts to read the pool's speed (everything hits): look again
+            if (acc_win >= 2000) on = false;
+            return -1.0;
+        }
+        const double tc = acc_ms * 1000.0 / (double) acc_jobs;
+        acc_ms = 0.0;
+        acc_jobs = 0;
+        acc_win = 0;
+        if (++updates >= 3) on = false;
+        if (!(tc > 1.0) || !(blob_bytes > 0.0) || !(link_gbps > 0.0)) return -1.0;
+        const double r = blob_bytes / (tc * 1e-6) / 1e9;
+        const double f = get_pcie_share(link_gbps, r);
+        *tc_us = tc;
+        *rate = r;
+        return std::fabs(f - cur) < 0.025 ? -1.0 : f;
+    }
+};
 #if !defined(_WIN32)
 /// Tells whether `path` is on a rotational disk (1), not (0) or unknown (-1), from sysfs; `dev` gets the disk's name.
 int on_rotational_disk(const std::string& path, std::string& dev);

@@ -22,7 +22,7 @@
 #pragma once
 
 #include "strata/base/gpu/emulate.hpp"
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 
 #include <cstdlib>
 
@@ -30,7 +30,7 @@ namespace strata {
 
 /// STRATA_SM120_PERF (read once): unset or anything but "0" = on
 inline bool sm120_series() {
-    static const bool on = strata::platform::env_tri("STRATA_SM120_PERF") != 0;
+    static const bool on = strata::settings().is_on("sm120-perf", true);
     return on;
 }
 
@@ -47,10 +47,10 @@ inline bool ple_batch_default(int cudart_version, bool hip, int major, int minor
     return !(cuda_12_8 && is_sm120(major, minor));
 }
 
-/// The decision: STRATA_PLE_BATCH wins in both directions (text that reads as 0 is off, anything else on, as before); unset is ple_batch_default.
-inline bool ple_batch_resolve(const char* env, int cudart_version, bool hip, int major, int minor) {
-    if (env != nullptr) return std::atoi(env) != 0;
-    return ple_batch_default(cudart_version, hip, major, minor);
+/// The decision from STRATA_PLE_BATCH as a Settings::tri choice (1 on, 0 off, -1 unset): a set switch wins in both
+/// directions; unset is ple_batch_default.
+inline bool ple_batch_resolve(int choice, int cudart_version, bool hip, int major, int minor) {
+    return choice >= 0 ? choice != 0 : ple_batch_default(cudart_version, hip, major, minor);
 }
 
 /// the default of a bitwise switch of the set: on for a 12.0 card unless STRATA_SM120_PERF=0
@@ -98,20 +98,13 @@ inline bool prompt_attn_imma_default(bool hip, int cc, bool v026 = false) { retu
 /// measured on an Ada card by us), off under STRATA_DEFAULTS=026 and in HIP builds.  `cc` = 10 * major + minor as the engine resolves it.
 inline bool mmvq_il_89_default(bool hip, int cc, bool v026 = false) { return !v026 && !hip && cc == 89; }
 
-/// The two sm_80-only defaults of 0.2.7 (#3779: the wide dense dequant and the MMVQ-IL sm_80 tables, both bitwise the old output, measured on a
-/// CMP 170HX only) given the text of their variable (nullptr = unset): "1" on and "0" off win, unset is on unless STRATA_DEFAULTS=026.
-inline bool sm80_default_on(const char* env, bool v026 = false) {
-    if (env != nullptr && env[0] == '1') return true;
-    if (env != nullptr && env[0] == '0') return false;
-    return !v026;
-}
+/// Resolves the sm_80 wide-dequant and MMVQ-IL defaults from a Settings::tri choice (1 on, 0 off, -1 unset).
+/// Unset is on unless STRATA_DEFAULTS=026. Both defaults are bitwise the old output, measured on a CMP 170HX only.
+inline bool sm80_default_on(int choice, bool v026 = false) { return choice >= 0 ? choice != 0 : !v026; }
 
-/// The answer for STRATA_MMVQ_IL_89 given the variable's text (nullptr = unset): "1" on and "0" off win over everything, anything else (unset,
-/// empty, other text) is the rule above.
-inline bool mmvq_il_89_resolve(const char* env, bool hip, int cc, bool v026 = false) {
-    if (env != nullptr && env[0] == '1') return true;
-    if (env != nullptr && env[0] == '0') return false;
-    return mmvq_il_89_default(hip, cc, v026);
+/// Resolves STRATA_MMVQ_IL_89 from a Settings::tri choice (1 on, 0 off, -1 unset), using the card's rule when unset.
+inline bool mmvq_il_89_resolve(int choice, bool hip, int cc, bool v026 = false) {
+    return choice >= 0 ? choice != 0 : mmvq_il_89_default(hip, cc, v026);
 }
 
 /// STRATA_GR_UP_WIDE (the hyper-connection up projection, one warp a row; bitwise the old kernel) when the user set nothing: ON for a compute
@@ -128,12 +121,11 @@ inline bool gr_up_wide_default(bool hip, int major, int minor, bool v026 = false
 /// a peer GPU, no VRAM for a super-chunk): those read the chunk-major path as before.
 inline bool prefill_layer_major_default(bool /*hip*/, int /*stages*/, bool /*v026*/ = false) { return false; }
 
-/// The answer for STRATA_PREFILL_LAYER_MAJOR given the variable's text (nullptr = unset): any text that starts a number other than 0 is on, "0" (or any
-/// text that reads as 0) is off, both win over everything; unset or empty is the rule above.  An explicit "1" is honoured on one GPU too (the
-/// opt-in of the first ports); a HIP build still declines at run time.
-inline bool prefill_layer_major_resolve(const char* env, bool hip, int stages, bool v026 = false) {
-    if (env != nullptr && env[0] != '\0') return std::atoi(env) != 0;
-    return prefill_layer_major_default(hip, stages, v026);
+/// The answer for STRATA_PREFILL_LAYER_MAJOR given its Settings::tri choice (1 on, 0 off, -1 unset): a set switch wins
+/// over everything; unset is the rule above.  An explicit 1 is honoured on one GPU too (the opt-in of the first ports);
+/// a HIP build still declines at run time.
+inline bool prefill_layer_major_resolve(int choice, bool hip, int stages, bool v026 = false) {
+    return choice >= 0 ? choice != 0 : prefill_layer_major_default(hip, stages, v026);
 }
 
 

@@ -232,8 +232,15 @@ public:
     /// added from a ranking (hottest first) can be given earlier times for colder ones.  no_page when there is no
     /// room.
     PageId add_expert(ExpertKey key, uint32_t pages, uint64_t used_at = clock_now, bool may_evict = true);
+    /// Counts the experts of `pages` pages that add_expert could put into free pages now, one after another, without
+    /// evicting any, up to `most`.  An estimate: it opens no free run whose wait has passed (add_expert does), and the
+    /// place add_expert picks inside a free run may leave the ones after it less than the rest of the run.
+    uint64_t count_expert_places(uint32_t pages, uint64_t most) const;
     /// Counts a use of an expert for eviction and gets its first page; no_page when the pool does not hold it.
     PageId use_expert(ExpertKey key);
+    /// Ranks an expert as if it had never been used, so that it is the first to be evicted (for another expert of its
+    /// size, or for a conversation), and gets its first page; no_page when the pool does not hold it.
+    PageId demote_expert(ExpertKey key);
     /// Gets an expert's first page without counting a use; no_page when the pool does not hold it.
     PageId find_expert(ExpertKey key) const;
     /// Frees an expert's pages at its owner's request (without calling `evicted`).
@@ -319,6 +326,7 @@ private:
     void open_due();
     bool is_open(const Run& r) const { return r.open_at <= now_; }
     PageId find_expert_place(uint32_t pages, uint64_t keep) const;
+    PageId set_expert_use(ExpertKey key, bool demote);
     PageId find_near(uint32_t pages, PageId home, PageId floor) const;
     PageId find_lowest(uint32_t pages, PageId end) const;
     PageId find_stretch(uint32_t pages, PageId end) const;

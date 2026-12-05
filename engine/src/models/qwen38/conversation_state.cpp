@@ -1,3 +1,5 @@
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
@@ -31,7 +33,7 @@ bool fail(std::string& error, const char* message) {
 }
 
 bool sync(std::string& error) {
-    const auto status = cudaDeviceSynchronize();
+    const auto status = gpu::synchronize_device();
     if (status == cudaSuccess) return true;
     error = std::string("conversation snapshot synchronize: ") + cudaGetErrorString(status);
     return false;
@@ -52,7 +54,7 @@ bool copy_running_state(const StateLayout& layout, const StateBuffers& from, con
                         std::string& error, bool queued = false) {
     cudaStream_t s = nullptr;
     if (conversation_detail::private_stream(s) != cudaSuccess || !copy_state(layout, from, to, 0, s) ||
-        (!queued && cudaStreamSynchronize(s) != cudaSuccess))
+        (!queued && gpu::synchronize_stream(s) != cudaSuccess))
         return fail(error, "running-state copy failed");
     core::progress_beat();
     return true;
@@ -101,15 +103,14 @@ StateBuffers get_running_state(const ConversationCheckpoint& c, const Conversati
     return b;
 }
 
-/// Puts running state `from` (a checkpoint's or another session's) into session `ss` after the tokens `ids`: its
-/// regions, its dead rows into the pooled rows the next token fills too, and the PLE's token window.
-bool put_running_state(const StateBuffers& from, SessionState& ss, const std::vector<int32_t>& ids,
-                       const ModelGeometry& g, const ConversationStateSizes& z, std::string& error,
-                       bool queued = false) {
+/// Puts running state `from` into session `ss`, whose conversation holds `tokens` tokens: its regions, and its dead
+/// rows into the pooled rows the next token fills too.
+bool put_running_regions(const StateBuffers& from, SessionState& ss, size_t tokens, const ModelGeometry& g,
+                         const ConversationStateSizes& z, std::string& error, bool queued = false) {
     StateLayout layout = describe_running_state(ss, z);
     StateBuffers source = from, target = get_running_state(ss);
-    const size_t row = ids.size() / strata::kernels::qsa_real_shapes().idx_block;
-    for (size_t j = 0; j < owned_qsa(ss) && !ids.empty(); ++j) {
+    const size_t row = tokens / strata::kernels::qsa_real_shapes().idx_block;
+    for (size_t j = 0; j < owned_qsa(ss) && tokens > 0; ++j) {
         const QsaState& state = owned(ss, j);
         uint8_t* pooled = nullptr;
         if (state.units != nullptr) {
@@ -124,7 +125,15 @@ bool put_running_state(const StateBuffers& from, SessionState& ss, const std::ve
         source.at.push_back(from.at[2 + 3 * j + 1]);   // layer j's dead row, in describe_running_state's order
         target.at.push_back(pooled);
     }
-    if (!copy_running_state(layout, source, target, error, queued))
+    return copy_running_state(layout, source, target, error, queued);
+}
+
+/// Puts running state `from` (a checkpoint's or another session's) into session `ss` after the tokens `ids`:
+/// put_running_regions, and the PLE's token window.
+bool put_running_state(const StateBuffers& from, SessionState& ss, const std::vector<int32_t>& ids,
+                       const ModelGeometry& g, const ConversationStateSizes& z, std::string& error,
+                       bool queued = false) {
+    if (!put_running_regions(from, ss, ids.size(), g, z, error, queued))
         return false;
     ss.ple_prev[0] = ids.size() >= 2 ? ids[ids.size() - 2] : -1;
     ss.ple_prev[1] = ids.empty() ? -1 : ids.back();
@@ -281,7 +290,7 @@ struct VramSlot { void* p = nullptr; size_t n = 0; uint64_t tag = 0, used = 0; i
 struct VramSlots { std::vector<VramSlot> s; uint64_t clock = 0, next_tag = 0; };
 VramSlots& vram_slots() { static VramSlots v; return v; }
 int vram_slots_n() {
-    static const int n = [] { const char* v = std::getenv("STRATA_CKPT_VRAM_SLOTS"); return v ? std::max(0, std::min(16, std::atoi(v))) : 0; }();
+    static const int n = std::clamp(strata::settings().int_or("ckpt-vram-slots", 0), 0, 16);
     return n;
 }
 // a slot for `n` bytes on `dev`: a free one, a new one if VRAM allows, else the least recently used (nullptr: none)
@@ -304,7 +313,7 @@ bool ckpt_async_on() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_ASYNC"); return v != nullptr && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("ckpt-async", false);
     return on;
 #endif
 }
@@ -320,7 +329,7 @@ bool ckpt_gather_on() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_GATHER"); return v != nullptr && v[0] == '1'; }();
+    static const bool on = strata::settings().is_on("ckpt-gather", false);
     return on;
 #endif
 }
@@ -381,12 +390,13 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
     staged = false;
     const auto j0 = std::chrono::steady_clock::now();
     conversation_checkpoint_join(nullptr);   // (the staging buffer is reused)
-    if (std::getenv("STRATA_PARK_TRACE")) std::fprintf(stderr, "strata parktrace: save join %.2f ms\n",
+    if (strata::settings().is_on("park-trace", false))
+        std::fprintf(stderr, "strata parktrace: save join %.2f ms\n",
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - j0).count());
     ConversationStateSizes z;
     if (!checkpoint_targets(ss, g, c.ids.size(), z, error)) return false;
     const size_t layers = owned_qsa(ss);
-    static const bool atr = std::getenv("STRATA_PARK_TRACE") != nullptr;
+    static const bool atr = strata::settings().is_on("park-trace", false);
     const bool ready = c.gdn.size() == z.gdn;   // (a pooled checkpoint's pages are in; a fresh vector faults them all)
     const auto r0 = std::chrono::steady_clock::now();
     const auto sizes = get_checkpoint_sizes(ss, z);
@@ -401,12 +411,12 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
         if (a.stage != nullptr && (a.cap < c.gdn.size() || a.dev != dev)) {
             const int cur = dev;
             (void) cudaSetDevice(a.dev); (void) cudaFree(a.stage); (void) cudaFreeHost(a.host);
-            (void) cudaStreamDestroy(a.stream); (void) cudaSetDevice(cur);
+            (void) gpu::destroy_stream(a.stream); (void) cudaSetDevice(cur);
             a.stage = a.host = nullptr; a.stream = nullptr; a.cap = 0;
         }
         if (a.stage == nullptr) {
             if (cudaMalloc(&a.stage, c.gdn.size()) == cudaSuccess && cudaMallocHost(&a.host, c.gdn.size()) == cudaSuccess &&
-                cudaStreamCreateWithFlags(&a.stream, cudaStreamNonBlocking) == cudaSuccess) { a.cap = c.gdn.size(); a.dev = dev; }
+                gpu::create_stream_with_flags(&a.stream, cudaStreamNonBlocking) == cudaSuccess) { a.cap = c.gdn.size(); a.dev = dev; }
             else { if (a.stage) (void) cudaFree(a.stage); if (a.host) (void) cudaFreeHost(a.host); a.stage = a.host = nullptr; }
         }
         (void) cudaGetLastError();
@@ -437,16 +447,16 @@ bool checkpoint_save(ConversationCheckpoint& c, const SessionState& ss, const Mo
                 conversation_detail::background_thread_placement();
                 (void) cudaSetDevice(dev);
                 cudaEvent_t done = nullptr;
-                cudaError_t e = cudaEventCreateWithFlags(&done, cudaEventDisableTiming | cudaEventBlockingSync);
+                cudaError_t e = gpu::create_event_with_flags(&done, cudaEventDisableTiming | cudaEventBlockingSync);
                 constexpr size_t PIECE = (size_t) 4 << 20;
                 for (size_t o = 0; e == cudaSuccess && o < n; o += PIECE) {
                     const size_t k = std::min(PIECE, n - o);
-                    e = cudaMemcpyAsync((uint8_t*) host + o, stage + o, k, cudaMemcpyDeviceToHost, st);
-                    if (e == cudaSuccess) e = cudaEventRecord(done, st);
-                    if (e == cudaSuccess) e = cudaEventSynchronize(done);
+                    e = gpu::copy_async((uint8_t*) host + o, stage + o, k, cudaMemcpyDeviceToHost, st);
+                    if (e == cudaSuccess) e = gpu::record_event(done, st);
+                    if (e == cudaSuccess) e = gpu::synchronize_event(done);
                     if (e == cudaSuccess) std::memcpy(dst + o, (const uint8_t*) host + o, k);
                 }
-                if (done) (void) cudaEventDestroy(done);
+                if (done) (void) gpu::destroy_event(done);
                 return e;
             });
             staged = true;
@@ -534,6 +544,28 @@ bool conversation_unpaged_restore(const std::vector<uint8_t>& saved, SessionStat
     return sync(error) && put_running_state(get_host_image(layout, 0, from.data()), ss, ids, g, z, error);
 }
 
+bool conversation_running_save(const SessionState& ss, const ModelGeometry& g, std::vector<uint8_t>& out,
+                               std::string& error) {
+    ConversationStateSizes z;
+    if (!conversation_session_sizes(g, ss, z, error))
+        return false;
+    const StateLayout layout = describe_running_state(ss, z);
+    out.resize(layout.bytes_for(0));
+    return copy_running_state(layout, get_running_state(ss), get_host_image(layout, 0, out.data()), error);
+}
+
+bool conversation_running_restore(const std::vector<uint8_t>& saved, SessionState& ss, const ModelGeometry& g,
+                                  int64_t tokens, std::string& error) {
+    ConversationStateSizes z;
+    if (!conversation_session_sizes(g, ss, z, error))
+        return false;
+    const StateLayout layout = describe_running_state(ss, z);
+    if (saved.size() != layout.bytes_for(0))
+        return fail(error, "the saved running state has the wrong size");
+    auto& from = const_cast<std::vector<uint8_t>&>(saved);   // only read: StateBuffers serves as a target too
+    return put_running_regions(get_host_image(layout, 0, from.data()), ss, (size_t) tokens, g, z, error);
+}
+
 bool conversation_snapshot_bytes(const ConversationView& view, const SessionState& ss,
                                  const ModelGeometry& g, const QsaState* draft, size_t& bytes, std::string& error) {
     bytes = 0;
@@ -595,7 +627,7 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
                                 ConversationKvReuse reuse, size_t* reused_bytes,
                                 std::vector<ConversationCheckpoint>* storage,
                                 std::vector<ConversationCheckpoint>* moved) {
-    static const bool ptr = std::getenv("STRATA_PARK_TRACE") != nullptr;
+    static const bool ptr = strata::settings().is_on("park-trace", false);
     auto now = [] { return std::chrono::steady_clock::now(); };
     auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
         return std::chrono::duration<double, std::milli>(b - a).count(); };

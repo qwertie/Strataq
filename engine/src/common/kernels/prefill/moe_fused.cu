@@ -17,7 +17,8 @@
 // bytes - (word >> 2t) & 0x03030303 holds weights t, t+4, t+8, t+12 of a 16-weight word.  So the kernels use that order
 // for the k of a half-block: mma k index 16h + 4t + j stands for weight (and activation) 16h + t + 4j.  The
 // activations are stored in it (perm32), and a lane's two B registers (h = 0 and 1) are adjacent: one 8-byte load.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/moe_fused.hpp"
 #include "strata/common/kernels/prefill/pf_fused_override.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
@@ -618,7 +619,7 @@ DevInfo g_dev[32];
 // WGPs), 8192 tokens x top 10, IQ3_S / IQ4_NL, one layer: 1 block per WGP 60.7 ms, 2 44.7, 3 49.9, 4 45.2 (the same
 // work items and arithmetic: the results do not change).  STRATA_PF_OCC=N sets the blocks per WGP (an experiment knob).
 static int wgp_blocks(int occ) {
-    static const int env = strata::platform::env_int("STRATA_PF_OCC", 0);
+    static const int env = strata::settings().int_or("pf-occ", 0);
     return env > 0 ? env : 2 * std::max(occ, 1);
 }
 #endif
@@ -657,7 +658,7 @@ const DevInfo& dev_info() {
     cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
     d.cc = 10 * strata::cc_major_of(major) + strata::cc_minor_of(minor);   // STRATA_EMULATE_CC counts (tests)
     // Turing (sm_75): the same kernels with plain copies and m8n8k16 MMAs, opt-in (STRATA_PF_FUSED_SM75=1)
-    static const bool sm75 = [] { const char* v = std::getenv("STRATA_PF_FUSED_SM75"); return v != nullptr && v[0] == '1'; }();
+    static const bool sm75 = strata::settings().is_on("pf-fused-sm75", false);
     if (d.cc < 75 || (d.cc < 80 && !sm75)) { d.cc = d.cc < 80 ? 0 : d.cc; return d; }
     // the device code of this card's arch must have the kernels (a build without an sm_75+ target has an empty body)
     cudaFuncAttributes fa{};
@@ -687,20 +688,17 @@ bool available() { return dev_info().cc >= 75; }
 // (moe_fused_iq) stay opt-in: STRATA_PF_FUSED=1 (requested()).
 bool enabled() {
     static const bool env = [] {
-        const char* v = std::getenv("STRATA_PF_FUSED");
+        const int v = strata::settings().tri("pf-fused");
 #if defined(__HIPCC__)
-        return v != nullptr && v[0] == '1';   // Aurora: the gfx11 WMMA kernels are opt-in (STRATA_PF_FUSED=1)
+        return v == 1;   // Aurora: the gfx11 WMMA kernels are opt-in (STRATA_PF_FUSED=1)
 #else
-        return v == nullptr || v[0] != '0';
+        return v != 0;
 #endif
     }();
     return env && available() && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
 }
 bool requested() {
-    static const bool env = [] {
-        const char* v = std::getenv("STRATA_PF_FUSED");
-        return v != nullptr && v[0] == '1';
-    }();
+    static const bool env = strata::settings().tri("pf-fused") == 1;
     return env && available() && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
 }
 
@@ -724,7 +722,7 @@ void group(const int32_t* ids, int64_t n, int k, int n_expert, void* scratch, in
     }
     const cudaStream_t s = (cudaStream_t) stream;
     const Tables tb = tables(scratch, n_expert);
-    ck(cudaMemsetAsync(tb.cnt, 0, (size_t) n_expert * 4, s), "group memset");
+    ck(gpu::set_bytes_async(tb.cnt, 0, (size_t) n_expert * 4, s), "group memset");
     if (n > 0) {
         const unsigned nb = std::min<unsigned>(blocks(n, 1024), 4u * (unsigned) std::max(dev_info().sms, 1));
         count_kernel<<<nb, 1024, (size_t) n_expert * 4, s>>>(ids, n, n_expert, tb.cnt);

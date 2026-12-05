@@ -173,6 +173,13 @@ struct Decoding {
     bool draft_cooling = false; ///< The model skips one eligible step after an empty confidence cut.
     std::unique_ptr<WindowPlanner> planner; ///< Keeps learned costs across requests; its token index is rebuilt.
     int64_t suffix_offered = 0, suffix_kept = 0; ///< Lookup guesses verified and accepted in this request.
+    /// The tokens its answer is made of whatever the model picks (teacher forcing; the request's force=): the i-th
+    /// token it emits and feeds is forced[i] while there is one.  The drafter guesses nothing meanwhile.
+    std::vector<int32_t> forced;
+    /// Caps the forced tokens per step (force_rows=); the shared row budget can shorten the window.  As with guesses,
+    /// a window keeps its rows up to the first whose pick is not the next row's token, so the step after feeds the
+    /// rest again.
+    int forced_rows = 1;
 
     std::vector<int32_t> emitted;   ///< the last step's tokens for the client, in order
     std::vector<int32_t> fed;       ///< the tokens the last step added to its state
@@ -194,6 +201,11 @@ public:
     /// Pipeline groups prepare separately and all drain before acceptance. A conversation that has `stop` set,
     /// or no room, ends without a row. False (with `err`) when the model failed.
     bool run(const std::vector<Decoding*>& active, std::string& err);
+    /// Gets the most rows each of the same `active` conversations can get in the step after the next one (its token
+    /// and its share of guesses or forced rows), or nothing when that step may not hold them all: one is stopping or
+    /// may reach its token limit in the step before (an end token picked meanwhile still ends one). The paged
+    /// engine's forecast for early launch.
+    std::vector<int> get_repeat_rows(const std::vector<Decoding*>& active) const;
 
 private:
     /// Keeps proposals alive until every group's stages have drained.
@@ -212,6 +224,11 @@ private:
     int accept(Decoding& d, const StepRow* rows, const int32_t* picks, int n) const;
     /// Asks the drafter for no guesses for `d`, which ends at this step, so that it reads what d's last step kept.
     void end_drafting(const Decoding& d) const;
+    /// Tells whether `d`'s next token is a forced one (Decoding::forced).
+    static bool is_forced(const Decoding& d);
+    /// Gets how many of `going`'s first conversations share the first one's priority: they take turns at the rows
+    /// share_guess_rows cannot split evenly.
+    static int get_ties(const std::vector<Decoding*>& going);
     /// Tells whether `token` is one of the end tokens.
     bool is_end(int32_t token) const;
 

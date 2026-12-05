@@ -1,6 +1,7 @@
 // src/base/platform/direct_file.cpp - see include/strata/base/platform/direct_file.hpp.
 #include "strata/base/platform/direct_file.hpp"
 #include "strata/base/platform/aux_cpus.hpp"
+#include "strata/base/settings.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -63,9 +64,7 @@ struct Pending {
 /// STRATA_DIRECT_FILE_PREAD_THREADS (Linux: each thread does one blocking pread, so the thread count is the
 /// queue depth).
 int io_threads(int dflt) {
-    const char* v = std::getenv("STRATA_IO_THREADS");
-    const int n = v ? std::atoi(v) : dflt;
-    return std::clamp(n, 1, 64);
+    return std::clamp(strata::settings().int_or("io-threads", dflt), 1, 64);
 }
 }  // namespace
 

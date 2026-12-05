@@ -1,6 +1,6 @@
 // Exercise the public opt-in dispatch, including tails, padded rows and a nonzero carried state.  The FP32
 // recurrence is the all-head reference; short cases also use an independent double-precision CPU recurrence.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/prefill/kernels.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include <cuda_runtime.h>
@@ -183,11 +183,12 @@ void bench(const char* path) {
 int main(int argc, char** argv) {
     const bool bench_default = argc > 1 && std::strcmp(argv[1], "--bench-default") == 0;
     const bool off = argc > 1 && (std::strcmp(argv[1], "--off") == 0 || std::strcmp(argv[1], "--default") == 0 || bench_default);
-    strata::platform::set_env("STRATA_GDN_CHUNKED", off ? "0" : "1");
-    strata::platform::set_env("STRATA_GDN_HEAD", "1"); strata::platform::set_env("STRATA_GDN_PP", "2");
-    if (argc > 1 && std::strncmp(argv[1], "--bench", 7) == 0) strata::platform::set_env("STRATA_GDN_NOY", "1");   // gfx1151's default
-    strata::platform::unset_env("STRATA_GDN_REC_HEADS");
-    if (argc > 1 && std::strcmp(argv[1], "--default") == 0) strata::platform::unset_env("STRATA_GDN_CHUNKED");
+    strata::settings().set("gdn-chunked", off ? "0" : "1");
+    strata::settings().set("gdn-head", "1"); strata::settings().set("gdn-pp", "2");
+    if (argc > 1 && std::strncmp(argv[1], "--bench", 7) == 0)
+        strata::settings().set("gdn-noy", "1");   // gfx1151's default
+    strata::settings().unset("gdn-rec-heads");
+    if (argc > 1 && std::strcmp(argv[1], "--default") == 0) strata::settings().unset("gdn-chunked");
     int device = 0;
     cudaDeviceProp props{};
     ck(cudaGetDevice(&device), "device"); ck(cudaGetDeviceProperties(&props, device), "properties");

@@ -228,6 +228,12 @@ public:
     bool is_hybrid() const { return topo_.is_hybrid; }
     /// The CPUs worker i is pinned to, in worker order (STRATA_NUMA_SPLIT reorders them: interleave_packages).
     const std::vector<int>& worker_cores() const { return topo_.worker_cores; }
+    /// Gets the logical processor reserved for the host thread (-1: no topology).
+    int host_core() const { return topo_.host_core; }
+    /// Gets the logical processors the constructing thread could use when the pool was built, each with its physical
+    /// core. Unlike logical_cpu_layout() on Linux, it still lists them all after that thread pins itself to one
+    /// (strata-q38's start_lane looks up the host's SMT sibling here).
+    const std::vector<LogicalCpuInfo>& cpu_layout() const { return layout_; }
     int p_cores() const { return topo_.p_cores; }
     int p_threads() const { return topo_.p_threads; }
     int e_cores() const { return topo_.e_cores; }

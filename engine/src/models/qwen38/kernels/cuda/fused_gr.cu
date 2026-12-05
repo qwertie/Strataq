@@ -1,9 +1,10 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 // src/models/qwen38/kernels/cuda/fused_gr.cu - see include/strata/models/qwen38/kernels/fused_gr.hpp.
 #include "strata/base/gpu/emulate.hpp"
 #include "strata/base/gpu/sm75_series.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
-#include "strata/base/platform/env.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/core/defaults_026.hpp"
 #define STRATA_Q81_FASTMATH_DIV 1   // #3948: the q8_1 tails divide as native_mmvq.cu (--use_fast_math) does, see q8_1_finite.hpp
@@ -483,7 +484,7 @@ bool gr_up_wide_on() {
     // CUDA-measured kernel on there (unmeasured on AMD).  The persistent HC read is the HIP card's own opt-in.
     return false;
 #else
-    static const int env = strata::platform::env_tri("STRATA_GR_UP_WIDE");
+    static const int env = strata::settings().tri("gr-up-wide");
     if (env >= 0) return env != 0;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -1509,7 +1510,7 @@ namespace {
 // same bits; checked bitwise on the 5070 for 0.1.40). Default off: a 10-pair interleaved decode A/B on the RTX 5070 (Q2_0,
 // default config) did not show the +2.8-3.5% of bench #832 (medians 0.97-0.99 of the off arm).
 bool gr_down_max4() {
-    static const bool on = strata::platform::env_tri("STRATA_GR_DOWN_MAX4") == 1;
+    static const bool on = strata::settings().is_on("gr-down-max4", false);
     return on;
 }
 
@@ -1517,7 +1518,7 @@ bool gr_down_max4() {
 // STRATA_GR_NORM_FAST=0 / 1 forces it off / on
 bool norm_fast_on() {
 #if defined(__HIPCC__)
-    static const int env = [] { const char* e = std::getenv("STRATA_GR_NORM_FAST"); return e != nullptr ? (std::atoi(e) != 0 ? 1 : 0) : -1; }();
+    static const int env = strata::settings().tri("gr-norm-fast");
     if (env >= 0) return env != 0;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -1529,15 +1530,14 @@ bool norm_fast_on() {
     return per_dev[dev] == 2;
 #else
     // CUDA: opt-in with STRATA_GR_NORM_FAST=1 (measured on sm_70 only)
-    static const bool on = [] { const char* e = std::getenv("STRATA_GR_NORM_FAST"); return e != nullptr && std::atoi(e) != 0; }();
+    static const bool on = strata::settings().is_on("gr-norm-fast", false);
     return on;
 #endif
 }
 
 // STRATA_QFUSE_HC_LOCAL=0 puts the atomic-tail up kernel back under STRATA_QFUSE_HC (default: the 32-column kernel)
 bool qfuse_hc_local() {
-    const char* e = std::getenv("STRATA_QFUSE_HC_LOCAL");
-    return e == nullptr || std::atoi(e) != 0;
+    return strata::settings().is_on("qfuse-hc-local", true);
 }
 // Turing: gr_up75_kernel for 3+ tokens (bitwise gr_up_multi_kernel; fused_gr_bench cold on an RTX 2080 Ti, up incl. a
 // stamp: T 3 27.3 -> 24.6 us, T 4 33.2 -> 28.7, T 6 46.6 -> 36.6); STRATA_GR_UP75=0 / 1 forces it off / on
@@ -1546,7 +1546,7 @@ bool up75_on() {
 #if defined(__HIPCC__)
     return false;
 #else
-    static const int env = [] { const char* v = std::getenv("STRATA_GR_UP75"); return v ? (std::atoi(v) != 0 ? 1 : 0) : -1; }();
+    static const int env = strata::settings().tri("gr-up75");
     if (env >= 0) return env != 0;
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
@@ -1568,7 +1568,7 @@ int down_tg(int ct) {
     (void) ct;
     return 0;
 #else
-    static const int env = [] { const char* v = std::getenv("STRATA_GR_DOWN_TG"); return v ? std::atoi(v) : -1; }();
+    static const int env = strata::settings().int_or("gr-down-tg", -1);
     if (ct < 2) return 0;
     if (env >= 0) return env > 0 && env <= 3 && ct % env == 0 ? env : 0;
     // fused_gr_bench cold on an RTX 2080 Ti (down incl. a stamp): T 4 29.1 -> 27.3 us, T 6 38.5 -> 32.2 with pairs;
@@ -1594,7 +1594,7 @@ int down_tg(int ct) {
 // STRATA_GR_R2 (v3 read, 5..8-token launches; default 2): 0 = the generic kernels as before, 1 / 2 / 4 = the exact-T kernels with that many down
 // rows per warp (the same dots in the same order, so the same bits; fewer blocks stage the same activations less often)
 static int gr_r2() {
-    static const int v = [] { const char* e = std::getenv("STRATA_GR_R2"); return e != nullptr ? std::atoi(e) : 2; }();
+    static const int v = strata::settings().int_or("gr-r2", 2);
     return v == 1 || v == 2 || v == 4 ? v : 0;
 }
 void launch_multi(const GrMulti& m, int variant, cudaStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
@@ -1624,7 +1624,7 @@ void launch_multi(const GrMulti& m, int variant, cudaStream_t st, unsigned long 
     // n_out = tokens a down launch, ncols = tokens
     strata::dispatch::kernel(strata::dispatch::kHc, variant, m.a[0].s_down != nullptr ? 1 : 0, tv, chunk_tok, n_tok);
     const size_t per_tok = (staged ? (size_t) 2 * H_TILE : (size_t) tv) * sizeof(float);
-    static const bool no_multi_gr = strata::platform::is_env_on("STRATA_NO_MULTI_GR");
+    static const bool no_multi_gr = strata::settings().is_on("no-multi-gr", false);
     const bool exact_t = !no_multi_gr;
     for (int c0 = 0; c0 < n_tok; c0 += chunk_tok) {
         const int ct = n_tok - c0 < chunk_tok ? n_tok - c0 : chunk_tok;
@@ -1740,11 +1740,8 @@ void launch_multi(const GrMulti& m, int variant, cudaStream_t st, unsigned long 
 
 /// STRATA_HC_SPLIT: unset or 2 = the newest the check accepts (staged), 1 = at most split, 0 = the plain read
 int env_variant() {
-    const char* e = std::getenv("STRATA_HC_SPLIT");
-    if (e == nullptr || e[0] == '\0') return kHcStaged;
-    if (e[0] == '0') return kHcPlain;
-    if (e[0] == '1') return kHcSplit;
-    return kHcStaged;
+    const int v = strata::settings().int_or("hc-split", -1);
+    return v == 0 ? kHcPlain : v == 1 ? kHcSplit : kHcStaged;
 }
 
 // per device: the variant `fused_gr_check` chose (0 = not checked yet)
@@ -2598,16 +2595,19 @@ __global__ void __launch_bounds__(THREADS) gr_up_q8_fast_kernel(GrMulti m, const
 
 template <int T> void launch_q8_t(const GrMulti& m, float* part, float* ssg, cudaStream_t st, unsigned long long* stamp_buf,
                                   int stamp_i0) {
-    static const bool ts = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
+    static const bool ts = strata::settings().is_on("tsum", false);
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
-    static const bool pfs = [] { const char* v = std::getenv("STRATA_GR_Q8_PFS"); return v != nullptr && std::atoi(v) != 0; }();
+    static const bool pfs = strata::settings().is_on("gr-q8-pfs", false);
     if (ts && pfs) gr_down_q8_fast_kernel<T, 4, true><<<dim3(LR / (WARPS * 4) + 1, Q8_NKC), THREADS, 0, st>>>(m, part, ssg);
     else if (ts) gr_down_q8_fast_kernel<T, 4><<<dim3(LR / (WARPS * 4) + 1, Q8_NKC), THREADS, 0, st>>>(m, part, ssg);
     else gr_down_q8_kernel<T><<<dim3(Q8_RG + 1, Q8_NKC), THREADS, 0, st>>>(m, part, ssg);
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
 #if !STRATA_GR_FAST_BUILD
     if (m.a[0].q8_mixed != nullptr && qfuse_hc_local()) {   // HIP (not gfx906): the block owns a q8_1 group
-        static const int upg = [] { const char* v = std::getenv("STRATA_GR_Q32_G"); const int g = v ? std::atoi(v) : 1; return g == 2 || g == 4 || g == 8 ? g : 1; }();
+        static const int upg = [] {
+            const int g = strata::settings().int_or("gr-q32-g", 1);
+            return g == 2 || g == 4 || g == 8 ? g : 1;
+        }();
         if (upg == 2) gr_up_q8_q32_kernel<T, 2><<<Q32_BLOCKS, Q32_THREADS, 0, st>>>(m, part, ssg);
         else if (upg == 4) gr_up_q8_q32_kernel<T, 4><<<Q32_BLOCKS, Q32_THREADS, 0, st>>>(m, part, ssg);
         else if (upg == 8) gr_up_q8_q32_kernel<T, 8><<<Q32_BLOCKS, Q32_THREADS, 0, st>>>(m, part, ssg);
@@ -2638,13 +2638,14 @@ void launch_q8(const GrMulti& m, float* scratch, cudaStream_t st, unsigned long 
 #if STRATA_GR_FAST_BUILD
 int g_gr_fast = -1;   // fused_gr_set_fast (the bench); -1 = STRATA_GR_FAST, else the card's default
 static bool gr_fast() {
-    static const int env = [] { const char* v = std::getenv("STRATA_GR_FAST"); return v ? (std::atoi(v) != 0 ? 1 : 0) : -1; }();
+    static const int env = strata::settings().tri("gr-fast");
     if (g_gr_fast >= 0) return g_gr_fast != 0;
     if (env >= 0) return env != 0;
 #if defined(__HIPCC__)
     return true;
 #else
-    { const char* v = std::getenv("STRATA_SM70_TABLE"); return cur_dev_volta() && v != nullptr && std::atoi(v) != 0; }   // PR 1401: opt-in   // CUDA: on Volta (V100-SXM2: 50.9 -> 46.7 us a read at T 1, bitwise); elsewhere opt-in
+    // CUDA: on Volta (V100-SXM2: 50.9 -> 46.7 us a read at T 1, bitwise), opt-in (PR 1401); elsewhere opt-in
+    return cur_dev_volta() && strata::settings().is_on("sm70-table", false);
 #endif
 }
 #else
@@ -2686,7 +2687,7 @@ static bool gr_v3_default_on(int dev) {
 // warp are slower (2 = +17% at T4) and stay off.  Default: 5 on a compute capability 12.0 card, 0 elsewhere (unmeasured there);
 // STRATA_GR_V3_PF=0 restores the plain kernels, any value forces that mask.
 static int v3_pf_mask() {
-    static const int env = [] { const char* e = std::getenv("STRATA_GR_V3_PF"); return e != nullptr ? std::atoi(e) : -1; }();
+    static const int env = strata::settings().int_or("gr-v3-pf", -1);
     if (env >= 0) return env;
 #if defined(__HIPCC__)
     return 0;
@@ -2858,7 +2859,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
         return q8;
     }
     // the two-kernel read above (another summation order): STRATA_GR_V3=0 / 1, unset = gr_v3_default_on (a 12.0 card with > 13 GiB)
-    static const int v3_env = [] { const char* v = std::getenv("STRATA_GR_V3"); return v != nullptr ? (std::atoi(v) != 0 ? 1 : 0) : -1; }();
+    static const int v3_env = strata::settings().tri("gr-v3");
     static int split3[64] = {};   // per device: 0 = not decided yet, 1 / 2 = column halves S, -1 = does not fit
     int dev3 = 0;
     cudaGetDevice(&dev3);
@@ -2957,7 +2958,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
     // per verify window).  Its fixed-order finish sums the K slices in another order than the single-token
     // fused_gr_read, so the multi-token read is then no longer bitwise equal to T single-token calls (gr_parity's
     // contract); off by default for that reason.
-    static const bool split_on = std::getenv("STRATA_GR_SPLIT") && std::string(std::getenv("STRATA_GR_SPLIT")) == "1";
+    static const bool split_on = strata::settings().is_on("gr-split", false);
     if (split_on && a[0].s_down == nullptr) {   // its K-split down reads bf16 rows (not STRATA_HC_REQ8)
         const bool fast = gr_fast();
         if (fast) gr_norm_fast_kernel<<<n_tok, THREADS, 0, st>>>(m);
@@ -3160,23 +3161,23 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         x.inj = (float*) take((size_t) TM * HC * 4); x.mixed = (float*) take((size_t) TM * N * 4);
     }
     cudaStream_t st = nullptr;
-    bool ok = off <= bytes && cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess &&
-              cudaMemcpyAsync(d_down, h_down.data(), h_down.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_up, h_up.data(), h_up.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_inj, h_inj.data(), h_inj.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_norm, h_norm.data(), h_norm.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_R, h_R.data(), h_R.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_bo, h_bo.data(), h_bo.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
-              cudaMemcpyAsync(d_ip, h_ip.data(), h_ip.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess;
+    bool ok = off <= bytes && gpu::create_stream_with_flags(&st, cudaStreamNonBlocking) == cudaSuccess &&
+              gpu::copy_async(d_down, h_down.data(), h_down.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_up, h_up.data(), h_up.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_inj, h_inj.data(), h_inj.size() * 2, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_norm, h_norm.data(), h_norm.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_R, h_R.data(), h_R.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_bo, h_bo.data(), h_bo.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+              gpu::copy_async(d_ip, h_ip.data(), h_ip.size() * 4, cudaMemcpyHostToDevice, st) == cudaSuccess;
     if (!ok) why[0] = "setting up the check failed";
     std::vector<float> h1, h2;
     // true when equal; false with the first difference in `w` (or a read-back failure in `ok`)
     auto same = [&](const float* d1, const float* d2, size_t n, const char* what, int T, int apply, std::string& w) {
         h1.resize(n);
         h2.resize(n);
-        if (cudaMemcpyAsync(h1.data(), d1, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-            cudaMemcpyAsync(h2.data(), d2, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
-            cudaStreamSynchronize(st) != cudaSuccess) {
+        if (gpu::copy_async(h1.data(), d1, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+            gpu::copy_async(h2.data(), d2, n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+            gpu::synchronize_stream(st) != cudaSuccess) {
             why[0] = "reading back the check failed";
             ok = false;
             return false;
@@ -3209,7 +3210,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
             FusedGrArgs a[NV][TM];
             for (int v = 0; v < NV; ++v) {
                 const size_t span = (size_t) ((uint8_t*) (set[v].mixed + (size_t) TM * N) - (uint8_t*) set[v].R_out);
-                ok = ok && cudaMemsetAsync(set[v].R_out, 0xFF, span, st) == cudaSuccess;   // the whole set
+                ok = ok && gpu::set_bytes_async(set[v].R_out, 0xFF, span, st) == cudaSuccess;   // the whole set
                 for (int k = 0; k < T; ++k) {
                     FusedGrArgs& x = a[v][k];
                     x.R = d_R + (size_t) k * D; x.R_out = set[v].R_out + (size_t) k * D; x.apply = apply != 0;
@@ -3227,7 +3228,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
                 launch_multi(m, v + 1, st, nullptr, 0);
             }
             if (T == 1) fused_gr_read(a[3][0], st);
-            if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(st) != cudaSuccess) {
+            if (cudaGetLastError() != cudaSuccess || gpu::synchronize_stream(st) != cudaSuccess) {
                 why[0] = "a kernel of the check failed";
                 ok = false;
                 break;
@@ -3242,8 +3243,8 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         ok_variant[2] = ok_variant[3] = false;
     }
     if (st != nullptr) {
-        cudaStreamSynchronize(st);
-        cudaStreamDestroy(st);
+        gpu::synchronize_stream(st);
+        gpu::destroy_stream(st);
     }
     strata::core::release_device(base);
     cudaGetLastError();
@@ -3259,8 +3260,8 @@ int fused_gr_variant() {
     const int v = dev >= 0 && dev < 64 ? g_variant[dev].load() : 0;
     if (v > 0) return v;
     // not checked on this card: the plain read, unless STRATA_HC_SPLIT names a variant (a test such as gr_parity)
-    const char* e = std::getenv("STRATA_HC_SPLIT");
-    return e != nullptr && (e[0] == '1' || e[0] == '2') ? env_variant() : kHcPlain;
+    const int split = strata::settings().int_or("hc-split", -1);
+    return split == 1 || split == 2 ? env_variant() : kHcPlain;
 }
 
 void fused_gr_check() {
@@ -3621,7 +3622,7 @@ KFn kernel_t(int T) {
     return nullptr;
 }
 bool dp_on() {
-    static const bool dp = [] { const char* v = std::getenv("STRATA_HC_PERSIST"); return v != nullptr && std::atoi(v) == 3; }();
+    static const bool dp = strata::settings().int_or("hc-persist", 0) == 3;
     return dp;
 }
 KFn kernel_for(int T) { return dp_on() ? kernel_t<true>(T) : kernel_t<false>(T); }
@@ -3641,7 +3642,7 @@ void launch(const FusedGrArgs* a, int n_tok, const DevState& st, cudaStream_t s,
     kernel_for(n_tok)<<<NB, THREADS, 0, s>>>(f);
 }
 bool env_on() {
-    static const bool on = strata::platform::env_tri("STRATA_HC_PERSIST") == 1;
+    static const bool on = strata::settings().int_or("hc-persist", 0) != 0;
     return on;
 }
 }  // namespace hcp
@@ -3681,7 +3682,7 @@ void fused_gr_persist_init() {
                   {"other", "Device allocations", "fused gr buffers"}) == cudaSuccess &&
               strata::core::allocate_device((void**) &st.sspd, (size_t) kFusedGrMaxT * hcp::NB * sizeof(double),
                   {"other", "Device allocations", "fused gr buffers"}) == cudaSuccess &&
-              cudaMemset(st.bar, 0, 64 * sizeof(unsigned)) == cudaSuccess;
+              gpu::set_bytes(st.bar, 0, 64 * sizeof(unsigned)) == cudaSuccess;
     if (!ok) {
         cudaGetLastError();
         std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: workspace allocation failed\n", dev);
@@ -3725,12 +3726,12 @@ void fused_gr_persist_init() {
         {"other", "Device allocations", "fused gr buffers"}); strata::core::allocate_device((void**) &dwu, wu.size() *
             2, {"other", "Device allocations", "fused gr buffers"}); strata::core::allocate_device((void**) &dwi,
                 wi.size() * 2, {"other", "Device allocations", "fused gr buffers"});
-    cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
+    gpu::copy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
+    gpu::copy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
+    gpu::copy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
+    gpu::copy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
+    gpu::copy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
+    gpu::copy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
     double worst = 0.0;
     int bad_t = 0, timeouts = 0;
     // 0: the read agrees with the default read; 1: a barrier timed out (not resident); 2: wrong or a device error
@@ -3746,26 +3747,26 @@ void fused_gr_persist_init() {
         }
         std::vector<float> out[2];
         for (int which = 0; which < 2; ++which) {
-            cudaMemcpy(dR, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
-            cudaMemset(dmix, 0xff, (size_t) TM * N * 4);
-            cudaMemset(dio, 0xff, (size_t) TM * HC * 4);
-            cudaDeviceSynchronize();
+            gpu::copy(dR, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
+            gpu::set_bytes(dmix, 0xff, (size_t) TM * N * 4);
+            gpu::set_bytes(dio, 0xff, (size_t) TM * HC * 4);
+            gpu::synchronize_device();
             if (which == 0) fused_gr_read_multi(a, T, dxn, nullptr);
             else hcp::launch(a, T, st, nullptr, hcp::kTicksCheck);
-            if (cudaDeviceSynchronize() != cudaSuccess) { cudaGetLastError(); return 2; }
+            if (gpu::synchronize_device() != cudaSuccess) { cudaGetLastError(); return 2; }
             if (which == 1) {
                 unsigned abort_word = 0;
-                cudaMemcpy(&abort_word, st.bar + 48, sizeof abort_word, cudaMemcpyDeviceToHost);
+                gpu::copy(&abort_word, st.bar + 48, sizeof abort_word, cudaMemcpyDeviceToHost);
                 if (abort_word != 0u) {
-                    cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
-                    cudaDeviceSynchronize();
+                    gpu::set_bytes(st.bar, 0, 64 * sizeof(unsigned));
+                    gpu::synchronize_device();
                     return 1;
                 }
             }
             out[which].resize((size_t) T * (N + HC + D));
-            cudaMemcpy(out[which].data(), dmix, (size_t) T * N * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(out[which].data() + (size_t) T * N, dio, (size_t) T * HC * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(out[which].data() + (size_t) T * (N + HC), dR, (size_t) T * D * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(out[which].data(), dmix, (size_t) T * N * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(out[which].data() + (size_t) T * N, dio, (size_t) T * HC * 4, cudaMemcpyDeviceToHost);
+            gpu::copy(out[which].data() + (size_t) T * (N + HC), dR, (size_t) T * D * 4, cudaMemcpyDeviceToHost);
         }
         double mref = 0.0, md = 0.0;
         bool finite = true;
@@ -3790,8 +3791,8 @@ void fused_gr_persist_init() {
             strata::core::release_device(drs);
     strata::core::release_device(dio); strata::core::release_device(dmix); strata::core::release_device(dwd);
         strata::core::release_device(dwu); strata::core::release_device(dwi);
-    cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
-    cudaDeviceSynchronize();
+    gpu::set_bytes(st.bar, 0, 64 * sizeof(unsigned));
+    gpu::synchronize_device();
     cudaGetLastError();
     if (!ok) {
         std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: the check failed at %d tokens "

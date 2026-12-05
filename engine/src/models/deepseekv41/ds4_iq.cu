@@ -1,4 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_iq.cu - a GGUF's low-bit routed experts on the device (see ds4_iq.cuh).  The block layouts and grids are
@@ -565,11 +566,7 @@ __device__ __forceinline__ void decode_fast_b(const uint8_t* __restrict__ b, int
     }
 }
 
-__device__ __forceinline__ float warp_sum(float v) {
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-    return v;
-}
+__device__ __forceinline__ float warp_sum(float v) { return wave_sum(v); }
 __device__ __forceinline__ float swiglu(float gv, float uv, float limit) {   // (ds4_gguf.cu's)
     if (limit > 0.0f) {
         gv = fminf(gv, limit);
@@ -596,11 +593,7 @@ __device__ __forceinline__ bool group(const Args& a, int grp, const uint8_t*& bl
 // ---------------------------------------------------------------- token / window experts
 // RW rows a warp, 32 / RW lanes a row (a lane a sub-block a step), their sums over those lanes
 template <int RW>
-__device__ __forceinline__ float lanes_sum(float v) {
-#pragma unroll
-    for (int o = 16 / RW; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-    return v;
-}
+__device__ __forceinline__ float lanes_sum(float v) { return wave_sum<16 / RW>(v); }
 constexpr int kGuRW = 1, kDnRW = 2;   // rows a warp: gate / up (n_embd 5120: 10 sub-blocks a lane), down (2304: 9)
 
 // grid (n_ff / (8 RW), groups): RW rows of the gate and of the up a warp, NE of the group's entries a pass (each
@@ -935,6 +928,54 @@ __global__ void __launch_bounds__(kThreads) mv_kernel(const Jobs J) {
             if (lane == 0) b.y[c * b.ycs + row] = b.alpha * v + (b.bias != nullptr ? b.bias[row] : 0.0f);
         }
 }
+// mv_kernel for 2 to NC activation columns (mv_nc's), bit for bit: a block's warps (rows) read each run of 32
+// sub-blocks' int8 activations from shared memory, loaded there once for all of them.  On a Radeon 8060S, DeepSeek
+// V4.1's Q5_K matrices (40 layers) take 23.0 ms this way at 4 columns against mv_kernel's 26.4 (3: 22.1 against 24.3,
+// 2: 21.6 against 22.3); one column does not gain.
+template <int T, int NC>
+__global__ void __launch_bounds__(kThreads) mv_shared_x_kernel(const Jobs J) {
+    __shared__ uint32_t tab[Ty<T>::TAB > 0 ? Ty<T>::TAB : 1];
+    __shared__ int4 xs[NC][64];   // a run's activations: sub-block i of column c in xs[c][2 i], xs[c][2 i + 1]
+    __shared__ float xds[NC][32];   // their scales: sub-block i of column c in xds[c][i]
+    load_tab<T>(tab);
+    const MvJob& b = J.j[blockIdx.y];
+    if (blockIdx.x * kWarps >= b.n)
+        return;   // (the whole block: every warp takes part in the loads below)
+    const int row = blockIdx.x * kWarps + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    const bool live = row < b.n;
+    const uint8_t* w = b.w + (size_t) (live ? row : 0) * b.ld;
+    const int nsb = b.k / 32, ncol = min(NC, b.ncol);
+    float acc[NC];
+#pragma unroll
+    for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
+    for (int kb0 = 0; kb0 < nsb; kb0 += 32) {
+        const int nk = min(32, nsb - kb0);
+        __syncthreads();
+        for (int i = threadIdx.x; i < ncol * 64; i += kThreads)
+            if ((i & 63) < 2 * nk)
+                xs[i >> 6][i & 63] = ((const int4*) (b.xq + (size_t) (i >> 6) * b.k + (size_t) kb0 * 32))[i & 63];
+        for (int i = threadIdx.x; i < ncol * 32; i += kThreads)
+            if ((i & 31) < nk)
+                xds[i >> 5][i & 31] = b.xd[(size_t) (i >> 5) * nsb + kb0 + (i & 31)];
+        __syncthreads();
+        if (!live || lane >= nk)
+            continue;
+        Sub s;
+        decode<T>(w, kb0 + lane, tab, s);
+#pragma unroll
+        for (int c = 0; c < NC; ++c)
+            if (c < ncol)
+                acc[c] = fmaf(xds[c][lane], sub_dot<T>(s, xs[c][2 * lane], xs[c][2 * lane + 1]), acc[c]);
+    }
+    if (!live)
+        return;
+#pragma unroll
+    for (int c = 0; c < NC; ++c)
+        if (c < ncol) {
+            const float v = warp_sum(acc[c]);
+            if (lane == 0) b.y[c * b.ycs + row] = b.alpha * v + (b.bias != nullptr ? b.bias[row] : 0.0f);
+        }
+}
 
 // ---------------------------------------------------------------- the prompt sets' light experts
 // A set's experts of a few rows (<= kLightRows: a prompt of a few hundred tokens spreads ~10 over most of 384 experts)
@@ -960,8 +1001,7 @@ __global__ void __launch_bounds__(kThreads) light_q8_kernel(const float* __restr
     const size_t at = (size_t) b * 32 + lane, qr = (size_t) blockIdx.y;
     const float v = xf != nullptr ? xf[(size_t) idx[lr] * ldx + at] : __half2float(__ushort_as_half(xh[(size_t) lr * ldx + at]));
     float am = fabsf(v);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+    am = wave_max(am);
     const float sc = am / 127.0f;   // (ds4_gguf.cu's q8_quant: the same operations)
     q[qr * k + at] = (int8_t) (am > 0.0f ? __float2int_rn(v / sc) : 0);
     if (lane == 0) d[qr * (k / 32) + b] = sc;
@@ -1093,8 +1133,7 @@ bool tc_ok() {   // as ds4_gguf.cu's: sm_70 and later, STRATA_DS4_NO_TC=1 keeps 
     if (v == 0) {
         int major = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        const char* e = std::getenv("STRATA_DS4_NO_TC");
-        v = major >= 7 && !(e != nullptr && e[0] == '1') ? 1 : 2;
+        v = major >= 7 && !strata::settings().is_on("ds4-no-tc", false) ? 1 : 2;
         state[dev].store(v, std::memory_order_relaxed);
     }
     return v == 1;
@@ -1136,8 +1175,9 @@ int resident_ctas() {   // (a static a kernel: the occupancy differs by the code
         int sms = 0, per = 0;
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
         cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, Kernel, kThreads, 0);
-        if (const char* e = std::getenv("DS4_IQ_MAX_SMS")) sms = std::min(sms, std::max(1, std::atoi(e)));   // (benchmarking: a smaller card)
-        if (const char* e = std::getenv("DS4_IQ_CTA_PER_SM")) per = std::min(per, std::max(1, std::atoi(e)));
+        // (STRATA_DS4_IQ_MAX_SMS, benchmarking: a smaller card)
+        sms = std::min(sms, std::max(1, strata::settings().int_or("ds4-iq-max-sms", sms)));
+        per = std::min(per, std::max(1, strata::settings().int_or("ds4-iq-cta-per-sm", per)));
         v = std::max(1, sms * std::max(per, 1));
         cache[dev].store(v, std::memory_order_relaxed);
     }
@@ -1229,10 +1269,7 @@ LightBuf* light_buf(cudaStream_t s, int k) {
     return &b;
 }
 bool light_on() {   // STRATA_DS4_NO_LIGHT=1: every set through the GEMM tiles
-    static const bool on = [] {
-        const char* v = std::getenv("STRATA_DS4_NO_LIGHT");
-        return !(v != nullptr && v[0] == '1');
-    }();
+    static const bool on = !strata::settings().is_on("ds4-no-light", false);
     return on;
 }
 template <int T, bool GU>
@@ -1302,7 +1339,7 @@ void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s) {
     }
 #endif
     if (max_c <= 1) strata_ds4_launch(mv_kernel<T, 1>, grid, kThreads, 0, s, J);
-    else if (max_c <= 4) strata_ds4_launch(mv_kernel<T, 4>, grid, kThreads, 0, s, J);
+    else if (max_c <= 4) strata_ds4_launch(mv_shared_x_kernel<T, 4>, grid, kThreads, 0, s, J);
     else strata_ds4_launch(mv_kernel<T, 16>, grid, kThreads, 0, s, J);
 }
 
@@ -1312,7 +1349,7 @@ void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s) {
 // (value = d s q - m of its half, ggml's dequantize_row_*), rounded to BF16 (bf16) or F16.
 // The 32 values go through shared memory and are written coalesced (a warp's 32 threads cover 1024 contiguous values): a
 // thread writing its own 32 values straight to dst wrote 2 bytes every 64 (a warp's store touches 32 cache lines), which
-// measured 0.5 G weights/s on the R9700 - the 8K prompt's q_b stage 4 s.  DS4_DQ_OLD=1 keeps the old kernel for A/B.
+// measured 0.5 G weights/s on the R9700 - the 8K prompt's q_b stage 4 s.  STRATA_DS4_DQ_OLD=1 keeps the old kernel for A/B.
 template <int T>
 __global__ void __launch_bounds__(kThreads) dq_rows_kernel2(const uint8_t* __restrict__ raw, size_t ld, int k, int n,
                                                             uint16_t* __restrict__ dst, bool bf16) {
@@ -1360,7 +1397,7 @@ __global__ void __launch_bounds__(kThreads) dq_rows_kernel2(const uint8_t* __res
 // The row-per-lane dq_rows_kernel is only for a type its staging serves: a codebook-free type whose 32 sub-blocks (4 blocks of 256 values) are
 // at most the 44-uint4 (704 byte) shared buffer a warp has and a multiple of 16 bytes (Q4_K 576, Q5_K 704, Q2_K 336).  Q6_K (840) overflowed the
 // buffer into the next warp's and gave wrong, run-to-run varying rows on a gfx11 device (UD-IQ1_S: garbage on every chunked prompt); every
-// other type reads through dq_rows_kernel2, whatever the device or DS4_DQ_OLD says.
+// other type reads through dq_rows_kernel2, whatever the device or STRATA_DS4_DQ_OLD says.
 template <int T>
 __host__ __device__ constexpr bool dq_old_ok() {
     return Ty<T>::TAB == 0 && (kQK<T> == 32 ? 32 : 4) * Ty<T>::B <= 44 * 16 && ((kQK<T> == 32 ? 32 : 4) * Ty<T>::B) % 16 == 0;
@@ -1435,9 +1472,9 @@ __global__ void __launch_bounds__(kThreads) dq_rows_kernel(const uint8_t* __rest
 // row-per-lane dq_rows_kernel, which main's fd33cb6ee gave 16-byte stores and a staged input.  That kernel gave different dense weights on
 // every run on a gfx11 device (Strix Halo: layer 0 of a 200-token prompt differed by 27% between two runs of the same engine on the 2.25
 // pack, 26% on UD-IQ1_S, where its Q6_K matrices also overflowed the staging buffer), so a gfx11 device no longer defaults to it - it
-// was picked there for speed (4K prompt 79.5 -> 88.5 tok/s) - and STRATA_DEFAULTS=026 does not reach it there either.  DS4_DQ_OLD=1 still
-// forces it, and only for the types its staging serves (dq_old_ok); anywhere else DS4_DQ_OLD=0 forces kernel2 and STRATA_DEFAULTS=026 /
-// DS4_DQ_OLD=1 keep 0.2.6's kernel.  The detection is the device's gcnArchName (HIP only; a CUDA build has no gfx11).
+// was picked there for speed (4K prompt 79.5 -> 88.5 tok/s) - and STRATA_DEFAULTS=026 does not reach it there either.  STRATA_DS4_DQ_OLD=1 still
+// forces it, and only for the types its staging serves (dq_old_ok); anywhere else STRATA_DS4_DQ_OLD=0 forces kernel2 and STRATA_DEFAULTS=026 /
+// STRATA_DS4_DQ_OLD=1 keep 0.2.6's kernel.  The detection is the device's gcnArchName (HIP only; a CUDA build has no gfx11).
 static bool dq_device_is_gfx11() {
 #if defined(STRATA_USE_HIP)
     static std::atomic<int> cache[64];   // 0 unknown, 1 no, 2 yes
@@ -1457,8 +1494,7 @@ static bool dq_device_is_gfx11() {
 #endif
 }
 static bool dq_use_old_kernel() {
-    const char* dq_env = std::getenv("DS4_DQ_OLD");
-    const int env = dq_env != nullptr && *dq_env != '\0' ? (std::atoi(dq_env) != 0 ? 1 : 0) : -1;
+    const int env = strata::settings().tri("ds4-dq-old");
     if (dq_device_is_gfx11()) return env == 1;
     const bool v026 = strata::ds4::defaults_026();   // STRATA_DEFAULTS=026: 0.2.6's row-per-lane dequantizer (the same values, bit for bit)
     return strata::ds4::dq_old_default(env, false, v026);

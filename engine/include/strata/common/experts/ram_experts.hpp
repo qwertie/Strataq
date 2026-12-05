@@ -8,6 +8,7 @@
 #include "strata/core/expert_source.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <shared_mutex>
 #include <string>
@@ -48,20 +49,41 @@ public:
     /// SSD in one batch of requests.  Gets how many, or -1 (with `err`) when the read failed; then none of them stays.
     int refill(int max, uint64_t& wait_ms, std::string& err);
     /// Gives `use` the bytes of `n` experts for GPU loading, keys[i] being bytes[i] long. Held experts use the
-    /// pool's pages; others use one batch of SSD reads, including layers past the pool's (DeepSeek's drafter).
-    /// Keeps the pages and staging buffer stable until `use` returns; `use` must not call this pool again or keep
-    /// the pointers. Counts each expert as a hit or a miss, as blob does. Returns false on allocation, read or
-    /// consumer failure.
+    /// pool's pages and become the pool's first to evict (PagePool::demote_expert), as a GPU will hold them; others
+    /// use one batch of SSD reads, including layers past the pool's (DeepSeek's drafter). Keeps the pages and staging
+    /// buffer stable until `use` returns; `use` must not call this pool again or keep the pointers. Counts each expert
+    /// as a hit or a miss, as blob does. Returns false on allocation, read or consumer failure.
     bool use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t n,
                    const std::function<bool(const uint8_t* const*)>& use);
     /// Takes or gives back chunks so that the pool and the staging ring hold `bytes` (ExpertPages::resize).
     PoolResize resize(uint64_t bytes) { return pages_.resize(bytes > ring_bytes() ? bytes - ring_bytes() : 0); }
     /// Copies expert `key` in from `bytes` (any memory: a GPU's pages it is leaving) when the pool does not hold it:
     /// into free pages, else into those of the expert of its size used least, when that one's count in `usage` (the
-    /// adaptive tier's decayed routing counts, per layer * n_expert + expert; none counts 0) is below `key`'s.  Tells
-    /// whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's pool
-    /// holds) is never copied.
+    /// adaptive tier's decayed routing counts, per layer * n_expert + expert; none counts 0) is below `key`'s.  An
+    /// expert a GPU also holds (set_gpu_residency) counts below every other, as the GPU serves it without this copy.
+    /// Tells whether it did.  An expert of a layer past the pool's (DeepSeek's drafter, whose experts only the GPU's
+    /// pool holds) is never copied.
     bool keep_copy(ExpertKey key, const uint8_t* bytes, const std::vector<float>& usage);
+    /// An expert leaving a GPU's pool, for keep_copies: its bytes in the GPU's memory.
+    struct Leaving {
+        ExpertKey key;
+        const uint8_t* bytes;
+    };
+    /// Does keep_copy's work for several experts at once, the most used first: one search for the experts they may
+    /// replace, and one wait for the copies.  Gets how many it copied in; `copied` (when not null) which.
+    int keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
+                    std::vector<bool>* copied = nullptr);
+    /// Counts a use of expert `key` when the pool holds it, which ends use_blobs' demotion of it; tells whether the
+    /// pool holds it.  PagedEngine calls it when a GPU's pool evicts the expert, whose copy here is then the only one
+    /// off the SSD.
+    bool use_if_held(ExpertKey key);
+    /// Gives the pool the engine's wait for the GPU copies that may still read its pages (ExpertPages::Hooks::
+    /// before_reuse); it may run on any thread that changes the pool, a decode step's included.
+    void set_before_reuse(std::function<void()> wait) { before_reuse_ = std::move(wait); }
+    /// Gives the pool the GPUs' residency table (per layer * n_expert + expert: a GPU slot, or negative), which
+    /// keep_copy reads to give up a copy of a GPU's expert first; null: none is known.  It is read without a lock, so
+    /// it must change only on the thread that calls keep_copy and keep_copies (PagedEngine's).
+    void set_gpu_residency(const std::vector<int32_t>* residency) { gpu_residency_ = residency; }
     /// Lends a run at the top of the pool for a prompt path's host buffers (ExpertPages::lend); a moved expert is read
     /// from its new pages.  Gets the run's address, or null (`lend.refusal` says why).
     uint8_t* lend(uint64_t bytes, PoolLend& lend) {
@@ -73,6 +95,22 @@ public:
         const std::unique_lock lock(mu_);
         pages_.give_back();
     }
+    /// Sets the paged engine's EXPERT_PLACE ram= ranking. Retains listed experts already held and removes others;
+    /// `refill` brings in missing experts in list order while pages remain free. Null restores `open`'s ranking.
+    void place(const std::vector<ExpertKey>* experts);
+    /// Counts the changes of where the pool's experts are (one came in, left or moved), so that a caller that hands out
+    /// their addresses (device_alias) can tell when to hand them out again.
+    uint64_t get_places_version() const { return places_version_; }
+    /// While `on`, an expert a step reads from the SSD goes to the staging ring and takes no expert's pages, so that
+    /// the pool's experts stay where they are during the step: the paged engine's gpu-experts-only mode, whose GPUs
+    /// read them in place.  Pages still change between steps (refill, place, keep_copy, admit_staged, a paused
+    /// conversation).
+    void keep_places(bool on) { keep_places_ = on; }
+    /// Brings the experts that the staging ring holds and the pool lacks (read from the SSD while keep_places kept
+    /// the pool's places) into the pool, as a read without keep_places would have: each into free pages or those of
+    /// the least recently used expert of its size.  Gets how many came in.  Between steps, while no GPU reads the
+    /// pool's experts in place.
+    int admit_staged();
     /// Tells whether the pool holds expert (`layer`, `expert`).
     bool holds(int64_t layer, int64_t expert) const { return first_page_[index_of(layer, expert)] != kNotResident; }
     /// Gets the experts in the pool, which the paused conversations share.
@@ -95,6 +133,7 @@ public:
     const uint8_t* device_alias(int64_t layer, int64_t expert) const override;
     bool pcie_layer(int64_t) const override { return is_page_locked(); }
     bool transient(int64_t layer, int64_t expert) const override { return !holds(layer, expert); }
+    bool is_read_from_ssd(int64_t layer, int64_t expert) const override { return !holds(layer, expert); }
     bool copy_blob(int64_t layer, int64_t expert, uint8_t* dst) override;
     bool copy_blobs(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, size_t n) override;
     void prefetch(int64_t layer, const int64_t* experts, int64_t n) override;
@@ -117,6 +156,8 @@ private:
     bool read_from_ssd(const Reads& reads, uint64_t most = UINT64_MAX);
     bool read_in(const Reads& reads);
     uint8_t* take_place(int64_t layer, int64_t expert);
+    /// Invalidates the paged engine's published addresses when an expert changes pages.
+    void set_first_page(size_t index, int32_t first);
     uint8_t* take_slot(int64_t layer, int64_t expert);
     const uint8_t* find_staged(int64_t layer, int64_t expert) const;
 
@@ -126,8 +167,11 @@ private:
     /// Where use_blobs reads experts for the GPUs' pools: as large as its largest batch so far
     uint8_t* gpu_staging_ = nullptr;
     uint64_t gpu_staging_bytes_ = 0;
-    /// While keep_copy runs, the bytes the `load` hook copies in instead of reading the SSD; null otherwise.
-    const uint8_t* copy_from_ = nullptr;
+    /// While keep_copies runs, the bytes the `load` hook copies in instead of reading the SSD, one per expert of the
+    /// batch; empty otherwise.
+    std::vector<const uint8_t*> copy_from_;
+    std::function<void()> before_reuse_;   ///< set_before_reuse
+    const std::vector<int32_t>* gpu_residency_ = nullptr;   ///< set_gpu_residency
     ExpertSource* files_ = nullptr;
     /// The memory is page-locked (the GPU reads it in place), else pageable: decided by the first allocation.
     bool page_locked_ = true;
@@ -136,7 +180,10 @@ private:
     ExpertPages pages_;   ///< (after views_: destroying the pool gives its chunks back through them)
     std::vector<uint64_t> blob_bytes_;
     int64_t n_expert_ = 0;
-    std::vector<int32_t> first_page_;      ///< per expert, its first page in the pool, or kNotResident
+    std::vector<int32_t> first_page_;      ///< per expert, its first page in the pool, or kNotResident (set_first_page)
+    std::vector<ExpertKey> ranking_;       ///< the ranking `open` was given, which place(nullptr) wants again
+    uint64_t places_version_ = 0;          ///< get_places_version
+    bool keep_places_ = false;             ///< keep_places
     uint8_t* ring_ = nullptr;
     uint64_t slot_bytes_ = 0;              ///< a staging buffer: the largest expert, rounded up to 4 KiB
     size_t ring_slots_ = 0, next_slot_ = 0;
@@ -145,8 +192,8 @@ private:
     /// one read from the SSD, as the layer's work may still read it (the previous layers' work is done).  0 before
     /// the first layer: only lower-ranked experts give way.
     uint64_t layer_t0_ = 0;
-    /// Held by blob, prefetch, refill, use_blobs and keep_copy, which change the pool and the ring; shared by
-    /// copy_blobs, which only reads them
+    /// Held by the members that change the pool and the ring (blob, prefetch, refill, use_blobs, keep_copies,
+    /// use_if_held and others); shared by copy_blobs, which only reads them
     mutable std::shared_mutex mu_;
 };
 

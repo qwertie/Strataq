@@ -16,7 +16,7 @@
 // --only=NAME, --edge, --chunks=A,B, --unset-pf-fused (STRATA_PF_FUSED left unset instead of set to 1: the engine's default, for the
 // STRATA_PF_FUSED_Q2N=1 ctest entry).  Exit 77 without a CUDA device of sm_80 or newer.
 #include "strata/base/gpu/emulate.hpp"
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/prefill/moe_fused_iq.hpp"
 #include "strata/common/kernels/prefill/moe_mmq.hpp"
 
@@ -655,11 +655,11 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i)
             if (std::strcmp(argv[i], "--unset-pf-fused") == 0) unset_pf = true;
         if (unset_pf)
-            strata::platform::unset_env("STRATA_PF_FUSED");
+            strata::settings().unset("pf-fused");
         else
-            strata::platform::set_env("STRATA_PF_FUSED", "1");
-        strata::platform::set_env("STRATA_PF_FUSED_KQ", "1");   // (the HIP build's Q4_K / Q5_K / Q5_1 / Q8_0 pairs)
-        strata::platform::set_env("STRATA_PF_FUSED_Q50", "1");  // (gfx12's Q5_0 down pairs)
+            strata::settings().set("pf-fused", "1");
+        strata::settings().set("pf-fused-kq", "1");   // (the HIP build's Q4_K / Q5_K / Q5_1 / Q8_0 pairs)
+        strata::settings().set("pf-fused-q50", "1");  // (gfx12's Q5_0 down pairs)
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
         // gfx12: only the native kernels exist (fused::available() is the Q2_0 pack's), so they decide there

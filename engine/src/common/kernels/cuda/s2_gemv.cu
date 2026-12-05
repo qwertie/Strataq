@@ -3,6 +3,7 @@
 // Naive per the phase rule: dequantize on the fly, FP32 accumulation inside the row, no shared memory, no
 // vector loads, no __ldg hints.  Phase 3 changes this file; the parity test is what says whether a change is
 // still right.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/s2_gemv.hpp"
 
 #include <cuda_fp16.h>
@@ -53,7 +54,7 @@ void s2_gemv(const uint16_t* x, const uint8_t* codes, const float* scales, float
     const int threads = 128;
     const long long blocks = (n_out + threads - 1) / threads;
     s2_gemv_kernel<<<(unsigned) blocks, threads>>>(x, codes, scales, y, n_in, n_out);
-    const cudaError_t e = cudaDeviceSynchronize();
+    const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "s2_gemv: %s\n", cudaGetErrorString(e));
         std::exit(1);

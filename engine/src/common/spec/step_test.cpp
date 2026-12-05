@@ -266,6 +266,51 @@ int main() {
         check(b.finish != nullptr && std::string(b.finish) == "stop" && b.emitted == std::vector<int32_t>{500},
               "an end token ends b");
     }
+    {   // teacher forcing: the forced tokens are emitted and fed whatever the model picks, force_rows at a time
+        FakeModel fm;
+        StepModel m = fm.hooks();
+        fm.add_drafter(m);
+        fm.right = 3;
+        Step step(m, {7});
+        step.settings = {1, 8, 3};
+        Decoding a = conversation(0, 10, 100, 6);
+        a.forced = {50, 11, 12, 13, 60, 61};
+        std::string err;
+        check(step.run({&a}, err) && fm.last.size() == 1 && fm.asked == std::vector<int>{0},
+              "a forced conversation runs one row a step, and the drafter is asked for no guess");
+        check(a.emitted == std::vector<int32_t>{50} && a.next == 50 && a.pos == 101 && a.finish == nullptr,
+              "the forced token is emitted and fed next, not the model's pick 11");
+        check(step.run({&a}, err) && a.emitted == std::vector<int32_t>{11} && a.finish == nullptr,
+              "a forced token that the model picked too");
+        a.forced_rows = 3;
+        check(step.run({&a}, err) && fm.last.size() == 3 && fm.last[1].token == 12 && fm.last[2].token == 13,
+              "force_rows feeds the forced tokens in one window");
+        check(a.emitted == std::vector<int32_t>({12, 13, 60}) && a.next == 60 && a.pos == 105 && a.guessed_right == 2,
+              "the window's rows are kept up to the model's first other pick (14), which the forced 60 replaces");
+        check(step.run({&a}, err) && fm.last.size() == 1 && a.emitted == std::vector<int32_t>{61} &&
+                  a.finish != nullptr && std::string(a.finish) == "length",
+              "no window row past the forced tokens");
+        Decoding b = conversation(1, 10, 0, 3);
+        b.forced = {40};
+        fm.poisoned = 1;
+        check(step.run({&b}, err) && b.finish != nullptr && std::string(b.finish) == "nonfinite",
+              "non-finite logits still end a forced answer");
+        fm.poisoned = -1;
+        Decoding c = conversation(2, 10, 0, 3);
+        c.forced = {40};
+        check(step.run({&c}, err) && step.run({&c}, err) && !c.emitted.empty() && c.emitted[0] == 41,
+              "past the forced tokens the model's picks go on");
+        Decoding d = conversation(3, 10, 0, 3);
+        d.forced = {7, 8};
+        check(step.run({&d}, err) && d.finish != nullptr && std::string(d.finish) == "stop",
+              "a forced end token ends the answer, as it ended the answer it was taken from");
+        Decoding x = conversation(0, 10, 0, 6), y = conversation(1, 10, 0, 6);
+        x.forced = y.forced = {11, 12, 13, 14, 15, 16};
+        x.forced_rows = y.forced_rows = 6;
+        step.settings = {2, 5, 0};
+        check(step.run({&x, &y}, err) && fm.last.size() == 5 && x.produced + y.produced == 5,
+              "forced windows share the row budget even with speculative lookahead disabled");
+    }
     {   // guesses: a chain after the conversation's token, kept up to the first wrong one
         FakeModel fm;
         StepModel m = fm.hooks();
@@ -508,6 +553,56 @@ int main() {
                 }
             }
         }
+    }
+    {   // get_repeat_rows: the early launch's forecast
+        FakeModel fake;
+        StepModel hooks = fake.hooks();
+        fake.add_drafter(hooks);
+        Step step(hooks, {});
+        step.settings.rows = 2;
+        step.settings.lookahead = 1;
+        using Rows = std::vector<int>;
+        Decoding a = conversation(0, 5, 10, 100), b = conversation(1, 7, 20, 100);
+        check(step.get_repeat_rows({&a, &b}) == Rows{1, 1}, "two conversations filling every row get one each");
+        check(step.get_repeat_rows({&a}) == Rows{2}, "a conversation with a spare row and a drafter may get a guess");
+        a.draft_enabled = false;
+        check(step.get_repeat_rows({&a}) == Rows{1}, "but not with drafting off for its request");
+        a.produced = 99;
+        check(step.get_repeat_rows({&a}).empty(), "a conversation at its token limit ends");
+        a.produced = 98;
+        check(step.get_repeat_rows({&a}) == Rows{1}, "drafting off leaves another step before the token limit");
+        a.draft_enabled = true;
+        check(step.get_repeat_rows({&a}).empty(), "a guess kept in the step before may end it too");
+        a.produced = 0;
+        b.stop = true;
+        check(step.get_repeat_rows({&a, &b}).empty(), "a stopping conversation ends");
+        b.stop = false;
+        b.forced = {1, 2, 3};
+        b.forced_rows = 2;
+        b.draft_enabled = false;
+        check(step.get_repeat_rows({&b}) == Rows{2}, "forced tokens two to a step");
+        b.forced_rows = 1;
+        check(step.get_repeat_rows({&b}) == Rows{1}, "forced tokens one to a step");
+        b.produced = 1;
+        b.max_new = 3;
+        b.forced_rows = 2;
+        check(step.get_repeat_rows({&b}).empty(), "kept forced tokens may reach the token limit");
+        b.forced_rows = 1;
+        check(step.get_repeat_rows({&b}) == Rows{1}, "one forced token leaves another step before the limit");
+        b.produced = 2;
+        b.max_new = 4;
+        b.forced_rows = 8;
+        check(step.get_repeat_rows({&b}) == Rows{1}, "the forced bound stops at the end of the forced tokens");
+        b.produced = 0;
+        b.max_new = 100;
+        a.draft_enabled = true;
+        a.forced = b.forced;
+        check(step.get_repeat_rows({&a}) == Rows{1}, "a conversation still forced next step gets no guess there");
+        a.produced = 2;
+        check(step.get_repeat_rows({&a}) == Rows{2}, "past its last forced token the guesses come back");
+        a.produced = 98;
+        a.forced.assign(100, 1);
+        check(step.get_repeat_rows({&a}) == Rows{1}, "a forced step keeps no guess, so another step follows");
     }
     std::printf(g_fail ? "step_test: %d FAILED\n" : "step_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;

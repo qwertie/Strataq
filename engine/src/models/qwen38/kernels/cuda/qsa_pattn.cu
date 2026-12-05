@@ -11,6 +11,7 @@
 //     w = __expf(m - M), L = fmaf(l, w, L), acc = fmaf(acc_c, w, acc); out = L > 0 ? acc / L : 0.
 // qsa_pattn_parity compares the outputs with qsa_decode_attn_batch's byte for byte on synthetic selections.
 // Only the default variant of the contributor's PR (#3943) is kept: ps_score_x_kernel + ps_value_d4_kernel.
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/kernels/qsa_pattn.hpp"
 #include "strata/models/qwen38/kernels/kv_q8.hpp"
 #include "strata/core/geometry.hpp"
@@ -34,8 +35,7 @@ namespace strata::kernels {
 // STRATA_PATTN_SM60=1 turns it on (a tester switch, read once).  In a build without the sm_6x kernels it says so and stays off.
 int pattn_mode() {
     static const int m = [] {
-        const char* v = std::getenv("STRATA_PATTN_SM60");
-        const int x = v != nullptr && *v != '\0' ? std::atoi(v) : 0;
+        const int x = strata::settings().int_or("pattn-sm60", 0);
         if (x == 0) return 0;
 #if STRATA_PATTN_BUILT
         std::fprintf(stderr, "strata pattn: STRATA_PATTN_SM60=%d: the prompt path's QSA attention on the sm_6x score / "

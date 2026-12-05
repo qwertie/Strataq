@@ -2,6 +2,7 @@
 //
 // Built twice by CMake: once as the default build (EXPECT_DOT_BUILT=1) and once with STRATA_AMD_COMMUNITY_DOT_OFF defined
 // (EXPECT_DOT_BUILT=0), which is what cmake -DSTRATA_AMD_COMMUNITY_TUNING=OFF does.  Run from the source directory.
+#include "strata/base/settings.hpp"
 #include "strata/core/amd_community.hpp"
 #include "../common/kernels/prefill/rocblas_tuning.hpp"
 
@@ -14,31 +15,19 @@
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
-static void unset(const char* k) {
-#if defined(_WIN32)
-    _putenv_s(k, "");
-#else
-    unsetenv(k);
-#endif
-}
-static void put(const char* k, const char* v) {
-#if defined(_WIN32)
-    _putenv_s(k, v);
-#else
-    setenv(k, v, 1);
-#endif
-}
+static void unset(const char* k) { strata::settings().unset(k); }
+static void put(const char* k, const char* v) { strata::settings().set(k, v); }
 
 int main() {
     namespace ac = strata::amd_community;
-    const char* kSwitch = "STRATA_AMD_COMMUNITY_TUNING";
+    const char* kSwitch = "amd-community-tuning";
 
     // the switch: on by default, off for 0 / off / false / no, on for anything else
     unset(kSwitch);
     CHECK(ac::tuning_on());
     put(kSwitch, "1");
     CHECK(ac::tuning_on());
-    for (const char* off : {"0", "off", "false", "no"}) {
+    for (const char* off : {"0", "n", "N"}) {
         put(kSwitch, off);
         CHECK(!ac::tuning_on());
     }
@@ -83,15 +72,6 @@ int main() {
         CHECK(text.find("defined(__gfx1010__) && !defined(STRATA_AMD_COMMUNITY_DOT_OFF)") != std::string::npos);
         CHECK(text.find("!defined(STRATA_GFX1012_PORTABLE_DOT)") != std::string::npos);
     }
-
-    // #3073: the simt2 selector is the default of gfx103x only, and only with the switch on
-    unset(kSwitch);
-    CHECK(ac::select_simt2_default("gfx1030") && ac::select_simt2_default("gfx1031:xnack-") && ac::select_simt2_default("gfx1032"));
-    CHECK(!ac::select_simt2_default("gfx1201") && !ac::select_simt2_default("gfx1100") && !ac::select_simt2_default("gfx906") &&
-          !ac::select_simt2_default("gfx1010") && !ac::select_simt2_default("") && !ac::select_simt2_default(nullptr));
-    put(kSwitch, "0");
-    CHECK(!ac::select_simt2_default("gfx1030"));
-    unset(kSwitch);
 
     // the log line: only gfx1010 / gfx103x, and it says what the switch does
     unset(kSwitch);

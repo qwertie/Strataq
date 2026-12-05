@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstdint>
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/kernels/window_ops.hpp"
 
 namespace strata::kernels {
@@ -91,10 +92,16 @@ void handoff_publish(float* dst, const float* a, int64_t na, const float* b, int
 /// The reading stage's hand-off wait, bounded: spin until *flag >= value, or after timeout_ns (0: no bound) set
 /// *err = 1 (mapped) and return, so the window's graph completes and the host fails the window cleanly.
 void wait_handoff(const uint32_t* flag, uint32_t value, uint32_t* err, unsigned long long timeout_ns, void* stream);
-/// wait_flag_ge, also writing the GPU's clock (ns, gpu_stamp's) as the kernel starts into *t_in and as it returns
-/// into *t_out (either may be null): the verify window's PCIe-share balance, at no extra launch.
-void wait_flag_ge_stamped(const uint32_t* flag, uint32_t value, unsigned long long* t_in, unsigned long long* t_out,
-                          void* stream);
+/// The gate at the start of an early-launch batch window (Verifier::launch_batch_graph): adds one to the device word
+/// *turns, then spins until the host's count of opened windows *opened (mapped) reaches that turn, so a window queued
+/// before its inputs are known starts once the host opens it.  After timeout_ns (0: no bound) it sets *err = 1
+/// (mapped) and returns.
+void wait_turn(uint32_t* turns, const uint32_t* opened, uint32_t* err, unsigned long long timeout_ns, void* stream);
+/// Empties the routed-expert picks of each of the n_tok window rows whose live[row] (device) is 0: ids (and own_ids,
+/// the router's own picks, if not null) -1 and weights 0, so that resident_plan and the routing counts leave the row
+/// out. For rows a window holds but its step does not use (Verifier's early launch with drafts).
+void drop_unused_routes(int32_t* ids, float* weights, int32_t* own_ids, int n_tok, int k, const int32_t* live,
+                        void* stream);
 /// Provides an empty graph node for measuring launch overhead.
 void gpu_noop(void* stream);
 /// dst[r][0, w) = src[r][0, w) for `rows` rows of source stride `src_w` floats (the query half of each q/gate head
@@ -102,20 +109,33 @@ void gpu_noop(void* stream);
 /// w and src_w multiples of 4 floats, both pointers 16-byte aligned.
 void copy_rows_strided(float* dst, const float* src, int64_t rows, int64_t w, int64_t src_w, void* stream);
 
-// ---- perf-review E-6: a layer whose routed experts are all in VRAM needs nothing from the host
-/// One group's plan, built on the device when every routed expert of its n*k entries is resident: the host pool's
-/// layout (counts | start | dst | tok | pad | ptr | ptr2 | start2, `capx` entries) and order (distinct experts in
-/// routing order, their entries ascending), no PCIe groups.  *skip = ring when it did, else 0.
-/// #871: without `skip` (the all-resident graph) an entry whose expert is not in VRAM cannot be planned: the plan is
-/// left empty and *plan_err (mapped host memory) is set to 1, so the host sees it instead of running a stale plan.
+// ---- the GPU's plan of the experts it holds
+/// Which of a layer's routed experts that are missing from VRAM the GPU's own plan (resident_plan with `partial`)
+/// reads from host memory, chosen as the host pool's plan chooses its PCIe share (expert_pool_dispatch_multi): first
+/// the expert skips leave out the misses that every token of theirs may go without, then of the misses left, in
+/// routing order, the last `share`/256 whose copy is in host memory go to the GPU, the first `most` of those at most.
+struct MissShare {
+    int share = 0;   ///< in 256ths; 0: the GPU computes none of its misses
+    int most = 0;    ///< the room for them in the GPU's staging buffer; 0: no limit (the GPU reads them in place)
+    /// the skips of the host pool's plan, without ExpertRoom's claims (the CPU-expert lane applies those)
+    strata::core::ExpertSkips skips;
+};
+/// One group's plan of its n*k entries' resident experts, built on the device: the host pool's layout (counts | start |
+/// dst | tok | pad | ptr | ptr2 | start2, `capx` entries) and order (distinct experts in routing order, their entries
+/// ascending); an id of -1 is no entry (drop_unused_routes).  With `partial` (Verifier::set_gpu_plan), the entries
+/// whose expert is not in VRAM are left out (the CPU-expert lane computes them), except those that `miss` gives the
+/// GPU, whose `host` entry (the layer's Verifier::set_host_experts table, or null) is an address: they make the second
+/// groups (the host pool's PCIe groups: ptr2, start2, counts[2]), after the VRAM ones.  `weights` (the entries' route
+/// weights) are read only for ExpertSkips::drop_pct.  Otherwise every expert must be resident: *skip = ring when it
+/// was,
+/// else 0 and the plan is left alone.  #871: without `skip` (the all-resident graph) an entry whose expert is not in VRAM cannot be
+/// planned: the plan is left empty and *plan_err (mapped host memory) is set to 1, so the host sees it instead of running
+/// a stale plan.
 void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
-                   long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr);
-/// wait_flag_ge that also returns when *skip == value (device memory).
-void wait_flag_ge_or(const uint32_t* flag, uint32_t value, const uint32_t* skip, void* stream);
-/// copy_i32_from_mapped unless *skip == value.
-void copy_i32_from_mapped_unless(int32_t* dst, const int32_t* src, long long n, const uint32_t* skip, uint32_t value,
-                                 void* stream);
+                   long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr,
+                   bool partial = false, const unsigned long long* host = nullptr, const float* weights = nullptr,
+                   const MissShare& miss = {});
 
 
 /// Rows of the S2/S4/S8 embedding for T token ids read from DEVICE memory; out (T, n).  Bitwise `embedding_gather`.
@@ -134,19 +154,8 @@ void copy_indexed(float* dst, const float* src, int64_t stride, const int32_t* i
 /// into dst + k * blob_bytes with coalesced 16-byte loads - the PCIe share of a layer's missed experts, staged
 /// into VRAM before the grouped expert kernel reads them.  Launched for a capacity of `cap` blobs.
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream);
-/// The same with `dst2` (device memory, may be null): blob k goes to dst2[k] instead where that is not 0
-/// (STRATA_ADAPT_FETCH: a VRAM cache slot).
-
-void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream,
-                 const unsigned long long* dst2);
-/// table[pairs[2k]] = pairs[2k + 1] for k < n, `pairs` in mapped host memory: a residency table's changed entries,
-/// stream-ordered before the window that reads it, without the copy engine (where the tier's swaps may queue).
-void res_patch(int32_t* table, const int32_t* pairs, int n, void* stream);
 /// ptr[k] = base + k * blob_bytes for k < *n (the staged copies `fetch_blobs` made).
 void rebase_ptrs(unsigned long long* ptr, const int32_t* n, uint8_t* base, int64_t blob_bytes, void* stream);
-/// The same, or dst2[k] where `dst2` (may be null) is not 0 (fetch_blobs' second target).
-void rebase_ptrs(unsigned long long* ptr, const int32_t* n, uint8_t* base, int64_t blob_bytes, void* stream,
-                 const unsigned long long* dst2);
 
 // ---- the MTP draft layer (src/models/qwen38/mtp.cpp)
 /// R[t][c][:] = h[t][c][:] + e[t][:]  (the embedding branch added to every stream).

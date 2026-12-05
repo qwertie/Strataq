@@ -1,4 +1,5 @@
 // src/common/kernels/cuda/bf16_gemv.cu - the BF16 GEMV.  See the header for why it is not `s_gemv`.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
 
 #include "strata/common/kernels/bf16_bits.hpp"
@@ -106,7 +107,7 @@ inline void finish(void* stream, const char* what) {
         std::exit(1);
     }
     if (stream != nullptr) return;
-    const cudaError_t s = cudaDeviceSynchronize();
+    const cudaError_t s = gpu::synchronize_device();
     if (s != cudaSuccess) {
         std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(s));
         std::exit(1);

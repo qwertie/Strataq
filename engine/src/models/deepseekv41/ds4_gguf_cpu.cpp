@@ -3,6 +3,8 @@
 // src/ds4/ds4_gguf_cpu.cpp - a GGUF's MXFP4 experts on the CPU lane (see ds4_gguf_cpu.hpp).
 #include "ds4_gguf_cpu.hpp"
 
+#include "strata/base/settings.hpp"
+#include "strata/common/kernels/cpu/q8f.hpp"
 #include "strata/models/deepseekv41/exl3_cpu.hpp"
 
 #include <algorithm>
@@ -165,15 +167,10 @@ void quant_scalar(const float* x, int b0, int b1, uint8_t* act, int k) {
     float* dx = (float*) (act + act_qbytes(k));
     int32_t* corr = (int32_t*) (act + act_qbytes(k) + 32 * act_groups(k));
     for (int b = b0; b < b1; ++b, x += kBlock) {
-        float am = 0.0f;
-        for (int j = 0; j < kBlock; ++j) am = std::max(am, std::fabs(x[j]));
-        const float sc = am / 127.0f;
         int8_t v[kBlock];
+        const float sc = strata::kernels::cpu::q8f_round32(x, v);
         int s = 0;
-        for (int j = 0; j < kBlock; ++j) {
-            v[j] = am > 0.0f ? (int8_t) (int) std::nearbyint(x[j] / sc) : (int8_t) 0;
-            s += v[j];
-        }
+        for (int j = 0; j < kBlock; ++j) s += v[j];
         int8_t* lo = q + (b >> 2) * 128 + 16 * (b & 3);
         for (int j = 0; j < 16; ++j) {
             lo[j] = v[j];
@@ -262,14 +259,14 @@ const Cpu& cpu() {
 // The tier for this CPU, measured: every vector tier it runs times the same small warm job (64 rows of a 5120-wide
 // matrix, in L2, against 1, 2 and 4 activations - the compute a row takes, which is where the tiers differ; streaming
 // from RAM they all reach the memory's speed) in interleaved rounds, the best round of each counting.  The choice never
-// changes an answer (the tiers give the same bits), only the speed.  DS4_MX_TIER=<name> picks one by hand.
+// changes an answer (the tiers give the same bits), only the speed.  STRATA_DS4_MX_TIER=<name> picks one by hand.
 std::string g_tier_report;
 int measure_tier(const std::vector<int>& cand);
 int pick_tier() {
-    if (const char* f = std::getenv("DS4_MX_TIER"))
+    if (const char* f = strata::settings().text("ds4-mx-tier"))
         for (int t = 0; t < kMxTiers; ++t)
             if (std::string(f) == mx_tier_name(t) && mx_tier_ok(t)) {
-                g_tier_report = std::string("DS4_MX_TIER=") + f;
+                g_tier_report = std::string("STRATA_DS4_MX_TIER=") + f;
                 return t;
             }
     std::vector<int> cand;
@@ -321,8 +318,7 @@ int measure_tier(const std::vector<int>& cand) {
     return cand[bi];
 }
 int prefetch_bytes() {
-    const char* f = std::getenv("DS4_MX_PF");
-    return f != nullptr ? std::max(0, std::atoi(f)) : 0;
+    return std::max(0, strata::settings().int_or("ds4-mx-pf", 0));
 }
 
 }  // namespace

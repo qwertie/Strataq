@@ -59,6 +59,10 @@
 #include <string>
 #include <vector>
 
+namespace strata {
+class Settings;
+}
+
 namespace strata::serve {
 
 /// The conversation tokens whose pages experts leave free when --tokens-min is not given.
@@ -83,7 +87,8 @@ constexpr int64_t kDefaultVramReserveMib = 256;
 /// (lend_prompt_buffers in paged_engine.cpp).
 constexpr int64_t kPromptChunkStep = 256;
 
-/// The paged engine's own options.
+/// The paged engine's own settings (src/common/settings_list.cpp, "The paged engines"; read_paged_settings), each
+/// named below by its setting; a live one may change while the engine runs (CHANGE_SETTINGS).
 struct PagedSettings {
     int64_t tokens_min = kDefaultTokensMin;        ///< --tokens-min
     int64_t tokens_max = -1;                       ///< combined GPU logical tokens; -1: --max-context
@@ -100,7 +105,8 @@ struct PagedSettings {
     /// (live: prefill_chunk) Caps the chunk chosen when borrowing prompt buffers, initially
     /// PagedModel::get_prompt_ceiling() (--prefill-chunk, also spelled --prefill); 0 disables borrowing.
     int64_t prompt_chunk = 0;
-    /// --gpu-mib, per card of a layer split (one value: every card's); empty: what each GPU has free less what it keeps
+    /// --gpu-mib, per card of a layer split (one value: every card's): the card's memory, which holds its pool and
+    /// its dense weights (PagedEngine::get_card_weight_bytes); empty: what each GPU has free less what it keeps
     std::vector<int64_t> gpu_mib;
     int64_t ram_mib = -1;                          ///< --ram-mib; -1: get_ram_room
     /// --vram-reserve-mib (also --reserve-mib, strata-dsv41's name for it): the memory each GPU's pool leaves
@@ -112,6 +118,10 @@ struct PagedSettings {
     int64_t ssd_pause_mib = kDefaultSsdPauseMib;   ///< --ssd-pause-mib
     std::string pause_dir;                         ///< --pause-dir; empty: the temporary folder's <program name>
     std::string copy_back = "auto";                ///< --copy-back (live: copy_back): auto, on or off
+    /// --adapt-overlap on|off (live: adapt_overlap): the adaptive tier's copies into the GPUs' pools run while the
+    /// next decode steps do, the experts entering the residency tables once their copies have ended; off, each
+    /// copy is waited for as it is made.  strata-ds41 starts with it off.
+    bool adapt_overlap = true;
     /// --batch-groups (live: batch_groups): how many groups a step's conversations split into, each group running on
     /// a different card of a layer split at once; 0 (also --batch-groups auto): the largest divisor of live
     /// concurrency no greater than the stage count.  A count that does not divide live concurrency runs one group.
@@ -124,13 +134,17 @@ struct PagedSettings {
     /// 0: --adapt-decay's (a factor per 4 steps) to the power 0.25.  --expert-half-life (live: expert_half_life)
     /// sets it as the decode steps that halve a count (get_popularity_decay).
     double popularity_decay = 0;
-    /// --route-tail-skip (live: route_tail_skip): the routing rank from which an expert missing from the GPUs is
-    /// skipped when every token of a verify window ranks it that low (PagedModel::set_route_tail_skip); 0: never;
-    /// -1: the model's default.
-    int64_t route_tail_skip = -1;
+    /// The expert skips (PagedModel::set_expert_skips, strata::core::ExpertSkips; change the answers): --expert-skip-hack
+    /// (live: expert_skip_hack), how many of each token's lowest-ranked picks may be left out, or -R to keep each
+    /// token's top R (its alias --route-tail-skip R; strata::core::get_expert_skip_count); unset: the model's default.
+    std::optional<int64_t> expert_skip_hack;
+    /// --expert-drop-pct-hack (live: expert_drop_pct_hack), the share of a token's route weight, in percent, under
+    /// which a pick may be left out; --disk-skip-hack (live: disk_skip_hack), as expert_skip_hack's count for the picks
+    /// that would be read from the SSD.  0: off; -1: the model's default.
+    int64_t expert_drop_pct_hack = -1, disk_skip_hack = -1;
     /// --route-prior-pct (live: route_prior_pct): how much more likely, in percent, picking a token's experts treats
-    /// those already on the GPU as being (a logit bonus of ln(1 + pct/100); PagedModel::set_route_prior; changes the
-    /// answers); 0: none; -1: the model's default.
+    /// those already on the GPU as being (PagedModel::set_route_prior_pct; changes the answers); 0: none; -1: the
+    /// model's default.
     int64_t route_prior_pct = -1;
     /// --draft-confidence-pct and --draft-cumulative-pct (live: draft_confidence_pct, draft_cumulative_pct): the
     /// least confidence, in percent, of each drafted token and of the drafted tokens together for the step to verify
@@ -148,6 +162,10 @@ struct PagedSettings {
     /// --step-profile on|off (also 1|0; live: step_profile): says on stderr how long each decode step's host work
     /// took, by part.
     bool step_profile = false;
+    /// gpu-experts-only: the GPUs compute every routed expert of the decode steps and of the prompt reads through
+    /// them, those their pools lack from their copies in the RAM's page-locked pool (PagedModel::publish_residency's
+    /// `host`); only an expert in neither pool is left to the CPU.  For tools/model_parity.py's gpu_stream setup.
+    bool gpu_experts_only = false;
     strata::spec::StepSettings step;               ///< --rows, --lookahead and --concurrent (default --batch)
 
     /// Gets vram_reserve_mib in bytes.
@@ -168,10 +186,14 @@ int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExp
 
 // ---- a model's start (paged_start.cpp): what every model's start does before serve_paged_model
 
-/// Removes the engine's own options (PagedSettings: --tokens-min, --gpu-mib, --rows, ...) from `argv` and reads them
-/// into `s`; what is left is the model's.  `program` starts its error messages.  Gets -1 to go on, else the exit
-/// status.
+/// Takes the listed settings out of `argv` (strata::take_setting_args) and reads the engine's own (PagedSettings:
+/// tokens-min, gpu-mib, rows, ...) into `s`; what is left is the model's.  `program` starts its error messages.  Gets
+/// -1 to go on, else the exit status.
 int take_paged_options(int& argc, char** argv, const std::string& program, PagedSettings& s);
+/// Reads into `s` each of the engine's own settings that `from` has a value for, leaving the others as they are: at
+/// the start from strata::settings(), for a live change from the change alone (PagedEngine::change_settings).  Gets
+/// why a value cannot be used (`s` then partly read), or "".
+std::string read_paged_settings(const strata::Settings& from, PagedSettings& s);
 /// Sets the GPU runtime's environment for the engine, before the runtime starts (an explicit setting wins): on HIP on
 /// Windows, no resource cache, so that the pools can shrink; when `hops_possible` (stages on separate GPUs) and
 /// `s.remote_experts` is not off, more hardware queues; the models' prompt-order switches for `s.prompt_order`.
@@ -187,17 +209,20 @@ struct CardPoolPlan {
     uint64_t bytes = 0;                    ///< what the pool takes
     uint64_t room = 0;                     ///< what the pool could take (get_gpu_room)
     int64_t gpu_mib = -1;                  ///< the card's --gpu-mib, -1 when not given
+    uint64_t weights = 0;                  ///< the card's dense weights, which --gpu-mib counts besides the pool
 };
-/// Sizes a pool using --gpu-mib, capped by get_gpu_room(dev, keep). The default also caps it at one max_context
-/// conversation plus ranking's first max_experts experts, rounded to pages; blob_bytes is indexed by layer.
+/// Sizes a pool using --gpu-mib less `weights` (the dense weights the card holds: its layers' and, when on, the
+/// drafter's), capped by get_gpu_room(dev, keep). The default also caps it at one max_context conversation plus
+/// ranking's first max_experts experts, rounded to pages; blob_bytes is indexed by layer.
 CardPoolPlan plan_card_pool(const PagedCard& card, const PagedSettings& s, const strata::core::StateLayout& layout,
                             int64_t max_context, uint64_t page_bytes, const std::vector<uint64_t>& blob_bytes,
-                            const std::vector<strata::core::ExpertKey>& ranking, int64_t max_experts, uint64_t keep);
+                            const std::vector<strata::core::ExpertKey>& ranking, int64_t max_experts, uint64_t keep,
+                            uint64_t weights);
 /// Gets the memory report's names of a pool's experts (PagePoolConfig::label_expert) for a model of `n_layers` layers,
 /// whose drafter's experts, kept as the layers from `n_layers` on, are named as the drafter's.
 std::function<strata::core::MemoryLabel(strata::core::ExpertKey, uint64_t)> get_expert_labels(int64_t n_layers);
 /// Plans and reports DeepSeek's initial cuts using PagedEngine's planner, one tokens_min conversation, and experts
-/// in hottest-first ranked_layers order. Repeated GPUs share free memory unless --gpu-mib sets each stage's pool.
+/// in hottest-first ranked_layers order. Repeated GPUs share free memory unless --gpu-mib sets each stage's memory.
 /// Returns no cuts if planning fails.
 std::vector<int64_t> plan_start_split(const std::vector<int>& devices, const PagedSettings& s, uint64_t keep,
                                       const strata::core::LayerSizes& sizes, std::vector<int32_t> ranked_layers,

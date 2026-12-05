@@ -36,6 +36,7 @@
 // writes its token to cap + j - so draft j's window is [cap + j - h, cap + j), exactly the row the target will use.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/sampler.hpp"
 
 #include <algorithm>
@@ -55,20 +56,14 @@ namespace strata::core {
 inline constexpr int kCoupledHistCap = 4096;
 
 inline bool& coupled_draft_state() {
-    static bool on = [] {
-        const char* e = std::getenv("STRATA_SPEC_COUPLED");
-        return e != nullptr && *e != '\0' && std::strcmp(e, "0") != 0;
-    }();
+    static bool on = strata::settings().is_on("spec-coupled", false);
     return on;
 }
 
 /// STRATA_SPEC_PROB=1: probabilistic draft acceptance (core/spec_prob.hpp).  It runs on the coupled drafter's
 /// machinery (the chain's sampling over the draft head, the penalty ring), so it switches that setup on too.
 inline bool spec_prob_env() {
-    static const bool on = [] {
-        const char* e = std::getenv("STRATA_SPEC_PROB");
-        return e != nullptr && *e != '\0' && std::strcmp(e, "0") != 0;
-    }();
+    static const bool on = strata::settings().is_on("spec-prob", false);
     return on;
 }
 

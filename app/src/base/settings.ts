@@ -42,6 +42,13 @@ const DRAFT_RULE_HELP = 'Which of the drafter\'s guessed words an answer keeps. 
     + 'model\'s likeliest words that together hold N% of its probability. Options marked * change the output '
     + 'distribution.';
 
+/** Explains what the three expert skips have in common; the start of their help. */
+const EXPERT_SKIP_HELP = 'In each layer the model picks several experts for each token. An expert that is not in the '
+    + 'GPU may be left out (neither read nor computed) when these settings let every token of the step that picked it '
+    + 'go without it; the others keep their original weights. This speeds up decoding when experts are missing from '
+    + 'the GPU, and changes the answers. It does nothing while every expert is in the GPU, or while the GPU has free '
+    + 'room for more: then the expert is used and brought into the GPU.';
+
 /** Every setting Strataq shows, basic ones first, then in the order of the preset editor's advanced part. */
 export const SETTINGS: readonly SettingInfo[] = [
     {
@@ -213,16 +220,37 @@ export const SETTINGS: readonly SettingInfo[] = [
             + 'forgets.',
     },
     {
+        flag: '--adapt-overlap', live: 'adapt_overlap', label: 'Move experts while decoding', kind: 'switch',
+        help: 'The GPU\'s memory keeps the experts used most and swaps in others as use changes. When this is on, '
+            + 'those swaps are copied while the next words are worked out, instead of the work waiting for them. '
+            + 'Answers stay the same.',
+    },
+    {
         flag: '--batch-groups', live: 'batch_groups', label: 'Batch groups', kind: 'int', min: 0,
         help: 'With the model split over several GPUs, conversations decoding together can split into groups so '
             + 'that the GPUs work on different groups at once. 1: off; 0: automatic.',
     },
     {
-        flag: '--route-tail-skip', live: 'route_tail_skip', label: 'Minimum experts per layer', kind: 'int', min: 0,
-        max: 9, risky: true,
-        help: 'With N, the top N experts of each token are always used, and lower-ranked ones that are not in the GPU '
-            + 'are left out. Speeds up decoding when experts are missing from the GPU and changes answers slightly. '
-            + 'For Qwen3.8-Flash-Next we recommend at least 7. 0 uses all experts.',
+        flag: '--expert-skip-hack', live: 'expert_skip_hack', label: 'Experts a token may skip', kind: 'int',
+        min: s => -(num(s.expert_skip_hack_max) ?? 9) - 1, max: s => num(s.expert_skip_hack_max) ?? 9, risky: true,
+        help: EXPERT_SKIP_HELP + ' This many of each token\'s lowest-ranked experts may be left out. With '
+            + 'Qwen3.8-Flash-Next we recommend at most 3 (the top 7 of its 10 always used). At 3, the most likely '
+            + 'next token matched a run without skipping 97.5-98.2% of the time (top-1 agreement; perplexity '
+            + 'x1.005-1.011), measured with engine 0.1.42 on 28 chat prompts on an RTX 3060 12 GB (IQ3_XXS) and an '
+            + 'RTX A4000 16 GB (Q2_0). A negative number -R keeps each token\'s top R experts instead (-7 is 3 '
+            + 'here); --route-tail-skip R is its older form. 0: off.',
+    },
+    {
+        flag: '--expert-drop-pct-hack', live: 'expert_drop_pct_hack', label: 'Skip experts under (% of weight)',
+        kind: 'int', unit: '%', min: 0, max: 100, risky: true,
+        help: EXPERT_SKIP_HELP + ' An expert may be left out when its share of the token\'s weight is below this '
+            + 'percent. 0: off.',
+    },
+    {
+        flag: '--disk-skip-hack', live: 'disk_skip_hack', label: 'Experts a token may skip from the SSD',
+        kind: 'int', min: 0, max: s => num(s.expert_skip_hack_max) ?? 9, risky: true,
+        help: EXPERT_SKIP_HELP + ' Like "Experts a token may skip", for the experts that would be read from the SSD '
+            + 'because neither the GPU nor the RAM holds them: those reads are the slowest. 0: off.',
     },
     {
         flag: '--route-prior-pct', live: 'route_prior_pct', label: 'Bias toward loaded experts', kind: 'int',

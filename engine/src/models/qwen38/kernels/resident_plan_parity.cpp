@@ -3,16 +3,18 @@
 // distinct experts in routing order, each with its entries ascending, `ptr[g]` = the expert's slot, counts / start /
 // dst / tok / start2 in the host pool's layout.
 //
-// n = 1..80 entries (a window of up to kVerifyMaxT tokens x 10 experts), ids drawn from pools of 3..512 experts so
+// Plans cover windows of up to kVerifyMaxT tokens x 10 experts, with ids drawn from pools of 3..512 experts so
 // duplicates run from "every entry the same expert" to "all distinct", with and without a slot table (`slot_off`).
 // Both modes are run: with a `skip` word (ring when the plan was built, 0 when an expert was not resident - and
 // then the plan is untouched) and without one (the all-resident graph: a non-resident expert gives an empty plan and
-// sets *plan_err).
+// sets *plan_err); and `partial`, which leaves the entries of the experts not resident out, or with a host table
+// and a MissShare puts its share of them in the second groups, as the host pool's plan would.
 // Every word of the plan the host pool would read is compared with memcmp. GPU, synthetic, no model.
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +45,7 @@ int main() {
     int32_t *d_ids, *d_res, *d_plan;
     unsigned long long* d_off;
     uint32_t* d_skip;
-    ck(cudaMalloc(&d_ids, 128 * 4), "ids");
+    ck(cudaMalloc(&d_ids, (size_t) capx * sizeof(int32_t)), "ids");
     ck(cudaMalloc(&d_res, NE * 4), "res");
     ck(cudaMalloc(&d_off, 1024 * 8), "off");
     ck(cudaMalloc(&d_plan, plan_words * 4), "plan");
@@ -142,6 +144,143 @@ int main() {
             std::printf("    *** a non-resident expert: skip=%u untouched=%d (want 0 / 1) ***\n", skip, (int) untouched);
             ++bad;
         }
+    }
+
+    // `partial` (the GPU's own plan beside the CPU-expert lane): every third expert not resident, its entries left out
+    {
+        std::vector<int32_t> res3 = res;
+        for (int e = 0; e < NE; e += 3) res3[e] = -1;
+        ck(cudaMemcpy(d_res, res3.data(), NE * 4, cudaMemcpyHostToDevice), "res3");
+        for (int n = 1; n <= capx; ++n) {
+            std::vector<int32_t> ids(n);
+            for (int i = 0; i < n; ++i) ids[i] = (int32_t) (rng() % 24);
+            ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "ids");
+            std::vector<int32_t> start, dst, tok;
+            std::vector<unsigned long long> ptr;
+            std::vector<int> first_seen;
+            for (int i = 0; i < n; ++i)
+                if (res3[ids[i]] >= 0 && std::find(first_seen.begin(), first_seen.end(), ids[i]) == first_seen.end())
+                    first_seen.push_back(ids[i]);
+            for (int e : first_seen) {
+                start.push_back((int32_t) dst.size());
+                ptr.push_back((unsigned long long) (uintptr_t) cache_base + (unsigned long long) res3[e] * blob);
+                for (int i = 0; i < n; ++i)
+                    if (ids[i] == e) dst.push_back(i), tok.push_back(i / K);
+            }
+            const int groups = (int) first_seen.size(), entries = (int) dst.size();
+            start.push_back(entries);
+            ck(cudaMemset(d_plan, 0xAB, plan_words * 4), "fill");
+            k::resident_plan(d_ids, n, K, d_res, NE, cache_base, nullptr, blob, d_plan, capx, nullptr, 0, nullptr,
+                             nullptr, true);
+            ck(cudaDeviceSynchronize(), "sync");
+            std::vector<int32_t> plan(plan_words);
+            ck(cudaMemcpy(plan.data(), d_plan, plan_words * 4, cudaMemcpyDeviceToHost), "plan");
+            const int32_t* pdst = plan.data() + 4 + capx + 1;
+            bool ok = plan[0] == groups && plan[1] == entries && plan[2] == 0;
+            ok = ok && std::memcmp(plan.data() + 4, start.data(), (size_t) (groups + 1) * 4) == 0;
+            ok = ok && std::memcmp(pdst, dst.data(), (size_t) entries * 4) == 0;
+            ok = ok && std::memcmp(pdst + capx, tok.data(), (size_t) entries * 4) == 0;
+            ok = ok && std::memcmp(plan.data() + ptr_off, ptr.data(), (size_t) groups * 8) == 0;
+            ok = ok && plan[(size_t) (ptr_off + 4 * capx)] == entries;
+            ++cases;
+            if (!ok) {
+                std::printf("    *** n=%d partial: the plan differs from the host replay ***\n", n);
+                ++bad;
+            }
+        }
+    }
+
+    // `partial` with a host table and a MissShare: of the experts not resident, those the share gives the GPU make
+    // the second groups (ptr2 / start2 / counts[2]), their entries after the VRAM ones; the others stay out.  The
+    // replay picks them as the host pool's plan does (expert_pool_dispatch_multi): the expert skips first
+    // (mark_expert_skips), then the last share/256 of the misses left, in routing order, those with a host address,
+    // at most `most`.  The first rule is gpu-experts-only's.
+    {
+        std::vector<int32_t> res4 = res;
+        std::vector<unsigned long long> host(NE, 0);
+        for (int e = 0; e < NE; ++e) {
+            if (e % 3 == 0)
+                res4[e] = -1;
+            if (e % 2 == 0)
+                host[e] = 0x7000000000ull + (unsigned long long) e * 4096;
+        }
+        unsigned long long* d_host;
+        float* d_w;
+        ck(cudaMalloc(&d_host, NE * 8), "host");
+        ck(cudaMalloc(&d_w, (size_t) capx * sizeof(float)), "w");
+        ck(cudaMemcpy(d_res, res4.data(), NE * 4, cudaMemcpyHostToDevice), "res4");
+        ck(cudaMemcpy(d_host, host.data(), NE * 8, cudaMemcpyHostToDevice), "host");
+        const k::MissShare rules[] = {{256, 0, {}},         {128, 0, {3, 0, 0}}, {64, 3, {}},
+                                      {200, 0, {0, 15, 0}}, {256, 4, {2, 0, 5}}, {100, 0, {3, 10, 6}}};
+        for (const k::MissShare& rule : rules)
+            for (int n = K; n <= capx; n += K) {
+                const bool use_off = n % (2 * K) == K;
+                std::vector<int32_t> ids(n);
+                std::vector<float> w(n);
+                for (int i = 0; i < n; ++i) {
+                    ids[i] = (int32_t) (rng() % 24);
+                    w[i] = (float) (rng() % 1000) / 1000.0f;
+                }
+                ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "ids");
+                ck(cudaMemcpy(d_w, w.data(), n * 4, cudaMemcpyHostToDevice), "w");
+                bool skipped[strata::core::kMaxExpertSkipEntries];
+                strata::core::mark_expert_skips(
+                    ids.data(), w.data(), false, n / K, K, K, NE, rule.skips, [&](int32_t e) { return res4[e] < 0; },
+                    [&](int32_t e) { return host[e] == 0; }, skipped);
+                std::vector<int> vram, misses, hosted;   // the distinct experts, in routing order
+                for (int i = 0; i < n; ++i) {
+                    std::vector<int>& list = res4[ids[i]] >= 0 ? vram : misses;
+                    if (!skipped[i] && std::find(list.begin(), list.end(), ids[i]) == list.end())
+                        list.push_back(ids[i]);
+                }
+                const int n_miss = (int) misses.size(), taken = (n_miss * rule.share) >> 8;
+                for (int q = n_miss - taken; q < n_miss; ++q)
+                    if (host[misses[q]] != 0 && (rule.most == 0 || (int) hosted.size() < rule.most))
+                        hosted.push_back(misses[q]);
+                std::vector<int32_t> start, start2, dst, tok;
+                std::vector<unsigned long long> ptr, ptr2;
+                const auto add = [&](const std::vector<int>& list, std::vector<int32_t>& st,
+                                     std::vector<unsigned long long>& pt, bool at_host) {
+                    for (int e : list) {
+                        st.push_back((int32_t) dst.size());
+                        pt.push_back(at_host ? host[e] : (unsigned long long) (uintptr_t) cache_base +
+                                     (use_off ? off[res4[e]] : (unsigned long long) res4[e] * blob));
+                        for (int i = 0; i < n; ++i)
+                            if (ids[i] == e) {
+                                dst.push_back(i);
+                                tok.push_back(i / K);
+                            }
+                    }
+                    st.push_back((int32_t) dst.size());
+                };
+                add(vram, start, ptr, false);
+                add(hosted, start2, ptr2, true);
+                const int groups = (int) vram.size(), groups2 = (int) hosted.size(), entries = (int) dst.size();
+                ck(cudaMemset(d_plan, 0xAB, plan_words * 4), "fill");
+                k::resident_plan(d_ids, n, K, d_res, NE, cache_base, use_off ? d_off : nullptr, blob, d_plan, capx,
+                                 nullptr, 0, nullptr, nullptr, true, d_host, d_w, rule);
+                ck(cudaDeviceSynchronize(), "sync");
+                std::vector<int32_t> plan(plan_words);
+                ck(cudaMemcpy(plan.data(), d_plan, plan_words * 4, cudaMemcpyDeviceToHost), "plan");
+                const int32_t* pdst = plan.data() + 4 + capx + 1;
+                bool ok = plan[0] == groups && plan[1] == entries && plan[2] == groups2;
+                ok = ok && std::memcmp(plan.data() + 4, start.data(), (size_t) (groups + 1) * 4) == 0;
+                ok = ok && std::memcmp(pdst, dst.data(), (size_t) entries * 4) == 0;
+                ok = ok && std::memcmp(pdst + capx, tok.data(), (size_t) entries * 4) == 0;
+                ok = ok && std::memcmp(plan.data() + ptr_off, ptr.data(), (size_t) groups * 8) == 0;
+                ok = ok && std::memcmp(plan.data() + ptr_off + 2 * capx, ptr2.data(), (size_t) groups2 * 8) == 0;
+                ok = ok &&
+                     std::memcmp(plan.data() + ptr_off + 4 * capx, start2.data(), (size_t) (groups2 + 1) * 4) == 0;
+                ++cases;
+                if (!ok) {
+                    std::printf("    *** n=%d share %d most %d skips %d/%d/%d: the plan differs from the host "
+                                "replay ***\n", n, rule.share, rule.most, rule.skips.skip, rule.skips.drop_pct,
+                                rule.skips.disk_skip);
+                    ++bad;
+                }
+            }
+        ck(cudaFree(d_host), "host");
+        ck(cudaFree(d_w), "w");
     }
 
     std::printf("resident_plan: %d cases, %d failures\n", cases, bad);

@@ -11,6 +11,11 @@ What is here so far is the model-neutral host code, which needs no GPU:
 - `exchange_storage.hpp`: the adaptive tier's exchange of experts between the RAM copy and the GPU cache.
 - `expert_swaps.hpp`: the adaptive tier's rule for which experts a GPU's cache takes in and gives up (by decayed routing
   counts, with a margin), shared by the old engine and strata-q38's GPU pool (step M5b).
+- `expert_skips.hpp`: the expert skips' rule (`--expert-skip-hack`, `--expert-drop-pct-hack`, `--disk-skip-hack`):
+  which routed experts missing from the GPU a window leaves out, shared by Qwen3.8's verify windows and DeepSeek V4.1's
+  decode.
+- `expert_room.hpp`: the GPU pools' free room, which the expert skips claim to keep an expert while its pool can
+  take it in; the paged engine sets it and brings the claimed experts in between steps.
 - `hit_hook.hpp`: the seam between Qwen3.8's host loop and the VRAM tier.
 - `uma_cache.hpp`: the GPU cache's size on a GPU that shares the system RAM.
 - `expert_pages`: experts in the pages of a page pool (`engine/src/common/state/page_pool.cpp`) that conversations share: a
@@ -33,9 +38,8 @@ What is here so far is the model-neutral host code, which needs no GPU:
 Still in `engine/src/core/`: the GPU cache (`expert_cache`) and the expert sources with their prefetch and the adaptive tier's
 copies (`expert_source`, `foresight_swap.hpp`). They call the CUDA runtime directly (streams, events, page-locked and
 mapped host memory, the driver's virtual memory functions), which code in `engine/src/common/` must not, and
-`src/base/gpu/runtime.hpp` does not offer those calls yet. Qwen3.6 and DeepSeek do not use this store: Qwen3.6 has its
-own hybrid slots in `engine/src/models/qwen36/q36_engine.cu`, DeepSeek its own store in
-`engine/src/models/deepseekv41/ds4_store.hpp`.
+`src/base/gpu/runtime.hpp` does not offer those calls yet. Qwen3.6 does not use this store: it has its own hybrid
+slots in `engine/src/models/qwen36/q36_engine.cu`.
 
 The multi-GPU parts stay in `engine/src/core/` too (B3): the peer tier (`peer_experts`) and the helper caches
 (`remote_experts`). Besides calling the CUDA runtime directly, they use the shared S2 expert backend

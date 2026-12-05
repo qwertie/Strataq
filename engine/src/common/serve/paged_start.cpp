@@ -1,5 +1,6 @@
 // src/common/serve/paged_start.cpp - what every model's start does before the paged engine runs it (paged_engine.hpp,
 // "a model's start"): the engine's own options, the runtime's environment, the cards' links, the pools' sizes.
+#include "strata/base/settings.hpp"
 #include "strata/common/serve/paged_engine.hpp"
 
 #include "strata/base/gpu/links.hpp"
@@ -7,12 +8,12 @@
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/base/gpu/vmm.hpp"
-#include "strata/base/platform/env.hpp"
 #include "strata/base/platform/memory_manager.hpp"
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/experts/split_rules.hpp"
 #include "strata/common/serve/chunk_pieces.hpp"
 #include "strata/common/serve/request.hpp"
+#include "strata/common/settings_list.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -85,150 +86,123 @@ strata::core::LinkSpeed get_host_link(int dev);
 }  // namespace
 
 int take_paged_options(int& argc, char** argv, const std::string& program, PagedSettings& s) {
-    struct Own {
-        const char* name;
-        int64_t* value;
-        std::string* text = nullptr;   ///< instead of `value`, for a word
-    };
-    int64_t rows = s.step.rows, lookahead = -1, concurrent = -1, mtp_rows = 0;   // -1: chosen after parsing
-    int64_t half_life = -1;   // -1: --expert-popularity-decay's
-    std::string drafter = "on", save_on_shutdown = "off", step_profile = "off", gpu_mib, popularity_decay, draft_rule;
-    std::string batch_groups = std::to_string(s.batch_groups);
-    const Own own[] = {{"--tokens-min", &s.tokens_min},       {"--tokens-max", &s.tokens_max},
-                       {"--conversation-tokens", &s.conversation_context},
-                       {"--vram-conversations", &s.vram_conversations},
-                       {"--conversation-idle-seconds", &s.conversation_idle_seconds},
-                       {"--decode-share-percent", &s.decode_share_percent},
-                       {"--prompt-turn-ms", &s.prompt_turn_ms},
-                       {"--gpu-mib", nullptr, &gpu_mib},      {"--ram-mib", &s.ram_mib},
-                       {"--vram-reserve-mib", &s.vram_reserve_mib}, {"--reserve-mib", &s.vram_reserve_mib},
-                       {"--ssd-pause-mib", &s.ssd_pause_mib}, {"--rows", &rows},
-                       {"--mtp-max-t", &mtp_rows},            {"--lookup-chain", &s.lookup_chain},
-                       {"--lookup-chain-min", &s.lookup_chain_min},
-                       {"--suffix-draft", &s.suffix_draft},    {"--lookahead", &lookahead},
-                       {"--concurrent", &concurrent}, {"--batch-groups", nullptr, &batch_groups},
-                       {"--pause-dir", nullptr, &s.pause_dir}, {"--copy-back", nullptr, &s.copy_back},
-                       {"--drafter", nullptr, &drafter},      {"--remote-experts", nullptr, &s.remote_experts},
-                       {"--draft-rule", nullptr, &draft_rule},
-                       {"--save-on-shutdown", nullptr, &save_on_shutdown},
-                       {"--prompt-order", nullptr, &s.prompt_order},
-                       {"--expert-popularity-decay", nullptr, &popularity_decay},
-                       {"--expert-half-life", &half_life},    {"--route-tail-skip", &s.route_tail_skip},
-                       {"--route-prior-pct", &s.route_prior_pct},
-                       {"--draft-confidence-pct", &s.draft_confidence_pct},
-                       {"--draft-cumulative-pct", &s.draft_cumulative_pct},
-                       {"--step-profile", nullptr, &step_profile}};
-    const char* const name = program.c_str();
-    int out = 1;
-    for (int i = 1; i < argc; ++i) {
-        const Own* o = std::find_if(std::begin(own), std::end(own),
-                                    [&](const Own& x) { return std::strcmp(argv[i], x.name) == 0; });
-        if (o == std::end(own)) {
-            argv[out++] = argv[i];
-            continue;
-        }
-        if (i + 1 >= argc) {
-            std::fprintf(stderr, "%s: %s needs a value\n", name, o->name);
-            return 2;
-        }
-        if (o->text != nullptr)
-            *o->text = argv[++i];
-        else
-            *o->value = std::atoll(argv[++i]);
-    }
-    argc = out;
-    if (step_profile == "0" || step_profile == "1")
-        step_profile = step_profile == "1" ? "on" : "off";
-    if (s.vram_reserve_mib < 0 || s.vram_reserve_mib > INT32_MAX) {
-        std::fprintf(stderr, "%s: --vram-reserve-mib takes MiB from 0 to %d\n", name, INT32_MAX);
+    strata::report_unknown_settings(program);
+    if (!strata::take_setting_args(argc, argv, program))
         return 2;
-    }
-    s.step.rows = (int) std::clamp<int64_t>(rows, 0, INT32_MAX);
-    s.step.lookahead = (int) std::clamp<int64_t>(lookahead, -1, INT32_MAX);
-    s.step.concurrent = (int) std::clamp<int64_t>(concurrent, -1, INT32_MAX);   // -1: --batch, set once it is read
-    s.drafter = drafter == "on";
-    s.save_on_shutdown = save_on_shutdown == "on";
-    s.step_profile = step_profile == "on";
-    s.step.model_lookahead = mtp_rows > 0 ? (int) std::min<int64_t>(mtp_rows - 1, 7) : -1;
-    s.suffix_draft = std::clamp<int64_t>(s.suffix_draft, 0, INT32_MAX);
-    s.decode_share_percent = std::clamp<int64_t>(s.decode_share_percent, 0, INT32_MAX);
-    s.prompt_turn_ms = std::clamp<int64_t>(s.prompt_turn_ms, 0, INT32_MAX);
-    s.lookup_chain = std::clamp<int64_t>(s.lookup_chain, 0, 7);
-    s.lookup_chain_min = std::clamp<int64_t>(s.lookup_chain_min, 3, INT32_MAX);
-    if (batch_groups == "auto")
-        batch_groups = "0";
-    if (batch_groups.empty() || batch_groups.find_first_not_of("0123456789") != std::string::npos ||
-        (s.batch_groups = std::strtoll(batch_groups.c_str(), nullptr, 10)) > INT32_MAX) {
-        std::fprintf(stderr, "%s: --batch-groups takes auto (or 0) or a whole number of groups\n", name);
-        return 2;
-    }
-    if (!popularity_decay.empty() &&
-        !((s.popularity_decay = std::strtod(popularity_decay.c_str(), nullptr)) > 0 && s.popularity_decay <= 1)) {
-        std::fprintf(stderr, "%s: --expert-popularity-decay takes a factor above 0 and at most 1\n", name);
-        return 2;
-    }
-    if (half_life < -1 || half_life > INT32_MAX) {
-        std::fprintf(stderr, "%s: --expert-half-life takes decode steps from 0 (never fades) to %d\n", name,
-                     INT32_MAX);
-        return 2;
-    }
-    if (half_life >= 0)
-        s.popularity_decay = get_popularity_decay(half_life);
-    if (s.route_tail_skip < -1 || s.route_tail_skip > 9) {
-        std::fprintf(stderr, "%s: --route-tail-skip takes a rank from 1 to 9, or 0 for off\n", name);
-        return 2;
-    }
-    if (s.route_prior_pct < -1 || s.route_prior_pct > 10000) {
-        std::fprintf(stderr, "%s: --route-prior-pct takes 0 (off) to 10000\n", name);
-        return 2;
-    }
-    if (std::min(s.draft_confidence_pct, s.draft_cumulative_pct) < -1 ||
-        std::max(s.draft_confidence_pct, s.draft_cumulative_pct) > 100) {
-        std::fprintf(stderr, "%s: --draft-confidence-pct and --draft-cumulative-pct take 0 to 100\n", name);
-        return 2;
-    }
-    for (const auto& [flag, word, words] : {std::tuple{"--copy-back", &s.copy_back, "auto|on|off"},
-                                            {"--remote-experts", &s.remote_experts, "auto|on|off"},
-                                            {"--prompt-order", &s.prompt_order, "auto|layer|chunk"},
-                                            {"--drafter", &drafter, "on|off"},
-                                            {"--save-on-shutdown", &save_on_shutdown, "on|off"},
-                                            {"--step-profile", &step_profile, "on|off"}})
-        if (word->find('|') != std::string::npos ||
-            ("|" + std::string(words) + "|").find("|" + *word + "|") == std::string::npos) {
-            std::fprintf(stderr, "%s: %s takes %s\n", name, flag, words);
-            return 2;
-        }
-    if (strata::kernels::DraftRule rule; !draft_rule.empty()) {
-        if (!strata::kernels::parse_draft_rule(draft_rule, rule)) {
-            std::fprintf(stderr, "%s: --draft-rule takes %s\n", name, strata::kernels::kDraftRuleChoices);
-            return 2;
-        }
-        s.draft_rule = rule;
-    }
-    if (std::string err; !gpu_mib.empty() && !parse_i64_list(gpu_mib.c_str(), s.gpu_mib, err)) {
-        std::fprintf(stderr, "%s: --gpu-mib takes MiB, one per card of a layer split: %s\n", name, err.c_str());
+    s.gpu_experts_only = strata::settings().is_on("gpu-experts-only", false);
+    s.step.lookahead = s.step.concurrent = s.step.model_lookahead = -1;   // chosen after reading unless given
+    if (const std::string why = read_paged_settings(strata::settings(), s); !why.empty()) {
+        std::fprintf(stderr, "%s: %s\n", program.c_str(), why.c_str());
         return 2;
     }
     return -1;
+}
+
+std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) {
+    s.tokens_min = from.i64_or("tokens-min", s.tokens_min);
+    s.tokens_max = from.i64_or("tokens-max", s.tokens_max);
+    s.conversation_context = from.i64_or("conversation-tokens", s.conversation_context);
+    s.vram_conversations = from.i64_or("vram-conversations", s.vram_conversations);
+    s.conversation_idle_seconds = from.i64_or("conversation-idle-seconds", s.conversation_idle_seconds);
+    s.decode_share_percent = std::clamp<int64_t>(from.i64_or("decode-share-percent", s.decode_share_percent), 0,
+                                                 INT32_MAX);
+    s.prompt_turn_ms = std::clamp<int64_t>(from.i64_or("prompt-turn-ms", s.prompt_turn_ms), 0, INT32_MAX);
+    s.ram_mib = from.i64_or("ram-mib", s.ram_mib);
+    s.vram_reserve_mib = from.i64_or("vram-reserve-mib", s.vram_reserve_mib);
+    s.ssd_pause_mib = from.i64_or("ssd-pause-mib", s.ssd_pause_mib);
+    s.step.rows = (int) std::clamp<int64_t>(from.i64_or("rows", s.step.rows), 0, INT32_MAX);
+    s.step.lookahead = (int) std::clamp<int64_t>(from.i64_or("lookahead", s.step.lookahead), -1, INT32_MAX);
+    s.step.concurrent = (int) std::clamp<int64_t>(from.i64_or("concurrent", s.step.concurrent), -1, INT32_MAX);
+    if (const int64_t mtp_rows = from.i64_or("mtp-max-t", 0); mtp_rows > 0)
+        s.step.model_lookahead = (int) std::min<int64_t>(mtp_rows - 1, 7);
+    s.lookup_chain = std::clamp<int64_t>(from.i64_or("lookup-chain", s.lookup_chain), 0, 7);
+    s.lookup_chain_min = std::clamp<int64_t>(from.i64_or("lookup-chain-min", s.lookup_chain_min), 3, INT32_MAX);
+    s.suffix_draft = std::clamp<int64_t>(from.i64_or("suffix-draft", s.suffix_draft), 0, INT32_MAX);
+    if (from.text("expert-skip-hack") != nullptr)
+        s.expert_skip_hack = from.i64_or("expert-skip-hack", 0);
+    s.expert_drop_pct_hack = from.i64_or("expert-drop-pct-hack", s.expert_drop_pct_hack);
+    s.disk_skip_hack = from.i64_or("disk-skip-hack", s.disk_skip_hack);
+    s.route_prior_pct = from.i64_or("route-prior-pct", s.route_prior_pct);
+    s.draft_confidence_pct = from.i64_or("draft-confidence-pct", s.draft_confidence_pct);
+    s.draft_cumulative_pct = from.i64_or("draft-cumulative-pct", s.draft_cumulative_pct);
+    if (const char* v = from.text("pause-dir"))
+        s.pause_dir = v;
+    // the settings that take one of a few words: (setting, its value given, its value now, the words)
+    std::string drafter = s.drafter ? "on" : "off", save = s.save_on_shutdown ? "on" : "off";
+    std::string profile = s.step_profile ? "on" : "off", overlap = s.adapt_overlap ? "on" : "off";
+    const char* profile_given = from.text("step-profile");   // (also 1 or 0)
+    if (profile_given != nullptr && (profile_given == std::string("1") || profile_given == std::string("0")))
+        profile_given = profile_given[0] == '1' ? "on" : "off";
+    for (const auto& [name, given, word, words] :
+         {std::tuple{"copy-back", from.text("copy-back"), &s.copy_back, "auto|on|off"},
+          {"remote-experts", from.text("remote-experts"), &s.remote_experts, "auto|on|off"},
+          {"prompt-order", from.text("prompt-order"), &s.prompt_order, "auto|layer|chunk"},
+          {"drafter", from.text("drafter"), &drafter, "on|off"},
+          {"save-on-shutdown", from.text("save-on-shutdown"), &save, "on|off"},
+          {"step-profile", profile_given, &profile, "on|off"},
+          {"adapt-overlap", from.text("adapt-overlap"), &overlap, "on|off"}}) {
+        if (given != nullptr)
+            *word = given;
+        if (word->find('|') != std::string::npos ||
+            ("|" + std::string(words) + "|").find("|" + *word + "|") == std::string::npos)
+            return std::string(name) + " takes " + words + ", not " + *word;
+    }
+    s.drafter = drafter == "on";
+    s.save_on_shutdown = save == "on";
+    s.step_profile = profile == "on";
+    s.adapt_overlap = overlap == "on";
+    if (const char* v = from.text("draft-rule")) {
+        strata::kernels::DraftRule rule;
+        if (!strata::kernels::parse_draft_rule(v, rule))
+            return std::string("draft-rule takes ") + strata::kernels::kDraftRuleChoices + ", not " + v;
+        s.draft_rule = rule;
+    }
+    if (const char* v = from.text("batch-groups")) {
+        const std::string groups = std::strcmp(v, "auto") == 0 ? "0" : v;
+        if (groups.empty() || groups.find_first_not_of("0123456789") != std::string::npos ||
+            (s.batch_groups = std::strtoll(groups.c_str(), nullptr, 10)) > INT32_MAX)
+            return "batch-groups takes auto (or 0) or a whole number of groups";
+    }
+    if (from.text("expert-popularity-decay") != nullptr &&
+        !((s.popularity_decay = from.double_or("expert-popularity-decay", 0)) > 0 && s.popularity_decay <= 1))
+        return "expert-popularity-decay takes a factor above 0 and at most 1";
+    if (const int64_t half_life = from.i64_or("expert-half-life", -1); half_life != -1) {   // (-1: as unset)
+        if (half_life < -1 || half_life > INT32_MAX)
+            return "expert-half-life takes decode steps from 0 (never fades) to " + std::to_string(INT32_MAX);
+        s.popularity_decay = get_popularity_decay(half_life);
+    }
+    if (std::string err; from.text("gpu-mib") != nullptr && !parse_i64_list(from.text("gpu-mib"), s.gpu_mib, err))
+        return "gpu-mib takes MiB, one per card of a layer split: " + err;
+    if (s.vram_reserve_mib < 0 || s.vram_reserve_mib > INT32_MAX)
+        return "vram-reserve-mib takes MiB from 0 to " + std::to_string(INT32_MAX);
+    // (the model's experts per token bound the counts only once it is loaded)
+    if (std::min(s.disk_skip_hack, s.expert_drop_pct_hack) < -1 || s.expert_drop_pct_hack > 100)
+        return "disk-skip-hack takes 0 (off) or more experts, expert-drop-pct-hack 0 (off) to 100";
+    if (s.route_prior_pct < -1 || s.route_prior_pct > 10000)
+        return "route-prior-pct takes 0 (off) to 10000";
+    if (std::min(s.draft_confidence_pct, s.draft_cumulative_pct) < -1 ||
+        std::max(s.draft_confidence_pct, s.draft_cumulative_pct) > 100)
+        return "draft-confidence-pct and draft-cumulative-pct take 0 to 100";
+    return {};
 }
 
 void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
     // ROCclr on Windows keeps freed memory in its resource cache and gives none of it back (on the Strix Halo, 8 GiB
     // freed with hipHostFree or hipFree stayed taken from Windows' RAM), so the pools could not shrink
-    strata::platform::set_env("GPU_RESOURCE_CACHE_SIZE", "0", false);
+    strata::settings().set_default("GPU_RESOURCE_CACHE_SIZE", "0");
 #endif
     // A hop needs a free queue beside the owner's spinning verify window. Extra queues are requested only for
     // separate GPUs: same-GPU stages cannot hop (get_hop_refusal). Whether separate NVIDIA cards need the extra
     // connections remains to be measured on an NVIDIA PC.
     if (s.remote_experts != "off" && hops_possible) {
-        strata::platform::set_env("GPU_MAX_HW_QUEUES", "16", false);
-        strata::platform::set_env("CUDA_DEVICE_MAX_CONNECTIONS", "32", false);
+        strata::settings().set_default("GPU_MAX_HW_QUEUES", "16");
+        strata::settings().set_default("CUDA_DEVICE_MAX_CONNECTIONS", "32");
     }
     // Each model reads its switch at its first prompt (STRATA_LM_HIP: Qwen3.8's opt-in on AMD); one the user set wins.
     if (s.prompt_order != "auto")
-        for (const char* name : {"STRATA_PREFILL_LAYER_MAJOR", "DS4_LAYER_MAJOR", "STRATA_LM_HIP"})
-            strata::platform::set_env(name, s.prompt_order == "layer" ? "1" : "0", false);
+        for (const char* name : {"prefill-layer-major", "ds4-layer-major", "lm-hip"})
+            strata::settings().set_default(name, s.prompt_order == "layer" ? "1" : "0");
 }
 
 PagedCard& add_paged_card(PagedCards& cards, int dev, int64_t lb, int64_t le, const std::string& program,
@@ -250,21 +224,24 @@ PagedCard& add_paged_card(PagedCards& cards, int dev, int64_t lb, int64_t le, co
 
 std::function<strata::core::MemoryLabel(strata::core::ExpertKey, uint64_t)> get_expert_labels(int64_t n_layers) {
     return [n_layers](strata::core::ExpertKey key, uint64_t bytes) {
-        return strata::core::MemoryLabel{"experts", "", (key.layer >= n_layers ? "Drafter / " : "") +
+        return strata::core::MemoryLabel{key.layer >= n_layers ? "drafter_experts" : "experts", "",
             strata::core::get_expert_memory_label(key.layer, bytes)};
     };
 }
 
 CardPoolPlan plan_card_pool(const PagedCard& card, const PagedSettings& s, const strata::core::StateLayout& layout,
                             int64_t max_context, uint64_t page_bytes, const std::vector<uint64_t>& blob_bytes,
-                            const std::vector<strata::core::ExpertKey>& ranking, int64_t max_experts, uint64_t keep) {
+                            const std::vector<strata::core::ExpertKey>& ranking, int64_t max_experts, uint64_t keep,
+                            uint64_t weights) {
     uint64_t most = get_conversation_bytes(layout, max_context, page_bytes);
     for (size_t i = 0; i < ranking.size() && (int64_t) i < max_experts; ++i)
         most += (blob_bytes[(size_t) ranking[i].layer] + page_bytes - 1) / page_bytes * page_bytes;
     CardPoolPlan plan;
     plan.gpu_mib = s.get_gpu_mib(card.index);
     plan.room = get_gpu_room(card.dev, keep);
-    plan.bytes = plan.gpu_mib >= 0 ? std::min((uint64_t) plan.gpu_mib << 20, plan.room) : std::min(plan.room, most);
+    plan.weights = weights;
+    const uint64_t asked = plan.gpu_mib >= 0 ? (uint64_t) plan.gpu_mib << 20 : 0;
+    plan.bytes = plan.gpu_mib >= 0 ? std::min(asked - std::min(asked, weights), plan.room) : std::min(plan.room, most);
     plan.config.page_bytes = page_bytes;
     plan.config.chunk_bytes = get_chunk_bytes(plan.bytes, page_bytes);
     plan.config.tokens_min = std::clamp<int64_t>(s.tokens_min, 0, max_context);
@@ -436,14 +413,16 @@ uint64_t get_chunk_bytes(uint64_t pool_bytes, uint64_t page_bytes) {
 void say_gpu_pool(const std::string& program, const PagedCard& card, const CardPoolPlan& plan) {
     const strata::core::PagePool& pool = card.experts.pool();
     char capped[128] = "";
-    if (plan.gpu_mib >= 0 && ((uint64_t) plan.gpu_mib << 20) > plan.room)
+    if (plan.gpu_mib >= 0 && ((uint64_t) plan.gpu_mib << 20) > plan.room + plan.weights)
         std::snprintf(capped, sizeof capped, "; --gpu-mib %lld asked for more than the GPU has room for",
                       (long long) plan.gpu_mib);
-    std::fprintf(stderr, "%s: the page pool of %s (layers %lld-%lld): %.2f GiB (of %.2f GiB it could take) in chunks "
+    std::fprintf(stderr, "%s: the page pool of %s (layers %lld-%lld): %.2f GiB (of %.2f GiB it could take) beside "
+                         "%.2f GiB of dense weights, in chunks "
                          "of %.0f MiB%s, pages of %llu bytes, for the experts and the conversations, %lld tokens of it "
                          "kept for the conversations%s\n",
                  program.c_str(), card.id.c_str(), (long long) card.lb, (long long) card.le - 1,
                  (double) pool.report().total.bytes / 1073741824.0, (double) plan.room / 1073741824.0,
+                 (double) plan.weights / 1073741824.0,
                  (double) pool.chunk_bytes() / 1048576.0,
                  card.experts.is_contiguous() ? " mapped back to back in one virtual range" : "",
                  (unsigned long long) pool.page_bytes(),

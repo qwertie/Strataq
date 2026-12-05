@@ -1,10 +1,11 @@
 // The RAM's page pool (ram_experts.hpp) over an in-memory "SSD": it fills with the ranking's first experts, hands out
 // their bytes and reads the others into its staging ring (once each, also after prefetch), gives experts' pages to a
 // paused conversation and takes them back after it leaves, copies in an expert a GPU evicts, keeps an expert a step
-// reads from the SSD in place of one used before the step's layer, replaces one expert by another in place, and takes
-// a new ranking (a layer split's cut moved).
+// reads from the SSD in place of one used before the step's layer, replaces one expert by another in place (alone, in
+// a batch), copies in several experts a GPU evicts at once, and takes a new ranking (a layer split's cut moved).
 #include "strata/common/experts/ram_experts.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -169,6 +170,35 @@ int main() {
         check(full.keep_copy({0, 5}, gpu.data(), usage) && full.holds(0, 5) && !full.holds(2, 0) &&
                   is_expert(full.blob(0, 5), 0, 5) && full_ssd.reads == 9,
               "a copy takes the pages of the least used expert of its size when that is used less");
+        usage[0 * kExperts + 5] = 0.9f;
+        usage[0 * kExperts + 4] = 0.5f;
+        for (uint64_t i = 0; i < kPage; ++i)
+            gpu[i] = get_byte(0, 4, i);
+        check(!full.keep_copy({0, 4}, gpu.data(), usage), "every expert of its size is used more");
+        std::vector<int32_t> on_gpu(3 * kExperts, -1);
+        on_gpu[2 * kExperts + 1] = 0;   // (2, 1), used as much as any: a GPU holds it too
+        full.set_gpu_residency(&on_gpu);
+        check(full.keep_copy({0, 4}, gpu.data(), usage) && full.holds(0, 4) && !full.holds(2, 1),
+              "a copy takes the pages of an expert a GPU also holds first");
+        full.set_gpu_residency(nullptr);
+    }
+    {   // a copy use_blobs gave a GPU goes first, until use_if_held says the GPU dropped the expert
+        Ssd order_ssd;
+        RamExperts order;
+        check(order.open(order_ssd, 12 * kPage + 2 * 2 * kPage, 2, layout, config, kBlobs, kExperts, ranking, err),
+              err.c_str());
+        uint64_t ms = 0;
+        check(order.refill(16, ms, err) == 9 && order.pages().pool().report().free.pages == 0, "the pool fills");
+        const ExpertKey taken[] = {{0, 0}, {0, 1}};
+        const uint64_t bytes[] = {kPage, kPage};
+        check(order.use_blobs(taken, bytes, 2, [](const uint8_t* const*) { return true; }) &&
+                  order.use_if_held({0, 1}) && !order.use_if_held({0, 5}) && !order.use_if_held({3, 0}),
+              "use_if_held counts a use of the experts the pool holds only");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the pool's clock counts milliseconds
+        order.begin_layer(2, nullptr, 0);
+        check(is_expert(order.blob(2, 5), 2, 5) && is_expert(order.blob(2, 6), 2, 6) && order.holds(2, 5) &&
+                  order.holds(2, 6) && !order.holds(0, 0) && order.holds(0, 1),
+              "experts read from the SSD take the pages of the demoted copy, not of the one used again");
     }
     {
         Ssd later_ssd;
@@ -270,6 +300,45 @@ int main() {
               ssd.reads == before + 1 && is_expert(ram.blob(2, in), 2, in) && traffic.swaps == was.swaps + 1 &&
               traffic.loads == was.loads + 1,
           "an expert replaced in place leaves, and the other takes its pages with its own bytes");
+    // one expert the pool holds in `layer`, and one it does not
+    const auto find_pair = [&](int32_t layer, ExpertKey& held, ExpertKey& missing) {
+        held = missing = {layer, -1};
+        for (int32_t e = 0; e < kExperts; ++e)
+            (ram.holds(layer, e) ? held : missing).expert = e;
+        check(held.expert >= 0 && missing.expert >= 0, "the layer has an expert in the pool and one outside it");
+    };
+    std::vector<ExpertPages::Claim> claims;
+    ExpertKey outs[2], ins[2];
+    for (int k = 0; k < 2; ++k) {
+        find_pair(2 * k, outs[k], ins[k]);
+        check(ram.pages().claim(outs[k], ins[k], claims) && !ram.holds(outs[k].layer, outs[k].expert) &&
+                  !ram.holds(ins[k].layer, ins[k].expert),
+              "a claimed expert waits for its batch, and the expert it replaces has left");
+    }
+    const int batches = ssd.batches;
+    check(ram.pages().land(claims, err) == 2 && ssd.batches == batches + 1 &&
+              std::all_of(ins, ins + 2, [&](ExpertKey k) {
+                  return ram.holds(k.layer, k.expert) && is_expert(ram.blob(k.layer, k.expert), k.layer, k.expert);
+              }),
+          "a batch's experts are read together and come in with their bytes");
+    // two experts a GPU evicts at once, used more than any the pool holds, are copied in with one search
+    ExpertKey kept[2], unused;
+    find_pair(0, unused, kept[0]);
+    find_pair(2, unused, kept[1]);
+    std::vector<std::vector<uint8_t>> evicted(2, std::vector<uint8_t>(kPage));
+    std::vector<RamExperts::Leaving> leaving;
+    for (int k = 0; k < 2; ++k) {
+        for (uint64_t i = 0; i < kPage; ++i)
+            evicted[(size_t) k][i] = get_byte(kept[k].layer, kept[k].expert, i);
+        usage[(size_t) (kept[k].layer * kExperts + kept[k].expert)] = 5.0f;
+        leaving.push_back({kept[k], evicted[(size_t) k].data()});
+    }
+    std::vector<bool> copied;
+    check(ram.keep_copies(leaving, usage, &copied) == 2 && copied == std::vector<bool>{true, true} &&
+              std::all_of(kept, kept + 2, [&](ExpertKey k) {
+                  return ram.holds(k.layer, k.expert) && is_expert(ram.blob(k.layer, k.expert), k.layer, k.expert);
+              }),
+          "experts a GPU evicts together are copied in together, each with its own bytes");
     const auto check_bytes = [&] {
         for (int64_t l = 0; l < 3; ++l)
             for (int64_t e = 0; e < kExperts; ++e)

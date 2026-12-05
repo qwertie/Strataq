@@ -22,6 +22,7 @@
 // outstanding, which is what the WDDM ceiling does on Windows.  It lets Linux reproduce the exhaustion.
 #pragma once
 #include "strata/base/gpu/managed_memory.hpp"
+#include "strata/base/settings.hpp"
 
 #include <cuda_runtime.h>
 
@@ -50,8 +51,7 @@ struct State {
     uint64_t arena_pinned = 0;    // what the arena registered (for the hint)
     int hard_retries = 0;
     State() {
-        if (const char* e = std::getenv("STRATA_TEST_PIN_BUDGET_MIB"); e != nullptr && *e != '\0')
-            sim_budget = (uint64_t) std::strtoull(e, nullptr, 10) << 20;
+        sim_budget = (uint64_t) strata::settings().i64_or("test-pin-budget-mib", 0) << 20;
     }
 };
 inline State& st() {
@@ -89,8 +89,8 @@ inline void free_locked(State& s, void* p) {
 }
 
 inline uint64_t soft_reserve_default_mib() {
-    if (const char* e = std::getenv("STRATA_PIN_RESERVE_MIB"); e != nullptr && *e != '\0')
-        return (uint64_t) std::strtoull(e, nullptr, 10);
+    if (const long long mib = strata::settings().i64_or("pin-reserve-mib", -1); mib >= 0)
+        return (uint64_t) mib;
 #if defined(_WIN32) && !defined(STRATA_USE_HIP)   // CUDA on Windows (WDDM); the AMD build keeps its pinning as it was
     return 640;
 #else
@@ -176,8 +176,8 @@ inline void pin_note_arena(uint64_t pinned_bytes) {
     s.arena_pinned = pinned_bytes;
     // TEST knob: the driver took everything but N KiB (what WDDM did on the 64 GB PC: the arena pinned to the ceiling)
     if (s.sim_budget != 0)
-        if (const char* e = std::getenv("STRATA_TEST_PIN_LEFT_KIB"); e != nullptr && *e != 0)
-            s.sim_budget = s.sim_used + ((uint64_t) std::strtoull(e, nullptr, 10) << 10);
+        if (const long long kib = strata::settings().i64_or("test-pin-left-kib", -1); kib >= 0)
+            s.sim_budget = s.sim_used + ((uint64_t) kib << 10);
 }
 inline uint64_t pin_sim_peak() { return pin_detail::st().sim_peak; }
 /// Test knob only: one line with the simulated ceiling, what is pinned now and the peak.

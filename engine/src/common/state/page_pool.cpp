@@ -249,7 +249,30 @@ PageId PagePool::add_expert(ExpertKey key, uint32_t pages, uint64_t used_at, boo
     return first;
 }
 
+uint64_t PagePool::count_expert_places(uint32_t pages, uint64_t most) const {
+    const uint64_t keep = reserved_pages();
+    if (pages == 0 || pages > pages_per_chunk_ || free_pages_ < keep + pages)
+        return 0;
+    // (find_expert_place's floor: the reserve's pages too only while no free run waits to open)
+    const PageId floor = opening_.empty() ? 0 : get_minimum_pages();
+    uint64_t n = 0;
+    for (auto it = open_runs_.lower_bound({pages, 0}); it != open_runs_.end() && n < most; ++it) {
+        const PageId first = it->second, end = first + it->first, low = std::max(first, floor);
+        n += end >= low + pages ? (end - low) / pages : 0;
+    }
+    return std::min({n, most, (free_pages_ - keep) / pages});
+}
+
 PageId PagePool::use_expert(ExpertKey key) {
+    return set_expert_use(key, false);
+}
+
+PageId PagePool::demote_expert(ExpertKey key) {
+    return set_expert_use(key, true);
+}
+
+/// Does use_expert's work, or demote_expert's when `demote`, keeping the eviction orders sorted.
+PageId PagePool::set_expert_use(ExpertKey key, bool demote) {
     open_due();
     const auto it = experts_.find(key);
     if (it == experts_.end())
@@ -257,8 +280,8 @@ PageId PagePool::use_expert(ExpertKey key) {
     const PageId first = it->second;
     Run& r = runs_.at(first);
     const auto before = std::make_tuple(r.last_use, r.uses, first);
-    r.last_use = now_;
-    ++r.uses;
+    r.last_use = demote ? 0 : now_;
+    r.uses = demote ? 0 : r.uses + 1;
     const auto after = std::make_tuple(r.last_use, r.uses, first);
     for (UseOrder* order : {&by_use_, &size_by_use_.at(r.pages)}) {
         auto node = order->extract(before);

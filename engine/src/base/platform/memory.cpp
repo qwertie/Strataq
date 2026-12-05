@@ -1,6 +1,6 @@
 // src/base/platform/memory.cpp - see include/strata/base/platform/memory.hpp.
-#include "strata/base/platform/env.hpp"
 #include "strata/base/platform/memory.hpp"
+#include "strata/base/settings.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -272,7 +272,7 @@ constexpr uint64_t kAdviseStep = 128ull << 10;
 }
 
 bool read_ahead_enabled() {
-    static const bool on = strata::platform::env_tri("STRATA_READ_AHEAD") != 0;
+    static const bool on = strata::settings().is_on("read-ahead", true);
     return on;
 }
 

@@ -23,6 +23,7 @@
 #include <cstdio>
 
 #include "strata/core/expert_source.hpp"
+#include "strata/models/common/cpu_lane.hpp"
 #include "strata/core/flag_order.hpp"
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/models/qwen38/session.hpp"
@@ -36,6 +37,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <thread>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -48,45 +50,11 @@ float get_route_prior();
 /// Changes the bonus for subsequent windows; negative values turn it off.
 void set_route_prior(float lambda);
 
-/// 0.1.43 (STRATA_ADAPT_OVERLAP): the adaptive tier's copies still landing while a decode window runs.  The window's
-/// residency tables are the baseline's (the swapped-in experts are resident from the window's first layer), but their
-/// bytes arrive layer by layer: `run` holds a layer's plan (the first thing that lets the GPU read the layer's expert
-/// slots) back until `landed >= layer` for a layer with a swap (`has[layer]`).  Set `active` only around one window.
-struct AdaptGate {
-    struct Tick { std::atomic<int32_t>* counter; int32_t layer; };
-    std::atomic<int32_t> landed{-1};      ///< the highest layer whose swap copies have landed (n_layers: all of them)
-    std::atomic<bool> active{false};
-    std::vector<uint8_t> has;             ///< per layer: a swap copies into this layer's slots
-    int32_t last = -1;                    ///< the highest layer with a swap this round (-1: none)
-    std::vector<Tick> ticks;              ///< host-function contexts, one per layer and the final one (stable storage)
-    const int32_t* dvals = nullptr;       ///< device [0..n_layers]: the source of those copies
-    volatile int32_t* hland = nullptr;   ///< pinned host int the copy stream writes (a D2H copy of the layer number), instead of a host function; null: host functions
-    int32_t reached() const {
-        const int32_t a = landed.load(std::memory_order_acquire);
-        if (hland == nullptr) return a;
-        const int32_t b = *hland;
-        return a > b ? a : b;
-    }
-    /// The peer tier's copies (--peer-device with STRATA_ADAPT_OVERLAP=1): its own counter, raised on its refill stream
-    /// in layer order the same two ways (`peer_hland`: the pinned int its D2H copies write; null: host functions); a
-    /// layer with a peer swap waits for it as well.
-    std::atomic<int32_t> peer_landed{-1};
-    std::vector<uint8_t> peer_has;
-    int32_t peer_last = -1;
-    volatile int32_t* peer_hland = nullptr;
-    int32_t peer_reached() const {
-        const int32_t a = peer_landed.load(std::memory_order_acquire);
-        if (peer_hland == nullptr) return a;
-        const int32_t b = *peer_hland;
-        return a > b ? a : b;
-    }
-};
-
 class NativeHead;
 
-/// The CPU pool for a window: x_f (n_tok, n_embd), ids (n_tok, k) -> out (n_tok * k, n_embd), hit rows zeroed.
-using PoolMultiFn = void (*)(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                             int64_t layer);
+/// The CPU pool for a window's layer: the CPU's share of a CPU-expert lane request into req.rows (row t * k + j for
+/// token t's j-th expert), each row it filled listed in `answer`.
+using PoolMultiFn = void (*)(void* user, const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 
 struct VerifyHits {
     const int32_t* d_res = nullptr;      ///< device [n_layers * n_expert] slot or -1
@@ -115,6 +83,29 @@ public:
     /// paths that give up on the engine (a timed-out window, the serve watchdog): the window then ran on whatever
     /// the flags guarded, so this verifier refuses every later window.  True when the streams finished.
     bool release_gpu_waits(int timeout_ms);
+    /// Registers this verifier's mailbox with the CPU-expert lane that answers its layers (after init, before the
+    /// lane starts).
+    void set_lane(strata::models::CpuExpertLane* lane) { lane_ = lane, lane_id_ = lane->add(&lane_box_); }
+    int lane_id() const { return lane_id_; }
+    /// The CPU pool entry the lane's requests go to (run and run_slot_rows set it for their window).
+    void set_pool(PoolMultiFn pool, void* user) { pool_ = pool, pool_user_ = user; }
+    /// Whether the GPU plans each layer's experts itself (the default): those its pages hold and its share of the
+    /// others (set_ram_share), leaving the rest to the lane; or the pool plans the GPU's share (GpuPlanSink): what the
+    /// peer and helper GPUs and Foresight need.  Between windows (each plan has its own graphs).
+    void set_gpu_plan(bool on) { gpu_plan_ = on; }
+    bool is_gpu_plan() const { return gpu_plan_; }
+    /// Gives the GPU's plan a table on this verifier's device (null: none), per expert (layer * n_expert + expert) of
+    /// the trunk's layers: the address of its copy in page-locked host memory where the GPU may compute an expert its
+    /// pages lack from there, else 0.  The share it computes (set_ram_share) runs in the plan's second groups, with
+    /// the same kernel as those in VRAM.  PagedQwen::publish_residency writes it.  Before the first window.
+    void set_host_experts(const unsigned long long* table) { host_tab_ = table; }
+    /// Sets the share, in 256ths, of each layer's experts missing from VRAM that the GPU's plan reads from the
+    /// set_host_experts table's copies (MissShare::share); the default 0 leaves them all to the lane.  Between windows.
+    void set_ram_share(int share) { ram_share_ = share; }
+    int get_ram_share() const { return ram_share_; }
+    /// Answers one of this verifier's lane requests: the plan's and the pool's work for that layer (the lane's
+    /// ServeFn, on the lane's thread or the caller's).
+    void serve_request(const strata::models::LaneRequest& req, strata::models::LaneAnswer& answer);
 
     /// `max_t` <= kVerifyLongT (past kVerifyMaxT: one-conversation windows only).  `head` may be null (the canonical head is then run per token).
     bool init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
@@ -142,8 +133,12 @@ public:
     /// Row t of the last window (a batch window: each slot's own rows) held a non-finite logit.
     bool nonfinite_in(int t) const {
         if (next_ != nullptr && !last_stage()) return next_->nonfinite_in(t);
+        t = window_row(t);
         return t >= 0 && t < 32 && ((nf_mask_ >> t) & 1u) != 0;
     }
+    /// Gets the row of the last window that holds row `t` of the rows its caller passed (they differ only in a
+    /// window launched early that held rows the step did not use).
+    int window_row(int t) const { return padded_ && t >= 0 && t < rows_used_ ? row_of_[t] : t; }
     static bool nan_guard_on();
     /// The most tokens one window holds (`init`'s `max_t`; 0 before it).
     int max_t() const { return max_t_; }
@@ -287,7 +282,7 @@ public:
     /// 1 = this stage's window and commit are done (the last stage's picks are in batch_out), 0 = still running,
     /// -1 = an error (err). Serves every layer that has rung so far. Windows started with launch_slot_rows defer
     /// their sampling to finish_slot_rows, after every stage drains.
-    int batch_poll(PoolMultiFn pool, void* user, std::string& err);
+    int batch_poll(std::string& err);
     // ---- STRATA_PIPED_MTP: the pipelined groups with --batch-mtp's drafts.  A group's window holds its slot's token
     // and its drafts, so how many rows to keep is known only once the LAST stage has picked - and by then this stage
     // runs another group's window, which reuses the scratch the commit replays from.  So right behind the window a
@@ -300,12 +295,14 @@ public:
     /// behind it, and no commit (batch_commit_rows, after the verdict).  The PLE history advances at the commit.
     bool batch_launch_rows(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
                            std::string& err);
-    /// Serves the layers of this stage's window that have rung (the CPU pool and the flags), with no CUDA call: 1 once
-    /// every layer is served (or the window raises no host doorbells), 0 while one is still to ring.  batch_poll
-    /// calls it, unless set_external_serve(true) moved it to a thread of its own (STRATA_PIPED_CONCURRENT: a CUDA
-    /// call can wait for the driver's lock while another thread holds it waiting for the GPU, whose window waits
-    /// for its doorbell, #31); batch_poll then makes no CUDA call before every layer is served.
-    int batch_serve(PoolMultiFn pool, void* user);
+    /// Counts the layers of this stage's window the CPU-expert lane answered, with no CUDA call: 1 once every layer is
+    /// answered (or the window raises no host doorbells), 0 while one is still to ring. batch_poll calls it, unless
+    /// set_external_serve(true) moved it to a thread of its own
+    /// (STRATA_PIPED_CONCURRENT: a CUDA call can wait for the driver's lock while another thread holds it waiting for
+    /// the GPU, whose window waits for its doorbell, #31); batch_poll then makes no CUDA call before every layer is
+    /// answered.
+    int batch_serve();
+    void set_external_serve(bool on) { ext_serve_.store(on, std::memory_order_release); }
     /// A slot's sampling (temperature / top_p / top_k / min_p / seed, and its penalty settings: the history comes from
     /// set_slot_history, or per row from set_batch_histories):
     /// its row is drawn again on the last stage with Philox(seed, position), as a solo window draws it.  Greedy by
@@ -350,13 +347,12 @@ public:
     /// false with `err` when it failed.  Free when nothing is pending.
     bool wait_commit(std::string& err);
 
-    double ms_gate = 0;   ///< host time spent holding a layer's plan for the adaptive copies (decode timing prints it)
     cudaStream_t stream() const { return cs_; }
     int device() const { return device_; }
     /// Capture every window size and the commit graph now (a capture syncs the stream: never with a window in flight).
     bool capture_all(std::string& err);
     /// 1: every layer served; 0: the GPU has not reached the next layer yet; -1: an error (`err`).
-    int service(PoolMultiFn pool, void* user, std::string& err);
+    int service(std::string& err);
     bool in_flight() const { return fl_active_; }
     /// The window's graph (and its profile copy) completed; false while it runs.  An error sets `err`.
     bool done(std::string& err);
@@ -381,11 +377,28 @@ public:
     /// Plan v0.3 P6: how the PCIe share of the misses reaches the GPU: 0 = DMA into staging (the copy engine works
     /// beside the CPU; best when the CPU is compute-bound, the i-quants), 1 = the grouped kernel reads the mapped
     /// arena directly, 2 = a copy kernel stages it inside the graph (no API calls on the pool's thread; best when
-    /// the CPU is RAM-bound, Q2_0).  Set before the first `run`.
+    /// the CPU is RAM-bound, Q2_0).  The GPU's own plan (set_gpu_plan) has no DMA: 0 reads in place as 1 does.  Set
+    /// before the first `run`.
     void set_pcie_mode(int mode) { sink_.pcie_mode = mode; }
-    /// the pool never plans a PCIe share (--pcie-frac 0): the window skips that path.  Before the first run.
+    /// Called before every window this verifier launches (run, the batch and pipelined launches): the device's
+    /// residency table catches up with the host's (the adaptive tier's evictions while its copies are in flight).
+    /// It gets this verifier's stream; false (with the message in `err`) fails the launch.
+    void set_pre_launch(std::function<bool(cudaStream_t cs, std::string& err)> f) { pre_launch_ = std::move(f); }
+    /// Allows the next run_slot_rows call to queue the window of the same slots' next step before its tokens are
+    /// known, holding up to `rows[i]` rows for the i-th slot of that call (empty: no such window). The queued window
+    /// waits until run_slot_rows supplies rows that fit or drop_early discards it; a row it holds that the step does
+    /// not use computes no experts and is never kept. The paged model sets this before each step when it expects
+    /// the same slots to decode again at once (early-launch).
+    void set_early_next(std::vector<int> rows) { early_next_ = std::move(rows); }
+    /// Undoes a window launched early (set_early_next) that is not going to be used: saves its slots' running state,
+    /// lets the window run on inputs past the conversations' ends, then puts the state back.  Anything else that uses
+    /// this verifier's stream or its slots' state calls it first; nothing is left to undo otherwise.
+    bool drop_early(std::string& err);
+    /// Tells whether a window launched early waits at its gate.
+    bool has_early() const { return early_.pending; }
 
     double ms_wait = 0, ms_pool = 0, ms_host = 0, ms_commit = 0;
+    int64_t early_used = 0, early_dropped = 0;   ///< windows launched early (set_early_next): opened, and undone
     int64_t windows = 0;
     /// STRATA_VERIFY_PROFILE=1 - GPU stage times of the windows since the last call (ms per
     /// window), as one line; empty when off.
@@ -400,11 +413,17 @@ private:
                              std::string& err) const;
     /// Moves each slot's last two PLE hash tokens past its accepted rows' `tokens` (the host's side of a commit).
     void advance_ple_prev(const int* rows, int S, const int* keep, const int32_t* tokens);
+    /// Starts reading, from the PLE table, the rows of the token `picks[t]` that each slot's last row `t` of the last
+    /// batch window chose, as if the slot keeps all its rows: the next window's stage_batch then finds them read.
+    /// For run_slot_rows and finish_slot_rows, after sample_rows and before the commit advances `ple_prev`.
+    void prefetch_next_ple(const int32_t* picks);
     bool batch_self_commit_default_ = false; ///< The caller's policy when no environment override is set.
     bool batch_self_commit_ = false; ///< The policy resolved before any graphs are captured.
     bool resident_shared_inline_ = false; ///< Avoids competing weight reads when a resident batch plans on device.
     bool batch_commit_async_ = false; ///< Requires caller-owned state fences; legacy batch callers stay synchronous.
     std::vector<const int32_t*> slot_image_tables_; ///< Coordinates used by each slot's pooled indexer keys.
+    /// Gets whether the route prior biases a window's picks, so the router's own go to uids_ for the use counts.
+    bool are_picks_biased() const;
     bool capture(int T, std::string& err);
     // batch windows (see init_slots)
     std::vector<SessionState*> slots_;
@@ -417,6 +436,9 @@ private:
     uint64_t bm_tick_ = 0;
     size_t batch_graph_limit_ = 0;         ///< 0: keep every captured batch graph (0.1.39); N: LRU-evict beyond N layouts
     int last_rows_[strata::kernels::kWindowMaxT] = {};                ///< the slots of the last batch window's rows
+    /// The graphs' key (bkey) of the last batch window as it was staged; its commit runs under it, since the PCIe
+    /// share in the key can change between a window and its commit (PagedQwen refines the share then).
+    std::vector<int> last_key_;
     std::vector<int> bkey(const int* rows, int S, int hbase) const {   // #871: the doorbell variant has its own graphs
         std::vector<int> k = batch_key(rows, S, hbase);
         k.push_back(ar_off_ ? 1 : 0);
@@ -426,6 +448,9 @@ private:
         static_assert(sizeof(prior_bits) == sizeof(prior));
         std::memcpy(&prior_bits, &prior, sizeof(prior));
         k.push_back(prior_bits);
+        const strata::kernels::MissShare miss = get_miss_share(1);
+        for (const int v : {(int) gpu_plan_, miss.share, miss.skips.skip, miss.skips.drop_pct, miss.skips.disk_skip})
+            k.push_back(v);
         return k;
     }
     static std::vector<int> batch_key(const int* rows, int S, int hbase) {
@@ -443,6 +468,7 @@ private:
         size_t bytes = 0;
         int32_t greedy[strata::kernels::kWindowMaxT] = {};
         uint32_t nonfinite = 0;
+        std::vector<int> key;   ///< the group's last_key_ as launch_slot_rows staged it, for its commit
     };
     std::map<int, GroupScratch> group_scratch_;
     bool b_snapshot_ = false; ///< Defers sampling and preserves scratch for a paged pipeline window.
@@ -470,13 +496,19 @@ private:
     std::vector<std::vector<int32_t>> batch_histories_; ///< histories for the next batch window
     int32_t* batch_history_device_ = nullptr; ///< the last stage's reusable sampler input
     size_t batch_history_capacity_ = 0; ///< number of int32 slots allocated on the device
+    int32_t* batch_history_host_ = nullptr; ///< pinned staging of batch_history_capacity_ ints (null: none)
     std::vector<float*> slot_bias_dev_;                  ///< per slot: its logit bias on the device (null = none)
     std::vector<std::vector<int32_t>> slot_tail_;        ///< per slot: its reply tail for the penalty window (set_slot_history)
     int32_t* slot_hist_d_ = nullptr;                     ///< the penalty-history rows of the current batch window (device)
     size_t slot_hist_cap_ = 0;
-    bool sample_rows(int S, std::string& err);   ///< applies sampling and penalties to the last batch window
+    /// Applies sampling and penalties to the last batch window; with `wait` false it only queues them on cs_.
+    /// `queued` (may be null) gets whether any kernels were queued.
+    bool sample_rows(int S, std::string& err, bool wait = true, bool* queued = nullptr);
     /// Copies `n` drafts to the head of d_spec_ (allocated on first use) on cs_; null when it cannot.
     int32_t* stage_drafts(const int32_t* drafts, int n);
+    /// Uploads sample_rows' inputs on cs_ through `pinned` (at least n ints), without waiting for earlier work.
+    /// Null staging waits for the stream; paged pipeline windows retain their pageable async copies.
+    cudaError_t queue_host_copy(int32_t* dev, const int32_t* src, size_t n, int32_t* pinned) const;
     int slot_row_draw(int S, int t, strata::kernels::SamplerParams& sp, const int32_t*& hist, int& hlen, std::vector<int32_t>& hrows, std::string& err);   ///< one row's draw from its slot's reply tail
     int32_t* h_commitb_ = nullptr; int32_t* m_commitb_ = nullptr;   // per slot [1, 0, pos, -1 ..], stride 2 + max_t
     int32_t* commitb_ = nullptr;
@@ -485,6 +517,109 @@ private:
     int32_t* batch_image_table_ = nullptr; ///< Row coordinates independent of prompt and draft cell tables.
     int64_t last_pos_b_[strata::kernels::kWindowMaxT] = {};
     bool capture_batch(const int* rows, int S, int hbase, std::string& err);
+    /// Records the batch window over slots `rows` (S rows, hbase as stage_batch) on cs_: into the graph capture_batch
+    /// captures, or as the window itself with direct windows.
+    bool record_batch(const int* rows, int S, int hbase, std::string& err);
+    /// Writes the token and position inputs of batch rows `tokens` at `pos` (S rows) into the mapped staging, and
+    /// which rows the step uses (`live`, null: all of them).
+    void stage_row_inputs(int S, const int32_t* tokens, const int64_t* pos, const int32_t* live = nullptr);
+    /// Launches a captured batch window or batch commit graph on cs_ (`what` starts a failure's message).  With early
+    /// launch its gate is opened first, unless `open` is false (launch_early): the host opens it later (open_gates).
+    bool launch_gated(cudaGraphExec_t exec, const char* what, std::string& err, bool open = true);
+    /// Puts the batch window over `rows` (S rows) on cs_: its graph (launch_gated), or with direct windows its kernels
+    /// one by one. The gate as launch_gated's.
+    bool launch_window(const int* rows, int S, const char* what, std::string& err, bool open = true);
+    /// Whether run_slot_rows' windows go to the GPU kernel by kernel (the setting window-launch, read at each step):
+    /// the whole model on one GPU with every expert there, so that no host doorbell waits behind the launches.
+    bool direct_ = false;
+    /// The helper thread that queues a window launched early when direct_ (its kernels can fill the GPU's queue behind
+    /// the shut gate, so never the thread that opens it), its result, and its failure.
+    std::thread early_record_;
+    /// While early_record_ queues: nothing else flushes cs_ then, since on HIP each flush starts a submission and the
+    /// GPU pauses about 1 ms between submissions (measured on the Strix Halo)
+    std::atomic<bool> early_recording_{false};
+    bool early_record_ok_ = true;
+    std::string early_record_err_;
+    /// Waits for early_record_ to finish queueing; false with its failure. Called after the window's gate opens,
+    /// since early_record_ waits for the gate when the GPU's launch queue fills.
+    bool join_early_record(std::string& err);
+    /// Clears the window-end stamps (h_done_) and opens the gate of the window launched early.
+    void open_early_window();
+
+    uint32_t* gate_turns_ = nullptr;     ///< device: the gated windows that have reached their gate; null: no gates
+    uint32_t* h_gate_ = nullptr; uint32_t* m_gate_ = nullptr;           ///< mapped: how many gates the host opened
+    uint32_t* h_gate_err_ = nullptr; uint32_t* m_gate_err_ = nullptr;   ///< mapped: a gate gave up waiting
+    /// Per batch row, 1 if the step uses it and 0 for a row a window launched early reserved but the step leaves
+    /// unused (fewer drafts than reserved): mapped staging and its device copy, which drop_unused_routes reads.
+    int32_t* h_live_ = nullptr; int32_t* m_live_ = nullptr; int32_t* live_ = nullptr;
+    uint32_t gate_launched_ = 0;         ///< the gated graphs (windows and commits) launched so far
+    std::vector<int> early_next_;        ///< set_early_next's, for the next run_slot_rows call only
+    /// The window launched ahead of its step (launch_early), while `pending`: its graph's key, the slot of each row
+    /// it holds, and stand-in positions and tokens past each conversation's end (drop_early runs it on them).
+    struct EarlyWindow {
+        bool pending = false;
+        /// The commit graph of the window before it is queued ahead of it, behind a gate of its own that
+        /// commit_slot_prefixes opens (`commit_open`) once the step has picked how many rows each slot keeps.
+        bool commit = false;
+        bool commit_open = false;
+        int S = 0;
+        std::vector<int> key;
+        int rows[strata::kernels::kVerifyMaxT] = {};
+        int64_t pos[strata::kernels::kVerifyMaxT] = {};
+        int32_t tokens[strata::kernels::kVerifyMaxT] = {};
+        /// Per row: how many tokens its conversation holds once the commit before the window ran (drop_early puts
+        /// the conversation's running state back for that length).
+        int64_t length[strata::kernels::kVerifyMaxT] = {};
+    } early_;
+    /// The last batch window held rows the step did not use (run_slot_rows of a window launched early): `rows_used_`
+    /// of them were the step's, the caller's row r was window row row_of_[r], and used_[t] tells whether window row
+    /// t was one of them.
+    bool padded_ = false;
+    int rows_used_ = 0;
+    int row_of_[strata::kernels::kVerifyMaxT] = {};
+    int32_t used_[strata::kernels::kVerifyMaxT] = {};
+    /// A commit graph launched early may not have copied its records (h_commitb_) yet: until the window after it
+    /// ends, stage_batch leaves them alone.
+    bool commit_reads_pending_ = false;
+    /// mapped GPU clock stamps, 0 until written: [0] by the last kernel of each gated batch window, [1] behind its
+    /// sampling kernels and row moves when run_slot_rows queues any before an early launch, [2] by the last kernel
+    /// of each gated batch commit
+    unsigned long long* h_done_ = nullptr; unsigned long long* m_done_ = nullptr;
+    /// Waits until h_done_[stamp] is written (the window before an early launch, its sampling, or a commit ended);
+    /// fails on a GPU error or after 20 s.
+    bool wait_window_end(int stamp, std::string& err);
+    /// Lets each gate open up to `count` gated windows (the host's side of wait_turn).
+    void open_gates(uint32_t count);
+    /// Tells whether run_slot_rows may launch the window after this one early (set_early_next and the window's kind).
+    /// `used` (null: every row) marks the rows of `rows` the step uses.
+    bool can_launch_early(const int* rows, int S, const int64_t* pos, const int32_t* used = nullptr) const;
+    /// Gets the slot of each row of the window that follows batch rows `rows` (S of them) as set_early_next asks
+    /// for (empty when it does not fit a window).
+    std::vector<int> get_early_rows(const int* rows, int S) const;
+    /// Captures the graphs launch_early needs after batch rows `rows`: that window's and its commit's.  For
+    /// run_slot_rows before it stages: a capture waits for the stream.
+    bool capture_early_graphs(const int* rows, int S, std::string& err);
+    /// Launches the window that follows batch rows `rows` at `pos` with `tokens` (`used`: as can_launch_early's), its
+    /// gate shut, behind the gated commit graph of `rows` when those rows do not keep themselves.  A no-op when its
+    /// graphs are not captured.
+    bool launch_early(const int* rows, int S, const int32_t* tokens, const int64_t* pos, const int32_t* used,
+                      std::string& err);
+    /// Gets the last of the rows [first, end) of one slot that the step uses (`used`: as can_launch_early's).
+    static int get_last_used(const int32_t* used, int first, int end);
+    /// Tells whether the window launched early can take batch rows `rows` at `pos` (each slot's rows within the rows
+    /// it holds, its commit opened).
+    bool fits_early(const int* rows, int S, const int64_t* pos) const;
+    /// Spreads the step's batch rows over the rows the window launched early holds: `out_*` get that window's
+    /// tokens, positions and used flags (an unused row repeats its slot's last token, one position on), and
+    /// row_of_ / rows_used_ how the step's rows map onto them.
+    void spread_rows(const int* rows, int S, const int32_t* tokens, const int64_t* pos, int32_t* out_tokens,
+                     int64_t* out_pos, int32_t* out_live);
+    /// Moves the final residual rows (R_) of the step's rows to their own indices after a window that held rows the
+    /// step did not use, so that final_R_all() serves rows as the step numbered them; queued on cs_.  `moved` gets
+    /// whether it queued any move.
+    bool compact_residuals(bool& moved, std::string& err);
+    /// Fails (`err`) when a gate gave up waiting: its window then ran on inputs meant for another.
+    bool check_gates(std::string& err) const;
     // STRATA_PIPED_MTP (init_deferred_commit): the saved rows, laid out as the window scratch (global layer index) with
     // dc_rows_ rows per layer instead of max_t_; the slots' accepted prefixes (mapped and device, 2 + max_t_ per slot)
     int dc_rows_ = 0;
@@ -522,8 +657,6 @@ private:
     // pipelined windows (pl_launch ...)
     cudaStream_t ext_stream_ = nullptr;   ///< set_stream: the stage's shared stream (not destroyed here)
     bool always_publish_ = false;
-    bool adapt_gate_wait(int32_t layer, std::string& err);
-    AdaptGate* adapt_gate_ = nullptr;     ///< 0.1.43: STRATA_ADAPT_OVERLAP's gate (null: off)
     cudaEvent_t ev_done_ = nullptr, ev_commit_ = nullptr;
     unsigned long long* prof_pin_ = nullptr;   ///< pinned host copy of the stamps (pipelined windows)
     bool fl_active_ = false, fl_prof_ = false, fl_ple_ = false, commit_live_ = false, pl_prestaged_ = false;
@@ -533,8 +666,18 @@ private:
     int32_t pl_prev_[2] = {-1, -1};
     std::vector<uint32_t> pl_ple_rows_;   ///< the window's PLE rows (T x PLE_N_HEADS), gathered when layer 0 is served
     bool capture_commit_batch(const int* rows, int S, int hbase, std::string& err);
+    /// Writes a batch window's inputs for the GPU (tokens, positions, the used rows `live` as stage_row_inputs, PLE
+    /// rows, the slots' prefixes) and readies the expert lane and the host flags; touches nothing a window's
+    /// recording reads, so early_record_ may still run.
+    bool stage_window_inputs(const int* rows, int S, const int32_t* tokens, const int64_t* pos, const int32_t* live,
+                             std::string& err);
+    /// Remembers the batch window just staged (last_rows_, last_key_, last_tokens_, row_base_, the used rows and the
+    /// rest) for its sampling and commit.
+    void note_window(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
+                     const int32_t* live);
+    /// `live` (null: every row): which rows the step uses (stage_row_inputs).
     bool stage_batch(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
-                     std::string& err, bool capture = true);
+                     std::string& err, bool capture = true, const int32_t* live = nullptr);
     strata::kernels::SamplerParams sampling_ = [] {
         strata::kernels::SamplerParams s;
         s.greedy = true;
@@ -546,6 +689,7 @@ private:
     int spec_nq_ = 0;
     bool spec_measure_ = false;   ///< explicit per-call measure borrow
     int32_t* d_spec_ = nullptr;          ///< device: kVerifyMaxT draft ids, then kVerifyMaxT q rows
+    int32_t* h_spec_ = nullptr;          ///< pinned staging of kVerifyMaxT draft ids (null: none)
     /// set_draft_rule; Exact: a sampled batch row is drawn as without drafts and compared with its draft
     strata::kernels::DraftRule draft_rule_{strata::kernels::DraftRule::Exact};
     int hist_len_ = 0;
@@ -564,12 +708,13 @@ private:
     bool ar_off_ = false;
     bool ar_on() const { return has_resident_graph_ && !ar_off_; }
     void refresh_ar();
+    /// Tells whether some of this stage's layers have experts out of VRAM in the host residency table now: the
+    /// value refresh_ar gives ar_off_.
+    bool is_ar_off_now() const;
     uint32_t* h_plan_err_ = nullptr; uint32_t* m_plan_err_ = nullptr;   // set by resident_plan on a -1 (all-resident graph)
     const int32_t* h_res_ = nullptr;      ///< the host residency table (VerifyHits::h_res)
-    bool device_plan_ = false;            ///< E-6: resident-only layers planned on the device (STRATA_VERIFY_DEVICE_PLAN)
-    uint32_t* skip_ = nullptr;            ///< E-6: per group, the ring whose plan the device built (0: the host's)
     unsigned* qcnt_ = nullptr;             ///< S26 STRATA_QFUSE: the HC read's q8_1 group counters (n_embd / 32)
-    unsigned long long* slot_off_d_ = nullptr;   ///< E-6: the slot offsets on the device
+    unsigned long long* slot_off_d_ = nullptr;   ///< the slot offsets on the device (resident_plan)
     int64_t lb_ = 0, le_ = -1;           ///< set_stage: the layers this verifier runs (-1: to the last)
     int handoff_rows_ = 0;               ///< set_handoff_rows (0: kVerifyNarrowT)
     const float* hand_in_ = nullptr;
@@ -672,23 +817,9 @@ private:
     int64_t nf_pos_ = -1;                 ///< nonfinite_pos()
     uint32_t nf_mask_ = 0;                ///< nonfinite_in(): bit t = row t
     void note_nonfinite(int T, const int64_t* pos_b);   ///< the window's flags (+ STRATA_NAN_INJECT) -> nf_row_
-    float* h_x_ = nullptr;       float* m_x_ = nullptr;         // doorbell payload: T * n_embd
-    int32_t* h_ids_ = nullptr;   int32_t* m_ids_ = nullptr;     // T * k
-    float* h_w_ = nullptr;       float* m_w_ = nullptr;         // T * k
-    uint32_t* h_seq_ = nullptr;  uint32_t* m_seq_ = nullptr;
-    uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;
+    uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;   // the PLE rows are staged (>= 1)
     uint32_t* h_flagA_ = nullptr; uint32_t* m_flagA_ = nullptr;  // the GPU plan is in place
     uint32_t* h_flagB_ = nullptr; uint32_t* m_flagB_ = nullptr;  // the PCIe share's DMA copies have landed
-    // set_pcie_balance: per step (layer x group, stride 2 groups) the GPU's clock as the plan arrives, as the PCIe
-    // part starts and as it waits for the CPU rows (4 words a step); the pool's ms, its experts, the PCIe ones, and
-    // whether the step had a plan
-    unsigned long long* h_bal_ = nullptr; unsigned long long* m_bal_ = nullptr;
-    std::vector<double> bal_p_;
-    std::vector<int32_t> bal_nc_, bal_np_;
-    std::vector<char> bal_ok_;
-    PcieModel* bal_ = nullptr;
-    bool bal_paused_ = false;
-    void pcie_balance_window(int64_t steps, int G);
     cudaEvent_t commit_done_ = nullptr;   // recorded after an async commit (set_commit_async); see wait_commit
     bool commit_pending_ = false;
     cudaStream_t copy_ = nullptr;                                 // the copy engine's stream (DMA of missed experts)
@@ -699,7 +830,6 @@ private:
     void raise_flag_b_ordered(uint32_t want);
     int32_t* h_plan_ = nullptr;  int32_t* m_plan_ = nullptr;     // counts | start | dst | tok | ptr (as int32 pairs)
     int64_t plan_i32_ = 0;                                        // int32 words in the plan block
-    int64_t dst2_off_ = 0;                                        // its PCIe groups' slot targets (GpuPlanSink::dst2)
     GpuPlanSink sink_;
     uint32_t cur_layer_ = 0;
     static void publish_plan(void* ctx);
@@ -707,7 +837,18 @@ private:
     bool split_ = false;   // opt-in (--spec-split): exact but slower, see the overlap study
     std::function<bool(cudaStream_t, std::string&)> pre_launch_;   // set_pre_launch
     int groups_[strata::kernels::kVerifyLongT + 1] = {};
-    float* h_ymiss_ = nullptr;   float* m_ymiss_ = nullptr;     // T * k * n_embd
+    // the CPU-expert lane (set_lane): request (l - lb_) * G + grp + 1 is the window's layer l, group grp
+    strata::models::LaneMailbox lane_box_;
+    strata::models::CpuExpertLane* lane_ = nullptr;
+    int lane_id_ = -1;                    ///< lane_box_'s index in lane_
+    PoolMultiFn pool_ = nullptr;          ///< set_pool
+    void* pool_user_ = nullptr;
+    /// Latches a lane failure so later requests cannot overwrite serve_err_ while a serve loop reads it.
+    std::atomic<bool> serve_failed_{false};
+    std::string serve_err_;               ///< why, when serve_failed_
+    bool gpu_plan_ = true;                ///< set_gpu_plan
+    const unsigned long long* host_tab_ = nullptr;   ///< set_host_experts
+    int ram_share_ = 0;                   ///< set_ram_share
 
     // device
     void* arena_ = nullptr;
@@ -726,9 +867,19 @@ private:
     int32_t* topk_scratch_ = nullptr;   // qsa_block_topk_long's multi-CTA exchange (STRATA_SELECT_LONG=1 only)
     float *logits_ = nullptr, *w_ = nullptr, *shared_ = nullptr, *parts_ = nullptr, *hit_out_ = nullptr;
     int32_t *ids_ = nullptr, *hit_slot_ = nullptr, *hit_dst_ = nullptr, *hit_count_ = nullptr;
+    int32_t* uids_ = nullptr;   ///< (are_picks_biased) the router's own picks, before the route prior
     int32_t* plan_ = nullptr;                                     // device copy of the plan block
     uint8_t* staging_ = nullptr;                                  // VRAM slots for the PCIe share of the misses
     static constexpr int64_t kStagingBlobs = 16;
+    /// Gets the staging blobs a token group of a window with `G` groups has.
+    static int64_t get_staging_room(int G) { return G == 2 ? kStagingBlobs / 2 : kStagingBlobs; }
+    /// Gets the GPU plan's MissShare for a window of `G` token groups: none under the host's plan or without the host
+    /// table; the expert skips only with a share (they change no plan without one).
+    strata::kernels::MissShare get_miss_share(int G) const {
+        if (!gpu_plan_ || host_tab_ == nullptr || ram_share_ == 0)
+            return {};
+        return {ram_share_, sink_.pcie_mode == 2 ? (int) get_staging_room(G) : 0, strata::core::get_expert_skips()};
+    }
     static constexpr int64_t kPcieGroupRows = 4;                  // the PCIe call's groups side by side (of <= 16)
     uint8_t* hit_xq_ = nullptr;
     uint8_t* nat_xq_ = nullptr;   // plan v0.3 P6: q8_1 activations for a native pack's grouped experts

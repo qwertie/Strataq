@@ -14,6 +14,7 @@
 // src/models/qwen38/ple_residency_test.cpp).
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include <cstdlib>
 #include <cstring>
 
@@ -26,7 +27,7 @@ inline bool is_026_token(const char* v) {
 
 /// Tells whether STRATA_DEFAULTS=026 asks every engine for its v0.2.6 defaults (read once).
 inline bool defaults_026() {
-    static const bool on = is_026_token(std::getenv("STRATA_DEFAULTS"));
+    static const bool on = is_026_token(strata::settings().text("defaults"));
     return on;
 }
 

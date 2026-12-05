@@ -51,6 +51,8 @@
 //     produced - computed in ONE parallel pass over the experts instead of k serial ones.  It is O(n^2)
 //     comparisons and that is the right trade here: n = 512, every comparison is independent, and the old
 //     version was O(k*n) with a serial `exp` inside.
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/common/kernels/router_top10.hpp"
 
@@ -427,9 +429,9 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
 #if defined(STRATA_HIP_GFX906)
         // gfx906 (wave64): the one-wavefront kernel below stays the default; the S6 kernel is wave32-shaped and only
         // runs here on request (STRATA_HIP_ROUTER_FAST=1) until it is measured on this card
-        static const bool old = std::getenv("STRATA_HIP_ROUTER_FAST") == nullptr;
+        static const bool old = !strata::settings().is_on("hip-router-fast", false);
 #else
-        static const bool old = std::getenv("STRATA_HIP_ROUTER_OLD") != nullptr;
+        static const bool old = strata::settings().is_on("hip-router-old", false);
 #endif
         if (!old && n_tokens > 0 && n_expert > 64 && n_expert <= 512 && k > 0 && k <= 32) {
             launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, 1);
@@ -439,7 +441,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
                 std::exit(1);
             }
             if (stream == nullptr) {
-                const cudaError_t s = cudaDeviceSynchronize();
+                const cudaError_t s = gpu::synchronize_device();
                 if (s != cudaSuccess) {
                     std::fprintf(stderr, "router_top10: %s\n", cudaGetErrorString(s));
                     std::exit(1);
@@ -460,7 +462,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
         std::exit(1);
     }
 #if defined(STRATA_HIP_GFX906)
-    if (n_expert <= 64 * RW_PER && !std::getenv("STRATA_ROUTER_BLOCK")) {
+    if (n_expert <= 64 * RW_PER && !strata::settings().is_on("router-block", false)) {
         router_top10_wave_kernel<<<(unsigned) n_tokens, 64, 0, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
                                                                                        ids, weights);
         const cudaError_t e = cudaGetLastError();
@@ -468,7 +470,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
             std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
-        if (stream == nullptr && cudaDeviceSynchronize() != cudaSuccess) std::exit(1);
+        if (stream == nullptr && gpu::synchronize_device() != cudaSuccess) std::exit(1);
         return;
     }
 #endif
@@ -487,7 +489,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
         std::exit(1);
     }
     if (stream == nullptr) {
-        const cudaError_t s = cudaDeviceSynchronize();
+        const cudaError_t s = gpu::synchronize_device();
         if (s != cudaSuccess) {
             std::fprintf(stderr, "router_top10: %s\n", cudaGetErrorString(s));
             std::exit(1);
@@ -496,12 +498,12 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
 }
 
 namespace {
-/// Adds one pass's picks of a layer to its totals while `on` is set (count_routing).
+/// Adds one pass's picks of a layer to its totals and its record while their switches are set (count_routing).
 __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int experts, int shared,
-                              RoutingCounts* totals, const int64_t* on) {
+                              RoutingCounts* totals, const routing_detail::Switches* on, uint32_t* record) {
     extern __shared__ unsigned seen[];   // a bit per expert
     __shared__ int distinct;
-    if (!*on)
+    if (!on->counting && !on->recording)
         return;
     for (int i = threadIdx.x; i < (experts + 31) / 32; i += blockDim.x)
         seen[i] = 0;
@@ -515,7 +517,10 @@ __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int
             atomicAdd(&distinct, 1);
     }
     __syncthreads();
-    if (threadIdx.x == 0) {
+    if (on->recording)
+        for (int i = threadIdx.x; i < (experts + 31) / 32; i += blockDim.x)
+            record[i] |= seen[i];
+    if (threadIdx.x == 0 && on->counting) {
         totals->routings += (int64_t) rows * (k + shared);
         totals->experts += distinct + shared;
     }
@@ -526,7 +531,8 @@ __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int
 void count_routing(const int32_t* ids, int rows, int k, int stride, int layer, void* stream) {
     using namespace routing_detail;
     if (device && layer >= 0 && layer < layers)
-        add_routing<<<1, 256, (experts + 31) / 32 * sizeof(unsigned), (cudaStream_t) stream>>>(
-            ids, rows, k, stride, experts, shared, device + layer, reinterpret_cast<const int64_t*>(device + layers));
+        add_routing<<<1, 256, get_words() * sizeof(unsigned), (cudaStream_t) stream>>>(
+            ids, rows, k, stride, experts, shared, device + layer, get_switches(device),
+            get_record(device) + layer * get_words());
 }
 }  // namespace strata::kernels

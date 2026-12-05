@@ -23,6 +23,7 @@
 // The same Q8_1 bytes feed both paths (quantize_q8_1_rows, then native_q8_1_interleave). Weights are random bytes with
 // the block scales rewritten as normal fp16 values, so every output is finite (a NaN would compare equal whatever
 // produced it). The bench cycles through enough copies of the weights to miss the L2 cache, as a layer's call does.
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/core/defaults_026.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
@@ -401,9 +402,9 @@ const int kAda4080[5][3][5] = {
     {{0, 0, 1, 1, 1}, {0, 1, 1, 1, 1}, {0, 1, 1, 1, 1}}};
 int check_tables() {
     int bad = 0;
-    const char* e89 = std::getenv("STRATA_MMVQ_IL_89");
     // sm_89's own tables are ON by default (#3453, 0.2.7) unless STRATA_MMVQ_IL_89=0 or STRATA_DEFAULTS=026
-    const bool opt89 = strata::mmvq_il_89_resolve(e89, false, 89, strata::defaults_026());
+    const bool opt89 =
+        strata::mmvq_il_89_resolve(strata::settings().tri("mmvq-il-89"), false, 89, strata::defaults_026());
     for (int type : {23, 12, 13, 14, 11})
         for (int nc = 2; nc <= 4; ++nc)
             for (int n_out : {512, 2560, 6144, 10240, 12288, 248320}) {

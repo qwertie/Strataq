@@ -107,7 +107,8 @@ bool check_format(int gu, int down, int ff, bool folded = false) {
 } // namespace
 
 int main() {
-    // 16/17 and IQ4_XS exercise the per-token legacy fallback as well as optimized 18/21/22.
+    // The i-quant gate/up rows (Q8F with AVX2, else Q8_K on the AVX1 rows or ggml's dot) with IQ4_NL down rows on Q8_0
+    // (widths that are not a multiple of 256) and Q2_0 down rows.
     for (int gu : {16, 17, 18, 21, 22, 23}) {
         if (!check_format(gu, 20, 64) || !check_format(gu, 20, 96) || !check_format(gu, 42, 64))
             return 1;
@@ -115,7 +116,7 @@ int main() {
     // NVFP4's kernels already preserve singleton arithmetic. Mixed formats also carry scale tails.
     for (auto pair : {std::pair{40, 40}, {40, 20}, {40, 42}, {22, 40}, {23, 40}})
         if (!check_format(pair.first, pair.second, 64)) return 1;
-    // STRATA_KQ256 selects grouped Q4_K/Q5_1/Q8_0 kernels only when their target arithmetic matches.
+    // STRATA_KQ256 selects grouped Q5_1/Q8_0 down kernels only when their target arithmetic matches.
     if (!check_format(12, 7, 64) || !check_format(12, 8, 64)) return 1;
     // 0.2 adds Trellis formats and folded expert inputs. Exercise both their
     // production singleton dispatch and every grouped width through the new API.

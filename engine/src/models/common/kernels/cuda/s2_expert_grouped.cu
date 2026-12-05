@@ -13,7 +13,8 @@
 // partials are reduced through shuffle; the CPU walks every chunk in order with its own accumulator shape.
 // The two agree to float rounding and not to the bit, which is the same contract `s_gemv_parity` carries for
 // the same reason.  `bench/micro/moe_hit_parity.cu` is the check.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/gpu/runtime_calls.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/common/kernels/s2_expert_grouped.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/common/kernels/dp4a.hpp"
@@ -538,10 +539,7 @@ std::atomic<int> g_last_path{-1};
 bool old_kernels() {
     const int s = g_select_old.load(std::memory_order_relaxed);
     if (s >= 0) return s != 0;
-    static const bool env = [] {
-        const char* e = std::getenv("STRATA_OLD_GROUPED");
-        return e != nullptr && e[0] == '1';
-    }();
+    static const bool env = strata::settings().is_on("old-grouped", false);
     return env;
 }
 
@@ -551,10 +549,7 @@ bool old_kernels() {
 // the same either way; default 0 (always the new kernels).  Ignored while `moe_grouped_select_old` forces a choice.
 long long pair_min_hits() {
     if (g_select_old.load(std::memory_order_relaxed) >= 0) return 0;
-    static const long long n = [] {
-        const char* e = std::getenv("STRATA_GROUPED_PAIR_MIN_HITS");
-        return e != nullptr ? std::atoll(e) : 0LL;
-    }();
+    static const long long n = strata::settings().i64_or("grouped-pair-min-hits", 0);
     return n;
 }
 
@@ -592,7 +587,7 @@ void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_inde
 }
 
 bool swiglu_q8_on() {
-    static const bool on = !strata::platform::is_env_off("STRATA_S2_SWIGLU_Q8");
+    static const bool on = strata::settings().is_on("s2-swiglu-q8", true);
     return on;
 }
 
@@ -1202,12 +1197,12 @@ __global__ void group_resident_kernel(const int32_t* __restrict__ ids, int n, in
     if (pooled && e >= 0) {
         const int step = pool.chain[1];
         if (step < pool.chain[3])
-            pool.routed[step * n + i] = e;
+            pool.routed[step * n + i] = pool.unbiased != nullptr ? pool.unbiased[i] : e;
         if (pool.res[e] < 0) {
             pool.weights[i] = 0.0f;
             for (int64_t c = 0; c < pool.n_embd; ++c)
                 pool.parts[(int64_t) i * pool.n_embd + c] = 0.0f;
-            if (pool.chain[0] <= 0 || i % k_per_tok < pool.chain[0])
+            if (i % k_per_tok < k_per_tok - pool.chain[0])
                 atomicExch(&lacking_s, 1);
             e = -1;
         }
@@ -1407,7 +1402,7 @@ void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_
         blob_base, slot_index, dst_index, blob_bytes, x_q8_0, x_scales, xh, gu, (int) n_hits);
     check("cpu_order/gate_up", stream);
     if (gate_up_trace != nullptr &&
-        cudaMemcpyAsync(gate_up_trace, gu, (size_t) n_hits * 2 * FF * sizeof(float),
+        gpu::copy_async(gate_up_trace, gu, (size_t) n_hits * 2 * FF * sizeof(float),
                         cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
         std::fprintf(stderr, "cpu_order/gate_up_trace copy failed\n");
         std::exit(1);

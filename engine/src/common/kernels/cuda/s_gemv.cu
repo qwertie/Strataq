@@ -4,6 +4,7 @@
 // vector loads.  The kernel is templated on the code WIDTH (a compile-time property of the unpacking loop) and
 // takes the rest of the per-type attributes as run-time arguments, because the manifest supplies them per
 // tensor and a 13-way switch inside the inner loop would be the naive-but-wrong kind of naive.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/s_gemv.hpp"
 
 #include <cuda_fp16.h>
@@ -376,7 +377,7 @@ void s_gemv(const uint16_t* x, const uint8_t* codes, const float* scales, const 
             std::fprintf(stderr, "s_gemv: unsupported code_bits %d\n", form.code_bits);
             std::exit(1);
     }
-    const cudaError_t e = cudaDeviceSynchronize();
+    const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "s_gemv: %s\n", cudaGetErrorString(e));
         std::exit(1);
@@ -522,7 +523,7 @@ static void s_gemv_split_impl(const uint16_t* x, const uint8_t* codes, const flo
             std::exit(1);
     }
     if (sync) {
-        const cudaError_t e = cudaDeviceSynchronize();
+        const cudaError_t e = gpu::synchronize_device();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "s_gemv_split: %s\n", cudaGetErrorString(e));
             std::exit(1);
@@ -568,7 +569,7 @@ void finish(const char* who, void* stream) {
         std::exit(1);
     }
     if (stream != nullptr) return;
-    const cudaError_t s = cudaDeviceSynchronize();
+    const cudaError_t s = gpu::synchronize_device();
     if (s != cudaSuccess) {
         std::fprintf(stderr, "%s: %s\n", who, cudaGetErrorString(s));
         std::exit(1);

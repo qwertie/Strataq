@@ -14,19 +14,21 @@
 #include "strata/common/experts/ram_experts.hpp"
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/sample/row_runs.hpp"
-#include "strata/common/serve/option_names.hpp"
+#include "strata/common/settings_list.hpp"
 #include "strata/common/serve/paged_engine.hpp"
 #include "strata/common/serve/paged_model.hpp"
 #include "strata/common/state/conversation_block_tables.hpp"
 #include "strata/common/state/restore_points.hpp"
 #include "strata/common/state/state_bytes.hpp"
 #include "strata/models/common/adapt_decay.hpp"
+#include "strata/models/common/card_stage.hpp"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <utility>
@@ -228,7 +230,7 @@ struct Part final : strata::serve::PagedPart {
 /// its experts in the GPU's pool before the trunk's (the RAM's pool holds none: it drafts only while all of them are
 /// on the GPU). Stages use Model's existing serial or chunked hand-offs; each stage owns a pool, while the lead
 /// part owns the conversation's host state.
-class PagedDeepSeek final : public strata::serve::PagedModel {
+class PagedDeepSeek final : public strata::models::CardPipelineModel {
 public:
     /// `drafting`: the drafter is switched on at the start.
     PagedDeepSeek(Model& m, const Options& o, const ProgramOptions& x, bool drafting,
@@ -246,8 +248,10 @@ public:
     }
     std::vector<strata::core::ExpertKey> get_card_ranking(int64_t lb, int64_t le, int64_t& max_experts) const override;
     std::vector<int32_t>& get_residency() override { return residency_; }
-    bool publish_residency(const PagedCard& card, std::string& err) override;
+    bool publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                           std::string& err) override;
     std::vector<float>& get_usage() override { return m_.get_usage(); }
+    /// Includes experts sent through the CPU lane to a peer GPU.
     int64_t get_cpu_experts() const override { return m_.get_cpu_experts(); }
     bool set_card_layers(const PagedCard& card, std::string& err) override {
         return m_.set_stage_layers((int) card.index, (int) card.lb, (int) card.le, err);
@@ -331,18 +335,7 @@ public:
     }
     bool read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n, bool drafting,
                      const PromptControl& control, int64_t& took, std::string& err) override;
-    bool wait_state(std::string& err) override { return m_.wait_state(err); }
-    int get_pipeline_stages() const override {
-        // Speculative windows share rollback scratch until the step commits all participants.
-        return !facts.has_drafter && cards_.size() > 1 ? (int) cards_.size() : 0;
-    }
     bool prepare_group(int group, const std::vector<strata::spec::StepRow>& rows, std::string& err) override;
-    bool launch_group(int stage, int group, std::string& err) override {
-        return group_rows_[(size_t) group].pending.empty() || m_.launch_group(stage, group, err);
-    }
-    int poll_group(int stage, int group, std::vector<int32_t>&, std::string& err) override {
-        return group_rows_[(size_t) group].pending.empty() ? 1 : m_.poll_group(stage, err);
-    }
     bool finish_group(int group, std::vector<int32_t>& picks, std::string& err) override;
     bool keep_group(int, const std::vector<strata::spec::StepRow>&, const std::vector<int>&,
                     bool, std::string&) override { return true; }
@@ -361,6 +354,15 @@ public:
     bool propose_batch(std::vector<strata::spec::DraftRequest>& requests, std::string& err) override;
     bool switch_drafter(bool on, std::string& err) override;
     void set_draft_rule(strata::kernels::DraftRule rule) override { m_.set_draft_rule(rule); }
+    bool get_expert_skips(strata::core::ExpertSkips& skips) const override {
+        skips = m_.get_expert_skips();
+        return true;
+    }
+    void set_expert_skips(const strata::core::ExpertSkips& skips) override { m_.set_expert_skips(skips); }
+    void set_expert_room(strata::core::ExpertRoom* room) override { m_.set_expert_room(room); }
+    int get_experts_per_token() const override { return m_.get_experts_per_token(); }
+    int get_route_prior_pct() const override { return m_.get_route_prior_pct(); }
+    void set_route_prior_pct(int pct) override { m_.set_route_prior_pct(pct); }
     void print_info(int slots, int) const override {
         for (const std::string& line : m_.info_lines())
             std::printf("%s\n", line.c_str());
@@ -372,10 +374,34 @@ public:
                     d.prompt_ms, d.decode_ms, d.finish, (long long) d.guessed_right, (long long) d.guessed,
                     (long long) d.resumed);
     }
-    void end_request() override { m_.save_profile(); }
+    void end_request() override {
+        const Stats now = m_.stats();
+        if (counters_from_ && now.tokens > counters_from_->tokens)
+            std::fprintf(stderr, "%s: %s\n", kProgram.c_str(),
+                         describe_decode_counters(*counters_from_, now).c_str());
+        counters_from_ = now;
+        m_.save_profile();
+    }
     void begin_step(int) override { router_bad_.reset(); }
 
+protected:
+    // Speculative windows share rollback scratch until the step commits all participants.
+    bool can_pipeline() const override { return !facts.has_drafter && cards_.size() > 1; }
+    bool is_group_idle(int group) const override { return group_rows_[(size_t) group].pending.empty(); }
+
 private:
+    /// Runs GPU `dev`'s layers of the model on a prepared group: its pipeline stage.
+    class CardRunner final : public strata::models::CardStage {
+    public:
+        CardRunner(Model& m, int dev) : m_(m), dev_(dev) {}
+        bool launch(int group, std::string& err) override { return m_.launch_group(dev_, group, err); }
+        int poll(std::string& err) override { return m_.poll_group(dev_, err); }
+        bool wait_writes(std::string& err) override { return m_.wait_card(dev_, err); }
+
+    private:
+        Model& m_;
+        const int dev_;
+    };
     /// Gets the experts of trunk layers [lb, le) in the order the GPU's pool takes them (get_ranking), the drafter's
     /// before them while it is on.
     std::vector<strata::core::ExpertKey> get_pool_ranking(int64_t lb, int64_t le) const;
@@ -426,7 +452,8 @@ private:
     const ProgramOptions x_;
     std::vector<uint64_t> blobs_;      ///< per layer (the trunk's, then the drafter's): one expert's bytes
     std::vector<int32_t> residency_;
-    std::vector<Part*> leads_;          ///< The lead stage's parts, by conversation.
+    std::vector<const uint8_t*> host_;  ///< the host addresses publish_residency was last given, for switch_drafter
+    std::vector<Part*> leads_;         ///< The lead stage's parts, by conversation.
     std::vector<PagedCard*> cards_;           ///< Stages in execution order.
     PagedCard* drafter_card_ = nullptr; ///< The last stage, which owns DSpark and its experts.
     Part* seated_ = nullptr;           ///< the conversation the model computes (Part::take_seat), or null
@@ -442,6 +469,8 @@ private:
     int verified_ = 0; ///< Counts sampled rows in a standalone verify window; joint_windows_ tracks joint passes.
     /// Caches the take-and-clear device result for all groups; begin_step resets it during group preparation.
     std::optional<bool> router_bad_;
+    /// Bounds the logged interval at the latest prompt end or request end; empty before either has occurred.
+    std::optional<Stats> counters_from_;
 };
 
 /// Gets the Part a PagedPart of this model is.
@@ -461,6 +490,8 @@ int run_paged_engine(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // each protocol line reaches the server as it is printed
     strata::platform::fine_timer();
     PagedSettings settings;
+    // Overlapped moves were slower here: they saved ~1% of decode and cost a point of hit rate (DETAILS.md)
+    settings.adapt_overlap = false;
     if (const int status = strata::serve::take_paged_options(argc, argv, kProgram, settings); status >= 0)
         return status;
     Options o;
@@ -625,8 +656,10 @@ namespace {
 PagedDeepSeek::PagedDeepSeek(Model& m, const Options& o, const ProgramOptions& x,
                              bool drafting, const std::vector<int>& eos, PagedCards& cards)
     : m_(m), o_(o), x_(x), drafting_(drafting) {
-    for (PagedCard& card : cards)
+    for (PagedCard& card : cards) {
+        stages_.push_back(std::make_unique<CardRunner>(m, (int) cards_.size()));
         cards_.push_back(&card);
+    }
     drafter_card_ = cards_.back();
     const Geometry& g = m.geometry();
     facts.name = kProgram;
@@ -689,15 +722,21 @@ std::vector<strata::core::ExpertKey> PagedDeepSeek::get_pool_ranking(int64_t lb,
     return ranking;
 }
 
-bool PagedDeepSeek::publish_residency(const PagedCard& card, std::string& err) {
+bool PagedDeepSeek::publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
+                                      std::string& err) {
     const strata::core::PagePool& pool = card.experts.pool();
+    if (&host != &host_)
+        host_ = host;
     std::vector<const uint8_t*> at(residency_.size(), nullptr);
-    for (size_t i = 0; i < residency_.size(); ++i)
-        if (const size_t layer = i / (size_t) facts.n_expert;
-            residency_[i] != strata::core::kNotResident &&
+    for (size_t i = 0; i < residency_.size(); ++i) {
+        const size_t layer = i / (size_t) facts.n_expert;
+        if (residency_[i] != strata::core::kNotResident &&
             (layer >= (size_t) card.lb && layer < (size_t) card.le ||
              layer >= (size_t) facts.n_layers && card.index + 1 == cards_.size()))
             at[i] = pool.page_address((strata::core::PageId) residency_[i]);
+        else if (i < host.size() && layer >= (size_t) card.lb && layer < (size_t) card.le)
+            at[i] = host[i];   // (the kernels read an address in host memory as one in the pool)
+    }
     const strata::core::OnDevice on(card.dev);
     return m_.set_expert_addresses(at, err, (int) card.index);
 }
@@ -961,8 +1000,7 @@ bool PagedDeepSeek::run_rows_core(const std::vector<strata::spec::StepRow>& rows
             const auto& s = p.smp;
             const uint64_t counter = get_row_counter(rows[pending[(size_t) window.first]].pos);
             if (window.count == 1) {
-                picks[pending[(size_t) window.first]] = m_.sample_row(window.first, s.temperature, s.top_p,
-                    s.top_k, s.min_p, s.seed, counter);
+                m_.queue_row_draw(window.first, s.temperature, s.top_p, s.top_k, s.min_p, s.seed, counter);
                 continue;
             }
             std::vector<int> drafts, got;
@@ -974,6 +1012,10 @@ bool PagedDeepSeek::run_rows_core(const std::vector<strata::spec::StepRow>& rows
             for (size_t i = 0; i < got.size(); ++i)
                 picks[pending[(size_t) window.first + i]] = got[i];
         }
+        const std::vector<int32_t> drawn = m_.take_row_draws();
+        for (const JointWindow& window : joint_windows_)
+            if (window.count == 1)
+                picks[pending[(size_t) window.first]] = drawn[(size_t) window.first];
         for (size_t r = 0; r < pending.size(); ++r)
             note_row_logprobs(rows[pending[r]], picks[pending[r]], (int) r);
         return true;
@@ -1047,7 +1089,7 @@ bool PagedDeepSeek::prepare_inputs(GroupRows& g, const std::vector<strata::spec:
     });
 }
 
-/// Samples in row order after every stage has finished writing retained logits.
+/// Samples every row with one wait for the GPU, after every stage has finished writing retained logits.
 void PagedDeepSeek::sample_pending_rows(GroupRows& g) {
     for (size_t r = 0; r < g.pending.size(); ++r) {
         Part& p = *leads_[(size_t) g.rows[g.pending[r]].session];
@@ -1055,8 +1097,12 @@ void PagedDeepSeek::sample_pending_rows(GroupRows& g) {
         if (p.prompt_open)
             end_prompt(p);
         const auto& s = p.smp;
-        g.picks[g.pending[r]] = m_.sample_row((int) r, s.temperature, s.top_p, s.top_k, s.min_p, s.seed,
-                                              get_row_counter(g.rows[g.pending[r]].pos));
+        m_.queue_row_draw((int) r, s.temperature, s.top_p, s.top_k, s.min_p, s.seed,
+                          get_row_counter(g.rows[g.pending[r]].pos));
+    }
+    const std::vector<int32_t> drawn = m_.take_row_draws();
+    for (size_t r = 0; r < g.pending.size(); ++r) {
+        g.picks[g.pending[r]] = drawn[r];
         note_row_logprobs(g.rows[g.pending[r]], g.picks[g.pending[r]], (int) r);
     }
 }
@@ -1164,7 +1210,7 @@ bool PagedDeepSeek::switch_drafter(bool on, std::string& err) {
         const auto ranking = get_pool_ranking(card->lb, card->le);
         const int64_t most = (int64_t) ranking.size();
         card->experts.set_ranking(ranking, on ? std::min(most, card->experts.count_fitting(ranking)) : most);
-        if (!publish_residency(*card, err))
+        if (!publish_residency(*card, host_, err))
             return false;
     }
     return true;
@@ -1180,6 +1226,7 @@ bool PagedDeepSeek::is_drafter_ready() const {
 /// Keeps the model's state at the end of `p`'s prompt as a checkpoint, and the one before its last token as the anchor
 /// when its conversation started over or went back (Part::pin_next), as the old engine does.
 void PagedDeepSeek::end_prompt(Part& p) {
+    counters_from_ = m_.stats();
     m_.checkpoint(kPromptEndCheck);
     if (p.pin_next)
         m_.pin();
@@ -1209,7 +1256,7 @@ bool PagedDeepSeek::go_to(int64_t pos, std::string& err) {
 /// `x` and `eos`.  -1: go on, else the exit status.
 int read_model_options(int argc, char** argv, Options& o, ProgramOptions& x, std::string& eos) {
     for (int i = 1; i < argc; ++i) {
-        const std::string a = strata::serve::get_primary_option(argv[i]);
+        const std::string a = strata::get_primary_option(argv[i]);
         const auto val = [&](const char* what) -> std::string {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "%s: %s needs a value\n", kProgram.c_str(), what);
@@ -1286,9 +1333,9 @@ void add_ranks(const Model& m, int64_t lb, int64_t le, std::vector<strata::core:
 }
 
 /// Opens `card`'s page pool for conversations of `layout` and the first `max_experts` experts of `ranking` (-1: every
-/// one) in the GPU memory the model left: --gpu-mib, by default what they and one conversation of the whole context
-/// take, leaving `s`'s reserve free.  Its page is the trunk's experts' (the drafter's take whole pages, a few bytes
-/// unused).
+/// one) in the GPU memory the model left: --gpu-mib less the card's dense weights, by default what they and one
+/// conversation of the whole context take, leaving `s`'s reserve free.  Its page is the trunk's experts' (the drafter's
+/// take whole pages, a few bytes unused).
 bool open_card_pool(const Model& m, const PagedSettings& s, const strata::core::StateLayout& layout,
                     int64_t max_experts, const std::vector<strata::core::ExpertKey>& ranking, PagedCard& card,
                     std::string& err) {
@@ -1296,10 +1343,12 @@ bool open_card_pool(const Model& m, const PagedSettings& s, const strata::core::
     const std::vector<uint64_t> blobs = m.get_expert_bytes();
     if (max_experts < 0)
         max_experts = (int64_t) ranking.size();
+    const std::vector<uint64_t> dense = m.get_layer_dense_bytes();
     strata::serve::CardPoolPlan plan = strata::serve::plan_card_pool(
         card, s, layout, m.max_context(),
         strata::core::choose_expert_page_bytes({blobs.begin(), blobs.begin() + m.geometry().nl}), blobs, ranking,
-        max_experts, keep);
+        max_experts, keep, std::accumulate(dense.begin() + card.lb, dense.begin() + card.le,
+                                           s.drafter ? m.get_drafter_weight_bytes((int) card.index) : 0));
     plan.config.label_expert = strata::serve::get_expert_labels(m.geometry().nl);
     const strata::core::OnDevice on(card.dev);
     if (!card.experts.open(strata::serve::get_gpu_chunk_memory(card.dev, plan.config.chunk_bytes), plan.bytes,
@@ -1318,7 +1367,9 @@ strata::core::LayerSizes get_split_sizes(const Geometry& g, const std::vector<ui
     (void) find_kv_sources(g, sources, source_of, err);
     strata::core::LayerSizes sizes;
     for (int il = 0; il < g.nl; ++il) {
-        sizes.dense.push_back(0);   // (outside the pools)
+        // (not known before the load: the start's split takes the whole of --gpu-mib for pool, and so may give a
+        // card more layers than its pool, which its weights shrink, holds well; the first memory change replans)
+        sizes.dense.push_back(0);
         sizes.expert.push_back((experts[(size_t) il] + page - 1) / page * page);
         sizes.fixed_state.push_back((uint64_t) g.win * kv_row_bytes(kKvFp8, g.hd));
         sizes.token_bytes.push_back(0);

@@ -8,18 +8,13 @@
 #pragma once
 
 #include <cstdint>
-#include <cstring>
 
 namespace strata::core {
 
-/// STRATA_NV_CHUNK: unset -> 32768; "16" -> 16384; "0" -> 0 (no NVIDIA ceiling: the engine's 8192); anything else (also "1") -> 32768.
-/// `defaults026`: STRATA_DEFAULTS=026 gives back the 0.2.6 behaviour (8192).
-inline int64_t nv_chunk_ceiling(const char* env, bool defaults026) noexcept {
-    if (defaults026) return 0;
-    if (env == nullptr) return 32768;
-    if (std::strcmp(env, "16") == 0) return 16384;
-    if (env[0] == '0') return 0;
-    return 32768;
+/// Gets the ceiling from the number STRATA_NV_CHUNK (default 32): 16 -> 16384; 0 -> 0 (no NVIDIA ceiling: the engine's
+/// 8192); any other -> 32768.  `defaults026`: STRATA_DEFAULTS=026 gives back the 0.2.6 behaviour (8192).
+inline int64_t nv_chunk_ceiling(int choice, bool defaults026) noexcept {
+    return defaults026 || choice == 0 ? 0 : choice == 16 ? 16384 : 32768;
 }
 
 /// Volta / Turing / Pascal were not measured: they keep 8192. `min_major` is the lowest compute capability major among the visible cards.

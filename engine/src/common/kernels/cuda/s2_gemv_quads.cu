@@ -14,6 +14,7 @@
 //
 // S2 IS SPECIALISED DELIBERATELY: it is 31.64 GiB of the 38 GiB pack, so it is the kernel that matters.  The
 // generic `s_gemv_split` still serves S4 and S8.
+#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/s_gemv.hpp"
 
 #include <cuda_fp16.h>
@@ -83,7 +84,7 @@ void s2_gemv_quads(const uint16_t* x, const uint8_t* codes, const float* scales,
     const size_t smem = (size_t) threads_per_row * sizeof(float);
     s2_gemv_quads_kernel<<<(unsigned) n_out, threads_per_row, smem>>>(x, codes, scales, y, n_in, n_out,
                                                                      threads_per_row);
-    const cudaError_t e = cudaDeviceSynchronize();
+    const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "s2_gemv_quads: %s\n", cudaGetErrorString(e));
         std::exit(1);

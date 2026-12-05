@@ -50,6 +50,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/models/qwen38/kernels/cuda/native_gdn.cu
                           src/models/qwen38/kernels/cuda/native_gr_postops.cu
                           src/models/common/kernels/cuda/native_router.cu
+                          src/models/common/kernels/cuda/cpu_lane.cu src/models/common/cpu_lane.cpp
                           src/models/qwen38/kernels/cuda/route_prior.cu
                           src/models/qwen38/kernels/cuda/native_gdn_preprocess.cu
                           src/models/qwen38/kernels/cuda/native_qsa.cu
@@ -427,11 +428,15 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(tune_rocblas PRIVATE hip::host roc::rocblas)
   endif()
 
+  # The list of settings: the engines take them from the command line and warn about ones no Strata program reads
+  add_library(strata_settings_list STATIC src/common/settings_list.cpp)
+  target_include_directories(strata_settings_list PRIVATE include)
+
   # The paged engine (src/common/serve/paged_engine.cpp): conversations in page pools, over any model's PagedModel
   add_library(strata_paged STATIC src/common/serve/paged_engine.cpp src/common/serve/paged_start.cpp)
   target_include_directories(strata_paged PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_paged PUBLIC strata_engine strata_serve strata_spec strata_state strata_split
-                        ${_strata_gpu_runtime_target})
+                        strata_settings_list ${_strata_gpu_runtime_target})
   if(STRATA_BUILD_TESTS)
     add_executable(paged_start_test src/common/serve/paged_start_test.cpp)
     target_include_directories(paged_start_test PRIVATE ${_strata_gpu_include_directories})
@@ -460,7 +465,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_qwen35 STATIC src/models/qwen36/q36_engine.cu)
   target_include_directories(strata_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_qwen35 PRIVATE strata_prefill strata_kernels strata_serve strata_warnings
-                        ${_strata_gpu_runtime_target})
+                        strata_settings_list ${_strata_gpu_runtime_target})
   if(STRATA_NATIVE_EXPERTS)
     # the hybrid mode (experts that do not all fit in VRAM): the CPU expert pool on ggml-cpu's arithmetic
     target_link_libraries(strata_qwen35 PRIVATE strata_kernels_cpu)
@@ -510,10 +515,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       endif()
       add_test(NAME ds4_kv_rows_parity COMMAND ds4_kv_rows_parity)
       add_test(NAME ds4_kv_rows_parity_split COMMAND ds4_kv_rows_parity)
-      set_tests_properties(ds4_kv_rows_parity_split PROPERTIES ENVIRONMENT "DS4_ATTN_SPLIT=1")
+      set_tests_properties(ds4_kv_rows_parity_split PROPERTIES ENVIRONMENT "STRATA_DS4_ATTN_SPLIT=1")
     endif()
     # the model (strata::ds4::Model), which strata-ds41 runs
-    add_library(strata_dsv41 STATIC ${_ds4}/ds4_model.cu ${_ds4}/ds4_options.cpp ${_ds4}/ds4_vision.cu
+    add_library(strata_dsv41 STATIC ${_ds4}/ds4_model.cu ${_ds4}/ds4_load.cu ${_ds4}/ds4_prefill.cu
+                ${_ds4}/ds4_verify.cu ${_ds4}/ds4_cpu_lane.cu ${_ds4}/ds4_dspark.cu ${_ds4}/ds4_engram.cu
+                ${_ds4}/ds4_vision_tower.cu ${_ds4}/ds4_checkpoints.cu ${_ds4}/ds4_options.cpp ${_ds4}/ds4_vision.cu
                 ${_ds4}/ds4_gguf.cu ${_ds4}/ds4_gguf_cpu.cpp ${_ds4}/ds4_iq.cu ${_ds4}/ds4_iq_cpu.cpp
                 ${_ds4}/ds4_tq.cu ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp
                 src/base/platform/io_priority.cpp)
@@ -545,16 +552,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                                  ${CMAKE_CURRENT_SOURCE_DIR}/${_ds4} ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml)
       target_link_libraries(ds4_gg_bench PRIVATE strata_kernels_cpu Threads::Threads)
       target_compile_definitions(ds4_gg_bench PRIVATE STRATA_DSV41_TQ_CPU=1)
-      # the PCIe lane's cost model on this CPU (Project Maya #312's tests/ds4_lane_bench): no GPU, no model
-      add_executable(ds4_lane_bench tests/dsv41/ds4_lane_bench.cpp ${_ds4}/ds4_gguf_cpu.cpp ${_ds4}/ds4_iq_cpu.cpp
-                     ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp)
-      target_include_directories(ds4_lane_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src/models/deepseekv41
-                                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml)
-      target_link_libraries(ds4_lane_bench PRIVATE strata_dsv41_kernels strata_kernels_cpu Threads::Threads)
-      target_compile_definitions(ds4_lane_bench PRIVATE STRATA_DSV41_TQ_CPU=1)
     endif()
-    # the GGUF kernels against a double-precision reference, the PCIe lane's streamed experts against the VRAM ones' bit for
-    # bit (--lane), and the packed KV caches against the BF16 rows (needs a GPU, no model; built by name)
+    # the GGUF kernels against a double-precision reference and the packed KV caches against the BF16 rows (needs a
+    # GPU, no model; built by name)
     add_executable(ds4_gguf_test EXCLUDE_FROM_ALL tests/dsv41/ds4_gguf_test.cu ${_ds4}/ds4_gguf.cu ${_ds4}/ds4_gguf_cpu.cpp
                    ${_ds4}/ds4_iq.cu ${_ds4}/ds4_iq_cpu.cpp ${_ds4}/ds4_kernels.cu ${_ds4}/ds4_tq.cu
                    ${_ds4}/ds4_tq_cpu.cpp ${_ds4}/ds4_gg_cpu.cpp)
@@ -641,10 +641,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_executable(ds4_experts_rule_test tests/dsv41/experts_rule_test.cpp)
       target_include_directories(ds4_experts_rule_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/${_ds4} ${CMAKE_CURRENT_SOURCE_DIR}/include)
       target_compile_features(ds4_experts_rule_test PRIVATE cxx_std_17)
-      # the timing pick's per-size-class flow correction (ds4_path_policy.hpp, from Project Maya #612)
-      add_executable(ds4_path_policy_test tests/dsv41/path_policy_test.cpp)
-      target_include_directories(ds4_path_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/models/deepseekv41)
-      target_compile_features(ds4_path_policy_test PRIVATE cxx_std_17)
       add_executable(ds4_pick_rule_test tests/dsv41/pick_rule_test.cpp)
       target_include_directories(ds4_pick_rule_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/${_ds4})
       target_compile_features(ds4_pick_rule_test PRIVATE cxx_std_17)
@@ -980,6 +976,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(gemm_dequant_side_parity PRIVATE strata_prefill )
     add_test(NAME gemm_dequant_side_parity COMMAND gemm_dequant_side_parity)
     set_tests_properties(gemm_dequant_side_parity PROPERTIES SKIP_RETURN_CODE 77)
+    # Gemm::f16 with another GPU current against its own, bitwise (GPU, synthetic, no model; 77 with one GPU)
+    add_executable(gemm_device_test src/common/kernels/prefill/gemm_device_test.cu)
+    target_link_libraries(gemm_device_test PRIVATE strata_prefill )
+    add_test(NAME gemm_device_test COMMAND gemm_device_test)
+    set_tests_properties(gemm_device_test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(gemm_w16_parity src/common/kernels/prefill/gemm_w16_parity.cu)
     target_link_libraries(gemm_w16_parity PRIVATE strata_prefill )
     add_test(NAME gemm_w16_parity COMMAND gemm_w16_parity)
@@ -1163,6 +1164,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_test(NAME route_resident_parity COMMAND route_resident_parity)
   set_tests_properties(route_resident_parity PROPERTIES TIMEOUT 120)
 
+  # the CPU-expert lane end to end (publish, host answer, wait and add), including mailbox reuse
+  add_executable(cpu_lane_test src/models/common/cpu_lane_test.cpp)
+  target_include_directories(cpu_lane_test PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(cpu_lane_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME cpu_lane_test COMMAND cpu_lane_test)
+  set_tests_properties(cpu_lane_test PROPERTIES TIMEOUT 60)
+
   add_executable(router_top10_parity src/common/kernels/router_top10_parity.cpp)
   target_include_directories(router_top10_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(router_top10_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
@@ -1334,9 +1342,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_executable(platform_memory_test src/base/platform/memory_test.cpp)
   target_link_libraries(platform_memory_test PRIVATE strata_core ${_strata_gpu_runtime_target})
   add_test(NAME platform_memory_test COMMAND platform_memory_test)
-  add_executable(platform_env_test src/base/platform/env_test.cpp)
-  target_include_directories(platform_env_test PRIVATE include)
-  add_test(NAME platform_env_test COMMAND platform_env_test)
+  add_executable(base_settings_test src/base/settings_test.cpp)
+  target_include_directories(base_settings_test PRIVATE include)
+  add_test(NAME base_settings_test COMMAND base_settings_test)
 
   # read_pieces: merged unbuffered reads return the bytes a plain read gives (CPU only).
   add_executable(platform_piece_reads_test src/base/platform/piece_reads_test.cpp)
@@ -1352,6 +1360,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_executable(lost_context_test src/base/gpu/lost_context_test.cpp)
   target_link_libraries(lost_context_test PRIVATE strata_core ${_strata_gpu_runtime_target})
   add_test(NAME lost_context_test COMMAND lost_context_test)
+
+  # The runtime stand-ins (runtime_calls.hpp) tell an installed hook about each call, and nothing without one; skips
+  # without a GPU
+  add_executable(runtime_calls_test src/base/gpu/runtime_calls_test.cpp)
+  target_link_libraries(runtime_calls_test PRIVATE strata_core ${_strata_gpu_runtime_target})
+  add_test(NAME runtime_calls_test COMMAND runtime_calls_test)
+  set_tests_properties(runtime_calls_test PROPERTIES SKIP_RETURN_CODE 77)
 
   # #3431: the expert arena's registered ranges keep their GPU aliases clear of the process's own memory (Windows HIP; else skips)
   add_executable(pinned_alias_test src/core/pinned_alias_test.cpp)

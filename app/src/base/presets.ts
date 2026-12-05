@@ -91,28 +91,43 @@ export function parseArgLines(text: string): string[] {
     });
 }
 
-/** Gets the value of `flag` in `args` (the last one if it is repeated): its value, `true` for a switch, or
- *  `undefined` if absent. */
+/** Gets the value of `flag` in `args` (the last one if it is repeated, counting its older spellings in
+ *  FLAG_ALIASES): its value, `true` for a switch, or `undefined` if absent. */
 export function getArg(args: readonly string[] | undefined, flag: string): string | true | undefined {
-    const found = splitArgs(args ?? []).filter(([f]) => f === flag).at(-1);
-    return found && (found[1].length ? found[1].join(' ') : true);
+    const found = splitArgs(args ?? []).filter(([f]) => isSpellingOf(f, flag)).at(-1);
+    if (!found)
+        return undefined;
+    const value = found[1].length ? found[1].join(' ') : true;
+    return found[0] !== flag && value !== true ? FLAG_ALIASES[found[0]].convert(value) : value;
 }
 
-/** Gets `args` with `flag` set to `value` (`true`: a switch; `undefined`/`false`: removed). An existing flag
- *  keeps its position; a new one goes at the end. */
+/** Gets `args` with `flag` set to `value` (`true`: a switch; `undefined`/`false`: removed), and its older
+ *  spellings removed. An existing flag keeps its position; a new one goes at the end. */
 export function setArg(args: readonly string[] | undefined, flag: string, value: string | boolean | undefined)
     : string[] {
     const parts = splitArgs(args ?? []);
-    const index = parts.findIndex(([f]) => f === flag);
+    const index = parts.findIndex(([f]) => isSpellingOf(f, flag));
     const replacement: [string, string[]][] = value === undefined || value === false ? []
         : [[flag, value === true ? [] : [value]]];
-    const kept = parts.filter(([f], i) => f !== flag || i === index);
-    const at = kept.findIndex(([f]) => f === flag);
+    const kept = parts.filter(([f], i) => !isSpellingOf(f, flag) || i === index);
+    const at = kept.findIndex(([f]) => isSpellingOf(f, flag));
     if (at >= 0)
         kept.splice(at, 1, ...replacement);
     else
         kept.push(...replacement);
     return kept.flatMap(([f, values]) => (f ? [f, ...values] : values));
+}
+
+/** Older spellings of engine flags that the engines still take: the current flag, and how a value of the old
+ *  one is written for it. */
+const FLAG_ALIASES: Record<string, { flag: string; convert(value: string): string }> = {
+    // --route-tail-skip R keeps each token's top R experts, which --expert-skip-hack spells -R
+    '--route-tail-skip': { flag: '--expert-skip-hack', convert: v => /^\d+$/.test(v) ? String(-Number(v)) : v },
+};
+
+/** Tells whether `f` is `flag` or one of its older spellings. */
+function isSpellingOf(f: string, flag: string): boolean {
+    return f === flag || FLAG_ALIASES[f]?.flag === flag;
 }
 
 /** Gets the model family a preset runs: from `arch`, or guessed from the engine program's name. */

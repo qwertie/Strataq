@@ -19,7 +19,7 @@ describe('parseMemoryReport', () => {
         ]);
         const [gpu, ram] = report.memories;
         expect(gpu).toMatchObject({ id: 'gpu0', name: 'AMD Radeon 8060S', total: 1000, free: 200, setting: 600,
-            uses: { experts: 350, weights: 100 }, extra: { setting_weights: 50, kept_free: 10 } });
+            settingWeights: 50, uses: { experts: 350, weights: 100 }, extra: { kept_free: 10 } });
         expect(gpu.blocks[0]).toEqual({ category: 'experts', pool: 'Expert pool', label: 'Layer 1', bytes: 300 });
         // An older engine's category totals on the MEMORY line are its uses
         expect(ram.uses).toEqual({ weights: 70 });

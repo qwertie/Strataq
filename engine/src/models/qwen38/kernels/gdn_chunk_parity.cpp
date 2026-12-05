@@ -15,7 +15,7 @@
 // (< 64 tokens) and the output norm are part of what is compared - the recurrence kernels' raw FP32 output for
 // the kernel comparisons (0.1.38's gdn_out_norm_kernel leaves it in place and writes only the FP16 copy), and
 // the norm's FP16 output once against the host reference's normalized values.
-#include "strata/base/platform/env.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/models/qwen38/prefill/gdn_chunk.hpp"
 #include "strata/models/qwen38/prefill/kernels.hpp"
 
@@ -30,10 +30,6 @@
 #include <string>
 #include <vector>
 
-#if defined(_WIN32)   // MSVC has no setenv / unsetenv
-#define setenv(k, v, o) _putenv_s((k), (v))
-#define unsetenv(k) _putenv_s((k), "")
-#endif
 
 namespace {
 
@@ -189,8 +185,8 @@ void run_case(int64_t T, uint64_t seed) {
         y_fast(y_ref.size()), st_fast(st0.size()), y_fma(y_ref.size()), st_fma(st0.size());
     auto run = [&](const char* chunk, const char* warp, std::vector<float>& y, std::vector<float>& st,
                    std::vector<float>* y16f = nullptr) {
-        strata::platform::set_env("STRATA_GDN_CHUNK", chunk);
-        strata::platform::set_env("STRATA_GDN_REC_WARP", warp);
+        strata::settings().set("gdn-chunk", chunk);
+        strata::settings().set("gdn-rec-warp", warp);
         check(cudaMemcpy(d_st, d_st0, st0.size() * 4, cudaMemcpyDeviceToDevice), "D2D");
         strata::prefill::gdn_recurrence(d_st, d_h, d_g, d_b, d_z, d_ga, eps, d_y, d_y16, T, nullptr);
         check(cudaDeviceSynchronize(), "sync");

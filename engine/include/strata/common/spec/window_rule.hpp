@@ -4,6 +4,7 @@
 // probabilities).  Header only, no device types: the paged engine's decode step of every backend calls it.
 #pragma once
 
+#include "strata/base/settings.hpp"
 #include "strata/common/spec/confidence.hpp"
 
 #include <algorithm>

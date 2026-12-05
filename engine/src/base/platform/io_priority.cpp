@@ -1,5 +1,6 @@
 // #4733: see include/strata/base/platform/io_priority.hpp
 #include "strata/base/platform/io_priority.hpp"
+#include "strata/base/settings.hpp"
 
 #include <cstdlib>
 
@@ -17,8 +18,7 @@ namespace strata::platform {
 
 int restore_normal_io_priority(std::FILE* log) {
 #if defined(_WIN32)
-    const char* keep = std::getenv("STRATA_KEEP_IO_PRIORITY");
-    if (keep != nullptr && keep[0] == '1') return -1;
+    if (strata::settings().is_on("keep-io-priority", false)) return -1;
     using Query = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
     using Set = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG);
     HMODULE nt = GetModuleHandleW(L"ntdll.dll");

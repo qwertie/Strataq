@@ -24,6 +24,8 @@
 #include "strata/core/expert_cache.hpp"
 #include "strata/base/gpu/pinned.hpp"
 #include "strata/common/experts/exchange_storage.hpp"
+#include "strata/common/experts/expert_room.hpp"
+#include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/experts/hit_hook.hpp"
 #include "strata/common/experts/ram_tier.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
@@ -114,6 +116,9 @@ public:
     /// stays valid for the layer it was asked in and the next one or two; a consumer that keeps a blob longer (the
     /// prompt path's stager queues a whole chunk) copies it with `copy_blob` instead.
     virtual bool transient(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return false; }
+    /// Gets whether computing (layer, expert) now would read it from the SSD (--disk-skip-hack); false for a source
+    /// that cannot tell.
+    virtual bool is_read_from_ssd(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return false; }
     /// #1353: of the bytes `transient` experts would be copied from, the share whose pages are in RAM right now (a
     /// GGUF read in place whose page cache is warm), measured on a sample of up to `samples` experts; -1 when this
     /// source cannot tell (not a file source, or no residency query on this OS).  The prompt path's stager uses it to
@@ -264,9 +269,6 @@ struct GpuPlanSink {
     /// copy engine.  counts[0] = VRAM groups, counts[1] = all entries, counts[2] = PCIe groups.
     unsigned long long* ptr2 = nullptr;
     int32_t* start2 = nullptr;
-    /// STRATA_ADAPT_FETCH (pcie_mode 2): per PCIe group, the VRAM cache slot its blob is copied into instead of
-    /// staging (0: staging).  staging_cap entries.
-    unsigned long long* dst2 = nullptr;
     unsigned long long staging = 0;
     int64_t staging_cap = 0;
     int64_t cap = 0;
@@ -278,99 +280,9 @@ struct GpuPlanSink {
     /// kernel reads the mapped arena directly; 2 = a copy kernel stages it inside the graph.  For 1 and 2 `ptr2`
     /// holds the arena's device alias.
     int pcie_mode = 0;
-    int32_t cpu_jobs = 0;   ///< host only: the distinct experts the pool computes for the layer just published
     int device = -1;        ///< the GPU the plan runs on: its PCIe share and the CPU's rows are counted as its traffic
 };
 
-/// Verifier::set_pcie_balance: a verify window's costs, fitted to each layer's measured times (ms, least squares with
-/// forgetting): the CPU pool's time with n_c CPU and n_p PCIe experts, a + c n_c + d n_p (none: p0) - d is the PCIe
-/// copies' DRAM reads slowing the pool, as the pool and the link read the same RAM - and the GPU's, g0 + g n_p.  A
-/// layer then reads over PCIe the m of its nmiss misses that minimizes max(GPU, CPU). Measured: an RTX 5090 + 9950X3D
-/// pool is DRAM-bound (moving experts to PCIe left the pool's time where it was, d ~ c: few move), one worker on
-/// ggml-cpu's dot is not (d ~ 0: most move). Until both fits have data, and while `on` is off, pcie_num's share.
-struct PcieModel {
-    bool on = false;
-    double a = 0, c = 0, d = 0, p0 = 0, g0 = 0, g = 0;   ///< the fits (read by `pick`)
-    int np0 = 0;
-    double A[3][3] = {}, B[3] = {};   ///< the CPU fit's normal equations, [1, n_c, n_p]
-    double C[2][2] = {}, D[2] = {};   ///< the GPU fit's, [1, n_p]
-    int ncpu = 0, ngpu = 0, ngpu_p = 0;   ///< samples in each (ngpu_p: with a PCIe expert)
-    uint32_t explore = 0;
-    static void mean(double& v, int& n, double x) {   // the first 16 evenly, then 1/20 each
-        if (n < 16) v += (x - v) / ++n;
-        else v += 0.05 * (x - v);
-    }
-    /// One layer's times: the pool's `p` with `n_c` CPU and `n_p` PCIe experts, the GPU's `gpu` (ms).
-    void sample(int n_c, int n_p, double p, double gpu) {
-        constexpr double lam = 0.995;   // ~200 layers' memory: a few windows
-        if (n_c == 0) mean(p0, np0, p);
-        else {
-            const double x[3] = {1.0, (double) n_c, (double) n_p};
-            for (int i = 0; i < 3; ++i) {
-                B[i] = lam * B[i] + x[i] * p;
-                for (int j = 0; j < 3; ++j) A[i][j] = lam * A[i][j] + x[i] * x[j];
-            }
-            ++ncpu;
-        }
-        const double y[2] = {1.0, (double) n_p};
-        for (int i = 0; i < 2; ++i) {
-            D[i] = lam * D[i] + y[i] * gpu;
-            for (int j = 0; j < 2; ++j) C[i][j] = lam * C[i][j] + y[i] * y[j];
-        }
-        ++ngpu;
-        ngpu_p += n_p > 0;
-    }
-    /// Solve both fits (after a window). A ridge keeps a fit whose counts barely vary near its mean ratio.
-    void solve() {
-        if (ncpu >= 8) {
-            double M[3][4];
-            for (int i = 0; i < 3; ++i) {
-                for (int j = 0; j < 3; ++j) M[i][j] = A[i][j] + (i == j && i > 0 ? 1e-3 * A[0][0] : 0.0);
-                M[i][3] = B[i];
-            }
-            bool ok = true;
-            for (int k = 0; k < 3 && ok; ++k) {   // Gauss-Jordan, partial pivot
-                int piv = k;
-                for (int i = k + 1; i < 3; ++i) if (std::abs(M[i][k]) > std::abs(M[piv][k])) piv = i;
-                if (std::abs(M[piv][k]) < 1e-12) { ok = false; break; }
-                for (int j = 0; j < 4; ++j) std::swap(M[k][j], M[piv][j]);
-                for (int i = 0; i < 3; ++i) {
-                    if (i == k) continue;
-                    const double f = M[i][k] / M[k][k];
-                    for (int j = k; j < 4; ++j) M[i][j] -= f * M[k][j];
-                }
-            }
-            if (ok) {
-                a = std::max(M[0][3] / M[0][0], 0.0);
-                c = std::max(M[1][3] / M[1][1], 0.0);
-                d = std::clamp(M[2][3] / M[2][2], 0.0, c);   // a PCIe expert slows the pool at most as one of its own
-            }
-        }
-        if (ngpu >= 8 && ngpu_p >= 4) {
-            const double det = C[0][0] * C[1][1] - C[0][1] * C[1][0];
-            if (std::abs(det) > 1e-12) {
-                g0 = std::max((D[0] * C[1][1] - C[0][1] * D[1]) / det, 0.0);
-                g = std::max((C[0][0] * D[1] - C[1][0] * D[0]) / det, 0.0);
-            }
-        }
-    }
-    bool ready() const { return on && ncpu >= 8 && ngpu_p >= 4; }
-    /// The PCIe count for a layer of `nmiss` misses (`fixed`: pcie_num's).  Every 64th layer with a miss that would
-    /// keep them all on one side moves one to the other, so both fits keep seeing both.
-    int pick(int nmiss, int fixed) {
-        int m = fixed;
-        if (ready()) {
-            double best = 1e300;
-            for (int k = 0; k <= nmiss; ++k) {
-                const double cpu = nmiss - k > 0 ? a + c * (nmiss - k) + d * k : p0;
-                const double t = std::max(g0 + g * k, cpu);
-                if (t < best - 1e-6) { best = t; m = k; }
-            }
-        }
-        if (on && nmiss >= 1 && (++explore & 63u) == 0) m = m == 0 ? 1 : m == nmiss ? nmiss - 1 : m;
-        return m;
-    }
-};
 
 /// The adapter's own state.  One per session, reused every layer so the token path allocates nothing (P2.T10).
 struct ForesightSwap;
@@ -495,15 +407,13 @@ struct ExpertDispatch {
     /// each layer's distinct missed experts (the last ones in routing order) are read by the GPU over PCIe.
     GpuPlanSink* plan = nullptr;
     int pcie_num = 0;
-    PcieModel pcie_model;          ///< Verifier::set_pcie_balance: the PCIe count from measured costs
     int64_t pcie_experts = 0;      ///< distinct experts the GPU read over PCIe in verify windows
     /// #588: routed (token, expert) entries the GPU computed from outside its cache in verify windows: read over PCIe
     /// (--pcie-frac, kind 1) or on another GPU (kind 2).  In neither cache_hits nor cache_refused.
     int64_t offload_entries = 0;
-    /// STRATA_ROUTE_TAIL_SKIP=R: entries skipped (a missed expert every token of the window routes only at rank >= R)
-    /// and the distinct experts behind them (neither copied nor computed)
-    int64_t tail_skipped = 0;
-    int64_t tail_experts = 0;
+    /// The GPU pool's free room, which keeps an expert the expert skips would leave out (PagedModel::set_expert_room;
+    /// null: none)
+    ExpertRoom* room = nullptr;
     double ms_plan = 0, ms_actq = 0, ms_jobs = 0, ms_run = 0;   ///< verify-window dispatch sections
     /// 149-cold STRATA_COLD_OVERLAP: 0 off (the CPU starts once every blob of the layer is read), 1 the blobs that
     /// must be read are read in the background while the pool computes the ready experts, each landed one computed
@@ -521,36 +431,6 @@ struct ExpertDispatch {
     /// Plan v0.3 P6: decayed routing counts per (layer, expert) during decode (sized by the caller; empty = off),
     /// which the driver uses to swap the most-routed missing experts into the VRAM tier between rounds.
     std::vector<float> usage;
-    /// The adaptive tier's evictions reach the device's table before the next window, not when the round's copies
-    /// land: until then doorbell_publish_res can skip a layer's activation while the pool computes an evicted expert
-    /// from the one published before.  The driver sets it where the tier does not wait for its copies
-    /// (STRATA_ADAPT_NOWAIT=1, STRATA_ADAPT_LAG > 1; STRATA_ADAPT_EVICT_SYNC=0: off, for an A/B).  `res_dirty` asks the
-    /// driver to patch the device's copy before the next window, `res_dirty_idx` lists the entries changed since.
-    bool evict_sync = false;
-    bool res_dirty = false;
-    std::vector<int32_t> res_dirty_idx;
-    /// STRATA_ADAPT_CHECKRES: the device's residency table as read back before the window; a layer with CPU experts
-    /// whose routed ids all look resident there publishes no activation (doorbell_publish_res) - counted
-    const int32_t* dres_check = nullptr;
-    int64_t stale_x = 0;
-    /// Opt-in (STRATA_ADAPT_FETCH): the PCIe share admits into the VRAM tier.  Its blobs cross into VRAM anyway, so the
-    /// layer's most-routed misses (`usage`) take the share, and one routed at least `fetch_min` and `fetch_margin` more
-    /// than its layer's least-routed resident expert not routed in the window is copied into that one's slot instead
-    /// of staging - a swap with no RAM read of its own.  `res_mut` is `host_res`, written here (and listed in
-    /// `res_dirty_idx`); `in_flight`: experts the adaptive tier is copying in.
-    int fetch_admit = 0;
-    float fetch_min = 1.0f, fetch_margin = 0.5f;
-    int32_t* res_mut = nullptr;
-    std::vector<uint8_t> in_flight;
-    std::vector<uint8_t> fetch_mark;   ///< per expert of the layer: routed in the window
-    /// STRATA_ADAPT_FETCH: whether the pool can admit into `layer` now (a window still needs a PCIe share there)
-    bool fetch_can(int64_t layer) const;
-    /// per layer: the PCIe share fetched there since the tier's last round (the tier leaves those layers' fetchable
-    /// candidates to the admission under STRATA_ADAPT_FETCH=2, and swaps the rest itself)
-    std::vector<uint8_t> fetch_avail;
-    int64_t fetch_admitted = 0;
-    bool fetch_log_on = false;          ///< STRATA_ADAPT_FETCH_VERIFY: keep the admissions for a read-back
-    std::vector<std::pair<int64_t, int32_t>> fetch_log;   ///< (layer * n_expert + expert, slot)
     int64_t multi_misses = 0;      ///< distinct (layer, expert) pairs the CPU computed in verify windows
     int64_t multi_entries = 0;     ///< routed (token, expert) entries the CPU served in verify windows
     /// Multi-GPU: the second GPU's tier.  Its experts are computed there instead of on the CPU (kind 2).
@@ -574,15 +454,22 @@ struct ExpertDispatch {
 void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd,
                           int64_t k, float* out);
 
-/// Plan v0.3 P6: the pool for a verify window of `n_tok` tokens.  `x_f` is (n_tok, n_embd), `ids` (n_tok, k) and
-/// `out` (n_tok * k, n_embd).  Each distinct missed expert is computed once for all the tokens routed to it;
-/// resident experts' rows are zeroed (the GPU adds them).  Requires `host_res` (the token-graph residency).
-/// STRATA_ROUTE_TAIL_SKIP rank (0: off).  Unset in the environment: 0 until the serve start-up sets the default.
-int tail_skip_rank();
-void set_tail_skip_rank(int r);
+/// Gets the expert skips of Qwen3.8's verify windows (all 0 until strata-q38's start-up default,
+/// set_expert_skip_default, or a setting changes them).
+ExpertSkips get_expert_skips();
+/// Changes get_expert_skips's settings for the windows after this.
+void set_expert_skips(const ExpertSkips& s);
 
-void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out, strata::kernels::cpu::NativeArithmetic arithmetic = strata::kernels::cpu::NativeArithmetic::Default);
+/// Plan v0.3 P6: the pool for a verify window of `n_tok` tokens.  `x_f` is (n_tok, n_embd), `ids` and `weights` (the
+/// route weights; null: unknown) (n_tok, k), and `out` (n_tok * k, n_embd).  Each distinct missed expert is computed
+/// once for all the tokens routed to it.  `routed` (laid out as ids; null: ids) are the router's own picks, before a
+/// route prior: the counts of use (`usage`) take them.  `gpu` (n_tok * k; null: this host plans, with `host_res` and
+/// the GPU plan sink) is the GPU's own decision of the entries it computes.  `rows[i]` is set to 1 where out's row i
+/// holds an entry for the GPU to add (the CPU's, a peer's or a helper's), else 0.
+void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, const float* weights,
+                                const int32_t* routed, const int32_t* gpu, int64_t n_tok, int64_t k, float* out,
+                                uint8_t* rows, strata::kernels::cpu::NativeArithmetic arithmetic =
+                                    strata::kernels::cpu::NativeArithmetic::Default);
 
 /// **THE HITS, LAUNCHED AFTER THE MISSES ARE STAGED AND BEFORE `post[l]`.**  Same shape as `PoolFn` and for the
 /// same reason: `session_loop` owns the ORDER and this owns the work, so the loop needs to know nothing about
@@ -695,12 +582,6 @@ public:
     bool stage_exchange(int64_t layer, int64_t in, int64_t out, int64_t q);
     /// After the GPU copies of every staged swap have landed.  Returns how many exchanges were applied.
     int64_t commit_exchanges();
-    /// 0.1.43 (STRATA_ADAPT_OVERLAP): BEFORE the GPU copies of the staged swaps have landed, make each staged `out` look to the
-    /// planner as it will after `commit_exchanges` (pinned, with a device alias into its exchange buffer, so the PCIe share
-    /// treats it exactly as a committed one) without touching `in`'s place, which the copy still reads.  `commit_exchanges`
-    /// (after the copies have landed) ends it.  False: not possible here (rotation, exchange buffers not page-locked): the
-    /// caller waits for the copies instead.
-    bool soft_commit_exchanges();
     /// `commit_exchanges` in two halves, for the asynchronous adaptive tier (--adapt-async): `commit_copies` moves
     /// every staged evicted blob into its `in`'s place in the copy (on another thread: safe once nothing computes `in`
     /// from RAM - it is resident on the GPU - while `out` is still read from its exchange buffer), then `commit_flip`
@@ -1100,8 +981,6 @@ private:
     std::vector<Exchange> staged_;
     std::atomic<ForesightSwap*> fs_swap_{nullptr};   ///< set_foresight_swap
     void fs_hold_staged(bool hold);
-    std::vector<size_t> soft_in_;             ///< soft_commit_exchanges: per `out` index, the `in` whose place it will take (SIZE_MAX: none)
-    const uint8_t* xstage_dev_ = nullptr;     ///< the exchange buffers' device alias (soft_commit_exchanges)
     uint8_t* xstage_ = nullptr;               ///< exchange buffers, `xstage_cap_ x xstage_blob_`
     bool xstage_pinned_ = false;
     int64_t xstage_cap_ = 0;

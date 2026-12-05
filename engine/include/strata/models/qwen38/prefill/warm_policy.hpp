@@ -15,10 +15,10 @@
 namespace strata::prefill {
 
 /// `gcn_archs`: gcnArchName of every visible HIP device (a ":sramecc+:xnack-" feature suffix is ignored);
-/// `env`: the value of STRATA_PREFILL_WARM or nullptr.  "0" turns the warm-up off, "1" on whatever the cards are.
-inline bool warm_gemm_wanted(const std::vector<std::string>& gcn_archs, const char* env) {
-    if (env != nullptr && env[0] == '0') return false;
-    if (env != nullptr && env[0] == '1') return true;
+/// `choice`: STRATA_PREFILL_WARM as a Settings::tri choice (1 on, 0 off, -1 unset): 0 turns the warm-up off, 1 on
+/// whatever the cards are.
+inline bool warm_gemm_wanted(const std::vector<std::string>& gcn_archs, int choice) {
+    if (choice >= 0) return choice != 0;
     if (gcn_archs.empty()) return true;
     const auto base = [](const std::string& a) { return a.substr(0, a.find(':')); };
     const std::string first = base(gcn_archs.front());

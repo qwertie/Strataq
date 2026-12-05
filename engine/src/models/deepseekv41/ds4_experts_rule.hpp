@@ -1,29 +1,30 @@
 // Strata. Experts per word: the "faster mode" rule of the DeepSeek V4.1 engine.  Header only, no GPU code (tests/dsv41/experts_rule_test.cpp).
 //
 // The model routes every word to its top 6 experts.  On a PC with a small graphics card the CPU lane and the SSD set the speed, and
-// each expert dropped saves their bytes: the router's top N are kept and their weights renormalised (the same selection the full
-// model makes, a shorter list).  The default is 5 where the graphics memory is 16 GiB or less, or the GPU shares the PC's RAM, or the cards are RDNA4 (one card, or two or more holding half of the experts), the model's own count elsewhere;
-// --experts N says it outright (--experts 6: full quality), DS4_TOPK=N is the test override over everything.
+// each expert dropped saves their bytes: the router's top N are kept at the weights they have among all 6, not renormalised (the same
+// selection the full model makes, a shorter list; ds4_kernels.cuh's route() says why).  The default is 5 where the graphics memory is 16 GiB or less, or the GPU shares the PC's RAM, or the cards are RDNA4 (one card, or two or more holding half of the experts), the model's own count elsewhere;
+// --experts N says it outright (--experts 6: full quality), STRATA_DS4_TOPK=N is the test override over everything.
 #pragma once
 
 #include <cstdint>
 #include <algorithm>
 #include <cstdlib>
 
+#include "strata/base/settings.hpp"
 #include "strata/core/defaults_026.hpp"
 
 namespace strata::ds4 {
 
-// STRATA_DEFAULTS=026 (defaults_026.hpp) or DS4_DEFAULTS=026: the master switch.  Every default the DeepSeek engine changed since v0.2.6 goes back to what v0.2.6 did, so "off" in the app's
+// STRATA_DEFAULTS=026 (defaults_026.hpp) or STRATA_DS4_DEFAULTS=026: the master switch.  Every default the DeepSeek engine changed since v0.2.6 goes back to what v0.2.6 did, so "off" in the app's
 // "DeepSeek speed-ups" really is version 0.2.6.  Each rule below takes `v026` (the engine passes defaults_026()); an explicit per-feature variable or
-// flag (DS4_ATTN_SLAB=N, DS4_COPY_PIN=1, DS4_FAST_ATTN=1, --experts N, --prefill-chunk N, ...) still wins over it.  The list, from
+// flag (STRATA_DS4_ATTN_SLAB=N, DS4_COPY_PIN=1, STRATA_DS4_FAST_ATTN=1, --experts N, --prefill-chunk N, ...) still wins over it.  The list, from
 // `git diff v0.2.6..f-027-int2 -- src/dsv41`: the staging ring, the prompt chunk rule, the attention slab (base and growth), the pinned copy,
 // the huge-page arena, the matrix-core attention, the drafter's cumulative cut, the 5-experts default, the store's spare slots and put, the
 // store settle after a prompt, the dense dequantizer, the F16 gate/up operand, the markov head in Q8, the head's column count, the RDNA3 WMMA GEMM.
-/// Tells whether DeepSeek's v0.2.6 defaults are asked for (read once). DS4_DEFAULTS is the name the app's switch saved and
+/// Tells whether DeepSeek's v0.2.6 defaults are asked for (read once). STRATA_DS4_DEFAULTS is the name the app's switch saved and
 /// the 0.2.7 release notes gave up to 0.2.13, so settings saved then keep working.
 inline bool defaults_026() {
-    static const bool on = strata::defaults_026() || is_026_token(std::getenv("DS4_DEFAULTS"));
+    static const bool on = strata::defaults_026() || is_026_token(strata::settings().text("ds4-defaults"));
     return on;
 }
 
@@ -115,7 +116,7 @@ inline bool store_gpu_shares_ram(bool any_integrated_device, uint64_t avail_befo
 
 // The chunked prompt's attention slab (rows a pass: the dense projections q_b / wo_a / wo_b are dequantized and multiplied once a slab, so
 // a 256-row slab dequantizes them 32 times for an 8K prompt).  `base`: the 0.2.6 rule (8 MB of rows / heads width, 256 on this model).
-// DS4_ATTN_SLAB=N (`env` >= 0): 0 gives the 0.2.6 rule back, N > 0 asks for that many rows (64..chunk, a multiple of 64).  Unset (`env` < 0):
+// STRATA_DS4_ATTN_SLAB=N (`env` >= 0): 0 gives the 0.2.6 rule back, N > 0 asks for that many rows (64..chunk, a multiple of 64).  Unset (`env` < 0):
 // automatic - up to 2048 rows, but only where the bigger buffers take VRAM no expert would have used: `spare_bytes` is the card's room
 // beyond what its expert tier can use (huge when the tier is off, e.g. --vram-experts 0), `bytes_per_row` the buffers' cost of one row.
 // The answers do not change with the slab (a row's arithmetic is its own), but the experts a card holds do: measured 2026-10-26 on the RTX
@@ -126,12 +127,12 @@ inline bool store_gpu_shares_ram(bool any_integrated_device, uint64_t avail_befo
 // ppts with the 256-row rule against 1324 / 1353 / 1363 with a 1024-row slab (+9%), decode 77.7 against 78.1 tok/s, 268 MB a device (1% of
 // the card).  That branch asks for min(chunk, 1024) rows whatever the spare room (the spare of such a box is negative: its room is all
 // experts), and never less than the base; the automatic growth on top of it still applies where the room is there.  A unified-memory GPU
-// (the caller passes env 0 there) and DS4_ATTN_SLAB=0 never take either branch.  The caller passes 0 for `expert_share` in a build that is not
+// (the caller passes env 0 there) and STRATA_DS4_ATTN_SLAB=0 never take either branch.  The caller passes 0 for `expert_share` in a build that is not
 // HIP: that branch is the 4 x R9700 measurement.
 inline int attn_slab_rows(int env, int chunk, int base, double spare_bytes, double bytes_per_row, double expert_share = 0.0,
                           bool v026 = false) {
     auto clampn = [&](int a) { return std::max(64, std::min(chunk, a) / 64 * 64); };
-    if (v026 && env < 0) env = 0;   // 0.2.6: DS4_ATTN_SLAB unset gave the base; DS4_ATTN_SLAB=N still asks for N rows
+    if (v026 && env < 0) env = 0;   // 0.2.6: STRATA_DS4_ATTN_SLAB unset gave the base; STRATA_DS4_ATTN_SLAB=N still asks for N rows
     if (env == 0) return base;
     if (env > 0) return clampn(env);
     int rows = base;
@@ -168,12 +169,9 @@ inline int staging_ring_mb(double share, double room_bytes, int n_dev, bool inte
     return (int) streamed;
 }
 
-// DS4_TOPK=N (a test, not for users): over the flag and the rule; returns the count to use
+// STRATA_DS4_TOPK=N (a test, not for users): over the flag and the rule; returns the count to use
 inline int experts_test_override(int chosen, int model_k) {
-    if (const char* v = std::getenv("DS4_TOPK")) {
-        const int n = std::atoi(v);
-        if (n >= 1 && n <= model_k) return n;
-    }
+    if (const int n = strata::settings().int_or("ds4-topk", 0); n >= 1 && n <= model_k) return n;
     return chosen;
 }
 
@@ -200,7 +198,7 @@ inline bool copy_hugetlb_default(int env, double pool_free_bytes, double copy_by
     return pool_free_bytes > 0.0 && pool_free_bytes >= copy_bytes;
 }
 
-// DS4_FAST_ATTN (the chunked prompt's attention on the matrix cores): env -1 unset, else 0 / 1; 0.2.6: opt-in; 0.2.7: on for
+// STRATA_DS4_FAST_ATTN (the chunked prompt's attention on the matrix cores): env -1 unset, else 0 / 1; 0.2.6: opt-in; 0.2.7: on for
 // gfx1200 / gfx1201, and (this change) on for gfx1151 on Windows, where it measured +43.6% on a 32K prompt (101.6 -> 70.8 s,
 // sparse attention 38.3 -> 7.0 s), the same greedy first token and a first-token KL far under the 0.0228 bar.
 inline bool fast_attn_default(int env, bool gfx12, bool gfx1151win = false, bool v026 = false) {
@@ -221,19 +219,19 @@ inline bool store_feature_default(int env, bool v026 = false) {
     return !v026;
 }
 
-// DS4_SETTLE_STORE (the RAM store's post-prompt preload) when the variable is unset: 0.2.6 ran it (1), 0.2.7 does not (0: it cost a 4K prompt 4.7 s).
+// The RAM store's post-prompt preload: 0.2.6 ran it (1), 0.2.7 does not (0: it cost a 4K prompt 4.7 s).
 inline float settle_store_default(bool v026 = false) { return v026 ? 1.0f : 0.0f; }
 // The preload skips the experts the CPU lane already holds as a RAM copy (0.2.7); 0.2.6 did not.
 inline bool settle_skips_copy_experts(bool v026 = false) { return !v026; }
 
 // The chunked prompt's dense dequantizer: the row-per-lane dq_rows_kernel (0.2.6's values, bit for bit) or dq_rows_kernel2 (the coalesced transpose).
-// DS4_DQ_OLD (-1 unset, else 0 / 1) wins; 0.2.6: the old one; 0.2.7: the old one on gfx11 only.
+// STRATA_DS4_DQ_OLD (-1 unset, else 0 / 1) wins; 0.2.6: the old one; 0.2.7: the old one on gfx11 only.
 inline bool dq_old_default(int env, bool gfx11, bool v026 = false) {
     if (env >= 0) return env != 0;
     return v026 || gfx11;
 }
 
-// The head's columns a pass for a GGUF head (DS4_HEAD_PER overrides): 0.2.6 4, 0.2.7 8 (the same logits per column).
+// The head's columns a pass for a GGUF head (STRATA_DS4_HEAD_PER overrides): 0.2.6 4, 0.2.7 8 (the same logits per column).
 inline int head_per_default(bool v026 = false) { return v026 ? 4 : 8; }
 // The drafter's markov head quantised to Q8_0 as it loads (0.2.7) or read as F16 (0.2.6).
 inline bool markov_head_q8_default(bool v026 = false) { return !v026; }

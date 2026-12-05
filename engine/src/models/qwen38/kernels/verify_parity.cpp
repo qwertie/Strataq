@@ -5,6 +5,7 @@
 // accepted exactly when greedy decode would have produced them), so every kernel here is checked against the
 // one it stands in for, on random inputs that include -0.0, denormals, NaN, -inf and large values.  The tests
 // follow eddoursul's fork (MIT; verify_parity.cpp), ported to this tree's kernels.
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
 #include "strata/common/kernels/quantize_act.hpp"
@@ -130,14 +131,10 @@ int test_mapped_multi(std::mt19937& rng, cudaStream_t s) {
             copy_i32_from_mapped(d_ref[i] + off[i], d_src[i] + off[i], words[i], s);
         mc[i] = {d_out[i] + off[i], d_src[i] + off[i], words[i]};
     }
-    const char* prev = std::getenv("STRATA_MTP_MULTI_COPY");
+    const char* prev = strata::settings().text("mtp-multi-copy");
     const std::string saved = prev ? prev : "";
     for (const char* mode : {"1", "0"}) {
-#if defined(_WIN32)
-        _putenv_s("STRATA_MTP_MULTI_COPY", mode);
-#else
-        setenv("STRATA_MTP_MULTI_COPY", mode, 1);
-#endif
+        strata::settings().set("mtp-multi-copy", mode);
         for (int i = 0; i < 7; ++i) check(cudaMemsetAsync(d_out[i], 0x5a, (size_t) (words[i] + off[i]) * 4, s), "poison");
         copy_from_mapped_multi(mc, 7, s);
         check(cudaStreamSynchronize(s), "mapped_multi");
@@ -147,12 +144,7 @@ int test_mapped_multi(std::mt19937& rng, cudaStream_t s) {
             if (r != o) ++bad;
         }
     }
-#if defined(_WIN32)
-    _putenv_s("STRATA_MTP_MULTI_COPY", prev ? saved.c_str() : "");
-#else
-    if (prev) setenv("STRATA_MTP_MULTI_COPY", saved.c_str(), 1);
-    else unsetenv("STRATA_MTP_MULTI_COPY");
-#endif
+    strata::settings().set("mtp-multi-copy", prev ? saved.c_str() : nullptr);
     for (int i = 0; i < 7; ++i) {
         (void) cudaFreeHost(h_src[i]);
         (void) cudaFree(d_ref[i]);
