@@ -508,6 +508,9 @@ void q8f_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* act,
             if constexpr (G::has_min)
                 for (int t = 0; t < NT; ++t)
                     accm[t] = kq_min_term(grp, ad[t], sums[t], i, accm[t]);
+            // Unrolled so that `h & 1` is a constant: rolled, GCC keeps acc[t][h & 1] on the stack, and each FMA's
+            // accumulator then goes through a store and a load.
+#pragma GCC unroll 8
             for (int h = 0; h < 8; ++h) {
                 __m256i g, sgn, sc;
                 grp.decode(h, g, sgn, sc);
