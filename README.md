@@ -88,6 +88,17 @@ When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 pictures itself when its `mmproj-....gguf` file is beside it. Without these files the model reads text only, and the
 Chat tab says why. Pictures are on unless a preset sets **Read pictures** to off.
 
+**Qwen3.8's drafter.** Qwen3.8 writes faster with its drafter (its MTP layer), which the quantized GGUF files leave
+out. Strataq uses the drafter when it is in the model's folder, in either form:
+
+- the drafter file Strata made, `mtp-q2_0.gguf` (889 MB; any name works);
+- the files of Qwen's full-precision release ([Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next))
+  that hold the drafter's `mtp.*` tensors: 28 of its 131 `.safetensors` files, which its
+  `model.safetensors.index.json` names. The first load converts them, which took 5 minutes on an AMD Strix Halo
+  PC (Radeon 8060S).
+
+Without either, Qwen3.8 runs without its drafter.
+
 ## Get started
 
 Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window. You need:

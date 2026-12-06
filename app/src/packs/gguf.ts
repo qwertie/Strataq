@@ -1,4 +1,4 @@
-import { open, stat } from 'node:fs/promises';
+import { open, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /** A metadata value of a GGUF file. 64-bit integers become numbers (the values GGUF files carry fit in 53 bits). */
@@ -122,6 +122,69 @@ export async function readFileRange(file: string, offset: number, length: number
         return buffer;
     } finally {
         await handle.close();
+    }
+}
+
+/** A tensor for writeGguf: its header and a function that makes its data, which is called once, in order. */
+export interface GgufTensorSource {
+    name: string;
+    /** ggml's name of the type (a key of BLOCK_GEOMETRY). */
+    typeName: string;
+    /** Dimensions, innermost first. */
+    shape: number[];
+    getData(): Promise<Buffer>;
+}
+
+/** Writes a GGUF file (version 3, tensor data 32-byte aligned, as llama.cpp's gguf-py writes it) with string
+ *  metadata. Each tensor's data is made only when it is written, so one tensor at a time is in memory. The file
+ *  appears under its name only when it is complete. Throws if a tensor's data is not the size its shape gives. */
+export async function writeGguf(file: string, metadata: Record<string, string>, tensors: GgufTensorSource[])
+    : Promise<void> {
+    const parts: Buffer[] = [Buffer.from('GGUF'), u32(3), u64(tensors.length), u64(Object.keys(metadata).length)];
+    for (const [key, value] of Object.entries(metadata))
+        parts.push(str(key), u32(8), str(value));
+    const sizes = tensors.map(t => getTensorBytes(t.typeName, t.shape));
+    let offset = 0;
+    for (const [i, t] of tensors.entries()) {
+        const typeId = Number(Object.keys(GGML_TYPES).find(id => GGML_TYPES[Number(id)] === t.typeName));
+        if (sizes[i] === undefined || Number.isNaN(typeId))
+            throw new RangeError(`writeGguf: ${t.name} has the unknown type ${t.typeName} or an odd shape`);
+        parts.push(str(t.name), u32(t.shape.length), ...t.shape.map(u64), u32(typeId), u64(offset));
+        offset += Math.ceil(sizes[i] / 32) * 32;
+    }
+    const header = Buffer.concat(parts);
+    const handle = await open(file + '.part', 'w');
+    try {
+        try {
+            await handle.writeFile(Buffer.concat([header, Buffer.alloc(-header.length & 31)]));
+            for (const [i, t] of tensors.entries()) {
+                const data = await t.getData();
+                if (data.length !== sizes[i])
+                    throw new RangeError(`writeGguf: ${t.name} has ${data.length} bytes, not ${sizes[i]}`);
+                await handle.writeFile(data);
+                await handle.writeFile(Buffer.alloc(-data.length & 31));
+            }
+        } finally {
+            await handle.close();
+        }
+        await rename(file + '.part', file);
+    } catch (error) {
+        await rm(file + '.part', { force: true });
+        throw error;
+    }
+
+    function u32(n: number) {
+        const b = Buffer.alloc(4);
+        b.writeUInt32LE(n);
+        return b;
+    }
+    function u64(n: number) {
+        const b = Buffer.alloc(8);
+        b.writeBigUInt64LE(BigInt(n));
+        return b;
+    }
+    function str(s: string) {
+        return Buffer.concat([u64(Buffer.byteLength(s)), Buffer.from(s)]);
     }
 }
 

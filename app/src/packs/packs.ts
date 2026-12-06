@@ -11,6 +11,7 @@ import { getArg } from '../base/presets.ts';
 import { CHECKOUT_FOLDER } from '../engine/builds.ts';
 import { findDrafterFile } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
+import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, DRAFTER_ARCH } from './drafter-pack.ts';
 import { getShardPaths, readGguf } from './gguf.ts';
 import { buildQwen38Pack } from './qwen38-pack.ts';
@@ -117,14 +118,14 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     if (!version)
         throw new RangeError(`${path.basename(file)} is a "${arch}" model, which Strataq does not run.`);
     const deepSeekFiles = arch === 'deepseek41' ? await findDeepSeekFiles(file) : undefined;
-    const drafterFile = arch === 'qwen4exp' ? await findDrafterFile(file) : undefined;
+    const drafter = arch === 'qwen4exp' ? await findDrafterSource(file) : undefined;
     const sources = deepSeekFiles
         ? [...deepSeekFiles.shards, deepSeekFiles.engram, deepSeekFiles.engramMeta, deepSeekFiles.dspark,
             deepSeekFiles.mmproj].filter(f => f !== undefined)
-        : [...getShardPaths(file), ...drafterFile ? [drafterFile,
+        : [...getShardPaths(file), ...drafter ? [...drafter.files,
             path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin')] : []];
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
-    const prepared = { arch, pack, ...drafterFile && { drafter: path.join(pack, 'mtp') } };
+    const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') } };
     if (await isPackCurrent(pack, source))
         return prepared;
     log('Preparing the model for its first start (this happens once).');
@@ -137,10 +138,8 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     }
     else if (arch === 'qwen4exp') {
         await buildQwen38Pack(file, pack, log);
-        if (prepared.drafter) {
-            log('Preparing the drafter.');
-            await buildDrafter(drafterFile!, prepared.drafter);
-        }
+        if (prepared.drafter)
+            await drafter!.build(prepared.drafter, log);
     }
     else
         await writeTokenizer((await readGguf(file)).metadata, path.join(pack, 'tokenizer'));
@@ -149,6 +148,28 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     await writeFile(path.join(pack, SOURCE_FILE), JSON.stringify({ source,
         outputs: await Promise.all(outputs.map(describeFile)) }));
     return prepared;
+}
+
+/** Finds what a Qwen3.8 model's drafter can be made from, in the model's folder: its drafter GGUF file, else the
+ *  safetensors files of Qwen's full-precision release that hold the drafter, which are converted to such a file
+ *  first (minutes). Returns the files the drafter is made from and a function that makes the engine's drafter
+ *  folder from them, or undefined if there are none. */
+async function findDrafterSource(file: string)
+    : Promise<{ files: string[]; build(out: string, log: (line: string) => void): Promise<void> } | undefined> {
+    const drafterFile = await findDrafterFile(file);
+    if (drafterFile)
+        return { files: [drafterFile], build: out => buildDrafter(drafterFile, out) };
+    const tensors = await findDrafterTensors(path.dirname(file));
+    return tensors && { files: [...new Set(tensors.map(t => t.file))], build: async (out, log) => {
+        log('Converting the full-precision drafter (this takes a few minutes).');
+        const converted = path.join(path.dirname(out), 'mtp-q2_0.gguf');
+        try {
+            await makeDrafterGguf(tensors, converted, log);
+            await buildDrafter(converted, out);
+        } finally {
+            await rm(converted, { force: true });
+        }
+    } };
 }
 
 /** Checks the source fingerprint and generated file sizes, so an incomplete folder is rebuilt. */

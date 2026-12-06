@@ -10,8 +10,9 @@ import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
+import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter } from '../src/packs/drafter-pack.ts';
-import { readGguf } from '../src/packs/gguf.ts';
+import { readFileRange, readGguf, writeGguf } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
 import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
@@ -114,6 +115,60 @@ describe('model presets', () => {
                 data: Buffer.alloc(0) },
         ]));
         await expect(buildDrafter(file, path.join(scratch, 'wrong-drafter-pack'))).rejects.toThrow(/shape/);
+    });
+
+    it("find the full-precision drafter's tensors in safetensors files, and name the missing ones", async () => {
+        const folder = path.join(scratch, 'safetensors-drafter');
+        await mkdir(folder);
+        await writeFile(path.join(folder, 'model-00001-of-00002.safetensors'),
+            makeSafetensors(['model.embed_tokens.weight']));
+        expect(await findDrafterTensors(folder)).toBeUndefined();
+        await writeFile(path.join(folder, 'model-00002-of-00002.safetensors'),
+            makeSafetensors(['model.norm.weight', 'mtp.fc_hidden.weight']));
+        await expect(findDrafterTensors(folder)).rejects.toThrow(/lack the drafter's mtp\.fc_embedding\.weight/);
+    });
+
+    it('refuses truncated and duplicate full-precision drafter tensors', async () => {
+        const folder = path.join(scratch, 'bad-safetensors-drafter');
+        await mkdir(folder);
+        const file = path.join(folder, 'one.safetensors');
+        const data = makeSafetensors(['mtp.fc_hidden.weight']);
+        await writeFile(file, data.subarray(0, -1));
+        await expect(findDrafterTensors(folder)).rejects.toThrow(/invalid shape or data range/);
+        await writeFile(file, data);
+        await writeFile(path.join(folder, 'two.safetensors'), data);
+        await expect(findDrafterTensors(folder)).rejects.toThrow(/repeat the drafter's mtp\.fc_hidden\.weight/);
+    });
+
+    it('converts BF16 dense weights, norms and Q2_0 expert blocks into aligned GGUF tensors', async () => {
+        const file = path.join(scratch, 'bf16-values.bin');
+        const values = Buffer.alloc(128);
+        for (let i = 0; i < 64; i++)
+            values.writeUInt16LE([0xbf80, 0, 0x3f80, 0x4000][i % 4], i * 2);
+        await writeFile(file, values);
+        const out = path.join(scratch, 'converted-drafter.gguf');
+        await makeDrafterGguf([
+            { name: 'mtp.norm.weight', file, offset: 0, shape: [4] },
+            { name: 'mtp.fc_hidden.weight', file, offset: 0, shape: [2, 2] },
+            { name: 'mtp.layers.0.mlp.experts.down_proj', file, offset: 0, shape: [1, 1, 64] },
+        ], out, () => {});
+        const gguf = await readGguf(out);
+        expect(gguf.metadata['general.architecture']).toBe('qwen4exp-mtp');
+        expect(gguf.tensors.map(t => [t.typeName, t.shape, t.offset % 32]))
+            .toEqual([['F32', [4], 0], ['BF16', [2, 2], 0], ['Q2_0', [64, 1, 1], 0]]);
+        const data = await Promise.all(gguf.tensors.map(t => readFileRange(out, t.offset, t.bytes!)));
+        expect([...new Float32Array(data[0].buffer)]).toEqual([-1, 0, 1, 2]);
+        expect(data[1]).toEqual(values.subarray(0, 8));
+        expect(data[2]).toEqual(Buffer.from([0, 0x3c, ...Array<number>(16).fill(0xe4)]));
+    });
+
+    it('removes partial GGUF output and preserves an existing file when a tensor has the wrong size', async () => {
+        const out = path.join(scratch, 'failed-drafter.gguf');
+        await writeFile(out, 'existing');
+        await expect(writeGguf(out, {}, [{ name: 'bad', typeName: 'BF16', shape: [2],
+            getData: async () => Buffer.alloc(2) }])).rejects.toThrow(/has 2 bytes, not 4/);
+        expect(await readFile(out, 'utf8')).toBe('existing');
+        expect(existsSync(out + '.part')).toBe(false);
     });
 
     it('make a Qwen3.6 pack once and name its files for the engine, not in the saved preset', async () => {
@@ -390,6 +445,15 @@ function q8Tensor(name: string, shape: number[], seed: number): TestTensor {
             data.writeInt8(((seed + b * 32 + i) % 200) - 100, b * 34 + 2 + i);
     }
     return { name, type: GGML.Q8_0, shape, data };
+}
+
+/** Makes a safetensors file whose BF16 tensors `names` each hold two zeros. */
+function makeSafetensors(names: string[]): Buffer {
+    const header = Buffer.from(JSON.stringify(Object.fromEntries(names.map((name, i) =>
+        [name, { dtype: 'BF16', shape: [2], data_offsets: [4 * i, 4 * i + 4] }]))));
+    const size = Buffer.alloc(8);
+    size.writeBigUInt64LE(BigInt(header.length));
+    return Buffer.concat([size, header, Buffer.alloc(4 * names.length)]);
 }
 
 /** Makes a GGUF (version 3) file: integers are stored as u32 (arrays of them as i32), with tensor data aligned to
