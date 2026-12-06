@@ -1,8 +1,9 @@
 name: Checks
 
-# The fast checks: the engine's CPU CMake preset, and the app's type check, tests and page build.
+# The fast checks: the source rules, the engine's CPU CMake preset, and the app's type check, tests and page build.
 # No GPU, no model and no download of weights. The backend compile checks have their own workflow (backends.yml).
 # Run the same by hand:
+#   rules:   node --test "tools/source-rules/*.test.ts"                                       (in the checkout's root)
 #   engine:  cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check  (in engine/)
 #   app:     npm ci && npm run typecheck && npm test && npm run build                                  (in app/)
 
@@ -20,6 +21,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ctest runs these too, but only where Node.js 24 is installed; this job reports them in seconds
+  source-rules:
+    name: source rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test "tools/source-rules/*.test.ts"
+
   engine:
     name: ${{ matrix.os }} / engine CPU preset
     runs-on: ${{ matrix.os }}

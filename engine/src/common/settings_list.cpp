@@ -2,7 +2,7 @@
 // does, then the other names of settings and engine options. A setting `name` is also the
 // command-line option --name and the environment variable STRATA_NAME (include/strata/base/settings.hpp,
 // get_variable_name); the command line wins. A setting's default is chosen where it is read; the doc describes it.
-// tests/architecture/test_settings_list.py checks the list against the code.
+// tools/source-rules/settings-list.test.ts checks the list against the code.
 #include "strata/common/settings_list.hpp"
 
 #include "strata/base/settings.hpp"
@@ -1696,7 +1696,7 @@ std::string negate(std::string_view value) {
 
 constexpr SettingAlias kAliases[] = {
     // older names of engine options: strata-dsv41's and strata-q36's, and the Qwen engines' --prefill and --native,
-    // which setup, the Terminal and the app still write (strata_common/user_args.py MODEL_FLAGS)
+    // which the app still writes (app/src/base/settings.ts)
     {"reserve-mib", "vram-reserve-mib", true},
     {"eos", "eos-ids", true},
     {"slots", "batch", true},
@@ -1708,58 +1708,6 @@ constexpr SettingAlias kAliases[] = {
     // keep each token's top R experts: expert-skip-hack -R (0 stays 0, off)
     {"route-tail-skip", "expert-skip-hack", true, negate},
 };
-
-/// The names that the other Strata programs (the server, the Terminal, the app, setup) use, which reach an engine
-/// through the environment of the program that starts it; one ending in '-' begins names made at run time.
-constexpr std::string_view kOtherPrograms[] = {
-    "DS4_COMMIT_CAP_GB", "DS4_COPY_HUGETLB", "DS4_COPY_PIN", "DS4_STORE_PUT", "DS4_STORE_SPARE",
-    "DS4_UMA_GPU_RESERVE_GB", "admit-max-wait-s", "admit-short-first", "agent", "allow-no-engine", "allow-unpinned",
-    "allowed-hosts", "api-key", "api-key-", "app-session-file", "app-update-pubkey", "app-version", "appdir",
-    "batch-concurrent-read", "batch-telemetry", "batch-trace", "bin-dir", "bind", "blocking-console",
-    "browser-headless", "build-commit", "build-dsv41", "build-split", "build-tests", "cache-message-boundary",
-    "chrome", "ckpt-pool", "ckpt-pool-ready", "ckpt-threads", "cloudflared", "cloudflared-search", "cmake-extra",
-    "coalesce-", "coalesce-burst-ms", "coalesce-min-reqs", "coalesce-prefill", "coalesce-tokens", "coalesce-wait-ms",
-    "commit", "components-dir", "connection", "connection-dir", "control-dir", "control-install", "cpuinfo",
-    "crash-bt", "cuda", "d-fmts", "data", "data-dir", "debug", "decode-timing", "default-url", "desktop-data-dir",
-    "desktop-test-panic", "dev-dir", "dflash2-tuned-url", "dist", "dl-connections", "docker-build-opts",
-    "documents-dir", "drop-cache-on-exit", "ds4-auto-pin", "ds4-restore-shared", "ds4-restore-tail", "dsv41-async-t",
-    "dsv41-exe", "dsv41-no-big-chunk", "dump-first-logits", "enable-cuda", "enable-hip", "engine", "engine-backend",
-    "engine-bundle-dir", "engine-nice", "engine-ready-s", "engine-stall-s", "execv", "exit-with-parent",
-    "experimental-gfx1103", "experimental-gfx1150", "experimental-sm60", "feed", "feed-models", "follow",
-    "follow-logpos", "font-config", "force-demo", "four-card-profile", "gate-setup-timeout", "geometry",
-    "geometry-file", "ggml-dir", "gguf-py", "glyphs", "gu-fmts", "handover", "handover-in-checkout", "harness-commit",
-    "harness-dir", "harness-src", "have-dflash2", "hip-archs", "hipblaslt-tuning-v1", "home", "host", "host--",
-    "host-url", "http-backlog", "input", "install-dir", "install-test-trust", "internal-secret", "isa-floor",
-    "keep-empty-turns", "keep-leftovers", "key", "key-file", "launch-key", "launch-preset-dir", "legacy-models",
-    "lifeline", "llama-server", "llamacpp", "local-key-", "logpos", "max-body-mib", "mcp-", "mmq-kquants",
-    "models-dir", "move-always-copy", "mtp-revision", "native-experts", "native-python", "native-repo", "need-engine",
-    "no-acquire", "no-bundled-engine", "no-dialog", "no-handover", "no-path", "no-preset", "no-prompt",
-    "no-repair-access", "no-system-ca", "no-vision", "node-version", "nvcc", "offline", "onboarding-port",
-    "onboarding-preview", "onboarding-scenario", "onboarding-start", "onboarding-upstream", "opener", "original-env",
-    "owner-attest-key", "packaged", "par-counters", "parallel-solo", "port", "port-notice", "portable", "prebuilt-url",
-    "prefill-helper-source", "preset-dir", "preview-host-port", "preview-port", "profile-dir", "python", "q6k-experts",
-    "real-engine", "replica-profile", "replica-shared-arena", "replica-start", "repo", "request-lines",
-    "require-signed-components", "rocm-index", "rocm-version", "runtime-dir", "runtime-profile", "search-key",
-    "server-url", "set", "settings-file", "shard1", "share-port", "shell-bridge", "shell-token", "shots",
-    "shutdown-token", "skip-sha256", "slot-ckpt-move", "slot-copy-batchsync", "slot-copy-direct",
-    "snapshot-full-capture", "snapshot-verify", "source", "spec-t-cycle", "split-allow-untested", "split-arch",
-    "split-cards", "split-engine", "split-hip-archs", "split-mtp-batch", "split-own-buffers", "split-timing",
-    "start-retries", "state-dir", "state-hash", "stream-beat-ms", "stream-write-timeout-s", "task-remote-model",
-    "telemetry-key", "terminal-settings-file", "test-hardware", "test-llama-cpp", "test-locale", "test-timeout-ms",
-    "timeskip-attempt", "timeskip-deadline-s", "timeskip-dir", "timeskip-prompt", "timeskip-revise", "tune-dir",
-    "tune-gpu-lock", "tune-no-quiet-check", "tunnel-port", "ui", "ui-base", "ui-mode", "ui-preview", "ui-reason",
-    "undeclared-tool-calls", "update-allow-http", "update-app-endpoint", "update-check", "update-feed",
-    "update-trusted-keys", "url", "uv", "vargs", "vcvars", "verbose", "verify-no-host", "version", "vision-cuda",
-    "vision-encode-s", "vision-hip", "vision-hip-archs", "vision-ready-s", "window-port", "window-test-crash",
-    "workspace", "x", "y",
-};
-
-/// Tells whether `name` is one of kOtherPrograms or begins with one that ends in '-'.
-bool is_other_programs_name(std::string_view name) {
-    return std::any_of(std::begin(kOtherPrograms), std::end(kOtherPrograms), [&](std::string_view known) {
-        return known == name || (known.back() == '-' && name.starts_with(known));
-    });
-}
 
 /// Gets the alias called `name` among `aliases`, or nullptr.
 const SettingAlias* find_alias(std::string_view name, std::span<const SettingAlias> aliases = kAliases) {
@@ -1865,7 +1813,7 @@ void report_unknown_settings(const std::string& program) {
         if (const SettingAlias* a = find_alias(name))
             name = a->primary;
         const SettingInfo* s = find_setting(name);
-        if ((s == nullptr || s->status == Retired) && !is_other_programs_name(name)) {
+        if (s == nullptr || s->status == Retired) {
             const std::string renamed = "STRATA_" + variable;   // the DS4_* names became STRATA_DS4_*
             unknown += (unknown.empty() ? "" : ", ") + variable;
             if (variable.starts_with("DS4_") && find_setting(get_setting_name(renamed)) != nullptr)

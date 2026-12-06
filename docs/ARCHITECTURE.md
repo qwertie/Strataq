@@ -115,7 +115,8 @@ These replace practices that the old code has, and that new code must not copy:
   wins. An option that is only a setting is not parsed by the engine itself. Older
   names of settings and engine options are aliases in the same file, which the start resolves to the primary name
   (`get_primary_option` for an engine's own options) ([REFACTOR_PLAN.md](REFACTOR_PLAN.md#d-3-one-settings-reader)).
-  The Python checks of these two rules went with the Python programs and are not ported yet.
+  The source rules in `tools/source-rules/` check these two rules: `node --test "tools/source-rules/*.test.ts"`,
+  which `ctest --preset cpu-check` also runs where Node.js 24 is installed. Each rule file lists its exemptions.
 - **Model-specific code does not go in a folder called `core` or `common`.**
 - **`main()` calls a library.** It is not the engine itself: `strata-q38`'s `main()` is one call to
   `strata::qwen38::run_paged_engine`, which parses the options with `parse_options` (`engine/src/models/qwen38/`).

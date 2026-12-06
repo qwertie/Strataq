@@ -550,6 +550,28 @@ if(STRATA_BUILD_TESTS)
   enable_testing()
 endif()
 
+# The source rules (../tools/source-rules): lint-like checks that engine code makes GPU runtime calls through the
+# gpu:: stand-ins and reads only listed settings, through the settings reader.  Node.js 24 runs their TypeScript as it
+# is; without it the test is a stated skip.
+if(STRATA_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../tools/source-rules)
+  find_program(STRATA_NODE node)
+  set(_strata_node_version "")
+  if(STRATA_NODE)
+    execute_process(COMMAND ${STRATA_NODE} --version OUTPUT_VARIABLE _strata_node_version
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    string(REGEX REPLACE "^v" "" _strata_node_version "${_strata_node_version}")
+  endif()
+  if(_strata_node_version VERSION_GREATER_EQUAL 24)
+    # Node expands the pattern itself, so it works without a shell
+    add_test(NAME source_rules COMMAND ${STRATA_NODE} --test "tools/source-rules/*.test.ts"
+             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+  else()
+    add_test(NAME source_rules COMMAND ${CMAKE_COMMAND} -E echo
+             "SKIPPED: source_rules needs Node.js 24 or later (found: ${STRATA_NODE} ${_strata_node_version})")
+    set_tests_properties(source_rules PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
+  endif()
+endif()
+
 # ---- HIP gfx906: every CUDA source of the tree (and the ggml-cuda MMQ sources) is compiled as HIP ----
 strata_hip_gfx906_sources()
 
