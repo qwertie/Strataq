@@ -4,7 +4,8 @@
  *  read are kept when a preset is saved.
  */
 export interface Preset {
-    /** Engine program: a path, relative to `cwd`. */
+    /** Engine program: a path, relative to `cwd`; if absent, the newest build of the model's engine (see
+     *  `getEngine`) in the checkout's build folders. */
     exe?: string;
     /** Engine arguments (without `--serve`), e.g. `["--pack", "../packs/iq3_s", "--max-context", "65536"]`. */
     args?: string[];
@@ -14,7 +15,8 @@ export interface Preset {
     tokenizer?: string;
     /** Model name the APIs answer to; default: the preset's name. */
     model_name?: string;
-    /** `deepseek41` for DeepSeek V4.1, `qwen35moe` for Qwen3.6; otherwise guessed from the engine's name. */
+    /** The model's architecture: an `arch` of ENGINES (`qwen4exp` for Qwen3.8, `deepseek41` for DeepSeek V4.1,
+     *  `qwen35moe` for Qwen3.6); if absent, guessed from the engine program's name. */
     arch?: string;
     /** File the engine's log is appended to. */
     log?: string;
@@ -144,6 +146,17 @@ export function getFamily(preset: Preset): ModelFamily {
     if (preset.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(preset.exe ?? ''))
         return 'deepseek41';
     return 'qwen';
+}
+
+/** Gets a name for a new preset of the model pack in `packFolder`: the folder's own name with the characters a
+ *  preset name may not have replaced, and a number added if `takenNames` has it. */
+export function getNewPresetName(packFolder: string, takenNames: readonly string[]): string {
+    const base = (packFolder.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/[^\w.-]+/g, '-').replace(/^\.+/, '')
+        || 'model';
+    let name = base;
+    for (let n = 2; takenNames.includes(name); n++)
+        name = `${base}-${n}`;
+    return name;
 }
 
 /** Gets the file name of the preset called `name`, refusing names that could leave the presets folder. */

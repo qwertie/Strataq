@@ -1,9 +1,11 @@
 import { type Observable } from '@legendapp/state';
 import { observer, useObservable } from '@legendapp/state/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
+import { ENGINES, type EngineCheck } from '../../../base/engines.ts';
 import {
-    formatArgLines, getArg, getFamily, NEW_PRESET, parseArgLines, setArg, splitArgs, type Preset, type PresetEntry
+    formatArgLines, getArg, getFamily, getNewPresetName, NEW_PRESET, parseArgLines, setArg, splitArgs, type Preset,
+    type PresetEntry
 } from '../../../base/presets.ts';
 import { SETTINGS, type SettingInfo } from '../../../base/settings.ts';
 import { Dialog } from '../../common/Dialog.tsx';
@@ -12,9 +14,13 @@ import { type Holder } from '../../common/holders.ts';
 import { InfoTip } from '../../common/InfoTip.tsx';
 import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { ValidatedContext, ValidationIssues } from '../../common/validation.ts';
-import { callApi, refreshPresets, server$ } from '../../data/server.ts';
+import { callApi, refreshPresets, server$, usePolling } from '../../data/server.ts';
 import { PathField } from '../../parts/PathField.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
+import { EngineField } from './EngineField.tsx';
+
+/** The model pack folder's setting, the first field of the editor. */
+const PACK_SETTING = SETTINGS.find(s => s.flag === '--pack')!;
 
 /** What the preset editor edits: the preset's name and its file's contents. */
 interface Editing {
@@ -23,7 +29,8 @@ interface Editing {
 }
 
 /** A dialog that creates or edits a preset. `original` is the preset being edited (undefined for a new one);
- *  `template` supplies a new preset's engine settings. */
+ *  `template` supplies a new preset's engine settings. The model pack decides the model family and the engine
+ *  program, and names a new preset. */
 export const PresetEditor = observer(function PresetEditor(p: {
     original?: PresetEntry;
     template?: Preset;
@@ -37,11 +44,33 @@ export const PresetEditor = observer(function PresetEditor(p: {
     const editing = editing$.get();
     const family = getFamily(editing.preset);
     const [saveError, setSaveError] = useState('');
-    const issues = validate(editing, p.original?.name);
+    const [check, setCheck] = useState<EngineCheck>();
+    const issues = validate(editing, check, p.original?.name);
     const startFolder = server$.presetsFolder.get();
     const fits = (s: SettingInfo) => !s.families || s.families.includes(family);
     const field = (s: SettingInfo) =>
         <SettingField key={s.flag} setting={s} value={holdArg(preset$.args, s.flag)} startFolder={startFolder}/>;
+    const pack = getArg(editing.preset.args, '--pack');
+    // Polled so that an engine built in the build window is found
+    usePolling(async () => setCheck(await callApi<EngineCheck>('POST', '/api/engines/check',
+        { preset: preset$.peek() })), 5000, [pack, editing.preset.cwd]);
+    useEffect(() => {
+        if (check?.packArch)
+            preset$.arch.set(check.packArch);
+    }, [check?.packArch]);
+    // A new preset is named after its pack until the reader types another name
+    const packName = useRef('');
+    useEffect(() => {
+        if (p.original || typeof pack !== 'string')
+            return;
+        const name = editing$.name.peek();
+        if (!name || name === packName.current)
+            editing$.name.set(packName.current = getNewPresetName(pack, server$.presets.peek().map(e => e.name)));
+    }, [pack]);
+    const familyField = <Select label="Model family" value={preset$.arch} emptyLabel="(guessed from the engine program)"
+        choices={ENGINES.map(e => [e.arch, e.model] as const)}
+        info={'Decides the engine program, the chat template, tool-call format and sampling defaults. Strataq sets '
+            + 'it from the model pack when it can tell.'}/>;
 
     return (
         <Dialog title={p.original ? `Edit preset "${p.original.name}"` : 'New preset'} onClose={p.onClose} width={900}
@@ -53,12 +82,12 @@ export const PresetEditor = observer(function PresetEditor(p: {
             <ValidatedContext.Provider value={issues}>
                 <FlexColumn gap={12}>
                     <div className="form-grid">
-                        <TextField label="Preset name" value={editing$.name} placeholder="e.g. qwen-iq3"
+                        {field(PACK_SETTING)}
+                        <TextField label="Preset name" value={editing$.name} placeholder="the model pack's name"
                             info="Shown in the table and used in the file name: strata-<name>.json."/>
-                        <PathField label="Engine program" kind="file" value={preset$.exe} startFolder={startFolder}
-                            info={'The engine for the model\'s family: strata-q38 for Qwen3.8, strata-ds41 for '
-                                + 'DeepSeek V4.1, strata-q36 for Qwen3.6.'}/>
-                        {SETTINGS.filter(s => s.basic && fits(s)).map(field)}
+                        <EngineField preset$={preset$} check={check} startFolder={startFolder}/>
+                        {check?.packArch === null && familyField}
+                        {SETTINGS.filter(s => s.basic && fits(s) && s !== PACK_SETTING).map(field)}
                     </div>
                     <Expander title="Advanced settings">
                         <FlexColumn gap={14}>
@@ -76,10 +105,7 @@ export const PresetEditor = observer(function PresetEditor(p: {
                                     info="Folder the engine runs in; relative paths start from it."/>
                                 <PathField label="Log file" kind="file" value={preset$.log} startFolder={startFolder}
                                     placeholder="logs/<preset name>.log"/>
-                                <Select label="Model family" value={preset$.arch} emptyLabel="(from the engine's name)"
-                                    choices={[['qwen4exp', 'Qwen3.8'], ['qwen35moe', 'Qwen3.6'],
-                                        ['deepseek41', 'DeepSeek V4.1']]}
-                                    info="Decides the chat template, tool-call format and sampling defaults."/>
+                                {check?.packArch !== null && familyField}
                                 <Select label="GPU type" value={preset$.backend} emptyLabel="NVIDIA (CUDA)"
                                     choices={[['hip', 'AMD (HIP)']]}/>
                                 <TextField label="GPUs" value={holdText(preset$.gpu)} placeholder="all"
@@ -133,9 +159,8 @@ const OtherArguments = observer(function OtherArguments(p: { args$: Observable<s
     const others = splitArgs(p.args$.get() ?? []).filter(([flag]) => !known.has(flag));
     const [help, setHelp] = useState<Record<string, string>>({});
     useEffect(() => {
-        if (p.preset.exe)
-            callApi<Record<string, string>>('POST', '/api/engine-help', { preset: p.preset }).then(setHelp, () => {});
-    }, [p.preset.exe]);
+        callApi<Record<string, string>>('POST', '/api/engine-help', { preset: p.preset }).then(setHelp, () => {});
+    }, [p.preset.exe, p.preset.arch]);
     const value: Holder<string | undefined> = {
         get: () => formatArgLines(others),
         set: text => {
@@ -198,16 +223,17 @@ function holdText(value$: Observable<Preset['gpu']>): Holder<string | undefined>
     };
 }
 
-/** Gets a new preset with the engine settings of `template` (another preset of the same machine) but no
- *  model, so that the reader only has to choose the model; its other settings are NEW_PRESET's. */
+/** Gets a new preset with the machine settings of `template` (another preset of the same machine) but no model
+ *  and no engine program, which come from the model pack the reader chooses; its other settings are NEW_PRESET's. */
 function newPresetFrom(template?: Preset): Preset {
-    const keep = ['exe', 'cwd', 'lib_dirs', 'env', 'backend', 'gpu', 'arch'] as const;
+    const keep = ['cwd', 'lib_dirs', 'env', 'backend', 'gpu'] as const;
     const preset: Preset = Object.fromEntries(keep.filter(k => template?.[k] != null).map(k => [k, template![k]]));
     return { ...preset, args: [...NEW_PRESET.args], sampling: { ...NEW_PRESET.sampling } };
 }
 
-/** Checks a preset being edited; `originalName` is the name it had (undefined if new). */
-function validate(editing: Editing, originalName?: string): ValidationIssues {
+/** Checks a preset being edited; `check` is what the server found for it, and `originalName` the name it had
+ *  (undefined if new). */
+function validate(editing: Editing, check: EngineCheck | undefined, originalName?: string): ValidationIssues {
     const issues = new ValidationIssues();
     const { name, preset } = editing;
     if (!name)
@@ -216,10 +242,11 @@ function validate(editing: Editing, originalName?: string): ValidationIssues {
         issues.add('name', 'Use only letters, digits, "-", "_" and ".".');
     else if (name !== originalName && server$.presets.peek().some(e => e.name === name))
         issues.add('name', 'Another preset has this name.');
-    if (!preset.exe)
-        issues.add('preset.exe', 'Choose the engine program.');
     if (typeof getArg(preset.args, '--pack') !== 'string')
         issues.add('--pack', 'Choose the model\'s pack folder.');
+    else if (check?.packArch === null)
+        issues.add('--pack', 'Strataq cannot tell which model this folder holds: choose the model family below.',
+            'warning');
     if (getFamily(preset) === 'qwen' && preset.arch !== 'qwen35moe' && getArg(preset.args, '--native') === undefined)
         issues.add('--native', 'Qwen3.8 needs its GGUF file.', 'warning');
     const context = Number(getArg(preset.args, '--max-context'));

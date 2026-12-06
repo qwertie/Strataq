@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { getArg, setArg } from '../src/base/presets.ts';
+import { getArg, getNewPresetName, getPresetFileName, setArg } from '../src/base/presets.ts';
 
 describe('getArg and setArg', () => {
     it('read and replace a flag in place', () => {
@@ -21,5 +21,18 @@ describe('getArg and setArg', () => {
         const both = ['--expert-skip-hack', '0', '--route-tail-skip', '7'];
         expect(getArg(both, '--expert-skip-hack')).toBe('-7');
         expect(setArg(both, '--expert-skip-hack', '3')).toEqual(['--expert-skip-hack', '3']);
+    });
+});
+
+describe('getNewPresetName', () => {
+    it('names a preset after its pack folder, as a valid preset name not yet taken', () => {
+        expect(getNewPresetName('../Strata-data/packs/iq3_s', [])).toBe('iq3_s');
+        expect(getNewPresetName('C:\\packs\\deepseek-v4.1-flash-ist-das-2.00bpw\\', [])).toBe(
+            'deepseek-v4.1-flash-ist-das-2.00bpw');
+        expect(getNewPresetName('/m/iq3_s', ['iq3_s', 'iq3_s-2'])).toBe('iq3_s-3');
+        const odd = getNewPresetName('/m/.my pack (new)', []);
+        expect(odd).toBe('my-pack-new-');
+        expect(getPresetFileName(odd)).toBe('strata-my-pack-new-.json');
+        expect(getNewPresetName('/', [])).toBe('model');
     });
 });
