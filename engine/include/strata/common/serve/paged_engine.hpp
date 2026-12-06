@@ -152,7 +152,10 @@ struct PagedSettings {
     int64_t draft_confidence_pct = -1, draft_cumulative_pct = -1;
     int64_t lookup_chain = 0, lookup_chain_min = 3; ///< Existing lookup-chain length and match floor.
     int64_t suffix_draft = 0; ///< --suffix-draft: minimum repeated context; 0 disables prompt lookup.
-    bool drafter = true;                           ///< --drafter on|off: its weights loaded (with --lookahead)
+    bool drafter = true;                           ///< whether the drafter's weights are loaded (with --lookahead)
+    /// --drafter auto (the default; on and off turn it off): the engine loads and gives back the drafter itself
+    /// between decode steps (PagedEngine::steer_drafter), `drafter` saying whether it is loaded now.
+    bool drafter_auto = true;
     /// --draft-rule: which drafts a sampled request's verify rows keep; unset: the model's (PagedModelFacts)
     std::optional<strata::kernels::DraftRule> draft_rule;
     /// --save-on-shutdown on|off: when the engine ends, its conversations in the GPUs' and the RAM's pools go to the

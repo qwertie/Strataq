@@ -106,6 +106,26 @@ LinkSpeed measure_card_link(int from, int to, size_t bytes) {
     return s;
 }
 
+double measure_card_memory_gbps(int dev, size_t bytes) {
+    const OnDevice on(dev);
+    void* a = nullptr;
+    void* b = nullptr;
+    double ms = -1;
+    if (strata::core::allocate_device(&a, bytes, {"other", "Link measurement", "Probe buffers"}) == cudaSuccess &&
+        strata::core::allocate_device(&b, bytes, {"other", "Link measurement", "Probe buffers"}) == cudaSuccess) {
+        const auto copy = [&] {
+            return cudaMemcpy(b, a, bytes, cudaMemcpyDeviceToDevice) == cudaSuccess &&
+                   cudaDeviceSynchronize() == cudaSuccess;
+        };
+        if (copy())
+            ms = time_best_ms(copy);
+    }
+    (void) cudaGetLastError();
+    (void) strata::core::release_device(b);
+    (void) strata::core::release_device(a);
+    return get_gbps(2 * bytes, ms);
+}
+
 double get_card_speed(int dev) {
     int sms = 0, khz = 0;
     if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||

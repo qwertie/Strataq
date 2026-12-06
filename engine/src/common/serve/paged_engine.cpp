@@ -64,6 +64,14 @@ constexpr uint64_t kEveryStepFreeBytes = 1ull << 30;
 /// allocations and for other programs.  A guess, not a measurement: a start that left 0.8 GiB of the commit limit
 /// served, and one that left 0.1 GiB failed on its next allocation.
 constexpr uint64_t kRamReserveBytes = 1ull << 30;
+/// Under --drafter auto, the share of the model's weights (PagedEngine::get_gpu_weight_share) above which the GPUs'
+/// memory settings are big enough for the drafter.  A first guess, not a measurement.
+constexpr double kAutoDrafterMinGpuShare = 0.2;
+/// Under --drafter auto, the tokens the conversations write while the drafter is wanted in the other state before
+/// steer_drafter switches it, so that a conversation starting or ending for a moment does not switch it back and forth.
+constexpr int64_t kAutoDrafterDebounceTokens = 50;
+/// The tokens steer_drafter waits instead after the drafter could not be switched.
+constexpr int64_t kAutoDrafterRetryTokens = 2000;
 
 template <class F>
 auto time_step_if(bool enabled, double& elapsed, F&& operation) -> decltype(operation());
@@ -263,6 +271,19 @@ private:
     /// Loads (`on`) or gives back the drafter's weights, and keeps settings_.drafter to whether they are loaded; false
     /// (and `err`) when loading failed.
     bool switch_drafter(bool on, std::string& err);
+    /// Under --drafter auto, counts the `tokens` the last decode step wrote and switches the drafter once
+    /// is_drafter_wanted has disagreed with whether it is loaded for kAutoDrafterDebounceTokens of them; with
+    /// `tokens` -1 (before the first request), switches it at once.  False when the model's state failed.
+    bool steer_drafter(int64_t tokens);
+    /// Tells whether --drafter auto wants the drafter loaded: a row of each step is left for guesses beside the
+    /// conversations decoding (one while none does), and get_gpu_weight_share exceeds kAutoDrafterMinGpuShare.
+    bool is_drafter_wanted() const;
+    /// Gets the GPUs' memory settings (pools and dense weights) over get_weight_bytes, both without the drafter's
+    /// weights.
+    double get_gpu_weight_share() const;
+    /// Gets the bytes of the model's weights in its layers: the dense weights and, in `experts`, its routed experts'.
+    /// Neither the drafter's weights nor those kept outside the layers (the embedding, DeepSeek's engram rows) count.
+    uint64_t get_weight_bytes(uint64_t& experts) const;
     /// Gets the least `card`'s pool may hold now: the pages of a conversation token minimum of `tokens_min`, and
     /// those each decoding conversation takes there at the end of its request, in whole chunks.
     uint64_t get_smallest_gpu(const PagedCard& card, int64_t tokens_min) const;
@@ -607,6 +628,9 @@ private:
     std::vector<int32_t> holder_;
     int pipeline_peak_ = 0; ///< The most stages occupied together, reported when it increases.
     int64_t steps_ = 0;                ///< the decode steps so far
+    /// The tokens written since steer_drafter's last switch while is_drafter_wanted disagreed with
+    /// settings_.drafter, and the count at which it switches
+    int64_t drafter_disagreed_ = 0, drafter_switch_at_ = kAutoDrafterDebounceTokens;
     int64_t adapted_at_ = 0;           ///< steps_ at adapt_experts' last round
     /// The drafts' confidence cuts and limits a request starts with: the model's, with settings_' percents
     strata::spec::DraftLimits draft_limits_;
@@ -900,6 +924,8 @@ int PagedEngine::serve() {
                     " (CUDA" + std::to_string(card.dev) + ")";
         std::fprintf(stderr, "strata serve: layer split: layers %s, one hand-off per window\n", plan.c_str());
     }
+    if (!steer_drafter(-1))
+        return 1;
     model_.print_info(get_most_concurrent(), step_.settings.lookahead > 0 ?
                          std::min(step_.settings.rows, step_.settings.lookahead + 1) : 0);
     print_response("INFO concurrent=%d\n", settings_.step.concurrent);
@@ -1740,9 +1766,11 @@ bool PagedEngine::decode_step() {
     totals_.guesses += count_guesses(&strata::spec::Decoding::guessed) - guessed_before;
     totals_.kept += count_guesses(&strata::spec::Decoding::guessed_right) - kept_before;
     totals_.guess_room += count_guesses(&strata::spec::Decoding::guess_room) - room_before;
+    int64_t written = 0;
     for (Held* h : going) {
         const strata::serve::RequestOutput output(h->request_id);
         strata::spec::Decoding& d = h->dec;
+        written += (int64_t) d.emitted.size();
         if (d.planner)
             h->policy = d.planner->policy;
         h->live.insert(h->live.end(), d.fed.begin(), d.fed.end());
@@ -1785,6 +1813,8 @@ bool PagedEngine::decode_step() {
     }
     telemetry_.print_due(!is_decoding());
     strata::core::progress_beat();
+    if (!steer_drafter(written))
+        return false;
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
         [&] { return adapt_experts() && (!filling_since_ || fill_experts()) && admit_claims(); });
     if (settings_.step_profile)
@@ -2907,7 +2937,9 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
         report.settings.insert(report.settings.end(), {{"batch_groups", settings_.batch_groups},
                                                        {"batch_groups_now", step_.settings.groups},
                                                        {"pipeline_stages", model_.get_pipeline_stages()}});
-    report.settings.emplace_back("drafter", settings_.drafter && facts_.has_drafter ? 1 : 0);
+    // (0 off, 1 on, 2 auto, as copy_back; drafter_loaded: whether auto has it loaded now)
+    report.settings.emplace_back("drafter", !facts_.has_drafter ? 0 : settings_.drafter_auto ? 2 : settings_.drafter);
+    report.settings.emplace_back("drafter_loaded", is_model_drafting() ? 1 : 0);
     report.settings.emplace_back("save_on_shutdown", settings_.save_on_shutdown ? 1 : 0);
     report.settings.emplace_back("step_profile", settings_.step_profile ? 1 : 0);
     report.settings.emplace_back("adapt_overlap", settings_.adapt_overlap ? 1 : 0);
@@ -2950,6 +2982,13 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
                       {"kv_quantization", facts_.kv_quantization},
                       {"draft_rule", strata::kernels::get_draft_rule_name(*settings_.draft_rule)}};
     report.settings.emplace_back("has_drafter", facts_.has_drafter ? 1 : 0);
+    // the model's weights, for the benchmark script's share of them in VRAM and its speed bounds
+    uint64_t expert_weights = 0;
+    const uint64_t weights = get_weight_bytes(expert_weights);
+    report.settings.insert(report.settings.end(), {{"weights_mib", (int64_t) (weights >> 20)},
+                                                   {"expert_weights_mib", (int64_t) (expert_weights >> 20)},
+                                                   {"experts_per_token", model_.get_experts_per_token()},
+                                                   {"experts_per_layer", facts_.n_expert}});
     report.per_conversation = true;
     return report;
 }
@@ -3081,6 +3120,7 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     settings_.draft_confidence_pct = s.draft_confidence_pct;
     settings_.draft_cumulative_pct = s.draft_cumulative_pct;
     settings_.draft_rule = s.draft_rule;
+    settings_.drafter_auto = s.drafter_auto;
     std::string err;
     if (!s.drafter && settings_.drafter)
         (void) switch_drafter(false, err);
@@ -3128,7 +3168,8 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     for (const std::string& variable : change.variable_names()) {
         const std::string name = strata::get_setting_name(variable);
         const std::string value = name == "lookup-chain" ? std::to_string(settings_.lookup_chain)   // (0 to 7)
-                                  : name == "drafter"    ? (settings_.drafter ? "on" : "off")   // (switch_drafter)
+                                  : name == "drafter"    ? (settings_.drafter_auto ? "auto"   // (switch_drafter)
+                                                            : settings_.drafter ? "on" : "off")
                                                          : change.text(name.c_str());
         strata::settings().set(name.c_str(), value.c_str());
     }
@@ -3657,6 +3698,48 @@ bool PagedEngine::switch_drafter(bool on, std::string& err) {
     settings_.drafter = true;
     say("the drafter is on\n");
     return true;
+}
+
+bool PagedEngine::steer_drafter(int64_t tokens) {
+    if (!settings_.drafter_auto || !facts_.has_drafter || is_drafter_wanted() == settings_.drafter) {
+        drafter_disagreed_ = 0;
+        return true;
+    }
+    if (tokens >= 0 && (drafter_disagreed_ += tokens) < drafter_switch_at_)
+        return true;
+    drafter_disagreed_ = 0;
+    if (!wait_model_state())
+        return false;
+    std::string err;
+    const bool switched = switch_drafter(!settings_.drafter, err);
+    if (!switched)
+        say("--drafter auto: %s\n", err.c_str());
+    drafter_switch_at_ = switched ? kAutoDrafterDebounceTokens : kAutoDrafterRetryTokens;
+    return true;
+}
+
+bool PagedEngine::is_drafter_wanted() const {
+    const int conversations = std::max<int>(1, (int) get_decoding_conversations().size());
+    return settings_.step.lookahead > 0 && settings_.step.rows > conversations &&
+           get_gpu_weight_share() > kAutoDrafterMinGpuShare;
+}
+
+double PagedEngine::get_gpu_weight_share() const {
+    uint64_t gpu = 0, experts = 0;
+    for (const PagedCard& card : cards_)
+        gpu += card.experts.pool().report().total.bytes + get_card_weight_bytes(card) -
+               (settings_.drafter ? model_.get_drafter_weight_bytes(card) : 0);
+    const uint64_t weights = get_weight_bytes(experts);
+    return weights == 0 ? 0 : (double) gpu / (double) weights;
+}
+
+uint64_t PagedEngine::get_weight_bytes(uint64_t& experts) const {
+    experts = 0;
+    for (const uint64_t expert : facts_.expert_bytes)
+        experts += expert * (uint64_t) facts_.n_expert;
+    const uint64_t page_bytes = cards_.empty() ? 0 : cards_.front().experts.pool().page_bytes();
+    const std::vector<uint64_t> dense = model_.get_layer_sizes(page_bytes).dense;
+    return std::accumulate(dense.begin(), dense.end(), experts);
 }
 
 void PagedEngine::apply_settings() {

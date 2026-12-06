@@ -27,7 +27,9 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <new>
 #include <set>
+#include <thread>
 #include <tuple>
 
 namespace strata::serve {
@@ -83,6 +85,8 @@ private:
     bool reading_;
 };
 strata::core::LinkSpeed get_host_link(int dev);
+void print_memory_speeds_if_asked(const std::string& program, const PagedCard& card);
+double measure_ram_gbps(size_t bytes);
 }  // namespace
 
 int take_paged_options(int& argc, char** argv, const std::string& program, PagedSettings& s) {
@@ -128,7 +132,7 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
     if (const char* v = from.text("pause-dir"))
         s.pause_dir = v;
     // the settings that take one of a few words: (setting, its value given, its value now, the words)
-    std::string drafter = s.drafter ? "on" : "off", save = s.save_on_shutdown ? "on" : "off";
+    std::string drafter = s.drafter_auto ? "auto" : s.drafter ? "on" : "off", save = s.save_on_shutdown ? "on" : "off";
     std::string profile = s.step_profile ? "on" : "off", overlap = s.adapt_overlap ? "on" : "off";
     const char* profile_given = from.text("step-profile");   // (also 1 or 0)
     if (profile_given != nullptr && (profile_given == std::string("1") || profile_given == std::string("0")))
@@ -137,7 +141,7 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
          {std::tuple{"copy-back", from.text("copy-back"), &s.copy_back, "auto|on|off"},
           {"remote-experts", from.text("remote-experts"), &s.remote_experts, "auto|on|off"},
           {"prompt-order", from.text("prompt-order"), &s.prompt_order, "auto|layer|chunk"},
-          {"drafter", from.text("drafter"), &drafter, "on|off"},
+          {"drafter", from.text("drafter"), &drafter, "auto|on|off"},
           {"save-on-shutdown", from.text("save-on-shutdown"), &save, "on|off"},
           {"step-profile", profile_given, &profile, "on|off"},
           {"adapt-overlap", from.text("adapt-overlap"), &overlap, "on|off"}}) {
@@ -147,7 +151,9 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
             ("|" + std::string(words) + "|").find("|" + *word + "|") == std::string::npos)
             return std::string(name) + " takes " + words + ", not " + *word;
     }
-    s.drafter = drafter == "on";
+    s.drafter_auto = drafter == "auto";
+    if (!s.drafter_auto)   // (auto keeps the drafter as it is loaded now, for steer_drafter to change)
+        s.drafter = drafter == "on";
     s.save_on_shutdown = save == "on";
     s.step_profile = profile == "on";
     s.adapt_overlap = overlap == "on";
@@ -218,6 +224,7 @@ PagedCard& add_paged_card(PagedCards& cards, int dev, int64_t lb, int64_t le, co
     card.refill_batch = strata::core::get_refill_batch(link, expert_bytes, kRefillBudgetMs, kRefillBatch);
     std::fprintf(stderr, "%s: %s's link to RAM: %.1f GB/s to the GPU, %.1f GB/s back, %.3f ms a round trip\n",
                  program.c_str(), card.id.c_str(), link.to_gbps, link.from_gbps, link.latency_ms);
+    print_memory_speeds_if_asked(program, card);
     card.layer_ms = strata::program::split_rules::get_layer_ms(strata::core::get_card_speed(dev));
     return card;
 }
@@ -539,6 +546,45 @@ strata::core::LinkSpeed get_host_link(int dev) {
     if (!link.is_known())
         link = strata::core::measure_host_link(dev, kLinkProbeBytes);
     return link;
+}
+
+/// With the setting measure-memory on, prints the speed of `card`'s memory and, with the first card, the RAM's
+/// (copies of kLinkProbeBytes, the bytes read and those written counted), for the benchmark script.
+void print_memory_speeds_if_asked(const std::string& program, const PagedCard& card) {
+    if (!strata::settings().is_on("measure-memory", false))
+        return;
+    if (card.index == 0)
+        std::fprintf(stderr, "%s: the RAM's speed: %.1f GB/s\n", program.c_str(), measure_ram_gbps(kLinkProbeBytes));
+    std::fprintf(stderr, "%s: %s's memory speed: %.1f GB/s\n", program.c_str(), card.id.c_str(),
+                 strata::core::measure_card_memory_gbps(card.dev, kLinkProbeBytes));
+}
+
+/// Gets the RAM's speed in GB/s: copies of `bytes`, split over every CPU thread, counting the bytes read and those
+/// written; the best of four after one that brings the pages in.  0 when the memory could not be had.
+double measure_ram_gbps(size_t bytes) {
+    const std::unique_ptr<char[]> from(new (std::nothrow) char[bytes]), to(new (std::nothrow) char[bytes]);
+    if (!from || !to)
+        return 0;
+    const size_t threads = std::max(1u, std::thread::hardware_concurrency()), slice = bytes / threads;
+    const auto copy = [&] {
+        std::vector<std::thread> workers;
+        for (size_t t = 0; t < threads; ++t)
+            workers.emplace_back([&, t] {
+                std::memcpy(to.get() + t * slice, from.get() + t * slice, t + 1 < threads ? slice : bytes - t * slice);
+            });
+        for (std::thread& worker : workers)
+            worker.join();
+    };
+    std::memset(from.get(), 1, bytes);
+    copy();
+    double best = 0;
+    for (int round = 0; round < 4; ++round) {
+        const auto t0 = std::chrono::steady_clock::now();
+        copy();
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        best = std::max(best, 2.0 * (double) bytes / s / 1e9);
+    }
+    return best;
 }
 
 }  // namespace

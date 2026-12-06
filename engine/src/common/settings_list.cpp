@@ -263,6 +263,9 @@ constexpr SettingInfo kSettings[] = {
     {"lookup-chain-fixed", Switch, Shared, Experimental,
      "Always appends the lookup-chain tokens to the verify window, skipping the policy gate. Off by default."},
     {"manifest", Text, Shared, Debug, "Sets a file path to write a run manifest for measurements. Off by default."},
+    {"measure-memory", Switch, Shared, OptIn,
+     "Measures the speed of the RAM and of each GPU's memory at start and prints them (the benchmark script reads "
+     "them). Off by default."},
     {"metal-partial", Switch, Shared, Retired,
      "Was: committed the Metal GDN step partially; measured no faster, went with the Mac engine in 0.2.13."},
     {"metal-route", Switch, Shared, Retired,
@@ -581,7 +584,9 @@ constexpr SettingInfo kSettings[] = {
     {"draft-rule", Text, Shared, Default,
      "Chooses which drafts a sampled request keeps (exact, speculative, typical, lower-temperature, top-N). "
      "Default: the model's.", true},
-    {"drafter", Text, Shared, Default, "Loads the model's drafter: on or off. Default on.", true},
+    {"drafter", Text, Shared, Default,
+     "Loads the model's drafter: on, off, or auto (the default), which loads it while a row is free for guesses "
+     "and the GPUs' memory settings exceed 20% of the model's weights.", true},
     {"expert-drop-pct-hack", Int, Shared, Experimental,
      "Lets a token leave out a missing expert under this percent of its route weight. Changes answers. Default 0.",
      true},
