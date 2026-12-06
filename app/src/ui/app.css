@@ -95,7 +95,11 @@ textarea { resize: vertical; }
 .checkbox { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .issue { font-size: 12px; }
 .issue-error { color: var(--danger); } .issue-warning { color: var(--warn); }
-.infotip { color: var(--muted); cursor: help; font-size: 13px; user-select: none; }
+/* The icon is 55% larger than the 13px text around it; a zero line height keeps it from making the line taller,
+   so it grows up and down around the middle of the text */
+.infotip {
+    color: var(--muted); cursor: help; font-size: 20px; line-height: 0; vertical-align: middle; user-select: none;
+}
 .infotip:hover, .infotip:focus { color: var(--accent); outline: none; }
 .infotip-popup {
     position: absolute; z-index: 1000; background: var(--panel); color: var(--text); border: 1px solid var(--border);
