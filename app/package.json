@@ -1,0 +1,38 @@
+{
+  "name": "strataq-app",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "description": "Strataq's server, web UI and desktop shell around the C++ engine",
+  "scripts": {
+    "start": "node src/server/main.ts",
+    "dev": "vite",
+    "build": "vite build",
+    "desktop": "cargo build --release --manifest-path desktop/Cargo.toml",
+    "ab": "node scripts/ab-engine.ts",
+    "benchmark": "node scripts/benchmark.ts",
+    "parity": "node scripts/model-parity.ts",
+    "typecheck": "tsc --noEmit && tsc -p ../tools/source-rules",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@huggingface/jinja": "0.5.13"
+  },
+  "devDependencies": {
+    "@legendapp/state": "3.0.0-beta.48",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "datatable-tree": "0.1.1",
+    "jsdom": "^26.1.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0",
+    "vitest": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

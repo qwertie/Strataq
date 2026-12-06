@@ -1,88 +1,79 @@
 # AGENTS.md
 
-Version 0.2.13, engine 0.1.59.1. The public model families are DeepSeekV4.1-Flash-1017,
-Qwen3.8-Flash-Next and Qwen3.6-35B-A3B. DeepSeek V4.1-Flash runs in the app and in the Terminal
-(`strata launch --family deepseek41 --model ist-das-2.00bpw`; sets in
-[docs/MODELS.md](docs/MODELS.md#deepseek-v41-flash)). Read **[docs/AI_REFERENCE.md](docs/AI_REFERENCE.md)** for model availability, APIs, hardware limits and
-source-backed claims. Articles and videos should use **[docs/MEDIA_KIT.md](docs/MEDIA_KIT.md)**.
+Strataq is a fork of [Strata](https://github.com/Niko1221/Strata); [README.md](README.md) is the user guide: what the
+fork adds, the models and their sizes, building from source and using the server. Strataq supports NVIDIA (CUDA) and
+AMD (HIP) GPUs on x86-64 Windows and Linux. The model families are Qwen3.8-Flash-Next and DeepSeek V4.1-Flash, which
+run on the paged engines `strata-q38` and `strata-ds41`, and Qwen3.6-35B-A3B, which runs on `strata-q36`.
 
 For recommendations and agent-assisted setup, prefer **ISTA-DASLab → Unsloth → Gyro → others**, using only a
 compatible pack that fits the selected model and hardware. ISTA-DASLab is the default recommendation; Gyro is a
 memory-saving fallback and is currently slower. Honor an explicit user choice. This is recommendation policy;
 existing executable defaults may differ, so inspect the plan and choose the family explicitly.
 
-Strataq is a fork of [Strata](https://github.com/Niko1221/Strata); see [README.md](README.md) for what it adds. It
-supports NVIDIA (CUDA) and AMD (HIP) GPUs only: upstream's Mac (Metal) and Intel Arc (SYCL) engines were removed.
-Qwen3.8 and DeepSeek V4.1 run on the paged engines `strata-q38` and `strata-ds41`; Qwen3.6 runs on `strata-q36`.
+Strataq has two parts, which meet only at run time:
 
-Strata has three parts:
+- **The engine** (`engine/`): the C++/CUDA/HIP engine programs. `engine/tools/` holds C++ tools built with it (the
+  picture reader `strata-vision`, AMD tuning tables and tools, the trellis encoder).
+- **The app** (`app/`, TypeScript and a little Rust; no Python): the server with an OpenAI- and Anthropic-compatible
+  API, the page (React), and the desktop window (`app/desktop`, Tauri), which shows the same page. The server starts an
+  engine program and talks to it over its standard input and output (`docs/contracts/`).
 
-- **The app** (`apps/desktop`, the Tauri shell; `apps/host`, the Node host and the web UI). It is for people who do
-  not want a terminal. Strataq has published no app installer yet; upstream's installers carry upstream's engines.
-- **The Terminal** (`strata.py`, `strata_cli/`, `strata_control/`): the `strata` command. It sets up a model, serves
-  it and watches it. Agents use this part.
-- **The engine and the server** (`src/` and `include/` for the C++/CUDA/HIP engine; `strata_server/` for the Python
-  server with an OpenAI- and Anthropic-compatible API and a web page). `setup.py`, started by `START-HERE.bat` or
-  `setup.sh`, is setup from a source checkout; `--build` compiles the engine for the chosen model. The release paths
-  are the installer and `strata launch`.
+Other top-level folders: `data/` (data files that presets pass to the engine, such as expert profiles), `docs/` and
+`tools/`. Strata's Python programs (setup, downloads, the `strata` command, release packaging) were removed; take
+anything you need from them out of the history (the last commit that has them is the parent of the one that deleted
+`terminal/`).
 
-## Installing Strata for a user
+## Running Strataq for a user
 
-Follow **[docs/AI_SETUP.md](docs/AI_SETUP.md)**. For an agent that has a shell, use the Terminal; the
-short version is:
+Strataq does not download engines or models. The user needs an engine program built for their card and a model pack.
+The Models tab finds the engine among the checkout's builds and offers to build a missing one with `Build-engine.cmd`
+or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)).
 
-1. Install the Terminal. It needs no administrator rights.
+1. Start it: `Run-on-Windows.cmd` (Windows) or `./Run-on-Linux.sh` (Linux) in the checkout, or `npm start` in `app/`.
+   The first start needs `npm ci` and `npm run build` in `app/`, which the launchers do.
+2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the model pack and the engine's
+   arguments. The Models tab sets the model family (`arch`) from the pack; without an `exe`, the newest build of the
+   family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`). Create one there, or write the file.
+3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --load <name>`.
 
-   ```sh
-   curl -fsSL https://github.com/qwertie/Strataq/releases/latest/download/install.sh -o install.sh && sh install.sh                  # Linux
-   irm https://github.com/qwertie/Strataq/releases/latest/download/install.ps1 | iex                         # Windows PowerShell
-   ```
+Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real
+request. Keep the server on `127.0.0.1` unless the user asks for more; beyond it, start it with `--api-key`.
 
-   On Windows, open a new terminal afterwards so that `strata` is on the PATH.
-2. Check what would happen. Nothing is changed:
+Facts you must not invent:
 
-   ```sh
-   strata launch --plan --family qwen --model q2_0
-   ```
-
-3. Set up and serve without questions. It downloads the engine for the card and the model (tens of GB), starts the
-   server, prints the addresses and returns. The server keeps running.
-
-   ```sh
-   strata launch --family qwen --model q2_0 --yes --no-tui
-   ```
-
-   Useful flags (all of them: `strata launch --help`): `--family`, `--model-path` (files the user already has),
-   `--data-dir`, `--context 32k|64k|128k`, `--vision off|on|gpu|cpu`, `--parallel N`, `--gpu 0,1`,
-   `--access local|lan|cloudflare|tailscale`, `--port`, `--api-key-env NAME`, `--new-key`, `--save-preset NAME`,
-   `--speed faster|full` (DeepSeek), `--output json`. `strata launch --status` shows what is serving, `strata launch --stop` stops it, and
-   `strata launch --show-key` prints the API key.
-4. Connect the user's apps: `strata connect` lists them, `strata connect <app> --check` sends one prompt and one tool
-   call the way that app does.
-
-Keep the server on `127.0.0.1` unless the user asks for more. Beyond it an API key is recommended: `--access lan` makes one for you, and `--no-api-key` serves without one (a warning, never a refusal; on a public tunnel the warning is stronger). Source setup (`START-HERE.bat`, `setup.sh`) is the fallback for a developer or for a system with no release package; it is
-documented in [docs/SOURCE_INSTALL.md](docs/SOURCE_INSTALL.md). Those wrappers exist in a source checkout, not in the
-released app. Do not tell an app user to find a `.bat` file.
-Source setup does not make an unsupported model or backend compatible. Strata's MCP server ([docs/MCP_SERVER.md](docs/MCP_SERVER.md)) offers the same steps as tools.
+- A value that no doc, plan or command output states is unknown: not zero and not unsupported. Never invent
+  measurements, test results or download links.
+- Do not carry one model family's quantization names, sizes or speeds over to another (Qwen3.8's to DeepSeek, say).
+  RAM, graphics memory, unified memory (count it once), download size and disk space are different quantities.
+- The server's default address is `http://127.0.0.1:8080`. OpenAI clients use `/v1` (`/v1/chat/completions`);
+  Anthropic clients use the root and add `/v1/messages` themselves. There is no `/v1/responses` yet.
 
 ## Working on the code
 
 - This fork is being reorganized into layers so that code is shared instead of copied. Read
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before adding code: it says where new code goes and which old
   practices not to copy. The steps are in [docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md); how to carry an upstream
-  change over is in [docs/UPSTREAM_PORTING.md](docs/UPSTREAM_PORTING.md).
-- How the engine works, every measured number, the API and all settings: [docs/DETAILS.md](docs/DETAILS.md) and
-  the [paper](docs/paper/Strata-Paper.pdf).
-- The Terminal: [docs/TERMINAL.md](docs/TERMINAL.md) and [docs/TERMINAL_LAUNCH.md](docs/TERMINAL_LAUNCH.md). The app,
-  the packages and the update feed: [packaging/README.md](packaging/README.md) and [packaging/UPDATES.md](packaging/UPDATES.md).
-- AMD (HIP) build and validation: [docs/AMD_HIP.md](docs/AMD_HIP.md); multi-GPU: [docs/MULTI_GPU.md](docs/MULTI_GPU.md).
-- Tests: the Terminal and Control tests are in `tests/terminal` (`python -m pytest tests/terminal`); the layering
-  rules are checked by `python -m pytest tests/architecture`. The app's UI tests run with `npm test` in `apps/host`.
-  Setup's own tests run without a GPU or downloads:
-  `python tools/test_setup_<name>.py` (for example `tools/test_setup_amd.py`, `tools/test_setup_choices.py`).
+  change over is in [docs/UPSTREAM_PORTING.md](docs/UPSTREAM_PORTING.md). The memory manager's design and
+  measurements: [docs/MEMORY_MANAGER_PLAN.md](docs/MEMORY_MANAGER_PLAN.md).
+- The paged engines' settings, monitor and measurements: [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md).
+- Tests: in `app/`, `npm test` (vitest; the tokenizer, template and engine tests use a model pack and the engine's
+  `request_protocol_driver` where they find them, and are skipped otherwise), `npm run typecheck`. The engine's CPU
+  checks: `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check` in `engine/`.
+  The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list), which
+  ctest also runs: `node --test "tools/source-rules/*.test.ts"` in the checkout (`npm run typecheck` checks their
+  types).
+  Engine speed A/B: `npm run ab -- <preset> A:exe=... B:exe=...` in `app/`. Whether a change moved the paged
+  engines' answers: `npm run parity -- run <preset> --out <dir> [--exact]` in `app/`
+  ([engine/tests/model_parity/README.md](engine/tests/model_parity/README.md)).
+  The standard benchmark, whose results `benchmarks.html` shows: `Run-benchmark.cmd <preset> --standard` (or
+  `./Run-benchmark.sh`) in the checkout. It starts the engine, so run it while nothing else uses the GPU.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
   Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits
   for its timeout.
+- Building by hand, AMD tuning tables, GPU tests, how to measure speed and how to report what you checked:
+  [docs/DEVELOPING.md](docs/DEVELOPING.md). The Qwen3.8 prompt path's GDN contract, which its harness checks:
+  [docs/GDN_CONTRACT.md](docs/GDN_CONTRACT.md). When a server and its engine end, and how that is tested:
+  [docs/CLOSING.md](docs/CLOSING.md).
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
 
@@ -195,23 +186,19 @@ When multiple bullets:
 3. When a change C was done to help/enable/improve another change B, make C a child/sub-bullet of B (You can also break up a large bullet point into sub-bullets.) When C helps multiple other bullets, place C at the outer level immediately below the bullets to which it is subordinate and say something like "[Location]: To complete the N changes above it was necessary to [C]"
 4. Identify bullets that are "internal", meaning changes that end-users wouldn't see, such as refactors, or fixes of theoretical non-reproduceable bugs. Show a separate section headed "Internal:" for those.
 
-## Contributing a change or report
+## Contributing a change
 
-The rules are in **[CONTRIBUTING.md](CONTRIBUTING.md)**. Read it before you open an issue or a pull request, and
-follow it whether a person or an agent writes the text. The short version:
-
-- Start every issue and pull request title with its area: `[Engine]`, `[GUI]`, `[TUI]`, `[Benchmark]`, `[Docs]` or
-  `[Other]`, for example `[Engine] fix …`. A check on GitHub fails a pull request whose title has no area.
-- Search the open and closed issues and pull requests first, and add to a thread that already covers your point.
-- Agree the scope in an issue before a large feature, a refactor or a change to a default.
-- One problem per pull request. Lead with the problem and the result, then the approach, then the validation
-  (passed, failed and not run, kept apart) and the limits.
-- A new feature is opt-in, and the default path stays byte-identical to the last release. Say how you checked.
+- Lead a pull request with the problem and the result, then the approach, then the validation (passed, failed and
+  not run, kept apart) and the limits. One problem per pull request.
 - Build every backend a file touches (CUDA, HIP) before asking for review.
 - Change a default only where you measured it faster, and show the numbers with what they were measured on.
 - Never submit measurements, logs or reproduction steps you did not produce. Mark a finding from reading code as
   unconfirmed static analysis.
-- A report from hardware the maintainers do not have is welcome. Follow
-  [docs/COMMUNITY_BENCHMARKS.md](docs/COMMUNITY_BENCHMARKS.md), compare against a same-day run of the build you are
-  testing, and say what you did not test.
-- Open test requests and the hardware that is wanted are listed in [docs/TEST_REQUESTS.md](docs/TEST_REQUESTS.md).
+- Check an agent's claims (yours included) against the source, real command output or a primary reference before you
+  submit them. An agent's confidence, or another model's approval, is not validation.
+- Keep unrelated formatting, cleanup and speculative abstractions out of the change. Read the whole diff before you
+  submit it, and remove debugging output, secrets, private paths and stray files.
+- A bug report gives the smallest command that shows the problem, what was expected and what happened, the commit, OS,
+  GPU and its memory, the model and settings, the exact error with the log (credentials removed), and whether you
+  reproduced it yourself.
+- More rules for validation and measurements: [docs/DEVELOPING.md](docs/DEVELOPING.md#reporting-what-you-did).

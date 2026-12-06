@@ -1,0 +1,81 @@
+// @vitest-environment jsdom
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { type MemoryReport } from '../src/base/engine-types.ts';
+import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
+
+/** Answers of a fake server with a loaded model, by API path. */
+const STATUS: ServerStatus = {
+    model: { preset: 'iq3_s', modelName: 'qwen3.8', family: 'qwen', maxContext: 65536, info: { engine: '0.1.59' },
+        caps: ['settings'] },
+    active: [{ id: 'q2', path: '/v1/chat/completions', startedAt: Date.now(), state: 'reading', stream: true, read: 10,
+        promptTokens: 40 }],
+    apiBase: 'http://127.0.0.1:8080/v1',
+    stats: { seconds: 2, decode: { steps: 10, rows: 20, conversations: 10 } },
+};
+const MEMORY: MemoryReport = {
+    memories: [{
+        id: 'gpu0', name: 'Radeon', total: 64 * 2 ** 30, free: 8 * 2 ** 30, unified: true, setting: 50 * 2 ** 30,
+        smallest: 2 ** 30, largest: 60 * 2 ** 30, uses: { weights: 10 * 2 ** 30, experts: 30 * 2 ** 30 }, blocks: [],
+        extra: {} }],
+    settings: { concurrent: 2, rows: 8, drafter: 1, copy_back: 2, tokens_max: 401000 },
+    details: { draft_rule: 'typical' }, conversations: [],
+};
+const DETAIL: RequestDetail = { ...STATUS.active[0], input: '{}', prompt: '<|im_start|>user\nHi', reasoning: '',
+    output: 'Hello', toolCalls: [] };
+const ANSWERS: Record<string, unknown> = {
+    '/api/status': STATUS,
+    '/api/presets': { folder: 'C:/presets', presets: [{ name: 'iq3_s', file: 'C:/presets/strata-iq3_s.json',
+        preset: { exe: 'strata-q38.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }] },
+    '/api/memory': MEMORY,
+    '/api/stats': [STATUS.stats, { seconds: 3, decode: { steps: 20, rows: 40, conversations: 22 } }],
+    '/api/requests': [DETAIL],
+    '/api/requests/q2': DETAIL,
+};
+
+describe('App', () => {
+    const errors: unknown[] = [];
+    beforeAll(() => {
+        vi.stubGlobal('fetch', async (url: string) => {
+            const path = new URL(url, 'http://x').pathname;
+            return new Response(JSON.stringify(ANSWERS[path] ?? {}), { status: path in ANSWERS ? 200 : 404 });
+        });
+        vi.stubGlobal('matchMedia', () => ({ matches: false }));
+        vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
+    });
+    afterAll(() => vi.unstubAllGlobals());
+
+    it.each([['models', 'iq3_s'], ['chat', 'Ask qwen3.8'], ['monitor', 'Live settings'],
+        ['api', 'Context in VRAM'], ['about', 'About Strataq']])('shows the %s tab', async (tab, expected) => {
+        window.location.hash = tab;
+        const { App } = await import('../src/ui/App.tsx');
+        const root = document.createElement('div');
+        document.body.append(root);
+        await act(async () => createRoot(root).render(<App/>));
+        await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+        expect(root.textContent).toContain(expected);
+        expect(errors).toEqual([]);
+    });
+
+    it('opens the preset editor with validation and the advanced settings', async () => {
+        window.location.hash = 'models';
+        const { App } = await import('../src/ui/App.tsx');
+        const root = document.createElement('div');
+        document.body.append(root);
+        await act(async () => createRoot(root).render(<App/>));
+        await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+        const click = (text: string) => act(async () => [...document.querySelectorAll('button')]
+            .find(b => b.textContent === text)!.click());
+        await click('New preset');
+        expect(document.body.textContent).toContain('Give the preset a name.');
+        expect(document.body.textContent).toContain("Choose the model's pack folder.");
+        expect(document.body.textContent).not.toContain('Browse…');
+        await click('▸ Advanced settings');
+        expect(document.body.textContent).toContain('Rows per step');
+        expect(document.body.textContent).toContain('Other engine arguments');
+        expect(errors).toEqual([]);
+    });
+});

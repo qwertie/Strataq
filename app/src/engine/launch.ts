@@ -1,0 +1,117 @@
+import { readdir, readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+
+import { getEngine, getPackArch, type EngineBuild } from '../base/engines.ts';
+import { getArg, type PresetEntry } from '../base/presets.ts';
+import { findEngineBuild } from './builds.ts';
+import { type EngineCommand } from './engine.ts';
+
+/** Gets the command that starts the engine of a preset: its `exe`, or the newest build of its model's engine.
+ *  Relative paths in the preset start from its `cwd`, which starts from the preset file's folder; the engine's own
+ *  arguments are relative to `cwd` too, since the engine runs there. */
+export function getEngineCommand(entry: PresetEntry, logsFolder: string): EngineCommand {
+    const p = entry.preset;
+    const cwd = getWorkingFolder(entry);
+    const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: path.resolve(cwd, p.exe), libDirs: [] }
+        : getEngineBuild(entry);
+    const env: NodeJS.ProcessEnv = { ...process.env, ...p.env };
+    const libDirs = [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs];
+    if (libDirs.length) {
+        // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
+        const name = process.platform === 'win32'
+            ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH' : 'LD_LIBRARY_PATH';
+        env[name] = [...libDirs, env[name]].filter(Boolean).join(path.delimiter);
+    }
+    if (p.gpu != null) {
+        const gpus = Array.isArray(p.gpu) ? p.gpu.join(',') : String(p.gpu);
+        if ((p.backend ?? program.backend) === 'hip') {
+            env.HIP_VISIBLE_DEVICES = gpus;
+        } else {
+            env.CUDA_DEVICE_ORDER = 'PCI_BUS_ID';
+            env.CUDA_VISIBLE_DEVICES = gpus;
+        }
+    }
+    return {
+        exe: program.exe, args: p.args ?? [], cwd, env,
+        logFile: p.log ? path.resolve(cwd, p.log) : path.join(logsFolder, `${entry.name}.log`),
+    };
+}
+
+/** Gets the folder of a preset's tokenizer and chat template: its `tokenizer`, or the pack's `tokenizer`
+ *  folder. */
+export function getTokenizerFolder(entry: PresetEntry): string {
+    const pack = getPackFolder(entry);
+    if (entry.preset.tokenizer)
+        return path.resolve(getWorkingFolder(entry), entry.preset.tokenizer);
+    if (!pack)
+        throw new Error(`The preset "${entry.name}" names neither a tokenizer folder nor a model pack (--pack).`);
+    return path.join(pack, 'tokenizer');
+}
+
+/** Finds the `arch` of the model in a preset's pack folder from the folder's files. Returns undefined if the preset
+ *  names no pack, and null if the folder cannot be read or does not look like a pack of any engine. */
+export async function findPackArch(entry: PresetEntry): Promise<string | null | undefined> {
+    const pack = getPackFolder(entry);
+    return pack === undefined ? undefined : getPackArch(await readdir(pack).catch(() => [])) ?? null;
+}
+
+/**
+ *  Finds the first GGUF file a preset's pack was made from, which Qwen3.8's engine takes as --native: the pack's
+ *  conversions.json names its files and their sizes, and a file of that name and size is looked for within three
+ *  folders below the pack's grandparent (in a Strata data folder: the pack itself, and models/<quant>/). Returns
+ *  undefined if the pack names no such file or it was not found.
+ */
+export async function findPackGguf(entry: PresetEntry): Promise<string | undefined> {
+    const pack = getPackFolder(entry);
+    if (!pack)
+        return undefined;
+    const conversions = await readFile(path.join(pack, 'conversions.json'), 'utf8')
+        .then(text => JSON.parse(text) as { source_shards?: SourceFile[] }, () => undefined);
+    const first = conversions?.source_shards?.[0];
+    return first ? findSourceFile(path.dirname(path.dirname(pack)), first, 3) : undefined;
+}
+
+/** Gets the folder a preset's engine runs in. */
+function getWorkingFolder(entry: PresetEntry): string {
+    return path.resolve(path.dirname(entry.file), entry.preset.cwd ?? '.');
+}
+
+/** Gets the full path of a preset's model pack (`--pack`), if it names one. */
+function getPackFolder(entry: PresetEntry): string | undefined {
+    const pack = getArg(entry.preset.args, '--pack');
+    return typeof pack === 'string' ? path.resolve(getWorkingFolder(entry), pack) : undefined;
+}
+
+/** Gets the newest build of the engine that runs a preset's model; throws if there is none. */
+function getEngineBuild(entry: PresetEntry): EngineBuild {
+    const engine = getEngine(entry.preset);
+    const build = findEngineBuild(engine.name);
+    if (!build)
+        throw new Error(`The engine for ${engine.model} (${engine.name}) is not built yet. Edit the preset `
+            + `"${entry.name}" on the Models tab and click "Build it".`);
+    return build;
+}
+
+/** A file a pack was made from, as its conversions.json lists it. */
+interface SourceFile {
+    name: string;
+    size: number;
+}
+
+/** Finds a file of `file`'s name and size in `folder` or up to `depth` levels of subfolders below it. */
+async function findSourceFile(folder: string, file: SourceFile, depth: number): Promise<string | undefined> {
+    const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+        const full = path.join(folder, e.name);
+        if (e.isFile() && e.name === file.name && (await stat(full)).size === file.size)
+            return full;
+    }
+    for (const e of entries) {
+        if (!e.isDirectory() || depth === 0)
+            continue;
+        const found = await findSourceFile(path.join(folder, e.name), file, depth - 1);
+        if (found)
+            return found;
+    }
+    return undefined;
+}

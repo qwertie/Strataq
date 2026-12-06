@@ -1,0 +1,231 @@
+{
+  "format": "strataq-benchmarks",
+  "version": 1,
+  "entries": [
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "commit": "d2b95254",
+      "engineSha256": "743ddedb94bb06359178aac55c0e6701ff656459c98c880b27062b2860702362",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramGB": 63.6,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGB": 107.6
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "concurrency": 1,
+        "rows": 8,
+        "drafter": "auto",
+        "temperature": 0.7,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "draftRule": "typical",
+        "prefillChunk": 8192,
+        "memoryGB": {
+          "ram": 13.7,
+          "gpus": [
+            54.5
+          ]
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--vram-reserve-mib 700",
+          "--resident-experts",
+          "--max-context 128000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0"
+        ],
+        "env": {
+          "STRATA_HIPBLASLT_TUNING": "./engine/tuning/gfx1151-hipblaslt-100500.txt",
+          "STRATA_PF_FUSED": "1",
+          "STRATA_PF_GEMM": "1",
+          "STRATA_HC_UPMIX": "1",
+          "STRATA_PA_FAST": "1",
+          "STRATA_HIP_WMMA": "1",
+          "STRATA_SELECT_WMMA": "1",
+          "STRATA_PF_SWITCH_MIN_T": "4096",
+          "STRATA_PREFILL_STREAM_MIN": "128"
+        }
+      },
+      "weights": {
+        "totalMiB": 51201,
+        "expertMiB": 47962,
+        "expertsPerToken": 10,
+        "expertsPerLayer": 512
+      },
+      "runs": [
+        {
+          "date": "2026-12-06T05:03:28.054Z",
+          "engine": "strata-q38.exe",
+          "transfer": {
+            "ssd": 2.3,
+            "pcie": 69.1,
+            "ram": 68.5,
+            "vram": [
+              193.3
+            ]
+          },
+          "vramPct": 100,
+          "trials": [
+            {
+              "genTokens": 1053,
+              "genSeconds": 20.031458200000003,
+              "drafted": 1074,
+              "kept": 661,
+              "ppTokens": 14336,
+              "ppSeconds": 24.455099999999998
+            },
+            {
+              "genTokens": 1024,
+              "genSeconds": 20.018879499999997,
+              "drafted": 1104,
+              "kept": 643,
+              "ppTokens": 14336,
+              "ppSeconds": 24.3905
+            },
+            {
+              "genTokens": 1002,
+              "genSeconds": 20.003350399999988,
+              "drafted": 1053,
+              "kept": 654,
+              "ppTokens": 14336,
+              "ppSeconds": 24.4115
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "commit": "d2b95254",
+      "engineSha256": "743ddedb94bb06359178aac55c0e6701ff656459c98c880b27062b2860702362",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramGB": 63.6,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGB": 107.6
+          }
+        ]
+      },
+      "settings": {
+        "standard": false,
+        "concurrency": 1,
+        "rows": 8,
+        "drafter": "auto",
+        "temperature": 0.7,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "draftRule": "typical",
+        "prefillChunk": 16384,
+        "memoryGB": {
+          "ram": 13.6,
+          "gpus": [
+            54.5
+          ]
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--vram-reserve-mib 700",
+          "--resident-experts",
+          "--max-context 128000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0",
+          "--prefill 16384"
+        ],
+        "env": {
+          "STRATA_HIPBLASLT_TUNING": "./engine/tuning/gfx1151-hipblaslt-100500.txt",
+          "STRATA_PF_FUSED": "1",
+          "STRATA_PF_GEMM": "1",
+          "STRATA_HC_UPMIX": "1",
+          "STRATA_PA_FAST": "1",
+          "STRATA_HIP_WMMA": "1",
+          "STRATA_SELECT_WMMA": "1",
+          "STRATA_PF_SWITCH_MIN_T": "4096",
+          "STRATA_PREFILL_STREAM_MIN": "128"
+        }
+      },
+      "weights": {
+        "totalMiB": 51201,
+        "expertMiB": 47962,
+        "expertsPerToken": 10,
+        "expertsPerLayer": 512
+      },
+      "runs": [
+        {
+          "date": "2026-12-06T05:07:10.682Z",
+          "engine": "strata-q38.exe",
+          "transfer": {
+            "ssd": 2.3,
+            "pcie": 68.9,
+            "ram": 65.9,
+            "vram": [
+              194.3
+            ]
+          },
+          "vramPct": 100,
+          "trials": [
+            {
+              "genTokens": 1086,
+              "genSeconds": 20.03534359999999,
+              "drafted": 1053,
+              "kept": 713,
+              "ppTokens": 14337,
+              "ppSeconds": 20.1963
+            },
+            {
+              "genTokens": 1080,
+              "genSeconds": 20.049842300000023,
+              "drafted": 1095,
+              "kept": 709,
+              "ppTokens": 14336,
+              "ppSeconds": 20.5365
+            },
+            {
+              "genTokens": 1078,
+              "genSeconds": 20.04940909999999,
+              "drafted": 1104,
+              "kept": 697,
+              "ppTokens": 14336,
+              "ppSeconds": 20.6295
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

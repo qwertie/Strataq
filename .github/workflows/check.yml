@@ -1,57 +1,16 @@
 name: Checks
 
-# The fast checks (tools/check), one job per step so a failure names its step: the CPU CMake preset, the Python suites, the host's
-# typecheck / test / build.  No GPU, no model and no download of weights.  The config snapshot has its own workflow (snapshot.yml)
-# and the backend compile checks theirs (backends.yml).  Run the same thing by hand:  python tools/check --only <step>
+# The fast checks: the source rules, the engine's CPU CMake preset, and the app's type check, tests and page build.
+# No GPU, no model and no download of weights. The backend compile checks have their own workflow (backends.yml).
+# Run the same by hand:
+#   rules:   node --test "tools/source-rules/*.test.ts"                                       (in the checkout's root)
+#   engine:  cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check  (in engine/)
+#   app:     npm ci && npm run typecheck && npm test && npm run build                                  (in app/)
 
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/check.yml
-      - tools/check
-      - requirements*.txt
-      - CMakeLists.txt
-      - CMakePresets.json
-      - cmake/**
-      - src/**
-      - include/**
-      - bench/micro/**
-      - third_party/**
-      - tests/**
-      - serve/**
-      - strata.py
-      - setup.py
-      - strata_cli/**
-      - strata_control/**
-      - tools/**
-      - packaging/**
-      - docker/**
-      - apps/host/**
-      - apps/desktop/**
   pull_request:
-    paths:
-      - .github/workflows/check.yml
-      - tools/check
-      - requirements*.txt
-      - CMakeLists.txt
-      - CMakePresets.json
-      - cmake/**
-      - src/**
-      - include/**
-      - bench/micro/**
-      - third_party/**
-      - tests/**
-      - serve/**
-      - strata.py
-      - setup.py
-      - strata_cli/**
-      - strata_control/**
-      - tools/**
-      - packaging/**
-      - docker/**
-      - apps/host/**
-      - apps/desktop/**
   workflow_dispatch:
 
 permissions:
@@ -62,87 +21,63 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    name: Linux / ${{ matrix.name }}
+  # ctest runs these too, but only where Node.js 24 is installed; this job reports them in seconds
+  source-rules:
+    name: source rules
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test "tools/source-rules/*.test.ts"
+
+  engine:
+    name: ${{ matrix.os }} / engine CPU preset
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: cpu CMake preset, only: cmake-cpu }
-          - { name: Python tests/, only: py-tests }
-          - { name: Python serve/, only: py-serve }
-          - { name: Python tools/, only: py-tools }
-          - { name: host typecheck + test + build, only: "host-typecheck,host-test,host-build" }
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        working-directory: engine
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements*.txt
-      - uses: actions/setup-node@v4
-        if: ${{ startsWith(matrix.only, 'host') }}
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: apps/host/package-lock.json
-      - name: Python packages
-        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-build.txt
-      - name: tools/check
-        run: python tools/check --only "${{ matrix.only }}" --keep --scratch "$RUNNER_TEMP/check" --json "$RUNNER_TEMP/check/result.json"
-      - name: Logs
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: check-linux-${{ strategy.job-index }}
-          path: |
-            ${{ runner.temp }}/check/*.log
-            ${{ runner.temp }}/check/result.json
-          retention-days: 7
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - run: cmake --preset cpu-check
+      - run: cmake --build --preset cpu-check
+      - run: ctest --preset cpu-check
 
-  windows:
-    name: Windows / ${{ matrix.name }}
-    runs-on: windows-2022
-    timeout-minutes: 120
+  app:
+    name: ${{ matrix.os }} / app
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: cpu CMake preset (MSVC), only: cmake-cpu }
-          - { name: Python tests/, only: py-tests }
-          - { name: Python serve/, only: py-serve }
-          - { name: Python tools/, only: py-tools }
-          - { name: host typecheck + test + build, only: "host-typecheck,host-test,host-build" }
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        working-directory: app
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements*.txt
       - uses: actions/setup-node@v4
-        if: ${{ startsWith(matrix.only, 'host') }}
         with:
-          node-version: '24'
+          node-version: 24
           cache: npm
-          cache-dependency-path: apps/host/package-lock.json
-      - name: Python packages
-        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-build.txt
-      # tools/check finds Visual Studio's compiler itself (vcvars64.bat); bash is Git for Windows' (the tester-README tests need it)
-      - name: tools/check
-        run: python tools/check --only "${{ matrix.only }}" --keep --scratch "$env:RUNNER_TEMP\check" --json "$env:RUNNER_TEMP\check\result.json"
-      - name: Logs
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: check-windows-${{ strategy.job-index }}
-          path: |
-            ${{ runner.temp }}\check\*.log
-            ${{ runner.temp }}\check\result.json
-          retention-days: 7
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
