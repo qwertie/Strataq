@@ -85,6 +85,9 @@ export interface MemoryReport {
     /** What a change got less of than asked, in the engine's words. */
     shortfall?: string;
     pauseDirectory?: string;
+    /** The start-up fill of the expert pools (paged engines): `loaded` once it has ended, `pending` the experts
+     *  still to come. Absent from engines that load their experts before `READY`. */
+    expertFill?: { loaded: boolean; pending: number };
 }
 
 /** The engine's once-a-second `STATS` line: running totals since it became ready (see requests.md). */

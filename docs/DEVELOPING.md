@@ -152,6 +152,7 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 | Tool | What it does |
 | --- | --- |
 | `npm run ab` in `app/` (`app/scripts/ab-engine.ts`) | Two engine builds or environments on one preset, alternating the arms over rounds; decode and prompt speeds from the engine's own statistics. |
+| `Run-benchmark.cmd` / `Run-benchmark.sh` in the checkout (`app/scripts/benchmark.ts`) | The standard benchmark of one or more presets: after the experts load and a warm-up, two or three trials of prompt reading (a long prompt) and of generation (as many conversations as the engine runs at once, on the standard prompts). It adds the results to `benchmarks/<month>/benchmark-results-<model>.json`, which `benchmarks.html` shows. It asks which presets and settings to use; `Run-benchmark p1.json --standard` does not ask. |
 
 ### Switches that were measured and left off
 

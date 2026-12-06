@@ -1,0 +1,104 @@
+{
+  "format": "strataq-benchmarks",
+  "version": 1,
+  "entries": [
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "commit": "1bd32bcf",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramGB": 63.6,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGB": 107.6
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "concurrency": 1,
+        "rows": 8,
+        "drafter": "auto",
+        "temperature": 0.7,
+        "draftRule": "typical",
+        "prefillChunk": 8192,
+        "memoryGB": {
+          "ram": 13.7,
+          "gpus": [
+            54.5
+          ]
+        },
+        "prompts": "sp",
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--vram-reserve-mib 700",
+          "--resident-experts",
+          "--max-context 128000",
+          "--draft-rule typical"
+        ],
+        "env": {
+          "STRATA_HIPBLASLT_TUNING": "./engine/tuning/gfx1151-hipblaslt-100500.txt",
+          "STRATA_PF_FUSED": "1",
+          "STRATA_PF_GEMM": "1",
+          "STRATA_HC_UPMIX": "1",
+          "STRATA_PA_FAST": "1",
+          "STRATA_HIP_WMMA": "1",
+          "STRATA_SELECT_WMMA": "1",
+          "STRATA_PF_SWITCH_MIN_T": "4096",
+          "STRATA_PREFILL_STREAM_MIN": "128"
+        }
+      },
+      "weights": {
+        "totalMiB": 51201,
+        "expertMiB": 47962,
+        "expertsPerToken": 10,
+        "expertsPerLayer": 512
+      },
+      "runs": [
+        {
+          "date": "2026-12-06T04:24:23.095Z",
+          "engine": "strata-q38.exe",
+          "transfer": {
+            "ssd": 2.3,
+            "pcie": 79.2,
+            "ram": 69.2,
+            "vram": [
+              196.7
+            ]
+          },
+          "vramPct": 100,
+          "trials": [
+            {
+              "genTokens": 1084,
+              "genSeconds": 20.055411500000005,
+              "drafted": 1164,
+              "kept": 724,
+              "ppTokens": 7266,
+              "ppSeconds": 11.9921
+            },
+            {
+              "genTokens": 1132,
+              "genSeconds": 20.081951799999985,
+              "drafted": 1134,
+              "kept": 747,
+              "ppTokens": 7266,
+              "ppSeconds": 11.7538
+            },
+            {
+              "genTokens": 1097,
+              "genSeconds": 20.06208840000002,
+              "drafted": 1140,
+              "kept": 704,
+              "ppTokens": 7265,
+              "ppSeconds": 11.8338
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

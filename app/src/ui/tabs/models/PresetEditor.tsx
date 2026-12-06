@@ -3,7 +3,7 @@ import { observer, useObservable } from '@legendapp/state/react';
 import { useEffect, useState } from 'react';
 
 import {
-    formatArgLines, getArg, getFamily, parseArgLines, setArg, splitArgs, type Preset, type PresetEntry
+    formatArgLines, getArg, getFamily, NEW_PRESET, parseArgLines, setArg, splitArgs, type Preset, type PresetEntry
 } from '../../../base/presets.ts';
 import { SETTINGS, type SettingInfo } from '../../../base/settings.ts';
 import { Dialog } from '../../common/Dialog.tsx';
@@ -199,14 +199,11 @@ function holdText(value$: Observable<Preset['gpu']>): Holder<string | undefined>
 }
 
 /** Gets a new preset with the engine settings of `template` (another preset of the same machine) but no
- *  model, so that the reader only has to choose the model. */
+ *  model, so that the reader only has to choose the model; its other settings are NEW_PRESET's. */
 function newPresetFrom(template?: Preset): Preset {
-    if (!template)
-        return { args: ['--max-context', '65536'] };
     const keep = ['exe', 'cwd', 'lib_dirs', 'env', 'backend', 'gpu', 'arch'] as const;
-    const preset: Preset = Object.fromEntries(keep.filter(k => template[k] != null).map(k => [k, template[k]]));
-    preset.args = ['--max-context', String(getArg(template.args, '--max-context') ?? 65536)];
-    return preset;
+    const preset: Preset = Object.fromEntries(keep.filter(k => template?.[k] != null).map(k => [k, template![k]]));
+    return { ...preset, args: [...NEW_PRESET.args], sampling: { ...NEW_PRESET.sampling } };
 }
 
 /** Checks a preset being edited; `originalName` is the name it had (undefined if new). */

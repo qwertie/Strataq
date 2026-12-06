@@ -33,6 +33,14 @@ export interface Preset {
     [other: string]: unknown;
 }
 
+/** The settings a new preset starts with, which the benchmark's standard settings also use: a 128,000-token
+ *  conversation limit (the engine sets a little memory aside per token of it at start), temperature 0.7 with typical
+ *  draft acceptance, and the engine's defaults for the rest (the drafter automatic, every "hack" off). */
+export const NEW_PRESET: { readonly args: readonly string[]; readonly sampling: Readonly<Preset['sampling']> } = {
+    args: ['--max-context', '128000', '--draft-rule', 'typical'],
+    sampling: { temperature: 0.7 },
+};
+
 /** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
 export type ModelFamily = 'qwen' | 'deepseek41';
 

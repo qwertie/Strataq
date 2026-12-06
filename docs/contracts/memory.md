@@ -184,7 +184,13 @@ number in `SETTINGS`: `exact`, `speculative`, `typical`, `lower-temperature` or 
 with `exact`, `strata-ds41` with `speculative`.
 
 Paged engines report `has_drafter`, `suffix_draft` and `lookup_chain` alongside
-`drafter`. The latter two settings accept the corresponding numeric startup
+`drafter` (0 off, 1 on, 2 auto, as `copy_back`) and `drafter_loaded` (whether
+the drafter is loaded now, which `auto` changes). They also report the model's
+weights in its layers, without the drafter's and those kept outside the layers
+(the embedding, DeepSeek's engram rows): `weights_mib`, its routed experts'
+part `expert_weights_mib`, `experts_per_token` and `experts_per_layer`.
+`EXPERT_FILL loaded=<0|1> pending=<n>` says whether the start-up fill of the
+expert pools has ended. The latter two settings accept the corresponding numeric startup
 values in `CHANGE_SETTINGS`. The UI selects suffix drafting with a minimum
 three-token match and no lookup chain. It requires greedy sampling. Planner
 changes apply to the next request; an existing request retains its planner.

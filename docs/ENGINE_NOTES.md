@@ -623,7 +623,11 @@ The shared step also applies the configured individual and cumulative confidence
 including with cost mode enabled. It reads the existing `dspark_conf`, `dspark_cum` / `spec_cum`, and `spec`
 request keys; a negative floor uses the engine's default. Model adapters run their networks, bind state, and
 return raw proposals and confidences. DeepSeek's plain step after a rejected model proposal is scheduled here too.
-`--lookahead 0` disables all drafting. `--drafter off` switches off only the model drafter.
+`--lookahead 0` disables all drafting. `--drafter off` switches off only the model drafter. `--drafter auto`, the
+default, loads the model drafter while a row of each step is free for its guesses beside the conversations decoding
+and the GPUs' memory settings are more than 20% of the model's weights, and gives its memory to the experts
+otherwise. The engine decides before it is ready (for one conversation), then switches once the decision has
+disagreed with the drafter's state for 50 generated tokens. The 20% is a first guess; it has not been measured.
 The Memory panel's Drafter list combines the model drafter, the suffix drafter (`--suffix-draft 3`: a step takes its
 guesses instead of the model's where the planner expects them to pay) and lookup after the model's guesses
 (`--lookup-chain 1`), six choices in all. It sends only the settings a choice changes, so a `--suffix-draft` or

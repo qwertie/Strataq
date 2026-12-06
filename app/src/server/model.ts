@@ -150,7 +150,7 @@ export class LoadedModel {
     }
 
     /** Gets the sampling the model card recommends, overridden by the preset's `sampling`. */
-    private getDefaultSampling(thinking: boolean): SamplingRequest {
+    getDefaultSampling(thinking: boolean): SamplingRequest {
         const card = this.family === 'deepseek41' ? { temperature: 1.0, top_p: 1.0 }
             : thinking ? { temperature: 1.0, top_p: 0.95, top_k: 20 }
             : { temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 };

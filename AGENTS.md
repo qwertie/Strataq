@@ -58,6 +58,8 @@ Facts you must not invent:
   `request_protocol_driver` where they find them, and are skipped otherwise), `npm run typecheck`. The engine's CPU
   checks: `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check` in `engine/`.
   Engine speed A/B: `npm run ab -- <preset> A:exe=... B:exe=...` in `app/`.
+  The standard benchmark, whose results `benchmarks.html` shows: `Run-benchmark.cmd <preset> --standard` (or
+  `./Run-benchmark.sh`) in the checkout. It starts the engine, so run it while nothing else uses the GPU.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
   Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits
   for its timeout.

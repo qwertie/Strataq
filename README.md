@@ -111,6 +111,9 @@ checkout's folder; presets written by Strata's setup work too.
   Messages). The Models tab shows the addresses and examples for Claude Code and OpenAI-compatible apps.
 - Without the page: `node app/src/server/main.ts --load <preset name>` serves a preset from the command line
   (`--help` lists the options).
+- To measure your PC, double-click `Run-benchmark.cmd` (Windows) or run `./Run-benchmark.sh` (Linux) in the checkout.
+  It asks which of your presets to measure, then adds the results to the `benchmarks` folder. The benchmarks page
+  (`benchmarks.html` at the server's address) shows them beside other people's results.
 
 The server listens on `127.0.0.1` only. `--host 0.0.0.0 --api-key KEY` makes it reachable from other computers, which
 must then send the key.

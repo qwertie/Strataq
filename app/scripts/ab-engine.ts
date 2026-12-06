@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { getLongPrompt, median } from '../src/base/benchmarks.ts';
 import { type DoneStats } from '../src/base/engine-types.ts';
 import { type PresetEntry } from '../src/base/presets.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
@@ -30,8 +31,6 @@ const PROMPTS = [
     'List ten practical tips for learning a new language as an adult, one sentence each.',
 ];
 const ANSWER_TOKENS = 256;
-/** Words in the long prompt, which measures prompt reading. */
-const LONG_PROMPT_WORDS = 6000;
 
 /** One arm of the comparison: its name and its changes to the preset. */
 interface Arm {
@@ -136,21 +135,6 @@ function applyArm(base: PresetEntry, arm: Arm): PresetEntry {
     preset.args = [...preset.args ?? [], ...arm.extraArgs];
     preset.env = { ...preset.env, ...arm.env };
     return { ...base, preset };
-}
-
-/** Gets a long prompt of repeated plain words, the same at every call. */
-function getLongPrompt() {
-    const words = 'river stone market lantern copper winter garden signal harbor needle orbit velvet canyon ember '
-        + 'ledger quartz meadow anchor violet thunder';
-    const list = words.split(' ');
-    let seed = 7;
-    const body = Array.from({ length: LONG_PROMPT_WORDS }, () => list[(seed = (seed * 1103515245 + 12345) % 2 ** 31) % list.length]);
-    return `Here is a list of words:\n${body.join(' ')}\n\nSummarize what kinds of words appear in the list, in five sentences.`;
-}
-
-function median(values: number[]) {
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted.length ? (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2 : NaN;
 }
 
 function geomean(values: number[]) {

@@ -168,9 +168,13 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'Most tokens the drafter guesses ahead for each conversation, within the rows that are free.',
     },
     {
-        flag: '--drafter', live: 'drafter', label: 'Drafter', kind: 'switch',
+        flag: '--drafter', live: 'drafter', label: 'Drafter', kind: 'words',
+        // (in the engine's order: it reports the choice as its index)
+        words: [['off', 'Off'], ['on', 'On'], ['auto', 'Automatic']],
         help: 'Multi-token prediction: guesses tokens ahead using rows that conversations are not using, which can '
-            + 'speed up answers.',
+            + 'speed up answers. Automatic (the default) loads the drafter while a row is free for guesses and the '
+            + 'GPU memory setting is more than 20% of the model\'s weights, and gives its memory to the experts '
+            + 'otherwise. It decides before the first answer, then after 50 tokens of a change.',
     },
     {
         flag: '--draft-rule', live: 'draft_rule', label: 'Draft acceptance', kind: 'words', help: DRAFT_RULE_HELP,
