@@ -10,7 +10,7 @@
     "build": "vite build",
     "desktop": "cargo build --release --manifest-path desktop/Cargo.toml",
     "ab": "node scripts/ab-engine.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p ../tools/source-rules",
     "test": "vitest run"
   },
   "dependencies": {

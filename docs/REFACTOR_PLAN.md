@@ -132,21 +132,22 @@ uses only the name, and the command line wins (`take_setting_args`, called first
 `DS4_*` names became `ds4-*` (owner decision, 2026-11-29; no aliases for old variables). Older names are aliases
 (`kAliases`: name, primary, hidden, an optional conversion of the value), resolved at the start, so engine code reads only the primary; the engines' older option names
 (`--native`, `--prefill`, `--reserve-mib` ...), which `include/strata/common/serve/option_names.hpp` held, are aliases
-there too. The list also names the variables the other Strata programs use, which reach the engine through their
-environment. `tests/architecture/test_settings_list.py`
+there too. `tools/source-rules/settings-list.test.ts`
 fails when code reads a setting the list does not have, when the list has one no code names that is not Retired, when
 a read's kind is not the listed one (a `text` read beside a typed one is allowed: a keyword checked first, or the value
-in a message), when the owner is not the code that reads it, when engine code names a setting by its variable, and
-when an engine parses an option of a setting's name itself. A setting's default stays in the code where it is read.
+in a message), when the owner is not the code that reads it, when engine code names a setting by its variable,
+when an engine parses an option of a setting's name itself, when an alias is unsound, and when code outside the engine
+names a `STRATA_*` or `DS4_*` variable that is not a live setting (the engines would call it unknown). A setting's
+default stays in the code where it is read.
 `docs/SETTINGS.md` is a short hand-written page that points at the list.
 
 **Unknown settings.** Each engine prints one line at start (`report_unknown_settings`, from `take_paged_options` and
 strata-q36's start) listing the `STRATA_*` and `DS4_*` variables that no Strata program reads.
 
-**Enforced by** `tests/architecture/test_settings_reader.py`: `getenv`, an environment write or a reader of the old
-`env.hpp` in `engine/src/` or `engine/include/` fails, except in `settings.hpp`; in tests, parity, bench and screen programs (their
-own knobs; they set engine settings through `settings().set`); and in `src/split/` (sFNX, third-party, its own
-Linux-only executable). `engine/src/base/platform/` may include `src/base/settings.hpp`.
+**Enforced by** `tools/source-rules/settings-reader.test.ts`: `getenv`, an environment write or a reader of the old
+`env.hpp` in `engine/src/` or `engine/include/` fails, except in `settings.hpp` and in tests, parity, bench and screen
+programs (their own knobs; they set engine settings through `settings().set`).
+`engine/src/base/platform/` may include `src/base/settings.hpp`.
 
 **Owner decisions** (2026-11-28): 1. one meaning per kind, as above: values a setting documents read as before,
 others may read differently (below). 2. an abstract interface and one global pointer; the work is several sessions.
@@ -184,7 +185,7 @@ second-pass review's fixes.
   --bench-tg 128`, with the game running): tg128 11.9 before, 11.1 after; pp2048 378 before, 363 after. Both need a
   run on an idle machine.
 - **Checks:** HIP build of every target; CUDA build in Docker; the 28 CPU ctests and 17 GPU parity ctests that the
-  step touches; `tools/test_settings_register.py` (since replaced by `tests/architecture/test_settings_list.py`),
+  step touches; `tools/test_settings_register.py` (since replaced by `tools/source-rules/settings-list.test.ts`),
   `terminal/tools/test_model_parity.py`, `tests/architecture`.
 - **Follow-up:** the helpers that took a setting's text and parsed it themselves (the PCIe share, chunk ceiling, PLE
   and layer-major rules; Qwen3.8's `routed_stream`, `warm_gemm_wanted` and `two_pass`) take the reader's kinds. Left:
@@ -204,7 +205,7 @@ branch.
 - **Calls moved:** 1,370 in 60 files: Qwen3.8 867, DeepSeek 272, Qwen3.6 137, `engine/src/common` 81 and its headers 12,
   `engine/src/models/common` 1. A script moved all but 10 `hip*` calls in HIP-only branches, which were moved by hand.
   `engine/src/base/gpu/runtime.cu` uses the stand-ins too.
-  `tests/architecture/test_gpu_calls.py` keeps it so.
+  `tools/source-rules/gpu-calls.test.ts` keeps it so.
 - **Left raw:** test, parity and bench programs, the reference and harness programs (`q36ref.cu`, `sampler_stat`),
   the DeepSeek tests' shim `hip_or_cuda.h`, and llama.cpp's MMQ units (`moe_mmq.cu`, `mmq_nvfp4_w4a4.cu`), which
   are built on ggml's headers: HIP builds compile `moe_mmq.cu` on ggml's own mapping of the CUDA names, where the

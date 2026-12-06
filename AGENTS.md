@@ -57,6 +57,9 @@ Facts you must not invent:
 - Tests: in `app/`, `npm test` (vitest; the tokenizer, template and engine tests use a model pack and the engine's
   `request_protocol_driver` where they find them, and are skipped otherwise), `npm run typecheck`. The engine's CPU
   checks: `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check` in `engine/`.
+  The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list), which
+  ctest also runs: `node --test "tools/source-rules/*.test.ts"` in the checkout (`npm run typecheck` checks their
+  types).
   Engine speed A/B: `npm run ab -- <preset> A:exe=... B:exe=...` in `app/`.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
   Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits
