@@ -39,6 +39,16 @@ cmake --build build-hip --target strata-q38 strata-ds41 strata-q36 -j 8
 - Do not turn on both GPU backends in one build.
 - ggml comes from `engine/third_party/strata-ggml`; `-DSTRATA_GGML_DIR=<llama.cpp checkout>` takes it from elsewhere.
 
+### The picture reader
+
+Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a separate
+CMake project in `engine/tools/vision` that `Build-engine` does not build; the top of its `CMakeLists.txt` gives the
+commands. It needs a llama.cpp checkout (`-DLLAMA_DIR=...`). With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader,
+`strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`, `strata-vision` reads on an NVIDIA card; otherwise it reads on the
+CPU. The app looks for it beside the engine program, then in the `build*` folders like an engine (their `bin` folders
+too). For an AMD card it starts `strata-vision-hip` and falls back to `strata-vision` on the CPU if that does not
+start; elsewhere it starts `strata-vision --gpu`, then `strata-vision` on the CPU.
+
 ### A hand-built AMD engine has no tuning table
 
 The packaged engines carry `tuning/<arch>-hipblaslt-<version>.txt` beside the program. A build made with plain CMake

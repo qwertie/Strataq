@@ -7,7 +7,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { getNewPresetName } from '../src/base/presets.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
-import { findPackGguf, prepareModel } from '../src/engine/launch.ts';
+import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
+import { findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { readGguf } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
@@ -114,6 +115,36 @@ describe('model presets', () => {
         expect(steps.filter(line => line.startsWith('Preparing'))).toHaveLength(1);
         expect((await Tokenizer.load(prepared.preset.tokenizer!)).encode('ab', true)).toEqual([2]);
     });
+
+    it("find a Qwen model's picture reader by the width of its rows, unless the preset turns pictures off",
+        async () => {
+            const folder = path.join(scratch, 'pictures', 'IQ3_S');
+            await mkdir(folder, { recursive: true });
+            const model = path.join(folder, 'Q38.gguf');
+            await writeFile(model, makeGguf([['general.architecture', 'qwen4exp'], ['qwen4exp.embedding_length', 64]],
+                []));
+            const reader = (name: string, width: number) => writeFile(path.join(scratch, 'pictures', name),
+                makeGguf([['general.architecture', 'clip'], ['clip.has_vision_encoder', true],
+                    ['clip.vision.projection_dim', width]], []));
+            const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), preset: {
+                exe: 'engine/strata-q38', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
+                    cpu_exe: 'engine/strata-vision', gpu: true } } };
+            const engine = getEngineCommand(entry, scratch);
+            expect(await findPictureSetup(entry, engine)).toEqual({ off: expect.stringMatching(/mmproj/) });
+            await reader('mmproj-A-other.gguf', 32);
+            await reader('mmproj-B-Q38.gguf', 64);
+            const mmproj = path.join(scratch, 'pictures', 'mmproj-B-Q38.gguf');
+            expect(await findPictureReaderWeights(model)).toBe(mmproj);
+            expect(await findPictureSetup(entry, engine)).toEqual({ readers: [
+                { exe: path.join(scratch, 'engine', 'strata-vision-hip'), gpu: true, env: engine.env,
+                    args: ['--mmproj', mmproj, '--model', model, '--gpu', '--max-tokens', '1024'] },
+                { exe: path.join(scratch, 'engine', 'strata-vision'), gpu: false, env: engine.env,
+                    args: ['--mmproj', mmproj, '--model', model, '--max-tokens', '300'] }] });
+            const off = { ...entry, preset: { ...entry.preset, args: ['--vision', 'off'] } };
+            expect(await findPictureSetup(off, engine)).toEqual({ off: expect.stringMatching(/--vision off/) });
+            const deepSeek = { ...entry, preset: { arch: 'deepseek41', args: ['--pack', 'P'] } };
+            expect(await findPictureSetup(deepSeek, engine)).toEqual({ pack: path.join(scratch, 'P') });
+        });
 
     it('resolves a legacy DeepSeek model directory from the engine working folder', async () => {
         const folder = await mkdtemp(path.join(scratch, 'migration-'));
@@ -298,7 +329,7 @@ async function hashFile(file: string) {
 }
 
 /** Metadata of a test GGUF file, in order. */
-type GgufKv = [string, string | number | string[] | number[]][];
+type GgufKv = [string, string | number | boolean | string[] | number[]][];
 
 /** A tensor of a test GGUF file. */
 interface TestTensor {
@@ -350,6 +381,9 @@ function makeGguf(metadata: GgufKv, tensors: TestTensor[]): Buffer {
         } else if (typeof value === 'number') {
             u32(4);
             u32(value);
+        } else if (typeof value === 'boolean') {
+            u32(7);
+            parts.push(Buffer.from([value ? 1 : 0]));
         } else {
             u32(9);
             const strings = value.some(v => typeof v === 'string');

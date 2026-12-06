@@ -172,7 +172,7 @@ function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntr
             .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_PRESET.args);
         preset.sampling = { ...NEW_PRESET.sampling };
     }
-    preset.args = setArg(preset.args, '--vision', undefined);
+    preset.args = setArg(preset.args, '--vision', 'off');
     for (const [flag, value] of BENCHMARK_FLAGS)
         preset.args = setArg(preset.args, flag, value);
     return { ...profile, preset };

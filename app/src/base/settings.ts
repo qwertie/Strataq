@@ -302,8 +302,10 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'Fills the GPU with the experts this profile lists at start, instead of learning them from use.',
     },
     {
-        flag: '--vision', label: 'Read pictures', kind: 'flag',
-        help: 'Lets the model read pictures in messages (needs the vision encoder).',
+        flag: '--vision', label: 'Read pictures', kind: 'switch',
+        help: 'Lets the model read pictures in messages; on unless set to off. A Qwen model needs the file of its '
+            + 'picture reader (mmproj-....gguf) beside the model or in the folder above, and the picture reader '
+            + 'program (strata-vision) built. DeepSeek reads pictures itself, with the same file beside it.',
     },
 ];
 

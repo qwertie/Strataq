@@ -18,6 +18,7 @@
 import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { findCompanion, getCompanionFolders, PICTURE_READER_FILE } from './companions.ts';
 import {
     BLOCK_GEOMETRY, getShardPaths, readFileRange, readGguf, type GgufFile, type GgufTensor, type GgufValue,
 } from './gguf.ts';
@@ -75,7 +76,7 @@ export async function findDeepSeekFiles(fileOrFolder: string): Promise<DeepSeekF
     }
     files.dspark = await findCompanion(folders, n => /^dspark-.*\.gguf$/i.test(n),
         g => g.metadata['general.architecture'] === 'dflash');
-    files.mmproj = await findCompanion(folders, n => /^mmproj.*\.gguf$/i.test(n),
+    files.mmproj = await findCompanion(folders, n => PICTURE_READER_FILE.test(n),
         g => g.metadata['clip.projector_type'] === 'deepseek41v');
     return files;
 }
@@ -688,29 +689,6 @@ async function findModelFile(fileOrFolder: string) {
         throw new Error(models.length ? `${fileOrFolder} holds several DeepSeek models: ${models.join(', ')}`
             : `${fileOrFolder} holds no DeepSeek-V4.1 GGUF.`);
     return models[0];
-}
-
-/** Gets the folders a model's companion files may be in: the model's own, the one above it, and the `*-shared`
- *  folders beside the model's (setup downloaded the files the sets share to one). */
-async function getCompanionFolders(folder: string) {
-    const parent = path.dirname(folder);
-    const shared = (await readdir(parent, { withFileTypes: true }).catch(() => []))
-        .filter(e => e.isDirectory() && e.name.endsWith('-shared')).map(e => path.join(parent, e.name)).sort();
-    return [folder, parent, ...shared];
-}
-
-/** Finds the first file, in `folders` order and by name, whose name passes `isNamed` and whose header passes
- *  `test`. */
-async function findCompanion(folders: string[], isNamed: (name: string) => boolean,
-    test: (g: GgufFile) => boolean = () => true) {
-    for (const folder of folders) {
-        for (const n of (await readdir(folder).catch(() => [])).filter(isNamed).sort()) {
-            const file = path.join(folder, n);
-            if (await readGguf(file).then(test, () => false))
-                return file;
-        }
-    }
-    return undefined;
 }
 
 /** Gets the path of `file` from the folder `model`, with `/` between folders, as tensors.txt names files. */

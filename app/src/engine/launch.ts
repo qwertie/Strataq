@@ -1,11 +1,14 @@
+import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getEngine, getPackArch, type EngineBuild, type EngineCheck } from '../base/engines.ts';
-import { getArg, setArg, type PresetEntry } from '../base/presets.ts';
+import { getArg, getFamily, setArg, type PresetEntry } from '../base/presets.ts';
+import { findPictureReaderWeights } from '../packs/companions.ts';
 import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
 import { findEngineBuild } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
+import { type PictureReaderCommand } from './picture-reader.ts';
 
 /** Gets a preset that names its model's files the way the engine takes them: for a preset with a `model`, its pack
  *  (made first if needed; `log` gets a line for each step), the arguments that name its files (getModelArgs), its
@@ -34,17 +37,12 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
     const cwd = getWorkingFolder(entry);
     const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: path.resolve(cwd, p.exe), libDirs: [] }
         : getEngineBuild(entry);
-    const env: NodeJS.ProcessEnv = { ...process.env, ...p.env };
-    const libDirs = [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs];
-    if (libDirs.length) {
-        // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
-        const name = process.platform === 'win32'
-            ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH' : 'LD_LIBRARY_PATH';
-        env[name] = [...libDirs, env[name]].filter(Boolean).join(path.delimiter);
-    }
+    const env = addLibDirs({ ...process.env, ...p.env },
+        [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs]);
+    const backend = p.backend ?? program.backend;
     if (p.gpu != null) {
         const gpus = Array.isArray(p.gpu) ? p.gpu.join(',') : String(p.gpu);
-        if ((p.backend ?? program.backend) === 'hip') {
+        if (backend === 'hip') {
             env.HIP_VISIBLE_DEVICES = gpus;
         } else {
             env.CUDA_DEVICE_ORDER = 'PCI_BUS_ID';
@@ -52,9 +50,45 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
         }
     }
     return {
-        exe: program.exe, args: p.args ?? [], cwd, env,
+        exe: program.exe, args: p.args ?? [], cwd, env, backend,
         logFile: p.log ? path.resolve(cwd, p.log) : path.join(logsFolder, `${entry.name}.log`),
     };
+}
+
+/** How a loaded model reads the pictures in requests, or why it cannot: Qwen models through the picture reader
+ *  that the first of `readers` that starts runs, DeepSeek V4.1 through its engine's own vision tower, which its
+ *  `pack` describes. */
+export type PictureSetup = { readers: PictureReaderCommand[] } | { pack: string } | { off: string };
+
+/** Finds how the model of a preset (one that prepareModel returned) reads pictures; `engine` is the command that
+ *  starts its engine. Pictures are on unless the preset says `--vision off`. A Qwen model needs its picture reader's
+ *  weights (an mmproj file beside the model, findPictureReaderWeights) and the picture reader program
+ *  (findReaderPrograms), which a Strata-era preset's `vision` section may name instead. */
+export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand): Promise<PictureSetup> {
+    const p = entry.preset;
+    if (getArg(p.args, '--vision') === 'off')
+        return { off: 'The preset turns pictures off (--vision off).' };
+    if (getFamily(p) === 'deepseek41') {
+        const pack = getPackFolder(entry);
+        return pack ? { pack } : { off: 'The preset names no model pack.' };
+    }
+    const old = (p.vision ?? {}) as StrataVisionSection;
+    const resolve = (file: unknown) => (typeof file === 'string' ? path.resolve(getWorkingFolder(entry), file)
+        : undefined);
+    const model = resolve(getArg(p.args, '--model') ?? getArg(p.args, '--native') ?? old.model);
+    const mmproj = resolve(old.mmproj) ?? (model && await findPictureReaderWeights(model));
+    if (!model || !mmproj)
+        return { off: "The picture reader's weights for this model (an mmproj file) are not beside the model." };
+    const programs = old.exe ? [{ exe: resolve(old.exe)!, gpu: old.gpu === true, libDirs: [] },
+        ...old.cpu_exe ? [{ exe: resolve(old.cpu_exe)!, gpu: false, libDirs: [] }] : []]
+        : findReaderPrograms(engine.exe, engine.backend === 'hip');
+    if (!programs.length)
+        return { off: 'The picture reader (strata-vision) is not built.' };
+    return { readers: programs.map(r => ({
+        exe: r.exe, gpu: r.gpu, env: addLibDirs(engine.env, r.libDirs),
+        args: ['--mmproj', mmproj, '--model', model, ...r.gpu ? ['--gpu'] : [],
+            '--max-tokens', String(old.max_tokens ?? (r.gpu ? GPU_READER_TOKENS : CPU_READER_TOKENS))],
+    })) };
 }
 
 /** Gets the folder of a preset's tokenizer and chat template (for a preset that prepareModel returned, if it has a
@@ -121,6 +155,50 @@ export function getWorkingFolder(entry: PresetEntry): string {
 function getPackFolder(entry: PresetEntry): string | undefined {
     const pack = getArg(entry.preset.args, '--pack');
     return typeof pack === 'string' ? path.resolve(getWorkingFolder(entry), pack) : undefined;
+}
+
+/** Most image tokens a picture becomes on a GPU picture reader, and on a CPU reader, which takes seconds for each
+ *  picture (Strata's setup chose these). */
+const GPU_READER_TOKENS = 1024, CPU_READER_TOKENS = 300;
+
+/** The picture reader section of a Strata-era preset, which Strata's setup wrote; paths start from the preset's
+ *  `cwd`. */
+interface StrataVisionSection {
+    /** The reader program. */
+    exe?: string;
+    /** The CPU reader, to fall back on when the reader `exe` (a GPU reader) does not start. */
+    cpu_exe?: string;
+    /** True if `exe` runs on the GPU. */
+    gpu?: boolean;
+    /** The reader's weights. */
+    mmproj?: string;
+    /** The text model's (first) GGUF file. */
+    model?: string;
+    /** Most image tokens a picture becomes. */
+    max_tokens?: number;
+}
+
+/** Gets the picture reader programs for an engine, best first, with the folders of the libraries each one's build
+ *  needs: for AMD cards the GPU reader strata-vision-hip, then the CPU reader strata-vision; otherwise strata-vision
+ *  on the GPU (a build without GPU support reads on the CPU), then on the CPU. Each is looked for beside the engine
+ *  program (as in an engine package), then among the checkout's builds. */
+function findReaderPrograms(engineExe: string, hip: boolean): { exe: string; gpu: boolean; libDirs: string[] }[] {
+    return [{ name: hip ? 'strata-vision-hip' : 'strata-vision', gpu: true }, { name: 'strata-vision', gpu: false }]
+        .flatMap(({ name, gpu }) => {
+            const beside = path.join(path.dirname(engineExe), name + (process.platform === 'win32' ? '.exe' : ''));
+            const build = existsSync(beside) ? { exe: beside, libDirs: [] } : findEngineBuild(name);
+            return build ? [{ exe: build.exe, gpu, libDirs: build.libDirs }] : [];
+        });
+}
+
+/** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux. */
+function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
+    if (!libDirs.length)
+        return env;
+    // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
+    const name = process.platform === 'win32'
+        ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH' : 'LD_LIBRARY_PATH';
+    return { ...env, [name]: [...libDirs, env[name]].filter(Boolean).join(path.delimiter) };
 }
 
 /** Gets the newest build of the engine that runs a preset's model; throws if there is none. */

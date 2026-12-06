@@ -82,7 +82,11 @@ When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 `IST-DAS-2.00bpw` (257 GB), `IST-DAS-2.25bpw` (274 GB) and `ISTA-DAS-Coder` (191 GB). It needs a graphics card with
 12 GB or more, at least 46 GB of RAM (64 GB is comfortable) and an NVMe SSD.
 
-The engines can read pictures, but the new server does not send pictures to them yet.
+**Pictures.** Qwen3.8 and Qwen3.6 read pictures through a separate picture reader. It needs the model's
+`mmproj-....gguf` file, beside the model's files or in the folder above, and the picture reader program
+(`strata-vision`, which [DEVELOPING.md](docs/DEVELOPING.md#the-picture-reader) says how to build). DeepSeek V4.1 reads
+pictures itself when its `mmproj-....gguf` file is beside it. Without these files the model reads text only, and the
+Chat tab says why. Pictures are on unless a preset sets **Read pictures** to off.
 
 ## Get started
 
@@ -115,7 +119,8 @@ Strata's setup work too.
 
 ## Using it
 
-- **Chat** talks to the loaded model. **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
+- **Chat** talks to the loaded model; **Add picture** (or pasting or dropping one) sends pictures with a message.
+  **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
   drag to resize the engine's pool while it runs, and the live settings. **API Monitor** shows each request to the
   APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
 - Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or

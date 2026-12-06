@@ -53,6 +53,8 @@ export interface ServerStatus {
         /** The engine's `INFO` facts. */
         info: Record<string, number | string>;
         caps: string[];
+        /** Why the model cannot read pictures; absent if it can. */
+        picturesOff?: string;
     };
     /** Name of the preset being loaded, while its engine starts. */
     loading?: string;

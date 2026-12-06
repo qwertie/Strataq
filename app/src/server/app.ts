@@ -102,6 +102,7 @@ export class AppServer implements ChatHost {
                 if (this.model !== model)
                     return;
                 this.model = undefined;
+                void model.unload().catch(error => console.error('[strataq] Could not close the model:', error));
                 this.modelError = `The engine stopped by itself (exit code ${code}). Its log is in `
                     + `${this.options.logsFolder}.`;
             });
@@ -129,7 +130,7 @@ export class AppServer implements ChatHost {
         return {
             model: m && {
                 preset: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
-                info: m.engine.info, caps: [...m.engine.caps],
+                info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
             },
             loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
             active: this.monitor.getActive(),

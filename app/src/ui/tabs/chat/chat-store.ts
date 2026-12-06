@@ -1,12 +1,14 @@
 import { observable } from '@legendapp/state';
 
-import { type OpenAIChatRequest } from '../../../base/dialects.ts';
+import { type OpenAIChatRequest, type RawPart } from '../../../base/dialects.ts';
 import { getApiKey } from '../../data/server.ts';
 
 /** One turn of the chat as the page shows it. */
 export interface ChatTurn {
     role: 'user' | 'assistant';
     content: string;
+    /** Pictures the reader sent with the message, as data: URLs. */
+    pictures?: string[];
     reasoning?: string;
     /** Tool calls the model asked for (the chat runs no tools, so they are only shown). */
     toolCalls?: string[];
@@ -31,15 +33,21 @@ export const chat$ = observable({
     /** True while an answer streams in. */
     busy: false,
 });
-chat$.turns.onChange(({ value }) => save('strataq.chat', value));
+// Pictures may not fit in the browser's storage; the conversation's text is then kept without them
+chat$.turns.onChange(({ value }) => save('strataq.chat', value)
+    || save('strataq.chat', value.map(t => (t.pictures ? { ...t, pictures: undefined,
+        content: `${t.content}
+(pictures not kept)` } : t))));
 chat$.settings.onChange(({ value }) => save('strataq.chatSettings', value));
 
 /** The request of the answer streaming in, so that it can be stopped. */
 let current: AbortController | undefined;
 
-/** Sends the conversation with a new user message and streams the model's answer into the last turn. */
-export async function sendMessage(text: string) {
-    chat$.turns.push({ role: 'user', content: text }, { role: 'assistant', content: '' });
+/** Sends the conversation with a new user message (its text and pictures, as data: URLs) and streams the model's
+ *  answer into the last turn. */
+export async function sendMessage(text: string, pictures: string[] = []) {
+    chat$.turns.push({ role: 'user', content: text, ...(pictures.length ? { pictures } : {}) },
+        { role: 'assistant', content: '' });
     chat$.busy.set(true);
     current = new AbortController();
     const answer$ = chat$.turns[chat$.turns.length - 1];
@@ -49,7 +57,7 @@ export async function sendMessage(text: string) {
         stream: true,
         messages: [
             ...(s.systemPrompt ? [{ role: 'system', content: s.systemPrompt }] : []),
-            ...history.map(t => ({ role: t.role, content: t.content,
+            ...history.map(t => ({ role: t.role, content: getContent(t),
                 ...(t.reasoning ? { reasoning_content: t.reasoning } : {}) })),
         ],
         ...(s.effort ? { reasoning_effort: s.effort } : {}),
@@ -93,6 +101,14 @@ export function stopAnswer() {
     current?.abort();
 }
 
+/** Gets a turn's content as an OpenAI message has it: its text, or its pictures followed by its text. */
+function getContent(t: ChatTurn): string | RawPart[] {
+    if (!t.pictures?.length)
+        return t.content;
+    return [...t.pictures.map(url => ({ type: 'image_url', image_url: { url } })),
+        ...t.content ? [{ type: 'text', text: t.content }] : []];
+}
+
 /** A server-sent chunk of a streamed chat completion, as far as the Chat tab reads it. */
 interface Chunk {
     error?: { message: string };
@@ -129,8 +145,12 @@ function load<T>(key: string, fallback: T): T {
     }
 }
 
-function save(key: string, value: unknown) {
+/** Keeps a value in the browser's storage; returns false if it was not kept (the storage is full or off). */
+function save(key: string, value: unknown): boolean {
     try {
         localStorage.setItem(key, JSON.stringify(value));
-    } catch { /* not kept: storage is full or off */ }
+        return true;
+    } catch {
+        return false;
+    }
 }

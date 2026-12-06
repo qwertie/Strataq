@@ -1,12 +1,17 @@
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+
 import { type SamplingRequest } from '../base/dialects.ts';
 import { type DoneStats } from '../base/engine-types.ts';
-import { getFamily, type ModelFamily, type PresetEntry } from '../base/presets.ts';
-import { type Conversation } from '../chat/messages.ts';
+import { getFamily, setArg, type ModelFamily, type PresetEntry } from '../base/presets.ts';
+import { type ChatMessage, type ContentPart, type Conversation } from '../chat/messages.ts';
 import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '../chat/output-parser.ts';
+import { readPicture } from '../chat/pictures.ts';
 import { ChatTemplate } from '../chat/template.ts';
 import { Detokenizer, Tokenizer } from '../chat/tokenizer.ts';
 import { Engine } from '../engine/engine.ts';
-import { getEngineCommand, getTokenizerFolder, prepareModel } from '../engine/launch.ts';
+import { findPictureSetup, getEngineCommand, getTokenizerFolder, prepareModel } from '../engine/launch.ts';
+import { startPictures, type PictureInput, type PictureRequest } from './pictures.ts';
 
 /** Sampling and limits of one chat request, after defaults are applied. */
 export interface ChatOptions extends SamplingRequest {
@@ -27,7 +32,7 @@ export type ChatEvent =
     | { kind: 'logprob'; token: string; logprob: number; top: { token: string; logprob: number }[] }
     | { kind: 'done'; stats: DoneStats; finish: 'stop' | 'length' | 'tool_calls' | 'cancel'; promptTokens: number };
 
-/** A model that is loaded: its engine process, tokenizer and chat template. */
+/** A model that is loaded: its engine process, tokenizer, chat template and what reads its pictures. */
 export class LoadedModel {
     /** Gets the preset the model was loaded from. */
     readonly entry: PresetEntry;
@@ -35,15 +40,23 @@ export class LoadedModel {
     readonly tokenizer: Tokenizer;
     readonly template: ChatTemplate;
     readonly family: ModelFamily;
+    /** Gets why the model cannot read pictures; undefined if it can. */
+    readonly picturesOff?: string;
+    private readonly pictures?: PictureInput;
     private readonly syntax: ToolSyntax;
     /** Ids of the end-of-turn tokens, which end the answer and are not shown. */
     private readonly stopIds: Set<number>;
 
-    private constructor(entry: PresetEntry, engine: Engine, tokenizer: Tokenizer, template: ChatTemplate) {
+    private constructor(entry: PresetEntry, engine: Engine, tokenizer: Tokenizer, template: ChatTemplate,
+        pictures: PictureInput | string) {
         this.entry = entry;
         this.engine = engine;
         this.tokenizer = tokenizer;
         this.template = template;
+        if (typeof pictures === 'string')
+            this.picturesOff = pictures;
+        else
+            this.pictures = pictures;
         this.family = getFamily(entry.preset);
         this.syntax = this.family === 'deepseek41' ? 'dsml' : getToolSyntax(template.source);
         const endTexts = this.family === 'deepseek41'
@@ -53,15 +66,23 @@ export class LoadedModel {
     }
 
     /** Starts the engine of `entry` and loads its tokenizer and chat template, making the model's pack first if
-     *  needed (`log` gets a line for each step of that). */
+     *  needed (`log` gets a line for each step of that), and gets ready to read pictures if the model can. */
     static async load(entry: PresetEntry, logsFolder: string, log?: (line: string) => void): Promise<LoadedModel> {
         const prepared = await prepareModel(entry, log);
         const folder = getTokenizerFolder(prepared);
         const tokenizer = await Tokenizer.load(folder);
-        const template = ChatTemplate.load(folder, getFamily(prepared.preset));
-        const engine = await Engine.start(getEngineCommand(prepared, logsFolder), entry.preset.engine_ready_s);
+        const family = getFamily(prepared.preset);
+        const template = ChatTemplate.load(folder, family);
+        const command = getEngineCommand(prepared, logsFolder);
+        const setup = await findPictureSetup(prepared, command);
+        // The Qwen engines' --vision is a switch, which a preset's "--vision off" must not reach
+        if (family === 'qwen')
+            command.args = setArg(command.args, '--vision', 'readers' in setup);
+        const engine = await Engine.start(command, entry.preset.engine_ready_s);
+        const pictures = await startPictures(setup, tokenizer, path.join(logsFolder, `${entry.name}-pictures.log`))
+            .catch((e: Error) => e.message);
         return new LoadedModel({ ...entry, preset: { ...entry.preset, arch: prepared.preset.arch } },
-            engine, tokenizer, template);
+            engine, tokenizer, template, pictures);
     }
 
     /** Gets the name the APIs answer to. */
@@ -74,7 +95,8 @@ export class LoadedModel {
         return this.template.render(conversation.messages, conversation.tools, true, conversation.kwargs);
     }
 
-    /** Counts the prompt tokens of a conversation without generating. */
+    /** Counts the prompt tokens of a conversation without generating. Each picture counts as one token here, not
+     *  as the run of tokens it takes when chat reads it. */
     countTokens(conversation: Conversation): number {
         return this.tokenizer.encode(this.renderPrompt(conversation), true).length;
     }
@@ -84,22 +106,37 @@ export class LoadedModel {
     async *chat(conversation: Conversation, options: ChatOptions): AsyncGenerator<ChatEvent> {
         if (options.maxTokens != null && (!Number.isInteger(options.maxTokens) || options.maxTokens < 1))
             throw new RangeError('The output token limit must be a positive whole number.');
-        const text = this.renderPrompt(conversation);
+        const { messages, pictures } = await this.readPictures(conversation.messages, options.signal);
+        const text = this.renderPrompt({ ...conversation, messages });
         const tokens = this.tokenizer.encode(text, true);
+        const request = pictures.length ? await this.pictures!.build(tokens, pictures) : undefined;
+        try {
+            yield* this.generate(text, request?.ids ?? tokens, conversation.tools, options, request);
+        } finally {
+            if (request)
+                await rm(request.file, { force: true });
+        }
+    }
+
+    /** Does the work of chat once the prompt `text` is tokenized into `tokens`, with each picture's run of tokens
+     *  in `pictures`' file. */
+    private async *generate(text: string, tokens: number[], tools: Conversation['tools'], options: ChatOptions,
+        pictures?: PictureRequest): AsyncGenerator<ChatEvent> {
         const room = this.engine.maxContext - tokens.length - CONTEXT_SLACK;
         if (room < 1)
             throw new RangeError(`The prompt (${tokens.length} tokens) does not fit in the model's context `
                 + `(${this.engine.maxContext} tokens).`);
         yield { kind: 'prompt', text, tokens: tokens.length };
         const thinking = /<think>\s*$/.test(text);
-        const parser = new OutputParser(thinking, conversation.tools, this.syntax);
+        const parser = new OutputParser(thinking, tools, this.syntax);
         const detokenizer = new Detokenizer(this.tokenizer);
         const stops = new StopMatcher(typeof options.stop === 'string' ? [options.stop] : options.stop ?? []);
         let sawToolCall = false, stoppedByText = false, lastToken = 0;
         const abort = new AbortController();
         const events = this.engine.generate(tokens, {
             maxNew: Math.min(options.maxTokens ?? room, room),
-            keys: getSamplingKeys({ ...this.getDefaultSampling(thinking), ...options }),
+            keys: { ...getSamplingKeys({ ...this.getDefaultSampling(thinking), ...options }), ...pictures?.keys },
+            pictureFile: pictures?.file,
             signal: options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal,
         });
         for await (const e of events) {
@@ -146,9 +183,43 @@ export class LoadedModel {
         }
     }
 
-    /** Stops the engine. */
+    /** Reads the pictures in `messages`, in order, and makes them ready for the engine. A picture that a tool
+     *  returned and that cannot be read becomes a note in its place, since clients send the whole conversation
+     *  again with each turn, and one such picture would refuse every later request; any other refuses this one. */
+    private async readPictures(messages: readonly ChatMessage[], signal?: AbortSignal) {
+        const pictures: { tokens: number }[] = [];
+        const out: ChatMessage[] = [];
+        for (const m of messages) {
+            const content = m.content;
+            if (typeof content === 'string') {
+                out.push(m);
+                continue;
+            }
+            const parts: ContentPart[] = [];
+            for (const part of content) {
+                if (part.type !== 'image') {
+                    parts.push(part);
+                    continue;
+                }
+                try {
+                    if (!this.pictures)
+                        throw new RangeError(`This model cannot read pictures: ${this.picturesOff}`);
+                    pictures.push(await this.pictures.prepare(await readPicture(part.source, signal)));
+                    parts.push(part);
+                } catch (e) {
+                    if (m.role !== 'tool' || !(e instanceof RangeError))
+                        throw e;
+                    parts.push({ type: 'text', text: `[picture left out: ${e.message}]` });
+                }
+            }
+            out.push({ ...m, content: parts });
+        }
+        return { messages: out, pictures };
+    }
+
+    /** Stops the engine and what reads its pictures. */
     async unload() {
-        await this.engine.stop();
+        await Promise.all([this.engine.stop(), this.pictures?.stop()]);
     }
 
     /** Gets the sampling the model card recommends, overridden by the preset's `sampling`. */
