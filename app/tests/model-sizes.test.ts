@@ -23,7 +23,7 @@ describe('conversation sizes', () => {
     it('fill the max-context help table', () => {
         const table = findSetting('--max-context')!.helpTable!;
         expect(table().rows).toHaveLength(CONVERSATION_SIZES.length);
-        expect(table('deepseek41').rows).toEqual([['DeepSeek V4.1', '(no choice)', '936 B', '72 B', '10.4 MiB']]);
+        expect(table('deepseek41').rows).toEqual([['DeepSeek V4.1', '(no choice)', '70.3 KiB', '914 KiB', '10.4 MiB']]);
         expect(table('qwen38').rows.every(r => r.length === table().head.length)).toBe(true);
     });
 });

@@ -72,16 +72,18 @@ export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--max-context', label: 'Max context per conversation', kind: 'int', unit: 'tokens', basic: true,
         min: 256,
-        help: 'The longest conversation (prompt and answer together, in tokens) the model is loaded for. To use a '
-            + 'smaller limit for now and raise it later without reloading, set "Per-conversation token limit" below. '
-            + 'The table gives the memory conversations take: for each token a conversation holds, taken as it grows '
-            + 'from the memory it shares with the experts; for each token of this setting, set aside when the model '
-            + 'loads (Qwen3.6 sets all its conversation memory aside then); and for each conversation, before its '
-            + 'first token. A dash means unknown.',
+        help: 'The longest conversation allowed (in tokens, which are words or parts of words). This limit cannot '
+            + 'be raised while the model is loaded because it requires a little fixed memory per token (see table). '
+            + 'However, the vast majority of conversation memory is not reserved until it is needed, so you can '
+            + 'use a larger number here than you could on other engines that preallocate memory for the maximum '
+            + 'conversation size.',
         helpTable: model => ({
-            head: ['Model', 'Context storage', 'Per token held', 'Per token of this setting', 'Per conversation'],
-            rows: getConversationSizes(model).map(s => [MODEL_NAMES[s.model], s.kv ?? '(no choice)',
-                formatBytesPrecisely(s.perToken), formatBytesPrecisely(s.perMaxToken),
+            head: ['Model', 'Context storage', 'Fixed memory per 1000 tokens', 'Per 1000 tokens dynamic',
+                'Per conversation'],
+            rows: getConversationSizes(model).map(s => [
+                MODEL_NAMES[s.model], s.kv ?? '(no choice)',
+                formatBytesPrecisely(s.perMaxToken && s.perMaxToken * 1000),
+                formatBytesPrecisely(s.perToken && s.perToken * 1000),
                 formatBytesPrecisely(s.perConversation)]),
         }),
     },
