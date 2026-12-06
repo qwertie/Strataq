@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 
 import { type MemoryInfo, type MemoryReport } from '../../../base/engine-types.ts';
 import { formatBytes, formatInt } from '../../../base/format.ts';
+import { askToConfirm } from '../../common/Dialog.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 
 /** Colors and descriptions of the engine's memory categories; others get a neutral color. */
@@ -20,7 +21,7 @@ const MIB = 2 ** 20;
 
 /** Draws a bar per memory showing what the engine holds in it. A memory with a resizable pool has a divider
  *  at the pool's end, which can be dragged (or moved with the arrow keys) to resize the pool. */
-export function MemoryBars(p: { report: MemoryReport; onChange(set: Record<string, number>): Promise<void> }) {
+export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }) {
     return (
         <FlexColumn gap={14}>
             {p.report.memories.filter(m => m.total).map(m => <MemoryBar key={m.id} memory={m} onChange={p.onChange}/>)}
@@ -28,7 +29,10 @@ export function MemoryBars(p: { report: MemoryReport; onChange(set: Record<strin
         </FlexColumn>);
 }
 
-function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>): Promise<void> }) {
+/** Changes live settings and gets the engine's report afterwards. */
+type ChangeSettings = (set: Record<string, number | string>) => Promise<MemoryReport>;
+
+function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
     const m = p.memory, total = m.total!;
     const bar = useRef<HTMLDivElement>(null);
     // The pool size being dragged to (MiB); undefined when not dragging. Also kept in a ref, since Draggable
@@ -108,7 +112,11 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>
         if (mib == null)
             return;
         try {
-            await p.onChange({ [key]: mib });
+            const set = { [key]: mib };
+            const now = (await p.onChange(set)).memories.find(x => x.id === m.id);
+            if (now?.extra.dedicated_full && mib * MIB > (now.setting ?? 0)
+                && await isSharedMemoryWanted(now, mib * MIB))
+                await p.onChange({ ...set, shared_memory: 'on' });
             setError('');
         } catch (e) {
             setError((e as Error).message);
@@ -116,4 +124,14 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(set: Record<string, number>
             setDragMiB(undefined);
         }
     }
+}
+
+/** Asks whether GPU memory `m`, whose pool stopped growing where its dedicated memory ended, may take the rest of
+ *  the `asked` bytes (its setting) from shared memory, which the engine allows for one change at a time. */
+function isSharedMemoryWanted(m: MemoryInfo, asked: number) {
+    const fixed = (m.poolOffset ?? 0) - (m.settingWeights ?? 0);
+    return askToConfirm({ title: 'Use shared memory?', confirmLabel: 'Use shared memory',
+        message: <>{formatBytes(fixed + (m.setting ?? 0) - (m.extra.pool_shared ?? 0))} of {formatBytes(fixed + asked)}
+            {' '}is available as dedicated memory. If you wish, you can allocate the remainder as shared memory, which
+            may be slower.</> });
 }

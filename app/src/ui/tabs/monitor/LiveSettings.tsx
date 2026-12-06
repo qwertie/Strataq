@@ -7,12 +7,13 @@ import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
+import { SettingGroups } from '../../parts/SettingGroups.tsx';
 
 /** The engine's settings that can change while the model runs. Edits are staged until "Apply"; "Apply and save
  *  as default" also writes them into the preset, as engine flags, for the next start. */
 export const LiveSettings = observer(function LiveSettings(p: {
     report: MemoryReport;
-    onApply(set: Record<string, string>, save: boolean): Promise<void>;
+    onApply(set: Record<string, string>, save: boolean): Promise<unknown>;
 }) {
     const staged$ = useObservable<Record<string, string | undefined>>({});
     const [error, setError] = useState('');
@@ -30,14 +31,12 @@ export const LiveSettings = observer(function LiveSettings(p: {
         <Section title="Live settings" info={<>These change the running engine. Values shown are the engine's
             current ones; changed fields are applied together.</>}>
             <FlexColumn gap={12}>
-                <div className="form-grid">
-                    {shown.map(s => <SettingField key={s.flag} setting={s} live={live}
-                        value={{
-                            get: () => staged[s.live!] ?? formatLive(s, live[s.live!]),
-                            set: v => staged$[s.live!].set(v === true ? 'on' : v),
-                            name: s.live,
-                        }}/>)}
-                </div>
+                <SettingGroups settings={shown} field={s => <SettingField key={s.flag} setting={s} live={live}
+                    value={{
+                        get: () => staged[s.live!] ?? formatLive(s, live[s.live!]),
+                        set: v => staged$[s.live!].set(v === true ? 'on' : v),
+                        name: s.live,
+                    }}/>}/>
                 {unlisted.length > 0 && <div className="muted small">Also reported: {unlisted.map(([k, v]) =>
                     `${k}=${v}`).join(', ')}</div>}
                 <FlexRow align="center" wrap>

@@ -32,8 +32,8 @@ export interface SettingInfo {
     basic?: boolean;
     /** Families whose engine takes it; all if absent. */
     families?: ModelFamily[];
-    /** True if the engine ends up with a different answer distribution or worse answers when it is changed
-     *  carelessly; the UI marks it with ⚠. */
+    /** True if changing it trades answer quality for speed; the UI shows such settings last, under "Performance
+     *  hacks" (SettingGroups). */
     risky?: boolean;
 }
 
@@ -57,7 +57,8 @@ const EXPERT_SKIP_HELP = 'In each layer the model picks several experts for each
     + 'GPU may be left out (neither read nor computed) when these settings let every token of the step that picked it '
     + 'go without it; the others keep their original weights. This speeds up decoding when experts are missing from '
     + 'the GPU, and changes the answers. It does nothing while every expert is in the GPU, or while the GPU has free '
-    + 'room for more: then the expert is used and brought into the GPU.';
+    + 'room for more: then the expert is used and brought into the GPU. A left-out expert still counts as used when '
+    + 'the GPU chooses which experts to keep.';
 
 /** Every setting Strataq shows, basic ones first, then in the order of the preset editor's advanced part. */
 export const SETTINGS: readonly SettingInfo[] = [
@@ -279,8 +280,9 @@ export const SETTINGS: readonly SettingInfo[] = [
         unit: '%',
         min: 0, max: 10000, risky: true,
         help: 'Experts already in the GPU count as this many percent more likely when experts are chosen. It can '
-            + 'speed up a GPU that holds few experts, but long agent sessions repeated themselves and solved fewer '
-            + 'tasks in our checks. 0: off.',
+            + 'speed up a GPU that holds few experts (Qwen3.8-Flash-Next on an RTX 3060 12 GB, IQ3_XXS, 348%: decode '
+            + '+15% on a story, +37% on code), but long agent sessions repeated themselves and solved fewer tasks in '
+            + 'our checks. 0: off.',
     },
     {
         flag: '--step-profile', live: 'step_profile', label: 'Log each step\'s timing', kind: 'switch',

@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getEngine, getPackArch, type EngineBuild } from '../base/engines.ts';
-import { getArg, type PresetEntry } from '../base/presets.ts';
+import { getArg, getFamily, type Preset, type PresetEntry } from '../base/presets.ts';
 import { findEngineBuild } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 
@@ -32,7 +32,7 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
         }
     }
     return {
-        exe: program.exe, args: p.args ?? [], cwd, env,
+        exe: program.exe, args: getEngineArgs(p), cwd, env,
         logFile: p.log ? path.resolve(cwd, p.log) : path.join(logsFolder, `${entry.name}.log`),
     };
 }
@@ -69,6 +69,16 @@ export async function findPackGguf(entry: PresetEntry): Promise<string | undefin
         .then(text => JSON.parse(text) as { source_shards?: SourceFile[] }, () => undefined);
     const first = conversions?.source_shards?.[0];
     return first ? findSourceFile(path.dirname(path.dirname(pack)), first, 3) : undefined;
+}
+
+/** Gets a preset's engine arguments as its engine takes them. A preset keeps `--vision` as a switch, as the Qwen
+ *  engines take it; DeepSeek's engine reads a value after it. */
+function getEngineArgs(p: Preset): string[] {
+    const args = p.args ?? [];
+    if (getFamily(p) !== 'deepseek41')
+        return args;
+    return args.flatMap((arg, i) => arg === '--vision' && (!args[i + 1] || args[i + 1].startsWith('--'))
+        ? [arg, 'on'] : [arg]);
 }
 
 /** Gets the folder a preset's engine runs in. */

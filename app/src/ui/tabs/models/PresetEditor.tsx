@@ -18,6 +18,7 @@ import { ValidatedContext, ValidationIssues } from '../../common/validation.ts';
 import { callApi, refreshPresets, server$, usePolling } from '../../data/server.ts';
 import { PathField } from '../../parts/PathField.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
+import { SettingGroups } from '../../parts/SettingGroups.tsx';
 import { EngineField } from './EngineField.tsx';
 
 /** The model pack folder's setting, the first field of the editor. */
@@ -115,7 +116,7 @@ export const PresetEditor = observer(function PresetEditor(p: {
                     </div>
                     <Expander title="Advanced settings">
                         <FlexColumn gap={14}>
-                            <div className="form-grid">{SETTINGS.filter(s => !s.basic && fits(s)).map(field)}</div>
+                            <SettingGroups settings={SETTINGS.filter(s => !s.basic && fits(s))} field={field}/>
                             <h3>Files and environment</h3>
                             <div className="form-grid">
                                 <TextField label="Model name for the APIs" value={preset$.model_name}
@@ -153,7 +154,8 @@ export const PresetEditor = observer(function PresetEditor(p: {
                                 <NumberField label="Top-k" value={preset$.sampling.top_k} min={1} max={64}
                                     placeholder="model card"/>
                             </div>
-                            <OtherArguments args$={preset$.args} preset={editing.preset}/>
+                            <OtherArguments args$={preset$.args} preset={editing.preset}
+                                fields={SETTINGS.filter(fits)}/>
                         </FlexColumn>
                     </Expander>
                 </FlexColumn>
@@ -175,11 +177,12 @@ export const PresetEditor = observer(function PresetEditor(p: {
     }
 });
 
-/** Edits the engine arguments that the settings catalog does not cover, one flag per line, and explains each
- *  with the engine's own `--help` text. */
+/** Edits the engine arguments that `fields` (the settings the editor shows fields for) do not cover, one flag per
+ *  line, and explains each with the engine's own `--help` text. A setting of another model family is listed here,
+ *  so that a preset that has one can still be fixed. */
 const OtherArguments = observer(function OtherArguments(p: { args$: Observable<string[] | undefined>;
-    preset: Preset }) {
-    const known = new Set(SETTINGS.map(s => s.flag));
+    preset: Preset; fields: readonly SettingInfo[] }) {
+    const known = new Set(p.fields.map(s => s.flag));
     const others = splitArgs(p.args$.get() ?? []).filter(([flag]) => !known.has(flag));
     const [help, setHelp] = useState<Record<string, string>>({});
     useEffect(() => {

@@ -70,7 +70,8 @@ export class PresetStore {
 
 /** Reads the preset file of `entry`, filling in a missing `arch` from its pack folder (findPackArch). */
 async function readPreset(entry: PresetEntry): Promise<Preset> {
-    const preset: Preset = JSON.parse(await readFile(entry.file, 'utf8'));
+    // (Notepad and PowerShell 5 save UTF-8 with a byte-order mark, which JSON.parse refuses)
+    const preset: Preset = JSON.parse((await readFile(entry.file, 'utf8')).replace(/^\uFEFF/, ''));
     if (!preset.arch)
         preset.arch = await findPackArch({ ...entry, preset }) ?? undefined;
     return preset;

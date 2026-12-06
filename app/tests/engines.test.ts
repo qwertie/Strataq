@@ -93,6 +93,16 @@ describe('with a temporary folder', () => {
         expect(command.exe).toBe(path.join(folder, 'bin/strata-q38.exe'));
         expect(Object.values(command.env).some(v => v?.startsWith(path.join(folder, 'rocm')))).toBe(true);
     });
+
+    it('gives DeepSeek\'s engine a value after --vision', () => {
+        const args = ['--vision', '--max-context', '8192'];
+        const start = (arch: string) => getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
+            preset: { exe: 'e.exe', arch, args } }, folder).args;
+        expect(start('deepseek41')).toEqual(['--vision', 'on', '--max-context', '8192']);
+        expect(start('qwen38')).toEqual(args);
+        args.splice(1, 0, 'off');
+        expect(start('deepseek41')).toEqual(['--vision', 'off', '--max-context', '8192']);
+    });
 });
 
 /** Creates empty files, and their folders, under `root`. */

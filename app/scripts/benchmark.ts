@@ -6,8 +6,9 @@
  *      node scripts/benchmark.ts [PROFILE ...] [--standard | --profile-settings] [--unload-between] [--presets DIR]
  *
  *  A PROFILE is a name from the presets folder (--presets, default: the checkout's folder) or a path to a preset
- *  file. --standard uses the profile's model, engine and memory with the standard settings (NEW_PRESET's);
- *  --profile-settings uses all of the profile's own settings. Without either, it asks when the two differ.
+ *  file. --standard uses the profile's model, engine and memory with the standard settings (NEW_PRESET's, with
+ *  every "hack" off: HACKS_OFF); --profile-settings uses all of the profile's own settings. Without either, it asks
+ *  when the two differ.
  *
  *  Each profile's engine starts once (once per trial with --unload-between) and measures two trials, or three when
  *  the first two differ by more than 1%: prompt reading on a long prompt, then generation with as many
@@ -61,6 +62,10 @@ const MODEL_FILE_FLAGS = ['--pack', '--native', '--ple-gguf', '--mtp'];
 /** The flags the standard settings keep from the profile: the model's files and the machine's memory. */
 const STANDARD_KEPT_FLAGS = [...MODEL_FILE_FLAGS, '--eos', '--gpu-mib', '--ram-mib', '--vram-reserve-mib',
     '--resident-experts', '--expert-profile'];
+/** The flags that turn off the settings that trade answer quality for speed, which the standard settings use so that
+ *  every result is of the same answers. */
+const HACKS_OFF = ['--expert-skip-hack', '0', '--expert-drop-pct-hack', '0', '--disk-skip-hack', '0',
+    '--route-prior-pct', '0'];
 /** The flags every benchmark sets: no conversations saved at the end, the memories' speeds measured at start. */
 const BENCHMARK_FLAGS: [string, string][] = [['--save-on-shutdown', 'off'], ['--measure-memory', '1']];
 /** The drafter setting's values, by the number the engine reports. */
@@ -163,12 +168,12 @@ async function ask(input: ReturnType<typeof createInterface>, question: string):
 }
 
 /** Gets the preset a benchmark of `profile` starts: its own settings or the standard ones (the profile's model,
- *  engine and memory, the rest NEW_PRESET's), without picture reading, with BENCHMARK_FLAGS. */
+ *  engine and memory, the rest NEW_PRESET's and HACKS_OFF), without picture reading, with BENCHMARK_FLAGS. */
 function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntry {
     const preset = structuredClone(profile.preset);
     if (standard) {
         preset.args = splitArgs(preset.args ?? []).filter(([flag]) => STANDARD_KEPT_FLAGS.includes(flag))
-            .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_PRESET.args);
+            .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_PRESET.args, HACKS_OFF);
         preset.sampling = { ...NEW_PRESET.sampling };
     }
     preset.args = setArg(preset.args, '--vision', undefined);

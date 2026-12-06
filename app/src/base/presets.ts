@@ -35,13 +35,13 @@ export interface Preset {
     [other: string]: unknown;
 }
 
-/** The settings a new preset starts with, which the benchmark's standard settings also use: a 240,000-token
- *  conversation limit (the paged engines set less than 300 bytes aside per token of it at start, CONVERSATION_SIZES;
- *  Qwen3.6 sets aside about 50 KiB, so lower it there), temperature 0.7 with typical draft acceptance, the drafter
- *  automatic, every "hack" off, and the engine's defaults for the rest. */
+/** The settings a new preset starts with, which the benchmark's standard settings also use (with every "hack"
+ *  off): a 240,000-token conversation limit (the paged engines set less than 300 bytes aside per token of it at
+ *  start, CONVERSATION_SIZES; Qwen3.6 sets aside about 50 KiB, so lower it there), temperature 0.7 with typical draft
+ *  acceptance, the drafter automatic, and the engine's defaults for the rest (strata-q38 skips a few experts where
+ *  that measured faster). */
 export const NEW_PRESET: { readonly args: readonly string[]; readonly sampling: Readonly<Preset['sampling']> } = {
-    args: ['--max-context', '240000', '--draft-rule', 'typical', '--drafter', 'auto',
-        '--expert-skip-hack', '0', '--expert-drop-pct-hack', '0', '--disk-skip-hack', '0', '--route-prior-pct', '0'],
+    args: ['--max-context', '240000', '--draft-rule', 'typical', '--drafter', 'auto'],
     sampling: { temperature: 0.7 },
 };
 

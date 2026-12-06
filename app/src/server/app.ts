@@ -234,11 +234,17 @@ export class AppServer implements ChatHost {
         r.add('GET', '/api/memory', async (_, res) =>
             sendJson(res, 200, await addSystemSizes(await this.requireModel().engine.getMemory())));
         r.add('POST', '/api/memory', async (req, res) => {
-            const body = await readJson<{ set: Record<string, number | string>; save?: boolean }>(req);
-            const model = this.requireModel();
-            const report = await model.engine.changeSettings(body.set);
-            if (body.save)
-                await this.saveLiveSettings(body.set);
+            // saveAlso: settings changed earlier (the pools' sizes) whose current values are saved too
+            const body = await readJson<{ set: Record<string, number | string>; save?: boolean; saveAlso?: string[] }>(
+                req);
+            const engine = this.requireModel().engine;
+            const report = Object.keys(body.set).length ? await engine.changeSettings(body.set)
+                : await engine.getMemory();
+            if (body.save) {
+                const earlier = (body.saveAlso ?? []).filter(k => k in report.settings);
+                await this.saveLiveSettings({ ...Object.fromEntries(earlier.map(k => [k, report.settings[k]])),
+                    ...body.set }, report.settings);
+            }
             sendJson(res, 200, await addSystemSizes(report));
         });
         r.add('GET', '/api/stats', (_, res) => sendJson(res, 200, this.statsHistory));
@@ -269,14 +275,20 @@ export class AppServer implements ChatHost {
     }
 
     /** Writes changed live settings into the loaded preset's engine arguments, as its new defaults. Settings
-     *  without an engine flag are left out. */
-    private async saveLiveSettings(values: Record<string, number | string>) {
+     *  without an engine flag (such as `shared_memory`) are left out. A pool's size is saved as the engine has it
+     *  after the change (`settings`, its live values); `--gpu-mib` takes one size per card, so a change to any card
+     *  saves every card's, in the engine's order. */
+    private async saveLiveSettings(values: Record<string, number | string>, settings: Record<string, number>) {
         const entry = this.requireModel().entry;
         let args = entry.preset.args ?? [];
+        const cards = Object.keys(settings).filter(k => k.startsWith('memory_mib.gpu'));
+        if (cards.some(k => k in values))
+            args = setArg(args, '--gpu-mib', cards.map(k => settings[k]).join(','));
         for (const [key, value] of Object.entries(values)) {
-            const setting = SETTINGS.find(s => s.live === key);
+            const setting = !cards.includes(key) && SETTINGS.find(s => s.live === key);
             if (setting)
-                args = setArg(args, setting.flag, setting.kind !== 'switch' ? String(value)
+                args = setArg(args, setting.flag, key === 'memory_mib.ram' ? String(settings[key])
+                    : setting.kind !== 'switch' ? String(value)
                     : value === 'on' || Number(value) === 1 ? 'on' : 'off');
         }
         entry.preset.args = args;
