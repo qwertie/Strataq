@@ -166,7 +166,7 @@ constexpr SettingInfo kSettings[] = {
      "Turns the gfx1200/gfx1201 default switch set on. On by default; 0 returns to the earlier behaviour."},
     {"gpu-experts-only", Switch, Shared, OptIn,
      "Paged engines: the GPUs compute every routed expert, those their pools lack from the RAM pool's copies; "
-     "for tools/model_parity.py's gpu_stream. Off by default."},
+     "for app/scripts/model-parity.ts' gpu_stream. Off by default."},
     {"gr-q32-pl", Int, Shared, Retired,
      "Was: software-pipelined group loads in an AMD kernel; no gain, removed in 0.2.13."},
     {"grouped-pair-min-hits", Int, Shared, Experimental,

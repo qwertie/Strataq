@@ -16,6 +16,7 @@ describe('parseMemoryReport', () => {
             'MEMORY_DETAIL drafter_label Use%20MTP%20drafter',
             'CONVERSATION conversation0 vram holding 21 255000 1024 512 last_tokens_at=1796461795',
             'PAUSE_DIRECTORY C:\Strata data\pause',
+            'EXPERT_FILL loaded=0 pending=42',
         ]);
         const [gpu, ram] = report.memories;
         expect(gpu).toMatchObject({ id: 'gpu0', name: 'AMD Radeon 8060S', total: 1000, free: 200, setting: 600,
@@ -28,5 +29,6 @@ describe('parseMemoryReport', () => {
         expect(report.conversations[0]).toMatchObject({ id: 'conversation0', place: 'vram', count: 21,
             lastTokensAt: 1796461795 });
         expect(report.pauseDirectory).toBe('C:\Strata data\pause');
+        expect(report.expertFill).toEqual({ loaded: false, pending: 42 });
     });
 });

@@ -64,10 +64,7 @@ async function main() {
         console.log(readFileSync(import.meta.filename, 'utf8').split('*/')[0].replace(/^\/\*\*\n|^ \*(?: {1,2})?/gm, ''));
         process.exit(1);
     }
-    const base = presetName.endsWith('.json')
-        ? { name: path.basename(presetName, '.json'), file: path.resolve(presetName),
-            preset: JSON.parse(readFileSync(presetName, 'utf8')) }
-        : await new PresetStore(o.presets).get(presetName);
+    const base = await new PresetStore(o.presets).getByNameOrFile(presetName);
     const arms = armSpecs.map(parseArm);
     const samples: Sample[] = [];
     for (let round = 0; round < Number(o.rounds); round++) {

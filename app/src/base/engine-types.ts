@@ -82,12 +82,12 @@ export interface MemoryReport {
     /** Text facts for settings help, e.g. `drafter_label`, `draft_rule`, `kv_quantization`. */
     details: Record<string, string>;
     conversations: HeldConversation[];
+    /** The paged engines' start-up fill of the expert pools: whether it has ended, and the experts the pools should
+     *  hold and do not yet. Absent from engines that load their experts before `READY`. */
+    expertFill?: { loaded: boolean; pending: number };
     /** What a change got less of than asked, in the engine's words. */
     shortfall?: string;
     pauseDirectory?: string;
-    /** The start-up fill of the expert pools (paged engines): `loaded` once it has ended, `pending` the experts
-     *  still to come. Absent from engines that load their experts before `READY`. */
-    expertFill?: { loaded: boolean; pending: number };
 }
 
 /** The engine's once-a-second `STATS` line: running totals since it became ready (see requests.md). */

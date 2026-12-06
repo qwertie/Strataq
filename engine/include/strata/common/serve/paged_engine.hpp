@@ -167,7 +167,7 @@ struct PagedSettings {
     bool step_profile = false;
     /// gpu-experts-only: the GPUs compute every routed expert of the decode steps and of the prompt reads through
     /// them, those their pools lack from their copies in the RAM's page-locked pool (PagedModel::publish_residency's
-    /// `host`); only an expert in neither pool is left to the CPU.  For tools/model_parity.py's gpu_stream setup.
+    /// `host`); only an expert in neither pool is left to the CPU.  For app/scripts/model-parity.ts' gpu_stream setup.
     bool gpu_experts_only = false;
     strata::spec::StepSettings step;               ///< --rows, --lookahead and --concurrent (default --batch)
 

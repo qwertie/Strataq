@@ -35,17 +35,17 @@ export function parseMemoryReport(lines: readonly string[]): MemoryReport {
         case 'CONVERSATION':
             report.conversations.push(parseConversationLine(line));
             break;
+        case 'EXPERT_FILL': {
+            const fill = parsePairs(f.slice(1));
+            report.expertFill = { loaded: fill.loaded === 1, pending: fill.pending };
+            break;
+        }
         case 'SHORTFALL':
             report.shortfall = f.slice(1).join(' ');
             break;
         case 'PAUSE_DIRECTORY':
             report.pauseDirectory = f.slice(1).join(' ');
             break;
-        case 'EXPERT_FILL': {
-            const fill = parsePairs(f.slice(1));
-            report.expertFill = { loaded: fill.loaded === 1, pending: fill.pending ?? 0 };
-            break;
-        }
         }
     }
     return report;

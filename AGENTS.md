@@ -60,7 +60,9 @@ Facts you must not invent:
   The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list), which
   ctest also runs: `node --test "tools/source-rules/*.test.ts"` in the checkout (`npm run typecheck` checks their
   types).
-  Engine speed A/B: `npm run ab -- <preset> A:exe=... B:exe=...` in `app/`.
+  Engine speed A/B: `npm run ab -- <preset> A:exe=... B:exe=...` in `app/`. Whether a change moved the paged
+  engines' answers: `npm run parity -- run <preset> --out <dir> [--exact]` in `app/`
+  ([engine/tests/model_parity/README.md](engine/tests/model_parity/README.md)).
   The standard benchmark, whose results `benchmarks.html` shows: `Run-benchmark.cmd <preset> --standard` (or
   `./Run-benchmark.sh`) in the checkout. It starts the engine, so run it while nothing else uses the GPU.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.

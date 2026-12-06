@@ -314,7 +314,7 @@ private:
     /// them; the "session" is the conversation most recently used, on the GPUs or paused.
     void run_session_command(const std::string& line);
     /// Runs one `EXPERT_RECORD start|stop` or `EXPERT_PLACE default|[gpu=<layer:expert,...>] [ram=<...>]` line
-    /// between requests, for checks that compare answers by where the experts run (tools/model_parity.py;
+    /// between requests, for checks that compare answers by where the experts run (app/scripts/model-parity.ts;
     /// contracts/requests.md).
     void run_expert_command(const std::string& line);
     /// Reads an EXPERT_PLACE list (comma-separated layer:expert or layer:*, possibly empty) into `experts`, sorted and

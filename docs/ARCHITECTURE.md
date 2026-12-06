@@ -71,7 +71,7 @@ check which loop it means.
 | 1 | `app/src/engine/` | Starting an engine program and its line protocol (`docs/contracts/`) | `base/` |
 | 2 | `app/src/server/` | The HTTP server: the OpenAI and Anthropic APIs, preset files, the loaded model, the API monitor | layers 0–1 |
 | 2 | `app/src/ui/` | The page (React and Legend-State) | `base/` |
-| 3 | `app/scripts/` | Developer tools run with `node` (the A/B speed tool) | anything |
+| 3 | `app/scripts/` | Developer tools run with `node` (the A/B speed tool, the answer-parity check) | anything |
 
 Inside `app/src/ui/`: `common/` (widgets that know nothing of Strataq) comes before `data/` (talking to the server),
 `parts/` (widgets that know Strataq's settings) and `tabs/` (one folder per tab). A tab is built from those widgets:

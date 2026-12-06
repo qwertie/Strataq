@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { AsyncQueue } from '../base/async-queue.ts';
 import { type DoneStats, type EngineStats, type FinishReason, type HeldConversation,
@@ -20,13 +21,31 @@ export interface EngineCommand {
 }
 
 /** An event of one generation: admission, prompt-reading progress, a generated token (with its log
- *  probability if asked for), or the end. An engine error is thrown by the iterator instead. */
+ *  probability if asked for), or the end. An engine error is thrown by the iterator instead. A request with
+ *  `force=` (teacher forcing) also gets `hash`, a hash of the token's row of logits, to check bitwise equality. */
 export type GenerationEvent =
     | { type: 'started' }
     | { type: 'progress'; read: number; total: number; ms: number }
     | { type: 'token'; id: number }
-    | { type: 'logprob'; logprob: number; top: [id: number, logprob: number][] }
+    | { type: 'logprob'; logprob: number; top: [id: number, logprob: number][]; hash?: string }
     | { type: 'done'; stats: DoneStats };
+
+/** The experts that requests routed to while an expert record ran (`EXPERT_RECORD stop`), as `layer:expert`, split
+ *  by whether a GPU's pool held them, and how many experts the CPU computed meanwhile (each once a step; -1 from an
+ *  engine that does not say). */
+export interface ExpertRecord {
+    gpu: string[];
+    cpu: string[];
+    cpuComputed: number;
+}
+
+/** How many of the experts listed for the GPUs and for the RAM's pool each one holds after `EXPERT_PLACE`. */
+export interface ExpertPlacement {
+    gpu: number;
+    gpuListed: number;
+    ram: number;
+    ramListed: number;
+}
 
 /** Options of one generation. `keys` are the engine's `key=value` request options (sampling and others; see
  *  docs/contracts/requests.md), already in the engine's spelling. */
@@ -211,6 +230,42 @@ export class Engine extends EventEmitter {
         return out;
     }
 
+    /** Waits until the paged engines' expert pools hold every expert they can take now (those engines say READY
+     *  before), and gets the seconds that took. An engine whose memory report has no expert fill counts as loaded. */
+    async waitForExperts(timeoutS = 1800): Promise<number> {
+        const start = performance.now();
+        while ((await this.getMemory()).expertFill?.loaded === false) {
+            if (performance.now() - start > timeoutS * 1000)
+                throw new Error(`The experts were still loading after ${timeoutS} s.`);
+            await sleep(250);
+        }
+        return (performance.now() - start) / 1000;
+    }
+
+    /** Starts recording the experts that requests route to (paged engines; for checks by where experts run). */
+    async startExpertRecord(): Promise<void> {
+        await this.askLine('EXPERT_RECORD start', 'RECORDING', 30);
+    }
+
+    /** Ends the expert record and gets the experts it saw. */
+    async stopExpertRecord(): Promise<ExpertRecord> {
+        const words = (await this.askLine('EXPERT_RECORD stop', 'RECORDED', 30)).split(' ');
+        const fields = new Map(words.slice(1).map(w => w.split('=', 2) as [string, string]));
+        const list = (side: string) => (fields.get(side) ?? '').split(',').filter(Boolean);
+        return { gpu: list('gpu'), cpu: list('cpu'), cpuComputed: Number(fields.get('cpu_computed') ?? -1) };
+    }
+
+    /** Pins experts (`layer:expert`, or `layer:*` for all of a layer's) in the GPUs' pools, the RAM's pool or
+     *  both: each given list gets those experts, as many as fit, and no others, and the adaptive tier moves none
+     *  of them. A pool without a list gets its usual experts back. Resolves once the pools hold them. */
+    async placeExperts(lists: { gpu?: string[]; ram?: string[] } = {}): Promise<ExpertPlacement> {
+        const words = (['gpu', 'ram'] as const).filter(pool => lists[pool])
+            .map(pool => `${pool}=${lists[pool]!.join(',')}`);
+        const reply = await this.askLine(`EXPERT_PLACE ${words.join(' ') || 'default'}`, 'PLACED', 900);
+        const [gpu, gpuListed, ram, ramListed] = reply.split(' ').slice(1).map(Number);
+        return { gpu, gpuListed, ram, ramListed };
+    }
+
     /** Asks the engine to stop: running generations end, and an engine set to save conversations on shutdown
      *  writes them to the SSD. Kills it if it has not ended after the grace period. */
     async stop(graceS = this.info.save_on_shutdown ? 140 : 20): Promise<void> {
@@ -225,9 +280,23 @@ export class Engine extends EventEmitter {
         clearTimeout(timer);
     }
 
-    /** Sends `ASK <id> <command>` and collects its reply lines up to the one starting with `end`. Throws with
-     *  the engine's reason on `ERR`, or after `timeoutS` (a late reply is then discarded by its id). */
+    /** Sends `ASK <id> <command>` and collects its reply lines up to the one starting with `end`, which is left
+     *  out. */
     private async ask(command: string, end: string, timeoutS: number): Promise<string[]> {
+        return (await this.askThrough(command, end, timeoutS)).slice(0, -1);
+    }
+
+    /** Sends a command whose reply is one line, and gets that line, which must start with `reply`. */
+    private async askLine(command: string, reply: string, timeoutS: number): Promise<string> {
+        const [line] = await this.askThrough(command, '', timeoutS);
+        if (!line.startsWith(reply))
+            throw new Error(`The engine answered ${command.split(' ')[0]} with "${line}".`);
+        return line;
+    }
+
+    /** Sends `ASK <id> <command>` and collects its reply lines up to and including the one starting with `end`.
+     *  Throws with the engine's reason on `ERR`, or after `timeoutS` (a late reply is then discarded by its id). */
+    private async askThrough(command: string, end: string, timeoutS: number): Promise<string[]> {
         const id = `c${this.nextId++}`;
         const queue = new AsyncQueue<string>();
         this.commands.set(id, queue);
@@ -239,9 +308,9 @@ export class Engine extends EventEmitter {
             for await (const line of queue) {
                 if (line.startsWith('ERR'))
                     throw new EngineRefusal(line.slice(4));
+                lines.push(line);
                 if (line.startsWith(end))
                     return lines;
-                lines.push(line);
             }
             throw new Error('The engine stopped.');
         } finally {
@@ -261,10 +330,11 @@ export class Engine extends EventEmitter {
                 output.push(Number(rest));
                 yield { type: 'token', id: Number(rest) };
             } else if (kind === 'LP') {
-                const [lp, ...top] = rest.split(' ');
+                const [lp, ...fields] = rest.split(' ');
+                const hash = fields.find(f => f.startsWith('h='));
                 yield {
-                    type: 'logprob', logprob: Number(lp),
-                    top: top.map(t => t.split(':').map(Number) as [number, number]),
+                    type: 'logprob', logprob: Number(lp), hash: hash?.slice(2),
+                    top: fields.filter(f => f !== hash).map(t => t.split(':').map(Number) as [number, number]),
                 };
             } else if (kind === 'PP') {
                 const [read, total, ms] = rest.split(' ').map(Number);

@@ -1,10 +1,7 @@
 # Whole-model answers by where the experts run
 
-> `terminal/tools/model_parity.py`, the tool this page describes, was Python and was removed with the Python
-> programs; it is not ported to the TypeScript app yet. The snapshots here are what a port compares against.
-
-`terminal/tools/model_parity.py` checks two things about the paged engines (`strata-q38` for Qwen3.8, `strata-ds41` for
-DeepSeek V4.1):
+`npm run parity` in `app/` (`app/scripts/model-parity.ts`) checks two things about the paged engines (`strata-q38`
+for Qwen3.8, `strata-ds41` for DeepSeek V4.1):
 
 - Do the experts computed on the CPU give essentially the same answers as the experts computed on the GPU?
 - Did a change to the engine move the answers? A refactor that should change nothing must give bitwise the same
@@ -15,20 +12,23 @@ kept, named by date and commit.
 
 ## Run it
 
+In `app/`:
+
 ```sh
-python terminal/tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38
-python terminal/tools/model_parity.py run --config strata-ds41.json --out results/parity/ds41 --noise-env STRATA_DS4_ATTN_SPLIT=1
-python terminal/tools/model_parity.py compare results/parity/q38.json.gz     # again, against the newest snapshot
+npm run parity -- run iq3_s --out ../results/parity/q38
+npm run parity -- run deepseek-v4.1-flash-ist-das-2.00bpw --out ../results/parity/ds41 --noise-env STRATA_DS4_ATTN_SPLIT=1
+npm run parity -- compare ../results/parity/q38.json.gz     # again, against the newest snapshot
 ```
 
-`--config` is a run config (`strata-<model>.json`, as setup writes it; a snapshot's `meta` holds the engine arguments
-and environment it was made with); arguments after `--` go to the engine last. Each of `--noise-env` and `--gpu-stream`
-adds an engine start. Without `--gpu-stream`, a run takes about 2.5 minutes for Qwen3.8 and 5 minutes for DeepSeek
-with `--noise-env` on the Strix Halo, and ends with a table and PASS or FAIL against the pack's newest snapshot.
-Add `--exact` when the change should change nothing: then only bitwise equal numbers pass. Compare runs made with
-the same engine arguments: the rows a step runs, for example, change the order of the sums. `--save` keeps the run
-as the pack's newest snapshot.
-`terminal/tools/measure_rows.py --parity` runs the same check during its warm-up, before it measures speed.
+The first word after `run` is a preset: the name of a `strata-<name>.json` in the presets folder (`--presets`, by
+default the checkout's folder), or the path of a preset file. A snapshot's `meta` holds the engine arguments and
+environment it was made with. `--exe` runs another engine program, and arguments after a second `--` go to the
+engine last. Each of `--noise-env` and `--gpu-stream` adds an engine start. Without `--gpu-stream`, a run took about
+2.5 minutes for Qwen3.8 and 5 minutes for DeepSeek with `--noise-env` on the Strix Halo (with the Python tool this
+one replaced), and ends with a table and PASS or FAIL against the pack's newest snapshot. Add `--exact` when the
+change should change nothing: then only bitwise equal numbers pass. Compare runs made with the same engine
+arguments: the rows a step runs, for example, change the order of the sums. `--save` keeps the run as the pack's
+newest snapshot. `npm run parity` alone lists every option.
 
 ## How it works
 
@@ -122,7 +122,7 @@ On a GPU too small for the experts an answer reaches, `--gpu-stream` still has t
 that a small machine can compare its GPU's answers with a big machine's `gpu` snapshot:
 
 ```sh
-python terminal/tools/model_parity.py run --config strata-iq3_s.json --out results/parity/q38-small --tokens 16 --gpu-stream
+npm run parity -- run iq3_s --out ../results/parity/q38-small --tokens 16 --gpu-stream
 ```
 
 The run adds an engine start with the setting `gpu-experts-only` (`--gpu-experts-only`). The engine then
