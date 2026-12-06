@@ -234,7 +234,7 @@ branch.
 | HIP build and GPU tests | this PC | `build-hip-win` (gfx1151, tests on): build the targets the step touches, run their `*_parity` and `*_test` programs |
 | CUDA compile | Docker on this PC | the command below; about 3 minutes after the first build |
 | Speed | this PC | decode and prompt speed within noise of a same-day run of the previous commit, for any step that touches engine code |
-| Answers | this PC | `python terminal/tools/model_parity.py run --config <run config> --out <dir> --exact` for Qwen3.8 IQ3_S and DeepSeek V4.1 IST-DAS 2.00 bpw: every comparable placement bitwise the pack's newest snapshot in `engine/tests/model_parity` ([README](../engine/tests/model_parity/README.md)), for any step that touches engine code and should not change answers |
+| Answers | this PC | `npm run parity -- run <preset> --out <dir> --exact` in `app/` for Qwen3.8 IQ3_S and DeepSeek V4.1 IST-DAS 2.00 bpw: every comparable placement bitwise the pack's newest snapshot in `engine/tests/model_parity` ([README](../engine/tests/model_parity/README.md)), for any step that touches engine code and should not change answers |
 
 The CUDA image is made once with an inline Dockerfile (`nvidia/cuda:13.0.0-devel-ubuntu24.04` plus
 build-essential, git, python3-venv, cmake 4.4.3 and ninja 1.13.2), tagged `strata-cuda-dev`. It builds into a Docker

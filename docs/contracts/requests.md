@@ -31,7 +31,7 @@ A request with `logprobs=K` (and optionally `allowed=<id,id,...>`) gets an `LP` 
 the token's log probability, then the K most likely tokens' (or the allowed ids'), from the logits before
 penalties and temperature.
 
-For checks that compare a model's answers between builds or settings (`terminal/tools/model_parity.py`), the paged engine
+For checks that compare a model's answers between builds or settings (`app/scripts/model-parity.ts`), the paged engine
 also takes `force=<id,id,...>`: the answer is made of those tokens whatever the model picks (teacher forcing). Each
 `LP` line then gives the forced token's log probability and ends with ` h=` and a hash of the row's logits, which
 checks bitwise equality (subject to hash collisions). The request reads its whole prompt (it does not continue a cached

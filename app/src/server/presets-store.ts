@@ -36,6 +36,16 @@ export class PresetStore {
         return entry;
     }
 
+    /** Gets the preset called `nameOrFile` in the folder, or, for a name ending in `.json`, the preset in that file
+     *  (for the developer tools in app/scripts). */
+    async getByNameOrFile(nameOrFile: string): Promise<PresetEntry> {
+        if (!nameOrFile.endsWith('.json'))
+            return this.get(nameOrFile);
+        const file = path.resolve(nameOrFile);
+        return { name: path.basename(file, '.json').replace(/^strata-/, ''), file,
+            preset: JSON.parse(await readFile(file, 'utf8')) };
+    }
+
     /** Writes a preset, replacing the file safely (a crash leaves the old or the new file, never half of one).
      *  `oldName` is the name of the preset being edited (none for a new one); the preset is renamed from it.
      *  Throws a `RangeError` rather than replace a different preset called `name`. */
