@@ -501,7 +501,10 @@ async function saveRun(entry: Omit<BenchmarkEntry, 'runs'>, run: BenchmarkRun): 
     for (const month of months.sort())
         files.push(...(await readdir(path.join(RESULTS, month))).filter(f => /^benchmark-results-.+\.json$/.test(f))
             .sort().map(f => `${month}/${f}`));
-    await writeJson(path.join(RESULTS, 'index.json'), { files } satisfies BenchmarkIndex);
+    await writeJson(path.join(RESULTS, 'index.json'), {
+        '//': "this helps serve benchmarks in ../app/benchmarks.html which can't ask web server for this list",
+        files,
+    } satisfies BenchmarkIndex);
     return file;
 }
 

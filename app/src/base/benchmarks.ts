@@ -15,6 +15,8 @@ export const BENCHMARK_VERSION = 1;
 
 /** `benchmarks/index.json`: the results files, as paths relative to the `benchmarks` folder. */
 export interface BenchmarkIndex {
+    /** Tells a person reading the file why it exists. */
+    '//'?: string;
     files: string[];
 }
 
