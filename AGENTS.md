@@ -57,7 +57,9 @@ Facts you must not invent:
   practices not to copy. The steps are in [docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md); how to carry an upstream
   change over is in [docs/UPSTREAM_PORTING.md](docs/UPSTREAM_PORTING.md). The memory manager's design and
   measurements: [docs/MEMORY_MANAGER_PLAN.md](docs/MEMORY_MANAGER_PLAN.md).
-- The paged engines' settings, monitor and measurements: [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md).
+- The paged engines' settings, monitor and measurements: [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md). Every engine
+  setting, with its status and what it does, is listed in `engine/src/common/settings_list.cpp`; how settings are
+  named and read: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#rules-for-new-code).
 - Tests: in `app/`, `npm test` (vitest; the tokenizer, template and engine tests use a model pack and the engine's
   `request_protocol_driver` where they find them, and are skipped otherwise), `npm run typecheck`. The engine's CPU
   checks: `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check` in `engine/`.

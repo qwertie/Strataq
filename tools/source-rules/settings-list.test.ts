@@ -166,10 +166,10 @@ function isTest(rel: string): boolean {
 }
 
 /** Gets the STRATA_* and DS4_* names in the code of the programs around the engines, leaving out their tests, the
- *  engine's own folder and the records in docs/. */
+ *  engine's own folder and the records in docs/ and benchmarks/. */
 function findOtherProgramsVariables(): string[] {
     return listFiles('.').filter(rel => OTHER_CODE_SUFFIXES.includes(path.extname(rel)) && !OTHER_TEST.test(rel) &&
-        !rel.startsWith('engine/') && !rel.startsWith('docs/'))
+        !rel.startsWith('engine/') && !rel.startsWith('docs/') && !rel.startsWith('benchmarks/'))
         .flatMap(rel => readFileSync(path.join(ROOT, rel), 'utf8').match(VARIABLE) ?? [])
         .filter(name => !CMAKE_OPTIONS.has(name));
 }

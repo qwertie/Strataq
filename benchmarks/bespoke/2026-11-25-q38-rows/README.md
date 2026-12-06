@@ -22,9 +22,11 @@ other round.
 The computer's fans were on full in every run but the first greedy round of 3 x 6, which started before they were
 back on full and was 9% slower than its other two rounds.
 
-The tables and what follows from them are in [docs/DETAILS.md](../../../docs/DETAILS.md#rows-per-step-lookahead-and-conversations-at-once-strata-q38).
+The tables and what follows from them are in
+[ENGINE_NOTES.md](../../../docs/ENGINE_NOTES.md#rows-per-step-lookahead-and-conversations-at-once-strata-q38).
 `python tools/measure_rows.py --report greedy.json sampled.json greedy-3x6.json sampled-3x6.json greedy-4x.json
-sampled-4x.json` prints the medians.
+sampled-4x.json` printed the medians (the tool is in the git history:
+`git show eec98ed7c:terminal/tools/measure_rows.py`).
 
 Limits: one computer and one model pack. In the greedy run's third round most configurations were 5-35% slower
 than the mean of the first two rounds. Windows Setup was running at the time. The medians keep that round's values

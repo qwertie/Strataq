@@ -490,7 +490,7 @@ int run_paged_engine(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // each protocol line reaches the server as it is printed
     strata::platform::fine_timer();
     PagedSettings settings;
-    // Overlapped moves were slower here: they saved ~1% of decode and cost a point of hit rate (DETAILS.md)
+    // Overlapped moves were slower here: they saved ~1% of decode and cost a point of hit rate (ENGINE_NOTES.md)
     settings.adapt_overlap = false;
     if (const int status = strata::serve::take_paged_options(argc, argv, kProgram, settings); status >= 0)
         return status;

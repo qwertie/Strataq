@@ -241,6 +241,16 @@ puts an expert into free pages while a pool has some. Only a full pool trades a 
 this way too. The tier moves an expert only onto the card that runs its layer, so after the start-up fill no card
 loads experts of another card's layers (`--remote-experts`).
 
+With `--adapt-overlap on` ("Move experts while decoding"), the tier's copies run while the next decode steps run.
+Until a copy has ended, a step reads neither the expert being copied in nor the one whose pages it takes from the
+GPU's pool, but from RAM, as for any expert the pool lacks. `off` waits for each swap's copies. When the pool holds
+every expert, nothing moves and the setting changes nothing. On a Radeon 8060S (Ryzen AI Max+ 395, Windows), 4 rounds
+of paired starts with the start order balanced, 256-token story and code answers: Qwen3.8 IQ3_S with
+`--gpu-mib 30000` decoded 7.9% faster with it (14 of 16 answers faster), and 4.8% with `--gpu-experts-only` (13 of
+16). DeepSeek V4.1 with `--gpu-mib 40000` was 1.3% slower (6 of 16): its moves took about 2% of decode, and hiding
+the moving experts lowered the GPU's hit rate from 71.4% to 70.4%. So `strata-q38` starts with it on and
+`strata-ds41` with it off.
+
 Measured on the Strix Halo (Windows, 2026-11-09), old start against new:
 
 | | Qwen3.8 IQ3_S, 48 GiB GPU pool, 5 GiB RAM pool | DeepSeek V4.1 2.00 bpw, 60 GiB GPU, 20 GiB RAM |
@@ -320,6 +330,52 @@ What follows:
   SSD; two +46%, +56%, +24%. Each conversation is slower than alone (story 14.9 against 32.4 tok/s on the GPU), the
   total higher (52.0 against 32.4).
 
+Measured again on 2026-11-25 with every expert on the GPU (engine 0.1.59.1, a 48.75-50.74 GiB GPU pool,
+`--ram-mib 2048`, the same Strix Halo and settings otherwise). The engine reported a 1.03 GiB RAM pool after its
+other allocations. Each conversation decoded 1,024 tokens instead of 160, from
+prompts whose answers run longer than that: a five-chapter story, "Print out a JS-based game of Tetris in HTML" and a
+ten-day trip plan. **Greedy** is temperature 0, where a guess is kept only when it is the most likely token, whatever
+the draft rule. **Sampled** is `temperature=0.7 seed=1` with `--draft-rule typical`. Three rounds, medians; raw
+results in [benchmarks/bespoke/2026-11-25-q38-rows](../benchmarks/bespoke/2026-11-25-q38-rows/README.md).
+
+| Conversations x rows | Greedy, tok/s* | Guesses kept | Sampled, tok/s* | Guesses kept |
+|---|---|---|---|---|
+| 1 x 1 (no guesses) | 28.9 / 29.2 / 28.2 | - | 30.8 / 31.1 / 31.1 | - |
+| 1 x 3 | 41.4 / 52.7 / 47.8 | 72% | 48.6 / 57.0 / 52.1 | 80% |
+| 1 x 4 | 44.1 / 58.4 / 48.4 | 65% | 49.2 / 62.1 / 55.2 | 77% |
+| 1 x 8 | 39.9 / 60.2 / 44.7 | 52% | 46.8 / 67.9 / 54.0 | 68% |
+| 2 x 2 (no guesses) | 47.8 together | - | 48.3 together | - |
+| 2 x 6 | 65.0 | 69% | 67.5 | 81% |
+| 3 x 3 (no guesses) | 60.4 | - | 59.0 | - |
+| 3 x 6 | 66.7 | 77% | 71.5 | 88% |
+| 3 x 8 | 68.1 | 69% | 69.8 | 80% |
+| 4 x 6 | 70.4 | 81% | 70.9 | 87% |
+| 4 x 7 | 71.3 | 78% | 73.0 | 90% |
+| 4 x 8 | 73.2 | 77% | 75.1 | 88% |
+
+One conversation is story / code / chat. The 3 x 6 row and the 4 x rows were measured later the same day in runs of
+their own, with a 48.75 GiB GPU pool. The 3 x 6 row's first greedy round ran before the computer's fans were back on
+full and was 9% slower than the other two. The 4 x rows add a fourth prompt, a beginner's guide to sourdough bread,
+and room for four conversations in VRAM (`--batch 4 --concurrent 4 --vram-conversations 4`). In the greedy run's
+third round most configurations were 5-35% slower than the mean of the first two rounds. Windows Setup was running
+at the time. Each median uses the middle of three values, so the third round still supplies some of the reported
+values.
+
+- Without guesses, two conversations decoded 1.6-1.7 times as many tokens a second as one, and three 1.9-2.1 times.
+  A rough size estimate puts each token at about 3.5-4 GiB of dense weights (the shared expert among
+  them) and about 1 GB of routed experts (480 of about 2 MB at IQ3_S), and other conversations' tokens route to
+  experts of their own (462 different ones a row, above). Two conversations then read about 5.8 GB a step instead of
+  2 x 4.8 GB (1.7 times), three about 6.8 GB instead of 3 x 4.8 GB (2.1 times). This is an estimate from sizes,
+  not a measured byte count.
+- One conversation already reads several rows a step: its token and its guesses. Against the default of 4 rows,
+  more conversations add less: 1.1-1.5 times with two (6 rows), depending on the prompt, and hardly more with three
+  (66.7 greedy and 71.5 sampled at 6 rows, 68.1 and 69.8 at 8 rows, against 65.0 and 67.5 for two). Four reached
+  73.2 greedy and 75.1 sampled at 8 rows, 5-7% more than three's best and the most of any setup. With three
+  conversations, 6 rows gave each one guess a step, and more of them were kept than at 8 rows (77% against 69%
+  greedy, 88% against 80% sampled); sampled, that made 6 rows the faster of the two.
+- With `typical`, 8-16 more guesses in a hundred are kept than greedy keeps, and one conversation with guesses was
+  6-21% faster. The runs also differed without guesses (1 x 1): the sampled run was 6-10% faster there.
+
 The defaults chosen from this: rows per step 8; lookahead 3 when the engine has the drafter (`--mtp`; before, it was 0
 unless `--lookahead` was given, so no guesses), which gives one conversation the 4 rows that measured best and several
 conversations the 8; conversations at once, initially `--batch` (or 1 without it).
@@ -336,9 +392,8 @@ copy measured 35-41 GB/s against 2.4-2.5 GB/s for an SSD read) took at most 40 m
 rounds of any configuration above, as the RAM pool seldom had room for a colder expert. The same measurement is still
 needed on an NVIDIA PC.
 
-Measured again on 2026-11-25 with every expert on the GPU, 1,024 tokens per conversation and up to four
-conversations at once: [report](bench-results/2026-11-25-q38-rows/README.md). DeepSeek's page-pool engine against
-the engine it replaced, 2026-11-26: [report](bench-results/2026-11-26-ds41-old-vs-new/README.md).
+DeepSeek's page-pool engine against the engine it replaced, 2026-11-26:
+[report](../benchmarks/bespoke/2026-11-26-ds41-old-vs-new/README.md).
 
 * on Windows (users have seen Strix Halo much faster on Linux)
 
@@ -419,7 +474,7 @@ The final matrix's minimum free commit was 3.538 GiB; minimum free physical RAM 
 Observed system commit increases were 56.657-62.471 GiB for the original and 63.204-64.854 GiB for the
 replacement. These include background application changes; they are not an exact per-process attribution.
 The commit limit stayed at 127.295 GiB. Do not add GPU use to system charge on unified memory.
-[The full report](bench-results/2026-11-03-q38-realistic/README.md) gives exact flags, round times,
+[The full report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md) gives exact flags, round times,
 per-case memory floors, load-path source locations, profiling, identity failures and validation limits.
 The initial pass stopped at a preflight with 64.479 GiB free commit
 against a revised 68 GiB requirement, despite 23.879 GiB free physical RAM. The retained exploratory logs
@@ -441,7 +496,7 @@ The adapter now honors short reads with the original window width and final turn
 the drafter from verified residuals using its own prefill pass. All 41 captured story prompt/decode rows
 then matched exactly across 47 completed-layer HC means and all 248,320 logits per row. The verifier's
 existing layer-tap exporter also supports batch rows and their actual positions. Raw dumps and their
-hashes are retained in the [full report](bench-results/2026-11-03-q38-realistic/README.md).
+hashes are retained in the [full report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md).
 
 Single-conversation batch windows reuse the ordinary QSA attention, grouped K/V and indexer appends,
 and combined GDN convolution/gate kernels. Per-slot recurrence writes quantized outputs directly.
@@ -471,7 +526,7 @@ resident, measured seasons at 26.50/31.85 tok/s old/new without drafts and
 36.46/42.37 with MTP. New was faster in all 12 standalone prompt/mode comparisons, by 11.3% to 40.2%.
 New three-conversation aggregate rates were 60.09 without drafts and
 65.65 with MTP. The full suffix matrix, exact answers, memory floors and
-passed/failed/not-run checks are in the [paired report](bench-results/2026-11-03-q38-realistic/README.md).
+passed/failed/not-run checks are in the [paired report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md).
 Suffix-history and concurrent-layout differences remain; these measurements do not promise universal identity.
 
 ## Pictures in the page-pool engines
@@ -562,7 +617,7 @@ concurrency 4 -> 2 -> 4 and a cut move 10 -> 20. A separate DSpark test used a 7
 confidence 0 to force draft verification; concurrency 1 -> 2 -> 1 matched standalone in all six rounds.
 A one-group comparison with rebuilt original DeepSeek components showed no consistent regression across
 opposite-order short runs. Setup, samples and limits are in
-[the local report](bench-results/ds41-groups-20261104/README.md). None of these runs measures two-card overlap.
+[the local report](../benchmarks/bespoke/ds41-groups-20261104/README.md). None of these runs measures two-card overlap.
 
 A check of strata-q38 on an NVIDIA PC with two cards is still needed, in both card orders. It should compare
 `--batch-groups 1` with `auto` on two actual cards, using four conversations, a cut at layer 24, the fixed
@@ -660,7 +715,7 @@ pool, ranked before the card's own experts, and the Memory panel lists them as "
 layer's dense weights (about 130 MiB) are an allocation of their own, traded against pool chunks like DeepSeek's.
 Switching the drafter on pushes the card's least ranked experts out to make room, and its experts load between
 steps; switching it off gives their pages back. A guess whose step routes to a draft expert that is not in VRAM
-leaves it out when `--route-tail-skip` would leave out such an expert of the model itself; otherwise the guesses end
+leaves it out when `--expert-skip-hack` would leave out such an expert of the model itself; otherwise the guesses end
 before that step. `--route-prior-pct` also makes the draft layer prefer its experts in VRAM. Neither changes the
 answers: every guess is still checked. The draft layer's routings count toward its experts' popularity as the
 model's own do, so the adaptive tier (`--adapt-every`) swaps its popular experts back in; switching the drafter off
@@ -722,7 +777,7 @@ without per-round clock or temperature logs. In a separate 32 GiB requested-RAM 
 concurrent and live 1→2→1 answers match standalone
 through 256 tokens; SSD restore also matches. Full ranges, per-conversation draft counts, expert reads,
 fresh controls, drafter timings and validation limits are in the
-[batched drafting report](bench-results/2026-11-05-ds41-drafting/README.md).
+[batched drafting report](../benchmarks/bespoke/2026-11-05-ds41-drafting/README.md).
 
 * on Windows (users have seen Strix Halo much faster on Linux)
 
@@ -854,7 +909,8 @@ The owner reports 96–99 °C under load, quiet fan; clocks were not logged per 
 and different greedy answers limit comparisons. Some seasons/story answers also change within each engine.
 No production optimization was applied. A restarted new-off segment preserves completed samples.
 Exact flags, misses, reads, memory minimums, identity checks and validation are in the
-[full report](bench-results/2026-11-04-ds41-realistic/README.md). Port 8080 and the user's server were untouched.
+[full report](../benchmarks/bespoke/2026-11-04-ds41-realistic/README.md). Port 8080 and the user's server were
+untouched.
 
 ## An RTX 3080 and an RTX 3060 on one PC (4 December 2026)
 
