@@ -112,8 +112,6 @@ textarea { resize: vertical; }
 
 /* Forms */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px 14px; }
-.file-entry { padding: 2px 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
-.file-entry:hover { background: var(--panel-2); }
 
 /* Dialogs */
 .dialog-backdrop {

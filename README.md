@@ -99,7 +99,8 @@ Then double-click **Strataq.cmd** (Windows) or run **./strataq.sh** (Linux) in t
 the page's packages and builds it. It opens the desktop window if you built it (`npm run desktop` in `app/`, which
 needs Rust), and otherwise the same page in your browser.
 
-On the **Models** tab, click **New preset** and choose the model's pack folder. Strataq tells the model from the pack,
+On the **Models** tab, click **New preset** and choose the model's pack folder: in the desktop window **Browse…** opens
+your system's folder dialog; in a browser, type or paste the folder's path. Strataq tells the model from the pack,
 names the preset after it and finds the engine program for it (`strata-q38` for Qwen3.8, `strata-ds41` for DeepSeek,
 `strata-q36` for Qwen3.6) among the programs built in its folder. If that engine is not built yet, click **Build it**: a
 window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or `./Build-engine.sh`

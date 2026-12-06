@@ -81,6 +81,9 @@ path (`common/validation.ts`).
 
 `app/desktop/` is the desktop window. It does not include the page: it starts the server (or uses one that is
 already running) and shows the server's page, so the browser and the window always show the same thing.
+The one difference: the window lets that page open the system's file dialogs (Tauri's dialog plugin, allowed for
+`http://127.0.0.1` and `localhost` pages in `app/desktop/capabilities/`), which `app/src/ui/common/desktop.ts`
+calls, so path boxes have a **Browse…** button only in the window.
 
 ## Language-neutral
 

@@ -72,6 +72,7 @@ describe('App', () => {
         await click('New preset');
         expect(document.body.textContent).toContain('Give the preset a name.');
         expect(document.body.textContent).toContain("Choose the model's pack folder.");
+        expect(document.body.textContent).not.toContain('Browse…');
         await click('▸ Advanced settings');
         expect(document.body.textContent).toContain('Rows per step');
         expect(document.body.textContent).toContain('Other engine arguments');

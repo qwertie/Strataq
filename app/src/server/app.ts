@@ -1,4 +1,4 @@
-import { readdir, stat, statfs } from 'node:fs/promises';
+import { statfs } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -259,11 +259,6 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, { id: p.id, tokens, text: model.tokenizer.decode(tokens),
                 pieces: tokens.map(t => model.tokenizer.decode([t])) });
         });
-        r.add('GET', '/api/files', async (req, res) => {
-            requireLocal(req, 'Files can be browsed only on this computer.');
-            const folder = new URL(req.url!, 'http://x').searchParams.get('path') || '.';
-            sendJson(res, 200, await listFolder(path.resolve(this.options.presetsFolder, folder)));
-        });
     }
 
     /** Gets a preset that the editor has not saved as if it were a file in the presets folder, so that its relative
@@ -309,19 +304,6 @@ async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
         }
     }
     return report;
-}
-
-/** Lists a folder for the UI's file picker: its parent and its entries, folders first. */
-async function listFolder(folder: string) {
-    const info = await stat(folder).catch(() => undefined);
-    const full = info?.isFile() ? path.dirname(folder) : folder;
-    const names = await readdir(full).catch(() => [] as string[]);
-    const entries = await Promise.all(names.map(async name => {
-        const info = await stat(path.join(full, name)).catch(() => undefined);
-        return { name, folder: !!info?.isDirectory(), size: info?.size ?? 0 };
-    }));
-    entries.sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
-    return { path: full, parent: path.dirname(full), separator: path.sep, entries };
 }
 
 /** Refuses a request from another computer with `message`. */
