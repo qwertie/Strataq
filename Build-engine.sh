@@ -3,10 +3,20 @@
 # engine/build/hip-release (AMD), where the app finds them. "./Build-engine.sh strata-q38" builds one engine
 # (strata-q38, strata-ds41 or strata-q36); without a name it builds all three. The Models tab runs it in a new window
 # when a model's engine is missing. It needs CMake and a C++ compiler, and NVIDIA's CUDA Toolkit or AMD's ROCm.
-# STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected.
+# STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
+# programs included, for ctest (docs/DEVELOPING.md, "GPU tests").
 set -e
 checkout=$(cd "$(dirname "$0")" && pwd)
-targets=${*:-strata-q38 strata-ds41 strata-q36}
+tests=OFF
+targets=
+for a in "$@"; do
+    if [ "$a" = --tests ]; then
+        tests=ON
+    else
+        targets="$targets $a"
+    fi
+done
+targets=${targets:-strata-q38 strata-ds41 strata-q36}
 
 fail() {
     printf '%s\n' "$@" "" "The build did not finish. The messages above say why."
@@ -31,7 +41,7 @@ else
     fail "No NVIDIA or AMD graphics card was found. Strataq's engines need one of them."
 fi
 build="$checkout/engine/build/$backend-release"
-set -- -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON -DSTRATA_BUILD_TESTS=OFF
+set -- -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON "-DSTRATA_BUILD_TESTS=$tests"
 if command -v ninja >/dev/null; then
     set -- "$@" -G Ninja
 fi
@@ -57,14 +67,21 @@ else
     export ROCM_PATH="$rocm" PATH="$rocm/bin:$PATH"
 fi
 
-echo "Building $targets for $backend in $build"
+what=$targets
+[ "$tests" = OFF ] || what="the engines and their tests"
+echo "Building $what for $backend in $build"
 cmake -S "$checkout/engine" -B "$build" "$@" || fail
-# shellcheck disable=SC2086 # one target per word
-cmake --build "$build" --parallel --target $targets || fail
+if [ "$tests" = ON ]; then
+    cmake --build "$build" --parallel || fail
+else
+    # shellcheck disable=SC2086 # one target per word
+    cmake --build "$build" --parallel --target $targets || fail
+fi
 if [ "$backend" = hip ]; then
     # The engine looks for the prompt's matrix tuning tables of its card in the tuning folder beside it
     mkdir -p "$build/tuning"
     cp "$checkout"/engine/tools/hip/*.txt "$build/tuning/"
 fi
 echo
-echo "Done: $targets in $build. Strataq's Models tab finds them by itself."
+echo "Done: $what in $build. Strataq's Models tab finds them by itself."
+[ "$tests" = OFF ] || echo "Run the tests with: ctest --test-dir \"$build\" --output-on-failure"

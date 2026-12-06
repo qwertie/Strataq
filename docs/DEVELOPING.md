@@ -133,9 +133,11 @@ every copied expert's pages locked, and a 32 GB PC ran short of RAM. A value you
 
 ## GPU tests
 
+`Build-engine.cmd --tests` (or `./Build-engine.sh --tests`) builds the engines and the test programs into the
+same folder as the engines (`engine/build/hip-release` or `cuda-release`). Then:
+
 ```sh
-cmake --build build-hip -j 8
-ctest --test-dir build-hip --output-on-failure --timeout 60 -E '^(ple_parity|platform_memory_test)$'
+ctest --test-dir engine/build/hip-release --output-on-failure --timeout 60 -E '^(ple_parity|platform_memory_test)$'
 ```
 
 `ple_parity` needs a model fixture from outside the checkout; `platform_memory_test` needs a higher memlock limit than

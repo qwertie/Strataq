@@ -3,12 +3,21 @@ rem Builds Strataq's engine programs for this PC's graphics card into engine\bui
 rem engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-q38" builds one engine
 rem (strata-q38, strata-ds41 or strata-q36); without a name it builds all three. The Models tab runs it in a new window
 rem when a model's engine is missing. It needs Visual Studio's C++ tools with CMake, and NVIDIA's CUDA Toolkit or
-rem AMD's HIP SDK. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected.
+rem AMD's HIP SDK. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds
+rem everything, the test programs included, for ctest (docs/DEVELOPING.md, "GPU tests").
 rem Delayed expansion requires checkout and SDK paths without exclamation marks.
 setlocal EnableExtensions EnableDelayedExpansion
 set "checkout=%~dp0"
-set "targets=%*"
-if "%targets%"=="" set "targets=strata-q38 strata-ds41 strata-q36"
+set "tests=OFF"
+set "targets="
+for %%a in (%*) do (
+    if "%%a"=="--tests" (
+        set "tests=ON"
+    ) else (
+        set "targets=!targets! %%a"
+    )
+)
+if not defined targets set "targets=strata-q38 strata-ds41 strata-q36"
 for %%t in (%targets%) do (
     if not "%%t"=="strata-q38" if not "%%t"=="strata-ds41" if not "%%t"=="strata-q36" (
         echo There is no engine called "%%t". The engines are strata-q38, strata-ds41 and strata-q36.
@@ -48,7 +57,7 @@ if not defined backend (
     goto :failed
 )
 set "build=%checkout%engine\build\%backend%-release"
-set "options=-DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON -DSTRATA_BUILD_TESTS=OFF"
+set "options=-DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON -DSTRATA_BUILD_TESTS=%tests%"
 if "%backend%"=="cuda" (
     where nvcc >nul 2>nul || if defined CUDA_PATH set "PATH=!CUDA_PATH!\bin;!PATH!"
     where nvcc >nul 2>nul || (
@@ -61,9 +70,15 @@ if "%backend%"=="cuda" (
     call :find_hip || goto :failed
 )
 
-echo Building %targets% for %backend% in "%build%"
+set "what=%targets%"
+set "build_targets=--target %targets%"
+if "%tests%"=="ON" (
+    set "what=the engines and their tests"
+    set "build_targets="
+)
+echo Building %what% for %backend% in "%build%"
 cmake -S "%checkout%engine" -B "%build%" -G Ninja %options% || goto :failed
-cmake --build "%build%" --target %targets% || goto :failed
+cmake --build "%build%" %build_targets% || goto :failed
 if "%backend%"=="hip" (
     rem Beside the engine, the HIP runtime is loaded instead of the graphics driver's copy in System32, which may not
     rem match the SDK the engine was built with
@@ -75,7 +90,8 @@ if "%backend%"=="hip" (
     copy /y "%checkout%engine\tools\hip\*.txt" "%build%\tuning\" >nul
 )
 echo.
-echo Done: %targets% in "%build%". Strataq's Models tab finds them by itself.
+echo Done: %what% in "%build%". Strataq's Models tab finds them by itself.
+if "%tests%"=="ON" echo Run the tests with: ctest --test-dir "%build%" --output-on-failure
 if "%~1"=="" pause
 exit /b 0
 
