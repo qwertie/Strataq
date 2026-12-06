@@ -73,6 +73,7 @@ async function main() {
             console.log(`round ${round + 1}, ${arm.name}: starting the engine`);
             const model = await LoadedModel.load(applyArm(base, arm), o.logs);
             try {
+                console.log(`  waited ${(await model.engine.waitForExperts()).toFixed(1)} s for the experts to load`);
                 const marker = `[run ${Date.now().toString(36)}]`;
                 await ask(model, `${marker} Say OK.`, 8); // warm-up
                 for (const [i, prompt] of [...PROMPTS, getLongPrompt()].entries()) {
