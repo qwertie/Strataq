@@ -358,7 +358,8 @@ private:
     /// Reads `ids[from, to)` into `h` (the request began at `t0`), keeping a restore point at each of `cuts`
     /// (plan_restore_points, whose `tail` the read's times measure for tail_cost_); `read_to` gets the tokens `h`
     /// holds then.  Conversations that decode meanwhile take steps where the model yields between the prompt's turns
-    /// (PagedSettings::decode_share_percent and prompt_turn_ms).  False with `err` "cancelled" after a STOP, else on a
+    /// (PagedSettings::decode_share_percent and prompt_turn_ms).  False with `err` "cancelled" after a STOP or a
+    /// CANCEL of its request (at the end of a chunk, keeping the chunks read), else on a
     /// failure that ends the engine (`fatal`: a decode step failed, its ERR printed, or an expert fill failed,
     /// reported on stderr).
     bool read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t from, int64_t to,
@@ -1607,7 +1608,7 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
         control.progress(read_to);
         if (command_loop_)
             command_loop_->poll_inspections();
-        if (input_.is_stop_requested())
+        if (input_.is_stop_requested() || input_.is_cancel_requested(h.request_id))
             e = "cancelled";
         else if (input_.has_pending_settings())
             e = "settings pending";

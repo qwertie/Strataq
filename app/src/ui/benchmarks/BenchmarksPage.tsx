@@ -115,7 +115,8 @@ function Glossary() {
             <dt>Gen and PP</dt>
             <dd>Generation and prompt-reading (prefill) speed in tokens per second, after a warm-up. With several
                 conversations at once, Gen counts the tokens of all of them. PP reads a prompt of about
-                {' '}{LONG_PROMPT_TOKENS.toLocaleString('en-US')} tokens. In parentheses: transfer-only estimates
+                {' '}{LONG_PROMPT_TOKENS.toLocaleString('en-US')} tokens, stopping at the end of a chunk after 30
+                seconds. In parentheses: transfer-only estimates
                 without MTP if every expert is in RAM (Gen: dense weights read from VRAM and each step's experts from
                 RAM; PP: every expert copied once per prompt chunk). These omit compute costs and transfer overlap;
                 they are not strict upper bounds. On unified memory, the copy and GPU reads share bandwidth.</dd>

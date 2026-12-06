@@ -51,6 +51,9 @@ const RESULTS = path.join(CHECKOUT, 'benchmarks');
 const WARMUP = { seconds: 5, tokens: 100 };
 /** One trial's generation measurement: at least this long and this many tokens. */
 const MEASURE = { seconds: 20, tokens: 1000 };
+/** The time after which prompt reading stops at the end of its current chunk, so that a slow PC does not spend
+ *  minutes reading the whole long prompt; the speed then counts the chunks read. */
+const PROMPT_SECONDS = 30;
 /** The difference between the first two trials' speeds above which a third trial runs. */
 const AGREEMENT = 0.01;
 /** The flags of the model's files, which a benchmark records as its quant instead. */
@@ -236,15 +239,24 @@ function areTrialsClose(a: Trial, b: Trial): boolean {
         && close(a.ppTokens / a.ppSeconds, b.ppTokens / b.ppSeconds);
 }
 
-/** Reads `prompt` once, with a marker of its own so that no cached conversation is reused,
- *  and gets the engine's measurement of it. */
+/** Reads `prompt` once, with a marker of its own so that no cached conversation is reused, and gets the engine's
+ *  measurement of it: of the whole prompt, or of the chunks read when PROMPT_SECONDS had passed, the reading then
+ *  cancelled. */
 async function readPrompt(model: LoadedModel, prompt: string, label: string)
     : Promise<Pick<Trial, 'ppTokens' | 'ppSeconds'>> {
     const marker = `[benchmark ${label} ${Date.now().toString(36)}]`;
+    const stop = new AbortController();
+    let partial: Pick<Trial, 'ppTokens' | 'ppSeconds'> | undefined;
     for await (const e of model.engine.generate(getPromptTokens(model, `${marker} ${prompt}`),
-        { maxNew: 1, keys: getSamplingKeys(getSampling(model)) })) {
-        if (e.type === 'done')
-            return { ppTokens: e.stats.promptTokens - (e.stats.reused ?? 0), ppSeconds: e.stats.promptMs / 1000 };
+        { maxNew: 1, keys: getSamplingKeys(getSampling(model)), signal: stop.signal })) {
+        // (the engine reports progress at the end of each chunk, with the time since the request began)
+        if (e.type === 'progress' && !partial && e.ms >= PROMPT_SECONDS * 1000 && e.read < e.total) {
+            partial = { ppTokens: e.read, ppSeconds: e.ms / 1000 };
+            stop.abort();
+        } else if (e.type === 'done') {
+            return partial
+                ?? { ppTokens: e.stats.promptTokens - (e.stats.reused ?? 0), ppSeconds: e.stats.promptMs / 1000 };
+        }
     }
     throw new Error('The prompt reading ended without statistics.');
 }
