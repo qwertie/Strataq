@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { type SamplingRequest } from '../base/dialects.ts';
 import { type DoneStats } from '../base/engine-types.ts';
+import { type ToolActivity } from '../base/mcp-types.ts';
 import { getFamily, setArg, type ModelFamily, type PresetEntry } from '../base/presets.ts';
 import { type ChatMessage, type ContentPart, type Conversation } from '../chat/messages.ts';
 import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '../chat/output-parser.ts';
@@ -24,9 +25,11 @@ export interface ChatOptions extends SamplingRequest {
 }
 
 /** An event of a chat generation: the prompt as the model reads it (first), the parsed output, prompt-reading
- *  progress, a token's log probability, or the end with its statistics. */
+ *  progress, a token's log probability, the end with its statistics, or (only from chatWithTools, which may read
+ *  several prompts) a step of running a tool. */
 export type ChatEvent =
     | OutputEvent
+    | { kind: 'tool'; activity: ToolActivity }
     | { kind: 'prompt'; text: string; tokens: number }
     | { kind: 'progress'; read: number; total: number }
     | { kind: 'logprob'; token: string; logprob: number; top: { token: string; logprob: number }[] }

@@ -1,12 +1,14 @@
 import { observer } from '@legendapp/state/react';
 import { useEffect, useRef, useState } from 'react';
 
+import { formatInt, formatSeconds } from '../../../base/format.ts';
 import { Button, NumberField, Select, TextArea } from '../../common/fields.tsx';
 import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { Markdown } from '../../common/Markdown.tsx';
 import { getPictureFiles, readPictureFile } from '../../common/pictures.ts';
 import { server$ } from '../../data/server.ts';
-import { chat$, sendMessage, stopAnswer, type ChatTurn } from './chat-store.ts';
+import { chat$, sendMessage, stopAnswer, type ChatTurn, type ToolRun } from './chat-store.ts';
+import { ToolServers } from './ToolServers.tsx';
 
 /** Reasoning effort choices; empty means the model's default. */
 const EFFORTS = [['none', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']] as const;
@@ -15,6 +17,7 @@ const EFFORTS = [['none', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high',
 export const ChatTab = observer(function ChatTab() {
     const turns = chat$.turns.get(), busy = chat$.busy.get();
     const model = server$.status.get()?.model;
+    const servers = chat$.settings.mcpServers.get();
     const [draft, setDraft] = useState('');
     /** Pictures to send with the next message, as data: URLs. */
     const [pictures, setPictures] = useState<string[]>([]);
@@ -109,6 +112,9 @@ export const ChatTab = observer(function ChatTab() {
                     <TextArea value={chat$.settings.systemPrompt} rows={3}
                         placeholder="Instructions the model reads before the conversation"/>
                 </Expander>
+                <Expander title={`Tools${servers?.length ? `: ${servers.join(', ')}` : ''}`}>
+                    <ToolServers/>
+                </Expander>
             </FlexColumn>
         </div>);
 });
@@ -133,9 +139,27 @@ function Turn(p: { turn: ChatTurn; streaming: boolean }) {
                     <div className="thinking">{t.reasoning}</div>
                 </details>}
             <Markdown text={t.content}/>
-            {t.toolCalls?.map((c, i) => <pre key={i}>🔧 {c}</pre>)}
-            {p.streaming && !t.content && !t.reasoning && <span className="muted">…</span>}
+            {t.tools?.map(r => <ToolRunView key={r.id} run={r} streaming={p.streaming}/>)}
+            {t.notice && <div className="muted small">{t.notice}</div>}
+            {p.streaming && !t.content && !t.reasoning && !t.tools && <span className="muted">…</span>}
             {t.error && <div className="error-box">{t.error}</div>}
             {t.stats && <div className="muted small">{t.stats}</div>}
         </div>);
+}
+
+/** A tool call of the model, collapsed to a line that names the tool and says what came of the call. */
+function ToolRunView(p: { run: ToolRun; streaming: boolean }) {
+    const r = p.run.result;
+    const outcome = !r ? (p.streaming ? 'running…' : 'not run')
+        : `${r.ok ? '' : 'failed · '}${formatInt(r.chars)} characters${r.truncated ? ' (cut for the model)' : ''} · `
+            + formatSeconds(r.ms / 1000);
+    return (
+        <details className="tool-run">
+            <summary className="muted small">🔧 {p.run.name} · {outcome}</summary>
+            <pre>{JSON.stringify(p.run.arguments, null, 1)}</pre>
+            {r && <pre className={r.ok ? undefined : 'error-box'}>{r.text}</pre>}
+            {!!r?.pictures?.length && <div className="chat-pictures">
+                {r.pictures.map((url, i) => <img key={i} src={url} alt={`Picture ${i + 1} from the tool`}/>)}
+            </div>}
+        </details>);
 }

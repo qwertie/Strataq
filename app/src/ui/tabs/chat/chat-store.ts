@@ -1,6 +1,8 @@
 import { observable } from '@legendapp/state';
 
-import { type OpenAIChatRequest, type RawPart } from '../../../base/dialects.ts';
+import { type OpenAIMessage, type RawPart } from '../../../base/dialects.ts';
+import { type ChatTabRequest, type ToolActivity, type ToolOutcome } from '../../../base/mcp-types.ts';
+import { readEventData } from '../../../base/server-events.ts';
 import { getApiKey } from '../../data/server.ts';
 
 /** One turn of the chat as the page shows it. */
@@ -10,11 +12,22 @@ export interface ChatTurn {
     /** Pictures the reader sent with the message, as data: URLs. */
     pictures?: string[];
     reasoning?: string;
-    /** Tool calls the model asked for (the chat runs no tools, so they are only shown). */
-    toolCalls?: string[];
+    /** The tool calls the model made at the end of this turn; the server ran those with a result, and the model's
+     *  answer goes on in the next turn. */
+    tools?: ToolRun[];
+    /** A note from the server about the answer, e.g. that the model reached the limit of tool rounds. */
+    notice?: string;
     /** "123 tokens · 45.6 tok/s", once the answer is complete. */
     stats?: string;
     error?: string;
+}
+
+/** A tool call the model made, with what came of it if the server ran it. */
+export interface ToolRun {
+    id: string;
+    name: string;
+    arguments: Record<string, unknown>;
+    result?: ToolOutcome;
 }
 
 /** Settings of the Chat tab, sent with each message. */
@@ -24,6 +37,8 @@ export interface ChatSettings {
     temperature?: number;
     maxTokens?: number;
     systemPrompt?: string;
+    /** Names of the MCP servers whose tools the model may use. */
+    mcpServers?: string[];
 }
 
 /** The conversation and settings of the Chat tab, kept in the browser between visits. */
@@ -34,38 +49,35 @@ export const chat$ = observable({
     busy: false,
 });
 // Pictures may not fit in the browser's storage; the conversation's text is then kept without them
-chat$.turns.onChange(({ value }) => save('strataq.chat', value)
-    || save('strataq.chat', value.map(t => (t.pictures ? { ...t, pictures: undefined,
-        content: `${t.content}
-(pictures not kept)` } : t))));
+chat$.turns.onChange(({ value }) => save('strataq.chat', value) || save('strataq.chat', value.map(dropPictures)));
 chat$.settings.onChange(({ value }) => save('strataq.chatSettings', value));
 
 /** The request of the answer streaming in, so that it can be stopped. */
 let current: AbortController | undefined;
 
 /** Sends the conversation with a new user message (its text and pictures, as data: URLs) and streams the model's
- *  answer into the last turn. */
+ *  answer into the last turn, and into more turns if the model uses tools. */
 export async function sendMessage(text: string, pictures: string[] = []) {
     chat$.turns.push({ role: 'user', content: text, ...(pictures.length ? { pictures } : {}) },
         { role: 'assistant', content: '' });
     chat$.busy.set(true);
     current = new AbortController();
-    const answer$ = chat$.turns[chat$.turns.length - 1];
+    let answer$ = chat$.turns[chat$.turns.length - 1];
     const s = chat$.settings.peek();
     const history = chat$.turns.peek().slice(0, -1);
-    const body: OpenAIChatRequest = {
+    const body: ChatTabRequest = {
         stream: true,
         messages: [
             ...(s.systemPrompt ? [{ role: 'system', content: s.systemPrompt }] : []),
-            ...history.map(t => ({ role: t.role, content: getContent(t),
-                ...(t.reasoning ? { reasoning_content: t.reasoning } : {}) })),
+            ...history.flatMap(getMessages),
         ],
         ...(s.effort ? { reasoning_effort: s.effort } : {}),
         ...(s.temperature != null ? { temperature: s.temperature } : {}),
         ...(s.maxTokens ? { max_tokens: s.maxTokens } : {}),
+        ...(s.mcpServers?.length ? { mcp_servers: s.mcpServers } : {}),
     };
     try {
-        const res = await fetch('/v1/chat/completions', {
+        const res = await fetch('/api/chat', {
             method: 'POST', signal: current.signal, body: JSON.stringify(body),
             headers: {
                 'Content-Type': 'application/json',
@@ -74,16 +86,35 @@ export async function sendMessage(text: string, pictures: string[] = []) {
         });
         if (!res.ok)
             throw new Error((await res.json().catch(() => ({})))?.error?.message ?? `${res.status} ${res.statusText}`);
-        for await (const chunk of readEvents(res.body!)) {
+        for await (const data of readEventData(res.body!)) {
+            if (data === '[DONE]')
+                break;
+            const chunk: Chunk = JSON.parse(data);
             if (chunk.error)
                 throw new Error(chunk.error.message);
-            const delta = chunk.choices?.[0]?.delta ?? {};
+            const delta = chunk.choices?.[0]?.delta ?? {}, activity = chunk.strataq_tool;
+            if ((delta.content || delta.reasoning_content || activity?.event === 'call')
+                && answer$.tools.peek()?.some(t => t.result)) {
+                chat$.turns.push({ role: 'assistant', content: '' });
+                answer$ = chat$.turns[chat$.turns.length - 1];
+            }
             if (delta.content)
                 answer$.content.set(c => c + delta.content);
             if (delta.reasoning_content)
                 answer$.reasoning.set(r => (r ?? '') + delta.reasoning_content);
             for (const call of delta.tool_calls ?? [])
-                answer$.toolCalls.set(calls => [...calls ?? [], `${call.function.name}(${call.function.arguments})`]);
+                answer$.tools.set(runs => [...runs ?? [], { id: call.id, name: call.function.name,
+                    arguments: JSON.parse(call.function.arguments) }]);
+            if (activity?.event === 'call') {
+                const { event, ...run } = activity;
+                answer$.tools.set(runs => [...runs ?? [], run]);
+            } else if (activity?.event === 'result') {
+                const { event, id, ...result } = activity;
+                answer$.tools.set(runs => runs?.map(r => (r.id === id ? { ...r, result } : r)));
+            } else if (activity?.event === 'limit') {
+                answer$.notice.set(`The model used tools ${activity.maxRounds} times in a row, the most allowed, and `
+                    + 'answers now without them.');
+            }
             if (chunk.timings)
                 answer$.stats.set(`${chunk.timings.predicted_n} tokens · `
                     + `${chunk.timings.predicted_per_second.toFixed(1)} tok/s`);
@@ -101,39 +132,44 @@ export function stopAnswer() {
     current?.abort();
 }
 
-/** Gets a turn's content as an OpenAI message has it: its text, or its pictures followed by its text. */
-function getContent(t: ChatTurn): string | RawPart[] {
-    if (!t.pictures?.length)
-        return t.content;
-    return [...t.pictures.map(url => ({ type: 'image_url', image_url: { url } })),
-        ...t.content ? [{ type: 'text', text: t.content }] : []];
+/** Gets the OpenAI messages of a turn: its own, followed by the results of the tools the server ran for it. */
+function getMessages(t: ChatTurn): OpenAIMessage[] {
+    const ran = t.tools?.filter(r => r.result) ?? [];
+    return [
+        { role: t.role, content: getContent(t.content, t.pictures),
+            ...(t.reasoning ? { reasoning_content: t.reasoning } : {}),
+            ...(ran.length ? { tool_calls: ran.map(r => ({ id: r.id, type: 'function',
+                function: { name: r.name, arguments: JSON.stringify(r.arguments) } })) } : {}) },
+        ...ran.map(r => ({ role: 'tool', tool_call_id: r.id,
+            content: getContent(r.result!.text, r.result!.pictures) })),
+    ];
+}
+
+/** Gets content as an OpenAI message has it: the text, or the pictures (data: URLs) followed by the text. */
+function getContent(text: string, pictures?: string[]): string | RawPart[] {
+    if (!pictures?.length)
+        return text;
+    return [...pictures.map(url => ({ type: 'image_url', image_url: { url } })),
+        ...text ? [{ type: 'text', text }] : []];
+}
+
+/** Gets a turn without its pictures, for a browser storage that is too small for them. */
+function dropPictures(t: ChatTurn): ChatTurn {
+    const note = '\n(pictures not kept)';
+    return {
+        ...t, ...(t.pictures ? { pictures: undefined, content: t.content + note } : {}),
+        tools: t.tools?.map(r => (r.result?.pictures
+            ? { ...r, result: { ...r.result, pictures: undefined, text: r.result.text + note } } : r)),
+    };
 }
 
 /** A server-sent chunk of a streamed chat completion, as far as the Chat tab reads it. */
 interface Chunk {
     error?: { message: string };
     choices?: { delta?: { content?: string; reasoning_content?: string;
-        tool_calls?: { function: { name: string; arguments: string } }[] } }[];
+        tool_calls?: { id: string; function: { name: string; arguments: string } }[] } }[];
     timings?: { predicted_n: number; predicted_per_second: number };
-}
-
-/** Reads the `data:` events of a server-sent-events body as JSON, up to `[DONE]`. */
-async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Chunk> {
-    const decoder = new TextDecoder(), reader = body.getReader();
-    let buffer = '';
-    for (let chunk; !(chunk = await reader.read()).done;) {
-        buffer += decoder.decode(chunk.value, { stream: true });
-        let end;
-        while ((end = buffer.indexOf('\n\n')) >= 0) {
-            const event = buffer.slice(0, end);
-            buffer = buffer.slice(end + 2);
-            const data = event.split('\n').filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('\n');
-            if (data === '[DONE]')
-                return;
-            if (data)
-                yield JSON.parse(data);
-        }
-    }
+    strataq_tool?: ToolActivity;
 }
 
 function load<T>(key: string, fallback: T): T {

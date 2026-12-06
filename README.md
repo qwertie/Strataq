@@ -123,6 +123,13 @@ Strata's setup work too.
   **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
   drag to resize the engine's pool while it runs, and the live settings. **API Monitor** shows each request to the
   APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
+- **Tools on the Chat tab.** The model can use the tools of MCP servers (Model Context Protocol), for example to read
+  your files or search the web. Open **Tools** under the message box, paste the servers in Claude Desktop's format
+  (its `mcpServers` block) into **Edit the server list**, save, and tick the servers this chat may use. The list is
+  kept in `mcp.json` beside the presets (`--mcp FILE` chooses another file). Each tool call shows in the chat; click it
+  to see what was sent and what came back. Tools run programs on your computer with your rights, so the page can use
+  them only on the computer that runs Strataq, and apps that connect to the APIs never get them (they bring their
+  own tools).
 - Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or
   `http://127.0.0.1:8080` (Anthropic Messages). The Models tab shows the addresses and examples for Claude Code,
   Codex and OpenAI-compatible apps.

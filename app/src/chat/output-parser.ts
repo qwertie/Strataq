@@ -146,16 +146,24 @@ export class OutputParser {
         try {
             const raw = this.syntax === 'dsml' ? parseDsml(block) : this.syntax === 'json' ? parseJson(block)
                 : parseXml(block);
-            if (!raw.length || !raw.every(c => this.tools.has(c.name)))
+            const tools = raw.map(c => this.findTool(c.name));
+            if (!raw.length || !tools.every(t => t))
                 return undefined;
-            return raw.map(c => ({
+            return raw.map((c, i) => ({
                 id: `call_${randomUUID().replaceAll('-', '').slice(0, 24)}`,
-                name: c.name,
-                arguments: convertArguments(c.arguments, this.tools.get(c.name)!.parameters),
+                name: tools[i]!.name,
+                arguments: convertArguments(c.arguments, tools[i]!.parameters),
             }));
         } catch {
             return undefined;
         }
+    }
+
+    /** Gets the declared tool that a call names: the tool of that name, or else the only tool whose name ends in `__`
+     *  and that name, since models sometimes leave out the server part of an MCP tool's name (`files__read_file`). */
+    private findTool(name: string): ToolDefinition | undefined {
+        const endings = [...this.tools.values()].filter(t => t.name.endsWith(`__${name}`));
+        return this.tools.get(name) ?? (endings.length === 1 ? endings[0] : undefined);
     }
 }
 
