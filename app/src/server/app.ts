@@ -11,7 +11,7 @@ import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
 import { getEngineHelp } from '../engine/engine-help.ts';
 import { findEngineBuild } from '../engine/builds.ts';
-import { findPackArch, getEngineCommand } from '../engine/launch.ts';
+import { findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { openBuildWindow } from './build-window.ts';
@@ -218,8 +218,9 @@ export class AppServer implements ChatHost {
         r.add('POST', '/api/engines/check', async (req, res) => {
             requireLocal(req, 'Engines can be looked for only on this computer.');
             const { preset } = await readJson<{ preset: Preset }>(req);
+            const entry = this.getUnsavedEntry(preset);
             sendJson(res, 200, {
-                packArch: await findPackArch(this.getUnsavedEntry(preset)),
+                packArch: await findPackArch(entry), packGguf: await findPackGguf(entry),
                 builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name)])),
             } satisfies EngineCheck);
         });

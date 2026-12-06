@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getEngine, getPackArch, type EngineBuild } from '../base/engines.ts';
@@ -55,6 +55,22 @@ export async function findPackArch(entry: PresetEntry): Promise<string | null | 
     return pack === undefined ? undefined : getPackArch(await readdir(pack).catch(() => [])) ?? null;
 }
 
+/**
+ *  Finds the first GGUF file a preset's pack was made from, which Qwen3.8's engine takes as --native: the pack's
+ *  conversions.json names its files and their sizes, and a file of that name and size is looked for within three
+ *  folders below the pack's grandparent (in a Strata data folder: the pack itself, and models/<quant>/). Returns
+ *  undefined if the pack names no such file or it was not found.
+ */
+export async function findPackGguf(entry: PresetEntry): Promise<string | undefined> {
+    const pack = getPackFolder(entry);
+    if (!pack)
+        return undefined;
+    const conversions = await readFile(path.join(pack, 'conversions.json'), 'utf8')
+        .then(text => JSON.parse(text) as { source_shards?: SourceFile[] }, () => undefined);
+    const first = conversions?.source_shards?.[0];
+    return first ? findSourceFile(path.dirname(path.dirname(pack)), first, 3) : undefined;
+}
+
 /** Gets the folder a preset's engine runs in. */
 function getWorkingFolder(entry: PresetEntry): string {
     return path.resolve(path.dirname(entry.file), entry.preset.cwd ?? '.');
@@ -74,4 +90,28 @@ function getEngineBuild(entry: PresetEntry): EngineBuild {
         throw new Error(`The engine for ${engine.model} (${engine.name}) is not built yet. Edit the preset `
             + `"${entry.name}" on the Models tab and click "Build it".`);
     return build;
+}
+
+/** A file a pack was made from, as its conversions.json lists it. */
+interface SourceFile {
+    name: string;
+    size: number;
+}
+
+/** Finds a file of `file`'s name and size in `folder` or up to `depth` levels of subfolders below it. */
+async function findSourceFile(folder: string, file: SourceFile, depth: number): Promise<string | undefined> {
+    const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+        const full = path.join(folder, e.name);
+        if (e.isFile() && e.name === file.name && (await stat(full)).size === file.size)
+            return full;
+    }
+    for (const e of entries) {
+        if (!e.isDirectory() || depth === 0)
+            continue;
+        const found = await findSourceFile(path.join(folder, e.name), file, depth - 1);
+        if (found)
+            return found;
+    }
+    return undefined;
 }

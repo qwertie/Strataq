@@ -72,6 +72,14 @@ export const PresetEditor = observer(function PresetEditor(p: {
         if (check)
             packArch.current = check.packArch;
     }, [check?.packArch]);
+    // Qwen3.8's GGUF file follows the pack, like the name, until the reader chooses another file
+    const packGguf = useRef<string>(undefined);
+    useEffect(() => {
+        const native = getArg(preset$.args.peek(), '--native');
+        if (check && (native === undefined || native === packGguf.current))
+            preset$.args.set(setArg(preset$.args.peek(), '--native', check.packGguf));
+        packGguf.current = check?.packGguf;
+    }, [check?.packGguf]);
     // A new preset is named after its pack until the reader types another name
     const packName = useRef('');
     useEffect(() => {
@@ -264,7 +272,8 @@ function validate(editing: Editing, check: EngineCheck | undefined, originalName
         issues.add('--pack', 'Strataq cannot tell which model this folder holds: choose the model family below.',
             'warning');
     if (getFamily(preset) === 'qwen' && preset.arch !== 'qwen35moe' && getArg(preset.args, '--native') === undefined)
-        issues.add('--native', 'Qwen3.8 needs its GGUF file.', 'warning');
+        issues.add('--native', 'Qwen3.8 needs its GGUF file (the first one). Strataq did not find the one this pack '
+            + 'was made from.', 'warning');
     const context = Number(getArg(preset.args, '--max-context'));
     if (!(context >= 256))
         issues.add('--max-context', 'Set the context size (256 tokens or more).');

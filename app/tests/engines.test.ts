@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getEngine, getPackArch } from '../src/base/engines.ts';
 import { findEngineBuild, getBuildRuntime } from '../src/engine/builds.ts';
-import { findPackArch, getEngineCommand } from '../src/engine/launch.ts';
+import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
 
 describe('getEngine', () => {
     it('picks the engine of the preset\'s arch, else of the family its engine program\'s name implies', () => {
@@ -39,6 +39,21 @@ describe('with a temporary folder', () => {
         expect(await findPackArch(entry('packs/other'))).toBeNull();
         expect(await findPackArch(entry('packs/missing'))).toBeNull();
         expect(await findPackArch(entry())).toBeUndefined();
+    });
+
+    it('finds the GGUF file a pack was made from, by its name and size', async () => {
+        const shard = 'Test-00001-of-00002.gguf';
+        await mkdir(path.join(folder, 'data/packs/q'), { recursive: true });
+        await writeFile(path.join(folder, 'data/packs/q/conversions.json'),
+            JSON.stringify({ source_shards: [{ name: shard, size: 4 }, { name: 'Test-00002.gguf', size: 9 }] }));
+        await mkdir(path.join(folder, 'data/models/other'), { recursive: true });
+        await writeFile(path.join(folder, `data/models/other/${shard}`), 'too long');   // (another size)
+        const entry = { name: 'p', file: path.join(folder, 'strata-p.json'),
+            preset: { args: ['--pack', 'data/packs/q'] } };
+        expect(await findPackGguf(entry)).toBeUndefined();
+        await mkdir(path.join(folder, 'data/models/Q'), { recursive: true });
+        await writeFile(path.join(folder, `data/models/Q/${shard}`), 'GGUF');
+        expect(await findPackGguf(entry)).toBe(path.join(folder, `data/models/Q/${shard}`));
     });
 
     it('finds the newest build of an engine in the checkout\'s build folders', async () => {

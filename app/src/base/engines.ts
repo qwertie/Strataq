@@ -37,6 +37,8 @@ export interface EngineCheck {
     /** The `arch` of the model in the preset's pack folder; null if the folder does not look like a pack Strataq
      *  knows; absent if the preset names no pack. */
     packArch?: string | null;
+    /** The first GGUF file the pack was made from (findPackGguf), for Qwen3.8's --native; absent if not found. */
+    packGguf?: string;
     /** The newest build of each engine program, by name; absent for one that is not built. */
     builds: Partial<Record<string, EngineBuild>>;
 }
