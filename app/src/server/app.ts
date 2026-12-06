@@ -11,7 +11,7 @@ import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
 import { getEngineHelp } from '../engine/engine-help.ts';
 import { findEngineBuild } from '../engine/builds.ts';
-import { findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
+import { findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { openBuildWindow } from './build-window.ts';
@@ -49,6 +49,7 @@ export class AppServer implements ChatHost {
     readonly options: AppOptions;
     model?: LoadedModel;
     private loading?: string;
+    private loadingStep?: string;
     private modelError?: string;
     private readonly statsHistory: EngineStats[] = [];
     private readonly router = new Router();
@@ -93,7 +94,8 @@ export class AppServer implements ChatHost {
         try {
             const entry = await this.presets.get(name);
             await this.unload();
-            const model = this.model = await LoadedModel.load(entry, this.options.logsFolder);
+            const model = this.model = await LoadedModel.load(entry, this.options.logsFolder,
+                line => this.loadingStep = line);
             this.statsHistory.length = 0;
             model.engine.once('exit', code => {
                 if (this.model !== model)
@@ -111,7 +113,7 @@ export class AppServer implements ChatHost {
             this.modelError = `The model could not be loaded: ${(e as Error).message}`;
             throw e;
         } finally {
-            this.loading = undefined;
+            this.loading = this.loadingStep = undefined;
         }
     }
 
@@ -128,7 +130,8 @@ export class AppServer implements ChatHost {
                 preset: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
                 info: m.engine.info, caps: [...m.engine.caps],
             },
-            loading: this.loading, modelError: this.modelError, active: this.monitor.getActive(),
+            loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
+            active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
         };
     }
@@ -220,7 +223,8 @@ export class AppServer implements ChatHost {
             const { preset } = await readJson<{ preset: Preset }>(req);
             const entry = this.getUnsavedEntry(preset);
             sendJson(res, 200, {
-                packArch: await findPackArch(entry), packGguf: await findPackGguf(entry),
+                model: await findModel(entry), packArch: await findPackArch(entry),
+                packGguf: await findPackGguf(entry),
                 builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name)])),
             } satisfies EngineCheck);
         });

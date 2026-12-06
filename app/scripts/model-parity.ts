@@ -36,7 +36,7 @@ import { parseArgs } from 'node:util';
 
 import { getArg, setArg, type PresetEntry } from '../src/base/presets.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
-import { getEngineCommand } from '../src/engine/launch.ts';
+import { getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { LoadedModel } from '../src/server/model.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
 import { FORMAT, SNAPSHOTS, findSnapshot, getPackKey, loadResult, report, saveResult,
@@ -91,7 +91,7 @@ async function main() {
 /** Starts the engine of the preset `presetName` (with `engineArgs` last), runs every setup, writes the result and
  *  prints the table; gets whether it passed. */
 async function run(o: Options, presetName: string, engineArgs: string[]): Promise<boolean> {
-    const entry = await new PresetStore(o.presets).getByNameOrFile(presetName);
+    const entry = await prepareModel(await new PresetStore(o.presets).getByNameOrFile(presetName), console.log);
     const out = path.resolve(o.out!), seed = Number(o.seed), tokens = o.tokens ? Number(o.tokens) : undefined;
     if (!Number.isSafeInteger(seed) || (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 1)))
         throw new Error('--seed must be an integer and --tokens must be a positive integer.');
@@ -163,9 +163,11 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     return passed;
 }
 
-/** Loads the model of `entry`, waits until its experts are loaded, gets use(model) and unloads it. */
+/** Loads the already prepared `entry`, preserving the parity run's private pack copy, waits until its experts
+ *  are loaded, gets use(model) and unloads it. */
 async function withEngine<T>(entry: PresetEntry, use: (model: LoadedModel) => Promise<T>): Promise<T> {
-    const model = await LoadedModel.load(entry, path.dirname(entry.file));
+    const model = await LoadedModel.load({ ...entry, preset: { ...entry.preset, model: undefined } },
+        path.dirname(entry.file));
     try {
         console.log(`waited ${(await model.engine.waitForExperts()).toFixed(1)} s for experts`);
         return await use(model);

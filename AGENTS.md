@@ -25,15 +25,18 @@ anything you need from them out of the history (the last commit that has them is
 
 ## Running Strataq for a user
 
-Strataq does not download engines or models. The user needs an engine program built for their card and a model pack.
+Strataq does not download engines or models. The user needs an engine program built for their card and the model's
+GGUF files.
 The Models tab finds the engine among the checkout's builds and offers to build a missing one with `Build-engine.cmd`
 or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)).
 
 1. Start it: `Run-on-Windows.cmd` (Windows) or `./Run-on-Linux.sh` (Linux) in the checkout, or `npm start` in `app/`.
    The first start needs `npm ci` and `npm run build` in `app/`, which the launchers do.
-2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the model pack and the engine's
-   arguments. The Models tab sets the model family (`arch`) from the pack; without an `exe`, the newest build of the
-   family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`). Create one there, or write the file.
+2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the model's GGUF file or folder
+   (`model`) and the engine's arguments. The Models tab sets the model family (`arch`) from the file; without an
+   `exe`, the newest build of the family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`).
+   Create one there, or write the file. On the first load the server makes the engine's pack in `strataq-packs/`
+   beside the model (`app/src/packs/`); the pack is internal and never named in the preset.
 3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --load <name>`.
 
 Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real

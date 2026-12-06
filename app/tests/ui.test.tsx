@@ -69,9 +69,10 @@ describe('App', () => {
         await act(() => new Promise(resolve => setTimeout(resolve, 50)));
         const click = (text: string) => act(async () => [...document.querySelectorAll('button')]
             .find(b => b.textContent === text)!.click());
-        await click('New preset');
+        await click('New model preset');
         expect(document.body.textContent).toContain('Give the preset a name.');
-        expect(document.body.textContent).toContain("Choose the model's pack folder.");
+        expect(document.body.textContent).toContain("Choose the model's file or folder.");
+        expect(document.body.textContent).not.toContain('Model pack folder');
         expect(document.body.textContent).not.toContain('Browse…');
         await click('▸ Advanced settings');
         expect(document.body.textContent).toContain('Rows per step');

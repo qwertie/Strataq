@@ -56,6 +56,8 @@ export interface ServerStatus {
     };
     /** Name of the preset being loaded, while its engine starts. */
     loading?: string;
+    /** What the load is doing now, while it prepares the model's pack (which takes a while the first time). */
+    loadingStep?: string;
     /** Why no model is loaded: the last load failed or the model's engine stopped by itself. */
     modelError?: string;
     /** Requests that have not finished. */

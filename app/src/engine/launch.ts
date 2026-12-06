@@ -1,12 +1,32 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-import { getEngine, getPackArch, type EngineBuild } from '../base/engines.ts';
-import { getArg, type PresetEntry } from '../base/presets.ts';
+import { getEngine, getPackArch, type EngineBuild, type EngineCheck } from '../base/engines.ts';
+import { getArg, setArg, type PresetEntry } from '../base/presets.ts';
+import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
 import { findEngineBuild } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 
-/** Gets the command that starts the engine of a preset: its `exe`, or the newest build of its model's engine.
+/** Gets a preset that names its model's files the way the engine takes them: for a preset with a `model`, its pack
+ *  (made first if needed; `log` gets a line for each step), the arguments that name its files (getModelArgs), its
+ *  tokenizer folder and its `arch`. The result is for starting the engine, not for saving. */
+export async function prepareModel(entry: PresetEntry, log: (line: string) => void = () => {})
+    : Promise<PresetEntry> {
+    const p = entry.preset;
+    if (!p.model)
+        return entry;
+    const file = await findModelFile(path.resolve(getWorkingFolder(entry), p.model));
+    const prepared = await preparePack(file, log);
+    let args = p.args ?? [];
+    for (const flag of ['--pack', '--model', '--native', '--ple-gguf'])
+        args = setArg(args, flag, undefined);
+    return { ...entry, preset: { ...p, arch: p.arch ?? prepared.arch,
+        tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
+        args: [...getModelArgs(file, prepared, args), ...args] } };
+}
+
+/** Gets the command that starts the engine of a preset (one that prepareModel returned, if it has a `model`): its
+ *  `exe`, or the newest build of its model's engine.
  *  Relative paths in the preset start from its `cwd`, which starts from the preset file's folder; the engine's own
  *  arguments are relative to `cwd` too, since the engine runs there. */
 export function getEngineCommand(entry: PresetEntry, logsFolder: string): EngineCommand {
@@ -37,8 +57,8 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
     };
 }
 
-/** Gets the folder of a preset's tokenizer and chat template: its `tokenizer`, or the pack's `tokenizer`
- *  folder. */
+/** Gets the folder of a preset's tokenizer and chat template (for a preset that prepareModel returned, if it has a
+ *  `model`): its `tokenizer`, or the pack's `tokenizer` folder. */
 export function getTokenizerFolder(entry: PresetEntry): string {
     const pack = getPackFolder(entry);
     if (entry.preset.tokenizer)
@@ -46,6 +66,19 @@ export function getTokenizerFolder(entry: PresetEntry): string {
     if (!pack)
         throw new Error(`The preset "${entry.name}" names neither a tokenizer folder nor a model pack (--pack).`);
     return path.join(pack, 'tokenizer');
+}
+
+/** Finds the model a preset names (its `model`) and its `arch`, or why they cannot be found; undefined if the
+ *  preset names no model. */
+export async function findModel(entry: PresetEntry): Promise<EngineCheck['model']> {
+    if (!entry.preset.model)
+        return undefined;
+    try {
+        const file = await findModelFile(path.resolve(getWorkingFolder(entry), entry.preset.model));
+        return { file, arch: await readModelArch(file) };
+    } catch (e) {
+        return { error: (e as Error).message };
+    }
 }
 
 /** Finds the `arch` of the model in a preset's pack folder from the folder's files. Returns undefined if the preset
@@ -56,7 +89,8 @@ export async function findPackArch(entry: PresetEntry): Promise<string | null | 
 }
 
 /**
- *  Finds the first GGUF file a preset's pack was made from, which Qwen3.8's engine takes as --native: the pack's
+ *  Finds the first GGUF file a preset's pack was made from, so that a Strata-era preset can name its model instead
+ *  of its pack. A DeepSeek pack's ds4.txt and tensors.txt name the folder and the first file. A Qwen3.8 pack's
  *  conversions.json names its files and their sizes, and a file of that name and size is looked for within three
  *  folders below the pack's grandparent (in a Strata data folder: the pack itself, and models/<quant>/). Returns
  *  undefined if the pack names no such file or it was not found.
@@ -65,14 +99,21 @@ export async function findPackGguf(entry: PresetEntry): Promise<string | undefin
     const pack = getPackFolder(entry);
     if (!pack)
         return undefined;
-    const conversions = await readFile(path.join(pack, 'conversions.json'), 'utf8')
-        .then(text => JSON.parse(text) as { source_shards?: SourceFile[] }, () => undefined);
+    const read = (name: string) => readFile(path.join(pack, name), 'utf8').catch(() => '');
+    const folder = /^model_dir (.+)$/m.exec(await read('ds4.txt'))?.[1].trim();
+    const firstFile = /^file 0 (.+)$/m.exec(await read('tensors.txt'))?.[1].trim();
+    if (folder && firstFile) {
+        const file = path.resolve(getWorkingFolder(entry), folder, firstFile);
+        return stat(file).then(info => info.isFile() ? file : undefined, () => undefined);
+    }
+    const conversions = await read('conversions.json')
+        .then(text => JSON.parse(text) as { source_shards?: SourceFile[] }).catch(() => undefined);
     const first = conversions?.source_shards?.[0];
     return first ? findSourceFile(path.dirname(path.dirname(pack)), first, 3) : undefined;
 }
 
-/** Gets the folder a preset's engine runs in. */
-function getWorkingFolder(entry: PresetEntry): string {
+/** Gets the folder a preset's engine runs in, which relative paths in the preset start from. */
+export function getWorkingFolder(entry: PresetEntry): string {
     return path.resolve(path.dirname(entry.file), entry.preset.cwd ?? '.');
 }
 

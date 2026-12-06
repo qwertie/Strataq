@@ -93,21 +93,24 @@ Strataq is a C++ engine with a Node.js server and a page you use in a browser or
   development with C++" and "C++ CMake tools for Windows"; on Linux, CMake and a C++ compiler. Also NVIDIA's CUDA
   Toolkit for an NVIDIA card, or AMD's HIP SDK (ROCm on Linux) for an AMD card. Strataq builds the engine itself (see
   below); [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
-- The model: a pack folder made for Strata (and for Qwen3.8 its GGUF files).
+- The model's GGUF files (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
 
 Then double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) in the checkout. The first
 start installs the page's packages and builds it; after an update it builds the page again. It opens the desktop
 window if you built it (`npm run desktop` in `app/`, which needs Rust; it is then rebuilt after updates too), and
 otherwise the same page in your browser.
 
-On the **Models** tab, click **New preset** and choose the model's pack folder: in the desktop window **Browse…** opens
-your system's folder dialog; in a browser, type or paste the folder's path. Strataq tells the model from the pack,
-names the preset after it and finds the engine program for it (`strata-q38` for Qwen3.8, `strata-ds41` for DeepSeek,
+On the **Models** tab, click **New model preset** and choose the model's GGUF file (the first one, if the model comes in
+several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog; in a browser,
+type or paste the path. Strataq tells the model from the file, names the preset after it and finds the engine program
+for it (`strata-q38` for Qwen3.8, `strata-ds41` for DeepSeek,
 `strata-q36` for Qwen3.6) among the programs built in its folder. If that engine is not built yet, click **Build it**: a
 window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or `./Build-engine.sh`
-(Linux) in the checkout. Choose the GGUF file too for Qwen3.8, and the largest context a conversation may have, and
-save. Select the preset and click **Load model**. Every other engine setting is under **Advanced**, each with an
-explanation behind its 🛈. A preset is a file, `strata-<name>.json`, in the checkout's folder; presets written by
+(Linux) in the checkout. Choose the largest context a conversation may have, and save. Select the preset and click
+**Load model**. The first time a model loads, Strataq prepares the files its engine needs (an index of the model's
+parts and its tokenizer) in a `strataq-packs` folder beside the model, so the first load takes longer. Every other
+engine setting is under **Advanced**, each with an explanation behind its 🛈. A preset is a file,
+`strata-<name>.json`, in the checkout's folder; presets written by
 Strata's setup work too.
 
 ## Using it

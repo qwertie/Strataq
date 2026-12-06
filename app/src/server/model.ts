@@ -6,7 +6,7 @@ import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '
 import { ChatTemplate } from '../chat/template.ts';
 import { Detokenizer, Tokenizer } from '../chat/tokenizer.ts';
 import { Engine } from '../engine/engine.ts';
-import { getEngineCommand, getTokenizerFolder } from '../engine/launch.ts';
+import { getEngineCommand, getTokenizerFolder, prepareModel } from '../engine/launch.ts';
 
 /** Sampling and limits of one chat request, after defaults are applied. */
 export interface ChatOptions extends SamplingRequest {
@@ -52,14 +52,16 @@ export class LoadedModel {
         this.stopIds = new Set(endTexts.map(t => tokenizer.findId(t)).filter(id => id !== undefined));
     }
 
-    /** Starts the engine of `entry` and loads its tokenizer and chat template. */
-    static async load(entry: PresetEntry, logsFolder: string): Promise<LoadedModel> {
-        const folder = getTokenizerFolder(entry);
-        const family = getFamily(entry.preset);
+    /** Starts the engine of `entry` and loads its tokenizer and chat template, making the model's pack first if
+     *  needed (`log` gets a line for each step of that). */
+    static async load(entry: PresetEntry, logsFolder: string, log?: (line: string) => void): Promise<LoadedModel> {
+        const prepared = await prepareModel(entry, log);
+        const folder = getTokenizerFolder(prepared);
         const tokenizer = await Tokenizer.load(folder);
-        const template = ChatTemplate.load(folder, family);
-        const engine = await Engine.start(getEngineCommand(entry, logsFolder), entry.preset.engine_ready_s);
-        return new LoadedModel(entry, engine, tokenizer, template);
+        const template = ChatTemplate.load(folder, getFamily(prepared.preset));
+        const engine = await Engine.start(getEngineCommand(prepared, logsFolder), entry.preset.engine_ready_s);
+        return new LoadedModel({ ...entry, preset: { ...entry.preset, arch: prepared.preset.arch } },
+            engine, tokenizer, template);
     }
 
     /** Gets the name the APIs answer to. */

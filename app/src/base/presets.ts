@@ -7,11 +7,14 @@ export interface Preset {
     /** Engine program: a path, relative to `cwd`; if absent, the newest build of the model's engine (see
      *  `getEngine`) in the checkout's build folders. */
     exe?: string;
-    /** Engine arguments (without `--serve`), e.g. `["--pack", "../packs/iq3_s", "--max-context", "65536"]`. */
+    /** The model: its GGUF file (the first one of a split model) or a folder holding one model, relative to `cwd`.
+     *  Strataq makes the engine's pack for it (src/packs). Strata-era presets name a pack in `args` instead. */
+    model?: string;
+    /** Engine arguments (without `--serve`), e.g. `["--max-context", "65536"]`. */
     args?: string[];
     /** Folder the engine runs in and that relative paths start from; relative to the preset file's folder. */
     cwd?: string;
-    /** Folder with the model's tokenizer and chat template; default `<--pack>/tokenizer`. */
+    /** Folder with the model's tokenizer and chat template; default: the pack's `tokenizer` folder. */
     tokenizer?: string;
     /** Model name the APIs answer to; default: the preset's name. */
     model_name?: string;
@@ -142,19 +145,19 @@ function isSpellingOf(f: string, flag: string): boolean {
     return f === flag || FLAG_ALIASES[f]?.flag === flag;
 }
 
-/** Gets the model family a preset runs: from `arch` (which PresetStore fills in from the pack folder), else, for a
- *  preset without a recognizable pack (a Strata-era one, say), guessed from its engine program's name. */
+/** Gets the model family a preset runs: from `arch` (which the preset editor sets from the model, and PresetStore
+ *  fills in from a Strata-era preset's pack folder), else guessed from its engine program's name. */
 export function getFamily(preset: Preset): ModelFamily {
     if (preset.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(preset.exe ?? ''))
         return 'deepseek41';
     return 'qwen';
 }
 
-/** Gets a name for a new preset of the model pack in `packFolder`: the folder's own name with the characters a
- *  preset name may not have replaced, and a number added if `takenNames` has it. */
-export function getNewPresetName(packFolder: string, takenNames: readonly string[]): string {
-    const base = (packFolder.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/[^\w.-]+/g, '-').replace(/^\.+/, '')
-        || 'model';
+/** Gets a name for a new preset of the model in `model` (a file or folder): its name without the shard number and
+ *  extension, with the characters a preset name may not have replaced, and a number added if `takenNames` has it. */
+export function getNewPresetName(model: string, takenNames: readonly string[]): string {
+    const base = (model.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
+        .replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'model';
     let name = base;
     for (let n = 2; takenNames.includes(name); n++)
         name = `${base}-${n}`;
