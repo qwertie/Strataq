@@ -84,7 +84,7 @@ When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 
 **Pictures.** Qwen3.8 and Qwen3.6 read pictures through a separate picture reader. It needs the model's
 `mmproj-....gguf` file, beside the model's files or in the folder above, and the picture reader program
-(`strata-vision`, which [DEVELOPING.md](docs/DEVELOPING.md#the-picture-reader) says how to build). DeepSeek V4.1 reads
+(`strata-vision`, which `Build-engine` builds beside the engines). DeepSeek V4.1 reads
 pictures itself when its `mmproj-....gguf` file is beside it. Without these files the model reads text only, and the
 Chat tab says why. Pictures are on unless a preset sets **Read pictures** to off.
 
@@ -95,8 +95,9 @@ Strataq is a C++ engine with a Node.js server and a page you use in a browser or
 - [Node.js](https://nodejs.org) 24 or newer.
 - The tools that build the engine program for your card: on Windows, Visual Studio's Build Tools with "Desktop
   development with C++" and "C++ CMake tools for Windows"; on Linux, CMake and a C++ compiler. Also NVIDIA's CUDA
-  Toolkit for an NVIDIA card, or AMD's HIP SDK (ROCm on Linux) for an AMD card. Strataq builds the engine itself (see
-  below); [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
+  Toolkit for an NVIDIA card, or AMD's HIP SDK (ROCm on Linux) for an AMD card, and [Git](https://git-scm.com), which
+  gets the picture reader's source. Strataq builds the engine itself (see below);
+  [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
 - The model's GGUF files (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
 
 Then double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) in the checkout. The first

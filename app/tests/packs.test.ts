@@ -8,8 +8,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { getNewPresetName } from '../src/base/presets.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
-import { findPictureReaderWeights } from '../src/packs/companions.ts';
+import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
+import { buildDrafter } from '../src/packs/drafter-pack.ts';
 import { readGguf } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
@@ -77,13 +78,42 @@ describe('model presets', () => {
         expect(getNewPresetName(path.join(folder, 'M-00001-of-00002.gguf'), ['M'])).toBe('M-2');
     });
 
-    it("give Qwen3.8's engine the shipped expert ranking unless the preset chooses one", () => {
-        const prepared = { arch: 'qwen4exp', pack: 'P' };
+    it("give Qwen3.8's engine the shipped expert ranking and its drafter, unless the preset chooses others", () => {
+        const prepared = { arch: 'qwen4exp', pack: 'P', drafter: 'P/mtp' };
         expect(getModelArgs('M.gguf', prepared, [])).toEqual(['--pack', 'P', '--model', 'M.gguf',
-            '--expert-profile', expect.stringMatching(/data[\\/]expert-profile\.bin$/), '--expert-cache', 'auto']);
-        expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-cache', '0']))
-            .toEqual(['--pack', 'P', '--model', 'M.gguf']);
+            '--expert-profile', expect.stringMatching(/data[\\/]expert-profile\.bin$/), '--expert-cache', 'auto',
+            '--mtp', 'P/mtp']);
+        expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-cache', '0',
+            '--mtp', 'other'])).toEqual(['--pack', 'P', '--model', 'M.gguf']);
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [])).toEqual(['--pack', 'P']);
+    });
+
+    it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {
+        const folder = path.join(scratch, 'drafter-beside');
+        await mkdir(folder);
+        await writeFile(path.join(folder, 'M-00001-of-00002.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp']], []));
+        await writeFile(path.join(scratch, 'parent-drafter.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        await writeFile(path.join(folder, 'notes.gguf'), 'not a GGUF file');
+        expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf'))).toBeUndefined();
+        await writeFile(path.join(folder, 'my-drafter.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf')))
+            .toBe(path.join(folder, 'my-drafter.gguf'));
+        await rm(path.join(folder, 'notes.gguf'));
+        expect(await findModelFile(folder)).toBe(path.join(folder, 'M-00001-of-00002.gguf'));
+    });
+
+    it('refuses drafter experts with the right byte count but the wrong dimensions', async () => {
+        const file = path.join(scratch, 'wrong-drafter-shape.gguf');
+        await writeFile(file, makeGguf([['general.architecture', 'qwen4exp-mtp']], [
+            { name: 'mtp.layers.0.mlp.experts.gate_up_proj', type: 42, shape: [1280, 2560, 512],
+                data: Buffer.alloc(0) },
+            { name: 'mtp.layers.0.mlp.experts.down_proj', type: 42, shape: [640, 2560, 512],
+                data: Buffer.alloc(0) },
+        ]));
+        await expect(buildDrafter(file, path.join(scratch, 'wrong-drafter-pack'))).rejects.toThrow(/shape/);
     });
 
     it('make a Qwen3.6 pack once and name its files for the engine, not in the saved preset', async () => {

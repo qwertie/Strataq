@@ -5,6 +5,7 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 
+import { DRAFTER_ARCH } from './drafter-pack.ts';
 import { readGguf, type GgufFile } from './gguf.ts';
 
 /** Names the file of a picture reader's weights (llama.cpp's "mmproj" file). */
@@ -18,6 +19,14 @@ export async function findPictureReaderWeights(modelFile: string): Promise<strin
     const width = model[`${model['general.architecture']}.embedding_length`];
     return findCompanion(await getCompanionFolders(path.dirname(modelFile)), n => PICTURE_READER_FILE.test(n),
         g => g.metadata['clip.has_vision_encoder'] === true && g.metadata['clip.vision.projection_dim'] === width);
+}
+
+/** Finds the drafter of the Qwen3.8 model whose (first) file is `modelFile`: a GGUF file in the model's folder whose
+ *  header says it is one (DRAFTER_ARCH; Strata named it mtp-q2_0.gguf). Returns undefined if there is none. */
+export async function findDrafterFile(modelFile: string): Promise<string | undefined> {
+    return findCompanion([path.dirname(modelFile)],
+        n => /\.gguf$/i.test(n) && !/-\d{5}-of-\d{5}\.gguf$/i.test(n),
+        g => g.metadata['general.architecture'] === DRAFTER_ARCH);
 }
 
 /** Gets the folders a model's companion files may be in: the model's own, the one above it, and the `*-shared`
