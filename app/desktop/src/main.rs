@@ -1,13 +1,13 @@
 //! Strataq's desktop window. It shows the same page as a browser would: if a Strataq server already answers on
 //! port 8080 the window shows it, otherwise the shell starts one (`node app/src/server/main.ts`) and stops it
-//! when the window closes.
+//! when the window closes. When another program holds port 8080, the next port that is free or Strataq's is used.
 
 // No console window on Windows
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-/// Port of the Strataq server, the one apps are told to use.
+/// Usual port of the Strataq server, the one apps are told to use; the first one the shell tries.
 const PORT: u16 = 8080;
 
 /// The server this window started, which it stops on exit.
@@ -57,11 +57,15 @@ fn main() {
     });
 }
 
-/// Gets the address of a Strataq server: the one already running, or one this shell starts.
+/// Gets the address of a Strataq server: the one already running, or one this shell starts. Ports from `PORT` up are
+/// tried, skipping those held by other programs. (Two windows opened at the same moment can pick the same free port;
+/// the second one's server then fails to start, and the window says so.)
 fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
-    let url = format!("http://127.0.0.1:{PORT}");
-    if is_strataq_running() {
-        return Ok(url);
+    let port = (PORT..=u16::MAX)
+        .find(|&port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() || is_strataq_running(port))
+        .ok_or("Every port from 8080 up is in use.")?;
+    if is_strataq_running(port) {
+        return Ok(format!("http://127.0.0.1:{port}"));
     }
     let app_dir = find_app_dir().ok_or("The Strataq app folder (with src/server/main.ts) was not found. \
         Keep this program in the Strataq folder, or set STRATAQ_APP_DIR.")?;
@@ -70,7 +74,7 @@ fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
     let mut command = Command::new(find_node(&app_dir));
     command
         .arg(app_dir.join("src").join("server").join("main.ts"))
-        .args(["--port", &PORT.to_string()])
+        .args(["--port", &port.to_string()])
         .current_dir(&app_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -102,9 +106,9 @@ fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
     Err(format!("The server stopped while starting. Its messages ({}):\n{details}", log_path.display()))
 }
 
-/// Returns true if a Strataq server answers on `PORT`.
-fn is_strataq_running() -> bool {
-    let address = SocketAddr::from(([127, 0, 0, 1], PORT));
+/// Returns true if a Strataq server answers on `port`.
+fn is_strataq_running(port: u16) -> bool {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) else {
         return false;
     };

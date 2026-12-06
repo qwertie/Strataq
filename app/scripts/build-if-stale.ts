@@ -1,9 +1,8 @@
 /**
  *  Builds the page (`vite build` into dist/) when its sources are newer than the last build, or there is none, so
- *  that the launchers (Run-on-Windows.cmd, Run-on-Linux.sh, Run-benchmark.*) show the checkout's current page after
- *  an update. With --desktop (Run-on-Windows.cmd, Run-on-Linux.sh), it also rebuilds the desktop app
- *  (`npm run desktop`) when its sources are newer than its program; only a desktop app that has been built once is
- *  kept up to date this way.
+ *  that the checkout's launchers (through prepare.cmd or prepare.sh) show its current page after an update. With
+ *  --desktop (Run-on-Windows.cmd, Run-on-Linux.sh), it also builds the desktop app (`npm run desktop`) when there is
+ *  none or its sources are newer than its program, and fails if there is still none.
  *
  *      node scripts/build-if-stale.ts [--desktop]
  */
@@ -27,14 +26,22 @@ if (isStale(PAGE)) {
     console.log('Building Strataq\'s page...');
     await build({ root: APP, logLevel: 'warn' });
 }
-if (process.argv.includes('--desktop') && existsSync(path.join(APP, DESKTOP.outputs[0])) && isStale(DESKTOP)) {
-    console.log('Updating Strataq\'s desktop app; this takes a few minutes...');
+if (process.argv.includes('--desktop') && isStale(DESKTOP)) {
+    const isFirstBuild = !existsSync(path.join(APP, DESKTOP.outputs[0]));
+    console.log(`${isFirstBuild ? 'Building' : 'Updating'} Strataq's desktop app; this takes a few minutes...`);
     const cargo = spawnSync('cargo', ['build', '--release', '--manifest-path', path.join(APP, 'desktop', 'Cargo.toml')],
         { stdio: 'inherit' });
-    // (the older program still runs, so a failed update need not stop Strataq from starting)
-    if (cargo.status !== 0)
-        console.log(cargo.error ? `The desktop app was not updated: cargo did not start (${cargo.error.message}).`
-            : 'The desktop app was not updated; the messages above say why. Close it if it is open, and try again.');
+    if (cargo.status !== 0) {
+        console.log(`The desktop app was not ${isFirstBuild ? 'built' : 'updated'}: ${cargo.error
+            ? `cargo did not start (${cargo.error.message}). It needs Rust: https://rustup.rs`
+            : `the messages above say why.${isFirstBuild ? '' : ' Close it if it is open, and try again.'}`}`);
+        // (an older program still runs, so only a failed first build stops Strataq from starting)
+        if (isFirstBuild) {
+            console.log('Run-WebUI-on-Windows.cmd (or ./Run-WebUI-on-Linux.sh) starts Strataq in your browser '
+                + 'instead.');
+            process.exit(1);
+        }
+    }
 }
 
 /** Tells whether a source of `parts` is newer than its oldest output, or an output is missing. */
