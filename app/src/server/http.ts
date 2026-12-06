@@ -123,13 +123,22 @@ export function getDisconnectSignal(res: ServerResponse): AbortSignal {
 /** Serves a file from `root` (for the web UI); unknown paths get `index.html` so that the page handles them.
  *  Returns false if `root` has no files. */
 export function serveStatic(root: string, req: IncomingMessage, res: ServerResponse): boolean {
-    const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
-    let file = path.resolve(root, pathname.replace(/^([/\\])+/, ''));
+    return serveFile(res, findFile(root, new URL(req.url ?? '/', 'http://x').pathname)
+        ?? path.join(root, 'index.html'));
+}
+
+/** Gets the file inside `root` at a percent-encoded URL path, or undefined if there is no such file or the path
+ *  leads out of `root`. */
+export function findFile(root: string, urlPath: string): string | undefined {
+    const file = path.resolve(root, decodeURIComponent(urlPath).replace(/^([/\\])+/, ''));
     const relative = path.relative(root, file);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
-        || !existsSync(file) || statSync(file).isDirectory())
-        file = path.join(root, 'index.html');
-    if (!existsSync(file))
+    return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+        || !existsSync(file) || statSync(file).isDirectory() ? undefined : file;
+}
+
+/** Sends a file; returns false, sending nothing, if `file` is undefined or does not exist. */
+export function serveFile(res: ServerResponse, file: string | undefined): boolean {
+    if (!file || !existsSync(file))
         return false;
     res.writeHead(200, {
         'Content-Type': MIME_TYPES[path.extname(file)] ?? 'application/octet-stream',

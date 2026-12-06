@@ -1,0 +1,191 @@
+import { WatchableArray, WatchableSet, type DataTableColumn, type SortDirection } from 'datatable-tree';
+import { useEffect, useMemo, useState } from 'react';
+
+import { SLOW_LIMITS, STANDARD_PROMPTS } from '../../base/benchmarks.ts';
+import { Button } from '../common/fields.tsx';
+import { FlexColumn, FlexRow } from '../common/layout.tsx';
+import { Table } from '../common/Table.tsx';
+import {
+    COLUMNS, DEFAULT_VIEW, formatView, getBarPercent, getColumnMaxima, getGroupRowKeys, getSortValue, GROUP_KEYS,
+    groupRows, loadBenchmarks, parseView, type BenchRow, type Cell, type ColumnName, type GroupKey,
+    type LoadedBenchmarks, type View,
+} from './benchmark-table.ts';
+
+/** The localStorage key of the reader's last View. */
+const VIEW_KEY = 'strataq.benchmarks.view';
+
+/** The benchmarks page: the Run-benchmark script's results, read from the `benchmarks` folder next to the page,
+ *  in a table the reader can group and sort. */
+export function BenchmarksPage() {
+    const [loaded, setLoaded] = useState<{ data?: LoadedBenchmarks; error?: string }>();
+    useEffect(() => {
+        loadBenchmarks(fetchJson).then(data => setLoaded({ data }),
+            (e: Error) => setLoaded({ error: e.message }));
+    }, []);
+
+    return (
+        <FlexColumn gap={14} className="bench-page">
+            <h1>Strataq benchmarks</h1>
+            <p>
+                These results come from the Run-benchmark script, which you can run to add your own card's results.
+                To run it, double-click <code>Run-benchmark.cmd</code> in the Strataq folder on Windows, or
+                run <code>./Run-benchmark.sh</code> there on Linux.
+            </p>
+            {!loaded ? <p className="muted">Loading the results…</p>
+                : loaded.data?.rows.length ? <ResultsTable data={loaded.data}/>
+                : <p className="section">
+                    There are no results yet. They appear here after the first run of the benchmark script.
+                    {loaded.error && <span className="muted small"> ({loaded.error})</span>}
+                </p>}
+            {loaded?.data?.notes.map(note => <div key={note} className="issue issue-warning">{note}</div>)}
+            <Glossary/>
+        </FlexColumn>);
+}
+
+/** The results with the reader's grouping and sorting, which it remembers. */
+function ResultsTable(p: { data: LoadedBenchmarks }) {
+    const [view, setView] = useState(loadView);
+    const [sortBy] = useState(() => {
+        const array = new WatchableArray<[ColumnName, SortDirection]>();
+        array.push(view.sort);
+        return array;
+    });
+    const tree = useMemo(() => groupRows(p.data.rows, view.groupBy), [p.data, view.groupBy]);
+    const expanded = useMemo(() => {
+        // Filled after construction: WatchableSet's constructor cannot take items, as its `add` needs its fields
+        const set = new WatchableSet<string>();
+        for (const key of getGroupRowKeys(tree))
+            set.add(key);
+        return set;
+    }, [tree]);
+    const columns = useMemo(() => getColumns(getColumnMaxima(p.data.rows)), [p.data]);
+    useEffect(() => saveView(view), [view]);
+
+    return (
+        <FlexColumn gap={10}>
+            <GroupChooser groupBy={view.groupBy} onChange={groupBy => setView({ ...view, groupBy })}/>
+            <Table<BenchRow, string> list={tree} getChildren={r => r.children} columns={columns}
+                columnsToSortBy={sortBy} expandedParents={expanded} getKey={r => r.key} getSelKey={r => r.key}
+                selMode="noSelect" maxHeight="80vh" theadProps={{ onClick: rememberSort }}/>
+        </FlexColumn>);
+
+    /** Copies the table's sort into the View. The table changes `sortBy` when a heading is clicked, without an
+     *  event; the click then bubbles up to the heading row, which calls this. */
+    function rememberSort() {
+        const [column, direction] = sortBy[0] ?? view.sort;
+        setView({ ...view, sort: [column, direction] });
+    }
+}
+
+/** Buttons that choose the grouping. Each button pressed adds a level of groups inside the levels already
+ *  chosen; its number shows its level. */
+function GroupChooser(p: { groupBy: GroupKey[]; onChange(groupBy: GroupKey[]): void }) {
+    return (
+        <FlexRow wrap align="center" gap={6}>
+            <span className="muted">Group by:</span>
+            {(Object.keys(GROUP_KEYS) as GroupKey[]).map(key => {
+                const level = p.groupBy.indexOf(key);
+                return (
+                    <Button key={key} variant={level >= 0 ? 'primary' : 'plain'} aria-pressed={level >= 0}
+                        onClick={() => p.onChange(level >= 0 ? p.groupBy.filter(k => k !== key)
+                            : [...p.groupBy, key])}>
+                        {level >= 0 && `${level + 1}. `}{GROUP_KEYS[key]}
+                    </Button>);
+            })}
+            {p.groupBy.length > 0 && <Button onClick={() => p.onChange([])}>No groups</Button>}
+            <span className="muted small">Press several to nest groups, e.g. Month and then Quant.</span>
+        </FlexRow>);
+}
+
+/** Explains the headings and marks of the table. */
+function Glossary() {
+    const limits = SLOW_LIMITS;
+    return (
+        <dl className="bench-glossary">
+            <dt>RAM+VRAM</dt>
+            <dd>Main memory + video RAM given to Strataq, in GB; more numbers if more GPUs (32+10+15 means 32 GB of
+                RAM, 10 GB on the first GPU and 15 on the second).</dd>
+            <dt>Transfer speeds</dt>
+            <dd>Measured speeds of the SSD, the PCIe link (RAM to GPU), main memory and GPU memory, in GB/s. The
+                memory speeds count the bytes a copy reads and writes.</dd>
+            <dt>PIVR</dt>
+            <dd>Percent of the model's weights In VRAM when the generation measurement started.</dd>
+            <dt>Gen and PP</dt>
+            <dd>Generation and prompt-reading (prefill) speed in tokens per second, after a warm-up. With several
+                conversations at once, Gen counts the tokens of all of them. In parentheses: the speed the memory
+                speeds allow without MTP if every expert is in RAM (Gen: the dense weights read from VRAM and each
+                step's experts from RAM; PP: every expert copied over PCIe once per prompt chunk).</dd>
+            <dt>Concurrency+MTP</dt>
+            <dd>Conversations at once + most draft tokens per step = rows per step. In parentheses: the prompts (sp =
+                the standard prompts) and, when the drafter ran, the share of draft tokens the model kept.</dd>
+            <dt>sp</dt>
+            <dd>Standard prompts: {STANDARD_PROMPTS.map(prompt => `"${truncate(prompt, 90)}"`).join(', ')}.</dd>
+            <dt>T</dt>
+            <dd>Temperature and draft acceptance rule (t = typical, s = speculative, e = exact).</dd>
+            <dt>*</dt>
+            <dd>Bad or slow: under {limits.vramPct}% of the model's weights fit in VRAM, under {limits.ssd} GB/s SSD,
+                under {limits.pcie} GB/s bus connection, under {limits.ram} GB/s RAM, under {limits.vram} GB/s
+                VRAM.</dd>
+        </dl>);
+}
+
+/** Converts COLUMNS into the table's columns; `maxima` gives the figure a full bar stands for in each column of
+ *  numbers. */
+function getColumns(maxima: Partial<Record<ColumnName, number>>): DataTableColumn<BenchRow>[] {
+    return COLUMNS.map((c, i) => ({
+        name: c.name, width: c.width, isTreeCol: i === 0,
+        heading: c.tip ? <span title={c.tip}>{c.heading}</span> : c.heading,
+        getSortableValue: node => getSortValue(node.item, c),
+        compare: c.aggregate ? undefined : (a: string, b: string) => a.localeCompare(b),
+        cellProps: node => ({
+            className: node.item.children ? 'bench-group' : undefined,
+            style: getBarStyle(node.item.cells[c.name], maxima[c.name]),
+        }),
+        renderCell: node => <CellView cell={node.item.cells[c.name]}/>,
+    }));
+}
+
+function CellView(p: { cell: Cell }) {
+    return (
+        <div title={p.cell.tip}>
+            <div className="bench-text">{p.cell.text}</div>
+            {p.cell.sub && <div className="muted small">{p.cell.sub}</div>}
+        </div>);
+}
+
+/** Gets the style that draws a cell's bar as a background image, which keeps the row's background color. */
+function getBarStyle(cell: Cell, max: number | undefined) {
+    const percent = getBarPercent(cell, max);
+    return percent === undefined ? undefined
+        : { backgroundImage: `linear-gradient(to right, var(--bench-bar) ${percent}%, transparent ${percent}%)` };
+}
+
+/** Reads a file of the `benchmarks` folder next to the page. */
+async function fetchJson(path: string): Promise<unknown> {
+    const response = await fetch(`benchmarks/${path}`, { cache: 'no-cache' });
+    if (!response.ok)
+        throw new Error(`benchmarks/${path} could not be read (${response.status} ${response.statusText}).`);
+    return response.json();
+}
+
+/** Gets the View from the URL, else the one last used, else the default. */
+function loadView(): View {
+    let saved = '';
+    try {
+        saved = localStorage.getItem(VIEW_KEY) ?? '';
+    } catch { /* not kept */ }
+    return parseView(location.hash) ?? parseView(saved) ?? DEFAULT_VIEW;
+}
+
+/** Puts the View in the URL, so that a link shows it, and remembers it for the next visit. */
+function saveView(view: View) {
+    const text = formatView(view);
+    history.replaceState(null, '', `#${text}`);
+    try {
+        localStorage.setItem(VIEW_KEY, text);
+    } catch { /* not kept */ }
+}
+
+function truncate(text: string, length: number): string {
+    return text.length > length ? `${text.slice(0, length)}...` : text;
+}

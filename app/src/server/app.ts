@@ -13,7 +13,7 @@ import { getEngineCommand } from '../engine/launch.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { type ChatHost } from './chat-api.ts';
-import { HttpError, readJson, Router, sendHttpError, sendJson, serveStatic } from './http.ts';
+import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
 import { LoadedModel } from './model.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { PresetStore } from './presets-store.ts';
@@ -28,6 +28,9 @@ export interface AppOptions {
     logsFolder: string;
     /** Folder of the built web UI. */
     webRoot: string;
+    /** Folder of the benchmark results (the checkout's `benchmarks`), served read-only at `/benchmarks/` for the
+     *  benchmarks page; not served if absent. */
+    benchmarksFolder?: string;
     /** Key that clients on other computers must send; clients on this computer need none. */
     apiKey?: string;
 }
@@ -150,14 +153,23 @@ export class AppServer implements ChatHost {
             sendJson(res, 403, { error: { message: 'Requests from other sites are refused.' } });
             return;
         }
-        if (this.options.apiKey && !local && !url.pathname.match(/^\/(health|assets\/|index\.html|$)/)
+        if (this.options.apiKey && !local
+            && !url.pathname.match(/^\/(health|assets\/|index\.html|benchmarks\.html|benchmarks\/|$)/)
             && getKey(req) !== this.options.apiKey) {
             sendJson(res, 401, { error: { message: 'An API key is required.', type: 'authentication_error' } });
             return;
         }
-        if (!await this.router.handle(req, res)
-            && !(req.method === 'GET' && serveStatic(this.options.webRoot, req, res)))
+        if (!await this.router.handle(req, res) && !(req.method === 'GET' && this.serveFile(req, res, url.pathname)))
             sendJson(res, 404, { error: { message: `Nothing at ${req.method} ${url.pathname}.` } });
+    }
+
+    /** Serves a file of the web UI, or of the benchmark results under `/benchmarks/`. Returns false if there is
+     *  no such file. */
+    private serveFile(req: IncomingMessage, res: ServerResponse, pathname: string): boolean {
+        const result = pathname.match(/^\/benchmarks\/(.*)/)?.[1];
+        if (result === undefined)
+            return serveStatic(this.options.webRoot, req, res);
+        return !!this.options.benchmarksFolder && serveFile(res, findFile(this.options.benchmarksFolder, result));
     }
 
     private addRoutes() {

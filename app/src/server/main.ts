@@ -32,6 +32,7 @@ async function main() {
     const app = new AppServer({
         host: o.host, port: Number(o.port), presetsFolder, apiKey: o['api-key'],
         logsFolder: path.resolve(o.logs ?? path.join(presetsFolder, 'logs')), webRoot: path.resolve(o.web),
+        benchmarksFolder: path.join(path.dirname(appFolder), 'benchmarks'),
     });
     const url = await app.listen();
     console.log(`Strataq is at ${url}`);
