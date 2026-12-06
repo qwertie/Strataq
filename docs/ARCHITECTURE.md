@@ -38,6 +38,7 @@ Folder names are chosen so that, in alphabetical order, shared code comes before
 | 4 | `engine/src/program/` | One thin `main()` per program | layers 0–3 |
 
 Inside `engine/src/common/`, the subfolders may use each other as long as they do not form a cycle.
+`tools/source-rules/layering.test.ts` checks each `#include "strata/..."` against these layers.
 
 ### The command loops
 

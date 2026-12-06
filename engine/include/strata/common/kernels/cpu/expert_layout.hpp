@@ -74,7 +74,7 @@ const char* isa_floor_build();
 int iq256_gather_setting();
 /// Reads a switch setting, as strata::settings().is_on does, for the files compiled above the baseline ISA (expert.cpp,
 /// iq_avx512.cpp, q2_avx2.cpp, ...). They must not include strata/base/settings.hpp: its inline functions would be
-/// compiled there with AVX-512 or AVX, and the linker may keep that copy for every caller (tools/check_isa_guard.py).
+/// compiled there with AVX-512 or AVX, and the linker may keep that copy for every caller (#795).
 bool is_kernel_setting_on(const char* name, bool fallback);
 /// Reads an integer setting, as strata::settings().int_or does, for the same files as is_kernel_setting_on.
 int get_kernel_setting_int(const char* name, int fallback);
