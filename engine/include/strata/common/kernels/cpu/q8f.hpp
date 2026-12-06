@@ -44,7 +44,7 @@ inline constexpr int kQ8fAct = 100;
 /// IQ2_XXS, IQ2_XS, IQ3_XXS, IQ1_S, IQ4_NL, IQ3_S, IQ2_S, IQ4_XS and IQ1_M (16-23, 29).
 bool q8f_supported(int ggml_type) noexcept;
 /// out[t][r] = (row r of W) . act[t] for rows [r0, r1) and nt tokens: W's rows hold n values (n % 256 == 0), row_bytes
-/// apart; act[t] is a Q8F activation of n values.  Takes the fastest ISA this CPU runs.
+/// apart; act[t] is a Q8F activation of n values.  Takes the ISA this CPU runs that measured fastest for the type.
 void q8f_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
               float* const* out, int r0, int r1);
 

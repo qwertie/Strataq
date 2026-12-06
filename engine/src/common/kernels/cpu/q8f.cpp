@@ -347,7 +347,11 @@ void q8f_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* c
     static const Q8fIsa isa = q8f_isa_ok(Q8fIsa::avx512) ? Q8fIsa::avx512
                               : q8f_isa_ok(Q8fIsa::avx2) ? Q8fIsa::avx2
                                                          : Q8fIsa::scalar;
-    q8f_rows_isa(isa, type, w, row_bytes, n, act, nt, out, r0, r1);
+    // IQ2_XXS takes the AVX2 rows (the same bits): on a Ryzen AI Max+ 395 (Zen 5, clang) they read DeepSeek V4.1's
+    // experts (5120 x 2304) from RAM 20-30% faster than the AVX-512 rows at 1-2 tokens and 8 or 15 threads.  Other
+    // CPUs and more tokens are unmeasured.
+    static const Q8fIsa iq2xxs_isa = isa == Q8fIsa::avx512 && q8f_isa_ok(Q8fIsa::avx2) ? Q8fIsa::avx2 : isa;
+    q8f_rows_isa(type == 16 ? iq2xxs_isa : isa, type, w, row_bytes, n, act, nt, out, r0, r1);
 }
 
 }  // namespace strata::kernels::cpu
