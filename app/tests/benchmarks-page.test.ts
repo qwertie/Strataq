@@ -5,10 +5,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { findFile } from '../src/server/http.ts';
-import { BENCHMARK_FORMAT, BENCHMARK_VERSION, type BenchmarkEntry } from '../src/base/benchmarks.ts';
+import { BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, type BenchmarkEntry } from '../src/base/benchmarks.ts';
 import {
     COLUMNS, DEFAULT_VIEW, formatFigure, formatView, getBarPercent, getColumnMaxima, getEntryRow, getGroupRowKeys,
-    getSortValue, groupRows, loadBenchmarks, parseView, type View,
+    getSortValue, groupRows, loadBenchmarks, parseNewRuns, parseView, type View,
 } from '../src/ui/benchmarks/benchmark-table.ts';
 
 /** Makes an obviously fake entry: a "Test GPU" and made-up figures, for checking the page's formatting only. */
@@ -142,5 +142,14 @@ describe('serving the results', () => {
         } finally {
             rmSync(parent, { recursive: true, force: true });
         }
+    });
+});
+
+describe('parseNewRuns', () => {
+    it('reads the highlight keys of the runs the benchmark script just added', () => {
+        const key = getHighlightKey('2026-12-06T04:40:52.917Z');
+        expect(key).toBe('20261206044052917');
+        expect(parseNewRuns(`#new=${key},1&group=month`)).toEqual(new Set([key, '1']));
+        expect(parseNewRuns('#group=month').size).toBe(0);
     });
 });

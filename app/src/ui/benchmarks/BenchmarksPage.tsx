@@ -7,7 +7,7 @@ import { FlexColumn, FlexRow } from '../common/layout.tsx';
 import { Table } from '../common/Table.tsx';
 import {
     COLUMNS, DEFAULT_VIEW, formatView, getBarPercent, getColumnMaxima, getGroupRowKeys, getSortValue, GROUP_KEYS,
-    groupRows, loadBenchmarks, parseView, type BenchRow, type Cell, type ColumnName, type GroupKey,
+    groupRows, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type Cell, type ColumnName, type GroupKey,
     type LoadedBenchmarks, type View,
 } from './benchmark-table.ts';
 
@@ -58,8 +58,10 @@ function ResultsTable(p: { data: LoadedBenchmarks }) {
             set.add(key);
         return set;
     }, [tree]);
-    const columns = useMemo(() => getColumns(getColumnMaxima(p.data.rows)), [p.data]);
-    useEffect(() => saveView(view), [view]);
+    const newRuns = useMemo(() => parseNewRuns(location.hash), []);
+    const columns = useMemo(() => getColumns(getColumnMaxima(p.data.rows), newRuns), [p.data, newRuns]);
+    useEffect(() => saveView(view, newRuns), [view, newRuns]);
+    useEffect(() => document.querySelector('.bench-new')?.scrollIntoView({ block: 'center' }), []);
 
     return (
         <FlexColumn gap={10}>
@@ -131,15 +133,17 @@ function Glossary() {
 }
 
 /** Converts COLUMNS into the table's columns; `maxima` gives the figure a full bar stands for in each column of
- *  numbers. */
-function getColumns(maxima: Partial<Record<ColumnName, number>>): DataTableColumn<BenchRow>[] {
+ *  numbers, and the entries with a run in `newRuns` (highlight keys) are highlighted. */
+function getColumns(maxima: Partial<Record<ColumnName, number>>, newRuns: ReadonlySet<string>)
+    : DataTableColumn<BenchRow>[] {
     return COLUMNS.map((c, i) => ({
         name: c.name, width: c.width, isTreeCol: i === 0,
         heading: c.tip ? <span title={c.tip}>{c.heading}</span> : c.heading,
         getSortableValue: node => getSortValue(node.item, c),
         compare: c.aggregate ? undefined : (a: string, b: string) => a.localeCompare(b),
         cellProps: node => ({
-            className: node.item.children ? 'bench-group' : undefined,
+            className: node.item.children ? 'bench-group'
+                : node.item.runKeys?.some(k => newRuns.has(k)) ? 'bench-new' : undefined,
             style: getBarStyle(node.item.cells[c.name], maxima[c.name]),
         }),
         renderCell: node => <CellView cell={node.item.cells[c.name]}/>,
@@ -178,10 +182,11 @@ function loadView(): View {
     return parseView(location.hash) ?? parseView(saved) ?? DEFAULT_VIEW;
 }
 
-/** Puts the View in the URL, so that a link shows it, and remembers it for the next visit. */
-function saveView(view: View) {
+/** Puts the View in the URL, so that a link shows it, keeping the runs to highlight, and remembers it for the next
+ *  visit. */
+function saveView(view: View, newRuns: ReadonlySet<string>) {
     const text = formatView(view);
-    history.replaceState(null, '', `#${text}`);
+    history.replaceState(null, '', `#${text}${newRuns.size ? `&new=${[...newRuns].join(',')}` : ''}`);
     try {
         localStorage.setItem(VIEW_KEY, text);
     } catch { /* not kept */ }

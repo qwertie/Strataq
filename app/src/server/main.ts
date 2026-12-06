@@ -1,8 +1,8 @@
-import { exec } from 'node:child_process';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { AppServer } from './app.ts';
+import { openInBrowser } from './http.ts';
 
 /** Starts the Strataq server from the command line:
  *
@@ -40,7 +40,7 @@ async function main() {
     if (o.host !== '127.0.0.1' && o.host !== 'localhost' && !o['api-key'])
         console.warn('Warning: other computers can reach this server and no --api-key is set.');
     if (o.open)
-        exec(`${process.platform === 'win32' ? 'start ""' : 'xdg-open'} "${url}"`);
+        openInBrowser(url);
     if (o.load) {
         console.log(`Loading ${o.load}...`);
         await app.load(o.load).then(() => console.log(`Loaded ${o.load}.`),

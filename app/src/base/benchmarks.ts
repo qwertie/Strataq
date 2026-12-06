@@ -246,6 +246,12 @@ export function isSlow(kind: keyof typeof SLOW_LIMITS, value: number | undefined
     return value !== undefined && value < SLOW_LIMITS[kind];
 }
 
+/** Gets the key by which the benchmarks page's URL (`#new=<key>,<key>`) asks it to highlight the entry of the run
+ *  started at `runDate` (BenchmarkRun.date): its digits, which need no escaping in a URL or a command line. */
+export function getHighlightKey(runDate: string): string {
+    return runDate.replace(/\D/g, '');
+}
+
 /** Gets a long prompt of repeated plain words, the same at every call, for measuring prompt reading. */
 export function getLongPrompt(words = 6000): string {
     const list = ('river stone market lantern copper winter garden signal harbor needle orbit velvet canyon ember '

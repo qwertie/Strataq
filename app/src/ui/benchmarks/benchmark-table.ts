@@ -6,7 +6,7 @@
 import { SortDirection } from 'datatable-tree';
 
 import {
-    BENCHMARK_FORMAT, BENCHMARK_VERSION, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile,
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile,
     type BenchmarkIndex, type BenchmarkSettings, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
 
@@ -68,6 +68,8 @@ export interface BenchRow {
     groups?: Record<GroupKey, string>;
     /** The rows of a group (absent on entry rows). */
     children?: BenchRow[];
+    /** The highlight keys of an entry's runs (getHighlightKey; absent on group rows). */
+    runKeys?: string[];
 }
 
 /** The rows the page shows, and what went wrong with files it skipped. */
@@ -112,6 +114,7 @@ export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
     const prompts = [settings.prompts, ...s.acceptance === undefined ? [] : [`${Math.round(100 * s.acceptance)}%`]];
     return {
         key,
+        runKeys: entry.runs.map(r => getHighlightKey(r.date)),
         groups: { model: entry.model, month: s.date.slice(0, 7), quant: entry.quant, gpu: gpus, os },
         cells: {
             model: { text: entry.quant, sub: entry.model },
@@ -184,6 +187,12 @@ export function getSortValue(row: BenchRow, column: ColumnInfo<ColumnName>): num
 export function formatView(view: View): string {
     const [column, direction] = view.sort;
     return `group=${view.groupBy.join(',')}&sort=${column}-${direction === SortDirection.Ascending ? 'asc' : 'desc'}`;
+}
+
+/** Gets the highlight keys that the URL fragment's `new=<key>,<key>` lists: those of the runs the benchmark script
+ *  has just added. */
+export function parseNewRuns(text: string): Set<string> {
+    return new Set((new URLSearchParams(text.replace(/^#/, '')).get('new') ?? '').split(',').filter(Boolean));
 }
 
 /** Converts the text formatView makes back into a View, ignoring unknown names; undefined if the text names

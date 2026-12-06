@@ -12,18 +12,23 @@
  *  Each profile's engine starts once (once per trial with --unload-between) and measures two trials, or three when
  *  the first two differ by more than 1%: prompt reading on a long prompt, then generation with as many
  *  conversations as the engine runs at once, each answering one of the standard prompts, after a warm-up.
+ *
+ *  When a person runs it (in a terminal), it then shows the benchmarks page in the browser, the new results
+ *  highlighted, until Enter is pressed; --no-browser skips that.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
 import {
-    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, getLongPrompt, STANDARD_PROMPTS, summarize,
+    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, getLongPrompt, STANDARD_PROMPTS, summarize,
     type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkRun, type BenchmarkSettings,
     type Hardware, type TransferSpeeds, type Trial,
 } from '../src/base/benchmarks.ts';
@@ -36,6 +41,7 @@ import { findSetting } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
+import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
 
 /** The checkout's folder, where presets and `benchmarks/` are. */
@@ -66,6 +72,7 @@ async function main() {
             'unload-between': { type: 'boolean' },
             'presets': { type: 'string', default: CHECKOUT },
             'logs': { type: 'string', default: path.join(os.tmpdir(), 'strataq-benchmark-logs') },
+            'no-browser': { type: 'boolean' },
             'help': { type: 'boolean' },
         },
     });
@@ -81,6 +88,7 @@ async function main() {
         const profiles = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
             : await askProfiles(store, input);
         const plans: { profile: PresetEntry; standard: boolean }[] = [];
+        const newRuns: string[] = [];
         for (const profile of profiles)
             plans.push({ profile, standard: await chooseSettings(profile, o, input) });
         for (const { profile, standard } of plans) {
@@ -88,12 +96,16 @@ async function main() {
             const { entry, run } = await runBenchmark(getBenchmarkPreset(profile, standard), standard,
                 !!o['unload-between'], o.logs);
             const file = await saveRun(entry, run);
+            newRuns.push(run.date);
             const summary = summarize({ ...entry, runs: [run] });
             console.log(`${profile.name}: generation ${summary.genTps.toFixed(1)} tok/s, prompt reading `
                 + `${summary.ppTps.toFixed(0)} tok/s; saved in ${path.relative(CHECKOUT, file)}`);
         }
-        console.log('\nTo see every result, start Strataq and open benchmarks.html at its address '
-            + '(http://127.0.0.1:8080/benchmarks.html by default).');
+        if (process.stdin.isTTY && !o['no-browser'])
+            await showResults(newRuns, input);
+        else
+            console.log('\nTo see every result, start Strataq and open benchmarks.html at its address '
+                + '(http://127.0.0.1:8080/benchmarks.html by default).');
     } finally {
         input.close();
     }
@@ -416,6 +428,31 @@ function isPathFlag(flag: string): boolean {
 /** Gets `bytes` in GB (2^30 bytes), to one decimal. */
 function getGB(bytes: number): number {
     return Math.round(bytes / 2 ** 30 * 10) / 10;
+}
+
+/**
+ *  Serves the built benchmarks page and the results to this computer only, opens the page in the browser with the
+ *  entries of the runs started at `runDates` highlighted, and stops serving when Enter is pressed.
+ */
+async function showResults(runDates: readonly string[], input: ReturnType<typeof createInterface>) {
+    const web = path.join(CHECKOUT, 'app', 'dist');
+    if (!existsSync(path.join(web, 'benchmarks.html'))) {
+        console.log('\nTo see the results, run "npm run build" in the app folder, then start Strataq and open '
+            + 'benchmarks.html at its address.');
+        return;
+    }
+    const server = createServer((req, res) => {
+        const urlPath = new URL(req.url ?? '/', 'http://x').pathname;
+        const result = urlPath.match(/^\/benchmarks\/(.*)/)?.[1];
+        if (!serveFile(res, result === undefined ? findFile(web, urlPath) : findFile(RESULTS, result)))
+            res.writeHead(404).end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/benchmarks.html#new=${runDates.map(getHighlightKey).join(',')}`;
+    openInBrowser(url);
+    await ask(input, `\nThe results are open in your browser (${url}). Press Enter to stop showing them. `);
+    server.close();
 }
 
 /** Adds the run to its month's file for its model, and lists that file in `benchmarks/index.json`. Gets the

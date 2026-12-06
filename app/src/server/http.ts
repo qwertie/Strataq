@@ -1,3 +1,4 @@
+import { exec } from 'node:child_process';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -118,6 +119,12 @@ export function getDisconnectSignal(res: ServerResponse): AbortSignal {
             abort.abort();
     });
     return abort.signal;
+}
+
+/** Opens `url` in the default browser, without waiting for it. */
+export function openInBrowser(url: string) {
+    // (start's first quoted argument is the window title)
+    exec(`${process.platform === 'win32' ? 'start ""' : process.platform === 'darwin' ? 'open' : 'xdg-open'} "${url}"`);
 }
 
 /** Serves a file from `root` (for the web UI); unknown paths get `index.html` so that the page handles them.
