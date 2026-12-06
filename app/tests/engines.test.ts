@@ -12,6 +12,8 @@ describe('getEngine', () => {
         expect(getEngine({ arch: 'qwen35moe' }).name).toBe('strata-q36');
         expect(getEngine({ arch: 'deepseek41' }).name).toBe('strata-ds41');
         expect(getEngine({ exe: './engine-dsv41/strata-dsv41.exe' }).name).toBe('strata-ds41');
+        expect(getEngine({ exe: './build/strata-q36.exe' }).name).toBe('strata-q36');
+        expect(getEngine({ exe: './build/strata-q36.exe', arch: 'qwen4exp' }).name).toBe('strata-q38');
         expect(getEngine({}).name).toBe('strata-q38');
     });
 });

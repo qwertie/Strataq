@@ -95,7 +95,9 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     const out = path.resolve(o.out!), seed = Number(o.seed), tokens = o.tokens ? Number(o.tokens) : undefined;
     if (!Number.isSafeInteger(seed) || (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 1)))
         throw new Error('--seed must be an integer and --tokens must be a positive integer.');
-    const exe = o.exe ? path.resolve(o.exe) : entry.preset.exe ?? '';
+    const command = getEngineCommand({ ...entry, preset: { ...entry.preset,
+        ...o.exe && { exe: path.resolve(o.exe) } } }, path.dirname(out));
+    const exe = command.exe;
     const commit = getCommit(), date = getLocalTime();
     let args = setArg(setArg(entry.preset.args, '--vision', undefined), '--save-on-shutdown', 'off');
     if (path.basename(exe).includes('q38'))
@@ -104,14 +106,14 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     const shown = [...args, ...engineArgs];
     const pack = getArg(shown, '--pack');
     const packKey = getPackKey(exe, typeof pack === 'string' ? pack : undefined);
-    const command = getEngineCommand({ ...entry, preset: { ...entry.preset, exe } }, path.dirname(out));
     const privatePack = typeof pack === 'string' ? copySmallPack(path.resolve(command.cwd, pack), `${out}-pack`)
         : undefined;
     const runArgs = [...privatePack ? setArg(shown, '--pack', privatePack) : shown, '--pause-dir', `${out}-pause`];
     const snapshot = o['no-snapshot'] ? undefined : o.snapshot ? loadResult(o.snapshot) : findSnapshot(packKey);
     const getStart = (suffix: string, extraArgs: string[] = [], env: Record<string, string> = {}): PresetEntry => ({
         ...entry,
-        preset: { ...entry.preset, exe, args: [...runArgs, ...extraArgs], env: { ...entry.preset.env, ...env },
+        preset: { ...entry.preset, exe: o.exe ? exe : entry.preset.exe,
+            args: [...runArgs, ...extraArgs], env: { ...entry.preset.env, ...env },
             log: `${out}${suffix}.log` },
     });
     let result: ParityResult;
@@ -142,7 +144,7 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
         result = {
             format: FORMAT, version: 1, prompt, forced,
             meta: { commit, date, seed, pure_layers: PURE_LAYERS, noise_rows: NOISE_ROWS, experts: experts.size,
-                ...noiseEnv && { noise_env: noiseEnv }, pack: packKey, exe: o.exe ?? entry.preset.exe ?? '',
+                ...noiseEnv && { noise_env: noiseEnv }, pack: packKey, exe,
                 exe_sha256: await hashFile(command.exe), args: shown, env: entry.preset.env ?? {} },
             setups,
         };

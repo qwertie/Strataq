@@ -54,8 +54,13 @@ export const PresetEditor = observer(function PresetEditor(p: {
             model={model}/>;
     const pack = getArg(editing.preset.args, '--pack');
     // Polled so that an engine built in the build window is found
-    usePolling(async () => setCheck(await callApi<EngineCheck>('POST', '/api/engines/check',
-        { preset: preset$.peek() })), 5000, [pack, editing.preset.cwd]);
+    usePolling(async () => {
+        const preset = structuredClone(preset$.peek());
+        const result = await callApi<EngineCheck>('POST', '/api/engines/check', { preset });
+        const current = preset$.peek();
+        if (getArg(current.args, '--pack') === getArg(preset.args, '--pack') && current.cwd === preset.cwd)
+            setCheck(result);
+    }, 5000, [pack, editing.preset.cwd]);
     useEffect(() => {
         if (check?.packArch)
             preset$.arch.set(check.packArch);
@@ -87,7 +92,8 @@ export const PresetEditor = observer(function PresetEditor(p: {
                         {field(PACK_SETTING)}
                         <TextField label="Preset name" value={editing$.name} placeholder="the model pack's name"
                             info="Shown in the table and used in the file name: strata-<name>.json."/>
-                        <EngineField preset$={preset$} check={check} startFolder={startFolder}/>
+                        {/* (until a model is chosen, there is no engine to speak of) */}
+                        {pack !== undefined && <EngineField preset$={preset$} check={check} startFolder={startFolder}/>}
                         {check?.packArch === null && familyField}
                         {SETTINGS.filter(s => s.basic && fits(s) && s !== PACK_SETTING).map(field)}
                     </div>

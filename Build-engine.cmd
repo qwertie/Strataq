@@ -4,6 +4,7 @@ rem engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd 
 rem (strata-q38, strata-ds41 or strata-q36); without a name it builds all three. The Models tab runs it in a new window
 rem when a model's engine is missing. It needs Visual Studio's C++ tools with CMake, and NVIDIA's CUDA Toolkit or
 rem AMD's HIP SDK. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected.
+rem Delayed expansion requires checkout and SDK paths without exclamation marks.
 setlocal EnableExtensions EnableDelayedExpansion
 set "checkout=%~dp0"
 set "targets=%*"
@@ -60,7 +61,7 @@ if "%backend%"=="cuda" (
     call :find_hip || goto :failed
 )
 
-echo Building %targets% for %backend% in %build%
+echo Building %targets% for %backend% in "%build%"
 cmake -S "%checkout%engine" -B "%build%" -G Ninja %options% || goto :failed
 cmake --build "%build%" --target %targets% || goto :failed
 if "%backend%"=="hip" (
@@ -74,7 +75,7 @@ if "%backend%"=="hip" (
     copy /y "%checkout%engine\tools\hip\*.txt" "%build%\tuning\" >nul
 )
 echo.
-echo Done: %targets% in %build%. Strataq's Models tab finds them by itself.
+echo Done: %targets% in "%build%". Strataq's Models tab finds them by itself.
 if "%~1"=="" pause
 exit /b 0
 

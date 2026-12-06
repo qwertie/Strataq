@@ -10,6 +10,8 @@ export interface FieldProps<T> {
     label?: ReactNode;
     /** Help shown in an InfoTip beside the label. */
     info?: ReactNode;
+    /** Preferred help popup width for content such as tables; limited to the window. */
+    infoWidth?: number;
     value: Holder<T>;
     disabled?: boolean;
     placeholder?: string;
@@ -23,13 +25,18 @@ export function Button(p: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 
     return <button type="button" {...rest} className={`button button-${variant} ${className ?? ''}`}/>;
 }
 
-/** A one-line text box. */
-export const TextField = observer(function TextField(p: FieldProps<string | undefined> & { monospace?: boolean }) {
+/** A one-line text box. `after` (a button, say) goes on the box's right, level with it, above any validation
+ *  message. */
+export const TextField = observer(function TextField(p: FieldProps<string | undefined> & {
+    monospace?: boolean;
+    after?: ReactNode;
+}) {
+    const input = <input type="text" className={p.monospace ? 'mono' : undefined} value={p.value.get() ?? ''}
+        disabled={p.disabled} placeholder={p.placeholder} style={p.after ? { flex: 1 } : undefined}
+        onChange={e => p.value.set(e.target.value === '' ? undefined : e.target.value)}/>;
     return (
         <Field {...p}>
-            <input type="text" className={p.monospace ? 'mono' : undefined} value={p.value.get() ?? ''}
-                disabled={p.disabled} placeholder={p.placeholder}
-                onChange={e => p.value.set(e.target.value === '' ? undefined : e.target.value)}/>
+            {p.after ? <div className="field-row">{input}{p.after}</div> : input}
         </Field>);
 });
 
@@ -97,7 +104,7 @@ export const Checkbox = observer(function Checkbox(p: FieldProps<boolean | undef
             <input type="checkbox" checked={p.value.get() ?? false} disabled={p.disabled}
                 onChange={e => p.value.set(e.target.checked)}/>
             {p.label}
-            {p.info && <InfoTip>{p.info}</InfoTip>}
+            {p.info && <InfoTip width={p.infoWidth}>{p.info}</InfoTip>}
             {issue && <span className={`issue issue-${issue.severity}`}>{issue.message}</span>}
         </label>);
 });
@@ -129,7 +136,8 @@ function Field(p: FieldProps<unknown> & { children: ReactNode; error?: string })
     return (
         <label className="field" style={p.style}>
             {p.label != null &&
-                <span className="field-label">{p.label}{p.info && <> <InfoTip>{p.info}</InfoTip></>}</span>}
+                <span className="field-label">{p.label}
+                    {p.info && <> <InfoTip width={p.infoWidth}>{p.info}</InfoTip></>}</span>}
             {p.children}
             {issue && <span className={`issue issue-${issue.severity}`}>{issue.message}</span>}
         </label>);

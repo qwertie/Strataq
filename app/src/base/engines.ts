@@ -16,6 +16,7 @@ export interface EngineProgram {
 export const ENGINES: readonly EngineProgram[] = [
     { name: 'strata-q38', arch: 'qwen4exp', model: 'Qwen3.8', packFiles: ['native_experts.txt', 'index.txt'] },
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
+    // Qwen3.6 takes a GGUF through --model, so a pack folder cannot identify it.
     { name: 'strata-q36', arch: 'qwen35moe', model: 'Qwen3.6', packFiles: [] },
 ];
 
@@ -40,10 +41,14 @@ export interface EngineCheck {
     builds: Partial<Record<string, EngineBuild>>;
 }
 
-/** Gets the engine program that runs a preset's model: the one of its `arch`, else its family's main engine. */
+/** Gets the engine program that runs a preset's model: from its `arch` or executable name, else its family's main
+ *  engine. */
 export function getEngine(preset: Preset): EngineProgram {
     const family = getFamily(preset);
-    return ENGINES.find(e => e.arch === preset.arch) ?? ENGINES.find(e => getFamily({ arch: e.arch }) === family)!;
+    return ENGINES.find(e => e.arch === preset.arch)
+        ?? (!preset.arch && /q36|qwen3\.?6/i.test(preset.exe ?? '') ? ENGINES.find(e => e.arch === 'qwen35moe')
+            : undefined)
+        ?? ENGINES.find(e => getFamily({ arch: e.arch }) === family)!;
 }
 
 /** Gets the `arch` of the model in a pack folder from the names of the files in it, or undefined if the folder

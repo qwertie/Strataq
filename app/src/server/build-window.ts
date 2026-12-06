@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
+import { ENGINES } from '../base/engines.ts';
 import { CHECKOUT_FOLDER } from '../engine/builds.ts';
 
 /** Terminal programs tried on Linux, in order, each with the option after which it takes the command to run. */
@@ -11,11 +12,15 @@ const LINUX_TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--']
  *  checkout's Build-engine script; the window stays open when the build ends, so that its messages can be read.
  *  Returns the command the window runs. Throws an Error that names the command if no window could be opened. */
 export async function openBuildWindow(program: string): Promise<string> {
+    if (!ENGINES.some(e => e.name === program))
+        throw new Error(`There is no engine called "${program}".`);
     if (process.platform === 'win32') {
         const script = path.join(CHECKOUT_FOLDER, 'Build-engine.cmd');
-        // `start` opens a console window, and `cmd /k` keeps it open. cmd takes the outer quotes off /k's command
-        // line, which leaves the script's path quoted
-        if (await trySpawn('cmd.exe', ['/c', `start "Building ${program}" cmd /k ""${script}" ${program}"`]))
+        // Only the new cmd expands the environment reference, so percent signs in checkout names stay literal.
+        const open = `Start-Process cmd.exe -WindowStyle Normal -ArgumentList `
+            + `'/d /v:off /k ""%STRATAQ_BUILD_SCRIPT%" ${program}"'`;
+        if (await trySpawn('powershell.exe', ['-NoProfile', '-EncodedCommand',
+            Buffer.from(open, 'utf16le').toString('base64')], { STRATAQ_BUILD_SCRIPT: script }))
             return `"${script}" ${program}`;
         throw new Error(`Strataq could not open a window. To build ${program}, run "${script}" ${program}`);
     }
@@ -31,11 +36,10 @@ export async function openBuildWindow(program: string): Promise<string> {
 }
 
 /** Starts a program that runs on its own, and tells whether it started. */
-function trySpawn(exe: string, args: string[]): Promise<boolean> {
+function trySpawn(exe: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<boolean> {
     return new Promise(resolve => {
-        // (a hidden cmd would hide the window that `start` opens)
         const child = spawn(exe, args, { stdio: 'ignore', detached: process.platform !== 'win32',
-            windowsVerbatimArguments: true });
+            windowsVerbatimArguments: true, windowsHide: true, env: { ...process.env, ...env } });
         child.once('spawn', () => {
             child.unref();
             resolve(true);

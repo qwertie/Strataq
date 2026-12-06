@@ -83,6 +83,8 @@ pre { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; overflo
 .icon-button { padding: 2px 7px; }
 .field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .field-label { font-size: 12px; color: var(--muted); }
+/* A text box with a button ("Browse…") level with it */
+.field-row { display: flex; gap: 8px; align-items: center; }
 input[type="text"], textarea, select {
     font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 5px;
     padding: 4px 7px; min-width: 0;
@@ -163,7 +165,7 @@ textarea { resize: vertical; }
 .bubble-assistant p { margin: 0.4em 0; }
 .md-table { border-collapse: collapse; margin: 6px 0; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 3px 8px; text-align: left; }
-.help-table { font-size: 12px; } .help-table th, .help-table td { padding: 2px 4px; }
+.help-table { font-size: 12px; min-width: 600px; } .help-table th, .help-table td { padding: 2px 4px; }
 blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
 .thinking { color: var(--muted); font-size: 13px; white-space: pre-wrap; }
 .composer textarea { width: 100%; }

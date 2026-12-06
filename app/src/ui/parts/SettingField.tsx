@@ -25,6 +25,7 @@ export const SettingField = observer(function SettingField(p: {
     const s = p.setting, raw = p.value.get();
     const common = {
         label: <>{s.risky ? '⚠ ' : ''}{s.label}</>,
+        infoWidth: s.helpTable ? 740 : undefined,
         info: <>
             <code>{s.flag}</code>: {getHelp(s, p.live)}
             {s.helpTable && <HelpTableView table={s.helpTable(p.model)}/>}

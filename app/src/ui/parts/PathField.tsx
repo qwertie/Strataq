@@ -23,9 +23,9 @@ export const PathField = observer(function PathField(p: FieldProps<string | unde
 }) {
     const browsing = useObservable(false);
     return (
-        <FlexRow align="flex-end" style={p.style}>
-            <TextField {...p} monospace style={{ flex: 1 }}/>
-            <Button disabled={p.disabled} onClick={() => browsing.set(true)}>Browse…</Button>
+        <>
+            <TextField {...p} monospace
+                after={<Button disabled={p.disabled} onClick={() => browsing.set(true)}>Browse…</Button>}/>
             {browsing.get() &&
                 <FilePicker kind={p.kind} start={p.value.get() || p.startFolder || ''}
                     onPick={path => {
@@ -33,7 +33,7 @@ export const PathField = observer(function PathField(p: FieldProps<string | unde
                         browsing.set(false);
                     }}
                     onCancel={() => browsing.set(false)}/>}
-        </FlexRow>);
+        </>);
 });
 
 /** A dialog that walks the server's folders to pick a file or folder. */

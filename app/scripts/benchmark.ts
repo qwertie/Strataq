@@ -228,7 +228,7 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
                 expertsPerLayer: report.settings.experts_per_layer ?? 0,
             },
         },
-        run: { date, engine: path.basename(profile.preset.exe ?? ''), transfer, vramPct, trials },
+        run: { date, engine: path.basename(getEngineCommand(profile, logs).exe), transfer, vramPct, trials },
     };
 }
 
