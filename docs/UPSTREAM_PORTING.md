@@ -10,7 +10,8 @@ a change over.
 
 ## Where we are
 
-- The `upstream` remote is `https://github.com/Niko1221/Strata.git`.
+- The checkout has no `upstream` remote. Add it when you start a batch:
+  `git remote add upstream https://github.com/Niko1221/Strata.git`.
 - **Last upstream commit carried over: `504b1433`** (2026-11-09, "test: the old-launcher test reads the Terminal
   version from strata_cli …", version 0.2.13.1). Update this line whenever you finish a batch.
 
