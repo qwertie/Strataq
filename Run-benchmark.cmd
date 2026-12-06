@@ -8,4 +8,6 @@ if not exist "%~dp0app\node_modules" (
     pushd "%~dp0app" && call npm ci && popd || (pause & exit /b 1)
 )
 node "%~dp0app\scripts\benchmark.ts" %*
-pause
+set "benchmark_exit=%errorlevel%"
+if "%~1"=="" pause
+exit /b %benchmark_exit%

@@ -112,9 +112,10 @@ function Glossary() {
             <dd>Percent of the model's weights In VRAM when the generation measurement started.</dd>
             <dt>Gen and PP</dt>
             <dd>Generation and prompt-reading (prefill) speed in tokens per second, after a warm-up. With several
-                conversations at once, Gen counts the tokens of all of them. In parentheses: the speed the memory
-                speeds allow without MTP if every expert is in RAM (Gen: the dense weights read from VRAM and each
-                step's experts from RAM; PP: every expert copied over PCIe once per prompt chunk).</dd>
+                conversations at once, Gen counts the tokens of all of them. In parentheses: transfer-only estimates
+                without MTP if every expert is in RAM (Gen: dense weights read from VRAM and each step's experts from
+                RAM; PP: every expert copied once per prompt chunk). These omit compute costs and transfer overlap;
+                they are not strict upper bounds. On unified memory, the copy and GPU reads share bandwidth.</dd>
             <dt>Concurrency+MTP</dt>
             <dd>Conversations at once + most draft tokens per step = rows per step. In parentheses: the prompts (sp =
                 the standard prompts) and, when the drafter ran, the share of draft tokens the model kept.</dd>

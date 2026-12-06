@@ -283,6 +283,7 @@ private:
     double get_gpu_weight_share() const;
     /// Gets the bytes of the model's weights in its layers: the dense weights and, in `experts`, its routed experts'.
     /// Neither the drafter's weights nor those kept outside the layers (the embedding, DeepSeek's engram rows) count.
+    /// The layer-split sizing API includes allocation overhead (and DeepSeek's dense scratch), so this is an estimate.
     uint64_t get_weight_bytes(uint64_t& experts) const;
     /// Gets the least `card`'s pool may hold now: the pages of a conversation token minimum of `tokens_min`, and
     /// those each decoding conversation takes there at the end of its request, in whole chunks.
@@ -1478,8 +1479,9 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
         h.dec.max_new = std::min<int64_t>(req.max_new, settings_.conversation_context - n);
         // Mixed sampled windows need per-row proposal distributions before lookup can be enabled.
         const bool lookup = smp.temperature <= 0.0f;
-        // Eligibility is fixed for this request; enabling a source later takes effect on its next request.
+        // Auto may load the model drafter during this request; its proposal callback checks whether it is loaded.
         h.dec.draft_enabled = h.dec.draft_enabled && settings_.step.lookahead > 0 && (is_model_drafting() ||
+            (settings_.drafter_auto && facts_.has_drafter) ||
             (lookup && (settings_.suffix_draft > 0 || settings_.lookup_chain > 0)));
         if (h.dec.draft_enabled) {
             // One conversation's window stays within kVerifyNarrowT rows, what the MTP drafter and its saved rows
@@ -3714,6 +3716,8 @@ bool PagedEngine::steer_drafter(int64_t tokens) {
     const bool switched = switch_drafter(!settings_.drafter, err);
     if (!switched)
         say("--drafter auto: %s\n", err.c_str());
+    else
+        apply_settings();
     drafter_switch_at_ = switched ? kAutoDrafterDebounceTokens : kAutoDrafterRetryTokens;
     return true;
 }

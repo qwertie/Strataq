@@ -35,6 +35,17 @@ describe('addRun', () => {
         addRun(file, { ...INPUTS, commit: '11111111' }, makeRun('2026-12-03T00:00:00Z', [9], [400]));
         expect(file.entries).toHaveLength(2);
     });
+
+    it('keeps different engine binaries and sampling requests separate', () => {
+        const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
+        const run = makeRun('2026-12-01T00:00:00Z', [10], [500]);
+        const inputs = { ...INPUTS, engineSha256: 'binary-a',
+            settings: { ...INPUTS.settings, sampling: { temperature: 0.7, top_k: 20 } } };
+        addRun(file, inputs, run);
+        addRun(file, { ...inputs, engineSha256: 'binary-b' }, run);
+        addRun(file, { ...inputs, settings: { ...inputs.settings, sampling: { temperature: 0.7, top_k: 40 } } }, run);
+        expect(file.entries).toHaveLength(3);
+    });
 });
 
 describe('summarize', () => {

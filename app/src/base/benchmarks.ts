@@ -34,6 +34,8 @@ export interface BenchmarkEntry {
     /** The git commit of the checkout that ran the benchmark (8 hex digits), with `-dirty` if its engine sources
      *  had uncommitted changes. */
     commit: string;
+    /** Identifies the actual engine binary, which may have been built from a different checkout. */
+    engineSha256?: string;
     hardware: Hardware;
     settings: BenchmarkSettings;
     /** The model's weights, as the engine reported them. */
@@ -65,6 +67,8 @@ export interface BenchmarkSettings {
     /** The drafter setting: `auto`, `on` or `off`. */
     drafter: string;
     temperature: number;
+    /** Request keys after model defaults and profile overrides, including sampling and penalties. */
+    sampling?: Record<string, string | number>;
     /** The draft acceptance rule, e.g. `typical`. */
     draftRule: string;
     /** The largest prompt chunk read in one pass, in tokens. */
@@ -130,8 +134,8 @@ export interface Trial {
 export interface BenchmarkSummary {
     genTps: number;
     ppTps: number;
-    /** The generation and prompt-reading speeds that the memory speeds allow without a drafter if every expert
-     *  is in RAM (getGenBound, getPromptBound); undefined when a speed they need is unknown. */
+    /** Transfer-only estimates without a drafter if every expert is in RAM (getGenBound, getPromptBound).
+     *  These omit compute and assume sequential transfers; they are not strict upper bounds. */
     genBound?: number;
     ppBound?: number;
     transfer: TransferSpeeds;
@@ -208,6 +212,7 @@ export function summarize(entry: BenchmarkEntry): BenchmarkSummary {
  *  a drafter, if every expert is in RAM: each step reads the dense weights from the GPUs' memory once and, from the
  *  RAM, the experts the step's `concurrency` tokens pick (as many different ones as tokens that pick experts at
  *  random would). Undefined when the RAM's or the GPUs' speed is unknown.
+ *  This transfer-only estimate omits compute and overlap; copy bandwidth need not equal weight-read bandwidth.
  */
 export function getGenBound(weights: ModelWeights, speeds: TransferSpeeds, concurrency: number)
     : number | undefined {
@@ -223,6 +228,8 @@ export function getGenBound(weights: ModelWeights, speeds: TransferSpeeds, concu
  *  Gets the prompt-reading speed (tokens per second) that the memory speeds allow if every expert is in RAM: each
  *  prompt chunk of up to `chunk` tokens copies every expert to the GPU once over the PCIe link and reads the dense
  *  weights from the GPU's memory once. Undefined when a speed it needs is unknown.
+ *  This is an estimate, not a strict bound: some chunks reach fewer experts, transfers can overlap, and compute
+ *  costs are omitted. On unified memory the measured copy rate also shares bandwidth with the GPU's reads.
  */
 export function getPromptBound(weights: ModelWeights, speeds: TransferSpeeds, tokens: number, chunk?: number)
     : number | undefined {

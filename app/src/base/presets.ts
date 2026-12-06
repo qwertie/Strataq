@@ -35,9 +35,10 @@ export interface Preset {
 
 /** The settings a new preset starts with, which the benchmark's standard settings also use: a 128,000-token
  *  conversation limit (the engine sets a little memory aside per token of it at start), temperature 0.7 with typical
- *  draft acceptance, and the engine's defaults for the rest (the drafter automatic, every "hack" off). */
+ *  draft acceptance, the drafter automatic, every "hack" off, and the engine's defaults for the rest. */
 export const NEW_PRESET: { readonly args: readonly string[]; readonly sampling: Readonly<Preset['sampling']> } = {
-    args: ['--max-context', '128000', '--draft-rule', 'typical'],
+    args: ['--max-context', '128000', '--draft-rule', 'typical', '--drafter', 'auto',
+        '--expert-skip-hack', '0', '--expert-drop-pct-hack', '0', '--disk-skip-hack', '0', '--route-prior-pct', '0'],
     sampling: { temperature: 0.7 },
 };
 

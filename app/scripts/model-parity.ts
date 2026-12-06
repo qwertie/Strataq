@@ -93,6 +93,8 @@ async function main() {
 async function run(o: Options, presetName: string, engineArgs: string[]): Promise<boolean> {
     const entry = await new PresetStore(o.presets).getByNameOrFile(presetName);
     const out = path.resolve(o.out!), seed = Number(o.seed), tokens = o.tokens ? Number(o.tokens) : undefined;
+    if (!Number.isSafeInteger(seed) || (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 1)))
+        throw new Error('--seed must be an integer and --tokens must be a positive integer.');
     const exe = o.exe ? path.resolve(o.exe) : entry.preset.exe ?? '';
     const commit = getCommit(), date = getLocalTime();
     let args = setArg(setArg(entry.preset.args, '--vision', undefined), '--save-on-shutdown', 'off');
@@ -150,12 +152,13 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
             rmSync(privatePack, { recursive: true, force: true });
     }
     saveResult(result, `${out}.json.gz`);
-    if (o.save) {
+    const passed = report(result, snapshot, o.exact);
+    if (o.save) {   // (also a run that fails: saving it accepts a change of the answers as the new snapshot)
         const file = path.join(SNAPSHOTS, packKey, `${date.slice(0, 10)}-${commit.slice(0, 9)}.json.gz`);
         saveResult(result, file);
         console.log(`snapshot saved: ${path.relative(ROOT, file)}`);
     }
-    return report(result, snapshot, o.exact);
+    return passed;
 }
 
 /** Loads the model of `entry`, waits until its experts are loaded, gets use(model) and unloads it. */

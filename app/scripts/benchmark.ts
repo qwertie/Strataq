@@ -14,6 +14,7 @@
  *  conversations as the engine runs at once, each answering one of the standard prompts, after a warm-up.
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -125,7 +126,7 @@ async function chooseSettings(profile: PresetEntry, o: { 'standard'?: boolean; '
     if (o.standard || o['profile-settings'])
         return !!o.standard;
     const describe = (p: Preset) => JSON.stringify([splitArgs(p.args ?? []).map(a => a.join(' ')).sort(),
-        p.sampling?.temperature]);
+        p.sampling]);
     if (describe(getBenchmarkPreset(profile, true).preset) === describe(getBenchmarkPreset(profile, false).preset))
         return true;
     for (;;) {
@@ -168,11 +169,13 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
     const trials: Trial[] = [];
     let model: LoadedModel | undefined;
     let first: { report: MemoryReport; vramPct: number; transfer: TransferSpeeds } | undefined;
+    let sampling: Record<string, string | number> = {};
     try {
         while (trials.length < 2 || (trials.length < 3 && !areTrialsClose(trials[0], trials[1]))) {
             if (!model) {
                 console.log('  starting the engine and waiting for its experts to load');
                 model = await LoadedModel.load(profile, logs);
+                sampling = getSamplingKeys(getSampling(model));
                 await model.engine.waitForExperts();
                 await readPrompt(model, 'warm-up'); // (the prompt measurement comes after a warm-up)
             }
@@ -199,7 +202,9 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
     return {
         entry: {
             model: getModelName(profile.preset), quant: getQuant(profile.preset), commit: getCommit(),
-            hardware: getHardware(report), settings: getSettings(profile.preset, standard, report),
+            engineSha256: createHash('sha256').update(await readFile(getEngineCommand(profile, logs).exe))
+                .digest('hex'),
+            hardware: getHardware(report), settings: getSettings(profile.preset, standard, report, sampling),
             weights: {
                 totalMiB: report.settings.weights_mib ?? 0, expertMiB: report.settings.expert_weights_mib ?? 0,
                 expertsPerToken: report.settings.experts_per_token ?? 0,
@@ -244,6 +249,7 @@ async function measureGeneration(model: LoadedModel, onStart: () => Promise<void
     const generating = new Array<boolean>(conversations).fill(false);
     let phase: 'warm-up' | 'measure' = 'warm-up';
     let tokens = 0, seconds = 0, last: number | undefined, started: Promise<void> | undefined;
+    let startError: unknown;
     let statsAtStart: EngineStats | undefined;
     let nextPrompt = 0;
     await Promise.all(generating.map(async (_, i) => {
@@ -256,14 +262,18 @@ async function measureGeneration(model: LoadedModel, onStart: () => Promise<void
                         onToken(i);
                 }
             } catch (e) {
-                if (!stop.signal.aborted)
+                if (!stop.signal.aborted) {
+                    stop.abort();
                     throw e;
+                }
             }
             generating[i] = false;
             last = undefined;
         }
     }));
     await started;
+    if (startError)
+        throw startError;
     const drafts = (s?: EngineStats) => [s?.decode?.guesses ?? 0, s?.decode?.kept ?? 0];
     const [drafted0, kept0] = drafts(statsAtStart), [drafted1, kept1] = drafts(model.engine.stats);
     return { genTokens: tokens, genSeconds: seconds, ...(drafted1 > drafted0
@@ -272,6 +282,8 @@ async function measureGeneration(model: LoadedModel, onStart: () => Promise<void
     /** Counts a token of conversation `i`: its time since the previous token counts while every conversation is
      *  generating (the first token of an answer only starts its conversation's count). */
     function onToken(i: number) {
+        if (stop.signal.aborted)
+            return;
         const now = performance.now() / 1000;
         if (!generating[i]) {
             generating[i] = true;
@@ -287,7 +299,10 @@ async function measureGeneration(model: LoadedModel, onStart: () => Promise<void
             phase = 'measure';
             tokens = seconds = 0;
             statsAtStart = model.engine.stats;
-            started = onStart();
+            started = onStart().catch(e => {
+                startError = e;
+                stop.abort();
+            });
         } else if (phase === 'measure' && seconds >= MEASURE.seconds && tokens >= MEASURE.tokens) {
             stop.abort();
         }
@@ -312,7 +327,8 @@ function getRoom(model: LoadedModel, prompt: readonly number[]): number {
 }
 
 /** Gets the percent of the model's weights in the GPUs' memory: their experts and every dense weight (the paged
- *  engines keep the dense weights in the GPUs). */
+ *  engines keep the dense weights in the GPUs). The report's expert category also includes drafter experts;
+ *  exact main-model residency needs a separate engine counter. */
 function getVramPct(report: MemoryReport): number {
     const total = report.settings.weights_mib ?? 0, experts = report.settings.expert_weights_mib ?? 0;
     const gpuExperts = report.memories.filter(m => m.id.startsWith('gpu'))
@@ -324,7 +340,7 @@ function getVramPct(report: MemoryReport): number {
 async function readTransferSpeeds(profile: PresetEntry, logs: string): Promise<TransferSpeeds> {
     const log = String(await readFile(getEngineCommand(profile, logs).logFile!, 'utf8'));
     const lastStart = log.lastIndexOf(' engine started: ');
-    const start = log.slice(lastStart >= 0 ? log.lastIndexOf('\n', lastStart) : 0);
+    const start = log.slice(lastStart >= 0 ? Math.max(0, log.lastIndexOf('\n', lastStart)) : 0);
     const find = (pattern: RegExp) => {
         const m = pattern.exec(start);
         return m ? Number(m[1]) : undefined;
@@ -346,7 +362,7 @@ function getModelName(preset: Preset): string {
 function getQuant(preset: Preset): string {
     const pack = getArg(preset.args, '--pack');
     const name = typeof pack === 'string' ? path.basename(pack) : '?';
-    const quant = name.replace(/^(qwen3\.[68][\w.]*?|deepseek-v4\.1-flash)-/i, '');
+    const quant = name.replace(/^(qwen3\.[68](?:-flash-next|-35b-a3b)?|deepseek-v4\.1-flash)-/i, '');
     return /^(i?q\d|bf16|f16)/i.test(quant) ? quant.toUpperCase() : quant;
 }
 
@@ -371,13 +387,14 @@ function getHardware(report: MemoryReport): Hardware {
 }
 
 /** Gets the settings a benchmark of `preset` ran with, from the preset and the engine's report. */
-function getSettings(preset: Preset, standard: boolean, report: MemoryReport): BenchmarkSettings {
+function getSettings(preset: Preset, standard: boolean, report: MemoryReport,
+    sampling: Record<string, string | number>): BenchmarkSettings {
     const s = report.settings;
     const recorded = splitArgs(preset.args ?? []).filter(([flag]) => !MODEL_FILE_FLAGS.includes(flag)
         && !BENCHMARK_FLAGS.some(([f]) => f === flag) && flag !== '--gpu-mib' && flag !== '--ram-mib');
     return {
         standard, concurrency: s.concurrent ?? 1, rows: s.rows ?? 1, drafter: DRAFTER_MODES[s.drafter ?? 0] ?? '?',
-        temperature: preset.sampling?.temperature ?? 0, draftRule: report.details.draft_rule ?? '?',
+        temperature: Number(sampling.temperature ?? 0), sampling, draftRule: report.details.draft_rule ?? '?',
         prefillChunk: s.prefill_chunk,
         memoryGB: {
             ram: Math.round((s['memory_mib.ram'] ?? 0) / 102.4) / 10,
