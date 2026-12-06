@@ -60,13 +60,13 @@ export class AppServer implements ChatHost {
         this.addRoutes();
     }
 
-    /** Starts listening; returns the address of the web UI. */
-    async listen(): Promise<string> {
+    /** Starts listening on `requestedPort` (default: the options' port); returns the address of the web UI. */
+    async listen(requestedPort = this.options.port): Promise<string> {
         const server = createServer(
             (req, res) => void this.handle(req, res).catch(error => sendHttpError(res, error)));
         await new Promise<void>((resolve, reject) => {
             server.once('error', reject);
-            server.listen(this.options.port, this.options.host, resolve);
+            server.listen(requestedPort, this.options.host, resolve);
         });
         const { port } = server.address() as AddressInfo;
         const host = this.options.host === '0.0.0.0' || this.options.host === '::' ? '127.0.0.1' : this.options.host;

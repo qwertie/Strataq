@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
 import { AppServer } from './app.ts';
@@ -34,7 +35,7 @@ async function main() {
         logsFolder: path.resolve(o.logs ?? path.join(presetsFolder, 'logs')), webRoot: path.resolve(o.web),
         benchmarksFolder: path.join(path.dirname(appFolder), 'benchmarks'),
     });
-    const url = await app.listen();
+    const url = await listenOrOfferAnotherPort(app);
     console.log(`Strataq is at ${url}`);
     console.log(`Presets: ${presetsFolder}`);
     if (o.host !== '127.0.0.1' && o.host !== 'localhost' && !o['api-key'])
@@ -53,6 +54,42 @@ async function main() {
             process.exit(0);
         });
     }
+}
+
+/** Starts the CLI server, asking console users before choosing another port when the requested one is taken. */
+async function listenOrOfferAnotherPort(app: AppServer): Promise<string> {
+    const { port } = app.options;
+    try {
+        return await app.listen();
+    } catch (e) {
+        if (!isPortInUse(e))
+            throw e;
+    }
+    console.warn(`Port ${port} is in use, perhaps by another copy of Strataq.`);
+    console.warn('WARNING: Strataq is not designed to run two instances at the same time.');
+    if (!process.stdin.isTTY) {
+        console.error('Stop the other program, or choose another port with --port N.');
+        process.exit(1);
+    }
+    const input = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await input.question('Start on another port anyway? [y/N] ').finally(() => input.close());
+    if (!/^(y|yes)$/i.test(answer.trim()))
+        process.exit(1);
+    for (let next = port + 1; next <= 65535; next++) {
+        try {
+            return await app.listen(next);
+        } catch (e) {
+            if (!isPortInUse(e))
+                throw e;
+        }
+    }
+    // Let the OS choose when no higher port is available.
+    return app.listen(0);
+}
+
+/** Identifies the bind failure for which the CLI can offer another port. */
+function isPortInUse(error: unknown) {
+    return error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
 }
 
 const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the web UI.
