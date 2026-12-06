@@ -2,8 +2,10 @@ import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from 'nod
 import path from 'node:path';
 
 import { getPresetFileName, type Preset, type PresetEntry } from '../base/presets.ts';
+import { findPackArch } from '../engine/launch.ts';
 
-/** Reads and writes the preset files (`strata-<name>.json`) of one folder. */
+/** Reads and writes the preset files (`strata-<name>.json`) of one folder. A preset read without `arch` gets the
+ *  model family of its pack folder, so that the model decides the engine, not the other way round. */
 export class PresetStore {
     readonly folder: string;
 
@@ -19,7 +21,7 @@ export class PresetStore {
             const entry: PresetEntry = { name: f.slice('strata-'.length, -'.json'.length),
                 file: path.join(this.folder, f), preset: {} };
             try {
-                entry.preset = JSON.parse(await readFile(entry.file, 'utf8'));
+                entry.preset = await readPreset(entry);
             } catch (e) {
                 entry.error = (e as Error).message;
             }
@@ -41,9 +43,9 @@ export class PresetStore {
     async getByNameOrFile(nameOrFile: string): Promise<PresetEntry> {
         if (!nameOrFile.endsWith('.json'))
             return this.get(nameOrFile);
-        const file = path.resolve(nameOrFile);
-        return { name: path.basename(file, '.json').replace(/^strata-/, ''), file,
-            preset: JSON.parse(await readFile(file, 'utf8')) };
+        const entry: PresetEntry = { name: path.basename(nameOrFile, '.json').replace(/^strata-/, ''),
+            file: path.resolve(nameOrFile), preset: {} };
+        return { ...entry, preset: await readPreset(entry) };
     }
 
     /** Writes a preset, replacing the file safely (a crash leaves the old or the new file, never half of one).
@@ -64,4 +66,12 @@ export class PresetStore {
     async delete(name: string) {
         await unlink(path.join(this.folder, getPresetFileName(name)));
     }
+}
+
+/** Reads the preset file of `entry`, filling in a missing `arch` from its pack folder (findPackArch). */
+async function readPreset(entry: PresetEntry): Promise<Preset> {
+    const preset: Preset = JSON.parse(await readFile(entry.file, 'utf8'));
+    if (!preset.arch)
+        preset.arch = await findPackArch({ ...entry, preset }) ?? undefined;
+    return preset;
 }

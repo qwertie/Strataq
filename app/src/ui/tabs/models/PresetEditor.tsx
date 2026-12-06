@@ -74,7 +74,7 @@ export const PresetEditor = observer(function PresetEditor(p: {
         if (!name || name === packName.current)
             editing$.name.set(packName.current = getNewPresetName(pack, server$.presets.peek().map(e => e.name)));
     }, [pack]);
-    const familyField = <Select label="Model family" value={preset$.arch} emptyLabel="(guessed from the engine program)"
+    const familyField = <Select label="Model family" value={preset$.arch} emptyLabel="(found from the model pack)"
         choices={ENGINES.map(e => [e.arch, e.model] as const)}
         info={'Decides the engine program, the chat template, tool-call format and sampling defaults. Strataq sets '
             + 'it from the model pack when it can tell.'}/>;

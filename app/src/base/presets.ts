@@ -141,7 +141,8 @@ function isSpellingOf(f: string, flag: string): boolean {
     return f === flag || FLAG_ALIASES[f]?.flag === flag;
 }
 
-/** Gets the model family a preset runs: from `arch`, or guessed from the engine program's name. */
+/** Gets the model family a preset runs: from `arch` (which PresetStore fills in from the pack folder), else, for a
+ *  preset without a recognizable pack (a Strata-era one, say), guessed from its engine program's name. */
 export function getFamily(preset: Preset): ModelFamily {
     if (preset.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(preset.exe ?? ''))
         return 'deepseek41';
