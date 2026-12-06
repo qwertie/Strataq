@@ -1,18 +1,21 @@
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 
+import { getEngine, getPackArch, type EngineBuild } from '../base/engines.ts';
 import { getArg, type PresetEntry } from '../base/presets.ts';
+import { findEngineBuild } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 
-/** Gets the command that starts the engine of a preset. Relative paths in the preset start from its `cwd`,
- *  which starts from the preset file's folder; the engine's own arguments are relative to `cwd` too, since
- *  the engine runs there. */
+/** Gets the command that starts the engine of a preset: its `exe`, or the newest build of its model's engine.
+ *  Relative paths in the preset start from its `cwd`, which starts from the preset file's folder; the engine's own
+ *  arguments are relative to `cwd` too, since the engine runs there. */
 export function getEngineCommand(entry: PresetEntry, logsFolder: string): EngineCommand {
     const p = entry.preset;
-    if (!p.exe)
-        throw new Error(`The preset "${entry.name}" names no engine program.`);
-    const cwd = path.resolve(path.dirname(entry.file), p.cwd ?? '.');
+    const cwd = getWorkingFolder(entry);
+    const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: path.resolve(cwd, p.exe), libDirs: [] }
+        : getEngineBuild(entry);
     const env: NodeJS.ProcessEnv = { ...process.env, ...p.env };
-    const libDirs = (p.lib_dirs ?? []).map(d => path.resolve(cwd, d));
+    const libDirs = [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs];
     if (libDirs.length) {
         // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
         const name = process.platform === 'win32'
@@ -21,7 +24,7 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
     }
     if (p.gpu != null) {
         const gpus = Array.isArray(p.gpu) ? p.gpu.join(',') : String(p.gpu);
-        if (p.backend === 'hip') {
+        if ((p.backend ?? program.backend) === 'hip') {
             env.HIP_VISIBLE_DEVICES = gpus;
         } else {
             env.CUDA_DEVICE_ORDER = 'PCI_BUS_ID';
@@ -29,7 +32,7 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
         }
     }
     return {
-        exe: path.resolve(cwd, p.exe), args: p.args ?? [], cwd, env,
+        exe: program.exe, args: p.args ?? [], cwd, env,
         logFile: p.log ? path.resolve(cwd, p.log) : path.join(logsFolder, `${entry.name}.log`),
     };
 }
@@ -37,11 +40,38 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
 /** Gets the folder of a preset's tokenizer and chat template: its `tokenizer`, or the pack's `tokenizer`
  *  folder. */
 export function getTokenizerFolder(entry: PresetEntry): string {
-    const cwd = path.resolve(path.dirname(entry.file), entry.preset.cwd ?? '.');
-    const pack = getArg(entry.preset.args, '--pack');
+    const pack = getPackFolder(entry);
     if (entry.preset.tokenizer)
-        return path.resolve(cwd, entry.preset.tokenizer);
-    if (typeof pack !== 'string')
+        return path.resolve(getWorkingFolder(entry), entry.preset.tokenizer);
+    if (!pack)
         throw new Error(`The preset "${entry.name}" names neither a tokenizer folder nor a model pack (--pack).`);
-    return path.resolve(cwd, pack, 'tokenizer');
+    return path.join(pack, 'tokenizer');
+}
+
+/** Finds the `arch` of the model in a preset's pack folder from the folder's files. Returns undefined if the preset
+ *  names no pack, and null if the folder cannot be read or does not look like a pack of any engine. */
+export async function findPackArch(entry: PresetEntry): Promise<string | null | undefined> {
+    const pack = getPackFolder(entry);
+    return pack === undefined ? undefined : getPackArch(await readdir(pack).catch(() => [])) ?? null;
+}
+
+/** Gets the folder a preset's engine runs in. */
+function getWorkingFolder(entry: PresetEntry): string {
+    return path.resolve(path.dirname(entry.file), entry.preset.cwd ?? '.');
+}
+
+/** Gets the full path of a preset's model pack (`--pack`), if it names one. */
+function getPackFolder(entry: PresetEntry): string | undefined {
+    const pack = getArg(entry.preset.args, '--pack');
+    return typeof pack === 'string' ? path.resolve(getWorkingFolder(entry), pack) : undefined;
+}
+
+/** Gets the newest build of the engine that runs a preset's model; throws if there is none. */
+function getEngineBuild(entry: PresetEntry): EngineBuild {
+    const engine = getEngine(entry.preset);
+    const build = findEngineBuild(engine.name);
+    if (!build)
+        throw new Error(`The engine for ${engine.model} (${engine.name}) is not built yet. Edit the preset `
+            + `"${entry.name}" on the Models tab and click "Build it".`);
+    return build;
 }

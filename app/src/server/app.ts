@@ -6,12 +6,15 @@ import path from 'node:path';
 
 import { type EngineStats, type MemoryReport } from '../base/engine-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
-import { setArg, type Preset } from '../base/presets.ts';
+import { ENGINES, type EngineCheck } from '../base/engines.ts';
+import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
 import { getEngineHelp } from '../engine/engine-help.ts';
-import { getEngineCommand } from '../engine/launch.ts';
+import { findEngineBuild } from '../engine/builds.ts';
+import { findPackArch, getEngineCommand } from '../engine/launch.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
+import { openBuildWindow } from './build-window.ts';
 import { type ChatHost } from './chat-api.ts';
 import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
 import { LoadedModel } from './model.ts';
@@ -207,12 +210,24 @@ export class AppServer implements ChatHost {
         });
         r.add('POST', '/api/engine-help', async (req, res) => {
             // Runs a program the request names, so only for the reader's own computer
-            if (!isLoopback(req.socket.remoteAddress))
-                throw new HttpError(403, 'Engine help can be read only on this computer.');
+            requireLocal(req, 'Engine help can be read only on this computer.');
             const { preset } = await readJson<{ preset: Preset }>(req);
-            const entry = { name: 'help', file: path.join(this.presets.folder, 'help.json'), preset };
-            const command = getEngineCommand(entry, this.options.logsFolder);
+            const command = getEngineCommand(this.getUnsavedEntry(preset), this.options.logsFolder);
             sendJson(res, 200, await getEngineHelp(command.exe, command.cwd, command.env));
+        });
+        r.add('POST', '/api/engines/check', async (req, res) => {
+            requireLocal(req, 'Engines can be looked for only on this computer.');
+            const { preset } = await readJson<{ preset: Preset }>(req);
+            sendJson(res, 200, {
+                packArch: await findPackArch(this.getUnsavedEntry(preset)),
+                builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name)])),
+            } satisfies EngineCheck);
+        });
+        r.add('POST', '/api/engines/:name/build', async (req, res, p) => {
+            requireLocal(req, 'Engines can be built only on this computer.');
+            if (!ENGINES.some(e => e.name === p.name))
+                throw new HttpError(404, `There is no engine called "${p.name}".`);
+            sendJson(res, 200, { command: await openBuildWindow(p.name) });
         });
 
         r.add('GET', '/api/memory', async (_, res) =>
@@ -245,11 +260,16 @@ export class AppServer implements ChatHost {
                 pieces: tokens.map(t => model.tokenizer.decode([t])) });
         });
         r.add('GET', '/api/files', async (req, res) => {
-            if (!isLoopback(req.socket.remoteAddress))
-                throw new HttpError(403, 'Files can be browsed only on this computer.');
+            requireLocal(req, 'Files can be browsed only on this computer.');
             const folder = new URL(req.url!, 'http://x').searchParams.get('path') || '.';
             sendJson(res, 200, await listFolder(path.resolve(this.options.presetsFolder, folder)));
         });
+    }
+
+    /** Gets a preset that the editor has not saved as if it were a file in the presets folder, so that its relative
+     *  paths start where they will once it is saved. */
+    private getUnsavedEntry(preset: Preset): PresetEntry {
+        return { name: 'unsaved', file: path.join(this.presets.folder, 'unsaved.json'), preset };
     }
 
     /** Writes changed live settings into the loaded preset's engine arguments, as its new defaults. Settings
@@ -302,6 +322,12 @@ async function listFolder(folder: string) {
     }));
     entries.sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
     return { path: full, parent: path.dirname(full), separator: path.sep, entries };
+}
+
+/** Refuses a request from another computer with `message`. */
+function requireLocal(req: IncomingMessage, message: string) {
+    if (!isLoopback(req.socket.remoteAddress))
+        throw new HttpError(403, message);
 }
 
 function isLoopback(address = '') {

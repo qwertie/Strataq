@@ -5,6 +5,18 @@ contributors; the README covers everyday use. The app's tests are in [AGENTS.md]
 
 ## Building by hand
 
+`Build-engine.cmd` (Windows) and `Build-engine.sh` (Linux) in the checkout build an engine for the card they find
+(`Build-engine.cmd strata-q38`; without a name, all three engines) into `engine/build/cuda-release` or
+`engine/build/hip-release`. The Models tab's **Build it** button runs them. For an AMD card they detect the chip
+(`STRATAQ_HIP_ARCH=gfx1100` sets it) and take ROCm from `ROCM_PATH`, else on Windows from `HIP_PATH`, the checkout's
+`.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
+`engine/tools/hip/` into a `tuning` folder beside the engine (see below), and on Windows the HIP runtime's DLLs too.
+
+The app runs the newest copy of a preset's engine that it finds in a `build*` folder of the checkout or of `engine/`,
+in a folder of `engine/build/`, or in the `Release` folder of one of those, unless the preset names its own `exe`. For
+a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH` (Windows) or `LD_LIBRARY_PATH`
+(Linux).
+
 Build the engine of your model (`strata-q38` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
 The llama.cpp commit that the CUDA prompt kernels are tested with is in `engine/third_party/llama.cpp.commit`.

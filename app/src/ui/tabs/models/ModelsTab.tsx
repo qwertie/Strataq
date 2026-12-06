@@ -2,8 +2,9 @@ import { observer, useObservable } from '@legendapp/state/react';
 import { useWatched, WatchableSet, type DataTableColumn } from 'datatable-tree';
 import { useEffect, useState } from 'react';
 
+import { getEngine } from '../../../base/engines.ts';
 import { formatInt } from '../../../base/format.ts';
-import { getArg, getFamily, type PresetEntry } from '../../../base/presets.ts';
+import { getArg, type PresetEntry } from '../../../base/presets.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
@@ -110,7 +111,7 @@ const COLUMNS: DataTableColumn<PresetEntry>[] = [
     },
     {
         name: 'family', heading: 'Family', width: 110,
-        getValue: e => FAMILY_NAMES[e.preset.arch ?? getFamily(e.preset)],
+        getValue: e => getEngine(e.preset).model,
     },
     {
         name: 'context', heading: 'Max context', width: 110,
@@ -125,11 +126,6 @@ const COLUMNS: DataTableColumn<PresetEntry>[] = [
         },
     },
 ];
-
-/** Names of the model families, by `arch` value or family. */
-const FAMILY_NAMES: Record<string, string> = {
-    qwen: 'Qwen3.8', qwen4exp: 'Qwen3.8', qwen35moe: 'Qwen3.6', deepseek41: 'DeepSeek V4.1',
-};
 
 function getFileName(path: string | true | undefined) {
     return typeof path === 'string' ? path.split(/[\\/]/).filter(Boolean).at(-1) ?? path : '–';
