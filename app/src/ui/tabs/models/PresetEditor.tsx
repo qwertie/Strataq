@@ -61,9 +61,16 @@ export const PresetEditor = observer(function PresetEditor(p: {
         if (getArg(current.args, '--pack') === getArg(preset.args, '--pack') && current.cwd === preset.cwd)
             setCheck(result);
     }, 5000, [pack, editing.preset.cwd]);
+    // The model follows the pack; a pack that holds no known model forgets the one an earlier pack set (not one the
+    // reader chose for an unrecognized pack)
+    const packArch = useRef<string | null>(undefined);
     useEffect(() => {
         if (check?.packArch)
             preset$.arch.set(check.packArch);
+        else if (check?.packArch === null && packArch.current)
+            preset$.arch.set(undefined);
+        if (check)
+            packArch.current = check.packArch;
     }, [check?.packArch]);
     // A new preset is named after its pack until the reader types another name
     const packName = useRef('');
@@ -92,8 +99,9 @@ export const PresetEditor = observer(function PresetEditor(p: {
                         {field(PACK_SETTING)}
                         <TextField label="Preset name" value={editing$.name} placeholder="the model pack's name"
                             info="Shown in the table and used in the file name: strata-<name>.json."/>
-                        {/* (until a model is chosen, there is no engine to speak of) */}
-                        {pack !== undefined && <EngineField preset$={preset$} check={check} startFolder={startFolder}/>}
+                        {/* (until the model is known, from the pack or the family chosen, no engine can be named) */}
+                        {(editing.preset.arch || editing.preset.exe) &&
+                            <EngineField preset$={preset$} check={check} startFolder={startFolder}/>}
                         {check?.packArch === null && familyField}
                         {SETTINGS.filter(s => s.basic && fits(s) && s !== PACK_SETTING).map(field)}
                     </div>

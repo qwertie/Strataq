@@ -8,9 +8,7 @@ if not exist node_modules (
     echo Installing Strataq's packages...
     call npm ci || (pause & exit /b 1)
 )
-if not exist dist\benchmarks.html (
-    call npm run build || (pause & exit /b 1)
-)
+node scripts\build-if-stale.ts || (pause & exit /b 1)
 popd
 node "%~dp0app\scripts\benchmark.ts" %*
 set "benchmark_exit=%errorlevel%"
