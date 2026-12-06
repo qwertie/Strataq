@@ -2195,16 +2195,21 @@ __global__ void __launch_bounds__(THREADS) gr_up_q8_kernel(GrMulti m, const floa
 }
 
 
-// STRATA_HC_Q8 on HIP gfx12: gr_up_q8_kernel with 32 columns / 512 threads a block, so a block owns a whole q8_1 group
-// (STRATA_QFUSE_HC: no counter, no fence; the same arithmetic per value as gr_up_q8_kernel)
+// STRATA_HC_Q8 on HIP gfx12 and gfx1151: gr_up_q8_kernel with 32 columns / 512 threads a block, so a block owns a whole
+// q8_1 group (STRATA_QFUSE_HC: no counter, no fence; the same arithmetic per value as gr_up_q8_kernel).
+// The transposed butterfly reduces cross-lane moves while preserving each token's reduction tree.
 template <int T, int G = 1>
 __global__ void __launch_bounds__(Q32_THREADS) gr_up_q8_q32_kernel(GrMulti m, const float* __restrict__ part,
                                                            const float* __restrict__ ssg) {
+    constexpr int P = s26ts::pow2_ceil(T);
     __shared__ __align__(16) float lo[T][LR];
     __shared__ float rsS[T][HC];
     __shared__ float g[T][HC][Q32_COLS];
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int d0 = blockIdx.x * Q32_COLS;
+    const int tk = s26ts::tsum_token<P>(lane);   // the token represented by this lane after tsum
+    // Several lanes receive each sum; only one may write the token's results.
+    const bool owner = lane == s26ts::tsum_lane<P>(tk) && tk < T;
     constexpr int RPW8 = HC * Q32_COLS / Q32_WARPS;     // 8 rows per warp
     constexpr int NG = RPW8 / G;
     constexpr int NB = 1;
@@ -2233,8 +2238,8 @@ __global__ void __launch_bounds__(Q32_THREADS) gr_up_q8_q32_kernel(GrMulti m, co
             }
             rvA[bf][gg] = 0.0f; wnA[bf][gg] = 0.0f; boA[bf][gg] = 0.0f; ipA[bf][gg] = 0.0f;
             applyA[bf][gg] = false;
-            if (lane < T) {
-                const FusedGrArgs& a = m.a[lane];
+            if (owner) {
+                const FusedGrArgs& a = m.a[tk];
                 rvA[bf][gg] = a.R[i];
                 wnA[bf][gg] = a.w_norm[i];
                 applyA[bf][gg] = a.apply;
@@ -2280,29 +2285,30 @@ __global__ void __launch_bounds__(Q32_THREADS) gr_up_q8_q32_kernel(GrMulti m, co
             const int r = warp + (sg * G + gg) * Q32_WARPS;
             const int c = r / Q32_COLS, dd = r - c * Q32_COLS, i = c * N + d0 + dd;
             float rv = rvA[bf][gg];
-            float mine = 0.0f;
+            float acc[P];
 #pragma unroll
-            for (int k = 0; k < T; ++k) {
-                float acc = 0.0f;
+            for (int k = 0; k < P; ++k) {
+                acc[k] = 0.0f;
+                if (k >= T)
+                    continue;
 #pragma unroll
                 for (int s = 0; s < Q8_UPS; ++s) {
                     const int v = 4 * lane + 128 * s;
                     if (v < LR) {
                         const float4 x = *reinterpret_cast<const float4*>(&lo[k][v]);
-                        acc = fmaf(w[bf][gg][s].x, x.x, acc); acc = fmaf(w[bf][gg][s].y, x.y, acc);
-                        acc = fmaf(w[bf][gg][s].z, x.z, acc); acc = fmaf(w[bf][gg][s].w, x.w, acc);
+                        acc[k] = fmaf(w[bf][gg][s].x, x.x, acc[k]); acc[k] = fmaf(w[bf][gg][s].y, x.y, acc[k]);
+                        acc[k] = fmaf(w[bf][gg][s].z, x.z, acc[k]); acc[k] = fmaf(w[bf][gg][s].w, x.w, acc[k]);
                     }
                 }
-                acc = warp_sum(acc);
-                if (lane == k) mine = acc;
             }
-            if (lane < T) {
+            const float mine = s26ts::tsum<P>(acc, lane);
+            if (owner) {
                 if (applyA[bf][gg]) {
                     rv = fmaf(boA[bf][gg], 2.0f * sigmoidf_(ipA[bf][gg] / (float) HC), rv);
-                    m.a[lane].R_out[i] = rv;
+                    m.a[tk].R_out[i] = rv;
                 }
-                const float x = rv * wnA[bf][gg] * rsS[lane][c];
-                g[lane][c][dd] = x * sigmoidf_(mine);
+                const float x = rv * wnA[bf][gg] * rsS[tk][c];
+                g[tk][c][dd] = x * sigmoidf_(mine);
             }
         }
     }
