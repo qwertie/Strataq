@@ -19,6 +19,7 @@ import { type ChatHost } from './chat-api.ts';
 import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
 import { LoadedModel } from './model.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
+import { handleResponses } from './responses.ts';
 import { PresetStore } from './presets-store.ts';
 
 /** Where the server listens and where it keeps its files. */
@@ -184,6 +185,7 @@ export class AppServer implements ChatHost {
             model: this.model?.modelName }));
         r.add('GET', '/v1/models', (_, res) => handleModels(this, res));
         r.add('POST', '/v1/chat/completions', (req, res) => handleChatCompletions(this, req, res));
+        r.add('POST', '/v1/responses', (req, res) => handleResponses(this, req, res));
         r.add('POST', '/v1/messages', (req, res) => handleMessages(this, req, res));
         r.add('POST', '/v1/messages/count_tokens', (req, res) => handleCountTokens(this, req, res));
 

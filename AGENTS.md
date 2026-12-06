@@ -49,7 +49,8 @@ Facts you must not invent:
 - Do not carry one model family's quantization names, sizes or speeds over to another (Qwen3.8's to DeepSeek, say).
   RAM, graphics memory, unified memory (count it once), download size and disk space are different quantities.
 - The server's default address is `http://127.0.0.1:8080`. OpenAI clients use `/v1` (`/v1/chat/completions`);
-  Anthropic clients use the root and add `/v1/messages` themselves. There is no `/v1/responses` yet.
+  Anthropic clients use the root and add `/v1/messages` themselves. Codex uses `/v1/responses` (OpenAI Responses,
+  stateless: the client sends the whole conversation).
 
 ## Working on the code
 

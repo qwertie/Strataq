@@ -118,8 +118,9 @@ Strata's setup work too.
 - **Chat** talks to the loaded model. **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
   drag to resize the engine's pool while it runs, and the live settings. **API Monitor** shows each request to the
   APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
-- Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions) or `http://127.0.0.1:8080` (Anthropic
-  Messages). The Models tab shows the addresses and examples for Claude Code and OpenAI-compatible apps.
+- Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or
+  `http://127.0.0.1:8080` (Anthropic Messages). The Models tab shows the addresses and examples for Claude Code,
+  Codex and OpenAI-compatible apps.
 - Without the page: `node app/src/server/main.ts --load <preset name>` serves a preset from the command line
   (`--help` lists the options).
 - To measure your PC, double-click `Run-benchmark.cmd` (Windows) or run `./Run-benchmark.sh` (Linux) in the checkout.

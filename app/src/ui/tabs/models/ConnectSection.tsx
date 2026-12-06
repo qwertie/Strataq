@@ -12,8 +12,9 @@ export const ConnectSection = observer(function ConnectSection() {
     const model = status?.model?.modelName ?? '<model name>';
     return (
         <Section title="Connect your apps" info={<>Strataq answers the OpenAI Chat Completions API
-            (<code>/v1/chat/completions</code>) and the Anthropic Messages API (<code>/v1/messages</code>), with
-            streaming, reasoning and tool calls. Apps on this computer need no API key; type anything if an app
+            (<code>/v1/chat/completions</code>), the OpenAI Responses API (<code>/v1/responses</code>, which Codex
+            uses) and the Anthropic Messages API (<code>/v1/messages</code>), with streaming, reasoning and tool calls.
+            Apps on this computer need no API key; type anything if an app
             insists on one. To allow other computers, start Strataq with <code>--host 0.0.0.0 --api-key KEY</code>.
         </>}>
             <FlexColumn gap={10}>
@@ -22,6 +23,15 @@ export const ConnectSection = observer(function ConnectSection() {
                 <Fact label="Model name" value={model}/>
                 <Example title="Claude Code">
                     {`ANTHROPIC_BASE_URL=${origin} ANTHROPIC_AUTH_TOKEN=local claude --model ${model}`}
+                </Example>
+                <Example title="Codex: add to ~/.codex/config.toml">
+                    {`model = "${model}"
+model_provider = "strataq"
+
+[model_providers.strataq]
+name = "Strataq"
+base_url = "${origin}/v1"
+wire_api = "responses"`}
                 </Example>
                 <Example title="Any OpenAI-compatible app (opencode, Aider, Continue, OpenWebUI…)">
                     {`base URL: ${origin}/v1    API key: local    model: ${model}`}

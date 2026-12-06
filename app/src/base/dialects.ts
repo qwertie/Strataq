@@ -85,3 +85,61 @@ export interface AnthropicRequest extends SamplingRequest {
     thinking?: { type?: string; budget_tokens?: number };
     output_config?: { effort?: string };
 }
+
+/** An item of an OpenAI Responses request's `input`: a message, earlier output (reasoning, a tool call) or a tool's
+ *  result. Which fields are set depends on `type`. */
+export interface ResponsesItem {
+    type?: string;
+    role?: string;
+    content?: string | RawPart[] | null;
+    /** `function_call` / `custom_tool_call`: the tool's name, and its namespace (Codex's MCP tools). */
+    name?: string;
+    namespace?: string;
+    /** `function_call`: the arguments as a JSON string. */
+    arguments?: unknown;
+    /** `custom_tool_call`: the free-form input. */
+    input?: unknown;
+    call_id?: string;
+    /** `function_call_output` / `custom_tool_call_output`: the result, as text, parts or (some clients) JSON. */
+    output?: unknown;
+    /** `reasoning`: the thinking, in reasoning_text parts or in our own `encrypted_content`. */
+    encrypted_content?: string;
+    /** `additional_tools` (Codex): more tool definitions. */
+    tools?: ResponsesTool[];
+}
+
+/** A tool of an OpenAI Responses request: a function, a free-form `custom` tool, a `namespace` of them (Codex's MCP
+ *  servers), or one of OpenAI's hosted tools, which Strataq leaves out. */
+export interface ResponsesTool {
+    type?: string;
+    name?: string;
+    description?: string;
+    parameters?: JsonSchema;
+    /** `custom`: the input's format, e.g. `{ type: 'grammar', syntax: 'lark', definition }`. */
+    format?: { type?: string; syntax?: string; definition?: string };
+    /** `namespace`: its tools. */
+    tools?: ResponsesTool[];
+}
+
+/** An OpenAI Responses request body (`POST /v1/responses`), as Codex CLI sends it. */
+export interface ResponsesRequest extends SamplingRequest {
+    model?: string;
+    instructions?: string | RawPart[];
+    input?: string | ResponsesItem[];
+    tools?: ResponsesTool[];
+    tool_choice?: unknown;
+    stream?: boolean;
+    max_output_tokens?: number;
+    reasoning?: { effort?: string | number; summary?: string };
+    /** Extra data in the answer, e.g. `["reasoning.encrypted_content"]`. */
+    include?: string[];
+    /** Codex's facts about the request: `x-codex-turn-metadata` is a JSON string with its kind and conversation. */
+    client_metadata?: Record<string, unknown>;
+    parallel_tool_calls?: boolean;
+    text?: unknown;
+    metadata?: unknown;
+    previous_response_id?: string;
+    prompt?: unknown;
+    conversation?: unknown;
+    background?: boolean;
+}
