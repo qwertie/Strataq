@@ -1,16 +1,24 @@
 import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 
 import { Button } from './fields.tsx';
 import { FlexRow } from './layout.tsx';
 
-/** A modal box over the page. Escape or a click outside calls `onClose`. */
+/** The dialogs on the page, in the order they opened; Escape closes only the last. */
+const openDialogs: object[] = [];
+
+/** A modal box over the page. Escape or a click outside calls `onClose`. A dialog may open another over it. */
 export function Dialog(p: { title: ReactNode; onClose(): void; children: ReactNode; buttons?: ReactNode;
     width?: number }) {
+    const self = useRef({});
+    useEffect(() => {
+        openDialogs.push(self.current);
+        return () => void openDialogs.splice(openDialogs.indexOf(self.current), 1);
+    }, []);
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape')
+            if (e.key === 'Escape' && openDialogs.at(-1) === self.current)
                 p.onClose();
         };
         window.addEventListener('keydown', onKey);

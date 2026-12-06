@@ -8,7 +8,7 @@ import {
     formatArgLines, getArg, getFamily, getNewPresetName, NEW_PRESET, parseArgLines, setArg, splitArgs, type Preset,
     type PresetEntry
 } from '../../../base/presets.ts';
-import { SETTINGS, type SettingInfo } from '../../../base/settings.ts';
+import { isForFamily, SETTINGS, type SettingInfo } from '../../../base/settings.ts';
 import { Dialog } from '../../common/Dialog.tsx';
 import { Button, NumberField, Select, TextArea, TextField } from '../../common/fields.tsx';
 import { type Holder } from '../../common/holders.ts';
@@ -19,6 +19,7 @@ import { callApi, refreshPresets, server$, usePolling } from '../../data/server.
 import { PathField } from '../../parts/PathField.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
+import { AdvancedSettings } from './AdvancedSettings.tsx';
 import { EngineField } from './EngineField.tsx';
 
 /** The model pack folder's setting, the first field of the editor. */
@@ -47,9 +48,10 @@ export const PresetEditor = observer(function PresetEditor(p: {
     const family = getFamily(editing.preset), model = findSizedModel(editing.preset);
     const [saveError, setSaveError] = useState('');
     const [check, setCheck] = useState<EngineCheck>();
+    const [showAdvanced, setShowAdvanced] = useState(false);
     const issues = validate(editing, check, p.original?.name);
     const startFolder = server$.presetsFolder.get();
-    const fits = (s: SettingInfo) => !s.families || s.families.includes(family);
+    const fits = (s: SettingInfo) => isForFamily(s, family);
     const field = (s: SettingInfo) =>
         <SettingField key={s.flag} setting={s} value={holdArg(preset$.args, s.flag)} startFolder={startFolder}
             model={model}/>;
@@ -114,9 +116,14 @@ export const PresetEditor = observer(function PresetEditor(p: {
                         {check?.packArch === null && familyField}
                         {SETTINGS.filter(s => s.basic && fits(s) && s !== PACK_SETTING).map(field)}
                     </div>
-                    <Expander title="Advanced settings">
+                    <Expander title="More settings">
                         <FlexColumn gap={14}>
                             <SettingGroups settings={SETTINGS.filter(s => !s.basic && fits(s))} field={field}/>
+                            <FlexRow align="center">
+                                <Button onClick={() => setShowAdvanced(true)}>Advanced settings…</Button>
+                                <span className="muted small">Every other setting the engine reads, with the engine's
+                                    own descriptions.</span>
+                            </FlexRow>
                             <h3>Files and environment</h3>
                             <div className="form-grid">
                                 <TextField label="Model name for the APIs" value={preset$.model_name}
@@ -159,6 +166,8 @@ export const PresetEditor = observer(function PresetEditor(p: {
                         </FlexColumn>
                     </Expander>
                 </FlexColumn>
+                {showAdvanced && <AdvancedSettings preset={editing.preset} field={field}
+                    onClose={() => setShowAdvanced(false)}/>}
             </ValidatedContext.Provider>
         </Dialog>);
 

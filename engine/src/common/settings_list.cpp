@@ -1448,8 +1448,8 @@ constexpr SettingInfo kSettings[] = {
     {"ds4-a-mb", Int, DSV41, Experimental,
      "Sets the base attention slab in MiB on any GPU. Default 8 on discrete cards, 32 on unified memory."},
     {"ds4-async-t", Int, DSV41, Default,
-     "Sets the largest decode window, in rows, that runs on the async path. Default 8. "
-     "Setup writes 4 on Strix Halo."},
+     "Sets the largest decode window, in rows, that runs on the async path. Default 8. With 4, a Strix Halo "
+     "decoded 31% faster (engine 0.1.51, 2026-10-25)."},
     {"ds4-attn-slab", Int, DSV41, Rollback,
      "Sets the attention slab size in rows. Unset: automatic, up to 2048 rows. 0: the 0.2.6 rule. "
      "The speed-ups switch sets 0."},
@@ -1760,6 +1760,26 @@ const char* get_primary_option(const char* option) {
     const std::string_view arg = option;
     const SettingAlias* a = arg.starts_with("--") ? find_alias(arg.substr(2)) : nullptr;
     return a != nullptr ? primaries[a - kAliases].c_str() : option;
+}
+
+bool print_settings_if_asked(int argc, char** argv, std::string_view program) {
+    if (std::none_of(argv + 1, argv + argc, [](const char* a) { return std::string_view(a) == "--list-settings"; }))
+        return false;
+    std::fputs(get_settings_listing(program).c_str(), stdout);
+    return true;
+}
+
+std::string get_settings_listing(std::string_view program) {
+    static constexpr const char* kKinds[] = {"switch", "int", "number", "text"};
+    static constexpr const char* kStatuses[] = {"default", "opt-in", "rollback", "experimental", "debug", "retired"};
+    const SettingOwner own = program == "strata-q38" ? Qwen38 : program == "strata-ds41" ? DSV41
+                             : program == "strata-q36" ? Qwen36 : Shared;
+    std::string out;
+    for (const SettingInfo& s : kSettings)
+        if ((s.owner == Shared || s.owner == own) && s.status != Retired)
+            out += std::string(s.name) + '\t' + kKinds[(int) s.kind] + '\t' + kStatuses[(int) s.status] + '\t' +
+                   (s.live ? '1' : '0') + '\t' + s.doc + '\n';
+    return out;
 }
 
 bool take_setting_args(int& argc, char** argv, const std::string& program) {

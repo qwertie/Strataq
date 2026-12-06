@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getEngine, getPackArch } from '../src/base/engines.ts';
 import { findEngineBuild, getBuildRuntime } from '../src/engine/builds.ts';
+import { parseSettingsListing } from '../src/engine/engine-help.ts';
 import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
 
 describe('getEngine', () => {
@@ -112,3 +113,18 @@ async function makeFiles(root: string, files: string[]) {
         await writeFile(path.join(root, file), '');
     }
 }
+
+describe('parseSettingsListing', () => {
+    it('reads the engine\'s settings, one per tab-separated line, and skips other lines', () => {
+        const text = 'ds4-async-t\tint\tdefault\t0\tSets the largest window. Default 8.\r\n'
+            + 'rows\tint\tdefault\t1\tSets the rows.\nstrata-ds41: a warning\n'
+            + 'x\tcolour\tdefault\t0\tan unknown kind\n'
+            + 'x\tint\tdefault\t2\tan invalid live flag\n'
+            + '\tint\tdefault\t0\tan empty name\n';
+        expect(parseSettingsListing(text)).toEqual([
+            { name: 'ds4-async-t', kind: 'int', status: 'default', live: false,
+                doc: 'Sets the largest window. Default 8.' },
+            { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'Sets the rows.' },
+        ]);
+    });
+});

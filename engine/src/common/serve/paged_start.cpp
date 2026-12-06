@@ -90,6 +90,8 @@ double measure_ram_gbps(size_t bytes);
 }  // namespace
 
 int take_paged_options(int& argc, char** argv, const std::string& program, PagedSettings& s) {
+    if (strata::print_settings_if_asked(argc, argv, program))
+        return 0;
     strata::report_unknown_settings(program);
     if (!strata::take_setting_args(argc, argv, program))
         return 2;

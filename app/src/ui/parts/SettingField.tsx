@@ -43,7 +43,8 @@ export const SettingField = observer(function SettingField(p: {
     case 'switch':
         return <Select {...common} value={text} choices={ON_OFF} emptyLabel="(default)"/>;
     case 'words':
-        return <Select {...common} value={text} choices={s.words ?? []} emptyLabel="(default)"/>;
+        return <Select {...common} value={raw === true && s.bare ? { ...text, get: () => s.bare } : text}
+            choices={s.words ?? []} emptyLabel="(default)"/>;
     case 'file':
     case 'folder':
         return <PathField {...common} kind={s.kind} value={text} startFolder={p.startFolder}/>;

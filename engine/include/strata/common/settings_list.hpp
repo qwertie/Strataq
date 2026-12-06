@@ -91,4 +91,11 @@ bool take_setting_args(int& argc, char** argv, const std::string& program, std::
 /// Called by each engine's start.
 void report_unknown_settings(const std::string& program);
 
+/// Prints get_settings_listing(program) on stdout when `argv` holds --list-settings, for the app's settings editor
+/// (docs/contracts/settings.md). Gets whether it printed it; the engine then ends. Called by each engine's start.
+bool print_settings_if_asked(int argc, char** argv, std::string_view program);
+/// Gets the settings that engine `program` (strata-q38, strata-ds41 or strata-q36) reads, its own and the shared ones,
+/// one line each: name, kind, status, 1 if live else 0, and doc, separated by tabs. Retired settings are left out.
+std::string get_settings_listing(std::string_view program);
+
 }  // namespace strata

@@ -69,6 +69,14 @@ int main() {
     check(strata::find_setting("expert-skip-hack")->live && strata::find_setting("route-prior-pct")->live &&
               strata::find_setting("rows")->live && !strata::find_setting("pause-dir")->live,
           "live settings");
+
+    // an engine lists its own and the shared settings, without retired ones or other families'
+    const std::string listing = strata::get_settings_listing("strata-ds41");
+    check(listing.find("\nds4-async-t\tint\tdefault\t0\t") != std::string::npos &&
+              listing.find("\nrows\tint\tdefault\t1\t") != std::string::npos, "an engine's settings listed");
+    check(listing.find("\npcie-frac\t") == std::string::npos &&
+              listing.find("\ncpu-iq-all-exact1\t") == std::string::npos,
+          "another family's and retired settings left out");
     std::puts("settings_list_test: passed");
     return 0;
 }

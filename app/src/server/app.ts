@@ -9,8 +9,9 @@ import { type ServerStatus } from '../base/monitor-types.ts';
 import { ENGINES, type EngineCheck } from '../base/engines.ts';
 import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
-import { getEngineHelp } from '../engine/engine-help.ts';
+import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { findEngineBuild } from '../engine/builds.ts';
+import { type EngineCommand } from '../engine/engine.ts';
 import { findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
@@ -208,13 +209,10 @@ export class AppServer implements ChatHost {
             await this.unload();
             sendJson(res, 200, this.getStatus());
         });
-        r.add('POST', '/api/engine-help', async (req, res) => {
-            // Runs a program the request names, so only for the reader's own computer
-            requireLocal(req, 'Engine help can be read only on this computer.');
-            const { preset } = await readJson<{ preset: Preset }>(req);
-            const command = getEngineCommand(this.getUnsavedEntry(preset), this.options.logsFolder);
-            sendJson(res, 200, await getEngineHelp(command.exe, command.cwd, command.env));
-        });
+        r.add('POST', '/api/engine-help', async (req, res) =>
+            sendJson(res, 200, await getEngineHelp(await this.readEngineCommand(req))));
+        r.add('POST', '/api/engine-settings', async (req, res) =>
+            sendJson(res, 200, await getEngineSettings(await this.readEngineCommand(req))));
         r.add('POST', '/api/engines/check', async (req, res) => {
             requireLocal(req, 'Engines can be looked for only on this computer.');
             const { preset } = await readJson<{ preset: Preset }>(req);
@@ -266,6 +264,14 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, { id: p.id, tokens, text: model.tokenizer.decode(tokens),
                 pieces: tokens.map(t => model.tokenizer.decode([t])) });
         });
+    }
+
+    /** Gets the command that starts the engine of the preset a request sends, to run the engine for what it tells
+     *  about itself. It runs a program the request names, so only for the reader's own computer. */
+    private async readEngineCommand(req: IncomingMessage): Promise<EngineCommand> {
+        requireLocal(req, 'Engines can be asked about themselves only on this computer.');
+        const { preset } = await readJson<{ preset: Preset }>(req);
+        return getEngineCommand(this.getUnsavedEntry(preset), this.options.logsFolder);
     }
 
     /** Gets a preset that the editor has not saved as if it were a file in the presets folder, so that its relative

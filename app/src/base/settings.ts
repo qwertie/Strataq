@@ -1,3 +1,4 @@
+import { type EngineSetting } from './engine-types.ts';
 import { formatBytesPrecisely } from './format.ts';
 import { getConversationSizes, MODEL_NAMES, type SizedModel } from './model-sizes.ts';
 import { type ModelFamily } from './presets.ts';
@@ -25,10 +26,12 @@ export interface SettingInfo {
     kind: 'int' | 'number' | 'switch' | 'flag' | 'file' | 'folder' | 'text' | 'words';
     /** The choices of a `words` setting: the value and its label. */
     words?: readonly (readonly [string, string])[];
+    /** The choice a `words` setting's flag given without a value means, if the engine takes it bare. */
+    bare?: string;
     unit?: string;
     min?: number | ((s: LiveValues) => number | undefined);
     max?: number | ((s: LiveValues) => number | undefined);
-    /** Shown outside the "Advanced" part of the preset editor. */
+    /** Shown outside the "More settings" part of the preset editor. */
     basic?: boolean;
     /** Families whose engine takes it; all if absent. */
     families?: ModelFamily[];
@@ -289,6 +292,14 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'Writes the host times of each decode step to the model\'s log. The log grows quickly.',
     },
     {
+        flag: '--ds4-async-t', label: 'Largest window on the async path', kind: 'int', unit: 'rows', min: 1,
+        families: ['deepseek41'],
+        help: 'Decode windows of up to this many rows run on the asynchronous path; larger ones run synchronously. '
+            + 'Default 8. On a Strix Halo (Ryzen AI Max+ 395, 128 GB) with the 2.00 bpw pack, 4 decoded 256-token '
+            + 'code answers 31% faster (20.1-21.3 against 15.9-16.3 tok/s, greedy), measured with engine 0.1.51 on '
+            + '2026-10-25. The answers are the same; only the scheduling changes.',
+    },
+    {
         flag: '--resident-experts', label: 'Low-RAM resident mode', kind: 'flag', families: ['qwen'],
         help: 'For PCs with little RAM: the experts\' file is mapped and the CPU\'s experts stay in RAM (page-locked '
             + 'when possible), leaving 4 GiB free. Gives the same answers.',
@@ -306,6 +317,18 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'Lets the model read pictures in messages (needs the vision encoder).',
     },
 ];
+
+/** Gets how the preset editor shows a setting of the engine's own list that the catalog does not describe: by its
+ *  name, with the engine's doc. A switch is written 1 or 0, as the engine reads it. */
+export function getEngineSettingInfo(e: EngineSetting): SettingInfo {
+    return { flag: `--${e.name}`, label: e.name, help: e.doc, kind: e.kind === 'switch' ? 'words' : e.kind,
+        ...(e.kind === 'switch' ? { words: [['1', 'On'], ['0', 'Off']], bare: '1' } : {}) };
+}
+
+/** Tells whether the engine of model family `family` takes setting `s`. */
+export function isForFamily(s: SettingInfo, family: ModelFamily): boolean {
+    return !s.families || s.families.includes(family);
+}
 
 /** Gets the catalog entry for an engine flag. */
 export function findSetting(flag: string): SettingInfo | undefined {

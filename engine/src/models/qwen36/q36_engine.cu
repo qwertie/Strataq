@@ -3652,6 +3652,8 @@ int strata::qwen35::run(int argc, char** argv) {
     bool warm = true;
     int expert_slots = 0, batch = 0, draft_vocab = -1;
     bool serve_mode = false, graph = true, vision = false;
+    if (strata::print_settings_if_asked(argc, argv, "strata-q36"))
+        return 0;
     if (!strata::take_setting_args(argc, argv, "strata-q36"))
         return 2;
     for (int i = 1; i < argc; ++i) {

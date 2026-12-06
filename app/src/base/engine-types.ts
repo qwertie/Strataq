@@ -90,6 +90,25 @@ export interface MemoryReport {
     pauseDirectory?: string;
 }
 
+/** The kinds of value a setting of the engine's own list takes: a switch (1 or 0), a whole number, a number or
+ *  text. */
+export const ENGINE_SETTING_KINDS = ['switch', 'int', 'number', 'text'] as const;
+/** Who a setting of the engine's own list is for: the normal path, features off unless set, ways back to an older
+ *  default, code paths and knobs for measuring, and prints, traces and checks. */
+export const ENGINE_SETTING_STATUSES = ['default', 'opt-in', 'rollback', 'experimental', 'debug'] as const;
+
+/** A setting from an engine's own list, which `--list-settings` prints (docs/contracts/settings.md). */
+export interface EngineSetting {
+    /** Its name: the engine takes it as `--<name>` or the variable `STRATA_<NAME>`. */
+    name: string;
+    kind: typeof ENGINE_SETTING_KINDS[number];
+    status: typeof ENGINE_SETTING_STATUSES[number];
+    /** True if it can change while the engine runs. */
+    live: boolean;
+    /** What it does and its default, in the engine's words. */
+    doc: string;
+}
+
 /** The engine's once-a-second `STATS` line: running totals since it became ready (see requests.md). */
 export interface EngineStats {
     seconds: number;

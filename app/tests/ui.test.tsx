@@ -34,6 +34,9 @@ const ANSWERS: Record<string, unknown> = {
     '/api/stats': [STATUS.stats, { seconds: 3, decode: { steps: 20, rows: 40, conversations: 22 } }],
     '/api/requests': [DETAIL],
     '/api/requests/q2': DETAIL,
+    '/api/engine-settings': [
+        { name: 'ds4-chunk-x', kind: 'switch', status: 'opt-in', live: false, doc: 'Turns the x path on.' },
+        { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'The catalog shows this one.' }],
 };
 
 describe('App', () => {
@@ -60,7 +63,7 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it('opens the preset editor with validation and the advanced settings', async () => {
+    it('opens the preset editor with validation, more settings and the advanced settings', async () => {
         window.location.hash = 'models';
         const { App } = await import('../src/ui/App.tsx');
         const root = document.createElement('div');
@@ -73,9 +76,18 @@ describe('App', () => {
         expect(document.body.textContent).toContain('Give the preset a name.');
         expect(document.body.textContent).toContain("Choose the model's pack folder.");
         expect(document.body.textContent).not.toContain('Browse…');
-        await click('▸ Advanced settings');
+        await click('▸ More settings');
         expect(document.body.textContent).toContain('Rows per step');
         expect(document.body.textContent).toContain('Other engine arguments');
+        await click('Advanced settings…');
+        await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+        expect(document.body.textContent).toContain('Opt-in: off unless set (1)');
+        expect(document.body.textContent).not.toContain('The catalog shows this one.');
+        await click('▸ Opt-in: off unless set (1)');
+        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+        await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+        expect(document.body.textContent).toContain('New preset');
         expect(errors).toEqual([]);
     });
 });
