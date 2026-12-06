@@ -20,7 +20,8 @@ function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: nu
             gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24 }] },
         settings: {
             standard: true, concurrency: 2, rows: 4, drafter: 'auto', temperature: over.temperature ?? 0.7,
-            draftRule: 'typical', memoryGB: { ram: 21.4, gpus: [14.4] }, prompts: 'sp', args: ['--kv', 'int8'],
+            draftRule: 'typical', memoryGB: { ram: 21.4, gpus: [14.4] }, prompts: 'sp', longPromptTokens: 14336,
+            args: ['--kv', 'int8'],
             env: { TEST_VAR: '1' },
         },
         weights: { totalMiB: 20000, expertMiB: 18000, expertsPerToken: 8, expertsPerLayer: 128 },

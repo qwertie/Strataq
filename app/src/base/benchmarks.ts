@@ -77,6 +77,8 @@ export interface BenchmarkSettings {
     memoryGB: { ram: number; gpus: number[] };
     /** Which prompts the conversations got: `sp` for STANDARD_PROMPTS. */
     prompts: string;
+    /** The size of the prompt that measures prompt reading, in tokens (LONG_PROMPT_TOKENS when it was made). */
+    longPromptTokens: number;
     /** The engine's other arguments, without file paths, e.g. `--kv int8`. */
     args: string[];
     /** Environment variables set for the engine. */
@@ -158,6 +160,13 @@ export const STANDARD_PROMPTS: readonly string[] = [
     'Write a recursive-descent parser and evaluator for floating-point math with standard unary/binary operators '
         + 'including + - * / % ^, in a modern C++ console app without 3rd-party libraries',
 ];
+
+/**
+ *  The size of the prompt that measures prompt reading, in the model's tokens: more than one prompt chunk of the
+ *  engines' usual 8,192 tokens, so that a larger chunk (--prefill 16384) shows in the speed, but not a whole number
+ *  of chunks of that size, as a real prompt seldom is.
+ */
+export const LONG_PROMPT_TOKENS = 14336;
 
 /** Limits under which a figure counts as bad or slow, marked with `*` (isSlow). */
 export const SLOW_LIMITS = { vramPct: 20, ssd: 1, pcie: 5, ram: 25, vram: 200 } as const;

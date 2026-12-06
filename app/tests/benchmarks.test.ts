@@ -11,7 +11,7 @@ const INPUTS: Omit<BenchmarkEntry, 'runs'> = {
     hardware: { os: 'Linux', arch: 'x64', cpu: 'Test CPU', ramGB: 64, gpus: [{ name: 'Test GPU', vramGB: 16 }] },
     settings: {
         standard: true, concurrency: 2, rows: 4, drafter: 'auto', temperature: 0.7, draftRule: 'typical',
-        prefillChunk: 4096, memoryGB: { ram: 32, gpus: [14] }, prompts: 'sp', args: ['--max-context 128000'], env: {},
+        prefillChunk: 4096, memoryGB: { ram: 32, gpus: [14] }, prompts: 'sp', longPromptTokens: 14336, args: ['--max-context 128000'], env: {},
     },
     weights: { totalMiB: 10000, expertMiB: 9000, expertsPerToken: 8, expertsPerLayer: 128 },
 };

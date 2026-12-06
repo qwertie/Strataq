@@ -1,7 +1,7 @@
 import { WatchableArray, WatchableSet, type DataTableColumn, type SortDirection } from 'datatable-tree';
 import { useEffect, useMemo, useState } from 'react';
 
-import { SLOW_LIMITS, STANDARD_PROMPTS } from '../../base/benchmarks.ts';
+import { LONG_PROMPT_TOKENS, SLOW_LIMITS, STANDARD_PROMPTS } from '../../base/benchmarks.ts';
 import { Button } from '../common/fields.tsx';
 import { FlexColumn, FlexRow } from '../common/layout.tsx';
 import { Table } from '../common/Table.tsx';
@@ -114,7 +114,8 @@ function Glossary() {
             <dd>Percent of the model's weights In VRAM when the generation measurement started.</dd>
             <dt>Gen and PP</dt>
             <dd>Generation and prompt-reading (prefill) speed in tokens per second, after a warm-up. With several
-                conversations at once, Gen counts the tokens of all of them. In parentheses: transfer-only estimates
+                conversations at once, Gen counts the tokens of all of them. PP reads a prompt of about
+                {' '}{LONG_PROMPT_TOKENS.toLocaleString('en-US')} tokens. In parentheses: transfer-only estimates
                 without MTP if every expert is in RAM (Gen: dense weights read from VRAM and each step's experts from
                 RAM; PP: every expert copied once per prompt chunk). These omit compute costs and transfer overlap;
                 they are not strict upper bounds. On unified memory, the copy and GPU reads share bandwidth.</dd>

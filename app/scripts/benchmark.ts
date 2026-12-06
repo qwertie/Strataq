@@ -28,7 +28,7 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
 import {
-    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, getLongPrompt, STANDARD_PROMPTS, summarize,
+    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, getLongPrompt, LONG_PROMPT_TOKENS, STANDARD_PROMPTS, summarize,
     type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkRun, type BenchmarkSettings,
     type Hardware, type TransferSpeeds, type Trial,
 } from '../src/base/benchmarks.ts';
@@ -182,6 +182,7 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
     let model: LoadedModel | undefined;
     let first: { report: MemoryReport; vramPct: number; transfer: TransferSpeeds } | undefined;
     let sampling: Record<string, string | number> = {};
+    let longPrompt: string | undefined;
     try {
         while (trials.length < 2 || (trials.length < 3 && !areTrialsClose(trials[0], trials[1]))) {
             if (!model) {
@@ -189,9 +190,10 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
                 model = await LoadedModel.load(profile, logs);
                 sampling = getSamplingKeys(getSampling(model));
                 await model.engine.waitForExperts();
-                await readPrompt(model, 'warm-up'); // (the prompt measurement comes after a warm-up)
+                longPrompt ??= getLongPromptOfTokens(model, LONG_PROMPT_TOKENS);
+                await readPrompt(model, longPrompt, 'warm-up'); // (the prompt measurement comes after a warm-up)
             }
-            const ppTrial = await readPrompt(model, `trial ${trials.length + 1}`);
+            const ppTrial = await readPrompt(model, longPrompt!, `trial ${trials.length + 1}`);
             const genTrial = await measureGeneration(model, async () => {
                 if (!first) {
                     const report = await model!.engine.getMemory();
@@ -234,11 +236,12 @@ function areTrialsClose(a: Trial, b: Trial): boolean {
         && close(a.ppTokens / a.ppSeconds, b.ppTokens / b.ppSeconds);
 }
 
-/** Reads the long prompt (getLongPrompt) once, with a marker of its own so that no cached conversation is reused,
+/** Reads `prompt` once, with a marker of its own so that no cached conversation is reused,
  *  and gets the engine's measurement of it. */
-async function readPrompt(model: LoadedModel, label: string): Promise<Pick<Trial, 'ppTokens' | 'ppSeconds'>> {
+async function readPrompt(model: LoadedModel, prompt: string, label: string)
+    : Promise<Pick<Trial, 'ppTokens' | 'ppSeconds'>> {
     const marker = `[benchmark ${label} ${Date.now().toString(36)}]`;
-    for await (const e of model.engine.generate(getPromptTokens(model, `${marker} ${getLongPrompt()}`),
+    for await (const e of model.engine.generate(getPromptTokens(model, `${marker} ${prompt}`),
         { maxNew: 1, keys: getSamplingKeys(getSampling(model)) })) {
         if (e.type === 'done')
             return { ppTokens: e.stats.promptTokens - (e.stats.reused ?? 0), ppSeconds: e.stats.promptMs / 1000 };
@@ -324,6 +327,22 @@ async function measureGeneration(model: LoadedModel, onStart: () => Promise<void
 /** Gets the sampling of the benchmark's requests: the preset's, over the model card's, without thinking. */
 function getSampling(model: LoadedModel): SamplingRequest {
     return model.getDefaultSampling(false);
+}
+
+/** Gets the long prompt (getLongPrompt) whose conversation, with readPrompt's marker, is about `tokens` of the
+ *  model's tokens: the fewest words that reach them. */
+function getLongPromptOfTokens(model: LoadedModel, tokens: number): string {
+    const count = (words: number) => getPromptTokens(model, `[benchmark trial 1 ${Date.now().toString(36)}] `
+        + getLongPrompt(words)).length;
+    let low = 1, high = 2 * tokens;   // (a word is at least one token)
+    while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (count(middle) >= tokens)
+            high = middle;
+        else
+            low = middle + 1;
+    }
+    return getLongPrompt(low);
 }
 
 /** Gets the prompt tokens of a one-message conversation, without thinking. */
@@ -412,7 +431,7 @@ function getSettings(preset: Preset, standard: boolean, report: MemoryReport,
             ram: Math.round((s['memory_mib.ram'] ?? 0) / 102.4) / 10,
             gpus: report.memories.filter(m => m.id.startsWith('gpu')).map(m => getGB(m.setting ?? 0)),
         },
-        prompts: 'sp',
+        prompts: 'sp', longPromptTokens: LONG_PROMPT_TOKENS,
         args: recorded.map(([flag, values]) => [flag, ...values.map(v => isPathFlag(flag) ? path.basename(v) : v)]
             .join(' ')),
         env: preset.env ?? {},
