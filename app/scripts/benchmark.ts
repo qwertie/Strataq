@@ -77,7 +77,7 @@ async function main() {
     const store = new PresetStore(o.presets);
     const input = createInterface({ input: process.stdin, output: process.stdout });
     try {
-        const profiles = positionals.length ? await Promise.all(positionals.map(p => findProfile(store, p)))
+        const profiles = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
             : await askProfiles(store, input);
         const plans: { profile: PresetEntry; standard: boolean }[] = [];
         for (const profile of profiles)
@@ -96,15 +96,6 @@ async function main() {
     } finally {
         input.close();
     }
-}
-
-/** Gets the profile `spec` names: a preset in `store`, or a preset file. */
-async function findProfile(store: PresetStore, spec: string): Promise<PresetEntry> {
-    if (!spec.endsWith('.json') || !existsSync(spec))
-        return store.get(spec.replace(/^strata-|\.json$/g, ''));
-    const file = path.resolve(spec);
-    return { name: path.basename(file, '.json').replace(/^strata-/, ''), file,
-        preset: JSON.parse(await readFile(file, 'utf8')) };
 }
 
 /** Asks which of `store`'s profiles to benchmark; exits when there are none. */
@@ -182,7 +173,7 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
             if (!model) {
                 console.log('  starting the engine and waiting for its experts to load');
                 model = await LoadedModel.load(profile, logs);
-                await waitForExperts(model);
+                await model.engine.waitForExperts();
                 await readPrompt(model, 'warm-up'); // (the prompt measurement comes after a warm-up)
             }
             const ppTrial = await readPrompt(model, `trial ${trials.length + 1}`);
@@ -224,12 +215,6 @@ function areTrialsClose(a: Trial, b: Trial): boolean {
     const close = (x: number, y: number) => Math.abs(x - y) <= AGREEMENT * Math.max(x, y);
     return close(a.genTokens / a.genSeconds, b.genTokens / b.genSeconds)
         && close(a.ppTokens / a.ppSeconds, b.ppTokens / b.ppSeconds);
-}
-
-/** Waits until the engine's expert pools have finished their start-up fill. */
-async function waitForExperts(model: LoadedModel) {
-    while ((await model.engine.getMemory()).expertFill?.loaded === false)
-        await new Promise(resolve => setTimeout(resolve, 250));
 }
 
 /** Reads the long prompt (getLongPrompt) once, with a marker of its own so that no cached conversation is reused,
