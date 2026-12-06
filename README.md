@@ -95,9 +95,10 @@ Strataq is a C++ engine with a Node.js server and a page you use in a browser or
   below); [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
 - The model: a pack folder made for Strata (and for Qwen3.8 its GGUF files).
 
-Then double-click **Strataq.cmd** (Windows) or run **./strataq.sh** (Linux) in the checkout. The first start installs
-the page's packages and builds it. It opens the desktop window if you built it (`npm run desktop` in `app/`, which
-needs Rust), and otherwise the same page in your browser.
+Then double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) in the checkout. The first
+start installs the page's packages and builds it; after an update it builds the page again. It opens the desktop
+window if you built it (`npm run desktop` in `app/`, which needs Rust; it is then rebuilt after updates too), and
+otherwise the same page in your browser.
 
 On the **Models** tab, click **New preset** and choose the model's pack folder: in the desktop window **Browse…** opens
 your system's folder dialog; in a browser, type or paste the folder's path. Strataq tells the model from the pack,

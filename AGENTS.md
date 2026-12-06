@@ -29,8 +29,8 @@ Strataq does not download engines or models. The user needs an engine program bu
 The Models tab finds the engine among the checkout's builds and offers to build a missing one with `Build-engine.cmd`
 or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)).
 
-1. Start it: `Strataq.cmd` (Windows) or `./strataq.sh` (Linux) in the checkout, or `npm start` in `app/`. The first
-   start needs `npm ci` and `npm run build` in `app/`, which the launchers do.
+1. Start it: `Run-on-Windows.cmd` (Windows) or `./Run-on-Linux.sh` (Linux) in the checkout, or `npm start` in `app/`.
+   The first start needs `npm ci` and `npm run build` in `app/`, which the launchers do.
 2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the model pack and the engine's
    arguments. The Models tab sets the model family (`arch`) from the pack; without an `exe`, the newest build of the
    family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`). Create one there, or write the file.

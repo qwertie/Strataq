@@ -1,8 +1,9 @@
 /**
  *  Builds the page (`vite build` into dist/) when its sources are newer than the last build, or there is none, so
- *  that the launchers (Strataq.cmd, strataq.sh, Run-benchmark.*) show the checkout's current page after an update.
- *  With --desktop (Strataq.cmd, strataq.sh), it also rebuilds the desktop app (`npm run desktop`) when its sources
- *  are newer than its program; only a desktop app that has been built once is kept up to date this way.
+ *  that the launchers (Run-on-Windows.cmd, Run-on-Linux.sh, Run-benchmark.*) show the checkout's current page after
+ *  an update. With --desktop (Run-on-Windows.cmd, Run-on-Linux.sh), it also rebuilds the desktop app
+ *  (`npm run desktop`) when its sources are newer than its program; only a desktop app that has been built once is
+ *  kept up to date this way.
  *
  *      node scripts/build-if-stale.ts [--desktop]
  */
