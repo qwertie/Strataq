@@ -159,6 +159,7 @@ textarea { resize: vertical; }
 .bubble-assistant p { margin: 0.4em 0; }
 .md-table { border-collapse: collapse; margin: 6px 0; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 3px 8px; text-align: left; }
+.help-table { font-size: 12px; } .help-table th, .help-table td { padding: 2px 4px; }
 blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
 .thinking { color: var(--muted); font-size: 13px; white-space: pre-wrap; }
 .composer textarea { width: 100%; }

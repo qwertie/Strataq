@@ -1,3 +1,5 @@
+import { formatBytesPrecisely } from './format.ts';
+import { getConversationSizes, MODEL_NAMES, type SizedModel } from './model-sizes.ts';
 import { type ModelFamily } from './presets.ts';
 
 /** Values of live settings as the engine reports them (switches as 1/0, word choices as text where the engine
@@ -16,6 +18,8 @@ export interface SettingInfo {
     label: string;
     /** What it does, shown in an InfoTip. A function gets the live values, for help that quotes them. */
     help: string | ((s: LiveValues) => string);
+    /** A table shown below the help, for one model if one is chosen (otherwise for all). */
+    helpTable?: (model?: SizedModel) => HelpTable;
     /** `switch`: a flag with the value on/off; `flag`: a flag that is present or absent; `file`, `folder`: a
      *  path. */
     kind: 'int' | 'number' | 'switch' | 'flag' | 'file' | 'folder' | 'text' | 'words';
@@ -31,6 +35,12 @@ export interface SettingInfo {
     /** True if the engine ends up with a different answer distribution or worse answers when it is changed
      *  carelessly; the UI marks it with ⚠. */
     risky?: boolean;
+}
+
+/** A table of figures in a setting's help: its column headings and its rows of cells. */
+export interface HelpTable {
+    head: readonly string[];
+    rows: readonly (readonly string[])[];
 }
 
 /** Explains the choices of the draft acceptance rule. */
@@ -62,10 +72,18 @@ export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--max-context', label: 'Max context per conversation', kind: 'int', unit: 'tokens', basic: true,
         min: 256,
-        help: 'The longest conversation (prompt and answer together, in tokens) the model is loaded for. Memory for '
-            + 'it '
-            + 'is set aside as conversations grow. To use a smaller limit for now and raise it later without '
-            + 'reloading, set "Per-conversation token limit" below.',
+        help: 'The longest conversation (prompt and answer together, in tokens) the model is loaded for. To use a '
+            + 'smaller limit for now and raise it later without reloading, set "Per-conversation token limit" below. '
+            + 'The table gives the memory conversations take: for each token a conversation holds, taken as it grows '
+            + 'from the memory it shares with the experts; for each token of this setting, set aside when the model '
+            + 'loads (Qwen3.6 sets all its conversation memory aside then); and for each conversation, before its '
+            + 'first token. A dash means unknown.',
+        helpTable: model => ({
+            head: ['Model', 'Context storage', 'Per token held', 'Per token of this setting', 'Per conversation'],
+            rows: getConversationSizes(model).map(s => [MODEL_NAMES[s.model], s.kv ?? '(no choice)',
+                formatBytesPrecisely(s.perToken), formatBytesPrecisely(s.perMaxToken),
+                formatBytesPrecisely(s.perConversation)]),
+        }),
     },
     {
         flag: '--conversation-tokens', live: 'context', label: 'Per-conversation token limit', kind: 'int',
