@@ -11,6 +11,14 @@ export function formatBytes(bytes: number | undefined): string {
     return gib >= 1 ? `${gib.toFixed(gib >= 100 ? 0 : 1)} GiB` : `${Math.round(bytes / 2 ** 20)} MiB`;
 }
 
+/** Formats a size in bytes in the largest unit it fills, with a decimal below 100: 295 B, 15.1 KiB, 112 MiB. */
+export function formatBytesPrecisely(bytes: number | undefined): string {
+    if (bytes == null)
+        return '–';
+    const power = bytes < 1024 ? 0 : Math.min(Math.floor(Math.log2(bytes) / 10), 3), n = bytes / 1024 ** power;
+    return `${n.toFixed(power && n < 100 ? 1 : 0)} ${['B', 'KiB', 'MiB', 'GiB'][power]}`;
+}
+
 /** Formats a rate with one decimal: 12.34 → "12.3". */
 export function formatRate(n: number | undefined): string {
     return n == null || !Number.isFinite(n) ? '–' : n.toFixed(1);

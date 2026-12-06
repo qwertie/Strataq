@@ -2,6 +2,7 @@ import { type Observable } from '@legendapp/state';
 import { observer, useObservable } from '@legendapp/state/react';
 import { useEffect, useState } from 'react';
 
+import { findSizedModel } from '../../../base/model-sizes.ts';
 import {
     formatArgLines, getArg, getFamily, NEW_PRESET, parseArgLines, setArg, splitArgs, type Preset, type PresetEntry
 } from '../../../base/presets.ts';
@@ -35,13 +36,14 @@ export const PresetEditor = observer(function PresetEditor(p: {
     }));
     const preset$ = editing$.preset;
     const editing = editing$.get();
-    const family = getFamily(editing.preset);
+    const family = getFamily(editing.preset), model = findSizedModel(editing.preset);
     const [saveError, setSaveError] = useState('');
     const issues = validate(editing, p.original?.name);
     const startFolder = server$.presetsFolder.get();
     const fits = (s: SettingInfo) => !s.families || s.families.includes(family);
     const field = (s: SettingInfo) =>
-        <SettingField key={s.flag} setting={s} value={holdArg(preset$.args, s.flag)} startFolder={startFolder}/>;
+        <SettingField key={s.flag} setting={s} value={holdArg(preset$.args, s.flag)} startFolder={startFolder}
+            model={model}/>;
 
     return (
         <Dialog title={p.original ? `Edit preset "${p.original.name}"` : 'New preset'} onClose={p.onClose} width={900}

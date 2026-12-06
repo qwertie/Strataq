@@ -1,7 +1,8 @@
 import { observer } from '@legendapp/state/react';
 import { type CSSProperties } from 'react';
 
-import { getBound, getHelp, type LiveValues, type SettingInfo } from '../../base/settings.ts';
+import { type SizedModel } from '../../base/model-sizes.ts';
+import { getBound, getHelp, type HelpTable, type LiveValues, type SettingInfo } from '../../base/settings.ts';
 import { Checkbox, NumberField, Select, TextField } from '../common/fields.tsx';
 import { type Holder } from '../common/holders.ts';
 import { PathField } from './PathField.tsx';
@@ -11,17 +12,23 @@ const ON_OFF = [['on', 'On'], ['off', 'Off']] as const;
 
 /** Edits one setting of the catalog, with the widget its kind calls for and its help in an InfoTip.
  *  `value` holds the setting as engine-argument text (`true` for a present `flag`, `undefined` when absent);
- *  `live` supplies current values for help text and ranges that depend on them. */
+ *  `live` supplies current values for help text and ranges that depend on them; `model`, the model whose figures a
+ *  help table shows (all models' when it is undefined). */
 export const SettingField = observer(function SettingField(p: {
     setting: SettingInfo;
     value: Holder<string | true | undefined>;
     live?: LiveValues;
+    model?: SizedModel;
     startFolder?: string;
     style?: CSSProperties;
 }) {
     const s = p.setting, raw = p.value.get();
     const common = {
-        label: <>{s.risky ? '⚠ ' : ''}{s.label}</>, info: <><code>{s.flag}</code>: {getHelp(s, p.live)}</>,
+        label: <>{s.risky ? '⚠ ' : ''}{s.label}</>,
+        info: <>
+            <code>{s.flag}</code>: {getHelp(s, p.live)}
+            {s.helpTable && <HelpTableView table={s.helpTable(p.model)}/>}
+        </>,
         style: p.style,
     };
     const text: Holder<string | undefined> = {
@@ -55,3 +62,13 @@ export const SettingField = observer(function SettingField(p: {
         return <TextField {...common} value={text}/>;
     }
 });
+
+/** Shows a setting's help table. */
+function HelpTableView(p: { table: HelpTable }) {
+    return (
+        <table className="md-table help-table">
+            <thead><tr>{p.table.head.map(h => <th key={h}>{h}</th>)}</tr></thead>
+            <tbody>{p.table.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}
+            </tbody>
+        </table>);
+}
