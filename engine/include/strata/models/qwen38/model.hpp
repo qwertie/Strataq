@@ -295,8 +295,6 @@ bool spill_discrete_gpu();
 std::string vram_free_note();
 /// Gets the share (%) of an expert cache's slots the prompt path may borrow with --prefill auto.
 int64_t get_auto_lend_pct();
-/// Prints the process's mapped file pages (the arena) at a step of the startup when STRATA_RSS_TRACE is set (Linux).
-void rss_probe(const char* where);
 /// Prints the VRAM left after a step of the startup when STRATA_TRACE is set (and checks the device with 2).
 void mem_mark(const char* where);
 /// Tells whether PcieAuto also refines a layer split's shares (strata/core/pcie_share_rule.hpp: on for a discrete

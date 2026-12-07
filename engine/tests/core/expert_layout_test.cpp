@@ -1,4 +1,4 @@
-// tests/core/expert_layout_test.cpp - native_experts.txt (v2/v3/v4) and the expert arena filled from GGUF shards,
+// tests/core/expert_layout_test.cpp - native_experts.txt (v2/v3/v4) and the experts read from GGUF shards,
 // without a model or a GPU.
 //
 //   1. Copies of the real packs' native_experts.txt (tests/data/native_experts: Q2_0, IQ2_XS, IQ3_XXS, IQ3_S,
@@ -7,14 +7,14 @@
 //      field, and the totals with the header's.
 //   2. The v4 shard column `gate,up,down` (an empty field = the --native shard); v5, four names, two names and a
 //      trailing column are refused.
-//   3. check_experts_gguf + load_experts_gguf on a synthetic arena at the real dimensions 2560/640 with Unsloth's
-//      format pairs (Q4_K/Q5_1, Q5_K/Q8_0): layer 1's gate/up in another file than its down.  Every byte of the
-//      arena is compared with the source tensors.  Then the refusals: an offset that is not the tensor's, a
-//      truncated file, a role named in the wrong file, a type or a shape the pack does not say, a missing file.
+//   3. check_experts_gguf + FileExpertSource reading the GGUF in place, on synthetic shards at the real dimensions
+//      2560/640 with Unsloth's format pairs (Q4_K/Q5_1, Q5_K/Q8_0): layer 1's gate/up in another file than its
+//      down.  Every byte of every blob is compared with the source tensors.  Then the refusals: an offset that is
+//      not the tensor's, a truncated file, a role named in the wrong file, a type or a shape the pack does not
+//      say, a missing file.
 #include "gguf_fixture.hpp"
 
 #include "strata/core/expert_source.hpp"
-#include "strata/base/gpu/pinned.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/cpu/native_expert.hpp"
 
@@ -189,25 +189,20 @@ void arena() {
     const ExpertLayout& L = strata::kernels::cpu::expert_layout();
     ok = strata::core::check_experts_gguf(A.string(), L, err);
     check(ok, "check_experts_gguf: every span is its tensor" + (ok ? "" : ": " + err));
-    std::vector<uint8_t> dst((size_t) L.total, 0xEE);
-    const strata::core::LoadStats st = strata::core::load_experts_gguf(A.string(), dst.data(), L, 3);
-    check(st.ok && st.bytes == L.total && L.total == total, "load_experts_gguf reads the whole arena (" +
-                                                                 std::to_string(L.total) + " B)");
-    // every byte: expert e's slice of role r comes from byte e * per[r] of that role's tensor
-    bool exact = true;
-    for (int64_t l = 0; l < 2 && exact; ++l) {
+    check(L.total == total, "the layout's total is the arena's (" + std::to_string(L.total) + " B)");
+    // the experts.bin layout the shards make: expert e's slice of role r is byte e * per[r] on of that role's tensor
+    std::vector<uint8_t> dst((size_t) L.total);
+    for (int64_t l = 0; l < 2; ++l) {
         const auto& fm = L.fmt[(size_t) l];
         const uint64_t per[3] = {fm.up_off, fm.up_off, fm.bytes - fm.down_off};
         const uint64_t off[3] = {0, fm.up_off, fm.down_off};
         const uint8_t seed[2][3] = {{11, 12, 13}, {21, 22, 23}};
-        for (int64_t e = 0; e < NE && exact; ++e)
-            for (int r = 0; r < 3 && exact; ++r) {
-                const uint8_t* got = dst.data() + L.blob_offset(l, e) + off[r];
+        for (int64_t e = 0; e < NE; ++e)
+            for (int r = 0; r < 3; ++r)
                 for (uint64_t j = 0; j < per[r]; ++j)
-                    if (got[j] != fixture::pattern(seed[l][r], (uint64_t) e * per[r] + j)) { exact = false; break; }
-            }
+                    dst[(size_t) (L.blob_offset(l, e) + off[r] + j)] =
+                        fixture::pattern(seed[l][r], (uint64_t) e * per[r] + j);
     }
-    check(exact, "every blob is [gate | up | down] of its expert, layer 1 from both files");
 
     {   // CS-T: the same blobs from FileExpertSource reading the shards in place (no experts.bin in the pack)
         strata::core::FileExpertSource fs;
@@ -226,19 +221,10 @@ void arena() {
                     same = same && b != nullptr && std::memcmp(b, dst.data() + L.blob_offset(l, e), n) == 0;
                     copies = copies && fs.copy_blob(l, e, buf.data()) &&
                              std::memcmp(buf.data(), dst.data() + L.blob_offset(l, e), n) == 0;
-                    const uint64_t released = fs.release(l, e);
-#if defined(_WIN32)
-                    const char* setting = std::getenv("STRATA_FILE_RELEASE");
-                    const bool enabled = setting != nullptr && std::strcmp(setting, "1") == 0;
-                    check(enabled ? released > 0 : released == 0, "GGUF mapped release honors its opt-in switch");
-#else
-                    check(released == 0, "GGUF mapped release remains unchanged outside Windows");
-#endif
-                    copies = copies && fs.copy_blob(l, e, buf.data()) &&
-                             std::memcmp(buf.data(), dst.data() + L.blob_offset(l, e), n) == 0;
                     transient = transient && fs.transient(l, e);
                 }
-            check(same && copies && transient, "blob() and copy_blob() equal the loaded arena byte for byte (transient)");
+            check(same && copies && transient,
+                  "blob() and copy_blob() are [gate | up | down] of each expert, layer 1 from both files (transient)");
             // a blob asked again in the same layer is the same buffer; its bytes hold through two more layers
             fs.begin_layer(0, nullptr, 0);
             const uint8_t* p = fs.blob(0, 1);
@@ -251,24 +237,7 @@ void arena() {
             check(p == q && std::memcmp(p, dst.data() + L.blob_offset(0, 1), (size_t) L.blob_bytes(0)) == 0,
                   "an assembled blob stays put while it is in use");
             check(fs.file_read_bytes() > 0, "the file tier counts its bytes (" + std::to_string(fs.file_read_bytes()) + ")");
-            // prefetch: a layer's experts fetched together on several threads, then the same bytes from blob()
-            bool pre = true;
-            for (int round = 0; round < 3; ++round)
-                for (int64_t l = 0; l < 2; ++l) {
-                    fs.begin_layer(l, nullptr, 0);
-                    fs.begin_layer(l == 0 ? 1 : 0, nullptr, 0);   // age the buffers so the prefetch refills them
-                    fs.begin_layer(l, nullptr, 0);
-                    const int64_t both[2] = {1, 0};
-                    fs.set_fetch_threads(2);
-                    fs.prefetch(l, both, 2);
-                    for (int64_t e = 0; e < NE; ++e) {
-                        const uint8_t* b = fs.blob(l, e);
-                        pre = pre && b != nullptr &&
-                              std::memcmp(b, dst.data() + L.blob_offset(l, e), (size_t) L.blob_bytes(l)) == 0;
-                    }
-                }
-            check(pre && fs.file_blob_bytes() > 0 && fs.file_ms() >= 0.0,
-                  "prefetch on 2 threads, then blob(): the same bytes");
+            check(fs.file_blob_bytes() > 0 && fs.file_ms() >= 0.0, "the assembled blobs are counted");
         }
         fs.close();
         // with experts.bin present, the pack's file is mapped as before, whatever set_gguf says

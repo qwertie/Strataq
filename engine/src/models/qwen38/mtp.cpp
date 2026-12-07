@@ -115,9 +115,9 @@ bool report_cuda_error(std::string& err, const char* what) {
 #endif
 
 bool read_file(const std::string& path, std::vector<uint8_t>& out) {
-    // Loader fix (0.1.15+loaderfix.2): `ifstream::read` reaches the disk as 4095-byte reads on MSVC - the same
-    // split `load_experts_ranges` had - so the drafter's 111 MiB dense blob paid 4 KiB per operation on a cold
-    // start.  `fread` passes a request bigger than the stream buffer straight to `ReadFile()`.
+    // `fread`, not `ifstream::read`: MSVC's stream reaches the disk in 4095-byte reads (4 KiB per operation for the
+    // drafter's 111 MiB dense blob on a cold start), while `fread` passes a request bigger than the stream buffer
+    // straight to `ReadFile()`.
     FILE* f = std::fopen(path.c_str(), "rb");
     if (f == nullptr) return false;
     // A `FILE*` has no destructor and the short-read path below returns early: the guard closes on every path.

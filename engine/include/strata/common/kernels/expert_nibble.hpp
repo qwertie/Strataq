@@ -275,7 +275,6 @@ inline std::string env_conflicts() {
         return "STRATA_MMQ_DIRECT (the prompt MMQ would read a converted slot in place as GGUF blocks)";
     if (s.tri("prefill-mmq") == 0) return "STRATA_PREFILL_MMQ=0 (the FP16 prompt path reads GGUF blocks)";
     if (s.tri("pf-fused") == 1) return "STRATA_PF_FUSED=1 (the fused prompt kernels read GGUF blocks)";
-    if (s.int_or("fs-slots", 0) > 0) return "STRATA_FS_SLOTS (Foresight swaps GGUF blobs into slots)";
     if (s.tri("expert-v2") == 1) return "STRATA_EXPERT_V2=1 (the S26 kernels, not the CUDA layout, on IQ3_S)";
     if (const int mode = s.int_or("exp-mode", -1); mode > 0 && mode != 8)
         return "STRATA_EXP_MODE other than 0 or 8 (another layout's gate/up kernels)";

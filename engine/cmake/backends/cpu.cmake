@@ -252,7 +252,7 @@ macro(strata_cpu_native_experts)
   target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/native_expert.cpp src/common/kernels/cpu/q8f.cpp)
   if(STRATA_CPU_X86)
     target_sources(strata_kernels_cpu PRIVATE src/common/kernels/cpu/iq_avx512.cpp src/common/kernels/cpu/iq_avx2.cpp
-                                             src/common/kernels/cpu/kq_avx2.cpp src/common/kernels/cpu/kq_avx1.cpp
+                                             src/common/kernels/cpu/kq_avx2.cpp
                                              src/common/kernels/cpu/q2_avx1.cpp src/common/kernels/cpu/iq_avx1.cpp
                                              src/common/kernels/cpu/nvfp4_avx512.cpp src/common/kernels/cpu/nvfp4_avx2.cpp
                                              src/common/kernels/cpu/tq_cpu.cpp src/common/kernels/cpu/tq_avx2.cpp
@@ -271,8 +271,6 @@ macro(strata_cpu_native_experts)
     set_source_files_properties(src/common/kernels/cpu/nvfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     set_source_files_properties(src/common/kernels/cpu/tq_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     set_source_files_properties(src/common/kernels/cpu/tq_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
-    # the router lookahead's AVX1 dot (older CPUs; called behind cpu_avx1_ok): no FMA, no 256-bit integer ops
-    set_source_files_properties(src/common/kernels/cpu/kq_avx1.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX")
     # the older CPUs' Q2_0 rows and activation quantizer (q2_avx1.cpp, issue #1699): 128-bit integer lanes,
     # no FMA/F16C, its own #error guard; called only behind cpu_avx1_ok() && !cpu_avx2_ok()
     set_source_files_properties(src/common/kernels/cpu/q2_avx1.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX")
@@ -288,7 +286,6 @@ macro(strata_cpu_native_experts)
     set_source_files_properties(src/common/kernels/cpu/tq_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
     set_source_files_properties(src/common/kernels/cpu/tq_avx512.cpp PROPERTIES COMPILE_OPTIONS
                                 "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vnni;-mavx512vbmi;-mavx2;-mfma;-mf16c")
-    set_source_files_properties(src/common/kernels/cpu/kq_avx1.cpp PROPERTIES COMPILE_OPTIONS "-mavx")
     # the older CPUs' Q2_0 rows and activation quantizer (q2_avx1.cpp, issue #1699): SSE4.2 + AVX with
     # AVX2/FMA/F16C explicitly off, so a -march=native build host cannot leak AVX2 code into the file that
     # runs on a Sandy Bridge Xeon
@@ -315,9 +312,6 @@ macro(strata_cpu_native_experts)
   endif()
   # the x86 kernels' parity programs and benches (to the matching endif below): not on arm64, which has none of those kernels
   if(STRATA_CPU_X86)
-  # the router lookahead's dot on each rung this CPU has (AVX2, the older CPUs' AVX1) against a double reference
-  add_executable(router_dot_parity src/common/kernels/cpu/router_dot_parity.cpp)
-  target_link_libraries(router_dot_parity PRIVATE strata_kernels_cpu)
   if(STRATA_BUILD_TESTS)
     # a token's native expert rows are the same bits at every number of tokens that share its expert (window-invariant arithmetic)
     add_executable(native_arithmetic_parity src/common/kernels/cpu/native_arithmetic_parity.cpp)
@@ -337,8 +331,6 @@ macro(strata_cpu_native_experts)
     target_link_libraries(pool_tasks_test PRIVATE strata_kernels_cpu)
     add_test(NAME pool_tasks_test COMMAND pool_tasks_test)
     set_tests_properties(pool_tasks_test PROPERTIES TIMEOUT 180)
-    add_test(NAME router_dot_parity COMMAND router_dot_parity)
-    add_test(NAME router_dot_parity_avx COMMAND ${CMAKE_COMMAND} -E env STRATA_FORCE_ISA=avx $<TARGET_FILE:router_dot_parity>)
   endif()
   # the Q8F rows of every ISA and variant (iq_avx2.cpp, iq_avx512.cpp) and the down variants (iq_avx2.cpp, q2_avx2.cpp)
   # bit for bit against the scalar rows at 1..9 tokens, on random blocks; --bench: ms per expert on one thread, the
@@ -474,7 +466,7 @@ if(STRATA_BUILD_TESTS)
   set(STRATA_SDE "" CACHE FILEPATH "Intel SDE (sde / sde64): also run the CPU tests on an emulated AVX2-only and an AVX-VNNI-only CPU")
   if(STRATA_SDE AND TARGET iq_avx2_parity)
     foreach(_chip hsw adl)
-      foreach(_t iq_avx2_parity q8k_quant_parity router_dot_parity pool_tasks_test q2_bitplane_parity)
+      foreach(_t iq_avx2_parity q8k_quant_parity pool_tasks_test q2_bitplane_parity)
         if(TARGET ${_t})
           add_test(NAME sde_${_chip}_${_t} COMMAND ${STRATA_SDE} -${_chip} -- $<TARGET_FILE:${_t}>)
           set_tests_properties(sde_${_chip}_${_t} PROPERTIES TIMEOUT 900)

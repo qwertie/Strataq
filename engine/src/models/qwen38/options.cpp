@@ -7,7 +7,6 @@
 
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/base/gpu/gpu_set.hpp"
-#include "strata/base/gpu/pinned.hpp"
 #include "strata/base/platform/aux_cpus.hpp"
 #include "strata/base/platform/host_limits.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
@@ -17,6 +16,7 @@
 #include "strata/models/common/adapt_decay.hpp"
 #include "strata/models/qwen38/logits_selection.hpp"
 #include "strata/models/qwen38/ple_residency.hpp"
+#include "strata/common/experts/ram_keep.hpp"
 
 #include <cuda_runtime.h>
 
@@ -544,11 +544,6 @@ int apply_device_defaults(Options& o) {
 #else
             const bool win_host = false;
 #endif
-            // UMA mode (021-minipc): the Radeon 780M's firmware (gc 11.0.1 MES) resets the GPU when the kernel evicts the queues of a
-            // process that has a dispatch in a barrier loop, and a registered host arena is what gets it evicted (notes-021-minipc.md).
-            // So its expert arena stays unregistered.  STRATA_UMA_REGISTER=1 (or STRATA_ARENA_PIN_GIB=0) registers it as before.
-            if (strata::core::igpu_uma_arena_default(ad.gcnArchName, all_igpu, win_host))
-                strata::core::arena_uma_no_register_flag().store(true);
             // #1630 was a discrete RX 7900 XTX: no warning about a named chunk on the Strix Halo (gfx1151 on Windows),
             // where 8192-token chunks measured faster than 6144 (IQ3_S, 8K prompt: 691 -> 787 tok/s)
             if (win_host && all_igpu && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0 &&
@@ -622,15 +617,6 @@ bool is_launch_blocking() {
 }
 
 void prepare_process(int argc, char** argv) {
-#if (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)) && !defined(_WIN32)
-    // AMD, a file-backed arena (STRATA_ARENA_MMAP): ROCclr copies a pageable source of 1 MiB or more by locking its
-    // pages in place (a GPU userptr), and keeps them - so every expert the VRAM fill copied from the mapped
-    // experts.bin stayed resident, the release of the VRAM-held ones was undone by the driver at once, and a
-    // 32 GB PC ran with ~0.3 GB free: the kernel swapped, and a turn's checkpoint took 25-80 s.  Above this size
-    // ROCclr stages through its own pinned buffers instead; decode is unchanged (49.06 vs 49.16 ms/window).
-    if (strata::settings().is_on("arena-mmap", false))
-        strata::settings().set_default("GPU_PINNED_MIN_XFER_SIZE", "1000000");   // MiB; an explicit setting wins
-#endif
     // Load every CUDA kernel when the context is created, before the expert cache takes the free VRAM.  With the
     // default lazy loading, a kernel first used mid-prompt (MMQ for IQ3_XXS at 64K+ on a 12 GB card) found no VRAM
     // left for its code and the engine ended ("out of memory: cudaFuncSetAttribute").  Costs ~30 MB of VRAM.

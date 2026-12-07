@@ -345,32 +345,6 @@ int main() {
         set_env("gfx1151-defaults", "0");   // back to the state this block found (the 026 checks below rely on it)
     }
 #endif
-    // 021-minipc: UMA mode is NOT a default (slower, resets not fixed): off with nothing asked; the logic below runs with on=true
-    CHECK(!kIgpuUmaArenaDefaultOn);
-    CHECK(!igpu_uma_arena_default("gfx1103", true, false));
-    // 021-minipc: UMA mode (the expert arena stays unregistered) is chosen for the Radeon 780M only: gfx1103 + integrated + not Windows
-    unset_env("uma-register");
-    CHECK(igpu_uma_arena_default("gfx1103", true, false, true));
-    CHECK(igpu_uma_arena_default("gfx1103:sramecc-:xnack-", true, false, true));
-    CHECK(!igpu_uma_arena_default("gfx1103", true, true, true));      // Windows: not measured
-    CHECK(!igpu_uma_arena_default("gfx1103", false, false, true));    // a gfx1103 that is not integrated
-    for (const char* g : {"gfx1150", "gfx1151", "gfx1152", "gfx1100", "gfx1101", "gfx1200", "gfx1201", "gfx1030", "gfx11030", "", "gfx90a"})
-        CHECK(!igpu_uma_arena_default(g, true, false, true));
-    // 0.2.1.2: Strix Halo on Windows is unregistered by default (on or off), nothing else on Windows; Linux gfx1151 unchanged
-    CHECK(igpu_uma_arena_default("gfx1151", true, true));
-    CHECK(igpu_uma_arena_default("gfx1151:sramecc+:xnack-", true, true));
-    CHECK(!igpu_uma_arena_default("gfx1151", false, true));           // not integrated
-    CHECK(!igpu_uma_arena_default("gfx1151", true, false));           // Linux
-    for (const char* g : {"gfx1150", "gfx1152", "gfx1103", "gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1030", "", "gfx90a"})
-        CHECK(!igpu_uma_arena_default(g, true, true));
-    CHECK(!igpu_uma_arena_default(nullptr, true, true));
-    set_env("uma-register", "1");
-    CHECK(!igpu_uma_arena_default("gfx1151", true, true));
-    unset_env("uma-register");
-    CHECK(!igpu_uma_arena_default(nullptr, true, false, true));
-    set_env("uma-register", "1");
-    CHECK(!igpu_uma_arena_default("gfx1103", true, false, true));     // the user registers the arena as before
-    unset_env("uma-register");
     // both platforms: no Windows guard on the iGPU set (the owner wants it there too; untested on Windows is only said in the log)
     // ---- STRATA_DEFAULTS=026 (defaults_026.hpp): every 0.2.7 Qwen default gives v0.2.6's answer; an explicit variable is decided by the caller first
     {

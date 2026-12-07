@@ -21,7 +21,6 @@
 #include "strata/models/qwen38/ple_residency.hpp"
 #include "strata/models/qwen38/stage_reserve.hpp"
 #include "strata/core/expert_source.hpp"
-#include "strata/base/gpu/pinned.hpp"
 #include "strata/common/experts/uma_cache.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/base/gpu/on_device.hpp"
@@ -2265,60 +2264,33 @@ int Model::load() {
         // CS-T: a native pack without experts.bin maps the model's GGUF shards instead (native_experts.txt's spans,
         // checked against the files first) - no 30-77 GB copy of the experts on the disk
         src.set_gguf(o.native_preset);
-        if (const int n = strata::settings().int_or("fetch-threads", 0); n > 0)
-            src.set_fetch_threads(n);
         if (!src.open(o.pack, g.n_layers, g.n_expert, err)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
         std::fprintf(stderr, "strata generate: experts via mmap (%s)\n",
                      src.gguf_mode() ? "the GGUF shards in place, no experts.bin" : "experts.bin");
-        // #773: the file cache is the expert tier (measured on a 32 GB, 2 x 16 GB rig: forcing unbuffered reads there
-        // re-read 163-629 GB from the drive and halved the speed), so STRATA_UNBUFFERED_LOAD=1 is not honoured
-        if (const char* env = strata::settings().text("unbuffered-load");
-            strata::settings().tri("unbuffered-load") == 1)
-            std::fprintf(stderr, "strata generate: the file tier reads through the file cache (STRATA_UNBUFFERED_LOAD=%s "
-                                 "ignored: the file cache holds the experts)\n", env);
-        // Linux I/O path: whole-blob preads instead of page faults, and the predicted experts of the next layers read
-        // ahead on I/O threads while the current layer computes (see FileExpertSource::set_io_prefetch).  0.2.0: on by
-        // default on Linux, with the decode gate (STRATA_IO_PF_GATE) and zero-copy page-cached experts
-        // (STRATA_COLD_OVERLAP=4); STRATA_IO_PREFETCH=0 / STRATA_IO_PF_GATE=0 / STRATA_COLD_OVERLAP=0 turn them off.
-        // io prefetch + the gate: the GGUF read in place and (0.2.1) an experts.bin pack; zero-copy only for the GGUF in place
+        // Linux I/O path: whole-blob preads instead of page faults (see FileExpertSource::set_io_prefetch).  0.2.0: on
+        // by default on Linux for the GGUF read in place and (0.2.1) an experts.bin pack; STRATA_IO_PREFETCH=0 turns
+        // it off
         const int io_pf_env = strata::settings().tri("io-prefetch");
         const bool io_pf_default = io_pf_env < 0 && src.linux_io_defaults();
 #if defined(__linux__)
-        if (io_pf_env < 0 && !io_pf_default && !src.linux_file_defaults() && !src.unbuffered())
+        if (io_pf_env < 0 && !io_pf_default && !src.gguf_mode())
             std::fprintf(stderr, "strata generate: file tier (experts.bin): io prefetch stays off by default here: the page cache has room "
                                  "for %.0f%% of the experts (it helps from 55%%: 32 GB-class RAM, decode +20..34%% measured); "
                                  "STRATA_IO_PREFETCH=1 turns it on anyway\n", src.cache_room_ratio() * 100.0);
 #endif
         if (io_pf_default || io_pf_env == 1) {
-            const char* th = strata::settings().text("io-pf-threads");
-            src.set_io_prefetch(true, strata::settings().int_or("io-pf-threads", 0));
-            if (src.io_prefetch() && io_pf_default) {
-                const char* cv = strata::settings().text("cold-overlap");
-                std::fprintf(stderr, "strata generate: file tier (Linux defaults, %s): page-cached experts "
-                                     "computed from the mapping (STRATA_COLD_OVERLAP=%s), io prefetch with whole-blob preads on %s I/O threads, "
-                                     "the decode's read-ahead %s; off: STRATA_COLD_OVERLAP=0, STRATA_IO_PREFETCH=0, "
-                                     "STRATA_IO_PF_GATE=0\n",
-                             src.linux_file_defaults() ? "the GGUF read in place" : "experts.bin: its pages are read from the mapping as they are",
-                             cv != nullptr ? cv : (src.linux_file_defaults() ? "4" : "0"), th != nullptr ? th : "8",
-                             src.gate_on() ? "only while the page cache has room for it and it pays (STRATA_IO_PF_GATE=1)"
-                                           : "always (STRATA_IO_PF_GATE=0)");
-            } else if (src.io_prefetch())
-                std::fprintf(stderr, "strata generate: file tier io prefetch ON (STRATA_IO_PREFETCH=1): whole-blob preads, "
-                                     "the layer's uncached experts and the predicted ones read by %s I/O threads (STRATA_IO_PF_THREADS, default 8)%s\n",
-                             th != nullptr ? th : "8", src.gate_on() ? "; the decode's read-ahead gated (STRATA_IO_PF_GATE=0: always)" : "");
-            if (src.io_prefetch() && src.io_sched())
-                std::fprintf(stderr, "strata generate: io prefetch scheduling ON (STRATA_IO_PF_SCHED=1): a deadline per read, "
-                                     "confidence admission (STRATA_IO_PF_MINCONF), a per-window byte budget (STRATA_IO_PF_BUDGET_MB / _FRAC)\n");
-            if (!src.io_prefetch() && !io_pf_default)
+            src.set_io_prefetch(true);
+            if (src.io_prefetch())
+                std::fprintf(stderr, "strata generate: file tier io prefetch ON (%s): preads of the experts' uncached "
+                                     "pages; off: STRATA_IO_PREFETCH=0\n",
+                             io_pf_default ? "the Linux default" : "STRATA_IO_PREFETCH=1");
+            else if (!io_pf_default)
                 std::fprintf(stderr, "strata generate: STRATA_IO_PREFETCH=1 is not available here (Linux mapped file tier "
-                                     "only, not with unbuffered reads); the file tier reads as before\n");
+                                     "only); the file tier reads as before\n");
             if (src.io_prefetch()) {   // recommend, never force: the engine runs as asked
-                if (strata::settings().is_on("io-pf-stage", false))
-                    std::fprintf(stderr, "strata generate: note: STRATA_IO_PF_STAGE=1 (staging) measured faster only on a 32 GB-class "
-                                         "box (+25%% on an RTX 3060, 32 GB); it was slower at 16 GB and on an iGPU\n");
 #if defined(STRATA_USE_HIP)
                 int igpu_dev = 0;
                 cudaDeviceProp igpu_p{};
@@ -3238,27 +3210,6 @@ int Model::build_hit_tables(bool dumping_layers) {
         }
         thits.d_res = d_res;
         thits.n_expert = g.n_expert;
-        // a file-backed arena (STRATA_ARENA_MMAP): the experts no GPU holds are the ones the CPU pool and the
-        // prompt path will read - start reading them now instead of faulting them in 4 KB at a time mid-request
-        // ... and the ones a GPU holds are handed back first (STRATA_ARENA_RELEASE=0 keeps them): the fill read the
-        // whole arena, and left mapped and referenced it crowds every other allocation into swap
-        {
-            static const bool keep = !strata::settings().is_on("arena-release", true);
-            rss_probe("before the release");
-            uint64_t released = 0;
-            if (!keep)
-                for (size_t i = 0; i < trunk; ++i)
-                    if (host_res[i] != strata::core::kNotResident)
-                        released += srcp->release((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
-            if (released > 0)
-                std::fprintf(stderr, "strata generate: expert arena: %.2f GiB of VRAM-held experts handed back to the OS\n",
-                             (double) released / (1024.0 * 1024.0 * 1024.0));
-            rss_probe("after the release");
-            for (size_t i = 0; i < trunk; ++i)
-                if (host_res[i] == strata::core::kNotResident)
-                    srcp->prefetch((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
-            rss_probe("after the prefetch hints");
-        }
         for (auto& st : stages) {   // layer split across GPUs: the same table on every device
             const strata::core::OnDevice on(st->dev);
             if (strata::core::allocate_device((void**) &st->d_res, host_res.size() * sizeof(int32_t),
@@ -3382,7 +3333,7 @@ bool Model::is_cpu_share_default_ok() {
         const auto& lay = strata::kernels::cpu::expert_layout();
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e)
-                if (xcache.slot_of(l, e) < 0 && src.resident_blob(l, e) == nullptr && !src.transient(l, e))
+                if (xcache.slot_of(l, e) < 0 && !src.transient(l, e))
                     sm.inplace_bytes += (uint64_t) lay.blob_bytes(l);
     }
     const auto v = strata::prefill::share_rules::default_share_memory_verdict(sm);
@@ -3554,20 +3505,6 @@ std::string vram_free_note() {
 // (tuning).
 int64_t get_auto_lend_pct() {
     return strata::settings().int_or("prefill-lend-pct", strata::prefill::Prefill::pinned_share() >= 0.9 ? 90 : 85);
-}
-
-void rss_probe(const char* where) {
-    static const bool on = strata::settings().is_on("rss-trace", false);
-    if (!on) return;
-    FILE* f = std::fopen("/proc/self/status", "r");
-    if (!f) return;
-    char line[256];
-    long long kb = -1;
-    while (std::fgets(line, sizeof line, f))
-        if (std::strncmp(line, "RssFile:", 8) == 0) { kb = std::atoll(line + 8); break; }
-    std::fclose(f);
-    std::fprintf(stderr, "strata rss: %s: RssFile %.2f GiB\n", where, (double) kb / (1024.0 * 1024.0));
-    std::fflush(stderr);
 }
 
 /// STRATA_TRACE=1: the VRAM left at a step of the startup (finds what fills the card after the cache is sized)
