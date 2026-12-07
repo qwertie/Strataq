@@ -33,47 +33,20 @@ constexpr SettingInfo kSettings[] = {
     {"act-dump-layers", Text, Shared, Debug, "With act-dump, limits the dump to the listed layers."},
     {"amd-community-tuning", Switch, Shared, Default,
      "Applies the AMD community tuning changes. On by default; 0 or N turns them all off."},
-    {"arena-file-cache", Switch, Shared, Retired,
-     "Was: let the expert arena take droppable file cache when RAM was short; went with the expert arena (the paged "
-     "engines keep their experts in page pools)."},
-    {"arena-lock", Switch, Shared, Retired,
-     "Was: locked the pinned expert arena in RAM; went with the expert arena (the paged engines keep their experts "
-     "in page pools)."},
-    {"arena-mmap", Switch, Shared, Retired,
-     "Was: Linux: backed the expert arena with a mapped experts.bin; went with the expert arena (the paged engines "
-     "keep their experts in page pools)."},
-    {"arena-pin-gib", Int, Shared, Retired,
-     "Was: capped how many GiB of the expert arena were pinned for the GPU; went with the expert arena (the paged "
-     "engines keep their experts in page pools)."},
-    {"arena-ram-wait-s", Number, Shared, Retired,
-     "Was: how long the expert arena's load waited for RAM; went with the expert arena (the paged engines keep their "
-     "experts in page pools)."},
-    {"arena-thp", Switch, Shared, Retired,
-     "Was: Linux: asked for transparent huge pages on the expert arena; went with the expert arena (the paged "
-     "engines keep their experts in page pools)."},
     {"argmax-multi", Switch, Shared, Rollback,
      "On sm_90+, picks the greedy token with a cluster of blocks. On by default; 0 uses one block."},
     {"b6-mmvq-rows", Int, Shared, Default,
      "Sets the row mode of the B6 quantized matrix-vector kernel. The per-card defaults set 1 on sm_86."},
     {"bf16-tc", Int, Shared, Default,
      "Chooses the BF16 GEMM path: 0 cuBLAS, 1 via FP16 tensor cores, 2 via FP32. On by default for 7.x cards."},
-    {"cold-overlap", Int, Shared, Retired,
-     "Was: overlapped the decode's cold expert reads with the CPU's work; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
     {"commit-growth", Switch, Shared, Experimental,
      "Windows: counts the page file's growth room as available memory. On by default; 0 ignores it."},
-    {"cpu-iq-all-exact1", Switch, Shared, Retired,
-     "Was: one-token i-quant gate/up rows in an AVX2 decode with ggml's float order on AVX2 CPUs without AVX-512 "
-     "(on by default for sm_86); not reachable on the Ryzen AI Max+ 395. The Q8F rows beat ggml's one-token dot."},
     {"cpu-ymm", Switch, Shared, Rollback,
      "Uses the 256-bit CPU expert kernel instead of the AVX-512 one. Off by default; 1 turns it on."},
     {"dbg-nan", Switch, Shared, Debug,
      "Reports the first non-finite value found in GEMM outputs and the head; syncs every GEMM. Off by default."},
     {"defaults", Text, Shared, Rollback,
      "Set to 026 to give every engine its v0.2.6 defaults instead of the current per-card ones."},
-    {"deferred-register", Switch, Shared, Retired,
-     "Was: Windows: registered the expert arena per layer while it filled; went with the expert arena (the paged "
-     "engines keep their experts in page pools)."},
     {"dense-f32", Switch, Shared, OptIn,
      "Runs dense prompt GEMMs through FP32 instead of the default path (for older cards). Off by default."},
     {"dense-mmq", Switch, Shared, OptIn,
@@ -84,12 +57,6 @@ constexpr SettingInfo kSettings[] = {
      "Uses the wide BF16 dequant kernels. On by default for sm_80; 0 turns them off, 1 on elsewhere."},
     {"df-pdl", Int, Shared, Default,
      "Sets programmatic dependent launch in window graphs: 0 off, 1 or 2 on. Unset: on for sm_120 cards."},
-    {"df2-gate", Switch, Shared, Retired,
-     "Was: the calibrated DFlash2 window gate; it lost to the fixed confidence 0.5 and went in 0.2.13."},
-    {"df2-lookup-skip", Int, Shared, Retired,
-     "Gone with DFlash2. Was: Skips DFlash2 drafting when a lookup match is at least this many tokens long. 0 is off."},
-    {"df2-row-ms", Number, Shared, Retired,
-     "Was: the row cost input of the DFlash2 window gate; went with df2-gate in 0.2.13."},
     {"dispatch-report", Text, Shared, Debug, "Writes the kernel dispatch statistics as JSON to this file at exit."},
     {"dispatch-stats", Switch, Shared, Debug,
      "Counts kernel dispatches for the report. On by default; 0 turns the counting off."},
@@ -97,11 +64,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets batched DMA copies: 0 off, 1 or 2 on. The default comes from the call site (0)."},
     {"down-ws", Switch, Shared, OptIn,
      "On compute capability 6.0 cards, uses the workspace down kernel for IQ4_NL and Q2_0 rows. Off by default."},
-    {"ds4-mac-buffered-reads", Switch, Shared, Retired,
-     "Gone with macOS. Was: On macOS, reads expert files through the OS cache, not unbuffered. Off by default."},
-    {"ds4-pf-all", Switch, Shared, Retired,
-     "Was: Windows only: asked the OS to prefetch every expert range, not just the cold ones; nothing prefetched "
-     "those ranges since the old engine went."},
     {"ds4-read-split", Int, Shared, Experimental,
      "Splits a direct read of 2 MB or more into this many overlapped reads (1 to 16). Default 1."},
     {"ds4-restore-tail-auto", Switch, Shared, Experimental,
@@ -112,9 +74,6 @@ constexpr SettingInfo kSettings[] = {
      "Windows: reads expert files unbuffered and overlapped. On by default; 0 uses buffered reads."},
     {"emulate-cc", Int, Shared, Debug,
      "Makes the engine act as if the GPU had this compute capability (75 to 119, as 86 for 8.6). 0 is off."},
-    {"exchange-rotate", Switch, Shared, Retired,
-     "Was: moved the RAM copy's exchange buffers between slots (it also refused the NUMA split); went with the file "
-     "tier's RAM copy (strata-q38 keeps its experts in a RAM page pool)."},
     {"exp-mode", Int, Shared, OptIn,
      "Picks the expert kernel mode by number (for example 8 on sm_75). Unset: the card's default."},
     {"expdec", Switch, Shared, Default,
@@ -144,34 +103,10 @@ constexpr SettingInfo kSettings[] = {
      "Uses the S26 expert kernels for IQ3_S gate/up. The per-card defaults turn it on for gfx1151."},
     {"expert-v2k", Switch, Shared, OptIn,
      "Uses the V2 K-quant expert kernels. On for gfx12 and Windows gfx1151; 1 turns it on elsewhere, 0 off."},
-    {"fetch-pvm", Switch, Shared, Retired,
-     "Was: Windows: asked for the experts' pages with PrefetchVirtualMemory before assembling them; went with the "
-     "file tier's decode reads (strata-q38 reads its experts from its RAM pool)."},
-    {"file-cache-old-rule", Switch, Shared, Retired,
-     "Was: the older rule for whether the file cache could hold the experts; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
-    {"file-release", Switch, Shared, Retired,
-     "Was: Windows: trimmed the mapped file pages of experts VRAM held; went with arena-release."},
-    {"file-tier-honest", Switch, Shared, Retired,
-     "Was: counted only clean inactive file cache when choosing unbuffered reads; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
-    {"file-tier-probe", Switch, Shared, Retired,
-     "Was: timed the drive to choose the file cache or unbuffered reads; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
     {"force-avx2", Switch, Shared, Experimental,
      "Makes the CPU expert kernels act as if there were no AVX-512. Off by default."},
     {"force-isa", Text, Shared, Experimental,
      "Caps the CPU instruction level the engine's own dispatch uses, as for an older CPU (tests)."},
-    {"fs-admit", Int, Shared, Retired,
-     "Was: the Foresight swap's admissions per step; went with the Foresight swap space, which nothing started."},
-    {"fs-budget", Int, Shared, Retired,
-     "Was: the Foresight swap's copies per step; went with the Foresight swap space, which nothing started."},
-    {"fs-depth", Int, Shared, Retired,
-     "Was: the Foresight swap's reuse depth; went with the Foresight swap space, which nothing started."},
-    {"fs-slots", Int, Shared, Retired,
-     "Was: how many Foresight swap slots to use; went with the Foresight swap space, which nothing started."},
-    {"fs-verify", Switch, Shared, Retired,
-     "Was: checked the Foresight swap's copies; went with the Foresight swap space, which nothing started."},
     {"fuse-decode", Switch, Shared, Default,
      "Fuses decode steps into fewer kernels. The per-card defaults turn it on for sm_60."},
     {"gdn-chunked", Int, Shared, Default,
@@ -184,8 +119,6 @@ constexpr SettingInfo kSettings[] = {
     {"gpu-experts-only", Switch, Shared, OptIn,
      "Paged engines: the GPUs compute every routed expert, those their pools lack from the RAM pool's copies; "
      "for app/scripts/model-parity.ts' gpu_stream. Off by default."},
-    {"gr-q32-pl", Int, Shared, Retired,
-     "Was: software-pipelined group loads in an AMD kernel; no gain, removed in 0.2.13."},
     {"grouped-pair-min-hits", Int, Shared, Experimental,
      "Uses the older grouped expert kernels below this many hits. Default 0 (always the new kernels)."},
     {"grouped-v1", Switch, Shared, Experimental, "Uses the first-version grouped expert kernels. Off by default."},
@@ -215,39 +148,6 @@ constexpr SettingInfo kSettings[] = {
      "Test hook: makes the Nth fatal-check call end the engine with a real GPU fatal error text. 0 is off."},
     {"inject-fatal-once", Text, Shared, Debug,
      "Names a file so inject-fatal fires once across restarts; no injection while the file exists."},
-    {"io-pf-ahead", Switch, Shared, Retired,
-     "Was: let the I/O workers read predicted experts ahead; went with the file tier's decode reads (strata-q38 "
-     "reads its experts from its RAM pool)."},
-    {"io-pf-budget-frac", Number, Shared, Retired,
-     "Was: the read-ahead scheduler's byte budget as a share of the window; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
-    {"io-pf-budget-mb", Number, Shared, Retired,
-     "Was: the read-ahead scheduler's fixed byte budget per window; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
-    {"io-pf-gate", Switch, Shared, Retired,
-     "Was: ran the decode's read-ahead only while the page cache had room and it paid; went with the file tier's "
-     "decode reads (strata-q38 reads its experts from its RAM pool)."},
-    {"io-pf-gate-hi", Number, Shared, Retired,
-     "Was: the read-ahead gate's opening threshold; went with the file tier's decode reads (strata-q38 reads its "
-     "experts from its RAM pool)."},
-    {"io-pf-gate-lo", Number, Shared, Retired,
-     "Was: the read-ahead gate's closing threshold; went with the file tier's decode reads (strata-q38 reads its "
-     "experts from its RAM pool)."},
-    {"io-pf-gate-useful", Number, Shared, Retired,
-     "Was: the read-ahead gate's lowest useful share; went with the file tier's decode reads (strata-q38 reads its "
-     "experts from its RAM pool)."},
-    {"io-pf-minconf", Number, Shared, Retired,
-     "Was: the read-ahead scheduler's lowest confidence; went with the file tier's decode reads (strata-q38 reads "
-     "its experts from its RAM pool)."},
-    {"io-pf-sched", Switch, Shared, Retired,
-     "Was: scheduled the read-ahead (deadlines, confidence admission, a byte budget); went with the file tier's "
-     "decode reads (strata-q38 reads its experts from its RAM pool)."},
-    {"io-pf-stage", Switch, Shared, Retired,
-     "Was: staged the read-ahead experts.bin blobs instead of filling the page cache; went with the file tier's "
-     "decode reads (strata-q38 reads its experts from its RAM pool)."},
-    {"io-pf-target", Number, Shared, Retired,
-     "Was: the used share the read-ahead scheduler aimed for; went with the file tier's decode reads (strata-q38 "
-     "reads its experts from its RAM pool)."},
     {"io-threads", Int, Shared, Default,
      "Sets how many threads issue expert-file reads (1 to 64); larger values give no gain."},
     {"iq-gather", Switch, Shared, Experimental,
@@ -265,46 +165,20 @@ constexpr SettingInfo kSettings[] = {
      "Stages the IQ3_XXS and IQ3_S sign and grid tables in shared memory; off by default (no gain measured)."},
     {"iq256-gather", Switch, Shared, Experimental,
      "Forces the AVX2 IQ3_S grid gather on (1) or off (0); unset lets the CPU check decide."},
-    {"iq3s-mt1", Switch, Shared, Retired,
-     "Was: sent one IQ3_S token to the multi-token AVX2 rows on gather-fast AVX2 CPUs; off by default and not "
-     "reachable on the Ryzen AI Max+ 395. The Q8F rows run every token count and gather per core (iq256-gather)."},
     {"iq4-w4a8", Int, Shared, OptIn,
      "Turns on the int8 W4A8 kernel for IQ4 prompt experts (1 or 2 picks the config); off by default."},
-    {"iq4xs512-min", Int, Shared, Retired,
-     "Was: the fewest tokens (default 1) for the 512-bit IQ4_XS rows in ggml's order; on for every group on "
-     "the Ryzen AI Max+ 395 where they matched ggml's dot. The Q8F rows have their own 512-bit IQ4_XS form."},
-    {"iq512-fused-max", Int, Shared, Retired,
-     "Was: one pass over the activations for both gate and up rows of IQ3_XXS/IQ3_S/IQ2_S, 2 to N tokens; off "
-     "by default, also on the Ryzen AI Max+ 395. 1.27-1.34x at 2-3 tokens on Zen 4. Idea for the Q8F rows: fuse "
-     "gate and up."},
-    {"iq512-fused-types", Text, Shared, Retired,
-     "Was: the ggml types iq512-fused-max covered (default 18,21,22); off with it on the Ryzen AI Max+ 395."},
-    {"keep-io-priority", Switch, Shared, Retired,
-     "Was: kept the low inherited disk priority on Windows; the engines now keep it unless raise-io-priority is on."},
     {"kq-split", Switch, Shared, Experimental,
      "Uses the decode-once multi-column kernels for K-quant and Q8_0 formats on the GPU; off by default."},
     {"kq256", Switch, Shared, Experimental,
      "Uses the AVX2 multi-token Q5_1 / Q8_0 expert down kernels; measured no faster in the engine. Off by default."},
-    {"kv-grow", Switch, Shared, Retired,
-     "Was: let the K/V cache grow into expert slots as the context grew; went with the old engine (the paged "
-     "engines keep the K/V in page pools)."},
     {"lane-timeline", Text, Shared, Debug,
      "Appends one line per CPU-expert lane request to the file named by the value: when each step of it started "
      "and ended, per pool thread. Off by default."},
     {"lookup-chain-fixed", Switch, Shared, Experimental,
      "Always appends the lookup-chain tokens to the verify window, skipping the policy gate. Off by default."},
-    {"manifest", Text, Shared, Retired,
-     "Was: named a file for a run manifest of the selected paths and formats; nothing wrote it since the old engine "
-     "went."},
     {"measure-memory", Switch, Shared, OptIn,
      "Measures the speed of the RAM and of each GPU's memory at start and prints them (the benchmark script reads "
      "them). Off by default."},
-    {"metal-partial", Switch, Shared, Retired,
-     "Was: committed the Metal GDN step partially; measured no faster, went with the Mac engine in 0.2.13."},
-    {"metal-route", Switch, Shared, Retired,
-     "Was: fused the Metal router dispatch; measured no faster, went with the Mac engine in 0.2.13."},
-    {"metal-wpf-mib", Int, Shared, Retired,
-     "Was: prefetched Metal weights beside gr_up (MiB); measured slower, went with the Mac engine in 0.2.13."},
     {"mmq-direct", Int, Shared, OptIn,
      "Reads converted expert slots in place for the prompt MMQ (1 or 2 picks the mode); needs the MMQ build."},
     {"mmq-kq", Switch, Shared, Default,
@@ -330,40 +204,17 @@ constexpr SettingInfo kSettings[] = {
      "Uses the one-column interleaved mmvq rows. On by default; 0 turns them off."},
     {"mmvq-il-wide", Switch, Shared, Default,
      "Uses interleaved mmvq rows for 5 to 8 columns where a card has a table. On by default; 0 turns it off."},
-    {"mmvq-pf", Int, Shared, Retired,
-     "Was: prefetched aligned weight loads in the wide Q6_K SYCL kernel; slower everywhere, went in 0.2.13."},
-    {"mmvq-sg", Int, Shared, Retired,
-     "Was: built SIMD16 multi-column mmvq kernels for SYCL; no gain over SIMD32, went in 0.2.13."},
     {"mmvq-wave", Switch, Shared, Experimental,
      "Uses the one-wavefront-per-row mmvq kernel on wave64 AMD GPUs. On by default; 0 turns it off."},
     {"mtp-multi-copy", Switch, Shared, Default,
      "Copies several mapped buffers in one launch for the MTP drafter. On by default; 0 copies one by one."},
     {"nib-gu-proto", Int, Shared, OptIn,
      "Set to 1 to use the staged-activation gate/up prototype kernel for nibble experts; off by default."},
-    {"no-arena-thp", Switch, Shared, Retired,
-     "Was: skipped transparent huge pages for the expert arena; went with the expert arena (the paged engines keep "
-     "their experts in page pools)."},
     {"no-avxvnni", Switch, Shared, OptIn, "Stops the engine using AVX-VNNI instructions on the CPU. Off by default."},
     {"no-iq128", Switch, Shared, Default,
      "Turns off the 128-bit IQ kernels used on CPUs without AVX2. They are on by default."},
-    {"no-iq256", Switch, Shared, Retired,
-     "Was: turned off the AVX2 multi-token i-quant rows on Q8_K activations (on by default; the Ryzen AI Max+ 395 "
-     "ran the AVX-512 ones). The Q8F rows replaced both."},
     {"no-iq4nl", Switch, Shared, Default,
      "Turns off the AVX2 multi-token IQ4_NL down kernel, falling back to ggml-cpu. It is on by default."},
-    {"no-iq4xs512", Switch, Shared, Retired,
-     "Was: turned off the 512-bit IQ4_XS rows in ggml's order (on by default, also on the Ryzen AI Max+ 395); went "
-     "with them. The Q8F rows have their own 512-bit IQ4_XS form."},
-    {"no-iq512", Switch, Shared, Retired,
-     "Was: sent AVX-512 CPUs to the AVX2 multi-token i-quant rows; off by default, so the Ryzen AI Max+ 395 ran the "
-     "AVX-512 ones. The Q8F rows replaced both."},
-    {"no-iq512x1", Switch, Shared, Retired,
-     "Was: turned off the one-token 512-bit IQ3_XXS/IQ3_S rows (ggml's order, gathered grid; 1.3x ggml's dot on a "
-     "Xeon 8468). They ran only where gathers are fast (Intel): not on the Ryzen AI Max+ 395. The Q8F rows gather "
-     "via iq-gather."},
-    {"no-largepages", Switch, Shared, Retired,
-     "Was: skipped Windows large pages for the expert arena; went with the expert arena (the paged engines keep "
-     "their experts in page pools)."},
     {"no-mmvq-rows2", Switch, Shared, Default,
      "Forces one row per block (1) or two (0) in the Q8_0 mmvq kernel; unset lets the per-card rule choose."},
     {"no-nvfp4-256", Switch, Shared, Default,
@@ -398,12 +249,6 @@ constexpr SettingInfo kSettings[] = {
      "Uses the older Q8_0 activation quantizer instead of the scaled one, for A/B timing. Off by default."},
     {"old-sampler", Switch, Shared, Experimental,
      "Uses the older sampler kernel instead of the split one, for A/B timing. Off by default."},
-    {"partial-pin", Switch, Shared, Retired,
-     "Was: page-locked part of the experts' RAM copy for PCIe fetches; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
-    {"partial-pin-gib", Number, Shared, Retired,
-     "Was: how many GiB partial-pin page-locked; went with the file tier's RAM copy (strata-q38 keeps its experts in "
-     "a RAM page pool)."},
     {"pcie-min1", Switch, Shared, OptIn,
      "Gives the PCIe lane at least one expert miss per layer when there are 2 or more misses. Off by default."},
     {"peer-direct", Switch, Shared, Experimental,
@@ -449,21 +294,10 @@ constexpr SettingInfo kSettings[] = {
      "Uses half-precision Q8 activations in the fused IQ prefill kernel on gfx1151. On by default; 0 is off."},
     {"pf-switch-min-t", Int, Shared, OptIn,
      "Sets the prompt length in tokens below which prefill keeps the default numerics. Default 0."},
-    {"pf-tile-debug", Switch, Shared, Retired,
-     "Gone with the GB10 table. Was: Prints the tile choice of the fused IQ expert prefill kernel. Off by default."},
     {"pf-w16-cache-mib", Int, Shared, Rollback,
      "Sets the size in MiB of the cache of 16-bit weights used by prefill GEMM; 0 turns the cache off."},
     {"pf-wmma2", Switch, Shared, OptIn,
      "Turns on the second WMMA tensor-core kernel version for IQ weights on Volta cards. Off by default."},
-    {"pin-guard", Int, Shared, Retired,
-     "Was: guarded free RAM while the experts' RAM copy was page-locked; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
-    {"pin-reserve-gib", Number, Shared, Retired,
-     "Was: the RAM that stayed free while the experts' RAM copy was page-locked; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
-    {"pin-reserve-mib", Int, Shared, Retired,
-     "Was: the pinned-memory headroom held while the expert arena pinned; went with the expert arena (the paged "
-     "engines keep their experts in page pools)."},
     {"pool-dep", Switch, Shared, Rollback,
      "Runs a native layer's CPU experts as one pool batch, each expert's down rows starting once its gate and up "
      "rows are done. On; 0 runs two batches with a wait between them."},
@@ -495,9 +329,6 @@ constexpr SettingInfo kSettings[] = {
     {"q8-sm60-bps", Int, Shared, Experimental, "Sets the blocks per SM of the Q8 sm_60 kernels. Default 4."},
     {"quant-gather", Switch, Shared, Experimental,
      "Quantizes activations in a gather step before the MMQ expert kernel. Off by default; no gain measured."},
-    {"ram-adapt-queue", Int, Shared, Retired,
-     "Was: the most queued promotions into the experts' RAM copy; went with the file tier's RAM copy (strata-q38 "
-     "keeps its experts in a RAM page pool)."},
     {"rdna2-sgemm", Switch, Shared, OptIn,
      "Runs GEMMs in FP32 on RDNA2 cards: 1 for the main ones, all for every GEMM. Off by default."},
     {"read-ahead", Switch, Shared, Default, "Reads model files ahead of use. On by default; 0 turns it off."},
@@ -522,9 +353,6 @@ constexpr SettingInfo kSettings[] = {
     {"session-buffered", Switch, Shared, Experimental,
      "Forces buffered file I/O for saved conversation files. Off by default."},
     {"sm120-perf", Switch, Shared, OptIn, "Turns on the bit-exact sm_120 kernel set. On by default; 0 turns it off."},
-    {"sm121-perf", Switch, Shared, Retired,
-     "Gone with the GB10 table. Was: Turns on the sm_121 (DGX Spark) kernel and default set. On by default; 0 turns "
-     "it off."},
     {"sm60-perf", Switch, Shared, Rollback,
      "Turns on the Tesla P100 table of seven switches. On by default; 0 turns it off."},
     {"sm60-table", Switch, Shared, Rollback,
@@ -542,41 +370,25 @@ constexpr SettingInfo kSettings[] = {
      "Turns on the sm_86 table of nine switches. On by default; 0 turns it off."},
     {"small-unr", Int, Shared, Default,
      "Sets the unroll count of small-batch kernels. The per-card defaults set 3 for gfx12 and gfx1151."},
-    {"spec-adapt-sm86", Switch, Shared, Retired,
-     "Was: set spec-adapt-every 2 and spec-adapt-warm 200 on sm_86 (opt-in); went with them."},
     {"spec-cost", Switch, Shared, Default,
      "Plans speculative windows by cost. The per-card defaults turn it on for sm_121."},
     {"spec-coupled", Switch, Shared, OptIn,
      "Turns on coupled sampled drafting for speculative decoding. Off by default."},
     {"spec-gumbel", Switch, Shared, OptIn, "Drafts with Gumbel-max coupled sampling. Off by default."},
-    {"spec-min-temp", Number, Shared, Retired,
-     "Was: set the lowest temperature for probabilistic draft acceptance; nothing read it since the old engine "
-     "went."},
     {"spec-prob", Switch, Shared, OptIn, "Turns on probabilistic acceptance of speculative drafts. Off by default."},
     {"spec-prob-dt", Number, Shared, Default,
      "Sets the draft temperature used by probabilistic acceptance. Default 1.0."},
     {"spec-prob-gate", Text, Shared, OptIn,
      "Sets the gate that decides when probabilistic acceptance applies; the value is read as text."},
     {"stage-pin", Switch, Shared, OptIn, "Page-locks the staging buffers of the expert copy. Off by default."},
-    {"stage-trim", Switch, Shared, Retired,
-     "Was: loaded only each card's own layers on a split stack; always done since 0.2.14."},
-    {"startup-unbuffered", Switch, Shared, Retired,
-     "Was: Windows: read the startup expert fill unbuffered; went with the file tier's RAM copy (strata-q38 keeps "
-     "its experts in a RAM page pool)."},
     {"tc-sm75", Switch, Shared, OptIn,
      "Turing: uses the fp16 tensor-core prompt kernels, not the slower fallbacks. Follows sm75-perf when unset."},
     {"test-pageable", Switch, Shared, Debug,
      "Makes page-locked host allocations fail so the pageable fallbacks run. Off by default."},
     {"test-pin-budget-mib", Int, Shared, Debug,
      "Test knob: sets the pinned-memory budget in MiB. Default 0 (not set)."},
-    {"test-pin-left-kib", Int, Shared, Retired,
-     "Was: test knob: the pinned memory left after the expert arena pinned; went with the expert arena (the paged "
-     "engines keep their experts in page pools)."},
     {"test-sysfs-root", Text, Shared, Debug,
      "Test knob: reads CPU topology from this folder instead of the real sysfs."},
-    {"test-unmap-gguf", Switch, Shared, Retired,
-     "Was: test knob: unmapped the GGUF once the experts were read unbuffered; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
     {"tq-isa", Text, Shared, OptIn, "Picks the instruction set for the TQ (Gyro) CPU kernels, given as text."},
     {"tq-rowch", Int, Shared, Experimental, "Sets the row chunks of the Pascal TQ kernel. Default 4."},
     {"tq-stage", Switch, Shared, Rollback,
@@ -587,20 +399,8 @@ constexpr SettingInfo kSettings[] = {
      "Uses the tree-sum reduction in matrix-vector kernels. Per-card defaults turn it on for gfx12, gfx1151."},
     {"uma-headroom-gib", Int, Shared, OptIn,
      "Sets the RAM in GiB kept free on shared-memory (UMA) systems. Default 6."},
-    {"uma-register", Switch, Shared, Retired,
-     "Was: registered the expert arena with the driver on integrated GPUs; went with the expert arena (the paged "
-     "engines keep their experts in page pools)."},
     {"uma-reserve-gib", Number, Shared, Rollback,
      "Sets the memory in GiB reserved on Strix Halo shared memory; 0 gives the old sizing."},
-    {"unbuffered-load", Switch, Shared, Retired,
-     "Was: read the expert files unbuffered (1) or through the file cache (0); went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
-    {"verify-arena", Switch, Shared, Retired,
-     "Was: printed a checksum of the loaded expert arena; went with the expert arena (the paged engines keep their "
-     "experts in page pools)."},
-    {"verify-complement", Switch, Shared, Retired,
-     "Was: printed a checksum of the experts' RAM copy; went with the file tier's RAM copy (strata-q38 keeps its "
-     "experts in a RAM page pool)."},
     {"vnni-tier", Switch, Shared, Experimental,
      "Lets CPUs with AVX-512 VNNI but no VBMI use the AVX-512 expert path (changes output). Off by default."},
     {"vram-free", Text, Shared, OptIn, "Overrides the free VRAM the expert cache sees; the value is read as text."},
@@ -700,16 +500,6 @@ constexpr SettingInfo kSettings[] = {
     // ---- Qwen3.8 (strata-q38)
     {"adapt-callback-warmup", Switch, Qwen38, Default,
      "On by default; makes the driver start its host-callback thread early, avoiding slow callbacks."},
-    {"arena-fallback-resident", Switch, Qwen38, Retired,
-     "Was: on by default; 0 stopped the arena's RAM-copy fallback from keeping the resident experts. Went with the "
-     "arena."},
-    {"arena-fit", Switch, Qwen38, Retired,
-     "Was: on by default; 0 kept the expert arena even when it was larger than the available RAM. Went with the "
-     "arena (strata-q38 reads its experts from the model's files and its RAM pool)."},
-    {"arena-ram-fallback", Switch, Qwen38, Retired,
-     "Was: short of RAM, the expert arena was read from the file instead; went with the arena."},
-    {"arena-release", Switch, Qwen38, Retired,
-     "Was: handed the GPU-held experts' file pages back after the load; strata-q38 closes those files then."},
     {"argmax-rows", Switch, Qwen38, Experimental,
      "Forces the multi-row argmax head on (1) or off (0); unset, the card decides (RDNA4 and Ampere on)."},
     {"argmax-rows-sm70", Switch, Qwen38, OptIn,
@@ -724,35 +514,16 @@ constexpr SettingInfo kSettings[] = {
      "Runs the faster pre-Turing attention kernel; 0 turns it off, 1 also uses it on other wave32 AMD cards."},
     {"attn-v3", Switch, Qwen38, Rollback,
      "Forces the V3 attention kernel on (1) or off (0); unset, it is on for Turing with the Turing defaults."},
-    {"auto-noborrow", Switch, Qwen38, Retired,
-     "Gone with the old engine's --batch slots. Was: on by default; 0 let the automatic cache sizing borrow expert "
-     "slots for prefill, as before."},
     {"aux-cpus", Text, Qwen38, OptIn,
      "Sets which spare CPUs the helper threads use: off, auto or a list of CPUs."},
     {"aux-stager", Switch, Qwen38, OptIn,
      "On by default; 0 leaves the expert copy threads where they were made instead of on the spare CPUs."},
     {"batch-attn-rows", Switch, Qwen38, Default,
      "Runs all batch rows' attention in one set of launches; the parallel defaults turn it on with 2+ slots."},
-    {"batch-df2", Switch, Qwen38, Retired,
-     "Gone with DFlash2. Was: Forces DFlash2 drafting in batches on (1) or off (0), instead of the automatic choice."},
     {"batch-gdn-groups", Switch, Qwen38, Default,
      "Runs the batch GDN recurrence for all slots in one launch; on by default with 2+ batch slots."},
-    {"batch-groups-nv-serial", Text, Qwen38, Retired,
-     "Gone with the old engine's --batch slots. Was: 1 ran one serial batch group on 2 NVIDIA cards, the pre-0.2.7 "
-     "default, not pipelined groups."},
-    {"batch-mtp-serial", Switch, Qwen38, Retired,
-     "Gone with the old engine's --batch slots. Was: 1 ran batch MTP in one serial group, as before the pipelined "
-     "groups became the default."},
     {"batch-self-commit", Switch, Qwen38, Default,
      "Lets each batch window commit its own rows; on by default with 2+ batch slots. 0 turns it off."},
-    {"ckpt-async", Switch, Qwen38, Retired,
-     "Was: saved conversation checkpoints on a copy stream, overlapped with decoding; went with the old engine's "
-     "checkpoints (the paged engines keep the state in page pools)."},
-    {"ckpt-gather", Switch, Qwen38, Retired,
-     "Was: gathered a conversation checkpoint's pieces into one buffer before copying; went with the old engine's "
-     "checkpoints."},
-    {"ckpt-vram-slots", Int, Qwen38, Retired,
-     "Was: kept the last N conversation checkpoints in VRAM; went with the old engine's checkpoints."},
     {"cold-trace", Switch, Qwen38, Debug,
      "Prints the first slow calls of the prompt path (library and code loads), up to 80 of them."},
     {"commit-batch", Switch, Qwen38, Default,
@@ -785,43 +556,6 @@ constexpr SettingInfo kSettings[] = {
      "Does the per-layer embedding post-step for a whole verify window at once; off by default."},
     {"df-qb-q4", Switch, Qwen38, Experimental,
      "On by default; 0 keeps the batched query path off when the KV cache is q4_0."},
-    {"df2-fork", Switch, Qwen38, Retired,
-     "Gone with DFlash2. Was: Splits the DFlash2 graph into parallel branches; the default depends on the build. 0 "
-     "or 1 forces it."},
-    {"df2-gemm", Int, Qwen38, Retired,
-     "Gone with DFlash2. Was: Default 1: DFlash2 matrix products use rows-per-warp variants chosen by size; 0 gives "
-     "8 rows a warp."},
-    {"df2-gemm4", Int, Qwen38, Retired,
-     "Gone with DFlash2. Was: Picks the DFlash2 Q4_0 matrix kernel variant: 0 table, 1 eight rows a warp, 10 or "
-     "more forces one."},
-    {"df2-head", Text, Qwen38, Retired,
-     "Gone with DFlash2. Was: Set to native to run the DFlash2 draft head on the target's whole head instead of the "
-     "pruned copy."},
-    {"df2-head-il", Switch, Qwen38, Retired,
-     "Gone with DFlash2. Was: On by default; 0 turns off the interleaved DFlash2 head kernel for the verify window."},
-    {"df2-log-mib", Int, Qwen38, Retired,
-     "Gone with DFlash2. Was: Sets the DFlash2 ring-log stash budget in MiB; unset keeps the built-in budget."},
-    {"df2-prio", Switch, Qwen38, Retired,
-     "Gone with DFlash2. Was: Gives the DFlash2 streams high priority; on by default on CUDA, off on AMD unless 1. "
-     "0 turns it off."},
-    {"df2-profile", Switch, Qwen38, Retired, "Gone with DFlash2. Was: Collects a per-part profile of the DFlash2 "
-     "drafter."},
-    {"df2-ring-log", Switch, Qwen38, Retired,
-     "Gone with DFlash2. Was: On by default; 0 turns off the DFlash2 ring log that rebuilds rows after a resumed "
-     "prompt."},
-    {"df2-ring-stats", Switch, Qwen38, Retired,
-     "Gone with DFlash2. Was: Prints DFlash2 ring statistics per request and a note for each position that was "
-     "never logged."},
-    {"df2-share-head-off", Switch, Qwen38, Retired,
-     "Gone with DFlash2. Was: Gives DFlash2 its own draft-head copy instead of sharing the MTP's copy (A/B)."},
-    {"df2-skip", Text, Qwen38, Retired,
-     "Gone with DFlash2. Was: Leaves named parts (attn, head, ctx, mlp, qkvo) out of the DFlash2 round, to time the "
-     "rest."},
-    {"df2-stage", Text, Qwen38, Retired,
-     "Gone with DFlash2. Was: Set to first to take the DFlash2 taps from the first stage on a split run; a "
-     "measurement option."},
-    {"df2-timing", Switch, Qwen38, Retired, "Gone with DFlash2. Was: Times the DFlash2 drafter's steps with GPU "
-     "events."},
     {"draft-timing", Switch, Qwen38, Debug,
      "Times the drafter's and the prompt path's host and GPU steps; off records nothing."},
     {"dummy-nodes", Int, Qwen38, Debug,
@@ -847,21 +581,6 @@ constexpr SettingInfo kSettings[] = {
      "Keeps the embedding table in VRAM when it fits with 512 MiB spare, for slow PCIe links. Off by default."},
     {"f16-range", Switch, Qwen38, Debug,
      "Tracks FP16 activation range in prompt processing and prints the maximum values at the end."},
-    {"fetch-threads", Int, Qwen38, Retired,
-     "Was: how many threads assembled a layer's GGUF experts at once; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
-    {"file-tier-idle", Switch, Qwen38, Retired,
-     "Was: on by default; turned the file tier's Linux defaults off while the GPUs held every expert. strata-q38 "
-     "closes the file tier after its start."},
-    {"fill-ahead", Int, Qwen38, Retired,
-     "Was: how many expert pairs the expert cache's profile fill asked for ahead; strata-q38 fills its pools after "
-     "READY."},
-    {"force-fault", Text, Qwen38, Retired,
-     "Was: injected a fault into the old engine's log-probability scoring (MODULO:BIAS) to test the token-forcing "
-     "checker; went with it."},
-    {"fs-ahead", Switch, Qwen38, Retired,
-     "Was: on by default; 0 stopped the router look-ahead feeding the Foresight swap space. Went with "
-     "router-lookahead."},
     {"fuse-convab", Switch, Qwen38, Experimental,
      "Fuses the GDN conv and the a/b projections in one launch on AMD; off, it measured slightly slower."},
     {"fuse-head-gr", Switch, Qwen38, Experimental,
@@ -911,11 +630,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets the value tiles per head (1 or 2) for the tensor-core delta-net scan. Default chooses by card size."},
     {"gdn-w12-lb", Switch, Qwen38, Experimental,
      "On by default; 0 turns off the load-balanced scan kernel of the gfx12 chunked delta-net path."},
-    {"gfx1151-chunk", Switch, Qwen38, Retired,
-     "Was: on by default; 0 kept --prefill auto's 6144-token cap on the Strix Halo (gfx1151) under Windows. "
-     "strata-q38's auto is 8192."},
-    {"gfx12-chunk", Int, Qwen38, Retired,
-     "Was: the --prefill auto chunk ceiling on gfx12 (32768; 16 kept 16384). strata-q38's auto is 8192."},
     {"gfx12-ring", Switch, Qwen38, OptIn,
      "On by default; 0 goes back to the shallower expert staging ring for prompts on gfx12 cards."},
     {"gfx906-attn-query-swizzle", Switch, Qwen38, OptIn,
@@ -1002,20 +716,8 @@ constexpr SettingInfo kSettings[] = {
      "Checks if FP16 pooled indexer keys select the same cells and prints the match. Syncs per layer."},
     {"indexer-per-token", Switch, Qwen38, Experimental,
      "Appends the indexer keys one token at a time instead of in three batched launches. Off by default."},
-    {"io-pf-threads", Int, Qwen38, Retired,
-     "Was: how many I/O threads read the file tier's experts ahead; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
     {"io-prefetch", Switch, Qwen38, OptIn,
      "Reads predicted experts ahead on I/O threads (file tier). On by default on Linux; 0 off, 1 forces on."},
-    {"io-prefetch-depth", Int, Qwen38, Retired,
-     "Was: how many layers ahead the router look-ahead read; went with router-lookahead."},
-    {"io-stats", Switch, Qwen38, Retired,
-     "Was: counted what the page cache held of the file tier's reads; nothing printed the counts."},
-    {"keep-mapping", Switch, Qwen38, Retired,
-     "Was: kept the mapped view of experts.bin once unbuffered reads began; strata-q38 reads no expert unbuffered "
-     "and closes the files after its start."},
-    {"kv-grow-init", Int, Qwen38, Retired,
-     "Was: the growing K/V cache's starting size, in cells; went with kv-grow."},
     {"kv-host-dma", Switch, Qwen38, OptIn,
      "Copies streamed K/V blocks to host memory with one DMA per chunk on AMD. Off; CUDA never."},
     {"kv-host-register", Switch, Qwen38, OptIn,
@@ -1026,9 +728,6 @@ constexpr SettingInfo kSettings[] = {
      "Stages the next streamed layer's K/V prefix on its own stream. Off by default (slower on an RTX 5070)."},
     {"kv-resident-min", Int, Qwen38, Experimental,
      "Sets the least K/V window a streamed session keeps in VRAM, in cells (1024 or more). Default 4096."},
-    {"kv-ring-off", Switch, Qwen38, Retired,
-     "Was: kept the drafter's K/V fully resident with KV streaming on; the drafter's K/V ring went (the paged "
-     "engine keeps the drafter's K/V in pages)."},
     {"kv-rot", Switch, Qwen38, OptIn, "Applies the Hadamard rotation to INT8 K/V, as --kv q4_0 does. Off by default."},
     {"kv-stage-own", Switch, Qwen38, Experimental,
      "Gives the K/V staging pool its own allocation, not borrowed expert slots. For A/B tests; off."},
@@ -1078,13 +777,6 @@ constexpr SettingInfo kSettings[] = {
      "On by default; 0 stops the layer-major prompt path from prefetching a layer's streamed experts."},
     {"logits-dump", Text, Qwen38, Debug,
      "Writes the logits of every verify window to the given file path, for comparing against another engine."},
-    {"logpos-topk", Int, Qwen38, Retired,
-     "Was: also printed the K most likely tokens per position in the old engine's log-probability measurement; went "
-     "with it."},
-    {"lookahead-k", Int, Qwen38, Retired,
-     "Was: how many experts per layer the router look-ahead predicted; went with router-lookahead."},
-    {"lookahead-stats", Switch, Qwen38, Retired,
-     "Was: scored the router look-ahead against the real routing; went with router-lookahead."},
     {"memory-limit-mib", Int, Qwen38, OptIn,
      "Sets the RAM in MiB that the engine's container may use, when it cannot see its limit. Default 0: none."},
     {"mmq-direct-log", Switch, Qwen38, Debug,
@@ -1101,9 +793,6 @@ constexpr SettingInfo kSettings[] = {
      "On by default; 0 fills the drafter's K/V per token instead of batched appends after the prompt."},
     {"mtp-batch-f16", Switch, Qwen38, Experimental,
      "Uses FP16 GEMMs instead of Q8_0 MMQ for the drafter's batched K/V appends, as an A/B. Off by default."},
-    {"mtp-batch-ring", Switch, Qwen38, Retired,
-     "Was: 0 made a streamed drafter K/V ring use the drafter's own pass; the ring went (the paged engine keeps the "
-     "drafter's K/V in pages)."},
     {"mtp-catchup-all", Switch, Qwen38, Experimental,
      "Catches the drafter's K/V up for the whole verified window, rejected rows too. Off by default."},
     {"mtp-full-head", Switch, Qwen38, Experimental,
@@ -1112,9 +801,6 @@ constexpr SettingInfo kSettings[] = {
      "Gives the drafter its own high-priority queue on AMD. On by default on some cards; 0 or 1 forces it."},
     {"mtp-prefill-sync", Switch, Qwen38, Experimental,
      "Syncs after each group in the drafter's prompt pass. On by default on HIP, off on CUDA; 0 or 1 forces it."},
-    {"mtp-priority", Switch, Qwen38, Retired,
-     "Was: 0 stopped the drafter's forced chain stream using top priority with --pipeline-windows 2; the forced "
-     "chain went."},
     {"mtp-profile", Switch, Qwen38, Debug,
      "Times the drafter's graph stages with GPU stamps and prints the totals. Off by default."},
     {"mtp-q8-sm60", Switch, Qwen38, OptIn,
@@ -1123,12 +809,6 @@ constexpr SettingInfo kSettings[] = {
      "Shares the draft chain's branch work with the main window on CUDA. On by default; 0 turns it off."},
     {"mtp-side-stream", Switch, Qwen38, Experimental,
      "Gives the draft layer a side GPU stream. On by default for gfx103x, off for other cards."},
-    {"mtp-stage0", Switch, Qwen38, Retired,
-     "Gone with the pipelined windows. Was: Puts the draft layer on the first card of a layer split with the "
-     "pipeline on; 0 keeps the old place."},
-    {"mtp-top2", Switch, Qwen38, Retired,
-     "Gone with the MTP chain. Was: Counts how often the draft's runner-up token is right, for the MTP statistics. "
-     "Off by default."},
     {"multi-block-argmax", Switch, Qwen38, Experimental,
      "Forces the multi-block argmax in the verify step on (1) or off (0); unset lets the engine choose."},
     {"nan-guard", Switch, Qwen38, Rollback,
@@ -1143,8 +823,6 @@ constexpr SettingInfo kSettings[] = {
      "Keeps the head norm and rope as two kernels instead of the fused one. Off by default."},
     {"norm-rope", Switch, Qwen38, Experimental,
      "Uses the fused per-head norm plus rope kernel on AMD (HIP), where it is off by default."},
-    {"nv-chunk", Int, Qwen38, Retired,
-     "Was: the --prefill auto chunk ceiling on NVIDIA cc 8.0+ (32768; 0 kept 8192). strata-q38's auto is 8192."},
     {"one-token-commit", Switch, Qwen38, Experimental,
      "Commits a one-token verify window by itself. 1 or 0 forces it; unset: on for CUDA, off for HIP."},
     {"owned-price", Text, Qwen38, OptIn,
@@ -1158,14 +836,6 @@ constexpr SettingInfo kSettings[] = {
      "Forces register prefetch in the v1 prompt attention kernel on (1) or off (0); unset: Turing only."},
     {"pa-v2t", Switch, Qwen38, OptIn,
      "Uses the v2 prompt attention kernel with register staging on Turing. Off by default; changes answers."},
-    {"park-async", Switch, Qwen38, Retired,
-     "Was: parked a conversation's K/V card-to-card, then moved it to host RAM in the background; went with the old "
-     "engine's parked conversations (the paged engines pause conversations in page pools)."},
-    {"park-trace", Switch, Qwen38, Retired,
-     "Was: printed the park and restore joins and timers; went with the old engine's parked conversations."},
-    {"park-vram-mib", Int, Qwen38, Retired,
-     "Was: with park-async, also kept parked K/V in VRAM slots up to this many MiB; went with the old engine's "
-     "parked conversations."},
     {"pattn-sm60", Int, Qwen38, OptIn,
      "On Pascal (sm_6x) experimental builds, reads prompt attention through the decode kernels. Default 0."},
     {"pcie-auto-canon", Switch, Qwen38, OptIn,
@@ -1199,60 +869,16 @@ constexpr SettingInfo kSettings[] = {
      "Lets the hyper-connection read's scratch share the attention/MoE region to save VRAM. Off by default."},
     {"pf-hcdown", Switch, Qwen38, Experimental,
      "Computes the hyper-connection down projections as one WMMA GEMM on AMD. Off by default; rounding differs."},
-    {"pf-own-probe-off", Switch, Qwen38, Retired,
-     "Was: skipped the integrated GPU's launch probe beside the prompt path's own buffers; nothing ran the probe."},
-    {"pf-peer-compact", Switch, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Uses the compact row-table path for the peer card's prompt help. On by "
-     "default; always on without P2P."},
     {"pf-peer-cpu", Switch, Qwen38, OptIn,
      "Lets the CPU share short prompts with the peer prompt path. Off by default."},
-    {"pf-peer-f16", Switch, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Sends the peer prompt help's partial sums as FP16. On by default; 0 uses "
-     "FP32."},
-    {"pf-peer-gather", Switch, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Gathers the peer prompt help's sums with an index list. On by default; 0 "
-     "turns it off."},
-    {"pf-peer-host", Switch, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Lets the peer prompt help use the host route when the cards have no P2P. "
-     "On by default; 0 refuses it."},
-    {"pf-peer-out-pipe", Switch, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Copies the peer's output groups as they finish. On by default; 0 does "
-     "one copy after the last group."},
-    {"pf-peer-ring", Int, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Sets the number of ring slots for the peer prompt expert streaming. "
-     "Default 48."},
-    {"pf-peer-stream", Number, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Sets the share of experts the peer prompt path streams. Default 0.35; 0 "
-     "turns it off."},
-    {"pf-peer-sums", Switch, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Returns summed rows from the peer on the host route instead of raw rows. "
-     "On by default; 0 turns it off."},
-    {"pf-peer-xstream", Switch, Qwen38, Retired,
-     "Gone with the peer prompt help. Was: Runs the host route's peer copies on their own stream. On by default; 0 "
-     "uses the compute stream."},
     {"pf-step-sync", Switch, Qwen38, Debug,
      "Waits for the GPU after each prompt step and logs steps over 250 ms. Slower; for finding hangs."},
     {"pf-wmma", Switch, Qwen38, OptIn,
      "Runs prompt experts on FP16 tensor cores (grouped GEMM) on compute capability 7+ cards. Off by default."},
-    {"pin-by-need", Switch, Qwen38, Retired,
-     "Was: pinned the expert arena's experts by rank instead of the first ones; went with the arena."},
-    {"pin-by-need-skip", Int, Qwen38, Retired,
-     "Was: how many top profile experts pin-by-need skipped; went with the expert arena."},
     {"piped-concurrent", Switch, Qwen38, OptIn,
      "Reads a prompt on its own thread while the slot groups keep decoding in the pipeline. Off by default."},
     {"piped-concurrent-prio", Switch, Qwen38, OptIn,
      "Gives the decode windows top stream priority during concurrent prompts. On by default; 0 turns it off."},
-    {"prefill-head-alias", Switch, Qwen38, Retired,
-     "Ignored by strata-q38. Was: lent the output head's VRAM to prompt buffers between requests."},
-    {"piped-mtp", Int, Qwen38, Retired,
-     "Gone with the old engine's --batch slots. Was: let each slot draft inside the pipelined batch groups, with "
-     "--batch-mtp. Default 0 (off)."},
-    {"pipeline-auto", Switch, Qwen38, Retired,
-     "Gone with the pipelined windows. Was: Turns the pipeline on by itself for a layer split. On by default except "
-     "NVIDIA; 0 turns it off."},
-    {"pipeline-auto-min-stages", Int, Qwen38, Retired,
-     "Gone with the pipelined windows. Was: Sets the fewest layer-split stages that start the automatic pipeline. "
-     "Default 3 (2 with draft on card 1)."},
     {"ple-auto-mmap", Switch, Qwen38, Rollback,
      "Brings back the automatic switch of the n-gram table reads to mmap. Off by default; reads stay direct."},
     {"ple-auto-ram", Switch, Qwen38, Default,
@@ -1269,13 +895,8 @@ constexpr SettingInfo kSettings[] = {
      "Runs the direct-read speed probe even with the default reads and prints the result. Off by default."},
     {"pool-cores", Text, Qwen38, OptIn,
      "Pins the CPU pool workers to this list of logical processors, in order. Experimental; off by default."},
-    {"prefill-auto-max", Int, Qwen38, Retired,
-     "Was: the largest chunk (tokens) --prefill auto could take; strata-q38's auto is 8192."},
     {"prefill-bf16x2", Int, Qwen38, Experimental,
      "Uses a two-part BF16 split in prompt projections for extra precision. Default 0 (off); not for FP16."},
-    {"prefill-borrow", Switch, Qwen38, Retired,
-     "Was: let the prompt path lend the expert cache's slots as its buffers; the paged engines lend them from their "
-     "page pools."},
     {"prefill-copy-event-every", Int, Qwen38, Experimental,
      "Records a copy event every N expert copies in the streamed prompt walk. Default 1."},
     {"prefill-copy-wait-dedupe", Switch, Qwen38, Experimental,
@@ -1289,11 +910,6 @@ constexpr SettingInfo kSettings[] = {
      "Writes every position's final residual as BF16 to this file, for draft-layer training data."},
     {"prefill-group-gather", Switch, Qwen38, Default,
      "Uses the grouped gather for the MoE input quantization of short prompts. On by default; 0 turns it off."},
-    {"prefill-help", Switch, Qwen38, Retired,
-     "Was: let a layer split's idle card compute a share of the streamed experts of a one-chunk prompt; nothing "
-     "bound the helper card since the old engine went."},
-    {"prefill-help-frac", Number, Qwen38, Retired,
-     "Was: fixed the share of experts the idle card computed with prefill-help; went with it."},
     {"prefill-issuer", Switch, Qwen38, OptIn,
      "Streams the prompt's expert copies from an issuer thread. On by default; 0 turns it off."},
     {"prefill-layer-major", Switch, Qwen38, OptIn,
@@ -1336,9 +952,6 @@ constexpr SettingInfo kSettings[] = {
      "Lets Turing cards use the Q4_0 prompt attention kernel on tensor cores. Off by default."},
     {"prompt-attn-v1", Switch, Qwen38, Debug,
      "Uses the first prompt attention kernel version as a control for summation-order effects. Off by default."},
-    {"pw-with-batch", Switch, Qwen38, Retired,
-     "Gone with the pipelined windows. Was: Keeps the pipeline windows on when parallel requests (--batch) are "
-     "used. Off by default."},
     {"q8-gather-wide", Switch, Qwen38, OptIn,
      "Uses the 8-wide Q8 KV gather kernel (same results, faster). On by default; 0 turns it off for A/B."},
     {"qfuse", Switch, Qwen38, Default,
@@ -1379,9 +992,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets the RAM in GiB to keep free for other programs in RAM modes. Default 0 (none); the app sets it."},
     {"resident-headroom-gib", Number, Qwen38, OptIn,
      "Sets the RAM in GiB left free when the resident expert copy is sized. Setup sets 6 in some cases."},
-    {"resident-pin", Switch, Qwen38, Retired,
-     "Was: on by default; 0 kept the resident expert copy pageable. The paged engines keep that copy in their RAM "
-     "pool."},
     {"ring-bytes", Switch, Qwen38, Rollback, "Reads prompt-stager ring data as bytes. On by default; 0 turns it off."},
     {"rope-table", Switch, Qwen38, Experimental,
      "Uses a precomputed RoPE angle table; output bits differ slightly. Off by default."},
@@ -1396,11 +1006,6 @@ constexpr SettingInfo kSettings[] = {
     {"route-resident-ranks", Text, Qwen38, Experimental,
      "Sets the expert rank range lo-hi that residency-biased routing may swap. Default 6-9."},
     {"route-stats", Switch, Qwen38, Debug, "Collects per-layer routing statistics on the GPU. Off by default."},
-    {"router-lookahead", Switch, Qwen38, Retired,
-     "Was: predicted the next layers' experts and warmed the file tier; strata-q38 reads its experts from its RAM "
-     "pool."},
-    {"rss-trace", Switch, Qwen38, Retired,
-     "Was: printed the process's mapped file pages at start-up steps; went with arena-release."},
     {"scores-dx", Int, Qwen38, Experimental,
      "Forces the DX block-scores kernel on (1) or off (0). Unset: on for compute capability 6.x cards."},
     {"scores-halve", Switch, Qwen38, OptIn,
@@ -1437,11 +1042,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets the side-mixer mode (0 to 2). The sm_86, sm_60 and sm_121 defaults use 2."},
     {"simt2-tile", Int, Qwen38, Experimental,
      "Picks the tile size of the second FP32 selection kernel; 2 means 64 x 64 (slower). Default 1."},
-    {"spec-adapt-every", Int, Qwen38, Retired,
-     "Was: how often the adaptive tier swapped experts in a speculative run's warm-up rounds; nothing read the "
-     "interval."},
-    {"spec-adapt-warm", Int, Qwen38, Retired,
-     "Was: the number of warm-up rounds of spec-adapt-every; went with it."},
     {"spill-off", Switch, Qwen38, OptIn,
      "Skips the layer split's step that retries with fewer cards when memory is short. Off by default."},
     {"split-cover-b", Number, Qwen38, Experimental,
@@ -1454,9 +1054,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets the miss cost in ms used by the layer split search. Default 190."},
     {"split-near-tie-pct", Number, Qwen38, Experimental,
      "Sets the percent within which layer split placements count as tied. Default 4."},
-    {"split-own", Switch, Qwen38, Retired,
-     "Was: gave each stage of a layer split its own prompt buffers; the paged engines lend them from their page "
-     "pools."},
     {"split-speed-scale", Text, Qwen38, Experimental,
      "Scales each stage speed by the listed factors, e.g. 1,0.55, to test unequal cards. Unset: no change."},
     {"split-uniform", Switch, Qwen38, OptIn,
@@ -1479,30 +1076,12 @@ constexpr SettingInfo kSettings[] = {
      "Sets the number of stager threads (1 to 32). Default 32 with files, else 2 to 4 by CPU cores."},
     {"state-hash-gdn", Switch, Qwen38, Debug,
      "Prints a hash of the GDN states the prompt path leaves. Off by default."},
-    {"tail-skip-max-cached", Number, Qwen38, Retired,
-     "Was: the percent of cached experts above which strata-q38 skipped no experts by default; fixed since 0.2.14."},
-    {"tap-file", Text, Qwen38, Retired,
-     "Gone with DFlash2. Was: Dumps the verifier's tapped layer outputs to this file for drafter research. Off by "
-     "default."},
-    {"tap-layers", Text, Qwen38, Retired, "Gone with DFlash2. Was: Lists the layers tapped by the tap dump. Default "
-     "5,15,25,35,45."},
-    {"test-cache-fail", Int, Qwen38, Retired,
-     "Was: made the first N expert cache opens fail, to test the retry; strata-q38 opens its cache in its page "
-     "pools."},
-    {"test-copy-fail-at", Int, Qwen38, Retired,
-     "Was: made the N-th snapshot or checkpoint copy fail (tests); went with the old engine's snapshots and "
-     "checkpoints."},
     {"test-handoff-drop", Int, Qwen38, Debug,
      "Drops the N-th window's hand-off flag in a split, to test the bounded wait. Default 0 (none)."},
     {"test-pinned-share", Number, Qwen38, Debug,
      "Overrides the measured pinned-expert share (0 to 1) to test the Windows ring rule. Unset: measured."},
-    {"test-slow-copy-us", Int, Qwen38, Retired,
-     "Was: slowed every 1 MiB slice of a checkpoint copy (tests); went with the old engine's checkpoints."},
     {"test-verify-stall", Int, Qwen38, Debug,
      "Withholds the last layer's flag in the N-th window, to test the stall watchdog. Default 0 (never)."},
-    {"tg-flush-us", Int, Qwen38, Retired,
-     "Was: how long the one-graph token loop waited before checking for faults; went with the token graph, which "
-     "nothing ran."},
     {"topk-active-any", Switch, Qwen38, Debug,
      "Runs the Turing top-k dispatch on any CUDA card, for parity tests. Off by default."},
     {"topk-capacity-guard", Switch, Qwen38, Experimental,
@@ -1614,9 +1193,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets the size of the engram row cache in MiB. Default 1/64 of the free RAM, between 16 and 256."},
     {"ds4-engram-threads", Int, DSV41, Experimental,
      "Sets the number of engram reader threads. Default half the CPU threads, between 4 and 16."},
-    {"ds4-fake-cpu-us", Int, DSV41, Retired,
-     "Was: for timing tests, replaced the CPU lane's expert work with a sleep; it sat in a debug branch that is "
-     "compiled out."},
     {"ds4-fast-attn", Switch, DSV41, Rollback,
      "0 turns off the matrix-core attention kernel and 1 turns it on. Unset: chosen by the GPU. "
      "The speed-ups switch sets 0."},
@@ -1645,9 +1221,6 @@ constexpr SettingInfo kSettings[] = {
      "Caps the IQ kernels' blocks per multiprocessor, for benchmarking a smaller card. Default: no cap."},
     {"ds4-iq-max-sms", Int, DSV41, Experimental,
      "Caps the number of multiprocessors the IQ kernels use, for benchmarking a smaller card. Default: all."},
-    {"ds4-iq-q8k", Switch, DSV41, Retired,
-     "Was: rounded the GPU's low-bit expert activations as ggml's Q8_K (one scale per 256), to match a CPU lane on "
-     "Q8_K; off by default, also on the Ryzen AI Max+ 395. The CPU lane now rounds per 32 as the GPU does."},
     {"ds4-lane-free", Int, DSV41, Default,
      "Sets how many CPU cores the CPU lane leaves free. Default 2; 0 uses them all."},
     {"ds4-lane-prof", Switch, DSV41, Debug,
@@ -1662,8 +1235,6 @@ constexpr SettingInfo kSettings[] = {
     {"ds4-layer-major", Switch, DSV41, Default,
      "1 reads a prompt one layer across several chunks, 0 chunk by chunk. Unset: the engine's rule. "
      "The --prompt-order option sets it."},
-    {"ds4-marks-inside", Int, DSV41, Retired,
-     "Was: kept restore points inside one prompt in the old DeepSeek engine; went with strata-dsv41 in 0.2.13."},
     {"ds4-moe-token", Switch, DSV41, Experimental,
      "On by default: a one-token window uses the token expert path. 0 uses the window path, with the same bits."},
     {"ds4-mx-pf", Int, DSV41, Experimental,
@@ -1678,10 +1249,6 @@ constexpr SettingInfo kSettings[] = {
      "Set to adaptive to let the prompt choose between chunked and window paths by itself. Unset: fixed rule."},
     {"ds4-pick-min", Text, DSV41, Experimental,
      "Sets the prompt length, in tokens, from which the chunked pass is used. Default 96."},
-    {"ds4-pin-by-need", Number, DSV41, Retired,
-     "Was: page-locked the old DeepSeek engine's expert copy by need; went with strata-dsv41 in 0.2.13."},
-    {"ds4-pin-gb", Number, DSV41, Retired,
-     "Was: set the GB of the old DeepSeek engine's expert copy that were page-locked; went in 0.2.13."},
     {"ds4-pred-dump", Text, DSV41, Debug,
      "Writes router data of the chunked prompt path (predictor training data) to the named file."},
     {"ds4-prof", Switch, DSV41, Debug, "Prints where the CPU lane's and the decode's time goes. Off by default."},
@@ -1693,10 +1260,6 @@ constexpr SettingInfo kSettings[] = {
      "Turns off the merging of identical activation quantizations. Off by default (merging is on)."},
     {"ds4-quant-single", Switch, DSV41, Experimental,
      "Quantizes activations one item at a time instead of in one batch. Off by default."},
-    {"ds4-ram-skip-w", Number, DSV41, Retired,
-     "Was: the weight below which a RAM or streamed expert was left out; --expert-drop-pct-hack since 0.2.14."},
-    {"ds4-ram-tier", Int, DSV41, Retired,
-     "Was: a RAM tier of experts in the old DeepSeek engine, slower than page cache on one PC; went in 0.2.13."},
     {"ds4-readahead-mb", Number, DSV41, Experimental,
      "Sets how far ahead of the copy the expert reads may run, in MiB. Default 2048."},
     {"ds4-readers", Int, DSV41, Experimental,
@@ -1713,8 +1276,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets the quantile of the likely-expert list that is read ahead in the prompt flow. Default 0.9."},
     {"ds4-spec-waste", Number, DSV41, Experimental,
      "Sets the share of early expert reads that may go unused before they pause. Default 0.2."},
-    {"ds4-stream", Text, DSV41, Retired,
-     "Was: a copy lane of the old DeepSeek engine; went with strata-dsv41 in 0.2.13, never read by strata-ds41."},
     {"ds4-sync", Switch, DSV41, Experimental, "Runs decode synchronously, without the async path. Off by default."},
     {"ds4-test-sample-fail", Int, DSV41, Debug,
      "Makes the Nth sample of a run fail like a CUDA error would, to test error handling. Default 0, off."},
@@ -1726,8 +1287,6 @@ constexpr SettingInfo kSettings[] = {
      "Reads the DeepSeek V4.1 TQ weights in 32-bit loads instead of 16-bit; off by default, no gain measured."},
     {"ds4-trace", Text, DSV41, Debug,
      "Writes every expert route request (layer, tokens, expert ids) to the named file."},
-    {"ds4-trace-ahead", Switch, DSV41, Retired,
-     "Was: marked the look-ahead requests in the ds4-trace file; the look-ahead requests went with the old engine."},
     {"ds4-unpicked-stat", Switch, DSV41, Debug,
      "Collects and prints statistics of the experts a prompt left unpicked. Off by default."},
     {"ds4-warm", Switch, DSV41, Experimental,
@@ -1787,6 +1346,456 @@ constexpr SettingInfo kSettings[] = {
      "Makes the fused GR benchmark also produce the Q8 image of the mixed output. Off by default."},
     {"grp-keep-going", Switch, Tests, Debug, "Makes the GR parity test continue after a mismatch. Off by default."},
     {"grp-reps", Int, Tests, Debug, "Sets the repetitions of the GR parity test. Default 200."},
+
+    // ================================================================================================================
+    // RETIRED SETTINGS. No engine reads the settings below. They stay listed so that their docs say what they were,
+    // so that report_unknown_settings calls them retired when one is still set, and so that no new setting takes an
+    // old name by mistake. Retire a setting by marking it Retired and moving it here, into its section.
+    // ================================================================================================================
+    // ---- Shared code
+    {"arena-file-cache", Switch, Shared, Retired,
+     "Was: let the expert arena take droppable file cache when RAM was short; went with the expert arena (the paged "
+     "engines keep their experts in page pools)."},
+    {"arena-lock", Switch, Shared, Retired,
+     "Was: locked the pinned expert arena in RAM; went with the expert arena (the paged engines keep their experts "
+     "in page pools)."},
+    {"arena-mmap", Switch, Shared, Retired,
+     "Was: Linux: backed the expert arena with a mapped experts.bin; went with the expert arena (the paged engines "
+     "keep their experts in page pools)."},
+    {"arena-pin-gib", Int, Shared, Retired,
+     "Was: capped how many GiB of the expert arena were pinned for the GPU; went with the expert arena (the paged "
+     "engines keep their experts in page pools)."},
+    {"arena-ram-wait-s", Number, Shared, Retired,
+     "Was: how long the expert arena's load waited for RAM; went with the expert arena (the paged engines keep their "
+     "experts in page pools)."},
+    {"arena-thp", Switch, Shared, Retired,
+     "Was: Linux: asked for transparent huge pages on the expert arena; went with the expert arena (the paged "
+     "engines keep their experts in page pools)."},
+    {"cold-overlap", Int, Shared, Retired,
+     "Was: overlapped the decode's cold expert reads with the CPU's work; went with the file tier's decode reads "
+     "(strata-q38 reads its experts from its RAM pool)."},
+    {"cpu-iq-all-exact1", Switch, Shared, Retired,
+     "Was: one-token i-quant gate/up rows in an AVX2 decode with ggml's float order on AVX2 CPUs without AVX-512 "
+     "(on by default for sm_86); not reachable on the Ryzen AI Max+ 395. The Q8F rows beat ggml's one-token dot."},
+    {"deferred-register", Switch, Shared, Retired,
+     "Was: Windows: registered the expert arena per layer while it filled; went with the expert arena (the paged "
+     "engines keep their experts in page pools)."},
+    {"df2-gate", Switch, Shared, Retired,
+     "Was: the calibrated DFlash2 window gate; it lost to the fixed confidence 0.5 and went in 0.2.13."},
+    {"df2-lookup-skip", Int, Shared, Retired,
+     "Gone with DFlash2. Was: Skips DFlash2 drafting when a lookup match is at least this many tokens long. 0 is off."},
+    {"df2-row-ms", Number, Shared, Retired,
+     "Was: the row cost input of the DFlash2 window gate; went with df2-gate in 0.2.13."},
+    {"ds4-mac-buffered-reads", Switch, Shared, Retired,
+     "Gone with macOS. Was: On macOS, reads expert files through the OS cache, not unbuffered. Off by default."},
+    {"ds4-pf-all", Switch, Shared, Retired,
+     "Was: Windows only: asked the OS to prefetch every expert range, not just the cold ones; nothing prefetched "
+     "those ranges since the old engine went."},
+    {"exchange-rotate", Switch, Shared, Retired,
+     "Was: moved the RAM copy's exchange buffers between slots (it also refused the NUMA split); went with the file "
+     "tier's RAM copy (strata-q38 keeps its experts in a RAM page pool)."},
+    {"fetch-pvm", Switch, Shared, Retired,
+     "Was: Windows: asked for the experts' pages with PrefetchVirtualMemory before assembling them; went with the "
+     "file tier's decode reads (strata-q38 reads its experts from its RAM pool)."},
+    {"file-cache-old-rule", Switch, Shared, Retired,
+     "Was: the older rule for whether the file cache could hold the experts; went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"file-release", Switch, Shared, Retired,
+     "Was: Windows: trimmed the mapped file pages of experts VRAM held; went with arena-release."},
+    {"file-tier-honest", Switch, Shared, Retired,
+     "Was: counted only clean inactive file cache when choosing unbuffered reads; went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"file-tier-probe", Switch, Shared, Retired,
+     "Was: timed the drive to choose the file cache or unbuffered reads; went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"fs-admit", Int, Shared, Retired,
+     "Was: the Foresight swap's admissions per step; went with the Foresight swap space, which nothing started."},
+    {"fs-budget", Int, Shared, Retired,
+     "Was: the Foresight swap's copies per step; went with the Foresight swap space, which nothing started."},
+    {"fs-depth", Int, Shared, Retired,
+     "Was: the Foresight swap's reuse depth; went with the Foresight swap space, which nothing started."},
+    {"fs-slots", Int, Shared, Retired,
+     "Was: how many Foresight swap slots to use; went with the Foresight swap space, which nothing started."},
+    {"fs-verify", Switch, Shared, Retired,
+     "Was: checked the Foresight swap's copies; went with the Foresight swap space, which nothing started."},
+    {"gr-q32-pl", Int, Shared, Retired,
+     "Was: software-pipelined group loads in an AMD kernel; no gain, removed in 0.2.13."},
+    {"io-pf-ahead", Switch, Shared, Retired,
+     "Was: let the I/O workers read predicted experts ahead; went with the file tier's decode reads (strata-q38 "
+     "reads its experts from its RAM pool)."},
+    {"io-pf-budget-frac", Number, Shared, Retired,
+     "Was: the read-ahead scheduler's byte budget as a share of the window; went with the file tier's decode reads "
+     "(strata-q38 reads its experts from its RAM pool)."},
+    {"io-pf-budget-mb", Number, Shared, Retired,
+     "Was: the read-ahead scheduler's fixed byte budget per window; went with the file tier's decode reads "
+     "(strata-q38 reads its experts from its RAM pool)."},
+    {"io-pf-gate", Switch, Shared, Retired,
+     "Was: ran the decode's read-ahead only while the page cache had room and it paid; went with the file tier's "
+     "decode reads (strata-q38 reads its experts from its RAM pool)."},
+    {"io-pf-gate-hi", Number, Shared, Retired,
+     "Was: the read-ahead gate's opening threshold; went with the file tier's decode reads (strata-q38 reads its "
+     "experts from its RAM pool)."},
+    {"io-pf-gate-lo", Number, Shared, Retired,
+     "Was: the read-ahead gate's closing threshold; went with the file tier's decode reads (strata-q38 reads its "
+     "experts from its RAM pool)."},
+    {"io-pf-gate-useful", Number, Shared, Retired,
+     "Was: the read-ahead gate's lowest useful share; went with the file tier's decode reads (strata-q38 reads its "
+     "experts from its RAM pool)."},
+    {"io-pf-minconf", Number, Shared, Retired,
+     "Was: the read-ahead scheduler's lowest confidence; went with the file tier's decode reads (strata-q38 reads "
+     "its experts from its RAM pool)."},
+    {"io-pf-sched", Switch, Shared, Retired,
+     "Was: scheduled the read-ahead (deadlines, confidence admission, a byte budget); went with the file tier's "
+     "decode reads (strata-q38 reads its experts from its RAM pool)."},
+    {"io-pf-stage", Switch, Shared, Retired,
+     "Was: staged the read-ahead experts.bin blobs instead of filling the page cache; went with the file tier's "
+     "decode reads (strata-q38 reads its experts from its RAM pool)."},
+    {"io-pf-target", Number, Shared, Retired,
+     "Was: the used share the read-ahead scheduler aimed for; went with the file tier's decode reads (strata-q38 "
+     "reads its experts from its RAM pool)."},
+    {"iq3s-mt1", Switch, Shared, Retired,
+     "Was: sent one IQ3_S token to the multi-token AVX2 rows on gather-fast AVX2 CPUs; off by default and not "
+     "reachable on the Ryzen AI Max+ 395. The Q8F rows run every token count and gather per core (iq256-gather)."},
+    {"iq4xs512-min", Int, Shared, Retired,
+     "Was: the fewest tokens (default 1) for the 512-bit IQ4_XS rows in ggml's order; on for every group on "
+     "the Ryzen AI Max+ 395 where they matched ggml's dot. The Q8F rows have their own 512-bit IQ4_XS form."},
+    {"iq512-fused-max", Int, Shared, Retired,
+     "Was: one pass over the activations for both gate and up rows of IQ3_XXS/IQ3_S/IQ2_S, 2 to N tokens; off "
+     "by default, also on the Ryzen AI Max+ 395. 1.27-1.34x at 2-3 tokens on Zen 4. Idea for the Q8F rows: fuse "
+     "gate and up."},
+    {"iq512-fused-types", Text, Shared, Retired,
+     "Was: the ggml types iq512-fused-max covered (default 18,21,22); off with it on the Ryzen AI Max+ 395."},
+    {"keep-io-priority", Switch, Shared, Retired,
+     "Was: kept the low inherited disk priority on Windows; the engines now keep it unless raise-io-priority is on."},
+    {"kv-grow", Switch, Shared, Retired,
+     "Was: let the K/V cache grow into expert slots as the context grew; went with the old engine (the paged "
+     "engines keep the K/V in page pools)."},
+    {"manifest", Text, Shared, Retired,
+     "Was: named a file for a run manifest of the selected paths and formats; nothing wrote it since the old engine "
+     "went."},
+    {"metal-partial", Switch, Shared, Retired,
+     "Was: committed the Metal GDN step partially; measured no faster, went with the Mac engine in 0.2.13."},
+    {"metal-route", Switch, Shared, Retired,
+     "Was: fused the Metal router dispatch; measured no faster, went with the Mac engine in 0.2.13."},
+    {"metal-wpf-mib", Int, Shared, Retired,
+     "Was: prefetched Metal weights beside gr_up (MiB); measured slower, went with the Mac engine in 0.2.13."},
+    {"mmvq-pf", Int, Shared, Retired,
+     "Was: prefetched aligned weight loads in the wide Q6_K SYCL kernel; slower everywhere, went in 0.2.13."},
+    {"mmvq-sg", Int, Shared, Retired,
+     "Was: built SIMD16 multi-column mmvq kernels for SYCL; no gain over SIMD32, went in 0.2.13."},
+    {"no-arena-thp", Switch, Shared, Retired,
+     "Was: skipped transparent huge pages for the expert arena; went with the expert arena (the paged engines keep "
+     "their experts in page pools)."},
+    {"no-iq256", Switch, Shared, Retired,
+     "Was: turned off the AVX2 multi-token i-quant rows on Q8_K activations (on by default; the Ryzen AI Max+ 395 "
+     "ran the AVX-512 ones). The Q8F rows replaced both."},
+    {"no-iq4xs512", Switch, Shared, Retired,
+     "Was: turned off the 512-bit IQ4_XS rows in ggml's order (on by default, also on the Ryzen AI Max+ 395); went "
+     "with them. The Q8F rows have their own 512-bit IQ4_XS form."},
+    {"no-iq512", Switch, Shared, Retired,
+     "Was: sent AVX-512 CPUs to the AVX2 multi-token i-quant rows; off by default, so the Ryzen AI Max+ 395 ran the "
+     "AVX-512 ones. The Q8F rows replaced both."},
+    {"no-iq512x1", Switch, Shared, Retired,
+     "Was: turned off the one-token 512-bit IQ3_XXS/IQ3_S rows (ggml's order, gathered grid; 1.3x ggml's dot on a "
+     "Xeon 8468). They ran only where gathers are fast (Intel): not on the Ryzen AI Max+ 395. The Q8F rows gather "
+     "via iq-gather."},
+    {"no-largepages", Switch, Shared, Retired,
+     "Was: skipped Windows large pages for the expert arena; went with the expert arena (the paged engines keep "
+     "their experts in page pools)."},
+    {"partial-pin", Switch, Shared, Retired,
+     "Was: page-locked part of the experts' RAM copy for PCIe fetches; went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"partial-pin-gib", Number, Shared, Retired,
+     "Was: how many GiB partial-pin page-locked; went with the file tier's RAM copy (strata-q38 keeps its experts in "
+     "a RAM page pool)."},
+    {"pf-tile-debug", Switch, Shared, Retired,
+     "Gone with the GB10 table. Was: Prints the tile choice of the fused IQ expert prefill kernel. Off by default."},
+    {"pin-guard", Int, Shared, Retired,
+     "Was: guarded free RAM while the experts' RAM copy was page-locked; went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"pin-reserve-gib", Number, Shared, Retired,
+     "Was: the RAM that stayed free while the experts' RAM copy was page-locked; went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"pin-reserve-mib", Int, Shared, Retired,
+     "Was: the pinned-memory headroom held while the expert arena pinned; went with the expert arena (the paged "
+     "engines keep their experts in page pools)."},
+    {"ram-adapt-queue", Int, Shared, Retired,
+     "Was: the most queued promotions into the experts' RAM copy; went with the file tier's RAM copy (strata-q38 "
+     "keeps its experts in a RAM page pool)."},
+    {"sm121-perf", Switch, Shared, Retired,
+     "Gone with the GB10 table. Was: Turns on the sm_121 (DGX Spark) kernel and default set. On by default; 0 turns "
+     "it off."},
+    {"spec-adapt-sm86", Switch, Shared, Retired,
+     "Was: set spec-adapt-every 2 and spec-adapt-warm 200 on sm_86 (opt-in); went with them."},
+    {"spec-min-temp", Number, Shared, Retired,
+     "Was: set the lowest temperature for probabilistic draft acceptance; nothing read it since the old engine "
+     "went."},
+    {"stage-trim", Switch, Shared, Retired,
+     "Was: loaded only each card's own layers on a split stack; always done since 0.2.14."},
+    {"startup-unbuffered", Switch, Shared, Retired,
+     "Was: Windows: read the startup expert fill unbuffered; went with the file tier's RAM copy (strata-q38 keeps "
+     "its experts in a RAM page pool)."},
+    {"test-pin-left-kib", Int, Shared, Retired,
+     "Was: test knob: the pinned memory left after the expert arena pinned; went with the expert arena (the paged "
+     "engines keep their experts in page pools)."},
+    {"test-unmap-gguf", Switch, Shared, Retired,
+     "Was: test knob: unmapped the GGUF once the experts were read unbuffered; went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"uma-register", Switch, Shared, Retired,
+     "Was: registered the expert arena with the driver on integrated GPUs; went with the expert arena (the paged "
+     "engines keep their experts in page pools)."},
+    {"unbuffered-load", Switch, Shared, Retired,
+     "Was: read the expert files unbuffered (1) or through the file cache (0); went with the file tier's RAM copy "
+     "(strata-q38 keeps its experts in a RAM page pool)."},
+    {"verify-arena", Switch, Shared, Retired,
+     "Was: printed a checksum of the loaded expert arena; went with the expert arena (the paged engines keep their "
+     "experts in page pools)."},
+    {"verify-complement", Switch, Shared, Retired,
+     "Was: printed a checksum of the experts' RAM copy; went with the file tier's RAM copy (strata-q38 keeps its "
+     "experts in a RAM page pool)."},
+    // ---- Qwen3.8 (strata-q38)
+    {"arena-fallback-resident", Switch, Qwen38, Retired,
+     "Was: on by default; 0 stopped the arena's RAM-copy fallback from keeping the resident experts. Went with the "
+     "arena."},
+    {"arena-fit", Switch, Qwen38, Retired,
+     "Was: on by default; 0 kept the expert arena even when it was larger than the available RAM. Went with the "
+     "arena (strata-q38 reads its experts from the model's files and its RAM pool)."},
+    {"arena-ram-fallback", Switch, Qwen38, Retired,
+     "Was: short of RAM, the expert arena was read from the file instead; went with the arena."},
+    {"arena-release", Switch, Qwen38, Retired,
+     "Was: handed the GPU-held experts' file pages back after the load; strata-q38 closes those files then."},
+    {"auto-noborrow", Switch, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: on by default; 0 let the automatic cache sizing borrow expert "
+     "slots for prefill, as before."},
+    {"batch-df2", Switch, Qwen38, Retired,
+     "Gone with DFlash2. Was: Forces DFlash2 drafting in batches on (1) or off (0), instead of the automatic choice."},
+    {"batch-groups-nv-serial", Text, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: 1 ran one serial batch group on 2 NVIDIA cards, the pre-0.2.7 "
+     "default, not pipelined groups."},
+    {"batch-mtp-serial", Switch, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: 1 ran batch MTP in one serial group, as before the pipelined "
+     "groups became the default."},
+    {"ckpt-async", Switch, Qwen38, Retired,
+     "Was: saved conversation checkpoints on a copy stream, overlapped with decoding; went with the old engine's "
+     "checkpoints (the paged engines keep the state in page pools)."},
+    {"ckpt-gather", Switch, Qwen38, Retired,
+     "Was: gathered a conversation checkpoint's pieces into one buffer before copying; went with the old engine's "
+     "checkpoints."},
+    {"ckpt-vram-slots", Int, Qwen38, Retired,
+     "Was: kept the last N conversation checkpoints in VRAM; went with the old engine's checkpoints."},
+    {"df2-fork", Switch, Qwen38, Retired,
+     "Gone with DFlash2. Was: Splits the DFlash2 graph into parallel branches; the default depends on the build. 0 "
+     "or 1 forces it."},
+    {"df2-gemm", Int, Qwen38, Retired,
+     "Gone with DFlash2. Was: Default 1: DFlash2 matrix products use rows-per-warp variants chosen by size; 0 gives "
+     "8 rows a warp."},
+    {"df2-gemm4", Int, Qwen38, Retired,
+     "Gone with DFlash2. Was: Picks the DFlash2 Q4_0 matrix kernel variant: 0 table, 1 eight rows a warp, 10 or "
+     "more forces one."},
+    {"df2-head", Text, Qwen38, Retired,
+     "Gone with DFlash2. Was: Set to native to run the DFlash2 draft head on the target's whole head instead of the "
+     "pruned copy."},
+    {"df2-head-il", Switch, Qwen38, Retired,
+     "Gone with DFlash2. Was: On by default; 0 turns off the interleaved DFlash2 head kernel for the verify window."},
+    {"df2-log-mib", Int, Qwen38, Retired,
+     "Gone with DFlash2. Was: Sets the DFlash2 ring-log stash budget in MiB; unset keeps the built-in budget."},
+    {"df2-prio", Switch, Qwen38, Retired,
+     "Gone with DFlash2. Was: Gives the DFlash2 streams high priority; on by default on CUDA, off on AMD unless 1. "
+     "0 turns it off."},
+    {"df2-profile", Switch, Qwen38, Retired, "Gone with DFlash2. Was: Collects a per-part profile of the DFlash2 "
+     "drafter."},
+    {"df2-ring-log", Switch, Qwen38, Retired,
+     "Gone with DFlash2. Was: On by default; 0 turns off the DFlash2 ring log that rebuilds rows after a resumed "
+     "prompt."},
+    {"df2-ring-stats", Switch, Qwen38, Retired,
+     "Gone with DFlash2. Was: Prints DFlash2 ring statistics per request and a note for each position that was "
+     "never logged."},
+    {"df2-share-head-off", Switch, Qwen38, Retired,
+     "Gone with DFlash2. Was: Gives DFlash2 its own draft-head copy instead of sharing the MTP's copy (A/B)."},
+    {"df2-skip", Text, Qwen38, Retired,
+     "Gone with DFlash2. Was: Leaves named parts (attn, head, ctx, mlp, qkvo) out of the DFlash2 round, to time the "
+     "rest."},
+    {"df2-stage", Text, Qwen38, Retired,
+     "Gone with DFlash2. Was: Set to first to take the DFlash2 taps from the first stage on a split run; a "
+     "measurement option."},
+    {"df2-timing", Switch, Qwen38, Retired, "Gone with DFlash2. Was: Times the DFlash2 drafter's steps with GPU "
+     "events."},
+    {"fetch-threads", Int, Qwen38, Retired,
+     "Was: how many threads assembled a layer's GGUF experts at once; went with the file tier's decode reads "
+     "(strata-q38 reads its experts from its RAM pool)."},
+    {"file-tier-idle", Switch, Qwen38, Retired,
+     "Was: on by default; turned the file tier's Linux defaults off while the GPUs held every expert. strata-q38 "
+     "closes the file tier after its start."},
+    {"fill-ahead", Int, Qwen38, Retired,
+     "Was: how many expert pairs the expert cache's profile fill asked for ahead; strata-q38 fills its pools after "
+     "READY."},
+    {"force-fault", Text, Qwen38, Retired,
+     "Was: injected a fault into the old engine's log-probability scoring (MODULO:BIAS) to test the token-forcing "
+     "checker; went with it."},
+    {"fs-ahead", Switch, Qwen38, Retired,
+     "Was: on by default; 0 stopped the router look-ahead feeding the Foresight swap space. Went with "
+     "router-lookahead."},
+    {"gfx1151-chunk", Switch, Qwen38, Retired,
+     "Was: on by default; 0 kept --prefill auto's 6144-token cap on the Strix Halo (gfx1151) under Windows. "
+     "strata-q38's auto is 8192."},
+    {"gfx12-chunk", Int, Qwen38, Retired,
+     "Was: the --prefill auto chunk ceiling on gfx12 (32768; 16 kept 16384). strata-q38's auto is 8192."},
+    {"io-pf-threads", Int, Qwen38, Retired,
+     "Was: how many I/O threads read the file tier's experts ahead; went with the file tier's decode reads "
+     "(strata-q38 reads its experts from its RAM pool)."},
+    {"io-prefetch-depth", Int, Qwen38, Retired,
+     "Was: how many layers ahead the router look-ahead read; went with router-lookahead."},
+    {"io-stats", Switch, Qwen38, Retired,
+     "Was: counted what the page cache held of the file tier's reads; nothing printed the counts."},
+    {"keep-mapping", Switch, Qwen38, Retired,
+     "Was: kept the mapped view of experts.bin once unbuffered reads began; strata-q38 reads no expert unbuffered "
+     "and closes the files after its start."},
+    {"kv-grow-init", Int, Qwen38, Retired,
+     "Was: the growing K/V cache's starting size, in cells; went with kv-grow."},
+    {"kv-ring-off", Switch, Qwen38, Retired,
+     "Was: kept the drafter's K/V fully resident with KV streaming on; the drafter's K/V ring went (the paged "
+     "engine keeps the drafter's K/V in pages)."},
+    {"logpos-topk", Int, Qwen38, Retired,
+     "Was: also printed the K most likely tokens per position in the old engine's log-probability measurement; went "
+     "with it."},
+    {"lookahead-k", Int, Qwen38, Retired,
+     "Was: how many experts per layer the router look-ahead predicted; went with router-lookahead."},
+    {"lookahead-stats", Switch, Qwen38, Retired,
+     "Was: scored the router look-ahead against the real routing; went with router-lookahead."},
+    {"mtp-batch-ring", Switch, Qwen38, Retired,
+     "Was: 0 made a streamed drafter K/V ring use the drafter's own pass; the ring went (the paged engine keeps the "
+     "drafter's K/V in pages)."},
+    {"mtp-priority", Switch, Qwen38, Retired,
+     "Was: 0 stopped the drafter's forced chain stream using top priority with --pipeline-windows 2; the forced "
+     "chain went."},
+    {"mtp-stage0", Switch, Qwen38, Retired,
+     "Gone with the pipelined windows. Was: Puts the draft layer on the first card of a layer split with the "
+     "pipeline on; 0 keeps the old place."},
+    {"mtp-top2", Switch, Qwen38, Retired,
+     "Gone with the MTP chain. Was: Counts how often the draft's runner-up token is right, for the MTP statistics. "
+     "Off by default."},
+    {"nv-chunk", Int, Qwen38, Retired,
+     "Was: the --prefill auto chunk ceiling on NVIDIA cc 8.0+ (32768; 0 kept 8192). strata-q38's auto is 8192."},
+    {"park-async", Switch, Qwen38, Retired,
+     "Was: parked a conversation's K/V card-to-card, then moved it to host RAM in the background; went with the old "
+     "engine's parked conversations (the paged engines pause conversations in page pools)."},
+    {"park-trace", Switch, Qwen38, Retired,
+     "Was: printed the park and restore joins and timers; went with the old engine's parked conversations."},
+    {"park-vram-mib", Int, Qwen38, Retired,
+     "Was: with park-async, also kept parked K/V in VRAM slots up to this many MiB; went with the old engine's "
+     "parked conversations."},
+    {"pf-own-probe-off", Switch, Qwen38, Retired,
+     "Was: skipped the integrated GPU's launch probe beside the prompt path's own buffers; nothing ran the probe."},
+    {"pf-peer-compact", Switch, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Uses the compact row-table path for the peer card's prompt help. On by "
+     "default; always on without P2P."},
+    {"pf-peer-f16", Switch, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Sends the peer prompt help's partial sums as FP16. On by default; 0 uses "
+     "FP32."},
+    {"pf-peer-gather", Switch, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Gathers the peer prompt help's sums with an index list. On by default; 0 "
+     "turns it off."},
+    {"pf-peer-host", Switch, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Lets the peer prompt help use the host route when the cards have no P2P. "
+     "On by default; 0 refuses it."},
+    {"pf-peer-out-pipe", Switch, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Copies the peer's output groups as they finish. On by default; 0 does "
+     "one copy after the last group."},
+    {"pf-peer-ring", Int, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Sets the number of ring slots for the peer prompt expert streaming. "
+     "Default 48."},
+    {"pf-peer-stream", Number, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Sets the share of experts the peer prompt path streams. Default 0.35; 0 "
+     "turns it off."},
+    {"pf-peer-sums", Switch, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Returns summed rows from the peer on the host route instead of raw rows. "
+     "On by default; 0 turns it off."},
+    {"pf-peer-xstream", Switch, Qwen38, Retired,
+     "Gone with the peer prompt help. Was: Runs the host route's peer copies on their own stream. On by default; 0 "
+     "uses the compute stream."},
+    {"pin-by-need", Switch, Qwen38, Retired,
+     "Was: pinned the expert arena's experts by rank instead of the first ones; went with the arena."},
+    {"pin-by-need-skip", Int, Qwen38, Retired,
+     "Was: how many top profile experts pin-by-need skipped; went with the expert arena."},
+    {"piped-mtp", Int, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: let each slot draft inside the pipelined batch groups, with "
+     "--batch-mtp. Default 0 (off)."},
+    {"pipeline-auto", Switch, Qwen38, Retired,
+     "Gone with the pipelined windows. Was: Turns the pipeline on by itself for a layer split. On by default except "
+     "NVIDIA; 0 turns it off."},
+    {"pipeline-auto-min-stages", Int, Qwen38, Retired,
+     "Gone with the pipelined windows. Was: Sets the fewest layer-split stages that start the automatic pipeline. "
+     "Default 3 (2 with draft on card 1)."},
+    {"prefill-auto-max", Int, Qwen38, Retired,
+     "Was: the largest chunk (tokens) --prefill auto could take; strata-q38's auto is 8192."},
+    {"prefill-borrow", Switch, Qwen38, Retired,
+     "Was: let the prompt path lend the expert cache's slots as its buffers; the paged engines lend them from their "
+     "page pools."},
+    {"prefill-head-alias", Switch, Qwen38, Retired,
+     "Ignored by strata-q38. Was: lent the output head's VRAM to prompt buffers between requests."},
+    {"prefill-help", Switch, Qwen38, Retired,
+     "Was: let a layer split's idle card compute a share of the streamed experts of a one-chunk prompt; nothing "
+     "bound the helper card since the old engine went."},
+    {"prefill-help-frac", Number, Qwen38, Retired,
+     "Was: fixed the share of experts the idle card computed with prefill-help; went with it."},
+    {"pw-with-batch", Switch, Qwen38, Retired,
+     "Gone with the pipelined windows. Was: Keeps the pipeline windows on when parallel requests (--batch) are "
+     "used. Off by default."},
+    {"resident-pin", Switch, Qwen38, Retired,
+     "Was: on by default; 0 kept the resident expert copy pageable. The paged engines keep that copy in their RAM "
+     "pool."},
+    {"router-lookahead", Switch, Qwen38, Retired,
+     "Was: predicted the next layers' experts and warmed the file tier; strata-q38 reads its experts from its RAM "
+     "pool."},
+    {"rss-trace", Switch, Qwen38, Retired,
+     "Was: printed the process's mapped file pages at start-up steps; went with arena-release."},
+    {"spec-adapt-every", Int, Qwen38, Retired,
+     "Was: how often the adaptive tier swapped experts in a speculative run's warm-up rounds; nothing read the "
+     "interval."},
+    {"spec-adapt-warm", Int, Qwen38, Retired,
+     "Was: the number of warm-up rounds of spec-adapt-every; went with it."},
+    {"split-own", Switch, Qwen38, Retired,
+     "Was: gave each stage of a layer split its own prompt buffers; the paged engines lend them from their page "
+     "pools."},
+    {"tail-skip-max-cached", Number, Qwen38, Retired,
+     "Was: the percent of cached experts above which strata-q38 skipped no experts by default; fixed since 0.2.14."},
+    {"tap-file", Text, Qwen38, Retired,
+     "Gone with DFlash2. Was: Dumps the verifier's tapped layer outputs to this file for drafter research. Off by "
+     "default."},
+    {"tap-layers", Text, Qwen38, Retired, "Gone with DFlash2. Was: Lists the layers tapped by the tap dump. Default "
+     "5,15,25,35,45."},
+    {"test-cache-fail", Int, Qwen38, Retired,
+     "Was: made the first N expert cache opens fail, to test the retry; strata-q38 opens its cache in its page "
+     "pools."},
+    {"test-copy-fail-at", Int, Qwen38, Retired,
+     "Was: made the N-th snapshot or checkpoint copy fail (tests); went with the old engine's snapshots and "
+     "checkpoints."},
+    {"test-slow-copy-us", Int, Qwen38, Retired,
+     "Was: slowed every 1 MiB slice of a checkpoint copy (tests); went with the old engine's checkpoints."},
+    {"tg-flush-us", Int, Qwen38, Retired,
+     "Was: how long the one-graph token loop waited before checking for faults; went with the token graph, which "
+     "nothing ran."},
+    // ---- DeepSeek V4.1 (strata-ds41)
+    {"ds4-fake-cpu-us", Int, DSV41, Retired,
+     "Was: for timing tests, replaced the CPU lane's expert work with a sleep; it sat in a debug branch that is "
+     "compiled out."},
+    {"ds4-iq-q8k", Switch, DSV41, Retired,
+     "Was: rounded the GPU's low-bit expert activations as ggml's Q8_K (one scale per 256), to match a CPU lane on "
+     "Q8_K; off by default, also on the Ryzen AI Max+ 395. The CPU lane now rounds per 32 as the GPU does."},
+    {"ds4-marks-inside", Int, DSV41, Retired,
+     "Was: kept restore points inside one prompt in the old DeepSeek engine; went with strata-dsv41 in 0.2.13."},
+    {"ds4-pin-by-need", Number, DSV41, Retired,
+     "Was: page-locked the old DeepSeek engine's expert copy by need; went with strata-dsv41 in 0.2.13."},
+    {"ds4-pin-gb", Number, DSV41, Retired,
+     "Was: set the GB of the old DeepSeek engine's expert copy that were page-locked; went in 0.2.13."},
+    {"ds4-ram-skip-w", Number, DSV41, Retired,
+     "Was: the weight below which a RAM or streamed expert was left out; --expert-drop-pct-hack since 0.2.14."},
+    {"ds4-ram-tier", Int, DSV41, Retired,
+     "Was: a RAM tier of experts in the old DeepSeek engine, slower than page cache on one PC; went in 0.2.13."},
+    {"ds4-stream", Text, DSV41, Retired,
+     "Was: a copy lane of the old DeepSeek engine; went with strata-dsv41 in 0.2.13, never read by strata-ds41."},
+    {"ds4-trace-ahead", Switch, DSV41, Retired,
+     "Was: marked the look-ahead requests in the ds4-trace file; the look-ahead requests went with the old engine."},
 };
 
 /// Gets the negative of whole number `value` from 0 to INT32_MAX ("7": "-7"; "0" stays); any other text as it is, for
