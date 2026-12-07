@@ -4939,7 +4939,6 @@ void drive_pool_multi_impl(void* user, const strata::models::LaneRequest& r, str
                            strata::kernels::cpu::NativeArithmetic arithmetic) {
     Drive* t = (Drive*) user;
     t->d.layers = r.layer;
-    const Clock::time_point a = Clock::now();
     uint8_t rows[256];
     if ((int64_t) r.tokens * r.k > (int64_t) sizeof rows) {
         t->d.failed = true;
@@ -4953,8 +4952,6 @@ void drive_pool_multi_impl(void* user, const strata::models::LaneRequest& r, str
     for (int i = 0; i < r.tokens * r.k; ++i)
         if (rows[i])
             answer.add(i / r.k, r.rows + (size_t) i * r.dim, r.w[i]);
-    t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
-    ++t->calls;
     // the routing trace for the serve path: the same record format drive_pool writes (layer, k, ids, weights),
     // one record per token, with unit weights (zeros): tools/make_profile.py ranks pairs by routed frequency
     if (t->routing != nullptr && r.layer >= 0 && r.layer < strata::core::kCompiledGeometry.n_layers) {
@@ -5023,10 +5020,7 @@ bool under_wddm() {
 void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd, int64_t k,
                 float* out) {
     Drive* t = (Drive*) user;
-    const Clock::time_point a = Clock::now();
     strata::core::expert_pool_dispatch(&t->d, x_f, ids, weights, n_embd, k, out);
-    t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
-    ++t->calls;
     // THE ROUTING TRACE.  Written AFTER the dispatch so the layer index is still this layer's: `d.layers` is
     // advanced by the adapter as it consumes the blob, and reading it after the call is the same value the
     // dispatch used.  Record = int32 layer, int32 k, k int32 ids, k float weights.

@@ -28,6 +28,7 @@
 #pragma once
 
 #include "strata/common/kernels/cpu/expert.hpp"
+#include "strata/common/kernels/cpu/lane_timeline.hpp"
 #include "strata/common/kernels/cpu/native_expert.hpp"
 #include "strata/common/kernels/cpu/pool_plan.hpp"
 
@@ -256,9 +257,6 @@ public:
     void run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n,
                                 NativeArithmetic arithmetic = NativeArithmetic::Default);
     static constexpr int kMaxSplitMulti = 96;
-    /// run_split_multi's phases, accumulated ms: gate/up rows, the intermediate quantization, down rows.
-    double ms_multi_gu = 0, ms_multi_q = 0, ms_multi_down = 0;
-    int64_t multi_bytes = 0;
 
     /// Total `_mm_pause` iterations spent waiting, over all workers, is no longer counted - see the note on the
     /// atomics below.  It was a LOCKED read-modify-write in the park loop, so measuring the contention added to
@@ -293,6 +291,8 @@ public:
 private:
     int phase_tasks(int64_t rows) const;
     int tasks_ = 0;
+    LaneTimeline* const tl_ = LaneTimeline::get();   ///< lane-timeline's record (null: off)
+    int tl_phase_ = -1;   ///< the running phase's index in `tl_` (-1: not recorded), set before its publish
     void worker(int id);
     void drain(int id, ExpertScratch& scratch, uint32_t epoch);
     void run_phase(int mode, int n_tasks);
@@ -408,6 +408,29 @@ private:
     std::vector<int> slice_threads_;  // threads draining each slice (the host counted in its own)
     int64_t pub_ns_ = 0;              // the current mode-5/6 phase's publish time (host only)
     double slice_ms_[2] = {0.0, 0.0}; // accumulated per-slice drain time (host only)
+    // The one-batch layer (setting pool-dep, on by default; mode 7, from upstream Strata's STRATA_POOL_DEP): a native
+    // layer's experts run as ONE batch instead of two phases with a barrier and a serial quantization between them.
+    // The batch's tasks are the experts' gate/up row ranges (expert-major), then their down row ranges.  A down task
+    // waits only for its own expert's gate/up tasks (`gu_left`), and the first thread that gets there quantizes that
+    // expert's intermediate (`quant` 0 -> 1 -> 2).  Every gate/up task has a lower index than every down task, claims
+    // hand the indices out in order and a gate/up task waits for nothing, so a waiting down task always waits for a
+    // running task: no deadlock.  Every row comes from the same kernel and bytes: the outputs are the two-phase bits.
+    // Not under the NUMA split, which cuts the phases into slices, nor for Q2_0 rows, which no test runs this way, nor
+    // in a pool of one worker.
+    struct alignas(64) DepExpert {
+        std::atomic<int32_t> gu_left{0};   ///< the expert's gate/up tasks not yet finished
+        std::atomic<int32_t> quant{0};     ///< its intermediate: 0 not quantized, 1 being quantized, 2 quantized
+    };
+    std::unique_ptr<DepExpert[]> dep_;   // one per expert of a batch (kMaxSplitMulti)
+    bool dep_on_ = true;                 // the setting pool-dep
+    int dep_nb_ = 0, dep_k_gu_ = 1, dep_k_dn_ = 1;   // the batch's experts, gate/up tasks and down tasks per expert
+    /// Runs task `i` of a one-batch layer.
+    void dep_task(int i);
+    /// Computes rows [r0, r1) of the gate/up matrices (`gate_up`) or of the down matrix of expert `e` of the native
+    /// batch (`mjobs_`, `nfmt_`).
+    void native_rows(bool gate_up, int e, int r0, int r1);
+    /// Quantizes expert `e`'s intermediate (its gate/up output) for its down rows.
+    void quant_intermediate(int e);
     bool numa_phase() const { return numa_n_ > 0 && mode_ >= 5; }
     /// The claim of `claim()` on slice `slice`'s head: `base + i`, or -1.
     int claim_slice(uint32_t epoch, int slice);

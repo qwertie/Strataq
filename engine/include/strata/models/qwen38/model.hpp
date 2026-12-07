@@ -43,11 +43,9 @@
 #include <vector>
 
 namespace strata::qwen38 {
-/// The pool's adapter plus the wall-clock it spent, so the report can say how much of the token was the CPU.
+/// The pool's adapter plus the routing trace.
 struct Drive {
     strata::core::ExpertDispatch d;
-    double cpu_ms = 0;
-    int64_t calls = 0;
     /// THE ROUTING TRACE, which is P0.S8 and a stated prerequisite of Phase 3.  `drive_pool` is called once
     /// per layer from the main loop - the workers live inside `expert_pool_dispatch` - so a single FILE* here
     /// needs no locking.  `d.layers` is the CURRENT layer on entry (the adapter increments it as it walks the

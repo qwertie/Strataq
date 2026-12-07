@@ -260,6 +260,9 @@ constexpr SettingInfo kSettings[] = {
      "Uses the AVX2 multi-token Q5_1 / Q8_0 expert down kernels; measured no faster in the engine. Off by default."},
     {"kv-grow", Switch, Shared, OptIn,
      "Turns on the elastic K/V cache that grows into expert slots as context grows. Off by default."},
+    {"lane-timeline", Text, Shared, Debug,
+     "Appends one line per CPU-expert lane request to the file named by the value: when each step of it started "
+     "and ended, per pool thread. Off by default."},
     {"lookup-chain-fixed", Switch, Shared, Experimental,
      "Always appends the lookup-chain tokens to the verify window, skipping the policy gate. Off by default."},
     {"manifest", Text, Shared, Debug, "Sets a file path to write a run manifest for measurements. Off by default."},
@@ -423,6 +426,9 @@ constexpr SettingInfo kSettings[] = {
      "Sets the RAM in GiB that must stay free while the expert copy is page-locked. Default: headroom, min 2."},
     {"pin-reserve-mib", Int, Shared, Default,
      "Sets the host RAM in MiB that page-locking leaves free. Default depends on the platform."},
+    {"pool-dep", Switch, Shared, Rollback,
+     "Runs a native layer's CPU experts as one pool batch, each expert's down rows starting once its gate and up "
+     "rows are done. On; 0 runs two batches with a wait between them."},
     {"pool-spin-us", Int, Shared, Experimental,
      "Sets how long in microseconds CPU pool workers spin before sleeping; unset keeps the built-in value."},
     {"pool-trace", Switch, Shared, Debug, "Prints a trace of the expert worker pool. Off by default."},

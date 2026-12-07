@@ -4,9 +4,9 @@
 #pragma once
 
 #include "strata/common/state/state_layout.hpp"
+#include "strata/base/platform/coarse_clock.hpp"
 #include "strata/base/platform/memory_manager.hpp"
 
-#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -67,11 +67,8 @@ struct PagePoolHooks {
     /// Gets the bytes no one holds in the memory's own part, besides the pool's chunks: on Windows, what is left of an
     /// integrated GPU's dedicated memory (ChunkMemory::get_own_room).  No value when not known.
     std::function<std::optional<uint64_t>()> get_own_room = [] { return std::optional<uint64_t>(); };
-    /// Gets the time for the experts' recency and the hysteresis: milliseconds by default.
-    std::function<uint64_t()> now = [] {
-        return (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch()).count();
-    };
+    /// Gets the time for the experts' recency and the hysteresis: milliseconds by default, read on every expert use.
+    std::function<uint64_t()> now = [] { return (uint64_t) strata::platform::coarse_now_ms(); };
     /// Tells the expert's owner that its pages (from the given first one) go to another use, before the new user gets
     /// them, so that the owner can copy the expert to RAM or drop it.
     std::function<void(ExpertKey, PageId)> evicted = [](ExpertKey, PageId) {};
@@ -237,7 +234,8 @@ public:
     /// place add_expert picks inside a free run may leave the ones after it less than the rest of the run.
     uint64_t count_expert_places(uint32_t pages, uint64_t most) const;
     /// Counts a use of an expert for eviction and gets its first page; no_page when the pool does not hold it.
-    PageId use_expert(ExpertKey key);
+    /// `first`: the expert's first page as the caller knows it, which spares a search (no_page: not known).
+    PageId use_expert(ExpertKey key, PageId first = no_page);
     /// Ranks an expert as if it had never been used, so that it is the first to be evicted (for another expert of its
     /// size, or for a conversation), and gets its first page; no_page when the pool does not hold it.
     PageId demote_expert(ExpertKey key);
@@ -286,6 +284,7 @@ private:
         void give(PageId first, uint32_t n);
     };
     enum class RunUse : uint8_t { free, expert, conversation, hole, lent };
+    using UseOrder = std::set<std::tuple<uint64_t, uint64_t, PageId>>;   ///< experts by (last use, uses, first page)
     /// Consecutive pages with one use, inside one chunk or joined ones.  A free run is as long as it can be: a run released next to
     /// a free one joins it.
     struct Run {
@@ -293,12 +292,13 @@ private:
         RunUse use = RunUse::free;
         uint64_t open_at = 0;              ///< free: when experts may take it (the latest of the runs it joined)
         uint64_t last_use = 0, uses = 0;   ///< expert
+        /// expert: where `by_use_` and its size's `size_by_use_` hold it, so that a use moves it without a search
+        UseOrder::iterator use_entry{}, size_use_entry{};
         ExpertKey expert;
         ConversationId owner = 0;          ///< conversation, hole
         FreeRuns room;                     ///< hole: the pages no block holds
     };
     using Runs = std::map<PageId, Run>;   ///< by first page
-    using UseOrder = std::set<std::tuple<uint64_t, uint64_t, PageId>>;   ///< experts by (last use, uses, first page)
     struct Conversation {
         std::string label;
         int64_t tokens = 0;
@@ -326,7 +326,7 @@ private:
     void open_due();
     bool is_open(const Run& r) const { return r.open_at <= now_; }
     PageId find_expert_place(uint32_t pages, uint64_t keep) const;
-    PageId set_expert_use(ExpertKey key, bool demote);
+    PageId set_expert_use(ExpertKey key, PageId first, bool demote);
     PageId find_near(uint32_t pages, PageId home, PageId floor) const;
     PageId find_lowest(uint32_t pages, PageId end) const;
     PageId find_stretch(uint32_t pages, PageId end) const;
@@ -337,8 +337,8 @@ private:
     PageId take(PageId first, Run content);
     void evict(PageId first, uint64_t open_at);
     void free_expert(PageId first, uint64_t open_at);
-    void list_expert(const Run& r, PageId first);
-    void unlist_expert(const Run& r, PageId first);
+    void list_expert(Run& r, PageId first);
+    void unlist_expert(const Run& r);
     void release(PageId first, uint64_t open_at);
     void claim_free(PageId from, PageId end);
     void release_lent(PageId from, PageId end);

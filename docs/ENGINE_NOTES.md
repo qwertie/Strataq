@@ -959,6 +959,40 @@ read from the SSD, for every prompt and less often while the answer is written.
 - **Q2_0:** it fits in VRAM and RAM. The same prompt read under 1 GB (the lookup table) and ran at 1,300 to 1,370 tok/s.
   Answers decoded at 38.7 tok/s.
 
+**Where the CPU lane's time goes (7 December 2026).** IQ3_S on strata-q38, the 3080 alone and the 8-layer split, the
+app's A/B prompts. The setting `lane-timeline=FILE` writes one line per CPU-lane request: when each step started and
+ended, and each pool thread's first task, last task and busy time. A request with CPU work had 3.4 experts (5.3
+token rows, 7.0 MB). With the changes below it takes a median of about 250 µs, 220 of them in the pool; the GPU's work
+between two requests takes a median of 270 µs.
+
+- The pool ran a layer as two batches (gate and up rows, then down rows) with a wait and a one-thread quantization
+  between them. Its 6 threads were busy for 81-89% of a batch; most of the rest was the end of each batch, while some
+  threads had nothing left to take. One batch per layer (`pool-dep`, as upstream Strata does since 0.1.63) keeps them
+  busy for 97%: 0.093 → 0.083 ms an expert.
+- On this PC the kernel's clock source is the HPET, so each `std::chrono::steady_clock::now()` is a 1.6 µs system call
+  (a coarse clock reads in 6.5 ns). The lane's path read it about 20 times a layer. Diagnostics, timeouts and the
+  page pool's recency stamps now use a coarse clock, and unused timers are gone. An expert use in the RAM page pool
+  searched its trees from the root six times (2.4 µs a use); it now keeps where the expert's entries are and starts
+  from the page the RAM pool knows (1.5 µs a use).
+- What is left: the kernels themselves (busy 0.079 ms an expert, 26 GB/s; kq_cpu_bench predicts about the same for
+  this mix of 1-, 2- and 3-token experts), about 30 µs a layer of serial work on the lane (planning, quantizing the
+  inputs, building the jobs, adding the rows) and 7 precise clock reads a layer for the statistics.
+- Tried and dropped: SMT siblings as extra pool workers (`--pool-cores 1-5,7-11`) made decode about 40% slower; 36 or
+  12 tasks a phase instead of 18 were slower; huge pages for the experts' memory gave 0.5-1% in kq_cpu_bench.
+
+A/B, base 12f9f8c12 against the change, A B B A, three chat answers per start:
+
+| Setup | CPU ms an expert | Decode tok/s (median of 6) |
+| --- | ---: | ---: |
+| 3080 alone, first A/B | 0.094 → 0.079 | 61.2 → 63.2 |
+| 3080 alone, second A/B | 0.094, 0.107 → 0.095, 0.081 | 58.4 → 63.8 |
+| 8-layer split, first A/B | 0.097 → 0.083 | 61.3 → 59.8 |
+| 8-layer split, second A/B | 0.097 → 0.085 | 57.7 → 60.7 |
+
+Decode moves 5-10% between starts on this PC, so only the CPU time an expert is clear in two rounds. The first A/B's
+build had the one-batch layer and the clock changes but not the page pool's; parity `--exact` against 12f9f8c12
+passes for `cpu`, `mix20` and `gpu_stream`.
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no

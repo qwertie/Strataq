@@ -84,9 +84,12 @@ int main(int argc, char** argv) {
                 jobs[e].out[t] = out.data() + ((size_t) e * cpu::MAXT + t) * cpu::H;
             }
         }
-        { // The default partition is the arithmetic reference; inactive token slots remain zero.
+        { // The two-phase batch's default partition is the arithmetic reference (the pools below with more than one
+          // worker run the one-batch layer); inactive token slots remain zero.
+            set_env("pool-dep", "0");
             cpu::ExpertPool baseline(3, false);
             baseline.run_split_multi_native(f, jobs.data(), n);
+            unset_env("pool-dep");
         }
         const auto ref = out;
         for (float v : ref) if (!std::isfinite(v)) return 1;
