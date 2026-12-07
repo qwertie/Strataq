@@ -4380,13 +4380,13 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
         if (!check_gates(err))
             return false;
         if (prof_on_) collect_profile();
+        if (h_rlog_ != nullptr)
+            write_route_log();
         ++windows;
         if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_rows(rows, S, tokens, pos, pool, next_user_, out, err);
         if (!ahead && ((!sampling_queued && !sample_rows(W, err)) || !compact_residuals(moved, err) ||
                        (moved && gpu::synchronize_stream(cs_) != cudaSuccess)))
             return false;
-        if (h_rlog_ != nullptr)
-            write_route_log();
         prefetch_next_ple(h_out_);
         for (int t = 0; t < S; ++t) out[t] = ((volatile int32_t*) h_out_)[window_row(t)];
         note_nonfinite(W, last_pos_b_);
@@ -4431,11 +4431,11 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }
     gpu::synchronize_stream(copy_);
     if (prof_on_) collect_profile();
+    if (h_rlog_ != nullptr)
+        write_route_log();
     ++windows;
     if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_rows(rows, S, tokens, pos, pool, next_user_, out, err);
     if (!sample_rows(S, err)) return false;
-    if (h_rlog_ != nullptr)
-        write_route_log();
     prefetch_next_ple(h_out_);
     for (int t = 0; t < S; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
     note_nonfinite(S, last_pos_b_);
@@ -4752,8 +4752,6 @@ bool Verifier::finish_slot_rows(int base, std::vector<int32_t>& picks, std::stri
         b_out_[row] = ((volatile int32_t*) h_out_)[row];
         picks[(size_t) row] = (snapshot.nonfinite & (1u << row)) ? -1 : b_out_[row];
     }
-    if (h_rlog_ != nullptr)
-        write_route_log();
     return true;
 }
 
@@ -4768,7 +4766,8 @@ void Verifier::copy_route_log_rows(int64_t l, int what, int64_t tb, int64_t n, c
     float* const dst = m_rlog_ + l * get_route_log_stride() +
                        (what == 2 ? 2 * max_t_ * N + tb * K : (what * max_t_ + tb) * N);
     const void* const src = what == 2 ? (const void*) (ids_ + tb * K) : (const void*) (mixed_ + tb * N);
-    (void) gpu::copy_async(dst, src, (size_t) (n * (what == 2 ? K : N)) * 4, cudaMemcpyDeviceToDevice, cs);
+    // A kernel can write the mapped device alias on either backend and preserves the picks' integer bits.
+    strata::kernels::copy_i32_from_mapped((int32_t*) dst, (const int32_t*) src, n * (what == 2 ? K : N), cs);
 }
 
 void Verifier::write_route_log() {
@@ -4981,6 +4980,8 @@ int Verifier::batch_poll(std::string& err) {
         for (int t = 0; t < S; ++t) b_out_[t] = ((volatile int32_t*) h_out_)[t];
         note_nonfinite(S, last_pos_b_);
     }
+    if (h_rlog_ != nullptr)
+        write_route_log();
     ++windows;
     b_running_ = false;
     progress_beat();
@@ -5227,7 +5228,9 @@ bool Verifier::drop_early(std::string& err) {
 }
 
 bool Verifier::can_launch_early(const int* rows, int S, const int64_t* pos, const int32_t* used) const {
-    if (early_next_.empty() || gate_turns_ == nullptr || le_ < g_->n_layers || prof_on_ || pre_launch_ ||
+    // Logging waits for the stream; an early window on it may be gated until the next host step.
+    if (h_rlog_ != nullptr || early_next_.empty() || gate_turns_ == nullptr || le_ < g_->n_layers ||
+        prof_on_ || pre_launch_ ||
         get_early_rows(rows, S).empty())
         return false;
     size_t c = 0;   // each conversation's next rows end within its context

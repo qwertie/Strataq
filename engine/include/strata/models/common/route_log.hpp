@@ -16,7 +16,12 @@ namespace strata::models {
 inline std::FILE* get_route_log() {
     static std::FILE* const file = [] {
         const char* path = strata::settings().text("route-log");
-        return path != nullptr && *path != 0 ? std::fopen(path, "wb") : nullptr;
+        if (path == nullptr || *path == 0)
+            return (std::FILE*) nullptr;
+        std::FILE* const opened = std::fopen(path, "wb");
+        if (opened == nullptr)
+            std::perror("route-log: cannot open output");
+        return opened;
     }();
     return file;
 }
@@ -30,12 +35,16 @@ inline void write_route_record(const char (&kind)[5], std::initializer_list<int3
         return;
     static std::mutex lock;
     const std::lock_guard<std::mutex> hold(lock);
+    static bool failed = false;
+    if (failed)
+        return;
     const int32_t sizes[2] = {(int32_t) head.size(), (int32_t) bytes};
-    std::fwrite(kind, 1, 4, file);
-    std::fwrite(sizes, sizeof(int32_t), 2, file);
-    std::fwrite(head.begin(), sizeof(int32_t), head.size(), file);
-    std::fwrite(data, 1, bytes, file);
-    std::fflush(file);
+    failed = std::fwrite(kind, 1, 4, file) != 4 ||
+             std::fwrite(sizes, sizeof(int32_t), 2, file) != 2 ||
+             std::fwrite(head.begin(), sizeof(int32_t), head.size(), file) != head.size() ||
+             std::fwrite(data, 1, bytes, file) != bytes || std::fflush(file) != 0;
+    if (failed)
+        std::perror("route-log: cannot write output");
 }
 
 }  // namespace strata::models

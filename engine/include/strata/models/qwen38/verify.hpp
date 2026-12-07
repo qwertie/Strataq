@@ -837,8 +837,7 @@ private:
     /// Queues on `cs` the copy of rows tb .. tb + n of the window's `what` (0: the attention's input, 1: the router's
     /// input, 2: the picks) for layer l into h_rlog_, when the route log is on. Used by record_window.
     void copy_route_log_rows(int64_t l, int what, int64_t tb, int64_t n, cudaStream_t cs) const;
-    /// Writes the last window's rows from h_rlog_ to the route log once the window has ended, for run_slot_rows and
-    /// finish_slot_rows (one card only).
+    /// Writes a completed window before another window can reuse its staging. Used by run_slot_rows and batch_poll.
     void write_route_log();
     int64_t plan_i32_ = 0;                                        // int32 words in the plan block
     GpuPlanSink sink_;

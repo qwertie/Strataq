@@ -502,6 +502,7 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
             if (aon && !light) ++heavy;
             if (r.gpu[t * r.k + i]) continue;
             if ((light && !in_ram(l, e)) || tail[t * kPicks + i]) {
+                tail[t * kPicks + i] = true;
                 ++st.skipped;
                 continue;
             }
@@ -541,15 +542,19 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
 }
 
 void Model::Impl::log_route_picks(const Layer& l, const strata::models::LaneRequest& r, int T, const int* ids,
-                                  const bool* tail) const {
+                                   const bool* tail) const {
     std::vector<int32_t> picks;   // T x k expert ids, T x k places, then the place of each of the layer's experts
+    picks.reserve((size_t) (2 * T * l.k_exp + l.n_exp));
+    const bool lane_skip = strata::settings().is_on("ds4-lane-skip", false);
     for (int t = 0; t < T; ++t)
         for (int i = 0; i < l.k_exp; ++i)
             picks.push_back(ids[t * kPicks + i]);
     for (int t = 0; t < T; ++t)
         for (int i = 0; i < l.k_exp; ++i) {
             const int e = ids[t * kPicks + i];
-            picks.push_back(r.gpu[t * r.k + i] ? 0 : tail[t * kPicks + i] ? 3 : in_ram(l, e) ? 1 : 2);
+            const bool omitted = e < 0 || e >= l.n_exp ||
+                                 (!r.gpu[t * r.k + i] && (tail[t * kPicks + i] || lane_skip));
+            picks.push_back(omitted ? 3 : r.gpu[t * r.k + i] ? 0 : in_ram(l, e) ? 1 : 2);
         }
     for (int e = 0; e < l.n_exp; ++e)
         picks.push_back(l.slot[(size_t) e] >= 0 ? 0 : in_ram(l, e) ? 1 : 2);
