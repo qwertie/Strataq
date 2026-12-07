@@ -18,8 +18,6 @@
 
 namespace strata::core {
 namespace {
-constexpr int64_t H = strata::kernels::cpu::H;
-constexpr int64_t FF = strata::kernels::cpu::FF;
 constexpr int64_t CAP = strata::kernels::kWindowMaxT * 10;   // a window's rows x top-10
 
 // Small enough to copy as one pinned buffer per layer. The kernels read the
@@ -139,6 +137,7 @@ bool RemoteExperts::open(int device, int slots, int64_t layers, int64_t experts,
                          const ExpertCache& primary, ExpertSource& source,
                          std::vector<uint8_t>& claimed, std::string& err, bool auto_size) {
     close();
+    const int64_t H = get_kernel_geometry().n_embd, FF = get_kernel_geometry().n_ff;
     int count = 0;
     if (!check(cudaGetDeviceCount(&count), "cudaGetDeviceCount", err, device)) return false;
     if (device < 0 || device >= count || slots <= 0 || ranked.empty() ||
@@ -280,8 +279,8 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
     // cumulative host time in here (staging and launches), reported per request by the driver
     struct Timer { double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timer() { acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } timer{ms_begin_};
-    const int64_t n = n_tok * k;
-    if (n <= 0 || n > CAP || n_tok > strata::kernels::kWindowMaxT || k != (int) strata::core::kCompiledGeometry.n_expert_used || layer < 0 ||
+    const int64_t n = n_tok * k, H = get_kernel_geometry().n_embd;
+    if (n <= 0 || n > CAP || n_tok > strata::kernels::kWindowMaxT || k != (int) get_kernel_geometry().n_expert_used || layer < 0 ||
         (size_t) layer >= layers_present_.size() || device_ < 0) {
         err = "CUDA" + std::to_string(device_) + " experts: invalid layer, routing width or window size";
         return false;
@@ -368,6 +367,7 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
 
 bool RemoteExperts::finish(float* out, std::string& err) {
     if (group_id_.empty()) return true;
+    const int64_t H = get_kernel_geometry().n_embd;
     DeviceScope scope(device_);
     if (!scope.ok) { err = scope.error(device_); return false; }
     const auto w0 = std::chrono::steady_clock::now();

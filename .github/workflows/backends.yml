@@ -2,8 +2,8 @@ name: Backend compile checks
 
 # Compile and link every engine backend with a pinned toolchain, without a GPU: nothing is run, so a call into a kernel that only
 # exists for another backend (or an API a toolkit version dropped) fails here instead of on a user's machine.  Hardware runs are separate.
-#   CUDA 12.9 and 13.0   nvidia/cuda devel container   targets strata-q38, strata-q36, strata_kq   (CMake preset cuda-compile)
-#   HIP (ROCm 7.2)       rocm/dev container            targets strata-q38, strata-q36              (CMake preset hip-compile)
+#   CUDA 12.9 and 13.0   nvidia/cuda devel container   targets strata-qwen4, strata-q36, strata_kq   (CMake preset cuda-compile)
+#   HIP (ROCm 7.2)       rocm/dev container            targets strata-qwen4, strata-q36              (CMake preset hip-compile)
 # llama.cpp (ggml) comes at the commit pinned in engine/third_party/llama.cpp.commit.
 # Architectures are fewer than the release package's (compile time); the flags that decide which sources and defines are built are the release's.
 
@@ -85,8 +85,8 @@ jobs:
           cmake -S engine --preset cuda-compile -B build -DSTRATA_GGML_DIR="$PWD/llama.cpp" \
             "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.archs }}" -DSTRATA_EXPERIMENTAL_SM60=${{ matrix.sm60 }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
-      - name: Build strata-q38, strata-q36 and strata_kq
-        run: cmake --build build --target strata-q38 strata-q36 strata_kq -j "$(nproc)"
+      - name: Build strata-qwen4, strata-q36 and strata_kq
+        run: cmake --build build --target strata-qwen4 strata-q36 strata_kq -j "$(nproc)"
       - name: Cache statistics
         run: ccache -s | head -8
 
@@ -121,7 +121,7 @@ jobs:
           cmake -S engine --preset hip-compile -B build -DSTRATA_GGML_DIR="$PWD/llama.cpp" \
             -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm -DCMAKE_PREFIX_PATH=/opt/rocm \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_HIP_COMPILER_LAUNCHER=ccache
-      - name: Build strata-q38 and strata-q36
-        run: cmake --build build --target strata-q38 strata-q36 -j "$(nproc)"
+      - name: Build strata-qwen4 and strata-q36
+        run: cmake --build build --target strata-qwen4 strata-q36 -j "$(nproc)"
       - name: Cache statistics
         run: ccache -s | head -8

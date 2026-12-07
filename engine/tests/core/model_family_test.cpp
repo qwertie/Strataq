@@ -28,6 +28,13 @@ void check(bool ok, const std::string& what) {
     if (!ok) ++g_fail;
 }
 
+/// Gets why no compiled shape's kernels can run a model of geometry `g`; empty when one can.
+std::string get_kernel_mismatch(const strata::core::ModelGeometry& g) {
+    std::string why;
+    strata::core::find_kernel_shape(g, why);
+    return why;
+}
+
 struct TempDir {
     fs::path path;
     TempDir() {
@@ -174,7 +181,7 @@ int real_model(const std::string& any) {
                     (long long) g.ssm_state_size, (long long) g.ssm_conv_channels, (long long) g.ssm_d_conv,
                     (long long) g.n_expert, (long long) k, (long long) g.n_ff, (long long) g.n_ff_shexp,
                     (long long) g.hc, (long long) g.idx_q_heads, (long long) g.n_vocab);
-        const std::string mm = strata::core::compiled_geometry_mismatch(g);
+        const std::string mm = get_kernel_mismatch(g);
         std::printf("  compiled kernels: %s\n", mm.empty() ? "match" : mm.c_str());
         size_t n = 0;
         const bool ok = strata::core::check_gguf_layout(m, g, err, &n);
@@ -238,18 +245,18 @@ int main(int argc, char** argv) {
               "Qwen3.6 attention: 16 Q / 2 KV x 256, no indexer, no hyper-connections");
         check(g.n_expert == 256 && k == 8 && g.n_ff == 512 && g.n_ff_shexp == 512 && g.n_vocab == 248320,
               "Qwen3.6 MoE: 256 experts top-8, FF 512, shared 512; vocab 248320");
-        check(!strata::core::compiled_geometry_mismatch(g).empty(), "Qwen3.6 does not match the compiled kernels");
+        check(!get_kernel_mismatch(g).empty(), "Qwen3.6 does not match the compiled kernels");
         strata::core::ModelGeometry f;
         const bool okf = geometry_of(fn, f, k, err);
         const strata::core::ModelGeometry c;
-        check(okf && strata::core::compiled_geometry_mismatch(f).empty() && k == 10 && f.n_expert == c.n_expert &&
+        check(okf && get_kernel_mismatch(f).empty() && k == 10 && f.n_expert == c.n_expert &&
                   f.ssm_conv_channels == c.ssm_conv_channels && f.n_vocab == c.n_vocab && f.hc_dim() == c.hc_dim(),
               "Flash-Next's metadata gives exactly the compiled geometry");
         Dims coder = kFlashNext;
         coder.experts = 256;
         const fs::path cp = d.path / "coder.gguf";
         fixture::write(cp, metadata("qwen4exp", coder, 8), {});
-        check(geometry_of(cp, f, k, err) && f.n_expert == 256 && strata::core::compiled_geometry_mismatch(f).empty(),
+        check(geometry_of(cp, f, k, err) && f.n_expert == 256 && get_kernel_mismatch(f).empty(),
               "the Coder's 256 experts are a run-time size, not a kernel mismatch");
         Dims wrong = kQwen36;
         wrong.inner = 4000;

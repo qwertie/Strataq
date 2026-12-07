@@ -20,7 +20,7 @@
 namespace strata::qwen38 {
 
 /// One conversation's pages in a pool of the current GPU's memory, which it shares with the experts (ExpertPages) and
-/// with strata-q38's other conversations.
+/// with strata-qwen4's other conversations.
 class ConversationPages {
 public:
     /// Gets the regions a conversation of session `ss` keeps in a page pool: the GDN state of the session's layers,

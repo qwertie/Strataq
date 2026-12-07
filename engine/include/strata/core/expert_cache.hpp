@@ -98,7 +98,7 @@ public:
     /// The guard the open slots were laid out with: what `open_sized` applied (0 for uniform slots and when closed).
 
     int64_t slot_guard() const { return guard_; }
-    /// strata-q38: sets the most bytes one expert takes from its slot on, when uniform slots are smaller than the
+    /// strata-qwen4: sets the most bytes one expert takes from its slot on, when uniform slots are smaller than the
     /// largest expert (an admitter's pages, of which an expert takes several).  Call before `open`, like
     /// `set_slot_guard`; `close` keeps it.  0 (the default): one slot.
     void set_expert_bytes(int64_t b) { span_req_ = b > 0 ? b : 0; }
@@ -131,12 +131,12 @@ public:
     /// measured question (`R4.1`'s LFU-decay vs LRU sweep) and a placeholder policy would set the hit rate that
     /// everything downstream is then sized against.
     int32_t admit(int64_t layer, int64_t expert);
-    /// strata-q38: makes `admit` ask `admitter` for a new expert's slot (kNotResident: none) instead of taking the
+    /// strata-qwen4: makes `admit` ask `admitter` for a new expert's slot (kNotResident: none) instead of taking the
     /// next free one; the admitter may also `evict` other experts.  ExpertPages hands out page-pool pages this way.
     void set_admitter(std::function<int32_t(int64_t layer, int64_t expert)> admitter) {
         admitter_ = std::move(admitter);
     }
-    /// strata-q38: lets device_slot, the fills and slot_tail take slots up to `slots` (exclusive), past the arena:
+    /// strata-qwen4: lets device_slot, the fills and slot_tail take slots up to `slots` (exclusive), past the arena:
     /// an admitter whose pages are also in memory it allocated above the arena, at whole slots from its start
     /// (ExpertPages).  Slots past the arena are the admitter's to keep valid.
     void set_slot_reach(int64_t slots) { reach_ = slots; }

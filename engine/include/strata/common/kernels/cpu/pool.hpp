@@ -233,7 +233,7 @@ public:
     int host_core() const { return topo_.host_core; }
     /// Gets the logical processors the constructing thread could use when the pool was built, each with its physical
     /// core. Unlike logical_cpu_layout() on Linux, it still lists them all after that thread pins itself to one
-    /// (strata-q38's start_lane looks up the host's SMT sibling here).
+    /// (strata-qwen4's start_lane looks up the host's SMT sibling here).
     const std::vector<LogicalCpuInfo>& cpu_layout() const { return layout_; }
     int p_cores() const { return topo_.p_cores; }
     int p_threads() const { return topo_.p_threads; }
@@ -359,7 +359,7 @@ private:
     int mode_ = 0;
     int parts_a_ = 1, parts_b_ = 1;
     struct SplitBuf {
-        alignas(64) float ff[FF];
+        alignas(64) float ff[kMaxFF];
         ActQ a2;
     };
     std::vector<SplitBuf> split_;
@@ -368,7 +368,7 @@ private:
     int64_t mrows_ = 0;     // rows of the current multi phase across all its experts (n * FF, then n * H)
     int mtasks_ = 1;        // equal row ranges the phase is cut into
     struct SplitBufMulti {
-        alignas(64) float ff[MAXT][FF];
+        alignas(64) float ff[MAXT][kMaxFF];
         ActQ a2[MAXT];
         alignas(64) uint8_t hq[MAXT][kNativeHBytes];   // plan v0.3 P6: native down activations
     };

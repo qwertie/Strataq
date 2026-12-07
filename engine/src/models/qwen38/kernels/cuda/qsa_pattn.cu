@@ -54,9 +54,8 @@ int pattn_mode() {
 namespace {
 
 constexpr int HD = 256;
-constexpr int G = 12;
-static_assert(HD == strata::core::kCompiledGeometry.head_dim &&
-              G == strata::core::kCompiledGeometry.n_head / strata::core::kCompiledGeometry.n_head_kv,
+constexpr int G = 12;   // query heads per KV head (Flash-Next's); qsa_pattn_batch_any_arch refuses another count
+static_assert(strata::core::all_shapes_have(&strata::core::ModelGeometry::head_dim, HD),
               "qsa_pattn is compiled for core/geometry.hpp");
 constexpr int CHUNK = 64;
 constexpr int THREADS = 256;

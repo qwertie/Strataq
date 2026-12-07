@@ -81,7 +81,7 @@ public:
               void* stream, std::string& err, void* borrow = nullptr, uint64_t borrow_bytes = 0,
               bool borrow_spill = false);
     /// Reads the next prompts into `ss` instead of `init`'s session; `ss` is carved like it (the same layers and
-    /// context).  strata-q38 reads each conversation's prompt into the conversation's own session.
+    /// context).  strata-qwen4 reads each conversation's prompt into the conversation's own session.
     void set_session(core::SessionState& ss);
 
     /// With borrowed buffers: lay them out again for chunks of `chunk` tokens (at most `init`'s, or
@@ -92,11 +92,11 @@ public:
                   uint64_t host_bytes = 0);
     /// With device and host buffers borrowed, between prompts: lets `relayout` take chunks of up to `chunk` tokens,
     /// growing the buffers of this path's own that `init` sized for its chunk.  False (and `err`, the old limit
-    /// kept) when they cannot grow.  strata-q38 calls it when the live prompt chunk is raised.
+    /// kept) when they cannot grow.  strata-qwen4 calls it when the live prompt chunk is raised.
     bool raise_chunk_limit(int64_t chunk, std::string& err);
     /// Before `init`: the host buffers that grow with the chunk (the PLE rows' uploads, a layer split's hand-offs)
     /// and the stager's ring come from `relayout`'s host region instead of page-locked allocations of their own, so
-    /// that they exist only while a prompt is read.  strata-q38 lends them from the RAM's page pool.
+    /// that they exist only while a prompt is read.  strata-qwen4 lends them from the RAM's page pool.
     void set_host_borrowed(bool on) { host_borrowed_ = on; }
     /// Host bytes `relayout` takes from its host region with set_host_borrowed for chunks of `chunk` tokens, on a
     /// stage that hands its rows to another (`hand_off`) or not.

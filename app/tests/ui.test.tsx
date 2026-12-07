@@ -29,7 +29,7 @@ const DETAIL: RequestDetail = { ...STATUS.active[0], input: '{}', prompt: '<|im_
 const ANSWERS: Record<string, unknown> = {
     '/api/status': STATUS,
     '/api/presets': { folder: 'C:/presets', presets: [{ name: 'iq3_s', file: 'C:/presets/strata-iq3_s.json',
-        preset: { exe: 'strata-q38.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }] },
+        preset: { exe: 'strata-qwen4.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }] },
     '/api/memory': MEMORY,
     '/api/stats': [STATUS.stats, { seconds: 3, decode: { steps: 20, rows: 40, conversations: 22 } }],
     '/api/requests': [DETAIL],

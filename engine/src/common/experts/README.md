@@ -9,7 +9,7 @@ What is here so far is the model-neutral host code, which needs no GPU:
 - `ram_tier`: how much RAM the expert stores may take (MemAvailable, cgroup limits, Windows commit).
 - `ram_keep.hpp`: `--ram-keep-gib`, the RAM the person keeps free.
 - `expert_swaps.hpp`: the adaptive tier's rule for which experts a GPU's cache takes in and gives up (by decayed routing
-  counts, with a margin), shared by the old engine and strata-q38's GPU pool (step M5b).
+  counts, with a margin), shared by the old engine and strata-qwen4's GPU pool (step M5b).
 - `expert_skips.hpp`: the expert skips' rule (`--expert-skip-hack`, `--expert-drop-pct-hack`, `--disk-skip-hack`):
   which routed experts missing from the GPU a window leaves out, shared by Qwen3.8's verify windows and DeepSeek V4.1's
   decode.
@@ -19,7 +19,7 @@ What is here so far is the model-neutral host code, which needs no GPU:
 - `uma_cache.hpp`: the GPU cache's size on a GPU that shares the system RAM.
 - `expert_pages`: experts in the pages of a page pool (`engine/src/common/state/page_pool.cpp`) that conversations share: a
   GPU's cache or the RAM's copy; the page size per model, experts leaving for a growing conversation and coming back
-  (strata-q38, docs/MEMORY_MANAGER_PLAN.md steps M2e and M5).
+  (strata-qwen4, docs/MEMORY_MANAGER_PLAN.md steps M2e and M5).
 - `ram_experts`: the RAM's page pool as an expert source (step M5): at start the experts the GPU's pool does not hold,
   then copies of the GPU's while room allows; an expert the GPU evicts copied back, and the paused conversations. The
   rest are read from the SSD without the file cache, and an expert decoding reads there takes the place of the least

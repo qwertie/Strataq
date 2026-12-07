@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <string>
 
-#include "strata/core/geometry.hpp"
+#include "strata/common/kernels/cpu/expert.hpp"
 
 namespace strata::kernels::cpu {
 
@@ -22,13 +22,11 @@ constexpr size_t native_act_bytes_for(int64_t n) {
     return q8k > q81 ? q8k : q81;
 }
 /// Bytes of the largest quantized activation any native layer uses (2560 values as Q8_K: 10 x 292); never below the
-/// 4096 of the Flash-Next engine, and it grows with the compiled hidden size (4096 values need 4672).
-inline constexpr size_t kNativeActBytes =
-    native_act_bytes_for(strata::core::kCompiledGeometry.n_embd) > 4096 ? native_act_bytes_for(strata::core::kCompiledGeometry.n_embd) : 4096;
+/// 4096 of the Flash-Next engine, and it grows with the largest compiled hidden size (4096 values need 4672).
+inline constexpr size_t kNativeActBytes = native_act_bytes_for(kMaxH) > 4096 ? native_act_bytes_for(kMaxH) : 4096;
 /// Bytes of the largest quantized down activation (640 values as Q8_0: 20 x 34, or Q8_K 3 x 292); never below 1024,
-/// and it grows with the compiled expert width (1024 values as Q8_K need 1168).
-inline constexpr size_t kNativeHBytes =
-    native_act_bytes_for(strata::core::kCompiledGeometry.n_ff) > 1024 ? native_act_bytes_for(strata::core::kCompiledGeometry.n_ff) : 1024;
+/// and it grows with the largest compiled expert width (1024 values as Q8_K need 1168).
+inline constexpr size_t kNativeHBytes = native_act_bytes_for(kMaxFF) > 1024 ? native_act_bytes_for(kMaxFF) : 1024;
 
 /// Arithmetic fixed for one pool batch. WindowInvariant preserves the legacy singleton result at every width.
 enum class NativeArithmetic { Default, WindowInvariant };

@@ -1,5 +1,5 @@
 #include "strata/base/gpu/managed_memory.hpp"
-// src/models/qwen38/conversation_drafter.cpp - Qwen3.8's MTP drafter for strata-q38's conversations
+// src/models/qwen38/conversation_drafter.cpp - Qwen3.8's MTP drafter for strata-qwen4's conversations
 // (conversation_drafter.hpp).
 #include "strata/models/qwen38/conversation_drafter.hpp"
 

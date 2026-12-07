@@ -6,7 +6,7 @@ contributors; the README covers everyday use. The app's tests are in [AGENTS.md]
 ## Building by hand
 
 `Build-engine.cmd` (Windows) and `Build-engine.sh` (Linux) in the checkout build an engine for the card they find
-(`Build-engine.cmd strata-q38`; without a name, all three engines) into `engine/build/cuda-release` or
+(`Build-engine.cmd strata-qwen4`; without a name, all three engines) into `engine/build/cuda-release` or
 `engine/build/hip-release`. The Models tab's **Build it** button runs them. For an AMD card they detect the chip
 (`STRATAQ_HIP_ARCH=gfx1100` sets it) and take ROCm from `ROCM_PATH`, else on Windows from `HIP_PATH`, the checkout's
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
@@ -17,7 +17,7 @@ in a folder of `engine/build/`, or in the `Release` folder of one of those, unle
 a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH` (Windows) or `LD_LIBRARY_PATH`
 (Linux).
 
-Build the engine of your model (`strata-q38` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
+Build the engine of your model (`strata-qwen4` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
 The llama.cpp commit that the CUDA prompt kernels are tested with is in `engine/third_party/llama.cpp.commit`.
 
@@ -26,7 +26,7 @@ With CMake on Linux, for AMD (HIP):
 ```sh
 cmake -S engine -B build-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
   -DSTRATA_BUILD_DSV41=ON -DCMAKE_HIP_ARCHITECTURES=gfx1100
-cmake --build build-hip --target strata-q38 strata-ds41 strata-q36 -j 8
+cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 ```
 
 - `CMAKE_HIP_ARCHITECTURES` is one architecture or a list (`"gfx1100;gfx1201"`). At start the engine and
@@ -94,12 +94,12 @@ Two things to know on Windows:
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.
 
-The settings below are environment variables, which a run config can set in its `"env"`. Only strata-q38
+The settings below are environment variables, which a run config can set in its `"env"`. Only strata-qwen4
 (Qwen-3.8-Flash-Next) reads them; strata-ds41 and strata-q36 ignore them.
 
 #### Qwen-3.8-Flash-Next: Integrated Radeons
 
-On a Radeon that shares the PC's memory, strata-q38 can read the prompt on the matrix cores with five switches:
+On a Radeon that shares the PC's memory, strata-qwen4 can read the prompt on the matrix cores with five switches:
 `STRATA_HIP_WMMA`, `STRATA_PF_GEMM`, `STRATA_PA_FAST`, `STRATA_SELECT_WMMA` and `STRATA_HC_UPMIX` (Strix Halo on
 Windows gets three more). The set is on by default on a Radeon 780M (gfx1103) on Linux and on Strix Halo (gfx1151) on
 Windows, and opt-in on the 890M / 880M (gfx1150) and on Strix Halo on Linux. It is off when a discrete card is among
@@ -110,7 +110,7 @@ start log names what it set.
 
 #### Qwen-3.8-Flash-Next: 8-bit hyper-connection weights
 
-`STRATA_HC_Q8` makes strata-q38 read the hyper-connection down and up projections as 8-bit (Q8_0) weights instead of
+`STRATA_HC_Q8` makes strata-qwen4 read the hyper-connection down and up projections as 8-bit (Q8_0) weights instead of
 bf16: the file's own Q8_0 bytes, or a copy made when a bf16 pack loads. Unset or `auto`, it is on for Strix Halo
 (gfx1151) and RDNA4 (gfx12) cards, and off on every other card, NVIDIA included; `STRATA_GFX12_DEFAULTS=0` keeps it off
 on gfx12. `1` turns it on, any other value off. The answers are not the same: a greedy answer can take another token at
@@ -124,12 +124,12 @@ Four changes come from contributors whose cards nobody here has. They are on by 
 
 - gfx1010 (RX 5700 / 5700 XT): a faster integer dot product. It is GPU code, so the variable cannot turn it off; a
   build with `-DSTRATA_AMD_COMMUNITY_TUNING=OFF` leaves it out.
-- gfx1030 (RX 6800 / 6900): two rocBLAS tables in `engine/tools/hip/`, each for one exact rocBLAS build. strata-q38 loads one
-  only with `STRATA_HIP_PROMPT_F16=1` and `STRATA_ROCBLAS_TUNING` pointing at it.
-- gfx103x (RX 6000): strata-q38's simt2 block scorer for prompts past 28,672 tokens. A `STRATA_SELECT_SIMT` you set
+- gfx1030 (RX 6800 / 6900): two rocBLAS tables in `engine/tools/hip/`, each for one exact rocBLAS build.
+  strata-qwen4 loads one only with `STRATA_HIP_PROMPT_F16=1` and `STRATA_ROCBLAS_TUNING` pointing at it.
+- gfx103x (RX 6000): strata-qwen4's simt2 block scorer for prompts past 28,672 tokens. A `STRATA_SELECT_SIMT` you set
   wins.
 
-strata-q38 logs one line on these cards that says what is on. The speed numbers in upstream's guide are the
+strata-qwen4 logs one line on these cards that says what is on. The speed numbers in upstream's guide are the
 contributors' own; nobody has repeated them.
 
 #### Qwen-3.8-Flash-Next: Linux "verify: timed out at layer N"
@@ -181,7 +181,7 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 
 Read this table before you try one of these opt-in switches again. Upstream Strata measured them, mostly on engine
 0.1.41 and later, and left them off. The numbers are upstream's, most of them from its old Qwen engine on NVIDIA cards,
-not from Strataq's paged engines (`strata-q38`, `strata-ds41`, `strata-q36`), so a result may not hold here. The code
+not from Strataq's paged engines (`strata-qwen4`, `strata-ds41`, `strata-q36`), so a result may not hold here. The code
 still reads every switch in the table but `--prefill-head-alias`, which is accepted and ignored, and
 `STRATA_FS_SLOTS`, which is retired. Numbers such as
 #906 are [upstream's issues and pull

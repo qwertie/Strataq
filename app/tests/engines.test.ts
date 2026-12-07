@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { getEngine, getPackArch } from '../src/base/engines.ts';
+import { findEngineOfProgram, getEngine, getPackArch, getRenamedProgram } from '../src/base/engines.ts';
 import { type Preset } from '../src/base/presets.ts';
 import { findEngineBuild, getBuildRuntime } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
@@ -15,8 +15,21 @@ describe('getEngine', () => {
         expect(getEngine({ arch: 'deepseek41' }).name).toBe('strata-ds41');
         expect(getEngine({ exe: './engine-dsv41/strata-dsv41.exe' }).name).toBe('strata-ds41');
         expect(getEngine({ exe: './build/strata-q36.exe' }).name).toBe('strata-q36');
-        expect(getEngine({ exe: './build/strata-q36.exe', arch: 'qwen4exp' }).name).toBe('strata-q38');
-        expect(getEngine({}).name).toBe('strata-q38');
+        expect(getEngine({ exe: './build/strata-q36.exe', arch: 'qwen4exp' }).name).toBe('strata-qwen4');
+        expect(getEngine({}).name).toBe('strata-qwen4');
+        expect(getEngine({ exe: './build/strata-q38.exe' }).name).toBe('strata-qwen4');
+    });
+
+    it('knows engine programs by their former names too', () => {
+        expect(findEngineOfProgram('C:\\x\\strata-q38.exe')?.name).toBe('strata-qwen4');
+        expect(findEngineOfProgram('/x/strata-ds41')?.name).toBe('strata-ds41');
+        expect(findEngineOfProgram('/x/strata-q38-old')).toBeUndefined();
+        expect(getRenamedProgram('C:\\strata-q38\\strata-q38.exe')).toBe('C:\\strata-q38\\strata-qwen4.exe');
+        expect(getRenamedProgram('/x/strata-q38')).toBe('/x/strata-qwen4');
+        expect(getRenamedProgram('/x/strata-ds41')).toBe('/x/strata-ds41');
+        expect(getRenamedProgram('/strata-q38/custom.exe')).toBe('/strata-q38/custom.exe');
+        expect(getRenamedProgram('strata-q38.EXE')).toBe('strata-qwen4.EXE');
+        expect(findEngineOfProgram('/strata-q38/custom.exe')).toBeUndefined();
     });
 });
 
@@ -61,7 +74,7 @@ describe('with a temporary folder', () => {
     it('finds the newest build of an engine in the checkout\'s build folders', async () => {
         const exe = process.platform === 'win32' ? '.exe' : '';
         const copies = ['build-hip-win', 'engine/build/hip-release', 'engine/build-cuda/Release', 'other']
-            .map(f => `${f}/strata-q38${exe}`);
+            .map(f => `${f}/strata-qwen4${exe}`);
         await makeFiles(folder, copies);
         expect(findEngineBuild('strata-ds41', folder)).toBeUndefined();
         for (const [i, file] of copies.entries()) {
@@ -70,9 +83,9 @@ describe('with a temporary folder', () => {
         }
         // "other" is not a build folder, so its newer copy does not count
         await utimes(path.join(folder, copies[3]), new Date(2027, 0), new Date(2027, 0));
-        expect(findEngineBuild('strata-q38', folder)?.exe).toBe(path.join(folder, copies[2]));
+        expect(findEngineBuild('strata-qwen4', folder)?.exe).toBe(path.join(folder, copies[2]));
         await utimes(path.join(folder, copies[1]), new Date(2026, 5), new Date(2026, 5));
-        expect(findEngineBuild('strata-q38', folder)).toMatchObject({ exe: path.join(folder, copies[1]),
+        expect(findEngineBuild('strata-qwen4', folder)).toMatchObject({ exe: path.join(folder, copies[1]),
             libDirs: [] });
     });
 
@@ -91,9 +104,20 @@ describe('with a temporary folder', () => {
 
     it('starts a preset\'s own engine program when it names one', () => {
         const command = getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { exe: 'bin/strata-q38.exe', lib_dirs: ['rocm'] } }, folder);
-        expect(command.exe).toBe(path.join(folder, 'bin/strata-q38.exe'));
+            preset: { exe: 'bin/strata-qwen4.exe', lib_dirs: ['rocm'] } }, folder);
+        expect(command.exe).toBe(path.join(folder, 'bin/strata-qwen4.exe'));
         expect(Object.values(command.env).some(v => v?.startsWith(path.join(folder, 'rocm')))).toBe(true);
+    });
+
+    it('starts the renamed engine program for a preset that gives its former name, if it is built', async () => {
+        const exe = process.platform === 'win32' ? '.exe' : '';
+        const getExe = (preset: Preset) => getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
+            preset }, folder).exe;
+        await mkdir(path.join(folder, 'bin'));
+        await writeFile(path.join(folder, 'bin', `strata-q38${exe}`), '');
+        expect(getExe({ exe: `bin/strata-q38${exe}` })).toBe(path.join(folder, 'bin', `strata-q38${exe}`));
+        await writeFile(path.join(folder, 'bin', `strata-qwen4${exe}`), '');
+        expect(getExe({ exe: `bin/strata-q38${exe}` })).toBe(path.join(folder, 'bin', `strata-qwen4${exe}`));
     });
 
     it('gives DeepSeek\'s engine a value after --vision', () => {

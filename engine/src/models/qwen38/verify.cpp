@@ -862,7 +862,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         err = "verify: " + why + " (the verify window reproduces the default native decode path)";
         return false;
     }
-    if (!strata::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != (int) strata::core::kCompiledGeometry.n_expert_used || g.ssm_state_size != 128 ||
+    if (!strata::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != (int) strata::core::get_kernel_geometry().n_expert_used || g.ssm_state_size != 128 ||
         g.ssm_d_conv != 4) {
         err = "verify: geometry differs from the artifact's";
         return false;
@@ -887,8 +887,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     const uint64_t NH = (uint64_t) g.n_head, HD = (uint64_t) g.head_dim, NKV = (uint64_t) g.n_head_kv;
     const uint64_t IQ = (uint64_t) g.idx_q_heads, ID = (uint64_t) g.idx_key_dim;
     const uint64_t nG = (uint64_t) g.n_gdn_layers(), nQ = (uint64_t) g.n_qsa_layers();
-    const uint64_t HS = (uint64_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM;
-    const uint64_t TS = (uint64_t) (s.idx_block - 1) * ID;
+    const uint64_t HS = (uint64_t) strata::kernels::NG_HIST * HC * N;
+    const uint64_t TS =(uint64_t) (s.idx_block - 1) * ID;
     const int max_in = (int) std::max<uint64_t>(std::max<uint64_t>(N, ZV), NH * HD);
 
     // ---- mapped staging
@@ -987,7 +987,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         arg_scratch_ = b.take<uint8_t>(strata::kernels::argmax_rows_scratch_bytes((int) T));
         one_ = b.take<int32_t>(4);
         hist_snap_ = b.take<float>(T * HS);
-        ple_key_ = b.take<float>(T * (uint64_t) strata::kernels::NG_HC_DIM); ple_val_ = b.take<float>(T * N);
+        ple_key_ = b.take<float>(T * HC * N); ple_val_ = b.take<float>(T * N);
     };
     Bump count;
     carve(count);
@@ -1234,7 +1234,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
-    const int64_t HS = (int64_t) NG_HIST * NG_HC_DIM;
+    const int64_t HS = NG_HIST * HC * N;
     const int64_t TS = (s.idx_block - 1) * ID;
     const bool ple_on = ss.ple.ready() && ple_stage();
     auto Rt = [&](int t) { return R_ + (size_t) t * HC * N; };
@@ -1418,12 +1418,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             } else if (batched) {
                 try {
                     if (pw.key_bf16 != nullptr)
-                        bf16_gemv_fp32_mmvf_multi(ple_ + tb * N, N, pw.key_bf16, ple_key_ + (size_t) tb * NG_HC_DIM,
-                                                  NG_HC_DIM, N, NG_HC_DIM, n, cs);
+                        bf16_gemv_fp32_mmvf_multi(ple_ + tb * N, N, pw.key_bf16, ple_key_ + (size_t) tb * HC * N,
+                                                  HC * N, N, HC * N, n, cs);
                     else {
                         native_quantize_q8_1(ple_ + tb * N, xq_, (int) N, n, cs);
-                        native_mmvq(pw.key_native_type, pw.key_native_data, xq_, ple_key_ + (size_t) tb * NG_HC_DIM,
-                                    (int) N, NG_HC_DIM, n, cs);
+                        native_mmvq(pw.key_native_type, pw.key_native_data, xq_, ple_key_ + (size_t) tb * HC * N,
+                                    (int) N, (int) (HC * N), n, cs);
                     }
                     bf16_gemv_fp32_mmvf_multi(ple_ + tb * N, N, pw.value_bf16, ple_val_ + tb * N, N, N, N, n, cs);
                 } catch (const std::exception& e) {
@@ -1458,7 +1458,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
             } else
             for (int t = tb; t < te; ++t) {
-                if (batched) { pw.pre_key = ple_key_ + (size_t) t * NG_HC_DIM; pw.pre_value = ple_val_ + t * N; }
+                if (batched) { pw.pre_key = ple_key_ + (size_t) t * HC * N; pw.pre_value = ple_val_ + t * N; }
                 if (!multi_write) gr_write(Rt(t), bo_ + t * N, inj2_ + t * HC, gs, Rt(t), cs);
                 PleOut po;
                 po.normalized = normalized;
@@ -2720,7 +2720,7 @@ bool Verifier::capture_commit(std::string& err) {
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     const int64_t TS = (s.idx_block - 1) * ID;
-    const int64_t HS = (int64_t) NG_HIST * NG_HC_DIM;
+    const int64_t HS = NG_HIST * g.hc_dim();
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin commit capture failed";
         return false;
@@ -3595,7 +3595,7 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     const int64_t TS = (s.idx_block - 1) * ID;
-    const int64_t HS = (int64_t) NG_HIST * NG_HC_DIM;
+    const int64_t HS = NG_HIST * g.hc_dim();
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin batch commit capture failed";
         return false;
@@ -3716,7 +3716,7 @@ bool Verifier::init_deferred_commit(int rows, std::string& err) {
     const uint64_t R = (uint64_t) rows, C = (uint64_t) g.ssm_conv_channels, HV = (uint64_t) g.ssm_v_heads;
     const uint64_t ID = (uint64_t) g.idx_key_dim;
     const uint64_t nG = (uint64_t) std::max<int64_t>(g.n_gdn_layers(), 1), nQ = (uint64_t) std::max<int64_t>(g.n_qsa_layers(), 1);
-    const uint64_t HS = (uint64_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM;
+    const uint64_t HS = (uint64_t) strata::kernels::NG_HIST * g.hc_dim();
     const uint64_t CB = 2 + (uint64_t) max_t_, nS = (uint64_t) slots_.size();
     const uint64_t floats[6] = {nG * R * C, nG * R * C, nG * R * HV, nG * R * HV, nQ * R * ID, R * HS};
     uint64_t bytes = (nS * CB * 4 + 255) & ~255ull;
@@ -3756,7 +3756,7 @@ bool Verifier::capture_deferred(const int* rows, int S, int hbase, std::string& 
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     const int64_t TS = (s.idx_block - 1) * ID;
-    const int64_t HS = (int64_t) NG_HIST * NG_HC_DIM;
+    const int64_t HS = NG_HIST * g.hc_dim();
     const bool ple = ss_->ple.ready() && ple_stage();
     auto layer_index = [&](int64_t& qsa_index, int64_t& gdn_index) {
         qsa_index = gdn_index = 0;
@@ -4513,8 +4513,8 @@ bool Verifier::sample_rows(int S, std::string& err, bool wait, bool* queued) {
             any = true;
         }
     } else {
-        // strata-q38: the caller's histories, one per row the step uses (set_batch_histories); owners[t] is window row
-        // t's slot, or -1 for a row the step does not use, which then neither draws nor counts as a draft to judge
+        // strata-qwen4: the caller's histories, one per row the step uses (set_batch_histories); owners[t] is window
+        // row t's slot, or -1 for a row the step does not use, which then neither draws nor counts as a draft to judge
         std::vector<int32_t> history;
         std::vector<size_t> offsets((size_t) S);
         std::vector<int> lengths((size_t) S), owners(last_rows_, last_rows_ + S), caller_row((size_t) S);
@@ -4723,7 +4723,7 @@ std::vector<std::pair<void*, size_t>> Verifier::get_group_buffers() const {
             {qkv_L_, nG * T * C * sizeof(float)}, {h_L_, nG * T * C * sizeof(float)},
             {gate_L_, nG * T * HV * sizeof(float)}, {beta_L_, nG * T * HV * sizeof(float)},
             {idx_raw_L_, nQ * T * (size_t) g.idx_key_dim * sizeof(float)},
-            {hist_snap_, T * (size_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM * sizeof(float)},
+            {hist_snap_, T * (size_t) strata::kernels::NG_HIST * g.hc_dim() * sizeof(float)},
             {z_, T * (size_t) g.ssm_value_dim * sizeof(float)}};
     if (last_stage()) {
         buffers.emplace_back(head_logits_, T * (size_t) n_vocab_ * sizeof(float));

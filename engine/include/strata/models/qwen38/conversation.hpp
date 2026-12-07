@@ -1,7 +1,7 @@
 // include/strata/models/qwen38/conversation.hpp - one sequence on a loaded Qwen3.8 model: its prompt read in chunks and
 // its verify windows (docs/MEMORY_MANAGER_PLAN.md, step M2c2).
 //
-// `strata-q38` uses this for each conversation. The engine owns the page pools that lend prompt buffers and
+// `strata-qwen4` uses this for each conversation. The engine owns the page pools that lend prompt buffers and
 // hold the K/V, and chooses how the adaptive tiers place experts.
 #pragma once
 
@@ -43,11 +43,11 @@ public:
     }
     /// Runs one window whose rows belong to the sessions given to `ver.init_slots`: row t is `tokens[t]` at `pos[t]` of
     /// session `sessions[t]` (Verifier::run_slot_rows), `out[t]` the pick after it.  The caller then commits
-    /// (`ver.commit_slots`, `ver.commit_slot_prefixes`).  For strata-q38's step over several conversations.
+    /// (`ver.commit_slots`, `ver.commit_slot_prefixes`).  For strata-qwen4's step over several conversations.
     bool run_rows(const int* sessions, int S, const int32_t* tokens, const int64_t* pos, int32_t* out,
                   std::string& err);
     /// Hands the CPU expert pool's work in the windows to the layer split's stage that runs each layer (`split`
-    /// outlives this object; null: one GPU).  For strata-q38 on several cards.
+    /// outlives this object; null: one GPU).  For strata-qwen4 on several cards.
     void set_split_drive(SplitDrive* split) { split_ = split; }
 
 private:

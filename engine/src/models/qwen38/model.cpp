@@ -431,7 +431,7 @@ int Model::load() {
                 o.native_dense_gguf.push_back(o.ple_gguf);
         }
         // STRATA_HC_Q8 (8-bit hyper-connection weights) is off on CUDA unless set, also for a file that carries the
-        // projections as Q8_0 (Unsloth's UD-* files): it was not measured there with strata-q38.  The HIP defaults
+        // projections as Q8_0 (Unsloth's UD-* files): it was not measured there with strata-qwen4.  The HIP defaults
         // (gfx1151, gfx12) are hc_q8_env's in native_dense.cpp.
         // Plan v0.3 (24 Sep): the CPU experts stay on the VNNI kernel.  The llama.cpp-CPU-exact q8_0 contract
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
@@ -604,200 +604,9 @@ int Model::load() {
         std::fprintf(stderr, "--native-head-gguf requires --stream-token\n");
         return 2;
     }
-    // Plan v0.3 P6: where the experts live.  A native pack (tools/iq_pack.py: the IQ2_XS / IQ3_XXS files) keeps
-    // every quantized tensor in its GGUF form, so it needs --native (the dense projections, head and embedding
-    // come from the model file) and runs its experts in verify windows only (--spec).
-    {
-        const strata::core::ModelGeometry& g0 = strata::core::kCompiledGeometry;
-        if (!strata::kernels::cpu::expert_layout_load(o.pack, g0.n_layers, g0.n_expert, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
-        // Every layer's formats must have GPU expert kernels and a prompt-path dequantizer, checked here, before
-        // anything is allocated: an unsupported down type used to exit from inside the first verify window, and
-        // an unsupported dequant type left the prompt path's fp16 buffer unwritten.
-        const auto& lay = strata::kernels::cpu::expert_layout();
-        for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
-            const auto& f = lay.fmt[(size_t) l];
-            if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
-                std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
-                                     "engine has no GPU kernels for\n", (long long) l,
-                             strata::ggml_type_name((uint32_t) f.gu_type), strata::ggml_type_name((uint32_t) f.d_type),
-                             f.gu_type, f.d_type);
-                return 1;
-            }
-#if defined(STRATA_PREFILL_MMQ)
-            // MODEL-UPDATE Phase 1: the K-quants' prompt kernels (STRATA_MMQ_KQ=1) are a library of their own on CUDA
-            // (strata_kq): asking for the formats opens it now, before the expert cache takes the free VRAM
-            (void) strata::prefill::mmq::supported(f.gu_type);
-            (void) strata::prefill::mmq::supported(f.d_type);
-#endif
-        }
-        // APR (prism.hadamard) packs: every expert path rotates its activations (CPU pool: native_quant_act / _h;
-        // GPU verify, remote GPUs, prompt FP16 path: hadamard_rows).  Validated end to end on CUDA (sm_86, sm_89 with
-        // a two-GPU layer split and peer decode, sm_120) and on HIP gfx1151.  Other HIP architectures run the same
-        // kernels but have not been run end to end with such a pack: said here, not refused (the P2P prompt peer
-        // says the same in Prefill::set_peer).  The former opt-in STRATA_APR is no longer read.
-        if (strata::kernels::cpu::hadamard_spec().any()) {
-            std::fprintf(stderr, "strata generate: APR pack: Hadamard-folded experts (block %d)\n",
-                         strata::kernels::cpu::hadamard_spec().block);
-#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
-            int dev = 0;
-            cudaDeviceProp p{};
-            if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
-                std::string arch(p.gcnArchName);
-                if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
-                if (arch != "gfx1151")
-                    std::fprintf(stderr, "strata generate: warning: Hadamard-folded experts are validated end to end "
-                                         "on gfx1151 among AMD GPUs, not yet on %s\n", arch.c_str());
-            } else {
-                (void) cudaGetLastError();
-            }
-#endif
-        }
-    }
-    native_pack = strata::kernels::cpu::expert_layout().native;
-    // STRATA_MMQ_DIRECT: the room each sized expert slot keeps after its blob (0 unless it is on: the slot costs and
-    // the arena are then today's, byte for byte)
-    const int64_t slot_guard = native_pack ? (int64_t) strata::prefill::Prefill::slot_guard_bytes() : 0;
-    // STRATA_PRIMARY_DEVICE: switch the engine's own thread to the chosen card BEFORE any GPU
-    // context or allocation exists below (the helper preflights, the PCIe probe, the weights and the
-    // arena all follow it).  Every other device switch in the engine saves and restores the current
-    // device, so this single call is where the primary is picked.
-    if (primary_device != 0) {
-        int n_vis = 0;
-        if (cudaGetDeviceCount(&n_vis) != cudaSuccess || primary_device >= n_vis) {
-            cudaGetLastError();
-            std::fprintf(stderr, "strata generate: STRATA_PRIMARY_DEVICE=%d: no such visible device (%d visible)\n",
-                         primary_device, n_vis);
-            return 2;
-        }
-        if (cudaSetDevice(primary_device) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: STRATA_PRIMARY_DEVICE=%d: cudaSetDevice failed: %s\n",
-                         primary_device, cudaGetErrorString(cudaGetLastError()));
-            return 1;
-        }
-        std::fprintf(stderr, "strata generate: primary device from STRATA_PRIMARY_DEVICE: CUDA%d\n", primary_device);
-    }
-    // STRATA_EXPERT_NIBBLE=1 (4-bit codes in the VRAM slots, strata/common/kernels/expert_nibble.hpp) is ignored with a
-    // warning: strata-q38's page pools size every expert's page by its GGUF blob.
-    // TODO(delete-old-engines): only the deleted `strata` program could turn the 4-bit slots on, so nib::any_on() is now
-    // always false and the nibble cache, its kernels and their uses below are unreachable.
-    nib_chunk_asked = o.prefill_chunk;
-    if (nib::config().on || nib::config().error.rfind("STRATA_EXPERT_NIBBLE=", 0) == 0) {
-        std::fprintf(stderr, "strata generate: WARNING: STRATA_EXPERT_NIBBLE is off for this start: strata-q38 keeps the "
-                             "GGUF slots; the expert slots stay GGUF blocks\n");
-        nib::set_layers({});
-    }
-    // STRATA_EARLY_REMOTE_CONTEXTS=1: create EVERY secondary context here, like CUDA1's.  Under WSL2 the driver's
-    // pinned/mapped host budget (dxg gpadl, ~1 GiB) is spent by CUDA0's weights and MTP before the later loop runs,
-    // and a new context then fails with cudaErrorMemoryAllocation (CUDA2: "cudaSetDevice(2) failed: out of memory").
-    const bool early_remote = strata::settings().is_on("early-remote-contexts", false);
-    // Creates the context of remote expert cache r's GPU; false after saying why it could not
-    auto ready_remote_context = [&](int r) {
-        double free_gib = 0;
-        if (!strata::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return false;
-        }
-        std::fprintf(stderr, "strata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
-                     remote_dev[r], free_gib);
-        return true;
-    };
-    // Keep CUDA1's proven startup order: initialise its context before
-    // allocating GPU0 weights or mapping the large host expert arena.
-    for (int r = 0; r < 3; ++r)
-        if (o.expert_cache_remote[(size_t) r] > 0 && (r == 0 || early_remote) && !ready_remote_context(r)) return 1;
-    // plan v0.3 P6: the PCIe share of the missed experts, measured per kind of pack (the paper, finding on PCIe).
-    // PR #44: a x8 link carries half of what the native default assumes - the GPU's SMs read that share over the
-    // link (the copy kernel, since 0.1.14), so on a slower link it must shrink or the window waits for it.  The
-    // real H2D bandwidth is probed once; from 20 GB/s up (x16 PCIe 4/5) the measured default stays.  The canonical
-    // pack keeps 0.2 as its start value (0.1.43: PcieAuto refines it on CUDA).  `--calibrate` measures it outright.
-    // NVFP4 packs: 0.25. Their 2.76 MB experts cross the link twice as long as the i-quants' the 0.55 was
-    // measured on, and that copy sits on the GPU's critical path while the CPU pool runs beside it: decode
-    // 103 -> 117 tok/s short, 105 -> 124 at 32K (RTX 5090, PCIe 5 x16, 9950X3D; 0.10 and 0.40 both slower).
-    if (o.pcie_frac < 0.0) {
-        const auto& lay0 = strata::kernels::cpu::expert_layout();
-        const bool nvfp4_pack = native_pack && !lay0.fmt.empty() && lay0.fmt[0].gu_type == 40;
-        const char* pfd = strata::settings().text("pcie-frac-default");
-        const bool pf_old = pfd != nullptr && std::strcmp(pfd, "old") == 0;
-        // 0.2.7: gfx12 native packs start at 0.15 (see pcie_share_gfx12_default), in strata-q38 as well; other cards
-        // and STRATA_PCIE_FRAC_DEFAULT=old keep the x16 share measured for them.
-        const double base = strata::pcie_start_frac(nvfp4_pack, native_pack, pcie_share_gfx12_default(),
-                                                    pf_old, strata::defaults_026());
-        std::string bursts;
-#if !defined(STRATA_USE_HIP) && defined(_WIN32)
-        // Windows: opt-in (STRATA_PCIE_AUTO_CANON=1); an RTX 5070 decoded a short Q2_0 answer 3% slower with it, code 2.5% faster
-        const bool pf_old_canon = pf_old || !strata::settings().is_on("pcie-auto-canon", false);
-#elif !defined(STRATA_USE_HIP)
-        const bool pf_old_canon = pf_old;
-#else
-        const bool pf_old_canon = true;   // the canonical pack's PcieAuto is CUDA only
-#endif
-        // the canonical pack keeps its 0.2 as the START value, but is probed too (CUDA, unless
-        // STRATA_PCIE_FRAC_DEFAULT=old) so that PcieAuto can refine the share from the CPU pool's speed
-        const double bw = (native_pack || !pf_old_canon) ? probe_pcie_h2d_gbps(&bursts) : -1.0;
-        if (!native_pack && !(bw > 0.0)) {
-            o.pcie_frac = base;
-        } else if (!native_pack) {
-            o.pcie_frac = base;
-            std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device (best of %s); the canonical pack "
-                                 "starts at pcie_frac %.2f and refines it from the CPU pool's speed\n", bw, bursts.c_str(), base);
-#if !defined(STRATA_USE_HIP)
-            o.pcie_frac_auto = o.layer_split.empty();
-            o.pcie_probe_gbps = bw;
-#endif
-        } else if (bw > 0.0) {
-            o.pcie_frac = pcie_frac_for_gbps(bw, base);
-            std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device (best of %s) -> pcie_frac %.2f "
-                                 "(default %.2f)\n", bw, bursts.c_str(), o.pcie_frac, base);
-            // 0.1.43: split opt-in + gfx12 default-on (decode_defaults_arch_ok).  Other HIP parts: STRATA_PCIE_FRAC_DEFAULT=auto
-            // turns the refinement on (pcie_auto_fork_arch_ok); the pool timings and miss counts it reads are engine-generic.
-            // STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule everywhere.
-            o.pcie_frac_auto = (o.layer_split.empty() || pcie_auto_split_ok()) && !pf_old &&
-                               (decode_defaults_arch_ok() || pcie_auto_fork_arch_ok());
-            o.pcie_probe_gbps = bw;
-        } else {
-            o.pcie_frac = base;
-            std::fprintf(stderr, "strata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
-        }
-        if (!spill_discrete_gpu()) {
-            o.pcie_frac = strata::kPcieShareIntegrated;
-            o.pcie_frac_auto = false;
-            std::fprintf(stderr, "strata generate: integrated GPU -> pcie_frac default %.2f\n", o.pcie_frac);
-        }
-    }
-    // the canonical Q2_0 pack's CPU kernels are AVX-512 only; a native pack runs on AVX2 CPUs as well
-    if (!native_pack) {
-        // #2347: an NVFP4 / i-quant / Unsloth pack IS a native pack and runs on an AVX2 CPU (its rows have AVX2
-        // kernels).  This refusal is the canonical Q2_0 pack's, reached when the --pack folder has no
-        // native_experts.txt - a hand-written config pointing --pack at the wrong folder reads as "this CPU is too
-        // old".  Say so before the refusal, and where the file is when it sits one level down (a pack/ subfolder).
-        if (!strata::kernels::cpu::cpu_features().usable()) {
-            std::error_code ec;
-            const std::filesystem::path pk(o.pack);
-            std::fprintf(stderr, "strata generate: %s has no native_experts.txt, so it is read as the canonical Q2_0 "
-                                 "pack, whose CPU kernel needs AVX-512.\n"
-                                 "        An NVFP4, i-quant or Unsloth pack has that file in the folder given as --pack "
-                                 "and runs on an AVX2 CPU as well;\n",
-                         o.pack.c_str());
-            if (std::filesystem::exists(pk / "pack" / "native_experts.txt", ec))
-                std::fprintf(stderr, "        it is in %s: use that folder as --pack.\n", (pk / "pack").generic_string().c_str());
-            else
-                std::fprintf(stderr, "        if this is one of those packs, the folder is incomplete or the wrong one "
-                                     "(setup writes it; run setup again).\n");
-        }
-        strata::kernels::cpu::cpu_require_expert_support();
-    } else if (!strata::kernels::cpu::cpu_vnni_ok())
-        std::fprintf(stderr, "strata generate: CPU expert kernels: %s\n",
-                     !strata::kernels::cpu::cpu_avx2_ok()
-                         ? (strata::kernels::cpu::cpu_avx1_ok() && !strata::settings().is_on("no-iq128", false)
-                            ? "AVX1 (older-CPU build)"
-                            : "ggml-cpu (older-CPU build)")
-                     : "AVX-2");
-    // the compiled shape; a native model's file replaces it below with its own metadata (read_geometry), which a
-    // pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from
-    g = strata::core::kCompiledGeometry;
+    // the default compiled shape; a native model's file replaces it below with its own metadata (read_geometry),
+    // which a pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from
+    g = strata::core::get_kernel_geometry();
     strata::kernels::PleConsts ple_consts_run = strata::kernels::ple_artifact_consts();   // the model file's PLE hash constants when it has them
     K = g.n_expert_used;
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
@@ -822,11 +631,13 @@ int Model::load() {
                     std::fprintf(stderr, "strata generate: %s\n", gerr.c_str());
                     return 1;
                 }
-                const std::string mismatch = strata::core::compiled_geometry_mismatch(g);
-                if (!mismatch.empty()) {
+                std::string mismatch;
+                const int shape = strata::core::find_kernel_shape(g, mismatch);
+                if (shape < 0) {
                     std::fprintf(stderr, "strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
                     return 1;
                 }
+                strata::core::set_kernel_shape(shape);
                 const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
                 if (const strata::MetaValue* v = model_gguf.get(p + "rope.freq_base")) gguf_rope_base = v->num();
                 if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.type")) gguf_rope_type = v->s;
@@ -931,6 +742,196 @@ int Model::load() {
                              rope_cfg.type == RST::YaRN ? "YaRN" : "--yarn-attn-factor", rope_cfg.mscale());
         }
     }
+    // Plan v0.3 P6: where the experts live.  A native pack (tools/iq_pack.py: the IQ2_XS / IQ3_XXS files) keeps
+    // every quantized tensor in its GGUF form, so it needs --native (the dense projections, head and embedding
+    // come from the model file) and runs its experts in verify windows only (--spec).
+    {
+        if (!strata::kernels::cpu::expert_layout_load(o.pack, g.n_layers, g.n_expert, err)) {
+            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            return 1;
+        }
+        // Every layer's formats must have GPU expert kernels and a prompt-path dequantizer, checked here, before
+        // anything is allocated: an unsupported down type used to exit from inside the first verify window, and
+        // an unsupported dequant type left the prompt path's fp16 buffer unwritten.
+        const auto& lay = strata::kernels::cpu::expert_layout();
+        for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
+            const auto& f = lay.fmt[(size_t) l];
+            if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
+                std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
+                                     "engine has no GPU kernels for\n", (long long) l,
+                             strata::ggml_type_name((uint32_t) f.gu_type), strata::ggml_type_name((uint32_t) f.d_type),
+                             f.gu_type, f.d_type);
+                return 1;
+            }
+#if defined(STRATA_PREFILL_MMQ)
+            // MODEL-UPDATE Phase 1: the K-quants' prompt kernels (STRATA_MMQ_KQ=1) are a library of their own on CUDA
+            // (strata_kq): asking for the formats opens it now, before the expert cache takes the free VRAM
+            (void) strata::prefill::mmq::supported(f.gu_type);
+            (void) strata::prefill::mmq::supported(f.d_type);
+#endif
+        }
+        // APR (prism.hadamard) packs: every expert path rotates its activations (CPU pool: native_quant_act / _h;
+        // GPU verify, remote GPUs, prompt FP16 path: hadamard_rows).  Validated end to end on CUDA (sm_86, sm_89 with
+        // a two-GPU layer split and peer decode, sm_120) and on HIP gfx1151.  Other HIP architectures run the same
+        // kernels but have not been run end to end with such a pack: said here, not refused (the P2P prompt peer
+        // says the same in Prefill::set_peer).  The former opt-in STRATA_APR is no longer read.
+        if (strata::kernels::cpu::hadamard_spec().any()) {
+            std::fprintf(stderr, "strata generate: APR pack: Hadamard-folded experts (block %d)\n",
+                         strata::kernels::cpu::hadamard_spec().block);
+#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+            int dev = 0;
+            cudaDeviceProp p{};
+            if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+                std::string arch(p.gcnArchName);
+                if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
+                if (arch != "gfx1151")
+                    std::fprintf(stderr, "strata generate: warning: Hadamard-folded experts are validated end to end "
+                                         "on gfx1151 among AMD GPUs, not yet on %s\n", arch.c_str());
+            } else {
+                (void) cudaGetLastError();
+            }
+#endif
+        }
+    }
+    native_pack = strata::kernels::cpu::expert_layout().native;
+    // STRATA_MMQ_DIRECT: the room each sized expert slot keeps after its blob (0 unless it is on: the slot costs and
+    // the arena are then today's, byte for byte)
+    const int64_t slot_guard = native_pack ? (int64_t) strata::prefill::Prefill::slot_guard_bytes() : 0;
+    // STRATA_PRIMARY_DEVICE: switch the engine's own thread to the chosen card BEFORE any GPU
+    // context or allocation exists below (the helper preflights, the PCIe probe, the weights and the
+    // arena all follow it).  Every other device switch in the engine saves and restores the current
+    // device, so this single call is where the primary is picked.
+    if (primary_device != 0) {
+        int n_vis = 0;
+        if (cudaGetDeviceCount(&n_vis) != cudaSuccess || primary_device >= n_vis) {
+            cudaGetLastError();
+            std::fprintf(stderr, "strata generate: STRATA_PRIMARY_DEVICE=%d: no such visible device (%d visible)\n",
+                         primary_device, n_vis);
+            return 2;
+        }
+        if (cudaSetDevice(primary_device) != cudaSuccess) {
+            std::fprintf(stderr, "strata generate: STRATA_PRIMARY_DEVICE=%d: cudaSetDevice failed: %s\n",
+                         primary_device, cudaGetErrorString(cudaGetLastError()));
+            return 1;
+        }
+        std::fprintf(stderr, "strata generate: primary device from STRATA_PRIMARY_DEVICE: CUDA%d\n", primary_device);
+    }
+    // STRATA_EXPERT_NIBBLE=1 (4-bit codes in the VRAM slots, strata/common/kernels/expert_nibble.hpp) is ignored with a
+    // warning: strata-qwen4's page pools size every expert's page by its GGUF blob.
+    // TODO(delete-old-engines): only the deleted `strata` program could turn the 4-bit slots on, so nib::any_on() is now
+    // always false and the nibble cache, its kernels and their uses below are unreachable.
+    nib_chunk_asked = o.prefill_chunk;
+    if (nib::config().on || nib::config().error.rfind("STRATA_EXPERT_NIBBLE=", 0) == 0) {
+        std::fprintf(stderr, "strata generate: WARNING: STRATA_EXPERT_NIBBLE is off for this start: "
+                             "strata-qwen4 keeps the GGUF slots; the expert slots stay GGUF blocks\n");
+        nib::set_layers({});
+    }
+    // STRATA_EARLY_REMOTE_CONTEXTS=1: create EVERY secondary context here, like CUDA1's.  Under WSL2 the driver's
+    // pinned/mapped host budget (dxg gpadl, ~1 GiB) is spent by CUDA0's weights and MTP before the later loop runs,
+    // and a new context then fails with cudaErrorMemoryAllocation (CUDA2: "cudaSetDevice(2) failed: out of memory").
+    const bool early_remote = strata::settings().is_on("early-remote-contexts", false);
+    // Creates the context of remote expert cache r's GPU; false after saying why it could not
+    auto ready_remote_context = [&](int r) {
+        double free_gib = 0;
+        if (!strata::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
+            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            return false;
+        }
+        std::fprintf(stderr, "strata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
+                     remote_dev[r], free_gib);
+        return true;
+    };
+    // Keep CUDA1's proven startup order: initialise its context before
+    // allocating GPU0 weights or mapping the large host expert arena.
+    for (int r = 0; r < 3; ++r)
+        if (o.expert_cache_remote[(size_t) r] > 0 && (r == 0 || early_remote) && !ready_remote_context(r)) return 1;
+    // plan v0.3 P6: the PCIe share of the missed experts, measured per kind of pack (the paper, finding on PCIe).
+    // PR #44: a x8 link carries half of what the native default assumes - the GPU's SMs read that share over the
+    // link (the copy kernel, since 0.1.14), so on a slower link it must shrink or the window waits for it.  The
+    // real H2D bandwidth is probed once; from 20 GB/s up (x16 PCIe 4/5) the measured default stays.  The canonical
+    // pack keeps 0.2 as its start value (0.1.43: PcieAuto refines it on CUDA).  `--calibrate` measures it outright.
+    // NVFP4 packs: 0.25. Their 2.76 MB experts cross the link twice as long as the i-quants' the 0.55 was
+    // measured on, and that copy sits on the GPU's critical path while the CPU pool runs beside it: decode
+    // 103 -> 117 tok/s short, 105 -> 124 at 32K (RTX 5090, PCIe 5 x16, 9950X3D; 0.10 and 0.40 both slower).
+    if (o.pcie_frac < 0.0) {
+        const auto& lay0 = strata::kernels::cpu::expert_layout();
+        const bool nvfp4_pack = native_pack && !lay0.fmt.empty() && lay0.fmt[0].gu_type == 40;
+        const char* pfd = strata::settings().text("pcie-frac-default");
+        const bool pf_old = pfd != nullptr && std::strcmp(pfd, "old") == 0;
+        // 0.2.7: gfx12 native packs start at 0.15 (see pcie_share_gfx12_default), in strata-qwen4 as well; other cards
+        // and STRATA_PCIE_FRAC_DEFAULT=old keep the x16 share measured for them.
+        const double base = strata::pcie_start_frac(nvfp4_pack, native_pack, pcie_share_gfx12_default(),
+                                                    pf_old, strata::defaults_026());
+        std::string bursts;
+#if !defined(STRATA_USE_HIP) && defined(_WIN32)
+        // Windows: opt-in (STRATA_PCIE_AUTO_CANON=1); an RTX 5070 decoded a short Q2_0 answer 3% slower with it, code 2.5% faster
+        const bool pf_old_canon = pf_old || !strata::settings().is_on("pcie-auto-canon", false);
+#elif !defined(STRATA_USE_HIP)
+        const bool pf_old_canon = pf_old;
+#else
+        const bool pf_old_canon = true;   // the canonical pack's PcieAuto is CUDA only
+#endif
+        // the canonical pack keeps its 0.2 as the START value, but is probed too (CUDA, unless
+        // STRATA_PCIE_FRAC_DEFAULT=old) so that PcieAuto can refine the share from the CPU pool's speed
+        const double bw = (native_pack || !pf_old_canon) ? probe_pcie_h2d_gbps(&bursts) : -1.0;
+        if (!native_pack && !(bw > 0.0)) {
+            o.pcie_frac = base;
+        } else if (!native_pack) {
+            o.pcie_frac = base;
+            std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device (best of %s); the canonical pack "
+                                 "starts at pcie_frac %.2f and refines it from the CPU pool's speed\n", bw, bursts.c_str(), base);
+#if !defined(STRATA_USE_HIP)
+            o.pcie_frac_auto = o.layer_split.empty();
+            o.pcie_probe_gbps = bw;
+#endif
+        } else if (bw > 0.0) {
+            o.pcie_frac = pcie_frac_for_gbps(bw, base);
+            std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device (best of %s) -> pcie_frac %.2f "
+                                 "(default %.2f)\n", bw, bursts.c_str(), o.pcie_frac, base);
+            // 0.1.43: split opt-in + gfx12 default-on (decode_defaults_arch_ok).  Other HIP parts: STRATA_PCIE_FRAC_DEFAULT=auto
+            // turns the refinement on (pcie_auto_fork_arch_ok); the pool timings and miss counts it reads are engine-generic.
+            // STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule everywhere.
+            o.pcie_frac_auto = (o.layer_split.empty() || pcie_auto_split_ok()) && !pf_old &&
+                               (decode_defaults_arch_ok() || pcie_auto_fork_arch_ok());
+            o.pcie_probe_gbps = bw;
+        } else {
+            o.pcie_frac = base;
+            std::fprintf(stderr, "strata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
+        }
+        if (!spill_discrete_gpu()) {
+            o.pcie_frac = strata::kPcieShareIntegrated;
+            o.pcie_frac_auto = false;
+            std::fprintf(stderr, "strata generate: integrated GPU -> pcie_frac default %.2f\n", o.pcie_frac);
+        }
+    }
+    // the canonical Q2_0 pack's CPU kernels are AVX-512 only; a native pack runs on AVX2 CPUs as well
+    if (!native_pack) {
+        // #2347: an NVFP4 / i-quant / Unsloth pack IS a native pack and runs on an AVX2 CPU (its rows have AVX2
+        // kernels).  This refusal is the canonical Q2_0 pack's, reached when the --pack folder has no
+        // native_experts.txt - a hand-written config pointing --pack at the wrong folder reads as "this CPU is too
+        // old".  Say so before the refusal, and where the file is when it sits one level down (a pack/ subfolder).
+        if (!strata::kernels::cpu::cpu_features().usable()) {
+            std::error_code ec;
+            const std::filesystem::path pk(o.pack);
+            std::fprintf(stderr, "strata generate: %s has no native_experts.txt, so it is read as the canonical Q2_0 "
+                                 "pack, whose CPU kernel needs AVX-512.\n"
+                                 "        An NVFP4, i-quant or Unsloth pack has that file in the folder given as --pack "
+                                 "and runs on an AVX2 CPU as well;\n",
+                         o.pack.c_str());
+            if (std::filesystem::exists(pk / "pack" / "native_experts.txt", ec))
+                std::fprintf(stderr, "        it is in %s: use that folder as --pack.\n", (pk / "pack").generic_string().c_str());
+            else
+                std::fprintf(stderr, "        if this is one of those packs, the folder is incomplete or the wrong one "
+                                     "(setup writes it; run setup again).\n");
+        }
+        strata::kernels::cpu::cpu_require_expert_support();
+    } else if (!strata::kernels::cpu::cpu_vnni_ok())
+        std::fprintf(stderr, "strata generate: CPU expert kernels: %s\n",
+                     !strata::kernels::cpu::cpu_avx2_ok()
+                         ? (strata::kernels::cpu::cpu_avx1_ok() && !strata::settings().is_on("no-iq128", false)
+                            ? "AVX1 (older-CPU build)"
+                            : "ggml-cpu (older-CPU build)")
+                     : "AVX-2");
     if (native_pack) {
         if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||
             (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
@@ -1266,7 +1267,7 @@ int Model::load() {
     // module was built and parity-tested, and nothing called it.  Everything below is construction - the table
     // is a mapping of the ORIGINAL second GGUF shard, the six weights are already loaded in the arena, and the
     // three buffers are the only allocation.
-    ple_emb_host.resize((size_t) strata::kernels::NG_N_EMBD);
+    ple_emb_host.resize((size_t) g.n_embd);
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
     if (!o.ple_gguf.empty()) {
@@ -1309,7 +1310,7 @@ int Model::load() {
                                                               strata::defaults_026());
             const uint64_t need = ple_table.table_bytes();
             const auto available = strata::core::available_host_bytes();
-            // every routed expert's blob, the arena the engine copies into RAM at start (strata-q38: its RAM pool)
+            // every routed expert's blob, the arena the engine copies into RAM at start (strata-qwen4: its RAM pool)
             uint64_t experts_ram = ram_pool_bytes >= 0 ? (uint64_t) ram_pool_bytes : 0;
             if (ram_pool_bytes < 0) {
                 const auto& elay = strata::kernels::cpu::expert_layout();
@@ -1464,7 +1465,7 @@ int Model::load() {
         // `ss.ple.hist` and the ready() check wait for `session_init`, which carves the history - the session is
         // now allocated after the layer-split search (see the carve), and the wiring lands there
         ss.ple.emb_host = ple_emb_host.data();
-        if (strata::core::allocate_device((void**) &ple_emb_dev, (size_t) strata::kernels::NG_N_EMBD * 4,
+        if (strata::core::allocate_device((void**) &ple_emb_dev, (size_t) g.n_embd * 4,
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
             strata::core::allocate_device((void**) &ple_scratch, strata::core::ple_run_scratch_bytes(),
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
@@ -1750,7 +1751,7 @@ int Model::load() {
         if (const cudaError_t e = cudaMemGetInfo(&fb, &tb); e != cudaSuccess)
             std::fprintf(stderr, "strata generate: layer split: CUDA%d free memory: %s\n", dev < 0 ? 0 : dev,
                          cudaGetErrorString(e));
-        // strata-q38 lends each prompt its buffers from the card's page pool (paged_model.cpp), so its cards keep no
+        // strata-qwen4 lends each prompt its buffers from the card's page pool (paged_model.cpp), so its cards keep no
         // reserve for them
         const int64_t pf = search ? 0 : split_pf_mib;
         // what a later stage allocates after its cache and nothing prices (cuBLAS, the modules and the MMQ pool the prompt path warms up, ~250 MiB measured): the single card prices
@@ -1953,7 +1954,7 @@ int Model::load() {
         };
         problem.can_start = can_start;
         if (strata::core::session_pool_state()) {
-            // the paged engine (strata-q38) carves a card's session for a page pool: it needs a GDN and a QSA layer
+            // the paged engine (strata-qwen4) carves a card's session for a page pool: it needs a GDN and a QSA layer
             const int64_t qi = std::max<int64_t>(g.qsa_interval, 1);
             problem.can_run = [qi](int64_t lb, int64_t le) {
                 const int64_t qsa = le / qi - lb / qi;
@@ -2125,8 +2126,8 @@ int Model::load() {
         const strata::prefill::KvaConfig& kc = strata::prefill::kva_config();
         strata::prefill::KvaEngine& ke = strata::prefill::kva_engine();
         if (kc.on) {
-            // (strata-q38 has not been run with KVA: its conversations' cells and the draft layer's are pool pages)
-            ke.blocked = "strata-q38";
+            // (strata-qwen4 has not been run with KVA: its conversations' cells and the draft layer's are pool pages)
+            ke.blocked = "strata-qwen4";
             if (kc.explicit_on)
                 std::fprintf(stderr, "strata generate: KVA (the approximate late-layer prompt read) is off here: %s\n",
                              ke.blocked.c_str());
@@ -2144,7 +2145,7 @@ int Model::load() {
         // so it always sees the canonical geometry; `static` because MtpDrafter keeps a reference
         if (!o.mtp.empty() && !load_drafter(err)) {
             // (the drafter is optional; without --mtp from here on, nothing makes room for it)
-            std::fprintf(stderr, "strata-q38: WARNING: the drafter is off and cannot be switched on: %s%s\n",
+            std::fprintf(stderr, "strata-qwen4: WARNING: the drafter is off and cannot be switched on: %s%s\n",
                          err.c_str(), vram_free_note().c_str());
             unload_drafter();
             o.mtp.clear();
@@ -2674,7 +2675,7 @@ int Model::load() {
             std::fprintf(stderr, "                 PROFILE, ranked by routing frequency, no eviction.\n");
         }
     }
-    // (strata-q38 fills the experts' pools after READY, by PagedEngine::fill_experts)
+    // (strata-qwen4 fills the experts' pools after READY, by PagedEngine::fill_experts)
     nib_st.reserve(stages.size());   // (a stage's fill holds a reference to its entry)
 
     for (auto& stp : stages) {
@@ -3004,7 +3005,7 @@ int Model::load() {
     float* d_hit_q8_scale = nullptr;   ///< R4.2h: the fp32 activation scales the CPU path also uses
     float* d_hit_out = nullptr;
     if (o.expert_cache > 0 && !o.no_pool) {
-        const uint64_t sb = strata::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, strata::kernels::cpu::FF);
+        const uint64_t sb = strata::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, g.n_ff);
         if (strata::core::allocate_device(&hit_scratch, (size_t) sb,
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
             strata::core::allocate_device((void**) &d_hit_slot, (size_t) K * sizeof(int32_t),
@@ -3188,7 +3189,7 @@ int Model::build_hit_tables(bool dumping_layers) {
     // device.  (A cache filled on demand still needs the per-layer host path.)
     graph_hits = hit_fn != nullptr && !profile.empty() && !o.no_pool;
     if (graph_hits && !o.no_capture && !dumping_layers && half_dump == nullptr) {
-        // (strata-q38 keeps its MTP drafter's experts in its pages as one more layer, layer n_layers: their rows follow)
+        // strata-qwen4 keeps its MTP drafter's experts as one more layer, n_layers; their rows follow the trunk's.
         const size_t trunk = (size_t) (g.n_layers * g.n_expert);
         host_res.assign(trunk + (!o.mtp.empty() ? (size_t) g.n_expert : 0), strata::core::kNotResident);
         int64_t resident = 0;
@@ -3258,10 +3259,10 @@ bool Model::load_drafter(std::string& err) {
     mtp.set_hnorm_per_stream(o.mtp_hnorm_stream);   // --mtp-hnorm stream (opt-in), before any capture
     mtp.set_q4(o.mtp_q4 == "all" || o.mtp_q4 == "proj", o.mtp_q4 == "all" || o.mtp_q4 == "head");   // before load
     if (!o.mtp_draft_vocab.empty()) mtp.set_draft_vocab(o.mtp_draft_vocab);
-    // The draft layer's kernels are built for the narrow window; strata-q38's --spec is its batch windows' room, which a
-    // HIP build makes wider.
+    // The draft layer's kernels are built for the narrow window; strata-qwen4's --spec is its batch windows' room,
+    // which a HIP build makes wider.
     const int mtp_t = std::min<int>(o.spec, strata::kernels::kVerifyNarrowT);
-    if (!mtp.load(o.mtp, draft_geometry, st != nullptr ? st->ss : ss, mtp_t, err, o.mtp_window))
+    if (!mtp.load(o.mtp, strata::core::get_kernel_geometry(), st != nullptr ? st->ss : ss, mtp_t, err, o.mtp_window))
         return false;
     mtp.set_ple_session(&ss);
     return true;
@@ -3656,7 +3657,7 @@ void drive_pool_multi_impl(void* user, const strata::models::LaneRequest& r, str
             answer.add(i / r.k, r.rows + (size_t) i * r.dim, r.w[i]);
     // the routing trace for the serve path: the same record format drive_pool writes (layer, k, ids, weights),
     // one record per token, with unit weights (zeros): tools/make_profile.py ranks pairs by routed frequency
-    if (t->routing != nullptr && r.layer >= 0 && r.layer < strata::core::kCompiledGeometry.n_layers) {
+    if (t->routing != nullptr && r.layer >= 0 && r.layer < strata::core::get_kernel_geometry().n_layers) {
         for (int tok = 0; tok < r.tokens; ++tok) {
             const int32_t rec[2] = {(int32_t) r.layer, (int32_t) r.k};
             std::fwrite(rec, sizeof rec, 1, t->routing);
@@ -3724,8 +3725,8 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
         // unaffected - it is a per-layer split, and shifting every layer by one preserves both metrics - but
         // anything keyed on the layer index, which is exactly what a cache profile is, would have been wrong.
         const int32_t layer_idx = (int32_t) (t->d.layers - 1);
-        if (layer_idx < 0 || layer_idx >= strata::core::kCompiledGeometry.n_layers) {
-            std::fprintf(stderr, "strata generate: the routing trace saw layer %d, outside 0..47\n", layer_idx);
+        if (layer_idx < 0 || layer_idx >= strata::core::get_kernel_geometry().n_layers) {
+            std::fprintf(stderr, "strata generate: the routing trace saw layer %d, outside the model's layers\n", layer_idx);
             return;
         }
         const int32_t rec[2] = {layer_idx, (int32_t) k};
@@ -3977,12 +3978,13 @@ strata::kernels::cpu::PoolAffinity measure_pool_affinity(strata::core::ExpertSou
     }
     std::vector<uint8_t> nact((size_t) nl * kTok * cpu::kNativeActBytes);
     std::vector<cpu::ActQ> qact((size_t) nl * kTok);
-    std::vector<float> x((size_t) cpu::H), out((size_t) kExperts * kTok * cpu::H);
+    const int H = (int) strata::core::get_kernel_geometry().n_embd;
+    std::vector<float> x((size_t) H), out((size_t) kExperts * kTok * H);
     for (int64_t l = 0; l < nl; ++l)
         for (int t = 0; t < kTok; ++t) {
-            for (int i = 0; i < cpu::H; ++i) x[(size_t) i] = std::sin((float) (i + 13 * t + 7 * (int) l) * 0.031f);
+            for (int i = 0; i < H; ++i) x[(size_t) i] = std::sin((float) (i + 13 * t + 7 * (int) l) * 0.031f);
             const size_t at = (size_t) l * kTok + (size_t) t;
-            if (cpu::q2_native_kernels(lay.fmt[(size_t) l].gu_type)) cpu::act_quant_any(x.data(), cpu::H, qact[at]);
+            if (cpu::q2_native_kernels(lay.fmt[(size_t) l].gu_type)) cpu::act_quant_any(x.data(), H, qact[at]);
             else cpu::native_quant_act(lay.fmt[(size_t) l], x.data(), nact.data() + at * cpu::kNativeActBytes);
         }
     int n_workers[2] = {0, 0};
@@ -4003,7 +4005,7 @@ strata::kernels::cpu::PoolAffinity measure_pool_affinity(strata::core::ExpertSou
                         const size_t at = (size_t) l * kTok + (size_t) t;
                         jobs[j].act[t] = &qact[at];
                         jobs[j].nact[t] = nact.data() + at * cpu::kNativeActBytes;
-                        jobs[j].out[t] = out.data() + ((size_t) j * kTok + (size_t) t) * cpu::H;
+                        jobs[j].out[t] = out.data() + ((size_t) j * kTok + (size_t) t) * H;
                     }
                 }
                 const Clock::time_point t0 = Clock::now();
@@ -4039,9 +4041,9 @@ double ple_direct_rows_per_s(strata::kernels::PleTable& t) {
     if (n < 4096) return -1.0;
     constexpr size_t kTok = 4;   // 64 rows a batch
     std::vector<uint32_t> rows(kTok * 16);
-    // one token's PLE rows are PLE_N_HEADS x PLE_HEAD_DIM floats = the compiled hidden size (2560 for Flash-Next, 4096 for q4_big): a
-    // buffer of 2560 floats a token was a heap overflow of 24 KB at hidden 4096 (found by an ASan run)
-    std::vector<float> out(kTok * (size_t) strata::kernels::PLE_N_HEADS * (size_t) strata::kernels::PLE_HEAD_DIM);
+    // one token's PLE rows are PLE_N_HEADS x get_ple_head_dim() floats = n_embd (2560 for Flash-Next): a buffer of
+    // 2560 floats a token was a heap overflow of 24 KB at hidden 4096 (found by an ASan run)
+    std::vector<float> out(kTok * (size_t) strata::kernels::PLE_N_HEADS * (size_t) strata::kernels::get_ple_head_dim());
     uint64_t x = 0x9E3779B97F4A7C15ull ^ n;
     const auto t0 = std::chrono::steady_clock::now();
     uint64_t done = 0;

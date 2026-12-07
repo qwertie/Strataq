@@ -431,13 +431,14 @@ int bench(bool quick, const std::string& only) {
                     cpu_avx512_ok()});
 
     auto make_experts = [&](int type, int count) {
+        const Q2Sizes q2 = get_q2_sizes();
         std::vector<BenchExpert> v((size_t) count);
         for (int k = 0; k < count; ++k) {
             BenchExpert& e = v[(size_t) k];
             e.gu_row = ggml_row_size((ggml_type) type, H);
             e.d_row = ggml_row_size((ggml_type) type, FF);
             // (Q2_0: room for one repacked blob too, which the pack kernel reads from the same buffer)
-            e.gu.resize(type == 42 ? std::max(e.gu_row * 2 * FF, (size_t) BLOB) : e.gu_row * 2 * FF);
+            e.gu.resize(type == 42 ? std::max(e.gu_row * 2 * FF, q2.BLOB) : e.gu_row * 2 * FF);
             e.dn.resize(e.d_row * H);
             std::mt19937 rng(77 + k);
             for (auto& b : e.gu) b = (uint8_t) rng();
@@ -448,7 +449,7 @@ int bench(bool quick, const std::string& only) {
             for (size_t o = 0; o + bsz <= e.gu.size(); o += bsz) std::memcpy(e.gu.data() + o, &d, 2);
             for (size_t o = 0; o + bsz <= e.dn.size(); o += bsz) std::memcpy(e.dn.data() + o, &d, 2);
             if (type == 42) {   // the same bytes also hold one repacked Q2_0 blob (codes, then fp16 scales)
-                for (size_t o = O_GU_SCALES; o + 2 <= BLOB; o += 2) std::memcpy(e.gu.data() + o, &d, 2);
+                for (size_t o = q2.O_GU_SCALES; o + 2 <= q2.BLOB; o += 2) std::memcpy(e.gu.data() + o, &d, 2);
             }
         }
         return v;

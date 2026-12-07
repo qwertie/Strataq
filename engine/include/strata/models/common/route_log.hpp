@@ -1,6 +1,6 @@
 // include/strata/models/common/route_log.hpp - the route log (setting route-log, a measurement aid): the router
 // inputs and expert picks of decoded tokens, written to a file for studying offline how early a layer's experts can
-// be guessed. Used by strata-q38's verify window and strata-ds41's decode.
+// be guessed. Used by strata-qwen4's verify window and strata-ds41's decode.
 #pragma once
 
 #include <cstdint>

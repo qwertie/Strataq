@@ -99,7 +99,8 @@ void gr_post(cudaStream_t s) {
 
 // ---- 2. the PLE post-ops of a window, with the commit's history snapshots
 void ple(cudaStream_t s) {
-    constexpr int N = k::NG_N_EMBD, D = k::NG_HC_DIM, HS = k::NG_HIST * k::NG_HC_DIM;
+    constexpr int N = (int) strata::core::FlashNext::g.n_embd, D = N * (int) strata::core::FlashNext::g.hc;
+    constexpr int HS = k::NG_HIST * D;
     std::mt19937 rng(13);
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<float> nk(D), nq(D), nc(D);

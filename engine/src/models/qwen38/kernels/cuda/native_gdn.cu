@@ -36,7 +36,8 @@ namespace strata::kernels {
 namespace {
 std::atomic<bool> enabled{false};
 constexpr int S = 128;
-static_assert(S == strata::core::kCompiledGeometry.ssm_state_size, "native_gdn is compiled for core/geometry.hpp");
+static_assert(strata::core::all_shapes_have(&strata::core::ModelGeometry::ssm_state_size, S),
+              "native_gdn is compiled for core/geometry.hpp");
 
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll

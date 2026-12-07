@@ -1,7 +1,7 @@
 // include/strata/models/qwen38/model.hpp - the Qwen3.8 engine's loaded model: the weights, the head, the per-layer
 // embeddings, the session, the drafter, the expert sources and cache, the CPU pool and the layer split's stages.
 //
-// `Model::load` is the loader that used to be inline in the first engine's main(), which strata-q38's paged model
+// `Model::load` is the loader that used to be inline in the first engine's main(), which strata-qwen4's paged model
 // (paged_model.cpp) now calls. Its members are the loader's former local variables, public so that the paged model can
 // work on them.
 #pragma once
@@ -71,7 +71,7 @@ struct SplitDrive {
     const uint8_t* cache_base[kMax] = {};
     const uint64_t* cache_slot_off[kMax] = {};
     int pcie_num[kMax] = {};
-    /// strata-q38: per layer, the stage whose pool holds the layer's experts that its own stage's does not, which
+    /// strata-qwen4: per layer, the stage whose pool holds the layer's experts that its own stage's does not, which
     /// computes them in one hop (`hop` of that stage), or -1; null: the pool's peer (`Drive`'s) stays as it is
     const int32_t* holder = nullptr;
     strata::core::PeerExperts* hop[kMax] = {};
@@ -108,7 +108,7 @@ struct GpuStage {
     int32_t* mrope = nullptr;                            ///< --vision: the image-position table on its device
 };
 
-/// Qwen3.8's model as strata-q38 loads it from its settings: weights, head, per-layer embeddings, session, drafter,
+/// Qwen3.8's model as strata-qwen4 loads it from its settings: weights, head, per-layer embeddings, session, drafter,
 /// expert sources, expert cache and CPU pool, and the stages of a layer split. Owns them; the GPU buffers held as raw
 /// pointers (`arena`, `sbuf`, `d_parts`, `d_logits`, ...) are freed by the program that loaded it, at its end.
 class Model {
@@ -126,8 +126,8 @@ public:
     /// on the device; not with `dumping_layers`, --dump-layers) and sets up the token path's scratch.  Call once,
     /// after load().  Returns 0, otherwise the exit status for main() (the reason has been printed).
     int build_hit_tables(bool dumping_layers);
-    /// strata-q38's drafter switch: gives back the MTP drafter's weights and buffers.  ConversationDrafter::init binds
-    /// a drafter loaded again (load_drafter).
+    /// strata-qwen4's drafter switch: gives back the MTP drafter's weights and buffers.  ConversationDrafter::init
+    /// binds a drafter loaded again (load_drafter).
     void unload_drafter();
     /// Sets the MTP drafter's options from --mtp-* and loads it from --mtp on its card (get_drafter_stage), for load()
     /// and again after unload_drafter; false (and `err`) when it could not.
@@ -154,7 +154,7 @@ public:
     /// Tells the prompt path the share of the expert bytes that are pinned in RAM (it sizes its streamed ring and the
     /// slots it may borrow by it).
     void set_prompt_pinned_share();
-    /// strata-q38: makes `source` the one the CPU pool and the prompt path read experts from (it outlives the model),
+    /// strata-qwen4: makes `source` the one the CPU pool and the prompt path read experts from (it outlives the model),
     /// in place of the files.  Before the prompt path is made.
     void use_expert_source(strata::core::ExpertSource& source);
 
@@ -172,7 +172,7 @@ public:
     bool load_card_layers(strata::core::WeightTable& card_wt, strata::core::NativeDense& dense,
                           std::map<int64_t, void*>& arenas, int64_t lb, int64_t le, std::string& e);
     /// Frees the dense weights a card of a layer split holds for layers outside [lb, le) (load_card_layers' arguments),
-    /// when strata-q38 moves its layer cut.  Nothing may still read them.
+    /// when strata-qwen4 moves its layer cut.  Nothing may still read them.
     void release_card_layers(strata::core::WeightTable& card_wt, strata::core::NativeDense& dense,
                              std::map<int64_t, void*>& arenas, int64_t lb, int64_t le);
     /// Loads layer `l`'s canonical tensors into `card_wt` in a device allocation of its own, for load_card_layers.
@@ -217,7 +217,7 @@ public:
     /// The residency policy, not --ple-io ram, locked `ple_table` in RAM: the conversation cache may give the lock back
     /// (#4518)
     bool ple_lock_by_policy = false;
-    /// strata-q38: the bytes its RAM page pool will take (--ram-mib), which the PLE table's residency rule counts in
+    /// strata-qwen4: the bytes its RAM page pool will take (--ram-mib), which the PLE table's residency rule counts in
     /// place of the expert arena; < 0: the arena (every expert's blob)
     int64_t ram_pool_bytes = -1;
     float* d_parts = nullptr;         ///< the CPU pool's expert outputs, K rows, on the device
@@ -227,8 +227,6 @@ public:
     int64_t split_pf_mib = 0;         ///< a layer split's own prompt buffers per stage, MiB (0: no --prefill chunk)
     std::vector<std::pair<int32_t, int32_t>> profile_all;      ///< a layer split's whole ranking, before stages' shares
     strata::core::MtpDrafter mtp;
-    /// The draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference
-    static inline const strata::core::ModelGeometry draft_geometry = strata::core::kCompiledGeometry;
     const strata::core::WeightRef* wo = nullptr;   ///< the canonical head's weight (output.weight)
     int64_t n_vocab = 0;
     strata::core::NativeHead native_head;
@@ -238,13 +236,13 @@ public:
     strata::core::ExpertSource* srcp = nullptr;   ///< the source the engine reads experts from (null: none yet)
     /// The CPU expert pool. In an optional because it starts its threads when constructed, after the expert source
     std::optional<strata::kernels::cpu::ExpertPool> cpu_pool;
-    /// The CPU-expert lane that answers the verify windows' layers on `cpu_pool` (strata-q38: start_lane).
+    /// The CPU-expert lane that answers the verify windows' layers on `cpu_pool` (strata-qwen4: start_lane).
     std::unique_ptr<strata::models::CpuExpertLane> lane;
     strata::core::ExpertCache xcache;   ///< CUDA0's expert cache (VRAM slots)
-    /// strata-q38: opens `xcache` in the pages of the GPU's page pool, for at most the given number of experts, in
+    /// strata-qwen4: opens `xcache` in the pages of the GPU's page pool, for at most the given number of experts, in
     /// place of the cache's own sizing; load() calls it when it would open the cache, before the profile fills it.
     std::function<bool(int64_t max_experts, std::string& err)> open_expert_pages;
-    /// strata-q38: opens a layer split's later stage's expert cache `st.cache` in the pages of its card's page pool,
+    /// strata-qwen4: opens a layer split's later stage's expert cache `st.cache` in the pages of its card's page pool,
     /// in place of load()'s sizing of it from `st.profile` (load() then fills it as before).  Empty: load() sizes it.
     std::function<bool(GpuStage& st, std::string& err)> open_stage_pages;
     bool auto_cache = false;            ///< --expert-cache auto: the cache was sized to the free VRAM
@@ -308,10 +306,10 @@ bool pcie_auto_split_ok();
 double get_pcie_share(double link_gbps, double pool_gbps);
 /// Tells whether the HIP defaults of the decode speed push apply to the current card (gfx12; always on CUDA).
 bool decode_defaults_arch_ok();
-/// Sets strata-q38's default --expert-skip-hack (strata::core::set_expert_skips): the picks after each token's first 7
-/// (3 of Qwen3.8's 10) may be left out when they are missing from the GPU, where the card and the serving
+/// Sets strata-qwen4's default --expert-skip-hack (strata::core::set_expert_skips): the picks after each token's first
+/// 7 (3 of Qwen3.8's 10) may be left out when they are missing from the GPU, where the card and the serving
 /// configuration allow it, else none. Logs the choice with the prefix `who`. `gpu_experts` is the total planned
-/// capacity of the engine's expert caches, which fill on demand. Used by strata-q38's start-up when no setting gives
+/// capacity of the engine's expert caches, which fill on demand. Used by strata-qwen4's start-up when no setting gives
 /// the skip.
 void set_expert_skip_default(const Model& m, int64_t gpu_experts, const char* who);
 /// Refines the share of the missed experts that the PCIe link carries from what the CPU pool measures in the first
@@ -321,7 +319,7 @@ void set_expert_skip_default(const Model& m, int64_t gpu_experts, const char* wh
 /// Tesla P100 0.20, RTX A4000 flat from 0.15 to 0.40; the 0.1.41 rule gave 0.55, 0.29, 0.30) lie within one 0.05 step
 /// of link / (link + 1.85 x pool rate).  Three updates at most (after 48, then 96 and 96 more windows), each rounded to
 /// 0.05, so a noisy window cannot move the share by less than a step and it stops moving after the third.
-/// STRATA_PCIE_FRAC_DEFAULT=old keeps the 0.1.41 rule.  Used by strata-q38
+/// STRATA_PCIE_FRAC_DEFAULT=old keeps the 0.1.41 rule.  Used by strata-qwen4
 /// (paged_model.cpp).
 struct PcieAuto {
     bool on = false;

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-import { getEngine, getPackArch, type EngineBuild, type EngineCheck } from '../base/engines.ts';
+import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type EngineCheck } from '../base/engines.ts';
 import { getArg, getFamily, setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
 import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
@@ -35,7 +35,7 @@ export async function prepareModel(entry: PresetEntry, log: (line: string) => vo
 export function getEngineCommand(entry: PresetEntry, logsFolder: string): EngineCommand {
     const p = entry.preset;
     const cwd = getWorkingFolder(entry);
-    const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: path.resolve(cwd, p.exe), libDirs: [] }
+    const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: findProgram(path.resolve(cwd, p.exe)), libDirs: [] }
         : getEngineBuild(entry);
     const env = addLibDirs({ ...process.env, ...p.env },
         [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs]);
@@ -267,6 +267,14 @@ function getEngineBuild(entry: PresetEntry): EngineBuild {
         throw new Error(`The engine for ${engine.model} (${engine.name}) is not built yet. Edit the preset `
             + `"${entry.name}" on the Models tab and click "Build it".`);
     return build;
+}
+
+/** Gets the program a preset's `exe` (a full path) names: the renamed engine program beside it if the file name is
+ *  that program's former name and the renamed one exists (a preset written before the rename), else `exe` itself,
+ *  so that a build left under its old name (an A/B run's) still runs. */
+function findProgram(exe: string): string {
+    const renamed = getRenamedProgram(exe);
+    return renamed !== exe && existsSync(renamed) ? renamed : exe;
 }
 
 /** A file a pack was made from, as its conversions.json lists it. */

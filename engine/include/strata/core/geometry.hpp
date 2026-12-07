@@ -1,25 +1,26 @@
 // include/strata/core/geometry.hpp - the model's geometry: one struct for the shape a model file declares and
-// the shape the kernels are compiled for.
+// the shapes the kernels are compiled for.
 //
 // A model file's geometry is read from its own metadata (`strata::read_geometry`, gguf_reader.hpp), and the
-// engine passes that struct everywhere it needs a dimension.  The CUDA/HIP kernels still fix most of these
-// numbers at compile time (`constexpr int N = 2560` and the like); `kCompiledGeometry` is that shape, written
-// once, and each kernel that pins a number `static_assert`s it against this struct.  So a kernel and this file
-// cannot drift apart without the build failing, and a model file of another shape is refused at load with the
-// metadata key that differs (`strata::geometry_unsupported`) instead of mis-running.
+// engine passes that struct everywhere it needs a dimension.  The CUDA/HIP kernels fix most of these numbers at
+// compile time: each such kernel is a template on a compiled shape (`CompiledShapes` below), and its launcher picks
+// the instance of the loaded model's shape with `with_kernel_shape`.  A model file whose sizes no compiled shape has
+// is refused at load with the metadata key that differs (`strata::geometry_unsupported`) instead of mis-running.
 //
 // Dependency-free on purpose: the kernels include it.
 #pragma once
 
 #include "strata/common/artifact/model_family.hpp"
 
+#include <array>
 #include <cstdint>
+#include <string>
 
 namespace strata::core {
 
 /// Every field is a number a kernel depends on, so a change to the compiled values is a change to a kernel
-/// contract and not a tuning knob.  The defaults are Qwen3.8-Flash-Next's (qwen4exp), the shape the kernels
-/// are compiled for; the GGUF key each field is read from is named beside it.
+/// contract and not a tuning knob.  The defaults are Qwen3.8-Flash-Next's (qwen4exp, the compiled shape
+/// `FlashNext`); the GGUF key each field is read from is named beside it.
 struct ModelGeometry {
     int64_t n_embd = 2560;          ///< embedding_length
     int64_t n_layers = 48;          ///< block_count (the trunk; an in-file MTP block is counted in n_mtp_layers)
@@ -69,19 +70,74 @@ struct ModelGeometry {
 
 }  // namespace strata::core
 
-// The shape the kernels are compiled for: `kCompiledGeometry`, defined by the geometry header chosen at configure
-// time (`-DSTRATA_GEOMETRY=<name>` selects include/strata/core/geometries/<name>.hpp, `-DSTRATA_GEOMETRY_FILE=<path>`
-// takes any header; cmake/strata_geometry.cmake writes geometry_selected.hpp into the build tree for either).  With
-// neither option the build uses Flash-Next's header and adds no compile flag.  A kernel that fixes a dimension at
-// compile time asserts it against `kCompiledGeometry`; geometry_checks.hpp holds the constraints every shape must meet.
-#if __has_include("strata/core/geometry_selected.hpp")
-#include "strata/core/geometry_selected.hpp"
-#else
 #include "strata/core/geometries/flash_next.hpp"
-#endif
-#include "strata/core/geometry_checks.hpp"
+#include "strata/core/geometries/qwen4_35b.hpp"
 
 namespace strata::core {
+
+/// A list of compiled shapes: types with a `static constexpr ModelGeometry g` (the sizes) and a `name`.
+template <class... Shapes> struct ShapeList {};
+
+/// The shapes the kernels are compiled for: a kernel that fixes a size has one instance per shape.  The first runs
+/// until `set_kernel_shape` picks another.
+using CompiledShapes = ShapeList<FlashNext>;
+
+namespace detail {
+template <class... S> constexpr std::array<ModelGeometry, sizeof...(S)> get_geometries(ShapeList<S...>) {
+    return {S::g...};
+}
+template <class... S> constexpr std::array<const char*, sizeof...(S)> get_names(ShapeList<S...>) {
+    return {S::name...};
+}
+template <class F, class S0, class... Rest> decltype(auto) call_with_shape(int index, F& f, ShapeList<S0, Rest...>) {
+    if constexpr (sizeof...(Rest) > 0)
+        if (index > 0)
+            return call_with_shape(index - 1, f, ShapeList<Rest...>{});
+    return f.template operator()<S0>();
+}
+/// Index in CompiledShapes of the loaded model's shape; the engine runs one model per process.
+inline int kernel_shape = 0;
+}  // namespace detail
+
+/// The geometries of CompiledShapes, in its order.
+inline constexpr auto kCompiledGeometries = detail::get_geometries(CompiledShapes{});
+/// The names of CompiledShapes, in its order.
+inline constexpr auto kCompiledShapeNames = detail::get_names(CompiledShapes{});
+
+/// Makes the shape at `index` in CompiledShapes the one whose kernel instances run (the loaded model's).
+inline void set_kernel_shape(int index) { detail::kernel_shape = index; }
+/// Gets the sizes of the shape whose kernel instances run; the reference stays valid for the whole program.
+inline const ModelGeometry& get_kernel_geometry() { return kCompiledGeometries[detail::kernel_shape]; }
+
+/// Calls the template lambda `f` with the shape type (FlashNext, ...) whose kernel instances run, and returns its
+/// result.  A launcher wraps its body in it: `with_kernel_shape([&]<class Shape>() { kernel<Shape><<<...>>>(...); })`.
+template <class F> decltype(auto) with_kernel_shape(F&& f) {
+    return detail::call_with_shape(detail::kernel_shape, f, CompiledShapes{});
+}
+
+/// Finds the compiled shape that can run a model: the index in CompiledShapes of the first shape for which
+/// `get_mismatch(that shape's geometry)` returns "", or -1 with `why` naming, for each shape, what it returned.
+template <class F> int find_compiled_shape(F&& get_mismatch, std::string& why) {
+    why.clear();
+    for (size_t i = 0; i < kCompiledGeometries.size(); ++i) {
+        const std::string mismatch = get_mismatch(kCompiledGeometries[i]);
+        if (mismatch.empty()) {
+            why.clear();
+            return int(i);
+        }
+        const std::string shape = kCompiledGeometries.size() > 1 ? kCompiledShapeNames[i] + std::string(": ") : "";
+        why += (why.empty() ? "" : "; ") + shape + mismatch;
+    }
+    return -1;
+}
+
+/// Checks a fixed kernel dimension against every compiled shape.
+constexpr bool all_shapes_have(int64_t ModelGeometry::*field, int64_t value) {
+    for (const ModelGeometry& g : kCompiledGeometries)
+        if (g.*field != value)
+            return false;
+    return true;
+}
 
 /// True for the full-attention layers.  `docs/semantics.md` gives this twice over - `full_attention_interval
 /// = 4` and an explicit `attention.compress_ratios` array - and `read_geometry` checks that the two agree.
@@ -90,3 +146,5 @@ inline bool is_qsa_layer(const ModelGeometry& g, int64_t layer) {
 }
 
 }  // namespace strata::core
+
+#include "strata/core/geometry_checks.hpp"

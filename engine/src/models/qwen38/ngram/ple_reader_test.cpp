@@ -26,6 +26,10 @@
 
 namespace ng = strata::ngram;
 namespace k = strata::kernels;
+
+// The test tables are Flash-Next's (the default compiled shape).
+constexpr int NG_N_EMBD = (int) strata::core::FlashNext::g.n_embd;
+constexpr int PLE_HEAD_DIM = k::get_ple_head_dim(strata::core::FlashNext::g);
 using strata::platform::now_us;
 
 namespace {
@@ -105,17 +109,17 @@ void bf16_widening_is_exact() {
                              0x0001, 0x8001, 0x007f, 0x7f80, 0xff80,          // smallest subnormals, +-inf
                              0x7fc0, 0x7f81, 0x4049, 0xc249, 0x3c75};        // NaN, signalling NaN, 3.14, -3.14
     for (uint16_t b : bits) {
-        uint8_t row[2 * k::PLE_HEAD_DIM];
+        uint8_t row[2 * PLE_HEAD_DIM];
         std::memset(row, 0, sizeof row);
         row[0] = (uint8_t) b;                       // little-endian: the low byte first
         row[1] = (uint8_t) (b >> 8);
-        float out[k::PLE_HEAD_DIM];
+        float out[PLE_HEAD_DIM];
         k::bf16_dequant_row(row, out);
         uint32_t want = (uint32_t) b << 16, got;
         std::memcpy(&got, &out[0], sizeof got);
         CHECK(got == want, "bf16 0x%04x widened to 0x%08x, not 0x%08x", b, got, want);
         bool tail_zero = true;                      // one element under test must not have shifted the rest
-        for (int j = 1; j < k::PLE_HEAD_DIM; ++j) tail_zero = tail_zero && out[j] == 0.0f;
+        for (int j = 1; j < PLE_HEAD_DIM; ++j) tail_zero = tail_zero && out[j] == 0.0f;
         CHECK(tail_zero, "bf16 0x%04x: the rest of the row is not zero", b);
     }
 }
@@ -154,14 +158,14 @@ std::string write_format_table(const std::string& dir, const k::PleFormatInfo& f
         head += str("strata.ple.scale") + le(6u, 4) + le(sb, 4);       // 6 = FLOAT32
     }
     head += str("per_layer_token_embd.weight") + le(2u, 4);
-    head += le(f.id == k::PleFormat::NVFP4 ? (uint64_t) f.row_bytes : (uint64_t) k::PLE_HEAD_DIM, 8) + le(claimed_rows != 0 ? claimed_rows : (uint64_t) rows, 8);
+    head += le(f.id == k::PleFormat::NVFP4 ? (uint64_t) f.row_bytes() : (uint64_t) PLE_HEAD_DIM, 8) + le(claimed_rows != 0 ? claimed_rows : (uint64_t) rows, 8);
     head += le(gguf_type_id(f.name), 4) + le(0ull, 8);
     while (head.size() % 32) head += '\0';
     out.write(head.data(), (std::streamsize) head.size());
-    std::vector<uint8_t> r(f.row_bytes);
+    std::vector<uint8_t> r(f.row_bytes());
     for (uint32_t i = 0; i < rows; ++i) {
-        expected_row(i, f.row_bytes, r.data());
-        out.write((const char*) r.data(), (std::streamsize) f.row_bytes);
+        expected_row(i, f.row_bytes(), r.data());
+        out.write((const char*) r.data(), (std::streamsize) f.row_bytes());
     }
     out.close();
     return out ? path : std::string();
@@ -169,7 +173,7 @@ std::string write_format_table(const std::string& dir, const k::PleFormatInfo& f
 
 void format_round_trip(const std::string& dir, const k::PleFormatInfo& f, uint32_t rows) {
     CHECK(gguf_type_id(f.name) != 0xFFFFFFFFu, "%s: no GGUF type id in this test", f.name);
-    CHECK(f.row_bytes > 0 && f.row_bytes <= (uint32_t) k::PLE_ROW_BYTES_MAX, "%s: row_bytes %u out of range", f.name, f.row_bytes);
+    CHECK(f.row_bytes() > 0 && f.row_bytes() <= (uint32_t) k::PLE_ROW_BYTES_MAX, "%s: row_bytes %u out of range", f.name, f.row_bytes());
     const std::string path = write_format_table(dir, f, rows);
     if (path.empty()) { CHECK(false, "%s: no table was written", f.name); return; }
     std::mt19937 rng(13);
@@ -191,13 +195,13 @@ void format_round_trip(const std::string& dir, const k::PleFormatInfo& f, uint32
         CHECK(t.rows() == rows, "%s: rows %llu, not %u", f.name, (unsigned long long) t.rows(), rows);
         // The residency policy in generate.cpp sizes the table with table_bytes(); it must be the file's own
         // row count x row bytes in both modes, and 0 once the table is closed.
-        CHECK(t.table_bytes() == (uint64_t) rows * f.row_bytes, "%s: %s: table_bytes %llu, not %u x %u", f.name, name,
-              (unsigned long long) t.table_bytes(), rows, f.row_bytes);
-        std::vector<uint8_t> raw(f.row_bytes);
-        float got[k::PLE_HEAD_DIM], ref[k::PLE_HEAD_DIM];
+        CHECK(t.table_bytes() == (uint64_t) rows * f.row_bytes(), "%s: %s: table_bytes %llu, not %u x %u", f.name, name,
+              (unsigned long long) t.table_bytes(), rows, f.row_bytes());
+        std::vector<uint8_t> raw(f.row_bytes());
+        float got[PLE_HEAD_DIM], ref[PLE_HEAD_DIM];
         for (uint32_t r : want) {
             t.read_row(r, got);
-            expected_row(r, f.row_bytes, raw.data());
+            expected_row(r, f.row_bytes(), raw.data());
             f.dequant(raw.data(), f.needs_scale ? 0.75f : 1.0f, ref);
             if (std::memcmp(got, ref, sizeof got) != 0) {
                 CHECK(false, "%s: %s: row %u differs from the format's own dequantizer", f.name, name, r);
@@ -205,14 +209,14 @@ void format_round_trip(const std::string& dir, const k::PleFormatInfo& f, uint32
             }
         }
         // the 16-row path a token takes, one batch
-        float tok[16 * k::PLE_HEAD_DIM];
+        float tok[16 * PLE_HEAD_DIM];
         uint32_t rows16[16];
         for (int h = 0; h < 16; ++h) rows16[h] = want[(size_t) h + 2];
         t.gather(rows16, tok);
         for (int h = 0; h < 16; ++h) {
-            expected_row(rows16[h], f.row_bytes, raw.data());
+            expected_row(rows16[h], f.row_bytes(), raw.data());
             f.dequant(raw.data(), f.needs_scale ? 0.75f : 1.0f, ref);
-            CHECK(std::memcmp(tok + (size_t) h * k::PLE_HEAD_DIM, ref, sizeof ref) == 0, "%s: %s: gather head %d differs", f.name, name, h);
+            CHECK(std::memcmp(tok + (size_t) h * PLE_HEAD_DIM, ref, sizeof ref) == 0, "%s: %s: gather head %d differs", f.name, name, h);
         }
         // a prompt chunk: gather_batch over more rows than one prefetch window (4096), one of them past the table's end
         {
@@ -220,18 +224,18 @@ void format_round_trip(const std::string& dir, const k::PleFormatInfo& f, uint32
             std::vector<uint32_t> br(nr);
             for (size_t i = 0; i < nr; ++i) br[i] = want[i % want.size()];
             if (mode == k::PleIo::Mmap) br[5000] = rows + 7;   // out of range (mapped): zeros, as read_row gives
-            std::vector<float> bo(nr * k::PLE_HEAD_DIM);
+            std::vector<float> bo(nr * PLE_HEAD_DIM);
             std::string e2;
             CHECK(t.gather_batch(br.data(), nt, bo.data(), e2), "%s: %s: gather_batch: %s", f.name, name, e2.c_str());
             size_t bad = 0;
             for (size_t i = 0; i < nr && !g_fail; ++i) {
                 if (br[i] >= rows) {
-                    for (int d = 0; d < k::PLE_HEAD_DIM; ++d) bad += bo[i * k::PLE_HEAD_DIM + d] != 0.0f;
+                    for (int d = 0; d < PLE_HEAD_DIM; ++d) bad += bo[i * PLE_HEAD_DIM + d] != 0.0f;
                     continue;
                 }
-                expected_row(br[i], f.row_bytes, raw.data());
+                expected_row(br[i], f.row_bytes(), raw.data());
                 f.dequant(raw.data(), f.needs_scale ? 0.75f : 1.0f, ref);
-                bad += std::memcmp(bo.data() + i * k::PLE_HEAD_DIM, ref, sizeof ref) != 0;
+                bad += std::memcmp(bo.data() + i * PLE_HEAD_DIM, ref, sizeof ref) != 0;
             }
             CHECK(bad == 0, "%s: %s: gather_batch differs in %zu rows", f.name, name, bad);
         }
@@ -302,7 +306,7 @@ void prefetched_keys_are_reused(const std::string& dir) {
         const std::string s = t.io_report();
         return std::sscanf(s.c_str(), "ple io: %llu rows", &n) == 1 ? (uint64_t) n : ~0ull;
     };
-    const size_t tok = (size_t) k::PLE_N_HEADS * k::PLE_HEAD_DIM;
+    const size_t tok = (size_t) k::PLE_N_HEADS * PLE_HEAD_DIM;
     std::vector<std::vector<float>> refs(cases.size());
     {
         k::PleTable mapped;
@@ -337,7 +341,7 @@ void prefetched_keys_are_reused(const std::string& dir) {
             CHECK(requests(t) - rq == cases[c].extra_rows, "%s (cache %llu worker %d): %llu rows re-requested, want %llu",
                   cases[c].name, (unsigned long long) cache, (int) worker, (unsigned long long) (requests(t) - rq),
                   (unsigned long long) cases[c].extra_rows);
-            CHECK(t.bytes_read() - by == cases[c].want.size() * k::PLE_N_HEADS * fmt->row_bytes, "%s: bytes_read", cases[c].name);
+            CHECK(t.bytes_read() - by == cases[c].want.size() * k::PLE_N_HEADS * fmt->row_bytes(), "%s: bytes_read", cases[c].name);
             CHECK(refs[c].empty() || std::memcmp(out.data() + 1, refs[c].data(), refs[c].size() * sizeof(float)) == 0,
                   "%s (cache %llu worker %d): bytes differ from the mapped reader", cases[c].name, (unsigned long long) cache, (int) worker);
             CHECK(out.front() == sentinel && out.back() == sentinel, "%s: wrote outside the output", cases[c].name);
@@ -365,7 +369,7 @@ void table_is_consistent_under_concurrent_use(const std::string& dir) {
         std::string err;
         if (!mapped.open(path, err, mio)) { CHECK(false, "mapped open: %s", err.c_str()); return; }
     }
-    const size_t tok = (size_t) k::PLE_N_HEADS * k::PLE_HEAD_DIM;
+    const size_t tok = (size_t) k::PLE_N_HEADS * PLE_HEAD_DIM;
     // rows that straddle a page: row r sits at (header + 90 r), the header is the GGUF's; just take every 7th and every 45th
     auto pick_rows = [&](std::mt19937& rng, size_t n) {
         std::vector<uint32_t> r(n);
@@ -406,7 +410,7 @@ void table_is_consistent_under_concurrent_use(const std::string& dir) {
             if (at < ref.size()) {
                 ++bad;
                 CHECK(false, "%s (cache %llu, inflight %u): value %zu of %zu differs from the mapped reader (row %u of %u in range: mapped %g, direct %g)",
-                      what, (unsigned long long) cache, inflight, at, ref.size(), r[at / k::PLE_HEAD_DIM], rows,
+                      what, (unsigned long long) cache, inflight, at, ref.size(), r[at / PLE_HEAD_DIM], rows,
                       (double) ref[at], (double) got[at]);
             }
         };
@@ -661,7 +665,7 @@ int real(const std::string& gguf, int n_random, const std::string& tokens_path, 
             tickets.push_back(r);
         }
     }
-    std::vector<float> a(k::NG_N_EMBD), b(k::NG_N_EMBD);
+    std::vector<float> a(NG_N_EMBD), b(NG_N_EMBD);
     double t_mm = 0, t_dir = 0, t_issue = 0;
     for (const auto& r : tickets) {
         for (int pass = 0; pass < 2; ++pass) {
@@ -736,7 +740,7 @@ int main(int argc, char** argv) {
             if (tmp.empty()) return 1;
             std::filesystem::rename(tmp, make_path);
             std::printf("wrote %s: %s, %d rows, %.2f GiB\n", make_path.c_str(), f.name, rows,
-                        (double) rows * f.row_bytes / (1024.0 * 1024.0 * 1024.0));
+                        (double) rows * f.row_bytes() / (1024.0 * 1024.0 * 1024.0));
             return 0;
         }
         std::fprintf(stderr, "unknown format %s\n", make_fmt.c_str());

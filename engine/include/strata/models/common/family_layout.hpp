@@ -6,8 +6,8 @@
 //   * geometry_from_gguf: fills core::ModelGeometry from "<arch>.*" keys.  For qwen4exp the keys a file does not
 //     carry keep Flash-Next's values (the struct defaults, which every published qwen4exp file matches); for
 //     qwen35moe every key is required (check_architecture_qwen35moe).
-//   * compiled_geometry_mismatch: the first field where a geometry differs from the shapes this engine's kernels
-//     are built for (the expert count and top-k are run-time values and are not compared).
+//   * find_kernel_shape: the compiled shape whose kernels can run a geometry (the expert count and top-k are run-time
+//     values and are not compared).
 //   * layer_tensors / global_tensors: the layout tables.  Names are GGUF names (blk.N.<suffix>), shapes are in
 //     GGUF order (dim 0 contiguous), as strata_common/gguf_reader.py prints them.
 //   * check_gguf_layout: every table entry present with its shape, inside its file, of a type with a known block
@@ -93,11 +93,17 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
     return true;
 }
 
-/// The first geometry field that differs from the shapes this engine's kernels are built for (ModelGeometry's
-/// defaults, Flash-Next's), as "<what> is <got>, this engine's kernels are built for <want>"; empty when none.
-/// n_expert and top-k are run-time sizes (the Coder ships 256 experts) and n_vocab is the embedding's business.
-inline std::string compiled_geometry_mismatch(const ModelGeometry& g) {
-    const ModelGeometry& c = kCompiledGeometry;
+inline std::string get_compiled_geometry_difference(const ModelGeometry& g, const ModelGeometry& c);
+
+/// Finds the index in CompiledShapes of the shape whose kernels can run geometry `g`, or -1 with `why` set.
+inline int find_kernel_shape(const ModelGeometry& g, std::string& why) {
+    return find_compiled_shape([&](const ModelGeometry& c) { return get_compiled_geometry_difference(g, c); }, why);
+}
+
+/// Gets the first geometry field that differs from the compiled shape `c`, as "<what> is <got>, this engine's kernels
+/// are built for <want>"; empty when none.  n_expert and top-k are run-time sizes (the Coder ships 256 experts) and
+/// n_vocab is the embedding's business.
+inline std::string get_compiled_geometry_difference(const ModelGeometry& g, const ModelGeometry& c) {
     if (g.family != c.family)
         return std::string("the model is ") + strata::model_family_title(g.family) + ", this engine's kernels are built "
                "for " + strata::model_family_title(c.family);

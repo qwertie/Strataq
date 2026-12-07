@@ -3,7 +3,7 @@
  *  (alternating which arm goes first), sends the same greedy requests, and prints decode and prompt-reading
  *  speeds from the engine's own statistics, with each arm's median and geometric mean.
  *
- *      node scripts/ab-engine.ts iq3_s A:exe=C:/builds/a/strata-q38.exe B:exe=C:/builds/b/strata-q38.exe [--rounds 4]
+ *      node scripts/ab-engine.ts iq3_s A:exe=C:/a/strata-qwen4.exe B:exe=C:/b/strata-qwen4.exe [--rounds 4]
  *
  *  An arm is NAME:key=value,... where `exe` replaces the preset's engine program, `xargs` appends engine arguments
  *  (separated by ';'), and every other key is set in the engine's environment. The preset is a name from the

@@ -1,12 +1,12 @@
 @echo off
 rem Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine\build\cuda-release
-rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-q38" builds one
-rem engine (strata-q38, strata-ds41 or strata-q36) and the picture reader; "Build-engine.cmd strata-vision" builds only
-rem the picture reader; without a name it builds all three engines and the reader. The Models tab runs it in a new
-rem window when a model's engine is missing. It needs Visual Studio's C++ tools with CMake, NVIDIA's CUDA Toolkit or
-rem AMD's HIP SDK, and Git for the picture reader's llama.cpp source. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip
-rem when it cannot be detected. "--tests" builds everything, the test programs included, for ctest
-rem (docs/DEVELOPING.md, "GPU tests").
+rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-qwen4" builds one
+rem engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "Build-engine.cmd strata-vision" builds
+rem only the picture reader; without a name it builds all three engines and the reader. strata-q38 is the old name of
+rem strata-qwen4. The Models tab runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
+rem tools with CMake, NVIDIA's CUDA Toolkit or AMD's HIP SDK, and Git for the picture reader's llama.cpp source.
+rem STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the
+rem test programs included, for ctest (docs/DEVELOPING.md, "GPU tests").
 rem Delayed expansion requires checkout and SDK paths without exclamation marks.
 setlocal EnableExtensions EnableDelayedExpansion
 set "checkout=%~dp0"
@@ -15,17 +15,19 @@ set "targets="
 for %%a in (%*) do (
     if "%%a"=="--tests" (
         set "tests=ON"
+    ) else if "%%a"=="strata-q38" (
+        set "targets=!targets! strata-qwen4"
     ) else (
         set "targets=!targets! %%a"
     )
 )
-if not defined targets set "targets=strata-q38 strata-ds41 strata-q36"
+if not defined targets set "targets=strata-qwen4 strata-ds41 strata-q36"
 rem The engines among the targets; the picture reader is built in any case
 set "engines="
 for %%t in (%targets%) do (
     if not "%%t"=="strata-vision" set "engines=!engines! %%t"
-    if not "%%t"=="strata-q38" if not "%%t"=="strata-ds41" if not "%%t"=="strata-q36" if not "%%t"=="strata-vision" (
-        echo There is nothing called "%%t" to build. The engines are strata-q38, strata-ds41 and strata-q36, and the
+    if not "%%t"=="strata-qwen4" if not "%%t"=="strata-ds41" if not "%%t"=="strata-q36" if not "%%t"=="strata-vision" (
+        echo There is nothing called "%%t" to build. The engines are strata-qwen4, strata-ds41 and strata-q36, and the
         echo picture reader is strata-vision.
         goto :failed
     )

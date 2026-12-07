@@ -40,14 +40,20 @@ a change over.
 - **A change to code that this fork merged** (for example DeepSeek's own sampler header, replaced by the shared
   one): check whether the change also applies to the shared code; often the shared code already has it.
 - **A change to the 14,800-line `main()` in `src/program/generate.cpp`**: that `main()` is deleted, but much of its
-  code had moved into libraries under `engine/src/common/` and `engine/src/models/qwen38/` that `strata-q38` uses. Find it by a
-  function or log-message name from the hunk; if it is not there, the hunk has no destination. The part
+  code had moved into libraries under `engine/src/common/` and `engine/src/models/qwen38/` that `strata-qwen4`
+  uses. Find it by a function or log-message name from the hunk; if it is not there, the hunk has no destination. The
+  part
   from `set_coupled_draft` to "session is up" (the model loading) is `Model::load` in `engine/src/models/qwen38/model.cpp`,
   as it was: its locals that the rest of `main()` used are `Model`'s members. It has since lost what only that
   `main()` reached (`--serve`, the `--batch` slots and their `--batch-mtp` drafters, `--lookup-max-t`'s long windows):
   a hunk there has no destination. The command line (`usage`, the option loop, the per-device defaults, the process set-up before the first GPU call)
   is in `engine/src/models/qwen38/options.cpp`; the residency tables and the token graph are `Model::build_hit_tables`; the
   CLI run's prompt path and verify windows are `Conversation` (`engine/src/models/qwen38/conversation.cpp`).
+- **Model sizes (`kCompiledGeometry`, `-DSTRATA_GEOMETRY`).** Upstream compiles the engine for one model shape; this
+  fork compiles every shape in `CompiledShapes` (`engine/include/strata/core/geometry.hpp`) into one program. In a
+  hunk, a kernel that uses `kCompiledGeometry` becomes `template <class Shape>` with the same names declared from
+  `Shape::g`, its launch becomes `kernel<Shape><<<...>>>` inside `core::with_kernel_shape`, and host code reads
+  `get_kernel_geometry()` or the model's geometry. A new upstream shape header is a new shape type.
 - **Python imports** that changed with a module's move (`from serve import …`, `from strata_control import tls`)
   must be rewritten to the new package.
 
@@ -154,9 +160,9 @@ deleted later. Rows are grouped by step; `{a,b}` lists several files of one fold
 | `include/strata/program/split_walk.hpp` | `engine/include/strata/common/experts/split_walk.hpp` (memory-manager) | M | done |
 | upstream's `engine/src/core/dflash2_{q4_parity,ring_test}.cpp` | `engine/src/models/qwen38/` | A3 | done |
 | the expert arena's RAM rules in upstream's `include/strata/core/ple_residency.hpp` (`arena_ram_verdict`, `--ram-keep-gib`, from #4846 on) | `engine/include/strata/common/experts/arena_ram.hpp`, which `models/qwen38/ple_residency.hpp` includes | M | done |
-| the chunked prompt path's room in `src/dsv41/ds4_model.cu`: what `Impl::alloc_chunks` allocates per GPU (`lay_chunk`'s buffers, `Chunk::ring`, `Chunk::emb_host`, `Chunk::eg_host`) and `finish_load` (`Chunk::stage`) | the same file: `Impl::lay_prompt` lays all of them out (the GPU's and the page-locked host's) from two addresses or counts their bytes; `alloc_chunks` allocates that room once for strata-dsv41 (the staging still in `finish_load`), and `Impl::lay_out_prompt` lays it out in what the paged engine lends strata-ds41 for each prompt (`PagedEngine::lend_prompt_buffers` in `engine/src/common/serve/paged_engine.cpp`, shared with strata-q38) | M | done |
+| the chunked prompt path's room in `src/dsv41/ds4_model.cu`: what `Impl::alloc_chunks` allocates per GPU (`lay_chunk`'s buffers, `Chunk::ring`, `Chunk::emb_host`, `Chunk::eg_host`) and `finish_load` (`Chunk::stage`) | the same file: `Impl::lay_prompt` lays all of them out (the GPU's and the page-locked host's) from two addresses or counts their bytes; `alloc_chunks` allocates that room once for strata-dsv41 (the staging still in `finish_load`), and `Impl::lay_out_prompt` lays it out in what the paged engine lends strata-ds41 for each prompt (`PagedEngine::lend_prompt_buffers` in `engine/src/common/serve/paged_engine.cpp`, shared with strata-qwen4) | M | done |
 | the fatal GPU error end (e1b27d54, #4350): `exit_gpu_fatal`, `exit_if_gpu_fatal` in `src/program/generate.cpp`; `gpu_fatal_text`, `die_gpu_fatal` in `src/dsv41/ds4_main.cpp` | `engine/include/strata/common/serve/gpu_fatal.hpp`: `exit_gpu_fatal`, `exit_if_gpu_fatal` (with `STRATA_INJECT_FATAL`), `print_error_or_exit` for the paged engine; the error texts and the sticky-error check are `is_context_lost_error`, `get_lost_context_error` in `engine/include/strata/base/gpu/runtime.hpp`. `DS4_INJECT_FATAL` stays in `ds4_main.cpp` | M | done |
-| `src/dsv41/ds4_marks.hpp` (restore points: `latest_point`, `mark_plan`, `mark_victim`, `TailCost`, `kMarksMax`; 6e53c7f8d, 3ec28f5cc, c17b458c4, 0be5d73f0, e9d9ed8bb) and `tests/dsv41/marks_test.cpp` | `engine/include/strata/common/state/restore_points.hpp`, namespace `strata::core` (adds `kMarkGap` and `get_restore_point_cap`), and `engine/src/common/state/restore_points_test.cpp`. strata-dsv41 and the paged engine plan with it (`PagedEngine::plan_restore_points`; the models keep each point with `PagedModel::keep_restore_point`). strata-q38's points join its checkpoint chain (`--prompt-cache`, with `--prompt-cache-every` beside them), whose retention stays `checkpoint_retention.hpp`'s; strata-ds41's are `Model::mark` as strata-dsv41's | M | done |
+| `src/dsv41/ds4_marks.hpp` (restore points: `latest_point`, `mark_plan`, `mark_victim`, `TailCost`, `kMarksMax`; 6e53c7f8d, 3ec28f5cc, c17b458c4, 0be5d73f0, e9d9ed8bb) and `tests/dsv41/marks_test.cpp` | `engine/include/strata/common/state/restore_points.hpp`, namespace `strata::core` (adds `kMarkGap` and `get_restore_point_cap`), and `engine/src/common/state/restore_points_test.cpp`. strata-dsv41 and the paged engine plan with it (`PagedEngine::plan_restore_points`; the models keep each point with `PagedModel::keep_restore_point`). strata-qwen4's points join its checkpoint chain (`--prompt-cache`, with `--prompt-cache-every` beside them), whose retention stays `checkpoint_retention.hpp`'s; strata-ds41's are `Model::mark` as strata-dsv41's | M | done |
 | `src/dsv41/ds4_main.cpp`'s GEN keys `marks=`, `tail=`, `shared=`, `pin=` (`parse_gen`) | `read_restore_point_key` and `RestorePointRequest` in `engine/include/strata/common/serve/request.hpp`, read by `parse_gen` and the paged engine's RUN | M | done |
 | `serve/server.py`'s `restore_point_settings`, `deepseek_restore_points`, `StrataEngine.restore_keys`, `Service.set_restore_points`, `Service.deepseek_turn_ids` | the first three in `terminal/strata_common/engine_client.py` (`deepseek_restore_points` is `get_restore_points`: turn openers of several ids, so Qwen's too), the others in `terminal/strata_server/server.py` (`deepseek_turn_ids` is `get_turn_ids`, for both families); the keys also go to the paged engines' RUN. `serve/test_ds4_restore_points.py` is `terminal/strata_server/test_restore_points.py` | M | done |
 | `src/dsv41/ds4_model.cu`'s three checkpoints (`ck[3]`) | the same three: strata-ds41's fourth (the shared start of `pin=N`) became a restore point, so the slot roles of a mark and a shared mark are 3 and 4 again, as upstream's | M | done |
@@ -188,7 +194,7 @@ deleted later. Rows are grouped by step; `{a,b}` lists several files of one fold
 `generate.cpp` into `engine/src/models/qwen38/{model,options}.cpp`, and gave the K/V kernels the page-pool `units` argument):
 
 - Into `Model::load()` (`model.cpp`): 7dacaf8e and ad1660aa (PLE table in RAM: its "table + expert arena + 8 GiB" rule
-  should count strata-q38's RAM pool), 9c8c9039 (`pcie_share_gfx12_default`, the KVA gate), a3ab37fc
+  should count strata-qwen4's RAM pool), 9c8c9039 (`pcie_share_gfx12_default`, the KVA gate), a3ab37fc
   (`pcie_start_frac`), 2526f2ff (`nv_serial_faster`), 77287f13 (#4474 expert-cache reserve, #4518 PLE lock), c0e245c8
   (`set_batch_slots`), 32f0c44f (the 16-row clamps), d96873fc (2048 fallback), and about 35 hunks of 6ca60e9a (4-bit
   expert slots, later-card VRAM reserve, `STRATA_PIPED_MTP`, ARM64 guards, `drive_pool*_impl`).
@@ -202,18 +208,18 @@ deleted later. Rows are grouped by step; `{a,b}` lists several files of one fold
   code in `terminal/strata_common/engine_client.py` (logprobs, parking before an admission, BCO reservations) next to the
   priority and preemption code; `terminal/strata_server/web/{app.js,index.html}` (the memory panel's lines); and the
   `set_env` / `unset_env` rename in upstream's new lines of `engine/src/core/{arch,nv}_defaults*.cpp` and the DeepSeek tests.
-- Old engine only, keep off in strata-q38: split serving (ccf18ea1), coalesced prompt reads (1fb3e9a3), replicas with
+- Old engine only, keep off in strata-qwen4: split serving (ccf18ea1), coalesced prompt reads (1fb3e9a3), replicas with
   a shared expert arena (16e08b50), `STRATA_EXPERT_NIBBLE` (slot sizes against the pool's page size), the old
   conversation cache's park and checkpoint opt-ins, `STRATA_RAM_ADAPT`, `STRATA_VRAM_FREE=device`.
-- Worth adding to strata-q38 later: `wait_for_ram` before sizing its RAM pool (b82d1d45), and a measurement under
+- Worth adding to strata-qwen4 later: `wait_for_ram` before sizing its RAM pool (b82d1d45), and a measurement under
   the server's Linux CUDA parallel-stack env defaults (dd471d31, 2a9ccfe3, b60fbb54), or leaving its engine out of
   them.
 
 **`memory-manager` merged `local` (debc4619) on 2026-11-09.** The hand ports above are done: the loader hunks are in
 `Model::load()` and `options.cpp`; the 4-bit slot code is shared in `engine/include/strata/common/experts/nibble_cache.hpp`;
 `Model::is_paged()` keeps 4-bit slots, KVA, the gfx12 0.15 PCIe share and the gfx1151 16K own-buffer chunk off in
-strata-q38 until they are measured there; the new K/V readers take `units` (the sm_6x fast `qsa_block_scores_long`,
-`qsa_pattn_batch` and the new SYCL entry points refuse it and fall back); strata-q38's rows follow `kVerifyMaxT`
+strata-qwen4 until they are measured there; the new K/V readers take `units` (the sm_6x fast `qsa_block_scores_long`,
+`qsa_pattn_batch` and the new SYCL entry points refuse it and fall back); strata-qwen4's rows follow `kVerifyMaxT`
 (16 on HIP), `runconfig._LIVE_RANGE` allows 1-16; `child_env` gives paged engines none of the parallel-stack or GDN
 env defaults; `split.py` refuses split serving with a paged engine. The paged engines print `LP` logprob lines
 (`RowLogprobs` in `request.hpp`). Still open: the Metal DeepSeek build's `FinishIn` layout against memory-manager's
@@ -240,7 +246,7 @@ env defaults; `split.py` refuses split serving with a paged engine. The paged en
 **What `memory-manager` must port by hand** when it merges this: upstream's new Qwen3.8 loader code in `generate.cpp`
 (memory rules: `--ram-keep-gib`, `g_lend_keep`, spill gate 2e7db84b, small-card `pf_fused_override` fd59c9c3) goes to
 `Model::load()` / `options.cpp`; the `units` argument for new K/V readers (two-pass QSA, layer-split DFlash2 taps);
-`paged_engine.cpp` and strata-q38 lack `pen_from`, the stop bound, `--lookup-max-t` and DFlash2. The new engines end
+`paged_engine.cpp` and strata-qwen4 lack `pen_from`, the stop bound, `--lookup-max-t` and DFlash2. The new engines end
 on a failed step with a plain `ERR` line, not upstream's `ERR fatal GPU error: ...` and exit code 3, by which the server
 counts restarts (at most 3 in 10 minutes); whether a lost GPU context fails their step is not tested. strata-ds41
 needs no `--parallel` protocol (it runs several conversations a step over the request protocol, and the shared
@@ -248,12 +254,12 @@ needs no `--parallel` protocol (it runs several conversations a step over the re
 the penalized verify.
 
 **`memory-manager` merged `local` at 0.2.13.1 (4281d7a6) on 2026-11-09.** The loader hand ports are in `Model::load()`
-and `options.cpp` (`--ram-keep-gib` reaches strata-q38's RAM pool; the spill walk, `g_lend_keep`, the compiled
-geometry and DFlash2 loading are shared, DFlash2 and `--lookup-max-t` off in strata-q38; `apply_device_defaults(o,
+and `options.cpp` (`--ram-keep-gib` reaches strata-qwen4's RAM pool; the spill walk, `g_lend_keep`, the compiled
+geometry and DFlash2 loading are shared, DFlash2 and `--lookup-max-t` off in strata-qwen4; `apply_device_defaults(o,
 paged)` skips the engine-owned Linux defaults for it). Two-pass QSA refuses `units` and the prompt path falls back.
 One conversation's window in `paged_engine.cpp` stays at `kVerifyNarrowT` (8), since `DraftPolicy::kMaxT` is now 16.
 The old DeepSeek engine's `--parallel` runs on `KvRows` (`swap_seq_state`); restore points sit beside
 the three checkpoints (slot roles 3 and 4, as upstream's). strata-ds41 keeps `--batch`; PCIe lane, one-GPU decode,
 recent slots and prompt-path slot borrowing stay off for it. Still open for the new engines: the
-penalty window over the answer alone (strata-q38 counts the prompt too), `pen_from`, the stop bound, DFlash2,
+penalty window over the answer alone (strata-qwen4 counts the prompt too), `pen_from`, the stop bound, DFlash2,
 `--lookup-max-t`, and the tail point's cost check (`TailCost`: the paged engine keeps every tail point).

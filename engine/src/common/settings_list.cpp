@@ -411,10 +411,10 @@ constexpr SettingInfo kSettings[] = {
     {"wmma-bf16", Switch, Shared, Experimental,
      "Lets the WMMA GEMM take BF16 weights. On by default; 0 excludes BF16."},
     {"wmma-gemm", Switch, Shared, Experimental, "Uses the RDNA3 WMMA dense GEMM before hipBLASLt. Off by default."},
-    // ---- The paged engines (strata-q38, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
+    // ---- The paged engines (strata-qwen4, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
     {"adapt-overlap", Text, Shared, Default,
      "Copies the experts the adaptive tier moves into a GPU's pool while the next decode steps run: on or off. "
-     "Default on in strata-q38, off in strata-ds41.", true},
+     "Default on in strata-qwen4, off in strata-ds41.", true},
     {"batch-groups", Text, Shared, Default,
      "Splits a step's conversations into this many groups that run on different cards of a layer split at once; "
      "auto (or 0): the most that divide them, up to one per card. Default 1.", true},
@@ -451,7 +451,7 @@ constexpr SettingInfo kSettings[] = {
      "Sets the factor each decode step multiplies the experts' use counts by. Default: --adapt-decay's per step."},
     {"expert-skip-hack", Int, Shared, Experimental,
      "Lets each token leave out this many of its lowest-ranked experts that the GPU lacks; -R keeps its top R "
-     "instead. Changes answers. Default: the model's (strata-q38: 3 where it helps).", true},
+     "instead. Changes answers. Default: the model's (strata-qwen4: 3 where it helps).", true},
     {"gpu-mib", Text, Shared, Default,
      "Sets each card's memory for its pool and dense weights in MiB, one per card (live as memory_mib.<card>). "
      "Default: what the GPU has free.", true},
@@ -475,7 +475,7 @@ constexpr SettingInfo kSettings[] = {
     {"route-log", Text, Shared, Debug,
      "Writes each decoded token's router inputs and expert picks (strata-ds41: and where each picked expert was) to "
      "the named file, for measuring how well experts can be guessed early. Needs one row a step (--lookahead 0). "
-     "On strata-q38 early launch is disabled while logging. Off by default."},
+     "On strata-qwen4 early launch is disabled while logging. Off by default."},
     {"route-prior-pct", Int, Shared, Experimental,
      "Treats experts already on the GPU as this many percent more likely when a token's experts are picked. "
      "Changes answers. Default 0.", true},
@@ -497,7 +497,7 @@ constexpr SettingInfo kSettings[] = {
     {"vram-reserve-mib", Int, Shared, Default,
      "Sets the memory each GPU's pool leaves free for other programs and the engine's own buffers. Default 256.",
      true},
-    // ---- Qwen3.8 (strata-q38)
+    // ---- Qwen3.8 (strata-qwen4)
     {"adapt-callback-warmup", Switch, Qwen38, Default,
      "On by default; makes the driver start its host-callback thread early, avoiding slow callbacks."},
     {"argmax-rows", Switch, Qwen38, Experimental,
@@ -1373,7 +1373,7 @@ constexpr SettingInfo kSettings[] = {
      "engines keep their experts in page pools)."},
     {"cold-overlap", Int, Shared, Retired,
      "Was: overlapped the decode's cold expert reads with the CPU's work; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
+     "(strata-qwen4 reads its experts from its RAM pool)."},
     {"cpu-iq-all-exact1", Switch, Shared, Retired,
      "Was: one-token i-quant gate/up rows in an AVX2 decode with ggml's float order on AVX2 CPUs without AVX-512 "
      "(on by default for sm_86); not reachable on the Ryzen AI Max+ 395. The Q8F rows beat ggml's one-token dot."},
@@ -1393,21 +1393,21 @@ constexpr SettingInfo kSettings[] = {
      "those ranges since the old engine went."},
     {"exchange-rotate", Switch, Shared, Retired,
      "Was: moved the RAM copy's exchange buffers between slots (it also refused the NUMA split); went with the file "
-     "tier's RAM copy (strata-q38 keeps its experts in a RAM page pool)."},
+     "tier's RAM copy (strata-qwen4 keeps its experts in a RAM page pool)."},
     {"fetch-pvm", Switch, Shared, Retired,
      "Was: Windows: asked for the experts' pages with PrefetchVirtualMemory before assembling them; went with the "
-     "file tier's decode reads (strata-q38 reads its experts from its RAM pool)."},
+     "file tier's decode reads (strata-qwen4 reads its experts from its RAM pool)."},
     {"file-cache-old-rule", Switch, Shared, Retired,
      "Was: the older rule for whether the file cache could hold the experts; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"file-release", Switch, Shared, Retired,
      "Was: Windows: trimmed the mapped file pages of experts VRAM held; went with arena-release."},
     {"file-tier-honest", Switch, Shared, Retired,
      "Was: counted only clean inactive file cache when choosing unbuffered reads; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"file-tier-probe", Switch, Shared, Retired,
      "Was: timed the drive to choose the file cache or unbuffered reads; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"fs-admit", Int, Shared, Retired,
      "Was: the Foresight swap's admissions per step; went with the Foresight swap space, which nothing started."},
     {"fs-budget", Int, Shared, Retired,
@@ -1421,37 +1421,37 @@ constexpr SettingInfo kSettings[] = {
     {"gr-q32-pl", Int, Shared, Retired,
      "Was: software-pipelined group loads in an AMD kernel; no gain, removed in 0.2.13."},
     {"io-pf-ahead", Switch, Shared, Retired,
-     "Was: let the I/O workers read predicted experts ahead; went with the file tier's decode reads (strata-q38 "
+     "Was: let the I/O workers read predicted experts ahead; went with the file tier's decode reads (strata-qwen4 "
      "reads its experts from its RAM pool)."},
     {"io-pf-budget-frac", Number, Shared, Retired,
      "Was: the read-ahead scheduler's byte budget as a share of the window; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
+     "(strata-qwen4 reads its experts from its RAM pool)."},
     {"io-pf-budget-mb", Number, Shared, Retired,
      "Was: the read-ahead scheduler's fixed byte budget per window; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
+     "(strata-qwen4 reads its experts from its RAM pool)."},
     {"io-pf-gate", Switch, Shared, Retired,
      "Was: ran the decode's read-ahead only while the page cache had room and it paid; went with the file tier's "
-     "decode reads (strata-q38 reads its experts from its RAM pool)."},
+     "decode reads (strata-qwen4 reads its experts from its RAM pool)."},
     {"io-pf-gate-hi", Number, Shared, Retired,
-     "Was: the read-ahead gate's opening threshold; went with the file tier's decode reads (strata-q38 reads its "
+     "Was: the read-ahead gate's opening threshold; went with the file tier's decode reads (strata-qwen4 reads its "
      "experts from its RAM pool)."},
     {"io-pf-gate-lo", Number, Shared, Retired,
-     "Was: the read-ahead gate's closing threshold; went with the file tier's decode reads (strata-q38 reads its "
+     "Was: the read-ahead gate's closing threshold; went with the file tier's decode reads (strata-qwen4 reads its "
      "experts from its RAM pool)."},
     {"io-pf-gate-useful", Number, Shared, Retired,
-     "Was: the read-ahead gate's lowest useful share; went with the file tier's decode reads (strata-q38 reads its "
+     "Was: the read-ahead gate's lowest useful share; went with the file tier's decode reads (strata-qwen4 reads its "
      "experts from its RAM pool)."},
     {"io-pf-minconf", Number, Shared, Retired,
-     "Was: the read-ahead scheduler's lowest confidence; went with the file tier's decode reads (strata-q38 reads "
+     "Was: the read-ahead scheduler's lowest confidence; went with the file tier's decode reads (strata-qwen4 reads "
      "its experts from its RAM pool)."},
     {"io-pf-sched", Switch, Shared, Retired,
      "Was: scheduled the read-ahead (deadlines, confidence admission, a byte budget); went with the file tier's "
-     "decode reads (strata-q38 reads its experts from its RAM pool)."},
+     "decode reads (strata-qwen4 reads its experts from its RAM pool)."},
     {"io-pf-stage", Switch, Shared, Retired,
      "Was: staged the read-ahead experts.bin blobs instead of filling the page cache; went with the file tier's "
-     "decode reads (strata-q38 reads its experts from its RAM pool)."},
+     "decode reads (strata-qwen4 reads its experts from its RAM pool)."},
     {"io-pf-target", Number, Shared, Retired,
-     "Was: the used share the read-ahead scheduler aimed for; went with the file tier's decode reads (strata-q38 "
+     "Was: the used share the read-ahead scheduler aimed for; went with the file tier's decode reads (strata-qwen4 "
      "reads its experts from its RAM pool)."},
     {"iq3s-mt1", Switch, Shared, Retired,
      "Was: sent one IQ3_S token to the multi-token AVX2 rows on gather-fast AVX2 CPUs; off by default and not "
@@ -1504,23 +1504,23 @@ constexpr SettingInfo kSettings[] = {
      "their experts in page pools)."},
     {"partial-pin", Switch, Shared, Retired,
      "Was: page-locked part of the experts' RAM copy for PCIe fetches; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"partial-pin-gib", Number, Shared, Retired,
-     "Was: how many GiB partial-pin page-locked; went with the file tier's RAM copy (strata-q38 keeps its experts in "
+     "Was: how many GiB partial-pin page-locked; went with the file tier's RAM copy (strata-qwen4 keeps its experts in "
      "a RAM page pool)."},
     {"pf-tile-debug", Switch, Shared, Retired,
      "Gone with the GB10 table. Was: Prints the tile choice of the fused IQ expert prefill kernel. Off by default."},
     {"pin-guard", Int, Shared, Retired,
      "Was: guarded free RAM while the experts' RAM copy was page-locked; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"pin-reserve-gib", Number, Shared, Retired,
      "Was: the RAM that stayed free while the experts' RAM copy was page-locked; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"pin-reserve-mib", Int, Shared, Retired,
      "Was: the pinned-memory headroom held while the expert arena pinned; went with the expert arena (the paged "
      "engines keep their experts in page pools)."},
     {"ram-adapt-queue", Int, Shared, Retired,
-     "Was: the most queued promotions into the experts' RAM copy; went with the file tier's RAM copy (strata-q38 "
+     "Was: the most queued promotions into the experts' RAM copy; went with the file tier's RAM copy (strata-qwen4 "
      "keeps its experts in a RAM page pool)."},
     {"sm121-perf", Switch, Shared, Retired,
      "Gone with the GB10 table. Was: Turns on the sm_121 (DGX Spark) kernel and default set. On by default; 0 turns "
@@ -1533,37 +1533,37 @@ constexpr SettingInfo kSettings[] = {
     {"stage-trim", Switch, Shared, Retired,
      "Was: loaded only each card's own layers on a split stack; always done since 0.2.14."},
     {"startup-unbuffered", Switch, Shared, Retired,
-     "Was: Windows: read the startup expert fill unbuffered; went with the file tier's RAM copy (strata-q38 keeps "
+     "Was: Windows: read the startup expert fill unbuffered; went with the file tier's RAM copy (strata-qwen4 keeps "
      "its experts in a RAM page pool)."},
     {"test-pin-left-kib", Int, Shared, Retired,
      "Was: test knob: the pinned memory left after the expert arena pinned; went with the expert arena (the paged "
      "engines keep their experts in page pools)."},
     {"test-unmap-gguf", Switch, Shared, Retired,
      "Was: test knob: unmapped the GGUF once the experts were read unbuffered; went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"uma-register", Switch, Shared, Retired,
      "Was: registered the expert arena with the driver on integrated GPUs; went with the expert arena (the paged "
      "engines keep their experts in page pools)."},
     {"unbuffered-load", Switch, Shared, Retired,
      "Was: read the expert files unbuffered (1) or through the file cache (0); went with the file tier's RAM copy "
-     "(strata-q38 keeps its experts in a RAM page pool)."},
+     "(strata-qwen4 keeps its experts in a RAM page pool)."},
     {"verify-arena", Switch, Shared, Retired,
      "Was: printed a checksum of the loaded expert arena; went with the expert arena (the paged engines keep their "
      "experts in page pools)."},
     {"verify-complement", Switch, Shared, Retired,
-     "Was: printed a checksum of the experts' RAM copy; went with the file tier's RAM copy (strata-q38 keeps its "
+     "Was: printed a checksum of the experts' RAM copy; went with the file tier's RAM copy (strata-qwen4 keeps its "
      "experts in a RAM page pool)."},
-    // ---- Qwen3.8 (strata-q38)
+    // ---- Qwen3.8 (strata-qwen4)
     {"arena-fallback-resident", Switch, Qwen38, Retired,
      "Was: on by default; 0 stopped the arena's RAM-copy fallback from keeping the resident experts. Went with the "
      "arena."},
     {"arena-fit", Switch, Qwen38, Retired,
      "Was: on by default; 0 kept the expert arena even when it was larger than the available RAM. Went with the "
-     "arena (strata-q38 reads its experts from the model's files and its RAM pool)."},
+     "arena (strata-qwen4 reads its experts from the model's files and its RAM pool)."},
     {"arena-ram-fallback", Switch, Qwen38, Retired,
      "Was: short of RAM, the expert arena was read from the file instead; went with the arena."},
     {"arena-release", Switch, Qwen38, Retired,
-     "Was: handed the GPU-held experts' file pages back after the load; strata-q38 closes those files then."},
+     "Was: handed the GPU-held experts' file pages back after the load; strata-qwen4 closes those files then."},
     {"auto-noborrow", Switch, Qwen38, Retired,
      "Gone with the old engine's --batch slots. Was: on by default; 0 let the automatic cache sizing borrow expert "
      "slots for prefill, as before."},
@@ -1622,12 +1622,12 @@ constexpr SettingInfo kSettings[] = {
      "events."},
     {"fetch-threads", Int, Qwen38, Retired,
      "Was: how many threads assembled a layer's GGUF experts at once; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
+     "(strata-qwen4 reads its experts from its RAM pool)."},
     {"file-tier-idle", Switch, Qwen38, Retired,
-     "Was: on by default; turned the file tier's Linux defaults off while the GPUs held every expert. strata-q38 "
+     "Was: on by default; turned the file tier's Linux defaults off while the GPUs held every expert. strata-qwen4 "
      "closes the file tier after its start."},
     {"fill-ahead", Int, Qwen38, Retired,
-     "Was: how many expert pairs the expert cache's profile fill asked for ahead; strata-q38 fills its pools after "
+     "Was: how many expert pairs the expert cache's profile fill asked for ahead; strata-qwen4 fills its pools after "
      "READY."},
     {"force-fault", Text, Qwen38, Retired,
      "Was: injected a fault into the old engine's log-probability scoring (MODULO:BIAS) to test the token-forcing "
@@ -1637,18 +1637,18 @@ constexpr SettingInfo kSettings[] = {
      "router-lookahead."},
     {"gfx1151-chunk", Switch, Qwen38, Retired,
      "Was: on by default; 0 kept --prefill auto's 6144-token cap on the Strix Halo (gfx1151) under Windows. "
-     "strata-q38's auto is 8192."},
+     "strata-qwen4's auto is 8192."},
     {"gfx12-chunk", Int, Qwen38, Retired,
-     "Was: the --prefill auto chunk ceiling on gfx12 (32768; 16 kept 16384). strata-q38's auto is 8192."},
+     "Was: the --prefill auto chunk ceiling on gfx12 (32768; 16 kept 16384). strata-qwen4's auto is 8192."},
     {"io-pf-threads", Int, Qwen38, Retired,
      "Was: how many I/O threads read the file tier's experts ahead; went with the file tier's decode reads "
-     "(strata-q38 reads its experts from its RAM pool)."},
+     "(strata-qwen4 reads its experts from its RAM pool)."},
     {"io-prefetch-depth", Int, Qwen38, Retired,
      "Was: how many layers ahead the router look-ahead read; went with router-lookahead."},
     {"io-stats", Switch, Qwen38, Retired,
      "Was: counted what the page cache held of the file tier's reads; nothing printed the counts."},
     {"keep-mapping", Switch, Qwen38, Retired,
-     "Was: kept the mapped view of experts.bin once unbuffered reads began; strata-q38 reads no expert unbuffered "
+     "Was: kept the mapped view of experts.bin once unbuffered reads began; strata-qwen4 reads no expert unbuffered "
      "and closes the files after its start."},
     {"kv-grow-init", Int, Qwen38, Retired,
      "Was: the growing K/V cache's starting size, in cells; went with kv-grow."},
@@ -1675,7 +1675,7 @@ constexpr SettingInfo kSettings[] = {
      "Gone with the MTP chain. Was: Counts how often the draft's runner-up token is right, for the MTP statistics. "
      "Off by default."},
     {"nv-chunk", Int, Qwen38, Retired,
-     "Was: the --prefill auto chunk ceiling on NVIDIA cc 8.0+ (32768; 0 kept 8192). strata-q38's auto is 8192."},
+     "Was: the --prefill auto chunk ceiling on NVIDIA cc 8.0+ (32768; 0 kept 8192). strata-qwen4's auto is 8192."},
     {"park-async", Switch, Qwen38, Retired,
      "Was: parked a conversation's K/V card-to-card, then moved it to host RAM in the background; went with the old "
      "engine's parked conversations (the paged engines pause conversations in page pools)."},
@@ -1727,12 +1727,12 @@ constexpr SettingInfo kSettings[] = {
      "Gone with the pipelined windows. Was: Sets the fewest layer-split stages that start the automatic pipeline. "
      "Default 3 (2 with draft on card 1)."},
     {"prefill-auto-max", Int, Qwen38, Retired,
-     "Was: the largest chunk (tokens) --prefill auto could take; strata-q38's auto is 8192."},
+     "Was: the largest chunk (tokens) --prefill auto could take; strata-qwen4's auto is 8192."},
     {"prefill-borrow", Switch, Qwen38, Retired,
      "Was: let the prompt path lend the expert cache's slots as its buffers; the paged engines lend them from their "
      "page pools."},
     {"prefill-head-alias", Switch, Qwen38, Retired,
-     "Ignored by strata-q38. Was: lent the output head's VRAM to prompt buffers between requests."},
+     "Ignored by strata-qwen4. Was: lent the output head's VRAM to prompt buffers between requests."},
     {"prefill-help", Switch, Qwen38, Retired,
      "Was: let a layer split's idle card compute a share of the streamed experts of a one-chunk prompt; nothing "
      "bound the helper card since the old engine went."},
@@ -1745,7 +1745,7 @@ constexpr SettingInfo kSettings[] = {
      "Was: on by default; 0 kept the resident expert copy pageable. The paged engines keep that copy in their RAM "
      "pool."},
     {"router-lookahead", Switch, Qwen38, Retired,
-     "Was: predicted the next layers' experts and warmed the file tier; strata-q38 reads its experts from its RAM "
+     "Was: predicted the next layers' experts and warmed the file tier; strata-qwen4 reads its experts from its RAM "
      "pool."},
     {"rss-trace", Switch, Qwen38, Retired,
      "Was: printed the process's mapped file pages at start-up steps; went with arena-release."},
@@ -1758,14 +1758,14 @@ constexpr SettingInfo kSettings[] = {
      "Was: gave each stage of a layer split its own prompt buffers; the paged engines lend them from their page "
      "pools."},
     {"tail-skip-max-cached", Number, Qwen38, Retired,
-     "Was: the percent of cached experts above which strata-q38 skipped no experts by default; fixed since 0.2.14."},
+     "Was: the percent of cached experts above which strata-qwen4 skipped no experts by default; fixed since 0.2.14."},
     {"tap-file", Text, Qwen38, Retired,
      "Gone with DFlash2. Was: Dumps the verifier's tapped layer outputs to this file for drafter research. Off by "
      "default."},
     {"tap-layers", Text, Qwen38, Retired, "Gone with DFlash2. Was: Lists the layers tapped by the tap dump. Default "
      "5,15,25,35,45."},
     {"test-cache-fail", Int, Qwen38, Retired,
-     "Was: made the first N expert cache opens fail, to test the retry; strata-q38 opens its cache in its page "
+     "Was: made the first N expert cache opens fail, to test the retry; strata-qwen4 opens its cache in its page "
      "pools."},
     {"test-copy-fail-at", Int, Qwen38, Retired,
      "Was: made the N-th snapshot or checkpoint copy fail (tests); went with the old engine's snapshots and "
@@ -1886,7 +1886,7 @@ bool print_settings_if_asked(int argc, char** argv, std::string_view program) {
 std::string get_settings_listing(std::string_view program) {
     static constexpr const char* kKinds[] = {"switch", "int", "number", "text"};
     static constexpr const char* kStatuses[] = {"default", "opt-in", "rollback", "experimental", "debug", "retired"};
-    const SettingOwner own = program == "strata-q38" ? Qwen38 : program == "strata-ds41" ? DSV41
+    const SettingOwner own = program == "strata-qwen4" ? Qwen38 : program == "strata-ds41" ? DSV41
                              : program == "strata-q36" ? Qwen36 : Shared;
     std::string out;
     for (const SettingInfo& s : kSettings)

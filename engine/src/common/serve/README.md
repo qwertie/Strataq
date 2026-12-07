@@ -23,7 +23,7 @@ engine).
   and start-up fill, the adaptive tier, the layer cut's planning and moves. It runs a model through `paged_model.hpp`
   (`PagedModel`: per card the state layout, experts and a cut move; per conversation its state on each card,
   `PagedPart`; the prompt, the step, the drafter and the `INFO` and `DONE` lines, each in its old engine's fields).
-  strata-q38 runs it for Qwen3.8 (`engine/src/models/qwen38/paged_model.cpp`), strata-ds41 for DeepSeek
+  strata-qwen4 runs it for Qwen3.8 (`engine/src/models/qwen38/paged_model.cpp`), strata-ds41 for DeepSeek
   (`engine/src/models/deepseekv41/paged_model.cpp`). What each model's start does before it, `paged_start.cpp`: the engine's
   own options, the runtime's environment, the cards' links, the pools' sizes and their GPU memory, and the RAM's pool
   and the copy-back rule (`open_ram_pool`). The pools open empty: the engine says `READY` and then fills them while

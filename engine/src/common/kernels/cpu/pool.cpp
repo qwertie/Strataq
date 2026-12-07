@@ -1169,6 +1169,8 @@ void ExpertPool::wait_done(int n) {
 
 void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
     const int s = numa_n_ == 0 ? 0 : id >= 0 ? wslice_[(size_t) id] : hslice_;
+    const Q2Sizes z = get_q2_sizes();
+    const int H = z.H, FF = z.FF;
     for (;;) {
         // STRATA_NUMA_SPLIT: a mode-5/6 batch lives on the slice heads, any other on `head_`; the epoch tag makes the
         // other family's claim fail, so `mode_` is never read before a claim has succeeded (pool.hpp)
@@ -1257,7 +1259,7 @@ void ExpertPool::native_rows(bool gate_up, int e, int r0, int r1) {
     const NativeFmt* const nfmt = mjobs_[e].fmt != nullptr ? mjobs_[e].fmt : nfmt_;   // 149-cold: same types and rows
     if (gate_up && q2_native_kernels(nfmt->gu_type)) {
         // a native Q2_0 pack: gate and up rows on the Q2_0 kernels, then SwiGLU
-        thread_local float gbuf[MAXT][FF], ubuf[MAXT][FF];
+        thread_local float gbuf[MAXT][kMaxFF], ubuf[MAXT][kMaxFF];
         float* gp[MAXT];
         float* up[MAXT];
         for (int t = 0; t < mjobs_[e].nt; ++t) { gp[t] = gbuf[t]; up[t] = ubuf[t]; }
@@ -1294,7 +1296,7 @@ void ExpertPool::quant_intermediate(int e) {
     SplitBufMulti& sb = split_multi_[(size_t) e];
     for (int t = 0; t < mjobs_[e].nt; ++t) {
         if (q2_native_kernels(nfmt_->d_type))
-            act_quant_any(sb.ff[t], FF, sb.a2[t]);
+            act_quant_any(sb.ff[t], get_q2_sizes().FF, sb.a2[t]);
         else
             native_quant_h(*nfmt_, sb.ff[t], sb.hq[t]);
     }
@@ -1373,7 +1375,7 @@ void ExpertPool::run_split(ExpertJob* jobs, int n) {
     parts_a_ = (std::max)(1, (3 * threads + n - 1) / n);
     parts_b_ = parts_a_;
     run_phase(1, n * parts_a_);
-    for (int e = 0; e < n; ++e) act_quant_q8_1(split_[(size_t) e].ff, FF, split_[(size_t) e].a2);
+    for (int e = 0; e < n; ++e) act_quant_q8_1(split_[(size_t) e].ff, get_q2_sizes().FF, split_[(size_t) e].a2);
     run_phase(2, n * parts_b_);
     mode_ = 0;
     ms_drain_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1400,6 +1402,8 @@ void ExpertPool::run_split_multi(ExpertJobMulti* jobs, int n) {
             run_split(single.data() + i, (int) (std::min)((size_t) kMaxSplit, single.size() - i));
         return;
     }
+    const Q2Sizes z = get_q2_sizes();
+    const int H = z.H, FF = z.FF;
     mjobs_ = jobs;
     mrows_ = (int64_t) n * FF;
     mtasks_ = phase_tasks(mrows_);

@@ -1,7 +1,7 @@
 // include/strata/common/experts/layer_split.hpp - the layer split's planner: where to cut a model's layers between
 // cards, so that the cards' expert pools hold most of the expert profile and a decode window takes least time
 // (docs/MEMORY_MANAGER_PLAN.md, "Several GPUs", step M8).  No GPU: the model gives its per-layer sizes and the cards
-// their speeds and room, so the old engine (`--layer-split auto`), strata-q38 and the unit tests share it.
+// their speeds and room, so the old engine (`--layer-split auto`), strata-qwen4 and the unit tests share it.
 //
 // A placement's predicted decode window is the layers' time on their cards plus the cost of the routed experts no
 // card holds (each card fills its pool from its layers' share of the profile, hottest first).  Two to four cards are
@@ -86,7 +86,7 @@ void print_layer_split(const SplitPlan& plan, size_t n_ranked, const char* log_p
 std::string format_cuts(const std::vector<int64_t>& cuts);
 
 /// The sizes the planner prices for each layer of a model whose cards each hold their layers' dense weights,
-/// conversation state and experts (strata-q38).  Given by the model.
+/// conversation state and experts (strata-qwen4).  Given by the model.
 struct LayerSizes {
     std::vector<uint64_t> dense;          ///< per layer: the dense weights' bytes on the card that runs it
     std::vector<uint64_t> expert;         ///< per layer: one expert's bytes in a card's pool

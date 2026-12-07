@@ -120,7 +120,7 @@ inline void moe_grouped_s2_window(const unsigned long long* grp_ptr, const int32
     moe_grouped_s2(grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries, x_q8_0, x_scales, scratch, out, stream);
 #endif
 }
-/// The MTP draft layer's experts in strata-q38's page pool, for `moe_group_resident`: where each is, and what a draft
+/// The MTP draft layer's experts in strata-qwen4's page pool, for `moe_group_resident`: where each is, and what a draft
 /// step does with a routed expert that is not in VRAM.  One token per call (n = k_per_tok).
 struct PoolGroupArgs {
     const int32_t* res = nullptr;   ///< device: per expert, its first page (base + page * blob), or < 0 when absent

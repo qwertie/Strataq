@@ -20,7 +20,7 @@ struct RegionRange {
 };
 
 /// The part of a pool's layout a copy takes: consecutive regions, after a share of a fixed region when `part` names
-/// one.  strata-q38's RAM pool has the whole model's regions, of which one card of a layer split holds its share of
+/// one.  strata-qwen4's RAM pool has the whole model's regions, of which one card of a layer split holds its share of
 /// the GDN layers' state (a byte range of one fixed region) and its QSA layers' regions.
 struct RegionSpan {
     size_t first = 0;

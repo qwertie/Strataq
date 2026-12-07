@@ -212,7 +212,7 @@ describe('model presets', () => {
                 makeGguf([['general.architecture', 'clip'], ['clip.has_vision_encoder', true],
                     ['clip.vision.projection_dim', width]], []));
             const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), preset: {
-                exe: 'engine/strata-q38', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
+                exe: 'engine/strata-qwen4', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
                     cpu_exe: 'engine/strata-vision', gpu: true } } };
             const engine = getEngineCommand(entry, scratch);
             expect(await findPictureSetup(entry, engine)).toEqual({ off: expect.stringMatching(/mmproj/) });

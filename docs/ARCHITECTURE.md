@@ -47,7 +47,7 @@ server does not have to know which one it started.
 
 - **The paged engine** — `engine/src/common/serve/paged_engine.cpp`, with its start in `paged_start.cpp`. Conversations live
   in page pools (GPU, RAM, SSD): several decode in one step, and one that is not decoding is paused down a tier
-  instead of dropped. `strata-q38` (`engine/src/program/q38_main.cpp`) runs it for Qwen3.8 and `strata-ds41`
+  instead of dropped. `strata-qwen4` (`engine/src/program/qwen4_main.cpp`) runs it for Qwen3.8 and `strata-ds41`
   (`engine/src/program/ds41_main.cpp`) for DeepSeek V4.1. Their `PagedModel` adapters share the layer-2
   `CardPipelineModel` base (`engine/include/strata/models/common/card_stage.hpp`): each card supplies a `CardStage` for
   launch, poll and state-write waits. Preparing, finishing and committing a group stay in the family adapter.
@@ -123,7 +123,7 @@ These replace practices that the old code has, and that new code must not copy:
   The source rules in `tools/source-rules/` check these two rules: `node --test "tools/source-rules/*.test.ts"`,
   which `ctest --preset cpu-check` also runs where Node.js 24 is installed. Each rule file lists its exemptions.
 - **Model-specific code does not go in a folder called `core` or `common`.**
-- **`main()` calls a library.** It is not the engine itself: `strata-q38`'s `main()` is one call to
+- **`main()` calls a library.** It is not the engine itself: `strata-qwen4`'s `main()` is one call to
   `strata::qwen38::run_paged_engine`, which parses the options with `parse_options` (`engine/src/models/qwen38/`).
 - **No import or include cycles,** and no reaching up a layer.
 

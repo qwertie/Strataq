@@ -340,6 +340,10 @@ inline void row_dot_multi(const uint8_t* codes, const uint8_t* scales, const Act
 
 template<int NT>
 void expert_multi(const uint8_t* blob, const ActQ* const* a1, float* const* out, ExpertScratchMulti& ws) {
+    const Q2Sizes z = get_q2_sizes();
+    const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
+    const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
+                 O_D_SCALES = z.O_D_SCALES;
     float g[NT], u[NT];
     for (int r = 0; r < FF; ++r) {
         row_dot_multi<NT>(blob + O_GU_CODES + (size_t) (2 * r) * ROW_GU,
@@ -362,6 +366,10 @@ void expert_multi(const uint8_t* blob, const ActQ* const* a1, float* const* out,
 }
 
 void expert_oracle_q8_0(const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws) {
+    const Q2Sizes z = get_q2_sizes();
+    const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
+    const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
+                 O_D_SCALES = z.O_D_SCALES;
     for (int r = 0; r < FF; ++r) {
         const float g = row_dot_oracle(blob + O_GU_CODES + size_t(2 * r) * ROW_GU,
                                       blob + O_GU_SCALES + size_t(2 * r) * SC_GU * 2, a1, SC_GU);
@@ -450,7 +458,7 @@ void act_quant_q8_1(const float* x, int n, ActQ& a) {
 }
 
 void s2_expert_vnni(const uint8_t* blob, const float* x, float* out, ExpertScratch& ws) {
-    act_quant_q8_1(x, H, ws.a1);
+    act_quant_q8_1(x, get_q2_sizes().H, ws.a1);
     s2_expert_vnni_q(blob, ws.a1, out, ws);
 }
 
@@ -459,6 +467,10 @@ void s2_expert_vnni_q(const uint8_t* blob, const ActQ& a1, float* out, ExpertScr
         expert_oracle_q8_0(blob, a1, out, ws);
         return;
     }
+    const Q2Sizes z = get_q2_sizes();
+    const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
+    const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
+                 O_D_SCALES = z.O_D_SCALES;
     for (int r = 0; r < FF; ++r) {
         const float g = row_dot(blob + O_GU_CODES + (size_t) (2 * r) * ROW_GU,
                                 blob + O_GU_SCALES + (size_t) (2 * r) * SC_GU * 2, a1, SC_GU);
@@ -476,6 +488,9 @@ void s2_expert_vnni_q(const uint8_t* blob, const ActQ& a1, float* out, ExpertScr
 
 
 void s2_expert_gu_rows(const uint8_t* blob, const ActQ& a1, float* ff, int r0, int r1) {
+    const Q2Sizes z = get_q2_sizes();
+    const int ROW_GU = z.ROW_GU, SC_GU = z.SC_GU;
+    const size_t O_GU_CODES = z.O_GU_CODES, O_GU_SCALES = z.O_GU_SCALES;
     for (int r = r0; r < r1; ++r) {
         const float g = row_dot(blob + O_GU_CODES + (size_t) (2 * r) * ROW_GU,
                                 blob + O_GU_SCALES + (size_t) (2 * r) * SC_GU * 2, a1, SC_GU);
@@ -486,6 +501,9 @@ void s2_expert_gu_rows(const uint8_t* blob, const ActQ& a1, float* ff, int r0, i
 }
 
 void s2_expert_down_rows(const uint8_t* blob, const ActQ& a2, float* out, int r0, int r1) {
+    const Q2Sizes z = get_q2_sizes();
+    const int ROW_D = z.ROW_D, SC_D = z.SC_D;
+    const size_t O_D_CODES = z.O_D_CODES, O_D_SCALES = z.O_D_SCALES;
     for (int r = r0; r < r1; ++r)
         out[r] = row_dot(blob + O_D_CODES + (size_t) r * ROW_D, blob + O_D_SCALES + (size_t) r * SC_D * 2, a2, SC_D);
 }
@@ -493,6 +511,9 @@ void s2_expert_down_rows(const uint8_t* blob, const ActQ& a2, float* out, int r0
 namespace {
 template<int NT>
 void gu_rows_multi(const uint8_t* blob, const ActQ* const* a1, float* const* ff, int r0, int r1) {
+    const Q2Sizes z = get_q2_sizes();
+    const int ROW_GU = z.ROW_GU, SC_GU = z.SC_GU;
+    const size_t O_GU_CODES = z.O_GU_CODES, O_GU_SCALES = z.O_GU_SCALES;
     float g[NT], u[NT];
     for (int r = r0; r < r1; ++r) {
         row_dot_multi<NT>(blob + O_GU_CODES + (size_t) (2 * r) * ROW_GU,
@@ -504,6 +525,9 @@ void gu_rows_multi(const uint8_t* blob, const ActQ* const* a1, float* const* ff,
 }
 template<int NT>
 void down_rows_multi(const uint8_t* blob, const ActQ* const* a2, float* const* out, int r0, int r1) {
+    const Q2Sizes z = get_q2_sizes();
+    const int ROW_D = z.ROW_D, SC_D = z.SC_D;
+    const size_t O_D_CODES = z.O_D_CODES, O_D_SCALES = z.O_D_SCALES;
     float o[NT];
     for (int r = r0; r < r1; ++r) {
         row_dot_multi<NT>(blob + O_D_CODES + (size_t) r * ROW_D, blob + O_D_SCALES + (size_t) r * SC_D * 2, a2,
@@ -621,6 +645,10 @@ void s2_expert_vnni_multi(const uint8_t* blob, const ActQ* const* a1, int n_toke
 }
 
 void s2_expert_scalar(const uint8_t* blob, const float* x_in, float* out, bool quant_acts) {
+    const Q2Sizes z = get_q2_sizes();
+    const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
+    const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
+                 O_D_SCALES = z.O_D_SCALES;
     // BOTH STAGES, which is what `quant_acts` promises and what `bench/micro/cpu_s2.cpp` does NOT do.
     //
     // The original's comment says the oracle "consume[s] the SAME INT8 activation values the VNNI path uses,
@@ -629,7 +657,7 @@ void s2_expert_scalar(const uint8_t* blob, const float* x_in, float* out, bool q
     // and hides the discrepancy entirely; feeding it a raw f32 input makes the comparison one between two
     // DIFFERENT computations, and the gap measured here was 1.19e-02 - three times P2.S3's tolerance, and
     // read as a kernel bug when it was a fixture bug.
-    float xq[H];
+    float xq[kMaxH];
     const float* x = x_in;
     if (quant_acts) {
         ActQ a1;
@@ -637,7 +665,7 @@ void s2_expert_scalar(const uint8_t* blob, const float* x_in, float* out, bool q
         for (int i = 0; i < H; ++i) xq[i] = a1.scale[i / QKA] * (float) a1.q[i];
         x = xq;
     }
-    float ff[FF];
+    float ff[kMaxFF];
     for (int r = 0; r < FF; ++r) {
         const uint8_t* gc = blob + O_GU_CODES + (size_t) (2 * r) * ROW_GU;
         const uint8_t* gs = blob + O_GU_SCALES + (size_t) (2 * r) * SC_GU * 2;

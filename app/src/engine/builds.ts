@@ -6,7 +6,7 @@ import { type EngineBuild } from '../base/engines.ts';
 /** The source checkout the app runs from, whose build folders hold the engine programs. */
 export const CHECKOUT_FOLDER = path.resolve(import.meta.dirname, '../../..');
 
-/** Finds the newest build of an engine program (`strata-q38`, …) or another program built with the engine (the
+/** Finds the newest build of an engine program (`strata-qwen4`, …) or another program built with the engine (the
  *  picture reader `strata-vision`) in a checkout: of the copies in its build folders, the one changed last. Returns
  *  undefined if there is none. */
 export function findEngineBuild(program: string, checkout = CHECKOUT_FOLDER): EngineBuild | undefined {

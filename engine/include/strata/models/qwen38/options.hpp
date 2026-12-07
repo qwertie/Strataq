@@ -123,11 +123,11 @@ struct Options {
     bool no_host_worker = false;
     bool coupled_draft = strata::core::coupled_draft_env(); ///< Coupled draft sampling for MTP drafter under sampling
     std::string shared_expert_arena; ///< --shared-expert-arena, which Model::load refuses (there is no expert arena)
-    /// The available RAM, in bytes, that strata-q38's RAM expert pool leaves free by default: 8 GiB, or with
+    /// The available RAM, in bytes, that strata-qwen4's RAM expert pool leaves free by default: 8 GiB, or with
     /// --resident-experts or --resident-budget-gib 4 GiB (resident-headroom-gib when set); raised to --ram-keep-gib
     /// unless resident-headroom-gib is set.
     uint64_t resident_headroom = 8ull << 30;
-    /// `--resident-budget-gib N`, in bytes: strata-q38's RAM expert pool size when --ram-mib is not given (0: none).
+    /// `--resident-budget-gib N`, in bytes: strata-qwen4's RAM expert pool size when --ram-mib is not given (0: none).
     uint64_t resident_budget = 0;
     /// R4: slots of VRAM-resident experts.  **0 = off, and off is the default.**
     /// **THE COMMENT THAT USED TO BE HERE WAS FALSE AND ROUND 328 MEASURED IT.**  It said "the cache has no
@@ -183,7 +183,8 @@ struct Options {
     /// `--vram-reserve-later-mib N`: the reserve on a layer split's later cards (default: the same as the first).
     /// A card that drives no display needs less than the one the monitors are on.
     int vram_reserve_later_mib = -1;
-    /// Plan v0.3 P5: the largest prompt chunk, in tokens; 0 (also `--prefill auto`) until strata-q38 sets its ceiling.
+    /// Plan v0.3 P5: the largest prompt chunk, in tokens; 0 (also `--prefill auto`) until strata-qwen4 sets its
+    /// ceiling.
     /// A chunk of stream_all_min tokens or more (1024 by default) streams every expert the GPU does not hold once,
     /// routed or not (a smaller one only the experts it routes to), so a bigger chunk streams fewer bytes per token
     /// (the "ubatch" effect).
@@ -211,7 +212,7 @@ struct Options {
     /// Plan v0.3 P6: every `adapt_every` rounds, swap up to `adapt_swaps` of the most-routed missing experts into
     /// the VRAM tier in place of the least-routed resident ones (decayed counts).  0 = static residency.
     int adapt_every = 4;
-    /// the usage counts are multiplied by this after each adaptation (--adapt-decay); strata-q38 reads it as a factor
+    /// the usage counts are multiplied by this after each adaptation (--adapt-decay); strata-qwen4 reads it as a factor
     /// per 4 decode steps (PagedSettings::popularity_decay)
     float adapt_decay = 0.7f;
     /// an expert is swapped into the VRAM tier only when its decayed routing count beats the one it replaces by more than

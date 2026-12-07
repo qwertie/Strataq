@@ -90,7 +90,7 @@ public:
     PoolResize resize(uint64_t bytes, const PoolGrowth& growth = {});
     /// Makes `ranking` (hottest first) the experts the pool holds, at most `max_experts` of them, as `open` does: the
     /// experts it holds that are not among the first `max_experts` leave (the `leaving` and `moved` hooks), and
-    /// `refill` brings in the others.  strata-q38 gives a layer split's card its new layers' experts when the cut
+    /// `refill` brings in the others.  strata-qwen4 gives a layer split's card its new layers' experts when the cut
     /// moves.
     void set_ranking(const std::vector<ExpertKey>& ranking, int64_t max_experts);
     /// Counts the leading experts of `ranking` that the pages of the pool's experts and its free pages hold, the most

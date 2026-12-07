@@ -666,16 +666,16 @@ inline std::string check_architecture_qwen35moe(const GgufFile& g) {
 
 // ---- the model's geometry from its metadata, and the architecture guard (P1.S2).  The engine runs ONE
 // architecture, qwen4exp.  Its dimensions are read from the file (llama.cpp's key names under the arch prefix)
-// and then checked against the shape the kernels are compiled for (core/geometry.hpp), so a file of another
+// and then checked against the shapes the kernels are compiled for (core/geometry.hpp), so a file of another
 // shape is refused with the key that differs rather than silently mis-run.
 
 /// Fills `g` from the metadata shard `f`.  Returns "" or the first problem.  Another architecture is refused by
 /// name first: its keys carry another prefix, and "missing qwen4exp.block_count" would hide what is wrong.  The six
 /// keys every qwen4exp file has carried since the first guard are required; any other key the file does not carry
-/// keeps the compiled value.  The keys that describe one thing twice (the interval and `compress_ratios`, the key
-/// and value head widths, the routed and shared expert widths) must agree.
+/// keeps ModelGeometry's default (Flash-Next's).  The keys that describe one thing twice (the interval and
+/// `compress_ratios`, the key and value head widths, the routed and shared expert widths) must agree.
 inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
-    g = core::kCompiledGeometry;
+    g = core::ModelGeometry{};
     const MetaValue* arch = f.get("general.architecture");
     if (!arch) return "missing general.architecture";
     if (arch->s != "qwen4exp") return "architecture is '" + arch->s + "', this engine requires 'qwen4exp'";
@@ -799,11 +799,18 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
     return {};
 }
 
-/// Returns "" when the compiled kernels can run `g`, else the first metadata key whose value they are not
-/// compiled for.  Only the expert count and the experts per token are free (the router and the expert paths
-/// take them at run time); the vocabulary is free because the head and the embedding take their tensors' shapes.
+/// Returns "" when a compiled shape's kernels can run `g`, else each shape's first metadata key they are not compiled
+/// for.  Only the expert count and the experts per token are free (the router and the expert paths take them at run
+/// time); the vocabulary is free because the head and the embedding take their tensors' shapes.
+inline std::string get_unsupported_key(const core::ModelGeometry& g, const core::ModelGeometry& c);
 inline std::string geometry_unsupported(const core::ModelGeometry& g) {
-    const core::ModelGeometry& c = core::kCompiledGeometry;
+    std::string why;
+    core::find_compiled_shape([&](const core::ModelGeometry& c) { return get_unsupported_key(g, c); }, why);
+    return why;
+}
+
+/// Returns "" when the compiled shape `c`'s kernels can run `g`, else the first metadata key that differs.
+inline std::string get_unsupported_key(const core::ModelGeometry& g, const core::ModelGeometry& c) {
     struct Pin {
         const char* key;
         int64_t core::ModelGeometry::*field;

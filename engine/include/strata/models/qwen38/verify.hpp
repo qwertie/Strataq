@@ -270,7 +270,7 @@ public:
     /// Keeps shared projections in line for the paged engine's measured all-resident UMA path.
     void set_resident_shared_inline(bool enabled) { resident_shared_inline_ = enabled; }
     /// Frees every captured batch window graph; they are captured again when used.  For a slot whose state the
-    /// captured graphs point at moved (strata-q38: a paused conversation came back in other page-pool pages).
+    /// captured graphs point at moved (strata-qwen4: a paused conversation came back in other page-pool pages).
     bool drop_batch_graphs(std::string& err);
 
     // ---- The stages of a layer split as a PIPELINE.  A batch window over the slot GROUP
@@ -314,7 +314,7 @@ public:
         }
         if (next_) next_->set_slot_sampling(slot, sp);
     }
-    /// Sets which drafts the batch window's sampled rows keep (strata-q38's draft rule; draft_rule.hpp).  Set on the
+    /// Sets which drafts the batch window's sampled rows keep (strata-qwen4's draft rule; draft_rule.hpp).  Set on the
     /// first stage, it reaches the last.
     void set_draft_rule(strata::kernels::DraftRule rule) {
         draft_rule_ = rule;
@@ -322,7 +322,7 @@ public:
     }
     /// Reserves the sampler's device history before a pipeline wave starts.
     bool reserve_batch_history(size_t tokens, std::string& err);
-    /// Supplies host penalty histories in the order of the next batch window's rows (strata-q38; set_slot_history is
+    /// Supplies host penalty histories in the order of the next batch window's rows (strata-qwen4; set_slot_history is
     /// then not read).
     void set_batch_histories(const std::vector<std::vector<int32_t>>& histories, bool chain = true) {
         batch_histories_ = histories;
@@ -895,7 +895,7 @@ private:
     uint8_t* arg_scratch_ = nullptr;   ///< argmax_rows' partials and counters
     int32_t* one_ = nullptr;           ///< device {1}: the n_keep of a one-token window, which commits itself
     float *sh_gate_ = nullptr, *sh_up_ = nullptr, *sh_g_ = nullptr;
-    float* hist_snap_ = nullptr;                              // T * NG_HIST * NG_HC_DIM
+    float* hist_snap_ = nullptr;                              // T * NG_HIST * hc_dim
     int64_t cap_ = 0, max_blocks_ = 0, attn_scratch_floats_ = 0;
 };
 

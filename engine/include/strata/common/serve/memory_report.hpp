@@ -29,7 +29,7 @@
 // allocated for their whole context, or pool pages), `paused_unusable` (pause files the engine cannot load),
 // `paused` (parked conversations), `drafter`, `scratch`, `engram` (DeepSeek's n-gram table).  paused_count: the
 // parked conversations there; paused_budget: the most they may take.  pool_pages: the pages of a page pool there
-// (strata-q38's), of which allocated_pages hold experts or conversations and fragmented_pages are free in runs
+// (strata-qwen4's), of which allocated_pages hold experts or conversations and fragmented_pages are free in runs
 // shorter than the smallest expert, which no expert can use.  setting: the bytes the engine's pool there takes now
 // and, on a GPU of the paged engines, the dense weights it holds besides (setting_weights: their bytes, which a layer
 // cut move or the drafter switch trades against the pool) - its `memory_mib.<id>` setting; smallest, largest: the
@@ -43,7 +43,7 @@
 // Readers using another counter for free memory clamp this to their free bytes and draw the rest as unusable.
 // commit_room (the RAM, on Windows): what Windows can still promise programs, its commit limit (the RAM plus the page
 // file) less what all programs have committed; it limits the RAM's `largest` as much as free RAM does.
-// mapped: the bytes of it that are page-locked for the GPUs to read (strata-q38's RAM pool); Windows counts them in a
+// mapped: the bytes of it that are page-locked for the GPUs to read (strata-qwen4's RAM pool); Windows counts them in a
 // GPU's shared use too, so a reader takes them off that. name: the device's name, to the end of the line.
 // settings: the context in tokens, the conversations decoded at once, the rows one step computes,
 // the most guesses one conversation adds in
@@ -65,7 +65,7 @@
 // then has a SHORTFALL line saying what, and its MEMORY lines show the sizes reached.
 //
 // The names are those of SETTINGS, and `memory_mib.<id>` for a memory's `setting` in MiB; what each takes is the
-// engine's (strata-q38's: paged_engine.hpp).
+// engine's (strata-qwen4's: paged_engine.hpp).
 #pragma once
 
 #include "strata/common/state/token_listing.hpp"

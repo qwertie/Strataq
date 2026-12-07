@@ -1,5 +1,5 @@
 // include/strata/models/qwen38/session_identity.hpp - what a saved Qwen3.8 conversation is bound to (a session file of
-// `strata --serve` and a pause file of strata-q38): the model files the engine loaded, and the settings that change
+// `strata --serve` and a pause file of strata-qwen4): the model files the engine loaded, and the settings that change
 // what the saved bytes mean.
 #pragma once
 

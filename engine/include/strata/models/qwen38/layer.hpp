@@ -304,7 +304,7 @@ inline int qsa_kv_format(const QsaState& st) {
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
                         const QsaState* share_rope = nullptr, bool force_resident = false);
 /// The page pool holds the K/V (QsaState::units): the main layers' states (and the MTP drafter's) are sized and
-/// carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For strata-q38; set before
+/// carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For strata-qwen4; set before
 /// sizing and initializing the session. Not with KV streaming.
 void qsa_set_kv_units(bool enabled);
 /// Gets the indexer's view of a state's keys (with its units, if any).

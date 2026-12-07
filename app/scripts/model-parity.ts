@@ -1,5 +1,5 @@
 /**
- *  Checks whole-model answers by where the experts run, for the paged engines (strata-q38, strata-ds41): do the
+ *  Checks whole-model answers by where the experts run, for the paged engines (strata-qwen4, strata-ds41): do the
  *  CPU's experts give essentially the GPU's answers, and did a change move the answers?
  *  (engine/tests/model_parity/README.md)
  *
@@ -25,7 +25,7 @@
  *  exit with 1 on a FAIL.
  *
  *  The route prior and expert skips are set to 0 during the run (they make routing depend on placement) and put
- *  back after. strata-q38 starts with --pcie-frac 0, so that its GPU computes no expert a setup places on the CPU.
+ *  back after. strata-qwen4 starts with --pcie-frac 0, so that its GPU computes no expert a setup places on the CPU.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -34,6 +34,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { findEngineOfProgram } from '../src/base/engines.ts';
 import { getArg, setArg, type PresetEntry } from '../src/base/presets.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineCommand, prepareModel } from '../src/engine/launch.ts';
@@ -100,7 +101,7 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     const exe = command.exe;
     const commit = getCommit(), date = getLocalTime();
     let args = setArg(setArg(entry.preset.args, '--vision', undefined), '--save-on-shutdown', 'off');
-    if (path.basename(exe).includes('q38'))
+    if (findEngineOfProgram(exe)?.arch === 'qwen4exp')
         args = setArg(args, '--pcie-frac', '0');
     // What the result keeps, without the run's own folders, since a snapshot goes into the repository
     const shown = [...args, ...engineArgs];

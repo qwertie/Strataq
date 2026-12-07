@@ -33,24 +33,43 @@
 namespace strata::kernels::cpu {
 
 // ---- geometry, all of it fixed by the artifact (tools/verify_q2_0_geometry.py: 202/202 tensors at QK=64) ----
-inline constexpr int H = strata::core::kCompiledGeometry.n_embd;      // 2560 in Flash-Next
-inline constexpr int FF = strata::core::kCompiledGeometry.n_ff;      // expert intermediate width, 640
-inline constexpr int NE = strata::core::kCompiledGeometry.n_expert;      // routed experts per layer, 512
 inline constexpr int QK = 64;       // QK2_0: weights per fp16 scale
 inline constexpr int QKA = 32;      // QK8_1/QK8_0: ACTIVATION elements per scale
 inline constexpr int BB = 18;       // bytes per 64-weight Q2_0 block: 2 fp16-scale + 16 codes
-inline constexpr int MAXC = H / QKA;             // 80 activation chunks across the widest reduction
-inline constexpr int ROW_GU = H * 2 / 8;         // 640 B of codes per gate/up row
-inline constexpr int ROW_D = FF * 2 / 8;         // 160 B of codes per down row
-inline constexpr int SC_GU = H / QK;             // 40 weight blocks per gate/up row
-inline constexpr int SC_D = FF / QK;             // 10 weight blocks per down row
-inline constexpr size_t BLOB = 3ull * (H * FF * BB / QK);   // 1,382,400
 
-// ---- the blob's internal layout (one expert) ----
-inline constexpr size_t O_GU_CODES = 0;
-inline constexpr size_t O_D_CODES = 2ull * FF * ROW_GU;
-inline constexpr size_t O_GU_SCALES = O_D_CODES + 1ull * H * ROW_D;
-inline constexpr size_t O_D_SCALES = O_GU_SCALES + 2ull * FF * SC_GU * 2;
+/// Gets the largest value of a size among the compiled shapes, for an array that must hold any of them.
+constexpr int get_largest_compiled(int64_t core::ModelGeometry::*field) {
+    int64_t m = 0;
+    for (const core::ModelGeometry& g : core::kCompiledGeometries) m = g.*field > m ? g.*field : m;
+    return (int) m;
+}
+inline constexpr int kMaxH = get_largest_compiled(&core::ModelGeometry::n_embd);
+inline constexpr int kMaxFF = get_largest_compiled(&core::ModelGeometry::n_ff);
+inline constexpr int MAXC = kMaxH / QKA;         // 80 activation chunks across the widest reduction in Flash-Next
+
+/// The sizes of one expert in the Strata Q2_0 form (a Q2_0 pack's blob); the comments give Flash-Next's values.
+struct Q2Sizes {
+    int H;                                      // hidden width, 2560
+    int FF;                                     // expert intermediate width, 640
+    int ROW_GU = H * 2 / 8;                     // 640 B of codes per gate/up row
+    int ROW_D = FF * 2 / 8;                     // 160 B of codes per down row
+    int SC_GU = H / QK;                         // 40 weight blocks per gate/up row
+    int SC_D = FF / QK;                         // 10 weight blocks per down row
+    size_t BLOB = 3ull * (H * FF * BB / QK);    // 1,382,400
+
+    // ---- the blob's internal layout (one expert) ----
+    size_t O_GU_CODES = 0;
+    size_t O_D_CODES = 2ull * FF * ROW_GU;
+    size_t O_GU_SCALES = O_D_CODES + 1ull * H * ROW_D;
+    size_t O_D_SCALES = O_GU_SCALES + 2ull * FF * SC_GU * 2;
+
+    constexpr Q2Sizes(int64_t n_embd, int64_t n_ff) : H((int) n_embd), FF((int) n_ff) {}
+};
+/// Gets the Q2_0 form's sizes of the loaded model's shape.
+inline Q2Sizes get_q2_sizes() {
+    const core::ModelGeometry& g = core::get_kernel_geometry();
+    return {g.n_embd, g.n_ff};
+}
 
 /// One activation in Strata's planar storage: `QKA` elements per chunk.
 /// The default legacy quantizer uses FP32 scales and half-away rounding. It is
@@ -64,7 +83,7 @@ inline constexpr size_t O_D_SCALES = O_GU_SCALES + 2ull * FF * SC_GU * 2;
 /// (`sum (c-1) d_w xhat d_x = d_w (d_x*sum(c*xhat) - d_x*sum(xhat))`), precomputed once per layer rather than
 /// once per row: 640 rows would otherwise recompute it 640 times.
 struct ActQ {
-    alignas(64) int8_t q[H];
+    alignas(64) int8_t q[kMaxH];
     float scale[MAXC];
     int32_t sum[MAXC];
     float hx[MAXC];
@@ -73,9 +92,9 @@ struct ActQ {
     /// `act_quant_q8_1_avx2` with STRATA_Q2_BITPLANE=1 and read only by `q2_0_gguf_rows_multi_avx2`.  Per pair p of 64-value blocks:
     /// `qp[128p + 32k + 16h + i] = q[128p + 64h + 4i + k]`, `psum[8p + 4h + m]` = the sum of q[128p + 64h + 16m ..
     /// + 16), `pscale[8p + 2c + e] = scale[4p + c]`.  `bp_pairs` is 0 when the image is absent (n % 128 != 0).
-    alignas(32) int8_t qp[H];
-    alignas(32) int32_t psum[H / 16];
-    alignas(32) float pscale[H / 16];
+    alignas(32) int8_t qp[kMaxH];
+    alignas(32) int32_t psum[kMaxH / 16];
+    alignas(32) float pscale[kMaxH / 16];
     int bp_pairs = 0;
 };
 
@@ -84,7 +103,7 @@ struct ActQ {
 struct ExpertScratch {
     ActQ a1;
     ActQ a2;
-    alignas(64) float ff[FF];
+    alignas(64) float ff[kMaxFF];
 };
 
 /// Runtime CPU feature check.  The kernel uses AVX512-VNNI + AVX512-VBMI + AVX512VL, and code compiled with
@@ -115,7 +134,7 @@ void cpu_require_expert_support();
 void expert_set_oracle_q8_0(bool enabled);
 
 /// `x` -> `a` in the configured contract. The function name is historical;
-/// `n` must be a multiple of QKA and at most H. No allocation occurs.
+/// `n` must be a multiple of QKA and at most kMaxH. No allocation occurs.
 void act_quant_q8_1(const float* x, int n, ActQ& a);
 
 /// One expert: `out(H) = down( swiglu( gate(x), up(x) ) )`, all three projections Q2_0,
@@ -156,7 +175,7 @@ void s2_expert_down_rows_multi(const uint8_t* blob, const ActQ* const* a2, int n
 
 struct ExpertScratchMulti {
     ActQ a2[MAXT];
-    alignas(64) float ff[MAXT][FF];
+    alignas(64) float ff[MAXT][kMaxFF];
     ExpertScratch single;                 // the oracle-contract fallback
 };
 void s2_expert_vnni_multi(const uint8_t* blob, const ActQ* const* a1, int n_tokens, float* const* out,

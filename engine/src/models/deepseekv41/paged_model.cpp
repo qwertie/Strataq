@@ -59,7 +59,7 @@ constexpr int kBeforeLastCheck = 1;
 constexpr int kWindowRows = 8;
 
 /// strata-ds41's options beside the paged engine's and the model's: the batch slots, the GPU pool's experts and the
-/// adaptive tier (as strata-q38's options of the same names).
+/// adaptive tier (as strata-qwen4's options of the same names).
 struct ProgramOptions {
     int batch = 0;              ///< --batch: the initial number of conversations scheduled together
     int64_t gpu_experts = -1;   ///< --expert-cache: the most experts the GPU's pool holds; -1 (auto): as many as fit

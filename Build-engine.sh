@@ -1,11 +1,12 @@
 #!/bin/sh
 # Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine/build/cuda-release
-# (NVIDIA) or engine/build/hip-release (AMD), where the app finds them. "./Build-engine.sh strata-q38" builds one engine
-# (strata-q38, strata-ds41 or strata-q36) and the picture reader; "./Build-engine.sh strata-vision" builds only the
-# picture reader; without a name it builds all three engines and the reader. The Models tab runs it in a new window
-# when a model's engine is missing. It needs CMake, a C++ compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and Git for
-# the picture reader's llama.cpp source. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected.
-# "--tests" builds everything, the test programs included, for ctest (docs/DEVELOPING.md, "GPU tests").
+# (NVIDIA) or engine/build/hip-release (AMD), where the app finds them. "./Build-engine.sh strata-qwen4" builds one
+# engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "./Build-engine.sh strata-vision" builds only
+# the picture reader; without a name it builds all three engines and the reader. strata-q38 is the old name of
+# strata-qwen4. The Models tab runs it in a new window when a model's engine is missing. It needs CMake, a C++
+# compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and Git for the picture reader's llama.cpp source. STRATAQ_HIP_ARCH
+# (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test programs
+# included, for ctest (docs/DEVELOPING.md, "GPU tests").
 set -e
 checkout=$(cd "$(dirname "$0")" && pwd)
 tests=OFF
@@ -13,11 +14,13 @@ targets=
 for a in "$@"; do
     if [ "$a" = --tests ]; then
         tests=ON
+    elif [ "$a" = strata-q38 ]; then
+        targets="$targets strata-qwen4"
     else
         targets="$targets $a"
     fi
 done
-targets=${targets:-strata-q38 strata-ds41 strata-q36}
+targets=${targets:-strata-qwen4 strata-ds41 strata-q36}
 
 fail() {
     printf '%s\n' "$@" "" "The build did not finish. The messages above say why."
@@ -28,9 +31,9 @@ fail() {
 engines=
 for t in $targets; do
     case $t in
-    strata-q38|strata-ds41|strata-q36) engines="$engines $t" ;;
+    strata-qwen4|strata-ds41|strata-q36) engines="$engines $t" ;;
     strata-vision) ;;
-    *) fail "There is nothing called \"$t\" to build. The engines are strata-q38, strata-ds41 and strata-q36, and" \
+    *) fail "There is nothing called \"$t\" to build. The engines are strata-qwen4, strata-ds41 and strata-q36, and" \
         "the picture reader is strata-vision." ;;
     esac
 done

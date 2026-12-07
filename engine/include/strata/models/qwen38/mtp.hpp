@@ -62,17 +62,17 @@ public:
     /// copies made at load/bind - fewer bytes per draft step; drafts only, the verify window decides every token.
     /// (The prompt path's batched K/V pass keeps the Q8_0 originals.)
     void set_q4(bool proj, bool head) { q4_ = proj; q4_head_ = head; }
-    /// Before load: the layer's K/V lives in each conversation's page-pool pages (strata-q38, with
+    /// Before load: the layer's K/V lives in each conversation's page-pool pages (strata-qwen4, with
     /// session_set_pool_state), not in a buffer of its own; load carves none, and use_kv_units points it at a
     /// conversation's.
     void set_kv_in_pages(bool on) { kv_in_pages_ = on; }
-    /// Where strata-q38's page pool keeps the layer's 512 routed experts (set_pool_experts).
+    /// Where strata-qwen4's page pool keeps the layer's 512 routed experts (set_pool_experts).
     struct PoolExperts {
         const int32_t* res = nullptr;    ///< device: each expert's first page, or < 0 while it is not in VRAM
         const uint8_t* base = nullptr;   ///< the pool's page 0
         int64_t page_bytes = 0;
     };
-    /// Before load (strata-q38): the 512 routed experts are the page pool's, where `*pool` says (filled by the
+    /// Before load (strata-qwen4): the 512 routed experts are the page pool's, where `*pool` says (filled by the
     /// caller before the first draft and kept as long as this drafter), not a block of this drafter's own, so load
     /// reads none.  A draft step's router then favors the experts in VRAM by the verify's route prior
     /// (get_route_prior), and a routed expert that is not in VRAM is left out as the verify's --expert-skip-hack would

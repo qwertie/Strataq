@@ -25,7 +25,9 @@ namespace strata::kernels {
 namespace {
 
 constexpr int IDX_DIM = 128, IDX_HEADS = 4, R = 4;
-static_assert(IDX_DIM == strata::core::kCompiledGeometry.idx_key_dim && IDX_HEADS == strata::core::kCompiledGeometry.idx_q_heads && R == strata::core::kCompiledGeometry.idx_block,
+using strata::core::all_shapes_have, strata::core::ModelGeometry;
+static_assert(all_shapes_have(&ModelGeometry::idx_key_dim, IDX_DIM) &&
+              all_shapes_have(&ModelGeometry::idx_q_heads, IDX_HEADS) && all_shapes_have(&ModelGeometry::idx_block, R),
               "qsa_select is compiled for core/geometry.hpp");
 constexpr int SCORE_WARPS = 8;
 constexpr int TOPK_T = 256;

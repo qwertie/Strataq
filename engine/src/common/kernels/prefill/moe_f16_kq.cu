@@ -42,7 +42,6 @@ namespace {
 using namespace f16;
 
 constexpr int T_Q4_K = GGML_TYPE_Q4_K, T_Q5_K = GGML_TYPE_Q5_K;
-constexpr int GU_NS = kMoeEmbd / 64, D_NS = kMoeFF / 64;   // stages of 64 values (the compiled geometry's: 40 and 10 for Flash-Next)
 constexpr int FEAT = 64;                             // features (gate rows = up rows) per gate/up item
 
 // Byte i of the 16-byte K-quant block header (d, dmin, scales[12]).
@@ -70,12 +69,14 @@ __device__ __forceinline__ void codes_to_halves(uint32_t codes, __half2 magic, _
 }
 
 // Gate/up (Q4_K / Q5_K): code rows 0..63 are the item's gate rows, 64..127 its up rows; a thread pair per row.
-template <int WT, int BN>
+template <class Shape, int WT, int BN>
 __global__ void __launch_bounds__(THREADS) gate_up_kernel(const Batch b, const NativeGeom geo, const int32_t* __restrict__ ts,
                                                           const int2* __restrict__ tiles, const int32_t* __restrict__ off,
                                                           const uint8_t* __restrict__ act, const int32_t* __restrict__ src,
                                                           uint8_t* __restrict__ out) {
 #if STRATA_F16_DEVICE
+    constexpr int GU_NFB = Sizes<Shape>::GU_NFB, GU_ACT_LD = Sizes<Shape>::GU_ACT_LD;
+    constexpr int GU_NS = Sizes<Shape>::kMoeEmbd / 64;   // stages of 64 values (40 for Flash-Next)
     constexpr bool Q5K = WT == T_Q5_K;
     constexpr int BLOCK_CHUNKS = Q5K ? 11 : 9;   // 16-byte chunks per 256-value block
     constexpr int CODE_CHUNK = Q5K ? 3 : 1;      // the first chunk of qs
@@ -207,7 +208,7 @@ __global__ void __launch_bounds__(THREADS) gate_up_kernel(const Batch b, const N
         compute_stage();
         __syncthreads();
     }
-    gu_epilogue<BN>(acc, lds, tid, live_tiles, nrows, row0, fb, out);
+    gu_epilogue<Shape, BN>(acc, lds, tid, live_tiles, nrows, row0, fb, out);
 #else
     (void) b; (void) geo; (void) ts; (void) tiles; (void) off; (void) act; (void) src; (void) out;
     __builtin_trap();
@@ -216,11 +217,13 @@ __global__ void __launch_bounds__(THREADS) gate_up_kernel(const Batch b, const N
 
 // Q5_1 down: 128 of the kMoeEmbd output rows against a tile's (or pair's) H rows, K = kMoeFF in kMoeFF / 64 stages; the routed rows'
 // FP32 outputs in `dm` (native_w11_kernel<T_Q5_1, false>'s).
-template <int BN, bool D16 = false>
+template <class Shape, int BN, bool D16 = false>
 __global__ void __launch_bounds__(THREADS) down_kernel(const Batch b, const NativeGeom geo, const int32_t* __restrict__ ts,
                                                        const int2* __restrict__ tiles, const int32_t* __restrict__ off,
                                                        const uint8_t* __restrict__ h, float* __restrict__ dm) {
 #if STRATA_F16_DEVICE
+    constexpr int D_NFB = Sizes<Shape>::D_NFB, H_LD = Sizes<Shape>::H_LD;
+    constexpr int D_NS = Sizes<Shape>::kMoeFF / 64;   // stages of 64 values (10 for Flash-Next)
     constexpr int CODE_BYTES = ROWS * 2 * 16, HIGH_BYTES = 2 * ROWS * 4, SCALE_BYTES = 2 * ROWS * 4;
     constexpr int STAGE_BYTES = CODE_BYTES + HIGH_BYTES + SCALE_BYTES + ActStage<BN>::BYTES;
     static_assert(D_EPI_BYTES <= STAGE_BYTES, "the epilogue fits the stage");
@@ -297,7 +300,7 @@ __global__ void __launch_bounds__(THREADS) down_kernel(const Batch b, const Nati
         compute_stage();
         __syncthreads();
     }
-    down_epilogue<BN, D16>(acc, lds, tid, live_tiles, nrows, row0, fb, dm);
+    down_epilogue<Shape, BN, D16>(acc, lds, tid, live_tiles, nrows, row0, fb, dm);
 #else
     (void) b; (void) geo; (void) ts; (void) tiles; (void) off; (void) h; (void) dm;
     __builtin_trap();
@@ -312,29 +315,35 @@ bool covers_down(int d_type) { return d_type == GGML_TYPE_Q5_1; }
 
 void gate_up(const Batch& b, const NativeGeom& g, const int32_t* ts, const int2* tiles, const int32_t* off, int64_t n,
              int n_expert, int64_t work_bound, const uint8_t* act, const int32_t* src, uint8_t* out, cudaStream_t s) {
-    // one block per work item, the grid the batch's bound (gufo's launch: the hardware balances the blocks; the items
-    // of a tile are consecutive, so they meet its activations in L2)
-    const unsigned grid = (unsigned) std::max<int64_t>(1, work_bound * GU_NFB);
-    const bool q5k = g.gu_type == T_Q5_K;
-    if (pick_bn(n, n_expert) == 2 * kTileRows) {
-        if (q5k) gate_up_kernel<T_Q5_K, 2 * kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
-        else gate_up_kernel<T_Q4_K, 2 * kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
-    } else {
-        if (q5k) gate_up_kernel<T_Q5_K, kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
-        else gate_up_kernel<T_Q4_K, kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
-    }
+    core::with_kernel_shape([&]<class Shape>() {
+        // one block per work item, the grid the batch's bound (gufo's launch: the hardware balances the blocks; the
+        // items of a tile are consecutive, so they meet its activations in L2)
+        const unsigned grid = (unsigned) std::max<int64_t>(1, work_bound * Sizes<Shape>::GU_NFB);
+        const bool q5k = g.gu_type == T_Q5_K;
+        constexpr int BN2 = 2 * kTileRows;
+        if (pick_bn(n, n_expert) == BN2) {
+            if (q5k) gate_up_kernel<Shape, T_Q5_K, BN2><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
+            else gate_up_kernel<Shape, T_Q4_K, BN2><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
+        } else {
+            if (q5k)
+                gate_up_kernel<Shape, T_Q5_K, kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
+            else gate_up_kernel<Shape, T_Q4_K, kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, act, src, out);
+        }
+    });
 }
 
 void down(const Batch& b, const NativeGeom& g, const int32_t* ts, const int2* tiles, const int32_t* off, int64_t n, int n_expert,
           int64_t work_bound, const uint8_t* h, float* dm, cudaStream_t s, bool d16) {
-    const unsigned grid = (unsigned) std::max<int64_t>(1, work_bound * D_NFB);
-    if (pick_bn(n, n_expert) == 2 * kTileRows) {
-        if (d16) down_kernel<2 * kTileRows, true><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
-        else down_kernel<2 * kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
-    } else {
-        if (d16) down_kernel<kTileRows, true><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
-        else down_kernel<kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
-    }
+    core::with_kernel_shape([&]<class Shape>() {
+        const unsigned grid = (unsigned) std::max<int64_t>(1, work_bound * Sizes<Shape>::D_NFB);
+        if (pick_bn(n, n_expert) == 2 * kTileRows) {
+            if (d16) down_kernel<Shape, 2 * kTileRows, true><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
+            else down_kernel<Shape, 2 * kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
+        } else {
+            if (d16) down_kernel<Shape, kTileRows, true><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
+            else down_kernel<Shape, kTileRows><<<grid, THREADS, 0, s>>>(b, g, ts, tiles, off, h, dm);
+        }
+    });
 }
 
 }  // namespace strata::prefill::fused::f16kq

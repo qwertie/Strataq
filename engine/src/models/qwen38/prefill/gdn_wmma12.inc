@@ -44,6 +44,7 @@ __device__ __forceinline__ gw_h8 gw_ld8(const _Float16* p) { return *reinterpret
 
 // The causal conv + SiLU + q/k L2 norm (gdn_conv_l2_kernel's arithmetic) with the result written as FP16: half the traffic of
 // the FP32 h in the conv and in both chunked kernels.  One block per (head of 128 channels, tile of 64 tokens).
+template <class Shape, int HK = Shape::g.ssm_k_heads, int C = Shape::g.ssm_conv_channels>
 __global__ void __launch_bounds__(128) gdn_conv_l2_h16_kernel(const float* __restrict__ hist, const float* __restrict__ qkv,
                                                               const float* __restrict__ w, _Float16* __restrict__ h, int64_t T,
                                                               float eps) {
@@ -90,11 +91,12 @@ __global__ void __launch_bounds__(128) gdn_conv_l2_h16_kernel(const float* __res
 
 // H16: h is the FP16 conv output of gdn_conv_l2_h16_kernel (the matrix-core operands are FP16 anyway; v keeps 11 bits, the
 // same rounding the y operand takes a step later), else the FP32 h of gdn_conv.
-template<bool H16>
-__global__ void __launch_bounds__(32 * GW_VPK) gdn_w12_prep_kernel(const float* __restrict__ hf, const _Float16* __restrict__ hh,
-                                                                const float* __restrict__ gate,
-                                                                const float* __restrict__ beta, _Float16* __restrict__ tp,
-                                                                int64_t T) {
+template <class Shape, bool H16>
+__global__ void __launch_bounds__(32 * Sizes<Shape>::VPK)
+gdn_w12_prep_kernel(const float* __restrict__ hf, const _Float16* __restrict__ hh, const float* __restrict__ gate,
+                    const float* __restrict__ beta, _Float16* __restrict__ tp, int64_t T) {
+    constexpr int HK = Shape::g.ssm_k_heads, HV = Shape::g.ssm_v_heads, C = Shape::g.ssm_conv_channels;
+    constexpr int GW_VPK = Sizes<Shape>::VPK;
     __shared__ float sa[GW_VPK][GW_CK * GW_CK], sg[GW_VPK][GW_CK], sb[GW_VPK][GW_CK];
     const int qh = blockIdx.x, ch = blockIdx.y, w = threadIdx.x >> 5, l = threadIdx.x & 31, c = l & 15, hi = l >> 4;
     const int vh = qh + w * HK;
@@ -161,6 +163,7 @@ __global__ void __launch_bounds__(32 * GW_VPK) gdn_w12_prep_kernel(const float* 
 }
 
 // gw_load / gw_touch for the FP16 h (a thread's 8 channels of k, q, v are one 16-byte load each)
+template <class Shape, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>
 __device__ __forceinline__ void gw12_load16(GwChunk& in, const _Float16* __restrict__ hh, const float* __restrict__ gate,
                                             const float* __restrict__ beta, const unsigned* __restrict__ tp, int64_t t0, int64_t T,
                                             int vh, int qh) {
@@ -182,6 +185,7 @@ __device__ __forceinline__ void gw12_load16(GwChunk& in, const _Float16* __restr
         in.b = beta[tl * HV + vh];
     }
 }
+template <class Shape, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>
 __device__ __forceinline__ unsigned gw12_touch16(const _Float16* __restrict__ hh, const float* __restrict__ z, int64_t t0, int64_t T,
                                                  int vh, int qh) {
     const int t = threadIdx.x >> 4, part = threadIdx.x & 15, kind = part >> 2;
@@ -193,7 +197,7 @@ __device__ __forceinline__ unsigned gw12_touch16(const _Float16* __restrict__ hh
     return *reinterpret_cast<const unsigned*>(p + 64 * (part & 1));   // 256 bytes of FP16: two lines
 }
 
-template<bool LB, bool H16>
+template <class Shape, bool LB, bool H16, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads>
 __global__ void __launch_bounds__(GW_NW * 32) gdn_w12_scan_kernel(float* __restrict__ state, const float* __restrict__ hf,
                                                                   const _Float16* __restrict__ hh,
                                                                   const float* __restrict__ gate, const float* __restrict__ beta,
@@ -217,7 +221,8 @@ __global__ void __launch_bounds__(GW_NW * 32) gdn_w12_scan_kernel(float* __restr
     if (threadIdx.x < S) sgam[threadIdx.x] = gamma[threadIdx.x];
     const float out_scale = rsqrtf((float) S);
     GwChunk cur;
-    if (H16) gw12_load16(cur, hh, gate, beta, tp, 0, T, vh, qh); else gw_load(cur, hf, gate, beta, tp, 0, T, vh, qh);
+    if (H16) gw12_load16<Shape>(cur, hh, gate, beta, tp, 0, T, vh, qh);
+    else gw_load<Shape>(cur, hf, gate, beta, tp, 0, T, vh, qh);
     unsigned touched = 0;
     gw_f4 z0 = {}, z1 = {};
     auto store_rows = [&](int64_t c0) {
@@ -255,11 +260,11 @@ __global__ void __launch_bounds__(GW_NW * 32) gdn_w12_scan_kernel(float* __restr
             }
         }
         if (t0 + GW_CK < T) {
-            if (H16) gw12_load16(cur, hh, gate, beta, tp, t0 + GW_CK, T, vh, qh);
-            else gw_load(cur, hf, gate, beta, tp, t0 + GW_CK, T, vh, qh);
+            if (H16) gw12_load16<Shape>(cur, hh, gate, beta, tp, t0 + GW_CK, T, vh, qh);
+            else gw_load<Shape>(cur, hf, gate, beta, tp, t0 + GW_CK, T, vh, qh);
         }
-        const unsigned touch_now = H16 ? gw12_touch16(hh, z, t0 + GW_AHEAD * GW_CK, T, vh, qh)
-                                       : gw_touch(hf, z, t0 + GW_AHEAD * GW_CK, T, vh, qh);
+        const unsigned touch_now = H16 ? gw12_touch16<Shape>(hh, z, t0 + GW_AHEAD * GW_CK, T, vh, qh)
+                                       : gw_touch<Shape>(hf, z, t0 + GW_AHEAD * GW_CK, T, vh, qh);
         gw12_barrier<LB>();   // (1) this chunk staged; the previous chunk's norm in so
         if (t0 > 0) store_rows(t0 - GW_CK);
         __asm__ volatile("" ::"v"(touched));

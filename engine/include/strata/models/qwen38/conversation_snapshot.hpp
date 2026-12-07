@@ -24,7 +24,7 @@ bool conversation_session_sizes(const ModelGeometry& g, const SessionState& sess
 /// `idx_block` tokens holds their K/V cells (`kv_cell_bytes` each: kv_q8_bytes_per_cell for INT8) and their pooled
 /// index key.  For the new Qwen3.8 engine; false (with `error`) for an invalid geometry.
 bool describe_conversation(const ModelGeometry& g, uint64_t kv_cell_bytes, StateLayout& layout, std::string& error);
-/// strata-q38's pausing (docs/MEMORY_MANAGER_PLAN.md, M5): copies the running state that a session carved with
+/// strata-qwen4's pausing (docs/MEMORY_MANAGER_PLAN.md, M5): copies the running state that a session carved with
 /// session_set_pool_state keeps itself, beside its page-pool pages (describe_conversation's first region: the PLE
 /// history, then per QSA layer the indexer's tail, dead key and block position), to `out`.  Synchronizes the device.
 bool conversation_unpaged_save(const SessionState& session, const ModelGeometry& g, std::vector<uint8_t>& out,

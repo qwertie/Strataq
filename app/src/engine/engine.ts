@@ -60,7 +60,7 @@ export interface GenerateOptions {
 }
 
 /**
- *  A running engine program (`strata-q38`, `strata-ds41`, `strata-q36`) and the line protocol on its standard
+ *  A running engine program (`strata-qwen4`, `strata-ds41`, `strata-q36`) and the line protocol on its standard
  *  input and output (docs/contracts/requests.md): `RUN` generations whose events come back prefixed with their
  *  request id, `ASK` commands whose replies are prefixed with their command id, and untagged `STATS` lines.
  *

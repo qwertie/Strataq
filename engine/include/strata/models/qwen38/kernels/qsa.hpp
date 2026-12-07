@@ -111,8 +111,8 @@ struct QsaShapes {
 /// The real artifact's geometry, so no caller transcribes it by hand.
 inline QsaShapes qsa_real_shapes() {
     QsaShapes s;
-    // the shape the engine is compiled for (core/geometry.hpp: 24 / 2 / 256 / 64, indexer 4 x 128, block 4, top-k 2048 for Flash-Next)
-    const auto& g = strata::core::kCompiledGeometry;
+    // the loaded model's shape (24 / 2 / 256 / 64, indexer 4 x 128, block 4, top-k 2048 for Flash-Next)
+    const auto& g = strata::core::get_kernel_geometry();
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.n_rot = g.n_rot;
     s.idx_n_head = g.idx_q_heads; s.idx_dim = g.idx_key_dim; s.idx_block = g.idx_block; s.idx_top_k = g.idx_top_k;
     // one page = one indexer block (4 cells): the granule KV streaming keeps resident (kv_stream.hpp). The readers

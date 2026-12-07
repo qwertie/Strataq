@@ -33,13 +33,13 @@
 
 namespace strata::kernels {
 namespace {
-constexpr int N = strata::core::kCompiledGeometry.n_embd, H = strata::core::kCompiledGeometry.hc, D = N * H, HISTORY = 9;
-static_assert(N == strata::core::kCompiledGeometry.n_embd && H == strata::core::kCompiledGeometry.hc, "native_ple_postops is compiled for core/geometry.hpp");
+constexpr int HISTORY = 9;
 __device__ float warp_sum(float x) {
     for (int offset = 16; offset; offset >>= 1) x += __shfl_xor_sync(0xffffffffu, x, offset);
     return x;
 }
-__global__ void gate_kernel(const float* key, const float* query, float* gate, float scale) {
+template <class Shape> __global__ void gate_kernel(const float* key, const float* query, float* gate, float scale) {
+    constexpr int N = Shape::g.n_embd;
     // SUM_ROWS selects 512 threads for four rows on the target GPU. Preserve
     // its eight partial lanes and materialized MUL rounding (never a dot FMA).
     float sums[8] = {};
@@ -66,10 +66,12 @@ __global__ void gate_kernel(const float* key, const float* query, float* gate, f
         gate[blockIdx.x] = 1.0f / (1.0f + expf(-__fmul_rn(sign, mag)));
     }
 }
-__global__ void broadcast_kernel(const float* value, const float* gate, float* gated) {
+template <class Shape> __global__ void broadcast_kernel(const float* value, const float* gate, float* gated) {
+    constexpr int N = Shape::g.n_embd, D = N * Shape::g.hc;
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < D) gated[i] = __fmul_rn(value[i % N], gate[i / N]);
 }
+template <class Shape, int D = Shape::g.n_embd * Shape::g.hc>
 __global__ void conv_residual_kernel(const float* history, const float* normalized,
                                     const uint16_t* weights, const float* hidden,
                                     const float* gated, float* conv, float* result) {
@@ -95,6 +97,7 @@ __device__ float norm_warp_sum(float value) {
     for (int offset = 16; offset > 0; offset >>= 1) value += __shfl_xor_sync(0xffffffffu, value, offset, 32);
     return value;
 }
+template <class Shape, int N = Shape::g.n_embd, int H = Shape::g.hc>
 __global__ void rms_rep_kernel(const float* __restrict__ input, const float* __restrict__ gamma,
                                float* __restrict__ output) {
     constexpr int BlockSize = 1024;             // native_gr_rms_norm_weighted's choice for 2560 columns
@@ -123,6 +126,7 @@ __global__ void rms_rep_kernel(const float* __restrict__ input, const float* __r
 // rms_rep_kernel with the column count as a RUN-TIME divisor, as weighted_rms_norm<1024> (native_gr_rms_norm_weighted,
 // the per-token path) divides: under --use_fast_math a division by the constant N may become a multiplication by its
 // rounded reciprocal, which is not bitwise the run-time division.
+template <class Shape, int H = Shape::g.hc>
 __global__ void rms_rep_rt_kernel(const float* __restrict__ input, const float* __restrict__ gamma,
                                   float* __restrict__ output, int n_cols, float epsilon) {
     constexpr int BlockSize = 1024;
@@ -148,6 +152,7 @@ __global__ void rms_rep_rt_kernel(const float* __restrict__ input, const float* 
     const float scale = rsqrtf(mean + epsilon);
     for (int col = tid; col < n_cols; col += BlockSize) output[col] = scale * input[col] * gamma[col];
 }
+template <class Shape, int N = Shape::g.n_embd, int H = Shape::g.hc, int D = N * H>
 __global__ void broadcast_batch_kernel(const float* value, const float* gate, float* gated, int T) {
     const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= size_t(T) * D) return;
@@ -155,6 +160,7 @@ __global__ void broadcast_batch_kernel(const float* value, const float* gate, fl
     gated[i] = __fmul_rn(value[t * N + d % N], gate[t * H + d / N]);
 }
 // the dilated conv (taps 9, 6, 3 tokens back and this one) and the residual; a tap before the chunk reads the history
+template <class Shape, int D = Shape::g.n_embd * Shape::g.hc>
 __global__ void conv_residual_batch_kernel(const float* history, const float* normalized, const uint16_t* weights,
                                            float* hidden, const float* gated, int T) {
     const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -173,7 +179,8 @@ __global__ void conv_residual_batch_kernel(const float* history, const float* no
     hidden[i] = __fadd_rn(hidden[i], __fadd_rn(gated[i], activation));
 }
 // the history after the chunk: the last nine normalized rows (older ones from the history when T < 9)
-__global__ void history_batch_kernel(float* history, const float* normalized, int T) {
+template <class Shape> __global__ void history_batch_kernel(float* history, const float* normalized, int T) {
+    constexpr int D = Shape::g.n_embd * Shape::g.hc;
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= D) return;
     float h[HISTORY];
@@ -188,6 +195,7 @@ __global__ void history_batch_kernel(float* history, const float* normalized, in
 
 // history_batch_kernel that also writes the history after each of the T tokens (`snap`, T x 9 x 10240): pure copies,
 // the values T history advances (ple_history_advance) leave
+template <class Shape, int D = Shape::g.n_embd * Shape::g.hc>
 __global__ void history_batch_snap_kernel(float* history, const float* normalized, int T, float* snap) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= D) return;
@@ -228,64 +236,71 @@ void launch_check() {
 void native_ple_postops(const float* projected_key, const float* hidden,
                         const float* value, const float* history,
                         const PleWeights& w, const NativePlePostopsBuffers& b, void* stream) {
-    if (!stream) throw std::invalid_argument("native PLE postops require an explicit stream");
-    const Span inputs[] = {{projected_key,D*4,4}, {hidden,D*4,4}, {value,N*4,4},
-        {history,HISTORY*D*4,4}, {w.norm_key,D*4,4}, {w.norm_query,D*4,4},
-        {w.norm_conv,D*4,4}, {w.conv1d_f16,4*D*2,2}};
-    const Span outputs[] = {{b.key,D*4,4}, {b.query,D*4,4}, {b.gate,H*4,4},
-        {b.gated,D*4,4}, {b.normalized,D*4,4}, {b.conv,D*4,4}, {b.result,D*4,4}};
-    for (const auto& span : inputs) validate(span);
-    for (const auto& span : outputs) validate(span);
-    for (size_t i = 0; i < 7; ++i) {
-        for (size_t j = 0; j < 8; ++j)
-            if (!(i == 6 && j == 1 && b.result == hidden) && overlaps(outputs[i], inputs[j]))
-                throw std::invalid_argument("native PLE postops output overlaps an input or weight");
-        for (size_t j = i + 1; j < 7; ++j)
-            if (!(i == 1 && j == 4 && b.query == b.normalized) && overlaps(outputs[i], outputs[j]))
-                throw std::invalid_argument("native PLE postops writable spans overlap");
-    }
-    native_gr_rms_norm_weighted(projected_key,w.norm_key,b.key,N,H,NG_RMS_EPS,stream);
-    native_gr_rms_norm_weighted(hidden,w.norm_query,b.query,N,H,NG_RMS_EPS,stream);
-    auto st = static_cast<cudaStream_t>(stream);
-    gate_kernel<<<H,512,0,st>>>(b.key,b.query,b.gate,1.0f / std::sqrt(float(N)));
-    broadcast_kernel<<<D/256,256,0,st>>>(value,b.gate,b.gated);
-    launch_check();
-    native_gr_rms_norm_weighted(b.gated,w.norm_conv,b.normalized,N,H,NG_RMS_EPS,stream);
-    conv_residual_kernel<<<D/256,256,0,st>>>(history,b.normalized,w.conv1d_f16,hidden,b.gated,b.conv,b.result);
-    launch_check();
+    core::with_kernel_shape([&]<class Shape, int N = Shape::g.n_embd, int H = Shape::g.hc, int D = N * H>() {
+        if (!stream) throw std::invalid_argument("native PLE postops require an explicit stream");
+        const Span inputs[] = {{projected_key,D*4,4}, {hidden,D*4,4}, {value,N*4,4},
+            {history,HISTORY*D*4,4}, {w.norm_key,D*4,4}, {w.norm_query,D*4,4},
+            {w.norm_conv,D*4,4}, {w.conv1d_f16,4*D*2,2}};
+        const Span outputs[] = {{b.key,D*4,4}, {b.query,D*4,4}, {b.gate,H*4,4},
+            {b.gated,D*4,4}, {b.normalized,D*4,4}, {b.conv,D*4,4}, {b.result,D*4,4}};
+        for (const auto& span : inputs) validate(span);
+        for (const auto& span : outputs) validate(span);
+        for (size_t i = 0; i < 7; ++i) {
+            for (size_t j = 0; j < 8; ++j)
+                if (!(i == 6 && j == 1 && b.result == hidden) && overlaps(outputs[i], inputs[j]))
+                    throw std::invalid_argument("native PLE postops output overlaps an input or weight");
+            for (size_t j = i + 1; j < 7; ++j)
+                if (!(i == 1 && j == 4 && b.query == b.normalized) && overlaps(outputs[i], outputs[j]))
+                    throw std::invalid_argument("native PLE postops writable spans overlap");
+        }
+        native_gr_rms_norm_weighted(projected_key,w.norm_key,b.key,N,H,NG_RMS_EPS,stream);
+        native_gr_rms_norm_weighted(hidden,w.norm_query,b.query,N,H,NG_RMS_EPS,stream);
+        auto st = static_cast<cudaStream_t>(stream);
+        gate_kernel<Shape><<<H,512,0,st>>>(b.key,b.query,b.gate,1.0f / std::sqrt(float(N)));
+        broadcast_kernel<Shape><<<D/256,256,0,st>>>(value,b.gate,b.gated);
+        launch_check();
+        native_gr_rms_norm_weighted(b.gated,w.norm_conv,b.normalized,N,H,NG_RMS_EPS,stream);
+        conv_residual_kernel<Shape><<<D/256,256,0,st>>>(history,b.normalized,w.conv1d_f16,hidden,b.gated,b.conv,
+                                                        b.result);
+        launch_check();
+    });
 }
 
 void native_ple_postops_batch(float* key, float* hidden, const float* value, float* history, const PleWeights& w,
                               float* query_norm, float* gated, float* gate, int T, void* stream) {
-    if (!stream || T <= 0 || !key || !hidden || !value || !history || !query_norm || !gated || !gate)
-        throw std::invalid_argument("native PLE postops batch: null input or empty batch");
-    auto st = static_cast<cudaStream_t>(stream);
-    const unsigned rows = unsigned(T) * H;
-    const unsigned blocks = unsigned((size_t(T) * D + 255) / 256);
-    rms_rep_kernel<<<rows, 1024, 0, st>>>(key, w.norm_key, key);
-    rms_rep_kernel<<<rows, 1024, 0, st>>>(hidden, w.norm_query, query_norm);
-    gate_kernel<<<rows, 512, 0, st>>>(key, query_norm, gate, 1.0f / std::sqrt(float(N)));
-    broadcast_batch_kernel<<<blocks, 256, 0, st>>>(value, gate, gated, T);
-    rms_rep_kernel<<<rows, 1024, 0, st>>>(gated, w.norm_conv, query_norm);
-    conv_residual_batch_kernel<<<blocks, 256, 0, st>>>(history, query_norm, w.conv1d_f16, hidden, gated, T);
-    history_batch_kernel<<<D / 256, 256, 0, st>>>(history, query_norm, T);
-    launch_check();
+    core::with_kernel_shape([&]<class Shape, int N = Shape::g.n_embd, int H = Shape::g.hc, int D = N * H>() {
+        if (!stream || T <= 0 || !key || !hidden || !value || !history || !query_norm || !gated || !gate)
+            throw std::invalid_argument("native PLE postops batch: null input or empty batch");
+        auto st = static_cast<cudaStream_t>(stream);
+        const unsigned rows = unsigned(T) * H;
+        const unsigned blocks = unsigned((size_t(T) * D + 255) / 256);
+        rms_rep_kernel<Shape><<<rows, 1024, 0, st>>>(key, w.norm_key, key);
+        rms_rep_kernel<Shape><<<rows, 1024, 0, st>>>(hidden, w.norm_query, query_norm);
+        gate_kernel<Shape><<<rows, 512, 0, st>>>(key, query_norm, gate, 1.0f / std::sqrt(float(N)));
+        broadcast_batch_kernel<Shape><<<blocks, 256, 0, st>>>(value, gate, gated, T);
+        rms_rep_kernel<Shape><<<rows, 1024, 0, st>>>(gated, w.norm_conv, query_norm);
+        conv_residual_batch_kernel<Shape><<<blocks, 256, 0, st>>>(history, query_norm, w.conv1d_f16, hidden, gated, T);
+        history_batch_kernel<Shape><<<D / 256, 256, 0, st>>>(history, query_norm, T);
+        launch_check();
+    });
 }
 
 void native_ple_postops_batch_snap(float* key, float* hidden, const float* value, float* history, const PleWeights& w,
                                    float* query_norm, float* gated, float* gate, int T, float* snap, void* stream) {
-    if (!stream || T <= 0 || !key || !hidden || !value || !history || !query_norm || !gated || !gate || !snap)
-        throw std::invalid_argument("native PLE postops batch (snapshots): null input or empty batch");
-    auto st = static_cast<cudaStream_t>(stream);
-    const unsigned rows = unsigned(T) * H;
-    const unsigned blocks = unsigned((size_t(T) * D + 255) / 256);
-    rms_rep_rt_kernel<<<rows, 1024, 0, st>>>(key, w.norm_key, key, N, NG_RMS_EPS);
-    rms_rep_rt_kernel<<<rows, 1024, 0, st>>>(hidden, w.norm_query, query_norm, N, NG_RMS_EPS);
-    gate_kernel<<<rows, 512, 0, st>>>(key, query_norm, gate, 1.0f / std::sqrt(float(N)));
-    broadcast_batch_kernel<<<blocks, 256, 0, st>>>(value, gate, gated, T);
-    rms_rep_rt_kernel<<<rows, 1024, 0, st>>>(gated, w.norm_conv, query_norm, N, NG_RMS_EPS);
-    conv_residual_batch_kernel<<<blocks, 256, 0, st>>>(history, query_norm, w.conv1d_f16, hidden, gated, T);
-    history_batch_snap_kernel<<<D / 256, 256, 0, st>>>(history, query_norm, T, snap);
-    launch_check();
+    core::with_kernel_shape([&]<class Shape, int N = Shape::g.n_embd, int H = Shape::g.hc, int D = N * H>() {
+        if (!stream || T <= 0 || !key || !hidden || !value || !history || !query_norm || !gated || !gate || !snap)
+            throw std::invalid_argument("native PLE postops batch (snapshots): null input or empty batch");
+        auto st = static_cast<cudaStream_t>(stream);
+        const unsigned rows = unsigned(T) * H;
+        const unsigned blocks = unsigned((size_t(T) * D + 255) / 256);
+        rms_rep_rt_kernel<Shape><<<rows, 1024, 0, st>>>(key, w.norm_key, key, N, NG_RMS_EPS);
+        rms_rep_rt_kernel<Shape><<<rows, 1024, 0, st>>>(hidden, w.norm_query, query_norm, N, NG_RMS_EPS);
+        gate_kernel<Shape><<<rows, 512, 0, st>>>(key, query_norm, gate, 1.0f / std::sqrt(float(N)));
+        broadcast_batch_kernel<Shape><<<blocks, 256, 0, st>>>(value, gate, gated, T);
+        rms_rep_rt_kernel<Shape><<<rows, 1024, 0, st>>>(gated, w.norm_conv, query_norm, N, NG_RMS_EPS);
+        conv_residual_batch_kernel<Shape><<<blocks, 256, 0, st>>>(history, query_norm, w.conv1d_f16, hidden, gated, T);
+        history_batch_snap_kernel<Shape><<<D / 256, 256, 0, st>>>(history, query_norm, T, snap);
+        launch_check();
+    });
 }
 } // namespace strata::kernels

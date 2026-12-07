@@ -58,8 +58,9 @@ A model split across devices describes one layout per device. Device memory and 
 
 ## The page pool (`page_pool.hpp`)
 
-Steps M1 and M2e-M2f of [docs/MEMORY_MANAGER_PLAN.md](../../../../docs/MEMORY_MANAGER_PLAN.md); strata-q38 uses it. Qwen3.8
-describes its conversation for it with `describe_conversation` (`engine/src/models/qwen38/conversation_state.cpp`). A
+Steps M1 and M2e-M2f of [docs/MEMORY_MANAGER_PLAN.md](../../../../docs/MEMORY_MANAGER_PLAN.md); strata-qwen4 uses it.
+Qwen3.8 describes its conversation for it with `describe_conversation`
+(`engine/src/models/qwen38/conversation_state.cpp`). A
 `PagePool` is one memory (a GPU's, or the RAM the engine uses) cut into equal pages (2 MiB by default), taken from an
 allocator in chunks (256 MiB by default). The allocator, the clock and the page copy are hooks, so the pool calls no
 GPU runtime and its test (`page_pool_test.cpp`) runs on host memory.
