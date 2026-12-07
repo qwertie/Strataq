@@ -467,7 +467,7 @@ constexpr SettingInfo kSettings[] = {
     {"prompt-turn-ms", Int, Shared, Default,
      "Sets the least time one turn of a prompt read lasts. Default 0: one chunk a turn.", true},
     {"raise-io-priority", Switch, Shared, OptIn,
-     "Windows: puts a low disk priority the engine inherited from its launcher back to normal at start. Off."},
+     "Windows, paged engines: puts a low inherited disk priority back to normal at start. Off by default."},
     {"ram-mib", Int, Shared, Default,
      "Sets the RAM's pool in MiB (live as memory_mib.ram). Default: the room the RAM has.", true},
     {"remote-experts", Text, Shared, Default,

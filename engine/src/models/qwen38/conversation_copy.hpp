@@ -9,12 +9,9 @@
 
 namespace strata::core::conversation_detail {
 
-/// The private copy streams (below) belong to a thread, but a thread can be short-lived (a std::async thread, say).
-/// The handles used to be created per thread and never destroyed, so every such thread left one stream per device
-/// behind - a few MiB of VRAM per long cold prompt on the later cards, until a stream could not be created any more
-/// and the copy failed with "out of memory" (#3350, #3470).  Now a thread hands its handles back to a process-wide
-/// pool when it ends and the next thread takes them: the number of handles is the number of threads copying at once.
-/// The pool is leaked on purpose (a thread may end after the statics are gone).
+/// Shares private copy streams across short-lived threads. A thread returns its handles when it ends, bounding
+/// device resources by the peak number of threads copying at once. The pool outlives statics because a thread may
+/// return its handles during shutdown.
 struct CopyHandlePool {
     std::mutex mu;
     std::vector<std::vector<cudaStream_t>> streams;   // free ones, by device
@@ -24,8 +21,7 @@ inline CopyHandlePool& copy_handle_pool() {
     static CopyHandlePool* p = new CopyHandlePool;
     return *p;
 }
-/// How many streams the process has created for these copies (tests: it stays at the peak number of threads copying
-/// at once, not at the number of threads that ever copied).
+/// Gets the number of streams created for running-state copies, for the stream-pool test.
 inline long copy_streams_created() {
     CopyHandlePool& p = copy_handle_pool();
     std::lock_guard<std::mutex> lk(p.mu);

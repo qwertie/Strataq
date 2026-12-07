@@ -396,8 +396,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     // ---- the layer's own K/V (dense attention: no indexer state is read)
     const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
-    // With KV streaming the K/V's host copy is pinned after the expert arena has pinned what it could: if it does not
-    // fit, the K/V stays whole in VRAM (`resident`).
+    // If the K/V's pinned host copy does not fit, the K/V stays whole in VRAM (`resident`).
     bool resident = false;
     // K8V4 never applies to the drafter: its own attention paths (below, and verify.cpp) handle whole formats only.
     const bool kv_hybrid_was = qsa_kv_hybrid();
@@ -1446,7 +1445,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
     // memory and synced before the next: ~5,500 host round trips on a 32K prompt).  The same work in the same
     // order.  STRATA_MTP_PREFILL_SYNC=1 keeps the old loop, =0 forces E-4.
     // HIP defaults to the old loop.  This pass runs whenever E-9 (Prefill::draft_kv) declines, which it does for the
-    // drafter's ring (KV streaming, --kv-resident), and on gfx1201 / ROCm 7.2.4 the E-4 queue (a graph launch and four
+    // streamed K/V, and on gfx1201 / ROCm 7.2.4 the E-4 queue (a graph launch and four
     // device copies per group, ~2,000 groups per 8192-token chunk, no sync) sometimes never completes: the prompt hangs
     // in hipGraphLaunch or the final sync until the watchdog ends the engine.  R9700, full IQ3_XXS, --kv-resident
     // 32768, mixed load (chats, 32K and 7K prompts, deep follow-ups): E-4 hung in the first round on 2 of 2 tries,

@@ -555,8 +555,8 @@ int apply_device_defaults(Options& o) {
     if (!o.prefill_cap_warn.empty())
         std::fprintf(stderr, "strata: WARNING --prefill %s: prompt chunks of 8192 tokens or more crashed the engine "
                              "on Windows HIP (RX 7900 XTX: the commit charge jumped ~70 GB, exit code 0xC0000409, "
-                             "#1630); 7500 and below were stable. Kept as asked; a bare --prefill auto stops at %lld\n",
-                     o.prefill_cap_warn.c_str(), (long long) strata::platform::host_limits::kWinHipAutoChunkCap);
+                             "#1630); 7500 and below were stable. Kept as asked.\n",
+                     o.prefill_cap_warn.c_str());
 #if !defined(STRATA_USE_HIP)
     {   // CUDA sm_86 / sm_60: the switches that are exact AND faster there are on by default (strata/core/nv_defaults.hpp), when every
         // visible card has that one compute capability; before any engine code reads its switches, the user's own settings are kept

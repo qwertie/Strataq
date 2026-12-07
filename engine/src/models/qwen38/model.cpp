@@ -2177,8 +2177,7 @@ int Model::load() {
         std::fprintf(stderr, "strata generate: the logits buffer failed%s\n", vram_free_note().c_str());
         return 1;
     }
-    // Create the additional contexts after MTP has secured CUDA0 memory, but
-    // before the host arena maps its expert pages into their address spaces.
+    // Create the additional contexts after MTP has secured CUDA0 memory.
     for (int r = 1; r < 3; ++r)
         if (o.expert_cache_remote[(size_t) r] > 0 && !early_remote && !ready_remote_context(r)) return 1;
 

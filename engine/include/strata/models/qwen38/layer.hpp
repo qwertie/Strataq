@@ -217,8 +217,7 @@ struct QsaState {
     uint8_t* k_q4 = nullptr;
     uint8_t* v_q4 = nullptr;
     /// Hybrid K8V4: K in INT8 (unrotated - the scores stay exact), V in rotated Q4_0 (kv_q4.hpp): 816 B per cell.
-    /// Uses k_q/k_scale + v_q4. Mode 0 only (no KV streaming, no ring); under this setting the MTP drafter's
-    /// ring state stays plain INT8, so the block movers never see the hybrid layout.
+    /// Uses k_q/k_scale + v_q4, including with KV streaming. The MTP drafter uses plain INT8 under this setting.
     bool kv_hybrid = false;
     /// K and V go through kv_q4.hpp's Walsh-Hadamard rotation before they are stored, the queries too, the output
     /// back: always for Q4_0, for INT8 by qsa_set_kv_int8_rotate (spreads outlier channels over the scale groups)
@@ -229,13 +228,12 @@ struct QsaState {
 
     /// KV STREAMING (docs/kv-streaming-design.md, `kv_stream.hpp`). `kv_mode` 0: every page in VRAM, identity
     /// table (n_slots == n_pages, no host copy). 1: streamed - the authoritative K/V in `host`, `n_slots` pages
-    /// in VRAM, `map` resolves the selection's blocks on device. 2: a ring (the MTP drafter's window) - `n_slots`
-    /// pages at `block % n_slots`, with the host copy for a resume. The pool pointers above point at the slots.
+    /// in VRAM, `map` resolves the selection's blocks on device. The pool pointers above point at the slots.
     int kv_mode = 0;
     int64_t n_slots = 0;
     strata::kernels::KvHostPools host;
     strata::kernels::KvStreamMap map;
-    int64_t idx_pooled_rows = 0;     ///< rows of `idx_pooled` (a ring, which has no indexer, keeps 2)
+    int64_t idx_pooled_rows = 0;     ///< rows of `idx_pooled`
 
     float* idx_tail = nullptr;       ///< (idx_block - 1, idx_dim): the raw tail of the block being filled
     float* idx_dead = nullptr;       ///< (idx_dim,): the spare slot's key, CONSTANT for the sequence
@@ -307,7 +305,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                         const QsaState* share_rope = nullptr, bool force_resident = false);
 /// The page pool holds the K/V (QsaState::units): the main layers' states (and the MTP drafter's) are sized and
 /// carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For strata-q38; set before
-/// sizing and initializing the session.  Not with KV streaming or the elastic K/V.
+/// sizing and initializing the session. Not with KV streaming.
 void qsa_set_kv_units(bool enabled);
 /// Gets the indexer's view of a state's keys (with its units, if any).
 strata::kernels::QsaIndexerBuffers qsa_indexer_buffers(const QsaState& st);

@@ -1,9 +1,8 @@
 // include/strata/models/qwen38/conversation.hpp - one sequence on a loaded Qwen3.8 model: its prompt read in chunks and
 // its verify windows (docs/MEMORY_MANAGER_PLAN.md, step M2c2).
 //
-// `strata`'s CLI path reads its prompt and decodes through it; `strata-q38` (step M2d) serves one conversation at a
-// time with it.  The prompt path's loan of expert-cache slots, the elastic K/V and the adaptive tiers stay with the
-// program, which owns those policies.
+// `strata-q38` uses this for each conversation. The engine owns the page pools that lend prompt buffers and
+// hold the K/V, and chooses how the adaptive tiers place experts.
 #pragma once
 
 #include "strata/common/serve/request.hpp"
