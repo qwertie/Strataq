@@ -616,6 +616,10 @@ constexpr SettingInfo kSettings[] = {
      "Sets the RAM's pool in MiB (live as memory_mib.ram). Default: the room the RAM has.", true},
     {"remote-experts", Text, Shared, Default,
      "Lets a card compute experts of other cards' layers in one hop: auto, on or off. Default auto."},
+    {"route-log", Text, Shared, Debug,
+     "Writes each decoded token's router inputs and expert picks (strata-ds41: and where each picked expert was) to "
+     "the named file, for measuring how well experts can be guessed early. Needs one row a step: --lookahead 0, and "
+     "on strata-q38 --early-launch 0. Off by default."},
     {"route-prior-pct", Int, Shared, Experimental,
      "Treats experts already on the GPU as this many percent more likely when a token's experts are picked. "
      "Changes answers. Default 0.", true},

@@ -1651,6 +1651,14 @@ struct Model::Impl {
 
     // the decode path's host side (the lane's ServeFn): a published routing's CPU-lane experts into the lane's rows
     void serve_request(const strata::models::LaneRequest& r, strata::models::LaneAnswer& answer);
+    /// Writes to the route log the trunk layer's input d.x for the window's T rows from position p0: `kind` 0 is the
+    /// attention's, 1 the router's. Waits for the device. Used by run_attention and run_moe on the decode's lead.
+    void log_route_input(Dev& d, const Layer& l, int kind, const WinPlan& wp, int64_t p0, int T);
+    /// Writes to the route log, for serve_request, the picks of request r (ids kPicks apart, `tail` the ones the skips
+    /// leave out) and where each one's expert is (0 the GPU, 1 the RAM's pool, 2 the SSD, 3 left out), then where each
+    /// of the layer's experts is.
+    void log_route_picks(const Layer& l, const strata::models::LaneRequest& r, int T, const int* ids,
+                         const bool* tail) const;
 
     // a GGUF's matrices (BF16 / MXFP4) to its own kernels, EXL3 ones to x3's
     static bool mv_any(const x3::MvJob* j, int n, cudaStream_t s) {

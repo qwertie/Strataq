@@ -6,6 +6,7 @@
 // rows).
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
+#include "strata/models/common/route_log.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -844,6 +845,8 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
     dump_sub(d, "a_post", l.il, p0, T, d.a_post, (size_t) T * 8 * 4);
     dump_sub(d, "a_comb", l.il, p0, T, d.a_comb, (size_t) T * 64 * 4);
     hc_pre_norm(d.h, d.pre, l.attn_norm, D, H, T, g.eps, d.x, s);
+    if (mi == 0)
+        log_route_input(d, l, 0, wp, p0, T);
     dump_sub(d, "pre_in", l.il, p0, T, d.pre, (size_t) T * 8 * 4);
     dump_sub(d, "attn_x", l.il, p0, T, d.x, (size_t) T * D * 4);
     {
@@ -1160,6 +1163,19 @@ Finish Model::Impl::get_rope(const Layer& l, const Dev& d, int vpp, int64_t p0, 
     return f;
 }
 
+void Model::Impl::log_route_input(Dev& d, const Layer& l, int kind, const WinPlan& wp, int64_t p0, int T) {
+    if (l.mtp || !wp.async || strata::models::get_route_log() == nullptr)
+        return;
+    std::vector<float> x((size_t) T * g.dim);
+    if (gpu::copy_async(x.data(), d.x, x.size() * sizeof(float), cudaMemcpyDeviceToHost, d.st) != cudaSuccess ||
+        gpu::synchronize_stream(d.st) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return;
+    }
+    strata::models::write_route_record("DSX1", {l.il, (int32_t) wp.seq[l.il], (int32_t) p0, T, g.dim, kind}, x.data(),
+                                       x.size() * sizeof(float));
+}
+
 bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& wp, std::string& err) {
     Dev& d = devs[(size_t) member(L0, mi).dev];
     Layer& l = member(L0, mi);
@@ -1189,6 +1205,8 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
                       prior > 0.0f ? own : nullptr);
         if (mi == 0 && !l.mtp)
             strata::kernels::count_routing(own, T, l.k_exp, kPicks, l.il, s);
+        if (lead)
+            log_route_input(d, l, 1, wp, p0, T);
         if (!mv(d, {job(l.s1, d.x, d.sg, T, D, FF), job(l.s3, d.x, d.su, T, D, FF)}, err)) return false;
         swiglu(d.sg, d.su, T * FF, g.lim, d.sh, s);
         if (!mv(d, {job(l.s2, d.sh, d.sh_out, T, FF, D)}, err)) return false;

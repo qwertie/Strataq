@@ -71,6 +71,7 @@
 #include "strata/common/kernels/rope.hpp"
 #include "strata/common/kernels/mrope.hpp"
 #include "strata/models/common/kernels/s2_expert_grouped.hpp"
+#include "strata/models/common/route_log.hpp"
 #include "strata/common/kernels/sampler.hpp"
 #include "strata/common/state/progress.hpp"
 #include "strata/models/qwen38/kernels/shared_expert.hpp"
@@ -795,7 +796,7 @@ Verifier::~Verifier() {
         strata::core::release_device(live_);
     void* hosts[] = {h_tok_,   h_step_,  h_pos_,      h_commit_, h_ple_,  h_out_,   h_flag_, h_flagA_,
                      h_plan_,  h_flagB_, h_plan_err_, h_nf_,     herr_h_, hdrop_h_, h_gate_, h_gate_err_, h_done_,
-                     h_live_};
+                     h_live_,  h_rlog_};
     for (void* h : hosts)
         if (h)
             strata::core::release_host(h);
@@ -928,6 +929,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         sink_.fetch = &Verifier::fetch_dma;
         sink_.ctx = this;
         sink_.device = device_;
+    }
+    if (strata::models::get_route_log() != nullptr &&
+        !mapped((size_t) g.n_layers * (size_t) T * (2 * N + K) * 4, (void**) &h_rlog_, (void**) &m_rlog_)) {
+        err = "verify: the route log's staging does not fit " + strata::core::pin_exhausted_hint();
+        return false;
     }
 
     // APR: the rotated copy of the expert input (nat_xr_, T x N floats) only where a layer's gate/up is
@@ -1500,6 +1506,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 (int) (l * kProfPer + (half == 0 ? 27 : 30)));
         };
         const bool q8_attn = gr_read_group(0, pending, inj2_, inj_);   // true: xq_ holds mixed's q8_1 (STRATA_QFUSE)
+        copy_route_log_rows(l, 0, tb, n, cs);
         {   // measurement only: STRATA_DUMMY_NODES=k adds k empty kernel nodes per layer (what one node costs in a window)
             static const int dummy = strata::settings().int_or("dummy-nodes", 0);
             for (int d = 0; d < dummy; ++d) gpu_noop(cs);
@@ -2127,6 +2134,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (may_drop_rows)
             drop_unused_routes(ids_ + tb * K, w_ + tb * K, biased ? uids_ + tb * K : nullptr, n, (int) K, live_ + tb, cs);
         strata::kernels::count_routing((biased ? uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
+        copy_route_log_rows(l, 1, tb, n, cs);
+        copy_route_log_rows(l, 2, tb, n, cs);
         if (rs_on_ && G == 1 && n <= 16 && T <= 16)
             strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
         if (ar_on()) {
@@ -4376,6 +4385,8 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
         if (!ahead && ((!sampling_queued && !sample_rows(W, err)) || !compact_residuals(moved, err) ||
                        (moved && gpu::synchronize_stream(cs_) != cudaSuccess)))
             return false;
+        if (h_rlog_ != nullptr)
+            write_route_log();
         prefetch_next_ple(h_out_);
         for (int t = 0; t < S; ++t) out[t] = ((volatile int32_t*) h_out_)[window_row(t)];
         note_nonfinite(W, last_pos_b_);
@@ -4423,6 +4434,8 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     ++windows;
     if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_rows(rows, S, tokens, pos, pool, next_user_, out, err);
     if (!sample_rows(S, err)) return false;
+    if (h_rlog_ != nullptr)
+        write_route_log();
     prefetch_next_ple(h_out_);
     for (int t = 0; t < S; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
     note_nonfinite(S, last_pos_b_);
@@ -4739,7 +4752,46 @@ bool Verifier::finish_slot_rows(int base, std::vector<int32_t>& picks, std::stri
         b_out_[row] = ((volatile int32_t*) h_out_)[row];
         picks[(size_t) row] = (snapshot.nonfinite & (1u << row)) ? -1 : b_out_[row];
     }
+    if (h_rlog_ != nullptr)
+        write_route_log();
     return true;
+}
+
+int64_t Verifier::get_route_log_stride() const {
+    return (int64_t) max_t_ * (2 * g_->n_embd + ss_->k);
+}
+
+void Verifier::copy_route_log_rows(int64_t l, int what, int64_t tb, int64_t n, cudaStream_t cs) const {
+    if (m_rlog_ == nullptr)
+        return;
+    const int64_t N = g_->n_embd, K = ss_->k;
+    float* const dst = m_rlog_ + l * get_route_log_stride() +
+                       (what == 2 ? 2 * max_t_ * N + tb * K : (what * max_t_ + tb) * N);
+    const void* const src = what == 2 ? (const void*) (ids_ + tb * K) : (const void*) (mixed_ + tb * N);
+    (void) gpu::copy_async(dst, src, (size_t) (n * (what == 2 ? K : N)) * 4, cudaMemcpyDeviceToDevice, cs);
+}
+
+void Verifier::write_route_log() {
+    if (gpu::synchronize_stream(cs_) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return;
+    }
+    const int64_t N = g_->n_embd, K = ss_->k;
+    std::vector<float> row;   // each layer: the attention's input, the router's input, the picks (as int32 bits)
+    for (int t = 0; t < last_t_; ++t) {
+        if (padded_ && used_[t] == 0)
+            continue;
+        row.clear();
+        for (int64_t l = lb_; l < le_; ++l) {
+            const float* const at = h_rlog_ + l * get_route_log_stride();
+            row.insert(row.end(), at + t * N, at + (t + 1) * N);
+            row.insert(row.end(), at + (max_t_ + t) * N, at + (max_t_ + t + 1) * N);
+            row.insert(row.end(), at + 2 * max_t_ * N + t * K, at + 2 * max_t_ * N + (t + 1) * K);
+        }
+        strata::models::write_route_record("QWR1", {t, (int32_t) last_pos_b_[t], last_tokens_[t], (int32_t) lb_,
+                                                    (int32_t) le_, (int32_t) N, (int32_t) K}, row.data(),
+                                           row.size() * sizeof(float));
+    }
 }
 
 std::vector<std::pair<void*, size_t>> Verifier::get_group_buffers() const {
