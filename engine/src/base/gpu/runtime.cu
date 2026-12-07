@@ -83,6 +83,8 @@ void* gpu_host_alloc_mapped(size_t bytes, void** device_view) {
 
 void gpu_host_free(void* p) { (void) strata::core::release_host(p); }
 
+bool gpu_set_device(int device) { return cudaSetDevice(device) == cudaSuccess; }
+
 std::string get_lost_context_error() {
     const cudaError_t sticky = cudaPeekAtLastError();
     if (sticky == cudaSuccess)

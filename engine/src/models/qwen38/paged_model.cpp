@@ -1933,7 +1933,7 @@ void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split) {
             cpus.push_back(c.cpu);
     m.lane->start([vers](const strata::models::LaneRequest& r, strata::models::LaneAnswer& a) {
         vers[(size_t) r.box]->serve_request(r, a);
-    }, cpus);
+    }, cpus, vers[0]->device());
 }
 
 bool is_gpu_plan_chosen(const SplitDrive* split, size_t k) {
