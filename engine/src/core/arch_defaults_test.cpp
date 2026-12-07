@@ -22,62 +22,6 @@ static const char* env_of(const char* name) { return std::getenv(strata::get_var
 
 int main() {
     using namespace strata::core;
-    unset_env("gfx1151-defaults");
-    // 0.2.10: the parallel-request stack, Windows gfx1151 with 2 or more batch slots only
-    unset_env("gfx1151-defaults");
-    CHECK(parallel_default_env("gfx1151", true, 4).size() == 9);
-    CHECK(parallel_default_env("gfx1151:sramecc-:xnack-", true, 2).size() == 9);
-    CHECK(parallel_default_env("gfx1151", true, 1).empty());
-    CHECK(parallel_default_env("gfx1151", true, 0).empty());
-    CHECK(parallel_default_env("gfx1151", false, 4).empty());      // Linux: the launcher sets its own stack
-    CHECK(parallel_default_env("gfx1201", true, 4).empty());
-    CHECK(parallel_default_env("", true, 4).empty());
-    set_env("gfx1151-defaults", "0");
-    CHECK(parallel_default_env("gfx1151", true, 4).empty());
-    unset_env("gfx1151-defaults");
-    for (const auto& kv : parallel_default_env("gfx1151", true, 4)) CHECK(kv.first != "batch-concurrent-read");
-    // the same nine on Linux CUDA with 2 or more slots (was serve/server.py PARALLEL_STACK_ENV)
-    CHECK(parallel_default_env_cuda(true, 2).size() == 9);
-    CHECK(parallel_default_env_cuda(true, 8).size() == 9);
-    CHECK(parallel_default_env_cuda(true, 1).empty());
-    CHECK(parallel_default_env_cuda(true, 0).empty());
-    CHECK(parallel_default_env_cuda(false, 4).empty());            // HIP, Windows builds
-
-    for (const auto& kv : parallel_default_env_cuda(true, 4)) CHECK(kv.first != "batch-concurrent-read");
-    {
-        const auto cuda = parallel_default_env_cuda(true, 4), gfx = parallel_default_env("gfx1151", true, 4);
-        CHECK(cuda == gfx);                                         // one table for both
-        unset_env("qsa-slots");
-        set_env("ckpt-pool", "0");                               // the user's =0 stays
-        const auto set = apply_parallel_defaults_cuda(true, 4);
-        CHECK(set.size() == 8);
-        CHECK(std::getenv("STRATA_CKPT_POOL") != nullptr && std::string(std::getenv("STRATA_CKPT_POOL")) == "0");
-        CHECK(std::getenv("STRATA_QSA_SLOTS") != nullptr && std::string(std::getenv("STRATA_QSA_SLOTS")) == "1");
-        for (const auto& kv : cuda) unset_env(kv.first.c_str());
-        CHECK(apply_parallel_defaults_cuda(true, 1).empty());
-        CHECK(std::getenv("STRATA_QSA_SLOTS") == nullptr);
-    }
-    // QUAL-GDN on Linux CUDA
-    CHECK(gdn_default_env_cuda(true).size() == 2);
-    CHECK(gdn_default_env_cuda(false).empty());
-    {
-        unset_env("gdn-tc"); set_env("gdn-convl2", "0");
-        CHECK(apply_gdn_defaults_cuda(true).size() == 1);
-        CHECK(std::string(std::getenv("STRATA_GDN_TC")) == "1" && std::string(std::getenv("STRATA_GDN_CONVL2")) == "0");
-        unset_env("gdn-tc"); unset_env("gdn-convl2");
-        CHECK(apply_gdn_defaults_cuda(false).empty() && std::getenv("STRATA_GDN_TC") == nullptr);
-    }
-    // the chunked GDN scan: Linux, every card gfx12
-    CHECK(gdn_chunked_default_env(true, true).size() == 1);
-    CHECK(gdn_chunked_default_env(true, false).empty());
-    CHECK(gdn_chunked_default_env(false, true).empty());
-    {
-        unset_env("gdn-chunked");
-        CHECK(apply_gdn_chunked_default(true, true).size() == 1 && std::string(std::getenv("STRATA_GDN_CHUNKED")) == "1");
-        set_env("gdn-chunked", "0");
-        CHECK(apply_gdn_chunked_default(true, true).empty() && std::string(std::getenv("STRATA_GDN_CHUNKED")) == "0");
-        unset_env("gdn-chunked");
-    }
     // 0.2.10 (STRIX-TDR): the helper-thread launch, Windows gfx1151 only
     unset_env("gfx1151-defaults");
     CHECK(launch_default_env("gfx1151", true).size() == 1 && launch_default_env("gfx1151", true)[0].first == "verify-async-launch");

@@ -459,7 +459,7 @@ int run_paged_engine(int argc, char** argv) {
     strata::serve::set_paged_runtime_env(settings, !o.layer_split.empty() && hop_refusal.empty());
     prime_gpu_queues();
     const bool shared_stream_override = strata::settings().text("sh-stream") != nullptr;
-    if (const int status = apply_device_defaults(o, true); status >= 0) return status;
+    if (const int status = apply_device_defaults(o); status >= 0) return status;
     const int slots = strata::kernels::kVerifyMaxT;
     if (settings.step.concurrent < 0)
         settings.step.concurrent = std::max(o.batch, 1);
@@ -486,10 +486,7 @@ int run_paged_engine(int argc, char** argv) {
     o.vram_reserve_mib = (int) settings.vram_reserve_mib;
     o.vram_reserve_given = true;
     // The MTP's weights are loaded only with a lookahead; no K/V streaming or elastic K/V (the pool
-    // replaces them); the batch slots are the engine's own conversations, not the old engine's sessions of the whole
-    // context; the experts from the model's files, the RAM's pool in place of the RAM copy or the arena
-    o.serve = false;
-    o.batch = 0;
+    // replaces them); the experts from the model's files, the RAM's pool in place of the RAM copy or the arena
     if (!drafting)
         o.mtp.clear();
     o.spec = strata::kernels::kVerifyMaxT;   // the verify windows' room: --rows may change up to it

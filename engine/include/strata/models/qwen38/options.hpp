@@ -172,10 +172,6 @@ struct Options {
     /// trace is what the plan's `h = 0.6447` refers to, and compulsory-miss measured 0.4864 because it fills
     /// with whatever the prompt touched FIRST.  Empty means no profile.
     std::string expert_profile;
-    /// #477 (--serve, opt-in): where to save what the adaptive tier learned, as a profile `--expert-profile` reads
-    /// (the resident experts first, then the routing counted since the start).  Empty (the default): nothing is
-    /// counted or written.
-    std::string expert_profile_save;
     /// R4.2d: **ON by default**, because the measurement is unambiguous and the alternative is known-broken.
     /// Without it, 17 of 10,562 layers had the hit work done when the pool returned; with it, 9,190.  The
     /// A/B arm is `--no-hit-poke`.
@@ -196,10 +192,6 @@ struct Options {
     /// and the KV state, minus this reserve for the graphs, the hit scratch and the head.
     int vram_reserve_mib = 700;
     bool vram_reserve_given = false;   ///< --vram-reserve-mib on the command line (#496: no smaller automatic reserve)
-    /// #533 (opt-in): the expert cache in physical segments (CUDA virtual memory management), so the serve loop's
-    /// `VRAM <reserve_mib>` command can give part of it back to other programs and take it again.  Off: one cudaMalloc.
-    bool vram_elastic = false;
-    int64_t vram_segment_mib = 512;
     /// `--vram-reserve-later-mib N`: the reserve on a layer split's later cards (default: the same as the first).
     /// A card that drives no display needs less than the one the monitors are on.
     int vram_reserve_later_mib = -1;
@@ -228,15 +220,9 @@ struct Options {
     /// Plan v0.3 P6: speculative decoding with a verify window of this many tokens (the last accepted token and
     /// spec-1 drafts); 0 = plain decode.
     int spec = 0;
-    /// --serve runs up to this many sequences at once, one token each per batch window (0 = off).  A request
-    /// sent as `BGEN <slot> <max_new> ...` reads its prompt and its first token through the usual path, then
-    /// continues in slot <slot> of the batch windows (`BT <slot> <id>` lines, then `BDONE <slot> ...`).
+    /// --batch (the app's "parallel"): how many conversations decode in one step when --concurrent is not given (0 or
+    /// 1: one)
     int batch = 0;
-    /// The --batch slots in this many groups pipelined through the stages of a layer split (stage k
-    /// runs one group while stage k+1 runs another).  1 = every slot in one window, stage after stage.
-    int batch_groups = 1;
-    bool batch_groups_set = false;    ///< --batch-groups was given (a number or auto): no default then
-    bool batch_groups_auto = false;   ///< --batch-groups auto (#417 stage 1): one group per stage of a layer split, if it divides --batch
     /// Plan v0.3 P6: the MTP draft layer's runtime directory (tools/mtp_rt.py); drafts come from it.
     std::string mtp;
     int64_t mtp_window = 32768;   ///< the draft layer attends to the last N cells (0 = every cell)
@@ -259,18 +245,14 @@ struct Options {
     /// an expert is swapped into the VRAM tier only when its decayed routing count beats the one it replaces by more than
     /// this (--adapt-min-gain; both the blocking and the asynchronous tier)
     float adapt_min_gain = 1.5f;
-    /// --adapt-async 1 (--serve with the resident RAM mode; opt-in): the adaptive tier's rounds advance between verify
-    /// windows on a helper thread instead of one window waiting for a whole round (see the tier in the --serve block).
-    /// Not bit-exact run to run.  0 = the blocking tier.
-    int adapt_async = 0;
     /// Plan v0.3 P6: a draft enters the verify window only while every draft before it (and itself) has at least
     /// this probability under the draft layer; 0 = always --spec-1 drafts.
     double spec_min_p = 0.0;
     /// Stop when the model emits an end-of-turn token (<|endoftext|> 248044, <|im_end|> 248046, or --eos-ids).
     std::vector<int64_t> eos_ids = {248044, 248046};
     bool spec_split = false;   ///< opt-in split verify window (the overlap study: ~7% slower; not bit-exact against no-split, the batch shape of its windows differs)
-    /// --serve, multi-GPU layer split: "K" or "K1,K2,.." (the first layer of each later stage) or "auto" (placed
-    /// from each GPU's free VRAM); empty = one GPU
+    /// Multi-GPU layer split: "K" or "K1,K2,.." (the first layer of each later stage) or "auto" (placed from each
+    /// GPU's free VRAM); empty = one GPU
     std::string layer_split;
     /// the later stages' devices "D1,D2,.." (default: the next visible GPUs; "0" with one K: both stages on this
     /// GPU, sharing everything - the bit-exact A/B of the hand-off)
@@ -279,37 +261,31 @@ struct Options {
     /// --layer-split auto, run on CUDA0 alone when it holds every profiled expert pair plus the whole session (KV),
     /// the drafter and the reserve - a split then only adds hand-offs (two RDNA4 cards: 1,384 vs 1,794 tok/s at 4K)
     bool split_skip_if_fits = false;
-    /// Plan v0.3 P8: stay resident and take requests on stdin (see the --serve block in main).
-    bool serve = false;
-    /// The vision path: keep a per-cell (t, h, w) rotary position table so --serve can take GENI requests.
+    /// The vision path: keep a per-cell (t, h, w) rotary position table so requests can carry pictures.
     bool vision = false;
     int adapt_swaps = 96;
-    /// --serve: how many conversation checkpoints to keep between requests (0 = every request reads its whole
-    /// prompt again, the v0.1.2 behaviour).  One is the GDN recurrence of the 36 layers, the QSA indexer tails and
-    /// the PLE history (~118 MB of host RAM); the KV cache itself is positional and stays where it is.
+    /// How many conversation checkpoints to keep between requests (0 = every request reads its whole prompt again,
+    /// the v0.1.2 behaviour).  One is the GDN recurrence of the 36 layers, the QSA indexer tails and the PLE history
+    /// (~118 MB of host RAM); the KV cache itself is positional and stays where it is.
     int prompt_cache = 6;
-    int64_t conversation_cache_mib = -1; // host RAM for independent conversations; -1: not given, --serve sizes it from the free RAM (#3493), 0: off
-    int conversation_cache_slots = 4;
-    int64_t conversation_cache_min_free_mib = 2560;
-    /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
+    /// Also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
     int64_t prompt_cache_every = 16384;
     bool prompt_cache_spread = false;   ///< --prompt-cache-spread: keep checkpoints spread back from the end, not the latest
-    /// --serve: a prompt read from token 0 is also checkpointed at its first turn boundary - the end of the system
+    /// A prompt read from token 0 is also checkpointed at its first turn boundary - the end of the system
     /// prompt, which every chat of the same client shares - when that is at least N tokens (0 = never)
     int64_t prompt_cache_root = 2048;
-    /// --serve: the token that opens a chat turn (<|im_start|>).  The last one in a prompt is where the chat's
+    /// The token that opens a chat turn (<|im_start|>).  The last one in a prompt is where the chat's
     /// history ends and the new assistant turn begins, which is the checkpoint the next request can reuse.
     int64_t turn_token = 248045;
-    /// --serve (#458, opt-in): the role token of a short turn the server puts right before the new assistant turn
+    /// #458 (opt-in): the role token of a short turn the server puts right before the new assistant turn
     /// (the "system" of a trailing reasoning-effort turn).  When the turn before the last <|im_start|> opens with it,
     /// the checkpoint goes in front of that turn instead, so it holds the conversation and not the effort text.
     /// -1 = off (the checkpoint at the last <|im_start|>, as before).
     int64_t tail_role_token = -1;
-    /// --serve: a text part of the prompt of at most N tokens (a chat message, the assistant header, a short tool
-    /// result) goes through the verify windows, S tokens at a time, instead of the batched prompt path (0 = always
-    /// the batched path)
+    /// A text part of the prompt of at most N tokens (a chat message, the assistant header, a short tool result)
+    /// goes through the verify windows, S tokens at a time, instead of the batched prompt path (0 = always the
+    /// batched path)
     int64_t short_read = 64;
-    bool prefill_head_alias = false;   // lend the native output head's VRAM to prompt buffers between request phases
     /// The suffix drafter (prompt lookup): when the text being written repeats an earlier stretch of the context (code
     /// edits, quoted input, tool-call JSON) by at least this many tokens, the window may be filled with what followed
     /// it there instead of the MTP's drafts, where the MTP's own first guess agrees and the draft policy expects it to
@@ -382,8 +358,7 @@ using strata::serve::parse_i64_list;
 int parse_options(int argc, char** argv, Options& o, bool& have_tokens);
 /// Turns on the switches that are exact and faster on the GPUs found (gfx1151, gfx12, sm_86 ...), keeping the user's
 /// own settings; call after parse_options, before the model loads.  Returns -1 to go on, otherwise the exit status
-/// (a gfx906 build on a card it cannot run).  `paged` (strata-q38) leaves out the old engine's batch-slot and GDN
-/// switches, which are not measured there.
-int apply_device_defaults(Options& o, bool paged);
+/// (a gfx906 build on a card it cannot run).
+int apply_device_defaults(Options& o);
 
 }  // namespace strata::qwen38

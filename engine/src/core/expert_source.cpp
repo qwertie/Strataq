@@ -5326,10 +5326,6 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
                               "the file instead.",
                               (double) need / gib, (double) hm.available / gib);
                 ram_warning_ = buf;   // the caller says it on stderr before the load's numbers
-                if (notices_on_stdout) {   // --serve only: a service setup never sees stderr (#5327); a plain run keeps its token stream clean
-                    std::printf("strata generate: WARNING: %s\n", buf);
-                    std::fflush(stdout);
-                }
             } else
 #endif
             if (verdict == ArenaRamVerdict::FallBack) {

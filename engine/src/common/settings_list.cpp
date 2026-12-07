@@ -49,7 +49,6 @@ constexpr SettingInfo kSettings[] = {
      "On sm_90+, picks the greedy token with a cluster of blocks. On by default; 0 uses one block."},
     {"b6-mmvq-rows", Int, Shared, Default,
      "Sets the row mode of the B6 quantized matrix-vector kernel. The per-card defaults set 1 on sm_86."},
-    {"batch-mtp", Switch, Shared, OptIn, "Lets batched slots use multi-token-prediction drafts. Off by default."},
     {"bf16-tc", Int, Shared, Default,
      "Chooses the BF16 GEMM path: 0 cuBLAS, 1 via FP16 tensor cores, 2 via FP32. On by default for 7.x cards."},
     {"cold-overlap", Int, Shared, OptIn,
@@ -662,8 +661,9 @@ constexpr SettingInfo kSettings[] = {
      "Runs the faster pre-Turing attention kernel; 0 turns it off, 1 also uses it on other wave32 AMD cards."},
     {"attn-v3", Switch, Qwen38, Rollback,
      "Forces the V3 attention kernel on (1) or off (0); unset, it is on for Turing with the Turing defaults."},
-    {"auto-noborrow", Switch, Qwen38, Experimental,
-     "On by default; 0 lets the automatic cache sizing borrow expert slots for prefill, as before."},
+    {"auto-noborrow", Switch, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: on by default; 0 let the automatic cache sizing borrow expert "
+     "slots for prefill, as before."},
     {"aux-cpus", Text, Qwen38, OptIn,
      "Sets which spare CPUs the helper threads use: off, auto or a list of CPUs."},
     {"aux-stager", Switch, Qwen38, OptIn,
@@ -674,10 +674,12 @@ constexpr SettingInfo kSettings[] = {
      "Gone with DFlash2. Was: Forces DFlash2 drafting in batches on (1) or off (0), instead of the automatic choice."},
     {"batch-gdn-groups", Switch, Qwen38, Default,
      "Runs the batch GDN recurrence for all slots in one launch; on by default with 2+ batch slots."},
-    {"batch-groups-nv-serial", Text, Qwen38, Rollback,
-     "Set to 1 for one serial batch group on 2 NVIDIA cards, the pre-0.2.7 default, not pipelined groups."},
-    {"batch-mtp-serial", Switch, Qwen38, Rollback,
-     "Set to 1 to run batch MTP in one serial group, as before the pipelined groups became the default."},
+    {"batch-groups-nv-serial", Text, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: 1 ran one serial batch group on 2 NVIDIA cards, the pre-0.2.7 "
+     "default, not pipelined groups."},
+    {"batch-mtp-serial", Switch, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: 1 ran batch MTP in one serial group, as before the pipelined "
+     "groups became the default."},
     {"batch-self-commit", Switch, Qwen38, Default,
      "Lets each batch window commit its own rows; on by default with 2+ batch slots. 0 turns it off."},
     {"ckpt-async", Switch, Qwen38, OptIn,
@@ -1158,8 +1160,9 @@ constexpr SettingInfo kSettings[] = {
      "Reads a prompt on its own thread while the slot groups keep decoding in the pipeline. Off by default."},
     {"piped-concurrent-prio", Switch, Qwen38, OptIn,
      "Gives the decode windows top stream priority during concurrent prompts. On by default; 0 turns it off."},
-    {"piped-mtp", Int, Qwen38, OptIn,
-     "Lets each slot draft inside the pipelined batch groups, with --batch-mtp. Default 0 (off)."},
+    {"piped-mtp", Int, Qwen38, Retired,
+     "Gone with the old engine's --batch slots. Was: let each slot draft inside the pipelined batch groups, with "
+     "--batch-mtp. Default 0 (off)."},
     {"pipeline-auto", Switch, Qwen38, Retired,
      "Gone with the pipelined windows. Was: Turns the pipeline on by itself for a layer split. On by default except "
      "NVIDIA; 0 turns it off."},
@@ -1650,6 +1653,8 @@ constexpr SettingInfo kSettings[] = {
     {"hipk-dbg", Int, DSV41, Debug,
      "HIP: 1 runs the expert decode alone, 2 the matrix products alone, for timing the two halves. Default 0."},
     // ---- Qwen3.6 (strata-q36)
+    {"batch-mtp", Switch, Qwen36, OptIn,
+     "Lets Qwen3.6's batched slots (--batch 2 or more) use multi-token-prediction drafts. Off by default."},
     {"penalty-prompt", Switch, Qwen36, Rollback,
      "Makes Qwen3.6 repeat penalties count the prompt too, as before; by default only the reply is counted."},
     {"q36-blas-f32", Switch, Qwen36, Experimental,

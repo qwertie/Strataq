@@ -3,9 +3,8 @@
 The Qwen3.8-Flash-Next engine. Headers: `engine/include/strata/models/qwen38/`.
 
 `model.cpp` is the model loader (`Model::load`, step M2c of
-[docs/MEMORY_MANAGER_PLAN.md](../../../../docs/MEMORY_MANAGER_PLAN.md)); `batch_groups.hpp` (with its test) came from
-`engine/src/program/` with it. `options.cpp` is the command line, `conversation.cpp` one sequence's prompt path and verify
-windows (M2c2). `conversation_pages.cpp` keeps a conversation's state in a page pool, `conversation_drafter.cpp` has
+[docs/MEMORY_MANAGER_PLAN.md](../../../../docs/MEMORY_MANAGER_PLAN.md)). `options.cpp` is the command line,
+`conversation.cpp` one sequence's prompt path and verify windows (M2c2). `conversation_pages.cpp` keeps a conversation's state in a page pool, `conversation_drafter.cpp` has
 the MTP drafter guess for each conversation from its own pages (M4), and `paged_model.cpp` is `strata-q38`: its
 start and Qwen3.8's side of the shared paged engine (`engine/src/common/serve/paged_engine.cpp`, D3), built on them.
 `ngram/` reads the per-layer-embedding n-gram table; the memory planner is the header `plan/plan.hpp`. The files at
