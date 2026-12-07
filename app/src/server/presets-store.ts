@@ -1,11 +1,12 @@
 import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { getPresetFileName, type Preset, type PresetEntry } from '../base/presets.ts';
+import { getPresetFileName, getPresetWithSettingsAsArgs, type Preset, type PresetEntry } from '../base/presets.ts';
 import { findModel, findPackArch } from '../engine/launch.ts';
 
 /** Reads and writes the preset files (`strata-<name>.json`) of one folder. A preset read without `arch` gets the
- *  model family of its model file or legacy pack folder, so that the model decides the engine. */
+ *  model family of its model file or legacy pack folder, so that the model decides the engine. Engine settings in a
+ *  preset's `env` are read and written as flags in its `args` (getPresetWithSettingsAsArgs). */
 export class PresetStore {
     readonly folder: string;
 
@@ -56,11 +57,12 @@ export class PresetStore {
         if (name !== oldName && await access(file).then(() => true, () => false))
             throw new RangeError(`There is already a preset called "${name}".`);
         const temp = `${file}.tmp`;
-        await writeFile(temp, JSON.stringify(preset, null, 1) + '\n');
+        const saved = getPresetWithSettingsAsArgs(preset);
+        await writeFile(temp, JSON.stringify(saved, null, 1) + '\n');
         await rename(temp, file);
         if (oldName && oldName !== name)
             await unlink(path.join(this.folder, getPresetFileName(oldName)));
-        return { name, file, preset };
+        return { name, file, preset: saved };
     }
 
     async delete(name: string) {
@@ -68,11 +70,12 @@ export class PresetStore {
     }
 }
 
-/** Reads the preset file of `entry`, filling in a missing `arch` from its model's file (findModel) or, in a
- *  Strata-era preset, its pack folder (findPackArch). */
+/** Reads the preset file of `entry`, with the settings of its `env` as flags, filling in a missing `arch` from its
+ *  model's file (findModel) or, in a Strata-era preset, its pack folder (findPackArch). */
 async function readPreset(entry: PresetEntry): Promise<Preset> {
     // (Notepad and PowerShell 5 save UTF-8 with a byte-order mark, which JSON.parse refuses)
-    const preset: Preset = JSON.parse((await readFile(entry.file, 'utf8')).replace(/^\uFEFF/, ''));
+    const text = (await readFile(entry.file, 'utf8')).replace(/^\uFEFF/, '');
+    const preset = getPresetWithSettingsAsArgs(JSON.parse(text));
     if (!preset.arch) {
         const model = await findModel({ ...entry, preset });
         preset.arch = (model && 'arch' in model ? model.arch : await findPackArch({ ...entry, preset })) ?? undefined;

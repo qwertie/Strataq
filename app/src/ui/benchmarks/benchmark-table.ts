@@ -316,8 +316,7 @@ function getGpuNames(hw: BenchmarkEntry['hardware']): string {
     return hw.gpus.map(g => shortenHardwareName(g.name)).join(' + ') || '?';
 }
 
-/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, standard, drafter on, --kv int8,
- *  NAME=value`. */
+/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, standard, drafter on, --kv int8`. */
 function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
     const s = entry.settings, reported = entry.engineReported, t = getTemperature(entry, test);
     const temperature = String(t).replace(/^0\./, '.');
@@ -330,7 +329,6 @@ function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
         ...reported.drafter === 'auto' ? [] : [`drafter ${reported.drafter}`],
         ...noProfile ? ['no expert profile'] : [],
         ...args.length ? [args.join(' ')] : [],
-        ...Object.entries(s.env).map(([name, value]) => `${name}=${value}`),
     ].join(', ');
 }
 

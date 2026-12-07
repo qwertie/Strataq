@@ -90,10 +90,9 @@ export interface BenchmarkSettings {
     prompts: string;
     /** The size of the prompt that measures prompt reading, in tokens (LONG_PROMPT_TOKENS when it was made). */
     longPromptTokens: number;
-    /** The engine's other arguments, without file paths, e.g. `--kv int8`. */
+    /** The engine's other arguments, without file paths, e.g. `--kv int8`; the settings of the preset's `env` among
+     *  them as flags. */
     args: string[];
-    /** Environment variables set for the engine. */
-    env: Record<string, string>;
 }
 
 /** What the engine said it chose for settings that the arguments may leave to it. */

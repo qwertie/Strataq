@@ -35,7 +35,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { findEngineOfProgram } from '../src/base/engines.ts';
-import { getArg, setArg, type PresetEntry } from '../src/base/presets.ts';
+import { getArg, getPresetWithEnv, setArg, type PresetEntry } from '../src/base/presets.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { LoadedModel } from '../src/server/model.ts';
@@ -113,9 +113,8 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     const snapshot = o['no-snapshot'] ? undefined : o.snapshot ? loadResult(o.snapshot) : findSnapshot(packKey);
     const getStart = (suffix: string, extraArgs: string[] = [], env: Record<string, string> = {}): PresetEntry => ({
         ...entry,
-        preset: { ...entry.preset, exe: o.exe ? exe : entry.preset.exe,
-            args: [...runArgs, ...extraArgs], env: { ...entry.preset.env, ...env },
-            log: `${out}${suffix}.log` },
+        preset: getPresetWithEnv({ ...entry.preset, exe: o.exe ? exe : entry.preset.exe,
+            args: [...runArgs, ...extraArgs], log: `${out}${suffix}.log` }, env, true),
     });
     let result: ParityResult;
     try {

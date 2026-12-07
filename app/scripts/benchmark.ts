@@ -543,7 +543,6 @@ function getSettings(preset: Preset, standard: boolean, sampling: Record<string,
         standard, sampling, prompts: 'sp', longPromptTokens: LONG_PROMPT_TOKENS,
         args: recorded.map(([flag, values]) => [flag, ...values.map(v => isPathFlag(flag) ? path.basename(v) : v)]
             .join(' ')),
-        env: preset.env ?? {},
     };
 }
 
