@@ -198,6 +198,13 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
         };
     run_nodes(ne * DB, f);
     if (cpulog) t_r2 += now_ms() - tq2;
+    if (lane_prof) {
+        st.lane_quant_ms += (tq1 - tp1) + (tq2 - tr1);
+        st.lane_gate_up_ms += tr1 - tq1;
+        st.lane_down_ms += now_ms() - tq2;
+        st.lane_entries += ne;
+        st.lane_bytes += (int64_t) ne * (int64_t) (2 * (size_t) FF * fm.gu_row + (size_t) E * fm.d_row);
+    }
     {   // STRATA_DS4_PROF: where the CPU lane's time goes (act prep + prefetch, gate/up, h quant, down), summed
         static const bool on = strata::settings().is_on("ds4-prof", false);
         if (on) {
@@ -305,9 +312,12 @@ int64_t Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std
                 want.push_back(local[a].e);
             group.push_back(local[a]);
         }
+        const double t_fetch = lane_prof ? now_ms() : 0.0;
         pool.prefetch(l.il, want.data(), (int64_t) want.size());
         for (const int64_t e : want)
             held[(size_t) e] = pool.blob(l.il, e);
+        if (lane_prof)
+            st.lane_fetch_ms += now_ms() - t_fetch;
         const auto is_lost = [&](const Ent& en) { return held[(size_t) en.e] == nullptr; };
         std::copy_if(group.begin(), group.end(), std::back_inserter(lost), is_lost);
         group.erase(std::remove_if(group.begin(), group.end(), is_lost), group.end());

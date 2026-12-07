@@ -33,11 +33,12 @@ constexpr uint64_t kGap = 1ull << 20;
 constexpr uint64_t kGap = 0;
 #endif
 
-/// A piece widened to whole sectors: `size` bytes from `a0`, the piece's `n` bytes `skip` bytes in, read by request
-/// `req` starting `in_req` bytes into it.
-struct Window { fd_t file; uint64_t a0, size, skip, n; uint8_t* dst; size_t req; uint64_t in_req; };
-/// One read request: `size` bytes of `file` from `a0`, landing at `pos` of the staging buffer.
-struct Req { fd_t file; uint64_t a0, size, pos; };
+/// A piece widened to whole sectors: `size` bytes from `a0`, the piece's `n` bytes `skip` bytes in,
+/// at byte `in_req` of its request.
+struct Window { fd_t file; uint64_t a0, size, skip, n; uint8_t* dst; uint64_t in_req; };
+/// One read request: `size` bytes of `file` from `a0`, landing at `pos` of the staging buffer; its windows are
+/// the `wins` consecutive entries in Scratch::win starting at `win0`.
+struct Req { fd_t file; uint64_t a0, size, pos; size_t win0 = 0, wins = 0; };
 
 /// This thread's aligned staging buffer, plan and completion state, kept for its next batch.
 struct Scratch {
@@ -92,6 +93,7 @@ struct Scratch {
 
 uint64_t plan_requests(Scratch& sc, const FilePiece* pieces, size_t n);
 bool issue_requests(Scratch& sc);
+bool land_request(Scratch& sc, size_t q);
 
 }  // namespace
 
@@ -113,15 +115,7 @@ bool read_pieces(const FilePiece* pieces, size_t n) {
         if (r.size > MAXDWORD)
             return false;
 #endif
-    if (!sc.reserve(total) || !issue_requests(sc))
-        return false;
-    for (const Window& x : sc.win) {
-        // A sector-aligned request may extend past EOF while all of the piece's bytes are present.
-        if (sc.got[x.req] < (int64_t) (x.in_req + x.skip + x.n))
-            return false;
-        std::memcpy(x.dst, sc.buf + sc.req[x.req].pos + x.in_req + x.skip, (size_t) x.n);
-    }
-    return true;
+    return sc.reserve(total) && issue_requests(sc);
 }
 
 namespace {
@@ -134,7 +128,7 @@ uint64_t plan_requests(Scratch& sc, const FilePiece* pieces, size_t n) {
         if (p.bytes == 0)
             continue;
         const uint64_t a0 = p.off & ~(kDirectAlign - 1);
-        sc.win.push_back({p.file, a0, direct_span(p.off, p.bytes), p.off - a0, p.bytes, p.dst, 0, 0});
+        sc.win.push_back({p.file, a0, direct_span(p.off, p.bytes), p.off - a0, p.bytes, p.dst, 0});
     }
     std::sort(sc.win.begin(), sc.win.end(), [](const Window& a, const Window& b) {
         return a.file != b.file ? a.file < b.file : a.a0 < b.a0;
@@ -146,10 +140,10 @@ uint64_t plan_requests(Scratch& sc, const FilePiece* pieces, size_t n) {
         const uint64_t xend = x.a0 + x.size;
         if (q == nullptr || (x.a0 > q->a0 + q->size && x.a0 - (q->a0 + q->size) >= kGap) ||
             std::max(q->a0 + q->size, xend) - q->a0 > kMerge) {
-            sc.req.push_back({x.file, x.a0, 0, total});
+            sc.req.push_back({x.file, x.a0, 0, total, (size_t) (&x - sc.win.data()), 0});
             q = &sc.req.back();
         }
-        x.req = sc.req.size() - 1;
+        ++q->wins;
         x.in_req = x.a0 - q->a0;
         if (xend > q->a0 + q->size) {
             const uint64_t extra = xend - (q->a0 + q->size);
@@ -162,8 +156,7 @@ uint64_t plan_requests(Scratch& sc, const FilePiece* pieces, size_t n) {
     return total;
 }
 
-/// Issues every request of the plan and waits for all of them, setting sc.got; false when one could not be issued
-/// or failed.
+/// Reads the planned batch into its destinations; returns false if submission, reading or landing fails.
 bool issue_requests(Scratch& sc) {
     sc.got.assign(sc.req.size(), -1);
 #if defined(_WIN32)
@@ -192,10 +185,12 @@ bool issue_requests(Scratch& sc) {
     }
     for (size_t q = 0; q < issued; ++q) {
         DWORD got = 0;
-        if (GetOverlappedResult((HANDLE) sc.req[q].file, &sc.ov[q], &got, TRUE))
+        if (GetOverlappedResult((HANDLE) sc.req[q].file, &sc.ov[q], &got, TRUE)) {
             sc.got[q] = got;
-        else
+            ok = land_request(sc, q) && ok;
+        } else {
             ok = false;
+        }
     }
     return ok && issued == sc.req.size();
 #else
@@ -252,12 +247,27 @@ bool issue_requests(Scratch& sc) {
                 sc.got[(size_t) e.data] = e.res;
                 if (e.res < 0)
                     ok = false;
+                else
+                    ok = land_request(sc, (size_t) e.data) && ok;
             }
             done += (size_t) r;
         }
     }
     return ok;
 #endif
+}
+
+/// Copies request q's windows to their destinations; returns false if it read too little for one.
+bool land_request(Scratch& sc, size_t q) {
+    const Req& r = sc.req[q];
+    for (size_t w = r.win0; w < r.win0 + r.wins; ++w) {
+        const Window& x = sc.win[w];
+        // A sector-aligned request may extend past EOF while all of the piece's bytes are present.
+        if (sc.got[q] < (int64_t) (x.in_req + x.skip + x.n))
+            return false;
+        std::memcpy(x.dst, sc.buf + r.pos + x.in_req + x.skip, (size_t) x.n);
+    }
+    return true;
 }
 
 }  // namespace

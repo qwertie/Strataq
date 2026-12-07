@@ -1021,6 +1021,8 @@ struct Model::Impl {
     // attention, after the routing and the shared expert, after the experts' gate / up, after the wait for the CPU
     // lane, after the down pass and the post - read after the token's sync, each the time since the mark before it
     bool prof_on = strata::settings().is_on("ds4-prof", false);
+    /// Enables the CPU-lane spans recorded in Stats::lane_*.
+    const bool lane_prof = strata::settings().is_on("ds4-lane-prof", false);
     // STRATA_DS4_PRED_DUMP=file (predictor data, the chunked prompt path): per layer and chunk u8 layer, u16 T, T x 384 fp16 router
     // logits, T x 256 fp16 projection of the router input.  STRATA_DS4_XIN_DUMP=file (expert similarity inputs): u8 layer, u16 T,
     // T x D fp32 router inputs, the first STRATA_DS4_XIN_N (1024) tokens of each layer.

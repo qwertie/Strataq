@@ -1551,6 +1551,9 @@ constexpr SettingInfo kSettings[] = {
      "Q8_K; off by default, also on the Ryzen AI Max+ 395. The CPU lane now rounds per 32 as the GPU does."},
     {"ds4-lane-free", Int, DSV41, Default,
      "Sets how many CPU cores the CPU lane leaves free. Default 2; 0 uses them all."},
+    {"ds4-lane-prof", Switch, DSV41, Debug,
+     "Adds expert fetch time and low-bit GGUF CPU compute spans (quantizing, gate/up, down) to the decode "
+     "counters. Off by default."},
     {"ds4-lane-skip", Switch, DSV41, Debug,
      "Skips the CPU lane's computing, to time everything else. The answers are wrong. Off by default."},
     {"ds4-launch-check", Switch, DSV41, Debug,

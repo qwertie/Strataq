@@ -1222,13 +1222,28 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             if (mx) gg::moe_gate_up(ma, d.x, d.xg, s);
             else x3::moe_gate_up(ma, d.x, d.xg, s);
             const double m1 = tlog2 ? now_ms() : 0.0;
-            prof_mark(d, 3);
-            if (lead) strata::models::lane_wait(slot, sq, s);
-            const double m2 = tlog2 ? now_ms() : 0.0;
-            prof_mark(d, 4);
-            if (mx) gg::moe_down(ma, d.xg, d.sh_out, d.moe_out, s);
-            else x3::moe_down(ma, d.xg, d.sh_out, d.moe_out, s);
-            if (tlog2) { t_moe_gu += m1 - m0; t_moe_wait += m2 - m1; t_moe_dn += now_ms() - m2; ++t_moe_n; }
+            double m2 = 0.0, down_before_wait_ms = 0.0;
+            const auto wait_for_lane = [&] {
+                if (tlog2 && mx)
+                    down_before_wait_ms = now_ms() - m1;
+                prof_mark(d, 3);
+                if (lead)
+                    strata::models::lane_wait(slot, sq, s);
+                m2 = tlog2 ? now_ms() : 0.0;
+                prof_mark(d, 4);
+            };
+            if (mx) {
+                gg::moe_down(ma, d.xg, d.sh_out, d.moe_out, s, wait_for_lane);
+            } else {
+                wait_for_lane();
+                x3::moe_down(ma, d.xg, d.sh_out, d.moe_out, s);
+            }
+            if (tlog2) {
+                t_moe_gu += m1 - m0;
+                t_moe_wait += m2 - m1 - down_before_wait_ms;
+                t_moe_dn += down_before_wait_ms + now_ms() - m2;
+                ++t_moe_n;
+            }
         } else {   // each distinct expert read once for the window's tokens
             gf::MoeWin mw;
             mw.plan_ptr = d.plan_ptr;

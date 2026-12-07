@@ -116,12 +116,18 @@ struct Stats {
     int skip_on = -1;                 // DISK_SKIP_AUTO: 1 skipping, 0 off (warm), -1 not in use
     int64_t skip_switches = 0;        // ... the times it switched
     double skip_cold = 0.0;           // ... the cold share over its window (while skipping)
-    double prof_ms[6] = {};          // STRATA_DS4_PROF: the GPU's time in decode by stage (between layers, attention, routing +
-    int64_t prof_tokens = 0;         // shared expert, experts' gate / up, the wait for the CPU lane, down + post)
+    // STRATA_DS4_PROF: GPU decode time between layers, in attention, routing + shared expert, experts before the
+    // CPU wait, the wait itself, and experts + post after it. GGUF single-token down runs before the wait.
+    double prof_ms[6] = {};
+    int64_t prof_tokens = 0;
     int64_t drafts_offered = 0, drafts_accepted = 0, drafts_rounds = 0;
     // per draft position (the 1st .. 8th of a round): verified with all the drafts before it accepted, and accepted
     int64_t draft_reached[8] = {}, draft_kept[8] = {};
     double draft_ms = 0.0, verify_ms = 0.0;   // the drafter's time, the verification windows' time
+    /// STRATA_DS4_LANE_PROF: expert fetch time from RAM or SSD; compute spans cover low-bit GGUF experts only.
+    double lane_fetch_ms = 0.0, lane_quant_ms = 0.0, lane_gate_up_ms = 0.0, lane_down_ms = 0.0;
+    /// Low-bit GGUF work entries and logical weight bytes consumed by their gate/up and down jobs.
+    int64_t lane_entries = 0, lane_bytes = 0;
 };
 
 /// Formats model-wide work per token fed between snapshots for PagedDeepSeek's request-end log. Concurrent
@@ -138,11 +144,23 @@ inline std::string describe_decode_counters(const Stats& a, const Stats& b) {
         (double) (b.experts - a.experts) / n, (double) (b.cpu_experts - a.cpu_experts) / n);
     if (const double pt = (double) (b.prof_tokens - a.prof_tokens); pt > 0 && at > 0 && at < (int) sizeof text)
         std::snprintf(text + at, sizeof text - (size_t) at, "; GPU (STRATA_DS4_PROF) between %.2f attention %.2f routing %.2f "
-                      "gate/up %.2f CPU wait %.2f down %.2f", (b.prof_ms[0] - a.prof_ms[0]) / pt,
+                      "experts before wait %.2f CPU wait %.2f experts/post after wait %.2f",
+                      (b.prof_ms[0] - a.prof_ms[0]) / pt,
                       (b.prof_ms[1] - a.prof_ms[1]) / pt, (b.prof_ms[2] - a.prof_ms[2]) / pt,
                       (b.prof_ms[3] - a.prof_ms[3]) / pt, (b.prof_ms[4] - a.prof_ms[4]) / pt,
                       (b.prof_ms[5] - a.prof_ms[5]) / pt);
-    return text;
+    std::string out = text;
+    if (b.lane_entries > a.lane_entries) {
+        const double jobs_ms = (b.lane_gate_up_ms - a.lane_gate_up_ms) + (b.lane_down_ms - a.lane_down_ms);
+        std::snprintf(text, sizeof text, "; CPU lane (STRATA_DS4_LANE_PROF) ms a token: fetch %.2f quantize %.2f "
+                      "gate/up %.2f down %.2f; entries a token %.1f, %.1f GB/s in gate/up and down",
+                      (b.lane_fetch_ms - a.lane_fetch_ms) / n, (b.lane_quant_ms - a.lane_quant_ms) / n,
+                      (b.lane_gate_up_ms - a.lane_gate_up_ms) / n, (b.lane_down_ms - a.lane_down_ms) / n,
+                      (double) (b.lane_entries - a.lane_entries) / n,
+                      (double) (b.lane_bytes - a.lane_bytes) / std::max(jobs_ms, 1e-9) / 1e6);
+        out += text;
+    }
+    return out;
 }
 
 class Model {

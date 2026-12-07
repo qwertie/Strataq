@@ -912,6 +912,23 @@ Exact flags, misses, reads, memory minimums, identity checks and validation are 
 [full report](../benchmarks/bespoke/2026-11-04-ds41-realistic/README.md). Port 8080 and the user's server were
 untouched.
 
+## DeepSeek's CPU lane during decode (6 December 2026)
+
+`STRATA_DS4_LANE_PROF=1` adds the CPU lane's time a token by part to the request-end "decode counters" line: waiting
+for the experts' bytes (fetch), quantizing their inputs, the gate/up and the down jobs, and the rate those jobs read
+the weights at. On the Ryzen AI Max+ 395 (Windows, HIP), IST-DAS 2.00 bpw, `--gpu-mib 57000 --ram-mib 36864` (the RAM
+pool got 29.5 GiB), greedy 128-token answers at 13-16 tok/s: 24-51 experts a token ran on the CPU; fetch took 9-29 ms
+a token, nearly all of it SSD reads of the 27-76 MB of experts that neither pool held; the jobs took 5-11 ms at
+37-45 GB/s, about what the Q8F rows reach alone; quantizing took under 0.1 ms. So the lane waits mostly for the SSD.
+
+Two changes that leave every bit as it was (`npm run parity -- --exact`, all setups) made the lane's wait shorter:
+each SSD read's bytes are copied out of the staging buffer while the later reads of a batch are still running
+(fetch a megabyte 5-9% shorter), and on the one-token path the GPU computes its own experts' down rows before it waits
+for the CPU lane (the time a token outside fetch and Engram reads 0.4 ms shorter in 7 of 8 paired prompts). Together,
+3 starts of the same 6 prompts in a mirrored order: 14.30 against 13.88 tok/s (+3%), some of it from SSD slow spells
+that fell unevenly on the arms; the time a token outside fetch and Engram reads was 0.47 ms shorter. Rows a job
+(32, 64, 128) and computing the experts in RAM while the others are read made no difference beyond the spread.
+
 ## An RTX 3080 and an RTX 3060 on one PC (4 December 2026)
 
 The PC has an RTX 3080 20 GB on PCIe 3.0 x16 and an RTX 3060 12 GB on a PCIe 3.0 x4 slot behind the chipset (2.8 GB/s
