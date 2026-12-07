@@ -17,7 +17,8 @@
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 107.6,
+            "vramGB": 64,
+            "sharedGB": 43.6,
             "alloc": 54.5
           }
         ]
@@ -139,7 +140,8 @@
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 107.6,
+            "vramGB": 64,
+            "sharedGB": 43.6,
             "alloc": 54.5
           }
         ]
