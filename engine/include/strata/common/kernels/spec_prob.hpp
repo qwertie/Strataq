@@ -61,14 +61,6 @@ inline float spec_draft_temp_scale() {
     return s;
 }
 
-/// STRATA_SPEC_MIN_TEMP=x: coupled / probabilistic drafting only for requests with temperature >= x (default 0: every
-/// sampled request).  Measured on the RTX 3060 and 5070: sampled drafting gains at temperature 1.0 and loses below
-/// about 0.7, where the draft head's argmax is the better guess; below x the drafter keeps its argmax drafts.
-inline float spec_min_temp() {
-    static const float s = (float) strata::settings().double_or("spec-min-temp", 0.0);
-    return s;
-}
-
 /// One q row = 128 int32 slots: 64 token ids (-1 ends the list), then the 64 probabilities as float bits.
 inline constexpr int kSpecQEntries = 64;
 inline constexpr int kSpecQStride = 2 * kSpecQEntries;

@@ -203,8 +203,8 @@ bool session_save_checkpoints(const std::vector<ConversationCheckpoint>& chain, 
                               std::vector<ConversationCheckpoint>& out, std::string& why);
 
 // What a read checks before it allocates.  Every count is checked against the bytes left in the payload and against
-// these limits BEFORE its array is allocated; the defaults accept whatever the payload can hold.  The engine sets all
-// of them from its runtime (conversation_session_read_limits), and then the file size is bounded too.
+// these limits BEFORE its array is allocated; the defaults accept whatever the payload can hold.  A caller that sets
+// all of them from its runtime bounds the file size too.
 struct SessionReadLimits {
     uint64_t max_file_bytes = UINT64_MAX;
     uint64_t max_tokens = UINT64_MAX;       // token and image counts of the live state and of each checkpoint
