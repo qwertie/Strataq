@@ -1,6 +1,5 @@
 // io_priority_test (#4733): on Windows a process that starts at Low I/O priority is put back to Normal; elsewhere the call does nothing.
 #include "strata/base/platform/io_priority.hpp"
-#include "strata/base/settings.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -30,11 +29,6 @@ int main() {
     // 2. already Normal: untouched, reported as 2
     was = strata::platform::restore_normal_io_priority(nullptr);
     if (was != 2 || io_prio() != 2) { std::printf("FAIL normal: was=%d now=%lu\n", was, io_prio()); ++bad; }
-    // 3. STRATA_KEEP_IO_PRIORITY=1 leaves a low value alone
-    strata::settings().set("keep-io-priority", "1");
-    set_io_prio(1);
-    was = strata::platform::restore_normal_io_priority(nullptr);
-    if (was != -1 || io_prio() != 1) { std::printf("FAIL keep: was=%d now=%lu\n", was, io_prio()); ++bad; }
     std::printf(bad == 0 ? "io_priority_test: OK\n" : "io_priority_test: %d FAILED\n", bad);
     return bad == 0 ? 0 : 1;
 #else

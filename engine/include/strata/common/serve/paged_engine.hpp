@@ -190,7 +190,8 @@ int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExp
 // ---- a model's start (paged_start.cpp): what every model's start does before serve_paged_model
 
 /// Takes the listed settings out of `argv` (strata::take_setting_args) and reads the engine's own (PagedSettings:
-/// tokens-min, gpu-mib, rows, ...) into `s`; what is left is the model's.  `program` starts its error messages.  Gets
+/// tokens-min, gpu-mib, rows, ...) into `s`; what is left is the model's.  With raise-io-priority on, it also puts a
+/// low disk priority the engine inherited back to normal (io_priority.hpp).  `program` starts its error messages.  Gets
 /// -1 to go on, else the exit status.
 int take_paged_options(int& argc, char** argv, const std::string& program, PagedSettings& s);
 /// Reads into `s` each of the engine's own settings that `from` has a value for, leaving the others as they are: at
