@@ -6,9 +6,10 @@
 import { SortDirection } from 'datatable-tree';
 
 import {
-    BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile,
-    type BenchmarkIndex, type BenchmarkSettings, type SLOW_LIMITS,
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, HACKS_OFF, isSlow, median, summarize, type BenchmarkEntry,
+    type BenchmarkFile, type BenchmarkIndex, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
+import { NEW_PRESET, splitArgs } from '../../base/presets.ts';
 
 /** Describes a column of the table. `aggregate` is set on columns of numbers: whether a group row shows the best
  *  (largest) figure of its entries or their median. */
@@ -36,7 +37,7 @@ const COLUMN_LIST = [
     { name: 'os', heading: 'OS, CPU', width: 150 },
     { name: 'gpu', heading: 'GPU', width: 140 },
     { name: 'date', heading: 'Date and git hash', width: 150 },
-    { name: 'settings', heading: 'Settings & Notes', width: 260 },
+    { name: 'settings', heading: 'Settings & Notes', width: 420 },
 ] as const satisfies readonly ColumnInfo[];
 
 /** Names a column of the table. */
@@ -110,7 +111,7 @@ export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
     const gpus = hw.gpus.map(g => g.name).join(' + ') || '?';
     const os = `${OS_NAMES[hw.os] ?? hw.os} ${ARCH_NAMES[hw.arch] ?? hw.arch}`;
     const memory = [settings.memoryGB.ram, ...settings.memoryGB.gpus];
-    const notes = getSettingsText(settings);
+    const notes = getSettingsText(entry);
     const prompts = [settings.prompts, ...s.acceptance === undefined ? [] : [`${Math.round(100 * s.acceptance)}%`]];
     return {
         key,
@@ -224,6 +225,11 @@ function formatPercent(value: number | undefined): string {
 
 const OS_NAMES: Record<string, string> = { Windows: 'Win', Linux: 'Lin', macOS: 'Mac' };
 const ARCH_NAMES: Record<string, string> = { arm64: 'ARM' };
+/** The engine arguments the Settings column leaves out, written as the benchmark script records them
+ *  (`--flag value`): the standard settings' own, the expert profile that comes with the pack, and --resident-experts,
+ *  which strata-q38 accepts but ignores. */
+const USUAL_ARGS: ReadonlySet<string> = new Set(splitArgs([...NEW_PRESET.args, ...HACKS_OFF, '--expert-profile',
+    'expert-profile.bin', '--resident-experts']).map(([flag, values]) => [flag, ...values].join(' ')));
 
 /** Reads one results file into rows, throwing if it is not a results file of the version this page reads. */
 async function readRows(path: string, getJson: (path: string) => Promise<unknown>): Promise<BenchRow[]> {
@@ -269,14 +275,20 @@ function formatWithBound(speed: number, bound: number | undefined): string {
     return bound === undefined ? formatFigure(speed) : `${formatFigure(speed)} (${formatFigure(bound)})`;
 }
 
-/** Summarizes the settings compactly: `T=.7-t, standard, drafter on, --kv int8, NAME=value`. */
-function getSettingsText(s: BenchmarkSettings): string {
+/** Summarizes an entry's settings compactly, leaving out USUAL_ARGS: `T=.7-t, standard, drafter on, --kv int8,
+ *  NAME=value`. */
+function getSettingsText(entry: BenchmarkEntry): string {
+    const s = entry.settings;
     const temperature = String(s.temperature).replace(/^0\./, '.');
+    const args = s.args.filter(arg => !USUAL_ARGS.has(arg));
+    // Without --expert-profile, strata-ds41 reads the pack's expert-profile.bin but strata-q38 starts with none
+    const noProfile = !/deepseek/i.test(entry.model) && !s.args.some(arg => arg.startsWith('--expert-profile '));
     return [
         s.temperature ? `T=${temperature}-${s.draftRule.charAt(0) || '?'}` : 'T=0',
         s.standard ? 'standard' : 'profile',
         ...s.drafter === 'auto' ? [] : [`drafter ${s.drafter}`],
-        ...s.args.length ? [s.args.join(' ')] : [],
+        ...noProfile ? ['no expert profile'] : [],
+        ...args.length ? [args.join(' ')] : [],
         ...Object.entries(s.env).map(([name, value]) => `${name}=${value}`),
     ].join(', ');
 }

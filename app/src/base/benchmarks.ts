@@ -173,6 +173,11 @@ export const LONG_PROMPT_TOKENS = 14336;
 /** Limits under which a figure counts as bad or slow, marked with `*` (isSlow). */
 export const SLOW_LIMITS = { vramPct: 20, ssd: 1, pcie: 5, ram: 25, vram: 200 } as const;
 
+/** The engine arguments that turn off the settings trading answer quality for speed: the benchmark script adds them
+ *  to the standard settings so that every result is of the same answers. */
+export const HACKS_OFF: readonly string[] = ['--expert-skip-hack', '0', '--expert-drop-pct-hack', '0',
+    '--disk-skip-hack', '0', '--route-prior-pct', '0'];
+
 /** Gets the key that tells whether two entries have the same inputs: every field but `runs`. */
 export function getEntryKey(entry: Omit<BenchmarkEntry, 'runs'> | BenchmarkEntry): string {
     const { runs: _, ...inputs } = { runs: undefined, ...entry };

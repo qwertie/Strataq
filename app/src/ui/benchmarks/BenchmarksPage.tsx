@@ -105,30 +105,28 @@ function Glossary() {
     return (
         <dl className="bench-glossary">
             <dt>RAM+VRAM</dt>
-            <dd>Main memory + video RAM given to Strataq, in GB; more numbers if more GPUs (32+10+15 means 32 GB of
-                RAM, 10 GB on the first GPU and 15 on the second).</dd>
+            <dd>Main memory + video RAM allocated to Strataq in GB; more numbers if more GPUs (32+10+15 means 10 GB on
+                first GPU and 15 on second GPU).</dd>
             <dt>Transfer speeds</dt>
-            <dd>Measured speeds of the SSD, the PCIe link (RAM to GPU), main memory and GPU memory, in GB/s. The
-                memory speeds count the bytes a copy reads and writes.</dd>
+            <dd>Measured speed of SSD, PCIe, main memory and GPU memory respectively, in GB/s. Main and GPU memory are
+                measured by copying a block of memory, counting the bytes read plus the bytes written.</dd>
             <dt>PIVR</dt>
-            <dd>Percent of the model's weights In VRAM when the generation measurement started.</dd>
+            <dd>Percent of model loaded in VRAM when generation measurement started (%).</dd>
             <dt>Gen and PP</dt>
-            <dd>Generation and prompt-reading (prefill) speed in tokens per second, after a warm-up. With several
-                conversations at once, Gen counts the tokens of all of them. PP reads a prompt of about
+            <dd>Generation and prompt processing (prefill) speed in tokens/sec after warmup. In case of multiple
+                concurrent conversations this shows tokens accepted by all. PP reads a prompt of
                 {' '}{LONG_PROMPT_TOKENS.toLocaleString('en-US')} tokens, stopping at the end of a chunk after 30
-                seconds. In parentheses: transfer-only estimates
-                without MTP if every expert is in RAM (Gen: dense weights read from VRAM and each step's experts from
-                RAM; PP: every expert copied once per prompt chunk). These omit compute costs and transfer overlap;
-                they are not strict upper bounds. On unified memory, the copy and GPU reads share bandwidth.</dd>
+                seconds. In parentheses: calculated theoretical max speed without MTP based on memory bandwidth, if
+                all experts are in RAM.</dd>
             <dt>Concurrency+MTP</dt>
-            <dd>Conversations at once + most draft tokens per step = rows per step. In parentheses: the prompts (sp =
-                the standard prompts) and, when the drafter ran, the share of draft tokens the model kept.</dd>
+            <dd>Number of concurrent conversations + max number of draft tokens = number of "rows" (in parentheses:
+                sp = standard prompts. The draft acceptance rate is shown if MTP is on).</dd>
             <dt>sp</dt>
             <dd>Standard prompts: {STANDARD_PROMPTS.map(prompt => `"${truncate(prompt, 90)}"`).join(', ')}.</dd>
             <dt>T</dt>
-            <dd>Temperature and draft acceptance rule (t = typical, s = speculative, e = exact).</dd>
+            <dd>Temperature and MTP acceptance mode (t=typical, s=speculative, e=exact).</dd>
             <dt>*</dt>
-            <dd>Bad or slow: under {limits.vramPct}% of the model's weights fit in VRAM, under {limits.ssd} GB/s SSD,
+            <dd>Bad/slow: under {limits.vramPct}% of model weights fit, under {limits.ssd} GB/s SSD,
                 under {limits.pcie} GB/s bus connection, under {limits.ram} GB/s RAM, under {limits.vram} GB/s
                 VRAM.</dd>
         </dl>);

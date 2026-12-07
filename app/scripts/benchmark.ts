@@ -29,7 +29,8 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
 import {
-    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, getLongPrompt, LONG_PROMPT_TOKENS, STANDARD_PROMPTS, summarize,
+    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, getLongPrompt, HACKS_OFF, LONG_PROMPT_TOKENS,
+    STANDARD_PROMPTS, summarize,
     type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkRun, type BenchmarkSettings,
     type Hardware, type TransferSpeeds, type Trial,
 } from '../src/base/benchmarks.ts';
@@ -61,11 +62,7 @@ const AGREEMENT = 0.01;
 const MODEL_FILE_FLAGS = ['--pack', '--native', '--ple-gguf', '--mtp'];
 /** The flags the standard settings keep from the profile: the model's files and the machine's memory. */
 const STANDARD_KEPT_FLAGS = [...MODEL_FILE_FLAGS, '--eos', '--gpu-mib', '--ram-mib', '--vram-reserve-mib',
-    '--resident-experts', '--expert-profile'];
-/** The flags that turn off the settings that trade answer quality for speed, which the standard settings use so that
- *  every result is of the same answers. */
-const HACKS_OFF = ['--expert-skip-hack', '0', '--expert-drop-pct-hack', '0', '--disk-skip-hack', '0',
-    '--route-prior-pct', '0'];
+    '--expert-profile'];
 /** The flags every benchmark sets: no conversations saved at the end, the memories' speeds measured at start. */
 const BENCHMARK_FLAGS: [string, string][] = [['--save-on-shutdown', 'off'], ['--measure-memory', '1']];
 /** The drafter setting's values, by the number the engine reports. */

@@ -48,8 +48,20 @@ describe('benchmarks page rows', () => {
         expect(c.os).toEqual({ text: 'Win x64', sub: 'Test CPU' });
         expect(c.gpu.text).toBe('Test GPU');
         expect(c.date).toEqual({ text: '2026-12-05: abcd1234', tip: '1 run, 1 trial' });
-        expect(c.settings.text).toBe('T=.7-t, standard, --kv int8, TEST_VAR=1');
+        expect(c.settings.text).toBe('T=.7-t, standard, no expert profile, --kv int8, TEST_VAR=1');
         expect(getEntryRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
+    });
+
+    it('leaves the usual engine arguments out of the settings', () => {
+        const entry = makeEntry();
+        entry.settings.args = ['--expert-profile expert-profile.bin', '--vram-reserve-mib 300', '--resident-experts',
+            '--draft-rule typical', '--drafter auto', '--expert-skip-hack 0', '--prefill 16384'];
+        expect(getEntryRow(entry, 'k').cells.settings.text)
+            .toBe('T=.7-t, standard, --vram-reserve-mib 300 --prefill 16384, TEST_VAR=1');
+        entry.model = 'DeepSeek V4.1';
+        entry.settings.args = ['--expert-profile mine.bin'];
+        expect(getEntryRow(entry, 'k').cells.settings.text)
+            .toBe('T=.7-t, standard, --expert-profile mine.bin, TEST_VAR=1');
     });
 
     it('marks unknown speeds and figures', () => {
