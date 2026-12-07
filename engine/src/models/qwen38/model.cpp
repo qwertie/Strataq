@@ -233,12 +233,11 @@ int Model::load() {
             return !out.empty();
         };
         split_auto = o.layer_split == "auto";
-        bool ok = own_stages && (split_auto || ints(o.layer_split, split_at));
+        bool ok = split_auto || ints(o.layer_split, split_at);
         if (ok && !o.split_device.empty()) ok = ints(o.split_device, split_devs);
         else if (ok)
             for (int d = 1; d < n_dev && (split_auto || split_devs.size() < split_at.size()); ++d) split_devs.push_back(d);
         if (ok && !split_auto && split_devs.empty() && split_at.size() == 1) split_devs.push_back(0);   // one GPU
-        split_same = ok && split_devs.size() == 1 && split_devs[0] == 0 && !split_auto && !own_stages;
         // THE LAYER SPLIT'S SPILL WALK, STEP 6: FEWER CARDS.  Under `auto`, a later card with too little free memory to hold even a trimmed share (a card another program fills) is left out
         // of the split, said plainly; with none left the start is the single card's, with its own walk and the rest of the experts in RAM.  Only the cards the engine would have picked.
         if (ok && split_auto && !split_devs.empty() && !strata::settings().is_on("spill-off", false) &&
@@ -268,21 +267,19 @@ int Model::load() {
         } else if (ok) {
             ok = (split_auto || split_at.size() == split_devs.size()) && split_devs.size() < (size_t) SplitDrive::kMax;
             for (size_t i = 0; ok && i < split_at.size(); ++i) ok = split_at[i] >= 2 && (i == 0 || split_at[i] > split_at[i - 1]);
-            for (size_t i = 0; ok && !split_same && i < split_devs.size(); ++i) {
-                ok = (split_devs[i] > 0 || own_stages) && split_devs[i] < n_dev;
-                for (size_t j = 0; ok && j < i && !own_stages; ++j) ok = split_devs[i] != split_devs[j];
-            }
+            for (size_t i = 0; ok && i < split_devs.size(); ++i)
+                ok = split_devs[i] < n_dev;
         }
         if (!ok) {
             std::fprintf(stderr, "strata generate: --layer-split K[,K2..]|auto needs rising K from 2, and one "
-                                 "distinct GPU per K in --split-device (1..%d; or 0 with one K: the same GPU). K is the "
+                                 "visible device per K in --split-device (0..%d; devices may repeat). K is the "
                                  "FIRST LAYER of each later GPU, not a count of layers per card: \"24,36,42\" for 4 "
                                  "GPUs, not \"24,12,6,6\" (got \"%s\")\n", n_dev - 1, o.layer_split.c_str());
             return 2;
         }
     }
-    multi_gpu = !split_devs.empty() && !split_same;
-    // STRATA_PRIMARY_DEVICE: a later stage's list (`--split-device` values must be > 0) still assumes the
+    multi_gpu = !split_devs.empty();
+    // STRATA_PRIMARY_DEVICE: a later stage's list (`--split-device`) assumes the
     // primary is device 0 - refuse the combination rather than mis-place a stage.  The peer tier takes the
     // primary into account (peer_experts.cpp).
     if (primary_device != 0 && !o.layer_split.empty()) {
@@ -1677,7 +1674,7 @@ int Model::load() {
         stages.push_back(std::make_unique<GpuStage>());
         GpuStage& st = *stages.back();
         st.dev = split_devs[i];
-        double free_gib = 0;   // (own_stages: a stage on CUDA0, which the preflight takes for a helper's mistake)
+        double free_gib = 0;   // A stage may use CUDA0; the preflight otherwise treats it as a helper GPU.
         if (st.dev != primary_device && !strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
@@ -2158,12 +2155,7 @@ int Model::load() {
                                  "follows)\n", dev, (double) fb / 1073741824.0);
         }
 
-    // ---- CUDA0's session, and the stages' sessions: sized to each device's own layer range (the carve).  A
-    // stage that runs [lb, le) carves only those layers' GDN rows and QSA pools - before the carve every stage
-    // held all 48 layers' state whatever layers it ran, which is the same disease the chunked-QSA-prefill PR
-    // fixed in llama.cpp: allocation sized by the whole model instead of the device's own work.
-    // the layer ranges a session is carved in, one per stage: LIST_CONVERSATIONS gives a session's size from them
-    // (session_bytes)
+    // Sessions cover every layer so the paged engine can move a split's cut at run time.
     {
         const strata::core::OnDevice on0(primary_device);   // STRATA_PRIMARY_DEVICE (upstream: a literal 0)
         const int64_t hi0 = multi_gpu ? split_at[0] : -1;
@@ -2183,15 +2175,12 @@ int Model::load() {
             strata::core::qsa_set_kv_elastic(on, init > 0 ? init : 16384);
             strata::core::ExpertCache::set_vmm(on);
         }
-        session_layers.emplace_back(0, hi0);
-        // strata-q38 moves the cut while it runs (session_set_layers), so its sessions are carved for every layer
-        const int64_t carved_hi = own_stages ? -1 : hi0;
-        if (strata::core::allocate_device(&sbuf, strata::core::session_bytes(g, o.max_context, K, 0, carved_hi),
+        if (strata::core::allocate_device(&sbuf, strata::core::session_bytes(g, o.max_context, K),
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
             std::fprintf(stderr, "strata generate: session state allocation failed\n");
             return 1;
         }
-        if (strata::core::session_init(g, o.max_context, K, sbuf, ss, 0, carved_hi) == 0) {
+        if (strata::core::session_init(g, o.max_context, K, sbuf, ss) == 0) {
             std::fprintf(stderr, "strata generate: session_init failed\n");
             return 1;
         }
@@ -2223,13 +2212,10 @@ int Model::load() {
         GpuStage& st = *stages[i];
         const strata::core::OnDevice on(st.dev);
         void* sbuf_s = nullptr;
-        session_layers.emplace_back(st.lb, st.le);
-        const int64_t carved_lb = own_stages ? 0 : st.lb, carved_le = own_stages ? -1 : st.le;   // (as CUDA0's)
-        if (strata::core::allocate_device(&sbuf_s, strata::core::session_bytes(g, o.max_context, K, carved_lb,
-            carved_le),
+        if (strata::core::allocate_device(&sbuf_s, strata::core::session_bytes(g, o.max_context, K),
             {"other", "Device allocations", "Model working buffers"}) !=
                 cudaSuccess ||
-            strata::core::session_init(g, o.max_context, K, sbuf_s, st.ss, carved_lb, carved_le) == 0) {
+            strata::core::session_init(g, o.max_context, K, sbuf_s, st.ss) == 0) {
             std::fprintf(stderr, "strata generate: layer split, CUDA%d: the session state failed\n", st.dev);
             return 1;
         }
@@ -4496,10 +4482,9 @@ void set_expert_skip_default(const Model& m, int64_t gpu_experts, const char* wh
     // every token of a verify window routes at rank 7 or lower (the last 3 of Qwen3.8's 10 picks) is neither copied
     // nor computed (answers differ slightly from 0.1.41, KL ~0.003-0.006).  --expert-skip-hack 0
     // restores 0.1.41's bytes.  Nothing to do, so no default and no line, when every expert is in VRAM; off with
-    // --batch slots (a window then mixes requests, and one request's skip would depend on another's tokens) and, as in
-    // the dispatch, with a peer or helper GPU.  A layer split is fine: each stage skips by itself.  The paged engine's
-    // windows mix its conversations too, but there the owner chose to keep the skip: a high rank in any row keeps the
-    // expert for every row, which keeps each answer nearer the full model.
+    // a peer or helper GPU, as in the dispatch. A layer split is fine: each stage skips by itself. In windows that
+    // mix conversations, a high rank in any row keeps the expert for every row, which keeps each answer nearer
+    // the full model.
     const int skip = std::max((int) m.g.n_expert_used - 7, 0);
     // #1884: with nearly every expert in the GPU cache (V100 32 GB, Coder IQ1_M: 94.8% of the experts, 99.9% decode
     // hits) the few misses are cheap and the skip costs more draft acceptance (70.1% -> 68.2%) than it saves:
@@ -4628,8 +4613,6 @@ void drive_pool_split_invariant(void* u, const strata::models::LaneRequest& r, s
 }
 
 namespace {
-// The plain reason for an out-of-memory in the loads that follow the request slots' sessions (the draft layer, the native head): with --batch N
-// those N sessions came out of the card before the cache was sized, and a card that is short for them has nothing left for these.
 // Windows' WDDM driver model: native Windows, or WSL2 (its GPU goes through /dev/dxg to the Windows driver).  There,
 // pinning a large arena into two CUDA contexts leaves WDDM refusing every later allocation (the 5080 + 3090 rig);
 // a Linux driver has no such limit (#253: the 8 GiB cap cost a 4090 + 3060 split 3x of its prompt speed).

@@ -192,10 +192,6 @@ public:
     std::vector<int64_t> split_at;   ///< --layer-split: the first layer of each later stage
     std::vector<int> split_devs;     ///< the device of each later stage
     bool split_auto = false;         ///< --layer-split auto: the split points are searched once the weights are in
-    bool split_same = false;         ///< a split on one GPU (--split-device 0) whose stages share CUDA0's state
-    /// strata-q38: a layer split without --serve, each stage with weights, an expert cache and a session of its own
-    /// on its card, CUDA0 too (--split-device 0,..: several stages on one GPU, the test of a split on one card)
-    bool own_stages = false;
     /// A layer split across GPUs; cleared by --split-skip-if-fits before any stage loads
     bool multi_gpu = false;
     bool remote_caches = false;      ///< --expert-cache-remote asks for a helper GPU's expert cache
@@ -238,8 +234,6 @@ public:
     bool pf_borrow = false;           ///< the prompt path borrows expert-cache slots instead of owning its buffers
     int64_t split_pf_mib = 0;         ///< a layer split's own prompt buffers per stage, MiB (0: none or borrowed)
     std::vector<std::pair<int32_t, int32_t>> profile_all;      ///< a layer split's whole ranking, before stages' shares
-    /// The layer ranges a session is carved in, one per stage
-    std::vector<std::pair<int64_t, int64_t>> session_layers;
     strata::core::MtpDrafter mtp;
     /// The draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference
     static inline const strata::core::ModelGeometry draft_geometry = strata::core::kCompiledGeometry;

@@ -12,6 +12,12 @@ describe('getArg and setArg', () => {
         expect(setArg(args, '--rows', undefined)).toEqual(['--pack', 'P', '--vision']);
     });
 
+    it('keeps a saved compatibility switch separate from the next option', () => {
+        const args = ['--prefill-head-alias', '--rows', '4'];
+        expect(getArg(args, '--rows')).toBe('4');
+        expect(setArg(args, '--prefill-head-alias', undefined)).toEqual(['--rows', '4']);
+    });
+
     it('treat --route-tail-skip R as --expert-skip-hack -R', () => {
         const args = ['--route-tail-skip', '7', '--rows', '4'];
         expect(getArg(args, '--expert-skip-hack')).toBe('-7');

@@ -429,16 +429,14 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--spec") o.spec = std::atoi(next("--spec"));
         else if (a == "--batch") o.batch = std::atoi(next("--batch"));
         else if (a == "--trim-stage-weights") {}   // accepted for older run configs: every split now loads only each card's layers
-        // accepted for older run configs: strata-q38 always ignored the DFlash2 drafter, the pipelined windows and the
-        // old engine's request loop (the app still passes --serve), elastic VRAM, conversation cache, asynchronous
-        // adaptive tier, learned profile and long prompt-lookup windows
+        // Compatibility options in saved presets and app requests are accepted without changing the paged engine.
         else if (a == "--draft" || a == "--draft-model" || a == "--draft-fallback" || a == "--draft-conf" || a == "--draft-cap" ||
                  a == "--draft-mtp-spec" || a == "--pipeline-windows" || a == "--peer-adapt-swaps" ||
                  a == "--vram-segment-mib" || a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
                  a == "--conversation-cache-min-free-mib" || a == "--adapt-async" || a == "--expert-profile-save" ||
                  a == "--lookup-max-t")
             next(a.c_str());
-        else if (a == "--serve" || a == "--vram-elastic") {}
+        else if (a == "--serve" || a == "--vram-elastic" || a == "--prefill-head-alias") {}
         else if (a == "--stop-eos") {}
         else if (a == "--mtp") o.mtp = next("--mtp");
         else if (a == "--mtp-window") o.mtp_window = std::atoll(next("--mtp-window"));

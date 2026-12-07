@@ -185,7 +185,7 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 Read this table before you try one of these opt-in switches again. Upstream Strata measured them, mostly on engine
 0.1.41 and later, and left them off. The numbers are upstream's, most of them from its old Qwen engine on NVIDIA cards,
 not from Strataq's paged engines (`strata-q38`, `strata-ds41`, `strata-q36`), so a result may not hold here. The code
-still reads every switch in the table but `--prefill-head-alias`, which went with the old Qwen engine. Numbers such as
+still reads every switch in the table but `--prefill-head-alias`, which is accepted and ignored. Numbers such as
 #906 are [upstream's issues and pull
 requests](https://github.com/Niko1221/Strata/issues).
 

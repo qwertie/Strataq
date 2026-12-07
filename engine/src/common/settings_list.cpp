@@ -1160,6 +1160,8 @@ constexpr SettingInfo kSettings[] = {
      "Reads a prompt on its own thread while the slot groups keep decoding in the pipeline. Off by default."},
     {"piped-concurrent-prio", Switch, Qwen38, OptIn,
      "Gives the decode windows top stream priority during concurrent prompts. On by default; 0 turns it off."},
+    {"prefill-head-alias", Switch, Qwen38, Retired,
+     "Ignored by strata-q38. Was: lent the output head's VRAM to prompt buffers between requests."},
     {"piped-mtp", Int, Qwen38, Retired,
      "Gone with the old engine's --batch slots. Was: let each slot draft inside the pipelined batch groups, with "
      "--batch-mtp. Default 0 (off)."},
