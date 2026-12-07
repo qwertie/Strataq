@@ -24,7 +24,12 @@ export interface MemoryInfo {
     /** `gpu0`, `gpu1`, ..., `ram` or `ssd`. */
     id: string;
     name?: string;
+    /** Size in bytes; on an APU whose dedicated memory is known (Windows), only that dedicated part. */
     total?: number;
+    /** System RAM an APU may borrow beyond its dedicated memory (`total`), which its driver counts as GPU memory;
+     *  unset when there is none or the engine cannot tell the two apart. */
+    shared?: number;
+    /** Free bytes now; on an APU with `shared`, what the driver has free across the dedicated and shared parts. */
     free?: number;
     /** True if the GPU shares system RAM (an APU). */
     unified: boolean;

@@ -47,6 +47,11 @@ struct GpuLocalMemory {
 /// Windows: reads the own memory (`m`) of the GPU whose LUID is at `luid` from D3DKMTQueryStatistics.  False (and
 /// `why` says so) when the query is not possible - always elsewhere than Windows.
 bool gpu_local_memory(const void* luid, GpuLocalMemory& m, std::string& why);
+/// Windows: reads into `bytes` the memory size the display driver states for the GPU whose LUID is at `luid` (the
+/// HardwareInformation.qwMemorySize value of its registry key): on a GPU whose memory is the system RAM, the share
+/// the BIOS gives it, a little more than GpuLocalMemory::size, which leaves out what the driver keeps.  False (and
+/// `why` says so) when the driver states none - always elsewhere than Windows.
+bool read_driver_memory_size(const void* luid, uint64_t& bytes, std::string& why);
 
 /// The machine's physical RAM in bytes (0 when unknown).
 uint64_t total_physical_memory();

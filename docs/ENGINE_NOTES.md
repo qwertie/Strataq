@@ -210,8 +210,9 @@ higher on the Strix Halo (2026-11-22, strata-q38), so the engine says how much d
 
 The engine's command (include/strata/common/serve/memory_report.hpp; the engine's `READY` line says `memory`):
 
-- `GET_MEMORY_USE` answers `MEMORY <id> [total=<B>] [free=<B>] [unified=1] [<use>=<B> ...] [paused_count=<n>]
-  [paused_budget=<B>] [name=<device name>]` for each memory, then `SETTINGS [context=<tokens>] [concurrent=<n>]
+- `GET_MEMORY_USE` answers `MEMORY <id> [total=<B>] [shared=<B>] [free=<B>] [unified=1] [<use>=<B> ...]
+  [paused_count=<n>] [paused_budget=<B>] [name=<device name>]` for each memory (`shared`: see
+  [contracts/memory.md](contracts/memory.md)), then `SETTINGS [context=<tokens>] [concurrent=<n>]
   [lookahead=<n>]` and `END_MEMORY`. `id` is `gpu<N>`, `ram` or `ssd`; sizes are in bytes. The uses are `weights`,
   `experts`, `conversations` (the sessions of the conversations the engine runs, each allocated for its whole context),
   `paused` (parked conversations, from `LIST_CONVERSATIONS`), `drafter`, `scratch` and `engram`.

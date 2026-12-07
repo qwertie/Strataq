@@ -520,7 +520,8 @@ function getHardware(report: MemoryReport): Hardware {
         ramTotalGB: getGB(os.totalmem()),
         ramAlloc: getGB((report.settings['memory_mib.ram'] ?? 0) * 2 ** 20),
         gpus: getGpus(report).map(m => ({
-            name: m.name ?? m.id, vramGB: getGB(m.total ?? 0), alloc: getGB(m.setting ?? 0),
+            name: m.name ?? m.id, vramGB: getGB(m.total ?? 0),
+            ...m.shared ? { sharedGB: getGB(m.shared) } : {}, alloc: getGB(m.setting ?? 0),
         })),
     };
 }

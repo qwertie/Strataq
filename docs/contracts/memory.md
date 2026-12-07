@@ -40,6 +40,20 @@ the engine's accounted use. The app estimates other programs' use from total,
 free and accounted bytes. Where Windows provides the engine's dedicated usage,
 unclassified runtime bytes remain under Strata's Other.
 
+A GPU that uses the system RAM (an APU such as Strix Halo) has two parts. Its
+dedicated memory is the share of the RAM the BIOS gives it; Windows does not count
+that share as RAM. Beyond it, the GPU may borrow RAM that Windows also counts as
+its own, and the GPU's driver counts both parts as GPU memory. On Windows, the
+engine reads the share the display driver states, so the `MEMORY` line's `total`
+is the dedicated memory alone and `shared=<B>` is the rest of the driver's size:
+the RAM the GPU may borrow. `free` stays what the driver has free across both
+parts. The panel's bar spans `total` plus `shared`, and its heading names both,
+such as "64.0 GiB + 43.6 GiB shared". On the test PC (Radeon 8060S, 128 GB
+installed), the driver states 64.0 GiB, HIP counts 107.6 GiB and Windows sees
+63.6 GiB of RAM. Where the share is not known (on Linux, which has no such
+reading yet, and on a discrete GPU), `total` is the driver's size and no `shared`
+is sent.
+
 On a GPU of the paged engines, `memory_mib.<card>` (and `--gpu-mib`, which saves it)
 is the card's pool together with the dense weights of its layers and, while the drafter
 is on, the drafter's dense weights (`setting_weights` in the report). The pool uses the
