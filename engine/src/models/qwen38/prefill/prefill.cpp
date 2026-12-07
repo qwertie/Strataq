@@ -3299,18 +3299,21 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 strata::settings().int_or("prefill-copy-event-every", 1));
         }();
         static const bool copy_wait_dedupe = strata::settings().is_on("prefill-copy-wait-dedupe", false);
-        // STRATA_PREFILL_ROUTED_STREAM=1 (opt-in, routed_stream.hpp): the issuer keeps at most a few copies queued
-        // ahead of the link (STRATA_PREFILL_ROUTED_STREAM_DEPTH, default 16), each layer's routing is published once
-        // its router has run (host grouping below), and an entry not yet issued that no token of the chunk routes to
-        // is dropped.  Routed entries are copied as below, into the same slots: the same bits.  The threaded issuer
-        // only, and not with STRATA_PREFILL_COPY_EVENT_EVERY > 1 or
-        // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write (routed_stream::eligible);
-        // unset, nothing here runs and the loop below is the walk.  Declared
-        // before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
-        static const bool rs_env = strata::settings().is_on("prefill-routed-stream", false);
+        // STRATA_PREFILL_ROUTED_STREAM (routed_stream.hpp; =0 off, =1 on, unset on except on the fused ring): the
+        // issuer keeps at most a few copies queued ahead of the link (STRATA_PREFILL_ROUTED_STREAM_DEPTH, default 16),
+        // each layer's routing is published once its router has run (host grouping below), and an entry not yet issued
+        // that no token of the chunk routes to is dropped.  Routed entries are copied as below, into the same slots:
+        // the same bits.  The threaded issuer only, and not with STRATA_PREFILL_COPY_EVENT_EVERY > 1 or
+        // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write
+        // (routed_stream::eligible); off, nothing here runs and the loop below is the walk.  A layer on the fused
+        // kernels groups on the GPU and publishes nothing, so only the queue limit applies to it.  That was
+        // not measured, so the default leaves out the fused ring (fused_ring()), though not a fused layer outside it.
+        // Declared before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
+        static const int rs_set = strata::settings().tri("prefill-routed-stream");
+        const bool rs_want = rs_set >= 0 ? rs_set != 0 : !fused_ring();
         static const int rs_depth = routed_stream::clamp_depth(
             strata::settings().int_or("prefill-routed-stream-depth", routed_stream::kDefaultDepth));
-        const bool rs_on = rs_env && routed_stream::eligible(
+        const bool rs_on = rs_want && routed_stream::eligible(
             stream_all, issuer_on, copy_event_every, copy_wait_dedupe);
         routed_stream::RouteGate rs_gate;
         size_t rs_dropped = 0;
@@ -3318,10 +3321,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             rs_gate.reset(g.n_layers, (int32_t) m.g->n_expert);
             if (static bool said = false; !said) {
                 said = true;
-                std::fprintf(stderr, "strata: STRATA_PREFILL_ROUTED_STREAM=1: a streamed prompt chunk drops the experts no token "
-                                     "routes to before they are copied (at most %d copies queued ahead of the link)\n", rs_depth);
+                std::fprintf(stderr, "strata: a streamed prompt chunk skips the experts no token routes to (at most "
+                                     "%d copies queued ahead of the link; STRATA_PREFILL_ROUTED_STREAM=0 turns it "
+                                     "off)\n", rs_depth);
             }
-        } else if (rs_env && stream_all) {
+        } else if (rs_set == 1 && stream_all) {
             if (static bool said_off = false; !said_off) {
                 said_off = true;
                 std::fprintf(stderr, "strata: STRATA_PREFILL_ROUTED_STREAM=1 is not used: %s\n",

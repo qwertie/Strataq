@@ -1071,6 +1071,60 @@ every bit (parity `--exact`: `cpu`, `mix20`, `gpu_stream`).
   1% with the 3080 alone). That start drops the experts the GPU evicts (`--copy-back auto` chose it: copying back 3.3
   GB/s against the SSD's 3.5), so these are probably reads from the SSD (not confirmed).
 
+## Reading a prompt on that PC (7 December 2026)
+
+The same PC, Qwen3.8 IQ3_S, the benchmark's standard settings. "Split" is both cards with `--layer-split auto`, which
+put layers 33-47 on the 3060. Speeds are tok/s of one prompt read after a warm-up read, one engine start per value; the
+same setting differed by up to 10% between two starts. "Word list" is the benchmark's 14,336-token prompt, "prose"
+16,384 tokens of an English document.
+
+**The two cards now work at the same time.** The engine read a prompt in one call per chunk, and each call waited for
+both cards. So the 3080 began its second chunk only when the 3060 had finished the first. Now a split reads the whole
+prompt in one call when no other conversation is writing an answer, and the 3080 reads the second chunk while the 3060
+reads the first. Word list on the split: 864 before, 1,031 and 1,038 after. A stop in the middle of such a read goes
+back to the last saved point of the conversation, as it already did for the layer-by-layer read.
+
+**How many experts a chunk uses.** `STRATA_PREFILL_ROUTE_USE=1` prints it for each chunk. Measured on four prompts
+(the word list, prose, 16,384 tokens of C++ and of TypeScript), with the chunk set by `--prefill-chunk`. The share of a
+layer's 512 experts that at least one token of the chunk uses:
+
+| Chunk (tokens) | Mean | Word list / prose / C++ / TypeScript | Layers, lowest to highest |
+| ---: | ---: | --- | --- |
+| 256 | 48% | 24 / 52 / 55 / 56 | 34-62 |
+| 512 | 57% | 29 / 62 / 66 / 67 | 43-68 |
+| 1,024 | 66% | 34 / 70 / 75 / 77 | 53-73 |
+| 2,048 | 73% | 39 / 78 / 83 / 85 | 62-80 |
+| 4,096 | 79% | 44 / 84 / 88 / 91 | 70-86 |
+| 8,192 | 86% | 52 / 89 / 93 / 95 | 79-92 |
+
+If tokens chose experts at random, a chunk of 256 tokens would already use 99% of them. So a chunk that copies only the
+experts it uses moves much less: per chunk, on the split's 3060 (its layers' missing experts), 4.7 instead of 8.7 GiB
+at 1,024 tokens, 7.2 instead of 9.8 GiB at 4,096 and 9.5 instead of 11.3 GiB at 8,192.
+
+**Copying only the experts a chunk uses.** From 1,024 tokens (3,072 on one card, where the CPU takes part of a shorter
+chunk) the engine copied every expert the card lacks, in a fixed order, while the layers run. The routed stream copies
+in the same order but skips an expert once the layer's routing shows no token uses it. It is now on by default
+(`STRATA_PREFILL_ROUTED_STREAM=0` turns it off). Word list / prose:
+
+| Chunk (tokens) | Split, all copied | Split, routed stream | 3080 alone, all copied | 3080 alone, routed stream |
+| ---: | --- | --- | --- | --- |
+| 1,024 | 309 / 305 | 790 / 491 | (CPU share) | (CPU share) |
+| 2,048 | 544 / 550 | 1,166 / 756 | (CPU share) | (CPU share) |
+| 4,096 | 782 / 878 | 1,350 / 1,042 | 1,022 / 1,023 | 1,205 / 1,057 |
+| 8,192 | 1,024 / 1,145 | 1,296 / 1,203 | 1,356 / 1,443 | 1,551 / 1,469 |
+
+The answers are the same bits: the prompt's final rows (`STRATA_PREFILL_DUMP_R`) were equal with the routed stream on
+and off, on the split at 2,048, 4,096 and 8,192 tokens and on the 3080 alone at 2,048 with the CPU share off. Q2_0 on
+the 3080 alone, 8,192-token chunks: 1,822 / 1,699 before, 2,113 / 1,788 after, the same bits. With 1,024 tokens on the
+split, the routed stream copied 49% (word list) and 58% (prose) of the experts the 3080's stage lacks, where the chunks
+used 39% and 51%: the rest were copied before their layer's routing was known.
+
+Below 1,024 tokens, copying in a fixed order is much slower (the 3080 alone at 512 tokens: 301 instead of 604 tok/s;
+the reason was not measured, likely the copies running ahead of the routing). Such chunks still copy each layer's used
+experts after its routing. The fused expert kernels (used by some packs on some cards; the packs measured here did not
+use them) keep the routing on the GPU, so the routed stream cannot skip anything there. It stays off there unless set
+to 1.
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no
