@@ -468,18 +468,13 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
         }
     std::vector<std::pair<int, int>> picks;   // (expert, t * kPicks + i), CPU-lane only
     if (trace_f != nullptr && !l.mtp) {   // STRATA_DS4_TRACE=file: one record a route request: u8 layer, u8 T, T x k int16 expert ids
-        static const bool with_ahead = strata::settings().is_on("ds4-trace-ahead", false);
-        uint8_t hd[2] = {(uint8_t) li, (uint8_t) (T | (with_ahead ? 0x80 : 0))};
+        const uint8_t hd[2] = {(uint8_t) li, (uint8_t) T};
         std::fwrite(hd, 1, 2, trace_f);
         for (int t = 0; t < T; ++t)
             for (int i = 0; i < l.k_exp; ++i) {
                 const int16_t v = (int16_t) ids[t][i];
                 std::fwrite(&v, 2, 1, trace_f);
             }
-        if (with_ahead) {
-            const uint8_t na[2] = {0, 0};
-            std::fwrite(na, 1, 2, trace_f);
-        }
     }
     const bool dsk_rule = disk_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
     // (DISK_SKIP_AUTO: skipping now; its counts only then - the routed experts computed either way, of them

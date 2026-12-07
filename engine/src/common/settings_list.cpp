@@ -92,8 +92,9 @@ constexpr SettingInfo kSettings[] = {
      "On compute capability 6.0 cards, uses the workspace down kernel for IQ4_NL and Q2_0 rows. Off by default."},
     {"ds4-mac-buffered-reads", Switch, Shared, Retired,
      "Gone with macOS. Was: On macOS, reads expert files through the OS cache, not unbuffered. Off by default."},
-    {"ds4-pf-all", Switch, Shared, Experimental,
-     "Windows only: asks the OS to prefetch every expert range, not just the cold ones. Off by default."},
+    {"ds4-pf-all", Switch, Shared, Retired,
+     "Was: Windows only: asked the OS to prefetch every expert range, not just the cold ones; nothing prefetched "
+     "those ranges since the old engine went."},
     {"ds4-read-split", Int, Shared, Experimental,
      "Splits a direct read of 2 MB or more into this many overlapped reads (1 to 16). Default 1."},
     {"ds4-restore-tail-auto", Switch, Shared, Experimental,
@@ -1533,8 +1534,9 @@ constexpr SettingInfo kSettings[] = {
      "Sets the size of the engram row cache in MiB. Default 1/64 of the free RAM, between 16 and 256."},
     {"ds4-engram-threads", Int, DSV41, Experimental,
      "Sets the number of engram reader threads. Default half the CPU threads, between 4 and 16."},
-    {"ds4-fake-cpu-us", Int, DSV41, Debug,
-     "For timing tests: replaces the CPU lane's expert work with a sleep of this many microseconds. Default 0."},
+    {"ds4-fake-cpu-us", Int, DSV41, Retired,
+     "Was: for timing tests, replaced the CPU lane's expert work with a sleep; it sat in a debug branch that is "
+     "compiled out."},
     {"ds4-fast-attn", Switch, DSV41, Rollback,
      "0 turns off the matrix-core attention kernel and 1 turns it on. Unset: chosen by the GPU. "
      "The speed-ups switch sets 0."},
@@ -1644,7 +1646,8 @@ constexpr SettingInfo kSettings[] = {
      "Reads the DeepSeek V4.1 TQ weights in 32-bit loads instead of 16-bit; off by default, no gain measured."},
     {"ds4-trace", Text, DSV41, Debug,
      "Writes every expert route request (layer, tokens, expert ids) to the named file."},
-    {"ds4-trace-ahead", Switch, DSV41, Debug, "Marks the look-ahead requests in the ds4-trace file. Off by default."},
+    {"ds4-trace-ahead", Switch, DSV41, Retired,
+     "Was: marked the look-ahead requests in the ds4-trace file; the look-ahead requests went with the old engine."},
     {"ds4-unpicked-stat", Switch, DSV41, Debug,
      "Collects and prints statistics of the experts a prompt left unpicked. Off by default."},
     {"ds4-warm", Switch, DSV41, Experimental,
