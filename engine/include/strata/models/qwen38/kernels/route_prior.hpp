@@ -13,7 +13,7 @@ namespace strata::kernels {
 void route_prior_top10(const float* logits, const int32_t* res_layer, float lambda, int32_t* ids, float* weights,
                        int n_tok, void* stream, int32_t* routed = nullptr);
 /// The same with the bonus read from `lambda` (device-readable, e.g. mapped host memory) when the kernel runs, so that
-/// a captured graph follows its changes (strata-q38's MTP drafter).
+/// a captured graph follows its changes (strata-qwen4's MTP drafter).
 void route_prior_top10(const float* logits, const int32_t* res_layer, const float* lambda, int32_t* ids,
                        float* weights, int n_tok, void* stream, int32_t* routed = nullptr);
 

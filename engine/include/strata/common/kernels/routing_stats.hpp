@@ -61,7 +61,7 @@ inline void set_routing_counting(bool on) {
 }
 
 /// Turns the counts and the record (set_routing_counting, record_routed_experts) off while it lives, then puts both
-/// switches back: for GPU work whose routing belongs to no step (strata-q38's undone early window).
+/// switches back: for GPU work whose routing belongs to no step (strata-qwen4's undone early window).
 class RoutingPause {
 public:
     RoutingPause() {

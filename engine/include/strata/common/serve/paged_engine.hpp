@@ -1,6 +1,6 @@
 // include/strata/common/serve/paged_engine.hpp - the engine whose conversations live in page pools, several decoding
 // at once, for any model that implements PagedModel (paged_model.hpp; docs/MEMORY_MANAGER_PLAN.md, steps M2d to M9
-// and D3).  strata-q38 runs it for Qwen3.8 (include/strata/models/qwen38/paged_model.hpp), strata-ds41 for DeepSeek
+// and D3).  strata-qwen4 runs it for Qwen3.8 (include/strata/models/qwen38/paged_model.hpp), strata-ds41 for DeepSeek
 // V4.1 (include/strata/models/deepseekv41/paged_model.hpp).
 //
 // It answers the server's line protocol (`--serve` is implied) like `strata --serve --batch N`: GEN, BGEN, STOP,

@@ -6,10 +6,14 @@ import { findSetting } from '../src/base/settings.ts';
 
 describe('conversation sizes', () => {
     it('tell the model from the arch or the engine program', () => {
+        expect(findSizedModel({ exe: './build/strata-qwen4.exe' })).toBe('qwen38');
+        expect(findSizedModel({ exe: './q36/strata-qwen4.exe' })).toBe('qwen38');
+        expect(findSizedModel({ exe: './deepseek/strata-qwen4.exe' })).toBe('qwen38');
+        expect(findSizedModel({ exe: './strata-q36.exe', arch: 'qwen4exp' })).toBe('qwen38');
         expect(findSizedModel({ exe: './build/strata-q38.exe' })).toBe('qwen38');
         expect(findSizedModel({ exe: './build/strata-q36' })).toBe('qwen36');
         expect(findSizedModel({ exe: './engine/strata-dsv41.exe' })).toBe('deepseek41');
-        expect(findSizedModel({ exe: './strata-q38.exe', arch: 'deepseek41' })).toBe('deepseek41');
+        expect(findSizedModel({ exe: './strata-qwen4.exe', arch: 'deepseek41' })).toBe('deepseek41');
         expect(findSizedModel({ exe: './my-engine', arch: 'qwen35moe' })).toBe('qwen36');
         expect(findSizedModel({})).toBeUndefined();
     });

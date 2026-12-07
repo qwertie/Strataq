@@ -1,3 +1,4 @@
+import { findEngineOfProgram } from './engines.ts';
 import { getFamily, type Preset } from './presets.ts';
 
 /** A model whose conversation memory Strataq knows. Unlike `ModelFamily`, it tells Qwen3.6 from Qwen3.8, whose
@@ -54,11 +55,12 @@ export const CONVERSATION_SIZES: readonly ConversationSizes[] = [
 
 /** Gets the model a preset runs, from its `arch` or its engine program's name; undefined if neither tells. */
 export function findSizedModel(preset: Preset): SizedModel | undefined {
-    if (getFamily(preset) === 'deepseek41')
+    const arch = preset.arch ?? (preset.exe ? findEngineOfProgram(preset.exe)?.arch : undefined);
+    if (arch === 'deepseek41' || !arch && getFamily(preset) === 'deepseek41')
         return 'deepseek41';
-    if (preset.arch === 'qwen35moe' || /q36|qwen3\.?6/i.test(preset.exe ?? ''))
+    if (arch === 'qwen35moe' || !arch && /q36|qwen3\.?6/i.test(preset.exe ?? ''))
         return 'qwen36';
-    if (preset.arch === 'qwen4exp' || /q38|qwen3\.?8/i.test(preset.exe ?? ''))
+    if (arch === 'qwen4exp' || !arch && /q38|qwen3\.?8/i.test(preset.exe ?? ''))
         return 'qwen38';
     return undefined;
 }

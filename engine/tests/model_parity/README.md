@@ -1,6 +1,6 @@
 # Whole-model answers by where the experts run
 
-`npm run parity` in `app/` (`app/scripts/model-parity.ts`) checks two things about the paged engines (`strata-q38`
+`npm run parity` in `app/` (`app/scripts/model-parity.ts`) checks two things about the paged engines (`strata-qwen4`
 for Qwen3.8, `strata-ds41` for DeepSeek V4.1):
 
 - Do the experts computed on the CPU give essentially the same answers as the experts computed on the GPU?

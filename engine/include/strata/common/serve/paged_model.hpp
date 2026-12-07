@@ -88,7 +88,7 @@ using PagedParts = std::vector<std::unique_ptr<PagedPart>>;   ///< a conversatio
 
 /// What the engine knows of a model that does not change while it runs.
 struct PagedModelFacts {
-    /// the program's name ("strata-q38"): the start of its stderr lines and of some ERR lines, and the name of the
+    /// the program's name ("strata-qwen4"): the start of its stderr lines and of some ERR lines, and the name of the
     /// temporary folder's subfolder for paused conversations
     std::string name;
     int64_t n_layers = 0, n_expert = 0;
@@ -225,7 +225,7 @@ public:
     virtual bool reads_ram_experts() const { return false; }
     /// Gets the routings each expert (layer * n_expert + expert) of the trunk's PagedModelFacts::n_layers layers had
     /// in the decode steps, which the adaptive tier counts and decays; empty when the tier is off.  A model may count
-    /// its drafter's experts too, as the layers after the trunk's (strata-q38's MTP draft layer; DeepSeek's DSpark
+    /// its drafter's experts too, as the layers after the trunk's (strata-qwen4's MTP draft layer; DeepSeek's DSpark
     /// blocks have no count); the tier then swaps them as it swaps the trunk's.
     virtual std::vector<float>& get_usage() = 0;
     /// Gets how many experts the CPU has computed since the model loaded, each (layer, expert) counted once a step;

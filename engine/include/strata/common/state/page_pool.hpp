@@ -200,7 +200,7 @@ public:
     uint32_t lent_pages() const { return lent_pages_; }
     /// Changes the token limits; returns why not (changing nothing) or an empty string.
     std::string set_token_limits(int64_t min, int64_t max);
-    /// Gives the conversations the regions of `layout` from now on, while the pool holds none (strata-q38 moves a
+    /// Gives the conversations the regions of `layout` from now on, while the pool holds none (strata-qwen4 moves a
     /// layer split's cut, which changes the layers each card keeps state for).  Returns why not (changing nothing):
     /// it holds conversations, a fixed region or a block is larger than a chunk, or the token minimum does not fit.
     std::string set_layout(const StateLayout& layout);

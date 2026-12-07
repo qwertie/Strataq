@@ -1,4 +1,4 @@
-// include/strata/models/qwen38/paged_model.hpp - strata-q38: Qwen3.8 on the shared paged engine, whose
+// include/strata/models/qwen38/paged_model.hpp - strata-qwen4: Qwen3.8 on the shared paged engine, whose
 // conversations live in a page pool (strata/common/serve/paged_engine.hpp; docs/MEMORY_MANAGER_PLAN.md, steps M2d to
 // M9 and D3).
 //
@@ -11,7 +11,7 @@
 
 namespace strata::qwen38 {
 
-/// Runs strata-q38 with `strata`'s command line, plus `--tokens-min N`: the conversation tokens whose pages the
+/// Runs strata-qwen4 with `strata`'s command line, plus `--tokens-min N`: the conversation tokens whose pages the
 /// experts leave free (default 8192); `--rows N`: the most rows one step computes (default 8, at least the
 /// conversations at once); `--lookahead N`: the most guesses a conversation adds to a step (default 3 with --mtp,
 /// whose drafter stops guessing below --spec-min-p, and 0, no drafting, without it); `--drafter on|off`: with a
@@ -28,7 +28,7 @@ namespace strata::qwen38 {
 /// `--resident-budget-gib N` stands for it);
 /// `--tokens-max N`, the tokens the conversations paused in RAM may hold (as many pages as one conversation of N
 /// takes; default --max-context); `--ssd-pause-mib N`, the SSD space paused conversations may take (default 8192);
-/// `--pause-dir DIR`, where their files go (default the temporary folder's strata-q38); `--copy-back auto|on|off`,
+/// `--pause-dir DIR`, where their files go (default the temporary folder's strata-qwen4); `--copy-back auto|on|off`,
 /// whether an expert the GPU evicts is copied back to RAM (auto: when that measures at least 1.2 times as fast as
 /// reading the SSD, or as fast for an expert a prompt's buffers evict); `--remote-experts auto|on|off`, whether a
 /// card's spare pages hold other cards' experts.

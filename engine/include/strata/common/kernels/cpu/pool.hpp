@@ -232,7 +232,7 @@ public:
     int host_core() const { return topo_.host_core; }
     /// Gets the logical processors the constructing thread could use when the pool was built, each with its physical
     /// core. Unlike logical_cpu_layout() on Linux, it still lists them all after that thread pins itself to one
-    /// (strata-q38's start_lane looks up the host's SMT sibling here).
+    /// (strata-qwen4's start_lane looks up the host's SMT sibling here).
     const std::vector<LogicalCpuInfo>& cpu_layout() const { return layout_; }
     int p_cores() const { return topo_.p_cores; }
     int p_threads() const { return topo_.p_threads; }

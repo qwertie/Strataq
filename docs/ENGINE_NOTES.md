@@ -4,7 +4,7 @@
 > in `app/`. The engine parts still apply.
 
 Settings and measurements written for this fork: the engine options, the API request monitor, the memory panel
-and the page-pool engines (`strata-q38`, `strata-ds41`, `strata-q36`). How the code is laid out is in
+and the page-pool engines (`strata-qwen4`, `strata-ds41`, `strata-q36`). How the code is laid out is in
 [ARCHITECTURE.md](ARCHITECTURE.md); the memory manager's steps are in [MEMORY_MANAGER_PLAN.md](MEMORY_MANAGER_PLAN.md).
 
 ## Engine options with an older name
@@ -56,7 +56,7 @@ tokens and its snapshot in RAM or on disk. Pick one, and its tokens are read fro
 panel opens on the session a request used last.
 
 The words below — session, slot, parked — are the **per-session engines'**
-([ARCHITECTURE.md](ARCHITECTURE.md#the-command-loops)); the paged engines (`strata-q38`, `strata-ds41`)
+([ARCHITECTURE.md](ARCHITECTURE.md#the-command-loops)); the paged engines (`strata-qwen4`, `strata-ds41`)
 hold conversations in page pools instead, and list them as paused.
 
 - **Session** (or **Solo session** with `"parallel"`, `--batch`): the engine's own session. A request that is alone
@@ -148,10 +148,10 @@ For a GPU whose memory is the system RAM, where the division can be read: `total
 (on Linux, estimated as the engine's uses, at most what the share holds), `borrowed` is what is held beyond it in RAM
 and `borrow_limit` the most that may be, `borrowed_by` says whose: `engine` (Windows) or `device` (every program,
 Linux). The RAM's `gpu_borrowed` is the sum of the GPUs' `borrowed`, and its `other` leaves it out. RAM that the engine
-page-locks for the GPU to read (strata-q38's RAM pool, the RAM's `mapped`) is counted by Windows as the GPU's shared use
-and by Linux in the GTT; it is drawn once, as the engine's RAM, and taken off `borrowed`. On the Strix Halo (a 63.8 GiB
-share, Windows 11) strata-q38 at start held 58.3 GiB in the share and Windows counted 22.1 GiB of shared use, of which
-20.9 GiB was its page-locked RAM pool.
+page-locks for the GPU to read (strata-qwen4's RAM pool, the RAM's `mapped`) is counted by Windows as the GPU's shared
+use and by Linux in the GTT; it is drawn once, as the engine's RAM, and taken off `borrowed`. On the Strix Halo (a
+63.8 GiB share, Windows 11) strata-qwen4 at start held 58.3 GiB in the share and Windows counted 22.1 GiB of
+shared use, of which 20.9 GiB was its page-locked RAM pool.
 
 How much of the BIOS share a program can really use is not a figure Windows reports. It depends on the size of the
 pieces it takes and on the other programs. The owner's test program on the Strix Halo (Windows 11, a 63.83 GiB share,
@@ -159,7 +159,7 @@ pieces it takes and on the other programs. The owner's test program on the Strix
 54.50 GiB in dedicated memory in pieces of 256 MiB, in 2.8-2.9 s. It held 58.06-58.08 GiB
 (3.56 more) in pieces of 256 MiB and then of 16 MiB once one landed in shared memory, in 3.1 s; in pieces of 16 MiB
 only it held the same but took 4.7-9.9 s. Using 256 then 8 MiB pieces held 0.23 GiB more, but 8 MiB pieces as a
-program's first allocation looked shared when they were not. So the new engines (strata-q38, strata-ds41) find out
+program's first allocation looked shared when they were not. So the new engines (strata-qwen4, strata-ds41) find out
 each time a GPU pool grows, at start too: they take its 256 MiB chunks one at a time, each first as one piece. When Windows puts that piece in shared
 memory, which is slower (with the pool's top there, strata-ds41 read 4K to 32K prompts 21-24% slower), it goes back
 and the chunk is made of 16 MiB pieces instead. The growth stops at the first chunk with a piece in shared memory,
@@ -170,7 +170,7 @@ whether to take the rest as shared memory; yes sends the same size with `shared_
 the reserve with temporary 16 MiB placeholders (rounded up, or as much as fits), so that its chunks leave that
 room alone, and gives the placeholders back when it ends. A size past what the GPU has room for is not refused: the
 pool grows as far as it can, and the change says so ("the GPU has room for 58.45 GiB of pool"). A GPU pool's size
-does not weigh Windows' commit charge, though on the Strix Halo GPU allocations are charged to it (strata-q38 on
+does not weigh Windows' commit charge, though on the Strix Halo GPU allocations are charged to it (strata-qwen4 on
 the Strix Halo, 2026-11-22: free commit fell from 71.9 to 1.0 GiB while the engine took 43.8 GiB of dedicated memory,
 4.1 GiB of shared memory and a 4 GiB RAM pool); only the RAM pool is capped by free commit.
 A GPU's `largest` estimates the pool size that fits in dedicated memory, using the last measured edge (before that,
@@ -187,7 +187,7 @@ names). The old engines allocated prompt buffers after the expert cache; the new
 The old engine's Windows paging at 323 MiB free on a 20 GB card (#1376) does not establish a safe reserve for the new
 engines, and a discrete card under Windows is not measured yet.
 
-Measured on the Strix Halo (strata-q38, IQ3_S, Windows, the GPU also drawing the desktop, the pool grown to the end of
+Measured on the Strix Halo (strata-qwen4, IQ3_S, Windows, the GPU also drawing the desktop, the pool grown to the end of
 dedicated memory, three greedy 256-token answers per run, 2026-11-22): with reserves of 700, 512, 256 and 128 MiB
 (2-3 alternating runs each), decode was 37.8-38.7 tok/s at every reserve, and none of the engine's memory moved to
 shared memory (its shared use stayed at 4.11 GiB). Each 256 MiB less reserve gave the pool one more chunk (56,031 MiB
@@ -195,7 +195,7 @@ at 700 and 512, 56,286 at 256, 56,541 at 128). During the first answer the engin
 95 MiB outside the pools, at every reserve, so at 128 MiB the free dedicated memory fell to 102 MiB. The desktop's
 responsiveness at so little free memory was not measured, which is why the default is 256 and not 128.
 
-At start, strata-q38's pools also leave room for what it allocates after them: 256 MiB
+At start, strata-qwen4's pools also leave room for what it allocates after them: 256 MiB
 a card (352 on a later card of a layer split), what the old engine measured after its expert cache (#4474), and the
 drafter's head. The Memory panel changes the reserve while the engine runs ("Reserve free VRAM",
 `vram_reserve_mib`). A change counts from the next growth: in the largest size the panel offers, and in what a growth
@@ -204,7 +204,7 @@ not resize a pool by itself. The GPU's bar shows the reserve as "Kept free for o
 memory (no more than is free and usable). After a growth found where the dedicated memory ends, the free memory past
 that end shows as "Not usable as dedicated memory", at the end of the free memory. The engine finds the end with D3DKMT
 statistics and the bar's free memory comes from the performance counters, which count other programs about 0.58 GiB
-higher on the Strix Halo (2026-11-22, strata-q38), so the engine says how much dedicated memory is still usable
+higher on the Strix Halo (2026-11-22, strata-qwen4), so the engine says how much dedicated memory is still usable
 (`dedicated_room`) and the panel draws the rest of the free memory as unusable: 0.58 GiB there, where 63.23 of the
 63.83 GiB share was the most ever in use.
 
@@ -215,12 +215,12 @@ The engine's command (include/strata/common/serve/memory_report.hpp; the engine'
   [lookahead=<n>]` and `END_MEMORY`. `id` is `gpu<N>`, `ram` or `ssd`; sizes are in bytes. The uses are `weights`,
   `experts`, `conversations` (the sessions of the conversations the engine runs, each allocated for its whole context),
   `paused` (parked conversations, from `LIST_CONVERSATIONS`), `drafter`, `scratch` and `engram`.
-- `CHANGE_SETTINGS <name>=<value> ...` (strata-q38, whose `READY` says `settings`) changes settings while the engine
+- `CHANGE_SETTINGS <name>=<value> ...` (strata-qwen4, whose `READY` says `settings`) changes settings while the engine
   runs and answers as `GET_MEMORY_USE` does, or `ERR <why>` with nothing changed. When a memory had less to give than
   the engine expected, the answer has a `SHORTFALL <what>` line before `END_MEMORY` and shows the sizes reached; the
-  server's `POST /v1/memory` returns it as `"shortfall"`, and the panel says it. strata-q38's `ram` line has
+  server's `POST /v1/memory` returns it as `"shortfall"`, and the panel says it. strata-qwen4's `ram` line has
   `mapped=<B>`: its page-locked RAM pool, which the GPU reads in place.
-- The page-pool engines (strata-q38 and strata-ds41) also send `EXPERT_FILL loaded=<0|1> pending=<n>` before
+- The page-pool engines (strata-qwen4 and strata-ds41) also send `EXPERT_FILL loaded=<0|1> pending=<n>` before
   `SETTINGS`. The server's `GET /v1/memory` returns it as `"expert_fill": {"loaded", "pending"}`.
 
 How the page-pool engines start: they say `READY` as soon as the dense weights are loaded, so the server takes
@@ -248,7 +248,7 @@ every expert, nothing moves and the setting changes nothing. On a Radeon 8060S (
 of paired starts with the start order balanced, 256-token story and code answers: Qwen3.8 IQ3_S with
 `--gpu-mib 30000` decoded 7.9% faster with it (14 of 16 answers faster), and 4.8% with `--gpu-experts-only` (13 of
 16). DeepSeek V4.1 with `--gpu-mib 40000` was 1.3% slower (6 of 16): its moves took about 2% of decode, and hiding
-the moving experts lowered the GPU's hit rate from 71.4% to 70.4%. So `strata-q38` starts with it on and
+the moving experts lowered the GPU's hit rate from 71.4% to 70.4%. So `strata-qwen4` starts with it on and
 `strata-ds41` with it off.
 
 Measured on the Strix Halo (Windows, 2026-11-09), old start against new:
@@ -278,9 +278,9 @@ What each engine says:
 | SSD | (nothing) | (nothing) | the CPU lane's experts read from the model's files, the Engram table, the parked conversations and the slot folder's cap |
 | Settings | context, conversations at once (`--batch`), lookahead (the verify window less one: the `spec` of its `INFO` line - 1) | context, conversations at once, lookahead (`--mtp`) | context, lookahead (`--dspark-block`, or 0 without DSpark) |
 
-## Rows per step, lookahead and conversations at once (strata-q38)
+## Rows per step, lookahead and conversations at once (strata-qwen4)
 
-strata-q38 decodes each step as one pass of up to 8 rows, 16 in a HIP build ("rows per step"). Each conversation
+strata-qwen4 decodes each step as one pass of up to 8 rows, 16 in a HIP build ("rows per step"). Each conversation
 that decodes gets a row for its next token; the rows left over go to the drafter's guesses, shared evenly, at most
 "lookahead" per conversation ([MEMORY_MANAGER_PLAN.md](MEMORY_MANAGER_PLAN.md#how-rows-are-shared-the-owners-rule)).
 Both, and the conversations at once, change while the engine runs (the Memory panel, `CHANGE_SETTINGS`).
@@ -379,7 +379,7 @@ values.
 The defaults chosen from this: rows per step 8; lookahead 3 when the engine has the drafter (`--mtp`; before, it was 0
 unless `--lookahead` was given, so no guesses), which gives one conversation the 4 rows that measured best and several
 conversations the 8; conversations at once, initially `--batch` (or 1 without it).
-For `strata-q38` and `strata-ds41`, `--concurrent` overrides that initial value. The server's `--parallel` sets
+For `strata-qwen4` and `strata-ds41`, `--concurrent` overrides that initial value. The server's `--parallel` sets
 the initial `--batch` value too. The live memory panel can raise it without restarting, up to the rows per step
 (at most 8) and the model's own limit. These engines report that
 capacity as `slots`; the server can admit that many requests, and the live setting decides how many decode in a step.
@@ -531,7 +531,7 @@ Suffix-history and concurrent-layout differences remain; these measurements do n
 
 ## Pictures in the page-pool engines
 
-`strata-q38` reads the same `GENI` embedding files as `strata`, using the same prompt row and M-RoPE builder.
+`strata-qwen4` reads the same `GENI` embedding files as `strata`, using the same prompt row and M-RoPE builder.
 The server keeps the configured CPU or GPU encoder. Picture and text conversations decode together in one step.
 Each row uses its conversation's rotary coordinates; pooled indexer keys keep a separate table per conversation.
 `strata-ds41` uses DeepSeek's existing RGB reader, span cache and built-in vision tower. A model without a tower
@@ -565,7 +565,7 @@ The DeepSeek tower's allocated memory is counted as scratch. An external encoder
 
 ## The page-pool engines
 
-Qwen3.8 runs on `strata-q38` and DeepSeek on `strata-ds41`. The engines they replaced (`strata` and `strata-dsv41`)
+Qwen3.8 runs on `strata-qwen4` and DeepSeek on `strata-ds41`. The engines they replaced (`strata` and `strata-dsv41`)
 are gone from Strataq.
 
 These engines have live memory settings in the Memory panel, several conversations at once, pausing conversations
@@ -578,7 +578,7 @@ pages kept in the pools. These are engine options in the config's `args`, also a
 `--batch-groups G` moves groups of conversations through separate GPU stages, so that different cards work on
 different groups at once. Qwen3.6 (`strata-q36`) does not implement this option.
 
-`strata-q38` runs pipeline groups through the shared paged step. `--batch-groups 1` keeps its synchronous
+`strata-qwen4` runs pipeline groups through the shared paged step. `--batch-groups 1` keeps its synchronous
 path, which remains the default when the option is omitted. `auto` selects the largest divisor of the live
 Conversations at once value up to the number of stages. An explicit number must divide that live value, otherwise
 it runs one group. `--batch` sets only the initial concurrency. Rows per step and lookahead apply within each group;
@@ -619,7 +619,7 @@ A one-group comparison with rebuilt original DeepSeek components showed no consi
 opposite-order short runs. Setup, samples and limits are in
 [the local report](../benchmarks/bespoke/ds41-groups-20261104/README.md). None of these runs measures two-card overlap.
 
-A check of strata-q38 on an NVIDIA PC with two cards is still needed, in both card orders. It should compare
+A check of strata-qwen4 on an NVIDIA PC with two cards is still needed, in both card orders. It should compare
 `--batch-groups 1` with `auto` on two actual cards, using four conversations, a cut at layer 24, the fixed
 `--expert-cache 400` budget and no drafting. Four 96-token standalone answers must equal two rounds of concurrent answers. Decode
 speed counts tokens emitted after the final admission, excluding prompt reads and earlier tokens. The new
@@ -645,7 +645,7 @@ Separate suffix-only runs exercised accepted lookup drafts with two groups, incl
 concurrency change. All inference starts checked free commit and physical RAM and had a PID-scoped 16/4 GiB
 watchdog; no memory watchdog tripped. The user's server was not used.
 
-Build checks passed for `strata-q38`, `strata-ds41`, `strata` and `step_test` on Windows HIP and Linux CUDA 13
+Build checks passed for `strata-qwen4`, `strata-ds41`, `strata` and `step_test` on Windows HIP and Linux CUDA 13
 (sm_86, compile only). `step_test` passed on both; 57 Python tests and 5 subtests passed for the launcher, NVIDIA
 kit and architecture checks. CUDA inference, Metal/SYCL builds and a grouped live cut move were not run here.
 
@@ -698,7 +698,7 @@ answers: `typical` (Medusa's typical acceptance, ε = 0.09, δ = 0.3) keeps a gu
 `top-<N>` (N from 1 to 99; the panel offers 75, 90 and 99) one inside the top N% of the model's probability or at
 least as likely as the model's own draw, and `lower-temperature` (top-0) only the latter. A guess they reject is
 replaced by the token decoding without guesses writes there. The defaults are each engine's earlier rule: `exact` in
-`strata-q38`, `speculative` in `strata-ds41`. Both engines decide in one shared function, `pick_verified_token` in
+`strata-qwen4`, `speculative` in `strata-ds41`. Both engines decide in one shared function, `pick_verified_token` in
 `engine/include/strata/common/kernels/draft_rule.hpp`. How much each rule changes speed has not been measured yet.
 
 In `strata-ds41`, the Memory panel's Drafter switch (`CHANGE_SETTINGS drafter=off|on`) also releases and
@@ -710,7 +710,7 @@ Recent trunk taps stay in each conversation's fixed pool region, beside the DSpa
 pauses and checkpoints, so the engine can rebuild the rings after loading the tensors again. This adds
 7,864,320 bytes per conversation for the tested pack, plus the checkpoint copies in RAM.
 
-In `strata-q38`, the MTP draft layer's 512 experts (1.32 MiB each, 675 MiB in all) live in the last card's page
+In `strata-qwen4`, the MTP draft layer's 512 experts (1.32 MiB each, 675 MiB in all) live in the last card's page
 pool, ranked before the card's own experts, and the Memory panel lists them as "Drafter / Layer 48". Only the draft
 layer's dense weights (about 130 MiB) are an allocation of their own, traded against pool chunks like DeepSeek's.
 Switching the drafter on pushes the card's least ranked experts out to make room, and its experts load between
@@ -739,7 +739,7 @@ Switches sent during a single `GEN` were queued until `DONE`; its 32-token answe
 uninterrupted answer. This checks safe deferral, not a switch applied inside a decode window.
 These checks used stdin/stdout, not the user's server. Logs and the harness are in
 `%TEMP%/dspark-memory` and `%TEMP%/dspark-harness.py`. CUDA, real multi-GPU hardware and browser rendering
-were not tested. HIP builds of `strata-ds41`, `strata-dsv41` and `strata-q38` passed.
+were not tested. HIP builds of `strata-ds41`, `strata-dsv41` and `strata-qwen4` passed.
 DeepSeek can offer DSpark guesses when several conversations share a step. The shared step divides `--rows`
 among them; `--batch` and live Conversations at once set the concurrency. Each request rebuilds its
 own token index from its full prompt, including after pauses and session restores. Learned costs follow the logical
@@ -825,7 +825,7 @@ Local inventory: `Strata-data/models/IQ3_S`, `Strata-data/packs/iq3_s`, and the 
 Qwen3.6 UD-Q4_K_XL files are also present; that family is outside this replacement task.
 
 Evidence and limits: Windows HIP on Strix Halo; temporary scripts and logs in `%TEMP%/quant-compat`.
-The Qwen IQ3_S test runs two 8-token greedy answers in each engine, then a concurrent pair in strata-q38:
+The Qwen IQ3_S test runs two 8-token greedy answers in each engine, then a concurrent pair in strata-qwen4:
 all token IDs match. GPU pool 6144 MiB, RAM pool 1024 MiB, context 8192, 480 GPU experts.
 Every launch checks Docker/WSL processes, existing engines, free commit and physical RAM. A PID-scoped watchdog
 stops the test below 3 GiB free commit or 4 GiB free physical RAM. No port 8080 or browser work is used.
@@ -856,7 +856,7 @@ output head and DSpark stay on the last stage. Reloads print
 `dense layer L migrated: gpuA -> gpuB (N bytes)`; weights and scratch remain outside the page pools.
 A failed layer reload retains that layer's old copy. Extra temporary room for one layer is needed.
 Two stages on one GPU reuse the same allocations and transfer their accounting.
-`strata-q38` does the same for Qwen: a card loads the dense weights of the layers it gains before it
+`strata-qwen4` does the same for Qwen: a card loads the dense weights of the layers it gains before it
 frees those of the layers it gives away, and prints
 `gpuN holds the dense weights of layers A-B (N loaded, N freed)`. A failed load leaves the card as it
 was. A move therefore needs free room on the receiving card for the moved layers' dense weights.
@@ -933,7 +933,7 @@ that fell unevenly on the arms; the time a token outside fetch and Engram reads 
 
 The PC has an RTX 3080 20 GB on PCIe 3.0 x16 and an RTX 3060 12 GB on a PCIe 3.0 x4 slot behind the chipset (2.8 GB/s
 measured), a Ryzen 5 5600G, 46 GB of RAM and a WD SN570 SSD on PCIe 3.0 x4 (2.6 GB/s for random 2 MB reads). It runs
-Linux with driver 595.112. The model is Qwen3.8 on strata-q38, with greedy answers.
+Linux with driver 595.112. The model is Qwen3.8 on strata-qwen4, with greedy answers.
 
 **The layer split.** Both cards, IQ3_S, 400-token answers, one or two starts per value:
 
@@ -965,7 +965,7 @@ Since 2026-12-04 one card plans for itself which missing experts it reads over P
 longer waits in each layer for the CPU's plan (the pool's plan). On the Strix Halo both plans gave the same tokens and
 the same speed. It has not been measured on a discrete card, where it may be faster or slower. To measure it:
 
-1. Start strata-q38 on one card with a model that does not fit in VRAM (Qwen3.8 IQ3_S on 10-12 GB), one conversation,
+1. Start strata-qwen4 on one card with a model that does not fit in VRAM (Qwen3.8 IQ3_S on 10-12 GB), one conversation,
    your usual settings plus `--stats --step-profile on`. Write down the start's `PCIe probe ... -> pcie_frac` line
    and any later `PCIe share:` line.
 2. In that one engine, switch between the plans with `CHANGE_SETTINGS gpu_expert_plan=1` and `gpu_expert_plan=0`,

@@ -3,7 +3,7 @@
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/common/serve/request_output.hpp"
 #include "strata/base/gpu/managed_memory.hpp"
-// src/models/qwen38/paged_model.cpp - strata-q38: Qwen3.8 on the shared paged engine (paged_model.hpp): its start
+// src/models/qwen38/paged_model.cpp - strata-qwen4: Qwen3.8 on the shared paged engine (paged_model.hpp): its start
 // and its side of the engine's model interface (strata/common/serve/paged_model.hpp).
 #include "strata/models/qwen38/paged_model.hpp"
 
@@ -67,7 +67,7 @@ using strata::serve::PagedParts;
 using strata::serve::PagedSettings;
 
 /// The program's name, which starts its stderr lines.
-const std::string kProgram = "strata-q38";
+const std::string kProgram = "strata-qwen4";
 
 /// The milliseconds the CPU pool takes for one routed expert of a decode step, from RAM, against which a hop to
 /// another card is weighed (--remote-experts auto, card_rules' is_hop_cheaper): the Strix Halo's pool computed 70,349
@@ -472,13 +472,13 @@ int run_paged_engine(int argc, char** argv) {
         settings.step.model_lookahead = window_rows.model - 1;
     if (const std::string why = strata::serve::get_step_settings_problem(settings.step, strata::kernels::kVerifyMaxT);
         !why.empty()) {
-        std::fprintf(stderr, "strata-q38: %s\n", why.c_str());
+        std::fprintf(stderr, "strata-qwen4: %s\n", why.c_str());
         return 2;
     }
     bool drafting = settings.step.lookahead > 0 && !o.mtp.empty();
     settings.drafter = settings.drafter && drafting;
     if (settings.step.lookahead > 0 && o.mtp.empty() && settings.suffix_draft == 0 && settings.lookup_chain == 0) {
-        std::fprintf(stderr, "strata-q38: --lookahead needs --mtp or --suffix-draft above 0\n");
+        std::fprintf(stderr, "strata-qwen4: --lookahead needs --mtp or --suffix-draft above 0\n");
         return 2;
     }
     // The paged engine owns the reserve, including its default. This also bypasses model.cpp's automatic
@@ -510,7 +510,7 @@ int run_paged_engine(int argc, char** argv) {
     o.resident_cpu_experts = o.resident_pin = o.resident_soft = false;
     o.resident_budget = 0;
     if (o.expert_cache_per_layer) {
-        std::fprintf(stderr, "strata-q38: --expert-cache-per-layer: its experts share the page pool\n");
+        std::fprintf(stderr, "strata-qwen4: --expert-cache-per-layer: its experts share the page pool\n");
         return 2;
     }
     strata::core::session_set_pool_state(true);
@@ -539,7 +539,7 @@ int run_paged_engine(int argc, char** argv) {
     if (const int status = m.build_hit_tables(false); status != 0) return status;
     const bool inline_shared = !shared_stream_override && should_inline_resident_shared(m);
     if (inline_shared)
-        std::fprintf(stderr, "strata-q38: fully resident IQ3_S windows keep shared projections on the main stream\n");
+        std::fprintf(stderr, "strata-qwen4: fully resident IQ3_S windows keep shared projections on the main stream\n");
     for (ModelCard& mc : model_cards) {
         mc.ver->set_resident_shared_inline(inline_shared);
         mc.d_res = mc.stage != nullptr ? mc.stage->d_res : m.d_res;
@@ -557,13 +557,13 @@ int run_paged_engine(int argc, char** argv) {
         mc.d_host = static_cast<unsigned long long*>(
             strata::core::gpu_alloc_zeroed((size_t) (m.g.n_layers * m.g.n_expert) * sizeof(unsigned long long)));
         if (mc.d_host == nullptr) {
-            std::fprintf(stderr, "strata-q38: no room for the host expert table\n");
+            std::fprintf(stderr, "strata-qwen4: no room for the host expert table\n");
             return 1;
         }
         mc.ver->set_host_experts(mc.d_host);
     }
     if (const std::string why = get_unsupported_reason(m); !why.empty()) {
-        std::fprintf(stderr, "strata-q38: %s\n", why.c_str());
+        std::fprintf(stderr, "strata-qwen4: %s\n", why.c_str());
         return 2;
     }
     m.finish_expert_tiers();
@@ -574,7 +574,7 @@ int run_paged_engine(int argc, char** argv) {
     strata::core::RamExperts ram;
     double copy_back_gain = 0;
     if (!open_files(m, files, err) || !open_ram(m, cards, model_cards, settings, files, ram, copy_back_gain, err)) {
-        std::fprintf(stderr, "strata-q38: %s\n", err.c_str());
+        std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
         return 1;
     }
     m.use_expert_source(ram);
@@ -598,11 +598,11 @@ int run_paged_engine(int argc, char** argv) {
     // Live grouping needs up to kVerifyMaxT groups, each starting at group * kVerifyMaxT in the hand-offs.
     const int handoff_rows = strata::kernels::kVerifyMaxT * strata::kernels::kVerifyMaxT;
     if (!init_card_paths(m, conv, cards, model_cards, split, handoff_rows, err)) {
-        std::fprintf(stderr, "strata-q38: %s\n", err.c_str());
+        std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
         return 1;
     }
     if (drafting && !drafter.init(m, slots, err)) {   // (optional: the engine serves without it, as when it is off)
-        std::fprintf(stderr, "strata-q38: WARNING: the drafter is off: %s\n", err.c_str());
+        std::fprintf(stderr, "strata-qwen4: WARNING: the drafter is off: %s\n", err.c_str());
         settings.drafter = false;
     }
     // Proposals and changing group membership create many layouts; keep only recent captured graphs.
@@ -613,7 +613,7 @@ int run_paged_engine(int argc, char** argv) {
                     window_rows.total);
     // (loaded for the pool's layout of the drafter's K/V, and its experts ranked; may be switched on later)
     if (drafting && !settings.drafter && !model.switch_drafter(false, err)) {
-        std::fprintf(stderr, "strata-q38: %s\n", err.c_str());
+        std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
         return 1;
     }
     return strata::serve::serve_paged_model(model, cards, ram, copy_back_gain, settings);
@@ -1036,14 +1036,14 @@ bool PagedQwen::attach_hop(PagedCard& card, std::string& err) {
 void PagedQwen::report_hops() const {
     if (m_.o.stats) {
         const auto& d = m_.drive.d;
-        std::fprintf(stderr, "strata-q38: profile totals: cpu_misses=%lld gpu_hits=%lld cpu_run=%.3f "
+        std::fprintf(stderr, "strata-qwen4: profile totals: cpu_misses=%lld gpu_hits=%lld cpu_run=%.3f "
                              "plan=%.3f jobs=%.3f ms\n", (long long) d.multi_misses,
                      (long long) d.cache_hits, d.ms_run, d.ms_plan, d.ms_jobs);
-        std::fprintf(stderr, "strata-q38: file totals: reads=%lld bytes=%llu time=%.3f ms\n",
+        std::fprintf(stderr, "strata-qwen4: file totals: reads=%lld bytes=%llu time=%.3f ms\n",
                      (long long) files_.reads(), (unsigned long long) files_.get_read_bytes(), files_.get_read_ms());
         for (const ModelCard& card : cards_) {
             const auto& v = *card.ver;
-            std::fprintf(stderr, "strata-q38: verify totals: windows=%lld wait=%.3f pool=%.3f host=%.3f "
+            std::fprintf(stderr, "strata-qwen4: verify totals: windows=%lld wait=%.3f pool=%.3f host=%.3f "
                                  "commit=%.3f ms\n", (long long) v.windows, v.ms_wait, v.ms_pool,
                          v.ms_host, v.ms_commit);
             const std::string profile = card.ver->profile_report();
@@ -1053,7 +1053,7 @@ void PagedQwen::report_hops() const {
     }
     for (size_t k = 0; k < cards_.size(); ++k)
         if (const strata::core::PeerExperts& hop = cards_[k].hop; hop.experts() > 0)
-            std::fprintf(stderr, "strata-q38: so far %s computed %lld experts of other cards' layers (%lld rows) in "
+            std::fprintf(stderr, "strata-qwen4: so far %s computed %lld experts of other cards' layers (%lld rows) in "
                                  "one hop each layer, %.1f ms waited for\n",
                          pcards_[k].id.c_str(), (long long) hop.experts(), (long long) hop.entries(), hop.ms_wait);
 }
@@ -1605,7 +1605,7 @@ bool PagedQwen::get_row_inputs(const std::vector<strata::spec::StepRow>& rows, R
         const auto& row = rows[r];
         const bool follows = r > 0 && rows[r - 1].session == row.session;
         if (row.parent != (follows ? (int) r - 1 : -1)) {
-            err = "strata-q38's verify windows take each conversation's rows as a chain";
+            err = "strata-qwen4's verify windows take each conversation's rows as a chain";
             return false;
         }
         inputs.sessions[r] = row.session;
@@ -1705,7 +1705,7 @@ void PagedQwen::print_done(const strata::serve::RequestDone& d) const {
                 (long long) d.guessed_right, (long long) d.guessed, (long long) d.resumed, (long long) d.read,
                 (long long) conv_.sp.chunk());
     if (conv_.ver.early_used + conv_.ver.early_dropped > 0)
-        std::fprintf(stderr, "strata-q38: early launch: %lld windows so far opened at their step, %lld undone\n",
+        std::fprintf(stderr, "strata-qwen4: early launch: %lld windows so far opened at their step, %lld undone\n",
                      (long long) conv_.ver.early_used, (long long) conv_.ver.early_dropped);
 }
 
@@ -1825,7 +1825,7 @@ bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, 
                                         ram, copy_back_gain, err);
 }
 
-/// Gets why strata-q38 cannot run the loaded model `m` (empty: it can).
+/// Gets why strata-qwen4 cannot run the loaded model `m` (empty: it can).
 std::string get_unsupported_reason(const Model& m) {
     if (m.o.native_preset.empty()) return "it needs --model SHARD1 for the dense projections and output head";
     if (m.thits.d_res == nullptr || m.o.expert_cache <= 0)

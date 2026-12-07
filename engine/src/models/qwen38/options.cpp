@@ -178,8 +178,8 @@ void print_usage() {
                  "  --prefill-chunk CHUNK (also --prefill) batched prompt processing (needs --model); auto =\n"
                  "                       the largest chunk up to 8192 whose buffers the expert cache can lend;\n"
                  "                       auto:16384 / auto:32768 (or STRATA_PREFILL_AUTO_MAX) allow bigger ones.\n"
-                 "                       strata-q38: the largest chunk; each prompt reads in the largest chunk up to\n"
-                 "                       it whose buffers the page pools can lend then (auto: 8192)\n"
+                 "                       strata-qwen4: the largest chunk; each prompt reads in the largest chunk up\n"
+                 "                       to it whose buffers the page pools can lend then (auto: 8192)\n"
                  "  --prefill-pipe R     opt-in, a layer split: prompt chunks sized so the stages read at once - R is\n"
                  "                       this PC's b/a in tokens (setup's --calibrate measures it); 1 only evens out\n"
                  "                       the buffers' chunk count (STRATA_PREFILL_EQUAL's rule); 0 off (default; or\n"
@@ -458,7 +458,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--spec") o.spec = std::atoi(next("--spec"));
         else if (a == "--batch") o.batch = std::atoi(next("--batch"));
         else if (a == "--trim-stage-weights") {}   // accepted for older run configs: every split now loads only each card's layers
-        // accepted for older run configs: strata-q38 always ignored the DFlash2 drafter and the pipelined windows
+        // accepted for older run configs: strata-qwen4 always ignored the DFlash2 drafter and the pipelined windows
         else if (a == "--draft" || a == "--draft-model" || a == "--draft-fallback" || a == "--draft-conf" || a == "--draft-cap" ||
                  a == "--draft-mtp-spec" || a == "--pipeline-windows" || a == "--peer-adapt-swaps")
             next(a.c_str());

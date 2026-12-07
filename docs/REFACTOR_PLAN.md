@@ -59,7 +59,7 @@ C1 (share the other 77 SYCL copies of `engine/src/` files) and C2 (generate the 
 
 ### Phase D: DeepSeek V4.1 shaped like Qwen3.8
 
-The goal is that `strata-ds41` and `strata-q38` share names, interfaces and file layout, and the shape of the decode
+The goal is that `strata-ds41` and `strata-qwen4` share names, interfaces and file layout, and the shape of the decode
 step, before more speed work. The math stays the same: the same kernels, the same order of sums, the same tokens.
 Each step is checked by greedy answers of both builds compared token for token (one start with DSpark off: 1, 2 and 4
 conversations, route prior 0 and 1000; one with DSpark drafting), and by decode speed in alternating starts.

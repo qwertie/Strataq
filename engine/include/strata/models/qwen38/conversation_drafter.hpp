@@ -1,4 +1,4 @@
-// include/strata/models/qwen38/conversation_drafter.hpp - Qwen3.8's MTP drafter for strata-q38's conversations
+// include/strata/models/qwen38/conversation_drafter.hpp - Qwen3.8's MTP drafter for strata-qwen4's conversations
 // (docs/MEMORY_MANAGER_PLAN.md, step M4, "Guesses in the page pool").
 //
 // One drafter (Model::mtp: its weights, buffers and graphs) serves every conversation in turn.  Its K/V, the only
@@ -20,7 +20,7 @@
 
 namespace strata::qwen38 {
 
-/// Proposes the guesses of strata-q38's conversations with the MTP drafter, whose K/V each conversation keeps in its
+/// Proposes the guesses of strata-qwen4's conversations with the MTP drafter, whose K/V each conversation keeps in its
 /// own pages.  Conversations are the step's sessions (strata::spec::StepRow::session).
 class ConversationDrafter {
 public:

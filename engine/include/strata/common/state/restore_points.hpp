@@ -32,7 +32,7 @@ constexpr int64_t kMarkGap = 16;
 
 /// The host memory one prompt's read may give to the restore points its request asked for: room for the three a chat's
 /// prompt asks for (the shared start, the last user message's start, the tail) at Qwen3.8's 117,683,200 bytes each
-/// (its recurrent state, as GET_MEMORY_USE reports it), half the six checkpoints strata-q38 keeps a conversation
+/// (its recurrent state, as GET_MEMORY_USE reports it), half the six checkpoints strata-qwen4 keeps a conversation
 /// (--prompt-cache); a DeepSeek V4.1 point (~3 MB) is far below it, so DeepSeek keeps its own cap
 /// (STRATA_DS4_RESTORE_POINTS).
 constexpr uint64_t kRestorePointBytes = 384ull << 20;

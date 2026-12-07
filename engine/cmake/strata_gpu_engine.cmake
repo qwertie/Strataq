@@ -444,7 +444,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME paged_start_test COMMAND paged_start_test)
   endif()
 
-  # Qwen3.8's model loader (strata::qwen38::Model) and its paged engine model, which strata-q38 runs
+  # Qwen3.8's model loader (strata::qwen38::Model) and its paged engine model, which strata-qwen4 runs
   add_library(strata_qwen38 STATIC src/models/qwen38/model.cpp src/models/qwen38/conversation.cpp
               src/models/qwen38/options.cpp src/models/qwen38/conversation_pages.cpp
               src/models/qwen38/conversation_drafter.cpp src/models/qwen38/paged_model.cpp
@@ -453,10 +453,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(strata_qwen38 PUBLIC strata_engine strata_prefill strata_paged strata_serve strata_spec
                         strata_state strata_split ${_strata_gpu_runtime_target})
 
-  # strata-q38 (docs/MEMORY_MANAGER_PLAN.md M2d): the Qwen3.8 engine whose conversation lives in a page pool
-  add_executable(strata-q38 src/program/q38_main.cpp)
-  strata_utf8_manifest(strata-q38)
-  target_link_libraries(strata-q38 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
+  # strata-qwen4 (docs/MEMORY_MANAGER_PLAN.md M2d): the Qwen3.8 engine whose conversation lives in a page pool
+  add_executable(strata-qwen4 src/program/qwen4_main.cpp)
+  strata_utf8_manifest(strata-qwen4)
+  target_link_libraries(strata-qwen4 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
 
   # Qwen3.6-35B-A3B's engine (serve protocol, prompt chunks, decode graph): src/models/qwen36/q36_engine.cu,
   # a library that strata-q36 wraps.  Not on gfx906 (#3172, #3271): it calls cuBLAS entry points the wave64 compat layer

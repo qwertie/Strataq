@@ -4268,7 +4268,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     !(d.peer != nullptr && d.peer->has(d.layers, e)) && !helper_holds(e)) ++nmiss;
             }
         }
-        // the expert skips (--expert-skip-hack and the others; strata-q38's default: set_expert_skip_default; change
+        // the expert skips (--expert-skip-hack and the others; strata-qwen4's default: set_expert_skip_default; change
         // the output): a missed expert that EVERY token of the window routed to may go without is neither copied nor
         // computed; its contribution is zero, without renormalisation (the others keep the weight the router gave
         // them).  Less PCIe and CPU work.  Ranked by the picks' order, the router's (with the route prior: the biased

@@ -84,6 +84,7 @@ describe('rows and their comparison', () => {
     });
 
     it('names packs as the snapshots do', () => {
+        expect(getPackKey('./build-hip-win/strata-qwen4.exe', '../Strata-data/packs/iq3_s/')).toBe('q38-iq3_s');
         expect(getPackKey('./build-hip-win/strata-q38.exe', '../Strata-data/packs/iq3_s/')).toBe('q38-iq3_s');
         expect(getPackKey('strata-ds41', undefined)).toBe('ds41-nopack');
     });

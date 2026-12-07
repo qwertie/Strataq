@@ -3,7 +3,7 @@
 Strataq is a fork of [Strata](https://github.com/Niko1221/Strata); [README.md](README.md) is the user guide: what the
 fork adds, the models and their sizes, building from source and using the server. Strataq supports NVIDIA (CUDA) and
 AMD (HIP) GPUs on x86-64 Windows and Linux. The model families are Qwen3.8-Flash-Next and DeepSeek V4.1-Flash, which
-run on the paged engines `strata-q38` and `strata-ds41`, and Qwen3.6-35B-A3B, which runs on `strata-q36`.
+run on the paged engines `strata-qwen4` and `strata-ds41`, and Qwen3.6-35B-A3B, which runs on `strata-q36`.
 
 For recommendations and agent-assisted setup, prefer **ISTA-DASLab → Unsloth → Gyro → others**, using only a
 compatible pack that fits the selected model and hardware. ISTA-DASLab is the default recommendation; Gyro is a

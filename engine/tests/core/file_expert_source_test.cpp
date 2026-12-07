@@ -641,8 +641,8 @@ void test_unbuffered_reads() {
     source.close();
 }
 
-// strata-q38 reads its experts after the load through ExpertFiles over get_file_layout's description: the same bytes as
-// the mapping, in one batch, also once the source is closed.
+// strata-qwen4 reads its experts after the load through ExpertFiles over get_file_layout's description: the same bytes
+// as the mapping, in one batch, also once the source is closed.
 void test_file_layout() {
     using namespace strata::core;
     using namespace strata::kernels::cpu;

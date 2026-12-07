@@ -332,7 +332,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                         const QsaState* share_rope = nullptr, int64_t ring_cells = 0);
 /// The page pool holds the K/V (QsaState::units): the main layers' states (and the MTP drafter's, which has no ring
 /// then) are sized and carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For
-/// strata-q38; set before sizing and initializing the session.  Not with KV streaming or the elastic K/V.
+/// strata-qwen4; set before sizing and initializing the session.  Not with KV streaming or the elastic K/V.
 void qsa_set_kv_units(bool enabled);
 /// Gets the indexer's view of a state's keys (with its units, if any).
 strata::kernels::QsaIndexerBuffers qsa_indexer_buffers(const QsaState& st);

@@ -454,7 +454,7 @@ int Model::load() {
     const auto window_rows = strata::spec::get_window_rows(o.spec, o.mtp_max_t, o.suffix_draft, o.lookup_chain);
     o.spec = window_rows.total;
     o.mtp_max_t = window_rows.model;
-    // strata-q38's shared step has no prompt-lookup window sizes of its own
+    // strata-qwen4's shared step has no prompt-lookup window sizes of its own
     o.lookup_max_t = 0;
     // dflash2-kern: right after the start the resident experts are the profile's, not this text's; a speculative round carries
     // 2-5 tokens, so the adaptive tier (one swap round per adapt_every VERIFY rounds) learned the text 2-5 times slower per
@@ -518,7 +518,7 @@ int Model::load() {
                 o.native_dense_gguf.push_back(o.ple_gguf);
         }
         // STRATA_HC_Q8 (8-bit hyper-connection weights) is off on CUDA unless set, also for a file that carries the
-        // projections as Q8_0 (Unsloth's UD-* files): it was not measured there with strata-q38.  The HIP defaults
+        // projections as Q8_0 (Unsloth's UD-* files): it was not measured there with strata-qwen4.  The HIP defaults
         // (gfx1151, gfx12) are hc_q8_env's in native_dense.cpp.
         // Plan v0.3 (24 Sep): the CPU experts stay on the VNNI kernel.  The llama.cpp-CPU-exact q8_0 contract
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
@@ -788,13 +788,13 @@ int Model::load() {
         std::fprintf(stderr, "strata generate: primary device from STRATA_PRIMARY_DEVICE: CUDA%d\n", primary_device);
     }
     // STRATA_EXPERT_NIBBLE=1 (4-bit codes in the VRAM slots, strata/common/kernels/expert_nibble.hpp) is ignored with a
-    // warning: strata-q38's page pools size every expert's page by its GGUF blob.
+    // warning: strata-qwen4's page pools size every expert's page by its GGUF blob.
     // TODO(delete-old-engines): only the deleted `strata` program could turn the 4-bit slots on, so nib::any_on() is now
     // always false and the nibble cache, its kernels and their uses below are unreachable.
     nib_chunk_asked = o.prefill_chunk;
     if (nib::config().on || nib::config().error.rfind("STRATA_EXPERT_NIBBLE=", 0) == 0) {
-        std::fprintf(stderr, "strata generate: WARNING: STRATA_EXPERT_NIBBLE is off for this start: strata-q38 keeps the "
-                             "GGUF slots; the expert slots stay GGUF blocks\n");
+        std::fprintf(stderr, "strata generate: WARNING: STRATA_EXPERT_NIBBLE is off for this start: "
+                             "strata-qwen4 keeps the GGUF slots; the expert slots stay GGUF blocks\n");
         nib::set_layers({});
     }
     // STRATA_EARLY_REMOTE_CONTEXTS=1: create EVERY secondary context here, like CUDA1's.  Under WSL2 the driver's
@@ -829,7 +829,7 @@ int Model::load() {
         const bool nvfp4_pack = native_pack && !lay0.fmt.empty() && lay0.fmt[0].gu_type == 40;
         const char* pfd = strata::settings().text("pcie-frac-default");
         const bool pf_old = pfd != nullptr && std::strcmp(pfd, "old") == 0;
-        // 0.2.7: gfx12 native packs start at 0.15 (see pcie_share_gfx12_default), in strata-q38 as well; other cards
+        // 0.2.7: gfx12 native packs start at 0.15 (see pcie_share_gfx12_default), in strata-qwen4 as well; other cards
         // and STRATA_PCIE_FRAC_DEFAULT=old keep the x16 share measured for them.
         const double base = strata::pcie_start_frac(nvfp4_pack, native_pack, pcie_share_gfx12_default(),
                                                     pf_old, strata::defaults_026());
@@ -1419,7 +1419,7 @@ int Model::load() {
                                                               strata::defaults_026());
             const uint64_t need = ple_table.table_bytes();
             const auto available = strata::core::available_host_bytes();
-            // every routed expert's blob, the arena the engine copies into RAM at start (strata-q38: its RAM pool)
+            // every routed expert's blob, the arena the engine copies into RAM at start (strata-qwen4: its RAM pool)
             uint64_t experts_ram = ram_pool_bytes >= 0 ? (uint64_t) ram_pool_bytes : 0;
             if (ram_pool_bytes < 0) {
                 const auto& elay = strata::kernels::cpu::expert_layout();
@@ -1869,7 +1869,7 @@ int Model::load() {
         if (const cudaError_t e = cudaMemGetInfo(&fb, &tb); e != cudaSuccess)
             std::fprintf(stderr, "strata generate: layer split: CUDA%d free memory: %s\n", dev < 0 ? 0 : dev,
                          cudaGetErrorString(e));
-        // strata-q38 lends each prompt its buffers from the card's page pool (paged_model.cpp), so its cards keep no
+        // strata-qwen4 lends each prompt its buffers from the card's page pool (paged_model.cpp), so its cards keep no
         // reserve for them
         const int64_t pf = search ? 0 : split_pf_mib;
         // what a later stage allocates after its cache and nothing prices (cuBLAS, the modules and the MMQ pool the prompt path warms up, ~250 MiB measured): the single card prices
@@ -2078,7 +2078,7 @@ int Model::load() {
         };
         problem.can_start = can_start;
         if (strata::core::session_pool_state()) {
-            // the paged engine (strata-q38) carves a card's session for a page pool: it needs a GDN and a QSA layer
+            // the paged engine (strata-qwen4) carves a card's session for a page pool: it needs a GDN and a QSA layer
             const int64_t qi = std::max<int64_t>(g.qsa_interval, 1);
             problem.can_run = [qi](int64_t lb, int64_t le) {
                 const int64_t qsa = le / qi - lb / qi;
@@ -2203,7 +2203,7 @@ int Model::load() {
             strata::core::ExpertCache::set_vmm(on);
         }
         session_layers.emplace_back(0, hi0);
-        // strata-q38 moves the cut while it runs (session_set_layers), so its sessions are carved for every layer
+        // strata-qwen4 moves the cut while it runs (session_set_layers), so its sessions are carved for every layer
         const int64_t carved_hi = own_stages ? -1 : hi0;
         if (strata::core::allocate_device(&sbuf, strata::core::session_bytes(g, o.max_context, K, 0, carved_hi),
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
@@ -2495,8 +2495,8 @@ int Model::load() {
         const strata::prefill::KvaConfig& kc = strata::prefill::kva_config();
         strata::prefill::KvaEngine& ke = strata::prefill::kva_engine();
         if (kc.on) {
-            // (strata-q38 has not been run with KVA: its conversations' cells and the draft layer's are pool pages)
-            ke.blocked = "strata-q38";
+            // (strata-qwen4 has not been run with KVA: its conversations' cells and the draft layer's are pool pages)
+            ke.blocked = "strata-qwen4";
             if (kc.explicit_on)
                 std::fprintf(stderr, "strata generate: KVA (the approximate late-layer prompt read) is off here: %s\n",
                              ke.blocked.c_str());
@@ -2514,7 +2514,7 @@ int Model::load() {
         // so it always sees the canonical geometry; `static` because MtpDrafter keeps a reference
         if (!o.mtp.empty() && !load_drafter(err)) {
             // (the drafter is optional; without --mtp from here on, nothing makes room for it)
-            std::fprintf(stderr, "strata-q38: WARNING: the drafter is off and cannot be switched on: %s%s\n",
+            std::fprintf(stderr, "strata-qwen4: WARNING: the drafter is off and cannot be switched on: %s%s\n",
                          err.c_str(), vram_free_note().c_str());
             unload_drafter();
             o.mtp.clear();
@@ -3628,7 +3628,7 @@ int Model::load() {
     // ---- R4.2e: fill the tier from the profile.  This is the only place the plan is applied, and it runs
     // ONCE: with `slots` pairs and `slots` slots the cache is full when this returns, so the decode-time
     // admission finds no room and every non-profiled expert stays a CPU miss.  That is what makes the profile
-    // the policy rather than a hint.  (With open_expert_pages, strata-q38's, the pools are filled after READY
+    // the policy rather than a hint.  (With open_expert_pages, strata-qwen4's, the pools are filled after READY
     // instead, by PagedEngine::fill_experts; so are a layer split's stages with open_stage_pages, below.)
     int64_t prefilled = 0;
     nib_st.reserve(stages.size());   // (a stage's fill holds a reference to its entry)
@@ -4352,7 +4352,7 @@ int Model::build_hit_tables(bool dumping_layers) {
     // device and the token graph keeps it.  (A cache filled on demand still needs the per-layer host path.)
     graph_hits = hit_fn != nullptr && !profile.empty() && !o.no_pool;
     if (graph_hits && !o.no_capture && !o.no_token_graph && !dumping_layers && half_dump == nullptr) {
-        // (strata-q38 keeps its MTP drafter's experts in its pages as one more layer, layer n_layers: their rows follow)
+        // strata-qwen4 keeps its MTP drafter's experts as one more layer, n_layers; their rows follow the trunk's.
         const size_t trunk = (size_t) (g.n_layers * g.n_expert);
         host_res.assign(trunk + (!o.mtp.empty() ? (size_t) g.n_expert : 0), strata::core::kNotResident);
         int64_t resident = 0;
@@ -4452,8 +4452,8 @@ bool Model::load_drafter(std::string& err) {
     mtp.set_hnorm_per_stream(o.mtp_hnorm_stream);   // --mtp-hnorm stream (opt-in), before any capture
     mtp.set_q4(o.mtp_q4 == "all" || o.mtp_q4 == "proj", o.mtp_q4 == "all" || o.mtp_q4 == "head");   // before load
     if (!o.mtp_draft_vocab.empty()) mtp.set_draft_vocab(o.mtp_draft_vocab);
-    // The draft layer's kernels are built for the narrow window; strata-q38's --spec is its batch windows' room, which a
-    // HIP build makes wider.
+    // The draft layer's kernels are built for the narrow window; strata-qwen4's --spec is its batch windows' room,
+    // which a HIP build makes wider.
     const int mtp_t = std::min<int>(o.spec, strata::kernels::kVerifyNarrowT);
     if (!mtp.load(o.mtp, draft_geometry, st != nullptr ? st->ss : ss, mtp_t, err, o.mtp_window))
         return false;

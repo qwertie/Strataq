@@ -557,10 +557,10 @@ constexpr SettingInfo kSettings[] = {
     {"wmma-bf16", Switch, Shared, Experimental,
      "Lets the WMMA GEMM take BF16 weights. On by default; 0 excludes BF16."},
     {"wmma-gemm", Switch, Shared, Experimental, "Uses the RDNA3 WMMA dense GEMM before hipBLASLt. Off by default."},
-    // ---- The paged engines (strata-q38, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
+    // ---- The paged engines (strata-qwen4, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
     {"adapt-overlap", Text, Shared, Default,
      "Copies the experts the adaptive tier moves into a GPU's pool while the next decode steps run: on or off. "
-     "Default on in strata-q38, off in strata-ds41.", true},
+     "Default on in strata-qwen4, off in strata-ds41.", true},
     {"batch-groups", Text, Shared, Default,
      "Splits a step's conversations into this many groups that run on different cards of a layer split at once; "
      "auto (or 0): the most that divide them, up to one per card. Default 1.", true},
@@ -597,7 +597,7 @@ constexpr SettingInfo kSettings[] = {
      "Sets the factor each decode step multiplies the experts' use counts by. Default: --adapt-decay's per step."},
     {"expert-skip-hack", Int, Shared, Experimental,
      "Lets each token leave out this many of its lowest-ranked experts that the GPU lacks; -R keeps its top R "
-     "instead. Changes answers. Default: the model's (strata-q38: 3 where it helps).", true},
+     "instead. Changes answers. Default: the model's (strata-qwen4: 3 where it helps).", true},
     {"gpu-mib", Text, Shared, Default,
      "Sets each card's memory for its pool and dense weights in MiB, one per card (live as memory_mib.<card>). "
      "Default: what the GPU has free.", true},
@@ -637,7 +637,7 @@ constexpr SettingInfo kSettings[] = {
     {"vram-reserve-mib", Int, Shared, Default,
      "Sets the memory each GPU's pool leaves free for other programs and the engine's own buffers. Default 256.",
      true},
-    // ---- Qwen3.8 (strata-q38)
+    // ---- Qwen3.8 (strata-qwen4)
     {"adapt-callback-warmup", Switch, Qwen38, Default,
      "On by default; makes the driver start its host-callback thread early, avoiding slow callbacks."},
     {"arena-fallback-resident", Switch, Qwen38, OptIn,
@@ -1385,7 +1385,7 @@ constexpr SettingInfo kSettings[] = {
     {"state-hash-gdn", Switch, Qwen38, Debug,
      "Prints a hash of the GDN states the prompt path leaves. Off by default."},
     {"tail-skip-max-cached", Number, Qwen38, Retired,
-     "Was: the percent of cached experts above which strata-q38 skipped no experts by default; fixed since 0.2.14."},
+     "Was: the percent of cached experts above which Qwen3.8 skipped no experts by default; fixed since 0.2.14."},
     {"tap-file", Text, Qwen38, Retired,
      "Gone with DFlash2. Was: Dumps the verifier's tapped layer outputs to this file for drafter research. Off by "
      "default."},
@@ -1775,7 +1775,7 @@ bool print_settings_if_asked(int argc, char** argv, std::string_view program) {
 std::string get_settings_listing(std::string_view program) {
     static constexpr const char* kKinds[] = {"switch", "int", "number", "text"};
     static constexpr const char* kStatuses[] = {"default", "opt-in", "rollback", "experimental", "debug", "retired"};
-    const SettingOwner own = program == "strata-q38" ? Qwen38 : program == "strata-ds41" ? DSV41
+    const SettingOwner own = program == "strata-qwen4" ? Qwen38 : program == "strata-ds41" ? DSV41
                              : program == "strata-q36" ? Qwen36 : Shared;
     std::string out;
     for (const SettingInfo& s : kSettings)

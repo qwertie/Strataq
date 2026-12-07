@@ -4578,8 +4578,8 @@ bool Verifier::sample_rows(int S, std::string& err, bool wait, bool* queued) {
             any = true;
         }
     } else {
-        // strata-q38: the caller's histories, one per row the step uses (set_batch_histories); owners[t] is window row
-        // t's slot, or -1 for a row the step does not use, which then neither draws nor counts as a draft to judge
+        // strata-qwen4: the caller's histories, one per row the step uses (set_batch_histories); owners[t] is window
+        // row t's slot, or -1 for a row the step does not use, which then neither draws nor counts as a draft to judge
         std::vector<int32_t> history;
         std::vector<size_t> offsets((size_t) S);
         std::vector<int> lengths((size_t) S), owners(last_rows_, last_rows_ + S), caller_row((size_t) S);

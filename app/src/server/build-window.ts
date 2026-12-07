@@ -8,7 +8,7 @@ import { CHECKOUT_FOLDER } from '../engine/builds.ts';
 const LINUX_TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--'], ['konsole', '-e'],
     ['xfce4-terminal', '-x'], ['xterm', '-e']];
 
-/** Opens a terminal window on the server's computer that builds an engine program (`strata-q38`, …) with the
+/** Opens a terminal window on the server's computer that builds an engine program (`strata-qwen4`, …) with the
  *  checkout's Build-engine script; the window stays open when the build ends, so that its messages can be read.
  *  Returns the command the window runs. Throws an Error that names the command if no window could be opened. */
 export async function openBuildWindow(program: string): Promise<string> {

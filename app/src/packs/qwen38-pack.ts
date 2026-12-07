@@ -1,6 +1,6 @@
 /// <reference lib="esnext.float16" />
 /**
- *  Makes the pack the Qwen3.8 engine (strata-q38) reads beside a Qwen3.8-Flash-Next GGUF (architecture `qwen4exp`).
+ *  Makes the pack the Qwen3.8 engine (strata-qwen4) reads beside a Qwen3.8-Flash-Next GGUF (architecture `qwen4exp`).
  *  A port of the deleted terminal/tools/iq_pack.py, run without `--base` or `--skip-experts`. The experts stay in
  *  the GGUF, so the pack holds:
  *

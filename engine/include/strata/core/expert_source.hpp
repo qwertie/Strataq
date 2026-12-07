@@ -454,7 +454,7 @@ struct ExpertDispatch {
 void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd,
                           int64_t k, float* out);
 
-/// Gets the expert skips of Qwen3.8's verify windows (all 0 until strata-q38's start-up default,
+/// Gets the expert skips of Qwen3.8's verify windows (all 0 until strata-qwen4's start-up default,
 /// set_expert_skip_default, or a setting changes them).
 ExpertSkips get_expert_skips();
 /// Changes get_expert_skips's settings for the windows after this.
@@ -654,7 +654,7 @@ public:
     /// read_direct (mapped_blob answers nullptr).  Returns whether the view was closed; `why` says why not.
     bool drop_mapping(std::string& why);
     /// Describes where every layer's experts lie in the files it opened, as ExpertFiles reads them (`paths`, which
-    /// the layouts' file numbers index): strata-q38 reads its experts that way once its load is done, and closes this
+    /// the layouts' file numbers index): strata-qwen4 reads its experts that way once its load is done, and closes this
     /// source.  False when no files are open.
     bool get_file_layout(std::vector<std::string>& paths, std::vector<ExpertFileLayout>& layers) const;
     /// Windows, experts.bin, a file tier that reads through the file cache (--resident-experts): the startup reads -

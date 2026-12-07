@@ -1,6 +1,7 @@
 // include/strata/common/experts/expert_files.hpp - the routed experts read from a model's files without a file
 // mapping, for the new engines' RAM page pools (RamExperts), which read through it the experts they do not hold.
-// strata-ds41 describes its GGUF or EXL3 pack; strata-q38 gets its layout from FileExpertSource once its load is done.
+// strata-ds41 describes its GGUF or EXL3 pack; strata-qwen4 gets its layout from FileExpertSource once its load
+// is done.
 #pragma once
 
 #include "strata/base/platform/os.hpp"

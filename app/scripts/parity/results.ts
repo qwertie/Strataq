@@ -6,8 +6,12 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } fro
 import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
+import { findEngineOfProgram } from '../../src/base/engines.ts';
+
 /** The folder of the kept snapshots, one subfolder per model pack (named by `getPackKey`). */
 export const SNAPSHOTS = path.resolve(import.meta.dirname, '../../../engine/tests/model_parity');
+/** Stable prefixes for parity comparisons: each saved snapshot embeds its pack key. */
+const PACK_KEY_ENGINES: Readonly<Record<string, string>> = { 'strata-qwen4': 'q38', 'strata-ds41': 'ds41' };
 /** How far a setup may move from its snapshot and still pass: this many times the snapshot's own cpu-vs-gpu KL. */
 export const TOLERANCE = 2;
 
@@ -221,11 +225,11 @@ export function findSnapshot(packKey: string, exclude?: string): ParityResult | 
             undefined);
 }
 
-/** Names the model pack of a run by the engine family in the program's file name and the pack folder's name, e.g.
- *  `q38-iq3_s`. */
+/** Names the model pack of a run by its engine program (from the program's file name) and the pack folder's name,
+ *  e.g. `q38-iq3_s`. */
 export function getPackKey(exe: string, pack: string | undefined): string {
-    const family = ['q38', 'ds41'].find(f => path.basename(exe).includes(f)) ?? 'engine';
-    return `${family}-${path.basename(pack ?? 'nopack')}`;
+    const engine = findEngineOfProgram(exe);
+    return `${(engine && PACK_KEY_ENGINES[engine.name]) ?? 'engine'}-${path.basename(pack ?? 'nopack')}`;
 }
 
 /** Says why a setup did not run as it asked: its GPUs held too few of the experts placed on them, or (gpu_stream)

@@ -4,6 +4,8 @@ import { getFamily, type Preset } from './presets.ts';
 export interface EngineProgram {
     /** File name without `.exe`, which is also its CMake target. */
     name: string;
+    /** File names the program had before, without `.exe`, which older presets may still give in `exe`. */
+    formerNames?: readonly string[];
     /** The preset `arch` value of its model. */
     arch: string;
     /** Short name of its model, for readers. */
@@ -14,7 +16,8 @@ export interface EngineProgram {
 
 /** The engine programs. A family's main engine comes before its others: `getEngine` picks the first of a family. */
 export const ENGINES: readonly EngineProgram[] = [
-    { name: 'strata-q38', arch: 'qwen4exp', model: 'Qwen3.8', packFiles: ['native_experts.txt', 'index.txt'] },
+    { name: 'strata-qwen4', formerNames: ['strata-q38'], arch: 'qwen4exp', model: 'Qwen3.8',
+        packFiles: ['native_experts.txt', 'index.txt'] },
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
     // Qwen3.6 takes a GGUF through --model, so a pack folder cannot identify it.
     { name: 'strata-q36', arch: 'qwen35moe', model: 'Qwen3.6', packFiles: [] },
@@ -52,13 +55,34 @@ export interface EngineCheck {
 export function getEngine(preset: Preset): EngineProgram {
     const family = getFamily(preset);
     return ENGINES.find(e => e.arch === preset.arch)
+        ?? (preset.exe ? findEngineOfProgram(preset.exe) : undefined)
         ?? (!preset.arch && /q36|qwen3\.?6/i.test(preset.exe ?? '') ? ENGINES.find(e => e.arch === 'qwen35moe')
             : undefined)
         ?? ENGINES.find(e => getFamily({ arch: e.arch }) === family)!;
+}
+
+/** Finds the engine program that the file `exe` (a path) is a build of, from its file name: the program's name or
+ *  one of its former names. */
+export function findEngineOfProgram(exe: string): EngineProgram | undefined {
+    const name = getProgramName(exe);
+    return ENGINES.find(e => e.name === name || e.formerNames?.includes(name));
+}
+
+/** Gets the path `exe` with an engine program's former file name replaced by its current one (`strata-q38.exe`
+ *  becomes `strata-qwen4.exe` in the same folder), or `exe` itself if its file name is not a former name. */
+export function getRenamedProgram(exe: string): string {
+    const name = getProgramName(exe), engine = findEngineOfProgram(exe);
+    const at = exe.lastIndexOf(name);
+    return engine && engine.name !== name ? exe.slice(0, at) + engine.name + exe.slice(at + name.length) : exe;
 }
 
 /** Gets the `arch` of the model in a pack folder from the names of the files in it, or undefined if the folder
  *  does not look like a pack of any engine. */
 export function getPackArch(fileNames: readonly string[]): string | undefined {
     return ENGINES.find(e => e.packFiles.some(f => fileNames.includes(f)))?.arch;
+}
+
+/** Gets the file name of the program `exe` (a path) without `.exe`. */
+function getProgramName(exe: string): string {
+    return exe.split(/[\\/]/).at(-1)!.replace(/\.exe$/i, '');
 }
