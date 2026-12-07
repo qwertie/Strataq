@@ -503,6 +503,13 @@ void q8f_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* act,
         __m256 acc[NT][2], accm[NT];
         for (int t = 0; t < NT; ++t)
             acc[t][0] = acc[t][1] = accm[t] = _mm256_setzero_ps();
+        // From two tokens on, each half is decoded one half before the tokens apply it, so that the decode's chain of
+        // loads runs while the previous half's tokens compute.  On a Zen 3 5600G (one thread, gate/up of a cached
+        // expert) that cut 6-11% at 2-3 tokens for IQ2_S, IQ3_S and IQ4_XS, nothing for IQ3_XXS; at one token it
+        // made IQ3_S 16% slower, and two halves ahead spilled registers and ran 35-50% slower.  The look-ahead
+        // crosses into the next group only for the i-quants: a K-quant group unpacks its scales when constructed.
+        constexpr bool across = !is_kq(TY);
+        __m256i gn, sgnn, scn;   // the next half's decode
         for (int i = 0; i < n / 256; ++i) {
             const uint8_t* blk = row + (size_t) i * G::bytes;
             rows_ahead(blk, pf);
@@ -514,12 +521,23 @@ void q8f_rows(const uint8_t* w, size_t row_bytes, int n, const void* const* act,
             if constexpr (G::has_min)
                 for (int t = 0; t < NT; ++t)
                     accm[t] = kq_min_term(grp, ad[t], sums[t], i, accm[t]);
+            if constexpr (NT >= 2)
+                if (i == 0 || !across)
+                    grp.decode(0, gn, sgnn, scn);
             // Unrolled so that `h & 1` is a constant: rolled, GCC keeps acc[t][h & 1] on the stack, and each FMA's
             // accumulator then goes through a store and a load.
 #pragma GCC unroll 8
             for (int h = 0; h < 8; ++h) {
                 __m256i g, sgn, sc;
-                grp.decode(h, g, sgn, sc);
+                if constexpr (NT >= 2) {
+                    g = gn, sgn = sgnn, sc = scn;
+                    if (h < 7)
+                        grp.decode(h + 1, gn, sgnn, scn);
+                    else if (across && i + 1 < n / 256)
+                        G(blk + G::bytes).decode(0, gn, sgnn, scn);
+                } else {
+                    grp.decode(h, g, sgn, sc);
+                }
                 for (int t = 0; t < NT; ++t) {
                     __m256i y = _mm256_loadu_si256((const __m256i*) (aq[t] + 256 * i + 32 * h));
                     if constexpr (!G::has_min)
