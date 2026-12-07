@@ -2425,7 +2425,7 @@ void Prefill::set_ring_override(int slots) { g_ring_override = slots > 0 ? slots
 double Prefill::pinned_share() { return g_pinned_share; }
 int64_t Prefill::stream_all_min_tokens() { return stream_all_min(); }
 
-// --prefill-pipe (opt-in; STRATA_PREFILL_PIPE): a layer split reads a prompt as a pipeline - stage s reads chunk c while
+// --prefill-pipe (STRATA_PREFILL_PIPE): a layer split reads a prompt as a pipeline - stage s reads chunk c while
 // stage s+1 reads chunk c-1. A stage-chunk costs its layers x (b + a C): a fixed part per chunk (b: the pass over the
 // layer's experts - dequantized, or streamed over PCIe where they are not in VRAM) and a part per token (a). The prompt
 // then takes about sum_i (b + a C_i) + (S - 1) max_i (b + a C_i) for chunks C_i over S stages: few large or uneven
@@ -2442,10 +2442,14 @@ int64_t Prefill::stream_all_min_tokens() { return stream_all_min(); }
 // chunk has stream_all_min() tokens or more.  A chunk that size streams every expert its stage does not hold, a shorter
 // one only the experts it routes to: a tail of a few tokens is nearly free, and evening it out would add a full pass
 // (two RTX 4090, a prompt 25 tokens past 8192: 25% slower).  --calibrate tries it like the other values.
+// 1 is the default (0 turns the pipe off): on an RTX 3080 + RTX 3060 (IQ3_S, the routed stream on) it read a
+// 14,336-token prompt in two chunks of 7,168 instead of 8,192 and 6,144 tokens, 1.7-2.1% faster with --layer-split
+// auto and 0.4-0.8% with the 3060 first on 8 layers (docs/ENGINE_NOTES.md); a prompt with a short last chunk is
+// read as before.
 namespace {
 double pipe_value() {
     static const double env = [] {
-        return std::max(0.0, strata::settings().double_or("prefill-pipe", 0.0));
+        return std::max(0.0, strata::settings().double_or("prefill-pipe", 1.0));
     }();
     return env;
 }

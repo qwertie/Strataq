@@ -1125,6 +1125,13 @@ experts after its routing. The fused expert kernels (used by some packs on some 
 use them) keep the routing on the GPU, so the routed stream cannot skip anything there. It stays off there unless set
 to 1.
 
+**Even chunks on a layer split.** `--prefill-pipe 1`, now the default on a layer split, reads a prompt in as many chunks
+as before but of equal size, so that neither card waits long for the other: the word list in two chunks of 7,168
+tokens instead of 8,192 and 6,144. With the routed stream on, two starts each in the order off, on, on, off, the word
+list's second read in each start: auto split 1,302 and 1,308 tok/s off, 1,324 and 1,332 on; the 3060 first with 8
+layers (`--layer-split 8`, the split the notes above found best) 1,562 and 1,564 off, 1,568 and 1,576 on. The prose
+prompt's last chunk is 10 tokens, so it is read as before. `--prefill-pipe 0` turns it off.
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no
