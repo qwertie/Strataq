@@ -22,6 +22,14 @@ describe('getArg and setArg', () => {
         expect(setArg(args, '--prefill-head-alias', undefined)).toEqual(['--rows', '4']);
     });
 
+    it('reads inline values without consuming the next argument', () => {
+        const args = ['--pf-fused=0', '--rows=4', '--vision', 'off'];
+        expect(getArg(args, '--pf-fused')).toBe('0');
+        expect(getArg(args, '--rows')).toBe('4');
+        expect(getArg(args, '--vision')).toBe('off');
+        expect(setArg(args, '--pf-fused', '1')).toEqual(['--pf-fused', '1', '--rows', '4', '--vision', 'off']);
+    });
+
     it('treat --route-tail-skip R as --expert-skip-hack -R', () => {
         const args = ['--route-tail-skip', '7', '--rows', '4'];
         expect(getArg(args, '--expert-skip-hack')).toBe('-7');
@@ -48,6 +56,14 @@ describe('getNewPresetName', () => {
 });
 
 describe('getPresetWithEnv', () => {
+    it('preserves explicit inline settings unless the environment overrides them', () => {
+        const preset = { args: ['--pf-fused=0', '--rows', '4'] };
+        const env = { STRATA_PF_FUSED: '1' };
+        expect(getPresetWithEnv(preset, env, false).args).toEqual(preset.args);
+        expect(getPresetWithEnv(preset, env, true).args).toEqual(['--pf-fused', '1', '--rows', '4']);
+        expect(preset.args).toEqual(['--pf-fused=0', '--rows', '4']);
+    });
+
     it('gives engine settings as flags and keeps the variables of other programs', () => {
         const preset = { args: ['--rows', '4', '--pf-fused', '0'], env: { HSA_X: '1' } };
         const env = { STRATA_PF_FUSED: '1', STRATA_PREFILL_STREAM_MIN: '128', STRATA_ROWS: '', ROCBLAS_Y: '2' };

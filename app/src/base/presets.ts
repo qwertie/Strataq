@@ -84,13 +84,18 @@ const SWITCH_FLAGS = new Set(['--resident-experts', '--greedy', '--no-ple', '--b
 const PAIR_FLAGS = new Set(['--control-vector-layer-range']);
 
 /** Splits engine arguments into flags with their values, in order. A value that is not preceded by a flag is
- *  kept under an empty flag name. */
+ *  kept under an empty flag name. Inline values (`--name=value`) are split from their flag. */
 export function splitArgs(args: readonly string[]): [flag: string, values: string[]][] {
     const out: [string, string[]][] = [];
     for (let i = 0; i < args.length; i++) {
         const flag = args[i];
         if (!flag.startsWith('--')) {
             out.push(['', [flag]]);
+            continue;
+        }
+        const equals = flag.indexOf('=');
+        if (equals >= 0) {
+            out.push([flag.slice(0, equals), [flag.slice(equals + 1)]]);
             continue;
         }
         const count = SWITCH_FLAGS.has(flag) ? 0 : PAIR_FLAGS.has(flag) ? 2 : 1;
@@ -153,7 +158,8 @@ export function setArg(args: readonly string[] | undefined, flag: string, value:
  *  goes into `args` as that setting's flag (`--name`), since the engines read the two alike; with `overriding` false,
  *  a flag already in `args` keeps its value, as the engines prefer the flag. An empty value removes the flag when
  *  `overriding`, as the engines ignore an empty variable. Other programs' variables go into `env`, which is left out
- *  when none remain.
+ *  when none remain. Precedence across older spellings is limited to FLAG_ALIASES; the full alias catalog
+ *  belongs to the engine.
  */
 export function getPresetWithEnv(preset: Preset, env: Readonly<Record<string, string>> | undefined,
     overriding: boolean): Preset {
