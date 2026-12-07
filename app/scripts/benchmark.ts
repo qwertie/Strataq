@@ -29,8 +29,8 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
 import {
-    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, getLongPrompt, HACKS_OFF, LONG_PROMPT_TOKENS,
-    STANDARD_PROMPTS, summarize,
+    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, getHighlightKey, getLongPrompt, HACKS_OFF,
+    LONG_PROMPT_TOKENS, STANDARD_PROMPTS, summarize,
     type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkRun, type BenchmarkSettings,
     type Hardware, type TransferSpeeds, type Trial,
 } from '../src/base/benchmarks.ts';
@@ -205,7 +205,8 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
                     first = { report, vramPct: getVramPct(report), transfer: await readTransferSpeeds(profile, logs) };
                 }
             });
-            const trial = { ...genTrial, ...ppTrial };
+            const trial = { ...genTrial, genSeconds: roundToMs(genTrial.genSeconds), ...ppTrial,
+                ppSeconds: roundToMs(ppTrial.ppSeconds) };
             trials.push(trial);
             console.log(`  trial ${trials.length}: generation ${(trial.genTokens / trial.genSeconds).toFixed(2)} `
                 + `tok/s, prompt reading ${(trial.ppTokens / trial.ppSeconds).toFixed(1)} tok/s`);
@@ -218,17 +219,16 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, unloadBetwe
         await model?.unload();
     }
     const { report, vramPct, transfer } = first!;
+    const s = report.settings;
     return {
         entry: {
-            model: getModelName(profile.preset), quant: getQuant(profile.preset), commit: getCommit(),
+            model: getModelName(profile.preset), quant: getQuant(profile.preset),
+            modelSpec: formatModelSpec({ totalMiB: s.weights_mib ?? 0, expertMiB: s.expert_weights_mib ?? 0,
+                expertsPerToken: s.experts_per_token ?? 0, expertsPerLayer: s.experts_per_layer ?? 0 }),
+            commit: getCommit(),
             engineSha256: createHash('sha256').update(await readFile(getEngineCommand(profile, logs).exe))
                 .digest('hex'),
             hardware: getHardware(report), settings: getSettings(profile.preset, standard, report, sampling),
-            weights: {
-                totalMiB: report.settings.weights_mib ?? 0, expertMiB: report.settings.expert_weights_mib ?? 0,
-                expertsPerToken: report.settings.experts_per_token ?? 0,
-                expertsPerLayer: report.settings.experts_per_layer ?? 0,
-            },
         },
         run: { date, engine: path.basename(getEngineCommand(profile, logs).exe), transfer, vramPct, trials },
     };
@@ -421,14 +421,29 @@ function getCommit(): string {
     }
 }
 
-/** Gets this PC's description, with the GPUs the engine reported. */
+/** Gets this PC's description from the engine's `report`, taken when the first generation measurement started:
+ *  its memories, the memory the engine was given in each and, in the GPUs the engine reported, its experts. */
 function getHardware(report: MemoryReport): Hardware {
     const os_ = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform as string] ?? process.platform;
     return {
-        os: os_, arch: process.arch, cpu: os.cpus()[0]?.model.trim() ?? '?', ramGB: getGB(os.totalmem()),
-        gpus: report.memories.filter(m => m.id.startsWith('gpu'))
-            .map(m => ({ name: m.name ?? m.id, vramGB: getGB(m.total ?? 0) })),
+        os: os_, arch: process.arch, cpu: os.cpus()[0]?.model.trim() ?? '?',
+        ramTotalGB: getNominalGB(getGB(os.totalmem())),
+        ramAlloc: getGB((report.settings['memory_mib.ram'] ?? 0) * 2 ** 20),
+        gpus: report.memories.filter(m => m.id.startsWith('gpu')).map(m => ({
+            name: m.name ?? m.id, vramGB: getNominalGB(getGB(m.total ?? 0)), alloc: getGB(m.setting ?? 0),
+            experts: m.uses.experts === undefined ? undefined : getGB(m.uses.experts),
+        })),
     };
+}
+
+/**
+ *  Estimates nominal GB by rounding a reported capacity up to an even number within 5%.
+ *  Reserved memory can lower reported capacity; this heuristic cannot establish the installed size,
+ *  especially for GPUs that share RAM.
+ */
+function getNominalGB(gb: number): number {
+    const even = 2 * Math.ceil(gb / 2);
+    return even <= gb * 1.05 ? even : gb;
 }
 
 /** Gets the settings a benchmark of `preset` ran with, from the preset and the engine's report. */
@@ -441,10 +456,6 @@ function getSettings(preset: Preset, standard: boolean, report: MemoryReport,
         standard, concurrency: s.concurrent ?? 1, rows: s.rows ?? 1, drafter: DRAFTER_MODES[s.drafter ?? 0] ?? '?',
         temperature: Number(sampling.temperature ?? 0), sampling, draftRule: report.details.draft_rule ?? '?',
         prefillChunk: s.prefill_chunk,
-        memoryGB: {
-            ram: Math.round((s['memory_mib.ram'] ?? 0) / 102.4) / 10,
-            gpus: report.memories.filter(m => m.id.startsWith('gpu')).map(m => getGB(m.setting ?? 0)),
-        },
         prompts: 'sp', longPromptTokens: LONG_PROMPT_TOKENS,
         args: recorded.map(([flag, values]) => [flag, ...values.map(v => isPathFlag(flag) ? path.basename(v) : v)]
             .join(' ')),
@@ -456,6 +467,11 @@ function getSettings(preset: Preset, standard: boolean, report: MemoryReport,
 function isPathFlag(flag: string): boolean {
     const kind = findSetting(flag)?.kind;
     return kind === 'file' || kind === 'folder';
+}
+
+/** Rounds `seconds` to the millisecond. */
+function roundToMs(seconds: number): number {
+    return Math.round(seconds * 1000) / 1000;
 }
 
 /** Gets `bytes` in GB (2^30 bytes), to one decimal. */

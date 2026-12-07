@@ -15,16 +15,16 @@ import {
 function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: number; temperature?: number;
     ram?: number } = {}): BenchmarkEntry {
     return {
-        model: 'Test-Model', quant: over.quant ?? 'Q-TEST', commit: 'abcd1234',
-        hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramGB: 64,
-            gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24 }] },
+        model: 'Test-Model', quant: over.quant ?? 'Q-TEST',
+        modelSpec: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer', commit: 'abcd1234',
+        hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 21.4,
+            gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24, alloc: 14.4, experts: 12.3 }] },
         settings: {
             standard: true, concurrency: 2, rows: 4, drafter: 'auto', temperature: over.temperature ?? 0.7,
-            draftRule: 'typical', memoryGB: { ram: 21.4, gpus: [14.4] }, prompts: 'sp', longPromptTokens: 14336,
+            draftRule: 'typical', prompts: 'sp', longPromptTokens: 14336,
             args: ['--kv', 'int8'],
             env: { TEST_VAR: '1' },
         },
-        weights: { totalMiB: 20000, expertMiB: 18000, expertsPerToken: 8, expertsPerLayer: 128 },
         runs: [{
             date: over.date ?? '2026-12-05T10:00:00Z', engine: 'test-engine',
             transfer: { ssd: 0.5, pcie: 12.1, ram: over.ram ?? 48, vram: [730] }, vramPct: 15,
@@ -37,19 +37,44 @@ function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: nu
 describe('benchmarks page rows', () => {
     it('formats the cells of an entry', () => {
         const c = getEntryRow(makeEntry(), 'k').cells;
-        expect(c.model).toEqual({ text: 'Q-TEST', sub: 'Test-Model' });
+        expect(c.model).toEqual({ text: 'Q-TEST', sub: 'Test-Model',
+            tip: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer' });
         expect(c.memory.text).toBe('21.4+14.4');
+        expect(c.memory.tip).toBe('Reported capacity (rounded): 64+24 GB\n'
+            + 'Experts in VRAM when generation measurement started: 12.3 GB');
         expect(c.memory.value).toBeCloseTo(35.8);
         expect(c.transfer.text).toBe('0.5*, 12.1, 48, 730');
         expect(c.pivr.text).toBe('15%*');
         expect(c.gen.text).toMatch(/^100 \(\d+(\.\d)?\)$/);
         expect(c.pp.text).toMatch(/^700 \(\d+(\.\d)?\)$/);
         expect(c.concurrency.text).toBe('2 + 2 (sp, 81%)');
-        expect(c.os).toEqual({ text: 'Win x64', sub: 'Test CPU' });
+        expect(c.os).toEqual({ text: 'Win x64', sub: 'Test CPU', tip: 'Test CPU' });
         expect(c.gpu.text).toBe('Test GPU');
         expect(c.date).toEqual({ text: '2026-12-05: abcd1234', tip: '1 run, 1 trial' });
         expect(c.settings.text).toBe('T=.7-t, standard, no expert profile, --kv int8, TEST_VAR=1');
         expect(getEntryRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
+    });
+
+    it('shortens the usual CPU and GPU names', () => {
+        const entry = makeEntry();
+        entry.hardware.cpu = 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S';
+        entry.hardware.gpus = ['AMD Radeon(TM) 8060S Graphics', 'NVIDIA GeForce RTX 3080', 'AMD Radeon Graphics']
+            .map(name => ({ name, vramGB: 24, alloc: 1 }));
+        const c = getEntryRow(entry, 'k').cells;
+        expect(c.os.sub).toBe('Ryzen AI MAX+ 395');
+        expect(c.gpu.text).toBe('Radeon 8060S + RTX 3080 + Radeon Graphics');
+        expect(c.memory.tip).toBe('Reported capacity (rounded): 64+24+24+24 GB');
+        entry.hardware.cpu = 'AMD Ryzen 9 7950X 16-Core Processor';
+        expect(getEntryRow(entry, 'k').cells.os.sub).toBe('Ryzen 9 7950X');
+        entry.hardware.cpu = 'AMD Ryzen 5 5600G with Radeon Graphics';
+        expect(getEntryRow(entry, 'k').cells.os.sub).toBe('Ryzen 5 5600G');
+    });
+
+    it('keeps known expert residency when another GPU did not report it', () => {
+        const entry = makeEntry();
+        entry.hardware.gpus.push({ name: 'Second Test GPU', vramGB: 16, alloc: 10 });
+        expect(getEntryRow(entry, 'k').cells.memory.tip).toBe('Reported capacity (rounded): 64+24+16 GB\n'
+            + 'Experts in VRAM when generation measurement started: 12.3+? GB');
     });
 
     it('leaves the usual engine arguments out of the settings', () => {
@@ -116,7 +141,7 @@ describe('benchmarks page loading and views', () => {
         const files: Record<string, unknown> = {
             'index.json': { files: ['2026-12/good.json', '2026-12/old.json', '2026-12/missing.json'] },
             '2026-12/good.json': { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [makeEntry()] },
-            '2026-12/old.json': { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION + 1, entries: [] },
+            '2026-12/old.json': { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION - 1, entries: [] },
         };
         const loaded = await loadBenchmarks(async path => {
             if (!(path in files))

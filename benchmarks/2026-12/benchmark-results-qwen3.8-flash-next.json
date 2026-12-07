@@ -1,21 +1,24 @@
 {
   "format": "strataq-benchmarks",
-  "version": 1,
+  "version": 2,
   "entries": [
     {
       "model": "Qwen3.8-Flash-Next",
       "quant": "IQ3_S",
+      "modelSpec": "51201 MiB (3239 MiB dense), 10 experts per token, 512 experts per layer",
       "commit": "d2b95254",
       "engineSha256": "743ddedb94bb06359178aac55c0e6701ff656459c98c880b27062b2860702362",
       "hardware": {
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramGB": 63.6,
+        "ramTotalGB": 64,
+        "ramAlloc": 13.7,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 107.6
+            "vramGB": 108,
+            "alloc": 54.5
           }
         ]
       },
@@ -34,12 +37,6 @@
         },
         "draftRule": "typical",
         "prefillChunk": 8192,
-        "memoryGB": {
-          "ram": 13.7,
-          "gpus": [
-            54.5
-          ]
-        },
         "prompts": "sp",
         "longPromptTokens": 14336,
         "args": [
@@ -66,12 +63,6 @@
           "STRATA_PREFILL_STREAM_MIN": "128"
         }
       },
-      "weights": {
-        "totalMiB": 51201,
-        "expertMiB": 47962,
-        "expertsPerToken": 10,
-        "expertsPerLayer": 512
-      },
       "runs": [
         {
           "date": "2026-12-06T05:03:28.054Z",
@@ -88,27 +79,27 @@
           "trials": [
             {
               "genTokens": 1053,
-              "genSeconds": 20.031458200000003,
+              "genSeconds": 20.031,
               "drafted": 1074,
               "kept": 661,
               "ppTokens": 14336,
-              "ppSeconds": 24.455099999999998
+              "ppSeconds": 24.455
             },
             {
               "genTokens": 1024,
-              "genSeconds": 20.018879499999997,
+              "genSeconds": 20.019,
               "drafted": 1104,
               "kept": 643,
               "ppTokens": 14336,
-              "ppSeconds": 24.3905
+              "ppSeconds": 24.391
             },
             {
               "genTokens": 1002,
-              "genSeconds": 20.003350399999988,
+              "genSeconds": 20.003,
               "drafted": 1053,
               "kept": 654,
               "ppTokens": 14336,
-              "ppSeconds": 24.4115
+              "ppSeconds": 24.412
             }
           ]
         }
@@ -117,17 +108,20 @@
     {
       "model": "Qwen3.8-Flash-Next",
       "quant": "IQ3_S",
+      "modelSpec": "51201 MiB (3239 MiB dense), 10 experts per token, 512 experts per layer",
       "commit": "d2b95254",
       "engineSha256": "743ddedb94bb06359178aac55c0e6701ff656459c98c880b27062b2860702362",
       "hardware": {
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramGB": 63.6,
+        "ramTotalGB": 64,
+        "ramAlloc": 13.6,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 107.6
+            "vramGB": 108,
+            "alloc": 54.5
           }
         ]
       },
@@ -146,12 +140,6 @@
         },
         "draftRule": "typical",
         "prefillChunk": 16384,
-        "memoryGB": {
-          "ram": 13.6,
-          "gpus": [
-            54.5
-          ]
-        },
         "prompts": "sp",
         "longPromptTokens": 14336,
         "args": [
@@ -179,12 +167,6 @@
           "STRATA_PREFILL_STREAM_MIN": "128"
         }
       },
-      "weights": {
-        "totalMiB": 51201,
-        "expertMiB": 47962,
-        "expertsPerToken": 10,
-        "expertsPerLayer": 512
-      },
       "runs": [
         {
           "date": "2026-12-06T05:07:10.682Z",
@@ -201,27 +183,27 @@
           "trials": [
             {
               "genTokens": 1086,
-              "genSeconds": 20.03534359999999,
+              "genSeconds": 20.035,
               "drafted": 1053,
               "kept": 713,
               "ppTokens": 14337,
-              "ppSeconds": 20.1963
+              "ppSeconds": 20.196
             },
             {
               "genTokens": 1080,
-              "genSeconds": 20.049842300000023,
+              "genSeconds": 20.05,
               "drafted": 1095,
               "kept": 709,
               "ppTokens": 14336,
-              "ppSeconds": 20.5365
+              "ppSeconds": 20.537
             },
             {
               "genTokens": 1078,
-              "genSeconds": 20.04940909999999,
+              "genSeconds": 20.049,
               "drafted": 1104,
               "kept": 697,
               "ppTokens": 14336,
-              "ppSeconds": 20.6295
+              "ppSeconds": 20.63
             }
           ]
         }
@@ -230,21 +212,25 @@
     {
       "model": "Qwen3.8-Flash-Next",
       "quant": "IQ3_S",
+      "modelSpec": "51681 MiB (3719 MiB dense), 10 experts per token, 512 experts per layer",
       "commit": "e0bb19d6",
       "engineSha256": "35ede4aee936aa185231102d074ff440ed84cd803f2c97b4df0d9c4c47f44b2c",
       "hardware": {
         "os": "Linux",
         "arch": "x64",
         "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
-        "ramGB": 46.9,
+        "ramTotalGB": 48,
+        "ramAlloc": 31.6,
         "gpus": [
           {
             "name": "NVIDIA GeForce RTX 3080",
-            "vramGB": 19.6
+            "vramGB": 20,
+            "alloc": 18.1
           },
           {
             "name": "NVIDIA GeForce RTX 3060",
-            "vramGB": 11.6
+            "vramGB": 12,
+            "alloc": 10
           }
         ]
       },
@@ -263,13 +249,6 @@
         },
         "draftRule": "typical",
         "prefillChunk": 8192,
-        "memoryGB": {
-          "ram": 31.6,
-          "gpus": [
-            18.1,
-            10
-          ]
-        },
         "prompts": "sp",
         "longPromptTokens": 14336,
         "args": [
@@ -284,12 +263,6 @@
           "--route-prior-pct 0"
         ],
         "env": {}
-      },
-      "weights": {
-        "totalMiB": 51681,
-        "expertMiB": 47962,
-        "expertsPerToken": 10,
-        "expertsPerLayer": 512
       },
       "runs": [
         {
@@ -308,27 +281,27 @@
           "trials": [
             {
               "genTokens": 1290,
-              "genSeconds": 20.038386311000025,
+              "genSeconds": 20.038,
               "drafted": 1368,
               "kept": 844,
               "ppTokens": 14336,
-              "ppSeconds": 26.7338
+              "ppSeconds": 26.734
             },
             {
               "genTokens": 1332,
-              "genSeconds": 20.037171002000036,
+              "genSeconds": 20.037,
               "drafted": 1398,
               "kept": 890,
               "ppTokens": 14336,
-              "ppSeconds": 18.2119
+              "ppSeconds": 18.212
             },
             {
               "genTokens": 1319,
-              "genSeconds": 20.020094985000014,
+              "genSeconds": 20.02,
               "drafted": 1296,
               "kept": 845,
               "ppTokens": 14336,
-              "ppSeconds": 17.6981
+              "ppSeconds": 17.698
             }
           ]
         }

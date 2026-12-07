@@ -26,7 +26,8 @@ export interface ColumnInfo<Name extends string = string> {
 const COLUMN_LIST = [
     { name: 'model', heading: 'Model, Quant', width: 200 },
     { name: 'memory', heading: 'RAM+VRAM', width: 100, aggregate: 'median',
-        tip: 'Memory given to Strataq in GB: RAM + each GPU. Bars and sorting use the total.' },
+        tip: 'Memory given to Strataq in GB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
+            + 'see the rounded reported capacity and the experts in each GPU.' },
     { name: 'transfer', heading: 'Transfer speeds (GB/s)', width: 160, aggregate: 'median',
         tip: 'SSD, PCIe, RAM, VRAM. Bars and sorting use the RAM speed.' },
     { name: 'pivr', heading: 'PIVR', width: 60, aggregate: 'median' },
@@ -108,9 +109,10 @@ export async function loadBenchmarks(getJson: (path: string) => Promise<unknown>
 /** Converts a benchmark entry into a row; `key` must be unique among the page's entries. */
 export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
     const s = summarize(entry), settings = entry.settings, hw = entry.hardware, t = s.transfer;
-    const gpus = hw.gpus.map(g => g.name).join(' + ') || '?';
+    const gpus = hw.gpus.map(g => shortenHardwareName(g.name)).join(' + ') || '?';
     const os = `${OS_NAMES[hw.os] ?? hw.os} ${ARCH_NAMES[hw.arch] ?? hw.arch}`;
-    const memory = [settings.memoryGB.ram, ...settings.memoryGB.gpus];
+    const memory = [hw.ramAlloc, ...hw.gpus.map(g => g.alloc)];
+    const gpuExperts = hw.gpus.map(g => g.experts);
     const notes = getSettingsText(entry);
     const prompts = [settings.prompts, ...s.acceptance === undefined ? [] : [`${Math.round(100 * s.acceptance)}%`]];
     return {
@@ -118,8 +120,14 @@ export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
         runKeys: entry.runs.map(r => getHighlightKey(r.date)),
         groups: { model: entry.model, month: s.date.slice(0, 7), quant: entry.quant, gpu: gpus, os },
         cells: {
-            model: { text: entry.quant, sub: entry.model },
-            memory: { text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0) },
+            model: { text: entry.quant, sub: entry.model, tip: entry.modelSpec },
+            memory: {
+                text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
+                tip: [`Reported capacity (rounded): ${[hw.ramTotalGB, ...hw.gpus.map(g => g.vramGB)].join('+')} GB`,
+                    ...gpuExperts.some(gb => gb !== undefined)
+                        ? [`Experts in VRAM when generation measurement started: `
+                            + `${gpuExperts.map(gb => gb?.toFixed(1) ?? '?').join('+')} GB`] : []].join('\n'),
+            },
             transfer: {
                 text: [formatSpeed('ssd', t.ssd), formatSpeed('pcie', t.pcie), formatSpeed('ram', t.ram),
                     t.vram?.length ? t.vram.map(v => formatSpeed('vram', v)).join('/') : '?'].join(', '),
@@ -131,8 +139,8 @@ export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
             pp: { text: formatWithBound(s.ppTps, s.ppBound), value: getFinite(s.ppTps) },
             concurrency: { text: `${settings.concurrency} + ${s.draftTokens} (${prompts.join(', ')})`,
                 value: settings.concurrency },
-            os: { text: os, sub: hw.cpu },
-            gpu: { text: gpus },
+            os: { text: os, sub: shortenHardwareName(hw.cpu), tip: hw.cpu },
+            gpu: { text: gpus, tip: hw.gpus.map(g => g.name).join(' + ') },
             date: { text: `${s.date.slice(0, 10)}: ${entry.commit}`,
                 tip: `${countOf(entry.runs.length, 'run')}, ${countOf(s.trials, 'trial')}` },
             settings: { text: notes, tip: notes },
@@ -291,6 +299,19 @@ function getSettingsText(entry: BenchmarkEntry): string {
         ...args.length ? [args.join(' ')] : [],
         ...Object.entries(s.env).map(([name, value]) => `${name}=${value}`),
     ].join(', ');
+}
+
+/** Shortens a CPU's or GPU's name as the operating system or driver gives it, e.g. `AMD RYZEN AI MAX+ 395 w/
+ *  Radeon 8060S` to `Ryzen AI MAX+ 395`, `AMD Radeon(TM) 8060S Graphics` to `Radeon 8060S` and `NVIDIA GeForce
+ *  RTX 3080` to `RTX 3080`. */
+function shortenHardwareName(name: string): string {
+    return name.replace(/\((?:R|TM|C)\)/gi, '')
+        .replace(/\s+(?:w\/|with)\s.*$/i, '')   // a CPU's built-in GPU
+        .replace(/\s+\d+-Core Processor$/i, '')
+        .replace(/^(?:AMD|NVIDIA)\s+(?:GeForce\s+)?/i, '')
+        .replace(/(\d\w*)\s+Graphics$/i, '$1')
+        .replace(/\bRYZEN\b/g, 'Ryzen')
+        .replace(/\s+/g, ' ').trim();
 }
 
 function getFinite(value: number | undefined): number | undefined {

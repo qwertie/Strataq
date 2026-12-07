@@ -11,7 +11,7 @@
 /** Identifies the format of a results file. */
 export const BENCHMARK_FORMAT = 'strataq-benchmarks';
 /** The version of the format this code writes; readers skip files of other versions. */
-export const BENCHMARK_VERSION = 1;
+export const BENCHMARK_VERSION = 2;
 
 /** `benchmarks/index.json`: the results files, as paths relative to the `benchmarks` folder. */
 export interface BenchmarkIndex {
@@ -33,6 +33,9 @@ export interface BenchmarkEntry {
     model: string;
     /** The pack's quantization, e.g. `IQ3_S` or `ist-das-2.00bpw`. */
     quant: string;
+    /** The sizes of the model's weights as the engine reported them (formatModelSpec), e.g. `51681 MiB (3719 MiB
+     *  dense), 10 experts per token, 512 experts per layer`. */
+    modelSpec: string;
     /** The git commit of the checkout that ran the benchmark (8 hex digits), with `-dirty` if its engine sources
      *  had uncommitted changes. */
     commit: string;
@@ -40,8 +43,6 @@ export interface BenchmarkEntry {
     engineSha256?: string;
     hardware: Hardware;
     settings: BenchmarkSettings;
-    /** The model's weights, as the engine reported them. */
-    weights: ModelWeights;
     runs: BenchmarkRun[];
 }
 
@@ -52,9 +53,23 @@ export interface Hardware {
     /** `x64` or `arm64`. */
     arch: string;
     cpu: string;
-    ramGB: number;
-    /** The GPUs the engine used, in its order: their names and memory in GB. */
-    gpus: { name: string; vramGB: number }[];
+    /** The OS-reported RAM in GB (2^30 bytes), rounded by the benchmark script's getNominalGB heuristic. */
+    ramTotalGB: number;
+    /** The RAM's pool that the engine was given, in GB. */
+    ramAlloc: number;
+    /** The GPUs the engine used, in its order. */
+    gpus: GpuInfo[];
+}
+
+/** A GPU that ran a benchmark, with sizes in GB (2^30 bytes). */
+export interface GpuInfo {
+    name: string;
+    /** Its driver-reported capacity, rounded by the benchmark script's getNominalGB heuristic. */
+    vramGB: number;
+    /** The memory the engine was given on it: its pool and the dense weights it holds besides. */
+    alloc: number;
+    /** The memory its experts took when the first generation measurement started (absent from older results). */
+    experts?: number;
 }
 
 /** The settings a benchmark ran with. */
@@ -75,8 +90,6 @@ export interface BenchmarkSettings {
     draftRule: string;
     /** The largest prompt chunk read in one pass, in tokens. */
     prefillChunk?: number;
-    /** Memory given to the engine in GB: the RAM's pool, and each GPU's pool with its dense weights. */
-    memoryGB: { ram: number; gpus: number[] };
     /** Which prompts the conversations got: `sp` for STANDARD_PROMPTS. */
     prompts: string;
     /** The size of the prompt that measures prompt reading, in tokens (LONG_PROMPT_TOKENS when it was made). */
@@ -87,7 +100,8 @@ export interface BenchmarkSettings {
     env: Record<string, string>;
 }
 
-/** The sizes of a model's weights in its layers (the embedding and DeepSeek's engram rows are not counted). */
+/** The sizes of a model's weights in its layers (the embedding and DeepSeek's engram rows are not counted), which
+ *  a BenchmarkEntry records as text (formatModelSpec). */
 export interface ModelWeights {
     totalMiB: number;
     /** The routed experts' part of `totalMiB`. */
@@ -209,12 +223,12 @@ export function summarize(entry: BenchmarkEntry): BenchmarkSummary {
         transfer.vram = Array.from({ length: gpus }, (_, i) => median(entry.runs.map(r => r.transfer.vram?.[i])
             .filter(v => v !== undefined)));
     const drafted = sum(trials.map(t => t.drafted ?? 0)), kept = sum(trials.map(t => t.kept ?? 0));
-    const s = entry.settings;
+    const s = entry.settings, weights = parseModelSpec(entry.modelSpec);
     return {
         genTps: median(trials.map(t => t.genTokens / t.genSeconds)),
         ppTps: median(trials.map(t => t.ppTokens / t.ppSeconds)),
-        genBound: getGenBound(entry.weights, transfer, s.concurrency),
-        ppBound: getPromptBound(entry.weights, transfer, median(trials.map(t => t.ppTokens)), s.prefillChunk),
+        genBound: weights && getGenBound(weights, transfer, s.concurrency),
+        ppBound: weights && getPromptBound(weights, transfer, median(trials.map(t => t.ppTokens)), s.prefillChunk),
         transfer,
         vramPct: median(entry.runs.map(r => r.vramPct)),
         acceptance: drafted > 0 ? kept / drafted : undefined,
@@ -256,6 +270,19 @@ export function getPromptBound(weights: ModelWeights, speeds: TransferSpeeds, to
     const passes = Math.ceil(tokens / (chunk && chunk > 0 ? chunk : tokens));
     const seconds = passes * (getGB(weights.expertMiB) / speeds.pcie + getGB(weights.totalMiB - weights.expertMiB) / vram);
     return tokens / seconds;
+}
+
+/** Converts a model's weight sizes into the text of BenchmarkEntry.modelSpec. */
+export function formatModelSpec(w: ModelWeights): string {
+    return `${w.totalMiB} MiB (${w.totalMiB - w.expertMiB} MiB dense), ${w.expertsPerToken} experts per token, `
+        + `${w.expertsPerLayer} experts per layer`;
+}
+
+/** Converts the text formatModelSpec makes back into weight sizes; undefined if it has another form. */
+export function parseModelSpec(spec: string): ModelWeights | undefined {
+    const m = /^(\d+) MiB \((\d+) MiB dense\), (\d+) experts per token, (\d+) experts per layer$/.exec(spec);
+    return m ? { totalMiB: +m[1], expertMiB: +m[1] - +m[2], expertsPerToken: +m[3], expertsPerLayer: +m[4] }
+        : undefined;
 }
 
 /** Tells whether a figure is under its limit in SLOW_LIMITS. */
