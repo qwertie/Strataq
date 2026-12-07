@@ -243,7 +243,9 @@ public:
     void forget_drafts(int session) override { drafter_->forget(session); }
     int64_t get_prompt_chunk(int64_t tokens, bool alone) const override {
         const int64_t chunk = conv_.sp.chunk();
-        return alone && tokens >= 2 * chunk && conv_.sp.is_layer_major_on() ? tokens : chunk;
+        // a layer split overlaps its cards only inside one read: Prefill::run waits for every stage at its end
+        const bool whole = conv_.sp.is_layer_major_on() ? tokens >= 2 * chunk : cards_.size() > 1 && tokens > chunk;
+        return alone && whole ? tokens : chunk;
     }
     int64_t get_prompt_ceiling() const override { return m_.o.prefill_chunk; }
     bool raise_prompt_ceiling(int64_t chunk, std::string& err) override;
@@ -1406,7 +1408,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     const bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
     conv_.sp.should_stop = nullptr;
     last.on_chunk = nullptr;
-    if (!ok && n > conv_.sp.chunk())   // (layer by layer, the layers before the last ran past the last on_chunk)
+    if (!ok && n > conv_.sp.chunk())   // (layer-major or on a layer split, earlier layers ran past the last on_chunk)
         took = -1;
     return ok;
 }

@@ -301,7 +301,8 @@ public:
 
     /// Gets the most tokens the engine reads at a time of a prompt read of `tokens` tokens, `alone` when no other
     /// conversation decodes meanwhile: a chunk, or more where the model reads faster in one run (Qwen3.8's
-    /// layer-major walk, DeepSeek V4.1's chunk pipeline), a stop in which goes back to a restore point.
+    /// layer-major walk and layer split, DeepSeek V4.1's chunk pipeline), a stop in which goes back to a restore
+    /// point.
     virtual int64_t get_prompt_chunk(int64_t tokens, bool alone) const = 0;
     /// Gets the largest chunk a prompt is read in (--prefill: a ceiling), or 0 when the prompt path keeps buffers of
     /// its own.  The engine reads each prompt in the largest chunk up to it whose buffers its pools can lend then.
