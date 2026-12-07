@@ -6,9 +6,8 @@ The expert store for mixture-of-experts models: the RAM tier, VRAM slots, prefet
 What is here so far is the model-neutral host code, which needs no GPU:
 
 - `expert_profile`: the expert profile file (`--expert-profile`, `--expert-profile-save`, `terminal/tools/make_profile.py`).
-- `ram_tier`: how much RAM the RAM tier may take (MemAvailable, cgroup limits, NUMA nodes, Windows commit) and which
-  experts its compact copy (the cache complement) holds.
-- `exchange_storage.hpp`: the adaptive tier's exchange of experts between the RAM copy and the GPU cache.
+- `ram_tier`: how much RAM the expert stores may take (MemAvailable, cgroup limits, Windows commit).
+- `ram_keep.hpp`: `--ram-keep-gib`, the RAM the person keeps free.
 - `expert_swaps.hpp`: the adaptive tier's rule for which experts a GPU's cache takes in and gives up (by decayed routing
   counts, with a margin), shared by the old engine and strata-q38's GPU pool (step M5b).
 - `expert_skips.hpp`: the expert skips' rule (`--expert-skip-hack`, `--expert-drop-pct-hack`, `--disk-skip-hack`):
@@ -35,8 +34,8 @@ What is here so far is the model-neutral host code, which needs no GPU:
   (`engine/src/base/gpu/links.cu`): a layer's experts on another card computed there in one hop when that costs less than
   the CPU, refills paced by a card's link, copying an evicted expert back to RAM, and which card holds which experts.
 
-Still in `engine/src/core/`: the GPU cache (`expert_cache`) and the expert sources with their prefetch and the adaptive tier's
-copies (`expert_source`, `foresight_swap.hpp`). They call the CUDA runtime directly (streams, events, page-locked and
+Still in `engine/src/core/`: the GPU cache (`expert_cache`) and the expert sources with their prefetch
+(`expert_source`). They call the CUDA runtime directly (streams, events, page-locked and
 mapped host memory, the driver's virtual memory functions), which code in `engine/src/common/` must not, and
 `src/base/gpu/runtime.hpp` does not offer those calls yet. Qwen3.6 does not use this store: it has its own hybrid
 slots in `engine/src/models/qwen36/q36_engine.cu`.

@@ -458,22 +458,6 @@ inline bool resident_sampled(const void* p, size_t bytes, int samples = 8) {
     return true;
 #endif
 }
-/// prefetch() of the ranges that do not look resident (resident_sampled) - on Windows, where PrefetchVirtualMemory walks
-/// every page of a resident range (0.34 ms a 6.3 MB expert matrix on a Strix Halo); Linux's madvise(WILLNEED) on cached
-/// pages costs ~1 us a matrix (a Core i5-12600T), less than the residency check (2.5 us): every range there
-inline void prefetch_cold(const std::vector<std::pair<const void*, size_t>>& ranges) {
-#if defined(_WIN32)
-    static const bool all = strata::settings().is_on("ds4-pf-all", false);   // (STRATA_DS4_PF_ALL=1: every range, as before)
-    if (all) return prefetch(ranges);
-    std::vector<std::pair<const void*, size_t>> cold;
-    for (const auto& x : ranges)
-        if (!resident_sampled(x.first, x.second)) cold.push_back(x);
-    prefetch(cold);
-#else
-    prefetch(ranges);
-#endif
-}
-
 /// Whether [p, p + n) of a file's mapping is in RAM now: every page (Linux, one mincore), sampled pages of the working
 /// set (Windows; a page on the standby list counts as not in RAM)
 inline bool in_ram(const void* p, size_t n) {

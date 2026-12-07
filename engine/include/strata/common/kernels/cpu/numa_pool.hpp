@@ -92,19 +92,15 @@ struct NumaSplitDecision {
 };
 
 /// The real-node split of a pool whose threads sit on `thread_core` (workers first, then the host when it drains; -1 = no core).
-/// `n_workers` tells a worker from the host in the messages; `pinned` is whether the pool pins its threads; `rotate` is
-/// STRATA_EXCHANGE_ROTATE=1 (experts move between slots, the split needs fixed ones); `node_of(core)` is the core's NUMA node or -1.
-inline NumaSplitDecision decide_numa_split(const std::vector<int>& thread_core, int n_workers, bool pinned, bool rotate,
+/// `n_workers` tells a worker from the host in the messages; `pinned` is whether the pool pins its threads;
+/// `node_of(core)` is the core's NUMA node or -1.
+inline NumaSplitDecision decide_numa_split(const std::vector<int>& thread_core, int n_workers, bool pinned,
                                            const std::function<int(int)>& node_of) {
     NumaSplitDecision d;
     const int threads = (int) thread_core.size();
     std::vector<int> node((size_t) threads, -1);
     if (threads < 2) {
         d.why = "the pool has " + std::to_string(threads) + " thread, the split needs 2 or more";
-        return d;
-    }
-    if (rotate) {
-        d.why = "STRATA_EXCHANGE_ROTATE=1 moves experts between slots, the split needs fixed slots";
         return d;
     }
     if (!pinned) {

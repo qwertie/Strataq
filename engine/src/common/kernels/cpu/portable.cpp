@@ -1,8 +1,8 @@
 // src/common/kernels/cpu/portable.cpp - the CPU kernel symbols on a non-x86 build (aarch64).
 //
-// Replaces expert.cpp, q2_avx2.cpp, iq_avx2.cpp, iq_avx512.cpp, kq_avx2.cpp and kq_avx1.cpp, which are AVX-only.
+// Replaces expert.cpp, q2_avx2.cpp, iq_avx2.cpp, iq_avx512.cpp and kq_avx2.cpp, which are AVX-only.
 // What a native (GGUF) pack needs from this file is the activation quantizer (expert.cpp's scalar loop, bitwise
-// the same as its AVX-512 version) and the BF16 router dot (NEON).  The i-quant / k-quant multi-token kernels
+// the same as its AVX-512 version).  The i-quant / k-quant multi-token kernels
 // report themselves unsupported, so native_expert.cpp takes ggml-cpu's vec_dot, which has NEON paths.  The
 // canonical Q2_0 pack (its own blob layout) is refused: those kernels are AVX-512 only.  A native pack's Q2_0
 // rows are not routed here: q2_native_kernels() is false when cpu_avx2_ok() is, so they use ggml-cpu too.
@@ -10,7 +10,6 @@
 #include "strata/common/kernels/cpu/expert.hpp"
 #include "strata/common/kernels/cpu/iq_avx2.hpp"
 #include "strata/common/kernels/cpu/iq_avx512.hpp"
-#include "strata/common/kernels/cpu/kq_avx1.hpp"
 #include "strata/common/kernels/cpu/kq_avx2.hpp"
 #include "strata/common/kernels/cpu/iq_avx1.hpp"
 #include "strata/common/kernels/cpu/nvfp4_avx2.hpp"
@@ -21,10 +20,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 
 namespace strata::kernels::cpu {
 namespace {
@@ -37,13 +32,6 @@ std::atomic<bool> oracle_q8_0{false};
                  "        On this CPU use a native GGUF pack (IQ2_XS, IQ3_S, IQ4_NL, Q4_K, ...).\n",
                  what);
     std::abort();
-}
-
-inline float bf16f(uint16_t h) {
-    const uint32_t b = (uint32_t) h << 16;
-    float f;
-    std::memcpy(&f, &b, 4);
-    return f;
 }
 
 }  // namespace
@@ -126,38 +114,6 @@ void q8k_quant_avx2(const float*, void*, int64_t) { unsupported("the AVX-2 Q8_K 
 void kq256_rows(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
     unsupported("the AVX-2 k-quant kernel");
 }
-void bf16_rows_dot_multi_avx1(const uint16_t*, int, int, const float*, int, float*) {
-    unsupported("the AVX1 router dot");
-}
-
-void bf16_rows_dot(const uint16_t* w, int rows, int cols, const float* x, float* out) {
-    bf16_rows_dot_multi(w, rows, cols, x, 1, out);
-}
-
-void bf16_rows_dot_multi(const uint16_t* w, int rows, int cols, const float* x, int nt, float* out) {
-    for (int r = 0; r < rows; ++r) {
-        const uint16_t* wr = w + (size_t) r * (size_t) cols;
-        for (int t = 0; t < nt; ++t) {
-            const float* xt = x + (size_t) t * cols;
-            int c = 0;
-            float s = 0.f;
-#if defined(__ARM_NEON)
-            float32x4_t acc0 = vdupq_n_f32(0.f), acc1 = vdupq_n_f32(0.f);
-            for (; c + 8 <= cols; c += 8) {
-                const uint16x8_t h = vld1q_u16(wr + c);
-                const float32x4_t w0 = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(h), 16));
-                const float32x4_t w1 = vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(h), 16));
-                acc0 = vfmaq_f32(acc0, w0, vld1q_f32(xt + c));
-                acc1 = vfmaq_f32(acc1, w1, vld1q_f32(xt + c + 4));
-            }
-            s = vaddvq_f32(vaddq_f32(acc0, acc1));
-#endif
-            for (; c < cols; ++c) s += bf16f(wr[c]) * xt[c];
-            out[(size_t) t * rows + r] = s;
-        }
-    }
-}
-
 
 // aarch64 has none of the x86 kernels: these names are referenced by shared code but reached only behind
 // the x86 feature checks (all of them report unsupported here).

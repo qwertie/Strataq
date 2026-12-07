@@ -115,16 +115,15 @@ class Model {
 public:
     /// Keeps `o`, which load() reads and adjusts (for example the expert cache's size when it is `auto`).
     explicit Model(Options& o) : o(o) {}
-    /// Frees the token path's scratch and its captured graph.
+    /// Frees the token path's scratch.
     ~Model();
 
     /// Applies the process-wide settings in `o`, checks them, and loads everything this class holds. Returns 0 when the
     /// model is up, otherwise the exit status for main() (the reason has been printed).
     int load();
 
-    /// Fills the expert residency table from the loaded caches and uploads it (the hit path the token graph and the
-    /// verify windows decide on the device), sets up the token path's scratch, and captures the one-graph token when
-    /// nothing needs a host step inside it (`dumping_layers`: --dump-layers asks for one per layer).  Call once,
+    /// Fills the expert residency table from the loaded caches and uploads it (the hit path the verify windows decide
+    /// on the device; not with `dumping_layers`, --dump-layers) and sets up the token path's scratch.  Call once,
     /// after load().  Returns 0, otherwise the exit status for main() (the reason has been printed).
     int build_hit_tables(bool dumping_layers);
     /// strata-q38's drafter switch: gives back the MTP drafter's weights and buffers.  ConversationDrafter::init binds
@@ -155,12 +154,8 @@ public:
     /// Tells the prompt path the share of the expert bytes that are pinned in RAM (it sizes its streamed ring and the
     /// slots it may borrow by it).
     void set_prompt_pinned_share();
-    /// Settles the expert tiers once the RAM copy is decided: the mapped view of the experts is closed when they are
-    /// read unbuffered.
-    void finish_expert_tiers();
     /// strata-q38: makes `source` the one the CPU pool and the prompt path read experts from (it outlives the model),
-    /// in place of the files or the arena, and stops the file tier's routing-aware prefetch.  Before the prompt path
-    /// is made.
+    /// in place of the files.  Before the prompt path is made.
     void use_expert_source(strata::core::ExpertSource& source);
 
     /// Gets the stage that runs layer `l` with a layer split (0: CUDA0's).
@@ -229,8 +224,7 @@ public:
     std::vector<std::unique_ptr<GpuStage>> stages;   ///< a layer split's later stages, in layer order
     GpuStage* last_st = nullptr;      ///< the last of `stages` (it holds the head), or null without a split
     std::vector<std::pair<int32_t, int32_t>> profile;          ///< CUDA0's (layer, expert) pairs, hottest first
-    bool pf_borrow = false;           ///< the prompt path borrows expert-cache slots instead of owning its buffers
-    int64_t split_pf_mib = 0;         ///< a layer split's own prompt buffers per stage, MiB (0: none or borrowed)
+    int64_t split_pf_mib = 0;         ///< a layer split's own prompt buffers per stage, MiB (0: no --prefill chunk)
     std::vector<std::pair<int32_t, int32_t>> profile_all;      ///< a layer split's whole ranking, before stages' shares
     strata::core::MtpDrafter mtp;
     /// The draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference
@@ -241,8 +235,7 @@ public:
     std::vector<float> logits;          ///< one row of logits on the host
     float* d_logits = nullptr;          ///< one row of logits on the device
     strata::core::FileExpertSource src;   ///< the experts read from the files in place
-    strata::core::ArenaExpertSource arena_src;   ///< the experts in a RAM arena
-    strata::core::ExpertSource* srcp = nullptr;   ///< the one of the two the engine reads experts from (null: none)
+    strata::core::ExpertSource* srcp = nullptr;   ///< the source the engine reads experts from (null: none yet)
     /// The CPU expert pool. In an optional because it starts its threads when constructed, after the expert source
     std::optional<strata::kernels::cpu::ExpertPool> cpu_pool;
     /// The CPU-expert lane that answers the verify windows' layers on `cpu_pool` (strata-q38: start_lane).
@@ -264,7 +257,6 @@ public:
     std::array<strata::core::RemoteExperts, 3> remote_experts;   ///< --expert-cache-remote: the helper GPUs' caches
     strata::core::PeerExperts peer;     ///< --peer-device: the second GPU's expert tier
     Drive drive;                        ///< the CPU pool's adapter, which the layers call with their missed experts
-    strata::core::RouterLookahead lookahead;   ///< routing-aware prefetch of the file tier
     std::FILE* routing = nullptr;       ///< --dump-routing: the file
     strata::core::PoolFn pool_fn = nullptr;   ///< what a layer calls for its missed experts (null: --no-pool)
     strata::core::HitFn hit_fn = nullptr;     ///< what a layer calls for its cached experts (null: no cache)
@@ -273,27 +265,16 @@ public:
 
     // build_hit_tables():
     strata::core::SessionLoopScratch loop_scratch;   ///< the token path's pinned staging, reused by every token
-    strata::core::TokenGraph tgraph;    ///< the whole token as one graph (not captured: `captured` false)
     /// Which VRAM slot holds each (layer, expert), `layer * n_expert + expert` (kNotResident: none); empty when the
     /// hits are decided on the host.  With a layer split a slot of the cache of the stage that owns the layer.
     std::vector<int32_t> host_res;
     int32_t* d_res = nullptr;           ///< `host_res` on CUDA0
-    int32_t* d_hit_count = nullptr;     ///< the token graph's count of hits on the device
-    strata::core::TokenHits thits;      ///< the token graph's device hit path (`on()` false: none)
+    int32_t* d_hit_count = nullptr;     ///< the device hit path's count of hits
+    strata::core::TokenHits thits;      ///< the device hit path (`on()` false: none)
     /// The experts' hits can be decided on the device: a cache filled from the profile, and the CPU pool on
     bool graph_hits = false;
 
 private:
-    // the file tier's idle policy at load (every routed expert in the GPU caches: no io prefetch, no look-ahead);
-    // STRATA_FILE_TIER_IDLE=0 turns it off
-    bool file_tier_idle_ok = false;
-    bool gpu_holds_all = false;       ///< every routed expert was in the GPU caches at the last check
-    bool io_pf_by_default = false;    ///< the Linux file-tier defaults turned io prefetch on (no STRATA_IO_PREFETCH given)
-    bool io_pf_suspended = false;     ///< the policy turned io prefetch off
-    bool la_started = false;          ///< the routing-aware prefetch (`lookahead`) runs
-    bool la_asked = false;            ///< STRATA_ROUTER_LOOKAHEAD=1 or STRATA_IO_PREFETCH=1: the look-ahead stays on regardless
-    bool fs_ahead = false;            ///< the look-ahead feeds the Foresight swap space (STRATA_FS_SLOTS)
-    bool la_stats = false;            ///< STRATA_LOOKAHEAD_STATS=1: the look-ahead scores its predictions
     strata::core::NativeEmbed native_embed;   ///< the native pack's embedding table, which set_native_embed points to
     std::vector<float> ple_emb_host;          ///< the per-layer embedding row `ss.ple` stages on the host
 };
@@ -301,9 +282,6 @@ private:
 /// Allocates the hand-offs of a layer split's verify windows (`hand`: one per boundary between stages, of `rows` rows
 /// of geometry `g`), zeroed, in mapped page-locked memory that a stage on any card reads; false when one did not fit.
 bool alloc_split_handoffs(const strata::core::ModelGeometry& g, int rows, std::vector<float*>& hand);
-/// How many cache slots a prompt-path loan leaves behind: 128 on a card with room; the cache sizing lowers it to 16 on
-/// a card too short for that (get_auto_lend_pct then lends 100%).
-extern int64_t g_lend_keep;
 /// Round 0216 (STRIX-NEXT): true on an integrated GPU (a Strix Halo) whose expert complement is page-locked in RAM.  There the free figure the
 /// serve checks read counts that pinned memory about twice (the figure is the driver's hipMemGetInfo, src/core/device.cu only lowers it by the DXGI
 /// budget gap: 12,244 MiB after the cache, then 2.0 x the complement + 691 MiB less once it is pinned; RESULTS-STRIX2.md), so it reads 0 on a start
@@ -317,12 +295,6 @@ bool spill_discrete_gpu();
 std::string vram_free_note();
 /// Gets the share (%) of an expert cache's slots the prompt path may borrow with --prefill auto.
 int64_t get_auto_lend_pct();
-/// Ends the process with one line when an integrated GPU (HIP) cannot launch beside the prompt path's own buffers for a
-/// `chunk` above the 16384 default (`borrows`: the chunk borrows cache slots instead; `cache_gib`: the expert cache, for
-/// the message).  Called once the buffers are in place, before any prompt is read.
-void uma_refuse_chunk_if_full(int64_t chunk, bool borrows, double cache_gib);
-/// Prints the process's mapped file pages (the arena) at a step of the startup when STRATA_RSS_TRACE is set (Linux).
-void rss_probe(const char* where);
 /// Prints the VRAM left after a step of the startup when STRATA_TRACE is set (and checks the device with 2).
 void mem_mark(const char* where);
 /// Tells whether PcieAuto also refines a layer split's shares (strata/core/pcie_share_rule.hpp: on for a discrete

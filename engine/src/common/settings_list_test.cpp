@@ -31,13 +31,14 @@ int main() {
 
     // listed settings leave the command line for the settings, in each form; other arguments stay in order
     strata::Settings& s = strata::settings();
-    for (const char* name : {"kv-grow", "host-core", "memory-limit-mib"})
+    for (const char* name : {"gpu-experts-only", "host-core", "memory-limit-mib"})
         s.unset(name);
-    check(take({"--pack", "p", "--kv-grow", "--host-core", "last", "--memory-limit-mib=64", "--serve"}) ==
+    check(take({"--pack", "p", "--gpu-experts-only", "--host-core", "last", "--memory-limit-mib=64", "--serve"}) ==
               std::vector<std::string>{"--pack", "p", "--serve"}, "settings taken, the rest kept");
-    check(s.is_on("kv-grow", false) && std::string(s.text("host-core")) == "last" &&
+    check(s.is_on("gpu-experts-only", false) && std::string(s.text("host-core")) == "last" &&
               s.int_or("memory-limit-mib", 0) == 64, "the values given");
-    check(take({"--kv-grow", "0", "--x"}) == std::vector<std::string>{"--x"} && !s.is_on("kv-grow", true),
+    check(take({"--gpu-experts-only", "0", "--x"}) == std::vector<std::string>{"--x"} &&
+              !s.is_on("gpu-experts-only", true),
           "a switch takes 1, 0, Y or N after it");
 
     // the command line beats the environment, and a following option is never a value

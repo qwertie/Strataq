@@ -41,9 +41,6 @@
 #include "strata/models/qwen38/kernels/ple.hpp"
 
 #include <cstdio>
-#include <functional>
-
-#include "strata/base/gpu/vmm.hpp"
 #include <cstdlib>
 #include <cstdint>
 #include <string>
@@ -220,8 +217,7 @@ struct QsaState {
     uint8_t* k_q4 = nullptr;
     uint8_t* v_q4 = nullptr;
     /// Hybrid K8V4: K in INT8 (unrotated - the scores stay exact), V in rotated Q4_0 (kv_q4.hpp): 816 B per cell.
-    /// Uses k_q/k_scale + v_q4. Mode 0 only (no KV streaming, no ring); under this setting the MTP drafter's
-    /// ring state stays plain INT8, so the block movers never see the hybrid layout.
+    /// Uses k_q/k_scale + v_q4, including with KV streaming. The MTP drafter uses plain INT8 under this setting.
     bool kv_hybrid = false;
     /// K and V go through kv_q4.hpp's Walsh-Hadamard rotation before they are stored, the queries too, the output
     /// back: always for Q4_0, for INT8 by qsa_set_kv_int8_rotate (spreads outlier channels over the scale groups)
@@ -232,16 +228,12 @@ struct QsaState {
 
     /// KV STREAMING (docs/kv-streaming-design.md, `kv_stream.hpp`). `kv_mode` 0: every page in VRAM, identity
     /// table (n_slots == n_pages, no host copy). 1: streamed - the authoritative K/V in `host`, `n_slots` pages
-    /// in VRAM, `map` resolves the selection's blocks on device. 2: a ring (the MTP drafter's window) - `n_slots`
-    /// pages at `block % n_slots`, with the host copy for a resume. The pool pointers above point at the slots.
+    /// in VRAM, `map` resolves the selection's blocks on device. The pool pointers above point at the slots.
     int kv_mode = 0;
     int64_t n_slots = 0;
-    /// The elastic K/V (qsa_set_kv_elastic): this state's pools are in a VMM range mapped only as far as the
-    /// context needs - its index in layer.cpp's registry; -1: carved from the arena as before.
-    int32_t kv_elastic = -1;
     strata::kernels::KvHostPools host;
     strata::kernels::KvStreamMap map;
-    int64_t idx_pooled_rows = 0;     ///< rows of `idx_pooled` (a ring, which has no indexer, keeps 2)
+    int64_t idx_pooled_rows = 0;     ///< rows of `idx_pooled`
 
     float* idx_tail = nullptr;       ///< (idx_block - 1, idx_dim): the raw tail of the block being filled
     float* idx_dead = nullptr;       ///< (idx_dim,): the spare slot's key, CONSTANT for the sequence
@@ -281,30 +273,11 @@ struct QsaState {
 /// Plan v0.3 P7: the RoPE cos/sin table (max_cells x n_rot/2 x 2 floats, 64 MiB at 262K) is identical in every
 /// QSA layer. `with_rope = false` sizes a state that borrows it; `share_rope` points `st` at another state's table
 /// instead of building a copy (the session builds it once, in the first QSA layer).
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, int64_t ring_cells = 0);
+/// `force_resident`: the K/V stays whole in VRAM even with KV streaming on.
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, bool force_resident = false);
 /// KV streaming: keep `cells` cells of each QSA layer in VRAM and the rest in pinned host memory (0: all in VRAM,
 /// the default). Set before sizing and initializing the session; a context that fits in `cells` is not streamed.
-/// Also puts the MTP drafter's K/V in a ring of its window (`ring_cells` of qsa_state_bytes/init; -1 forces a fully
-/// resident state).
 void qsa_set_kv_resident(int64_t cells);
-/// THE ELASTIC K/V (--kv-grow; vmm.hpp).  A mode-0 state's K/V pools get addresses for every cell of the context but
-/// physical memory only for the first `init_cells`; `qsa_kv_elastic_grow` maps more as the context grows (from
-/// chunks the expert cache gives up) and `qsa_kv_elastic_shrink` hands them back.  The addresses never move, so the
-/// captured graphs stay valid.  Set before sizing and initializing the session and the drafter.
-void qsa_set_kv_elastic(bool enabled, int64_t init_cells);
-bool qsa_kv_elastic();
-/// Cells every elastic state can hold now (INT64_MAX when none is elastic).
-int64_t qsa_kv_elastic_cells();
-/// Chunks still to map for every elastic state to hold `cells` cells.
-int64_t qsa_kv_elastic_need(int64_t cells);
-/// Maps them, each from `take()` (0: a new chunk), the new memory zeroed.  Synchronous; nothing may be running on
-/// the device.  false: out of memory.
-bool qsa_kv_elastic_grow(int64_t cells, const std::function<VmmChunk()>& take);
-/// Unmaps the chunks past `cells` cells, each handed to `give`.  Returns how many.
-int64_t qsa_kv_elastic_shrink(int64_t cells, const std::function<void(VmmChunk)>& give);
-/// Physical bytes the elastic pools hold, and what all of them would at the full context.
-uint64_t qsa_kv_elastic_mapped_bytes();
-uint64_t qsa_kv_elastic_full_bytes();
 int64_t qsa_kv_resident();
 /// The fewest resident cells a streamed layer may have: one verify window's selections (8 queries x 2,051 cells
 /// in whole blocks) must fit at once, with room to spare.
@@ -329,10 +302,10 @@ inline int qsa_kv_format(const QsaState& st) {
     return st.kv_q4 ? strata::kernels::kKvQ4 : st.kv_int8 ? strata::kernels::kKvInt8 : strata::kernels::kKvF16;
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
-                        const QsaState* share_rope = nullptr, int64_t ring_cells = 0);
-/// The page pool holds the K/V (QsaState::units): the main layers' states (and the MTP drafter's, which has no ring
-/// then) are sized and carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For
-/// strata-q38; set before sizing and initializing the session.  Not with KV streaming or the elastic K/V.
+                        const QsaState* share_rope = nullptr, bool force_resident = false);
+/// The page pool holds the K/V (QsaState::units): the main layers' states (and the MTP drafter's) are sized and
+/// carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For strata-q38; set before
+/// sizing and initializing the session. Not with KV streaming.
 void qsa_set_kv_units(bool enabled);
 /// Gets the indexer's view of a state's keys (with its units, if any).
 strata::kernels::QsaIndexerBuffers qsa_indexer_buffers(const QsaState& st);

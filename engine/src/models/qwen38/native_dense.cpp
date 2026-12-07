@@ -2,7 +2,6 @@
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 #include "strata/models/qwen38/native_dense.hpp"
-#include "strata/core/run_manifest.hpp"
 #include <cstdlib>
 #include "strata/core/weights.hpp"
 #include "strata/common/artifact/gguf_reader.hpp"
@@ -351,7 +350,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
         std::vector<Pending> pending;
         std::set<std::string> seen;
         int max_in = 0, max_all = 0;
-        uint64_t total = 0, hc_q8_bytes = 0, allocated = 0, hc_q8_skipped_bytes = 0, hc_q8_skipped = 0;
+        uint64_t total = 0, hc_q8_bytes = 0, allocated = 0;
         uint64_t split_count = 0, split_tensors = 0;
         std::set<uint64_t> split_numbers;
         bool have_architecture = false;
@@ -494,18 +493,8 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     total += bytes;
                     allocated += alloc_bytes(bytes);
                 }
-                if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: the dense formats as held, and the packed copies
-                    strata::core::manifest::instance().tensors("dense", strata::ggml_type_name((uint32_t) tensor.type), 1, bytes);
-                    if (packed) strata::core::manifest::instance().tensors("dense_packed_copy", "Q8_0", 1, bytes);
-                }
                 pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed),
                                          get_layer_of(tensor.name)});
-            }
-            if (strata::core::manifest::enabled()) {
-                const int choice = get_hc_q8_choice();
-                strata::core::manifest::instance().path("dense", "hc_q8", hc_q8_env(),
-                    hc_q8_env() ? (choice == 1 ? "STRATA_HC_Q8=1" : "architecture default (gfx12 / gfx1151 HIP)")
-                                : (choice == 0 ? "STRATA_HC_Q8 turned it off" : "off by default on this backend"));
             }
             if (hc_q8_env())
                 for (const auto& tensor : gguf.tensors()) {
@@ -515,11 +504,8 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     const bool f32_inject = q8_inject && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
                     if ((tensor.type != 8 && !f32_inject) || !hc_q8_name(tensor.name) || tensor.shape.size() != 2) continue;
                     // Additive loads must retain layer ownership even when the single-load diagnostic asks for all stages.
-                    if ((layer_hi >= 0 || hc_q8_stage_local()) && !wanted(tensor.name)) {
-                        hc_q8_skipped_bytes += (uint64_t) tensor.shape[0] / 32 * 34 * (uint64_t) tensor.shape[1];
-                        ++hc_q8_skipped;
+                    if ((layer_hi >= 0 || hc_q8_stage_local()) && !wanted(tensor.name))
                         continue;
-                    }
                     auto found = table.table_.find(tensor.name);
                     if (found == table.table_.end() || found->second.hc_q8 != nullptr) continue;
                     auto& ref = found->second;
@@ -546,7 +532,6 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     bytes_ += bytes;
                     allocated_ += alloc_bytes(bytes);
                     hc_q8_bytes += bytes;
-                    strata::core::manifest::instance().tensors("dense_hc_q8_copy", f32_inject ? "F32->Q8_0" : "Q8_0", 1, bytes);
                 }
         }
         if (hc_q8_env()) {
@@ -652,8 +637,6 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                          packed_count, packed_bytes / 1048576.0);
         bytes_ += total;
         allocated_ += allocated;
-        if (hc_q8_skipped != 0 && strata::core::manifest::enabled())   // STRATA_MANIFEST: what the stage filter did not copy
-            strata::core::manifest::instance().tensors("dense_hc_q8_out_of_stage_not_copied", "Q8_0", hc_q8_skipped, hc_q8_skipped_bytes);
         if (hc_q8_env())
             std::fprintf(stderr, "strata: STRATA_HC_Q8=1: %.2f GiB of Q8_0 hyper-connection projections for the verify read\n",
                          (double) hc_q8_bytes / 1073741824.0);

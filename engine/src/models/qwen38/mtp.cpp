@@ -115,9 +115,9 @@ bool report_cuda_error(std::string& err, const char* what) {
 #endif
 
 bool read_file(const std::string& path, std::vector<uint8_t>& out) {
-    // Loader fix (0.1.15+loaderfix.2): `ifstream::read` reaches the disk as 4095-byte reads on MSVC - the same
-    // split `load_experts_ranges` had - so the drafter's 111 MiB dense blob paid 4 KiB per operation on a cold
-    // start.  `fread` passes a request bigger than the stream buffer straight to `ReadFile()`.
+    // `fread`, not `ifstream::read`: MSVC's stream reaches the disk in 4095-byte reads (4 KiB per operation for the
+    // drafter's 111 MiB dense blob on a cold start), while `fread` passes a request bigger than the stream buffer
+    // straight to `ReadFile()`.
     FILE* f = std::fopen(path.c_str(), "rb");
     if (f == nullptr) return false;
     // A `FILE*` has no destructor and the short-read path below returns early: the guard closes on every path.
@@ -188,7 +188,7 @@ MtpDrafter::~MtpDrafter() {
         strata::core::release_device(dvocab_);
     if (ev_chain_) gpu::destroy_event(ev_chain_);
     for (cudaEvent_t e : ev_step_) if (e) gpu::destroy_event(e);
-    void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_force_, h_floor_, h_pool_};
+    void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_floor_, h_pool_};
     for (void* h : hosts) if (h)
         strata::core::release_host(h);
 }
@@ -396,36 +396,33 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     // ---- the layer's own K/V (dense attention: no indexer state is read)
     const strata::kernels::QsaShapes s = shapes_of(g);
     const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
-    // KV streaming: the drafter only reads its last `window` cells, so with streaming on its K/V is a ring of the
-    // window (plus the cells a round writes ahead of its queries) over a host copy, refilled on a resume. The host copy
-    // is pinned after the expert arena has pinned what it could: if it does not fit, the K/V stays whole in VRAM.
-    int64_t ring = (!kv_in_pages_ && window > 0 && window < max_cells) ? window + 4 * (int64_t) max_t + 64 : 0;
-    // K8V4 never applies to the drafter: its own attention paths (below, and verify.cpp) handle whole formats
-    // only, whatever ring shape it takes (0, a window, or the -1 fully-resident fallback).
+    // If the K/V's pinned host copy does not fit, the K/V stays whole in VRAM (`resident`).
+    bool resident = false;
+    // K8V4 never applies to the drafter: its own attention paths (below, and verify.cpp) handle whole formats only.
     const bool kv_hybrid_was = qsa_kv_hybrid();
     const bool kv_int8_was = qsa_kv_int8();
     qsa_set_kv_hybrid(false);
     if (kv_hybrid_was) qsa_set_kv_int8(true);   // the drafter under --kv k8v4: plain INT8
-    uint64_t sb = qsa_state_bytes(g, max_cells, false, ring);
+    uint64_t sb = qsa_state_bytes(g, max_cells, false, resident);
     if (strata::core::allocate_device(&state_arena_, sb,
         {"drafter", "Drafter", "Attention state"}) != cudaSuccess) {
         err = "mtp: the K/V state does not fit";
         return false;
     }
-    if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) {
+    if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], resident) == 0) {
         if (st_.kv_mode == 0) { err = "mtp: state init failed"; return false; }
         std::fprintf(stderr, "strata mtp: no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM\n");
         cudaGetLastError();
         strata::core::release_device(state_arena_);
         st_ = QsaState{};
-        ring = -1;   // fully resident
-        sb = qsa_state_bytes(g, max_cells, false, ring);
+        resident = true;
+        sb = qsa_state_bytes(g, max_cells, false, resident);
         if (strata::core::allocate_device(&state_arena_, sb,
             {"drafter", "Drafter", "Attention state"}) != cudaSuccess) {
             err = "mtp: the K/V state does not fit";
             return false;
         }
-        if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) { err = "mtp: state init failed"; return false; }
+        if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], resident) == 0) { err = "mtp: state init failed"; return false; }
     }
     qsa_set_kv_int8(kv_int8_was);
     qsa_set_kv_hybrid(kv_hybrid_was);
@@ -458,10 +455,8 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
               mapped(64, (void**) &h_row_, (void**) &m_row_) &&
               mapped(T * 4 + 64, (void**) &h_out_, (void**) &m_out_) &&
               mapped(T * 4 + 64, (void**) &h_prob_, (void**) &m_prob_) &&
-              (!force_on_ || mapped(64, (void**) &h_force_, (void**) &m_force_)) &&
               (pool_ == nullptr || mapped((kPoolRoutedAt + T * K) * 4, (void**) &h_pool_, (void**) &m_pool_));
     if (!ok) { err = "mtp: mapped staging failed"; return false; }
-    if (h_force_ != nullptr) for (int j = 0; j < 16; ++j) h_force_[j] = -1;
     auto carve = [&](Bump& b) {
         tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(R2 * 4); pos_ = b.take<int32_t>(R2 * NH); row_ = b.take<int32_t>(4);
         ident_ = b.take<int32_t>(T * (uint64_t) cap_);
@@ -513,16 +508,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
             for (int64_t i = 0; i < cap_; ++i) id[(size_t) (t * (uint64_t) cap_ + (uint64_t) i)] = (int32_t) i;
         gpu::copy(ident_, id.data(), id.size() * 4, cudaMemcpyHostToDevice);
     }
-    // --pipeline-windows 2 (the forcing graphs): the chain shares its card with stage 1's windows and the next launch
-    // on stage 0 waits for it, so its stream gets the highest priority there (STRATA_MTP_PRIORITY=0: the default)
     bool prio = false;
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)   // (HIP: the default priority)
-    static const bool hi_prio = strata::settings().is_on("mtp-priority", true);
-    int prio_lo = 0, prio_hi = 0;
-    if (force_on_ && hi_prio && cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi) == cudaSuccess)
-        prio = gpu::create_stream_with_priority(&cs_, cudaStreamNonBlocking, prio_hi) == cudaSuccess;
-    cudaGetLastError();
-#endif
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     // engine-latency, STRATA_MTP_HIP_PRIO (default on gfx1200/gfx1201, =1 elsewhere opt-in, =0 off): the draft stream at the
     // highest priority.  ROCm hands out hardware queues per priority (GPU_MAX_HW_QUEUES per level), so the drafter gets a
@@ -1386,7 +1372,6 @@ bool MtpDrafter::capture_round(int T, bool coupled, std::string& err) {
     if (ok) mtp_select(R_, HCN, out_ids_, row_ + 1, Rin_, tok_, m_out_, 0, cs_, probs_, m_prob_);
     if (ok) g_mp.stamp(16, cs_);
     g_mp.base = -1;
-    if (ok && force_on_ && !coupled) force_token(tok_, m_force_, 0, cs_);   // chain_launch: step 1's input
     return finish_capture(ok, kind, T, coupled ? "round (coupled)" : "round", err);
 }
 
@@ -1411,7 +1396,6 @@ bool MtpDrafter::capture_step(int j, bool coupled, std::string& err) {
     if (ok) mtp_select(R_, HCN, out_ids_, row_ + 1, Rin_, tok_, m_out_, j, cs_, probs_, m_prob_);
     if (ok) g_mp.stamp(16, cs_);
     g_mp.base = -1;
-    if (ok && force_on_ && !coupled) force_token(tok_, m_force_, j, cs_);   // chain_launch: step j+1's input
     return finish_capture(ok, kind, j, coupled ? "step (coupled)" : "step", err);
 }
 
@@ -1461,7 +1445,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
     // memory and synced before the next: ~5,500 host round trips on a 32K prompt).  The same work in the same
     // order.  STRATA_MTP_PREFILL_SYNC=1 keeps the old loop, =0 forces E-4.
     // HIP defaults to the old loop.  This pass runs whenever E-9 (Prefill::draft_kv) declines, which it does for the
-    // drafter's ring (KV streaming, --kv-resident), and on gfx1201 / ROCm 7.2.4 the E-4 queue (a graph launch and four
+    // streamed K/V, and on gfx1201 / ROCm 7.2.4 the E-4 queue (a graph launch and four
     // device copies per group, ~2,000 groups per 8192-token chunk, no sync) sometimes never completes: the prompt hangs
     // in hipGraphLaunch or the final sync until the watchdog ends the engine.  R9700, full IQ3_XXS, --kv-resident
     // 32768, mixed load (chats, 32K and 7K prompts, deep follow-ups): E-4 hung in the first round on 2 of 2 tries,
@@ -1602,7 +1586,6 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
     const auto lacks = [&](int j) { return pool_ != nullptr && ((volatile int32_t*) h_pool_)[2] <= j; };
     h_row_[0] = a;
     h_row_[1] = 0;
-    if (h_force_ != nullptr) for (int j = 0; j < 16; ++j) h_force_[j] = -1;   // the forcing kernels: no-ops here
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (!stage_source_R(T, err)) return false;
 

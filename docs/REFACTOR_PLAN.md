@@ -126,10 +126,10 @@ list with a parser of its own in `paged_start.cpp`, and `CHANGE_SETTINGS` change
 **Declaring a setting.** `engine/src/common/settings_list.cpp` lists every setting once, by hand: its name, kind, owner,
 status and a one-line doc that says what it does and its default (owner decision, 2026-11-28: a source module of about
 1,500 lines replaced a generated 31,000-line register, `data/settings-register.json`, whose read sites, commits, dates
-and doc mentions an agent can get from `git grep` and `git log`). A setting has one name, such as `kv-grow`; the
-command-line option `--kv-grow` and the variable `STRATA_KV_GROW` follow from it (`get_variable_name`), engine code
-uses only the name, and the command line wins (`take_setting_args`, called first by each engine's start). The
-`DS4_*` names became `ds4-*` (owner decision, 2026-11-29; no aliases for old variables). Older names are aliases
+and doc mentions an agent can get from `git grep` and `git log`). A setting has one name, such as `gpu-experts-only`;
+the command-line option `--gpu-experts-only` and the variable `STRATA_GPU_EXPERTS_ONLY` follow from it
+(`get_variable_name`), engine code uses only the name, and the command line wins (`take_setting_args`, called first
+by each engine's start). The `DS4_*` names became `ds4-*` (owner decision, 2026-11-29; no aliases for old variables). Older names are aliases
 (`kAliases`: name, primary, hidden, an optional conversion of the value), resolved at the start, so engine code reads only the primary; the engines' older option names
 (`--native`, `--prefill`, `--reserve-mib` ...), which `include/strata/common/serve/option_names.hpp` held, are aliases
 there too. `tools/source-rules/settings-list.test.ts`

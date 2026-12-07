@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <optional>
 
-#include "strata/common/experts/arena_ram.hpp"
 #include "strata/common/state/conversation_memory.hpp"
 
 namespace strata::core {

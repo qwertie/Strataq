@@ -6,7 +6,7 @@
 # the GPU engine of the CUDA and HIP builds (strata_core, strata_kernels, strata_prefill, strata_engine, the Qwen3.8, DeepSeek and Qwen3.6 engines and their tests): shared by both backends
 macro(strata_gpu_engine)
 if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
-  add_library(strata_core STATIC src/base/gpu/device.cu src/base/gpu/pinned.cu
+  add_library(strata_core STATIC src/base/gpu/device.cu
                                src/base/platform/memory.cpp src/base/platform/io_priority.cpp src/core/weights.cpp
                                src/core/layout.cpp src/base/gpu/runtime.cu src/base/gpu/links.cu)
   target_include_directories(strata_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -249,7 +249,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/core/peer_experts.cpp src/core/arch_defaults.cpp src/core/nv_defaults.cpp
     src/models/qwen38/layer.cpp src/models/qwen38/session.cpp src/models/qwen38/native_head.cpp
     src/models/qwen38/native_dense.cpp src/models/qwen38/verify.cpp src/models/qwen38/mtp.cpp
-    src/models/qwen38/conversation_snapshot.cpp src/models/qwen38/conversation_state.cpp)
+    src/models/qwen38/conversation_state.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(strata_engine PUBLIC strata_core strata_kernels strata_kernels_cpu strata_state strata_split
                         ${_strata_gpu_runtime_target})
@@ -281,13 +281,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       set_tests_properties(${_n}_test PROPERTIES TIMEOUT 60)
     endforeach()
   endif()
-  if(STRATA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/exchange_storage_test.cpp")
-    add_executable(exchange_storage_test tests/core/exchange_storage_test.cpp)
-    target_include_directories(exchange_storage_test PRIVATE include)
-    target_link_libraries(exchange_storage_test PRIVATE Threads::Threads)
-    add_test(NAME exchange_storage_test COMMAND exchange_storage_test)
-    set_tests_properties(exchange_storage_test PROPERTIES TIMEOUT 60)
-  endif()
 
   # available_host_bytes(): MemAvailable, cgroup limits and the operator's --memory-limit-mib cap on fixture directories
   # - no GPU, no CUDA
@@ -308,21 +301,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(vmm_test PRIVATE strata_engine)
     add_test(NAME vmm_test COMMAND vmm_test)
     set_tests_properties(vmm_test PROPERTIES TIMEOUT 60)
-    # The resident RAM mode with a layer split: the copy keeps each stage's lend region, and the experts the
-    # prompt path borrows are served from RAM (the file source reads none of them).  The device calls are
-    # wrapped - conversation_transfer_test's pattern - and `pin = false` keeps the copy pageable, so this
-    # runs on a CPU-only PC.
-    if(NOT STRATA_ENABLE_HIP AND UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-      add_executable(split_lend_complement_test tests/core/split_lend_complement_test.cpp)
-      target_link_libraries(split_lend_complement_test PRIVATE strata_engine)
-      target_link_options(split_lend_complement_test PRIVATE
-        -Wl,--wrap=cudaMalloc -Wl,--wrap=cudaFree -Wl,--wrap=cudaMemset -Wl,--wrap=cudaMemcpy
-        -Wl,--wrap=cudaMemcpyAsync -Wl,--wrap=cudaStreamSynchronize -Wl,--wrap=cudaDeviceSynchronize
-        -Wl,--wrap=cudaGetLastError -Wl,--wrap=cudaGetDevice -Wl,--wrap=cudaSetDevice
-        -Wl,--wrap=cudaMemGetInfo -Wl,--wrap=cudaHostAlloc -Wl,--wrap=cudaFreeHost)
-      add_test(NAME split_lend_complement_test COMMAND split_lend_complement_test)
-      set_tests_properties(split_lend_complement_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1" TIMEOUT 120)
-    endif()
   endif()
   # #477: the learned expert profile (--expert-profile-save): its order and make_profile.py's file format (CPU only)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/expert_profile_save_test.cpp")
@@ -373,29 +351,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(conversation_snapshot_test PRIVATE strata_engine)
     add_test(NAME conversation_snapshot_test COMMAND conversation_snapshot_test)
     set_tests_properties(conversation_snapshot_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
-    # the same test with a GDN state over 1 MiB and the opt-in background checkpoint copy (STRATA_CKPT_ASYNC=1), alone and with
-    # recent states kept in VRAM (STRATA_CKPT_VRAM_SLOTS): every checkpoint, capture and restore must give the same bytes
-    add_test(NAME conversation_snapshot_test_ckpt_async COMMAND conversation_snapshot_test)
-    set_tests_properties(conversation_snapshot_test_ckpt_async PROPERTIES
-      ENVIRONMENT "STRATA_TEST_BIG_GDN=1;STRATA_CKPT_ASYNC=1" SKIP_RETURN_CODE 77 TIMEOUT 300)
-    add_test(NAME conversation_snapshot_test_ckpt_vram_slots COMMAND conversation_snapshot_test)
-    set_tests_properties(conversation_snapshot_test_ckpt_vram_slots PROPERTIES
-      ENVIRONMENT "STRATA_TEST_BIG_GDN=1;STRATA_CKPT_ASYNC=1;STRATA_CKPT_VRAM_SLOTS=3" SKIP_RETURN_CODE 77 TIMEOUT 300)
     add_executable(conversation_validation_test src/models/qwen38/conversation_validation_test.cpp)
     target_link_libraries(conversation_validation_test PRIVATE strata_engine)
     add_test(NAME conversation_validation_test COMMAND conversation_validation_test)
     set_tests_properties(conversation_validation_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1" TIMEOUT 120)
-    if(NOT STRATA_ENABLE_HIP AND UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-      add_executable(conversation_transfer_test src/models/qwen38/conversation_validation_test.cpp)
-      target_compile_definitions(conversation_transfer_test PRIVATE CONVERSATION_TEST_TRANSFERS)
-      target_link_options(conversation_transfer_test PRIVATE
-        -Wl,--wrap=cudaMemcpy -Wl,--wrap=cudaMemcpyAsync -Wl,--wrap=cudaMemcpy2DAsync -Wl,--wrap=cudaStreamSynchronize
-        -Wl,--wrap=cudaGetDevice -Wl,--wrap=cudaStreamCreateWithFlags
-        -Wl,--wrap=cudaDeviceSynchronize -Wl,--wrap=cudaGetLastError)
-      target_link_libraries(conversation_transfer_test PRIVATE strata_engine)
-      add_test(NAME conversation_transfer_test COMMAND conversation_transfer_test)
-      set_tests_properties(conversation_transfer_test PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1" TIMEOUT 120)
-    endif()
   endif()
 
   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
@@ -1351,7 +1310,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(platform_piece_reads_test PRIVATE strata_engine)
   add_test(NAME platform_piece_reads_test COMMAND platform_piece_reads_test)
 
-  # The pinned-memory headroom (pin_budget.hpp) against a simulated ceiling; skips without a GPU.
+  # The required pinned buffers (pin_budget.hpp) against a simulated ceiling; skips without a GPU.
   add_executable(pin_budget_test src/base/gpu/pin_budget_test.cpp)
   target_link_libraries(pin_budget_test PRIVATE strata_core ${_strata_gpu_runtime_target})
   add_test(NAME pin_budget_test COMMAND pin_budget_test)
@@ -1368,31 +1327,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_test(NAME runtime_calls_test COMMAND runtime_calls_test)
   set_tests_properties(runtime_calls_test PROPERTIES SKIP_RETURN_CODE 77)
 
-  # #3431: the expert arena's registered ranges keep their GPU aliases clear of the process's own memory (Windows HIP; else skips)
-  add_executable(pinned_alias_test src/core/pinned_alias_test.cpp)
-  target_link_libraries(pinned_alias_test PRIVATE strata_core ${_strata_gpu_runtime_target})
-  add_test(NAME pinned_alias_test COMMAND pinned_alias_test)
-  set_tests_properties(pinned_alias_test PROPERTIES SKIP_RETURN_CODE 77)
-
   # #3350 / #3470: the conversation copy streams and events are pooled across short-lived threads (needs a device, else skips)
   add_executable(conversation_copy_streams_test src/models/qwen38/conversation_copy_streams_test.cpp)
   target_include_directories(conversation_copy_streams_test PRIVATE include)
   target_link_libraries(conversation_copy_streams_test PRIVATE strata_core ${_strata_gpu_runtime_target})
   add_test(NAME conversation_copy_streams_test COMMAND conversation_copy_streams_test)
   set_tests_properties(conversation_copy_streams_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
-
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(pinned_shared_test src/base/gpu/pinned_shared_test.cpp)
-    target_link_libraries(pinned_shared_test PRIVATE strata_core ${_strata_gpu_runtime_target})
-    add_test(NAME pinned_shared_test COMMAND pinned_shared_test)
-  endif()
-  if(WIN32)   # the replicas' shared expert arena as a named section (src/base/gpu/pinned.cu): two arenas, a child process, the last handle
-    add_executable(pinned_shared_win_test src/base/gpu/pinned_shared_win_test.cpp)
-    target_include_directories(pinned_shared_win_test PRIVATE include)
-    target_link_libraries(pinned_shared_win_test PRIVATE strata_core ${_strata_gpu_runtime_target})
-    add_test(NAME pinned_shared_win_test COMMAND pinned_shared_win_test)
-    set_tests_properties(pinned_shared_win_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
-  endif()
 
   # Plan v0.3 P2: the n-gram table read straight from the SSD. The selftest needs only the CPU and a temp file.
   add_executable(ple_reader_test src/models/qwen38/ngram/ple_reader_test.cpp)

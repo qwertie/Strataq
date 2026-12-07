@@ -59,7 +59,7 @@ bool cpu_avx512bw_ok();
 /// Whether this CPU (and its OS) runs the AVX2 kernels (AVX, AVX2, FMA, F16C): the floor of every expert kernel
 /// (q2_avx2.cpp, iq_avx2.cpp, and ggml-cpu in the portable build).  STRATA_FORCE_AVX2 does not change it.
 bool cpu_avx2_ok();
-/// Whether this CPU (and its OS) runs AVX (Sandy Bridge and newer): the AVX1 router dot (kq_avx1.cpp) and ggml-cpu in
+/// Whether this CPU (and its OS) runs AVX (Sandy Bridge and newer): the AVX1 expert rows (iq_avx1.hpp) and ggml-cpu in
 /// a STRATA_ISA_FLOOR=avx build.  The other expert rows then run on ggml-cpu (experimental, slow).
 bool cpu_avx1_ok();
 /// SSE4.2 + POPCNT: ggml-cpu in a STRATA_ISA_FLOOR=none build.

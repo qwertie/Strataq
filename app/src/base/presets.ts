@@ -77,8 +77,8 @@ export interface PresetEntry {
 }
 
 /** Engine flags that take no value. Every other flag takes one (`--max-context 65536`); a few take two. */
-const SWITCH_FLAGS = new Set(['--resident-experts', '--greedy', '--no-ple', '--kv-grow', '--batch-mtp',
-    '--prompt-cache-spread', '--no-capture', '--keep-canonical', '--stream-token', '--prefill-head-alias']);
+const SWITCH_FLAGS = new Set(['--resident-experts', '--greedy', '--no-ple', '--batch-mtp', '--prompt-cache-spread',
+    '--no-capture', '--keep-canonical', '--stream-token', '--prefill-head-alias']);
 /** Engine flags that take two values. */
 const PAIR_FLAGS = new Set(['--control-vector-layer-range']);
 

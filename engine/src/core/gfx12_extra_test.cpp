@@ -1,7 +1,6 @@
 // src/core/gfx12_extra_test.cpp - the gfx12 extra defaults (gfx12_extra.hpp) and their off switches (no GPU needed).
 #include "strata/base/settings.hpp"
 #include "strata/core/arch_defaults.hpp"
-#include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/gfx12_extra.hpp"
 
 #include <cstdio>
@@ -89,15 +88,6 @@ int main() {
     put("gfx12-defaults", "0");
     apply_arch_defaults("gfx1201", false);
     CHECK(std::getenv("STRATA_SELECT_WMMA") == nullptr && std::getenv("STRATA_SELECT_ALT_MIN_TOKENS") == nullptr);
-    // the gfx12 prompt-chunk ceiling of a bare --prefill auto (gfx12_chunk.hpp): 32768 by default, 16384 with STRATA_GFX12_CHUNK=16, none with =0,
-    // and the RAM guard steps 32768 -> 16384 -> 8192
-    CHECK(gfx12_chunk_ceiling(32) == 32768);
-    CHECK(gfx12_chunk_ceiling(1) == 32768);
-    CHECK(gfx12_chunk_ceiling(16) == 16384);
-    CHECK(gfx12_chunk_ceiling(0) == 0);
-    CHECK(gfx12_chunk_step_down(32768) == 16384);
-    CHECK(gfx12_chunk_step_down(16384) == 8192);
-    CHECK(gfx12_chunk_step_down(12288) == 8192);
     if (fails == 0) std::printf("gfx12_extra_test: OK\n");
     return fails == 0 ? 0 : 1;
 }

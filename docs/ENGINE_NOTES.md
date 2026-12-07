@@ -973,16 +973,17 @@ wasted copies, is 8.9 ms slower to 0.1 ms faster, since the link is already the 
 The simulated pool is a crude stand-in for the NVIDIA PC, where the 3060 holds some layers and the adaptive tier
 learns, so fewer experts miss there.
 
-What already exists: strata-q38's opt-in `RouterLookahead` (`engine/src/core/expert_source.cpp`) is the first guess
-above (the next layer's router on this layer's MoE input, on the CPU), with its own scoring (`--lookahead-stats`), and
-feeds the file tier's read-ahead and the Foresight swap space (`--fs-slots`: VRAM slots copied ahead). Upstream's
+What existed: the old engine's opt-in `RouterLookahead` (in `engine/src/core/expert_source.cpp` until December 2026)
+was the first guess above (the next layer's router on this layer's MoE input, on the CPU), with its own scoring
+(`--lookahead-stats`), and fed the file tier's read-ahead and the Foresight swap space (`--fs-slots`: VRAM slots copied
+ahead); strata-q38 never ran it. Upstream's
 DeepSeek Metal engine had a GPU version of the same guess (e527bfefc, `DS4_LOOKAHEAD`), measured slower there. The
 expert profile, the adaptive tier, `--copy-back` and `--route-prior-pct` place or favour experts; none guess ahead.
 
 What follows: an SSD prefetcher for DeepSeek on this PC is not worth building with these guesses (at most about 3 ms of
 61-76 ms a token, and a loss once wasted reads compete with needed ones). For Qwen on a card that misses many experts,
 the next-layer guess is good enough to try, but only with a byte budget the link has room for beside the needed
-copies; measure it on the NVIDIA PC with the existing `RouterLookahead` and Foresight swap rather than a new design.
+copies; measure it on the NVIDIA PC (the old `RouterLookahead` and Foresight swap are in the git history).
 
 ## An RTX 3080 and an RTX 3060 on one PC (4 December 2026)
 

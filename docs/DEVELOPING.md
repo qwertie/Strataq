@@ -140,9 +140,6 @@ machine each, for upstream's engine. Neither is a default, and neither was repor
 - Two R9700, ROCm 7.2: `"HSA_USERPTR_FOR_PAGED_MEM": "0"` in the run config's `"env"`.
 - RX 6800, ROCm 7.2.4, 31 GiB RAM, `--mmap-experts`: `"GPU_PINNED_MIN_XFER_SIZE": "1048576"`.
 
-strata-q38 sets `GPU_PINNED_MIN_XFER_SIZE=1000000` itself on Linux when `STRATA_ARENA_MMAP=1`. Without it ROCm kept
-every copied expert's pages locked, and a 32 GB PC ran short of RAM. A value you set wins.
-
 ## GPU tests
 
 `Build-engine.cmd --tests` (or `./Build-engine.sh --tests`) builds the engines and the test programs into the
@@ -185,7 +182,8 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 Read this table before you try one of these opt-in switches again. Upstream Strata measured them, mostly on engine
 0.1.41 and later, and left them off. The numbers are upstream's, most of them from its old Qwen engine on NVIDIA cards,
 not from Strataq's paged engines (`strata-q38`, `strata-ds41`, `strata-q36`), so a result may not hold here. The code
-still reads every switch in the table but `--prefill-head-alias`, which is accepted and ignored. Numbers such as
+still reads every switch in the table but `--prefill-head-alias`, which is accepted and ignored, and
+`STRATA_FS_SLOTS`, which is retired. Numbers such as
 #906 are [upstream's issues and pull
 requests](https://github.com/Niko1221/Strata/issues).
 

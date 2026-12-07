@@ -132,10 +132,6 @@ public:
     const uint8_t* device_alias(int64_t layer, int64_t expert) const override {
         return from_helper(layer, expert) ? nullptr : fallback_.device_alias(layer, expert);
     }
-    void prefetch(int64_t layer, int64_t expert) override { fallback_.prefetch(layer, expert); }
-    uint64_t release(int64_t layer, int64_t expert) override {
-        return from_helper(layer, expert) ? 0 : fallback_.release(layer, expert);
-    }
     bool pcie_layer(int64_t layer) const override { return fallback_.pcie_layer(layer); }
     /// True where a helper holds the blob: the prompt path's stager must then take the copy_blob(s) route,
     /// which is where the cache-to-host copy happens.  Everywhere else the fallback answers as it always did.

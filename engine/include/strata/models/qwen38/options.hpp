@@ -2,7 +2,6 @@
 // them from the command line, and the model loader (model.hpp) and the engines' serve loops read them.
 #pragma once
 
-#include "strata/base/settings.hpp"
 #include "strata/common/kernels/coupled_draft.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/serve/request.hpp"
@@ -123,22 +122,12 @@ struct Options {
     /// is reserved for a host thread that has nothing to do while the drain runs.
     bool no_host_worker = false;
     bool coupled_draft = strata::core::coupled_draft_env(); ///< Coupled draft sampling for MTP drafter under sampling
-    bool mmap_experts = false;    ///< R2.1: opt OUT of the resident arena, back to MapViewOfFile
-    std::string shared_expert_arena; ///< Linux: optional file backing for the resident arena shared by processes
-    bool resident_cpu_experts = false; ///< mmap-backed static-cache misses copied into ordinary RAM
-    /// `--resident-experts` (the low-RAM PC's resident mode, chosen by setup): `--resident-cpu-experts` with the copy
-    /// page-locked when the driver allows (else locked in the working set), 4 GiB of RAM headroom, and plain mmap
-    /// (with a warning) when even the experts no slot holds do not fit.
-    bool resident_pin = false;
+    std::string shared_expert_arena; ///< --shared-expert-arena, which Model::load refuses (there is no expert arena)
+    /// The available RAM, in bytes, that strata-q38's RAM expert pool leaves free by default: 8 GiB, or with
+    /// --resident-experts or --resident-budget-gib 4 GiB (resident-headroom-gib when set); raised to --ram-keep-gib
+    /// unless resident-headroom-gib is set.
     uint64_t resident_headroom = 8ull << 30;
-    /// `--ram-keep-gib W` (or STRATA_RAM_KEEP_GIB): the RAM, in bytes, the person wants left free for their own work (0: none).  The expert
-    /// arena is used only if this much stays available after it; the RAM copy that replaces it, and the explicit RAM modes, leave
-    /// max(this, their own headroom) free.  STRATA_RESIDENT_HEADROOM_GIB, when set, still decides the headroom.  arena_ram.hpp.
-    uint64_t ram_keep = 0;
-    bool resident_soft = false;
-    /// CS-T `--resident-budget-gib N`: the resident mode with a RAM budget - the N GiB of experts the GPU cache does
-    /// not hold that the expert profile ranks hottest are copied into RAM, the rest are read from the files in place
-    /// (the GGUF shards when the pack has no experts.bin).  0 = the whole complement (--resident-experts).
+    /// `--resident-budget-gib N`, in bytes: strata-q38's RAM expert pool size when --ram-mib is not given (0: none).
     uint64_t resident_budget = 0;
     /// R4: slots of VRAM-resident experts.  **0 = off, and off is the default.**
     /// **THE COMMENT THAT USED TO BE HERE WAS FALSE AND ROUND 328 MEASURED IT.**  It said "the cache has no
@@ -182,7 +171,6 @@ struct Options {
     bool stats = false;
     bool shared_late = false;          ///< plan v0.3 P3 A/B: shared expert inside post[l] (old order)
     bool keep_canonical = false;       ///< plan v0.3 P1 A/B: load canonical copies of natively served tensors
-    bool no_token_graph = false;       ///< plan v0.3 P3 A/B: two graphs per layer instead of one per token
     bool no_fused_gr = false;          ///< plan v0.3 P3 A/B: the six-kernel native gr_read + separate gr_write
     bool no_fast_attn = false;         ///< plan v0.3 P3 A/B: gather + one-block-per-head QSA attention
     bool no_publish_kernel = false;    ///< plan v0.3 P3 A/B: memcpy nodes for the doorbell and QSA step
@@ -195,28 +183,16 @@ struct Options {
     /// `--vram-reserve-later-mib N`: the reserve on a layer split's later cards (default: the same as the first).
     /// A card that drives no display needs less than the one the monitors are on.
     int vram_reserve_later_mib = -1;
-    /// Plan v0.3 P5: batched prompt processing in chunks of this many tokens (0 = the token path).
+    /// Plan v0.3 P5: the largest prompt chunk, in tokens; 0 (also `--prefill auto`) until strata-q38 sets its ceiling.
+    /// A chunk of stream_all_min tokens or more (1024 by default) streams every expert the GPU does not hold once,
+    /// routed or not (a smaller one only the experts it routes to), so a bigger chunk streams fewer bytes per token
+    /// (the "ubatch" effect).
     int64_t prefill_chunk = 0;
-    /// `--prefill auto`: the largest chunk (up to 8192) whose buffers the expert cache can lend.  A chunk of
-    /// stream_all_min tokens or more (1024 by default) streams every expert the GPU does not hold once, routed or not
-    /// (a smaller one only the experts it routes to), so a bigger chunk streams fewer bytes per token (the "ubatch"
-    /// effect).
-    bool prefill_auto = false;
-    /// #282, opt-in: the largest chunk `--prefill auto` may take - 8192 by default; `--prefill auto:16384` or
-    /// `auto:32768` (or STRATA_PREFILL_AUTO_MAX) lets it go further, never past the context
-    int64_t prefill_auto_max = 8192;
-    /// #1630: a bare `--prefill auto` stops here on a Windows HIP build (0: no cap). A chunk the user names is not capped.
-    int64_t prefill_auto_cap = 0;
-    /// a bare `--prefill auto` (no ":N", no STRATA_PREFILL_AUTO_MAX): the gfx12 Linux rule below may raise its ceiling
-    bool prefill_auto_bare = false;
-    /// #1630's warning for a chunk the user named (8192 or more on a Windows HIP build), held until the device is known: it was printed at argument
-    /// parsing, so it also appeared on the Strix Halo (gfx1151), where 8192 and 16384 are the measured default and a bare auto no longer stops at 6144.
+    /// #1630's warning for a chunk the user named (8192 or more on a Windows HIP build), held until the device is
+    /// known: apply_device_defaults prints it, except on the Strix Halo (gfx1151), where such chunks are the measured
+    /// default.
     std::string prefill_cap_warn;
-    bool prefill_cap_warn_skip = false;   ///< set by the gfx1151 rule below: that card is not the 7900 XTX of #1630
     bool no_split_rows = false;        ///< plan v0.3 P4 A/B: one whole expert per pool thread
-    /// Plan v0.3 P5: the prompt path borrows the top expert-cache slots for its buffers and refills them after
-    /// the prompt (default); `--no-prefill-borrow` reserves the buffers' VRAM for the whole session instead.
-    bool no_prefill_borrow = false;
     /// Plan v0.3 P6: speculative decoding with a verify window of this many tokens (the last accepted token and
     /// spec-1 drafts); 0 = plain decode.
     int spec = 0;
@@ -235,10 +211,6 @@ struct Options {
     /// Plan v0.3 P6: every `adapt_every` rounds, swap up to `adapt_swaps` of the most-routed missing experts into
     /// the VRAM tier in place of the least-routed resident ones (decayed counts).  0 = static residency.
     int adapt_every = 4;
-    bool adapt_every_given = false;   ///< --adapt-every was on the command line (the per-card warm-up interval below does not override it)
-    int adapt_warm_every = 0;         ///< dflash2-kern: > 0: the interval for the first adapt_warm_rounds verify rounds of a speculative run
-    int64_t adapt_warm_rounds = 0;
-    int adapt_iv(int64_t rounds) const { return adapt_warm_every > 0 && rounds < adapt_warm_rounds ? adapt_warm_every : adapt_every; }   ///< the interval in force at verify round `rounds`
     /// the usage counts are multiplied by this after each adaptation (--adapt-decay); strata-q38 reads it as a factor
     /// per 4 decode steps (PagedSettings::popularity_decay)
     float adapt_decay = 0.7f;
@@ -313,18 +285,6 @@ struct Options {
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
 };
-
-// `--resident-experts`, and the start-up switch to it when the expert arena cannot fit the RAM (arena_fits_ram)
-inline void take_resident_experts(Options& o) {
-    o.mmap_experts = o.resident_cpu_experts = o.resident_pin = o.resident_soft = true;
-    o.resident_headroom = 4ull << 30;
-    // A/B arms: STRATA_RESIDENT_PIN=0 keeps the copy pageable (the --resident-cpu-experts form);
-    // STRATA_RESIDENT_HEADROOM_GIB=N leaves N GiB of the available RAM free instead of 4
-    if (!strata::settings().is_on("resident-pin", true))
-        o.resident_pin = false;
-    if (const double gib = strata::settings().double_or("resident-headroom-gib", -1); gib >= 0.0)
-        o.resident_headroom = (uint64_t) (gib * 1073741824.0);
-}
 
 /// Gets Verifier::set_pcie_mode's code for `--pcie-mode`: 0 DMA, 1 direct, 2 the copy kernel (auto, kernel).  Auto is
 /// the copy kernel for every pack: DMA (the native packs' default until 0.1.13) has the host call cudaMemcpyAsync +

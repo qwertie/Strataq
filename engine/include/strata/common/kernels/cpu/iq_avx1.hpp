@@ -1,11 +1,10 @@
 // include/strata/common/kernels/cpu/iq_avx1.hpp - AVX1 (SSE4.2 + AVX, no AVX2/FMA) multi-token expert rows
 // for the older-CPU builds (STRATA_ISA_FLOOR=avx: Sandy/Ivy Bridge, Xeon E5 v1/v2, Bulldozer).
 //
-// The sibling of kq_avx1.cpp for the expert kernels: without these, every CPU expert on such a CPU runs on
-// ggml-cpu's scalar `_generic` dots (every x86 i-quant dot is #if defined(__AVX2__)).  Everything these
-// kernels need exists in 128-bit on that ISA: pshufb, sign_epi8 and maddubs are SSSE3, madd_epi16 is SSE2;
-// the float accumulation is 128-bit SSE2 (no FMA).  No gathered variants: the non-gather Fmt32 decode of
-// iq_avx2.cpp is the template and it is 128-bit-portable.
+// Without these, every CPU expert on such a CPU runs on ggml-cpu's scalar `_generic` dots (every x86 i-quant
+// dot is #if defined(__AVX2__)).  Everything these kernels need exists in 128-bit on that ISA: pshufb, sign_epi8
+// and maddubs are SSSE3, madd_epi16 is SSE2; the float accumulation is 128-bit SSE2 (no FMA).  No gathered
+// variants: the non-gather Fmt32 decode of iq_avx2.cpp is the template and it is 128-bit-portable.
 //
 // Compiled for AVX (-mavx / /arch:AVX, see CMakeLists.txt) and called only behind cpu_avx1_ok(), so a CPU
 // without AVX never reaches it.  The arithmetic is ggml's (the `_generic` references): a multi-token row is

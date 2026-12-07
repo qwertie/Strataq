@@ -113,11 +113,11 @@ These replace practices that the old code has, and that new code must not copy:
 - **No settings in file-wide global variables** (as `g_kv_int8` and the other `qsa_set_*` switches in
   `engine/src/models/qwen38/layer.cpp`). Pass settings in a struct.
 - **One settings reader.** Engines do not each read or parse their own environment variables: they ask
-  `strata::settings()` (`engine/include/strata/base/settings.hpp`) for a setting by its name (`kv-grow`, never
-  `STRATA_KV_GROW`), and they set a value with `settings().set` or `set_default`, never with the C library. Every
-  setting is listed once, by hand, in `engine/src/common/settings_list.cpp` with its kind, owner, status and what it does;
-  the command-line option `--kv-grow` and the variable `STRATA_KV_GROW` come from the name, and the command line
-  wins. An option that is only a setting is not parsed by the engine itself. Older
+  `strata::settings()` (`engine/include/strata/base/settings.hpp`) for a setting by its name (`gpu-experts-only`,
+  never `STRATA_GPU_EXPERTS_ONLY`), and they set a value with `settings().set` or `set_default`, never with the C
+  library. Every setting is listed once, by hand, in `engine/src/common/settings_list.cpp` with its kind, owner, status
+  and what it does; the command-line option `--gpu-experts-only` and the variable `STRATA_GPU_EXPERTS_ONLY` come from
+  the name, and the command line wins. An option that is only a setting is not parsed by the engine itself. Older
   names of settings and engine options are aliases in the same file, which the start resolves to the primary name
   (`get_primary_option` for an engine's own options) ([REFACTOR_PLAN.md](REFACTOR_PLAN.md#d-3-one-settings-reader)).
   The source rules in `tools/source-rules/` check these two rules: `node --test "tools/source-rules/*.test.ts"`,

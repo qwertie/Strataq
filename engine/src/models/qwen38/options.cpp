@@ -5,10 +5,8 @@
 // per-device defaults applied before any engine code reads its switches (options.hpp).
 #include "strata/models/qwen38/options.hpp"
 
-#include "strata/base/gpu/emulate.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/base/gpu/gpu_set.hpp"
-#include "strata/base/gpu/pinned.hpp"
 #include "strata/base/platform/aux_cpus.hpp"
 #include "strata/base/platform/host_limits.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
@@ -17,10 +15,8 @@
 #include "strata/core/nv_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
 #include "strata/models/qwen38/logits_selection.hpp"
-#include "strata/core/defaults_026.hpp"
-#include "strata/core/gfx12_chunk.hpp"
-#include "strata/core/nv_chunk.hpp"
 #include "strata/models/qwen38/ple_residency.hpp"
+#include "strata/common/experts/ram_keep.hpp"
 
 #include <cuda_runtime.h>
 
@@ -37,6 +33,11 @@
 #include <vector>
 
 namespace strata::qwen38 {
+namespace {
+/// Gets the RAM the resident modes (--resident-experts, --resident-budget-gib) leave free: 4 GiB, or
+/// resident-headroom-gib when that is set.
+uint64_t get_resident_headroom();
+}  // namespace
 
 void print_usage() {
     std::fprintf(stderr,
@@ -68,10 +69,6 @@ void print_usage() {
                  "  --kv-resident N      KV streaming: keep N cells of each QSA layer in VRAM (min 20480) and the\n"
                  "                       whole K/V in pinned RAM; the freed VRAM goes to expert slots. 0 (default):\n"
                  "                       all of it in VRAM. A context of N cells or fewer is not streamed\n"
-                 "  --kv-grow            the K/V takes VRAM only for the cells the requests reach and the expert\n"
-                 "                       cache holds the rest, giving slots back as the context grows (one GPU, with\n"
-                 "                       --expert-profile; STRATA_KV_GROW=1/0 also). Default: the whole --max-context\n"
-                 "                       allocated at start\n"
                  "  --stream-token       enqueue token work on the session stream (experimental)\n"
                  "  --gr-fp32-activations  experimental CUDA-oracle GR activation precision\n"
                  "  --gr-native-mmvf      experimental pinned GR norm/projections; implies FP32 activations\n"
@@ -155,13 +152,9 @@ void print_usage() {
                  "  --control-vector-layer-range A B  the layers it follows (inclusive; default 1 .. the last)\n"
                  "  --cvec-mode add|project  h += s v (default) or h -= s (h.v) v with v unit\n"
                  "  --cvec-dir per-layer|single:L  each layer's own direction (default) or layer L's everywhere (project)\n"
-                 "  --no-token-graph     A/B: two graphs per layer (the host launches each) instead of one per token\n"
                  "  --no-fused-gr        A/B: the six-kernel hyper-connection read and a separate write (native)\n"
-                 "  --prefill-chunk CHUNK (also --prefill) batched prompt processing (needs --model); auto =\n"
-                 "                       the largest chunk up to 8192 whose buffers the expert cache can lend;\n"
-                 "                       auto:16384 / auto:32768 (or STRATA_PREFILL_AUTO_MAX) allow bigger ones.\n"
-                 "                       strata-q38: the largest chunk; each prompt reads in the largest chunk up to\n"
-                 "                       it whose buffers the page pools can lend then (auto: 8192)\n"
+                 "  --prefill-chunk CHUNK (also --prefill) the largest prompt chunk; each prompt reads in the largest\n"
+                 "                       chunk up to it whose buffers the page pools can lend then (auto or 0: 8192)\n"
                  "  --prefill-pipe R     opt-in, a layer split: prompt chunks sized so the stages read at once - R is\n"
                  "                       this PC's b/a in tokens (setup's --calibrate measures it); 1 only evens out\n"
                  "                       the buffers' chunk count (STRATA_PREFILL_EQUAL's rule); 0 off (default; or\n"
@@ -243,23 +236,11 @@ void print_usage() {
                  "                       at start (about a second) and the faster one is taken\n"
                  "  --coupled-draft      enable coupled draft sampling for MTP drafter under sampling (STRATA_SPEC_COUPLED)\n"
                  "  --no-coupled-draft   disable coupled draft sampling (propose argmax drafts)\n"
-                 "  --mmap-experts       R2.1: opt OUT of the resident expert arena, back to MapViewOfFile.\n"
-                 "                       The A/B arm: the mmap's rate depends on the OS page cache holding\n"
-                 "                       34 GB, and measured 71.97 vs 34.78 ms/token cold vs warm.\n"
-                 "  --shared-expert-arena FILE  Linux: back the resident arena with one MAP_SHARED file.\n"
-                 "                       Put this file on /dev/shm, not ordinary SSD storage.\n"
-                 "                       A small header binds an existing backing file to the same pack.\n"
-                 "  --resident-cpu-experts  with mmap and a static profile, keep the experts the GPU cache does not\n"
-                 "                       hold resident in ordinary RAM (and the prompt path's lend region as far as\n"
-                 "                       RAM allows); adaptive swaps exchange them, so none is read from the file again.\n"
-                 "  --resident-experts   the low-RAM PC's resident mode (setup): --mmap-experts --resident-cpu-experts\n"
-                 "                       with the copy page-locked when possible, 4 GiB headroom, plain mmap if it\n"
-                 "                       does not fit.  Same answers as --mmap-experts for the same placement.\n"
+                 "  --resident-experts   the low-RAM PC's mode (setup): the RAM's expert pool leaves 4 GiB of RAM\n"
+                 "                       free instead of 8 (STRATA_RESIDENT_HEADROOM_GIB sets it)\n"
                  "  --ram-keep-gib W     RAM to leave free for your own work, in GiB (default 0; STRATA_RAM_KEEP_GIB is the\n"
-                 "                       same).  The expert arena is used only if W GiB stay available after it; otherwise\n"
-                 "                       the hottest experts are kept in a RAM copy that leaves max(W, 8 GiB on Windows /\n"
-                 "                       4 GiB elsewhere) free and the rest are read from the files.  0 = the arena whenever\n"
-                 "                       it fits.  STRATA_RESIDENT_HEADROOM_GIB, when set, decides the headroom instead.\n"
+                 "                       same): the RAM's expert pool leaves at least W GiB free, unless\n"
+                 "                       STRATA_RESIDENT_HEADROOM_GIB is set.\n"
                  "  --adapt-min-gain F  the adaptive tier swaps an expert in only when its decayed routing count beats\n"
                  "                       the one it replaces by more than F (default 1.5; higher = fewer, surer swaps)\n");
 }
@@ -330,7 +311,6 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--ple-sync-submit") o.ple_sync_submit = true;
         else if (a == "--kv") o.kv = next("--kv");
         else if (a == "--kv-resident") o.kv_resident = std::atoll(next("--kv-resident"));
-        else if (a == "--no-kv-grow") strata::settings().set("kv-grow", "0");
         else if (a == "--stream-token") o.stream_token = true;
         else if (a == "--gr-fp32-activations") o.gr_fp32_activations = true;
         else if (a == "--gr-native-mmvf") o.gr_native_mmvf = true;
@@ -400,32 +380,20 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--vram-reserve-later-mib")
             o.vram_reserve_later_mib = std::atoi(next("--vram-reserve-later-mib"));
         else if (a == "--prefill-chunk") {
+            // `auto` (and the older `auto:N`) asks for the engine's ceiling, as 0 does
             const std::string v = next("--prefill-chunk");
-            o.prefill_auto = v == "auto" || v.rfind("auto:", 0) == 0;
-            // #282: auto:N (N = 16384 or 32768) or STRATA_PREFILL_AUTO_MAX lets auto take chunks above 8192
-            const long long want_max = v.rfind("auto:", 0) == 0 ? std::atoll(v.c_str() + 5)
-                                     : o.prefill_auto ? strata::settings().i64_or("prefill-auto-max", 8192)
-                                                      : 8192;
-            o.prefill_auto_max = want_max >= 32768 ? 32768 : want_max >= 16384 ? 16384 : 8192;
-            o.prefill_chunk = o.prefill_auto ? o.prefill_auto_max : std::atoll(v.c_str());
-            {   // #1630: Windows HIP, RX 7900 XTX: a first long prompt at 8192-token chunks charged ~70 GB of commit and
-                // killed the engine; 7500 and below were flat.  A bare auto stops at 6144; a chunk the user names stays.
+            o.prefill_chunk = v.starts_with("auto") ? 0 : std::atoll(v.c_str());
+            // #1630: Windows HIP, RX 7900 XTX: a first long prompt at 8192-token chunks charged ~70 GB of commit and
+            // killed the engine; 7500 and below were flat
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
-                constexpr bool win_hip = true;
+            constexpr bool win_hip = true;
 #else
-                constexpr bool win_hip = false;
+            constexpr bool win_hip = false;
 #endif
-                const bool bare_auto =
-                    v == "auto" && !(o.prefill_auto && strata::settings().text("prefill-auto-max") != nullptr);
-                o.prefill_auto_bare = bare_auto && o.prefill_auto;
-                o.prefill_auto_cap = strata::platform::host_limits::auto_chunk_cap(win_hip, bare_auto && o.prefill_auto);
-                if (o.prefill_auto_cap > 0) o.prefill_chunk = std::min(o.prefill_chunk, o.prefill_auto_cap);
-                if (strata::platform::host_limits::warn_user_chunk(win_hip, bare_auto, o.prefill_chunk))
-                    o.prefill_cap_warn = v;   // printed once the device is known (gfx1151 does not print it)
-            }
+            if (strata::platform::host_limits::warn_user_chunk(win_hip, false, o.prefill_chunk))
+                o.prefill_cap_warn = v;
         }
         else if (a == "--no-split-rows") o.no_split_rows = true;
-        else if (a == "--no-prefill-borrow") o.no_prefill_borrow = true;
         else if (a == "--spec") o.spec = std::atoi(next("--spec"));
         else if (a == "--batch") o.batch = std::atoi(next("--batch"));
         else if (a == "--trim-stage-weights") {}   // accepted for older run configs: every split now loads only each card's layers
@@ -436,11 +404,13 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
                  a == "--conversation-cache-min-free-mib" || a == "--adapt-async" || a == "--expert-profile-save" ||
                  a == "--lookup-max-t")
             next(a.c_str());
-        else if (a == "--serve" || a == "--vram-elastic" || a == "--prefill-head-alias") {}
+        else if (a == "--serve" || a == "--vram-elastic" || a == "--prefill-head-alias" || a == "--kv-grow" ||
+                 a == "--no-kv-grow" || a == "--no-prefill-borrow" || a == "--mmap-experts" ||
+                 a == "--resident-cpu-experts") {}
         else if (a == "--stop-eos") {}
         else if (a == "--mtp") o.mtp = next("--mtp");
         else if (a == "--mtp-window") o.mtp_window = std::atoll(next("--mtp-window"));
-        else if (a == "--adapt-every") { o.adapt_every = std::atoi(next("--adapt-every")); o.adapt_every_given = true; }
+        else if (a == "--adapt-every") o.adapt_every = std::atoi(next("--adapt-every"));
         else if (a == "--adapt-decay") o.adapt_decay = strata::program::adapt_decay_checked(std::atof(next("--adapt-decay")));   // #1284: outside 0..1 -> 0.7, said
         else if (a == "--adapt-min-gain") o.adapt_min_gain = (float) std::atof(next("--adapt-min-gain"));
         else if (a == "--spec-min-p") o.spec_min_p = std::atof(next("--spec-min-p"));
@@ -519,25 +489,17 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--no-hit-poke") o.no_hit_poke = true;
         else if (a == "--expert-profile") o.expert_profile = next("--expert-profile");
         else if (a == "--gpu-stages") o.gpu_stages = true;
-        else if (a == "--mmap-experts") o.mmap_experts = true;
         else if (a == "--shared-expert-arena") o.shared_expert_arena = next("--shared-expert-arena");
-        else if (a == "--resident-cpu-experts") o.resident_cpu_experts = true;
-        else if (a == "--resident-experts") take_resident_experts(o);
+        else if (a == "--resident-experts") o.resident_headroom = get_resident_headroom();
         else if (a == "--resident-budget-gib") {
             const double gib = std::atof(next("--resident-budget-gib"));
             if (!(gib > 0.0)) { std::fprintf(stderr, "strata generate: --resident-budget-gib needs N > 0\n"); return 2; }
             o.resident_budget = (uint64_t) (gib * 1073741824.0);
-            o.mmap_experts = o.resident_cpu_experts = o.resident_pin = true;
-            o.resident_headroom = 4ull << 30;
-            if (!strata::settings().is_on("resident-pin", true))
-                o.resident_pin = false;
-            if (const double gib = strata::settings().double_or("resident-headroom-gib", -1); gib >= 0.0)
-                o.resident_headroom = (uint64_t) (gib * 1073741824.0);
+            o.resident_headroom = get_resident_headroom();
         }
         else if (a == "--stats") o.stats = true;
         else if (a == "--shared-late") o.shared_late = true;
         else if (a == "--keep-canonical") o.keep_canonical = true;
-        else if (a == "--no-token-graph") o.no_token_graph = true;
         else if (a == "--no-fused-gr") o.no_fused_gr = true;
         else if (a == "--no-fast-attn") o.no_fast_attn = true;
         else if (a == "--no-publish-kernel") o.no_publish_kernel = true;
@@ -553,14 +515,9 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         }
     }
     o.pcie_frac = strata::settings().double_or("pcie-frac", -1.0);
-    {   // ram-keep-gib W: the RAM to leave free.  It also raises the headroom of the explicit RAM modes
-        // (--resident-budget-gib, --resident-experts) to at least W, unless resident-headroom-gib is set (that value wins).
-        if (const double gib = strata::settings().double_or("ram-keep-gib", 0); gib > 0.0)
-            o.ram_keep = strata::core::ram_keep_from_gib(gib);
-        const bool headroom_set = strata::settings().double_or("resident-headroom-gib", -1) >= 0.0;
-        if (o.ram_keep > 0 && !headroom_set && o.resident_headroom < o.ram_keep)
-            o.resident_headroom = o.ram_keep;
-    }
+    if (const double gib = strata::settings().double_or("ram-keep-gib", 0);
+        gib > 0.0 && strata::settings().double_or("resident-headroom-gib", -1) < 0.0)
+        o.resident_headroom = std::max(o.resident_headroom, strata::core::ram_keep_from_gib(gib));
     return -1;
 }
 
@@ -587,52 +544,19 @@ int apply_device_defaults(Options& o) {
 #else
             const bool win_host = false;
 #endif
-            // UMA mode (021-minipc): the Radeon 780M's firmware (gc 11.0.1 MES) resets the GPU when the kernel evicts the queues of a
-            // process that has a dispatch in a barrier loop, and a registered host arena is what gets it evicted (notes-021-minipc.md).
-            // So its expert arena stays unregistered.  STRATA_UMA_REGISTER=1 (or STRATA_ARENA_PIN_GIB=0) registers it as before.
-            if (strata::core::igpu_uma_arena_default(ad.gcnArchName, all_igpu, win_host))
-                strata::core::arena_uma_no_register_flag().store(true);
-            // gfx1151 on Windows (#1630 capped a bare `--prefill auto` at 6144 for a 7900 XTX's commit charge): the Strix Halo has its
-            // 8192 chunk back.  IQ3_S, 8K prompt: 691 -> 787 tok/s (one chunk streams 1,785 experts instead of 2,782), 64K 713 -> 748;
-            // 4K is one chunk already.  STRATA_GFX1151_CHUNK=0 (or STRATA_GFX1151_DEFAULTS=0) keeps 6144.
-            if (win_host && all_igpu && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0) {   // #1630 was a discrete RX 7900 XTX: no warning about a named chunk here
-                if (strata::settings().is_on("gfx1151-chunk", true) &&
-                    strata::settings().is_on("gfx1151-defaults", true))
-                    o.prefill_cap_warn_skip = true;
-            }
-            if (win_host && all_igpu && o.prefill_auto_bare && o.prefill_auto_cap > 0 && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0) {
-                if (strata::settings().is_on("gfx1151-chunk", true) &&
-                    strata::settings().is_on("gfx1151-defaults", true)) {
-                    o.prefill_auto_cap = 0;
-                    // 0.2.8: 16,384 rather than 8,192.  The prompt reads every expert once per chunk, so a bigger chunk
-                    // reads them fewer times: measured on strix (engine 0.1.52, own prompt buffers, IQ3_S) 32K 1,260.0 ->
-                    // 1,307.9 tok/s and 64K 1,191.0 -> 1,238.2 (+3.8% / +4.0%); at 4K and 8K the chunk is the prompt, so
-                    // nothing changes there.  The buffers' reserve grows to ~10.9 GiB and the cache keeps all 24,576 slots
-                    // (the box reports 84.7 GiB free at a 64K context).  STRATA_GFX1151_CHUNK=0 keeps 6,144.
-                    o.prefill_chunk = std::max<int64_t>(o.prefill_chunk, 16384);
-                }
-            }
-            // 0.2.8: the Strix Halo prompt path keeps its own buffers instead of lending cache slots.  A lent slot's expert
-            // is re-read from the host arena during every chunk, and on this box that copy runs at ~0.5 GB/s (the arena is
-            // unregistered in UMA mode): measured on strix, engine 0.1.52, IQ3_S, 2026-10-27 - 823 slots = 2.75 s of a
-            // 3.3 s 4K prompt, 1,408 slots = 5.5 s of a 6.1 s 8K prompt.  Without lending every expert stays in the cache
-            // (24,576 slots) and the prompt reads VRAM only; the buffers' VRAM is reserved up front instead (the cache
-            // still fits: 46.84 GiB of experts against a 63.6 GB carve-out).  STRATA_PREFILL_BORROW=1 keeps 0.2.7's
-            // lending, STRATA_GFX1151_DEFAULTS=0 turns the whole gfx1151 block off.
-            if (win_host && all_igpu && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0) {
-                if (strata::settings().tri("prefill-borrow") != 1 &&
-                    strata::settings().is_on("gfx1151-defaults", true)) {
-                    o.no_prefill_borrow = true;
-                }
-            }
+            // #1630 was a discrete RX 7900 XTX: no warning about a named chunk on the Strix Halo (gfx1151 on Windows),
+            // where 8192-token chunks measured faster than 6144 (IQ3_S, 8K prompt: 691 -> 787 tok/s)
+            if (win_host && all_igpu && std::strncmp(ad.gcnArchName, "gfx1151", 7) == 0 &&
+                strata::settings().is_on("gfx1151-defaults", true))
+                o.prefill_cap_warn.clear();
         } else (void) cudaGetLastError();
     }
 #endif
-    if (!o.prefill_cap_warn.empty() && !o.prefill_cap_warn_skip)
+    if (!o.prefill_cap_warn.empty())
         std::fprintf(stderr, "strata: WARNING --prefill %s: prompt chunks of 8192 tokens or more crashed the engine "
                              "on Windows HIP (RX 7900 XTX: the commit charge jumped ~70 GB, exit code 0xC0000409, "
-                             "#1630); 7500 and below were stable. Kept as asked; a bare --prefill auto stops at %lld\n",
-                     o.prefill_cap_warn.c_str(), (long long) strata::platform::host_limits::kWinHipAutoChunkCap);
+                             "#1630); 7500 and below were stable. Kept as asked.\n",
+                     o.prefill_cap_warn.c_str());
 #if !defined(STRATA_USE_HIP)
     {   // CUDA sm_86 / sm_60: the switches that are exact AND faster there are on by default (strata/core/nv_defaults.hpp), when every
         // visible card has that one compute capability; before any engine code reads its switches, the user's own settings are kept
@@ -646,7 +570,7 @@ int apply_device_defaults(Options& o) {
                 same = cudaDeviceGetAttribute(&m, cudaDevAttrComputeCapabilityMajor, d) == cudaSuccess &&
                        cudaDeviceGetAttribute(&n, cudaDevAttrComputeCapabilityMinor, d) == cudaSuccess && m == m0 && n == n0;
             }
-            if (same) { strata::core::apply_nv_defaults(m0, n0); strata::core::apply_spec_adapt_default(m0, n0); }
+            if (same) strata::core::apply_nv_defaults(m0, n0);
             {   // round 0212: the K-quant MMQ prompt kernels, on by default for compute capability 8.0+ (STRATA_MMQ_KQ=0 or STRATA_NV_KQ_DEFAULT=0 turns them off); the lowest compute capability decides
                 int lo_m = m0, lo_n = n0;
                 for (int d = 1; d < nd; ++d) {
@@ -656,53 +580,6 @@ int apply_device_defaults(Options& o) {
                 }
                 strata::core::apply_nv_kq_default(lo_m, lo_n);
             }
-        }
-        (void) cudaGetLastError();
-    }
-#endif
-#if !defined(STRATA_USE_HIP)
-    if (o.prefill_auto_bare && o.prefill_auto_cap == 0) {
-        // NVIDIA, compute capability 8.0 and up (round 0212, owner 11-03 "after the full test suite passes on it"): a bare `--prefill auto` may reach
-        // 32768 instead of 8192, by the gfx12 rule below.  The fit scan still picks a smaller chunk when the expert cache cannot lend the buffers, and
-        // the RAM guard further down steps 32768 -> 16384 -> 8192 when the RAM available does not cover the extra loan.  An explicit --prefill N,
-        // auto:N or STRATA_PREFILL_AUTO_MAX is never touched (prefill_auto_bare is false then).  STRATA_NV_CHUNK=0 or STRATA_DEFAULTS=026 keeps 8192,
-        // STRATA_NV_CHUNK=16 keeps 16384.  A layer split takes 8192 back (like gfx12; STRATA_SPLIT_CHUNK16K=1 keeps the raised ceiling).
-        // A6000 UD-Q4_K_XL (13.1K of 24.6K experts in VRAM): 20K +43.4%, 32K +22.5%, 64K +21.3%, 8K 0.0%; cards that hold every expert: flat.
-        const int64_t top = strata::core::nv_chunk_ceiling(strata::settings().int_or("nv-chunk", 32),
-                                                            strata::defaults_026());
-        int nd = 0, lo_major = 99;
-        if (top > 0 && cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {
-            for (int d = 0; d < nd; ++d) {
-                int m = 0;
-                if (cudaDeviceGetAttribute(&m, cudaDevAttrComputeCapabilityMajor, d) != cudaSuccess) { lo_major = 0; break; }
-                lo_major = std::min(lo_major, (int) strata::cc_major_of(m));
-            }
-            if (strata::core::nv_chunk_card_ok(lo_major)) {
-                o.prefill_auto_max = top;
-                o.prefill_chunk = top;
-                std::fprintf(stderr, "strata generate: NVIDIA: --prefill auto may take chunks up to %lld (STRATA_NV_CHUNK=0 keeps 8192, =16 keeps 16384)\n", (long long) top);
-            }
-        }
-        (void) cudaGetLastError();
-    }
-#endif
-#if defined(STRATA_USE_HIP) && !defined(_WIN32)
-    if (o.prefill_auto_bare && o.prefill_auto_cap == 0) {
-        // gfx1200 / gfx1201 (RDNA4, Linux): a bare `--prefill auto` may reach 16384 instead of 8192 (R9700, IQ3_S / Q2_0, 16K / 32K /
-        // 64K prompts: +0.5 .. +5.8%, residuals identical to 8192).  The fit scan still picks a smaller chunk when the expert cache cannot lend
-        // the buffers.  An explicit --prefill N, auto:N or STRATA_PREFILL_AUTO_MAX is never touched (prefill_auto_bare is false then).
-        // STRATA_GFX12_DEFAULTS=0 or STRATA_GFX12_CHUNK=0 keeps 8192.
-        // 0.2.10.1 (owner 11-03, "do all 5"): the ceiling is 32768, not 16384.  A 16384 chunk leaves a 20K prompt as 16384 + a 3.6K tail, and every
-        // chunk of 1,024 tokens or more streams all the experts the card does not hold.  R9700 (p620, IQ3_S, 3 rounds interleaved): 20K +12.1%, 32K +1.3%,
-        // 64K +2.6%, 8K +0.9%; UD-Q4_K_XL 20K +26%; first-token KL against 16384 at most 5e-5 (3 of 6 prompts bitwise).  The loan is only taken for
-        // what a prompt needs, and the RAM guard below steps 32768 -> 16384 -> 8192.  STRATA_GFX12_CHUNK=16 keeps 16384.
-        const int64_t top = strata::core::gfx12_chunk_ceiling(strata::settings().int_or("gfx12-chunk", 32));
-        cudaDeviceProp cp{};
-        if (top > 0 && strata::settings().is_on("gfx12-defaults", true) &&
-            cudaGetDeviceProperties(&cp, 0) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(cp.gcnArchName)) {
-            o.prefill_auto_max = top;
-            o.prefill_chunk = top;
-            std::fprintf(stderr, "strata generate: gfx12: --prefill auto may take chunks up to %lld (STRATA_GFX12_CHUNK=16 keeps 16384, =0 keeps 8192)\n", (long long) top);
         }
         (void) cudaGetLastError();
     }
@@ -740,15 +617,6 @@ bool is_launch_blocking() {
 }
 
 void prepare_process(int argc, char** argv) {
-#if (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)) && !defined(_WIN32)
-    // AMD, a file-backed arena (STRATA_ARENA_MMAP): ROCclr copies a pageable source of 1 MiB or more by locking its
-    // pages in place (a GPU userptr), and keeps them - so every expert the VRAM fill copied from the mapped
-    // experts.bin stayed resident, the release of the VRAM-held ones was undone by the driver at once, and a
-    // 32 GB PC ran with ~0.3 GB free: the kernel swapped, and a turn's checkpoint took 25-80 s.  Above this size
-    // ROCclr stages through its own pinned buffers instead; decode is unchanged (49.06 vs 49.16 ms/window).
-    if (strata::settings().is_on("arena-mmap", false))
-        strata::settings().set_default("GPU_PINNED_MIN_XFER_SIZE", "1000000");   // MiB; an explicit setting wins
-#endif
     // Load every CUDA kernel when the context is created, before the expert cache takes the free VRAM.  With the
     // default lazy loading, a kernel first used mid-prompt (MMQ for IQ3_XXS at 64K+ on a 12 GB card) found no VRAM
     // left for its code and the engine ended ("out of memory: cudaFuncSetAttribute").  Costs ~30 MB of VRAM.
@@ -844,5 +712,14 @@ void prime_gpu_queues() {
 #else
 void prime_gpu_queues() {}
 #endif
+
+namespace {
+
+uint64_t get_resident_headroom() {
+    const double gib = strata::settings().double_or("resident-headroom-gib", -1);
+    return gib >= 0.0 ? (uint64_t) (gib * 1073741824.0) : 4ull << 30;
+}
+
+}  // namespace
 
 }  // namespace strata::qwen38

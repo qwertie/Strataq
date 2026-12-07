@@ -627,8 +627,7 @@ int numa_node_count() {
 NumaSplitDecision decide_real_numa_split([[maybe_unused]] const std::vector<int>& thread_core, [[maybe_unused]] int n_workers,
                                          [[maybe_unused]] bool pinned) {
 #if defined(__linux__)
-    return decide_numa_split(thread_core, n_workers, pinned, strata::settings().is_on("exchange-rotate", false),
-                             cpu_numa_node);
+    return decide_numa_split(thread_core, n_workers, pinned, cpu_numa_node);
 #else
     NumaSplitDecision d;
     d.why = "the split needs Linux";

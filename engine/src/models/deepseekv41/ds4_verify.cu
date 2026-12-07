@@ -1441,10 +1441,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     const double ph3 = phases ? now_ms() : 0.0;
     if (!ents.empty()) {
         const double tc = now_ms();
-        static const bool skip_cpu = ds4_dbg("ds4-skip-cpu");   // (timing only: the CPU lane's experts left out)
-        if (!skip_cpu) cpu_experts(l, h_x, ents);
-        else if (ds4_dbg("ds4-fake-cpu-us"))   // (timing only)
-            std::this_thread::sleep_for(std::chrono::microseconds(strata::settings().int_or("ds4-fake-cpu-us", 0)));
+        cpu_experts(l, h_x, ents);
         std::fill(h_part, h_part + (size_t) T * D, 0.0f);
         for (int sl = 0; sl < nslots; ++sl) {
             float* o = h_part + (size_t) cpu_rows[(size_t) sl].first * D;

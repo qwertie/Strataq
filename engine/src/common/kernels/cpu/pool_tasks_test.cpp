@@ -270,19 +270,6 @@ int main(int argc, char** argv) {
         std::printf("pool tasks: Q2_0 rows SKIPPED (no AVX2)\n");
     }
 #if defined(__linux__)
-    {   // the real split refuses STRATA_EXCHANGE_ROTATE=1 (experts move between slots, the slices need fixed ones)
-        set_env("numa-split", "1");
-        set_env("exchange-rotate", "1");
-        bool refused = false;
-        {
-            cpu::ExpertPool pool(2, true, true);
-            refused = !cpu::active_numa_split().on &&
-                      cpu::active_numa_split().why.find("STRATA_EXCHANGE_ROTATE") != std::string::npos;
-        }
-        unset_env("exchange-rotate");
-        unset_env("numa-split");
-        if (!refused) { std::fprintf(stderr, "numa-split did not refuse STRATA_EXCHANGE_ROTATE=1\n"); return 1; }
-    }
     {   // the real split on any host: on means two distinct nodes and cores on both slices, off always says why
         set_env("numa-split", "1");
         bool ok = false;
@@ -388,15 +375,6 @@ int main(int argc, char** argv) {
                 if (cpu::active_numa_split().on || pool.numa_slices() != 0) { std::fprintf(stderr, "STRATA_NUMA_POOL=0 did not switch the automatic split off\n"); return 1; }
             }
             unset_env("numa-pool");
-            set_env("exchange-rotate", "1");   // the split cannot run: the pool stays as it was, with no half-made plan
-            {
-                cpu::ExpertPool pool(workers, true, true);
-                if (cpu::active_numa_split().on || pool.numa_slices() != 0 || !cpu::active_numa_split().why.empty()) {
-                    std::fprintf(stderr, "an automatic split that cannot run left a plan or a reason behind\n");
-                    return 1;
-                }
-            }
-            unset_env("exchange-rotate");
             for (int nodes : {1, 3}) {   // one node: the pool before the split; three: not supported, the pool as it was
                 build(nodes);
                 cpu::ExpertPool pool(workers, true, true);

@@ -8,6 +8,7 @@
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/base/gpu/vmm.hpp"
+#include "strata/base/platform/io_priority.hpp"
 #include "strata/base/platform/memory_manager.hpp"
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/experts/split_rules.hpp"
@@ -95,6 +96,8 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
     strata::report_unknown_settings(program);
     if (!strata::take_setting_args(argc, argv, program))
         return 2;
+    if (strata::settings().is_on("raise-io-priority", false))
+        strata::platform::restore_normal_io_priority();
     s.gpu_experts_only = strata::settings().is_on("gpu-experts-only", false);
     s.step.lookahead = s.step.concurrent = s.step.model_lookahead = -1;   // chosen after reading unless given
     if (const std::string why = read_paged_settings(strata::settings(), s); !why.empty()) {
