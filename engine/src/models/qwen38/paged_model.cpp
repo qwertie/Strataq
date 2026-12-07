@@ -342,6 +342,7 @@ private:
 };
 
 std::string get_split_hop_refusal(const Options& o);
+std::string get_default_split_refusal(const Options& o);
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter);
 bool has_drafter(const Model& m, const ModelCard& card);
 PagedCard& add_card(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, GpuStage* stage);
@@ -369,6 +370,14 @@ int run_paged_engine(int argc, char** argv) {
     Options o;
     bool have_tokens = false;
     if (const int status = parse_options(argc, argv, o, have_tokens); status >= 0) return status;
+    // The runtime must not start before set_paged_runtime_env, so infer multi-GPU intent from the launcher's list.
+    if (const int listed = count_listed_gpus(); o.layer_split.empty() && listed > 1) {
+        if (const std::string why = get_default_split_refusal(o); why.empty())
+            o.layer_split = "auto";
+        else
+            std::fprintf(stderr, "%s: %d GPUs listed, but %s; keeping single-GPU placement\n",
+                         kProgram.c_str(), listed, why.c_str());
+    }
     const std::string hop_refusal = get_split_hop_refusal(o);
     if (settings.remote_experts == "on" && !hop_refusal.empty()) {
         std::fprintf(stderr, "%s: --remote-experts on: %s; use --remote-experts auto or off\n", kProgram.c_str(),
@@ -1509,6 +1518,22 @@ std::string get_split_hop_refusal(const Options& o) {
     std::vector<int> devices = {0};
     devices.insert(devices.end(), stages.begin(), stages.end());
     return strata::core::get_hop_refusal(devices);
+}
+
+/// Gets why strata-q38 should keep single-GPU placement instead of adding a default split, or an empty string.
+std::string get_default_split_refusal(const Options& o) {
+    if (o.expert_profile.empty())
+        return "a layer split needs --expert-profile";
+    if (o.gpu_only_full || o.gpu_stages)
+        return "--gpu-only-full and --gpu-stages need a single-GPU session";
+    if (o.peer_device >= 1)
+        return "--peer-device reserves another GPU";
+    for (size_t r = 0; r < o.expert_cache_remote.size(); ++r)
+        if (o.expert_cache_remote[r] > 0 || o.expert_cache_remote_auto[r])
+            return "--expert-cache-remote reserves other GPUs";
+    if (const char* v = std::getenv("STRATA_PRIMARY_DEVICE"); v != nullptr && std::atoi(v) > 0)
+        return "a layer split requires STRATA_PRIMARY_DEVICE=0";
+    return {};
 }
 
 /// Pairs a paged card with the Model's cache and session, or those of a layer-split stage, and conv's windows.

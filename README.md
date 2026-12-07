@@ -34,7 +34,9 @@ on its own engine, as in upstream.)
 - **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
 - **Several GPUs on a layer split.** Each card holds its own layers and its own page pool, loads only its own
-  layers' weights, and the split can be moved while the engine runs.
+  layers' weights, and the split can be moved while the engine runs. Qwen3.8 defaults to `--layer-split auto` when
+  several cards are selected (`--gpu 0,1`, or `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES`), unless other options
+  require a single-GPU session or reserve the other cards. A split needs `--expert-profile`.
 - **Better drafting.** Qwen3.8 can combine MTP, suffix and lookup drafting, with a live acceptance rule. DeepSeek
   drafts with DSpark for several conversations in one pass.
 - **More to watch.** Log probabilities on the API and a Probabilities tab, per-conversation activity, live RAM↔GPU

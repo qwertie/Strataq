@@ -38,6 +38,10 @@
 
 namespace strata::qwen38 {
 
+namespace {
+const char* get_visible_devices_var();
+}  // namespace
+
 void print_usage() {
     std::fprintf(stderr,
                  "strata generate --pack DIR --tokens \"1,2,3\" [options]\n"
@@ -857,10 +861,7 @@ void prepare_process(int argc, char** argv) {
         if (std::string(argv[i]) != "--gpu") continue;
         // The caller's own environment is overridden, so say so (a stale CUDA_VISIBLE_DEVICES from a launcher
         // would otherwise silently lose to the flag).
-        const char* envname = "CUDA_VISIBLE_DEVICES";
-#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
-        envname = "HIP_VISIBLE_DEVICES";   // the AMD runtime ignores CUDA_VISIBLE_DEVICES (strata_server/server.py sets this one)
-#endif
+        const char* envname = get_visible_devices_var();
         const char* prev = std::getenv(envname);
         if (prev && prev[0] && std::string(prev) != argv[i + 1])
             std::fprintf(stderr, "warning: --gpu %s overrides %s=%s from the environment\n", argv[i + 1], envname, prev);
@@ -869,6 +870,29 @@ void prepare_process(int argc, char** argv) {
         break;
     }
 }
+
+int count_listed_gpus() {
+    const char* list = std::getenv(get_visible_devices_var());
+    int n = 0;
+    for (const char* p = list; p != nullptr && *p != '\0'; ++p) {
+        if (*p != ',' && (p == list || p[-1] == ','))
+            ++n;
+    }
+    return n;
+}
+
+namespace {
+
+/// Gets the runtime's device-selection variable for prepare_process and count_listed_gpus.
+const char* get_visible_devices_var() {
+#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+    return "HIP_VISIBLE_DEVICES";   // the AMD runtime ignores CUDA_VISIBLE_DEVICES (strata_server/server.py sets this one)
+#else
+    return "CUDA_VISIBLE_DEVICES";
+#endif
+}
+
+}  // namespace
 
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 // The R9700 / RX 9000 "bimodal prompt speed" (0.2.0 known limit).  The runtime opens the process's hardware queues
