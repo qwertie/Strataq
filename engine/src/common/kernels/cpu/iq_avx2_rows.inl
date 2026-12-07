@@ -39,6 +39,12 @@ void iq4nl_rows(const uint8_t* w, size_t row_bytes, int n, const block_q8_0* con
     const __m128i m4b = _mm_set1_epi8(0x0f);
     const int nb = n / QK4_NL;
     const int pf = prefetch_distance();
+    // The tokens' block scales as F32, converted once per call rather than once per row
+    thread_local std::vector<float> yd;
+    yd.resize((size_t) NT * nb);
+    for (int t = 0; t < NT; ++t)
+        for (int ib = 0; ib < nb; ++ib)
+            yd[(size_t) t * nb + ib] = h2f(y[t][ib].d);
     for (int r = r0; r < r1; ++r) {
         const uint8_t* row = w + (size_t) r * row_bytes;
         __m256 accf[NT];
@@ -54,10 +60,10 @@ void iq4nl_rows(const uint8_t* w, size_t row_bytes, int n, const block_q8_0* con
             const __m256i aq = _mm256_sign_epi8(q4, q4);   // |w|: the unsigned operand of maddubs
             const float dx = h2f(u16(blk));
             for (int t = 0; t < NT; ++t) {
-                const block_q8_0& b = y[t][ib];
-                const __m256i q8 = _mm256_loadu_si256((const __m256i*) b.qs);
+                const __m256i q8 = _mm256_loadu_si256((const __m256i*) y[t][ib].qs);
                 const __m256i p = dot4u(aq, _mm256_sign_epi8(q8, q4));
-                accf[t] = _mm256_fmadd_ps(_mm256_set1_ps(dx * h2f(b.d)), _mm256_cvtepi32_ps(p), accf[t]);
+                accf[t] = _mm256_fmadd_ps(_mm256_set1_ps(dx * yd[(size_t) t * nb + ib]), _mm256_cvtepi32_ps(p),
+                                          accf[t]);
             }
         }
         for (int t = 0; t < NT; ++t) out[t][r] = hsum8(accf[t]);
