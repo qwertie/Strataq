@@ -300,6 +300,9 @@ inline int get_pcie_num(double frac) { return std::clamp((int) (frac * 256.0 + 0
 /// Prepares the process before any GPU call: the runtime's switches (eager kernel loading, AMD's pinned copies of a
 /// mapped arena) and the GPUs `--gpu` names.  Warns about CUDA_LAUNCH_BLOCKING.
 void prepare_process(int argc, char** argv);
+/// Counts the GPUs named by the runtime's visible-devices list (CUDA_VISIBLE_DEVICES, or HIP_VISIBLE_DEVICES on AMD;
+/// `--gpu` sets it in prepare_process), without starting the runtime.  0 when the list is unset or empty.
+int count_listed_gpus();
 /// Tells whether CUDA_LAUNCH_BLOCKING is on (never on HIP), with which no verify window can finish.
 bool is_launch_blocking();
 /// Opens the GPU's hardware queues in a fixed order on RDNA4 (see options.cpp); nothing elsewhere.  Call on the main
