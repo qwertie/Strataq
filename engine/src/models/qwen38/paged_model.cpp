@@ -486,27 +486,19 @@ int run_paged_engine(int argc, char** argv) {
     // 2560 MiB floor on Windows discrete HIP GPUs >= 15 GiB; that floor has not been measured for this engine.
     o.vram_reserve_mib = (int) settings.vram_reserve_mib;
     o.vram_reserve_given = true;
-    // The MTP's weights are loaded only with a lookahead; no K/V streaming or elastic K/V (the pool
-    // replaces them); the experts from the model's files, the RAM's pool in place of the RAM copy or the arena
+    // The MTP's weights are loaded only with a lookahead; no K/V streaming (the pool replaces it)
     if (!drafting)
         o.mtp.clear();
     o.spec = strata::kernels::kVerifyMaxT;   // the verify windows' room: --rows may change up to it
-    strata::settings().set("kv-grow", "0");
     o.kv_resident = 0;
     if (settings.gpu_experts_only)   // (the GPU reads every missing expert in place: no staging room limits them)
         o.pcie_mode = "direct";
-    // Paged caches cannot lend the contiguous expert arena that the prompt-buffer planner assumes; the engine lends
-    // the prompt paths their buffers from the page pools instead, for each prompt the largest chunk up to --prefill
-    // (a ceiling here) that they can lend then
-    o.no_prefill_borrow = true;
-    if (o.prefill_auto || o.prefill_chunk <= 0)
+    // The engine lends the prompt paths their buffers from the page pools, for each prompt the largest chunk up to
+    // --prefill (a ceiling here) that they can lend then
+    if (o.prefill_chunk <= 0)
         o.prefill_chunk = kPromptCeiling;
-    o.prefill_auto = false;
     if (o.resident_budget > 0 && settings.ram_mib < 0)
         settings.ram_mib = (int64_t) (o.resident_budget >> 20);
-    o.mmap_experts = true;
-    o.resident_cpu_experts = o.resident_pin = o.resident_soft = false;
-    o.resident_budget = 0;
     if (o.expert_cache_per_layer) {
         std::fprintf(stderr, "strata-q38: --expert-cache-per-layer: its experts share the page pool\n");
         return 2;
@@ -563,7 +555,6 @@ int run_paged_engine(int argc, char** argv) {
         std::fprintf(stderr, "strata-q38: %s\n", why.c_str());
         return 2;
     }
-    m.finish_expert_tiers();
     if (o.adapt_every > 0 && o.adapt_swaps > 0)   // the routings the engine's adaptive tier counts (the drafter's last)
         m.drive.d.usage.assign((size_t) ((m.g.n_layers + (drafting ? 1 : 0)) * m.g.n_expert), 0.0f);
     std::string err;
@@ -984,7 +975,6 @@ strata::core::LayerSizes PagedQwen::get_layer_sizes(uint64_t page) const {
         layer_dense_ok_ = false;
         layer_dense_.assign((size_t) g.n_layers, 0);
     }
-    // The common price includes routers retained by CUDA0 for mmap lookahead, so that card is priced conservatively.
     sizes.dense = layer_dense_;
     constexpr size_t fixed = 1;
     for (int64_t l = 0, qsa = 0; l < g.n_layers; ++l) {
@@ -1828,7 +1818,7 @@ bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, 
 std::string get_unsupported_reason(const Model& m) {
     if (m.o.native_preset.empty()) return "it needs --model SHARD1 for the dense projections and output head";
     if (m.thits.d_res == nullptr || m.o.expert_cache <= 0)
-        return "it needs the device residency table (--expert-profile, --expert-cache and the token graph)";
+        return "it needs the device residency table (--expert-profile and --expert-cache, without --no-capture)";
     return {};
 }
 

@@ -398,34 +398,9 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
                   PoolFn pool, HitFn hits, void* user, bool overlap, void* stream, std::string& err,
                   float* dump_layers = nullptr, SessionLoopScratch* scratch = nullptr);
 
-// ================================ plan v0.3 P3: THE WHOLE TOKEN AS ONE GRAPH ================================
-//
-// Under WDDM every graph launch costs ~0.3-0.4 ms of submission latency, and the per-layer loop above makes 96
-// of them per token: measured 48.6 ms/token for 12 ms of GPU kernels and 27 ms of pool.  The token graph holds
-// all 48 layers.  Between `pre[l]` (which rings the doorbell) and the parts copy, a one-thread kernel waits ON
-// THE DEVICE until the host writes the ring value into `db.h_flag`; the host only polls rings, runs the pool
-// and writes flags, with no driver call in the loop (bench/micro/device_wait.cu: 5.2 us per handoff).
-//
-//     for l:  pre[l] (.. router, doorbell ring, shared expert)  ->  doorbell_wait  ->  parts <- y_miss (H2D)
-//             ->  post[l] (combine, gr_write)
-//
-// Same kernels, same order per layer as `session_loop`, so the token is bitwise the same.  No VRAM expert tier
-// yet (the hit decision is a host step between ring and post); the caller falls back to `session_loop` then.
-struct TokenGraph {
-    cudaGraphExec_t exec = nullptr;
-    bool captured = false;
-    int64_t n_layers = 0;
-    const float* y_src = nullptr;    ///< the pinned host staging the graph's H2D copies read (baked in)
-    size_t parts_bytes = 0;
-    int64_t calls = 0;
-    double ms_wait = 0;              ///< host waiting for rings (the GPU is running)
-    double ms_pool = 0;              ///< host inside the pool
-    int64_t flushes = 0;             ///< cudaStreamQuery calls made because a ring was slow to appear
-};
-
-/// Plan v0.3 P4: the VRAM expert tier inside the token graph.  Residency is STATIC during a token (a
-/// `n_layers x n_expert` table, slot or -1, on the device; the host pool reads its own copy), so the hit list
-/// is built on the device right after the ring and the hits run while the CPU computes the misses.
+/// Plan v0.3 P4: the device's view of the VRAM expert tier, which Model::build_hit_tables fills and
+/// Model::get_verify_hits passes on to the verify windows.  Residency is STATIC during a step (`d_res`, a
+/// `n_layers x n_expert` table of slot or -1 on the device; the host pool reads its own copy).
 struct TokenHits {
     const int32_t* d_res = nullptr;      ///< device [n_layers * n_expert]
     int64_t n_expert = 0;
@@ -440,12 +415,5 @@ struct TokenHits {
     float* hit_out = nullptr;            ///< device, k * n_embd
     bool on() const { return d_res && cache_base && d_slot && d_dst && d_count && x_q8 && x_scale && scratch && hit_out; }
 };
-
-bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, SessionState& s, float* parts_dev,
-                           const float* y_miss_host, size_t parts_bytes, TokenGraph& tg, std::string& err,
-                           const TokenHits* hits = nullptr);
-bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, TokenGraph& tg,
-                       PoolFn pool, void* user, float* y_miss_host, void* stream, std::string& err);
-void token_graph_free(TokenGraph& tg);
 
 }  // namespace strata::core

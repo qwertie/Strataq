@@ -21,9 +21,7 @@
 #include "strata/models/qwen38/ple_residency.hpp"
 #include "strata/models/qwen38/stage_reserve.hpp"
 #include "strata/core/expert_source.hpp"
-#include "strata/core/foresight_swap.hpp"
 #include "strata/base/gpu/pinned.hpp"
-#include "strata/base/gpu/pin_budget.hpp"
 #include "strata/common/experts/uma_cache.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/base/gpu/on_device.hpp"
@@ -71,7 +69,6 @@
 #include "strata/common/artifact/gguf_reader.hpp"
 #include "strata/models/common/family_layout.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
-#include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/pcie_share_rule.hpp"
 #include "strata/core/spill_gate.hpp"
 #include "strata/common/experts/split_walk.hpp"
@@ -94,7 +91,6 @@
 #include <memory>
 #include <iostream>
 #include <functional>
-#include <future>
 #include <thread>
 #include <atomic>
 #include <condition_variable>
@@ -123,6 +119,8 @@ namespace strata::qwen38 {
 namespace {
 using Clock = std::chrono::steady_clock;
 namespace nib = strata::core::nibble;
+/// How many cache slots a prompt-path loan leaves behind, in Model::load's checks of a layer split's start.
+constexpr int64_t kLendKeep = 128;
 double g_last_h2d_gbps = -1.0;   // the last probe's reading, for the prompt planner (#2824)
 // HIP: the thread that warms hipBLAS's libraries while the expert arena loads (see warm_gemm_libraries); joined at exit.
 std::thread g_warm_thr;
@@ -287,12 +285,9 @@ int Model::load() {
                      primary_device);
         return 2;
     }
-    if (o.mmap_experts && !o.shared_expert_arena.empty()) {
-        std::fprintf(stderr, "strata generate: --shared-expert-arena backs the resident arena and cannot be used with --mmap-experts\n");
-        return 2;
-    }
-    if (o.resident_cpu_experts && (!o.mmap_experts || o.expert_profile.empty())) {
-        std::fprintf(stderr, "strata generate: --resident-cpu-experts requires --mmap-experts and a static --expert-profile\n");
+    if (!o.shared_expert_arena.empty()) {
+        std::fprintf(stderr, "strata generate: --shared-expert-arena backs an expert arena, which this engine does not "
+                             "have (its experts are read from the model's files)\n");
         return 2;
     }
     remote_caches = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 ||
@@ -320,61 +315,6 @@ int Model::load() {
         if (o.expert_profile.empty()) {
             std::fprintf(stderr, "strata generate: a layer split across GPUs needs --expert-profile\n");
             return 2;
-        }
-        // A STAGE'S PROMPT PATH BORROWS FROM THAT STAGE'S OWN EXPERT CACHE.  This used to set
-        // `no_prefill_borrow = true` - "each stage's prompt path has its own buffers" - which is true, but it is
-        // a reason to give each stage its own LOAN, not a reason to make every stage withhold a chunk-sized
-        // reserve from its cache for the whole session.  Forced on, it also collapsed `--prefill auto` to 2048
-        // (below) and skipped the lend arm, so a stage paid for its prompt buffers twice over: once in VRAM it
-        // never got back, once in the smaller chunk.  At `--prefill 5524` that reserve is 3.8 GiB per stage,
-        // more than either 8 GB card had - which is how adding two GPUs to the two 12 GB ones lost 260K.
-        // The loan is the tail of the stage's own cache (see `PfPart` in the serve block); outside the prompt
-        // that tail is expert cache, so a large chunk costs a stage nothing permanent.
-        // #340 - BUT A LOAN IS NOT FREE PER REQUEST: every stage streams the lent experts during the prompt and
-        // copies them back after it, so on cards that hold (nearly) every expert of their layers a 2K prompt read
-        // 37% slower than 0.1.29's own buffers (2x RX 9070 XT / R9700: 1570 -> 990 tok/s; 2x A5000 in #340: -35%).
-        // So a split keeps 0.1.29's own buffers (2048-token chunks, priced into the split search) when they are a
-        // small part of every card - at most 12% of its VRAM (16 GB and larger cards) - and borrows on smaller cards,
-        // where the reserve would cost the cache (and the context) the paragraph above is about.  Measured with own
-        // buffers on the 9070 XT + R9700: 2K 1588 tok/s, 16K 2006 (0.1.29 1568 / 1935, 0.1.31 993 / 1852).
-        // OPT-IN (the owner's choice for 0.1.32): own buffers change which experts a full card keeps resident, so the
-        // split's output differs from 0.1.31's; the default borrows as 0.1.31 did - with the concurrent refill and the
-        // 96-blob split ring that alone gave 2K +27%, 16K +5% over 0.1.31, decode unchanged, output identical.
-        // STRATA_SPLIT_OWN=auto: the 12% rule above; 1: own buffers on any cards; unset/0: borrow.
-        // --split-skip-if-fits keeps the loans (it can fall back to one GPU, which must stay as it is).
-        const char* own_env = strata::settings().text("split-own");
-        const bool own_auto = own_env != nullptr && std::string(own_env) == "auto";
-        if (!o.no_prefill_borrow && !o.split_skip_if_fits &&
-            (own_auto || strata::settings().tri("split-own") == 1)) {
-            const char* v = own_auto ? nullptr : own_env;
-            bool own = true;
-            // the buffers of a 2048-token chunk (or the --prefill one) + a 96-blob ring (as split_pf_mib prices them)
-            const int64_t own_chunk = o.prefill_auto || o.prefill_chunk <= 0 ? 2048 : o.prefill_chunk;
-            const int64_t reserve_mib = 160 + (own_chunk * 680) / 1024 + 96 * 4;
-            std::string why;
-            if (!v) {
-                std::vector<int> devs = {0};
-                for (const int d : split_devs) devs.push_back(d);
-                for (const int d : devs) {
-                    cudaDeviceProp prop{};
-                    if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) { cudaGetLastError(); own = false; break; }
-                    const int64_t total_mib = (int64_t) (prop.totalGlobalMem >> 20);
-                    if (reserve_mib * 100 > 12 * total_mib) {
-                        own = false;
-                        why = "CUDA" + std::to_string(d) + " has " + std::to_string(total_mib) + " MiB";
-                        break;
-                    }
-                }
-            }
-            if (own) {
-                o.no_prefill_borrow = true;
-                std::fprintf(stderr, "strata generate: layer split: every stage keeps its own prompt buffers (~%lld MiB "
-                                     "each, %lld-token chunks)%s\n", (long long) reserve_mib, (long long) own_chunk,
-                             v ? " (STRATA_SPLIT_OWN=1)" : "");
-            } else if (!why.empty()) {
-                std::fprintf(stderr, "strata generate: layer split: the prompt paths borrow from the caches (%s)\n",
-                             why.c_str());
-            }
         }
         int n_vis = 1;
         if (cudaGetDeviceCount(&n_vis) != cudaSuccess || n_vis < 1) n_vis = 1;
@@ -439,15 +379,6 @@ int Model::load() {
     const auto window_rows = strata::spec::get_window_rows(o.spec, o.mtp_max_t, o.suffix_draft, o.lookup_chain);
     o.spec = window_rows.total;
     o.mtp_max_t = window_rows.model;
-    // dflash2-kern: right after the start the resident experts are the profile's, not this text's; a speculative round carries
-    // 2-5 tokens, so the adaptive tier (one swap round per adapt_every VERIFY rounds) learned the text 2-5 times slower per
-    // token.  For the first STRATA_SPEC_ADAPT_WARM rounds it swaps every STRATA_SPEC_ADAPT_EVERY rounds (set per card by
-    // nv_defaults, where measured); later the normal interval.  An explicit --adapt-every is kept as it is.
-    if (!o.adapt_every_given && o.spec >= 2 && o.adapt_every > 0) {
-        const int n = strata::settings().int_or("spec-adapt-every", 0);
-        const long long wr = strata::settings().i64_or("spec-adapt-warm", 0);
-        if (n > 0 && n < o.adapt_every && wr > 0) { o.adapt_warm_every = n; o.adapt_warm_rounds = wr; }
-    }
     strata::core::layer_set_shared_early(!o.shared_late);
     if (!o.native_preset.empty()) {
         try {
@@ -724,27 +655,6 @@ int Model::load() {
                 (void) cudaGetLastError();
             }
 #endif
-        }
-    }
-    // The expert arena copies every expert into RAM.  When the RAM available now cannot hold it with 1 GiB to spare
-    // (platform::kArenaFitFloor), its read takes the RAM to zero and the start fails (a Strix Halo on Windows: 36.2 GiB available,
-    // a 46.8 GiB arena, error 1453 at layer 21), so the resident low-RAM mode is taken instead (--resident-experts:
-    // the GPU's cache keeps what it holds, only the rest is copied into RAM), or without a profile the experts are
-    // read from the model's files (--mmap-experts).  Decided here, before anything that depends on the mode
-    // (--kv-grow, the prompt chunk).  A start whose arena fits is unchanged; STRATA_ARENA_FIT=0 keeps the arena.
-    if (!o.mmap_experts && o.shared_expert_arena.empty()) {
-        const uint64_t arena_b = strata::kernels::cpu::expert_layout().total;
-        const auto hm = strata::core::sample_host_memory();
-        if (strata::settings().is_on("arena-fit", true) && hm && hm->available > 0 &&
-            !strata::platform::arena_fits_ram(hm->available, arena_b)) {
-            const bool resident = !o.expert_profile.empty();
-            if (resident) take_resident_experts(o);
-            else o.mmap_experts = true;
-            std::fprintf(stderr, "strata generate: the experts (%.1f GiB) do not fit in RAM available now (%.1f GiB, "
-                                 "%.1f GiB kept free). Enabling `%s` mode to compensate.\n",
-                         (double) arena_b / 1073741824.0, (double) hm->available / 1073741824.0,
-                         (double) strata::platform::kArenaFitFloor / 1073741824.0,
-                         resident ? "--resident-experts" : "--mmap-experts");
         }
     }
     native_pack = strata::kernels::cpu::expert_layout().native;
@@ -1167,12 +1077,10 @@ int Model::load() {
     // (get_layer_bytes); an explicit split loads them here and in the stage loop.  CUDA0's arena holds the model-wide
     // tensors either way (the PLE is wired from them before the search).
     const bool late_weights = multi_gpu && split_auto;
-    if (multi_gpu)
-        for (const std::string& n : get_layer_names(0, g.n_layers))
-            // with --mmap-experts CUDA0 keeps every layer's router (ffn_gate_inp, ~2.5 MiB a layer): the file tier's
-            // routing-aware prefetch (RouterLookahead, below) copies all of them from CUDA0's arena
-            if (!o.mmap_experts || !n.ends_with(".ffn_gate_inp.weight"))
-                skip.insert(n);
+    if (multi_gpu) {
+        const std::set<std::string> layer_names = get_layer_names(0, g.n_layers);
+        skip.insert(layer_names.begin(), layer_names.end());
+    }
     // STRATA_HC_REQ8=1 (opt-in, changes the output): the hyper-connection projections are not loaded as BF16;
     // load_hc_q8 below requantizes them to int8 + an fp32 scale per 32 values (~0.56x the bytes), and the freed VRAM
     // goes to the expert cache like any other.  (Upstream's STRATA_HC_Q8 is a different thing: the GGUF's Q8_0 bytes.)
@@ -1791,23 +1699,17 @@ int Model::load() {
     // `layer_ms`, so on four GPUs the free VRAM a placement leaves for expert caches - the whole point of
     // the search - never entered it.  It does now; see the ns == 4 branch below.
     // STRATA_SPLIT_MISS_MS tunes the miss cost (a slower CPU: higher).
-    // THE PROMPT PATH'S BUFFERS ARE BORROWED FROM THE CACHE, NOT WITHHELD BESIDE IT.  With borrowing the cache
-    // is sized first and at full size, and the prompt path is laid out in the tail of it (`Prefill::relayout`),
-    // so it withholds no VRAM of its own and this reserve is zero.  Only without borrowing - no profile to fill
-    // a cache from, or --no-prefill-borrow - do the buffers take a reserve, and then this estimate stands in
-    // for buffers that cannot be priced exactly yet because the sessions do not exist.  `plan_lend` uses the
-    // exact `Prefill::bytes_needed` as soon as it can.
-    pf_borrow = !o.no_prefill_borrow && !o.expert_profile.empty();   // (0.2.10: the auto cache sizing below can clear it, see AUTO NO-BORROW)
+    // The prompt path's buffers: this estimate stands in for buffers that cannot be priced exactly yet because the
+    // sessions do not exist.  `plan_lend` uses the exact `Prefill::bytes_needed` as soon as it can.
     // (#340: the estimate predates the streamed ring: from 1024-token chunks the prompt path also holds a ring of
-    // whole expert blobs, which a split without borrowing sizes at 96 (Prefill::set_ring_override below) and books
-    // here - without it a `--no-prefill-borrow` split filled the cards and the draft head no longer fit)
+    // whole expert blobs, which a split sizes at 96 (Prefill::set_ring_override below) and books here - without it
+    // a split filled the cards and the draft head no longer fit)
     const int64_t split_ring_mib =
-        (multi_gpu && !pf_borrow && o.prefill_chunk >= strata::prefill::Prefill::stream_all_min_tokens())
+        (multi_gpu && o.prefill_chunk >= strata::prefill::Prefill::stream_all_min_tokens())
             ? (int64_t) ((96ull * (uint64_t) strata::kernels::cpu::expert_layout().max_blob + (1ull << 20) - 1) >> 20)
             : 0;
     if (split_ring_mib > 0) strata::prefill::Prefill::set_ring_override(96);
-    split_pf_mib =
-        (o.prefill_chunk > 0 && !pf_borrow) ? 160 + (o.prefill_chunk * 680) / 1024 + split_ring_mib : 0;
+    split_pf_mib = o.prefill_chunk > 0 ? 160 + (o.prefill_chunk * 680) / 1024 + split_ring_mib : 0;
     // ---- WHAT A STAGE RESERVES, AND ON WHICH STAGE.  The flat 1 GiB this used to withhold from EVERY stage
     // after the first was booked "for its windows and the drafter", but the windows measure 75 MiB ("window up
     // to 6 tokens, 74.1 MiB of device buffers", on every boot) and the drafter is loaded on ONE stage - the
@@ -1989,29 +1891,23 @@ int Model::load() {
                     ? (uint64_t) parts[i].used / (uint64_t) parts[i].held : (uint64_t) kMaxBlob;
                 return (int64_t) ((cn + avg - 1) / avg);
             };
-            auto fit_one = [&](int i, int64_t c, bool cap) -> bool {   // mirrors fits_one (5820-5824)
+            auto fit_one = [&](int i, int64_t c) -> bool {   // mirrors fits_one (5820-5824)
                 const int64_t k = slots_est_of(i, chunk_bytes(parts[i].lb, c));
-                if (k <= 0 || k + g_lend_keep > parts[i].held) return false;
-                return !(cap && k * 100 > kAutoLendPct * parts[i].held);
+                return k > 0 && k + kLendKeep <= parts[i].held;
             };
-            auto all_fit = [&](int64_t c, bool cap) -> bool {
-                for (int i = 0; i < ns; ++i) if (!fit_one(i, c, cap)) return false;
+            auto all_fit = [&](int64_t c) -> bool {
+                for (int i = 0; i < ns; ++i) if (!fit_one(i, c)) return false;
                 return true;
             };
             // the chunk serve picks: the largest the WHOLE rig can lend (scan(nullptr), 5876-5895).  A stage
             // whose cache is smaller than its layers' chunk (CUDA1's 512 slots for one layer) lends nothing, so
-            // the bisection returns 0 and the loan is off - the host then has to afford its own buffers.
+            // the search finds 0 and the loan is off - the host then has to afford its own buffers.
             int64_t chunk = 0;
-            if (o.prefill_auto) {
-                int64_t lo = 1, hi = 8192 / 256, best = 0;
-                while (lo <= hi) {
-                    const int64_t mid = lo + (hi - lo) / 2;
-                    if (all_fit(mid * 256, true)) { best = mid * 256; lo = mid + 1; } else hi = mid - 1;
+            for (int64_t c = o.prefill_chunk; c >= 256; c /= 2)
+                if (all_fit(c)) {
+                    chunk = c;
+                    break;
                 }
-                chunk = best;
-            } else {
-                for (int64_t c = o.prefill_chunk; c >= 256; c /= 2) if (all_fit(c, false)) { chunk = c; break; }
-            }
             auto room_mib = [&](int i) -> int64_t { return (int64_t) ((parts[i].room - parts[i].used) >> 20); };
             static const bool gate_dbg = strata::settings().is_on("layer-split-gate", false);
             if (gate_dbg) {
@@ -2034,7 +1930,7 @@ int Model::load() {
             for (int i = 0; i < ns; ++i) {
                 const uint64_t cn = chunk_bytes(parts[i].lb, chunk);
                 const int64_t k = slots_est_of(i, cn);
-                const bool lends = k > 0 && k + g_lend_keep <= parts[i].held && k * 100 <= kAutoLendPct * parts[i].held;
+                const bool lends = k > 0 && k + kLendKeep <= parts[i].held && k * 100 <= kAutoLendPct * parts[i].held;
                 if (lends) continue;
                 if (room_mib(i) >= (int64_t) (cn >> 20) + 1536) continue;   // affords its own buffers
                 return false;
@@ -2159,22 +2055,6 @@ int Model::load() {
     {
         const strata::core::OnDevice on0(primary_device);   // STRATA_PRIMARY_DEVICE (upstream: a literal 0)
         const int64_t hi0 = multi_gpu ? split_at[0] : -1;
-        // the elastic K/V (--kv-grow, see kvg_ensure): one GPU, the whole K/V in VRAM (no streaming), a profiled cache
-        // that can give slots up, and every expert in RAM for the CPU to compute the ones it gives up
-        {
-            bool remote = false;
-            for (const int r : o.expert_cache_remote) remote = remote || r > 0;
-            const bool asked = strata::settings().is_on("kv-grow", false);
-            const bool on = asked && !multi_gpu && o.kv_resident <= 0 &&
-                            !o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0 && !remote &&
-                            strata::core::vmm_available() && o.peer_device < 0;
-            if (asked && !on)
-                std::fprintf(stderr, "strata generate: --kv-grow is off (one GPU, a profile, the whole K/V in VRAM, "
-                                     "every expert in RAM, no --peer-device)\n");
-            const long long init = strata::settings().i64_or("kv-grow-init", 16384);
-            strata::core::qsa_set_kv_elastic(on, init > 0 ? init : 16384);
-            strata::core::ExpertCache::set_vmm(on);
-        }
         if (strata::core::allocate_device(&sbuf, strata::core::session_bytes(g, o.max_context, K),
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
             std::fprintf(stderr, "strata generate: session state allocation failed\n");
@@ -2303,28 +2183,9 @@ int Model::load() {
     for (int r = 1; r < 3; ++r)
         if (o.expert_cache_remote[(size_t) r] > 0 && !early_remote && !ready_remote_context(r)) return 1;
 
-    // ---- the CPU expert pool
-    //
-    // R2.1: the experts are loaded into a RESIDENT ARENA by default.  The mmap path is kept behind
-    // `--mmap-experts` because it is the A/B arm, not because it is competitive.
-    //
-    // The reasoning is the review's C1 and it is now measured on both sides.  `FileExpertSource` maps the 34 GB
-    // file, and mapped file pages are the first thing the OS reclaims; the engine's rate then depends on whether
-    // the standby list happens to hold `experts.bin`, which is why two consecutive runs of the SAME BINARY with
-    // the SAME FLAGS measured 71.97 and 34.78 ms/token in the pool (7.54 vs 12.18 tok/s).  The arena is
-    // anonymous memory the engine owns, and the pool runs at 19.41 ms/token - 1.79x better than the warm mmap
-    // and 3.7x better than the cold one.
-    //
-    // IT IS NOT PINNED, and that is reported rather than hidden: `cudaHostRegister` on 31.64 GiB fails with
-    // "out of memory" (you cannot pin 34 of 63 GB) and the arena falls back to 4 KB anonymous pages.  That is
-    // fine for the CPU pool - which is all that exists today - and NOT fine for Phase 3, whose cache fills and
-    // CPU/PCIe miss split need the GPU to DMA out of this arena.  Read `note()` when that lands.
-    //
-    // The earlier "the arena does not fit" conclusion was WRONG and is worth recording: the failure was a stale
-    // CUDA error left set by the failed `cudaHostRegister` and read later by `gr_read`'s launch check.  See the
-    // note in `pinned.cu`.
+    // ---- the experts' source and the CPU expert pool
     {   // the card, and whether this build has code for it (a binary built for other GPUs fails at its first kernel
-        // otherwise, after the whole expert arena has loaded) - before the arena starts loading
+        // otherwise)
         int dev = 0;
         cudaDeviceProp p{};
         const bool named = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
@@ -2332,7 +2193,7 @@ int Model::load() {
         const char* name = named && p.name[0] ? p.name : "(an unnamed GPU)";
 #if defined(STRATA_USE_HIP)
         std::fprintf(stderr, "strata generate: GPU %d: %s (%s)\n", dev, name, named ? p.gcnArchName : "?");
-        // the first prompt's one-time hipBLAS library loads (about 2.5 s), done on a thread while the expert arena loads
+        // the first prompt's one-time hipBLAS library loads (about 2.5 s), done on a thread while the load goes on
         if (named) g_warm_thr = std::thread([dev] { strata::prefill::warm_gemm_libraries(dev); });
         // (RDNA4's matrix-core prompt attention is the default since 148-amd: the engine says so once, at its first prompt;
         // STRATA_HIP_WMMA=0 turns it off.)
@@ -2398,87 +2259,26 @@ int Model::load() {
             return 1;
         }
     }
-    // #4846 (owner 11-01): the arena first, and when the RAM is still short after the wait and the give-back, the --mmap-experts source
-    // for this run (o.mmap_experts is set here, before anything below sizes the experts' tier from it; nothing was sized for the arena
-    // by now: the PLE table's lock, priced against it, was just given back).  A hand-set `--ple-io ram` and a shared arena file are kept
-    // as asked (warn only), STRATA_ARENA_RAM_FALLBACK=0 is the old behaviour.  Two passes at most; the second only after the first chose
-    // the file, and if the file cannot be opened the arena is tried again the old way (a start never ends in a refusal for this).
-    const bool ram_fallback_ok = strata::core::arena_ram_fallback_allowed(
-        strata::settings().tri("arena-ram-fallback"), o.ple_io_explicit && o.ple_io == "ram",
-        !o.shared_expert_arena.empty());
-    bool ram_fallback_taken = false, ram_fallback_failed = false, ram_fallback_resident = false;
-    const bool ram_fallback_resident_off = !strata::settings().is_on("arena-fallback-resident", true);
-    // The RAM-copy fallback leaves max(--ram-keep-gib, the safety headroom: 8 GiB on Windows, where the page trim of the copy needs the
-    // room, 4 GiB elsewhere) free; STRATA_RESIDENT_HEADROOM_GIB, when set, decides instead.  arena_ram.hpp.
-#if defined(_WIN32)
-    constexpr bool kWindowsHost = true;
-#else
-    constexpr bool kWindowsHost = false;
-#endif
-    const uint64_t ram_fallback_headroom = [&] {
-        std::optional<uint64_t> env_headroom;
-        if (const double gib = strata::settings().double_or("resident-headroom-gib", -1); gib >= 0.0)
-            env_headroom = (uint64_t) (gib * 1073741824.0);
-        return strata::core::fallback_headroom(env_headroom, o.ram_keep, strata::core::fallback_safety_headroom(kWindowsHost));
-    }();
-    for (bool again = true; again;) {
-    again = false;
-    if (o.mmap_experts) {
+    {   // the experts from the model's files, read in place
         // FileExpertSource maps the pack's experts.bin: a canonical pack has it; a native (IQ) pack has it when
-        // built with `tools/iq_pack.py --experts-bin` (the per-layer blob sizes of its layout, PR #121).  The low-RAM
-        // mode: the experts come from the file through the OS cache instead of a pinned copy in RAM, for a PC whose
-        // GPU holds most of them but whose RAM cannot hold them all.
+        // built with `tools/iq_pack.py --experts-bin` (the per-layer blob sizes of its layout, PR #121).
         // CS-T: a native pack without experts.bin maps the model's GGUF shards instead (native_experts.txt's spans,
         // checked against the files first) - no 30-77 GB copy of the experts on the disk
         src.set_gguf(o.native_preset);
         if (const int n = strata::settings().int_or("fetch-threads", 0); n > 0)
             src.set_fetch_threads(n);
         if (!src.open(o.pack, g.n_layers, g.n_expert, err)) {
-            if (ram_fallback_taken) {   // #4846: the file cannot be opened either; the arena, loaded the old way, is what is left
-                std::fprintf(stderr, "strata generate: the experts cannot be read from the file either (%s): loading the expert arena "
-                                     "as before, short of RAM\n", err.c_str());
-                o.mmap_experts = false;
-                if (ram_fallback_resident) { o.resident_cpu_experts = o.resident_pin = o.resident_soft = ram_fallback_resident = false; o.resident_budget = 0; }
-                ram_fallback_taken = false;
-                ram_fallback_failed = true;
-                again = true;
-                continue;
-            }
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: experts via mmap (%s; %s)\n",
-                     ram_fallback_taken ? "not enough RAM for the expert arena: the same source as --mmap-experts" : "--mmap-experts",
-                     src.gguf_mode() ? "the GGUF shards in place, no experts.bin" : "the A/B arm of R2.1");
-        // #286: with a RAM budget the hottest experts live in it, and the rest are read from the drive unbuffered
-        // when the file cache could not keep them beside the budget anyway (a 32 GB PC) - the mapped reads' page
-        // faults are small requests on the critical path, and their pages take the RAM the budget was sized for
-        // #773: without a RAM budget there is no RAM copy and the file cache IS the expert tier (measured on a
-        // 32 GB, 2 x 16 GB rig: forcing unbuffered reads there re-read 163-629 GB from the drive and halved the
-        // speed), so STRATA_UNBUFFERED_LOAD=1 is not honoured in that mode
-        if (o.resident_budget > 0) {
-            std::string why;
-            const bool ub = src.set_unbuffered(o.resident_budget, why);
-            std::fprintf(stderr, "strata generate: the file tier reads %s (%s)\n",
-                         ub ? "unbuffered" : "through the file cache", why.c_str());
-        } else if (const char* env = strata::settings().text("unbuffered-load");
-                   strata::settings().tri("unbuffered-load") == 1) {
+        std::fprintf(stderr, "strata generate: experts via mmap (%s)\n",
+                     src.gguf_mode() ? "the GGUF shards in place, no experts.bin" : "experts.bin");
+        // #773: the file cache is the expert tier (measured on a 32 GB, 2 x 16 GB rig: forcing unbuffered reads there
+        // re-read 163-629 GB from the drive and halved the speed), so STRATA_UNBUFFERED_LOAD=1 is not honoured
+        if (const char* env = strata::settings().text("unbuffered-load");
+            strata::settings().tri("unbuffered-load") == 1)
             std::fprintf(stderr, "strata generate: the file tier reads through the file cache (STRATA_UNBUFFERED_LOAD=%s "
-                                 "ignored: without --resident-budget-gib the file cache holds the experts)\n", env);
-        }
-#if defined(_WIN32)
-        // the GPU cache's fill and the RAM copy read unbuffered even so: through the mapping their pages sat in the
-        // working set beside the copy (end_startup_unbuffered below, once the copy is built).  Windows, experts.bin
-        if (o.resident_cpu_experts && !src.unbuffered()) {
-            std::string why;
-            if (src.begin_startup_unbuffered(why))
-                std::fprintf(stderr, "strata generate: the GPU cache's fill and the RAM copy read unbuffered (%s)\n",
-                             why.c_str());
-            else if (why.find(strata::get_variable_name("startup-unbuffered")) == std::string::npos)
-                std::fprintf(stderr, "strata generate: the GPU cache's fill and the RAM copy read through the mapping "
-                                     "(%s)\n", why.c_str());
-        }
-#endif
+                                 "ignored: the file cache holds the experts)\n", env);
         // Linux I/O path: whole-blob preads instead of page faults, and the predicted experts of the next layers read
         // ahead on I/O threads while the current layer computes (see FileExpertSource::set_io_prefetch).  0.2.0: on by
         // default on Linux, with the decode gate (STRATA_IO_PF_GATE) and zero-copy page-cached experts
@@ -2495,7 +2295,6 @@ int Model::load() {
         if (io_pf_default || io_pf_env == 1) {
             const char* th = strata::settings().text("io-pf-threads");
             src.set_io_prefetch(true, strata::settings().int_or("io-pf-threads", 0));
-            io_pf_by_default = io_pf_default && src.io_prefetch();
             if (src.io_prefetch() && io_pf_default) {
                 const char* cv = strata::settings().text("cold-overlap");
                 std::fprintf(stderr, "strata generate: file tier (Linux defaults, %s): page-cached experts "
@@ -2532,186 +2331,9 @@ int Model::load() {
                     (void) cudaGetLastError();
 #endif
             }
-        } else if (strata::settings().is_on("io-stats", false)) {
-            src.set_io_stats(true);
         }
         srcp = &src;
-    } else {
-        arena_src.set_gguf(o.native_preset);   // plan v0.3 P6: a native pack may take its experts from shard 1
-        // Under WDDM (Windows, WSL2), a multi-GPU run (a layer split, or remote experts) starts with at most 8 GiB of
-        // mapped host pages: pinning all of it into two contexts leaves WDDM refusing every later allocation -
-        // measured on the 5080 + 3090 rig: cudaMemGetInfo and the next cudaMalloc fail.  Unregistered layers remain
-        // in the resident arena; their streamed experts go through the pinned staging ring.  A Linux driver has no
-        // such limit, so there the whole arena is pinned (#253).  STRATA_ARENA_PIN_GIB overrides both ways.
-        const int pin_env = strata::core::arena_pin_cap_gib();   // -1 unset, -2 "auto" (#243, Windows sliced pin)
-        const bool pin_wddm_cap = pin_env < 0 && (o.expert_cache_remote[0] > 0 || multi_gpu) && under_wddm();
-        const uint64_t pin_limit = pin_env >= 0 ? (uint64_t) pin_env << 30 : pin_wddm_cap ? (8ull << 30) : 0;
-        if (pin_env >= 0)
-            std::fprintf(stderr, "strata generate: STRATA_ARENA_PIN_GIB=%d: %s\n", pin_env,
-                         pin_env == 0 ? "the whole expert arena is pinned" : "the expert arena's pinning is capped");
-        else if (pin_wddm_cap)
-            std::fprintf(stderr, "strata generate: multi-GPU under WDDM: at most 8 GiB of the expert arena is pinned "
-                                 "(STRATA_ARENA_PIN_GIB changes it)\n");
-        // ---- STRATA_PIN_BY_NEED=1 (default off: the prefix pinning above, byte-identical).  WDDM does not let the
-        // pin grow past ~RAM/2, and the prefix spends it on layers 0-31 whatever the GPU holds: layers 32-47 stay 100 %
-        // CPU while ~10 GiB of pinned blobs sit in GPU-resident experts no DMA ever reads.  Pinning is registered
-        // BEFORE the arena's pages are touched (pinned.cu), so the set must be chosen here, before arena_src.open: the
-        // profile is already read, and the GPU cache's size - opened much later - is ESTIMATED from the same free-VRAM
-        // reading its auto sizing uses (the weights, session and drafter are loaded by now, host registration takes no
-        // VRAM): the first R ranked pairs are taken as GPU-resident, and the rest (then the unranked pairs, in layer
-        // order) are what the arena pins, hottest first, until the driver refuses.  R is under-estimated a little
-        // (x0.98): a resident pair pinned by mistake costs a few MiB, a hot non-resident one skipped costs DMA.
-        // STRATA_PIN_BY_NEED_SKIP=<n> forces R.  Single GPU, profile given, no helper caches only.
-        std::vector<std::pair<int32_t, int32_t>> pin_cand;   // the non-resident estimate, by decreasing rank, then the resident one
-        size_t pin_nonres = 0;                               // (how many of them are the non-resident estimate)
-        if (strata::settings().is_on("pin-by-need", false)) {
-            const char* off_why = profile.empty() ? "it needs --expert-profile (the ranking)"
-                                : multi_gpu || o.peer_device >= 1 ? "not with a layer split or a peer GPU"
-                                : remote_caches ? "not with helper caches on other GPUs"
-                                : nullptr;
-            if (off_why != nullptr) {
-                std::fprintf(stderr, "strata generate: pin by need: off (%s); the prefix pinning stays\n", off_why);
-            } else {
-                const auto& pl = strata::kernels::cpu::expert_layout();
-                size_t skip = profile.size();
-                if (const long long n = strata::settings().i64_or("pin-by-need-skip", -1); n >= 0) {
-                    skip = std::min<size_t>(profile.size(), (size_t) n);
-                } else {
-                    // the bytes the GPU cache will hold: --expert-cache N slots of the largest blob, or what auto sizing
-                    // finds free (the same reserve terms as "expert cache auto" below, without its small-card rescue,
-                    // which only ever grants MORE slots)
-                    uint64_t cap_bytes;
-                    if (o.expert_cache > 0) {
-                        cap_bytes = (uint64_t) o.expert_cache * nibble_max_slot_bytes();
-                    } else {
-                        const int64_t pf_mib = (o.prefill_chunk > 0 && !pf_borrow) ? 160 + (o.prefill_chunk * 680) / 1024 : 0;
-                        const int64_t mtp_b = (!o.mtp.empty() && native_head.loaded())
-                                                  ? (int64_t) mtp.bind_bytes(native_head.row_bytes(), n_vocab) : 0;
-                        const int64_t room = (int64_t) strata::core::device_free_bytes() -
-                                             ((((int64_t) o.vram_reserve_mib + pf_mib) << 20) + mtp_b);
-                        cap_bytes = room > 0 ? (uint64_t) room : 0;
-                    }
-                    cap_bytes = cap_bytes / 100 * 98;
-                    uint64_t used = 0;
-                    skip = 0;
-                    for (const auto& pr : profile) {
-                        const uint64_t b = pl.native ? (nib::slot_bytes(pr.first) + 255) / 256 * 256 : (uint64_t) pl.max_blob;
-                        if (used + b > cap_bytes) break;
-                        used += b;
-                        ++skip;
-                    }
-                }
-                std::vector<uint8_t> seen((size_t) (g.n_layers * g.n_expert), 0);
-                for (const auto& pr : profile)
-                    if (pr.first >= 0 && pr.first < g.n_layers && pr.second >= 0 && pr.second < g.n_expert)
-                        seen[(size_t) (pr.first * g.n_expert + pr.second)] = 1;
-                pin_cand.assign(profile.begin() + (long) skip, profile.end());
-                for (int64_t l = 0; l < g.n_layers; ++l)
-                    for (int64_t e = 0; e < g.n_expert; ++e)
-                        if (!seen[(size_t) (l * g.n_expert + e)]) pin_cand.emplace_back((int32_t) l, (int32_t) e);
-                pin_nonres = pin_cand.size();   // (the report counts these)
-                // what the cap leaves over goes to the pairs taken as GPU-resident (last in line): the adaptive tier
-                // swaps them out as the conversation moves, and the prompt read streams whatever is not resident then
-                pin_cand.insert(pin_cand.end(), profile.begin(), profile.begin() + (long) skip);
-                std::fprintf(stderr, "strata generate: pin by need: %zu of the %zu ranked pairs taken as GPU-resident "
-                                     "(STRATA_PIN_BY_NEED_SKIP=<n> sets it), %zu candidates to pin\n",
-                             skip, profile.size(), pin_nonres);
-                arena_src.set_pin_priority(pin_cand, pin_nonres);
-            }
-        }
-        // The arena pins until the OS refuses; on Windows that leaves no page-locked memory for the small buffers the
-        // engine allocates after it (the verify window's staging: "mapped staging allocation failed", exit 1).  Keep a
-        // reserve while the arena pins and hand it back after (pin_budget.hpp).
-        if (ple_lock_by_policy)   // #4846: the residency policy priced the table against the arena before the rest of the start took its RAM
-            arena_src.give_back_ram = [&]() -> uint64_t {
-                if (!ple_table.locked()) return 0;
-                const uint64_t held = ple_table.table_bytes();
-                if (!ple_table.unlock()) return 0;
-                ple_lock_by_policy = false;   // (given back: the conversation cache's give-back has nothing left to do)
-                return held;
-            };
-        strata::core::pin_reserve_take();
-        arena_src.fall_back_when_ram_short = ram_fallback_ok && !ram_fallback_failed;
-        arena_src.ram_keep_bytes = o.ram_keep;
-        arena_src.hard_limit_headroom_bytes = ram_fallback_headroom;
-        if (o.ram_keep > 0)
-            std::fprintf(stderr, "strata generate: --ram-keep-gib %.2f: the expert arena is used only if %.2f GiB of RAM stay available after it; "
-                                 "otherwise the RAM copy of the hottest experts leaves %.2f GiB free (the larger of that and the %.0f GiB safety headroom, "
-                                 "STRATA_RESIDENT_HEADROOM_GIB decides when set)\n",
-                         (double) o.ram_keep / 1073741824.0, (double) o.ram_keep / 1073741824.0, (double) ram_fallback_headroom / 1073741824.0,
-                         (double) strata::core::fallback_safety_headroom(kWindowsHost) / 1073741824.0);
-        const bool arena_ok = arena_src.open(o.pack, g.n_layers, g.n_expert, /*threads=*/6, err, pin_limit,
-                                             o.shared_expert_arena);
-        strata::core::pin_note_arena(arena_src.pinned_arena_bytes());
-        strata::core::pin_sim_report("after the expert arena");
-        strata::core::pin_reserve_release_soft();
-        if (!arena_ok && arena_src.ram_short()) {
-            // one plain line, one next step; the numbers are in err
-            std::fprintf(stderr, "strata generate: not enough RAM for the expert arena (%s): this run reads the experts from the "
-                                 "file, like --mmap-experts (slower; the answers are the same). To get the arena back, free that RAM "
-                                 "and start again\n", err.c_str());
-            o.mmap_experts = true;
-            ram_fallback_taken = true;
-            // R5070: the plain file source has no RAM copy at all, and on the owner's 5070 PC (63.1 GB, 44.6 GiB available for a
-            // 46.84 GiB arena) it decodes at 9-10 tok/s where a RAM copy of the hottest experts gives 27-28.  The fallback
-            // takes the --resident-experts form instead (the hottest experts by the profile in RAM as far as the available
-            // RAM allows, the rest read from the files); needs the static expert profile, STRATA_ARENA_FALLBACK_RESIDENT=0
-            // keeps the plain file source.
-            if (!o.expert_profile.empty() && !o.resident_cpu_experts && !ram_fallback_resident_off) {
-                o.resident_cpu_experts = o.resident_pin = o.resident_soft = true;
-                o.resident_headroom = ram_fallback_headroom;
-                // the budget form (as --resident-budget-gib): the hottest experts in what is available minus the headroom, and the rest
-                // read unbuffered, not through the mapped view (whose pages grow the working set until available RAM is near zero)
-                if (const auto hm = strata::core::sample_host_memory(); hm)
-                    o.resident_budget = strata::core::fallback_budget(hm->available, o.resident_headroom);
-                ram_fallback_resident = true;
-            }
-            again = true;
-            continue;
-        }
-        if (!arena_ok) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
-        if (!pin_cand.empty()) {
-            const auto& pl = strata::kernels::cpu::expert_layout();
-            uint64_t cand_b = 0, pin_b = 0;
-            for (size_t ci = 0; ci < pin_nonres; ++ci) {
-                const auto& pr = pin_cand[ci];
-                const uint64_t b = pl.blob_bytes(pr.first);
-                cand_b += b;
-                if (arena_src.pinned(pr.first, pr.second)) pin_b += b;
-            }
-            int64_t pcie_layers = 0;
-            for (int64_t l = 0; l < g.n_layers; ++l) pcie_layers += arena_src.pcie_layer(l) ? 1 : 0;
-            std::fprintf(stderr, "strata generate: pin by need: %zu ranges, %.2f GiB pinned, %.1f %% of the non-resident "
-                                 "experts (%lld of %lld layers have a PCIe share)\n",
-                         arena_src.pin_ranges(), (double) pin_b / 1073741824.0,
-                         cand_b > 0 ? 100.0 * (double) pin_b / (double) cand_b : 0.0, (long long) pcie_layers,
-                         (long long) g.n_layers);
-        }
-        if (!arena_src.ram_warning().empty())   // #633: said before the load's numbers, which it explains
-            std::fprintf(stderr, "strata generate: WARNING: %s\n", arena_src.ram_warning().c_str());
-        std::fprintf(stderr, "strata generate: expert arena: %s\n", arena_src.note().c_str());
-        std::fprintf(stderr, "strata generate: loaded %.2f GiB at %.2f GiB/s\n",
-                     (double) strata::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
-                     arena_src.load_gib_per_second());
-        // A rate under ~0.2 GiB/s is not the hardware.  Task Scheduler / service contexts throttle this
-        // read+fill about 24x (measured 0.05 vs 1.42 GiB/s for the same binary, args and cache state; the
-        // scheduler's defaults - Below normal priority and a least-privilege token - were the only
-        // difference between the runs).  Say so instead of letting the user blame the disk.
-#ifdef _WIN32   // a Windows launch context; elsewhere a load this slow is the disk
-        if (arena_src.load_gib_per_second() > 0.0 && arena_src.load_gib_per_second() < 0.2) {
-            std::fprintf(stderr,
-                         "strata generate: hint: ~24x below what this hardware streams from a normal "
-                         "launch. If Strata is started by Task Scheduler or a service, register the task "
-                         "with Priority 4 (Normal) and 'Run with highest privileges' - the scheduler's "
-                         "defaults (Below normal + a least-privilege token) throttle the load.\n");
-        }
-#endif
-        srcp = &arena_src;
     }
-    }   // the arena / file pass loop (#4846)
 #if defined(__linux__)
     // 0.1.43.1: on by default (STRATA_ADAPT_CALLBACK_WARMUP=0 turns it off).  Linux threads inherit the creator's CPU mask, and
     // the host pins itself to one CPU later; a callback thread the driver creates lazily after that would run on the
@@ -2740,9 +2362,6 @@ int Model::load() {
     if (pool.plan_limit()[0] != '\0' && !pool.explicit_cores())   // the default count: what it was bounded by (a configured count is never changed; --pool-cores has its own line below)
         std::fprintf(stderr, "strata generate: CPU pool: %d workers by default (%d physical cores, %d logical processors; bounded by %s)\n",
                      pool.workers(), pool.plan_cores(), pool.plan_logical(), pool.plan_limit());
-    if (srcp == &arena_src && strata::kernels::cpu::active_numa_split().on && !strata::kernels::cpu::active_numa_split().test)
-        std::fprintf(stderr, "strata generate: NUMA split on, but this model's experts come from the arena path: memory is "
-                             "not placed per node (known limitation)\n");
     if (pool.is_hybrid() && pool.affinity() != strata::kernels::cpu::PoolAffinity::All) {
         const char* aff_str = pool.affinity() == strata::kernels::cpu::PoolAffinity::PCores ? "p-cores" :
                               pool.affinity() == strata::kernels::cpu::PoolAffinity::All ? "all" : "auto";
@@ -2775,14 +2394,14 @@ int Model::load() {
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
     mem_mark("the weights, the session and the drafter");
-    // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
+    // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above (#620)
     auto_cache = o.expert_cache < 0;
     // The MiB the prompt path's OWN buffers (no loan) take, which the cache sizing leaves out.  0.1.39's rule is
     // 160 + chunk * 680 / 1024 (~16 GiB at 24576 against ~2.4 GiB really allocated); STRATA_OWNED_PRICE=exact prices the
     // real allocation instead (Prefill::bytes_needed_owned: 2 MiB pages, the ring in one piece, as PR #796 measured)
     // and gives that cache the difference.  A recommendation to try, so it is not the default.
     auto owned_prefill_mib = [&]() -> int64_t {
-        if (!(o.prefill_chunk > 0 && !pf_borrow)) return 0;
+        if (o.prefill_chunk <= 0) return 0;
         static const bool exact = [] {
             const char* v = strata::settings().text("owned-price");
             return v != nullptr && std::string(v) == "exact";
@@ -2824,8 +2443,6 @@ int Model::load() {
 #endif
         // Plan v0.3 P5: the batched prompt path's chunk buffers are allocated later, so they are reserved here -
         // under WDDM an over-subscribed allocation does not fail, it pages to system memory and crawls.
-        // (with borrowing - the default with a profile - the prompt path lends cache slots instead; `pf_borrow` is
-        // the predicate a local `borrow` was here, hoisted above so both cache-size branches read the same one)
         // #1376: under WDDM the free figure read here runs high, and what is allocated after the cache (the verify
         // windows, the prompt path) comes out of the reserve.  0.1.40 ended a 20 GB RX 7900 XT with 2,170 MiB free
         // (its write-back check cut the cache); 0.1.40.2 passed that check with the default 700 MiB and ended with
@@ -2861,10 +2478,8 @@ int Model::load() {
                                      ? (int64_t) mtp.bind_bytes(native_head.row_bytes(), n_vocab) : 0;
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind;
         const int64_t blob = (int64_t) nibble_max_slot_bytes();   // max_blob (STRATA_EXPERT_NIBBLE: or a larger 4-bit slot)
-        // #496: the least a working cache needs (the verify window cannot start without one, #174): a cache too small to lend the prompt path a
-        // 256-token chunk's buffers (plus the 128 slots a loan leaves; one slot without --prefill) makes it allocate its own on top
-        int64_t min_slots = (o.prefill_chunk > 0 && pf_borrow)
-            ? ((int64_t) strata::prefill::Prefill::bytes_needed(g, ss, 256) + blob - 1) / blob + g_lend_keep : 1;
+        // #496: the least a working cache needs (the verify window cannot start without one, #174)
+        constexpr int64_t min_slots = 1;
         // #4474: what the load allocates after the cache that no setting prices (cuBLAS and the lazily loaded modules the prompt path and the
         // verifier warm up, ~245 MiB on every card measured) came out of the reserve, so a card ended 240 MiB under the reserve it was asked to
         // keep (459 MiB free at --vram-reserve-mib 700: under the 512 MiB line the serve check warns about, #2065).  The cache now leaves it too.
@@ -2898,29 +2513,7 @@ int Model::load() {
             }
         }
 #endif
-        // SHORT OF VRAM: A LOAN THAT LEAVES LESS.  The prompt path borrows cache slots for its buffers and the cache keeps 128 behind; a card whose cache stays smaller
-        // than that (8 GB NVIDIA, 128K: 112-212 slots) used to be squeezed by lowering the reserve to give the cache its 326 working slots, which left 100 MiB
-        // free and stopped the first long prompt ("mmq: out of memory"), or gave the prompt path its own 600 MiB of buffers on top and stopped with "do not
-        // fit".  The loan may leave 16 slots instead: the cache is smaller, prompts are read in smaller chunks and slower, the reserve stays, and the start works.
-        if (o.prefill_chunk > 0 && pf_borrow && o.prefill_auto && o.expert_cache < min_slots && !o.vram_reserve_given &&
-            !strata::settings().is_on("spill-off", false) && spill_discrete_gpu()) {
-            constexpr int64_t kTightKeep = 16;
-            const int64_t tight_min = ((int64_t) strata::prefill::Prefill::bytes_needed(g, ss, 256) + blob - 1) / blob + kTightKeep;
-            if (tight_min < min_slots) {
-                std::fprintf(stderr, "strata generate: short of GPU memory: the cache (%d slots) is too small to lend the prompt path 256-token buffers and keep %lld more: "
-                                     "the loan keeps %lld, prompts are read in smaller chunks, expect them to be slower\n",
-                             o.expert_cache, (long long) min_slots, (long long) kTightKeep);
-                min_slots = tight_min;
-                g_lend_keep = kTightKeep;
-                auto_slots = strata::core::auto_cache_slots((int64_t) free_b, reserve, blob, min_slots, strata::defaults_026() ? 0 : strata::core::kLateAllocMib);
-                int64_t s3 = auto_slots.slots;
-                if (!profile.empty()) s3 = std::min<int64_t>(s3, (int64_t) profile.size());
-                o.expert_cache = (int) std::max<int64_t>(s3, 0);
-            }
-        }
-        // #496: the verify window cannot start without a cache (#174), and a cache too small to lend the prompt path
-        // a 256-token chunk's buffers (plus the 128 slots a loan leaves; one slot without --prefill) makes it
-        // allocate its own on top - more than the reserve.  When the default reserve leaves less than that (a 6 GB
+        // #496: the verify window cannot start without a cache (#174).  When the default reserve leaves none (a 6 GB
         // card), the reserve shrinks to what leaves exactly that cache, down to kSmallReserveMib: what is allocated
         // after the cache - the prompt path's own part, the verify buffers, the draft head - comes out of the reserve,
         // and below ~550 MiB a card ends with less than the 256 MiB the serve check calls LOW (IQ3_XXS, 32K, a 300 MiB
@@ -2941,36 +2534,6 @@ int Model::load() {
                              o.vram_reserve_mib, (long long) min_slots, r, (long long) s2);
                 o.vram_reserve_mib = r;
                 o.expert_cache = (int) s2;
-                reserve_adapted = true;
-            }
-        }
-        // SHORT OF VRAM: THE PROMPT PATH GETS ITS OWN SMALL BUFFERS, NOT A LOAN.  A cache below min_slots cannot lend the prompt path its chunk, so the
-        // path allocates its own buffers after the cache, and nothing above priced them: the cache took what was left, and the first prompt (or the
-        // verify arena) stopped with "do not fit" (8 GB NVIDIA, 128K, 2 requests: a 74-slot cache and 35 MiB left).  Price them
-        // here instead, at the largest chunk that still leaves a cache (1024, 512, 256 tokens), and give the cache the rest: slower (a smaller
-        // cache, smaller prompt chunks), never a refused start.  Not with a split, a cache or chunk given on the command line, or STRATA_SPILL_OFF=1.
-        if (auto_cache && pf_borrow && o.prefill_auto && !o.vram_reserve_given && o.expert_cache < min_slots && !profile.empty() &&
-            !strata::settings().is_on("spill-off", false) && spill_discrete_gpu()) {
-            constexpr int64_t kSpillFloorMib = 100;   // the verify arena, the head check and the cuBLAS workspace beside the late allocations
-            int64_t pick_chunk = 0, pick_slots = 0, pick_own = 0, pick_late = 0;
-            for (const int64_t c : {(int64_t) 1024, (int64_t) 512, (int64_t) 256}) {
-                const int64_t own = ((int64_t) strata::prefill::Prefill::bytes_needed_owned(g, ss, c, srcp != nullptr) >> 20) + 64;
-                const int64_t late = strata::defaults_026() ? 0 : (int64_t) strata::core::kLateAllocMib;
-                const int64_t room = (int64_t) free_b - mtp_bind - ((own + late + kSpillFloorMib) << 20);
-                const int64_t s = room > 0 ? std::min<int64_t>(room / blob, (int64_t) profile.size()) : 0;
-                if (s >= 64 || (s >= 1 && pick_slots < 64)) { pick_chunk = c; pick_slots = s; pick_own = own; pick_late = late; }
-                if (s >= 64) break;
-            }
-            if (pick_slots >= 1) {
-                std::fprintf(stderr, "strata generate: short of GPU memory: the cache cannot lend the prompt path its buffers, so the prompt path keeps its own "
-                                     "(%lld MiB for %lld-token chunks) and the cache is %lld slots (%lld MiB): more is read from RAM and the SSD, expect it to be slower\n",
-                             (long long) pick_own, (long long) pick_chunk, (long long) pick_slots, (long long) ((pick_slots * blob) >> 20));
-                o.expert_cache = (int) pick_slots;
-                o.vram_reserve_mib = (int) (pick_own + pick_late + kSpillFloorMib);
-                o.no_prefill_borrow = true;
-                pf_borrow = false;
-                o.prefill_auto = false;
-                o.prefill_chunk = pick_chunk;
                 reserve_adapted = true;
             }
         }
@@ -3029,8 +2592,7 @@ int Model::load() {
         }
     } else if (multi_gpu && o.expert_cache > 0) {
         // an explicit cache size leaves room for the prompt path's buffers and the reserve, or the first prompt
-        // fails with "device buffers ... do not fit" (with borrowing - the default with a profile - the path lends
-        // slots instead and `prefill_mib` is 0, so only the reserve is checked)
+        // fails with "device buffers ... do not fit"
         size_t free_b = strata::core::device_free_bytes();
         const int64_t prefill_mib = owned_prefill_mib();
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20);
@@ -3103,126 +2665,20 @@ int Model::load() {
                          profile.size(), o.expert_profile.c_str(), profile.size());
         o.expert_cache = (int) sized_slots.size();
     }
-    // STRATA_MMQ_DIRECT: the guard after each sized slot (kept across the retry loop's close/open)
+    // STRATA_MMQ_DIRECT: the guard after each sized slot
     xcache.set_slot_guard(slot_guard);
     if (slot_guard > 0 && o.expert_cache > 0) {
         if (!sized_slots.empty())
             std::fprintf(stderr, "strata generate: +%lld B guard per sized slot (STRATA_MMQ_DIRECT)\n", (long long) slot_guard);
-        else   // xcache.open below: every slot is the largest blob's size, and no guard is added
+        else   // every slot is the largest blob's size, and no guard is added
             std::fprintf(stderr, "strata generate: uniform expert slots, no guard (STRATA_MMQ_DIRECT): an expert is read "
                                  "in its slot where the slot's slack covers the over-read\n");
     }
-    if (o.expert_cache > 0 && open_expert_pages) {
+    if (o.expert_cache > 0) {
         if (!open_expert_pages(o.expert_cache, err)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
-    } else if (o.expert_cache > 0) {
-        // keep the first `keep_bytes` of the cache (the profile's hottest experts first); false when nothing is left
-        auto shrink_to = [&](int64_t keep_bytes) -> bool {
-            if (keep_bytes <= 0) { o.expert_cache = 0; sized_slots.clear(); return false; }
-            if (per_layer_bytes > 0) {
-                // Cutting the list short would put one layer's blob in the next layer's range.
-                const auto& lay = strata::kernels::cpu::expert_layout();
-                int64_t q = keep_bytes / (int64_t) per_layer_bytes;
-                if (q > g.n_expert) q = g.n_expert;
-                sized_slots.clear();
-                if (q <= 0) { o.expert_cache = 0; return false; }
-                for (int64_t l = 0; l < g.n_layers; ++l) {
-                    const int64_t b = (int64_t) nib::slot_bytes(l);
-                    for (int64_t s = 0; s < q; ++s) sized_slots.push_back(b);
-                }
-                o.expert_cache = (int) sized_slots.size();
-                return true;
-            }
-            if (!sized_slots.empty()) {
-                int64_t used = 0;
-                size_t keep = 0;
-                while (keep < sized_slots.size() &&
-                       used + strata::core::ExpertCache::slot_stride(sized_slots[keep], slot_guard) <= keep_bytes)
-                    used += strata::core::ExpertCache::slot_stride(sized_slots[keep++], slot_guard);
-                sized_slots.resize(keep);
-                o.expert_cache = (int) keep;
-            } else {
-                o.expert_cache = (int) (keep_bytes / (int64_t) strata::kernels::cpu::expert_layout().max_blob);
-            }
-            if (o.expert_cache <= 0) { o.expert_cache = 0; sized_slots.clear(); return false; }
-            return true;
-        };
-        auto cache_bytes = [&]() -> int64_t {
-            if (sized_slots.empty()) return (int64_t) o.expert_cache * (int64_t) strata::kernels::cpu::expert_layout().max_blob;
-            int64_t b = 0;
-            for (const int64_t s : sized_slots) b += strata::core::ExpertCache::slot_stride(s, slot_guard);
-            return b;
-        };
-        // With `--expert-cache auto` the reserve must still be free once the slots are WRITTEN: under WDDM an
-        // allocation is not resident until it is touched, and the free figure read before it can be ~1 GB too
-        // high.  A cache sized from it filled the card to 0 MiB, the driver then paged, and a request that needed a
-        // page back while the verify graph spun on a host flag never finished.  So the slots are zeroed and the
-        // free figure read again; while it is short of the reserve the cache is reopened smaller.
-        // STRATA_TEST_CACHE_FAIL=N: the first N opens fail as an out-of-commit cudaMalloc does (tests the retry)
-        int fake_fails = strata::settings().int_or("test-cache-fail", 0);
-        int failed = 0;
-        int zero_reads = 0;
-        for (int attempt = 0;; ++attempt) {
-            bool ok = false;
-            if (fake_fails > 0) {
-                --fake_fails;
-                err = "ExpertCache: cudaMalloc failed: out of memory (STRATA_TEST_CACHE_FAIL)";
-            } else {
-                ok = sized_slots.empty()
-                    ? xcache.open(o.expert_cache, g.n_layers, g.n_expert, (int64_t) strata::kernels::cpu::expert_layout().max_blob, err)
-                    : xcache.open_sized(sized_slots, g.n_layers, g.n_expert, err);
-            }
-            if (!ok) {
-                // Issue #60: on Windows a device allocation is also charged to the system commit (RAM + page file),
-                // so with a small page file the cache's one big cudaMalloc fails while the VRAM is free.  An auto
-                // cache then tries three quarters of the size, a few times, instead of stopping the engine.
-                char commit[96] = "";
-#if defined(_WIN32)
-                MEMORYSTATUSEX ms{};
-                ms.dwLength = sizeof ms;
-                if (GlobalMemoryStatusEx(&ms))
-                    std::snprintf(commit, sizeof commit, " (Windows has %.1f GiB of commit left: RAM + page file)",
-                                  (double) ms.ullAvailPageFile / 1073741824.0);
-#endif
-                if (auto_cache && failed < 8 && shrink_to(cache_bytes() / 4 * 3)) {
-                    ++failed;
-                    std::fprintf(stderr, "strata generate: %s%s; trying a smaller expert cache: %d slots\n", err.c_str(),
-                                 commit, o.expert_cache);
-                    continue;
-                }
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-#if defined(_WIN32)
-                std::fprintf(stderr, "strata generate: on Windows the graphics card's memory also needs room in the page "
-                                     "file: set it to \"System managed\" (System > About > Advanced system settings > "
-                                     "Performance > Advanced > Virtual memory), or lower --expert-cache\n");
-#endif
-                return 1;
-            }
-            if (!auto_cache || attempt - failed >= 6) break;
-            gpu::set_bytes(xcache.device_slot(0), 0, (size_t) xcache.bytes());
-            gpu::synchronize_device();
-            size_t free_b = strata::core::device_free_bytes();
-            const int64_t want = ((int64_t) o.vram_reserve_mib << 20);
-            if ((int64_t) free_b >= want - (64ll << 20)) break;
-            // short by (want - free); a figure of 0 only says "at least": the first two such reads give back 1 GiB
-            // each (under WDDM the free figure read before the allocation runs ~0.7 GiB high), later ones a quarter
-            int64_t give = want - (int64_t) free_b + (64ll << 20);
-            if (free_b < ((size_t) 16 << 20))
-                give = std::max<int64_t>(give, ++zero_reads <= 2 ? 1ll << 30 : xcache.bytes() / 4);
-            const int64_t keep_bytes = xcache.bytes() - give;
-            std::fprintf(stderr, "strata generate: only %lld MiB free once the slots are written (reserve %d MiB); "
-                                 "shrinking the expert cache\n", (long long) (free_b >> 20), o.vram_reserve_mib);
-            xcache.close();
-            if (!shrink_to(keep_bytes)) break;
-        }
-        if (failed > 0 && o.expert_cache > 0)
-            std::fprintf(stderr, "strata generate: expert cache: %d slots (%.2f GiB) after %d smaller tries - a bigger "
-                                 "page file lets it use more of the free VRAM\n",
-                         o.expert_cache, (double) xcache.bytes() / 1073741824.0, failed);
-    }
-    if (o.expert_cache > 0) {
         std::fprintf(stderr, "strata generate: expert cache %lld slots, %.2f GiB of VRAM; policy is\n",
                      (long long) xcache.slots(), xcache.gib());
         mem_mark("opening the expert cache");
@@ -3247,136 +2703,8 @@ int Model::load() {
             std::fprintf(stderr, "                 PROFILE, ranked by routing frequency, no eviction.\n");
         }
     }
-    // ---- R4.2e: fill the tier from the profile.  This is the only place the plan is applied, and it runs
-    // ONCE: with `slots` pairs and `slots` slots the cache is full when this returns, so the decode-time
-    // admission finds no room and every non-profiled expert stays a CPU miss.  That is what makes the profile
-    // the policy rather than a hint.  (With open_expert_pages, strata-q38's, the pools are filled after READY
-    // instead, by PagedEngine::fill_experts; so are a layer split's stages with open_stage_pages, below.)
-    int64_t prefilled = 0;
+    // (strata-q38 fills the experts' pools after READY, by PagedEngine::fill_experts)
     nib_st.reserve(stages.size());   // (a stage's fill holds a reference to its entry)
-    if (!open_expert_pages && !profile.empty() && srcp != nullptr) {
-        // #369 (dag08): per layer, a full layer skips only its own pairs - each layer takes its hottest experts until
-        // its range is full (one full layer used to end the whole fill, leaving most layers empty)
-        const bool per_layer = xcache.per_layer_admission();
-        const int64_t want = per_layer ? (int64_t) profile.size()
-                                       : std::min<int64_t>((int64_t) profile.size(), xcache.slots());
-        // #286: an unbuffered file tier reads the pairs in batches of 64, the next batch while this one is copied
-        std::future<void> ahead;
-        auto read_batch = [&](int64_t at) { src.prefetch_pairs(profile.data() + at, std::min<int64_t>(64, want - at)); };
-        // mapped reads: advise the next `fill_ahead` pairs so their reads overlap; STRATA_FILL_AHEAD=0 turns it off
-        int64_t fill_ahead = 0;
-        if (!per_layer && srcp == &src && !src.unbuffered()) {
-            fill_ahead = std::max(0, strata::settings().int_or("fill-ahead", 256));
-            if (fill_ahead > 0 && !src.advise_pairs(profile.data(), std::min<int64_t>(fill_ahead, want))) fill_ahead = 0;
-            std::fprintf(stderr, "strata generate: the profile fill asks for %lld pairs ahead (STRATA_FILL_AHEAD)\n",
-                         (long long) fill_ahead);
-        }
-        const auto fill_t0 = std::chrono::steady_clock::now();
-        uint64_t fill_bytes = 0;
-        if (nib::any_on()) {   // STRATA_EXPERT_NIBBLE: the converted layers' pairs go through the 4-bit fill instead
-            int64_t conv = 0;
-            for (int64_t i = 0; i < want; ++i) conv += nib::layer(profile[(size_t) i].first).on ? 1 : 0;
-            if (conv > 0 && !nib_x.begin(xcache, conv, err)) {
-                std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: %s\n", err.c_str());
-                return 1;
-            }
-        }
-        for (int64_t i = 0; i < want; ++i) {
-            if (!per_layer && srcp == &src && src.unbuffered() && i % 64 == 0) {
-                if (ahead.valid()) ahead.get();
-                else read_batch(i);
-                if (i + 64 < want) ahead = std::async(std::launch::async, [&read_batch](int64_t b) { strata::aux_cpus::pin_current_thread(); read_batch(b); }, i + 64);
-            }
-            if (fill_ahead > 0 && i + fill_ahead < want) (void) src.advise_pairs(profile.data() + i + fill_ahead, 1);
-            const int32_t slot = xcache.admit(profile[(size_t) i].first, profile[(size_t) i].second);
-            if (slot == strata::core::kNotResident) {
-                if (per_layer) continue;
-                break;
-            }
-            const uint8_t* b = srcp->blob_stable(profile[(size_t) i].first, profile[(size_t) i].second);
-            const bool nib_pair = nib_x.active() && nib::layer(profile[(size_t) i].first).on;   // STRATA_EXPERT_NIBBLE
-            if (b == nullptr || !(nib_pair ? nib_x.add(profile[(size_t) i].first, profile[(size_t) i].second, slot, b, err)
-                                           : xcache.fill_slot_blocking(slot, b, err,
-                    (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(profile[(size_t) i].first)))) {
-                std::fprintf(stderr, "strata generate: the profile fill failed at pair %lld: %s\n",
-                             (long long) i, err.c_str());
-                return 1;
-            }
-            fill_bytes += strata::kernels::cpu::expert_layout().blob_bytes(profile[(size_t) i].first);
-            ++prefilled;
-        }
-        if (nib_x.active() && !nib_x.finish(err)) {
-            std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA0: %s\n", err.c_str());
-            return 1;
-        }
-        const double fill_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - fill_t0).count();
-        // **AND ONE SLOT IS READ BACK AND COMPARED.**  A residency table that is right about indices and wrong
-        // about bytes produces a plausible token, which is this project's most expensive failure mode; the
-        // cache's own `verify_slot` is the check and it costs one 1.38 MB D2H at startup.
-        // (STRATA_EXPERT_NIBBLE: a converted slot holds 4-bit codes, not the blob's bytes - the 4-bit check below is its check)
-        if (prefilled > 0 && !nib::layer(profile[0].first).on &&
-            !xcache.verify_slot(xcache.slot_of(profile[0].first, profile[0].second),
-                                srcp->blob_stable(profile[0].first, profile[0].second), err,
-                                (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(profile[0].first))) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
-        if (nib_x.active() && nib_x.n > 0) {
-            // STRATA_EXPERT_NIBBLE: the hottest converted pair read back (its hash, its down rows); every item and every
-            // rebuilt GGUF block of every converted slot was already checked on the device
-            size_t c = 0;
-            while (c < (size_t) want && !nib::layer(profile[c].first).on) ++c;
-            if (!nib_x.check(profile[c].first, profile[c].second, srcp->blob_stable(profile[c].first, profile[c].second),
-                             err)) {
-                std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA0: %s\n", err.c_str());
-                return 1;
-            }
-            std::set<int32_t> ls;
-            for (const auto& pr : nib_x.pairs) ls.insert(pr.first);
-            std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA0: %lld slots of %zu layers transcoded to 4-bit "
-                                 "codes (%.2f s; every item round-tripped, every slot's GGUF blocks rebuilt and compared, "
-                                 "slot hashes recorded); layer %d expert %d read back\n", (long long) nib_x.n, ls.size(),
-                         nib_x.seconds, (int) profile[c].first, (int) profile[c].second);
-        }
-        mem_mark("the profile fill");
-        std::fprintf(stderr, "strata generate: pre-filled %lld of %lld slots from the profile in %.1f s (%.0f MB/s); "
-                             "slot 0 verified\n",
-                     (long long) prefilled, (long long) (per_layer ? xcache.slots() : want), fill_s,
-                     fill_s > 0 ? (double) fill_bytes / 1e6 / fill_s : 0.0);
-        if (strata::settings().is_on("verify-complement", false)) {
-            // tests: the filled slots' checksum (each slot's blob read back and hashed, then the hashes in slot order)
-            std::vector<std::pair<int32_t, int64_t>> sl;   // (slot, blob bytes)
-            for (int64_t l = 0; l < g.n_layers; ++l)
-                for (int64_t e = 0; e < g.n_expert; ++e)
-                    if (const int32_t s = xcache.slot_of(l, e); s >= 0)
-                        sl.emplace_back(s, (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(l));
-            std::sort(sl.begin(), sl.end());
-            std::vector<uint64_t> sh(sl.size(), 0);
-            std::atomic<size_t> next_slot{0};
-            std::atomic<bool> copy_ok{true};
-            auto hash_work = [&] {
-                std::vector<uint8_t> hb;
-                for (size_t i; (i = next_slot.fetch_add(1)) < sl.size();) {
-                    hb.resize((size_t) sl[i].second);
-                    if (gpu::copy(hb.data(), xcache.device_slot(sl[i].first), hb.size(), cudaMemcpyDeviceToHost) !=
-                        cudaSuccess) copy_ok = false;
-                    sh[i] = strata::core::fnv1a64(hb.data(), (uint64_t) hb.size());
-                }
-            };
-            std::vector<std::thread> hth;
-            for (int t = 1; t < 8; ++t) hth.emplace_back(hash_work);
-            hash_work();
-            for (auto& t : hth) t.join();
-            uint64_t h = strata::core::fnv1a64(nullptr, 0);
-            for (size_t i = 0; i < sl.size(); ++i) {   // field by field: a pair's padding is not part of it
-                const int64_t v[2] = {(int64_t) sl[i].first, sl[i].second};
-                h = strata::core::fnv1a64((const uint8_t*) v, sizeof v, h);
-                h = strata::core::fnv1a64((const uint8_t*) &sh[i], sizeof sh[i], h);
-            }
-            std::fprintf(stderr, "strata generate: expert cache checksum %016llx (%zu slots%s)\n", (unsigned long long) h,
-                         sl.size(), copy_ok ? "" : ", A READ-BACK FAILED");
-        }
-    }
 
     for (auto& stp : stages) {
         GpuStage& st = *stp;
@@ -3504,23 +2832,6 @@ int Model::load() {
     }
     if (multi_gpu)
         std::fprintf(stderr, "strata generate: layer split: CUDA0 runs layers 0-%lld\n", (long long) (split_at[0] - 1));
-    // THE LAYER SPLIT'S SPILL WALK, STEP 4: THE LOAN KEEPS 16.  A stage whose cache is too small to lend the prompt path a 256-token chunk and keep 128 slots behind makes the path
-    // allocate its own buffers on top (more than the reserve): the same short card as the single card's, which keeps 16 slots instead (the cache is smaller, prompts are read in
-    // smaller chunks, the start works).  Never on a card with room: it only fires when a cache is below the usual loan.
-    if (multi_gpu && !stages.empty() && g_lend_keep == 128 && o.prefill_chunk > 0 && pf_borrow && o.prefill_auto && !o.vram_reserve_given &&
-        !strata::settings().is_on("spill-off", false) && spill_discrete_gpu()) {
-        for (const auto& stp : stages) {
-            const int64_t blob_s = (int64_t) nibble_max_slot_bytes();
-            const int64_t need_s = ((int64_t) strata::prefill::Prefill::bytes_needed(g, stp->ss, 256) + blob_s - 1) / blob_s + g_lend_keep;
-            if ((int64_t) stp->cache.slots() < need_s) {
-                std::fprintf(stderr, "strata generate: short of GPU memory: CUDA%d: the cache (%lld slots) is too small to lend the prompt path 256-token buffers and keep %lld more: "
-                                     "the loan keeps 16, prompts are read in smaller chunks, expect them to be slower\n",
-                             stp->dev, (long long) stp->cache.slots(), (long long) g_lend_keep);
-                g_lend_keep = 16;
-                break;
-            }
-        }
-    }
     if (nib::any_on()) {
         // STRATA_EXPERT_NIBBLE: every expert of every layer must be in VRAM, in the cache of the card that runs the layer.
         // A converted layer's miss would be computed from the GGUF blob by the CPU or over PCIe, and a non-converted
@@ -3580,7 +2891,7 @@ int Model::load() {
             const uint64_t avg = slots > 0 ? xc.bytes() / (uint64_t) slots
                                            : (uint64_t) strata::kernels::cpu::expert_layout().max_blob;
             const int64_t slots_est = (int64_t) (((cn + 255) / 256 * 256 + avg - 1) / avg);
-            const bool lends = slots > 0 && slots_est > 0 && slots_est + g_lend_keep <= slots && slots_est * 100 <= kPct * slots;
+            const bool lends = slots > 0 && slots_est > 0 && slots_est + kLendKeep <= slots && slots_est * 100 <= kPct * slots;
             if (lends) continue;
             if ((int64_t) cn + (512ll << 20) > (int64_t) fb) {
                 probe_ok = false; probe_dev = dev; probe_need = (int64_t) cn; probe_fb = (int64_t) fb;
@@ -3712,71 +3023,6 @@ int Model::load() {
     drive.d.src = srcp;
     drive.d.n_expert = g.n_expert;
     drive.d.jobs.resize((size_t) K);
-    // P1.8 (PR 4972, re-checked as residency changes): when every routed expert sits in the GPU caches the decode reads nothing
-    // from the file tier, and its Linux defaults (io prefetch, the decode gate) and the routing-aware prefetch only cost time.
-    // Measured on 2x W7900D (gfx1100), IQ3_S experts.bin, a layer split holding 24576 of 24576: decode 57 -> 80 tok/s, the
-    // output byte-identical.  Only what the defaults switched on is touched: STRATA_IO_PREFETCH=1 keeps io prefetch and the
-    // look-ahead as before, STRATA_ROUTER_LOOKAHEAD=1 keeps the look-ahead.  The check runs here, again at every request's start and
-    // after a VRAM resize (a smaller cache, a loan that was not refilled, an adaptive swap), so a later eviction turns them
-    // back on.  STRATA_FILE_TIER_IDLE=0 turns the whole policy off.
-    file_tier_idle_ok = strata::settings().is_on("file-tier-idle", true);
-    if (srcp == &src && file_tier_idle_ok) {
-        const int64_t gpu_held_now = count_gpu_held();
-        gpu_holds_all = gpu_held_now == g.n_layers * g.n_expert;
-        if (gpu_holds_all && io_pf_by_default) {
-            src.set_io_prefetch(false, 0);
-            io_pf_suspended = true;
-            src.set_io_stats(strata::settings().is_on("io-stats", false));
-            std::fprintf(stderr, "strata generate: every expert is in the GPU caches (%lld of %lld): the file tier's Linux defaults "
-                                 "(io prefetch, the decode gate) are off, the decode reads nothing from it (STRATA_IO_PREFETCH=1 keeps them)\n",
-                         (long long) gpu_held_now, (long long) (g.n_layers * g.n_expert));
-        }
-    }
-    const int la_env = strata::settings().tri("router-lookahead");
-    la_asked = la_env == 1 || strata::settings().tri("io-prefetch") == 1;
-    // CS-T: routing-aware prefetch of the file tier (the GGUF in place): the next layer's router on this layer's MoE
-    // input predicts its experts and their pages are warmed meanwhile.  It only warms pages; STRATA_ROUTER_LOOKAHEAD=0 is
-    // the A/B arm, STRATA_LOOKAHEAD_K the experts per token (default 10).
-    // #1348, one prefetch design: with the Foresight swap space on (STRATA_FS_SLOTS) the look-ahead also runs on the pinned-RAM
-    // tiers, where there are no pages to warm, and feeds its predictions to the swap space (STRATA_FS_AHEAD=0: not)
-    fs_ahead = srcp != nullptr && strata::settings().int_or("fs-slots", 0) > 0 &&
-               strata::settings().is_on("fs-ahead", true);
-    // STRATA_LOOKAHEAD_STATS=1 (measurement only): run the predictor on any tier and score it against the real routing
-    la_stats = srcp != nullptr && strata::settings().is_on("lookahead-stats", false);
-    if (srcp != nullptr && ((srcp == &src && src.warms()) || fs_ahead || la_stats) &&
-        la_env != 0) {
-        std::vector<std::vector<uint16_t>> routers((size_t) g.n_layers);
-        bool ok = true;
-        for (int64_t l = 0; l < g.n_layers && ok; ++l) {
-            const strata::core::WeightRef* w = wt.find("blk." + std::to_string(l) + ".ffn_gate_inp.weight");
-            ok = w != nullptr && w->kind == strata::core::WeightKind::Bf16InF32 &&
-                 w->bytes == (uint64_t) (g.n_expert * g.n_embd) * 2;
-            if (!ok) break;
-            routers[(size_t) l].resize((size_t) (g.n_expert * g.n_embd));
-            ok = gpu::copy(routers[(size_t) l].data(), w->data, (size_t) w->bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
-        }
-        const int k = strata::settings().int_or("lookahead-k", 10);
-        if (ok && lookahead.start(std::move(routers), g.n_embd, g.n_expert, k, srcp, err, fs_ahead || la_stats)) {
-            drive.d.lookahead = &lookahead;
-            if (la_stats) lookahead.enable_stats(g.n_layers);
-            if (const int depth = strata::settings().int_or("io-prefetch-depth", 0); depth > 0)
-                lookahead.set_depth(depth);
-            else if (srcp == &src && src.io_prefetch())
-                lookahead.set_depth(2);
-            la_started = true;
-            if (srcp == &src && gpu_holds_all && !la_asked && !fs_ahead && !la_stats) {   // started, but not attached while nothing is read
-                drive.d.lookahead = nullptr;
-                std::fprintf(stderr, "strata generate: routing-aware prefetch off (every expert is in the GPU caches; STRATA_ROUTER_LOOKAHEAD=1 runs it)\n");
-            } else
-                std::fprintf(stderr, "strata generate: routing-aware prefetch on (the next layer's router%s)\n",
-                             fs_ahead ? ", feeding the Foresight swap space" : ", file tier");
-        } else {
-            (void) cudaGetLastError();
-            std::fprintf(stderr, "strata generate: routing-aware prefetch off (%s)\n",
-                         ok ? err.c_str() : "the routers are not BF16 in the arena");
-            err.clear();
-        }
-    }
     // ---- R4.2c: THE HIT PATH.  Every one of these is required for `hits_ready()`, which is all-or-nothing on
     // purpose: a half-configured hit path would compute some experts twice and others not at all, and a token
     // built on that is wrong rather than refused.
@@ -3809,8 +3055,7 @@ int Model::load() {
         drive.d.cache = &xcache;
         drive.d.cache_stream = main_cs;
         drive.d.cache_base = (const uint8_t*) xcache.device_slot(0);
-        drive.d.cache_blob = open_expert_pages ? xcache.slot_bytes()
-                                               : (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+        drive.d.cache_blob = xcache.slot_bytes();
         drive.d.cache_slot_off = xcache.slot_offsets();
         drive.d.hit_scratch = hit_scratch;
         drive.d.parts_out = d_parts;
@@ -3968,12 +3213,10 @@ int Model::build_hit_tables(bool dumping_layers) {
         std::fprintf(stderr, "strata generate: %s\n", err.c_str());
         return 1;
     }
-    // Plan v0.3 P3: the whole token as ONE graph whenever nothing needs a host step between the ring and post[l]
-    // (the VRAM expert tier and the per-layer dumps do).  `--no-token-graph` keeps two graphs per layer.
     // Plan v0.3 P4: with a PROFILE-filled cache the residency is static, so the hit decision moves onto the
-    // device and the token graph keeps it.  (A cache filled on demand still needs the per-layer host path.)
+    // device.  (A cache filled on demand still needs the per-layer host path.)
     graph_hits = hit_fn != nullptr && !profile.empty() && !o.no_pool;
-    if (graph_hits && !o.no_capture && !o.no_token_graph && !dumping_layers && half_dump == nullptr) {
+    if (graph_hits && !o.no_capture && !dumping_layers && half_dump == nullptr) {
         // (strata-q38 keeps its MTP drafter's experts in its pages as one more layer, layer n_layers: their rows follow)
         const size_t trunk = (size_t) (g.n_layers * g.n_expert);
         host_res.assign(trunk + (!o.mtp.empty() ? (size_t) g.n_expert : 0), strata::core::kNotResident);
@@ -4035,17 +3278,8 @@ int Model::build_hit_tables(bool dumping_layers) {
         thits.scratch = drive.d.hit_scratch;
         thits.hit_out = drive.d.hit_out;
         drive.d.host_res = host_res.data();
-        std::fprintf(stderr, "strata generate: token graph hit path: %lld resident experts, decided on the device\n",
+        std::fprintf(stderr, "strata generate: device hit path: %lld resident experts, decided on the device\n",
                      (long long) resident);
-    }
-    if (!o.no_capture && !o.no_token_graph && !dumping_layers && half_dump == nullptr &&
-        (hit_fn == nullptr || thits.on()) && !native_pack && !multi_gpu) {   // a split's token graph cannot span stages
-        if (!strata::core::session_capture_token(wt, g, ss, d_parts, loop_scratch.y_miss, loop_scratch.parts_bytes,
-                                                 tgraph, err, thits.on() ? &thits : nullptr)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
-        std::fprintf(stderr, "strata generate: token graph captured (48 layers, one launch per token)\n");
     }
     return 0;
 }
@@ -4132,10 +3366,7 @@ bool alloc_split_handoffs(const strata::core::ModelGeometry& g, int rows, std::v
     return true;
 }
 
-Model::~Model() {
-    loop_scratch.free();
-    strata::core::token_graph_free(tgraph);
-}
+Model::~Model() { loop_scratch.free(); }
 
 bool Model::is_cpu_share_default_ok() {
     // 0.1.42 (H11): the default CPU share is armed only when the host has the memory for it.  One line says why not;
@@ -4171,33 +3402,11 @@ void Model::arm_prompt_cpu_share() {
     // #1595: not by default when the cache holds every expert (nothing to take)
     strata::prefill::Prefill::arm_cpu_share(!multi_gpu && !o.no_pool,
         !multi_gpu && !o.no_pool &&
-        strata::prefill::share_rules::default_share_has_work(open_expert_pages ? xcache.resident() : xcache.slots(),
-                                                             (int64_t) (g.n_layers * g.n_expert)) &&
+        strata::prefill::share_rules::default_share_has_work(xcache.resident(), (int64_t) (g.n_layers * g.n_expert)) &&
         is_cpu_share_default_ok());   // H11
 }
 
-void Model::finish_expert_tiers() {
-    // (the arena mode has no RAM copy to exchange with: its experts are always in RAM, the tier only copies them in)
-    // pp-opt: with the file tier unbuffered, the mapped view of experts.bin is only a fallback from here on - and while
-    // it exists NTFS serves the unbuffered reads one at a time (drop_mapping).  STRATA_KEEP_MAPPING=1 keeps it (A/B).
-    if (srcp == &src && src.unbuffered() && !strata::settings().is_on("keep-mapping", false)) {
-        std::string why;
-        const bool dropped = src.drop_mapping(why);
-        std::fprintf(stderr, "strata generate: the mapped view of the experts %s (%s)\n",
-                     dropped ? "is closed" : "stays open", why.c_str());
-        // --ple-io mmap / ram maps the PLE shard for the whole run; when that shard also holds experts, NTFS still runs
-        // the unbuffered reads of that one file one at a time (the default --ple-io direct keeps no mapping)
-        if (dropped && src.gguf_mode() && !o.ple_gguf.empty() && o.ple_io != "direct")
-            std::fprintf(stderr, "strata generate: note: --ple-io %s keeps %s mapped; if that shard holds experts, their "
-                                 "reads stay serialized (--ple-io direct, the default, keeps no mapping)\n",
-                         o.ple_io.c_str(), o.ple_gguf.c_str());
-    }
-}
-
-void Model::use_expert_source(strata::core::ExpertSource& source) {
-    srcp = drive.d.src = &source;
-    drive.d.lookahead = nullptr;
-}
+void Model::use_expert_source(strata::core::ExpertSource& source) { srcp = drive.d.src = &source; }
 
 void Model::set_prompt_pinned_share() {
     if (srcp == nullptr || o.prefill_chunk <= 0) return;
@@ -4284,16 +3493,7 @@ void Model::release_card_layers(strata::core::WeightTable& card_wt, strata::core
             ++it;
             continue;
         }
-        std::set<std::string> names = get_layer_names(l, l + 1);
-        // Router lookahead keeps these in the primary model-wide arena throughout cut moves.
-        if (&card_wt == &wt && o.mmap_experts)
-            for (auto name = names.begin(); name != names.end();) {
-                if (name->ends_with(".ffn_gate_inp.weight"))
-                    name = names.erase(name);
-                else
-                    ++name;
-            }
-        card_wt.release(names);
+        card_wt.release(get_layer_names(l, l + 1));
         dense.release(l, l + 1, card_wt);
         strata::core::release_device(it->second);
         it = arenas.erase(it);
@@ -4321,7 +3521,6 @@ bool Model::load_card_layer(strata::core::WeightTable& card_wt, std::map<int64_t
     return true;
 }
 
-int64_t g_lend_keep = 128;
 std::atomic<bool> g_uma_pinned_complement{false};
 
 bool spill_discrete_gpu() {
@@ -4351,12 +3550,10 @@ std::string vram_free_note() {
 // Gets the share (%) of an expert cache's slots the prompt path may borrow with --prefill auto.  At 8192-token chunks
 // nearly every expert streams anyway, so a lent slot costs little: 90% when the copies are DMA from pinned RAM (Q2_0
 // 8192 + a 384-slot ring: 1283 tok/s), 85% when host copies are the limit (lending more only streams more through
-// them).  A card too short for the usual loan (g_lend_keep below 128, see the cache sizing) lends what it must: 100%.
-// Read when called: the pinned share and g_lend_keep are set once the RAM copy and the cache are known.
-// STRATA_PREFILL_LEND_PCT overrides (tuning).
+// them).  Read when called: the pinned share is set once the RAM copy is known.  STRATA_PREFILL_LEND_PCT overrides
+// (tuning).
 int64_t get_auto_lend_pct() {
-    const int dflt = g_lend_keep != 128 ? 100 : strata::prefill::Prefill::pinned_share() >= 0.9 ? 90 : 85;
-    return (int64_t) strata::settings().int_or("prefill-lend-pct", dflt);
+    return strata::settings().int_or("prefill-lend-pct", strata::prefill::Prefill::pinned_share() >= 0.9 ? 90 : 85);
 }
 
 void rss_probe(const char* where) {
@@ -4371,52 +3568,6 @@ void rss_probe(const char* where) {
     std::fclose(f);
     std::fprintf(stderr, "strata rss: %s: RssFile %.2f GiB\n", where, (double) kb / (1024.0 * 1024.0));
     std::fflush(stderr);
-}
-
-/// One more launch with the prompt path's buffers in place: a 64 MiB allocation, a stream, a fill and a wait.  On an integrated GPU whose pool is full the driver cannot
-/// build the command buffer ("PAL failed to submit CMD") and every later launch fails with "unspecified launch failure"; this finds it before the prompt is read.
-#if defined(STRATA_USE_HIP)
-static bool uma_launch_probe(std::string& why) {
-    (void) cudaGetLastError();
-    void* p = nullptr;
-    if (cudaMalloc(&p, 64ull << 20) != cudaSuccess) { why = "a 64 MiB allocation failed"; (void) cudaGetLastError(); return false; }
-    cudaStream_t st = nullptr;
-    bool ok = gpu::create_stream_with_flags(&st, cudaStreamNonBlocking) == cudaSuccess;
-    if (!ok) why = "a stream could not be created";
-    if (ok) ok = gpu::set_bytes_async(p, 0, 64ull << 20, st) == cudaSuccess && gpu::synchronize_stream(st) == cudaSuccess && cudaGetLastError() == cudaSuccess;
-    if (!ok && why.empty()) why = "a launch failed";
-    if (st != nullptr) gpu::destroy_stream(st);
-    cudaFree(p);
-    if (!ok) (void) cudaGetLastError();
-    return ok;
-}
-#endif
-
-/// Integrated GPU (Strix Halo), the prompt path's own buffers, a chunk above the 16384 default that the person or the environment named: the unified pool reads 0 MiB free
-/// on a start that works, so how much room is left cannot be read, and 32768 on a UD-Q4_K_XL cache that fills the pool takes the last of it (the driver then cannot create a
-/// stream, and the context is unusable from then on: HIP 719 at the first launch, after the prompt was read).  So once the buffers are in place one stream, fill and wait are
-/// tried; if they fail the engine says so in one line and ends, before any prompt is read, instead of dying after the prefill.  It cannot step down in the same process (the
-/// failed context aborts on the first call that touches it).  Never for the 16384 default, a chunk that borrows cache slots, or a discrete GPU.  STRATA_PF_OWN_PROBE_OFF=1 skips it.
-void uma_refuse_chunk_if_full(int64_t chunk, bool borrows, double cache_gib) {
-#if !defined(STRATA_USE_HIP)
-    (void) chunk; (void) borrows; (void) cache_gib;   // observed on the Strix Halo (HIP) only: CUDA builds are untouched
-    return;
-#else
-    if (borrows || chunk <= 16384 || spill_discrete_gpu() ||
-        strata::settings().is_on("pf-own-probe-off", false))
-        return;
-    std::string why;
-    if (uma_launch_probe(why)) {
-        if (strata::settings().int_or("trace", 0) > 0)
-            std::fprintf(stderr, "strata trace: the launch probe passed with a %lld-token chunk\n", (long long) chunk);
-        return;
-    }
-    const int64_t next = strata::core::gfx12_chunk_step_down(chunk);
-    std::fprintf(stderr, "strata generate: a %lld-token prompt chunk does not fit beside the %.1f GiB expert cache on this GPU (%s): use --prefill auto:%lld, or a smaller --expert-cache\n",
-                 (long long) chunk, cache_gib, why.c_str(), (long long) next);
-    std::fflush(stderr);
-    std::_Exit(2);
-#endif
 }
 
 /// STRATA_TRACE=1: the VRAM left at a step of the startup (finds what fills the card after the cache is sized)

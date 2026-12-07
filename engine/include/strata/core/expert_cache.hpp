@@ -29,8 +29,6 @@
 #include <string>
 #include <vector>
 
-#include "strata/base/gpu/vmm.hpp"
-
 namespace strata::core {
 
 /// Where one expert's VRAM lives, or -1.  `int32_t` and not a bool because the slot index is what the kernel
@@ -224,9 +222,6 @@ public:
     void seal() { sealed_ = true; }
     bool sealed() const { return sealed_; }
 
-    /// The elastic K/V (--kv-grow): the arena in a VMM range (vmm.hpp) instead of one cudaMalloc, so the K/V can take
-    /// single chunks of it and give them back. Applies to the next `open`; ignored where VMM is not available.
-    static void set_vmm(bool enabled);
     /// Byte offset of slot `s` in the arena (s == slots(): the end).
     uint64_t slot_offset(int64_t s) const { return off_.empty() ? (uint64_t) s * (uint64_t) blob_ : off_[(size_t) s]; }
     /// The arena bytes of slot `s` (its blob, any slack and the guard).
@@ -262,7 +257,6 @@ private:
     std::vector<unsigned long long> segs_;   ///< #533: each segment's physical handle (0: unmapped)
     std::vector<int64_t> seg_size_;     ///< #533: each segment's size (the last one may be shorter)
     int64_t mapped_segs_ = 0;           ///< #533: segments [0, mapped_segs_) are backed
-    std::unique_ptr<VmmRange> vmm_;    ///< the arena's range when it is in VMM (set_vmm)
     bool external_ = false;            ///< the arena is open's caller's
     int device_ = -1;                  ///< the GPU current at `open`: the fills count as its host traffic
     std::vector<int32_t> residency_;   ///< [n_layers * n_expert] -> slot or kNotResident

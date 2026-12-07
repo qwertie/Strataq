@@ -267,7 +267,7 @@ inline const Config& config() {
 /// With the switch on, the first environment setting it refuses, as a message (empty = none): the paths that would
 /// read a converted slot as GGUF blocks, write GGUF bytes into one, or run other kernels for the converted layers
 /// than the ones the 4-bit kernels are bit for bit.  The command-line half (--peer-device, remote expert caches,
-/// --kv-grow, --vram-elastic), the cc 6.0 check, full residency and no loan are generate.cpp's checks; the prompt
+/// --vram-elastic), the cc 6.0 check, full residency and no loan are generate.cpp's checks; the prompt
 /// path's own (MMQ on every converted layer) is Prefill::nibble_prompt_check.
 inline std::string env_conflicts() {
     const strata::Settings& s = strata::settings();
@@ -277,7 +277,6 @@ inline std::string env_conflicts() {
     if (s.tri("pf-fused") == 1) return "STRATA_PF_FUSED=1 (the fused prompt kernels read GGUF blocks)";
     if (s.int_or("fs-slots", 0) > 0) return "STRATA_FS_SLOTS (Foresight swaps GGUF blobs into slots)";
     if (s.tri("expert-v2") == 1) return "STRATA_EXPERT_V2=1 (the S26 kernels, not the CUDA layout, on IQ3_S)";
-    if (s.tri("kv-grow") == 1) return "STRATA_KV_GROW (the elastic K/V moves slots at their GGUF size)";
     if (const int mode = s.int_or("exp-mode", -1); mode > 0 && mode != 8)
         return "STRATA_EXP_MODE other than 0 or 8 (another layout's gate/up kernels)";
     return {};
