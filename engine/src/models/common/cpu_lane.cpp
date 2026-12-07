@@ -2,8 +2,10 @@
 #include "strata/models/common/cpu_lane.hpp"
 
 #include "strata/base/gpu/runtime.hpp"
+#include "strata/base/platform/coarse_clock.hpp"
 #include "strata/base/platform/cpu_relax.hpp"
 #include "strata/base/platform/os.hpp"
+#include "strata/common/kernels/cpu/lane_timeline.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -127,6 +129,9 @@ bool CpuExpertLane::try_serve(int b) {
     const LaneSlot s = box.mail->host(seq);
     if (*(volatile uint32_t*) s.seq != seq) return false;
     strata_load_fence();
+    strata::kernels::cpu::LaneTimeline* const tl = strata::kernels::cpu::LaneTimeline::get();
+    if (tl != nullptr)
+        tl->begin(strata::kernels::cpu::timeline_now_ns());
     LaneRequest req;
     req.box = b;
     req.seq = seq;
@@ -158,22 +163,28 @@ bool CpuExpertLane::try_serve(int b) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (box.mail->released()) *(volatile uint32_t*) s.done_seq = UINT32_MAX;   // (a release() meanwhile wins)
     strata_store_fence();
+    if (tl != nullptr) {
+        tl->answered = strata::kernels::cpu::timeline_now_ns();
+        tl->layer = req.layer;
+        tl->tokens = req.tokens;
+        tl->write();
+    }
     return true;
 }
 
 void CpuExpertLane::run_thread() {
     // spin through a decode's layers; after 250 ms without a request, nap between looks
-    auto last = std::chrono::steady_clock::now();
+    int64_t last = strata::platform::coarse_now_ms();
     while (!quit_.load(std::memory_order_relaxed)) {
         bool any = false;
         for (size_t b = 0; b < boxes_.size(); ++b)
             any = try_serve((int) b) || any;
         if (any) {
-            last = std::chrono::steady_clock::now();
+            last = strata::platform::coarse_now_ms();
             continue;
         }
         strata_cpu_pause();
-        if (std::chrono::steady_clock::now() - last > std::chrono::milliseconds(250))
+        if (strata::platform::coarse_now_ms() - last > 250)
             nap();
     }
 }

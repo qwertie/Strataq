@@ -263,31 +263,46 @@ uint64_t PagePool::count_expert_places(uint32_t pages, uint64_t most) const {
     return std::min({n, most, (free_pages_ - keep) / pages});
 }
 
-PageId PagePool::use_expert(ExpertKey key) {
-    return set_expert_use(key, false);
+PageId PagePool::use_expert(ExpertKey key, PageId first) {
+    return set_expert_use(key, first, false);
 }
 
 PageId PagePool::demote_expert(ExpertKey key) {
-    return set_expert_use(key, true);
+    return set_expert_use(key, no_page, true);
 }
 
-/// Does use_expert's work, or demote_expert's when `demote`, keeping the eviction orders sorted.
-PageId PagePool::set_expert_use(ExpertKey key, bool demote) {
+/// Does use_expert's work, or demote_expert's when `demote`, keeping the eviction orders sorted; `first` as in
+/// use_expert.
+PageId PagePool::set_expert_use(ExpertKey key, PageId first, bool demote) {
     open_due();
-    const auto it = experts_.find(key);
-    if (it == experts_.end())
-        return no_page;
-    const PageId first = it->second;
-    Run& r = runs_.at(first);
-    const auto before = std::make_tuple(r.last_use, r.uses, first);
+    auto run = first != no_page ? runs_.find(first) : runs_.end();
+    if (run == runs_.end() || run->second.use != RunUse::expert || run->second.expert.layer != key.layer ||
+        run->second.expert.expert != key.expert) {
+        const auto it = experts_.find(key);
+        if (it == experts_.end())
+            return no_page;
+        first = it->second;
+        run = runs_.find(first);
+    }
+    Run& r = run->second;
     r.last_use = demote ? 0 : now_;
     r.uses = demote ? 0 : r.uses + 1;
-    const auto after = std::make_tuple(r.last_use, r.uses, first);
-    for (UseOrder* order : {&by_use_, &size_by_use_.at(r.pages)}) {
-        auto node = order->extract(before);
-        node.value() = after;
-        order->insert(std::move(node));
-    }
+    // A use is the latest but for the other experts used in the same clock tick, so its place is found by stepping
+    // back from the end: the searches from the root that this replaces took ~0.4 us a use (Ryzen 5 5600G, 24K experts).
+    const auto relist = [&](UseOrder& order, UseOrder::iterator& at) {
+        auto node = order.extract(at);
+        node.value() = {r.last_use, r.uses, first};
+        if (demote) {
+            at = order.insert(std::move(node)).position;
+            return;
+        }
+        auto place = order.end();
+        while (place != order.begin() && *std::prev(place) > node.value())
+            --place;
+        at = order.insert(place, std::move(node));
+    };
+    relist(by_use_, r.use_entry);
+    relist(size_by_use_.at(r.pages), r.size_use_entry);
     return first;
 }
 
@@ -309,7 +324,7 @@ PageId PagePool::replace_expert(ExpertKey out, ExpertKey in) {
         return no_page;
     const PageId first = it->second;
     Run& r = runs_.at(first);
-    unlist_expert(r, first);
+    unlist_expert(r);
     r.expert = in;
     r.last_use = now_;
     r.uses = 1;
@@ -433,7 +448,7 @@ PoolLend PagePool::lend(uint32_t pages, uint64_t keep_free) {
         const Run expert = runs_.at(first);
         if (const PageId to = find_expert_place(expert.pages, keep_free + blocks);
             to != no_page && hooks_.copy(to, first, expert.pages)) {
-            unlist_expert(expert, first);
+            unlist_expert(expert);
             list_expert(runs_.at(take(to, expert)), to);
             release(first, 0);
             hooks_.relocated(expert.expert, to);
@@ -853,23 +868,24 @@ void PagePool::evict(PageId first, uint64_t open_at) {
 
 /// Frees the pages of the expert whose run starts at `first`; experts may take them from clock time `open_at`.
 void PagePool::free_expert(PageId first, uint64_t open_at) {
-    unlist_expert(runs_.at(first), first);
+    unlist_expert(runs_.at(first));
     release(first, open_at);
 }
 
-/// Records that expert run `r` at `first` holds its expert (its place and its use).
-void PagePool::list_expert(const Run& r, PageId first) {
+/// Records that expert run `r` at `first` holds its expert (its place and its use); `r` keeps its entries in the
+/// eviction orders.
+void PagePool::list_expert(Run& r, PageId first) {
     experts_[r.expert] = first;
-    by_use_.insert({r.last_use, r.uses, first});
-    size_by_use_[r.pages].insert({r.last_use, r.uses, first});
+    r.use_entry = by_use_.insert({r.last_use, r.uses, first}).first;
+    r.size_use_entry = size_by_use_[r.pages].insert({r.last_use, r.uses, first}).first;
     expert_pages_ += r.pages;
 }
 
 /// Forgets what list_expert recorded.
-void PagePool::unlist_expert(const Run& r, PageId first) {
+void PagePool::unlist_expert(const Run& r) {
     experts_.erase(r.expert);
-    by_use_.erase({r.last_use, r.uses, first});
-    size_by_use_[r.pages].erase({r.last_use, r.uses, first});
+    by_use_.erase(r.use_entry);
+    size_by_use_.at(r.pages).erase(r.size_use_entry);
     expert_pages_ -= r.pages;
 }
 

@@ -256,7 +256,8 @@ const uint8_t* RamExperts::blob(int64_t layer, int64_t expert) {
     const std::unique_lock lock(mu_);
     if (holds(layer, expert)) {
         ++pages_.traffic().hits;
-        return get_page((int32_t) pages_.pool().use_expert({(int32_t) layer, (int32_t) expert}));
+        return get_page((int32_t) pages_.pool().use_expert({(int32_t) layer, (int32_t) expert},
+                                                           first_page_[index_of(layer, expert)]));
     }
     ++pages_.traffic().misses;
     if (const uint8_t* staged = find_staged(layer, expert))
