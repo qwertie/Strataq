@@ -1048,6 +1048,27 @@ Decode moves 5-10% between starts on this PC, so only the CPU time an expert is 
 build had the one-batch layer and the clock changes but not the page pool's; parity `--exact` against 12f9f8c12
 passes for `cpu`, `mix20` and `gpu_stream`.
 
+**The lane's leftovers (7 December 2026, later).** Same PC, pack and prompts, against 5e93a3852. Each change keeps
+every bit (parity `--exact`: `cpu`, `mix20`, `gpu_stream`).
+
+- The 9 layers whose down rows are Q2_0 still ran as two batches, with the pool's threads busy for 85-88% of each.
+  They now run as one batch too: pool time an expert at those layers 89.7 → 70.7 µs with the 3080 alone, 95.0 → 74.0
+  µs with the 8-layer split (lane timeline, one start each; the clock change below was in the same build).
+- The GPU host thread waits for each layer's answer on the lane's SMT sibling and read the precise clock once every
+  1024 pauses: 100,000-190,000 system calls a second (counted with an `LD_PRELOAD` clock_gettime counter). The token
+  path's timers now read the time stamp counter (`fast_now_ns`, Linux x86 only). CPU ms an expert 0.080 → 0.077
+  alone and 0.084 → 0.081 split (A B B A, profile totals); the lane's serial steps got faster too (planning 12.0 →
+  10.7 µs, input quantization 5.8 → 4.3, adding the rows 4.8 → 3.3, medians alone).
+- The lane's thread had no current GPU, so each request's `cudaGetDevice` took ~8 µs (3.9 µs in a test program, 0.024
+  after `cudaSetDevice`). The lane now sets its GPU when it starts: planning 10.7 → 1.6 µs a request alone (the split
+  switched devices already and stays at 6 µs).
+- Left as they are, each under ~1% of a ~650 µs layer (a request and the GPU's work after it): quantizing the inputs
+  (4.3 µs), adding the rows (3.3 µs) and the RAM page pool's expert use (`blob()` takes 1.8 µs an expert, ~5 experts a
+  request).
+- Seen but not changed: with the 8-layer split about 20% of lane requests spend over 0.5 ms building their jobs (under
+  1% with the 3080 alone). That start drops the experts the GPU evicts (`--copy-back auto` chose it: copying back 3.3
+  GB/s against the SSD's 3.5), so these are probably reads from the SSD (not confirmed).
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no
