@@ -1,6 +1,7 @@
-// include/strata/base/gpu/runtime.hpp - the device runtime as shared code sees it: memory, copies and errors, without
-// the CUDA runtime's own names, so that code above this layer builds for every backend.  Streams are passed as `void*`
-// (a cudaStream_t; null: the legacy default stream).  Each call works on the calling thread's current device.
+// include/strata/base/gpu/runtime.hpp - the device runtime as shared code sees it: memory, copies, errors and the
+// current device, without the CUDA runtime's own names, so that code above this layer builds for every backend.
+// Streams are passed as `void*` (a cudaStream_t; null: the legacy default stream).  Each call works on the calling
+// thread's current device.
 #pragma once
 
 #include <cstddef>
@@ -37,6 +38,8 @@ bool gpu_copy(void* dst, const void* src, size_t bytes);
 void* gpu_host_alloc_mapped(size_t bytes, void** device_view);
 /// Frees memory that gpu_host_alloc_mapped gave.
 void gpu_host_free(void* p);
+/// Selects GPU number `device` for the calling thread's later calls; false when the runtime refuses.
+bool gpu_set_device(int device);
 
 /// Tells whether a GPU runtime error's text (cudaGetErrorString's, or a message that quotes it) says the device context
 /// is gone: after an illegal memory access, a launch failure or a hardware exception every later call of the process

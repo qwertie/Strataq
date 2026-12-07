@@ -93,6 +93,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include "strata/base/platform/coarse_clock.hpp"
 #include "strata/base/platform/cpu_relax.hpp"
 
 namespace strata::core {
@@ -579,7 +580,7 @@ void Verifier::serve_request(const strata::models::LaneRequest& req, strata::mod
     if (serve_failed_.load(std::memory_order_acquire))
         return;
     const OnDevice on_device(device_);   // (the lane's thread: the pool's copies and plan go to this verifier's GPU)
-    const Clock::time_point b = Clock::now();
+    const int64_t b = strata::platform::fast_now_ns();
     const int grp = req.tag & 0xff, tb = req.tag >> 8;
     const int64_t l = req.layer;
     const uint32_t want = req.seq;
@@ -604,8 +605,9 @@ void Verifier::serve_request(const strata::models::LaneRequest& req, strata::mod
         *(volatile uint32_t*) h_flagA_ = want;
         raise_flag_b_ordered(want);   // behind any copy still queued from an earlier layer
     }
-    if (g_trace) trace_ev("SERVED", want - 1, l, (int64_t) ms_since(b));   // aux: ms the CPU experts took
-    ms_pool += ms_since(b);
+    const double served_ms = (double) (strata::platform::fast_now_ns() - b) / 1e6;
+    if (g_trace) trace_ev("SERVED", want - 1, l, (int64_t) served_ms);   // aux: ms the CPU experts took
+    ms_pool += served_ms;
 }
 
 bool Verifier::release_gpu_waits(int timeout_ms) {
@@ -3129,15 +3131,15 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
     for (int64_t k = 0; k < steps; ++k) {
         const int64_t l = lb_ + k / G;
         const uint32_t want = (uint32_t) (k + 1);
-        const Clock::time_point a = Clock::now();
-        auto last_flush = a;
+        const int64_t a = strata::platform::fast_now_ns();
+        int64_t last_flush = a;
         uint32_t spins = 0;
         progress_at("verify window: waiting for the GPU to reach layer", l);
         while (!lane_->answered(lane_id_, want)) {
             strata_cpu_pause();
             if ((++spins & 1023u) != 0) continue;
-            const auto now = Clock::now();
-            if (now - last_flush > std::chrono::microseconds(2000)) {
+            const int64_t now = strata::platform::fast_now_ns();
+            if (now - last_flush > 2'000'000) {   // 2 ms
                 last_flush = now;
 #if defined(STRATA_VERIFY_HGL)
                 const cudaError_t q = launch_o ? launch_o->query() : gpu::query_stream(cs_);
@@ -3152,7 +3154,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
                     return false;
                 }
             }
-            if (now - a > std::chrono::seconds(20)) {
+            if (now - a > 20'000'000'000) {   // 20 s
                 // #267: the caller ends the engine; no spin kernel may outlive it
 #if defined(STRATA_VERIFY_HGL)
                 trace_ev("TIMEOUT", k, l, (int64_t) (launch_o ? launch_o->query() : gpu::query_stream(cs_)));
@@ -3170,7 +3172,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
                 return false;
             }
         }
-        const Clock::time_point b = Clock::now();
+        const int64_t b = strata::platform::fast_now_ns();
         if (probe_this && k == 0)
             std::fprintf(stderr, "strata tdr-probe: window %d T=%d: the first layer (%lld) answered %.2f ms after the launch began\n", probe_idx, T,
                          (long long) l, ms_since(probe_t0));
@@ -3189,7 +3191,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             ms_host += ms_since(tp);
         }
         if (!(test_stall && k + 1 == steps)) *flag = want;
-        ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
+        ms_wait += (double) (b - a) / 1e6;
     }
     // (#646 staged the next stage's inputs here; 0.1.39b keeps the layer split's order: each stage stages its own)
     if (chain) {
@@ -4387,15 +4389,15 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
     for (int64_t k = 0; k < steps; ++k) {
         const int64_t l = lb_ + k;
         const uint32_t want = (uint32_t) (k + 1);
-        const Clock::time_point a = Clock::now();
-        auto last_flush = a;
+        const int64_t a = strata::platform::fast_now_ns();
+        int64_t last_flush = a;
         uint32_t spins = 0;
         progress_at("verify batch: waiting for the GPU to reach layer", l);
         while (!lane_->answered(lane_id_, want)) {
             strata_cpu_pause();
             if ((++spins & 1023u) != 0) continue;
-            const auto now = Clock::now();
-            if (now - last_flush > std::chrono::microseconds(2000)) {
+            const int64_t now = strata::platform::fast_now_ns();
+            if (now - last_flush > 2'000'000) {   // 2 ms
                 last_flush = now;
                 const cudaError_t q = gpu::query_stream(cs_);
                 if (q != cudaErrorNotReady && !lane_->answered(lane_id_, want)) {
@@ -4404,18 +4406,18 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
                     return false;
                 }
             }
-            if (now - a > std::chrono::seconds(20)) {
+            if (now - a > 20'000'000'000) {   // 20 s
                 err = "verify batch: timed out at layer " + std::to_string(l) + released_note(release_gpu_waits(5000));
                 return false;
             }
         }
-        const Clock::time_point b = Clock::now();
+        const int64_t b = strata::platform::fast_now_ns();
         if (serve_failed_.load(std::memory_order_acquire)) {
             err = serve_err_;
             return false;
         }
         *flag = want;
-        ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
+        ms_wait += (double) (b - a) / 1e6;
     }
     const cudaError_t se = gpu::synchronize_stream(cs_);
     if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }

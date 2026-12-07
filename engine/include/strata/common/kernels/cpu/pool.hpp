@@ -415,8 +415,7 @@ private:
     // expert's intermediate (`quant` 0 -> 1 -> 2).  Every gate/up task has a lower index than every down task, claims
     // hand the indices out in order and a gate/up task waits for nothing, so a waiting down task always waits for a
     // running task: no deadlock.  Every row comes from the same kernel and bytes: the outputs are the two-phase bits.
-    // Not under the NUMA split, which cuts the phases into slices, nor for Q2_0 rows, which no test runs this way, nor
-    // in a pool of one worker.
+    // Not under the NUMA split, which cuts the phases into slices, nor in a pool of one worker.
     struct alignas(64) DepExpert {
         std::atomic<int32_t> gu_left{0};   ///< the expert's gate/up tasks not yet finished
         std::atomic<int32_t> quant{0};     ///< its intermediate: 0 not quantized, 1 being quantized, 2 quantized

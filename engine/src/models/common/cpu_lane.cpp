@@ -103,11 +103,13 @@ int CpuExpertLane::add(LaneMailbox* box) {
     return (int) boxes_.size() - 1;
 }
 
-void CpuExpertLane::start(ServeFn serve, std::vector<int> cpus) {
+void CpuExpertLane::start(ServeFn serve, std::vector<int> cpus, int device) {
     serve_ = std::move(serve);
     quit_.store(false);
-    thread_ = std::thread([this, cpus] {
+    thread_ = std::thread([this, cpus, device] {
         strata::platform::pin_self(cpus);
+        if (device >= 0)
+            (void) strata::core::gpu_set_device(device);
         run_thread();
     });
 }

@@ -687,10 +687,6 @@ void diag_active_pool(std::FILE* f) {
 }
 /// Gets the coarse clock of the host's state stamps (`hstate_ms_`), which the token path writes several times a layer.
 int64_t now_ms() { return strata::platform::coarse_now_ms(); }
-int64_t now_ns() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
 // CBA: one plain global, written by the constructor and destructor of the pool that owns it; fine while pools are
 // built and destroyed on one thread (generate's measure pools, then the main one), an atomic owner if that changes.
 NumaSplitPlan g_numa_plan;
@@ -988,7 +984,7 @@ void ExpertPool::worker(int id) {
         //
         // After `kSpinBeforeSleep` with no work the worker sleeps instead (issue #4).  The clock is read once
         // every 1024 pauses, so the spin itself is unchanged.
-        const auto parked_at = std::chrono::steady_clock::now();
+        const int64_t parked_at = strata::platform::fast_now_ns();
         uint32_t spins = 0;
         const uint64_t um = umwait_cycles();
 #if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)   // MSVC proper: clang-cl (the Windows HIP build) has no WAITPKG intrinsics by default
@@ -1011,7 +1007,8 @@ void ExpertPool::worker(int id) {
                 strata_cpu_pause();
                 if ((++spins & 1023u) != 0) continue;
             }
-            if (std::chrono::steady_clock::now() - parked_at < spin_before_sleep_) continue;
+            if (strata::platform::fast_now_ns() - parked_at < std::chrono::nanoseconds(spin_before_sleep_).count())
+                continue;
             std::unique_lock<std::mutex> lk(sleep_mu_);
             wstate_[(size_t) id].store(kSleeping, std::memory_order_relaxed);
             sleepers_.fetch_add(1, std::memory_order_seq_cst);
@@ -1114,7 +1111,7 @@ uint32_t ExpertPool::begin_batch(int n) {
             ns.drained_ns.store(0, std::memory_order_relaxed);
             ns.head.store(pack_head(e, (uint32_t) ns.tasks, 0), std::memory_order_release);
         }
-        pub_ns_ = now_ns();
+        pub_ns_ = strata::platform::steady_now_ns();
     } else {
         done_.store(0, std::memory_order_relaxed);
         head_.store(pack_head(e, (uint32_t) n, 0), std::memory_order_release);
@@ -1249,7 +1246,7 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
             const uint32_t t = (uint32_t) ns.tasks;
             // the slice's last task stamps its drain time; read by the host once this thread has parked again
             if (ns.done.fetch_add(1, std::memory_order_release) + 1 == t)
-                ns.drained_ns.store(now_ns(), std::memory_order_relaxed);
+                ns.drained_ns.store(strata::platform::steady_now_ns(), std::memory_order_relaxed);
         } else {
             done_.fetch_add(1, std::memory_order_release);
         }
@@ -1425,7 +1422,7 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
         mjobs_ = jobs + b0;
         nfmt_ = &f;
         narithmetic_ = arithmetic;
-        if (dep_on_ && numa_n_ == 0 && n_ > 1 && !q2_native_kernels(f.gu_type) && !q2_native_kernels(f.d_type)) {
+        if (dep_on_ && numa_n_ == 0 && n_ > 1) {
             // the whole layer as one batch (DepExpert): about as many tasks a phase as the two-phase batch has
             const auto get_expert_tasks = [&](int rows) {
                 return (std::max)(1, (std::min)(rows, (phase_tasks((int64_t) nb * rows) + nb - 1) / nb));

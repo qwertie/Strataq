@@ -114,8 +114,10 @@ public:
     /// Adds a mailbox whose first request is number 1; gets its index.  Before start().
     int add(LaneMailbox* box);
     /// Starts answering on the service's thread, which runs only on the logical CPUs `cpus` if any are given
-    /// (platform::pin_self); with none it keeps the affinity the OS gives a new thread.
-    void start(ServeFn serve, std::vector<int> cpus = {});
+    /// (platform::pin_self); with none it keeps the affinity the OS gives a new thread.  `device` (-1: none) is made
+    /// the thread's current GPU first: on a thread without one, each cudaGetDevice (as in OnDevice) takes ~4 us
+    /// (CUDA 13, Linux).
+    void start(ServeFn serve, std::vector<int> cpus = {}, int device = -1);
     /// Stops the service's thread.
     void stop();
     /// Makes mailbox `box` answer request 1 next and clears its slots (LaneMailbox::reset); only while no request

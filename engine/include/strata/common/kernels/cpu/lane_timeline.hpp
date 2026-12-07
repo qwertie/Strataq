@@ -5,24 +5,16 @@
 // CPU time goes between the kernels: the hand-out to the workers, their wake-up, uneven tasks, the barriers.
 #pragma once
 
-#include "strata/base/platform/cpu_relax.hpp"
+#include "strata/base/platform/coarse_clock.hpp"
 #include "strata/base/settings.hpp"
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <thread>
-#if defined(_MSC_VER)
-#include <intrin.h>      // __rdtsc
-#elif defined(STRATA_X86)
-#include <x86intrin.h>   // __rdtsc (Clang's immintrin.h does not declare it)
-#endif
 
 namespace strata::kernels::cpu {
 
-/// Gets the timeline's clock in nanoseconds: on x86 the time stamp counter scaled to steady_clock, which reads in a
-/// few ns (steady_clock itself is a 1.6 us system call where the kernel's clock source is the HPET).
-inline int64_t timeline_now_ns();
+/// Gets the timeline's clock in nanoseconds (fast_now_ns).
+inline int64_t timeline_now_ns() { return strata::platform::fast_now_ns(); }
 
 /// The steps of one lane request, as timeline_now_ns() stamps (0: the step did not happen).  The lane's thread writes
 /// the request's fields; each pool thread writes only its own `Thread` slots, while a phase runs.
@@ -55,28 +47,6 @@ struct LaneTimeline {
     /// Appends the record as one line to the setting's file (with a header line first).
     void write();
 };
-
-namespace detail {
-/// Gets steady_clock's time in nanoseconds: timeline_now_ns's calibration, and its clock off x86.
-inline int64_t steady_now_ns() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-}  // namespace detail
-
-inline int64_t timeline_now_ns() {
-#if defined(STRATA_X86)
-    static const double ns_per_tick = [] {
-        const int64_t t0 = detail::steady_now_ns();
-        const uint64_t c0 = __rdtsc();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        return (double) (detail::steady_now_ns() - t0) / (double) (__rdtsc() - c0);
-    }();
-    return (int64_t) ((double) __rdtsc() * ns_per_tick);
-#else
-    return detail::steady_now_ns();
-#endif
-}
 
 inline LaneTimeline* LaneTimeline::get() {
     static LaneTimeline* const t = strata::settings().text("lane-timeline") != nullptr ? new LaneTimeline : nullptr;
