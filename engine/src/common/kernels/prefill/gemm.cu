@@ -708,6 +708,7 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
     workspace_ = workspace;
     note(cublasSetWorkspace(h, workspace_, ws_bytes), "cublasSetWorkspace");
     note(cublasSetMathMode(h, CUBLAS_DEFAULT_MATH), "cublasSetMathMode");
+    load_kernels();
     scratch_ = scratch;
     scratch_elems_ = scratch_elems;
 #if defined(__HIPCC__) && defined(STRATA_HIPBLASLT_AVAILABLE)
@@ -787,6 +788,7 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
     }
     note(cublasSetWorkspace(h, workspace_, ws), "cublasSetWorkspace");
     note(cublasSetMathMode(h, CUBLAS_DEFAULT_MATH), "cublasSetMathMode");
+    load_kernels();
 #if defined(__HIPCC__) && defined(STRATA_HIPBLASLT_AVAILABLE)
     hipblaslt_state_ = create_hipblaslt_state(workspace_, ws).release();
 #endif
@@ -803,6 +805,33 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
     }
     scratch_elems_ = scratch_elems;
     return true;
+}
+
+void Gemm::load_kernels() {
+#if !defined(__HIPCC__)
+    static std::atomic<uint64_t> loaded{0};   // a bit per GPU; a GPU beyond the 64th loads at every call
+    int device = 0;
+    cudaGetDevice(&device);
+    const uint64_t bit = device < 64 ? 1ull << device : 0;
+    if (loaded.fetch_or(bit) & bit) return;
+    // One FP16 and one BF16 product of 16 x 16 load every library the prompt path's products use (measured on sm_86
+    // for T 1-32768, also with CUBLAS_GEMM_ALGO2).
+    constexpr int n = 16;
+    cublasHandle_t h = nullptr;
+    uint8_t* buf = nullptr;   // the two n x n operands (FP16 or BF16) and their FP32 product
+    if (cublasCreate(&h) == CUBLAS_STATUS_SUCCESS && cublasSetWorkspace(h, nullptr, 0) == CUBLAS_STATUS_SUCCESS &&
+        strata::core::allocate_device(&buf, n * n * 8, {"other", "Prompt GEMM", "Working buffers"}) == cudaSuccess &&
+        gpu::set_bytes(buf, 0, n * n * 8) == cudaSuccess) {
+        const float one = 1.0f, zero = 0.0f;
+        for (const cudaDataType type : {CUDA_R_16F, CUDA_R_16BF})
+            (void) cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, n, n, n, &one, buf, type, n, buf + n * n * 2, type, n,
+                                &zero, buf + n * n * 4, CUDA_R_32F, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        (void) gpu::synchronize_stream(nullptr);
+    }
+    cudaGetLastError();   // a failure costs nothing: the kernels then load at the first product
+    if (buf) strata::core::release_device(buf);
+    if (h) cublasDestroy(h);
+#endif
 }
 
 #if !defined(__HIPCC__)

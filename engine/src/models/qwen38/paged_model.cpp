@@ -23,6 +23,7 @@
 #include "strata/common/experts/split_walk.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/mrope.hpp"
+#include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/serve/paged_engine.hpp"
 #include "strata/common/serve/paged_model.hpp"
 #include "strata/common/serve/penalty_history.hpp"
@@ -1743,11 +1744,13 @@ PagedCard& add_card(Model& m, Conversation& conv, PagedCards& cards, ModelCards&
 /// (Model::open_expert_pages, open_stage_pages); with a layer split, for those of the expert profile's first
 /// `max_experts` that are of the card's layers, so that the cards hold the experts one GPU would.  The pool's size,
 /// chunks and conversation reserve come from plan_card_pool for those experts and --max-context, leaving `s`'s
-/// reserve and get_gpu_keep free.  With the drafter (--mtp), the pool of the card that runs it (has_drafter) also
-/// keeps each conversation's drafter K/V, and the drafter's head stays out of it.
+/// reserve and get_gpu_keep free; cuBLAS's kernels are loaded first (Gemm::load_kernels), so the pool leaves out the
+/// VRAM they take.  With the drafter (--mtp), the pool of the card that runs it (has_drafter) also keeps each
+/// conversation's drafter K/V, and the drafter's head stays out of it.
 bool open_pages(Model& m, PagedCard& card, ModelCard& mc, const PagedSettings& s, int64_t max_experts,
                 std::string& err) {
     const strata::core::OnDevice on(card.dev);
+    strata::prefill::Gemm::load_kernels();
     const std::vector<strata::core::ExpertKey> ranking = get_card_ranking(m, card.lb, card.le, max_experts);
     const bool drafting = has_drafter(m, mc);
     const std::vector<uint64_t> blobs = get_blob_bytes(m, true);
