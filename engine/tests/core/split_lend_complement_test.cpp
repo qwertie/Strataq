@@ -1,8 +1,8 @@
 // The resident RAM mode with a layer split: the compact copy holds the experts no stage's cache holds AND each
 // stage's LEND REGION - the experts in the cache slots the prompt path borrows - so a prompt streams the
 // borrowed experts from RAM instead of reading the model files through page faults.  Runs on a CPU-only
-// PC: the device calls are wrapped at the link (`--wrap` in CMakeLists.txt, conversation_transfer_test's
-// pattern), the memory is ordinary memory, and `pin = false` keeps the copy pageable.
+// PC: the device calls are wrapped at the link (`--wrap` in CMakeLists.txt), the memory is ordinary memory, and
+// `pin = false` keeps the copy pageable.
 #include "strata/core/expert_source.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 

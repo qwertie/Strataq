@@ -739,23 +739,16 @@ struct KvPlan {
     int mode = 0;
     int64_t pages = 0, slots = 0, pooled_rows = 0;
 };
-KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, int64_t ring_cells) {
+KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, bool force_resident) {
     KvPlan p;
     p.pages = (max_cells + s.page_size - 1) / s.page_size;
     p.slots = p.pages;
     p.pooled_rows = max_cells / s.idx_block + 2;
-    if (g_kv_resident <= 0 || ring_cells < 0) return p;   // ring_cells < 0: always fully resident
-    // A/B only: STRATA_KV_RING_OFF keeps the drafter fully resident, STRATA_KV_MAIN_OFF the main layers
-    static const bool ring_off = strata::settings().is_on("kv-ring-off", false);
+    // A/B only: STRATA_KV_MAIN_OFF keeps every state fully resident
     static const bool main_off = strata::settings().is_on("kv-main-off", false);
-    if (ring_cells > 0 ? ring_off : main_off) return p;
-    if (ring_cells > 0) {
-        const int64_t r = (ring_cells + s.page_size - 1) / s.page_size;
-        if (r < p.pages) { p.mode = 2; p.slots = r; p.pooled_rows = 2; }   // the drafter has no indexer
-    } else {
-        const int64_t r = (std::max(g_kv_resident, qsa_kv_resident_min()) + s.page_size - 1) / s.page_size;
-        if (r < p.pages) { p.mode = 1; p.slots = r; }
-    }
+    if (g_kv_resident <= 0 || force_resident || main_off) return p;
+    const int64_t r = (std::max(g_kv_resident, qsa_kv_resident_min()) + s.page_size - 1) / s.page_size;
+    if (r < p.pages) { p.mode = 1; p.slots = r; }
     return p;
 }
 uint64_t kv_pool_bytes(const QsaShapes& s, int64_t pages, bool hybrid, bool int8) {
@@ -768,8 +761,6 @@ uint64_t kv_pool_bytes(const QsaShapes& s, int64_t pages, bool hybrid, bool int8
     return int8 ? (uint64_t) pages * s.page_size * strata::kernels::kv_q8_bytes_per_cell(s) + 64
                 : (uint64_t) pages * s.n_head_kv * s.page_size * s.head_dim * 2 * 2;
 }
-/// Tells whether a state of `ring_cells` (a main layer's: 0) keeps its K/V and pooled keys in the page pool's units.
-bool is_kv_in_units(int64_t ring_cells) { return g_kv_units && ring_cells <= 0; }
 }  // namespace
 
 void qsa_set_kv_resident(int64_t cells) { g_kv_resident = cells > 0 ? cells : 0; }
@@ -787,13 +778,13 @@ int64_t qsa_kv_resident_min() {
 }
 uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
 
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells) {
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, bool force_resident) {
     const QsaShapes s = strata::kernels::qsa_shapes(g);
-    const KvPlan p = kv_plan(s, max_cells, ring_cells);
-    const bool units = is_kv_in_units(ring_cells);
+    const KvPlan p = kv_plan(s, max_cells, force_resident);
+    const bool units = g_kv_units;
     uint64_t n = 0;
     if (!(g_kv_elastic && p.mode == 0) && !units)   // the elastic K/V's pools are in their own VMM range
-        n += kv_pool_bytes(s, p.slots, g_kv_hybrid && ring_cells <= 0,
+        n += kv_pool_bytes(s, p.slots, g_kv_hybrid,
                            g_kv_int8 || g_kv_hybrid) + 4 * 16;   // K/V pools (the VRAM slots)
     n += (uint64_t) p.pages * 4;                                               // page_table
     if (p.mode == 1) n += strata::kernels::kv_stream_map_bytes(p.slots) + 6 * 16;   // the residency map
@@ -808,16 +799,16 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
 }
 
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
-                        const QsaState* share_rope, int64_t ring_cells) {
+                        const QsaState* share_rope, bool force_resident) {
     const QsaShapes s = strata::kernels::qsa_shapes(g);
-    const KvPlan p = kv_plan(s, max_cells, ring_cells);
+    const KvPlan p = kv_plan(s, max_cells, force_resident);
     const int64_t pages = p.pages;
     Cursor c{(uint8_t*) base};
     st.kv_int8 = g_kv_int8 && !g_kv_q4;
     st.kv_q4 = g_kv_q4;
     // Hybrid K8V4, main layers only (the drafter's state is created with the globals toggled to INT8 -
     // mtp.cpp). A streamed one keeps its host copy in the same three runs (kv_stream.cu, kKvHybrid).
-    if (g_kv_hybrid && ring_cells <= 0) {
+    if (g_kv_hybrid) {
         st.kv_hybrid = true;
         st.kv_int8 = false;
         st.kv_q4 = false;
@@ -863,7 +854,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         } else { st.k_pool = (uint16_t*) (b + o[0]); st.v_pool = (uint16_t*) (b + o[1]); }
         st.kv_elastic = (int32_t) g_pools.size();
         g_pools.push_back(std::move(pool));
-    } else if (is_kv_in_units(ring_cells)) {
+    } else if (g_kv_units) {
         // the K/V and the pooled keys: in the page pool's units, set by the pool's owner
     } else if (st.kv_hybrid) {
         st.k_q = c.take<int8_t>(rows * s.head_dim);
@@ -898,7 +889,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     }
     st.idx_tail = c.take<float>((uint64_t) (s.idx_block - 1) * s.idx_dim);
     st.idx_dead = c.take<float>((uint64_t) s.idx_dim);
-    if (!is_kv_in_units(ring_cells)) {
+    if (!g_kv_units) {
         st.idx_pooled_rows = p.pooled_rows;
         st.idx_pooled = c.take<float>((uint64_t) p.pooled_rows * s.idx_dim);
     }
@@ -971,15 +962,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
             strata::kernels::rope_table_set(st.cos_tab, st.sin_tab, (int) max_cells, strata::kernels::rope_scaling());
     }
     // the page table starts as the IDENTITY, which is the simplest legal mapping and what a caller that does
-    // not page at all wants; a streamed state starts with nothing resident, a ring at `block % n_slots`.
+    // not page at all wants; a streamed state starts with nothing resident.
     if (p.mode == 0) {
         std::vector<int32_t> tab((size_t) pages);
         for (int64_t i = 0; i < pages; ++i) tab[(size_t) i] = (int32_t) i;
         gpu::copy(st.page_table, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice);
-    } else if (p.mode == 1) {
-        strata::kernels::kv_stream_reset(st.map, nullptr);
     } else {
-        strata::kernels::kv_ring_table(st.page_table, pages, p.slots, nullptr);
+        strata::kernels::kv_stream_reset(st.map, nullptr);
     }
     gpu::synchronize_device();
     return c.used;

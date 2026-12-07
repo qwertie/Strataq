@@ -281,11 +281,10 @@ struct QsaState {
 /// Plan v0.3 P7: the RoPE cos/sin table (max_cells x n_rot/2 x 2 floats, 64 MiB at 262K) is identical in every
 /// QSA layer. `with_rope = false` sizes a state that borrows it; `share_rope` points `st` at another state's table
 /// instead of building a copy (the session builds it once, in the first QSA layer).
-uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, int64_t ring_cells = 0);
+/// `force_resident`: the K/V stays whole in VRAM even with KV streaming on.
+uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, bool force_resident = false);
 /// KV streaming: keep `cells` cells of each QSA layer in VRAM and the rest in pinned host memory (0: all in VRAM,
 /// the default). Set before sizing and initializing the session; a context that fits in `cells` is not streamed.
-/// Also puts the MTP drafter's K/V in a ring of its window (`ring_cells` of qsa_state_bytes/init; -1 forces a fully
-/// resident state).
 void qsa_set_kv_resident(int64_t cells);
 /// THE ELASTIC K/V (--kv-grow; vmm.hpp).  A mode-0 state's K/V pools get addresses for every cell of the context but
 /// physical memory only for the first `init_cells`; `qsa_kv_elastic_grow` maps more as the context grows (from
@@ -329,10 +328,10 @@ inline int qsa_kv_format(const QsaState& st) {
     return st.kv_q4 ? strata::kernels::kKvQ4 : st.kv_int8 ? strata::kernels::kKvInt8 : strata::kernels::kKvF16;
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
-                        const QsaState* share_rope = nullptr, int64_t ring_cells = 0);
-/// The page pool holds the K/V (QsaState::units): the main layers' states (and the MTP drafter's, which has no ring
-/// then) are sized and carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For
-/// strata-q38; set before sizing and initializing the session.  Not with KV streaming or the elastic K/V.
+                        const QsaState* share_rope = nullptr, bool force_resident = false);
+/// The page pool holds the K/V (QsaState::units): the main layers' states (and the MTP drafter's) are sized and
+/// carved without their K/V and pooled keys, and zeroing them leaves those to the pool.  For strata-q38; set before
+/// sizing and initializing the session.  Not with KV streaming or the elastic K/V.
 void qsa_set_kv_units(bool enabled);
 /// Gets the indexer's view of a state's keys (with its units, if any).
 strata::kernels::QsaIndexerBuffers qsa_indexer_buffers(const QsaState& st);

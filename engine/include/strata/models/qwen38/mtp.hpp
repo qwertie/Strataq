@@ -136,12 +136,6 @@ public:
     bool prob() const { return coupled_active_ && h_q_ != nullptr; }
     const int32_t* spec_q() const { return h_q_; }
 
-    // ---- --pipeline-windows 2: the chain as one asynchronous launch (the round and its steps back to back, no host
-    // wait), its first `n_force` steps fed the given tokens instead of their own picks (teacher forcing: the drafts of
-    // a window already in flight), each output read once the event after its step has completed.
-    /// Before `load`: the round/step graphs get the forcing kernel (a no-op while its token is -1), and the drafter's
-    /// stream the highest priority (STRATA_MTP_PRIORITY=0: the default priority).
-    void set_force_capture(bool on) { force_on_ = on; }
     /// The rows the next round reads (null: the bound `window_R`), copied into the bound buffer before the round.
     void set_source_R(const float* rows) { src_R_ = rows; }
 
@@ -237,9 +231,8 @@ private:
     void put_cell(int row, int64_t cell);
     // --pipeline-windows 2 (chain_launch)
     bool stage_source_R(int T, std::string& err);   ///< set_source_R's rows into the bound buffer
-    bool force_on_ = false, chain_live_ = false;
+    bool chain_live_ = false;
     const float* src_R_ = nullptr;
-    int32_t *h_force_ = nullptr, *m_force_ = nullptr;   ///< the forced tokens (mapped), -1 = the step's own pick
     cudaEvent_t ev_chain_ = nullptr;
     cudaEvent_t ev_step_[8] = {};                       ///< after each of the first n_early outputs
     int steps_seen_ = 0, chain_n_ = 0, chain_early_ = 0;
