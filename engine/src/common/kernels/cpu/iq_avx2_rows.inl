@@ -49,16 +49,27 @@ void iq4nl_rows(const uint8_t* w, size_t row_bytes, int n, const block_q8_0* con
         const uint8_t* row = w + (size_t) r * row_bytes;
         __m256 accf[NT];
         for (int t = 0; t < NT; ++t) accf[t] = _mm256_setzero_ps();
-        for (int ib = 0; ib < nb; ++ib) {
+        // Block ib + 1 is decoded before the tokens apply block ib, as in q8f_rows: 6% less time at 3-4 tokens on a
+        // Zen 3 (one thread, cached expert), the same at one token.
+        const auto decode = [&](int ib, __m256i& q4, float& dx) {
             const uint8_t* blk = row + (size_t) ib * sizeof(block_iq4_nl);
             rows_ahead(blk, pf);
             const __m128i bits = _mm_loadu_si128((const __m128i*) (blk + 2));
             const __m128i lo = _mm_and_si128(bits, m4b);                      // values 0..15
             const __m128i hi = _mm_and_si128(_mm_srli_epi16(bits, 4), m4b);    // values 16..31
-            const __m256i q4 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_shuffle_epi8(values, lo)),
-                                                       _mm_shuffle_epi8(values, hi), 1);
+            q4 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_shuffle_epi8(values, lo)),
+                                         _mm_shuffle_epi8(values, hi), 1);
+            dx = h2f(u16(blk));
+        };
+        __m256i q4n;   // the next block's codebook values and scale
+        float dxn;
+        decode(0, q4n, dxn);
+        for (int ib = 0; ib < nb; ++ib) {
+            const __m256i q4 = q4n;
+            const float dx = dxn;
+            if (ib + 1 < nb)
+                decode(ib + 1, q4n, dxn);
             const __m256i aq = _mm256_sign_epi8(q4, q4);   // |w|: the unsigned operand of maddubs
-            const float dx = h2f(u16(blk));
             for (int t = 0; t < NT; ++t) {
                 const __m256i q8 = _mm256_loadu_si256((const __m256i*) y[t][ib].qs);
                 const __m256i p = dot4u(aq, _mm256_sign_epi8(q8, q4));

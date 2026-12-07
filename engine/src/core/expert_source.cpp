@@ -4226,6 +4226,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (ptrace) { std::fprintf(stderr, "pool trace: layer %lld %s %lld\n", (long long) d.layers, what, a); std::fflush(stderr); }
     };
     const auto c0 = std::chrono::steady_clock::now();
+    strata::kernels::cpu::LaneTimeline* const tl = strata::kernels::cpu::LaneTimeline::get();
     const FileExpertSource::DecodeScope decode_scope;   // 149 STRATA_IO_PF_GATE: this thread reads for the decode
     // 149-cold STRATA_COLD_OVERLAP: 0 off, 1 overlap, 2 measure only, 3 overlap + zero-copy, 4 zero-copy only.
     // 0.2.0: unset, 4 for the GGUF read in place on Linux (zero-copy needs the page cache's residency query), else 0
@@ -4439,6 +4440,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     for (int64_t i = 0; i < n; ++i)
         if (kind[i] == -1) { any_cpu = true; break; }   // -2: skipped (an expert skip), no work
     const auto c1 = std::chrono::steady_clock::now();
+    if (tl != nullptr)
+        tl->plan = strata::kernels::cpu::timeline_now_ns();
     if (any_cpu) {
         for (int64_t t = 0; t < n_tok; ++t) {
             if (native && strata::kernels::cpu::q2_native_kernels(lay.fmt[(size_t) d.layers].gu_type))   // a native Q2_0 pack: the Q2_0 kernels' activations
@@ -4450,6 +4453,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         }
     }
     const auto c2 = std::chrono::steady_clock::now();
+    if (tl != nullptr)
+        tl->actq = strata::kernels::cpu::timeline_now_ns();
     // 149-cold STRATA_COLD_OVERLAP (d.cold_mode): which of the CPU's experts still have a blob to read.  Mode 1 reads
     // them in the background and computes the ready ones first, then each read one as it lands; every expert keeps
     // its own token rows (the pool splits rows, never a row's sum), and the weighted sum over a token's experts is
@@ -4609,6 +4614,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         d.ms_jobs -= run_ms_extra;
     }
     const auto c3 = std::chrono::steady_clock::now();
+    if (tl != nullptr)
+        tl->jobs = strata::kernels::cpu::timeline_now_ns();
     pt("run", njobs);
     if (njobs > 0 && npend == 0) {
         if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs, arithmetic);
@@ -4632,12 +4639,20 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         }
     }
     const auto c4 = std::chrono::steady_clock::now();
+    if (tl != nullptr)
+        tl->run = strata::kernels::cpu::timeline_now_ns();
     pt("ran");
     auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     d.ms_plan += ms(c0, c1);
     d.ms_actq += ms(c1, c2);
     d.ms_jobs += ms(c2, c3);
     d.ms_run += ms(c3, c4);
+    if (tl != nullptr) {
+        tl->experts = njobs;
+        tl->bytes = (int64_t) njobs * (int64_t) lay.blob_bytes(d.layers);
+        for (int jx = 0; jx < njobs; ++jx)
+            tl->entries += d.jobs_multi[(size_t) jx].nt;
+    }
     for (int64_t i = 0; i < n_tok * k; ++i) {
         const int64_t e = ids[i];
         if (e >= 0 && e < d.n_expert) d.job_of[(size_t) e] = -1;

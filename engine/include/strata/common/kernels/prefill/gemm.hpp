@@ -27,6 +27,13 @@ public:
     Gemm(const Gemm&) = delete;
     Gemm& operator=(const Gemm&) = delete;
 
+    /// Makes cuBLAS load itself and the GEMM kernels the products below pick on the current GPU, once per GPU and
+    /// process (CUDA; a no-op on HIP): 194 MiB of VRAM on an RTX 3080 (cuBLAS 13.1 under the engine's
+    /// CUDA_MODULE_LOADING=EAGER).  ~36 MiB of it are kernel libraries that cuBLASLt otherwise loads at a product's
+    /// first call, which fails with CUBLAS_STATUS_INTERNAL_ERROR when the GPU has no VRAM left for them, as at a first
+    /// long prompt once the pools and the verify windows' graphs took the free VRAM.  So a caller that sizes a pool
+    /// from the free VRAM calls this first, and the pool leaves them out; init and init_external call it too.
+    static void load_kernels();
     /// `scratch_elems`: BF16 elements of the dequantization scratch (the largest weight dequantized at once).
     bool init(void* stream, int64_t scratch_elems, std::string& err);
     /// The same with caller-owned device buffers (the prompt path borrowing expert-cache slots).

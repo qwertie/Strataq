@@ -5,6 +5,7 @@
 // switch-off of the SSD skip, the hop of other cards' experts (run_expert_hop) and Model::measure_cpu_expert_ms.
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
+#include "strata/models/common/route_log.hpp"
 #include "ds4_model_impl.hpp"
 
 namespace strata::ds4 {
@@ -501,6 +502,7 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
             if (aon && !light) ++heavy;
             if (r.gpu[t * r.k + i]) continue;
             if ((light && !in_ram(l, e)) || tail[t * kPicks + i]) {
+                tail[t * kPicks + i] = true;
                 ++st.skipped;
                 continue;
             }
@@ -511,6 +513,8 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
             picks.push_back({e, t * kPicks + i});
         }
     }
+    if (!l.mtp && strata::models::get_route_log() != nullptr)
+        log_route_picks(l, r, T, &ids[0][0], tail);
     if (aon) skip_auto_tick(li, T, heavy, cold, heavy_cpu);
     // (timing oracle: the lane's compute left out)
     static const bool lane_skip = strata::settings().is_on("ds4-lane-skip", false);
@@ -535,6 +539,27 @@ void Model::Impl::serve_request(const strata::models::LaneRequest& r, strata::mo
     cpu_experts(l, r.x, ents, (size_t) r.dim);
     st.cpu_ms += now_ms() - tc;
     st.cpu_experts += (int64_t) picks.size();
+}
+
+void Model::Impl::log_route_picks(const Layer& l, const strata::models::LaneRequest& r, int T, const int* ids,
+                                   const bool* tail) const {
+    std::vector<int32_t> picks;   // T x k expert ids, T x k places, then the place of each of the layer's experts
+    picks.reserve((size_t) (2 * T * l.k_exp + l.n_exp));
+    const bool lane_skip = strata::settings().is_on("ds4-lane-skip", false);
+    for (int t = 0; t < T; ++t)
+        for (int i = 0; i < l.k_exp; ++i)
+            picks.push_back(ids[t * kPicks + i]);
+    for (int t = 0; t < T; ++t)
+        for (int i = 0; i < l.k_exp; ++i) {
+            const int e = ids[t * kPicks + i];
+            const bool omitted = e < 0 || e >= l.n_exp ||
+                                 (!r.gpu[t * r.k + i] && (tail[t * kPicks + i] || lane_skip));
+            picks.push_back(omitted ? 3 : r.gpu[t * r.k + i] ? 0 : in_ram(l, e) ? 1 : 2);
+        }
+    for (int e = 0; e < l.n_exp; ++e)
+        picks.push_back(l.slot[(size_t) e] >= 0 ? 0 : in_ram(l, e) ? 1 : 2);
+    strata::models::write_route_record("DSP1", {l.il, (int32_t) r.seq, T, l.k_exp, l.n_exp}, picks.data(),
+                                       picks.size() * sizeof(int32_t));
 }
 
 double Model::measure_cpu_expert_ms() {

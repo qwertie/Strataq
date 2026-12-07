@@ -829,6 +829,16 @@ private:
     /// Flag B for `want`, behind every copy queued on copy_ (an empty plan must not overtake an earlier layer's DMA).
     void raise_flag_b_ordered(uint32_t want);
     int32_t* h_plan_ = nullptr;  int32_t* m_plan_ = nullptr;     // counts | start | dst | tok | ptr (as int32 pairs)
+    /// The route log's rows of a window, with the setting route-log only: for each of the stage's layers, the
+    /// attention's and the router's input (2 x max_t_ x n_embd floats), then the picks (max_t_ x k ints).
+    float* h_rlog_ = nullptr;  float* m_rlog_ = nullptr;
+    /// Gets the floats h_rlog_ keeps for each layer.
+    int64_t get_route_log_stride() const;
+    /// Queues on `cs` the copy of rows tb .. tb + n of the window's `what` (0: the attention's input, 1: the router's
+    /// input, 2: the picks) for layer l into h_rlog_, when the route log is on. Used by record_window.
+    void copy_route_log_rows(int64_t l, int what, int64_t tb, int64_t n, cudaStream_t cs) const;
+    /// Writes a completed window before another window can reuse its staging. Used by run_slot_rows and batch_poll.
+    void write_route_log();
     int64_t plan_i32_ = 0;                                        // int32 words in the plan block
     GpuPlanSink sink_;
     uint32_t cur_layer_ = 0;

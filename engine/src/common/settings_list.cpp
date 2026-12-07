@@ -259,6 +259,9 @@ constexpr SettingInfo kSettings[] = {
      "Uses the AVX2 multi-token Q5_1 / Q8_0 expert down kernels; measured no faster in the engine. Off by default."},
     {"kv-grow", Switch, Shared, OptIn,
      "Turns on the elastic K/V cache that grows into expert slots as context grows. Off by default."},
+    {"lane-timeline", Text, Shared, Debug,
+     "Appends one line per CPU-expert lane request to the file named by the value: when each step of it started "
+     "and ended, per pool thread. Off by default."},
     {"lookup-chain-fixed", Switch, Shared, Experimental,
      "Always appends the lookup-chain tokens to the verify window, skipping the policy gate. Off by default."},
     {"manifest", Text, Shared, Debug, "Sets a file path to write a run manifest for measurements. Off by default."},
@@ -422,6 +425,9 @@ constexpr SettingInfo kSettings[] = {
      "Sets the RAM in GiB that must stay free while the expert copy is page-locked. Default: headroom, min 2."},
     {"pin-reserve-mib", Int, Shared, Default,
      "Sets the host RAM in MiB that page-locking leaves free. Default depends on the platform."},
+    {"pool-dep", Switch, Shared, Rollback,
+     "Runs a native layer's CPU experts as one pool batch, each expert's down rows starting once its gate and up "
+     "rows are done. On; 0 runs two batches with a wait between them."},
     {"pool-spin-us", Int, Shared, Experimental,
      "Sets how long in microseconds CPU pool workers spin before sleeping; unset keeps the built-in value."},
     {"pool-trace", Switch, Shared, Debug, "Prints a trace of the expert worker pool. Off by default."},
@@ -615,6 +621,10 @@ constexpr SettingInfo kSettings[] = {
      "Sets the RAM's pool in MiB (live as memory_mib.ram). Default: the room the RAM has.", true},
     {"remote-experts", Text, Shared, Default,
      "Lets a card compute experts of other cards' layers in one hop: auto, on or off. Default auto."},
+    {"route-log", Text, Shared, Debug,
+     "Writes each decoded token's router inputs and expert picks (strata-ds41: and where each picked expert was) to "
+     "the named file, for measuring how well experts can be guessed early. Needs one row a step (--lookahead 0). "
+     "On strata-q38 early launch is disabled while logging. Off by default."},
     {"route-prior-pct", Int, Shared, Experimental,
      "Treats experts already on the GPU as this many percent more likely when a token's experts are picked. "
      "Changes answers. Default 0.", true},
