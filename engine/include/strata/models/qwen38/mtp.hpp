@@ -35,6 +35,10 @@
 #include <string>
 #include <vector>
 
+namespace strata::kernels {
+struct FusedGrArgs;
+}
+
 namespace strata::core {
 
 class NativeHead;
@@ -229,6 +233,15 @@ private:
     /// a projection's weights for the draft layer's own pass: the Q4_0 copy under --mtp-q4, else the Q8_0 original
     const void* wq(const char* name, int& type) const;
     bool make_q4_dense(const std::vector<uint8_t>& blob, std::string& err);
+    /// Q8_0 hyper-connection projections, owned with dense_ or borrowed from load's shared drafter.
+    uint8_t* hc8_ = nullptr;
+    std::vector<std::pair<std::string, uint64_t>> hc8_off_;   ///< each copy's tensor name and offset in hc8_
+    /// Quantizes the hyper-connection down / up projections to Q8_0 when the main model reads its own that way
+    /// (NativeDense::hc_q8_requested), so that the draft layer's fused reads take the same 8-bit path.
+    bool make_hc_q8(std::string& err);
+    /// Points a fused hyper-connection read at the weights of `group` (attn_hyper_connection, mlp_hyper_connection or
+    /// hyper_connection_mixer): their bf16 rows, and the Q8_0 copies of down / up when make_hc_q8 made them.
+    void set_hc_weights(strata::kernels::FusedGrArgs& a, const std::string& group) const;
     bool make_q4_head(std::string& err);
     std::vector<float> lg_host_;
     /// Stages rows 0 .. T - 1 of a prompt chunk, round or chain: `tokens` at the cells from `cell0` on.

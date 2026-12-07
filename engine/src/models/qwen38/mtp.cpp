@@ -12,6 +12,7 @@
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/common/state/progress.hpp"
 
+#include "strata/models/qwen38/native_dense.hpp"
 #include "strata/models/qwen38/native_head.hpp"
 #include "strata/core/peer_experts.hpp"
 #include "strata/base/platform/memory.hpp"
@@ -144,6 +145,8 @@ MtpDrafter::~MtpDrafter() {
         strata::core::release_device(pf_dev_);
     if (dense4_)
         strata::core::release_device(dense4_);
+    if (owns_weights_ && hc8_)
+        strata::core::release_device(hc8_);
     if (cparams_)
         strata::core::release_device(cparams_);
     if (cring_)
@@ -295,6 +298,8 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         dense_ = shared->dense_;
         experts_ = shared->experts_;
         tensors_ = shared->tensors_;
+        hc8_ = shared->hc8_;
+        hc8_off_ = shared->hc8_off_;
         owns_weights_ = false;
         owns_draft_head_ = false;
     }
@@ -328,7 +333,8 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         }
         gpu::copy(dense_, blob.data(), blob.size(), cudaMemcpyHostToDevice);
         vram_ += blob.size();
-        if (q4_ && !make_q4_dense(blob, err)) return false;
+        if ((q4_ && !make_q4_dense(blob, err)) || !make_hc_q8(err))
+            return false;
     }
     // ---- the 512 routed experts, one blob each
     if (shared == nullptr) {
@@ -1009,10 +1015,7 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
             FusedGrArgs fa[kFusedGrMaxT];
             for (int t = 0; t < T; ++t) {
                 fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = false;
-                fa[t].w_norm = f32("attn_hyper_connection.hc_norm.weight");
-                fa[t].w_down = bf16("attn_hyper_connection.input_mix_weight_down.weight");
-                fa[t].w_up = bf16("attn_hyper_connection.input_mix_weight_up.weight");
-                fa[t].w_inject = bf16("attn_hyper_connection.block_inject_weight.weight");
+                set_hc_weights(fa[t], "attn_hyper_connection");
                 fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC;
                 fa[t].inject_out = inj_ + t * HC; fa[t].mixed = mixed_ + t * N;
                 if (qfuse_hc) fa[t].q8_mixed = xq_ + (size_t) t * (N / 32) * 36;
@@ -1136,10 +1139,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
             for (int t = 0; t < T; ++t) {
                 fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = true;
                 fa[t].bo_prev = bo_ + t * N; fa[t].inj_prev = inj_ + t * HC;
-                fa[t].w_norm = f32("mlp_hyper_connection.hc_norm.weight");
-                fa[t].w_down = bf16("mlp_hyper_connection.input_mix_weight_down.weight");
-                fa[t].w_up = bf16("mlp_hyper_connection.input_mix_weight_up.weight");
-                fa[t].w_inject = bf16("mlp_hyper_connection.block_inject_weight.weight");
+                set_hc_weights(fa[t], "mlp_hyper_connection");
                 fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC;
                 fa[t].inject_out = inj2_ + t * HC; fa[t].mixed = mixed_ + t * N;
                 if (qfuse_hc) fa[t].q8_mixed = xq_ + (size_t) t * (N / 32) * 36;
@@ -1158,7 +1158,8 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         const SForm none{};
         const bool need_bf16_x = !shared_expert_native_bf16_enabled();
         static const bool fuse_head_gr = strata::settings().is_on("fuse-head-gr", false);
-        const bool head_mix_multi_on = mtp_head_mix_multi_on();
+        // The per-row gr_read has no Q8_0 path.
+        const bool head_mix_multi_on = mtp_head_mix_multi_on() || hc8_ != nullptr;
         // the shared expert only reads mixed_ / xq_ and writes shared_: a branch beside the router and the routed
         // experts, joined before the combine (CUDA; HIP keeps one stream: STRATA_MTP_SHARED_BRANCH=0 does too)
         static const bool branch_on = [] {
@@ -1250,23 +1251,18 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
             for (int t = 0; t < T; ++t) {
                 fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = true;
                 fa[t].bo_prev = y_ + t * N; fa[t].inj_prev = inj2_ + t * HC;
-                fa[t].w_norm = f32("hyper_connection_mixer.hc_norm.weight");
-                fa[t].w_down = bf16("hyper_connection_mixer.input_mix_weight_down.weight");
-                fa[t].w_up = bf16("hyper_connection_mixer.input_mix_weight_up.weight");
-                fa[t].w_inject = nullptr;
+                set_hc_weights(fa[t], "hyper_connection_mixer");
                 fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC;
                 fa[t].inject_out = dummy_inj_; fa[t].mixed = sample_ + t * N;
                 if (qfuse_hc) fa[t].q8_mixed = xq_ + (size_t) t * (N / 32) * 36;
             }
             q8_head = fused_gr_read_multi(fa, T, xn_, cs);
         } else if (head_mix_multi_on) {
-            // the window's rows in one read (STRATA_HEAD_MIX_MULTI=0 keeps gr_read per row): bitwise the same sums
+            // STRATA_HEAD_MIX_MULTI=0 keeps gr_read per row when no Q8_0 copies are present.
             FusedGrArgs fa[kFusedGrMaxT];
             for (int t = 0; t < T; ++t) {
                 fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = false;
-                fa[t].w_norm = f32("hyper_connection_mixer.hc_norm.weight");
-                fa[t].w_down = bf16("hyper_connection_mixer.input_mix_weight_down.weight");
-                fa[t].w_up = bf16("hyper_connection_mixer.input_mix_weight_up.weight");
+                set_hc_weights(fa[t], "hyper_connection_mixer");
                 fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC; fa[t].mixed = sample_ + t * N;
                 if (qfuse_hc) fa[t].q8_mixed = xq_ + (size_t) t * (N / 32) * 36;
             }
@@ -1759,6 +1755,50 @@ bool MtpDrafter::stage_source_R(int T, std::string& err) {
         return false;
     }
     return true;
+}
+
+bool MtpDrafter::make_hc_q8(std::string& err) {
+    if (!NativeDense::hc_q8_requested())
+        return true;
+    std::vector<const Tensor*> picked;
+    uint64_t total = 0;
+    for (const auto& t : tensors_)
+        if (t.kind == "bf16" && t.name.find("input_mix_weight_") != std::string::npos &&
+            (t.rows * t.cols) % 32 == 0) {
+            picked.push_back(&t);
+            hc8_off_.push_back({t.name, total});
+            total += (uint64_t) (t.rows * t.cols) / 32 * 34;
+        }
+    if (total == 0)
+        return true;
+    if (strata::core::allocate_device((void**) &hc8_, (size_t) total,
+        {"drafter", "Drafter", "Hyper-connection Q8_0 copies"}) != cudaSuccess) {
+        err = "mtp: the hyper-connection Q8_0 copies do not fit";
+        return false;
+    }
+    for (size_t i = 0; i < picked.size(); ++i)
+        strata::kernels::fused_gr_quantize_q8_0((const uint16_t*) (dense_ + picked[i]->off), hc8_ + hc8_off_[i].second,
+                                                (int64_t) (picked[i]->rows * picked[i]->cols) / 32, nullptr);
+    if (cudaGetLastError() != cudaSuccess || gpu::synchronize_device() != cudaSuccess) {
+        err = "mtp: quantizing the hyper-connection projections failed";
+        return false;
+    }
+    vram_ += total;
+    return true;
+}
+
+void MtpDrafter::set_hc_weights(strata::kernels::FusedGrArgs& a, const std::string& group) const {
+    const std::string down = group + ".input_mix_weight_down.weight", up = group + ".input_mix_weight_up.weight";
+    a.w_norm = f32((group + ".hc_norm.weight").c_str());
+    a.w_down = bf16(down.c_str());
+    a.w_up = bf16(up.c_str());
+    a.w_inject = bf16((group + ".block_inject_weight.weight").c_str());
+    for (const auto& [name, off] : hc8_off_) {
+        if (name == down)
+            a.q8_down = hc8_ + off;
+        else if (name == up)
+            a.q8_up = hc8_ + off;
+    }
 }
 
 }  // namespace strata::core
