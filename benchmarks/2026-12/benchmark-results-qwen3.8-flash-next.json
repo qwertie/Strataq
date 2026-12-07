@@ -43,19 +43,17 @@
           "--expert-skip-hack 0",
           "--expert-drop-pct-hack 0",
           "--disk-skip-hack 0",
-          "--route-prior-pct 0"
-        ],
-        "env": {
-          "STRATA_HIPBLASLT_TUNING": "./engine/tuning/gfx1151-hipblaslt-100500.txt",
-          "STRATA_PF_FUSED": "1",
-          "STRATA_PF_GEMM": "1",
-          "STRATA_HC_UPMIX": "1",
-          "STRATA_PA_FAST": "1",
-          "STRATA_HIP_WMMA": "1",
-          "STRATA_SELECT_WMMA": "1",
-          "STRATA_PF_SWITCH_MIN_T": "4096",
-          "STRATA_PREFILL_STREAM_MIN": "128"
-        }
+          "--route-prior-pct 0",
+          "--hipblaslt-tuning ./engine/tuning/gfx1151-hipblaslt-100500.txt",
+          "--pf-fused 1",
+          "--pf-gemm 1",
+          "--hc-upmix 1",
+          "--pa-fast 1",
+          "--hip-wmma 1",
+          "--select-wmma 1",
+          "--pf-switch-min-t 4096",
+          "--prefill-stream-min 128"
+        ]
       },
       "engineReported": {
         "drafter": "auto",
@@ -168,19 +166,17 @@
           "--expert-drop-pct-hack 0",
           "--disk-skip-hack 0",
           "--route-prior-pct 0",
-          "--prefill 16384"
-        ],
-        "env": {
-          "STRATA_HIPBLASLT_TUNING": "./engine/tuning/gfx1151-hipblaslt-100500.txt",
-          "STRATA_PF_FUSED": "1",
-          "STRATA_PF_GEMM": "1",
-          "STRATA_HC_UPMIX": "1",
-          "STRATA_PA_FAST": "1",
-          "STRATA_HIP_WMMA": "1",
-          "STRATA_SELECT_WMMA": "1",
-          "STRATA_PF_SWITCH_MIN_T": "4096",
-          "STRATA_PREFILL_STREAM_MIN": "128"
-        }
+          "--prefill 16384",
+          "--hipblaslt-tuning ./engine/tuning/gfx1151-hipblaslt-100500.txt",
+          "--pf-fused 1",
+          "--pf-gemm 1",
+          "--hc-upmix 1",
+          "--pa-fast 1",
+          "--hip-wmma 1",
+          "--select-wmma 1",
+          "--pf-switch-min-t 4096",
+          "--prefill-stream-min 128"
+        ]
       },
       "engineReported": {
         "drafter": "auto",
@@ -297,8 +293,7 @@
           "--expert-drop-pct-hack 0",
           "--disk-skip-hack 0",
           "--route-prior-pct 0"
-        ],
-        "env": {}
+        ]
       },
       "engineReported": {
         "drafter": "auto",
@@ -365,6 +360,116 @@
                   "kept": 845
                 }
               ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "commit": "378dfe15",
+      "engineSha256": "f0ac7c67e75b7e1f4f89819db05d8dd0e3f94846c7c57a44d2fff5b6e1fa4e21",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramGB": 63.6,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGB": 107.6
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "concurrency": 2,
+        "rows": 8,
+        "drafter": "auto",
+        "temperature": 0.7,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "draftRule": "typical",
+        "prefillChunk": 8192,
+        "memoryGB": {
+          "ram": 13.7,
+          "gpus": [
+            54.2
+          ]
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--vram-reserve-mib 700",
+          "--resident-experts",
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0",
+          "--vision off",
+          "--pf-fused 1",
+          "--pf-gemm 1",
+          "--hc-upmix 1",
+          "--pa-fast 1",
+          "--hip-wmma 1",
+          "--select-wmma 1",
+          "--pf-switch-min-t 4096",
+          "--prefill-stream-min 128"
+        ]
+      },
+      "weights": {
+        "totalMiB": 51201,
+        "expertMiB": 47962,
+        "expertsPerToken": 10,
+        "expertsPerLayer": 512
+      },
+      "runs": [
+        {
+          "date": "2026-12-07T11:57:52.560Z",
+          "engine": "strata-q38.exe",
+          "transfer": {
+            "ssd": 2.5,
+            "pcie": 81.3,
+            "ram": 69.1,
+            "vram": [
+              202.5
+            ]
+          },
+          "vramPct": 100,
+          "trials": [
+            {
+              "genTokens": 1404,
+              "genSeconds": 20.056759099999994,
+              "drafted": 1338,
+              "kept": 971,
+              "ppTokens": 14337,
+              "ppSeconds": 23.4381
+            },
+            {
+              "genTokens": 1340,
+              "genSeconds": 20.06498479999999,
+              "drafted": 1302,
+              "kept": 922,
+              "ppTokens": 14338,
+              "ppSeconds": 23.523
+            },
+            {
+              "genTokens": 1342,
+              "genSeconds": 20.063698399999993,
+              "drafted": 1308,
+              "kept": 903,
+              "ppTokens": 14338,
+              "ppSeconds": 23.552400000000002
             }
           ]
         }
