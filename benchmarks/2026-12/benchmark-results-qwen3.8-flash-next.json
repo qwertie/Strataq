@@ -226,6 +226,113 @@
           ]
         }
       ]
+    },
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "commit": "e0bb19d6",
+      "engineSha256": "35ede4aee936aa185231102d074ff440ed84cd803f2c97b4df0d9c4c47f44b2c",
+      "hardware": {
+        "os": "Linux",
+        "arch": "x64",
+        "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+        "ramGB": 46.9,
+        "gpus": [
+          {
+            "name": "NVIDIA GeForce RTX 3080",
+            "vramGB": 19.6
+          },
+          {
+            "name": "NVIDIA GeForce RTX 3060",
+            "vramGB": 11.6
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "concurrency": 1,
+        "rows": 8,
+        "drafter": "auto",
+        "temperature": 0.7,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "draftRule": "typical",
+        "prefillChunk": 8192,
+        "memoryGB": {
+          "ram": 31.6,
+          "gpus": [
+            18.1,
+            10
+          ]
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--layer-split auto",
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0"
+        ],
+        "env": {}
+      },
+      "weights": {
+        "totalMiB": 51681,
+        "expertMiB": 47962,
+        "expertsPerToken": 10,
+        "expertsPerLayer": 512
+      },
+      "runs": [
+        {
+          "date": "2026-12-07T12:56:51.000Z",
+          "engine": "strata-q38",
+          "transfer": {
+            "ssd": 2.7,
+            "pcie": 13.4,
+            "ram": 41.5,
+            "vram": [
+              717.2,
+              340.4
+            ]
+          },
+          "vramPct": 53.1,
+          "trials": [
+            {
+              "genTokens": 1290,
+              "genSeconds": 20.038386311000025,
+              "drafted": 1368,
+              "kept": 844,
+              "ppTokens": 14336,
+              "ppSeconds": 26.7338
+            },
+            {
+              "genTokens": 1332,
+              "genSeconds": 20.037171002000036,
+              "drafted": 1398,
+              "kept": 890,
+              "ppTokens": 14336,
+              "ppSeconds": 18.2119
+            },
+            {
+              "genTokens": 1319,
+              "genSeconds": 20.020094985000014,
+              "drafted": 1296,
+              "kept": 845,
+              "ppTokens": 14336,
+              "ppSeconds": 17.6981
+            }
+          ]
+        }
+      ]
     }
   ]
 }
