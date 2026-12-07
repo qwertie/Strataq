@@ -68,11 +68,19 @@ void unlock_resident(void* p, uint64_t bytes) {
         VirtualUnlock((uint8_t*) p + off, (SIZE_T) (bytes - off < chunk ? bytes - off : chunk));
 }
 
+namespace {
+/// Gets the kernel's display call `name`, which gdi32.dll exports; looked up, not linked.
+/// Null when absent.
+template <typename Call>
+Call find_gdi_call(const char* name) {
+    static const HMODULE gdi = LoadLibraryA("gdi32.dll");
+    return (Call) (void*) GetProcAddress(gdi, name);
+}
+}  // namespace
+
 bool gpu_local_memory(const void* luid, GpuLocalMemory& m, std::string& why) {
     m = {};
-    // gdi32.dll exports the kernel's call; it is looked up, not linked
-    static const auto query_statistics = (PFND3DKMT_QUERYSTATISTICS) (void*) GetProcAddress(
-        LoadLibraryA("gdi32.dll"), "D3DKMTQueryStatistics");
+    static const auto query_statistics = find_gdi_call<PFND3DKMT_QUERYSTATISTICS>("D3DKMTQueryStatistics");
     if (query_statistics == nullptr) {
         why = "gdi32.dll has no D3DKMTQueryStatistics";
         return false;
@@ -113,6 +121,35 @@ bool gpu_local_memory(const void* luid, GpuLocalMemory& m, std::string& why) {
     return m.size > 0;
 }
 
+bool read_driver_memory_size(const void* luid, uint64_t& bytes, std::string& why) {
+    bytes = 0;
+    static const auto open = find_gdi_call<PFND3DKMT_OPENADAPTERFROMLUID>("D3DKMTOpenAdapterFromLuid");
+    static const auto query = find_gdi_call<PFND3DKMT_QUERYADAPTERINFO>("D3DKMTQueryAdapterInfo");
+    static const auto close = find_gdi_call<PFND3DKMT_CLOSEADAPTER>("D3DKMTCloseAdapter");
+    D3DKMT_OPENADAPTERFROMLUID adapter{};
+    std::memcpy(&adapter.AdapterLuid, luid, sizeof adapter.AdapterLuid);
+    if (open == nullptr || query == nullptr || close == nullptr || open(&adapter) < 0) {
+        why = "D3DKMT could not open the adapter with the CUDA device's LUID";
+        return false;
+    }
+    D3DDDI_QUERYREGISTRY_INFO value{};
+    value.QueryType = D3DDDI_QUERYREGISTRY_ADAPTERKEY;
+    wcscpy_s(value.ValueName, L"HardwareInformation.qwMemorySize");
+    value.ValueType = REG_QWORD;
+    D3DKMT_QUERYADAPTERINFO q{};
+    q.hAdapter = adapter.hAdapter;
+    q.Type = KMTQAITYPE_QUERYREGISTRY;
+    q.pPrivateDriverData = &value;
+    q.PrivateDriverDataSize = sizeof value;
+    if (query(&q) >= 0 && value.Status == D3DDDI_QUERYREGISTRY_STATUS_SUCCESS)
+        bytes = value.OutputQword;
+    const D3DKMT_CLOSEADAPTER done{adapter.hAdapter};
+    (void) close(&done);
+    if (bytes == 0)
+        why = "the display driver states no memory size";
+    return bytes > 0;
+}
+
 uint64_t total_physical_memory() {
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof ms;
@@ -139,6 +176,12 @@ void unlock_resident(void* p, uint64_t bytes) {
 
 bool gpu_local_memory(const void*, GpuLocalMemory& m, std::string& why) {
     m = {};
+    why = "D3DKMT is Windows-only";
+    return false;
+}
+
+bool read_driver_memory_size(const void*, uint64_t& bytes, std::string& why) {
+    bytes = 0;
     why = "D3DKMT is Windows-only";
     return false;
 }

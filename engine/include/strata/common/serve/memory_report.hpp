@@ -3,10 +3,10 @@
 // step M0); and CHANGE_SETTINGS, which changes the settings it reports while the engine runs (step M6).
 //
 //   GET_MEMORY_USE
-//     MEMORY <id> [total=<B>] [free=<B>] [unified=1] [<use>=<B> ...] [paused_count=<n>] [paused_budget=<B>]
-//            [pool_pages=<n> allocated_pages=<n> fragmented_pages=<n>] [setting=<B> smallest=<B> largest=<B>]
-//            [pool_shared=<B>] [dedicated_full=1] [kept_free=<B>] [dedicated_room=<B>] [commit_room=<B>]
-//            [mapped=<B>] [name=<text>]                                                  one line per memory, then
+//     MEMORY <id> [total=<B>] [shared=<B>] [free=<B>] [unified=1] [<use>=<B> ...] [paused_count=<n>]
+//            [paused_budget=<B>] [pool_pages=<n> allocated_pages=<n> fragmented_pages=<n>]
+//            [setting=<B> smallest=<B> largest=<B>] [pool_shared=<B>] [dedicated_full=1] [kept_free=<B>]
+//            [dedicated_room=<B>] [commit_room=<B>] [mapped=<B>] [name=<text>]          one line per memory, then
 //     [MEMORY_BLOCK <memory-id> <bytes> <category> <pool> <label> [<identity-group> <ids>]] labelled allocations
 //     [PAUSE_DIRECTORY <path>]                                                  folder for automatic SSD pauses
 //     [CONVERSATION <id> <place> <state> <tokens> <capacity> <bytes> <used>]     with per_conversation: one per
@@ -23,12 +23,15 @@
 // derives its category totals from those lines; it does not also send <use>= values on its MEMORY line.
 //
 // id: `gpu<N>` (the runtime's device number), `ram` or `ssd`.  total, free: the memory's size and what is free in it
-// now (the GPUs'; the server adds the machine's RAM).  unified=1: a GPU whose memory is the system RAM (an integrated
-// GPU such as Strix Halo's).  <use>: the bytes the engine holds there for one use - `weights` (the dense weights),
-// `experts` (trunk), `drafter_experts` (draft model), `conversations` (the conversations it holds: sessions
-// allocated for their whole context, or pool pages), `paused_unusable` (pause files the engine cannot load),
-// `paused` (parked conversations), `drafter`, `scratch`, `engram` (DeepSeek's n-gram table).  paused_count: the
-// parked conversations there; paused_budget: the most they may take.  pool_pages: the pages of a page pool there
+// now (the GPUs'; the server adds the machine's RAM).  shared: on an integrated GPU whose dedicated memory (the share
+// of the RAM the BIOS gives it) is known (Windows), the RAM the GPU may borrow beyond it, which its runtime counts in
+// its size; `total` is then the dedicated memory alone, and `free` the runtime's free bytes across both.  unified=1:
+// a GPU whose memory is the system RAM (an integrated GPU such as Strix Halo's).  <use>: the bytes the engine holds
+// there for one use - `weights` (the dense weights), `experts` (trunk), `drafter_experts` (draft model),
+// `conversations` (the conversations it holds: sessions allocated for their whole context, or pool pages),
+// `paused_unusable` (pause files the engine cannot load), `paused` (parked conversations), `drafter`, `scratch`,
+// `engram` (DeepSeek's n-gram table).  paused_count: the parked conversations there; paused_budget: the most they
+// may take.  pool_pages: the pages of a page pool there
 // (strata-qwen4's), of which allocated_pages hold experts or conversations and fragmented_pages are free in runs
 // shorter than the smallest expert, which no expert can use.  setting: the bytes the engine's pool there takes now
 // and, on a GPU of the paged engines, the dense weights it holds besides (setting_weights: their bytes, which a layer
@@ -86,6 +89,8 @@ struct Memory {
     std::string name;                                     ///< the device's name; empty: not said
     uint64_t total = 0;                                   ///< its size in bytes; 0: unknown
     uint64_t free = 0;                                    ///< what is free in it now (said only with total)
+    /// System RAM an integrated GPU may borrow beyond `total`, its dedicated memory; 0: none or not known
+    uint64_t shared = 0;
     bool unified = false;                                 ///< a GPU whose memory is the system RAM
     std::vector<std::pair<std::string, uint64_t>> uses;   ///< bytes held per use, in the order first added
     std::vector<core::MemoryBlock> blocks;   ///< disjoint allocation totals with pool and purpose labels
@@ -199,6 +204,8 @@ inline std::string format_memory_report(MemoryReport report, const std::vector<c
         s += "MEMORY " + m.id;
         if (m.total > 0) {
             put("total", m.total);
+            if (m.shared > 0)
+                put("shared", m.shared);
             put("free", m.free);
         }
         if (m.unified) put("unified", 1);

@@ -17,6 +17,25 @@ namespace {
 constexpr int kRounds = 4;          ///< copies timed per direction; the fastest counts
 constexpr size_t kSmallBytes = 64;  ///< the copy whose round trip is the latency
 
+constexpr int kReadBlock = 256;     ///< threads per block of read_all
+constexpr int kReadSweeps = 4;      ///< read_all launches per timing, so that a launch's start costs little of it
+
+/// Reads the `words` 16-byte words at `p`; each thread stores the XOR of the words it read in `out` only if it is all
+/// ones, so that the reads cannot be optimized away but nothing is written for memory that holds zeros.
+/// Used by measure_card_memory_gbps.
+__global__ void read_all(const uint4* p, size_t words, uint4* out) {
+    uint4 x{};
+    for (size_t i = blockIdx.x * (size_t) blockDim.x + threadIdx.x; i < words; i += (size_t) gridDim.x * blockDim.x) {
+        const uint4 v = p[i];
+        x.x ^= v.x;
+        x.y ^= v.y;
+        x.z ^= v.z;
+        x.w ^= v.w;
+    }
+    if ((x.x & x.y & x.z & x.w) == ~0u)
+        *out = x;
+}
+
 /// Gets the fastest of kRounds runs of `copy` (which waits for its copy) in milliseconds; < 0 when one failed.
 double time_best_ms(const std::function<bool()>& copy) {
     // timed on the host: on Windows HIP the events do not bracket the copies (model.cpp's PCIe probe)
@@ -109,21 +128,29 @@ LinkSpeed measure_card_link(int from, int to, size_t bytes) {
 double measure_card_memory_gbps(int dev, size_t bytes) {
     const OnDevice on(dev);
     void* a = nullptr;
-    void* b = nullptr;
+    void* out = nullptr;
     double ms = -1;
+    int sms = 0, threads_per_sm = 0;
+    const size_t words = bytes / sizeof(uint4);
     if (strata::core::allocate_device(&a, bytes, {"other", "Link measurement", "Probe buffers"}) == cudaSuccess &&
-        strata::core::allocate_device(&b, bytes, {"other", "Link measurement", "Probe buffers"}) == cudaSuccess) {
-        const auto copy = [&] {
-            return cudaMemcpy(b, a, bytes, cudaMemcpyDeviceToDevice) == cudaSuccess &&
-                   cudaDeviceSynchronize() == cudaSuccess;
+        strata::core::allocate_device(&out, sizeof(uint4), {"other", "Link measurement", "Probe buffers"})
+            == cudaSuccess &&
+        cudaMemset(a, 0, bytes) == cudaSuccess &&
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&threads_per_sm, cudaDevAttrMaxThreadsPerMultiProcessor, dev) == cudaSuccess) {
+        const int blocks = std::max(1, sms * threads_per_sm / kReadBlock);
+        const auto read = [&] {
+            for (int sweep = 0; sweep < kReadSweeps; ++sweep)
+                read_all<<<blocks, kReadBlock>>>(static_cast<const uint4*>(a), words, static_cast<uint4*>(out));
+            return cudaGetLastError() == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess;
         };
-        if (copy())
-            ms = time_best_ms(copy);
+        if (read())
+            ms = time_best_ms(read);
     }
     (void) cudaGetLastError();
-    (void) strata::core::release_device(b);
+    (void) strata::core::release_device(out);
     (void) strata::core::release_device(a);
-    return get_gbps(2 * bytes, ms);
+    return get_gbps(kReadSweeps * words * sizeof(uint4), ms);
 }
 
 double get_card_speed(int dev) {

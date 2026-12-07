@@ -177,8 +177,8 @@ constexpr SettingInfo kSettings[] = {
     {"lookup-chain-fixed", Switch, Shared, Experimental,
      "Always appends the lookup-chain tokens to the verify window, skipping the policy gate. Off by default."},
     {"measure-memory", Switch, Shared, OptIn,
-     "Measures the speed of the RAM and of each GPU's memory at start and prints them (the benchmark script reads "
-     "them). Off by default."},
+     "Measures the read speed of the RAM and of each GPU's memory at start and prints them (the benchmark script "
+     "reads them). Off by default."},
     {"mmq-direct", Int, Shared, OptIn,
      "Reads converted expert slots in place for the prompt MMQ (1 or 2 picks the mode); needs the MMQ build."},
     {"mmq-kq", Switch, Shared, Default,

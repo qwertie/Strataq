@@ -1,44 +1,35 @@
 {
   "format": "strataq-benchmarks",
-  "version": 1,
+  "version": 2,
   "entries": [
     {
       "model": "Qwen3.8-Flash-Next",
       "quant": "IQ3_S",
+      "modelSpec": "51201 MiB (3239 MiB dense), 10 experts per token, 512 experts per layer",
       "commit": "d2b95254",
       "engineSha256": "743ddedb94bb06359178aac55c0e6701ff656459c98c880b27062b2860702362",
       "hardware": {
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramGB": 63.6,
+        "ramTotalGB": 63.6,
+        "ramAlloc": 13.7,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 107.6
+            "vramGB": 107.6,
+            "alloc": 54.5
           }
         ]
       },
       "settings": {
         "standard": true,
-        "concurrency": 1,
-        "rows": 8,
-        "drafter": "auto",
-        "temperature": 0.7,
         "sampling": {
           "temperature": 0.7,
           "top_p": 0.8,
           "top_k": 20,
           "penalty_present": 1.5,
           "penalty_last_n": 64
-        },
-        "draftRule": "typical",
-        "prefillChunk": 8192,
-        "memoryGB": {
-          "ram": 13.7,
-          "gpus": [
-            54.5
-          ]
         },
         "prompts": "sp",
         "longPromptTokens": 14336,
@@ -66,13 +57,12 @@
           "STRATA_PREFILL_STREAM_MIN": "128"
         }
       },
-      "weights": {
-        "totalMiB": 51201,
-        "expertMiB": 47962,
-        "expertsPerToken": 10,
-        "expertsPerLayer": 512
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
       },
-      "runs": [
+      "loads": [
         {
           "date": "2026-12-06T05:03:28.054Z",
           "engine": "strata-q38.exe",
@@ -84,31 +74,53 @@
               193.3
             ]
           },
-          "vramPct": 100,
-          "trials": [
+          "prompt": [
             {
-              "genTokens": 1053,
-              "genSeconds": 20.031458200000003,
-              "drafted": 1074,
-              "kept": 661,
-              "ppTokens": 14336,
-              "ppSeconds": 24.455099999999998
+              "tokens": 14336,
+              "seconds": 24.455,
+              "drafter": true
             },
             {
-              "genTokens": 1024,
-              "genSeconds": 20.018879499999997,
-              "drafted": 1104,
-              "kept": 643,
-              "ppTokens": 14336,
-              "ppSeconds": 24.3905
+              "tokens": 14336,
+              "seconds": 24.391,
+              "drafter": true
             },
             {
-              "genTokens": 1002,
-              "genSeconds": 20.003350399999988,
-              "drafted": 1053,
-              "kept": 654,
-              "ppTokens": 14336,
-              "ppSeconds": 24.4115
+              "tokens": 14336,
+              "seconds": 24.412,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-06T05:03:28.054Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1053,
+                  "seconds": 20.031,
+                  "drafted": 1074,
+                  "kept": 661
+                },
+                {
+                  "tokens": 1024,
+                  "seconds": 20.019,
+                  "drafted": 1104,
+                  "kept": 643
+                },
+                {
+                  "tokens": 1002,
+                  "seconds": 20.003,
+                  "drafted": 1053,
+                  "kept": 654
+                }
+              ]
             }
           ]
         }
@@ -117,40 +129,31 @@
     {
       "model": "Qwen3.8-Flash-Next",
       "quant": "IQ3_S",
+      "modelSpec": "51201 MiB (3239 MiB dense), 10 experts per token, 512 experts per layer",
       "commit": "d2b95254",
       "engineSha256": "743ddedb94bb06359178aac55c0e6701ff656459c98c880b27062b2860702362",
       "hardware": {
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramGB": 63.6,
+        "ramTotalGB": 63.6,
+        "ramAlloc": 13.6,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 107.6
+            "vramGB": 107.6,
+            "alloc": 54.5
           }
         ]
       },
       "settings": {
         "standard": false,
-        "concurrency": 1,
-        "rows": 8,
-        "drafter": "auto",
-        "temperature": 0.7,
         "sampling": {
           "temperature": 0.7,
           "top_p": 0.8,
           "top_k": 20,
           "penalty_present": 1.5,
           "penalty_last_n": 64
-        },
-        "draftRule": "typical",
-        "prefillChunk": 16384,
-        "memoryGB": {
-          "ram": 13.6,
-          "gpus": [
-            54.5
-          ]
         },
         "prompts": "sp",
         "longPromptTokens": 14336,
@@ -179,13 +182,12 @@
           "STRATA_PREFILL_STREAM_MIN": "128"
         }
       },
-      "weights": {
-        "totalMiB": 51201,
-        "expertMiB": 47962,
-        "expertsPerToken": 10,
-        "expertsPerLayer": 512
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 16384
       },
-      "runs": [
+      "loads": [
         {
           "date": "2026-12-06T05:07:10.682Z",
           "engine": "strata-q38.exe",
@@ -197,31 +199,172 @@
               194.3
             ]
           },
-          "vramPct": 100,
-          "trials": [
+          "prompt": [
             {
-              "genTokens": 1086,
-              "genSeconds": 20.03534359999999,
-              "drafted": 1053,
-              "kept": 713,
-              "ppTokens": 14337,
-              "ppSeconds": 20.1963
+              "tokens": 14337,
+              "seconds": 20.196,
+              "drafter": true
             },
             {
-              "genTokens": 1080,
-              "genSeconds": 20.049842300000023,
-              "drafted": 1095,
-              "kept": 709,
-              "ppTokens": 14336,
-              "ppSeconds": 20.5365
+              "tokens": 14336,
+              "seconds": 20.537,
+              "drafter": true
             },
             {
-              "genTokens": 1078,
-              "genSeconds": 20.04940909999999,
-              "drafted": 1104,
-              "kept": 697,
-              "ppTokens": 14336,
-              "ppSeconds": 20.6295
+              "tokens": 14336,
+              "seconds": 20.63,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-06T05:07:10.682Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1086,
+                  "seconds": 20.035,
+                  "drafted": 1053,
+                  "kept": 713
+                },
+                {
+                  "tokens": 1080,
+                  "seconds": 20.05,
+                  "drafted": 1095,
+                  "kept": 709
+                },
+                {
+                  "tokens": 1078,
+                  "seconds": 20.049,
+                  "drafted": 1104,
+                  "kept": 697
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "modelSpec": "51681 MiB (3719 MiB dense), 10 experts per token, 512 experts per layer",
+      "commit": "e0bb19d6",
+      "engineSha256": "35ede4aee936aa185231102d074ff440ed84cd803f2c97b4df0d9c4c47f44b2c",
+      "hardware": {
+        "os": "Linux",
+        "arch": "x64",
+        "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+        "ramTotalGB": 46.9,
+        "ramAlloc": 31.6,
+        "gpus": [
+          {
+            "name": "NVIDIA GeForce RTX 3080",
+            "vramGB": 19.6,
+            "alloc": 18.1
+          },
+          {
+            "name": "NVIDIA GeForce RTX 3060",
+            "vramGB": 11.6,
+            "alloc": 10
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--layer-split auto",
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0"
+        ],
+        "env": {}
+      },
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
+        {
+          "date": "2026-12-07T12:56:51.000Z",
+          "engine": "strata-q38",
+          "transfer": {
+            "ssd": 2.7,
+            "pcie": 13.4,
+            "ram": 41.5,
+            "vram": [
+              717.2,
+              340.4
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 14336,
+              "seconds": 26.734,
+              "drafter": true
+            },
+            {
+              "tokens": 14336,
+              "seconds": 18.212,
+              "drafter": true
+            },
+            {
+              "tokens": 14336,
+              "seconds": 17.698,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-07T12:56:51.000Z",
+              "vramPct": 53.1,
+              "trials": [
+                {
+                  "tokens": 1290,
+                  "seconds": 20.038,
+                  "drafted": 1368,
+                  "kept": 844
+                },
+                {
+                  "tokens": 1332,
+                  "seconds": 20.037,
+                  "drafted": 1398,
+                  "kept": 890
+                },
+                {
+                  "tokens": 1319,
+                  "seconds": 20.02,
+                  "drafted": 1296,
+                  "kept": 845
+                }
+              ]
             }
           ]
         }

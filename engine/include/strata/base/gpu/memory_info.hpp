@@ -55,4 +55,25 @@ inline bool read_share_use(int device, platform::GpuLocalMemory& share) {
     return true;
 }
 
+/// Reads GPU `device`'s memory as GET_MEMORY_USE reports it: as read_gpu_memory, except that on an integrated GPU
+/// whose dedicated share the display driver states (platform::read_driver_memory_size; Windows only), `total` is that
+/// share and `shared` the rest of the runtime's total, the system RAM the GPU may borrow beyond it; `shared` is 0
+/// elsewhere.  `free` stays the runtime's, across both.
+inline void read_reported_gpu_memory(int device, std::string& name, uint64_t& total, uint64_t& shared, uint64_t& free,
+                                     bool& integrated) {
+    read_gpu_memory(device, name, total, free, integrated);
+    shared = 0;
+    cudaDeviceProp p{};
+    if (!integrated || cudaGetDeviceProperties(&p, device) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return;
+    }
+    uint64_t dedicated = 0;
+    std::string why;
+    if (platform::read_driver_memory_size(p.luid, dedicated, why) && dedicated < total) {
+        shared = total - dedicated;
+        total = dedicated;
+    }
+}
+
 }  // namespace strata::core

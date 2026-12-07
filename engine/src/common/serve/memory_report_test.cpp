@@ -23,6 +23,7 @@ int main() {
     Memory& gpu = r.gpu(0);
     gpu.name = "Radeon 8060S Graphics";
     gpu.total = 1000;
+    gpu.shared = 600;
     gpu.free = 300;
     gpu.unified = true;
     gpu.add("weights", 100);
@@ -39,7 +40,8 @@ int main() {
         {"parked2", "ram", "parked", ids, 2, 2, 100, 100},
         {"parked3", "disk", "parked", ids, 1, 1, 70, 70}};
     check(format_memory_report(r, held) ==
-              "MEMORY gpu0 total=1000 free=300 unified=1 weights=100 experts=450 name=Radeon 8060S Graphics\n"
+              "MEMORY gpu0 total=1000 shared=600 free=300 unified=1 weights=100 experts=450 "
+              "name=Radeon 8060S Graphics\n"
               "MEMORY ram paused=300 paused_count=2 paused_budget=800\n"
               "MEMORY ssd paused=70 paused_count=1\n"
               "SETTINGS context=32768 concurrent=1\n"
@@ -47,7 +49,8 @@ int main() {
           "the memories, the parked conversations by place, the settings");
     r.per_conversation = true;
     check(format_memory_report(r, {held[0]}) ==
-              "MEMORY gpu0 total=1000 free=300 unified=1 weights=100 experts=450 name=Radeon 8060S Graphics\n"
+              "MEMORY gpu0 total=1000 shared=600 free=300 unified=1 weights=100 experts=450 "
+              "name=Radeon 8060S Graphics\n"
               "MEMORY ram paused_count=0 paused_budget=800\n"
               "CONVERSATION main vram holding 3 32768 9999 10\n"
               "SETTINGS context=32768 concurrent=1\n"

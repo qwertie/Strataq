@@ -91,4 +91,14 @@ describe('App', () => {
         expect(document.body.textContent).toContain('New model preset');
         expect(errors).toEqual([]);
     });
+
+    it("draws an APU's bar over its dedicated and shared memory", async () => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        const apu = { ...MEMORY, memories: [{ ...MEMORY.memories[0], shared: 44 * 2 ** 30 }] };
+        await act(async () => createRoot(root).render(<MemoryBars report={apu} onChange={async () => apu}/>));
+        expect(root.textContent).toContain('64.0 GiB + 44.0 GiB shared · 8.0 GiB free');
+        const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
+        expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(100 * (108 - 8) / 108);
+    });
 });

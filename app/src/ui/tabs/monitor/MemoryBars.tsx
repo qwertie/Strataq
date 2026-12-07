@@ -33,7 +33,8 @@ export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }
 type ChangeSettings = (set: Record<string, number | string>) => Promise<MemoryReport>;
 
 function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
-    const m = p.memory, total = m.total!;
+    // An APU's bar spans its dedicated memory and the RAM it may borrow, both of which `free` counts
+    const m = p.memory, total = m.total!, span = total + (m.shared ?? 0);
     const bar = useRef<HTMLDivElement>(null);
     // The pool size being dragged to (MiB); undefined when not dragging. Also kept in a ref, since Draggable
     // calls the handlers it was given when the drag started
@@ -46,24 +47,25 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
     const key = m.id === 'ssd' ? 'ssd_pause_mib' : `memory_mib.${m.id}`;
     const poolBytes = m.id === 'ssd' ? m.pausedBudget : m.setting;
     const used = Object.values(m.uses).reduce((a, b) => a + b, 0);
-    const others = m.free != null ? Math.max(0, total - m.free - used) : 0;
+    const others = m.free != null ? Math.max(0, span - m.free - used) : 0;
     const segments: [string, number, string][] = [
         ...Object.entries(m.uses).filter(([, b]) => b > 0)
             .map(([cat, b]) => [cat, b, CATEGORIES[cat]?.[0] ?? '#a0a8b5'] as [string, number, string]),
         ...(others ? [['used by others', others, '#c7ccd4'] as [string, number, string]] : []),
     ];
     const clamp = (mib: number) => Math.round(Math.min(Math.max(mib, (m.smallest ?? 0) / MIB),
-        (m.largest ?? total) / MIB));
+        (m.largest ?? span) / MIB));
     const dividerMiB = dragMiB ?? (poolBytes != null ? poolBytes / MIB : undefined);
     // The setting counts the card's dense weights, which the bar draws before the pool's start
     const dividerAt = dividerMiB == null ? undefined
-        : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0) + dividerMiB * MIB) / total;
+        : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0) + dividerMiB * MIB) / span;
+    const size = formatBytes(total) + (m.shared ? ` + ${formatBytes(m.shared)} shared` : '');
 
     return (
         <FlexColumn gap={4}>
             <FlexRow align="baseline">
                 <b>{m.name ?? m.id}</b>
-                <span className="muted small">{formatBytes(total)} · {formatBytes(m.free)} free
+                <span className="muted small">{size} · {formatBytes(m.free)} free
                     {dividerMiB != null
                         ? ` · ${m.settingWeights ? 'pool and dense weights' : 'pool'} ${formatInt(dividerMiB)} MiB`
                         : ''}</span>
@@ -71,7 +73,7 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
             <div className="memory-bar" ref={bar}>
                 {segments.map(([cat, bytes, color]) =>
                     <div key={cat} className="memory-segment"
-                        style={{ width: `${100 * bytes / total}%`, background: color }}
+                        style={{ width: `${100 * bytes / span}%`, background: color }}
                         title={`${cat}: ${formatBytes(bytes)}${CATEGORIES[cat] ? ` (${CATEGORIES[cat][1]})` : ''}`}/>)}
                 {dividerAt != null &&
                     <Draggable className="memory-divider" tabIndex={0}
@@ -79,7 +81,7 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
                         title={`Drag to resize the engine's pool (${key})`}
                         xValue={{ get: () => dividerMiB!, set: v => dragging.current && setDragMiB(clamp(v)) }}
                         onStartDrag={() => (dragging.current = true)}
-                        xPerPixel={() => total / MIB / (bar.current?.clientWidth || 1)}
+                        xPerPixel={() => span / MIB / (bar.current?.clientWidth || 1)}
                         onStopDrag={e => {
                             dragging.current = false;
                             if (e?.type === 'keydown')

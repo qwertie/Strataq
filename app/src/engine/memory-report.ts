@@ -72,7 +72,7 @@ function parseMemoryLine(f: string[]): MemoryInfo {
     };
     return {
         id: f[1], name: nameAt < 0 ? undefined : f.slice(nameAt).join(' ').slice('name='.length),
-        total: take('total'), free: take('free'), unified: !!take('unified'),
+        total: take('total'), shared: take('shared'), free: take('free'), unified: !!take('unified'),
         setting: take('setting'), settingWeights: take('setting_weights'), smallest: take('smallest'),
         largest: take('largest'),
         poolOffset: take('pool_offset'),

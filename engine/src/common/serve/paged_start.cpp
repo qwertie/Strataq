@@ -17,8 +17,10 @@
 #include "strata/common/settings_list.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -553,8 +555,8 @@ strata::core::LinkSpeed get_host_link(int dev) {
     return link;
 }
 
-/// With the setting measure-memory on, prints the speed of `card`'s memory and, with the first card, the RAM's
-/// (copies of kLinkProbeBytes, the bytes read and those written counted), for the benchmark script.
+/// With the setting measure-memory on, prints the read speed of `card`'s memory and, with the first card, the RAM's,
+/// for the benchmark script.
 void print_memory_speeds_if_asked(const std::string& program, const PagedCard& card) {
     if (!strata::settings().is_on("measure-memory", false))
         return;
@@ -564,30 +566,44 @@ void print_memory_speeds_if_asked(const std::string& program, const PagedCard& c
                  strata::core::measure_card_memory_gbps(card.dev, kLinkProbeBytes));
 }
 
-/// Gets the RAM's speed in GB/s: copies of `bytes`, split over every CPU thread, counting the bytes read and those
-/// written; the best of four after one that brings the pages in.  0 when the memory could not be had.
+/// Gets the RAM's read speed in GB/s: every CPU thread reads its slice of `bytes` kRamSweeps times (so that starting
+/// the threads costs little of the time); the best of four after a pass that brings the pages in.  0 when the memory
+/// could not be had.
 double measure_ram_gbps(size_t bytes) {
-    const std::unique_ptr<char[]> from(new (std::nothrow) char[bytes]), to(new (std::nothrow) char[bytes]);
-    if (!from || !to)
+    constexpr int kRamSweeps = 4;
+    const size_t words = bytes / sizeof(uint64_t);
+    const std::unique_ptr<uint64_t[]> data(new (std::nothrow) uint64_t[words]);
+    if (!data)
         return 0;
-    const size_t threads = std::max(1u, std::thread::hardware_concurrency()), slice = bytes / threads;
-    const auto copy = [&] {
+    std::memset(data.get(), 1, words * sizeof(uint64_t));
+    const size_t threads = std::max(1u, std::thread::hardware_concurrency()), slice = words / threads;
+    std::atomic<uint64_t> sink{0};   // takes each thread's XOR so that the reads are not optimized away
+    const auto read = [&](int sweeps) {
         std::vector<std::thread> workers;
         for (size_t t = 0; t < threads; ++t)
             workers.emplace_back([&, t] {
-                std::memcpy(to.get() + t * slice, from.get() + t * slice, t + 1 < threads ? slice : bytes - t * slice);
+                const uint64_t* p = data.get() + t * slice;
+                const size_t n = t + 1 < threads ? slice : words - t * slice;
+                uint64_t a = 0, b = 0, c = 0, d = 0;   // independent chains, which the compiler vectorizes
+                for (int sweep = 0; sweep < sweeps; ++sweep)
+                    for (size_t i = 0; i + 4 <= n; i += 4) {
+                        a ^= p[i];
+                        b ^= p[i + 1];
+                        c ^= p[i + 2];
+                        d ^= p[i + 3];
+                    }
+                sink.fetch_xor(a ^ b ^ c ^ d, std::memory_order_relaxed);
             });
         for (std::thread& worker : workers)
             worker.join();
     };
-    std::memset(from.get(), 1, bytes);
-    copy();
+    read(1);
     double best = 0;
     for (int round = 0; round < 4; ++round) {
         const auto t0 = std::chrono::steady_clock::now();
-        copy();
+        read(kRamSweeps);
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        best = std::max(best, 2.0 * (double) bytes / s / 1e9);
+        best = std::max(best, (double) kRamSweeps * (double) (words * sizeof(uint64_t)) / s / 1e9);
     }
     return best;
 }
