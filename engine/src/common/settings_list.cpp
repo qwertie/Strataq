@@ -264,8 +264,8 @@ constexpr SettingInfo kSettings[] = {
      "Always appends the lookup-chain tokens to the verify window, skipping the policy gate. Off by default."},
     {"manifest", Text, Shared, Debug, "Sets a file path to write a run manifest for measurements. Off by default."},
     {"measure-memory", Switch, Shared, OptIn,
-     "Measures the speed of the RAM and of each GPU's memory at start and prints them (the benchmark script reads "
-     "them). Off by default."},
+     "Measures the read speed of the RAM and of each GPU's memory at start and prints them (the benchmark script "
+     "reads them). Off by default."},
     {"metal-partial", Switch, Shared, Retired,
      "Was: committed the Metal GDN step partially; measured no faster, went with the Mac engine in 0.2.13."},
     {"metal-route", Switch, Shared, Retired,

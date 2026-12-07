@@ -115,9 +115,10 @@ export interface TransferSpeeds {
     ssd?: number;
     /** Copying from RAM to the first GPU (the PCIe link, or the shared memory of an APU). */
     pcie?: number;
-    /** The RAM, copies within it (bytes read and written counted). */
+    /** Reading the RAM, with every CPU thread. Runs before 2026-12-07 measured copies within it, counting the bytes
+     *  read plus the bytes written. */
     ram?: number;
-    /** Each GPU's memory, copies within it (bytes read and written counted). */
+    /** Each GPU reading its own memory. Runs before 2026-12-07 measured copies, as `ram` did. */
     vram?: number[];
 }
 
@@ -228,7 +229,7 @@ export function summarize(entry: BenchmarkEntry): BenchmarkSummary {
  *  a drafter, if every expert is in RAM: each step reads the dense weights from the GPUs' memory once and, from the
  *  RAM, the experts the step's `concurrency` tokens pick (as many different ones as tokens that pick experts at
  *  random would). Undefined when the RAM's or the GPUs' speed is unknown.
- *  This transfer-only estimate omits compute and overlap; copy bandwidth need not equal weight-read bandwidth.
+ *  This transfer-only estimate omits compute and overlap.
  */
 export function getGenBound(weights: ModelWeights, speeds: TransferSpeeds, concurrency: number)
     : number | undefined {

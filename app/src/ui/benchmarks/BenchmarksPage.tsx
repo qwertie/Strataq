@@ -108,8 +108,8 @@ function Glossary() {
             <dd>Main memory + video RAM allocated to Strataq in GB; more numbers if more GPUs (32+10+15 means 10 GB on
                 first GPU and 15 on second GPU).</dd>
             <dt>Transfer speeds</dt>
-            <dd>Measured speed of SSD, PCIe, main memory and GPU memory respectively, in GB/s. Main and GPU memory are
-                measured by copying a block of memory, counting the bytes read plus the bytes written.</dd>
+            <dd>Measured speed of SSD, PCIe, main memory and GPU memory respectively, in GB/s. Main and GPU memory
+                speeds are read speeds.</dd>
             <dt>PIVR</dt>
             <dd>Percent of model loaded in VRAM when generation measurement started (%).</dd>
             <dt>Gen and PP</dt>
