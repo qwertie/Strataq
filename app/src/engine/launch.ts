@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getEngine, getPackArch, type EngineBuild } from '../base/engines.ts';
-import { getArg, getFamily, type Preset, type PresetEntry } from '../base/presets.ts';
+import { getArg, getFamily, setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { findEngineBuild } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 
@@ -71,14 +71,61 @@ export async function findPackGguf(entry: PresetEntry): Promise<string | undefin
     return first ? findSourceFile(path.dirname(path.dirname(pack)), first, 3) : undefined;
 }
 
-/** Gets a preset's engine arguments as its engine takes them. A preset keeps `--vision` as a switch, as the Qwen
- *  engines take it; DeepSeek's engine reads a value after it. */
+/** Gets a preset's engine arguments as its engine takes them: its `args`, then the engine options its
+ *  `layer_split` and `parallel` keys stand for, with its `mtp` and `drafting` keys applied. A preset keeps
+ *  `--vision` as a switch, as the Qwen engines take it; DeepSeek's engine reads a value after it. */
 function getEngineArgs(p: Preset): string[] {
-    const args = p.args ?? [];
+    const args = getArgsWithoutDrafterIfOff(p, [...p.args ?? [], ...getLayerSplitArgs(p), ...getParallelArgs(p)]);
     if (getFamily(p) !== 'deepseek41')
         return args;
     return args.flatMap((arg, i) => arg === '--vision' && (!args[i + 1] || args[i + 1].startsWith('--'))
         ? [arg, 'on'] : [arg]);
+}
+
+/** Gets `--layer-split` for a preset whose `gpu` names several cards, unless its `args` already split the layers
+ *  or give the later cards another job (`--peer-device`, which the engine refuses beside a layer split). Throws if
+ *  `layer_split` is neither "auto" nor one rising first layer, from 2 up, for each card after the first. */
+function getLayerSplitArgs(p: Preset): string[] {
+    const gpuCount = p.gpu == null ? 0 : String(p.gpu).split(',').filter(g => g.trim()).length;
+    if (gpuCount < 2 || getArg(p.args, '--layer-split') !== undefined || getArg(p.args, '--peer-device') !== undefined)
+        return [];
+    const value = p.layer_split;
+    if (value == null || typeof value === 'string' && /^\s*(auto)?\s*$/i.test(value))
+        return ['--layer-split', 'auto'];
+    const firsts = (Array.isArray(value) ? value : String(value).split(',')).map(x => String(x).trim());
+    if (firsts.length !== gpuCount - 1 || firsts.some(x => !/^\+?\d+$/.test(x) || !Number.isSafeInteger(Number(x)))
+        || Number(firsts[0]) < 2
+        || firsts.some((x, i) => i > 0 && Number(x) <= Number(firsts[i - 1]))) {
+        const example = Array.from({ length: gpuCount - 1 }, (_, i) => Math.round(48 * (i + 1) / gpuCount)).join(',');
+        throw new RangeError(`The preset's "layer_split" is ${JSON.stringify(value)}, but it must be the first layer `
+            + `of each GPU after the first: ${gpuCount - 1} rising number(s) from 2 up for ${gpuCount} GPUs, not `
+            + `a count of layers per card. For example, "${example}" shares 48 layers evenly; "auto" places them `
+            + 'by each card\'s free memory.');
+    }
+    return ['--layer-split', firsts.map(Number).join(',')];
+}
+
+/** Gets `--batch` for a preset whose `parallel` lets several requests decode together, unless its `args` set the
+ *  engine's batch themselves. A `parallel` that is not a whole number is ignored. */
+function getParallelArgs(p: Preset): string[] {
+    const n = p.parallel;
+    return typeof n === 'number' && Number.isInteger(n) && n > 1 && getArg(p.args, '--batch') === undefined
+        && getArg(p.args, '--slots') === undefined ? ['--batch', String(n)] : [];
+}
+
+/** Gets `args` without the model's drafter if the preset turns it off (`"mtp": false` or `"drafting": "off"`),
+ *  whatever `args` say: no draft layer options, and the paged engines load no drafter and, unless a lookup in the
+ *  conversation still drafts, check no drafted tokens. */
+function getArgsWithoutDrafterIfOff(p: Preset, args: string[]): string[] {
+    if (p.mtp !== false && p.drafting !== 'off')
+        return args;
+    let out = ['--mtp', '--spec-min-p', '--batch-mtp'].reduce((kept, flag) => setArg(kept, flag, undefined), args);
+    if (getEngine(p).name === 'strata-q36')
+        return out;
+    out = setArg(out, '--drafter', 'off');
+    if (p.drafting === 'off' || !['--suffix-draft', '--lookup-chain'].some(flag => Number(getArg(out, flag)) > 0))
+        out = setArg(out, '--lookahead', '0');
+    return getFamily(p) === 'deepseek41' ? setArg(out, '--dspark', 'none') : out;
 }
 
 /** Gets the folder a preset's engine runs in. */

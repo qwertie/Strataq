@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getEngine, getPackArch } from '../src/base/engines.ts';
+import { type Preset } from '../src/base/presets.ts';
 import { findEngineBuild, getBuildRuntime } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
 import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
@@ -97,13 +98,53 @@ describe('with a temporary folder', () => {
 
     it('gives DeepSeek\'s engine a value after --vision', () => {
         const args = ['--vision', '--max-context', '8192'];
-        const start = (arch: string) => getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { exe: 'e.exe', arch, args } }, folder).args;
-        expect(start('deepseek41')).toEqual(['--vision', 'on', '--max-context', '8192']);
-        expect(start('qwen38')).toEqual(args);
+        expect(getArgs({ arch: 'deepseek41', args })).toEqual(['--vision', 'on', '--max-context', '8192']);
+        expect(getArgs({ arch: 'qwen38', args })).toEqual(args);
         args.splice(1, 0, 'off');
-        expect(start('deepseek41')).toEqual(['--vision', 'off', '--max-context', '8192']);
+        expect(getArgs({ arch: 'deepseek41', args })).toEqual(['--vision', 'off', '--max-context', '8192']);
     });
+
+    it('splits the layers over several GPUs as the preset\'s "layer_split" says, unless its args decide', () => {
+        const split: Preset = { gpu: [0, 1], layer_split: '8' };
+        expect(getArgs(split)).toEqual(['--layer-split', '8']);
+        expect(getArgs({ gpu: '0, 1,2', layer_split: [24, 36] })).toEqual(['--layer-split', '24,36']);
+        expect(getArgs({ gpu: '0,1' })).toEqual(['--layer-split', 'auto']);
+        expect(getArgs({ gpu: [0, 1], layer_split: 'Auto' })).toEqual(['--layer-split', 'auto']);
+        expect(getArgs({ gpu: [0, 1], layer_split: ' +8 ' })).toEqual(['--layer-split', '8']);
+        expect(getArgs({ gpu: 1, layer_split: '8' })).toEqual([]);
+        expect(getArgs({ ...split, args: ['--layer-split', '12'] })).toEqual(['--layer-split', '12']);
+        expect(getArgs({ ...split, args: ['--peer-device', '1'] })).toEqual(['--peer-device', '1']);
+        for (const bad of ['24,16', '1', 'x', [24, 12]])
+            expect(() => getArgs({ gpu: [0, 1, 2], layer_split: bad })).toThrow(/rising number/);
+        for (const bad of [[], '1', '8.5', '9007199254740993'])
+            expect(() => getArgs({ gpu: [0, 1], layer_split: bad })).toThrow(/rising number/);
+    });
+
+    it('lets the preset\'s "parallel" requests decode together, unless its args set the batch', () => {
+        expect(getArgs({ parallel: 4 })).toEqual(['--batch', '4']);
+        expect(getArgs({ parallel: 1 })).toEqual([]);
+        expect(getArgs({ parallel: 2.5 })).toEqual([]);
+        expect(getArgs({ parallel: 4, args: ['--slots', '2'] })).toEqual(['--slots', '2']);
+        expect(getArgs({ parallel: 4, gpu: [0, 1], args: ['--batch', '2'] }))
+            .toEqual(['--batch', '2', '--layer-split', 'auto']);
+    });
+
+    it('starts without the drafter when the preset\'s "mtp" or "drafting" turns it off', () => {
+        const args = ['--mtp', 'mtp.gguf', '--drafter', 'auto', '--lookup-chain', '3'];
+        expect(getArgs({ args })).toEqual(args);
+        expect(getArgs({ args, mtp: false })).toEqual(['--drafter', 'off', '--lookup-chain', '3']);
+        expect(getArgs({ args, drafting: 'off' }))
+            .toEqual(['--drafter', 'off', '--lookup-chain', '3', '--lookahead', '0']);
+        expect(getArgs({ args: ['--spec-min-p', '0.1'], mtp: false, arch: 'deepseek41' }))
+            .toEqual(['--drafter', 'off', '--lookahead', '0', '--dspark', 'none']);
+        expect(getArgs({ args, mtp: false, arch: 'qwen35moe' })).toEqual(args.slice(2));
+    });
+
+    /** Gets the arguments the engine of `preset`, with a program of its own in the temporary folder, starts with. */
+    function getArgs(preset: Preset): string[] {
+        return getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
+            preset: { exe: 'e.exe', ...preset } }, folder).args;
+    }
 });
 
 /** Creates empty files, and their folders, under `root`. */

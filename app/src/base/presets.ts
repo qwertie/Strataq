@@ -24,8 +24,22 @@ export interface Preset {
     lib_dirs?: string[];
     /** Extra environment variables for the engine. */
     env?: Record<string, string>;
-    /** GPU indices the engine may use (sets CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES). */
+    /** GPU indices the engine may use (sets CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES): one card (`2`), or
+     *  several (`[0, 2]` or `"0,2"`), which split the model's layers between them unless `args` has
+     *  `--peer-device`. */
     gpu?: number | number[] | string;
+    /** Where a split over several `gpu` cards starts each later card's layers, given to the engine as
+     *  `--layer-split` unless `args` has one: `"auto"` (the default) places them by each card's free memory;
+     *  otherwise the first layer of each card after the first (`"24,36,42"` or `[24, 36, 42]` for four cards). */
+    layer_split?: string | number | number[];
+    /** How many requests may decode together, given to the engine as `--batch` unless `args` has `--batch` or
+     *  `--slots`; 1 or absent: one at a time. */
+    parallel?: number;
+    /** `false` starts the model without its drafter (the draft layer that guesses the next tokens), whatever
+     *  `args` say, as `"drafting": "off"` does; that one also turns off guesses from the conversation's text. */
+    mtp?: boolean;
+    /** `"off"`: see `mtp`. */
+    drafting?: string;
     /** `hip` for AMD; otherwise CUDA. */
     backend?: string;
     /** Seconds to wait for the engine to load the model (default 900). */
