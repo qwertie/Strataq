@@ -12,12 +12,12 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 64,
+        "ramTotalGB": 63.6,
         "ramAlloc": 13.7,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 108,
+            "vramGB": 107.6,
             "alloc": 54.5
           }
         ]
@@ -115,12 +115,12 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 64,
+        "ramTotalGB": 63.6,
         "ramAlloc": 13.6,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 108,
+            "vramGB": 107.6,
             "alloc": 54.5
           }
         ]
@@ -219,17 +219,17 @@
         "os": "Linux",
         "arch": "x64",
         "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
-        "ramTotalGB": 48,
+        "ramTotalGB": 46.9,
         "ramAlloc": 31.6,
         "gpus": [
           {
             "name": "NVIDIA GeForce RTX 3080",
-            "vramGB": 20,
+            "vramGB": 19.6,
             "alloc": 18.1
           },
           {
             "name": "NVIDIA GeForce RTX 3060",
-            "vramGB": 12,
+            "vramGB": 11.6,
             "alloc": 10
           }
         ]

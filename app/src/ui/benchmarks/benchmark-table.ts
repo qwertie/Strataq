@@ -27,7 +27,7 @@ const COLUMN_LIST = [
     { name: 'model', heading: 'Model, Quant', width: 200 },
     { name: 'memory', heading: 'RAM+VRAM', width: 100, aggregate: 'median',
         tip: 'Memory given to Strataq in GB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
-            + 'see the rounded reported capacity and the experts in each GPU.' },
+            + 'see the total memory and the experts in each GPU.' },
     { name: 'transfer', heading: 'Transfer speeds (GB/s)', width: 160, aggregate: 'median',
         tip: 'SSD, PCIe, RAM, VRAM. Bars and sorting use the RAM speed.' },
     { name: 'pivr', heading: 'PIVR', width: 60, aggregate: 'median' },
@@ -123,7 +123,7 @@ export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
             model: { text: entry.quant, sub: entry.model, tip: entry.modelSpec },
             memory: {
                 text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
-                tip: [`Reported capacity (rounded): ${[hw.ramTotalGB, ...hw.gpus.map(g => g.vramGB)].join('+')} GB`,
+                tip: [`Total: ${[hw.ramTotalGB, ...hw.gpus.map(g => g.vramGB)].join('+')} GB`,
                     ...gpuExperts.some(gb => gb !== undefined)
                         ? [`Experts in VRAM when generation measurement started: `
                             + `${gpuExperts.map(gb => gb?.toFixed(1) ?? '?').join('+')} GB`] : []].join('\n'),

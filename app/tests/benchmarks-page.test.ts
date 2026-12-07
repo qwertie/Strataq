@@ -40,7 +40,7 @@ describe('benchmarks page rows', () => {
         expect(c.model).toEqual({ text: 'Q-TEST', sub: 'Test-Model',
             tip: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer' });
         expect(c.memory.text).toBe('21.4+14.4');
-        expect(c.memory.tip).toBe('Reported capacity (rounded): 64+24 GB\n'
+        expect(c.memory.tip).toBe('Total: 64+24 GB\n'
             + 'Experts in VRAM when generation measurement started: 12.3 GB');
         expect(c.memory.value).toBeCloseTo(35.8);
         expect(c.transfer.text).toBe('0.5*, 12.1, 48, 730');
@@ -63,7 +63,7 @@ describe('benchmarks page rows', () => {
         const c = getEntryRow(entry, 'k').cells;
         expect(c.os.sub).toBe('Ryzen AI MAX+ 395');
         expect(c.gpu.text).toBe('Radeon 8060S + RTX 3080 + Radeon Graphics');
-        expect(c.memory.tip).toBe('Reported capacity (rounded): 64+24+24+24 GB');
+        expect(c.memory.tip).toBe('Total: 64+24+24+24 GB');
         entry.hardware.cpu = 'AMD Ryzen 9 7950X 16-Core Processor';
         expect(getEntryRow(entry, 'k').cells.os.sub).toBe('Ryzen 9 7950X');
         entry.hardware.cpu = 'AMD Ryzen 5 5600G with Radeon Graphics';
@@ -73,7 +73,7 @@ describe('benchmarks page rows', () => {
     it('keeps known expert residency when another GPU did not report it', () => {
         const entry = makeEntry();
         entry.hardware.gpus.push({ name: 'Second Test GPU', vramGB: 16, alloc: 10 });
-        expect(getEntryRow(entry, 'k').cells.memory.tip).toBe('Reported capacity (rounded): 64+24+16 GB\n'
+        expect(getEntryRow(entry, 'k').cells.memory.tip).toBe('Total: 64+24+16 GB\n'
             + 'Experts in VRAM when generation measurement started: 12.3+? GB');
     });
 

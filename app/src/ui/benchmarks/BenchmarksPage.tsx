@@ -106,7 +106,7 @@ function Glossary() {
         <dl className="bench-glossary">
             <dt>RAM+VRAM</dt>
             <dd>Main memory + video RAM allocated to Strataq in GB; more numbers if more GPUs (32+10+15 means 10 GB on
-                first GPU and 15 on second GPU). Hover to see the rounded reported capacity and the GPUs' memory
+                first GPU and 15 on second GPU). Hover to see the total memory and the GPUs' memory
                 filled with experts when generation measurement started.</dd>
             <dt>Transfer speeds</dt>
             <dd>Measured speed of SSD, PCIe, main memory and GPU memory respectively, in GB/s. Main and GPU memory

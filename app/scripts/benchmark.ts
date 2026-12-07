@@ -427,23 +427,13 @@ function getHardware(report: MemoryReport): Hardware {
     const os_ = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform as string] ?? process.platform;
     return {
         os: os_, arch: process.arch, cpu: os.cpus()[0]?.model.trim() ?? '?',
-        ramTotalGB: getNominalGB(getGB(os.totalmem())),
+        ramTotalGB: getGB(os.totalmem()),
         ramAlloc: getGB((report.settings['memory_mib.ram'] ?? 0) * 2 ** 20),
         gpus: report.memories.filter(m => m.id.startsWith('gpu')).map(m => ({
-            name: m.name ?? m.id, vramGB: getNominalGB(getGB(m.total ?? 0)), alloc: getGB(m.setting ?? 0),
+            name: m.name ?? m.id, vramGB: getGB(m.total ?? 0), alloc: getGB(m.setting ?? 0),
             experts: m.uses.experts === undefined ? undefined : getGB(m.uses.experts),
         })),
     };
-}
-
-/**
- *  Estimates nominal GB by rounding a reported capacity up to an even number within 5%.
- *  Reserved memory can lower reported capacity; this heuristic cannot establish the installed size,
- *  especially for GPUs that share RAM.
- */
-function getNominalGB(gb: number): number {
-    const even = 2 * Math.ceil(gb / 2);
-    return even <= gb * 1.05 ? even : gb;
 }
 
 /** Gets the settings a benchmark of `preset` ran with, from the preset and the engine's report. */

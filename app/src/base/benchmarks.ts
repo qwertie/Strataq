@@ -53,7 +53,7 @@ export interface Hardware {
     /** `x64` or `arm64`. */
     arch: string;
     cpu: string;
-    /** The OS-reported RAM in GB (2^30 bytes), rounded by the benchmark script's getNominalGB heuristic. */
+    /** The RAM in GB (2^30 bytes), as the operating system reports it: a little less than is installed. */
     ramTotalGB: number;
     /** The RAM's pool that the engine was given, in GB. */
     ramAlloc: number;
@@ -64,7 +64,8 @@ export interface Hardware {
 /** A GPU that ran a benchmark, with sizes in GB (2^30 bytes). */
 export interface GpuInfo {
     name: string;
-    /** Its driver-reported capacity, rounded by the benchmark script's getNominalGB heuristic. */
+    /** Its memory as the driver reports it: a little less than is installed or, on a GPU that shares the RAM,
+     *  its own memory plus the RAM it may borrow. */
     vramGB: number;
     /** The memory the engine was given on it: its pool and the dense weights it holds besides. */
     alloc: number;
