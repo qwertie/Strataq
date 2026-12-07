@@ -25,7 +25,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -121,42 +120,25 @@ void print_usage() {
                  "  --no-capture         run the layers directly instead of replaying graphs\n"
                  "  --shared-late        A/B: shared expert after the CPU pool (default: overlapped with it)\n"
                  "  --keep-canonical     A/B: also load canonical copies of natively served tensors (more VRAM)\n"
-                 "  --vision             --serve takes images too (GENI requests; embeddings from strata-vision)\n"
-                 "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
+                 "  --vision             requests may carry pictures (embeddings from strata-vision)\n"
+                 "  --prompt-cache N     keep N conversation checkpoints between requests (default 6, ~118 MB\n"
                  "                       of RAM each; 0 = read every prompt from the start)\n"
-                 "  --conversation-cache-mib N  --serve: RAM budget for parked conversations (default: sized from the free RAM, up to 8192; 0 = off)\n"
-                 "  --conversation-cache-slots N  --serve: at most N parked conversations (default 4)\n"
-                 "  --conversation-cache-min-free-mib N  --serve: RAM floor (under MemAvailable, the cgroup limits and\n"
-                 "                       --memory-limit-mib) when parking, saving or restoring a session (default 2560)\n"
-                 "  --memory-limit-mib N  --serve: the total RAM (MiB) this engine's container or cgroup may use, when\n"
+                 "  --memory-limit-mib N  the total RAM (MiB) this engine's container or cgroup may use, when\n"
                  "                       the container cannot see its real limit (also STRATA_MEMORY_LIMIT_MIB; the flag\n"
                  "                       wins; 0 = none). Parking and session save/restore keep their floor under it\n"
-                 "  --vram-elastic       --serve (#533, opt-in, NVIDIA): the expert cache in segments (--vram-segment-mib,\n"
-                 "                       default 512), so the command `VRAM <reserve_mib>` (the server's POST /v1/vram) can\n"
-                 "                       give VRAM back to other programs between requests and take it back later\n"
-                 "  --batch N            --serve (opt-in): up to N requests decode together in batch slots (2..8\n"
-                 "                       normally; --batch-mtp waves more through eight-row windows),\n"
-                 "                       each slot with its own session (VRAM like the main one)\n"
-                 "  --batch-mtp          --batch (opt-in, needs --mtp and --spec): each slot also verifies one MTP proposal per\n"
-                 "                       window (STRATA_BATCH_MTP=1 does the same); works on one GPU and on a layer split (the\n"
-                 "                       slot drafters sit on the last stage's GPU; not with --batch-groups); needs VRAM per slot\n"
-                 "  --batch-groups G     --batch with a layer split: the slots in G groups pipelined through the GPUs\n"
-                 "  --prompt-cache-every N  --serve: also checkpoint every N fresh prompt tokens (default 16384, 0 = off)\n"
-                 "  --prompt-cache-spread  --serve: keep the checkpoints spread back from the conversation's end (dense\n"
+                 "  --batch N            how many conversations decode in one step when --concurrent is not given\n"
+                 "  --prompt-cache-every N  also checkpoint every N fresh prompt tokens (default 16384, 0 = off)\n"
+                 "  --prompt-cache-spread  keep the checkpoints spread back from the conversation's end (dense\n"
                  "                       near it, thinner further back) instead of the most recently used: a client that\n"
                  "                       rewrites its history N tokens back reads about N again, not the whole conversation\n"
-                 "  --turn-token ID      --serve: the token that opens a chat turn (default 248045, <|im_start|>)\n"
-                 "  --tail-role-token ID --serve: a turn of this role right before the last turn is left out of\n"
+                 "  --turn-token ID      the token that opens a chat turn (default 248045, <|im_start|>)\n"
+                 "  --tail-role-token ID a turn of this role right before the last turn is left out of\n"
                  "                       the conversation checkpoint (a trailing effort turn; default -1 = off)\n"
-                 "  --short-read N       --serve: read at most N fresh text tokens through the decode windows instead\n"
+                 "  --short-read N       read at most N fresh text tokens through the decode windows instead\n"
                  "                       of the batched prompt path (default 64, 0 = off)\n"
-                 "  --prefill-head-alias --serve: unload the native output head while each fresh prompt is read,\n"
-                 "                       then release prompt buffers and reload it before decode\n"
                  "  --suffix-draft N     prompt lookup: draft from an earlier repeat of the last N+ tokens of context\n"
                  "                       when it pays (default 3; 0 = MTP only)\n"
                  "  --mtp-max-t M        cap the MTP's windows at M tokens (0 = --spec; longer ones come from suffixes)\n"
-                 "  --lookup-max-t N     prompt-lookup windows up to N (<= 16) tokens (default 12 on one GPU in the 8-row CUDA build; 0 = off);\n"
-                 "                       copy-heavy edits gain, each extra window size costs a graph (~20-35 MiB of VRAM)\n"
                  "  --spec N             the MTP drafter's verify window: how many tokens it proposes per check (setup\n"
                  "                       writes 4; --suffix-draft lets it grow by 2, up to 8, where a repeat is likely)\n"
                  "  --spec-min-p P       how sure the draft layer must be to extend a verify window by another guess\n"
@@ -169,7 +151,7 @@ void print_usage() {
                  "  --mtp-q4 all|proj|head  opt-in: the draft layer's projections and/or draft head as 4-bit copies\n"
                  "  --mtp-draft-vocab FILE  opt-in: the draft head's token subset (default <mtp>/draft_vocab.bin)\n"
                  "  --control-vector-scaled FILE:SCALE[,...]  a control vector GGUF on the residual stream (llama.cpp's\n"
-                 "                       format; --control-vector FILE = scale 1).  --serve: requests switch it (cvec=0|1)\n"
+                 "                       format; --control-vector FILE = scale 1); requests switch it (cvec=0|1)\n"
                  "  --control-vector-layer-range A B  the layers it follows (inclusive; default 1 .. the last)\n"
                  "  --cvec-mode add|project  h += s v (default) or h -= s (h.v) v with v unit\n"
                  "  --cvec-dir per-layer|single:L  each layer's own direction (default) or layer L's everywhere (project)\n"
@@ -199,9 +181,6 @@ void print_usage() {
                  "                       real graph that --stage-timing cannot give.  Prints and exits.\n"
                  "  --expert-profile P   R4.2e: pre-load the VRAM tier from a `profile.bin` (see\n"
                  "                       tools/make_profile.py) instead of admitting on first use.\n"
-                 "  --expert-profile-save P  --serve, #477: save what the adaptive tier learned (the experts in\n"
-                 "                       VRAM, then the routing counted since the start) as a profile at P;\n"
-                 "                       start from it with --expert-profile P\n"
                  "  --no-hit-poke        R4.2d's A/B arm.  The hit path pokes the driver once right after its\n"
                  "                       launch so the GPU starts while the CPU pool runs; without it the work\n"
                  "                       waits for the next driver entry and does not overlap at all.\n"
@@ -282,13 +261,7 @@ void print_usage() {
                  "                       4 GiB elsewhere) free and the rest are read from the files.  0 = the arena whenever\n"
                  "                       it fits.  STRATA_RESIDENT_HEADROOM_GIB, when set, decides the headroom instead.\n"
                  "  --adapt-min-gain F  the adaptive tier swaps an expert in only when its decayed routing count beats\n"
-                 "                       the one it replaces by more than F (default 1.5; higher = fewer, surer swaps)\n"
-                 "  --adapt-async 0|1    --serve with the resident RAM mode or the arena (one GPU): the adaptive\n"
-                 "                       tier's swaps advance between verify windows instead of a window waiting for a\n"
-                 "                       whole round (the arena: copy-in only).  Not bit-exact run to run.  Without the flag,\n"
-                 "                       the expert arena on one CUDA GPU (no --batch) starts blocking and tries it for a\n"
-                 "                       while when the swaps hold the windows up, keeping it only if it is faster; 0 = the\n"
-                 "                       blocking tier always (also STRATA_ADAPT_ASYNC=0); 1 = always on.\n");
+                 "                       the one it replaces by more than F (default 1.5; higher = fewer, surer swaps)\n");
 }
 
 int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
@@ -453,53 +426,37 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         }
         else if (a == "--no-split-rows") o.no_split_rows = true;
         else if (a == "--no-prefill-borrow") o.no_prefill_borrow = true;
-        else if (a == "--vram-elastic") o.vram_elastic = true;
-        else if (a == "--vram-segment-mib") o.vram_segment_mib = std::atoll(next("--vram-segment-mib"));
         else if (a == "--spec") o.spec = std::atoi(next("--spec"));
         else if (a == "--batch") o.batch = std::atoi(next("--batch"));
         else if (a == "--trim-stage-weights") {}   // accepted for older run configs: every split now loads only each card's layers
-        // accepted for older run configs: strata-q38 always ignored the DFlash2 drafter and the pipelined windows
+        // Compatibility options in saved presets and app requests are accepted without changing the paged engine.
         else if (a == "--draft" || a == "--draft-model" || a == "--draft-fallback" || a == "--draft-conf" || a == "--draft-cap" ||
-                 a == "--draft-mtp-spec" || a == "--pipeline-windows" || a == "--peer-adapt-swaps")
+                 a == "--draft-mtp-spec" || a == "--pipeline-windows" || a == "--peer-adapt-swaps" ||
+                 a == "--vram-segment-mib" || a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
+                 a == "--conversation-cache-min-free-mib" || a == "--adapt-async" || a == "--expert-profile-save" ||
+                 a == "--lookup-max-t")
             next(a.c_str());
+        else if (a == "--serve" || a == "--vram-elastic" || a == "--prefill-head-alias") {}
         else if (a == "--stop-eos") {}
         else if (a == "--mtp") o.mtp = next("--mtp");
         else if (a == "--mtp-window") o.mtp_window = std::atoll(next("--mtp-window"));
         else if (a == "--adapt-every") { o.adapt_every = std::atoi(next("--adapt-every")); o.adapt_every_given = true; }
         else if (a == "--adapt-decay") o.adapt_decay = strata::program::adapt_decay_checked(std::atof(next("--adapt-decay")));   // #1284: outside 0..1 -> 0.7, said
         else if (a == "--adapt-min-gain") o.adapt_min_gain = (float) std::atof(next("--adapt-min-gain"));
-        else if (a == "--adapt-async") o.adapt_async = std::atoi(next("--adapt-async")) != 0 ? 1 : 0;
         else if (a == "--spec-min-p") o.spec_min_p = std::atof(next("--spec-min-p"));
         else if (a == "--spec-split") o.spec_split = true;
         else if (a == "--layer-split") o.layer_split = next("--layer-split");
         else if (a == "--split-device") o.split_device = next("--split-device");
         else if (a == "--split-skip-if-fits") o.split_skip_if_fits = true;
         else if (a == "--pcie-mode") o.pcie_mode = next("--pcie-mode");
-        else if (a == "--serve") o.serve = true;
         else if (a == "--vision") o.vision = true;
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
-        else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
-                 a == "--conversation-cache-min-free-mib") {
-            const std::string value = next(a.c_str());
-            int64_t number = 0;
-            const auto result = std::from_chars(value.data(), value.data() + value.size(), number);
-            const int64_t limit = a == "--conversation-cache-slots" ? INT32_MAX : INT64_MAX / (1024 * 1024);
-            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || number < 0 || number > limit) {
-                std::fprintf(stderr, "%s needs a nonnegative integer within range\n", a.c_str());
-                return 2;
-            }
-            if (a == "--conversation-cache-mib") o.conversation_cache_mib = number;
-            else if (a == "--conversation-cache-min-free-mib") o.conversation_cache_min_free_mib = number;
-            else o.conversation_cache_slots = (int) number;
-        }
         else if (a == "--prompt-cache-spread") o.prompt_cache_spread = true;
         else if (a == "--prompt-cache-every") o.prompt_cache_every = std::max(0LL, std::atoll(next("--prompt-cache-every")));
         else if (a == "--prompt-cache-root") o.prompt_cache_root = std::max(0LL, std::atoll(next("--prompt-cache-root")));
         else if (a == "--turn-token") o.turn_token = std::atoll(next("--turn-token"));
         else if (a == "--tail-role-token") o.tail_role_token = std::atoll(next("--tail-role-token"));
         else if (a == "--short-read") o.short_read = std::max(0LL, std::atoll(next("--short-read")));
-        else if (a == "--prefill-head-alias") o.prefill_head_alias = true;
-        else if (a == "--lookup-max-t") o.lookup_max_t = std::max(0, std::atoi(next("--lookup-max-t")));
         else if (a == "--mtp-hnorm") {
             const std::string v = next("--mtp-hnorm");
             if (v != "pooled" && v != "stream") {
@@ -561,7 +518,6 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--peer-slots") o.peer_slots = std::atoll(next("--peer-slots"));
         else if (a == "--no-hit-poke") o.no_hit_poke = true;
         else if (a == "--expert-profile") o.expert_profile = next("--expert-profile");
-        else if (a == "--expert-profile-save") o.expert_profile_save = next("--expert-profile-save");
         else if (a == "--gpu-stages") o.gpu_stages = true;
         else if (a == "--mmap-experts") o.mmap_experts = true;
         else if (a == "--shared-expert-arena") o.shared_expert_arena = next("--shared-expert-arena");
@@ -609,7 +565,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
 }
 
 
-int apply_device_defaults(Options& o, bool paged) {
+int apply_device_defaults(Options& o) {
 #if defined(STRATA_USE_HIP)
     {   // gfx1151 (Strix Halo): the switches that are exact there are on by default (strata/core/arch_defaults.hpp); before
         // any engine code reads its switches (they are read at first use), and the user's own settings are kept
@@ -625,15 +581,7 @@ int apply_device_defaults(Options& o, bool paged) {
             // discrete card (whichever the engine ends up using) keeps the old defaults.
             const bool all_igpu = !count_known || ndev < 1 ? ad.integrated != 0 :
                                  gpus.all_integrated && gpus.same_arch;
-            if (!paged) {   // Linux, every visible card gfx12: the chunked GDN scan from the first chunk (owner yes 2026-11-07; was the launcher's GDN_STACK_GFX12).
-                // Before apply_arch_defaults, so its "30,000+ tokens" line is not printed when the variable is set.
-#if defined(_WIN32)
-                strata::core::apply_gdn_chunked_default(false, gpus.all_gfx12);
-#else
-                strata::core::apply_gdn_chunked_default(true, gpus.all_gfx12);
-#endif
-            }
-            strata::core::apply_arch_defaults(ad.gcnArchName, all_igpu, paged ? 0 : o.batch);
+            strata::core::apply_arch_defaults(ad.gcnArchName, all_igpu);
 #if defined(_WIN32)
             const bool win_host = true;
 #else
@@ -678,14 +626,6 @@ int apply_device_defaults(Options& o, bool paged) {
                 }
             }
         } else (void) cudaGetLastError();
-    }
-#endif
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(_WIN32)
-    // Linux CUDA, 2 or more batch slots: the exact parallel-request stack is the engine's own default (QUAL-PAR bit-exact; it was the launcher's
-    // PARALLEL_STACK_ENV).  Each switch keeps =0 as its off switch and a value the user set is kept.  Before any engine code reads them.
-    if (!paged) {
-        strata::core::apply_parallel_defaults_cuda(true, o.batch);
-        strata::core::apply_gdn_defaults_cuda(true);   // STRATA_GDN_TC=1, STRATA_GDN_CONVL2=2 (owner yes 2026-11-07; was the launcher's GDN_STACK_CUDA)
     }
 #endif
     if (!o.prefill_cap_warn.empty() && !o.prefill_cap_warn_skip)

@@ -186,69 +186,6 @@ std::vector<std::pair<std::string, std::string>> igpu_default_env(const char* gc
     return t;
 }
 
-static std::vector<std::pair<std::string, std::string>> parallel_stack_table() {
-    return {
-        {"ckpt-pool", "1"},
-        {"ckpt-pool-ready", "4"},
-        {"slot-ckpt-move", "1"},
-        {"slot-copy-direct", "1"},
-        {"slot-copy-batchsync", "1"},
-        {"batch-gdn-groups", "1"},
-        {"batch-attn-rows", "1"},
-        {"batch-self-commit", "1"},
-        {"qsa-slots", "1"},
-    };
-}
-
-std::vector<std::pair<std::string, std::string>> parallel_default_env(const char* gcn_arch, bool windows, int batch_slots) {
-    std::vector<std::pair<std::string, std::string>> t;
-    if (!windows || batch_slots < 2 || !strata::kernels::gfx_arch_is_gfx1151(gcn_arch)) return t;
-    if (!strata::settings().is_on("gfx1151-defaults", true)) return t;
-    return parallel_stack_table();
-}
-
-std::vector<std::pair<std::string, std::string>> parallel_default_env_cuda(bool linux_cuda, int batch_slots) {
-    if (!linux_cuda || batch_slots < 2) return {};
-    return parallel_stack_table();
-}
-
-std::vector<std::string> apply_parallel_defaults_cuda(bool linux_cuda, int batch_slots) {
-    std::vector<std::string> set;
-    for (const auto& kv : parallel_default_env_cuda(linux_cuda, batch_slots)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
-            set.push_back(kv.first);
-    }
-    return set;
-}
-
-std::vector<std::pair<std::string, std::string>> gdn_default_env_cuda(bool linux_cuda) {
-    if (!linux_cuda) return {};
-    return {{"gdn-tc", "1"}, {"gdn-convl2", "2"}};
-}
-
-std::vector<std::string> apply_gdn_defaults_cuda(bool linux_cuda) {
-    std::vector<std::string> set;
-    for (const auto& kv : gdn_default_env_cuda(linux_cuda)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
-            set.push_back(kv.first);
-    }
-    return set;
-}
-
-std::vector<std::pair<std::string, std::string>> gdn_chunked_default_env(bool linux_host, bool all_gfx12) {
-    if (!linux_host || !all_gfx12) return {};
-    return {{"gdn-chunked", "1"}};
-}
-
-std::vector<std::string> apply_gdn_chunked_default(bool linux_host, bool all_gfx12) {
-    std::vector<std::string> set;
-    for (const auto& kv : gdn_chunked_default_env(linux_host, all_gfx12)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
-            set.push_back(kv.first);
-    }
-    return set;
-}
-
 std::vector<std::pair<std::string, std::string>> launch_default_env(const char* gcn_arch, bool windows) {
     std::vector<std::pair<std::string, std::string>> t;
     if (!windows || !strata::kernels::gfx_arch_is_gfx1151(gcn_arch)) return t;
@@ -257,7 +194,7 @@ std::vector<std::pair<std::string, std::string>> launch_default_env(const char* 
     return t;
 }
 
-std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrated, int batch_slots) {
+std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrated) {
     std::vector<std::string> set;
     // the community-made gfx1010 / gfx1030 changes (amd_community.hpp): one line, and only on those two cards
     if (const std::string note = strata::amd_community::startup_line(gcn_arch); !note.empty())
@@ -324,22 +261,11 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
         std::fprintf(stderr, "\n");
         set.insert(set.end(), igpu.begin(), igpu.end());
     }
-    std::vector<std::string> par;
 #if defined(_WIN32)
     const bool win_host = true;
 #else
     const bool win_host = false;
 #endif
-    for (const auto& kv : parallel_default_env(gcn_arch, win_host, batch_slots)) {
-        if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))
-            par.push_back(kv.first);
-    }
-    if (!par.empty()) {
-        std::fprintf(stderr, "strata: gfx1151 (Strix Halo): the exact parallel-request switches are on for %d batch slots (STRATA_GFX1151_DEFAULTS=0 turns them off; a switch you set is kept): ", batch_slots);
-        for (size_t i = 0; i < par.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", par[i].c_str());
-        std::fprintf(stderr, "\n");
-        set.insert(set.end(), par.begin(), par.end());
-    }
     std::vector<std::string> lau;
     for (const auto& kv : launch_default_env(gcn_arch, win_host)) {
         if (strata::settings().set_default(kv.first.c_str(), kv.second.c_str()))

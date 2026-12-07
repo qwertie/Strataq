@@ -1480,9 +1480,8 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
             // with a 10.5 M-element scratch, smaller than four of its weights, so uncached those take the sliced path (several GEMMs) and cached they
             // take one full-N GEMM: not the engine.  The engine's scratch is GEMM_SCRATCH = 32 M elements and every dense projection of Qwen3.8
             // (largest attn_q, 31.5 M) fits it, so cached and uncached are the same GEMM on the same FP16 values (gemm_w16_parity: the engine's scratch,
-            // shapes and types, bitwise).  Round0212 item 7: on when the engine says so (set_w16_auto_default: Linux CUDA with batch slots), else off
-            // as in v0.2.9.  It takes only VRAM beyond kW16AutoReserve, so a card whose expert cache fills it caches nothing.  =0 turns it off.
-            w16_budget_ = w16_auto_default_().load() ? (16ll << 30) : 0;
+            // shapes and types, bitwise).  Off as in v0.2.9.
+            w16_budget_ = 0;
             w16_reserve_ = kW16AutoReserve;
         }
     }

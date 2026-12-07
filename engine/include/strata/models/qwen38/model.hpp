@@ -155,15 +155,13 @@ public:
     /// Tells the prompt path the share of the expert bytes that are pinned in RAM (it sizes its streamed ring and the
     /// slots it may borrow by it).
     void set_prompt_pinned_share();
-    /// Settles the expert tiers once the RAM copy is decided: the asynchronous adaptive tier off without one, and the
-    /// mapped view of the experts closed when they are read unbuffered.
+    /// Settles the expert tiers once the RAM copy is decided: the mapped view of the experts is closed when they are
+    /// read unbuffered.
     void finish_expert_tiers();
     /// strata-q38: makes `source` the one the CPU pool and the prompt path read experts from (it outlives the model),
     /// in place of the files or the arena, and stops the file tier's routing-aware prefetch.  Before the prompt path
     /// is made.
     void use_expert_source(strata::core::ExpertSource& source);
-    /// Turns --adapt-async off and says why.
-    void turn_off_adapt_async(const char* why);
 
     /// Gets the stage that runs layer `l` with a layer split (0: CUDA0's).
     int stage_of(int64_t l) const;
@@ -192,10 +190,6 @@ public:
     std::vector<int64_t> split_at;   ///< --layer-split: the first layer of each later stage
     std::vector<int> split_devs;     ///< the device of each later stage
     bool split_auto = false;         ///< --layer-split auto: the split points are searched once the weights are in
-    bool split_same = false;         ///< a split on one GPU (--split-device 0) whose stages share CUDA0's state
-    /// strata-q38: a layer split without --serve, each stage with weights, an expert cache and a session of its own
-    /// on its card, CUDA0 too (--split-device 0,..: several stages on one GPU, the test of a split on one card)
-    bool own_stages = false;
     /// A layer split across GPUs; cleared by --split-skip-if-fits before any stage loads
     bool multi_gpu = false;
     bool remote_caches = false;      ///< --expert-cache-remote asks for a helper GPU's expert cache
@@ -235,30 +229,17 @@ public:
     std::vector<std::unique_ptr<GpuStage>> stages;   ///< a layer split's later stages, in layer order
     GpuStage* last_st = nullptr;      ///< the last of `stages` (it holds the head), or null without a split
     std::vector<std::pair<int32_t, int32_t>> profile;          ///< CUDA0's (layer, expert) pairs, hottest first
-    std::vector<std::pair<int32_t, int32_t>> profile_loaded;   ///< --expert-profile-save: the whole ranking as loaded
     bool pf_borrow = false;           ///< the prompt path borrows expert-cache slots instead of owning its buffers
     int64_t split_pf_mib = 0;         ///< a layer split's own prompt buffers per stage, MiB (0: none or borrowed)
     std::vector<std::pair<int32_t, int32_t>> profile_all;      ///< a layer split's whole ranking, before stages' shares
-    /// The layer ranges a session is carved in, one per stage (the engine's own session and each batch slot's alike)
-    std::vector<std::pair<int64_t, int64_t>> session_layers;
-    bool batch_mtp = false;           ///< --batch-mtp or STRATA_BATCH_MTP: batch slots draft with the MTP layer
-    /// STRATA_PIPED_MTP (opt-in): --batch-mtp's proposals in the pipelined groups of a layer split, one slot per group
-    bool piped_mtp = false;
-    int pm_drafts = 0;                ///< STRATA_PIPED_MTP=N: the most proposals per slot and window (0: off)
-    /// --batch: each slot's session, one per stage
-    std::vector<std::vector<std::unique_ptr<strata::core::SessionState>>> bslot_ss;
     strata::core::MtpDrafter mtp;
-    /// The draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference; the
-    /// batch slots' draft-KV copies use this one too
+    /// The draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference
     static inline const strata::core::ModelGeometry draft_geometry = strata::core::kCompiledGeometry;
-    std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;   ///< --batch-mtp: each batch slot's drafter
     const strata::core::WeightRef* wo = nullptr;   ///< the canonical head's weight (output.weight)
     int64_t n_vocab = 0;
     strata::core::NativeHead native_head;
     std::vector<float> logits;          ///< one row of logits on the host
     float* d_logits = nullptr;          ///< one row of logits on the device
-    bool prefill_head_alias_bound = false;          ///< --prefill-head-alias: the prompt path's head is the decode's
-    const void* prefill_head_alias_at = nullptr;    ///< where the head came back the first time
     strata::core::FileExpertSource src;   ///< the experts read from the files in place
     strata::core::ArenaExpertSource arena_src;   ///< the experts in a RAM arena
     strata::core::ExpertSource* srcp = nullptr;   ///< the one of the two the engine reads experts from (null: none)

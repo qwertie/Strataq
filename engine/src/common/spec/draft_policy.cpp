@@ -31,18 +31,6 @@ constexpr double kStaleRounds = 300.0;
 DraftPolicy::DraftPolicy(int max_t, double margin)
     : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin) {}
 
-void DraftPolicy::set_sizes(unsigned mask) { sizes_ = mask | 2u; }
-
-void DraftPolicy::disable(int t) {
-    if (t > 1 && t <= kMaxT) sizes_ &= ~(1u << t);
-}
-
-int DraftPolicy::fit(int t) const {
-    for (t = std::min(t, max_t_); t > 1; --t)
-        if (allowed(t)) return t;
-    return 1;
-}
-
 int DraftPolicy::bucket(int match) {
     return match < 6 ? 0 : match < 12 ? 1 : match < 24 ? 2 : 3;
 }
@@ -145,11 +133,10 @@ DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match) const 
     for (int k = 1; k <= std::min(lookup_k, max_t_ - 1); ++k) {
         qi *= q;
         e += qi;
-        if (!allowed(k + 1)) continue;
         const double r = e / cost_ms(k + 1);
         if (r > best) { best = r; best_t = k + 1; }
     }
-    const int t_full = fit(std::min(lookup_k, max_t_ - 1) + 1);
+    const int t_full = std::min(lookup_k, max_t_ - 1) + 1;
     if (best_t > 0 && best > base * (1.0 + margin_)) {
         p.lookup = true;
         p.t = best_t;
@@ -293,11 +280,10 @@ int DraftPolicy::chain(int t_mtp, double p_mtp, int k_avail, int match) const {
     for (int k = 1; k <= kmax; ++k) {
         ci *= c;
         gain += ci;
-        if (!allowed(t_mtp + k)) continue;
         const double r = (e0 + p_mtp * gain) / cost_ms(t_mtp + k);
         if (r > best) { best = r; best_k = k; }
     }
-    const int t_full = fit(t_mtp + kmax), k_full = t_full - t_mtp;
+    const int t_full = t_mtp + kmax, k_full = kmax;
     if (best_k > 0 && best > base * (1.0 + margin_)) {
         // As choose(): a profitable shorter chain must not keep a stale full size from being measured again.
         if (best_k < k_full && p_mtp * c >= 0.6 && stale(t_full)) return k_full;
