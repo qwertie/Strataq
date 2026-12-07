@@ -96,6 +96,7 @@ bool ple_batch_enabled() {
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -3216,6 +3217,29 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             bool expect = false;
             pool_hold.held = g_cpu_pool_busy.compare_exchange_strong(expect, true, std::memory_order_acq_rel);
         }
+        // Tells whether this stage computes expert e of layer l without copying it in (it is in the cache)
+        auto holds = [&](int64_t l, int32_t e) {
+            return m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
+        };
+        // STRATA_PREFILL_ROUTE_USE (debug): per layer of the chunk, the experts it routes to, those of them the stage
+        // lacks, and all it lacks (what a stream of every expert copies); printed when the chunk ends
+        static const bool route_use = strata::settings().is_on("prefill-route-use", false);
+        std::vector<std::array<int64_t, 3>> use_of(route_use ? (size_t) (LE - LB) : 0);
+        auto note_route_use = [&](int64_t l, const int32_t* ids) {
+            if (!route_use)
+                return;
+            std::vector<char> hit((size_t) m.g->n_expert, 0);
+            for (int64_t i = 0; i < T * K; ++i)
+                if (ids[i] >= 0 && ids[i] < m.g->n_expert)
+                    hit[(size_t) ids[i]] = 1;
+            std::array<int64_t, 3>& u = use_of[(size_t) (l - LB)];
+            for (int32_t e = 0; e < m.g->n_expert; ++e) {
+                const bool lacks = !holds(l, e);
+                u[0] += hit[(size_t) e];
+                u[1] += hit[(size_t) e] && lacks;
+                u[2] += lacks;
+            }
+        };
         struct StreamEntry { int32_t l, e; const uint8_t* blob; int job; };
         std::vector<StreamEntry> seq;
         std::vector<size_t> seq_start;
@@ -3235,7 +3259,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 seq_start[(size_t) l] = seq.size();
                 if (kva_skips_layer(l)) continue;   // no transfer for a layer whose MoE half is skipped
                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
-                    if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
+                    if (holds(l, e))
+                        continue;
                     const bool pinned = !m.src->transient(l, e) && m.src->pinned(l, e);   // DMA'd in place
                     const uint8_t* b = pinned ? m.src->blob_stable(l, e) : nullptr;
                     const int job = pinned ? -1 : m.stage_job(js, l, e, (size_t) lay0.blob_bytes(l), false);
@@ -4180,14 +4205,17 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     if (fused_l && nib_l.on) core::nibble::fatal(l, "the prompt path's fused experts", "they read GGUF blocks");
 #endif
                     if (fused_l) {
-                        // this path groups on the GPU, so on_routes costs a download of the ids it alone makes
-                        if (on_routes) {
+                        // this path groups on the GPU, so on_routes and route_use cost a download of the ids that only
+                        // they make
+                        if (on_routes || route_use) {
                             if (m.up_ring.d2h_sync(m.ids_host.data(), m.ids, (size_t) T * K * 4, m.cs) !=
                                 cudaSuccess) {
                                 err = "prefill: the routed ids' download failed";
                                 return false;
                             }
-                            on_routes(l, m.ids_host.data(), T * K);
+                            if (on_routes)
+                                on_routes(l, m.ids_host.data(), T * K);
+                            note_route_use(l, m.ids_host.data());
                         }
                         if (static bool said = false; !said) {
                             said = true;
@@ -4344,6 +4372,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         core::progress_at("reading the prompt (batched): layer", l, p0);
                         if (on_routes)
                             on_routes(l, ids_h, T * K);
+                        note_route_use(l, ids_h);
                         if (cpu_maybe) {   // the rows buffer, once, at its largest (an expert takes at most MAXT tokens' rows)
                             const size_t cap = (size_t) std::min<int64_t>(T * K, (int64_t) strata::kernels::cpu::MAXT * m.g->n_expert) * N;
                             if (m.cpu_rows_n < cap) {
@@ -5318,6 +5347,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             if (copy_wait_dedupe && pt.on)
                 std::fprintf(stderr, "strata prefill copies: %lld slot waits, %lld skipped as the same release event\n",
                              (long long) iss_waits, (long long) iss_dedup);
+        }
+        if (route_use) {
+            std::string per_layer;
+            double routed_mib = 0, lacking_mib = 0;
+            for (int64_t l = LB; l < LE; ++l) {
+                const std::array<int64_t, 3>& u = use_of[(size_t) (l - LB)];
+                per_layer += " " + std::to_string(u[0]) + "/" + std::to_string(u[1]) + "/" + std::to_string(u[2]);
+                const double expert_mib = (double) lay0.blob_bytes(l) / (1 << 20);
+                routed_mib += (double) u[1] * expert_mib;
+                lacking_mib += (double) u[2] * expert_mib;
+            }
+            std::fprintf(stderr, "strata prefill route use: chunk from token %lld, %lld tokens, layers %lld-%lld, "
+                                 "%.0f MiB of lacked experts routed, %.0f MiB lacked in all; per layer "
+                                 "routed/lacked of them/lacked:%s\n",
+                         (long long) p0, (long long) T, (long long) LB, (long long) LE - 1, routed_mib, lacking_mib,
+                         per_layer.c_str());
         }
         stats_.tokens += T;
         core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);

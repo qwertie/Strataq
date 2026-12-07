@@ -930,6 +930,8 @@ constexpr SettingInfo kSettings[] = {
      "Reads each prompt in the chunk count that is fastest for this pipeline ratio R. Default 0 (off)."},
     {"prefill-ring", Int, Qwen38, Default,
      "Sets the number of ring slots of the streamed prompt walk. The engine picks a default; this overrides it."},
+    {"prefill-route-use", Switch, Qwen38, Debug,
+     "Prints how many experts each prompt chunk routes to per layer and how many the card lacks. Off by default."},
     {"prefill-routed-stream", Switch, Qwen38, OptIn,
      "Streams a long prompt chunk's experts as each layer's routing is known. Off by default."},
     {"prefill-routed-stream-depth", Int, Qwen38, OptIn,
