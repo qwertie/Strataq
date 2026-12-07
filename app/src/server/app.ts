@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { type EngineStats, type MemoryReport } from '../base/engine-types.ts';
+import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { ENGINES, type EngineCheck } from '../base/engines.ts';
 import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
@@ -12,7 +13,8 @@ import { SETTINGS } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { findEngineBuild } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
-import { findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
+import { findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
+import { McpHub } from '../mcp/hub.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { openBuildWindow } from './build-window.ts';
@@ -20,7 +22,9 @@ import { type ChatHost } from './chat-api.ts';
 import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
 import { LoadedModel } from './model.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
+import { handleResponses } from './responses.ts';
 import { PresetStore } from './presets-store.ts';
+import { chatWithTools } from './tool-loop.ts';
 
 /** Where the server listens and where it keeps its files. */
 export interface AppOptions {
@@ -37,19 +41,28 @@ export interface AppOptions {
     benchmarksFolder?: string;
     /** Key that clients on other computers must send; clients on this computer need none. */
     apiKey?: string;
+    /** The tool server file: the MCP servers whose tools the Chat tab can use, in Claude Desktop's format. Default:
+     *  `mcp.json` in the presets folder. */
+    mcpFile?: string;
 }
 
 /** Number of `STATS` lines kept for the Monitor tab's charts (one a second). */
 const STATS_HISTORY = 300;
+
+/** The refusal of the MCP routes for clients on other computers. */
+const MCP_ONLY_LOCAL = 'Tools from MCP servers can be used and set up only on the computer that runs Strataq.';
 
 /** The Strataq server: the OpenAI- and Anthropic-compatible APIs, the web UI and the API the UI uses to manage
  *  presets and the loaded model. One model is loaded at a time. */
 export class AppServer implements ChatHost {
     readonly monitor = new ApiMonitor();
     readonly presets: PresetStore;
+    /** The MCP servers of the tool server file, started when the server starts listening. */
+    readonly mcp: McpHub;
     readonly options: AppOptions;
     model?: LoadedModel;
     private loading?: string;
+    private loadingStep?: string;
     private modelError?: string;
     private readonly statsHistory: EngineStats[] = [];
     private readonly router = new Router();
@@ -58,6 +71,7 @@ export class AppServer implements ChatHost {
     constructor(options: AppOptions) {
         this.options = options;
         this.presets = new PresetStore(options.presetsFolder);
+        this.mcp = new McpHub(options.mcpFile ?? path.join(options.presetsFolder, 'mcp.json'));
         this.addRoutes();
     }
 
@@ -69,6 +83,7 @@ export class AppServer implements ChatHost {
             server.once('error', reject);
             server.listen(requestedPort, this.options.host, resolve);
         });
+        await this.mcp.reload();
         const { port } = server.address() as AddressInfo;
         const host = this.options.host === '0.0.0.0' || this.options.host === '::' ? '127.0.0.1' : this.options.host;
         return (this.url = `http://${host.includes(':') ? `[${host}]` : host}:${port}`);
@@ -94,12 +109,14 @@ export class AppServer implements ChatHost {
         try {
             const entry = await this.presets.get(name);
             await this.unload();
-            const model = this.model = await LoadedModel.load(entry, this.options.logsFolder);
+            const model = this.model = await LoadedModel.load(entry, this.options.logsFolder,
+                line => this.loadingStep = line);
             this.statsHistory.length = 0;
             model.engine.once('exit', code => {
                 if (this.model !== model)
                     return;
                 this.model = undefined;
+                void model.unload().catch(error => console.error('[strataq] Could not close the model:', error));
                 this.modelError = `The engine stopped by itself (exit code ${code}). Its log is in `
                     + `${this.options.logsFolder}.`;
             });
@@ -112,7 +129,7 @@ export class AppServer implements ChatHost {
             this.modelError = `The model could not be loaded: ${(e as Error).message}`;
             throw e;
         } finally {
-            this.loading = undefined;
+            this.loading = this.loadingStep = undefined;
         }
     }
 
@@ -122,14 +139,20 @@ export class AppServer implements ChatHost {
         await model?.unload();
     }
 
+    /** Unloads the model and ends the MCP servers, before the server exits. */
+    async close() {
+        await Promise.all([this.unload(), this.mcp.close()]);
+    }
+
     getStatus(): ServerStatus {
         const m = this.model;
         return {
             model: m && {
                 preset: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
-                info: m.engine.info, caps: [...m.engine.caps],
+                info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
             },
-            loading: this.loading, modelError: this.modelError, active: this.monitor.getActive(),
+            loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
+            active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
         };
     }
@@ -182,8 +205,18 @@ export class AppServer implements ChatHost {
             model: this.model?.modelName }));
         r.add('GET', '/v1/models', (_, res) => handleModels(this, res));
         r.add('POST', '/v1/chat/completions', (req, res) => handleChatCompletions(this, req, res));
+        r.add('POST', '/v1/responses', (req, res) => handleResponses(this, req, res));
         r.add('POST', '/v1/messages', (req, res) => handleMessages(this, req, res));
         r.add('POST', '/v1/messages/count_tokens', (req, res) => handleCountTokens(this, req, res));
+        r.add('POST', '/api/chat', (req, res) => handleChatCompletions(this, req, res, (body: ChatTabRequest) => {
+            const servers = body.mcp_servers ?? [];
+            if (!Array.isArray(servers) || !servers.every(name => typeof name === 'string'))
+                throw new RangeError('mcp_servers must be a list of server names.');
+            if (!servers.length)
+                return undefined;
+            requireLocalTools(req);
+            return (model, conversation, options) => chatWithTools(model, conversation, options, this.mcp, servers);
+        }));
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
         r.add('GET', '/api/presets', async (_, res) => sendJson(res, 200, {
@@ -218,7 +251,8 @@ export class AppServer implements ChatHost {
             const { preset } = await readJson<{ preset: Preset }>(req);
             const entry = this.getUnsavedEntry(preset);
             sendJson(res, 200, {
-                packArch: await findPackArch(entry), packGguf: await findPackGguf(entry),
+                model: await findModel(entry), packArch: await findPackArch(entry),
+                packGguf: await findPackGguf(entry),
                 builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name)])),
             } satisfies EngineCheck);
         });
@@ -227,6 +261,17 @@ export class AppServer implements ChatHost {
             if (!ENGINES.some(e => e.name === p.name))
                 throw new HttpError(404, `There is no engine called "${p.name}".`);
             sendJson(res, 200, { command: await openBuildWindow(p.name) });
+        });
+
+        // MCP servers run programs with the user's rights, and the file may hold keys: for this computer only
+        r.add('GET', '/api/mcp', (req, res) => {
+            requireLocalTools(req);
+            sendJson(res, 200, this.mcp.getOverview());
+        });
+        r.add('PUT', '/api/mcp', async (req, res) => {
+            requireLocalTools(req);
+            await this.mcp.save((await readJson<{ text: string }>(req)).text);
+            sendJson(res, 200, this.mcp.getOverview());
         });
 
         r.add('GET', '/api/memory', async (_, res) =>
@@ -329,6 +374,14 @@ async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
 function requireLocal(req: IncomingMessage, message: string) {
     if (!isLoopback(req.socket.remoteAddress))
         throw new HttpError(403, message);
+}
+
+/** Refuses foreign hosts even on a LAN listener, since DNS rebinding can reach it over a loopback socket. */
+function requireLocalTools(req: IncomingMessage) {
+    requireLocal(req, MCP_ONLY_LOCAL);
+    const host = new URL(`http://${req.headers.host}`).hostname.replace(/^\[|\]$/g, '');
+    if (!isLoopback(host))
+        throw new HttpError(403, MCP_ONLY_LOCAL);
 }
 
 function isLoopback(address = '') {

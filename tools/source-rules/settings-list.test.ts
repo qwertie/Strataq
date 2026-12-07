@@ -33,8 +33,10 @@ const FAMILY_FOLDER = /^engine\/(?:src|include\/strata)\/models\/([^/]+)\//;
 const NOT_SETTINGS = new Set(['STRATA_HIPBLASLT_TUNING_V1', 'STRATA_ROCBLAS_TUNING_V1']);
 /** Matches the name of a variable that report_unknown_settings looks at. */
 const VARIABLE = /(?:STRATA|DS4)_[A-Z0-9_]+(?![A-Z0-9_])/g;
-/** CMake cache entries used by the build launchers and discovery code; these are not exported to engines. */
-const CMAKE_OPTIONS = new Set(['STRATA_BUILD_DSV41', 'STRATA_BUILD_TESTS', 'STRATA_ENABLE_CUDA', 'STRATA_ENABLE_HIP']);
+/** CMake cache entries used by the build launchers (the engines' and the picture reader's) and discovery code;
+ *  these are not exported to engines. */
+const CMAKE_OPTIONS = new Set(['STRATA_BUILD_DSV41', 'STRATA_BUILD_TESTS', 'STRATA_ENABLE_CUDA', 'STRATA_ENABLE_HIP',
+    'STRATA_PORTABLE', 'STRATA_VISION_CUDA', 'STRATA_VISION_HIP', 'STRATA_VISION_HIP_ARCHS']);
 /** The suffixes of the code of the programs around the engines: the app, its launchers and the tools. */
 const OTHER_CODE_SUFFIXES = ['.mjs', '.js', '.cjs', '.ts', '.tsx', '.rs', '.sh', '.ps1', '.bat', '.cmd', '.py'];
 /** Matches tests and installed packages among that code, which start no engine of the user's. */

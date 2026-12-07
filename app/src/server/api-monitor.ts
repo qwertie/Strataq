@@ -60,6 +60,10 @@ export async function* recordChat(record: RequestDetail, events: AsyncIterable<C
             case 'tool_call':
                 record.toolCalls.push({ name: e.call.name, arguments: e.call.arguments });
                 break;
+            case 'tool':
+                if (e.activity.event === 'call')
+                    record.toolCalls.push({ name: e.activity.name, arguments: e.activity.arguments });
+                break;
             case 'logprob':
                 if ((record.logprobs ??= []).length < 32_768)
                     record.logprobs.push({ token: e.token, logprob: e.logprob, top: e.top });

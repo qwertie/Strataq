@@ -25,7 +25,8 @@ anything you need from them out of the history (the last commit that has them is
 
 ## Running Strataq for a user
 
-Strataq does not download engines or models. The user needs an engine program built for their card and a model pack.
+Strataq does not download engines or models. The user needs an engine program built for their card and the model's
+GGUF files.
 The Models tab finds the engine among the checkout's builds and offers to build a missing one with `Build-engine.cmd`
 or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)).
 
@@ -33,9 +34,11 @@ or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand))
    (it builds it with Rust's `cargo`), `Run-WebUI-on-Windows.cmd` or `./Run-WebUI-on-Linux.sh` for the page in a
    browser, or `npm start` in `app/`. The first start needs `npm ci` and `npm run build` in `app/`, which the
    launchers do.
-2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the model pack and the engine's
-   arguments. The Models tab sets the model family (`arch`) from the pack; without an `exe`, the newest build of the
-   family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`). Create one there, or write the file.
+2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the model's GGUF file or folder
+   (`model`) and the engine's arguments. The Models tab sets the model family (`arch`) from the file; without an
+   `exe`, the newest build of the family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`).
+   Create one there, or write the file. On the first load the server makes the engine's pack in `strataq-packs/`
+   beside the model (`app/src/packs/`); the pack is internal and never named in the preset.
 3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --load <name>`.
 
 Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real
@@ -48,7 +51,8 @@ Facts you must not invent:
 - Do not carry one model family's quantization names, sizes or speeds over to another (Qwen3.8's to DeepSeek, say).
   RAM, graphics memory, unified memory (count it once), download size and disk space are different quantities.
 - The server's default address is `http://127.0.0.1:8080`. OpenAI clients use `/v1` (`/v1/chat/completions`);
-  Anthropic clients use the root and add `/v1/messages` themselves. There is no `/v1/responses` yet.
+  Anthropic clients use the root and add `/v1/messages` themselves. Codex uses `/v1/responses` (OpenAI Responses,
+  stateless: the client sends the whole conversation).
 
 ## Working on the code
 

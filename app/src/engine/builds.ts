@@ -6,8 +6,9 @@ import { type EngineBuild } from '../base/engines.ts';
 /** The source checkout the app runs from, whose build folders hold the engine programs. */
 export const CHECKOUT_FOLDER = path.resolve(import.meta.dirname, '../../..');
 
-/** Finds the newest build of an engine program (`strata-q38`, …) in a checkout: of the copies in its build folders,
- *  the one changed last. Returns undefined if there is none. */
+/** Finds the newest build of an engine program (`strata-q38`, …) or another program built with the engine (the
+ *  picture reader `strata-vision`) in a checkout: of the copies in its build folders, the one changed last. Returns
+ *  undefined if there is none. */
 export function findEngineBuild(program: string, checkout = CHECKOUT_FOLDER): EngineBuild | undefined {
     const file = program + (process.platform === 'win32' ? '.exe' : '');
     const copies = getBuildFolders(checkout).flatMap(({ folder, root }) => {
@@ -29,7 +30,8 @@ export function findEngineBuild(program: string, checkout = CHECKOUT_FOLDER): En
  *  the ROCm folder of their libraries, which is found from the HIP compiler's path. */
 export function getBuildRuntime(cmakeCache: string): Pick<EngineBuild, 'backend' | 'libDirs'> {
     const read = (name: string) => cmakeCache.match(new RegExp(`^${name}:\\w+=(.*)$`, 'm'))?.[1].trim();
-    if (!/^(ON|TRUE|YES|1)$/i.test(read('STRATA_ENABLE_HIP') ?? ''))
+    // The engine's builds say STRATA_ENABLE_HIP; the picture reader's (engine/tools/vision) STRATA_VISION_HIP
+    if (!/^(ON|TRUE|YES|1)$/i.test(read('STRATA_ENABLE_HIP') ?? read('STRATA_VISION_HIP') ?? ''))
         return { libDirs: [] };
     // The compiler is in <ROCm>/lib/llvm/bin (the pip SDK), <ROCm>/llvm/bin (Linux) or <ROCm>/bin (the HIP SDK)
     const rocm = read('CMAKE_HIP_COMPILER')?.match(/^(.*?)[\\/](?:lib[\\/])?(?:llvm[\\/])?bin[\\/][^\\/]+$/)?.[1];
@@ -38,12 +40,13 @@ export function getBuildRuntime(cmakeCache: string): Pick<EngineBuild, 'backend'
 
 /** Lists the folders where builds put the engine programs, each with its build's top folder (`root`, which holds
  *  CMakeCache.txt): the `build*` folders of the checkout and of its `engine` folder, the folders in `engine/build`
- *  (Build-engine's and CMakePresets.json's), and the `Release` folder of each (a Visual Studio generator's). */
+ *  (Build-engine's and CMakePresets.json's), and the `Release` folder of each (a Visual Studio generator's) and its
+ *  `bin` folder (where the picture reader's build puts it). */
 function getBuildFolders(checkout: string): { folder: string; root: string }[] {
     const engine = path.join(checkout, 'engine');
     const roots = [...listFolders(checkout, /^build/), ...listFolders(engine, /^build/),
         ...listFolders(path.join(engine, 'build'), /^/)];
-    return roots.flatMap(root => [{ folder: root, root }, { folder: path.join(root, 'Release'), root }]);
+    return roots.flatMap(root => ['', 'Release', 'bin'].map(sub => ({ folder: path.join(root, sub), root })));
 
     function listFolders(parent: string, pattern: RegExp): string[] {
         try {

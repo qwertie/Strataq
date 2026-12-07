@@ -18,6 +18,8 @@ export interface EngineCommand {
     env: NodeJS.ProcessEnv;
     /** File that receives the engine's standard error (its log), appended to. */
     logFile?: string;
+    /** `hip` for a program built for AMD cards. */
+    backend?: string;
 }
 
 /** An event of one generation: admission, prompt-reading progress, a generated token (with its log

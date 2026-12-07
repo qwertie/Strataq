@@ -29,6 +29,22 @@ describe('OutputParser', () => {
             ['content', 'Hi <tool_call>\n<function=get_weather>', null, null]]);
     });
 
+    it('takes a call of an MCP tool without its server part as that tool, if only one tool ends that way', () => {
+        const tools = [{ name: 'read_skill' }, { name: 'assets__get_info' }, { name: 'assets__get_plan' },
+            { name: 'a__search' }, { name: 'b__search' }];
+        const call = (name: string) => `<tool_call>
+<function=${name}>
+</function>
+</tool_call>`;
+        const names = (raw: string) => {
+            const p = new OutputParser(false, tools, 'xml');
+            return [...p.feed(raw), ...p.finish()].map(e => (e.kind === 'tool_call' ? e.call.name : e.text));
+        };
+        expect(names(call('get_info'))).toEqual(['assets__get_info']);
+        expect(names(call('read_skill'))).toEqual(['read_skill']);
+        expect(names(call('search'))).toEqual([call('search')]);
+    });
+
     function parse(raw: string, thinking: boolean, syntax: ToolSyntax, chunk: number) {
         const p = new OutputParser(thinking, golden.tools, syntax);
         const events: OutputEvent[] = [];

@@ -1,21 +1,25 @@
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 
 import { type OpenAIChatRequest } from '../base/dialects.ts';
+import { type ToolActivity } from '../base/mcp-types.ts';
 import { fromOpenAI } from '../chat/messages.ts';
 import { type ToolCall } from '../chat/output-parser.ts';
-import { type ChatHost, getSamplingOptions, makeId, openChat } from './chat-api.ts';
+import { type ChatGenerator, type ChatHost, getSamplingOptions, makeId, openChat } from './chat-api.ts';
 import { EventStream, readJson, sendJson } from './http.ts';
 
 /** Answers `POST /v1/chat/completions` (OpenAI Chat Completions), streamed or not. Reasoning is returned as
- *  `reasoning_content`, the field llama.cpp and vLLM use. */
-export async function handleChatCompletions(host: ChatHost, req: IncomingMessage, res: ServerResponse) {
-    const body = await readJson<OpenAIChatRequest>(req);
+ *  `reasoning_content`, the field llama.cpp and vLLM use. `getGenerator` may choose how the answer is generated for
+ *  a request (the Chat tab's `POST /api/chat` runs tools with it); the steps of running tools are returned as
+ *  `strataq_tool` in chunks with an empty delta, or as the message's `strataq_tools`. */
+export async function handleChatCompletions<B extends OpenAIChatRequest>(host: ChatHost, req: IncomingMessage,
+    res: ServerResponse, getGenerator?: (body: B) => ChatGenerator | undefined) {
+    const body = await readJson<B>(req);
     const conversation = fromOpenAI(body, host.requireModel().family);
     const { model, events } = await openChat(host, req, res, body, conversation, {
         ...getSamplingOptions(body),
         maxTokens: body.max_completion_tokens ?? body.max_tokens,
         wantLogprobs: !!body.logprobs, topLogprobs: body.top_logprobs,
-    }, !!body.stream);
+    }, !!body.stream, getGenerator?.(body));
     const base = { id: makeId('chatcmpl-'), created: Math.floor(Date.now() / 1000), model: model.modelName };
 
     if (body.stream) {
@@ -33,6 +37,8 @@ export async function handleChatCompletions(host: ChatHost, req: IncomingMessage
                     chunk({ reasoning_content: e.text });
                 else if (e.kind === 'tool_call')
                     chunk({ tool_calls: [{ index: calls++, ...formatCall(e.call) }] });
+                else if (e.kind === 'tool')
+                    chunk({}, null, { strataq_tool: e.activity });
                 else if (e.kind === 'done')
                     chunk({}, e.finish === 'cancel' ? 'stop' : e.finish, {
                         usage: getUsage(e.promptTokens, e.stats.produced, e.stats.reused),
@@ -50,6 +56,7 @@ export async function handleChatCompletions(host: ChatHost, req: IncomingMessage
 
     let content = '', reasoning = '', finish = 'stop', usage = {};
     const toolCalls: ToolCall[] = [];
+    const toolActivity: ToolActivity[] = [];
     const logprobs: object[] = [];
     for await (const e of events) {
         if (e.kind === 'content')
@@ -58,6 +65,8 @@ export async function handleChatCompletions(host: ChatHost, req: IncomingMessage
             reasoning += e.text;
         else if (e.kind === 'tool_call')
             toolCalls.push(e.call);
+        else if (e.kind === 'tool')
+            toolActivity.push(e.activity);
         else if (e.kind === 'logprob')
             logprobs.push({ token: e.token, logprob: e.logprob, top_logprobs: e.top });
         else if (e.kind === 'done') {
@@ -73,6 +82,7 @@ export async function handleChatCompletions(host: ChatHost, req: IncomingMessage
                 role: 'assistant', content: content || (toolCalls.length ? null : ''),
                 ...(reasoning ? { reasoning_content: reasoning } : {}),
                 ...(toolCalls.length ? { tool_calls: toolCalls.map(formatCall) } : {}),
+                ...(toolActivity.length ? { strataq_tools: toolActivity } : {}),
             },
             logprobs: body.logprobs ? { content: logprobs } : null,
         }],

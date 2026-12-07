@@ -167,6 +167,13 @@ textarea { resize: vertical; }
 blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
 .thinking { color: var(--muted); font-size: 13px; white-space: pre-wrap; }
 .composer textarea { width: 100%; }
+.chat-pictures { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.chat-pictures img { max-height: 160px; max-width: 100%; border-radius: 6px; display: block; }
+.tool-run summary { cursor: pointer; }
+.tool-run pre { max-height: 320px; white-space: pre-wrap; }
+.chat-picture { position: relative; }
+.chat-picture button { position: absolute; top: 2px; right: 2px; border: none; border-radius: 50%; width: 20px;
+    height: 20px; line-height: 18px; padding: 0; cursor: pointer; background: rgba(0, 0, 0, 0.6); color: #fff; }
 
 /* Token views */
 .token-view { white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; line-height: 1.6;

@@ -1,0 +1,321 @@
+import { open, rename, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+
+/** A metadata value of a GGUF file. 64-bit integers become numbers (the values GGUF files carry fit in 53 bits). */
+export type GgufValue = number | boolean | string | GgufValue[];
+
+/** One tensor of a GGUF file, as its header describes it. */
+export interface GgufTensor {
+    name: string;
+    /** Dimensions, innermost first (ggml's order: a matrix is [columns, rows]). */
+    shape: number[];
+    typeId: number;
+    /** ggml's name of the type (`BF16`, `IQ3_S`, ...), or `type<id>` for one this reader does not know. */
+    typeName: string;
+    /** Where the tensor's data starts, from the start of the file. */
+    offset: number;
+    /** Size of the tensor's data; undefined for a type whose block size this reader does not know. */
+    bytes?: number;
+}
+
+/** The header of one GGUF file: its metadata and its tensors. Tensor data is not read. */
+export interface GgufFile {
+    path: string;
+    /** Size of the whole file. */
+    size: number;
+    metadata: Record<string, GgufValue>;
+    /** Keys of the metadata values that are floating-point numbers, or arrays of them: a value such as 16 may have
+     *  been stored as a float, which a GgufValue cannot tell. */
+    floatKeys: Set<string>;
+    tensors: GgufTensor[];
+    /** Where the data section starts; tensor offsets in the header are relative to it. */
+    dataStart: number;
+}
+
+/** All files of one model: a single GGUF, or every shard of a split one (`<name>-0000N-of-0000M.gguf`). */
+export interface GgufModel {
+    /** The files in order; the first holds the model's metadata. */
+    files: GgufFile[];
+    /** Each tensor by name, with the file that holds it. */
+    tensors: Map<string, GgufTensor & { file: GgufFile }>;
+}
+
+/** ggml's type ids and names, including the types of the forks Strataq's model files come from. */
+export const GGML_TYPES: Readonly<Record<number, string>> = {
+    0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 6: 'Q5_0', 7: 'Q5_1', 8: 'Q8_0', 9: 'Q8_1', 10: 'Q2_K', 11: 'Q3_K',
+    12: 'Q4_K', 13: 'Q5_K', 14: 'Q6_K', 15: 'Q8_K', 16: 'IQ2_XXS', 17: 'IQ2_XS', 18: 'IQ3_XXS', 19: 'IQ1_S',
+    20: 'IQ4_NL', 21: 'IQ3_S', 22: 'IQ2_S', 23: 'IQ4_XS', 24: 'I8', 25: 'I16', 26: 'I32', 27: 'I64', 28: 'F64',
+    29: 'IQ1_M', 30: 'BF16', 34: 'TQ1_0', 35: 'TQ2_0', 39: 'MXFP4', 40: 'NVFP4', 42: 'Q2_0',
+    // llama.cpp's MXFP8 (43), and 67 for it in unsloth's fork
+    43: 'MXFP8', 67: 'MXFP8',
+    // the trellis types of agentionai's llama.cpp fork (143-149) and Strataq's own (224-227)
+    143: 'PTQ1_0', 144: 'TQ2_T', 145: 'TQK6', 146: 'TQK7', 147: 'TQP5', 148: 'TQP6', 149: 'TQP7',
+    224: 'TQK5X', 225: 'TQK4X', 226: 'TQK5T', 227: 'TQK4T',
+};
+
+/** Each type's block: [values in a block, bytes in a block]. */
+export const BLOCK_GEOMETRY: Readonly<Record<string, readonly [number, number]>> = {
+    F32: [1, 4], F16: [1, 2], BF16: [1, 2], F64: [1, 8], I8: [1, 1], I16: [1, 2], I32: [1, 4], I64: [1, 8],
+    Q4_0: [32, 18], Q4_1: [32, 20], Q5_0: [32, 22], Q5_1: [32, 24], Q8_0: [32, 34], Q8_1: [32, 36],
+    Q2_K: [256, 84], Q3_K: [256, 110], Q4_K: [256, 144], Q5_K: [256, 176], Q6_K: [256, 210], Q8_K: [256, 292],
+    IQ2_XXS: [256, 66], IQ2_XS: [256, 74], IQ3_XXS: [256, 98], IQ1_S: [256, 50], IQ4_NL: [32, 18], IQ3_S: [256, 110],
+    IQ2_S: [256, 82], IQ4_XS: [256, 136], IQ1_M: [256, 56], Q2_0: [64, 18], MXFP4: [32, 17], MXFP8: [32, 33],
+    NVFP4: [64, 36], TQ2_T: [128, 34], TQK6: [128, 26], TQK7: [128, 30], PTQ1_0: [128, 28], TQP5: [128, 42],
+    TQP6: [128, 50], TQP7: [128, 58], TQK5X: [128, 22], TQK4X: [128, 18], TQK5T: [128, 22], TQK4T: [128, 18],
+};
+
+/** Reads the header of a GGUF file (version 3). Throws if the file is not one or its header is damaged. */
+export async function readGguf(file: string): Promise<GgufFile> {
+    const { size } = await stat(file);
+    const handle = await open(file, 'r');
+    try {
+        // The header is read whole: a DeepSeek file's vocabulary and hash tables make it a few MB at most
+        for (let length = Math.min(size, 16 << 20); ; length = Math.min(size, length * 4)) {
+            const buffer = Buffer.alloc(length);
+            await handle.read(buffer, 0, length, 0);
+            try {
+                return { path: file, size, ...parseHeader(buffer) };
+            } catch (e) {
+                if (!(e instanceof HeaderEnd) || length === size)
+                    throw new Error(`${path.basename(file)}: ${(e as Error).message}`);
+            }
+        }
+    } finally {
+        await handle.close();
+    }
+}
+
+/** Reads every file of the model whose single or first file is `first`, and checks that the shards belong
+ *  together (as the engine checks them). Throws naming the missing shards of an incomplete download. */
+export async function readGgufModel(first: string): Promise<GgufModel> {
+    const paths = getShardPaths(first);
+    const missing = (await Promise.all(paths.map(p => stat(p).then(() => '', () => p)))).filter(Boolean);
+    if (missing.length)
+        throw new Error(`Some of the model's files are missing (is the download finished?): ${missing.join(', ')}`);
+    const files = await Promise.all(paths.map(readGguf));
+    checkSplit(files);
+    const tensors: GgufModel['tensors'] = new Map();
+    for (const file of files) {
+        for (const t of file.tensors) {
+            if (t.bytes === undefined || t.offset + t.bytes > file.size)
+                throw new Error(`${path.basename(file.path)}: unsupported or truncated tensor ${t.name}`);
+            if (tensors.has(t.name))
+                throw new Error(`${path.basename(file.path)}: duplicate tensor ${t.name}`);
+            tensors.set(t.name, { ...t, file });
+        }
+    }
+    return { files, tensors };
+}
+
+/** Reads `length` bytes of `file`, starting `offset` bytes from its start, into a Buffer whose ArrayBuffer holds
+ *  just those bytes (so that a typed array can view `buffer`). */
+export async function readFileRange(file: string, offset: number, length: number): Promise<Buffer> {
+    const handle = await open(file, 'r');
+    try {
+        const buffer = Buffer.alloc(length);
+        for (let done = 0; done < length;) {
+            const { bytesRead } = await handle.read(buffer, done, length - done, offset + done);
+            if (!bytesRead)
+                throw new Error(`${path.basename(file)} ends before byte ${offset + length}`);
+            done += bytesRead;
+        }
+        return buffer;
+    } finally {
+        await handle.close();
+    }
+}
+
+/** A tensor for writeGguf: its header and a function that makes its data, which is called once, in order. */
+export interface GgufTensorSource {
+    name: string;
+    /** ggml's name of the type (a key of BLOCK_GEOMETRY). */
+    typeName: string;
+    /** Dimensions, innermost first. */
+    shape: number[];
+    getData(): Promise<Buffer>;
+}
+
+/** Writes a GGUF file (version 3, tensor data 32-byte aligned, as llama.cpp's gguf-py writes it) with string
+ *  metadata. Each tensor's data is made only when it is written, so one tensor at a time is in memory. The file
+ *  appears under its name only when it is complete. Throws if a tensor's data is not the size its shape gives. */
+export async function writeGguf(file: string, metadata: Record<string, string>, tensors: GgufTensorSource[])
+    : Promise<void> {
+    const parts: Buffer[] = [Buffer.from('GGUF'), u32(3), u64(tensors.length), u64(Object.keys(metadata).length)];
+    for (const [key, value] of Object.entries(metadata))
+        parts.push(str(key), u32(8), str(value));
+    const sizes = tensors.map(t => getTensorBytes(t.typeName, t.shape));
+    let offset = 0;
+    for (const [i, t] of tensors.entries()) {
+        const typeId = Number(Object.keys(GGML_TYPES).find(id => GGML_TYPES[Number(id)] === t.typeName));
+        if (sizes[i] === undefined || Number.isNaN(typeId))
+            throw new RangeError(`writeGguf: ${t.name} has the unknown type ${t.typeName} or an odd shape`);
+        parts.push(str(t.name), u32(t.shape.length), ...t.shape.map(u64), u32(typeId), u64(offset));
+        offset += Math.ceil(sizes[i] / 32) * 32;
+    }
+    const header = Buffer.concat(parts);
+    const handle = await open(file + '.part', 'w');
+    try {
+        try {
+            await handle.writeFile(Buffer.concat([header, Buffer.alloc(-header.length & 31)]));
+            for (const [i, t] of tensors.entries()) {
+                const data = await t.getData();
+                if (data.length !== sizes[i])
+                    throw new RangeError(`writeGguf: ${t.name} has ${data.length} bytes, not ${sizes[i]}`);
+                await handle.writeFile(data);
+                await handle.writeFile(Buffer.alloc(-data.length & 31));
+            }
+        } finally {
+            await handle.close();
+        }
+        await rename(file + '.part', file);
+    } catch (error) {
+        await rm(file + '.part', { force: true });
+        throw error;
+    }
+
+    function u32(n: number) {
+        const b = Buffer.alloc(4);
+        b.writeUInt32LE(n);
+        return b;
+    }
+    function u64(n: number) {
+        const b = Buffer.alloc(8);
+        b.writeBigUInt64LE(BigInt(n));
+        return b;
+    }
+    function str(s: string) {
+        return Buffer.concat([u64(Buffer.byteLength(s)), Buffer.from(s)]);
+    }
+}
+
+/** Gets the paths of every shard of the model whose single or first file is `first`. */
+export function getShardPaths(first: string): string[] {
+    const m = /-(\d{5})-of-(\d{5})\.gguf$/i.exec(first);
+    if (!m)
+        return [first];
+    const total = Number(m[2]);
+    return Array.from({ length: total }, (_, i) =>
+        `${first.slice(0, m.index)}-${String(i + 1).padStart(5, '0')}-of-${m[2]}.gguf`);
+}
+
+/** Thrown by the header parser when the buffer ends before the header does. */
+class HeaderEnd extends Error {}
+
+/** Parses a GGUF header from the start of a file. Throws HeaderEnd if `buffer` ends first. */
+function parseHeader(buffer: Buffer): Omit<GgufFile, 'path' | 'size'> {
+    let at = 0;
+    if (buffer.length < 24 || buffer.readUInt32LE(0) !== 0x46554747)
+        throw new Error('not a GGUF file');
+    const version = buffer.readUInt32LE(4);
+    if (version !== 3)
+        throw new Error(`GGUF version ${version}; Strataq reads version 3`);
+    const nTensors = readU64(8), nValues = readU64(16);
+    at = 24;
+    const metadata: Record<string, GgufValue> = {};
+    const floatKeys = new Set<string>();
+    for (let i = 0; i < nValues; i++) {
+        const key = readString();
+        const type = readU32(), start = at;
+        metadata[key] = readValue(type);
+        // (an array starts with its items' type)
+        if ([6, 12].includes(type === 9 ? buffer.readUInt32LE(start) : type))
+            floatKeys.add(key);
+    }
+    const tensors: GgufTensor[] = [];
+    for (let i = 0; i < nTensors; i++) {
+        const name = readString();
+        const shape = Array.from({ length: readU32() }, () => readU64());
+        const typeId = readU32();
+        const typeName = GGML_TYPES[typeId] ?? `type${typeId}`;
+        tensors.push({ name, shape, typeId, typeName, offset: readU64(), bytes: getTensorBytes(typeName, shape) });
+    }
+    const alignment = metadata['general.alignment'] ?? 32;
+    if (typeof alignment !== 'number' || alignment <= 0 || alignment % 8)
+        throw new Error('general.alignment must be a positive multiple of 8');
+    const dataStart = Math.ceil(at / alignment) * alignment;
+    for (const t of tensors)
+        t.offset += dataStart;
+    return { metadata, floatKeys, tensors, dataStart };
+
+    function need(n: number) {
+        if (at + n > buffer.length)
+            throw new HeaderEnd('the header ends early');
+    }
+    function readU32() {
+        need(4);
+        return buffer.readUInt32LE((at += 4) - 4);
+    }
+    function readU64(offset?: number) {
+        if (offset !== undefined)
+            return Number(buffer.readBigUInt64LE(offset));
+        need(8);
+        return Number(buffer.readBigUInt64LE((at += 8) - 8));
+    }
+    function readString() {
+        const n = readU64();
+        need(n);
+        return buffer.toString('utf8', at, (at += n));
+    }
+    function readValue(type: number): GgufValue {
+        const scalar = SCALARS[type];
+        if (scalar) {
+            need(scalar.size);
+            const value = scalar.read(buffer, at);
+            at += scalar.size;
+            return value;
+        }
+        if (type === 8)
+            return readString();
+        if (type !== 9)
+            throw new Error(`unknown metadata value type ${type}`);
+        const itemType = readU32(), count = readU64();
+        if (itemType === 9)
+            throw new Error('nested metadata arrays are not supported');
+        return Array.from({ length: count }, () => readValue(itemType));
+    }
+}
+
+/** The fixed-size metadata value types: their sizes and readers. */
+const SCALARS: Readonly<Record<number, { size: number; read(b: Buffer, at: number): number | boolean }>> = {
+    0: { size: 1, read: (b, at) => b.readUInt8(at) }, 1: { size: 1, read: (b, at) => b.readInt8(at) },
+    2: { size: 2, read: (b, at) => b.readUInt16LE(at) }, 3: { size: 2, read: (b, at) => b.readInt16LE(at) },
+    4: { size: 4, read: (b, at) => b.readUInt32LE(at) }, 5: { size: 4, read: (b, at) => b.readInt32LE(at) },
+    6: { size: 4, read: (b, at) => b.readFloatLE(at) }, 7: { size: 1, read: (b, at) => b.readUInt8(at) !== 0 },
+    10: { size: 8, read: (b, at) => Number(b.readBigUInt64LE(at)) },
+    11: { size: 8, read: (b, at) => Number(b.readBigInt64LE(at)) },
+    12: { size: 8, read: (b, at) => b.readDoubleLE(at) },
+};
+
+/** Gets the data size of a tensor; undefined if its type's block is unknown or its values do not fill whole
+ *  blocks. */
+function getTensorBytes(typeName: string, shape: number[]): number | undefined {
+    const geometry = BLOCK_GEOMETRY[typeName];
+    const values = shape.reduce((a, b) => a * b, 1);
+    return geometry && values % geometry[0] === 0 ? values / geometry[0] * geometry[1] : undefined;
+}
+
+/** Checks the split keys as the engine does: the first shard holds the metadata, and every shard says which of how
+ *  many it is, so that a shard of another model, or one renamed into the set, is refused instead of mixed in. */
+function checkSplit(files: GgufFile[]) {
+    const name = (f: GgufFile) => path.basename(f.path);
+    const first = files[0].metadata;
+    if (files.length === 1) {
+        if (Number(first['split.count'] ?? 1) > 1)
+            throw new Error(`${name(files[0])} is the first of ${first['split.count']} files, but its name has no `
+                + '-00001-of-0000N.gguf to find the others by');
+        return;
+    }
+    if (!('general.architecture' in first))
+        throw new Error(`${name(files[0])} has no general.architecture; the first file of a split model holds the `
+            + 'metadata');
+    const total = first['split.tensors.count'];
+    for (const [i, f] of files.entries()) {
+        const m = f.metadata;
+        if (m['split.count'] !== files.length || m['split.no'] !== i
+            || (total !== undefined && m['split.tensors.count'] !== total))
+            throw new Error(`${name(f)} does not say it is file ${i + 1} of ${files.length} of this model`);
+    }
+    const count = files.reduce((n, f) => n + f.tensors.length, 0);
+    if (total !== undefined && count !== total)
+        throw new Error(`the ${files.length} files hold ${count} tensors, but split.tensors.count is ${total}`);
+}

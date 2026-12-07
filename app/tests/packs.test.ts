@@ -1,0 +1,506 @@
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+
+import { getNewPresetName } from '../src/base/presets.ts';
+import { Tokenizer } from '../src/chat/tokenizer.ts';
+import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
+import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
+import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
+import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
+import { buildDrafter } from '../src/packs/drafter-pack.ts';
+import { readFileRange, readGguf, writeGguf } from '../src/packs/gguf.ts';
+import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
+import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
+import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
+import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
+
+const scratch = await mkdtemp(path.join(os.tmpdir(), 'strataq-packs-test-'));
+afterAll(() => rm(scratch, { recursive: true, force: true }));
+
+describe('formatPythonFloat and formatPythonJson', () => {
+    it('print as Python does', () => {
+        expect([16, 0.5, 1e-5, 0.0001, 9.999999974752427e-7, 1e16, 1234567890123456, -2.5, 0]
+            .map(formatPythonFloat)).toEqual(['16.0', '0.5', '1e-05', '0.0001', '9.999999974752427e-07', '1e+16',
+            '1234567890123456.0', '-2.5', '0.0']);
+        expect(formatPythonJson(new Map([['1', 0], ['0', 1]]))).toBe('{"1": 0, "0": 1}');
+        expect(formatPythonJson({ a: [1, 2], b: {}, c: 'é', e: 0 }, { indent: 1, floatKeys: ['e'] }))
+            .toBe('{\n "a": [\n  1,\n  2\n ],\n "b": {},\n "c": "\\u00e9",\n "e": 0.0\n}');
+    });
+});
+
+describe('writeTokenizer', () => {
+    const metadata = {
+        'general.architecture': 'qwen4exp', 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'qwen35',
+        'tokenizer.ggml.tokens': ['a', 'b', 'ab', '<|im_end|>', '1', '0'], 'tokenizer.ggml.merges': ['a b'],
+        'tokenizer.ggml.token_type': [1, 1, 1, 3, 1, 1], 'tokenizer.ggml.eos_token_id': 3,
+        'tokenizer.chat_template': '{{ messages }}\n',
+    };
+
+    it('writes a Qwen tokenizer that the server reads', async () => {
+        const folder = path.join(scratch, 'qwen-tokenizer');
+        await writeTokenizer(metadata, folder);
+        const read = (name: string) => readFile(path.join(folder, name), 'utf8');
+        // (token order kept, though "1" and "0" look like numbers)
+        expect(await read('vocab.json')).toBe('{"a": 0, "b": 1, "ab": 2, "<|im_end|>": 3, "1": 4, "0": 5}');
+        expect(await read('merges.txt')).toBe('a b');
+        expect(await read('token_type.json')).toBe('[1, 1, 1, 3, 1, 1]');
+        expect(JSON.parse(await read('tokenizer.json'))).toMatchObject({ pre: 'qwen35', vocab_size: 6, n_merges: 1,
+            special_ids: { 'tokenizer.ggml.eos_token_id': 3 } });
+        expect(await read('chat_template.jinja')).toBe('{{ messages }}\n');
+        const tok = await Tokenizer.load(folder);
+        expect(tok.encode('ab<|im_end|>', true)).toEqual([2, 3]);
+    });
+
+    it("writes DeepSeek's settings, and refuses a model without a chat template", async () => {
+        const folder = path.join(scratch, 'deepseek-tokenizer');
+        await writeTokenizer({ ...metadata, 'general.architecture': 'deepseek41' }, folder);
+        expect(await readFile(path.join(folder, 'tokenizer.json'), 'utf8'))
+            .toBe('{\n "pre": "deepseek3",\n "special_ids": {\n  "bos": 0,\n  "eos": 3,\n  "pad": 2\n }\n}');
+        await expect(writeTokenizer({ ...metadata, 'general.architecture': 'deepseek41',
+            'tokenizer.chat_template': '' }, folder)).rejects.toThrow(/chat template/);
+    });
+});
+
+describe('model presets', () => {
+    it('find the model in a folder beside its picture reader, drafter and Engram files', async () => {
+        const folder = path.join(scratch, 'find-model');
+        await mkdir(folder);
+        for (const name of ['M-00001-of-00002.gguf', 'M-00002-of-00002.gguf', 'mmproj-M.gguf', 'dspark-M.gguf',
+            'M-Engram-IQ4_NL.gguf'])
+            await writeFile(path.join(folder, name), '');
+        expect(await findModelFile(folder)).toBe(path.join(folder, 'M-00001-of-00002.gguf'));
+        await writeFile(path.join(folder, 'Other.gguf'), '');
+        await expect(findModelFile(folder)).rejects.toThrow(/several models/);
+        expect(await findModelFile(path.join(folder, 'Other.gguf'))).toBe(path.join(folder, 'Other.gguf'));
+        expect(getNewPresetName(path.join(folder, 'M-00001-of-00002.gguf'), ['M'])).toBe('M-2');
+    });
+
+    it("give Qwen3.8's engine the shipped expert ranking and its drafter, unless the preset chooses others", () => {
+        const prepared = { arch: 'qwen4exp', pack: 'P', drafter: 'P/mtp' };
+        expect(getModelArgs('M.gguf', prepared, [])).toEqual(['--pack', 'P', '--model', 'M.gguf',
+            '--expert-profile', expect.stringMatching(/data[\\/]expert-profile\.bin$/), '--expert-cache', 'auto',
+            '--mtp', 'P/mtp']);
+        expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-cache', '0',
+            '--mtp', 'other'])).toEqual(['--pack', 'P', '--model', 'M.gguf']);
+        expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [])).toEqual(['--pack', 'P']);
+    });
+
+    it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {
+        const folder = path.join(scratch, 'drafter-beside');
+        await mkdir(folder);
+        await writeFile(path.join(folder, 'M-00001-of-00002.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp']], []));
+        await writeFile(path.join(scratch, 'parent-drafter.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        await writeFile(path.join(folder, 'notes.gguf'), 'not a GGUF file');
+        expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf'))).toBeUndefined();
+        await writeFile(path.join(folder, 'my-drafter.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf')))
+            .toBe(path.join(folder, 'my-drafter.gguf'));
+        await rm(path.join(folder, 'notes.gguf'));
+        expect(await findModelFile(folder)).toBe(path.join(folder, 'M-00001-of-00002.gguf'));
+    });
+
+    it('refuses drafter experts with the right byte count but the wrong dimensions', async () => {
+        const file = path.join(scratch, 'wrong-drafter-shape.gguf');
+        await writeFile(file, makeGguf([['general.architecture', 'qwen4exp-mtp']], [
+            { name: 'mtp.layers.0.mlp.experts.gate_up_proj', type: 42, shape: [1280, 2560, 512],
+                data: Buffer.alloc(0) },
+            { name: 'mtp.layers.0.mlp.experts.down_proj', type: 42, shape: [640, 2560, 512],
+                data: Buffer.alloc(0) },
+        ]));
+        await expect(buildDrafter(file, path.join(scratch, 'wrong-drafter-pack'))).rejects.toThrow(/shape/);
+    });
+
+    it("find the full-precision drafter's tensors in safetensors files, and name the missing ones", async () => {
+        const folder = path.join(scratch, 'safetensors-drafter');
+        await mkdir(folder);
+        await writeFile(path.join(folder, 'model-00001-of-00002.safetensors'),
+            makeSafetensors(['model.embed_tokens.weight']));
+        expect(await findDrafterTensors(folder)).toBeUndefined();
+        await writeFile(path.join(folder, 'model-00002-of-00002.safetensors'),
+            makeSafetensors(['model.norm.weight', 'mtp.fc_hidden.weight']));
+        await expect(findDrafterTensors(folder)).rejects.toThrow(/lack the drafter's mtp\.fc_embedding\.weight/);
+    });
+
+    it('refuses truncated and duplicate full-precision drafter tensors', async () => {
+        const folder = path.join(scratch, 'bad-safetensors-drafter');
+        await mkdir(folder);
+        const file = path.join(folder, 'one.safetensors');
+        const data = makeSafetensors(['mtp.fc_hidden.weight']);
+        await writeFile(file, data.subarray(0, -1));
+        await expect(findDrafterTensors(folder)).rejects.toThrow(/invalid shape or data range/);
+        await writeFile(file, data);
+        await writeFile(path.join(folder, 'two.safetensors'), data);
+        await expect(findDrafterTensors(folder)).rejects.toThrow(/repeat the drafter's mtp\.fc_hidden\.weight/);
+    });
+
+    it('converts BF16 dense weights, norms and Q2_0 expert blocks into aligned GGUF tensors', async () => {
+        const file = path.join(scratch, 'bf16-values.bin');
+        const values = Buffer.alloc(128);
+        for (let i = 0; i < 64; i++)
+            values.writeUInt16LE([0xbf80, 0, 0x3f80, 0x4000][i % 4], i * 2);
+        await writeFile(file, values);
+        const out = path.join(scratch, 'converted-drafter.gguf');
+        await makeDrafterGguf([
+            { name: 'mtp.norm.weight', file, offset: 0, shape: [4] },
+            { name: 'mtp.fc_hidden.weight', file, offset: 0, shape: [2, 2] },
+            { name: 'mtp.layers.0.mlp.experts.down_proj', file, offset: 0, shape: [1, 1, 64] },
+        ], out, () => {});
+        const gguf = await readGguf(out);
+        expect(gguf.metadata['general.architecture']).toBe('qwen4exp-mtp');
+        expect(gguf.tensors.map(t => [t.typeName, t.shape, t.offset % 32]))
+            .toEqual([['F32', [4], 0], ['BF16', [2, 2], 0], ['Q2_0', [64, 1, 1], 0]]);
+        const data = await Promise.all(gguf.tensors.map(t => readFileRange(out, t.offset, t.bytes!)));
+        expect([...new Float32Array(data[0].buffer)]).toEqual([-1, 0, 1, 2]);
+        expect(data[1]).toEqual(values.subarray(0, 8));
+        expect(data[2]).toEqual(Buffer.from([0, 0x3c, ...Array<number>(16).fill(0xe4)]));
+    });
+
+    it('removes partial GGUF output and preserves an existing file when a tensor has the wrong size', async () => {
+        const out = path.join(scratch, 'failed-drafter.gguf');
+        await writeFile(out, 'existing');
+        await expect(writeGguf(out, {}, [{ name: 'bad', typeName: 'BF16', shape: [2],
+            getData: async () => Buffer.alloc(2) }])).rejects.toThrow(/has 2 bytes, not 4/);
+        expect(await readFile(out, 'utf8')).toBe('existing');
+        expect(existsSync(out + '.part')).toBe(false);
+    });
+
+    it('make a Qwen3.6 pack once and name its files for the engine, not in the saved preset', async () => {
+        const folder = path.join(scratch, 'qwen36');
+        await mkdir(folder);
+        const file = path.join(folder, 'Q36.gguf');
+        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['tokenizer.ggml.model', 'gpt2'],
+            ['tokenizer.ggml.pre', 'qwen35'], ['tokenizer.ggml.tokens', ['a', 'b', 'ab']],
+            ['tokenizer.ggml.merges', ['a b']], ['tokenizer.chat_template', '{{ messages }}']], []));
+        const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'),
+            preset: { model: folder, args: ['--max-context', '4096'] } };
+        const steps: string[] = [];
+        const prepared = await prepareModel(entry, line => steps.push(line));
+        expect(prepared.preset).toMatchObject({ arch: 'qwen35moe',
+            tokenizer: path.join(getPackFolder(file), 'tokenizer'),
+            args: ['--model', file, '--max-context', '4096'] });
+        expect(entry.preset).toEqual({ model: folder, args: ['--max-context', '4096'] });
+        expect((await Tokenizer.load(prepared.preset.tokenizer!)).encode('ab', true)).toEqual([2]);
+        expect(steps.length).toBeGreaterThan(0);
+        steps.length = 0;
+        await prepareModel(entry, line => steps.push(line));
+        expect(steps).toEqual([]);
+        expect((await prepareModel(prepared)).preset.args).toEqual(prepared.preset.args);
+        const relative = { ...entry, preset: { ...entry.preset, cwd: 'qwen36', model: 'Q36.gguf' } };
+        expect((await prepareModel(relative)).preset.args).toEqual(prepared.preset.args);
+        await rm(path.join(getPackFolder(file), 'tokenizer', 'vocab.json'));
+        await Promise.all([prepareModel(entry, line => steps.push(line)),
+            prepareModel(relative, line => steps.push(line))]);
+        expect(steps.filter(line => line.startsWith('Preparing'))).toHaveLength(1);
+        expect((await Tokenizer.load(prepared.preset.tokenizer!)).encode('ab', true)).toEqual([2]);
+    });
+
+    it("find a Qwen model's picture reader by the width of its rows, unless the preset turns pictures off",
+        async () => {
+            const folder = path.join(scratch, 'pictures', 'IQ3_S');
+            await mkdir(folder, { recursive: true });
+            const model = path.join(folder, 'Q38.gguf');
+            await writeFile(model, makeGguf([['general.architecture', 'qwen4exp'], ['qwen4exp.embedding_length', 64]],
+                []));
+            const reader = (name: string, width: number) => writeFile(path.join(scratch, 'pictures', name),
+                makeGguf([['general.architecture', 'clip'], ['clip.has_vision_encoder', true],
+                    ['clip.vision.projection_dim', width]], []));
+            const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), preset: {
+                exe: 'engine/strata-q38', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
+                    cpu_exe: 'engine/strata-vision', gpu: true } } };
+            const engine = getEngineCommand(entry, scratch);
+            expect(await findPictureSetup(entry, engine)).toEqual({ off: expect.stringMatching(/mmproj/) });
+            await reader('mmproj-A-other.gguf', 32);
+            await reader('mmproj-B-Q38.gguf', 64);
+            const mmproj = path.join(scratch, 'pictures', 'mmproj-B-Q38.gguf');
+            expect(await findPictureReaderWeights(model)).toBe(mmproj);
+            expect(await findPictureSetup(entry, engine)).toEqual({ readers: [
+                { exe: path.join(scratch, 'engine', 'strata-vision-hip'), gpu: true, env: engine.env,
+                    args: ['--mmproj', mmproj, '--model', model, '--gpu', '--max-tokens', '1024'] },
+                { exe: path.join(scratch, 'engine', 'strata-vision'), gpu: false, env: engine.env,
+                    args: ['--mmproj', mmproj, '--model', model, '--max-tokens', '300'] }] });
+            const off = { ...entry, preset: { ...entry.preset, args: ['--vision', 'off'] } };
+            expect(await findPictureSetup(off, engine)).toEqual({ off: expect.stringMatching(/--vision off/) });
+            const deepSeek = { ...entry, preset: { arch: 'deepseek41', args: ['--pack', 'P'] } };
+            expect(await findPictureSetup(deepSeek, engine)).toEqual({ pack: path.join(scratch, 'P') });
+        });
+
+    it('resolves a legacy DeepSeek model directory from the engine working folder', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'migration-'));
+        await mkdir(path.join(folder, 'pack'));
+        await mkdir(path.join(folder, 'models'));
+        const model = path.join(folder, 'models', 'M.gguf');
+        await writeFile(model, '');
+        await writeFile(path.join(folder, 'pack', 'ds4.txt'), 'model_dir models\n');
+        await writeFile(path.join(folder, 'pack', 'tensors.txt'), 'file 0 M.gguf\n');
+        expect(await findPackGguf({ name: 'm', file: path.join(scratch, 'strata-m.json'),
+            preset: { cwd: folder, args: ['--pack', 'pack'] } })).toBe(model);
+    });
+});
+
+describe('buildQwen38Pack (a made-up model)', () => {
+    it('rebuilds when a later shard changes or a generated tensor file is truncated', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q38-cache-'));
+        const file = await writeModel(folder);
+        const steps: string[] = [];
+        const { pack } = await preparePack(file, () => {});
+        await preparePack(file, line => steps.push(line));
+        expect(steps).toEqual([]);
+        await appendFile(path.join(folder, 'm-00002-of-00002.gguf'), Buffer.alloc(32));
+        await preparePack(file, line => steps.push(line));
+        expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
+        steps.length = 0;
+        await writeFile(path.join(pack, 'dense.bin'), '');
+        await preparePack(file, line => steps.push(line));
+        expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
+        expect((await readFile(path.join(pack, 'dense.bin'))).length).toBeGreaterThan(0);
+    });
+
+    /** A Qwen3.8-like model of two layers in two files: layer 1's down experts are in the second file. */
+    async function writeModel(folder: string, ssmBetaType = GGML.F32) {
+        const tokenizer: GgufKv = [['tokenizer.ggml.model', 'gpt2'], ['tokenizer.ggml.tokens', ['a', 'b']],
+            ['tokenizer.ggml.merges', ['a b']], ['tokenizer.ggml.token_type', [1, 1]],
+            ['tokenizer.chat_template', 'x']];
+        const experts = (layer: number, role: string) =>
+            q8Tensor(`blk.${layer}.ffn_${role}_exps.weight`, [32, 2, 2], layer * 10 + role.length);
+        const shard1: TestTensor[] = [
+            q8Tensor('token_embd.weight', [32, 4], 1),
+            f32Tensor('output_norm.weight', [32], i => i / 3),
+            // routers: BF16 values stored as F32, converted exactly
+            f32Tensor('blk.0.ffn_gate_inp.weight', [32, 2], i => i - 20),
+            f32Tensor('blk.1.ffn_gate_inp.weight', [32, 2], i => i / 4),
+            { name: 'blk.0.attn_q_norm.weight', type: GGML.F16, shape: [32],
+                data: Buffer.from(new Float16Array(32).map((_, i) => i / 8).buffer) },
+            f32Tensor('blk.0.ssm_alpha.weight', [32], i => 1 + i / 1000),
+            ssmBetaType === GGML.F32 ? f32Tensor('blk.0.ssm_beta.weight', [32], i => i)
+                : { name: 'blk.0.ssm_beta.weight', type: ssmBetaType, shape: [32], data: Buffer.alloc(18) },
+            q8Tensor('blk.0.hc_attn_down.weight', [32, 1], 7),
+            f32Tensor('blk.1.ple_conv1d.weight', [32], i => i / 7),
+            experts(0, 'gate'), experts(0, 'up'), experts(0, 'down'), experts(1, 'gate'), experts(1, 'up'),
+        ];
+        const split = (no: number): GgufKv => [['split.no', no], ['split.count', 2], ['split.tensors.count', 15]];
+        await writeFile(path.join(folder, 'm-00001-of-00002.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp'], ...tokenizer, ...split(0)], shard1));
+        await writeFile(path.join(folder, 'm-00002-of-00002.gguf'), makeGguf(split(1), [experts(1, 'down')]));
+        return path.join(folder, 'm-00001-of-00002.gguf');
+    }
+
+    it('writes the index, the expert table, the converted tensors and the tokenizer', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q38-'));
+        const out = path.join(folder, 'pack');
+        await buildQwen38Pack(await writeModel(folder), out, () => {});
+        expect((await readdir(out)).sort()).toEqual(['compat-bf16.json', 'conversions.json', 'dense.bin',
+            'index.txt', 'native_experts.txt', 'tokenizer']);
+        const first = await readGguf(path.join(folder, 'm-00001-of-00002.gguf'));
+        const second = await readGguf(path.join(folder, 'm-00002-of-00002.gguf'));
+        const offset = (g: typeof first, name: string) => g.tensors.find(t => t.name === name)!.offset;
+        const [table, ...lines] = (await readFile(path.join(out, 'native_experts.txt'), 'utf8')).trimEnd().split('\n');
+        expect(table).toMatch(/^# strata native experts v4: .*\(n_expert 2, total 816;/);
+        // Q8_0 is ggml type 8; a blob is gate + up + down of one expert (2 rows of one 34-byte block each)
+        expect(lines).toEqual([
+            `0 8 8 0 204 ${['gate', 'up', 'down'].map(r => offset(first, `blk.0.ffn_${r}_exps.weight`)).join(' ')}`,
+            `1 8 8 408 204 ${offset(first, 'blk.1.ffn_gate_exps.weight')} `
+                + `${offset(first, 'blk.1.ffn_up_exps.weight')} ${offset(second, 'blk.1.ffn_down_exps.weight')} `
+                + ',,m-00002-of-00002.gguf',
+        ]);
+        const index = (await readFile(path.join(out, 'index.txt'), 'utf8')).trimEnd().split('\n');
+        expect(index[0]).toMatch(/^# strata pack index v3 -- generated by .* from m-00001-of-00002\.gguf$/);
+        const rows = new Map(index.slice(2).map(l => [l.split(' ')[0], l.split(' ').slice(1, 12).join(' ')]));
+        expect(Object.fromEntries(rows)).toEqual({
+            'token_embd.weight': '0 0 0 0 0 0 32 4 8 0 32',
+            'output_norm.weight': '0 2 0 128 0 128 32 0 0 0 1',
+            'blk.0.ffn_gate_inp.weight': '0 4 128 128 128 128 32 2 0 0 1',
+            'blk.1.ffn_gate_inp.weight': '0 4 256 128 256 128 32 2 0 0 1',
+            'blk.0.attn_q_norm.weight': '0 2 384 128 384 128 32 0 0 0 1',
+            'blk.0.ssm_alpha.weight': '0 4 512 64 512 64 32 0 0 0 1',
+            'blk.0.ssm_beta.weight': '0 4 576 64 576 64 32 0 0 0 1',
+            'blk.0.hc_attn_down.weight': '0 4 640 64 640 64 32 1 0 0 1',
+            'blk.1.ple_conv1d.weight': '0 3 704 128 704 64 32 0 0 0 1',
+        });
+        expect(index[1]).toBe(`# align 64 pool 768 tensors ${rows.size}`);
+        const dense = await readFile(path.join(out, 'dense.bin'));
+        const bf16 = (at: number) => new Float32Array(new Uint32Array([dense.readUInt16LE(at) << 16]).buffer)[0];
+        expect([128, 130, 132].map(bf16)).toEqual([-20, -19, -18]);
+        const conversions = JSON.parse(await readFile(path.join(out, 'conversions.json'), 'utf8'));
+        expect(conversions.compat_bf16).toBe(true);
+        expect(conversions.source_shards.map((s: { name: string }) => s.name))
+            .toEqual(['m-00001-of-00002.gguf', 'm-00002-of-00002.gguf']);
+        expect(conversions.tensors.map((r: Record<string, unknown>) => [r.name, r.dst_type, r.exact, r.method]))
+            .toEqual([
+                ['blk.0.ffn_gate_inp.weight', 'BF16', true, "f32->bf16: the values are BF16's (low 16 bits zero)"],
+                ['blk.1.ffn_gate_inp.weight', 'BF16', true, "f32->bf16: the values are BF16's (low 16 bits zero)"],
+                ['blk.0.attn_q_norm.weight', 'F32', true, 'f16->f32 widening'],
+                ['blk.0.ssm_alpha.weight', 'BF16', false, 'f32->bf16 round-to-nearest-even (--compat-bf16)'],
+                ['blk.0.ssm_beta.weight', 'BF16', true, "f32->bf16: the values are BF16's (low 16 bits zero)"],
+                ['blk.0.hc_attn_down.weight', 'BF16', false,
+                    'dequantize->bf16 round-to-nearest-even (--compat-bf16)'],
+                ['blk.1.ple_conv1d.weight', 'F16', false,
+                    'f32->f16 by the loader (index kind 3, round-to-nearest-even)'],
+            ]);
+        expect((await Tokenizer.load(path.join(out, 'tokenizer'))).encode('a')).toEqual([0]);
+    });
+
+    it('refuses, before writing, a tensor it would have to dequantize from another type', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q38-'));
+        const out = path.join(folder, 'pack');
+        await expect(buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, () => {}))
+            .rejects.toThrow(/blk\.0\.ssm_beta\.weight is IQ4_NL/);
+        expect(existsSync(path.join(out, 'index.txt'))).toBe(false);
+    });
+});
+
+/** Packs the Python tools made on the developer's computer, and the files they were made from. */
+const REAL = {
+    qwen38Model: 'C:/AI-models/Strata-data/models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf',
+    qwen38Pack: 'C:/AI-models/Strata-data/packs/iq3_s',
+    deepSeekModel: 'C:/AI-models/DeepSeek-V4.1-Flash/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00006.gguf',
+    deepSeekPack: 'C:/AI-models/Strata-data/packs/deepseek-v4.1-flash-ist-das-2.00bpw',
+    qwen36Model: 'C:/AI-models/Strata-data/models/qwen36-UD-Q4_K_XL/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf',
+};
+const TOKENIZER_FILES = ['vocab.json', 'merges.txt', 'token_type.json', 'tokenizer.json', 'chat_template.jinja']
+    .map(n => `tokenizer/${n}`);
+
+describe('packs as the Python tools made them', () => {
+    it.skipIf(!existsSync(REAL.qwen38Pack) || !existsSync(REAL.qwen38Model))('Qwen3.8 IQ3_S', async () => {
+        const out = path.join(scratch, 'iq3_s');
+        await buildQwen38Pack(REAL.qwen38Model, out, () => {});
+        expect(await hashFile(path.join(out, 'dense.bin')))
+            .toBe(await hashFile(path.join(REAL.qwen38Pack, 'dense.bin')));
+        await expectSameText(out, REAL.qwen38Pack, ['index.txt', 'native_experts.txt', 'conversions.json',
+            ...TOKENIZER_FILES]);
+    }, 300_000);
+
+    const hasDeepSeek = existsSync(REAL.deepSeekPack) && existsSync(REAL.deepSeekModel);
+    it.skipIf(!hasDeepSeek)('DeepSeek ISTA-DAS 2.00', async () => {
+        const out = path.join(scratch, 'deepseek');
+        await buildDeepSeekPack(await findDeepSeekFiles(REAL.deepSeekModel), out, () => {});
+        expect(await hashFile(path.join(out, 'engram.bin')))
+            .toBe(await hashFile(path.join(REAL.deepSeekPack, 'engram.bin')));
+        await expectSameText(out, REAL.deepSeekPack, ['ds4.txt', 'tensors.txt', ...TOKENIZER_FILES]);
+    }, 300_000);
+
+    it.skipIf(!existsSync(REAL.qwen36Model))("Qwen3.6's tokenizer", async () => {
+        const folder = path.join(scratch, 'qwen36-tokenizer');
+        await writeTokenizer((await readGguf(REAL.qwen36Model)).metadata, folder);
+        const tok = await Tokenizer.load(folder);
+        expect(tok.encode('<|im_start|>user\nHello, world!<|im_end|>', true))
+            .toEqual([248045, 846, 198, 9419, 11, 1814, 0, 248046]);
+    }, 60_000);
+});
+
+/** Expects each of `names` to hold the same text in `folder` as in the Python-made `reference`, apart from line
+ *  ends (Python wrote CRLF on Windows) and the tool's name. */
+async function expectSameText(folder: string, reference: string, names: string[]) {
+    for (const name of names) {
+        const ours = await readFile(path.join(folder, name), 'utf8');
+        const theirs = (await readFile(path.join(reference, name), 'utf8')).replaceAll('\r\n', '\n')
+            .replaceAll('tools/iq_pack.py', 'app/src/packs/qwen38-pack.ts');
+        expect(ours === theirs, name).toBe(true);
+    }
+}
+
+/** Gets the SHA-256 of a file, read a piece at a time. */
+async function hashFile(file: string) {
+    const hash = createHash('sha256');
+    for await (const piece of createReadStream(file))
+        hash.update(piece);
+    return hash.digest('hex');
+}
+
+/** Metadata of a test GGUF file, in order. */
+type GgufKv = [string, string | number | boolean | string[] | number[]][];
+
+/** A tensor of a test GGUF file. */
+interface TestTensor {
+    name: string;
+    type: number;
+    /** Dimensions, innermost first. */
+    shape: number[];
+    data: Buffer;
+}
+
+/** The ggml type ids the tests use. */
+const GGML = { F32: 0, F16: 1, Q8_0: 8, IQ4_NL: 20 };
+
+/** Makes an F32 tensor whose value `i` is `value(i)`. */
+function f32Tensor(name: string, shape: number[], value: (i: number) => number): TestTensor {
+    const count = shape.reduce((a, b) => a * b, 1);
+    const values = Float32Array.from({ length: count }, (_, i) => value(i));
+    return { name, type: GGML.F32, shape, data: Buffer.from(values.buffer) };
+}
+
+/** Makes a Q8_0 tensor of blocks with scale 1/3 (as F16) and values counting from `seed`. */
+function q8Tensor(name: string, shape: number[], seed: number): TestTensor {
+    const blocks = shape.reduce((a, b) => a * b, 1) / 32;
+    const data = Buffer.alloc(blocks * 34);
+    for (let b = 0; b < blocks; b++) {
+        data.writeUInt16LE(0x3555, b * 34);
+        for (let i = 0; i < 32; i++)
+            data.writeInt8(((seed + b * 32 + i) % 200) - 100, b * 34 + 2 + i);
+    }
+    return { name, type: GGML.Q8_0, shape, data };
+}
+
+/** Makes a safetensors file whose BF16 tensors `names` each hold two zeros. */
+function makeSafetensors(names: string[]): Buffer {
+    const header = Buffer.from(JSON.stringify(Object.fromEntries(names.map((name, i) =>
+        [name, { dtype: 'BF16', shape: [2], data_offsets: [4 * i, 4 * i + 4] }]))));
+    const size = Buffer.alloc(8);
+    size.writeBigUInt64LE(BigInt(header.length));
+    return Buffer.concat([size, header, Buffer.alloc(4 * names.length)]);
+}
+
+/** Makes a GGUF (version 3) file: integers are stored as u32 (arrays of them as i32), with tensor data aligned to
+ *  32 bytes. */
+function makeGguf(metadata: GgufKv, tensors: TestTensor[]): Buffer {
+    const parts: Buffer[] = [];
+    const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); parts.push(b); };
+    const u64 = (n: number) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); parts.push(b); };
+    const str = (s: string) => { u64(Buffer.byteLength(s)); parts.push(Buffer.from(s)); };
+    parts.push(Buffer.from('GGUF'));
+    u32(3);
+    u64(tensors.length);
+    u64(metadata.length);
+    for (const [key, value] of metadata) {
+        str(key);
+        if (typeof value === 'string') {
+            u32(8);
+            str(value);
+        } else if (typeof value === 'number') {
+            u32(4);
+            u32(value);
+        } else if (typeof value === 'boolean') {
+            u32(7);
+            parts.push(Buffer.from([value ? 1 : 0]));
+        } else {
+            u32(9);
+            const strings = value.some(v => typeof v === 'string');
+            u32(strings ? 8 : 5);
+            u64(value.length);
+            for (const v of value) {
+                if (typeof v === 'string')
+                    str(v);
+                else
+                    u32(v);
+            }
+        }
+    }
+    let offset = 0;
+    for (const t of tensors) {
+        str(t.name);
+        u32(t.shape.length);
+        t.shape.forEach(u64);
+        u32(t.type);
+        u64(offset);
+        offset += Math.ceil(t.data.length / 32) * 32;
+    }
+    const header = Buffer.concat(parts);
+    const data = tensors.map(t => Buffer.concat([t.data, Buffer.alloc(-t.data.length & 31)]));
+    return Buffer.concat([header, Buffer.alloc(-header.length & 31), ...data]);
+}

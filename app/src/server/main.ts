@@ -7,7 +7,7 @@ import { openInBrowser } from './http.ts';
 
 /** Starts the Strataq server from the command line:
  *
- *      node src/server/main.ts [--port 8080] [--host 127.0.0.1] [--presets DIR] [--load NAME] [--open]
+ *      node src/server/main.ts [--port 8080] [--host 127.0.0.1] [--presets DIR] [--mcp FILE] [--load NAME] [--open]
  *
  *  Prints `Strataq is at <url>` once it listens (the desktop shell waits for that line). */
 async function main() {
@@ -20,6 +20,7 @@ async function main() {
             logs: { type: 'string' },
             web: { type: 'string', default: path.join(appFolder, 'dist') },
             'api-key': { type: 'string', default: process.env.STRATAQ_API_KEY },
+            mcp: { type: 'string' },
             load: { type: 'string' },
             open: { type: 'boolean', default: false },
             help: { type: 'boolean', default: false },
@@ -32,6 +33,7 @@ async function main() {
     const presetsFolder = path.resolve(o.presets);
     const app = new AppServer({
         host: o.host, port: Number(o.port), presetsFolder, apiKey: o['api-key'],
+        mcpFile: o.mcp && path.resolve(o.mcp),
         logsFolder: path.resolve(o.logs ?? path.join(presetsFolder, 'logs')), webRoot: path.resolve(o.web),
         benchmarksFolder: path.join(path.dirname(appFolder), 'benchmarks'),
     });
@@ -50,7 +52,7 @@ async function main() {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
         process.on(signal, async () => {
             console.log('Stopping...');
-            await app.unload().catch(() => {});
+            await app.close().catch(() => {});
             process.exit(0);
         });
     }
@@ -99,6 +101,8 @@ const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the 
   --presets DIR    folder of the preset files, strata-<name>.json (default: the repository folder)
   --logs DIR       folder for engine logs (default: <presets>/logs)
   --api-key KEY    key that clients on other computers must send (or $STRATAQ_API_KEY)
+  --mcp FILE       the MCP servers whose tools the Chat tab can use, in Claude Desktop's format
+                   (default: <presets>/mcp.json)
   --load NAME      load this preset's model at start
   --open           open the page in the browser`;
 

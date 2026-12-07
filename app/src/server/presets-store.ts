@@ -2,10 +2,10 @@ import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from 'nod
 import path from 'node:path';
 
 import { getPresetFileName, type Preset, type PresetEntry } from '../base/presets.ts';
-import { findPackArch } from '../engine/launch.ts';
+import { findModel, findPackArch } from '../engine/launch.ts';
 
 /** Reads and writes the preset files (`strata-<name>.json`) of one folder. A preset read without `arch` gets the
- *  model family of its pack folder, so that the model decides the engine, not the other way round. */
+ *  model family of its model file or legacy pack folder, so that the model decides the engine. */
 export class PresetStore {
     readonly folder: string;
 
@@ -68,11 +68,14 @@ export class PresetStore {
     }
 }
 
-/** Reads the preset file of `entry`, filling in a missing `arch` from its pack folder (findPackArch). */
+/** Reads the preset file of `entry`, filling in a missing `arch` from its model's file (findModel) or, in a
+ *  Strata-era preset, its pack folder (findPackArch). */
 async function readPreset(entry: PresetEntry): Promise<Preset> {
     // (Notepad and PowerShell 5 save UTF-8 with a byte-order mark, which JSON.parse refuses)
     const preset: Preset = JSON.parse((await readFile(entry.file, 'utf8')).replace(/^\uFEFF/, ''));
-    if (!preset.arch)
-        preset.arch = await findPackArch({ ...entry, preset }) ?? undefined;
+    if (!preset.arch) {
+        const model = await findModel({ ...entry, preset });
+        preset.arch = (model && 'arch' in model ? model.arch : await findPackArch({ ...entry, preset })) ?? undefined;
+    }
     return preset;
 }

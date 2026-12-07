@@ -22,8 +22,8 @@ import { SettingGroups } from '../../parts/SettingGroups.tsx';
 import { AdvancedSettings } from './AdvancedSettings.tsx';
 import { EngineField } from './EngineField.tsx';
 
-/** The model pack folder's setting, the first field of the editor. */
-const PACK_SETTING = SETTINGS.find(s => s.flag === '--pack')!;
+/** Engine flags replaced by the editor's model selection. */
+const MODEL_FLAGS = ['--pack', '--model', '--native', '--ple-gguf'];
 
 /** What the preset editor edits: the preset's name and its file's contents. */
 interface Editing {
@@ -32,8 +32,8 @@ interface Editing {
 }
 
 /** A dialog that creates or edits a preset. `original` is the preset being edited (undefined for a new one);
- *  `template` supplies a new preset's engine settings. The model pack decides the model family and the engine
- *  program, and names a new preset. */
+ *  `template` supplies a new preset's engine settings. The model decides the model family and the engine program,
+ *  and names a new preset. */
 export const PresetEditor = observer(function PresetEditor(p: {
     original?: PresetEntry;
     template?: Preset;
@@ -52,53 +52,59 @@ export const PresetEditor = observer(function PresetEditor(p: {
     const issues = validate(editing, check, p.original?.name);
     const startFolder = server$.presetsFolder.get();
     const fits = (s: SettingInfo) => isForFamily(s, family);
+    const shows = (s: SettingInfo) => fits(s) && !MODEL_FLAGS.includes(s.flag);
     const field = (s: SettingInfo) =>
         <SettingField key={s.flag} setting={s} value={holdArg(preset$.args, s.flag)} startFolder={startFolder}
             model={model}/>;
-    const pack = getArg(editing.preset.args, '--pack');
+    const modelPath = editing.preset.model, pack = getArg(editing.preset.args, '--pack');
     // Polled so that an engine built in the build window is found
     usePolling(async () => {
         const preset = structuredClone(preset$.peek());
         const result = await callApi<EngineCheck>('POST', '/api/engines/check', { preset });
         const current = preset$.peek();
-        if (getArg(current.args, '--pack') === getArg(preset.args, '--pack') && current.cwd === preset.cwd)
+        if (current.model === preset.model && getArg(current.args, '--pack') === pack && current.cwd === preset.cwd)
             setCheck(result);
-    }, 5000, [pack, editing.preset.cwd]);
-    // The model follows the pack; a pack that holds no known model forgets the one an earlier pack set (not one the
-    // reader chose for an unrecognized pack)
-    const packArch = useRef<string | null>(undefined);
+    }, 5000, [modelPath, pack, editing.preset.cwd]);
+    // A Strata-era preset names its pack: it names the model the pack was made from instead, when that is found
     useEffect(() => {
-        if (check?.packArch)
-            preset$.arch.set(check.packArch);
-        else if (check?.packArch === null && packArch.current)
-            preset$.arch.set(undefined);
-        if (check)
-            packArch.current = check.packArch;
-    }, [check?.packArch]);
-    // Qwen3.8's GGUF file follows the pack, like the name, until the reader chooses another file
-    const packGguf = useRef<string>(undefined);
-    useEffect(() => {
-        const native = getArg(preset$.args.peek(), '--native');
-        if (check && (native === undefined || native === packGguf.current))
-            preset$.args.set(setArg(preset$.args.peek(), '--native', check.packGguf));
-        packGguf.current = check?.packGguf;
+        if (!check?.packGguf || preset$.model.peek())
+            return;
+        let args = preset$.args.peek();
+        for (const flag of MODEL_FLAGS)
+            args = setArg(args, flag, undefined);
+        preset$.assign({ model: check.packGguf, args });
     }, [check?.packGguf]);
-    // A new preset is named after its pack until the reader types another name
-    const packName = useRef('');
+    // The model family follows the model (or a Strata-era preset's pack); a model of no known family forgets the one
+    // an earlier model set, but not one the reader chose
+    const foundArch = (check?.model && 'arch' in check.model ? check.model.arch : check?.packArch) ?? undefined;
+    const isKnownArch = ENGINES.some(e => e.arch === foundArch);
+    const lastArch = useRef<string>(undefined);
     useEffect(() => {
-        if (p.original || typeof pack !== 'string')
+        if (isKnownArch)
+            preset$.arch.set(foundArch);
+        else if (foundArch === undefined && lastArch.current)
+            preset$.arch.set(undefined);
+        lastArch.current = isKnownArch ? foundArch : undefined;
+    }, [foundArch]);
+    // A new preset is named after its model until the reader types another name
+    const modelName = useRef('');
+    useEffect(() => {
+        if (p.original || !modelPath)
             return;
         const name = editing$.name.peek();
-        if (!name || name === packName.current)
-            editing$.name.set(packName.current = getNewPresetName(pack, server$.presets.peek().map(e => e.name)));
-    }, [pack]);
-    const familyField = <Select label="Model family" value={preset$.arch} emptyLabel="(found from the model pack)"
+        if (!name || name === modelName.current) {
+            modelName.current = getNewPresetName(modelPath, server$.presets.peek().map(e => e.name));
+            editing$.name.set(modelName.current);
+        }
+    }, [modelPath]);
+    const familyField = <Select label="Model family" value={preset$.arch} emptyLabel="(found from the model)"
         choices={ENGINES.map(e => [e.arch, e.model] as const)}
         info={'Decides the engine program, the chat template, tool-call format and sampling defaults. Strataq sets '
-            + 'it from the model pack when it can tell.'}/>;
+            + 'it from the model when it can tell.'}/>;
 
     return (
-        <Dialog title={p.original ? `Edit preset "${p.original.name}"` : 'New preset'} onClose={p.onClose} width={900}
+        <Dialog title={p.original ? `Edit preset "${p.original.name}"` : 'New model preset'}
+            onClose={p.onClose} width={900}
             buttons={<>
                 {saveError && <span className="error-box">{saveError}</span>}
                 <Button onClick={p.onClose}>Cancel</Button>
@@ -107,18 +113,22 @@ export const PresetEditor = observer(function PresetEditor(p: {
             <ValidatedContext.Provider value={issues}>
                 <FlexColumn gap={12}>
                     <div className="form-grid">
-                        {field(PACK_SETTING)}
-                        <TextField label="Preset name" value={editing$.name} placeholder="the model pack's name"
+                        <PathField label="Model" kind="file" value={preset$.model} startFolder={startFolder}
+                            placeholder="the model's .gguf file, or its folder"
+                            info={'The model\'s GGUF file (for a model in several files, the first one: '
+                                + '…-00001-of-0000N.gguf), or the folder that holds it. The first time the model '
+                                + 'loads, Strataq prepares the files its engine needs beside the model.'}/>
+                        <TextField label="Preset name" value={editing$.name} placeholder="the model's name"
                             info="Shown in the table and used in the file name: strata-<name>.json."/>
-                        {/* (until the model is known, from the pack or the family chosen, no engine can be named) */}
+                        {/* (until the model is known, from its file or the family chosen, no engine can be named) */}
                         {(editing.preset.arch || editing.preset.exe) &&
                             <EngineField preset$={preset$} check={check} startFolder={startFolder}/>}
-                        {check?.packArch === null && familyField}
-                        {SETTINGS.filter(s => s.basic && fits(s) && s !== PACK_SETTING).map(field)}
+                        {foundArch !== undefined && !isKnownArch && familyField}
+                        {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
                     </div>
                     <Expander title="More settings">
                         <FlexColumn gap={14}>
-                            <SettingGroups settings={SETTINGS.filter(s => !s.basic && fits(s))} field={field}/>
+                            <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>
                             <FlexRow align="center">
                                 <Button onClick={() => setShowAdvanced(true)}>Advanced settings…</Button>
                                 <span className="muted small">Every other setting the engine reads, with the engine's
@@ -130,14 +140,14 @@ export const PresetEditor = observer(function PresetEditor(p: {
                                     placeholder={editing.name || 'the preset name'}
                                     info="The name clients send as `model`; any name is accepted while it is loaded."/>
                                 <PathField label="Tokenizer folder" kind="folder" value={preset$.tokenizer}
-                                    startFolder={startFolder} placeholder="<model pack>/tokenizer"
+                                    startFolder={startFolder} placeholder="made from the model"
                                     info="Folder with vocab.json, merges.txt and chat_template.jinja."/>
                                 <PathField label="Working folder" kind="folder" value={preset$.cwd} placeholder="."
                                     startFolder={startFolder}
                                     info="Folder the engine runs in; relative paths start from it."/>
                                 <PathField label="Log file" kind="file" value={preset$.log} startFolder={startFolder}
                                     placeholder="logs/<preset name>.log"/>
-                                {check?.packArch !== null && familyField}
+                                {(foundArch === undefined || isKnownArch) && familyField}
                                 <Select label="GPU type" value={preset$.backend} emptyLabel="NVIDIA (CUDA)"
                                     choices={[['hip', 'AMD (HIP)']]}/>
                                 <TextField label="GPUs" value={holdText(preset$.gpu)} placeholder="all"
@@ -260,7 +270,7 @@ function holdText(value$: Observable<Preset['gpu']>): Holder<string | undefined>
 }
 
 /** Gets a new preset with the machine settings of `template` (another preset of the same machine) but no model
- *  and no engine program, which come from the model pack the reader chooses; its other settings are NEW_PRESET's. */
+ *  and no engine program, which come from the model the reader chooses; its other settings are NEW_PRESET's. */
 function newPresetFrom(template?: Preset): Preset {
     const keep = ['cwd', 'lib_dirs', 'env', 'backend', 'gpu'] as const;
     const preset: Preset = Object.fromEntries(keep.filter(k => template?.[k] != null).map(k => [k, template![k]]));
@@ -271,21 +281,22 @@ function newPresetFrom(template?: Preset): Preset {
  *  (undefined if new). */
 function validate(editing: Editing, check: EngineCheck | undefined, originalName?: string): ValidationIssues {
     const issues = new ValidationIssues();
-    const { name, preset } = editing;
+    const { name, preset } = editing, found = check?.model;
     if (!name)
         issues.add('name', 'Give the preset a name.');
     else if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
         issues.add('name', 'Use only letters, digits, "-", "_" and ".".');
     else if (name !== originalName && server$.presets.peek().some(e => e.name === name))
         issues.add('name', 'Another preset has this name.');
-    if (typeof getArg(preset.args, '--pack') !== 'string')
-        issues.add('--pack', 'Choose the model\'s pack folder.');
-    else if (check?.packArch === null)
-        issues.add('--pack', 'Strataq cannot tell which model this folder holds: choose the model family below.',
+    if (!preset.model && typeof getArg(preset.args, '--pack') !== 'string')
+        issues.add('preset.model', 'Choose the model\'s file or folder.');
+    else if (found && 'error' in found)
+        issues.add('preset.model', found.error);
+    else if (found && !ENGINES.some(e => e.arch === found.arch))
+        issues.add('preset.model', `This is a "${found.arch}" model, which Strataq does not run.`);
+    else if (!preset.model && check?.packArch === null)
+        issues.add('preset.model', 'Choose the model file or folder so Strataq can find its model family.',
             'warning');
-    if (getFamily(preset) === 'qwen' && preset.arch !== 'qwen35moe' && getArg(preset.args, '--native') === undefined)
-        issues.add('--native', 'Qwen3.8 needs its GGUF file (the first one). Strataq did not find the one this pack '
-            + 'was made from.', 'warning');
     const context = Number(getArg(preset.args, '--max-context'));
     if (!(context >= 256))
         issues.add('--max-context', 'Set the context size (256 tokens or more).');

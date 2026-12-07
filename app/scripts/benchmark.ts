@@ -41,6 +41,7 @@ import {
 import { findSetting } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
+import { getModelBaseName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
@@ -176,7 +177,7 @@ function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntr
             .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_PRESET.args, HACKS_OFF);
         preset.sampling = { ...NEW_PRESET.sampling };
     }
-    preset.args = setArg(preset.args, '--vision', undefined);
+    preset.args = setArg(preset.args, '--vision', 'off');
     for (const [flag, value] of BENCHMARK_FLAGS)
         preset.args = setArg(preset.args, flag, value);
     return { ...profile, preset };
@@ -406,10 +407,12 @@ function getModelName(preset: Preset): string {
         : preset.arch === 'qwen35moe' ? 'Qwen3.6-35B-A3B' : 'Qwen3.8-Flash-Next';
 }
 
-/** Gets the quant from the pack's folder name, without the model's name; GGUF quant names in capitals. */
+/** Gets the quant from the model's file name (or a Strata-era preset's pack folder name), without the model's name;
+ *  GGUF quant names in capitals. */
 function getQuant(preset: Preset): string {
     const pack = getArg(preset.args, '--pack');
-    const name = typeof pack === 'string' ? path.basename(pack) : '?';
+    const source = preset.model ?? (typeof pack === 'string' ? pack : undefined);
+    const name = source ? getModelBaseName(source).replace(/^.*?(?=(?:UD-)?I?Q\d|BF16|F16)/i, '') : '?';
     const quant = name.replace(/^(qwen3\.[68](?:-flash-next|-35b-a3b)?|deepseek-v4\.1-flash)-/i, '');
     return /^(i?q\d|bf16|f16)/i.test(quant) ? quant.toUpperCase() : quant;
 }

@@ -34,10 +34,14 @@ export interface EngineBuild {
 
 /** The server's answer to the preset editor's `POST /api/engines/check`. */
 export interface EngineCheck {
-    /** The `arch` of the model in the preset's pack folder; null if the folder does not look like a pack Strataq
-     *  knows; absent if the preset names no pack. */
+    /** The model the preset names (its `model`): its file (the first one of a split model) and `arch`, or why it
+     *  cannot be read; absent if the preset names no model. */
+    model?: { file: string; arch: string } | { error: string };
+    /** The `arch` of the model in a Strata-era preset's pack folder; null if the folder does not look like a pack
+     *  Strataq knows; absent if the preset names no pack. */
     packArch?: string | null;
-    /** The first GGUF file the pack was made from (findPackGguf), for Qwen3.8's --native; absent if not found. */
+    /** The first GGUF file a Strata-era preset's pack was made from (findPackGguf), which the editor makes the
+     *  preset's `model`; absent if not found. */
     packGguf?: string;
     /** The newest build of each engine program, by name; absent for one that is not built. */
     builds: Partial<Record<string, EngineBuild>>;

@@ -82,7 +82,22 @@ When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 `IST-DAS-2.00bpw` (257 GB), `IST-DAS-2.25bpw` (274 GB) and `ISTA-DAS-Coder` (191 GB). It needs a graphics card with
 12 GB or more, at least 46 GB of RAM (64 GB is comfortable) and an NVMe SSD.
 
-The engines can read pictures, but the new server does not send pictures to them yet.
+**Pictures.** Qwen3.8 and Qwen3.6 read pictures through a separate picture reader. It needs the model's
+`mmproj-....gguf` file, beside the model's files or in the folder above, and the picture reader program
+(`strata-vision`, which `Build-engine` builds beside the engines). DeepSeek V4.1 reads
+pictures itself when its `mmproj-....gguf` file is beside it. Without these files the model reads text only, and the
+Chat tab says why. Pictures are on unless a preset sets **Read pictures** to off.
+
+**Qwen3.8's drafter.** Qwen3.8 writes faster with its drafter (its MTP layer), which the quantized GGUF files leave
+out. Strataq uses the drafter when it is in the model's folder, in either form:
+
+- the drafter file Strata made, `mtp-q2_0.gguf` (889 MB; any name works);
+- the files of Qwen's full-precision release ([Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next))
+  that hold the drafter's `mtp.*` tensors: 28 of its 131 `.safetensors` files, which its
+  `model.safetensors.index.json` names. The first load converts them, which took 5 minutes on an AMD Strix Halo
+  PC (Radeon 8060S).
+
+Without either, Qwen3.8 runs without its drafter.
 
 ## Get started
 
@@ -91,9 +106,10 @@ Strataq is a C++ engine with a Node.js server and a page you use in a browser or
 - [Node.js](https://nodejs.org) 24 or newer.
 - The tools that build the engine program for your card: on Windows, Visual Studio's Build Tools with "Desktop
   development with C++" and "C++ CMake tools for Windows"; on Linux, CMake and a C++ compiler. Also NVIDIA's CUDA
-  Toolkit for an NVIDIA card, or AMD's HIP SDK (ROCm on Linux) for an AMD card. Strataq builds the engine itself (see
-  below); [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
-- The model: a pack folder made for Strata (and for Qwen3.8 its GGUF files).
+  Toolkit for an NVIDIA card, or AMD's HIP SDK (ROCm on Linux) for an AMD card, and [Git](https://git-scm.com), which
+  gets the picture reader's source. Strataq builds the engine itself (see below);
+  [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
+- The model's GGUF files (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
 
 Then double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) in the checkout to open
 Strataq's desktop window. The first start installs the page's packages and builds the page and the desktop window,
@@ -101,23 +117,35 @@ which needs [Rust](https://rustup.rs) and takes a few minutes; after an update i
 **Run-WebUI-on-Windows.cmd** or **./Run-WebUI-on-Linux.sh** opens the same page in your browser instead, without
 Rust.
 
-On the **Models** tab, click **New preset** and choose the model's pack folder: in the desktop window **Browse…** opens
-your system's folder dialog; in a browser, type or paste the folder's path. Strataq tells the model from the pack,
-names the preset after it and finds the engine program for it (`strata-q38` for Qwen3.8, `strata-ds41` for DeepSeek,
+On the **Models** tab, click **New model preset** and choose the model's GGUF file (the first one, if the model comes in
+several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog; in a browser,
+type or paste the path. Strataq tells the model from the file, names the preset after it and finds the engine program
+for it (`strata-q38` for Qwen3.8, `strata-ds41` for DeepSeek,
 `strata-q36` for Qwen3.6) among the programs built in its folder. If that engine is not built yet, click **Build it**: a
 window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or `./Build-engine.sh`
-(Linux) in the checkout. Choose the GGUF file too for Qwen3.8, and the largest context a conversation may have, and
-save. Select the preset and click **Load model**. Every other engine setting is under **Advanced**, each with an
-explanation behind its 🛈. A preset is a file, `strata-<name>.json`, in the checkout's folder; presets written by
+(Linux) in the checkout. Choose the largest context a conversation may have, and save. Select the preset and click
+**Load model**. The first time a model loads, Strataq prepares the files its engine needs (an index of the model's
+parts and its tokenizer) in a `strataq-packs` folder beside the model, so the first load takes longer. Every other
+engine setting is under **Advanced**, each with an explanation behind its 🛈. A preset is a file,
+`strata-<name>.json`, in the checkout's folder; presets written by
 Strata's setup work too.
 
 ## Using it
 
-- **Chat** talks to the loaded model. **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
+- **Chat** talks to the loaded model; **Add picture** (or pasting or dropping one) sends pictures with a message.
+  **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
   drag to resize the engine's pool while it runs, and the live settings. **API Monitor** shows each request to the
   APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
-- Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions) or `http://127.0.0.1:8080` (Anthropic
-  Messages). The Models tab shows the addresses and examples for Claude Code and OpenAI-compatible apps.
+- **Tools on the Chat tab.** The model can use the tools of MCP servers (Model Context Protocol), for example to read
+  your files or search the web. Open **Tools** under the message box, paste the servers in Claude Desktop's format
+  (its `mcpServers` block) into **Edit the server list**, save, and tick the servers this chat may use. The list is
+  kept in `mcp.json` beside the presets (`--mcp FILE` chooses another file). Each tool call shows in the chat; click it
+  to see what was sent and what came back. Tools run programs on your computer with your rights, so the page can use
+  them only on the computer that runs Strataq, and apps that connect to the APIs never get them (they bring their
+  own tools).
+- Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or
+  `http://127.0.0.1:8080` (Anthropic Messages). The Models tab shows the addresses and examples for Claude Code,
+  Codex and OpenAI-compatible apps.
 - Without the page: `node app/src/server/main.ts --load <preset name>` serves a preset from the command line
   (`--help` lists the options).
 - To measure your PC, double-click `Run-benchmark.cmd` (Windows) or run `./Run-benchmark.sh` (Linux) in the checkout.

@@ -48,18 +48,19 @@ export const ModelsTab = observer(function ModelsTab() {
                 <FlexColumn>
                     <Table<PresetEntry, string> list={presets} columns={COLUMNS} selection={selection} selMode="single"
                         getSelKey={e => e.name} getKey={e => e.name} maxHeight="45vh"
-                        empty={<>No presets yet. Click
-                            <b> New preset</b> to choose a model.</>}
+                        empty={<>No models set up. Click
+                            <b> New model preset</b> to choose a model.</>}
                         itemProps={node => ({ onDoubleClick: () => edit(node.item) })}/>
                     <FlexRow align="center" wrap>
                         <Button onClick={() => editor$.set({ template: (selected ?? presets[0])?.preset })}>
-                            New preset
+                            New model preset
                         </Button>
                         <Button disabled={!selected} onClick={() => selected && edit(selected)}>Edit</Button>
                         <Button variant="danger" disabled={!selected || isSelectedLoaded}
                             onClick={() => selected && remove(selected)}>Delete</Button>
                         <div style={{ flex: 1 }}/>
-                        {loading && <span className="muted">Loading {loading}… (this can take minutes)</span>}
+                        {loading && <span className="muted">Loading {loading}…
+                            {' '}{status?.loadingStep ?? '(this can take minutes)'}</span>}
                         <Button variant="primary" disabled={!selected || busy || !!loading}
                             onClick={() => run(isSelectedLoaded ? () => callApi('POST', '/api/unload')
                                 : () => callApi('POST', `/api/presets/${encodeURIComponent(selected!.name)}/load`))}>
@@ -107,7 +108,7 @@ const COLUMNS: DataTableColumn<PresetEntry>[] = [
         name: 'model', heading: 'Model', width: 330,
         getValue: e => e.error
             ? `⚠ ${e.error}`
-            : getFileName(getArg(e.preset.args, '--native') ?? getArg(e.preset.args, '--pack')),
+            : getFileName(e.preset.model ?? getArg(e.preset.args, '--native') ?? getArg(e.preset.args, '--pack')),
     },
     {
         name: 'family', heading: 'Family', width: 110,
