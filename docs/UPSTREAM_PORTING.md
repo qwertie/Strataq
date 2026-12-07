@@ -43,8 +43,9 @@ a change over.
   code had moved into libraries under `engine/src/common/` and `engine/src/models/qwen38/` that `strata-q38` uses. Find it by a
   function or log-message name from the hunk; if it is not there, the hunk has no destination. The part
   from `set_coupled_draft` to "session is up" (the model loading) is `Model::load` in `engine/src/models/qwen38/model.cpp`,
-  as it was: its locals that the rest of `main()` used are `Model`'s members.
-  The command line (`usage`, the option loop, the per-device defaults, the process set-up before the first GPU call)
+  as it was: its locals that the rest of `main()` used are `Model`'s members. It has since lost what only that
+  `main()` reached (`--serve`, the `--batch` slots and their `--batch-mtp` drafters, `--lookup-max-t`'s long windows):
+  a hunk there has no destination. The command line (`usage`, the option loop, the per-device defaults, the process set-up before the first GPU call)
   is in `engine/src/models/qwen38/options.cpp`; the residency tables and the token graph are `Model::build_hit_tables`; the
   CLI run's prompt path and verify windows are `Conversation` (`engine/src/models/qwen38/conversation.cpp`).
 - **Python imports** that changed with a module's move (`from serve import …`, `from strata_control import tls`)
