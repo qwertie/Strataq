@@ -1486,8 +1486,7 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
             (lookup && (settings_.suffix_draft > 0 || settings_.lookup_chain > 0)));
         if (h.dec.draft_enabled) {
             // One conversation's window stays within kVerifyNarrowT rows, what the MTP drafter and its saved rows
-            // hold (DraftPolicy::kMaxT is wider, for the old engine's --lookup-max-t); only a step of several
-            // conversations uses the rest of max_rows.
+            // hold; only a step of several conversations uses the rest of max_rows.
             const int window_rows = std::min(facts_.max_rows, strata::kernels::kVerifyNarrowT);
             h.dec.planner = std::make_unique<strata::spec::WindowPlanner>(
                 window_rows, settings_.step.model_lookahead < 0 ? window_rows :

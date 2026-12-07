@@ -139,8 +139,6 @@ void print_usage() {
                  "  --suffix-draft N     prompt lookup: draft from an earlier repeat of the last N+ tokens of context\n"
                  "                       when it pays (default 3; 0 = MTP only)\n"
                  "  --mtp-max-t M        cap the MTP's windows at M tokens (0 = --spec; longer ones come from suffixes)\n"
-                 "  --lookup-max-t N     prompt-lookup windows up to N (<= 16) tokens (default 12 on one GPU in the 8-row CUDA build; 0 = off);\n"
-                 "                       copy-heavy edits gain, each extra window size costs a graph (~20-35 MiB of VRAM)\n"
                  "  --spec N             the MTP drafter's verify window: how many tokens it proposes per check (setup\n"
                  "                       writes 4; --suffix-draft lets it grow by 2, up to 8, where a repeat is likely)\n"
                  "  --spec-min-p P       how sure the draft layer must be to extend a verify window by another guess\n"
@@ -433,11 +431,12 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--trim-stage-weights") {}   // accepted for older run configs: every split now loads only each card's layers
         // accepted for older run configs: strata-q38 always ignored the DFlash2 drafter, the pipelined windows and the
         // old engine's request loop (the app still passes --serve), elastic VRAM, conversation cache, asynchronous
-        // adaptive tier and learned profile
+        // adaptive tier, learned profile and long prompt-lookup windows
         else if (a == "--draft" || a == "--draft-model" || a == "--draft-fallback" || a == "--draft-conf" || a == "--draft-cap" ||
                  a == "--draft-mtp-spec" || a == "--pipeline-windows" || a == "--peer-adapt-swaps" ||
                  a == "--vram-segment-mib" || a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
-                 a == "--conversation-cache-min-free-mib" || a == "--adapt-async" || a == "--expert-profile-save")
+                 a == "--conversation-cache-min-free-mib" || a == "--adapt-async" || a == "--expert-profile-save" ||
+                 a == "--lookup-max-t")
             next(a.c_str());
         else if (a == "--serve" || a == "--vram-elastic") {}
         else if (a == "--stop-eos") {}
@@ -460,7 +459,6 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--turn-token") o.turn_token = std::atoll(next("--turn-token"));
         else if (a == "--tail-role-token") o.tail_role_token = std::atoll(next("--tail-role-token"));
         else if (a == "--short-read") o.short_read = std::max(0LL, std::atoll(next("--short-read")));
-        else if (a == "--lookup-max-t") o.lookup_max_t = std::max(0, std::atoi(next("--lookup-max-t")));
         else if (a == "--mtp-hnorm") {
             const std::string v = next("--mtp-hnorm");
             if (v != "pooled" && v != "stream") {
