@@ -1,0 +1,64 @@
+import { getFamily, type Preset } from './presets.ts';
+
+/** One of Strataq's engine programs and the model it runs. */
+export interface EngineProgram {
+    /** File name without `.exe`, which is also its CMake target. */
+    name: string;
+    /** The preset `arch` value of its model. */
+    arch: string;
+    /** Short name of its model, for readers. */
+    model: string;
+    /** Files of which a model pack for this engine has at least one; empty if the engine takes no pack. */
+    packFiles: readonly string[];
+}
+
+/** The engine programs. A family's main engine comes before its others: `getEngine` picks the first of a family. */
+export const ENGINES: readonly EngineProgram[] = [
+    { name: 'strata-q38', arch: 'qwen4exp', model: 'Qwen3.8', packFiles: ['native_experts.txt', 'index.txt'] },
+    { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
+    // Qwen3.6 takes a GGUF through --model, so a pack folder cannot identify it.
+    { name: 'strata-q36', arch: 'qwen35moe', model: 'Qwen3.6', packFiles: [] },
+];
+
+/** A built engine program that the server found on its computer. */
+export interface EngineBuild {
+    /** Full path of the program. */
+    exe: string;
+    /** When the program was built, in milliseconds since 1970. */
+    builtAt: number;
+    /** `hip` if it was built for AMD cards. */
+    backend?: 'hip';
+    /** Folders of the libraries it needs that are not beside it (the ROCm folder of a HIP build). */
+    libDirs: string[];
+}
+
+/** The server's answer to the preset editor's `POST /api/engines/check`. */
+export interface EngineCheck {
+    /** The model the preset names (its `model`): its file (the first one of a split model) and `arch`, or why it
+     *  cannot be read; absent if the preset names no model. */
+    model?: { file: string; arch: string } | { error: string };
+    /** The `arch` of the model in a Strata-era preset's pack folder; null if the folder does not look like a pack
+     *  Strataq knows; absent if the preset names no pack. */
+    packArch?: string | null;
+    /** The first GGUF file a Strata-era preset's pack was made from (findPackGguf), which the editor makes the
+     *  preset's `model`; absent if not found. */
+    packGguf?: string;
+    /** The newest build of each engine program, by name; absent for one that is not built. */
+    builds: Partial<Record<string, EngineBuild>>;
+}
+
+/** Gets the engine program that runs a preset's model: from its `arch` or executable name, else its family's main
+ *  engine. */
+export function getEngine(preset: Preset): EngineProgram {
+    const family = getFamily(preset);
+    return ENGINES.find(e => e.arch === preset.arch)
+        ?? (!preset.arch && /q36|qwen3\.?6/i.test(preset.exe ?? '') ? ENGINES.find(e => e.arch === 'qwen35moe')
+            : undefined)
+        ?? ENGINES.find(e => getFamily({ arch: e.arch }) === family)!;
+}
+
+/** Gets the `arch` of the model in a pack folder from the names of the files in it, or undefined if the folder
+ *  does not look like a pack of any engine. */
+export function getPackArch(fileNames: readonly string[]): string | undefined {
+    return ENGINES.find(e => e.packFiles.some(f => fileNames.includes(f)))?.arch;
+}

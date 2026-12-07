@@ -1,0 +1,156 @@
+import { SortDirection } from 'datatable-tree';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+import { findFile } from '../src/server/http.ts';
+import { BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, type BenchmarkEntry } from '../src/base/benchmarks.ts';
+import {
+    COLUMNS, DEFAULT_VIEW, formatFigure, formatView, getBarPercent, getColumnMaxima, getEntryRow, getGroupRowKeys,
+    getSortValue, groupRows, loadBenchmarks, parseNewRuns, parseView, type View,
+} from '../src/ui/benchmarks/benchmark-table.ts';
+
+/** Makes an obviously fake entry: a "Test GPU" and made-up figures, for checking the page's formatting only. */
+function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: number; temperature?: number;
+    ram?: number } = {}): BenchmarkEntry {
+    return {
+        model: 'Test-Model', quant: over.quant ?? 'Q-TEST', commit: 'abcd1234',
+        hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramGB: 64,
+            gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24 }] },
+        settings: {
+            standard: true, concurrency: 2, rows: 4, drafter: 'auto', temperature: over.temperature ?? 0.7,
+            draftRule: 'typical', memoryGB: { ram: 21.4, gpus: [14.4] }, prompts: 'sp', longPromptTokens: 14336,
+            args: ['--kv', 'int8'],
+            env: { TEST_VAR: '1' },
+        },
+        weights: { totalMiB: 20000, expertMiB: 18000, expertsPerToken: 8, expertsPerLayer: 128 },
+        runs: [{
+            date: over.date ?? '2026-12-05T10:00:00Z', engine: 'test-engine',
+            transfer: { ssd: 0.5, pcie: 12.1, ram: over.ram ?? 48, vram: [730] }, vramPct: 15,
+            trials: [{ genTokens: (over.gen ?? 100) * 10, genSeconds: 10, ppTokens: 7000, ppSeconds: 10,
+                drafted: 100, kept: 81 }],
+        }],
+    };
+}
+
+describe('benchmarks page rows', () => {
+    it('formats the cells of an entry', () => {
+        const c = getEntryRow(makeEntry(), 'k').cells;
+        expect(c.model).toEqual({ text: 'Q-TEST', sub: 'Test-Model' });
+        expect(c.memory.text).toBe('21.4+14.4');
+        expect(c.memory.value).toBeCloseTo(35.8);
+        expect(c.transfer.text).toBe('0.5*, 12.1, 48, 730');
+        expect(c.pivr.text).toBe('15%*');
+        expect(c.gen.text).toMatch(/^100 \(\d+(\.\d)?\)$/);
+        expect(c.pp.text).toMatch(/^700 \(\d+(\.\d)?\)$/);
+        expect(c.concurrency.text).toBe('2 + 2 (sp, 81%)');
+        expect(c.os).toEqual({ text: 'Win x64', sub: 'Test CPU' });
+        expect(c.gpu.text).toBe('Test GPU');
+        expect(c.date).toEqual({ text: '2026-12-05: abcd1234', tip: '1 run, 1 trial' });
+        expect(c.settings.text).toBe('T=.7-t, standard, --kv int8, TEST_VAR=1');
+        expect(getEntryRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
+    });
+
+    it('marks unknown speeds and figures', () => {
+        const entry = makeEntry();
+        entry.runs[0].transfer = { pcie: 3 };
+        const c = getEntryRow(entry, 'k').cells;
+        expect(c.transfer.text).toBe('?, 3*, ?, ?');
+        expect(c.transfer.value).toBeUndefined();
+        expect(c.gen.text).toBe('100');
+        expect(formatFigure(undefined)).toBe('?');
+        expect(formatFigure(0.123)).toBe('0.12');
+        expect(formatFigure(12.06)).toBe('12.1');
+        expect(formatFigure(729.6)).toBe('730');
+    });
+
+    it('groups rows into a tree with aggregates', () => {
+        const rows = [
+            makeEntry({ quant: 'A', date: '2026-11-02T00:00:00Z', gen: 50, ram: 40 }),
+            makeEntry({ quant: 'B', date: '2026-11-03T00:00:00Z', gen: 80, ram: 60 }),
+            makeEntry({ quant: 'A', date: '2026-12-01T00:00:00Z', gen: 120, ram: 30 }),
+        ].map((e, i) => getEntryRow(e, `f#${i}`));
+        const tree = groupRows(rows, ['month', 'quant']);
+        expect(tree.map(g => g.cells.model.text)).toEqual(['2026-11', '2026-12']);
+        const november = tree[0];
+        expect(november.cells.model.sub).toBe('2 results');
+        expect(november.cells.gen.value).toBe(80);
+        expect(november.cells.transfer.value).toBe(50);
+        expect(november.cells.gpu.text).toBe('Test GPU');
+        expect(november.cells.date.text).toBe('');
+        expect(november.children!.map(g => g.cells.model.text)).toEqual(['A', 'B']);
+        expect(november.children![0].children).toEqual([rows[0]]);
+        expect(getGroupRowKeys(tree)).toEqual(['/month=2026-11', '/month=2026-11/quant=A', '/month=2026-11/quant=B',
+            '/month=2026-12', '/month=2026-12/quant=A']);
+        expect(groupRows(rows, [])).toBe(rows);
+    });
+
+    it('sizes bars and sorts by the figures', () => {
+        const rows = [makeEntry({ gen: 50 }), makeEntry({ gen: 200 })].map((e, i) => getEntryRow(e, `f#${i}`));
+        const maxima = getColumnMaxima(rows);
+        expect(maxima.gen).toBe(200);
+        expect(getBarPercent(rows[0].cells.gen, maxima.gen)).toBe(25);
+        expect(getBarPercent(rows[0].cells.gpu, maxima.gpu)).toBeUndefined();
+        const gen = COLUMNS.find(c => c.name === 'gen')!, gpu = COLUMNS.find(c => c.name === 'gpu')!;
+        expect(getSortValue(rows[1], gen)).toBe(200);
+        expect(getSortValue(rows[1], gpu)).toBe('Test GPU');
+        expect(getSortValue({ ...rows[1], cells: { ...rows[1].cells, gen: { text: '?' } } }, gen)).toBe(-Infinity);
+    });
+});
+
+describe('benchmarks page loading and views', () => {
+    it('skips files it cannot use, with a note', async () => {
+        const files: Record<string, unknown> = {
+            'index.json': { files: ['2026-12/good.json', '2026-12/old.json', '2026-12/missing.json'] },
+            '2026-12/good.json': { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [makeEntry()] },
+            '2026-12/old.json': { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION + 1, entries: [] },
+        };
+        const loaded = await loadBenchmarks(async path => {
+            if (!(path in files))
+                throw new Error('not found');
+            return files[path];
+        });
+        expect(loaded.rows.map(r => r.key)).toEqual(['2026-12/good.json#0']);
+        expect(loaded.notes).toHaveLength(2);
+        expect(loaded.notes[1]).toContain('missing.json');
+        await expect(loadBenchmarks(async () => ({}))).rejects.toThrow();
+    });
+
+    it('round-trips views through the URL text', () => {
+        const view: View = { groupBy: ['month', 'quant'], sort: ['pp', SortDirection.Ascending] };
+        expect(formatView(view)).toBe('group=month,quant&sort=pp-asc');
+        expect(parseView('#group=month,quant&sort=pp-asc')).toEqual(view);
+        expect(parseView('group=gpu,bogus,gpu&sort=nope-desc')).toEqual({ groupBy: ['gpu'], sort: DEFAULT_VIEW.sort });
+        expect(parseView('')).toBeUndefined();
+    });
+});
+
+describe('serving the results', () => {
+    it('finds files only inside the results folder', () => {
+        const parent = mkdtempSync(path.join(os.tmpdir(), 'bench-serve-'));
+        try {
+            const folder = path.join(parent, 'benchmarks');
+            mkdirSync(folder);
+            writeFileSync(path.join(folder, 'index.json'), '{}');
+            writeFileSync(path.join(parent, 'secret.txt'), 'x');
+            expect(findFile(folder, 'index.json')).toBe(path.join(folder, 'index.json'));
+            expect(findFile(folder, '/index.json')).toBe(path.join(folder, 'index.json'));
+            expect(findFile(folder, '../secret.txt')).toBeUndefined();
+            expect(findFile(folder, '%2E%2E%2Fsecret.txt')).toBeUndefined();
+            expect(findFile(folder, '')).toBeUndefined();
+            expect(findFile(folder, 'missing.json')).toBeUndefined();
+        } finally {
+            rmSync(parent, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('parseNewRuns', () => {
+    it('reads the highlight keys of the runs the benchmark script just added', () => {
+        const key = getHighlightKey('2026-12-06T04:40:52.917Z');
+        expect(key).toBe('20261206044052917');
+        expect(parseNewRuns(`#new=${key},1&group=month`)).toEqual(new Set([key, '1']));
+        expect(parseNewRuns('#group=month').size).toBe(0);
+    });
+});

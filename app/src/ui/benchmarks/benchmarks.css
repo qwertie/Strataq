@@ -1,0 +1,20 @@
+/* The benchmarks page (benchmarks.html); the theme and widgets come from app.css. */
+.bench-page {
+    max-width: 1500px; margin: 0 auto; padding: 16px;
+    /* The color of the bars behind figures */
+    --bench-bar: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.bench-page h1 { font-size: 20px; }
+.bench-page p { margin: 0; }
+.bench-group { font-weight: 600; }
+/* The entries of the runs the benchmark script has just added */
+.bench-new { background-color: color-mix(in srgb, var(--accent) 30%, transparent); font-weight: 600; }
+/* Long texts (the settings) end after three lines; their cells show them whole in a tooltip */
+.bench-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.bench-glossary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.bench-glossary dt { font-weight: 600; }
+.bench-glossary dd { margin: 0; }
+@media (max-width: 600px) {
+    .bench-glossary { grid-template-columns: 1fr; }
+    .bench-glossary dd { margin-bottom: 6px; }
+}

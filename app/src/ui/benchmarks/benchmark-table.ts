@@ -1,0 +1,295 @@
+/**
+ *  The benchmarks page's table without its React parts: loading the results, the text and figure of each cell,
+ *  grouping rows into a tree, and the reader's choice of grouping and sorting.
+ */
+
+import { SortDirection } from 'datatable-tree';
+
+import {
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile,
+    type BenchmarkIndex, type BenchmarkSettings, type SLOW_LIMITS,
+} from '../../base/benchmarks.ts';
+
+/** Describes a column of the table. `aggregate` is set on columns of numbers: whether a group row shows the best
+ *  (largest) figure of its entries or their median. */
+export interface ColumnInfo<Name extends string = string> {
+    name: Name;
+    heading: string;
+    /** Starting width in pixels; the reader can drag it. */
+    width: number;
+    /** Explains the heading in a tooltip. */
+    tip?: string;
+    aggregate?: 'best' | 'median';
+}
+
+const COLUMN_LIST = [
+    { name: 'model', heading: 'Model, Quant', width: 200 },
+    { name: 'memory', heading: 'RAM+VRAM', width: 100, aggregate: 'median',
+        tip: 'Memory given to Strataq in GB: RAM + each GPU. Bars and sorting use the total.' },
+    { name: 'transfer', heading: 'Transfer speeds (GB/s)', width: 160, aggregate: 'median',
+        tip: 'SSD, PCIe, RAM, VRAM. Bars and sorting use the RAM speed.' },
+    { name: 'pivr', heading: 'PIVR', width: 60, aggregate: 'median' },
+    { name: 'gen', heading: 'Gen tok/s', width: 100, aggregate: 'best' },
+    { name: 'pp', heading: 'PP tok/s', width: 100, aggregate: 'best' },
+    { name: 'concurrency', heading: 'Concurrency+MTP', width: 140, aggregate: 'median',
+        tip: 'Bars and sorting use the number of conversations at once.' },
+    { name: 'os', heading: 'OS, CPU', width: 150 },
+    { name: 'gpu', heading: 'GPU', width: 140 },
+    { name: 'date', heading: 'Date and git hash', width: 150 },
+    { name: 'settings', heading: 'Settings & Notes', width: 260 },
+] as const satisfies readonly ColumnInfo[];
+
+/** Names a column of the table. */
+export type ColumnName = typeof COLUMN_LIST[number]['name'];
+
+/** The table's columns, in order. The first one holds the tree of groups. */
+export const COLUMNS: readonly ColumnInfo<ColumnName>[] = COLUMN_LIST;
+
+/** The properties the reader can group rows by, with their labels. */
+export const GROUP_KEYS = { model: 'Model', month: 'Month', quant: 'Quant', gpu: 'GPU', os: 'OS' } as const;
+export type GroupKey = keyof typeof GROUP_KEYS;
+
+/** What one cell shows. `value` is the number behind a figure, which sizes the bar behind it and sorts the
+ *  column; it is absent in columns of text and when the figure is unknown. */
+export interface Cell {
+    text: string;
+    /** A second, smaller line under the text. */
+    sub?: string;
+    tip?: string;
+    value?: number;
+}
+
+/** One row of the table: a benchmark entry, or a group of entries with its summary. */
+export interface BenchRow {
+    /** Identifies the row among all rows, also across regroupings that keep it. */
+    key: string;
+    cells: Record<ColumnName, Cell>;
+    /** An entry's values of the properties rows can be grouped by (absent on group rows). */
+    groups?: Record<GroupKey, string>;
+    /** The rows of a group (absent on entry rows). */
+    children?: BenchRow[];
+    /** The highlight keys of an entry's runs (getHighlightKey; absent on group rows). */
+    runKeys?: string[];
+}
+
+/** The rows the page shows, and what went wrong with files it skipped. */
+export interface LoadedBenchmarks {
+    rows: BenchRow[];
+    notes: string[];
+}
+
+/** How the reader arranges the table; kept in the URL's fragment and in localStorage. */
+export interface View {
+    /** The grouping properties, outermost first; empty for no groups. */
+    groupBy: GroupKey[];
+    sort: [ColumnName, SortDirection];
+}
+
+export const DEFAULT_VIEW: View = { groupBy: [], sort: ['gen', SortDirection.Descending] };
+
+/**
+ *  Reads `index.json` and each results file it lists through `getJson`, which takes a path relative to the
+ *  `benchmarks` folder, and makes a row of each entry. A file that cannot be read, or has another format or
+ *  version, is skipped with a note. Throws if the index cannot be read.
+ */
+export async function loadBenchmarks(getJson: (path: string) => Promise<unknown>): Promise<LoadedBenchmarks> {
+    const index = await getJson('index.json') as Partial<BenchmarkIndex> | null;
+    if (!Array.isArray(index?.files))
+        throw new Error('index.json does not list any results files.');
+    const notes: string[] = [];
+    const files = await Promise.all(index.files.map(path => readRows(path, getJson).catch((e: Error) => {
+        notes.push(`${path} was skipped: ${e.message}`);
+        return [];
+    })));
+    return { rows: files.flat(), notes };
+}
+
+/** Converts a benchmark entry into a row; `key` must be unique among the page's entries. */
+export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
+    const s = summarize(entry), settings = entry.settings, hw = entry.hardware, t = s.transfer;
+    const gpus = hw.gpus.map(g => g.name).join(' + ') || '?';
+    const os = `${OS_NAMES[hw.os] ?? hw.os} ${ARCH_NAMES[hw.arch] ?? hw.arch}`;
+    const memory = [settings.memoryGB.ram, ...settings.memoryGB.gpus];
+    const notes = getSettingsText(settings);
+    const prompts = [settings.prompts, ...s.acceptance === undefined ? [] : [`${Math.round(100 * s.acceptance)}%`]];
+    return {
+        key,
+        runKeys: entry.runs.map(r => getHighlightKey(r.date)),
+        groups: { model: entry.model, month: s.date.slice(0, 7), quant: entry.quant, gpu: gpus, os },
+        cells: {
+            model: { text: entry.quant, sub: entry.model },
+            memory: { text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0) },
+            transfer: {
+                text: [formatSpeed('ssd', t.ssd), formatSpeed('pcie', t.pcie), formatSpeed('ram', t.ram),
+                    t.vram?.length ? t.vram.map(v => formatSpeed('vram', v)).join('/') : '?'].join(', '),
+                value: getFinite(t.ram),
+            },
+            pivr: { text: `${formatPercent(s.vramPct)}${isSlow('vramPct', s.vramPct) ? '*' : ''}`,
+                value: getFinite(s.vramPct) },
+            gen: { text: formatWithBound(s.genTps, s.genBound), value: getFinite(s.genTps) },
+            pp: { text: formatWithBound(s.ppTps, s.ppBound), value: getFinite(s.ppTps) },
+            concurrency: { text: `${settings.concurrency} + ${s.draftTokens} (${prompts.join(', ')})`,
+                value: settings.concurrency },
+            os: { text: os, sub: hw.cpu },
+            gpu: { text: gpus },
+            date: { text: `${s.date.slice(0, 10)}: ${entry.commit}`,
+                tip: `${countOf(entry.runs.length, 'run')}, ${countOf(s.trials, 'trial')}` },
+            settings: { text: notes, tip: notes },
+        },
+    };
+}
+
+/**
+ *  Arranges entry rows into a tree of groups by the properties `groupBy`, outermost first. A group row shows its
+ *  label and count in the first column, an aggregate of its entries' figures in the columns of numbers (see
+ *  `ColumnInfo.aggregate`), and in the other columns the text its entries share, if they all share one.
+ */
+export function groupRows(rows: BenchRow[], groupBy: readonly GroupKey[], parentKey = ''): BenchRow[] {
+    const [by, ...rest] = groupBy;
+    if (!by)
+        return rows;
+    const groups = new Map<string, BenchRow[]>();
+    for (const row of rows) {
+        const label = row.groups?.[by] ?? '';
+        groups.set(label, [...groups.get(label) ?? [], row]);
+    }
+    return [...groups].map(([label, members]) => {
+        const key = `${parentKey}/${by}=${label}`;
+        return { key, cells: getGroupCells(label, members), children: groupRows(members, rest, key) };
+    });
+}
+
+/** Gets the keys of the group rows in a tree, e.g. to show every group expanded. */
+export function getGroupRowKeys(rows: readonly BenchRow[]): string[] {
+    return rows.flatMap(r => r.children ? [r.key, ...getGroupRowKeys(r.children)] : []);
+}
+
+/** Gets the largest figure of each column of numbers among entry rows: the figure a full-width bar stands for.
+ *  Group rows' figures never exceed it, as they are their entries' best figures or medians. */
+export function getColumnMaxima(rows: readonly BenchRow[]): Partial<Record<ColumnName, number>> {
+    return Object.fromEntries(COLUMNS.filter(c => c.aggregate).map(c =>
+        [c.name, Math.max(0, ...rows.map(r => r.cells[c.name].value ?? 0))]));
+}
+
+/** Gets the length of the bar behind a cell, in percent of the cell's width; undefined for no bar. */
+export function getBarPercent(cell: Cell, max: number | undefined): number | undefined {
+    return cell.value !== undefined && max ? Math.min(100, Math.max(0, 100 * cell.value / max)) : undefined;
+}
+
+/** Gets what a row sorts by in a column: the figure in columns of numbers (unknown ones sort as the smallest),
+ *  else the text. */
+export function getSortValue(row: BenchRow, column: ColumnInfo<ColumnName>): number | string {
+    const cell = row.cells[column.name];
+    return column.aggregate ? cell.value ?? -Infinity : cell.text;
+}
+
+/** Converts a View into the text of the page's URL fragment, e.g. `group=month,quant&sort=gen-desc`. */
+export function formatView(view: View): string {
+    const [column, direction] = view.sort;
+    return `group=${view.groupBy.join(',')}&sort=${column}-${direction === SortDirection.Ascending ? 'asc' : 'desc'}`;
+}
+
+/** Gets the highlight keys that the URL fragment's `new=<key>,<key>` lists: those of the runs the benchmark script
+ *  has just added. */
+export function parseNewRuns(text: string): Set<string> {
+    return new Set((new URLSearchParams(text.replace(/^#/, '')).get('new') ?? '').split(',').filter(Boolean));
+}
+
+/** Converts the text formatView makes back into a View, ignoring unknown names; undefined if the text names
+ *  neither a grouping nor a sort. */
+export function parseView(text: string): View | undefined {
+    const params = new URLSearchParams(text.replace(/^#/, ''));
+    const group = params.get('group'), sort = params.get('sort')?.match(/^(\w+)-(asc|desc)$/);
+    if (group === null && !sort)
+        return undefined;
+    const column = COLUMNS.find(c => c.name === sort?.[1])?.name;
+    return {
+        groupBy: [...new Set((group ?? '').split(',').filter(isGroupKey))],
+        sort: column ? [column, sort?.[2] === 'asc' ? SortDirection.Ascending : SortDirection.Descending]
+            : DEFAULT_VIEW.sort,
+    };
+}
+
+/** Formats a figure with about three significant digits and no trailing zeros: 0.25, 1.1, 12.1, 48, 730; "?" if
+ *  it is unknown. `decimals` overrides the number of decimals. */
+export function formatFigure(value: number | undefined, decimals?: number): string {
+    if (value === undefined || !Number.isFinite(value))
+        return '?';
+    return String(Number(value.toFixed(decimals ?? (value >= 100 ? 0 : value >= 1 ? 1 : 2))));
+}
+
+function formatPercent(value: number | undefined): string {
+    return `${formatFigure(value, 0)}%`;
+}
+
+const OS_NAMES: Record<string, string> = { Windows: 'Win', Linux: 'Lin', macOS: 'Mac' };
+const ARCH_NAMES: Record<string, string> = { arm64: 'ARM' };
+
+/** Reads one results file into rows, throwing if it is not a results file of the version this page reads. */
+async function readRows(path: string, getJson: (path: string) => Promise<unknown>): Promise<BenchRow[]> {
+    const file = await getJson(path) as Partial<BenchmarkFile> | null;
+    if (file?.format !== BENCHMARK_FORMAT || file.version !== BENCHMARK_VERSION || !Array.isArray(file.entries))
+        throw new Error(`it is not a version ${BENCHMARK_VERSION} results file.`);
+    return file.entries.map((entry, i) => getEntryRow(entry, `${path}#${i}`));
+}
+
+function getGroupCells(label: string, rows: readonly BenchRow[]): Record<ColumnName, Cell> {
+    const [tree, ...others] = COLUMNS;
+    return Object.fromEntries([
+        [tree.name, { text: label || '(unknown)', sub: countOf(rows.length, 'result') }],
+        ...others.map(c => [c.name, c.aggregate ? getAggregateCell(c, rows) : getSharedCell(c.name, rows)]),
+    ]) as Record<ColumnName, Cell>;
+}
+
+/** Summarizes the figures of a column of numbers (unknown ones left out) as `column.aggregate` says. */
+function getAggregateCell(column: ColumnInfo<ColumnName>, rows: readonly BenchRow[]): Cell {
+    const values = rows.map(r => r.cells[column.name].value).filter(v => v !== undefined);
+    const value = !values.length ? undefined : column.aggregate === 'best' ? Math.max(...values) : median(values);
+    return {
+        text: column.name === 'pivr' ? formatPercent(value) : formatFigure(value),
+        value,
+        tip: `${column.aggregate === 'best' ? 'Best' : 'Median'} of the group's ${countOf(values.length, 'figure')}`,
+    };
+}
+
+/** Gets the cell that all of `rows` have in a column of text, or an empty one if they differ. */
+function getSharedCell(name: ColumnName, rows: readonly BenchRow[]): Cell {
+    const first = rows[0].cells[name];
+    return rows.every(r => r.cells[name].text === first.text && r.cells[name].sub === first.sub) ? first
+        : { text: '' };
+}
+
+/** Formats a speed in GB/s, with `*` after it if it is under its limit in SLOW_LIMITS. */
+function formatSpeed(kind: keyof typeof SLOW_LIMITS, value: number | undefined): string {
+    return `${formatFigure(value)}${isSlow(kind, value) ? '*' : ''}`;
+}
+
+/** Formats a measured speed with, in parentheses, the speed the memory speeds allow, when that is known. */
+function formatWithBound(speed: number, bound: number | undefined): string {
+    return bound === undefined ? formatFigure(speed) : `${formatFigure(speed)} (${formatFigure(bound)})`;
+}
+
+/** Summarizes the settings compactly: `T=.7-t, standard, drafter on, --kv int8, NAME=value`. */
+function getSettingsText(s: BenchmarkSettings): string {
+    const temperature = String(s.temperature).replace(/^0\./, '.');
+    return [
+        s.temperature ? `T=${temperature}-${s.draftRule.charAt(0) || '?'}` : 'T=0',
+        s.standard ? 'standard' : 'profile',
+        ...s.drafter === 'auto' ? [] : [`drafter ${s.drafter}`],
+        ...s.args.length ? [s.args.join(' ')] : [],
+        ...Object.entries(s.env).map(([name, value]) => `${name}=${value}`),
+    ].join(', ');
+}
+
+function getFinite(value: number | undefined): number | undefined {
+    return value !== undefined && Number.isFinite(value) ? value : undefined;
+}
+
+/** Formats a count with its noun: "1 run", "3 runs". */
+function countOf(count: number, noun: string): string {
+    return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+function isGroupKey(name: string): name is GroupKey {
+    return Object.hasOwn(GROUP_KEYS, name);
+}

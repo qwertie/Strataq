@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Strataq</title>
+    <script>
+        // Apply the remembered theme before the first paint
+        try { const t = localStorage.getItem('strataq.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="module" src="/src/ui/main.tsx"></script>
+</body>
+</html>

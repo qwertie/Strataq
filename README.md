@@ -2,9 +2,9 @@
 
 **Run large mixture-of-experts models on your own computer, with several conversations at once.**
 
-Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221. It runs the same models
-(Qwen3.8-Flash-Next, Qwen3.6-35B-A3B and DeepSeek V4.1-Flash) with the same OpenAI- and Anthropic-compatible API, but
-its engines for Qwen3.8 and DeepSeek keep conversations and experts in shared memory pools. That lets them serve
+Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221. It runs Qwen3.8-Flash-Next,
+Qwen3.6-35B-A3B and DeepSeek V4.1-Flash behind an OpenAI- and Anthropic-compatible API, with a chat and monitor web
+page. Its engines for Qwen3.8 and DeepSeek keep conversations and experts in shared memory pools, so they serve
 several conversations at once, start answering sooner, and change most settings while they run. (Qwen3.6 still runs
 on its own engine, as in upstream.)
 
@@ -12,24 +12,25 @@ on its own engine, as in upstream.)
 
 - **A shared engine core for Qwen3.8 and DeepSeek.** The code was reorganized into layers
   ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), so Qwen3.8 and DeepSeek V4.1 run on one shared engine (the "paged
-  engine"), and NVIDIA (CUDA) and AMD (HIP) builds compile the same sources. A fix in the shared part reaches every model.
+  engine"), and NVIDIA (CUDA) and AMD (HIP) builds compile the same sources. A fix in the shared part reaches every
+  model.
 - **Conversations take memory as they grow.** Upstream reserves memory for an entire full context window for each
   conversation. In Strataq you only pay for what you use, and conversation pages share the same memory pool as experts
   and prompt processing, allowing old ones to be evicted. It's designed for running multiple conversations at once
   to increase total throughput. On an AMD Ryzen AI Max+ 395 (Strix Halo, Windows, no drafting), one Qwen3.8 IQ3_S
   conversation decoded at 33.4 tokens/s, and four at once with drafting at 85 tokens/s in total
-  ([measurements](bench/results/2026-11-05-old-local-vs-new/README.md)).
+  ([measurements](benchmarks/bespoke/2026-11-05-old-local-vs-new/README.md)).
 - **Conversations are paused, not dropped.** A conversation that is not decoding moves down to RAM and then the SSD,
   and comes back when it is needed. Paused conversations survive an engine restart. Higher-priority requests decode
   first.
 - **Start chatting faster.** The engine says it is ready as soon as the dense weights are in memory, so you can
   see the dashboard and start a conversation as experts load.
 - **One memory mode instead of several "low-RAM" modes.** The same GPU, RAM and SSD pools scale smoothly from a PC
-  with little RAM to one that holds every expert on the GPU, no specialized modes or code paths. Experts move 
+  with little RAM to one that holds every expert on the GPU, no specialized modes or code paths. Experts move
   between the GPU and RAM by how often they are used.
 - **Live settings.** Most settings (conversations at once, token budgets, the VRAM reserve, pool sizes, drafting,
-  prompt chunk size and more) change while the model runs, from the Memory panel of the web page or the desktop app.
-  Each setting has a tooltip that says what it is for and how to use it.
+  prompt chunk size and more) change while the model runs, from the Monitor tab. Each setting has a
+  tooltip that says what it is for and how to use it.
 - **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
 - **Several GPUs on a layer split.** Each card holds its own layers and its own page pool, loads only its own
@@ -41,62 +42,127 @@ on its own engine, as in upstream.)
 - **Faster tool loops.** Qwen keeps rewind checkpoints in RAM and reuses them when an agent continues after a tool
   call.
 
-Measured on the Strix Halo above: the new Qwen3.8 engine was faster than the old one in all 12 single-conversation
-comparisons (by 4.6 to 41.9%) and gave the same greedy answers. The new DeepSeek engine was still 6 to 29% slower than
-the old one for a single conversation ([details](bench/results/2026-11-05-old-local-vs-new/README.md)).
+Measured on the Strix Halo above: the new Qwen3.8 engine was faster than upstream's in all 12 single-conversation
+comparisons (by 4.6 to 41.9%) and gave the same greedy answers. The new DeepSeek engine was still 6 to 29% slower
+than upstream's for a single conversation ([details](benchmarks/bespoke/2026-11-05-old-local-vs-new/README.md)).
+
+Strataq dropped parts of upstream it does not maintain: the Mac (Metal) and Intel Arc (SYCL) engines, the all-cards
+split engine, the DFlash2 drafter, the Docker, Nix and DGX Spark builds, and the Python programs (the `strata`
+command, setup, downloads and release packages). The server, page and desktop window were rewritten in TypeScript.
+Use [Strata](https://github.com/Niko1221/Strata) for the rest.
 
 ## What it runs on
 
-NVIDIA GeForce RTX 20 to 50 series (CUDA) and AMD Radeon cards and Ryzen AI Max (HIP), on Windows and Linux.
-Most testing is on an AMD Ryzen AI Max+ 395 (Strix Halo) under Windows. Mac (Metal) and Intel Arc (SYCL) support
-from upstream was removed; use [Strata](https://github.com/Niko1221/Strata) for those.
+NVIDIA GeForce RTX 20 to 50 series (CUDA) and AMD Radeon cards and Ryzen AI Max (HIP), on Windows and Linux, with an
+x86-64 CPU. Most testing is on an AMD Ryzen AI Max+ 395 (Strix Halo) under Windows.
 
-Which model fits your computer: [MODELS.md](docs/MODELS.md).
+## Models
 
-## Get started: build from source
+The sizes below are the model's weights in RAM plus graphics memory. Leave room for the system and other programs;
+on a PC whose graphics card shares the RAM (Strix Halo), count the memory once. If RAM is short, the engine reads
+experts from the SSD instead, which works but is much slower.
 
-You need Git and Python 3, plus a compiler for your GPU:
+**Qwen3.8-Flash-Next** (ISTA-DASLab packs; the default recommendation):
 
-- **Windows:** the Visual Studio 2022 Build Tools with the C++ workload, and the
-  [CUDA toolkit](https://developer.nvidia.com/cuda-downloads) (13.x) for NVIDIA or the
-  [HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html) for AMD.
-- **Linux:** a C++20 compiler, CMake, and the CUDA toolkit or ROCm/HIP. On Debian and Ubuntu, setup offers to install
-  missing packages.
+| Pack | Memory for the model | Notes |
+| --- | ---: | --- |
+| `Q2_0` | 37.6 GB | fastest |
+| `IQ2_XS` | 39.2 GB | |
+| `IQ3_XXS` | 47.0 GB | |
+| `IQ3_S` | 54.8 GB | best quality of the four |
 
-Then clone the repository and let setup build the engine for your card and the model you pick, download the model
-and start the server:
+Other Qwen3.8 packs: Unsloth (UD-IQ4_XS to Q8_0, about 72 to 136 GB for all experts in RAM), Gyro (Gyro-S and
+Gyro-M: the least memory, slower), Coder (IQ1_M, for coding, around 32 GB of RAM), Swift and NVFP4 (NVIDIA cards).
+When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 
-```sh
-git clone https://github.com/qwertie/Strataq.git
-cd Strataq
-./setup.sh --build              # Linux
-START-HERE.bat --build          # Windows
-```
+**Qwen3.6-35B-A3B** (Unsloth files): `UD-Q4_K_XL` (22.9 GB file; plan for 32 GB of RAM),
+`UD-Q6_K_XL` (32.6 GB, 44 GB) and `Q8_0` (37.8 GB, 52 GB).
 
-Setup asks which model to use; `--family qwen --model IQ3_S` (for example) picks one up front, and `--no-start` builds
-and prepares without serving. When the server is up, open the address it prints for the chat and monitor page, or
-point your tools at it: `strata connect` lists Claude Code, Codex CLI, OpenCode and others.
-More options: [SOURCE_INSTALL.md](docs/SOURCE_INSTALL.md) and [AMD_HIP.md](docs/AMD_HIP.md).
+**DeepSeek V4.1-Flash** (ISTA-DAS sets): `IST-DAS-1.75bpw` (239 GB download),
+`IST-DAS-2.00bpw` (257 GB), `IST-DAS-2.25bpw` (274 GB) and `ISTA-DAS-Coder` (191 GB). It needs a graphics card with
+12 GB or more, at least 46 GB of RAM (64 GB is comfortable) and an NVMe SSD.
 
-### Ready-made packages
+**Pictures.** Qwen3.8 and Qwen3.6 read pictures through a separate picture reader. It needs the model's
+`mmproj-....gguf` file, beside the model's files or in the folder above, and the picture reader program
+(`strata-vision`, which `Build-engine` builds beside the engines). DeepSeek V4.1 reads
+pictures itself when its `mmproj-....gguf` file is beside it. Without these files the model reads text only, and the
+Chat tab says why. Pictures are on unless a preset sets **Read pictures** to off.
 
-A new release of Strataq is being prepared. The [previous release](https://github.com/qwertie/Strataq/releases/latest)
-(Terminal 0.2.50) installs the `strata` command and ready-made engines for Windows AMD and Linux NVIDIA:
+**Qwen3.8's drafter.** Qwen3.8 writes faster with its drafter (its MTP layer), which the quantized GGUF files leave
+out. Strataq uses the drafter when it is in the model's folder, in either form:
 
-```sh
-curl -fsSL https://github.com/qwertie/Strataq/releases/latest/download/install.sh -o install.sh && sh install.sh   # Linux
-irm https://github.com/qwertie/Strataq/releases/latest/download/install.ps1 | iex                                   # Windows
-```
+- the drafter file Strata made, `mtp-q2_0.gguf` (889 MB; any name works);
+- the files of Qwen's full-precision release ([Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next))
+  that hold the drafter's `mtp.*` tensors: 28 of its 131 `.safetensors` files, which its
+  `model.safetensors.index.json` names. The first load converts them, which took 5 minutes on an AMD Strix Halo
+  PC (Radeon 8060S).
 
-Then run `strata launch` ([Terminal guide](docs/TERMINAL_LAUNCH.md)). It has no desktop-app installer.
+Without either, Qwen3.8 runs without its drafter.
 
-## More
+## Get started
 
-[All guides](docs) · [How the code is organized](docs/ARCHITECTURE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
-[How it works](docs/HOW_IT_WORKS.md) · [Contributing](CONTRIBUTING.md)
+Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window. You need:
 
-For AI tools: [technical reference](AGENTS.md) · [setup instructions](docs/AI_SETUP.md).
+- [Node.js](https://nodejs.org) 24 or newer.
+- The tools that build the engine program for your card: on Windows, Visual Studio's Build Tools with "Desktop
+  development with C++" and "C++ CMake tools for Windows"; on Linux, CMake and a C++ compiler. Also NVIDIA's CUDA
+  Toolkit for an NVIDIA card, or AMD's HIP SDK (ROCm on Linux) for an AMD card, and [Git](https://git-scm.com), which
+  gets the picture reader's source. Strataq builds the engine itself (see below);
+  [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
+- The model's GGUF files (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
+
+Then double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) in the checkout to open
+Strataq's desktop window. The first start installs the page's packages and builds the page and the desktop window,
+which needs [Rust](https://rustup.rs) and takes a few minutes; after an update it builds them again.
+**Run-WebUI-on-Windows.cmd** or **./Run-WebUI-on-Linux.sh** opens the same page in your browser instead, without
+Rust.
+
+On the **Models** tab, click **New model preset** and choose the model's GGUF file (the first one, if the model comes in
+several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog; in a browser,
+type or paste the path. Strataq tells the model from the file, names the preset after it and finds the engine program
+for it (`strata-q38` for Qwen3.8, `strata-ds41` for DeepSeek,
+`strata-q36` for Qwen3.6) among the programs built in its folder. If that engine is not built yet, click **Build it**: a
+window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or `./Build-engine.sh`
+(Linux) in the checkout. Choose the largest context a conversation may have, and save. Select the preset and click
+**Load model**. The first time a model loads, Strataq prepares the files its engine needs (an index of the model's
+parts and its tokenizer) in a `strataq-packs` folder beside the model, so the first load takes longer. Every other
+engine setting is under **Advanced**, each with an explanation behind its 🛈. A preset is a file,
+`strata-<name>.json`, in the checkout's folder; presets written by
+Strata's setup work too.
+
+## Using it
+
+- **Chat** talks to the loaded model; **Add picture** (or pasting or dropping one) sends pictures with a message.
+  **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
+  drag to resize the engine's pool while it runs, and the live settings. **API Monitor** shows each request to the
+  APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
+- **Tools on the Chat tab.** The model can use the tools of MCP servers (Model Context Protocol), for example to read
+  your files or search the web. Open **Tools** under the message box, paste the servers in Claude Desktop's format
+  (its `mcpServers` block) into **Edit the server list**, save, and tick the servers this chat may use. The list is
+  kept in `mcp.json` beside the presets (`--mcp FILE` chooses another file). Each tool call shows in the chat; click it
+  to see what was sent and what came back. Tools run programs on your computer with your rights, so the page can use
+  them only on the computer that runs Strataq, and apps that connect to the APIs never get them (they bring their
+  own tools).
+- Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or
+  `http://127.0.0.1:8080` (Anthropic Messages). The Models tab shows the addresses and examples for Claude Code,
+  Codex and OpenAI-compatible apps.
+- Without the page: `node app/src/server/main.ts --load <preset name>` serves a preset from the command line
+  (`--help` lists the options).
+- To measure your PC, double-click `Run-benchmark.cmd` (Windows) or run `./Run-benchmark.sh` (Linux) in the checkout.
+  It asks which of your presets to measure, then adds the results to the `benchmarks` folder. The benchmarks page
+  (`benchmarks.html` at the server's address) shows them beside other people's results.
+
+The server listens on `127.0.0.1` only. `--host 0.0.0.0 --api-key KEY` makes it reachable from other computers, which
+must then send the key.
+
+## Working on the code
+
+How the code is organized and where new code goes: [ARCHITECTURE.md](docs/ARCHITECTURE.md). The rules for agents and
+contributors, and how to run the tests: [AGENTS.md](AGENTS.md). Engine settings and measurements:
+[ENGINE_NOTES.md](docs/ENGINE_NOTES.md).
+
+## License and credits
 
 [MIT license](LICENSE). Strataq builds on [Strata](https://github.com/Niko1221/Strata) by Niko1221 and its
 contributors; if Strata is useful to you, consider [sponsoring its author](https://github.com/sponsors/Niko1221).
-[Credits and model licenses](docs/HOW_IT_WORKS.md#credits).
+Third-party code and model licenses: [CREDITS.md](CREDITS.md).

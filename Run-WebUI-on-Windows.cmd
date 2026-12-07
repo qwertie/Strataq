@@ -1,0 +1,9 @@
+@echo off
+rem Starts Strataq's server from a source checkout, with its page in your browser. The first start installs the
+rem packages and builds the page; it is built again whenever its sources changed. Run-on-Windows.cmd starts the
+rem desktop window instead. Arguments go to the server (see node app\src\server\main.ts --help).
+setlocal
+cd /d "%~dp0app"
+call scripts\prepare.cmd || (pause & exit /b 1)
+node src\server\main.ts --open %*
+if errorlevel 1 pause

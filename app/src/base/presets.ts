@@ -1,0 +1,186 @@
+/**
+ *  A preset is a run-config file (`strata-<name>.json`): which engine program to start, with which model and
+ *  settings. The format is the one Strata's setup wrote, so existing files work unchanged; keys Strataq does not
+ *  read are kept when a preset is saved.
+ */
+export interface Preset {
+    /** Engine program: a path, relative to `cwd`; if absent, the newest build of the model's engine (see
+     *  `getEngine`) in the checkout's build folders. */
+    exe?: string;
+    /** The model: its GGUF file (the first one of a split model) or a folder holding one model, relative to `cwd`.
+     *  Strataq makes the engine's pack for it (src/packs). Strata-era presets name a pack in `args` instead. */
+    model?: string;
+    /** Engine arguments (without `--serve`), e.g. `["--max-context", "65536"]`. */
+    args?: string[];
+    /** Folder the engine runs in and that relative paths start from; relative to the preset file's folder. */
+    cwd?: string;
+    /** Folder with the model's tokenizer and chat template; default: the pack's `tokenizer` folder. */
+    tokenizer?: string;
+    /** Model name the APIs answer to; default: the preset's name. */
+    model_name?: string;
+    /** The model's architecture: an `arch` of ENGINES (`qwen4exp` for Qwen3.8, `deepseek41` for DeepSeek V4.1,
+     *  `qwen35moe` for Qwen3.6); if absent, guessed from the engine program's name. */
+    arch?: string;
+    /** File the engine's log is appended to. */
+    log?: string;
+    /** Folders added to PATH (Windows) or LD_LIBRARY_PATH (Linux) for the engine's libraries. */
+    lib_dirs?: string[];
+    /** Extra environment variables for the engine. */
+    env?: Record<string, string>;
+    /** GPU indices the engine may use (sets CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES): one card (`2`), or
+     *  several (`[0, 2]` or `"0,2"`), which split the model's layers between them unless `args` has
+     *  `--peer-device`. */
+    gpu?: number | number[] | string;
+    /** Where a split over several `gpu` cards starts each later card's layers, given to the engine as
+     *  `--layer-split` unless `args` has one: `"auto"` (the default) places them by each card's free memory;
+     *  otherwise the first layer of each card after the first (`"24,36,42"` or `[24, 36, 42]` for four cards). */
+    layer_split?: string | number | number[];
+    /** How many requests may decode together, given to the engine as `--batch` unless `args` has `--batch` or
+     *  `--slots`; 1 or absent: one at a time. */
+    parallel?: number;
+    /** `false` starts the model without its drafter (the draft layer that guesses the next tokens), whatever
+     *  `args` say, as `"drafting": "off"` does; that one also turns off guesses from the conversation's text. */
+    mtp?: boolean;
+    /** `"off"`: see `mtp`. */
+    drafting?: string;
+    /** `hip` for AMD; otherwise CUDA. */
+    backend?: string;
+    /** Seconds to wait for the engine to load the model (default 900). */
+    engine_ready_s?: number;
+    /** Default sampling for requests that do not choose their own. */
+    sampling?: { temperature?: number; top_p?: number; top_k?: number; min_p?: number };
+    [other: string]: unknown;
+}
+
+/** The settings a new preset starts with, which the benchmark's standard settings also use (with every "hack"
+ *  off): a 240,000-token conversation limit (the paged engines set less than 300 bytes aside per token of it at
+ *  start, CONVERSATION_SIZES; Qwen3.6 sets aside about 50 KiB, so lower it there), temperature 0.7 with typical draft
+ *  acceptance, the drafter automatic, and the engine's defaults for the rest (strata-q38 skips a few experts where
+ *  that measured faster). */
+export const NEW_PRESET: { readonly args: readonly string[]; readonly sampling: Readonly<Preset['sampling']> } = {
+    args: ['--max-context', '240000', '--draft-rule', 'typical', '--drafter', 'auto'],
+    sampling: { temperature: 0.7 },
+};
+
+/** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
+export type ModelFamily = 'qwen' | 'deepseek41';
+
+/** A preset file as the server lists it. */
+export interface PresetEntry {
+    /** Name shown in the table and used in URLs: the file name without `strata-` and `.json`. */
+    name: string;
+    /** Full path of the file. */
+    file: string;
+    preset: Preset;
+    /** Error that made the file unreadable, if any (then `preset` is empty). */
+    error?: string;
+}
+
+/** Engine flags that take no value. Every other flag takes one (`--max-context 65536`); a few take two. */
+const SWITCH_FLAGS = new Set(['--resident-experts', '--greedy', '--no-ple', '--kv-grow', '--batch-mtp',
+    '--prompt-cache-spread', '--no-capture', '--keep-canonical', '--stream-token', '--prefill-head-alias']);
+/** Engine flags that take two values. */
+const PAIR_FLAGS = new Set(['--control-vector-layer-range']);
+
+/** Splits engine arguments into flags with their values, in order. A value that is not preceded by a flag is
+ *  kept under an empty flag name. */
+export function splitArgs(args: readonly string[]): [flag: string, values: string[]][] {
+    const out: [string, string[]][] = [];
+    for (let i = 0; i < args.length; i++) {
+        const flag = args[i];
+        if (!flag.startsWith('--')) {
+            out.push(['', [flag]]);
+            continue;
+        }
+        const count = SWITCH_FLAGS.has(flag) ? 0 : PAIR_FLAGS.has(flag) ? 2 : 1;
+        // A flag followed by another flag (or nothing) is a switch, whatever its name
+        let n = 0;
+        while (n < count && i + 1 + n < args.length && !args[i + 1 + n].startsWith('--'))
+            n++;
+        out.push([flag, args.slice(i + 1, i + 1 + n)]);
+        i += n;
+    }
+    return out;
+}
+
+/** Formats engine arguments one flag per line, with its values, for editing as text. */
+export function formatArgLines(parts: readonly [string, string[]][]): string {
+    return parts.map(([flag, values]) => [flag, ...values].filter(Boolean).join(' ')).join('\n');
+}
+
+/** Parses arguments written one flag per line: the flag, then its value (the rest of the line, which may hold
+ *  spaces) or, for a flag that takes two values, two words. */
+export function parseArgLines(text: string): string[] {
+    return text.split('\n').map(line => line.trim()).filter(Boolean).flatMap(line => {
+        const space = line.search(/\s/);
+        if (space < 0)
+            return [line];
+        const flag = line.slice(0, space), rest = line.slice(space).trim();
+        return [flag, ...(PAIR_FLAGS.has(flag) ? rest.split(/\s+/) : [rest])];
+    });
+}
+
+/** Gets the value of `flag` in `args` (the last one if it is repeated, counting its older spellings in
+ *  FLAG_ALIASES): its value, `true` for a switch, or `undefined` if absent. */
+export function getArg(args: readonly string[] | undefined, flag: string): string | true | undefined {
+    const found = splitArgs(args ?? []).filter(([f]) => isSpellingOf(f, flag)).at(-1);
+    if (!found)
+        return undefined;
+    const value = found[1].length ? found[1].join(' ') : true;
+    return found[0] !== flag && value !== true ? FLAG_ALIASES[found[0]].convert(value) : value;
+}
+
+/** Gets `args` with `flag` set to `value` (`true`: a switch; `undefined`/`false`: removed), and its older
+ *  spellings removed. An existing flag keeps its position; a new one goes at the end. */
+export function setArg(args: readonly string[] | undefined, flag: string, value: string | boolean | undefined)
+    : string[] {
+    const parts = splitArgs(args ?? []);
+    const index = parts.findIndex(([f]) => isSpellingOf(f, flag));
+    const replacement: [string, string[]][] = value === undefined || value === false ? []
+        : [[flag, value === true ? [] : [value]]];
+    const kept = parts.filter(([f], i) => !isSpellingOf(f, flag) || i === index);
+    const at = kept.findIndex(([f]) => isSpellingOf(f, flag));
+    if (at >= 0)
+        kept.splice(at, 1, ...replacement);
+    else
+        kept.push(...replacement);
+    return kept.flatMap(([f, values]) => (f ? [f, ...values] : values));
+}
+
+/** Older spellings of engine flags that the engines still take: the current flag, and how a value of the old
+ *  one is written for it. */
+const FLAG_ALIASES: Record<string, { flag: string; convert(value: string): string }> = {
+    // --route-tail-skip R keeps each token's top R experts, which --expert-skip-hack spells -R
+    '--route-tail-skip': { flag: '--expert-skip-hack', convert: v => /^\d+$/.test(v) ? String(-Number(v)) : v },
+};
+
+/** Tells whether `f` is `flag` or one of its older spellings. */
+function isSpellingOf(f: string, flag: string): boolean {
+    return f === flag || FLAG_ALIASES[f]?.flag === flag;
+}
+
+/** Gets the model family a preset runs: from `arch` (which the preset editor sets from the model, and PresetStore
+ *  fills in from a Strata-era preset's pack folder), else guessed from its engine program's name. */
+export function getFamily(preset: Preset): ModelFamily {
+    if (preset.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(preset.exe ?? ''))
+        return 'deepseek41';
+    return 'qwen';
+}
+
+/** Gets a name for a new preset of the model in `model` (a file or folder): its name without the shard number and
+ *  extension, with the characters a preset name may not have replaced, and a number added if `takenNames` has it. */
+export function getNewPresetName(model: string, takenNames: readonly string[]): string {
+    const base = (model.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
+        .replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'model';
+    let name = base;
+    for (let n = 2; takenNames.includes(name); n++)
+        name = `${base}-${n}`;
+    return name;
+}
+
+/** Gets the file name of the preset called `name`, refusing names that could leave the presets folder. */
+export function getPresetFileName(name: string): string {
+    if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
+        throw new RangeError('A preset name may contain only letters, digits, "-", "_" and ".".');
+    return `strata-${name}.json`;
+}

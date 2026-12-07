@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Strataq benchmarks</title>
+    <script>
+        // Apply the theme remembered by the Strataq page before the first paint
+        try {
+            const theme = localStorage.getItem('strataq.theme');
+            if (theme)
+                document.documentElement.dataset.theme = theme;
+        } catch {}
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="module" src="/src/ui/benchmarks/main.tsx"></script>
+</body>
+</html>

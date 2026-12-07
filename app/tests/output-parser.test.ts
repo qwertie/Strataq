@@ -1,0 +1,65 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import { OutputParser, type OutputEvent, type ToolSyntax } from '../src/chat/output-parser.ts';
+
+/** Events the Python parser gave for fixed model outputs: [kind, text, tool name, arguments]. */
+const golden = JSON.parse(readFileSync(new URL('./fixtures/tool-parser-golden.json', import.meta.url), 'utf8'));
+
+describe('OutputParser', () => {
+    for (const syntax of ['xml', 'json'] as const) {
+        for (const c of golden[syntax]) {
+            it.each([1000000, 5, 1])(`${syntax}: ${c.name} (fed %i characters at a time)`, chunk => {
+                expect(parse(c.input, c.thinking, syntax, chunk)).toEqual(c.events);
+            });
+        }
+    }
+
+    it.each([1000000, 3, 1])('reads DSML calls (fed %i characters at a time)', chunk => {
+        const raw = 'Sure.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="get_weather">\n'
+            + '<｜DSML｜ parameter name="city" string="true">Zagreb</｜DSML｜ parameter>\n'
+            + '<｜DSML｜ parameter name="days" string="false">3</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n'
+            + '</｜DSML｜ calls>';
+        expect(parse(raw, false, 'dsml', chunk)).toEqual([
+            ['content', 'Sure.', null, null], ['tool_call', '', 'get_weather', { city: 'Zagreb', days: 3 }]]);
+    });
+
+    it('passes a call cut off by the end of the output through as text', () => {
+        expect(parse('Hi <tool_call>\n<function=get_weather>', false, 'xml', 4)).toEqual([
+            ['content', 'Hi <tool_call>\n<function=get_weather>', null, null]]);
+    });
+
+    it('takes a call of an MCP tool without its server part as that tool, if only one tool ends that way', () => {
+        const tools = [{ name: 'read_skill' }, { name: 'assets__get_info' }, { name: 'assets__get_plan' },
+            { name: 'a__search' }, { name: 'b__search' }];
+        const call = (name: string) => `<tool_call>
+<function=${name}>
+</function>
+</tool_call>`;
+        const names = (raw: string) => {
+            const p = new OutputParser(false, tools, 'xml');
+            return [...p.feed(raw), ...p.finish()].map(e => (e.kind === 'tool_call' ? e.call.name : e.text));
+        };
+        expect(names(call('get_info'))).toEqual(['assets__get_info']);
+        expect(names(call('read_skill'))).toEqual(['read_skill']);
+        expect(names(call('search'))).toEqual([call('search')]);
+    });
+
+    function parse(raw: string, thinking: boolean, syntax: ToolSyntax, chunk: number) {
+        const p = new OutputParser(thinking, golden.tools, syntax);
+        const events: OutputEvent[] = [];
+        for (let i = 0; i < raw.length; i += chunk)
+            events.push(...p.feed(raw.slice(i, i + chunk)));
+        events.push(...p.finish());
+        const out: unknown[][] = [];
+        for (const e of events) {
+            if (e.kind === 'tool_call')
+                out.push(['tool_call', '', e.call.name, e.call.arguments]);
+            else if (out.at(-1)?.[0] === e.kind)
+                out.at(-1)![1] += e.text;
+            else
+                out.push([e.kind, e.text, null, null]);
+        }
+        return out;
+    }
+});

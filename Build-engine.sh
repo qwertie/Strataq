@@ -1,0 +1,142 @@
+#!/bin/sh
+# Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine/build/cuda-release
+# (NVIDIA) or engine/build/hip-release (AMD), where the app finds them. "./Build-engine.sh strata-q38" builds one engine
+# (strata-q38, strata-ds41 or strata-q36) and the picture reader; "./Build-engine.sh strata-vision" builds only the
+# picture reader; without a name it builds all three engines and the reader. The Models tab runs it in a new window
+# when a model's engine is missing. It needs CMake, a C++ compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and Git for
+# the picture reader's llama.cpp source. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected.
+# "--tests" builds everything, the test programs included, for ctest (docs/DEVELOPING.md, "GPU tests").
+set -e
+checkout=$(cd "$(dirname "$0")" && pwd)
+tests=OFF
+targets=
+for a in "$@"; do
+    if [ "$a" = --tests ]; then
+        tests=ON
+    else
+        targets="$targets $a"
+    fi
+done
+targets=${targets:-strata-q38 strata-ds41 strata-q36}
+
+fail() {
+    printf '%s\n' "$@" "" "The build did not finish. The messages above say why."
+    exit 1
+}
+
+# The engines among the targets; the picture reader is built in any case
+engines=
+for t in $targets; do
+    case $t in
+    strata-q38|strata-ds41|strata-q36) engines="$engines $t" ;;
+    strata-vision) ;;
+    *) fail "There is nothing called \"$t\" to build. The engines are strata-q38, strata-ds41 and strata-q36, and" \
+        "the picture reader is strata-vision." ;;
+    esac
+done
+command -v cmake >/dev/null || fail "CMake was not found. Install it with your package manager, for example:" \
+    "sudo apt install cmake ninja-build g++"
+
+# The graphics card: an NVIDIA card wins over an AMD one, which may be the processor's own
+if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+    backend=cuda
+elif command -v rocminfo >/dev/null || lspci 2>/dev/null | grep -Eiq '(VGA|Display|3D).*(AMD|ATI)'; then
+    backend=hip
+else
+    fail "No NVIDIA or AMD graphics card was found. Strataq's engines need one of them."
+fi
+build="$checkout/engine/build/$backend-release"
+# The positional parameters hold the card's compiler options, which the picture reader's GPU build takes too
+set --
+generator=
+if command -v ninja >/dev/null; then
+    generator="-G Ninja"
+fi
+if [ "$backend" = cuda ]; then
+    if ! command -v nvcc >/dev/null && [ -x /usr/local/cuda/bin/nvcc ]; then
+        PATH="/usr/local/cuda/bin:$PATH"
+    fi
+    command -v nvcc >/dev/null || fail "NVIDIA's CUDA Toolkit was not found. Install it from" \
+        "https://developer.nvidia.com/cuda-downloads, then try again."
+    set -- "$@" -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_CUDA_ARCHITECTURES=native
+else
+    rocm=${ROCM_PATH:-/opt/rocm}
+    [ -x "$rocm/llvm/bin/clang++" ] || fail "ROCm was not found in $rocm. Install it" \
+        "(https://rocm.docs.amd.com/projects/install-on-linux/) or set ROCM_PATH to its folder, then try again."
+    # The chips of the AMD cards, each once (amdgpu-arch lists one line per card), separated by ";"
+    arch=${STRATAQ_HIP_ARCH:-$( ("$rocm/llvm/bin/amdgpu-arch" 2>/dev/null || rocminfo 2>/dev/null) \
+        | grep -o 'gfx[0-9a-f]*' | grep -v '^gfx000$' | sort -u | paste -sd ';' -)}
+    [ -n "$arch" ] || fail "The AMD graphics chip could not be detected. Set STRATAQ_HIP_ARCH to its name, for" \
+        "example \"STRATAQ_HIP_ARCH=gfx1100 $0\" for a Radeon RX 7900."
+    # CMake is told the SDK's folder: it would otherwise ask the first hipconfig on PATH, which may be another SDK's
+    set -- "$@" -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF "-DCMAKE_HIP_ARCHITECTURES=$arch" \
+        "-DCMAKE_PREFIX_PATH=$rocm" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$rocm" "-DCMAKE_HIP_COMPILER=$rocm/llvm/bin/clang++"
+    export ROCM_PATH="$rocm" PATH="$rocm/bin:$PATH"
+fi
+
+what=$engines
+[ "$tests" = OFF ] || what=" the engines and their tests"
+if [ -n "$engines" ]; then
+    echo "Building$what for $backend in $build"
+    # shellcheck disable=SC2086 # the generator is two words; one target per word
+    cmake -S "$checkout/engine" -B "$build" $generator -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON \
+        "-DSTRATA_BUILD_TESTS=$tests" "$@" || fail
+    if [ "$tests" = ON ]; then
+        cmake --build "$build" --parallel || fail
+    else
+        # shellcheck disable=SC2086
+        cmake --build "$build" --parallel --target $engines || fail
+    fi
+fi
+mkdir -p "$build"
+if [ "$backend" = hip ]; then
+    # The engine looks for the prompt's matrix tuning tables of its card in the tuning folder beside it
+    mkdir -p "$build/tuning"
+    cp "$checkout"/engine/tools/hip/*.txt "$build/tuning/"
+fi
+# Builds one picture reader (engine/tools/vision) in engine/build/<$1> with the options after $2, and copies it, as $2,
+# beside the engines. It is built for this PC's processor only (STRATA_PORTABLE=OFF), as the engines are.
+build_reader() {
+    folder="$checkout/engine/build/$1"
+    program=$2
+    shift 2
+    echo "Building the picture reader $program in $folder"
+    # shellcheck disable=SC2086 # the generator is two words
+    cmake -S "$checkout/engine/tools/vision" -B "$folder" $generator -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF \
+        "-DLLAMA_DIR=$llama" "$@" && cmake --build "$folder" --parallel --target strata-vision \
+        && cp "$folder/bin/$program" "$build/"
+}
+
+# Builds the picture readers: llama.cpp's picture library, from its source at the commit the engine's ggml comes from,
+# for this PC's processor and, on an AMD card, the card too (an NVIDIA build reads on the card or the processor)
+build_readers() {
+    command -v git >/dev/null || {
+        echo "Git, which gets the picture reader's llama.cpp source, was not found. Install it, then try again."
+        return 1
+    }
+    commit=$(cat "$checkout/engine/third_party/llama.cpp.commit")
+    llama="$checkout/engine/third_party/llama.cpp"
+    if [ "$(git -C "$llama" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+        echo "Getting llama.cpp $commit for the picture reader"
+        [ -d "$llama/.git" ] || git init -q "$llama" || return 1
+        git -C "$llama" remote remove origin 2>/dev/null
+        git -C "$llama" remote add origin https://github.com/ggml-org/llama.cpp.git \
+            && git -C "$llama" fetch -q --depth 1 origin "$commit" \
+            && git -C "$llama" checkout -q --force FETCH_HEAD || return 1
+    fi
+    if [ "$backend" = cuda ]; then
+        build_reader vision-cuda strata-vision -DSTRATA_VISION_CUDA=ON "$@"
+    else
+        build_reader vision-cpu strata-vision \
+            && build_reader vision-hip strata-vision-hip -DSTRATA_VISION_HIP=ON "-DSTRATA_VISION_HIP_ARCHS=$arch" "$@"
+    fi
+}
+
+reader="the picture reader"
+if ! build_readers "$@"; then
+    reader=
+    printf '\n%s\n' "The picture reader was not built, so models will run without pictures. The messages above say why."
+fi
+echo
+echo "Done:$what $reader in $build. Strataq's Models tab finds them by itself."
+[ "$tests" = OFF ] || echo "Run the tests with: ctest --test-dir \"$build\" --output-on-failure"

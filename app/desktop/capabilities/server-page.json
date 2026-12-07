@@ -1,0 +1,7 @@
+{
+  "identifier": "server-page",
+  "description": "Lets the Strataq server's page open the system's file and folder dialogs, and nothing else.",
+  "windows": ["main"],
+  "remote": { "urls": ["http://127.0.0.1:*", "http://localhost:*"] },
+  "permissions": ["dialog:allow-open"]
+}

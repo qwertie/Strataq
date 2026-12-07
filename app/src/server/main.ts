@@ -1,0 +1,109 @@
+import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { parseArgs } from 'node:util';
+
+import { AppServer } from './app.ts';
+import { openInBrowser } from './http.ts';
+
+/** Starts the Strataq server from the command line:
+ *
+ *      node src/server/main.ts [--port 8080] [--host 127.0.0.1] [--presets DIR] [--mcp FILE] [--load NAME] [--open]
+ *
+ *  Prints `Strataq is at <url>` once it listens (the desktop shell waits for that line). */
+async function main() {
+    const appFolder = path.resolve(import.meta.dirname, '../..');
+    const { values: o } = parseArgs({
+        options: {
+            host: { type: 'string', default: '127.0.0.1' },
+            port: { type: 'string', default: process.env.STRATAQ_PORT ?? '8080' },
+            presets: { type: 'string', default: process.env.STRATAQ_PRESETS ?? path.dirname(appFolder) },
+            logs: { type: 'string' },
+            web: { type: 'string', default: path.join(appFolder, 'dist') },
+            'api-key': { type: 'string', default: process.env.STRATAQ_API_KEY },
+            mcp: { type: 'string' },
+            load: { type: 'string' },
+            open: { type: 'boolean', default: false },
+            help: { type: 'boolean', default: false },
+        },
+    });
+    if (o.help) {
+        console.log(HELP);
+        return;
+    }
+    const presetsFolder = path.resolve(o.presets);
+    const app = new AppServer({
+        host: o.host, port: Number(o.port), presetsFolder, apiKey: o['api-key'],
+        mcpFile: o.mcp && path.resolve(o.mcp),
+        logsFolder: path.resolve(o.logs ?? path.join(presetsFolder, 'logs')), webRoot: path.resolve(o.web),
+        benchmarksFolder: path.join(path.dirname(appFolder), 'benchmarks'),
+    });
+    const url = await listenOrOfferAnotherPort(app);
+    console.log(`Strataq is at ${url}`);
+    console.log(`Presets: ${presetsFolder}`);
+    if (o.host !== '127.0.0.1' && o.host !== 'localhost' && !o['api-key'])
+        console.warn('Warning: other computers can reach this server and no --api-key is set.');
+    if (o.open)
+        openInBrowser(url);
+    if (o.load) {
+        console.log(`Loading ${o.load}...`);
+        await app.load(o.load).then(() => console.log(`Loaded ${o.load}.`),
+            e => console.error(`Could not load ${o.load}: ${(e as Error).message}`));
+    }
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+        process.on(signal, async () => {
+            console.log('Stopping...');
+            await app.close().catch(() => {});
+            process.exit(0);
+        });
+    }
+}
+
+/** Starts the CLI server, asking console users before choosing another port when the requested one is taken. */
+async function listenOrOfferAnotherPort(app: AppServer): Promise<string> {
+    const { port } = app.options;
+    try {
+        return await app.listen();
+    } catch (e) {
+        if (!isPortInUse(e))
+            throw e;
+    }
+    console.warn(`Port ${port} is in use, perhaps by another copy of Strataq.`);
+    console.warn('WARNING: Strataq is not designed to run two instances at the same time.');
+    if (!process.stdin.isTTY) {
+        console.error('Stop the other program, or choose another port with --port N.');
+        process.exit(1);
+    }
+    const input = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await input.question('Start on another port anyway? [y/N] ').finally(() => input.close());
+    if (!/^(y|yes)$/i.test(answer.trim()))
+        process.exit(1);
+    for (let next = port + 1; next <= 65535; next++) {
+        try {
+            return await app.listen(next);
+        } catch (e) {
+            if (!isPortInUse(e))
+                throw e;
+        }
+    }
+    // Let the OS choose when no higher port is available.
+    return app.listen(0);
+}
+
+/** Identifies the bind failure for which the CLI can offer another port. */
+function isPortInUse(error: unknown) {
+    return error instanceof Error && 'code' in error && error.code === 'EADDRINUSE';
+}
+
+const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the web UI.
+
+  --host ADDRESS   where to listen (default 127.0.0.1: this computer only)
+  --port N         port (default 8080, or $STRATAQ_PORT; 0 picks a free one)
+  --presets DIR    folder of the preset files, strata-<name>.json (default: the repository folder)
+  --logs DIR       folder for engine logs (default: <presets>/logs)
+  --api-key KEY    key that clients on other computers must send (or $STRATAQ_API_KEY)
+  --mcp FILE       the MCP servers whose tools the Chat tab can use, in Claude Desktop's format
+                   (default: <presets>/mcp.json)
+  --load NAME      load this preset's model at start
+  --open           open the page in the browser`;
+
+void main();

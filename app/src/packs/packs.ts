@@ -1,0 +1,203 @@
+/**
+ *  Model packs: the folder each paged engine reads beside a model's GGUF files (its tensor index, its small float
+ *  tensors, its tokenizer). Readers choose only the model; Strataq makes its pack the first time the model loads, in
+ *  a `strataq-packs` folder beside the model's files, so that every checkout on the computer shares it, and makes it
+ *  again when the model's files or the pack format change.
+ */
+import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { getArg } from '../base/presets.ts';
+import { CHECKOUT_FOLDER } from '../engine/builds.ts';
+import { findDrafterFile } from './companions.ts';
+import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
+import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
+import { buildDrafter, DRAFTER_ARCH } from './drafter-pack.ts';
+import { getShardPaths, readGguf } from './gguf.ts';
+import { buildQwen38Pack } from './qwen38-pack.ts';
+import { writeTokenizer } from './tokenizer-export.ts';
+
+/** A model whose pack is ready. */
+export interface PreparedModel {
+    /** The model's architecture (`general.architecture` of its GGUF), which is a preset's `arch`. */
+    arch: string;
+    /** Full path of the pack folder. */
+    pack: string;
+    /** Full path of the drafter folder in the pack (Qwen3.8 with its drafter file beside it; drafter-pack.ts). */
+    drafter?: string;
+}
+
+/** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
+ *  made before be made again. */
+const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 1, deepseek41: 1, qwen35moe: 1 };
+
+/** The file in a pack that records what it was made from; written last, so a pack without it is unfinished. */
+const SOURCE_FILE = 'strataq-source.json';
+
+/** GGUF files that belong to a model without being one: picture readers, drafters and DeepSeek's Engram tables. */
+const COMPANION_FILE = /^(mmproj|dspark|mtp)|engram/i;
+
+/** Packs being made in this server, by folder. Separate server processes can still race when rebuilding a pack. */
+const building = new Map<string, Promise<PreparedModel>>();
+
+/** Finds the model a preset names: the GGUF file itself, or the one model in a folder (the first file of a split
+ *  model). Throws a `RangeError` if there is none or the folder holds several. */
+export async function findModelFile(fileOrFolder: string): Promise<string> {
+    const info = await stat(fileOrFolder).catch(() => undefined);
+    if (!info)
+        throw new RangeError(`There is no file or folder called ${fileOrFolder}.`);
+    if (info.isFile())
+        return fileOrFolder;
+    const candidates = (await readdir(fileOrFolder)).filter(n => /\.gguf$/i.test(n) && !COMPANION_FILE.test(n)
+        && (!/-\d{5}-of-\d{5}\.gguf$/i.test(n) || /-00001-of-\d{5}\.gguf$/i.test(n)));
+    const firsts = (await Promise.all(candidates.map(async name =>
+        await readModelArch(path.join(fileOrFolder, name)).catch(() => undefined) === DRAFTER_ARCH
+            ? undefined : name))).filter(name => name !== undefined);
+    if (firsts.length === 1)
+        return path.join(fileOrFolder, firsts[0]);
+    throw new RangeError(firsts.length
+        ? `The folder holds several models (${firsts.join(', ')}); choose the file of one of them.`
+        : 'The folder holds no model (.gguf) file.');
+}
+
+/** Reads a model's architecture from its GGUF file's header. */
+export async function readModelArch(file: string): Promise<string> {
+    const arch = (await readGguf(file)).metadata['general.architecture'];
+    if (typeof arch !== 'string')
+        throw new RangeError(`${path.basename(file)} does not say which model it is (general.architecture).`);
+    return arch;
+}
+
+/** Gets the folder of the pack Strataq makes for the model whose (first) file is `file`. */
+export function getPackFolder(file: string): string {
+    return path.join(path.dirname(file), 'strataq-packs', getModelBaseName(file));
+}
+
+/** Gets the engine arguments that name a prepared model's files, which go before a preset's own arguments: its
+ *  pack and its file, and for Qwen3.8, whose engine needs a ranking of the experts by use, the one in the checkout's
+ *  `data` folder, and its drafter, unless the preset's `args` choose others. */
+export function getModelArgs(file: string, { arch, pack, drafter }: PreparedModel, args: readonly string[]): string[] {
+    if (arch === 'qwen35moe')
+        return ['--model', file];       // Qwen3.6's engine reads its GGUF without a pack; the pack is its tokenizer
+    if (arch !== 'qwen4exp')
+        return ['--pack', pack];
+    const profile = /coder/i.test(getModelBaseName(file)) ? 'expert-profile-coder.bin' : 'expert-profile.bin';
+    return ['--pack', pack, '--model', file,
+        ...getArg(args, '--expert-profile') === undefined
+            ? ['--expert-profile', path.join(CHECKOUT_FOLDER, 'data', profile)] : [],
+        ...getArg(args, '--expert-cache') === undefined ? ['--expert-cache', 'auto'] : [],
+        ...drafter && getArg(args, '--mtp') === undefined ? ['--mtp', drafter] : []];
+}
+
+/** Gets a model's file name without the shard number and extension (`Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S`). */
+export function getModelBaseName(file: string): string {
+    return path.basename(file).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '');
+}
+
+/** Makes the pack of the model whose (first) file is `file`, unless one made from the same files in the current
+ *  format exists. `log` gets a line for each step. Throws a `RangeError` for a model Strataq does not run. */
+export async function preparePack(file: string, log: (line: string) => void): Promise<PreparedModel> {
+    // Only the folder is resolved: Hugging Face's cache links each file to a blob named by its hash, which loses the
+    // shard names
+    const first = getShardPaths(file)[0];
+    file = path.join(await realpath(path.dirname(first)), path.basename(first));
+    const pack = getPackFolder(file);
+    const key = process.platform === 'win32' ? pack.toLowerCase() : pack;
+    let work = building.get(key);
+    if (!work) {
+        work = preparePackCore(file, pack, log).finally(() => building.delete(key));
+        building.set(key, work);
+    }
+    return work;
+}
+
+/** Does preparePack's work for a model whose pack is not being made already. */
+async function preparePackCore(file: string, pack: string, log: (line: string) => void): Promise<PreparedModel> {
+    const arch = await readModelArch(file);
+    const version = PACK_VERSIONS[arch];
+    if (!version)
+        throw new RangeError(`${path.basename(file)} is a "${arch}" model, which Strataq does not run.`);
+    const deepSeekFiles = arch === 'deepseek41' ? await findDeepSeekFiles(file) : undefined;
+    const drafter = arch === 'qwen4exp' ? await findDrafterSource(file) : undefined;
+    const sources = deepSeekFiles
+        ? [...deepSeekFiles.shards, deepSeekFiles.engram, deepSeekFiles.engramMeta, deepSeekFiles.dspark,
+            deepSeekFiles.mmproj].filter(f => f !== undefined)
+        : [...getShardPaths(file), ...drafter ? [...drafter.files,
+            path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin')] : []];
+    const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
+    const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') } };
+    if (await isPackCurrent(pack, source))
+        return prepared;
+    log('Preparing the model for its first start (this happens once).');
+    await rm(pack, { recursive: true, force: true });
+    if (deepSeekFiles) {
+        await buildDeepSeekPack(deepSeekFiles, pack, log);
+        // The engine starts its RAM store with the experts this ranking puts first
+        await copyFile(path.join(CHECKOUT_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
+            path.join(pack, 'expert-profile.bin'));
+    }
+    else if (arch === 'qwen4exp') {
+        await buildQwen38Pack(file, pack, log);
+        if (prepared.drafter)
+            await drafter!.build(prepared.drafter, log);
+    }
+    else
+        await writeTokenizer((await readGguf(file)).metadata, path.join(pack, 'tokenizer'));
+    const outputs = (await readdir(pack, { recursive: true, withFileTypes: true }))
+        .filter(entry => entry.isFile()).map(entry => path.join(entry.parentPath, entry.name));
+    await writeFile(path.join(pack, SOURCE_FILE), JSON.stringify({ source,
+        outputs: await Promise.all(outputs.map(describeFile)) }));
+    return prepared;
+}
+
+/** Finds what a Qwen3.8 model's drafter can be made from, in the model's folder: its drafter GGUF file, else the
+ *  safetensors files of Qwen's full-precision release that hold the drafter, which are converted to such a file
+ *  first (minutes). Returns the files the drafter is made from and a function that makes the engine's drafter
+ *  folder from them, or undefined if there are none. */
+async function findDrafterSource(file: string)
+    : Promise<{ files: string[]; build(out: string, log: (line: string) => void): Promise<void> } | undefined> {
+    const drafterFile = await findDrafterFile(file);
+    if (drafterFile)
+        return { files: [drafterFile], build: out => buildDrafter(drafterFile, out) };
+    const tensors = await findDrafterTensors(path.dirname(file));
+    return tensors && { files: [...new Set(tensors.map(t => t.file))], build: async (out, log) => {
+        log('Converting the full-precision drafter (this takes a few minutes).');
+        const converted = path.join(path.dirname(out), 'mtp-q2_0.gguf');
+        try {
+            await makeDrafterGguf(tensors, converted, log);
+            await buildDrafter(converted, out);
+        } finally {
+            await rm(converted, { force: true });
+        }
+    } };
+}
+
+/** Checks the source fingerprint and generated file sizes, so an incomplete folder is rebuilt. */
+async function isPackCurrent(pack: string, source: string): Promise<boolean> {
+    try {
+        const saved = JSON.parse(await readFile(path.join(pack, SOURCE_FILE), 'utf8')) as {
+            source: string; outputs: { file: string; size: number }[];
+        };
+        return saved.source === source && saved.outputs.length > 0
+            && (await Promise.all(saved.outputs.map(async output => {
+                const info = await stat(output.file);
+                return info.isFile() && info.size === output.size;
+            }))).every(Boolean);
+    } catch {
+        return false;
+    }
+}
+
+/** Gets the file name of the expert ranking (in data/dsv41) for a DeepSeek model: Strata's setup chose it by the
+ *  ISTA-DAS set, and used the 2.00 set's for the other low-bit sets. */
+function getDeepSeekProfile(file: string): string {
+    const name = getModelBaseName(file);
+    return /coder/i.test(name) ? 'profile-coder.bin' : /IQ2_XS\b/i.test(name) ? 'profile-2.25.bin' : 'profile-2.00.bin';
+}
+
+/** Gets what identifies one of a model's files for SOURCE_FILE: a replaced or re-downloaded file differs in size or
+ *  time. */
+async function describeFile(file: string) {
+    const info = await stat(file);
+    return { file, size: info.size, modified: info.mtimeMs };
+}
