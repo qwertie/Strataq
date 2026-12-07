@@ -1,66 +1,101 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-    addRun, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, getGenBound, getPromptBound, parseModelSpec,
-    summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkRun, type ModelWeights,
+    addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, formatTest, getGenBound, getPromptBound,
+    parseModelSpec, summarize, type BenchmarkFile, type EngineLoad, type EntryInputs, type ModelWeights,
+    type TestResult,
 } from '../src/base/benchmarks.ts';
 
 /** A model's weights and an entry's inputs; the figures are made up for the tests. */
 const WEIGHTS: ModelWeights = { totalMiB: 10000, expertMiB: 9000, expertsPerToken: 8, expertsPerLayer: 128 };
-const INPUTS: Omit<BenchmarkEntry, 'runs'> = {
+const INPUTS: EntryInputs = {
     model: 'Test-Model', quant: 'Q4_TEST', modelSpec: formatModelSpec(WEIGHTS), commit: '00000000',
     hardware: { os: 'Linux', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 32,
-        gpus: [{ name: 'Test GPU', vramGB: 16, alloc: 14, experts: 12 }] },
-    settings: {
-        standard: true, concurrency: 2, rows: 4, drafter: 'auto', temperature: 0.7, draftRule: 'typical',
-        prefillChunk: 4096, prompts: 'sp', longPromptTokens: 14336, args: ['--max-context 128000'], env: {},
-    },
+        gpus: [{ name: 'Test GPU', vramGB: 16, alloc: 14 }] },
+    settings: { standard: true, prompts: 'sp', longPromptTokens: 14336, args: ['--max-context 128000'], env: {},
+        sampling: { temperature: 0.7 } },
+    engineReported: { drafter: 'auto', draftRule: 'typical', prefillChunk: 4096 },
 };
 
-function makeRun(date: string, gen: number[], pp: number[]): BenchmarkRun {
+/** Makes an engine start's load whose prompt trials read `pp` tokens per second without the drafter and half that
+ *  with it, and the results of two tests: 2 + 0 and 2 + 2 generating `gen` tokens per second. */
+function makeLoad(date: string, gen: number[], pp: number[]): { load: EngineLoad; results: TestResult[] } {
+    const trials = gen.map(g => ({ tokens: g * 20, seconds: 20, drafted: 100, kept: 80 }));
     return {
-        date, engine: 'test-engine', vramPct: 30, transfer: { ssd: 2, pcie: 20, ram: 60, vram: [400] },
-        trials: gen.map((g, i) => ({ genTokens: g * 20, genSeconds: 20, ppTokens: pp[i] * 10, ppSeconds: 10,
-            drafted: 100, kept: 80 })),
+        load: { date, engine: 'test-engine', transfer: { ssd: 2, pcie: 20, ram: 60, vram: [400] },
+            prompt: pp.flatMap(p => [{ tokens: p * 10, seconds: 10, drafter: false },
+                { tokens: p * 10, seconds: 20, drafter: true }]) },
+        results: [{ test: { concurrency: 2, rows: 2 }, run: { date, vramPct: 30, trials } },
+            { test: { concurrency: 2, rows: 4 }, run: { date, vramPct: 25, trials } }],
     };
 }
 
-describe('addRun', () => {
-    it('adds a run to the entry with the same inputs, whatever the order of their keys', () => {
+describe('addLoad', () => {
+    it('adds a load to the entry with the same inputs, and runs to its tests, whatever the order of their keys', () => {
         const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
-        addRun(file, INPUTS, makeRun('2026-12-01T00:00:00Z', [10, 11], [500, 510]));
+        const first = makeLoad('2026-12-01T00:00:00Z', [10, 11], [500, 510]);
+        addLoad(file, INPUTS, first.load, first.results);
+        const second = makeLoad('2026-12-02T00:00:00Z', [12], [520]);
         const reordered = Object.fromEntries(Object.entries(INPUTS).reverse()) as typeof INPUTS;
-        addRun(file, reordered, makeRun('2026-12-02T00:00:00Z', [12], [520]));
+        addLoad(file, reordered, second.load, [{ ...second.results[1], test: { rows: 4, concurrency: 2 } }]);
         expect(file.entries).toHaveLength(1);
-        expect(file.entries[0].runs).toHaveLength(2);
-        addRun(file, { ...INPUTS, commit: '11111111' }, makeRun('2026-12-03T00:00:00Z', [9], [400]));
+        expect(file.entries[0].loads).toHaveLength(2);
+        expect(file.entries[0].tests.map(t => t.runs.length)).toEqual([1, 2]);
+        addLoad(file, { ...INPUTS, commit: '11111111' }, second.load, second.results);
         expect(file.entries).toHaveLength(2);
     });
 
-    it('keeps different engine binaries and sampling requests separate', () => {
+    it('keeps different engine binaries, sampling requests and test temperatures separate', () => {
         const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
-        const run = makeRun('2026-12-01T00:00:00Z', [10], [500]);
-        const inputs = { ...INPUTS, engineSha256: 'binary-a',
-            settings: { ...INPUTS.settings, sampling: { temperature: 0.7, top_k: 20 } } };
-        addRun(file, inputs, run);
-        addRun(file, { ...inputs, engineSha256: 'binary-b' }, run);
-        addRun(file, { ...inputs, settings: { ...inputs.settings, sampling: { temperature: 0.7, top_k: 40 } } }, run);
+        const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
+        const inputs = { ...INPUTS, engineSha256: 'binary-a' };
+        addLoad(file, inputs, load, results);
+        addLoad(file, { ...inputs, engineSha256: 'binary-b' }, load, results);
+        addLoad(file, { ...inputs, settings: { ...inputs.settings, sampling: { temperature: 0.7, top_k: 40 } } },
+            load, results);
         expect(file.entries).toHaveLength(3);
+        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, temperature: 0 } }]);
+        expect(file.entries[0].tests).toHaveLength(3);
     });
 });
 
 describe('summarize', () => {
-    it('takes medians over every trial of every run', () => {
-        const entry = { ...INPUTS, runs: [makeRun('2026-12-01T00:00:00Z', [10, 11], [500, 510]),
-            makeRun('2026-12-02T00:00:00Z', [12], [520])] };
-        const s = summarize(entry);
-        expect(s.genTps).toBeCloseTo(11);
-        expect(s.ppTps).toBeCloseTo(510);
-        expect(s.acceptance).toBeCloseTo(0.8);
-        expect(s.draftTokens).toBe(2);
-        expect(s.trials).toBe(3);
-        expect(s.date).toBe('2026-12-02T00:00:00Z');
-        expect(s.transfer).toEqual({ ssd: 2, pcie: 20, ram: 60, vram: [400] });
+    it('takes medians over every trial of a test, and the prompt speed of its drafter state', () => {
+        const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
+        for (const [date, gen, pp] of [['2026-12-01T00:00:00Z', [10, 11], [500, 510]],
+            ['2026-12-02T00:00:00Z', [12], [520]]] as const) {
+            const { load, results } = makeLoad(date, [...gen], [...pp]);
+            addLoad(file, INPUTS, load, results);
+        }
+        const entry = file.entries[0];
+        const [plain, drafting] = entry.tests.map(t => summarize(entry, t));
+        expect(plain.genTps).toBeCloseTo(11);
+        expect(plain.ppTps).toBeCloseTo(510);
+        expect(drafting.ppTps).toBeCloseTo(255);
+        expect(plain.vramPct).toBe(30);
+        expect(drafting.acceptance).toBeCloseTo(0.8);
+        expect(plain.trials).toBe(3);
+        expect(plain.date).toBe('2026-12-02T00:00:00Z');
+        expect(plain.transfer).toEqual({ ssd: 2, pcie: 20, ram: 60, vram: [400] });
+    });
+
+    it('uses load measurements only from starts that ran the test', () => {
+        const first = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
+        const other = makeLoad('2026-12-02T00:00:00Z', [12], [9000]);
+        other.load.transfer = { ram: 9000, vram: [9000] };
+        const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
+        addLoad(file, INPUTS, first.load, first.results);
+        addLoad(file, INPUTS, other.load, [other.results[1]]);
+        const entry = file.entries[0], plain = summarize(entry, entry.tests[0]);
+        expect(plain.ppTps).toBe(500);
+        expect(plain.transfer).toEqual(first.load.transfer);
+    });
+});
+
+describe('formatTest', () => {
+    it('shows conversations + draft rows, and a temperature of its own', () => {
+        expect(formatTest({ concurrency: 2, rows: 8 })).toBe('2 + 6');
+        expect(formatTest({ concurrency: 2, rows: 8, temperature: 0 })).toBe('2 + 6, T=0');
     });
 });
 

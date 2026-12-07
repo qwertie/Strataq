@@ -7,36 +7,38 @@ import { describe, expect, it } from 'vitest';
 import { findFile } from '../src/server/http.ts';
 import { BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, type BenchmarkEntry } from '../src/base/benchmarks.ts';
 import {
-    COLUMNS, DEFAULT_VIEW, formatFigure, formatView, getBarPercent, getColumnMaxima, getEntryRow, getGroupRowKeys,
-    getSortValue, groupRows, loadBenchmarks, parseNewRuns, parseView, type View,
+    COLUMNS, DEFAULT_VIEW, formatFigure, formatView, getBarPercent, getColumnMaxima, getGroupRowKeys, getSortValue,
+    getTestRows, groupRows, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type View,
 } from '../src/ui/benchmarks/benchmark-table.ts';
 
-/** Makes an obviously fake entry: a "Test GPU" and made-up figures, for checking the page's formatting only. */
+/** Makes an obviously fake entry with one test, 2 + 2: a "Test GPU" and made-up figures, for checking the page's
+ *  formatting only. */
 function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: number; temperature?: number;
     ram?: number } = {}): BenchmarkEntry {
+    const date = over.date ?? '2026-12-05T10:00:00Z';
     return {
         model: 'Test-Model', quant: over.quant ?? 'Q-TEST',
         modelSpec: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer', commit: 'abcd1234',
         hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 21.4,
-            gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24, alloc: 14.4, experts: 12.3 }] },
-        settings: {
-            standard: true, concurrency: 2, rows: 4, drafter: 'auto', temperature: over.temperature ?? 0.7,
-            draftRule: 'typical', prompts: 'sp', longPromptTokens: 14336,
-            args: ['--kv', 'int8'],
-            env: { TEST_VAR: '1' },
-        },
-        runs: [{
-            date: over.date ?? '2026-12-05T10:00:00Z', engine: 'test-engine',
-            transfer: { ssd: 0.5, pcie: 12.1, ram: over.ram ?? 48, vram: [730] }, vramPct: 15,
-            trials: [{ genTokens: (over.gen ?? 100) * 10, genSeconds: 10, ppTokens: 7000, ppSeconds: 10,
-                drafted: 100, kept: 81 }],
-        }],
+            gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24, alloc: 14.4 }] },
+        settings: { standard: true, sampling: { temperature: over.temperature ?? 0.7 }, prompts: 'sp',
+            longPromptTokens: 14336, args: ['--kv', 'int8'], env: { TEST_VAR: '1' } },
+        engineReported: { drafter: 'auto', draftRule: 'typical' },
+        loads: [{ date, engine: 'test-engine', transfer: { ssd: 0.5, pcie: 12.1, ram: over.ram ?? 48, vram: [730] },
+            prompt: [{ tokens: 7000, seconds: 10, drafter: true }, { tokens: 7000, seconds: 7, drafter: false }] }],
+        tests: [{ concurrency: 2, rows: 4, runs: [{ date, vramPct: 15, experts: [12.3],
+            trials: [{ tokens: (over.gen ?? 100) * 10, seconds: 10, drafted: 100, kept: 81 }] }] }],
     };
+}
+
+/** Gets the row of an entry's first test. */
+function getRow(entry: BenchmarkEntry, key = 'k'): BenchRow {
+    return getTestRows(entry, key)[0];
 }
 
 describe('benchmarks page rows', () => {
     it('formats the cells of an entry', () => {
-        const c = getEntryRow(makeEntry(), 'k').cells;
+        const c = getRow(makeEntry(), 'k').cells;
         expect(c.model).toEqual({ text: 'Q-TEST', sub: 'Test-Model',
             tip: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer' });
         expect(c.memory.text).toBe('21.4+14.4');
@@ -51,8 +53,9 @@ describe('benchmarks page rows', () => {
         expect(c.os).toEqual({ text: 'Win x64', sub: 'Test CPU', tip: 'Test CPU' });
         expect(c.gpu.text).toBe('Test GPU');
         expect(c.date).toEqual({ text: '2026-12-05: abcd1234', tip: '1 run, 1 trial' });
+        expect(c.concurrency.value).toBe(4);
         expect(c.settings.text).toBe('T=.7-t, standard, no expert profile, --kv int8, TEST_VAR=1');
-        expect(getEntryRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
+        expect(getRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
     });
 
     it('shortens the usual CPU and GPU names', () => {
@@ -60,39 +63,46 @@ describe('benchmarks page rows', () => {
         entry.hardware.cpu = 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S';
         entry.hardware.gpus = ['AMD Radeon(TM) 8060S Graphics', 'NVIDIA GeForce RTX 3080', 'AMD Radeon Graphics']
             .map(name => ({ name, vramGB: 24, alloc: 1 }));
-        const c = getEntryRow(entry, 'k').cells;
+        const c = getRow(entry, 'k').cells;
         expect(c.os.sub).toBe('Ryzen AI MAX+ 395');
         expect(c.gpu.text).toBe('Radeon 8060S + RTX 3080 + Radeon Graphics');
-        expect(c.memory.tip).toBe('Total: 64+24+24+24 GB');
         entry.hardware.cpu = 'AMD Ryzen 9 7950X 16-Core Processor';
-        expect(getEntryRow(entry, 'k').cells.os.sub).toBe('Ryzen 9 7950X');
+        expect(getRow(entry, 'k').cells.os.sub).toBe('Ryzen 9 7950X');
         entry.hardware.cpu = 'AMD Ryzen 5 5600G with Radeon Graphics';
-        expect(getEntryRow(entry, 'k').cells.os.sub).toBe('Ryzen 5 5600G');
+        expect(getRow(entry, 'k').cells.os.sub).toBe('Ryzen 5 5600G');
     });
 
-    it('keeps known expert residency when another GPU did not report it', () => {
+    it('makes a row of each test, with its temperature and its drafter state\'s prompt speed', () => {
         const entry = makeEntry();
-        entry.hardware.gpus.push({ name: 'Second Test GPU', vramGB: 16, alloc: 10 });
-        expect(getEntryRow(entry, 'k').cells.memory.tip).toBe('Total: 64+24+16 GB\n'
-            + 'Experts in VRAM when generation measurement started: 12.3+? GB');
+        entry.hardware.gpus[0].sharedGB = 40;
+        entry.tests.push({ concurrency: 1, rows: 1, temperature: 0,
+            runs: [{ date: entry.loads[0].date, vramPct: 20, trials: [{ tokens: 500, seconds: 10 }] }] });
+        const [drafting, plain] = getTestRows(entry, 'k');
+        expect(plain.key).toBe('k/1');
+        expect(plain.groups?.test).toBe('1 + 0, T=0');
+        expect(plain.cells.concurrency.text).toBe('1 + 0 (sp)');
+        expect(plain.cells.pp.text).toMatch(/^1000 /);
+        expect(drafting.cells.pp.text).toMatch(/^700 /);
+        expect(plain.cells.settings.text).toMatch(/^T=0, /);
+        expect(plain.cells.memory.tip).toBe('Total: 64+24 (+40 shared) GB');
     });
 
     it('leaves the usual engine arguments out of the settings', () => {
         const entry = makeEntry();
         entry.settings.args = ['--expert-profile expert-profile.bin', '--vram-reserve-mib 300', '--resident-experts',
             '--draft-rule typical', '--drafter auto', '--expert-skip-hack 0', '--prefill 16384'];
-        expect(getEntryRow(entry, 'k').cells.settings.text)
+        expect(getRow(entry, 'k').cells.settings.text)
             .toBe('T=.7-t, standard, --vram-reserve-mib 300 --prefill 16384, TEST_VAR=1');
         entry.model = 'DeepSeek V4.1';
         entry.settings.args = ['--expert-profile mine.bin'];
-        expect(getEntryRow(entry, 'k').cells.settings.text)
+        expect(getRow(entry, 'k').cells.settings.text)
             .toBe('T=.7-t, standard, --expert-profile mine.bin, TEST_VAR=1');
     });
 
     it('marks unknown speeds and figures', () => {
         const entry = makeEntry();
-        entry.runs[0].transfer = { pcie: 3 };
-        const c = getEntryRow(entry, 'k').cells;
+        entry.loads[0].transfer = { pcie: 3 };
+        const c = getRow(entry, 'k').cells;
         expect(c.transfer.text).toBe('?, 3*, ?, ?');
         expect(c.transfer.value).toBeUndefined();
         expect(c.gen.text).toBe('100');
@@ -107,7 +117,7 @@ describe('benchmarks page rows', () => {
             makeEntry({ quant: 'A', date: '2026-11-02T00:00:00Z', gen: 50, ram: 40 }),
             makeEntry({ quant: 'B', date: '2026-11-03T00:00:00Z', gen: 80, ram: 60 }),
             makeEntry({ quant: 'A', date: '2026-12-01T00:00:00Z', gen: 120, ram: 30 }),
-        ].map((e, i) => getEntryRow(e, `f#${i}`));
+        ].map((e, i) => getRow(e, `f#${i}`));
         const tree = groupRows(rows, ['month', 'quant']);
         expect(tree.map(g => g.cells.model.text)).toEqual(['2026-11', '2026-12']);
         const november = tree[0];
@@ -124,7 +134,7 @@ describe('benchmarks page rows', () => {
     });
 
     it('sizes bars and sorts by the figures', () => {
-        const rows = [makeEntry({ gen: 50 }), makeEntry({ gen: 200 })].map((e, i) => getEntryRow(e, `f#${i}`));
+        const rows = [makeEntry({ gen: 50 }), makeEntry({ gen: 200 })].map((e, i) => getRow(e, `f#${i}`));
         const maxima = getColumnMaxima(rows);
         expect(maxima.gen).toBe(200);
         expect(getBarPercent(rows[0].cells.gen, maxima.gen)).toBe(25);
@@ -148,7 +158,7 @@ describe('benchmarks page loading and views', () => {
                 throw new Error('not found');
             return files[path];
         });
-        expect(loaded.rows.map(r => r.key)).toEqual(['2026-12/good.json#0']);
+        expect(loaded.rows.map(r => r.key)).toEqual(['2026-12/good.json#0/0']);
         expect(loaded.notes).toHaveLength(2);
         expect(loaded.notes[1]).toContain('missing.json');
         await expect(loadBenchmarks(async () => ({}))).rejects.toThrow();

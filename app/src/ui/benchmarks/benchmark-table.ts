@@ -1,18 +1,27 @@
 /**
- *  The benchmarks page's table without its React parts: loading the results, the text and figure of each cell,
- *  grouping rows into a tree, and the reader's choice of grouping and sorting.
+ *  The benchmarks page's table without its React parts: loading the results, the columns with the text and figure
+ *  of each cell, grouping rows into a tree, and the reader's choice of grouping and sorting.
  */
 
 import { SortDirection } from 'datatable-tree';
 
 import {
-    BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, HACKS_OFF, isSlow, median, summarize, type BenchmarkEntry,
-    type BenchmarkFile, type BenchmarkIndex, type SLOW_LIMITS,
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatTest, getHighlightKey, getTemperature, HACKS_OFF, isSlow, median,
+    summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkSummary,
+    type BenchmarkTest, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
 import { NEW_PRESET, splitArgs } from '../../base/presets.ts';
 
-/** Describes a column of the table. `aggregate` is set on columns of numbers: whether a group row shows the best
- *  (largest) figure of its entries or their median. */
+/** What a row of one test is made of: its entry, the test and the test's figures. */
+export interface TestFacts {
+    entry: BenchmarkEntry;
+    test: BenchmarkTest;
+    summary: BenchmarkSummary;
+}
+
+/** Describes a column of the table. `aggregate` is set on columns of numbers, which sort by their cells' `value`:
+ *  whether a group row shows the best (largest) figure of its tests or their median. Other columns sort by their
+ *  cells' text. */
 export interface ColumnInfo<Name extends string = string> {
     name: Name;
     heading: string;
@@ -21,24 +30,52 @@ export interface ColumnInfo<Name extends string = string> {
     /** Explains the heading in a tooltip. */
     tip?: string;
     aggregate?: 'best' | 'median';
+    /** Makes the column's cell in the row of a test. */
+    getCell(facts: TestFacts): Cell;
 }
 
 const COLUMN_LIST = [
-    { name: 'model', heading: 'Model, Quant', width: 200 },
+    { name: 'model', heading: 'Model, Quant', width: 200,
+        getCell: ({ entry }) => ({ text: entry.quant, sub: entry.model, tip: entry.modelSpec }) },
     { name: 'memory', heading: 'RAM+VRAM', width: 100, aggregate: 'median',
         tip: 'Memory given to Strataq in GB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
-            + 'see the total memory and the experts in each GPU.' },
+            + 'see the total memory and the experts in each GPU.',
+        getCell: getMemoryCell },
     { name: 'transfer', heading: 'Transfer speeds (GB/s)', width: 160, aggregate: 'median',
-        tip: 'SSD, PCIe, RAM, VRAM. Bars and sorting use the RAM speed.' },
-    { name: 'pivr', heading: 'PIVR', width: 60, aggregate: 'median' },
-    { name: 'gen', heading: 'Gen tok/s', width: 100, aggregate: 'best' },
-    { name: 'pp', heading: 'PP tok/s', width: 100, aggregate: 'best' },
+        tip: 'SSD, PCIe, RAM, VRAM. Bars and sorting use the RAM speed.',
+        getCell: ({ summary: { transfer: t } }) => ({
+            text: [formatSpeed('ssd', t.ssd), formatSpeed('pcie', t.pcie), formatSpeed('ram', t.ram),
+                t.vram?.length ? t.vram.map(v => formatSpeed('vram', v)).join('/') : '?'].join(', '),
+            value: getFinite(t.ram),
+        }) },
+    { name: 'pivr', heading: 'PIVR', width: 60, aggregate: 'median',
+        getCell: ({ summary: s }) => ({ text: `${formatPercent(s.vramPct)}${isSlow('vramPct', s.vramPct) ? '*' : ''}`,
+            value: getFinite(s.vramPct) }) },
+    { name: 'gen', heading: 'Gen tok/s', width: 100, aggregate: 'best',
+        getCell: ({ summary: s }) => ({ text: formatWithBound(s.genTps, s.genBound), value: getFinite(s.genTps) }) },
+    { name: 'pp', heading: 'PP tok/s', width: 100, aggregate: 'best',
+        getCell: ({ summary: s }) => ({ text: formatWithBound(s.ppTps, s.ppBound), value: getFinite(s.ppTps) }) },
     { name: 'concurrency', heading: 'Concurrency+MTP', width: 140, aggregate: 'median',
-        tip: 'Bars and sorting use the number of conversations at once.' },
-    { name: 'os', heading: 'OS, CPU', width: 150 },
-    { name: 'gpu', heading: 'GPU', width: 140 },
-    { name: 'date', heading: 'Date and git hash', width: 150 },
-    { name: 'settings', heading: 'Settings & Notes', width: 420 },
+        tip: 'Bars and sorting use the rows: conversations and draft tokens together.',
+        getCell: ({ entry, test, summary: s }) => ({
+            text: `${test.concurrency} + ${test.rows - test.concurrency} (${[entry.settings.prompts,
+                ...s.acceptance === undefined ? [] : [`${Math.round(100 * s.acceptance)}%`]].join(', ')})`,
+            value: test.rows,
+        }) },
+    { name: 'os', heading: 'OS, CPU', width: 150,
+        getCell: ({ entry: { hardware: hw } }) => ({ text: getOsName(hw), sub: shortenHardwareName(hw.cpu),
+            tip: hw.cpu }) },
+    { name: 'gpu', heading: 'GPU', width: 140,
+        getCell: ({ entry: { hardware: hw } }) => ({ text: getGpuNames(hw), tip: hw.gpus.map(g => g.name)
+            .join(' + ') }) },
+    { name: 'date', heading: 'Date and git hash', width: 150,
+        getCell: ({ entry, test, summary: s }) => ({ text: `${s.date.slice(0, 10)}: ${entry.commit}`,
+            tip: `${countOf(test.runs.length, 'run')}, ${countOf(s.trials, 'trial')}` }) },
+    { name: 'settings', heading: 'Settings & Notes', width: 420,
+        getCell: facts => {
+            const text = getSettingsText(facts.entry, facts.test);
+            return { text, tip: text };
+        } },
 ] as const satisfies readonly ColumnInfo[];
 
 /** Names a column of the table. */
@@ -48,7 +85,9 @@ export type ColumnName = typeof COLUMN_LIST[number]['name'];
 export const COLUMNS: readonly ColumnInfo<ColumnName>[] = COLUMN_LIST;
 
 /** The properties the reader can group rows by, with their labels. */
-export const GROUP_KEYS = { model: 'Model', month: 'Month', quant: 'Quant', gpu: 'GPU', os: 'OS' } as const;
+export const GROUP_KEYS = {
+    model: 'Model', month: 'Month', quant: 'Quant', gpu: 'GPU', os: 'OS', test: 'Test',
+} as const;
 export type GroupKey = keyof typeof GROUP_KEYS;
 
 /** What one cell shows. `value` is the number behind a figure, which sizes the bar behind it and sorts the
@@ -61,16 +100,16 @@ export interface Cell {
     value?: number;
 }
 
-/** One row of the table: a benchmark entry, or a group of entries with its summary. */
+/** One row of the table: a test of a benchmark entry, or a group of such rows with its summary. */
 export interface BenchRow {
     /** Identifies the row among all rows, also across regroupings that keep it. */
     key: string;
     cells: Record<ColumnName, Cell>;
-    /** An entry's values of the properties rows can be grouped by (absent on group rows). */
+    /** A test's values of the properties rows can be grouped by (absent on group rows). */
     groups?: Record<GroupKey, string>;
-    /** The rows of a group (absent on entry rows). */
+    /** The rows of a group (absent on test rows). */
     children?: BenchRow[];
-    /** The highlight keys of an entry's runs (getHighlightKey; absent on group rows). */
+    /** The highlight keys of a test's runs (getHighlightKey; absent on group rows). */
     runKeys?: string[];
 }
 
@@ -91,8 +130,8 @@ export const DEFAULT_VIEW: View = { groupBy: [], sort: ['gen', SortDirection.Des
 
 /**
  *  Reads `index.json` and each results file it lists through `getJson`, which takes a path relative to the
- *  `benchmarks` folder, and makes a row of each entry. A file that cannot be read, or has another format or
- *  version, is skipped with a note. Throws if the index cannot be read.
+ *  `benchmarks` folder, and makes a row of each test of each entry. A file that cannot be read, or has another
+ *  format or version, is skipped with a note. Throws if the index cannot be read.
  */
 export async function loadBenchmarks(getJson: (path: string) => Promise<unknown>): Promise<LoadedBenchmarks> {
     const index = await getJson('index.json') as Partial<BenchmarkIndex> | null;
@@ -106,52 +145,24 @@ export async function loadBenchmarks(getJson: (path: string) => Promise<unknown>
     return { rows: files.flat(), notes };
 }
 
-/** Converts a benchmark entry into a row; `key` must be unique among the page's entries. */
-export function getEntryRow(entry: BenchmarkEntry, key: string): BenchRow {
-    const s = summarize(entry), settings = entry.settings, hw = entry.hardware, t = s.transfer;
-    const gpus = hw.gpus.map(g => shortenHardwareName(g.name)).join(' + ') || '?';
-    const os = `${OS_NAMES[hw.os] ?? hw.os} ${ARCH_NAMES[hw.arch] ?? hw.arch}`;
-    const memory = [hw.ramAlloc, ...hw.gpus.map(g => g.alloc)];
-    const gpuExperts = hw.gpus.map(g => g.experts);
-    const notes = getSettingsText(entry);
-    const prompts = [settings.prompts, ...s.acceptance === undefined ? [] : [`${Math.round(100 * s.acceptance)}%`]];
-    return {
-        key,
-        runKeys: entry.runs.map(r => getHighlightKey(r.date)),
-        groups: { model: entry.model, month: s.date.slice(0, 7), quant: entry.quant, gpu: gpus, os },
-        cells: {
-            model: { text: entry.quant, sub: entry.model, tip: entry.modelSpec },
-            memory: {
-                text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
-                tip: [`Total: ${[hw.ramTotalGB, ...hw.gpus.map(g => g.vramGB)].join('+')} GB`,
-                    ...gpuExperts.some(gb => gb !== undefined)
-                        ? [`Experts in VRAM when generation measurement started: `
-                            + `${gpuExperts.map(gb => gb?.toFixed(1) ?? '?').join('+')} GB`] : []].join('\n'),
-            },
-            transfer: {
-                text: [formatSpeed('ssd', t.ssd), formatSpeed('pcie', t.pcie), formatSpeed('ram', t.ram),
-                    t.vram?.length ? t.vram.map(v => formatSpeed('vram', v)).join('/') : '?'].join(', '),
-                value: getFinite(t.ram),
-            },
-            pivr: { text: `${formatPercent(s.vramPct)}${isSlow('vramPct', s.vramPct) ? '*' : ''}`,
-                value: getFinite(s.vramPct) },
-            gen: { text: formatWithBound(s.genTps, s.genBound), value: getFinite(s.genTps) },
-            pp: { text: formatWithBound(s.ppTps, s.ppBound), value: getFinite(s.ppTps) },
-            concurrency: { text: `${settings.concurrency} + ${s.draftTokens} (${prompts.join(', ')})`,
-                value: settings.concurrency },
-            os: { text: os, sub: shortenHardwareName(hw.cpu), tip: hw.cpu },
-            gpu: { text: gpus, tip: hw.gpus.map(g => g.name).join(' + ') },
-            date: { text: `${s.date.slice(0, 10)}: ${entry.commit}`,
-                tip: `${countOf(entry.runs.length, 'run')}, ${countOf(s.trials, 'trial')}` },
-            settings: { text: notes, tip: notes },
-        },
-    };
+/** Converts each test of a benchmark entry into a row; `key` must be unique among the page's entries. */
+export function getTestRows(entry: BenchmarkEntry, key: string): BenchRow[] {
+    return entry.tests.map((test, i) => {
+        const facts = { entry, test, summary: summarize(entry, test) }, hw = entry.hardware;
+        return {
+            key: `${key}/${i}`,
+            runKeys: test.runs.map(r => getHighlightKey(r.date)),
+            groups: { model: entry.model, month: facts.summary.date.slice(0, 7), quant: entry.quant,
+                gpu: getGpuNames(hw), os: getOsName(hw), test: formatTest(test) },
+            cells: Object.fromEntries(COLUMNS.map(c => [c.name, c.getCell(facts)])) as Record<ColumnName, Cell>,
+        };
+    });
 }
 
 /**
- *  Arranges entry rows into a tree of groups by the properties `groupBy`, outermost first. A group row shows its
- *  label and count in the first column, an aggregate of its entries' figures in the columns of numbers (see
- *  `ColumnInfo.aggregate`), and in the other columns the text its entries share, if they all share one.
+ *  Arranges test rows into a tree of groups by the properties `groupBy`, outermost first. A group row shows its
+ *  label and count in the first column, an aggregate of its tests' figures in the columns of numbers (see
+ *  `ColumnInfo.aggregate`), and in the other columns the text its tests share, if they all share one.
  */
 export function groupRows(rows: BenchRow[], groupBy: readonly GroupKey[], parentKey = ''): BenchRow[] {
     const [by, ...rest] = groupBy;
@@ -173,8 +184,8 @@ export function getGroupRowKeys(rows: readonly BenchRow[]): string[] {
     return rows.flatMap(r => r.children ? [r.key, ...getGroupRowKeys(r.children)] : []);
 }
 
-/** Gets the largest figure of each column of numbers among entry rows: the figure a full-width bar stands for.
- *  Group rows' figures never exceed it, as they are their entries' best figures or medians. */
+/** Gets the largest figure of each column of numbers among test rows: the figure a full-width bar stands for.
+ *  Group rows' figures never exceed it, as they are their tests' best figures or medians. */
 export function getColumnMaxima(rows: readonly BenchRow[]): Partial<Record<ColumnName, number>> {
     return Object.fromEntries(COLUMNS.filter(c => c.aggregate).map(c =>
         [c.name, Math.max(0, ...rows.map(r => r.cells[c.name].value ?? 0))]));
@@ -244,7 +255,7 @@ async function readRows(path: string, getJson: (path: string) => Promise<unknown
     const file = await getJson(path) as Partial<BenchmarkFile> | null;
     if (file?.format !== BENCHMARK_FORMAT || file.version !== BENCHMARK_VERSION || !Array.isArray(file.entries))
         throw new Error(`it is not a version ${BENCHMARK_VERSION} results file.`);
-    return file.entries.map((entry, i) => getEntryRow(entry, `${path}#${i}`));
+    return file.entries.flatMap((entry, i) => getTestRows(entry, `${path}#${i}`));
 }
 
 function getGroupCells(label: string, rows: readonly BenchRow[]): Record<ColumnName, Cell> {
@@ -283,18 +294,40 @@ function formatWithBound(speed: number, bound: number | undefined): string {
     return bound === undefined ? formatFigure(speed) : `${formatFigure(speed)} (${formatFigure(bound)})`;
 }
 
-/** Summarizes an entry's settings compactly, leaving out USUAL_ARGS: `T=.7-t, standard, drafter on, --kv int8,
+/** Gets the cell of the memory the engine was given, with the memories' sizes and the experts in each GPU when
+ *  the test's latest run started measuring. */
+function getMemoryCell({ entry: { hardware: hw }, test }: TestFacts): Cell {
+    const memory = [hw.ramAlloc, ...hw.gpus.map(g => g.alloc)], experts = test.runs.at(-1)?.experts;
+    const sizes = [hw.ramTotalGB, ...hw.gpus.map(g => g.sharedGB ? `${g.vramGB} (+${g.sharedGB} shared)` : g.vramGB)];
+    return {
+        text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
+        tip: [`Total: ${sizes.join('+')} GB`, ...experts ? [`Experts in VRAM when generation measurement `
+            + `started: ${experts.map(gb => gb.toFixed(1)).join('+')} GB`] : []].join('\n'),
+    };
+}
+
+/** Gets the short name of an OS and processor architecture, e.g. `Win x64`. */
+function getOsName(hw: BenchmarkEntry['hardware']): string {
+    return `${OS_NAMES[hw.os] ?? hw.os} ${ARCH_NAMES[hw.arch] ?? hw.arch}`;
+}
+
+/** Gets the GPUs' short names (shortenHardwareName), e.g. `RTX 3080 + RTX 3060`. */
+function getGpuNames(hw: BenchmarkEntry['hardware']): string {
+    return hw.gpus.map(g => shortenHardwareName(g.name)).join(' + ') || '?';
+}
+
+/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, standard, drafter on, --kv int8,
  *  NAME=value`. */
-function getSettingsText(entry: BenchmarkEntry): string {
-    const s = entry.settings;
-    const temperature = String(s.temperature).replace(/^0\./, '.');
+function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
+    const s = entry.settings, reported = entry.engineReported, t = getTemperature(entry, test);
+    const temperature = String(t).replace(/^0\./, '.');
     const args = s.args.filter(arg => !USUAL_ARGS.has(arg));
     // Without --expert-profile, strata-ds41 reads the pack's expert-profile.bin but strata-q38 starts with none
     const noProfile = !/deepseek/i.test(entry.model) && !s.args.some(arg => arg.startsWith('--expert-profile '));
     return [
-        s.temperature ? `T=${temperature}-${s.draftRule.charAt(0) || '?'}` : 'T=0',
+        t ? `T=${temperature}-${reported.draftRule.charAt(0) || '?'}` : 'T=0',
         s.standard ? 'standard' : 'profile',
-        ...s.drafter === 'auto' ? [] : [`drafter ${s.drafter}`],
+        ...reported.drafter === 'auto' ? [] : [`drafter ${reported.drafter}`],
         ...noProfile ? ['no expert profile'] : [],
         ...args.length ? [args.join(' ')] : [],
         ...Object.entries(s.env).map(([name, value]) => `${name}=${value}`),

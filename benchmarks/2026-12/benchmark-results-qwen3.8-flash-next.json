@@ -24,10 +24,6 @@
       },
       "settings": {
         "standard": true,
-        "concurrency": 1,
-        "rows": 8,
-        "drafter": "auto",
-        "temperature": 0.7,
         "sampling": {
           "temperature": 0.7,
           "top_p": 0.8,
@@ -35,8 +31,6 @@
           "penalty_present": 1.5,
           "penalty_last_n": 64
         },
-        "draftRule": "typical",
-        "prefillChunk": 8192,
         "prompts": "sp",
         "longPromptTokens": 14336,
         "args": [
@@ -63,7 +57,12 @@
           "STRATA_PREFILL_STREAM_MIN": "128"
         }
       },
-      "runs": [
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
         {
           "date": "2026-12-06T05:03:28.054Z",
           "engine": "strata-q38.exe",
@@ -75,31 +74,53 @@
               193.3
             ]
           },
-          "vramPct": 100,
-          "trials": [
+          "prompt": [
             {
-              "genTokens": 1053,
-              "genSeconds": 20.031,
-              "drafted": 1074,
-              "kept": 661,
-              "ppTokens": 14336,
-              "ppSeconds": 24.455
+              "tokens": 14336,
+              "seconds": 24.455,
+              "drafter": true
             },
             {
-              "genTokens": 1024,
-              "genSeconds": 20.019,
-              "drafted": 1104,
-              "kept": 643,
-              "ppTokens": 14336,
-              "ppSeconds": 24.391
+              "tokens": 14336,
+              "seconds": 24.391,
+              "drafter": true
             },
             {
-              "genTokens": 1002,
-              "genSeconds": 20.003,
-              "drafted": 1053,
-              "kept": 654,
-              "ppTokens": 14336,
-              "ppSeconds": 24.412
+              "tokens": 14336,
+              "seconds": 24.412,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-06T05:03:28.054Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1053,
+                  "seconds": 20.031,
+                  "drafted": 1074,
+                  "kept": 661
+                },
+                {
+                  "tokens": 1024,
+                  "seconds": 20.019,
+                  "drafted": 1104,
+                  "kept": 643
+                },
+                {
+                  "tokens": 1002,
+                  "seconds": 20.003,
+                  "drafted": 1053,
+                  "kept": 654
+                }
+              ]
             }
           ]
         }
@@ -127,10 +148,6 @@
       },
       "settings": {
         "standard": false,
-        "concurrency": 1,
-        "rows": 8,
-        "drafter": "auto",
-        "temperature": 0.7,
         "sampling": {
           "temperature": 0.7,
           "top_p": 0.8,
@@ -138,8 +155,6 @@
           "penalty_present": 1.5,
           "penalty_last_n": 64
         },
-        "draftRule": "typical",
-        "prefillChunk": 16384,
         "prompts": "sp",
         "longPromptTokens": 14336,
         "args": [
@@ -167,7 +182,12 @@
           "STRATA_PREFILL_STREAM_MIN": "128"
         }
       },
-      "runs": [
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 16384
+      },
+      "loads": [
         {
           "date": "2026-12-06T05:07:10.682Z",
           "engine": "strata-q38.exe",
@@ -179,31 +199,53 @@
               194.3
             ]
           },
-          "vramPct": 100,
-          "trials": [
+          "prompt": [
             {
-              "genTokens": 1086,
-              "genSeconds": 20.035,
-              "drafted": 1053,
-              "kept": 713,
-              "ppTokens": 14337,
-              "ppSeconds": 20.196
+              "tokens": 14337,
+              "seconds": 20.196,
+              "drafter": true
             },
             {
-              "genTokens": 1080,
-              "genSeconds": 20.05,
-              "drafted": 1095,
-              "kept": 709,
-              "ppTokens": 14336,
-              "ppSeconds": 20.537
+              "tokens": 14336,
+              "seconds": 20.537,
+              "drafter": true
             },
             {
-              "genTokens": 1078,
-              "genSeconds": 20.049,
-              "drafted": 1104,
-              "kept": 697,
-              "ppTokens": 14336,
-              "ppSeconds": 20.63
+              "tokens": 14336,
+              "seconds": 20.63,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-06T05:07:10.682Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1086,
+                  "seconds": 20.035,
+                  "drafted": 1053,
+                  "kept": 713
+                },
+                {
+                  "tokens": 1080,
+                  "seconds": 20.05,
+                  "drafted": 1095,
+                  "kept": 709
+                },
+                {
+                  "tokens": 1078,
+                  "seconds": 20.049,
+                  "drafted": 1104,
+                  "kept": 697
+                }
+              ]
             }
           ]
         }
@@ -236,10 +278,6 @@
       },
       "settings": {
         "standard": true,
-        "concurrency": 1,
-        "rows": 8,
-        "drafter": "auto",
-        "temperature": 0.7,
         "sampling": {
           "temperature": 0.7,
           "top_p": 0.8,
@@ -247,8 +285,6 @@
           "penalty_present": 1.5,
           "penalty_last_n": 64
         },
-        "draftRule": "typical",
-        "prefillChunk": 8192,
         "prompts": "sp",
         "longPromptTokens": 14336,
         "args": [
@@ -264,7 +300,12 @@
         ],
         "env": {}
       },
-      "runs": [
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
         {
           "date": "2026-12-07T12:56:51.000Z",
           "engine": "strata-q38",
@@ -277,31 +318,53 @@
               340.4
             ]
           },
-          "vramPct": 53.1,
-          "trials": [
+          "prompt": [
             {
-              "genTokens": 1290,
-              "genSeconds": 20.038,
-              "drafted": 1368,
-              "kept": 844,
-              "ppTokens": 14336,
-              "ppSeconds": 26.734
+              "tokens": 14336,
+              "seconds": 26.734,
+              "drafter": true
             },
             {
-              "genTokens": 1332,
-              "genSeconds": 20.037,
-              "drafted": 1398,
-              "kept": 890,
-              "ppTokens": 14336,
-              "ppSeconds": 18.212
+              "tokens": 14336,
+              "seconds": 18.212,
+              "drafter": true
             },
             {
-              "genTokens": 1319,
-              "genSeconds": 20.02,
-              "drafted": 1296,
-              "kept": 845,
-              "ppTokens": 14336,
-              "ppSeconds": 17.698
+              "tokens": 14336,
+              "seconds": 17.698,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-07T12:56:51.000Z",
+              "vramPct": 53.1,
+              "trials": [
+                {
+                  "tokens": 1290,
+                  "seconds": 20.038,
+                  "drafted": 1368,
+                  "kept": 844
+                },
+                {
+                  "tokens": 1332,
+                  "seconds": 20.037,
+                  "drafted": 1398,
+                  "kept": 890
+                },
+                {
+                  "tokens": 1319,
+                  "seconds": 20.02,
+                  "drafted": 1296,
+                  "kept": 845
+                }
+              ]
             }
           ]
         }
