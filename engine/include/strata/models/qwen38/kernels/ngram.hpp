@@ -24,6 +24,7 @@
 
 #include "strata/core/geometry.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -31,43 +32,56 @@
 namespace strata::kernels {
 
 // ---- geometry, every value confirmed against the artifact (docs/gguf-metadata.txt) ----
-inline constexpr int NG_N_EMBD = strata::core::kCompiledGeometry.n_embd;          // n_embd
 inline constexpr int NGRAM_SIZE = 3;            // qwen4exp.ple.ngram_size
 inline constexpr int HEADS_PER_NGRAM = 8;       // qwen4exp.ple.heads_per_ngram
 inline constexpr int PLE_N_HEADS = (NGRAM_SIZE - 1) * HEADS_PER_NGRAM;   // 16
-inline constexpr int PLE_HEAD_DIM = NG_N_EMBD / PLE_N_HEADS;   // 160: qwen4exp.embedding_length_per_layer_input (16 heads make one hidden row)
 inline constexpr int PLE_CONV_KERNEL = 4;       // qwen4exp.ple.conv_kernel
 inline constexpr int32_t PLE_EOS_TOKEN_ID = 248044;
-inline constexpr int NG_HC = strata::core::kCompiledGeometry.hc;                 // hyper_connection.count
-inline constexpr int NG_HC_DIM = NG_HC * NG_N_EMBD;                      // 10240
 inline constexpr int NG_HIST = (PLE_CONV_KERNEL - 1) * NGRAM_SIZE;       // 9
 inline constexpr int32_t TOKEN_NULL = -1;       // LLAMA_TOKEN_NULL
 inline constexpr float NG_RMS_EPS = 1e-6f;
 
+/// Gets the values in one row of the PLE table (qwen4exp.embedding_length_per_layer_input, 160 in Flash-Next): a
+/// token's PLE_N_HEADS rows make one n_embd-wide vector.
+constexpr int get_ple_head_dim(const core::ModelGeometry& g = core::get_kernel_geometry()) {
+    return int(g.n_embd) / PLE_N_HEADS;
+}
+/// Gets the bytes of one IQ4_NL row of the PLE table, blocks of 32 values at 18 bytes (90 in Flash-Next).
+constexpr int get_ple_row_bytes(const core::ModelGeometry& g = core::get_kernel_geometry()) {
+    return (get_ple_head_dim(g) / 32) * 18;
+}
+static_assert([] {
+    for (const core::ModelGeometry& g : core::kCompiledGeometries)
+        if (get_ple_head_dim(g) % 32 != 0) return false;
+    return true;
+}(), "the PLE table's formats need rows of whole blocks of 32 values");
+
 // The table: [160, 320001536] IQ4_NL.  ne0 = 160 is the FAST axis, so one row is 160 contiguous elements =
 // 5 blocks of 32 at 18 bytes = 90 bytes.  The head-slowest flatten then makes 16 rows exactly n_embd = 2560.
 inline constexpr uint64_t PLE_TABLE_ROWS = 320001536ull;
-inline constexpr int PLE_ROW_BYTES = (PLE_HEAD_DIM / 32) * 18;           // 90: an IQ4_NL row
-inline constexpr int PLE_ROW_BYTES_FP8 = PLE_HEAD_DIM;                   // 160: an F8_E4M3 row, one byte a value
-inline constexpr int PLE_ROW_BYTES_Q5_1 = (PLE_HEAD_DIM / 32) * 24;     // 120: a Q5_1 row (a Q5_K_M finetune)
-inline constexpr int PLE_ROW_BYTES_Q8_0 = (PLE_HEAD_DIM / 32) * 34;     // 170: a Q8_0 row (UD-Q6_K_XL, Swift-1.5 Q4_K_L)
-inline constexpr int PLE_ROW_BYTES_BF16 = PLE_HEAD_DIM * 2;             // 320: a BF16 row, two bytes a value
-inline constexpr int PLE_ROW_BYTES_NVFP4 = PLE_HEAD_DIM / 2 + PLE_HEAD_DIM / 16;   // 90: 80 B of E2M1 codes + 10 E4M3 block scales
-inline constexpr int PLE_ROW_BYTES_MAX = PLE_ROW_BYTES_BF16;             // the widest row any format in `ple_formats()` has
+/// The widest row any format in `ple_formats()` has (BF16) in any compiled shape.
+inline constexpr int PLE_ROW_BYTES_MAX = [] {
+    int widest = 0;
+    for (const core::ModelGeometry& g : core::kCompiledGeometries) widest = std::max(widest, get_ple_head_dim(g) * 2);
+    return widest;
+}();
 
 /// THE FORMATS OF THE TABLE, ONE ROW EACH. A table type is one entry here (its GGUF type name, the bytes of one
 /// 160-value row, how to turn a row into floats) and nothing else: `PleTable::open`, `format()`, the reader's row size,
 /// the error string and the buffers' size all read this list, so a new format cannot be in one switch and missing from
-/// another. A row is always `PLE_HEAD_DIM` = 160 values = 5 blocks of 32 for the block formats.
+/// another. A row is always `get_ple_head_dim()` values (160 = 5 blocks of 32 in Flash-Next).
 enum class PleFormat : uint8_t { IQ4_NL, Q5_0, F8_E4M3, Q5_1, Q8_0, Q4_0, BF16, NVFP4 };
 
 struct PleFormatInfo {
     PleFormat id;
     const char* name;          ///< what `PleTable::format()` returns
     const char* gguf_type;     ///< `TensorInfo::type_name()` of the table tensor ("I8" for F8_E4M3: GGUF has no FP8 type)
-    uint32_t row_bytes;        ///< bytes of one 160-value row in the file
+    uint32_t block_bytes;      ///< bytes of 32 consecutive values of a row in the file
     bool needs_scale;          ///< the table has one scale in the GGUF metadata (`strata.ple.scale`): F8_E4M3 and NVFP4
     void (*dequant)(const uint8_t* row, float scale, float* out160);
+
+    /// Gets the bytes of one row in the file.
+    uint32_t row_bytes() const { return uint32_t(get_ple_head_dim() / 32) * block_bytes; }
 };
 
 /// Every format, in the order of `PleFormat`; `ple_format_count()` entries.
@@ -197,9 +211,10 @@ public:
     /// as ONE reader request - page dedupe and sort across the whole batch, the reader's full queue depth.  Not
     /// while a single-token `issue` is pending.  The mapped mode gathers row by row.
     bool gather_batch(const uint32_t* rows, size_t n_tokens, float* out, std::string& err);
-    /// STRATA_PLE_COMPACT: the same rows as their raw IQ4_NL bytes (n_tokens x 16 rows of PLE_ROW_BYTES; a row past the
-    /// table: scale 0 and code 8 everywhere, which decode to the +0.0f gather_batch writes) for ple_iq4nl_dequant on the device.  False (nothing
-    /// written) unless the table is in memory (--ple-io ram / mmap) and IQ4_NL.
+    /// STRATA_PLE_COMPACT: the same rows as their raw IQ4_NL bytes (n_tokens x 16 rows of get_ple_row_bytes(); a
+    /// row past the table: scale 0 and code 8 everywhere, which decode to the +0.0f gather_batch writes) for
+    /// ple_iq4nl_dequant on the device.  False (nothing written) unless the table is in memory (--ple-io ram / mmap)
+    /// and IQ4_NL.
     bool gather_raw_iq4nl(const uint32_t* rows, size_t n_tokens, uint8_t* out) const;
 
     /// Fault injection (Direct mode): every row read completes no earlier than `us` after issue.

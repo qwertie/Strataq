@@ -27,17 +27,19 @@
 #include <vector>
 
 namespace cpu = strata::kernels::cpu;
+/// Flash-Next's Q2_0 sizes (the default compiled shape).
+const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
 
 namespace {
 
 bool read_blob(const char* path, long long index, std::vector<uint8_t>& out) {
-    out.assign(cpu::BLOB, 0);
+    out.assign(q2.BLOB, 0);
     std::FILE* f = std::fopen(path, "rb");
     if (!f) return false;
 #if defined(_MSC_VER)
-    if (_fseeki64(f, index * (long long) cpu::BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
+    if (_fseeki64(f, index * (long long) q2.BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
 #else
-    if (fseeko(f, (off_t) index * (off_t) cpu::BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
+    if (fseeko(f, (off_t) index * (off_t) q2.BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
 #endif
     const size_t got = std::fread(out.data(), 1, out.size(), f);
     std::fclose(f);
@@ -84,18 +86,18 @@ int main(int argc, char** argv) {
 
     std::mt19937 rng(99);
     std::normal_distribution<float> gauss(0.0f, 1.0f);
-    std::vector<float> x(cpu::H);
+    std::vector<float> x(q2.H);
     for (auto& v : x) v = gauss(rng);
 
     cpu::ActQ act;
-    cpu::act_quant_q8_1(x.data(), cpu::H, act);
+    cpu::act_quant_q8_1(x.data(), q2.H, act);
 
     // ---- serial reference
-    std::vector<float> ref((size_t) NEXP * cpu::H);
+    std::vector<float> ref((size_t) NEXP * q2.H);
     {
         cpu::ExpertScratch ws;
         for (int e = 0; e < NEXP; ++e)
-            cpu::s2_expert_vnni_q(blobs[(size_t) e].data(), act, ref.data() + (size_t) e * cpu::H, ws);
+            cpu::s2_expert_vnni_q(blobs[(size_t) e].data(), act, ref.data() + (size_t) e * q2.H, ws);
     }
 
     // ---- the pool
@@ -108,7 +110,7 @@ int main(int argc, char** argv) {
     std::printf("  %-44s %d\n", "workers", pool.workers());
 
     std::vector<cpu::ExpertJob> jobs((size_t) NEXP);
-    std::vector<float> got((size_t) NEXP * cpu::H);
+    std::vector<float> got((size_t) NEXP * q2.H);
     std::vector<float> weights((size_t) NEXP);
     for (int e = 0; e < NEXP; ++e) weights[(size_t) e] = 0.1f * (float) (e + 1);
 
@@ -119,29 +121,29 @@ int main(int argc, char** argv) {
     for (int e = 0; e < NEXP; ++e) {
         jobs[(size_t) e].blob = blobs[(size_t) e].data();
         jobs[(size_t) e].act = &act;
-        jobs[(size_t) e].out = got.data() + (size_t) e * cpu::H;
+        jobs[(size_t) e].out = got.data() + (size_t) e * q2.H;
         jobs[(size_t) e].weight = weights[(size_t) e];
         jobs[(size_t) e].slot = e;
-        std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + cpu::H, SENTINEL);
+        std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
     }
     pool.run(jobs.data(), NEXP);
 
     long long not_run = 0, diff = 0;
     float worst = 0.f;
     for (int e = 0; e < NEXP; ++e)
-        for (int i = 0; i < cpu::H; ++i) {
-            const float a = ref[(size_t) e * cpu::H + i], b = got[(size_t) e * cpu::H + i];
+        for (int i = 0; i < q2.H; ++i) {
+            const float a = ref[(size_t) e * q2.H + i], b = got[(size_t) e * q2.H + i];
             if (b == SENTINEL) { ++not_run; continue; }
             if (std::memcmp(&a, &b, 4) != 0) ++diff;
             worst = std::fmax(worst, std::fabs(a - b));
         }
     std::printf("  %-44s %s (%lld of %d outputs untouched)\n", "every job ran exactly once",
-                not_run ? "*** NO ***" : "yes", not_run, NEXP * cpu::H);
+                not_run ? "*** NO ***" : "yes", not_run, NEXP * q2.H);
     if (not_run) ++bad;
     // BIT-IDENTICAL, not "close".  Each worker has a private scratch and the activation is shared read-only,
     // so any difference at all is a race or a scratch collision - and a tolerance would hide exactly that.
     std::printf("  %-44s %s (%lld of %d differ, worst |d| %.3e)\n", "identical to the serial run",
-                diff ? "*** NO ***" : "yes", diff, NEXP * cpu::H, (double) worst);
+                diff ? "*** NO ***" : "yes", diff, NEXP * q2.H, (double) worst);
     if (diff) ++bad;
 
     // ---- 3: repeated batches.  A park protocol that works once and corrupts on the second call is the
@@ -149,11 +151,11 @@ int main(int argc, char** argv) {
     {
         int repeats_bad = 0;
         for (int r = 0; r < 200; ++r) {
-            for (int e = 0; e < NEXP; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + cpu::H, SENTINEL);
+            for (int e = 0; e < NEXP; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
             pool.run(jobs.data(), NEXP);
             for (int e = 0; e < NEXP && !repeats_bad; ++e)
-                for (int i = 0; i < cpu::H; ++i)
-                    if (std::memcmp(&ref[(size_t) e * cpu::H + i], &got[(size_t) e * cpu::H + i], 4) != 0) {
+                for (int i = 0; i < q2.H; ++i)
+                    if (std::memcmp(&ref[(size_t) e * q2.H + i], &got[(size_t) e * q2.H + i], 4) != 0) {
                         ++repeats_bad;
                         break;
                     }
@@ -169,11 +171,11 @@ int main(int argc, char** argv) {
         for (int n : {1, 2, pool.workers() - 1 > 0 ? pool.workers() - 1 : 1, pool.workers(),
                       pool.workers() + 1, NEXP}) {
             if (n < 1 || n > NEXP) continue;
-            for (int e = 0; e < n; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + cpu::H, SENTINEL);
+            for (int e = 0; e < n; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
             pool.run(jobs.data(), n);
             for (int e = 0; e < n && !size_bad; ++e)
-                for (int i = 0; i < cpu::H; ++i)
-                    if (std::memcmp(&ref[(size_t) e * cpu::H + i], &got[(size_t) e * cpu::H + i], 4) != 0) {
+                for (int i = 0; i < q2.H; ++i)
+                    if (std::memcmp(&ref[(size_t) e * q2.H + i], &got[(size_t) e * q2.H + i], 4) != 0) {
                         ++size_bad;
                         break;
                     }
@@ -201,7 +203,7 @@ int main(int argc, char** argv) {
         std::vector<double> sorted = t;
         std::sort(sorted.begin(), sorted.end());
         const double best = sorted.front(), median = sorted[sorted.size() / 2], worst = sorted.back();
-        const double gbs = (double) NEXP * cpu::BLOB / (best * 1e-3) / 1e9;
+        const double gbs = (double) NEXP * q2.BLOB / (best * 1e-3) / 1e9;
         std::printf("\n  %-44s %7.3f ms   (%.1f GB/s)\n", "10 experts, one layer (best of 20)",
                     best, gbs);
         std::printf("  %-44s %7.3f / %7.3f ms   (spread %.2fx)\n", "median / worst", median, worst,

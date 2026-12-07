@@ -1,8 +1,8 @@
 // src/models/qwen38/prefill/gdn_tc.cuh - the chunked DeltaNet recurrence's scan on the tensor cores (STRATA_GDN_TC=1), sm_80+.
 //
 // Included inside the anonymous namespace of src/prefill/kernels.cu and of src/prefill/gdn_rec_parity.cu, after
-// gdn_chunk_scan_kernel (the harness runs the engine's kernels verbatim: one text, included twice).  It uses S, HK, HV,
-// C, VPK, GCH, GSB, GTP, gdn_cp16 / gdn_cp_commit / gdn_cp_wait_all from there and reads no environment.
+// gdn_chunk_scan_kernel (the harness runs the engine's kernels verbatim: one text, included twice).  It uses S, GCH,
+// GSB, GTP, gdn_cp16 / gdn_cp_commit / gdn_cp_wait_all from there and reads no environment.
 //
 // gdn_chunk_scan_kernel's chunk algebra (kernels.cu, "STRATA_GDN_CHUNKED=1"), every product transposed so that a
 // warp's slice of the state is the mma A operand and never leaves its registers: a block per value head, warp w owns
@@ -66,13 +66,15 @@ struct GtcScratch {
     uint16_t* kq;
     uint16_t* pi;
 };
-constexpr size_t kTcTiBytes = (size_t) GTC_NB * HV * 2 * GCH * GCH * 2, kTcTeBytes = (size_t) GTC_NB * HV * 4,
-                 kTcScBytes = (size_t) GTC_NB * HV * GCH * 16, kTcKqBytes = (size_t) GTC_NB * HK * 4 * GCH * S * 2,
-                 kTcPiBytes = (size_t) GTC_NB * HV * 2 * GCH * GCH * 2;
-// the frozen total is Flash-Next's (HK 16, HV 48); any other shape is sized by the formulas above
-static_assert(HV != 48 || HK != 16 || kTcTiBytes + kTcTeBytes + kTcScBytes + kTcKqBytes + kTcPiBytes == 60305408, "gdn_tc.cuh: the scratch plan");
 // allocated on first use and kept, as gdn_chunk_scratch (kernels.cu); ti == nullptr when the card had no room
+template <class Shape, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads>
 GtcScratch gdn_tc_scratch() {
+    constexpr size_t kTcTiBytes = (size_t) GTC_NB * HV * 2 * GCH * GCH * 2, kTcTeBytes = (size_t) GTC_NB * HV * 4,
+                     kTcScBytes = (size_t) GTC_NB * HV * GCH * 16, kTcKqBytes = (size_t) GTC_NB * HK * 4 * GCH * S * 2,
+                     kTcPiBytes = (size_t) GTC_NB * HV * 2 * GCH * GCH * 2;
+    // the frozen total is Flash-Next's (HK 16, HV 48); any other shape is sized by the formulas above
+    static_assert(HV != 48 || HK != 16 || kTcTiBytes + kTcTeBytes + kTcScBytes + kTcKqBytes + kTcPiBytes == 60305408,
+                  "gdn_tc.cuh: the scratch plan");
     static unsigned char* bufs[64] = {};
     GtcScratch r = {nullptr, nullptr, nullptr, nullptr, nullptr};
     int dev = 0;
@@ -296,12 +298,14 @@ __device__ __forceinline__ void gtc_update_state(float (&s)[16][4], const float 
 // largest |T| (2^-et beside them in te).  The Gram entries are within 3 x 2^-22 of exact (the scan's bound), so T and
 // P differ from gdn_chunk_prep_kernel's by that.
 constexpr size_t kTcPrepSmem = (size_t) 4 * GCH * GTC_KP * 2 + 2 * GCH * GTP * 4;   // the images, then k_t.k_i and q_t.k_i
-static_assert(VPK * GCH * GTP * 4 <= 4 * GCH * GTC_KP * 2, "gdn_tc_prep_kernel: A fits where the images were");
+template <class Shape>
 __global__ void __launch_bounds__(256) gdn_tc_prep_kernel(const float* __restrict__ h, const float* __restrict__ gate,
                                                           const float* __restrict__ beta, uint16_t* __restrict__ ti,
                                                           float* __restrict__ te, float4* __restrict__ sc,
                                                           uint16_t* __restrict__ kq, uint16_t* __restrict__ pi, int64_t t0,
                                                           int64_t T) {
+    constexpr int HK = Shape::g.ssm_k_heads, HV = Shape::g.ssm_v_heads, C = Shape::g.ssm_conv_channels, VPK = HV / HK;
+    static_assert(VPK * GCH * GTP * 4 <= 4 * GCH * GTC_KP * 2, "gdn_tc_prep_kernel: A fits where the images were");
     extern __shared__ __align__(16) float gsm[];
     uint16_t* im = reinterpret_cast<uint16_t*>(gsm);   // [4][GCH][GTC_KP]  k hi, k lo, q hi, q lo (x 2^8)
     float* skk = gsm + 4 * GCH * GTC_KP / 2;           // [GCH][GTP]  k_t.k_i
@@ -439,13 +443,14 @@ __global__ void __launch_bounds__(256) gdn_tc_prep_kernel(const float* __restric
 // 8 warps, 2 a sub-partition, may have 255).
 // NORM (step 5: the output norm fused, the FP16 output written here) is not implemented yet; oc_out takes the FP32
 // output as gdn_chunk_scan_kernel writes it.
-template <bool NORM, bool SPLIT = false, int NP = 3, int NTL = 1>
+template <class Shape, bool NORM, bool SPLIT = false, int NP = 3, int NTL = 1>
 __global__ void __launch_bounds__(GTC_CW * 32, 1)
 gdn_tc_scan_kernel(float* __restrict__ state, const float* __restrict__ h, const uint16_t* __restrict__ tig_,
                    const float* __restrict__ teg, const float4* __restrict__ scg, const uint16_t* __restrict__ kqg,
                    const uint16_t* __restrict__ pig, float* __restrict__ oc_out, int64_t t0, int nch, int64_t T,
                    const float* __restrict__ zg = nullptr, const float* __restrict__ gamma = nullptr, float eps = 0.0f,
                    uint16_t* __restrict__ y16 = nullptr, int64_t ld16 = 0) {
+    constexpr int HK = Shape::g.ssm_k_heads, HV = Shape::g.ssm_v_heads, C = Shape::g.ssm_conv_channels;
     // NORM (SPLIT only): the output norm of gdn_out_norm_kernel fused: the scan writes the FP16 y16 = o rsqrt(mean(o^2) + eps) gamma
     // sigmoid(z) itself (the sums of squares across the block's 8 warps through shared memory), and not the FP32 o: one pass less
     // over the 24 KB-a-token output.  Another summation order than the kernel's 4 partials (not bitwise).

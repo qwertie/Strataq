@@ -30,6 +30,12 @@
 namespace k = strata::kernels;
 namespace o = strata::kernels::ple_oracle;
 
+// The oracle vectors and the table are Flash-Next's (the default compiled shape).
+constexpr int NG_N_EMBD = (int) strata::core::FlashNext::g.n_embd, NG_HC = (int) strata::core::FlashNext::g.hc;
+constexpr int NG_HC_DIM = NG_HC * NG_N_EMBD;
+constexpr int PLE_HEAD_DIM = k::get_ple_head_dim(strata::core::FlashNext::g);
+constexpr int PLE_ROW_BYTES = k::get_ple_row_bytes(strata::core::FlashNext::g);
+
 namespace {
 
 void ck(cudaError_t e, const char* what) {
@@ -123,7 +129,7 @@ std::vector<uint8_t> read_path(const char* path) {
 /// Dequantize one IQ4_NL row with an INTERLEAVED nibble order, to show the correct split-half order is
 /// observable.  Deliberately shares nothing with the kernel's decoder.
 void deq_interleaved(const uint8_t* row, float* out160) {
-    for (int b = 0; b < k::PLE_HEAD_DIM / 32; ++b) {
+    for (int b = 0; b < PLE_HEAD_DIM / 32; ++b) {
         const uint8_t* blk = row + (size_t) b * 18;
         uint16_t db;
         std::memcpy(&db, blk, 2);
@@ -152,7 +158,7 @@ bool load_capture(const char* in_path, const char* out_path, PleCapture& c) {
     if (std::fread(&c.eps, 4, 1, fi) != 1) { std::fclose(fi); return false; }
     // Validate before deriving sizes or allocating. This bounded diagnostic
     // format is for this model's geometry and at most 64 captured tokens.
-    if (c.n_embd != k::NG_N_EMBD || c.hc != k::NG_HC || c.nt <= 0 || c.nt > 64 ||
+    if (c.n_embd != NG_N_EMBD || c.hc != NG_HC || c.nt <= 0 || c.nt > 64 ||
         c.kern != k::PLE_CONV_KERNEL || c.dil != k::NGRAM_SIZE || c.eps != k::NG_RMS_EPS) {
         std::fclose(fi); return false;
     }
@@ -186,7 +192,7 @@ bool load_capture(const char* in_path, const char* out_path, PleCapture& c) {
 }
 
 int history_advance_regression() {
-    const size_t channels = (size_t) k::NG_HC_DIM, rows = (size_t) k::NG_HIST, guard = 16;
+    const size_t channels = (size_t) NG_HC_DIM, rows = (size_t) k::NG_HIST, guard = 16;
     const size_t count = channels * rows;
     std::vector<float> expected(count), normalized(channels), actual(count);
     for (size_t c = 0; c < channels; ++c)
@@ -280,7 +286,7 @@ int main(int argc, char** argv) {
     bool preflight_done = false;
     if (selftest || check_fixtures) {
         if (!table.open(gguf, err) || table.rows() != o::kTableRows ||
-            file_size(gguf.c_str()) != (long long) o::kTableDataStart + (long long) o::kTableRows * k::PLE_ROW_BYTES) {
+            file_size(gguf.c_str()) != (long long) o::kTableDataStart + (long long) o::kTableRows * PLE_ROW_BYTES) {
             std::fprintf(stderr, "ple_parity: required PLE table is missing or incompatible: %s (%s)\n", gguf.c_str(), err.c_str());
             return 2;
         }
@@ -467,7 +473,7 @@ int main(int argc, char** argv) {
     // which is self-consistent and wrong.
     {
         const long long sz = file_size(gguf.c_str());
-        const long long need = (long long) o::kTableDataStart + (long long) table.rows() * k::PLE_ROW_BYTES;
+        const long long need = (long long) o::kTableDataStart + (long long) table.rows() * PLE_ROW_BYTES;
         const bool ok = sz == need;
         std::printf("  %-46s %s (%lld vs %lld; data_start %llu)\n",
                     "data_start + rows*90 == file size", ok ? "yes" : "*** NO ***", sz, need,
@@ -481,13 +487,13 @@ int main(int argc, char** argv) {
         int probe_bad = 0;
         for (int p = 0; p < o::kProbeCount; ++p) {
             const uint32_t row = o::kProbeRows[p];
-            std::vector<float> got(k::PLE_HEAD_DIM);
+            std::vector<float> got(PLE_HEAD_DIM);
             table.read_row(row, got.data());
             const std::vector<uint8_t> raw =
-                read_at(gguf.c_str(), (long long) o::kTableDataStart + (long long) row * k::PLE_ROW_BYTES,
-                        (size_t) k::PLE_ROW_BYTES);
-            if (raw.size() != (size_t) k::PLE_ROW_BYTES) { std::printf("  short read at row %u\n", row); ++probe_bad; continue; }
-            std::vector<float> ref(k::PLE_HEAD_DIM);
+                read_at(gguf.c_str(), (long long) o::kTableDataStart + (long long) row * PLE_ROW_BYTES,
+                        (size_t) PLE_ROW_BYTES);
+            if (raw.size() != (size_t) PLE_ROW_BYTES) { std::printf("  short read at row %u\n", row); ++probe_bad; continue; }
+            std::vector<float> ref(PLE_HEAD_DIM);
             k::iq4nl_dequant_row(raw.data(), ref.data());
             // the sampled values from the generator (numpy), which is the oracle proper.
             // NOT `fmax`: it DISCARDS NaN, so a NaN element would leave these at 0 and the row would report
@@ -495,13 +501,13 @@ int main(int argc, char** argv) {
             double head = 0, tail = 0, sum = 0;
             for (int i = 0; i < 8; ++i) {
                 const double dh = std::fabs((double) got[i] - (double) o::kProbeHead[p][i]);
-                const double dt = std::fabs((double) got[k::PLE_HEAD_DIM - 8 + i] -
+                const double dt = std::fabs((double) got[PLE_HEAD_DIM - 8 + i] -
                                             (double) o::kProbeTail[p][i]);
                 if (p == 0 && i == 0) { head = dh; tail = dt; }
                 else { head = (dh > head) ? dh : head; tail = (dt > tail) ? dt : tail; }
             }
-            for (int i = 0; i < k::PLE_HEAD_DIM; ++i) sum += std::fabs((double) got[i]);
-            const long long nfg = nonfinite(got.data(), k::PLE_HEAD_DIM);
+            for (int i = 0; i < PLE_HEAD_DIM; ++i) sum += std::fabs((double) got[i]);
+            const long long nfg = nonfinite(got.data(), PLE_HEAD_DIM);
             const bool ok = le(head, 0.0) && le(tail, 0.0) && le(std::fabs(sum - o::kProbeSum[p]), 1e-9) &&
                             nfg == 0;
             std::printf("  %-46s %s (row %u: head %.3e tail %.3e sum d %.3e, non-finite %lld)\n",
@@ -509,7 +515,7 @@ int main(int argc, char** argv) {
                         ok ? "yes" : "*** NO ***", row, head, tail, std::fabs(sum - o::kProbeSum[p]), nfg);
             if (!ok) ++probe_bad;
             // and the two decoders must agree with each other bit for bit
-            for (int i = 0; i < k::PLE_HEAD_DIM; ++i)
+            for (int i = 0; i < PLE_HEAD_DIM; ++i)
                 if (got[i] != ref[i]) { std::printf("      byte-level decode differs at %d\n", i); ++probe_bad; break; }
         }
         bad += probe_bad;
@@ -519,12 +525,12 @@ int main(int argc, char** argv) {
     {
         const std::vector<uint8_t> raw =
             read_at(gguf.c_str(), (long long) o::kTableDataStart +
-                                      (long long) o::kProbeRows[0] * k::PLE_ROW_BYTES,
-                    (size_t) k::PLE_ROW_BYTES);
-        std::vector<float> want(k::PLE_HEAD_DIM), inter(k::PLE_HEAD_DIM);
+                                      (long long) o::kProbeRows[0] * PLE_ROW_BYTES,
+                    (size_t) PLE_ROW_BYTES);
+        std::vector<float> want(PLE_HEAD_DIM), inter(PLE_HEAD_DIM);
         k::iq4nl_dequant_row(raw.data(), want.data());
         deq_interleaved(raw.data(), inter.data());
-        const double rel = rel_l1(want.data(), inter.data(), k::PLE_HEAD_DIM);
+        const double rel = rel_l1(want.data(), inter.data(), PLE_HEAD_DIM);
         const bool visible = gt(rel, 0.05);
         std::printf("  %-46s %s (%.2f%% apart; generator says %.4f)\n",
                     "split-half vs INTERLEAVED nibbles observable",
@@ -535,12 +541,12 @@ int main(int argc, char** argv) {
     // ---- and reading at file offset 0 instead of data_start must be observable ----------------------
     {
         const std::vector<uint8_t> at_ds = read_at(gguf.c_str(), (long long) o::kTableDataStart,
-                                                   (size_t) k::PLE_ROW_BYTES);
-        const std::vector<uint8_t> at_0 = read_at(gguf.c_str(), 0, (size_t) k::PLE_ROW_BYTES);
-        std::vector<float> ok_v(k::PLE_HEAD_DIM), at0(k::PLE_HEAD_DIM);
+                                                   (size_t) PLE_ROW_BYTES);
+        const std::vector<uint8_t> at_0 = read_at(gguf.c_str(), 0, (size_t) PLE_ROW_BYTES);
+        std::vector<float> ok_v(PLE_HEAD_DIM), at0(PLE_HEAD_DIM);
         k::iq4nl_dequant_row(at_ds.data(), ok_v.data());
         k::iq4nl_dequant_row(at_0.data(), at0.data());
-        const double rel = rel_l1(ok_v.data(), at0.data(), k::PLE_HEAD_DIM);
+        const double rel = rel_l1(ok_v.data(), at0.data(), PLE_HEAD_DIM);
         const bool visible = gt(rel, 0.05);
         std::printf("  %-46s %s (%.2f%% apart)\n",
                     "data_start 192 vs file offset 0 observable", visible ? "yes" : "*** NO ***", rel * 100);
@@ -550,25 +556,25 @@ int main(int argc, char** argv) {
     // ---- head-slowest flatten ----------------------------------------------------------------------
     {
         const uint32_t rows16[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-        std::vector<float> emb(k::NG_N_EMBD), one(k::PLE_HEAD_DIM);
+        std::vector<float> emb(NG_N_EMBD), one(PLE_HEAD_DIM);
         table.gather(rows16, emb.data());
         bool blockwise = true;
         for (int h = 0; h < k::PLE_N_HEADS && blockwise; ++h) {
             table.read_row((uint32_t) h, one.data());
-            for (int d = 0; d < k::PLE_HEAD_DIM; ++d)
-                if (emb[h * k::PLE_HEAD_DIM + d] != one[d]) { blockwise = false; break; }
+            for (int d = 0; d < PLE_HEAD_DIM; ++d)
+                if (emb[h * PLE_HEAD_DIM + d] != one[d]) { blockwise = false; break; }
         }
         // the rival: head-fastest, element (d,h) at d*16+h - a real transpose, not a reshape
-        std::vector<float> fast(k::NG_N_EMBD);
-        for (int d = 0; d < k::PLE_HEAD_DIM; ++d)
-            for (int h = 0; h < k::PLE_N_HEADS; ++h) fast[d * k::PLE_N_HEADS + h] = emb[h * k::PLE_HEAD_DIM + d];
+        std::vector<float> fast(NG_N_EMBD);
+        for (int d = 0; d < PLE_HEAD_DIM; ++d)
+            for (int h = 0; h < k::PLE_N_HEADS; ++h) fast[d * k::PLE_N_HEADS + h] = emb[h * PLE_HEAD_DIM + d];
         long long diff = 0;
-        for (int i = 0; i < k::NG_N_EMBD; ++i)
+        for (int i = 0; i < NG_N_EMBD; ++i)
             if (fast[i] != emb[i]) ++diff;
         std::printf("  %-46s %s (head h occupies [h*160,(h+1)*160))\n", "gather is head-slowest",
                     blockwise ? "yes" : "*** NO ***");
         std::printf("  %-46s %s (%lld of %d elements differ)\n", "head-fastest would differ",
-                    diff > 0 ? "yes" : "*** NO ***", diff, k::NG_N_EMBD);
+                    diff > 0 ? "yes" : "*** NO ***", diff, NG_N_EMBD);
         if (!blockwise || !diff) ++bad;
     }
 
@@ -581,7 +587,7 @@ int main(int argc, char** argv) {
     }
     std::printf("  capture: n_embd %d, hc %d, nt %d, kern %d, dil %d, eps %g\n", cap.n_embd, cap.hc, cap.nt,
                 cap.kern, cap.dil, (double) cap.eps);
-    if (cap.n_embd != k::NG_N_EMBD || cap.hc != k::NG_HC || cap.kern != k::PLE_CONV_KERNEL ||
+    if (cap.n_embd != NG_N_EMBD || cap.hc != NG_HC || cap.kern != k::PLE_CONV_KERNEL ||
         cap.dil != k::NGRAM_SIZE) {
         std::printf("  *** the capture's geometry is not the artifact's ***\n");
         return 1;
@@ -635,7 +641,7 @@ int main(int argc, char** argv) {
         double worst = 0;
         bool first = true;
         long long nf = 0;
-        for (int d = 0; d < k::NG_N_EMBD; ++d) {
+        for (int d = 0; d < NG_N_EMBD; ++d) {
             const uint8_t byte = key_codes[d / 4];
             const int code = (byte >> ((d % 4) * 2)) & 3;
             const float v = (float) (code + (-1)) * key_scales[d / 64];
@@ -651,8 +657,8 @@ int main(int argc, char** argv) {
     }
 
     // ---- run the block for both tokens of the capture ---------------------------------------------
-    const size_t hcd = (size_t) k::NG_HC_DIM, nd = (size_t) k::NG_N_EMBD;
-    std::vector<float> dev_key(hcd), dev_value(nd), dev_gate(k::NG_HC), dev_gated(hcd), dev_norm(hcd),
+    const size_t hcd = (size_t) NG_HC_DIM, nd = (size_t) NG_N_EMBD;
+    std::vector<float> dev_key(hcd), dev_value(nd), dev_gate(NG_HC), dev_gated(hcd), dev_norm(hcd),
         dev_conv(hcd), dev_res(hcd);
     float *d_emb = nullptr, *d_hid = nullptr, *d_hist = nullptr, *d_nk = nullptr, *d_nq = nullptr,
           *d_nc = nullptr, *d_ck = nullptr, *d_cv = nullptr, *d_cn = nullptr, *d_cr = nullptr;
@@ -668,7 +674,7 @@ int main(int argc, char** argv) {
     ck(cudaMalloc(&d_kc, key_codes.size()), "kc");
     ck(cudaMalloc(&d_vb, value_bf16.size() * 2), "vb");
     ck(cudaMalloc(&d_c1, conv1d_f16.size() * 2), "c1");
-    ck(cudaMalloc(&d_g, k::NG_HC * 4), "g");
+    ck(cudaMalloc(&d_g, NG_HC * 4), "g");
     ck(cudaMalloc(&d_v, nd * 4), "v");
     ck(cudaMalloc(&d_gd, hcd * 4), "gd");
     ck(cudaMalloc(&d_nm, hcd * 4), "nm");
@@ -731,9 +737,9 @@ int main(int argc, char** argv) {
         ck(cudaMemset(ple_ws, 0xa5, bytes), "PLE prelaunch guard sentinel");
         const struct AliasCase { float* k::PleOut::* field; size_t offset; } cases[] = {
             {&k::PleOut::key, 0}, {&k::PleOut::value, hcd}, {&k::PleOut::gate, hcd + nd},
-            {&k::PleOut::gated, hcd + nd + (size_t) k::NG_HC},
-            {&k::PleOut::normalized, 2 * hcd + nd + (size_t) k::NG_HC},
-            {&k::PleOut::conv, 3 * hcd + nd + (size_t) k::NG_HC}, {&k::PleOut::result, 0}
+            {&k::PleOut::gated, hcd + nd + (size_t) NG_HC},
+            {&k::PleOut::normalized, 2 * hcd + nd + (size_t) NG_HC},
+            {&k::PleOut::conv, 3 * hcd + nd + (size_t) NG_HC}, {&k::PleOut::result, 0}
         };
         int refused = 0;
         for (const auto& item : cases) {
@@ -755,17 +761,17 @@ int main(int argc, char** argv) {
     ck(cudaDeviceSynchronize(), "ple_block sync");
         ck(cudaMemcpy(dev_key.data(), d_ck, hcd * 4, cudaMemcpyDeviceToHost), "rck");
         ck(cudaMemcpy(dev_value.data(), d_cv, nd * 4, cudaMemcpyDeviceToHost), "rcv");
-        ck(cudaMemcpy(dev_gate.data(), d_g, k::NG_HC * 4, cudaMemcpyDeviceToHost), "rg");
+        ck(cudaMemcpy(dev_gate.data(), d_g, NG_HC * 4, cudaMemcpyDeviceToHost), "rg");
         ck(cudaMemcpy(dev_gated.data(), d_gd, hcd * 4, cudaMemcpyDeviceToHost), "rgd");
         ck(cudaMemcpy(dev_norm.data(), d_nm, hcd * 4, cudaMemcpyDeviceToHost), "rnm");
         ck(cudaMemcpy(dev_conv.data(), d_co, hcd * 4, cudaMemcpyDeviceToHost), "rco");
         ck(cudaMemcpy(dev_res.data(), d_cr, hcd * 4, cudaMemcpyDeviceToHost), "rcr");
 
-        const size_t ok_ = (size_t) t * hcd, ov = (size_t) t * nd, og = (size_t) t * (size_t) k::NG_HC;
+        const size_t ok_ = (size_t) t * hcd, ov = (size_t) t * nd, og = (size_t) t * (size_t) NG_HC;
         const Stage stages[] = {
             {"key        (grouped_norm of ple_key @ emb)", &dev_key, &cap.key, ok_, hcd},
             {"value      (ple_value @ emb, BF16)", &dev_value, &cap.value, ov, nd},
-            {"gate       (signed sqrt, sigmoid)", &dev_gate, &cap.gate, og, (size_t) k::NG_HC},
+            {"gate       (signed sqrt, sigmoid)", &dev_gate, &cap.gate, og, (size_t) NG_HC},
             {"gated      (value broadcast * gate)", &dev_gated, &cap.gated, ok_, hcd},
             {"normalized (grouped_norm(gated, ple_norm_conv))", &dev_norm, &cap.normalized, ok_, hcd},
             {"conv_out   (dilated conv, then SiLU)", &dev_conv, &cap.conv_out, ok_, hcd},
@@ -860,7 +866,7 @@ int main(int argc, char** argv) {
             // of the legacy CPU/F32 structural capture. Actual Q2_0 arithmetic is
             // checked separately by native_mmvq_parity against the pinned CUDA DLL.
             const size_t blocks = n_scales, native_bytes = blocks * 18, guard = 64;
-            const size_t qbytes = k::native_q8_1_bytes(k::NG_N_EMBD);
+            const size_t qbytes = k::native_q8_1_bytes(NG_N_EMBD);
             std::vector<uint8_t> native_key(native_bytes);
             for (size_t b = 0; b < blocks; ++b) {
                 std::memcpy(native_key.data() + b * 18, raw_scales.data() + b * 2, 2);
@@ -911,10 +917,10 @@ int main(int argc, char** argv) {
             for (int p = 0; p < std::min(cap.nt, 2); ++p) {
                 ck(cudaMemcpy(d_emb, cap.emb.data() + (size_t) p * nd, nd * 4, cudaMemcpyHostToDevice), "native PLE key input");
                 ck(cudaDeviceSynchronize(), "native PLE key input sync");
-                k::native_q2_0_f32(native_data, d_emb, native_q, raw_projection, k::NG_N_EMBD, k::NG_HC_DIM, 1, stream);
+                k::native_q2_0_f32(native_data, d_emb, native_q, raw_projection, NG_N_EMBD, NG_HC_DIM, 1, stream);
                 ck(cudaStreamSynchronize(stream), "native PLE raw key sync");
                 ck(cudaMemcpy(projected.data(), raw_projection, hcd * 4, cudaMemcpyDeviceToHost), "native PLE raw key read");
-                for (int c = 0; c < k::NG_HC; ++c) {
+                for (int c = 0; c < NG_HC; ++c) {
                     double sum = 0;
                     for (size_t j = 0; j < nd; ++j) { const float v = projected[(size_t) c * nd + j]; sum += double(v * v); }
                     const float scale = 1.0f / std::sqrt(float(sum / double(nd)) + k::NG_RMS_EPS);
@@ -1059,19 +1065,19 @@ int main(int argc, char** argv) {
     std::vector<float> hist_last;
     {
         const size_t H = hcd, N = nd;
-        std::vector<float> k_ref(H), q_ref(H), v_ref(N), gt_ref(k::NG_HC), gd_ref(H), nm_ref(H), cv_ref(H),
+        std::vector<float> k_ref(H), q_ref(H), v_ref(N), gt_ref(NG_HC), gd_ref(H), nm_ref(H), cv_ref(H),
             rs_ref(H);
         auto gnorm = [&](const float* x, const float* w, float* y, int n) {
-            for (int c = 0; c < k::NG_HC; ++c) {
+            for (int c = 0; c < NG_HC; ++c) {
                 double sum = 0.0;
-                for (int d = 0; d < k::NG_N_EMBD; ++d) {
-                    const float xv = x[c * k::NG_N_EMBD + d];
+                for (int d = 0; d < NG_N_EMBD; ++d) {
+                    const float xv = x[c * NG_N_EMBD + d];
                     sum += (double) (xv * xv);                 // f32 product, widened - as ggml does
                 }
-                const float mean = (float) (sum / k::NG_N_EMBD);
+                const float mean = (float) (sum / NG_N_EMBD);
                 const float scale = 1.0f / std::sqrt(mean + cap.eps);
-                for (int d = 0; d < k::NG_N_EMBD; ++d)
-                    y[c * k::NG_N_EMBD + d] = x[c * k::NG_N_EMBD + d] * scale * w[c * k::NG_N_EMBD + d];
+                for (int d = 0; d < NG_N_EMBD; ++d)
+                    y[c * NG_N_EMBD + d] = x[c * NG_N_EMBD + d] * scale * w[c * NG_N_EMBD + d];
             }
             (void) n;
         };
@@ -1086,25 +1092,25 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; i < N; ++i) a += (double) cap.w_key[o * N + i] * (double) emb[i];
                 k_ref[o] = (float) a;
             }
-            gnorm(k_ref.data(), cap.w_nk.data(), k_ref.data(), k::NG_N_EMBD);
-            gnorm(hid, cap.w_nq.data(), q_ref.data(), k::NG_N_EMBD);
+            gnorm(k_ref.data(), cap.w_nk.data(), k_ref.data(), NG_N_EMBD);
+            gnorm(hid, cap.w_nq.data(), q_ref.data(), NG_N_EMBD);
             for (size_t o = 0; o < N; ++o) {
                 double a = 0;
                 for (size_t i = 0; i < N; ++i) a += (double) cap.w_value[o * N + i] * (double) emb[i];
                 v_ref[o] = (float) a;
             }
-            for (int c = 0; c < k::NG_HC; ++c) {
+            for (int c = 0; c < NG_HC; ++c) {
                 double a = 0;
-                for (int d = 0; d < k::NG_N_EMBD; ++d)
-                    a += (double) k_ref[c * k::NG_N_EMBD + d] * (double) q_ref[c * k::NG_N_EMBD + d];
-                const float s = (float) (a / (double) 1.0) / std::sqrt((float) k::NG_N_EMBD);
+                for (int d = 0; d < NG_N_EMBD; ++d)
+                    a += (double) k_ref[c * NG_N_EMBD + d] * (double) q_ref[c * NG_N_EMBD + d];
+                const float s = (float) (a / (double) 1.0) / std::sqrt((float) NG_N_EMBD);
                 const float mag = std::sqrt(std::fmax(std::fabs(s), 1e-6f));
                 const float sgn = (s > 0) ? 1.0f : ((s < 0) ? -1.0f : 0.0f);
                 gt_ref[c] = 1.0f / (1.0f + std::exp(-(sgn * mag)));
             }
             for (size_t i = 0; i < H; ++i)
                 gd_ref[i] = v_ref[i % N] * gt_ref[i / N];
-            gnorm(gd_ref.data(), cap.w_nc.data(), nm_ref.data(), k::NG_N_EMBD);
+            gnorm(gd_ref.data(), cap.w_nc.data(), nm_ref.data(), NG_N_EMBD);
             for (size_t c = 0; c < H; ++c) {
                 float acc = 0;
                 for (int kk = 0; kk < k::PLE_CONV_KERNEL; ++kk) {
@@ -1119,12 +1125,12 @@ int main(int argc, char** argv) {
             }
             for (size_t i = 0; i < H; ++i) rs_ref[i] = hid[i] + gd_ref[i] + cv_ref[i];
 
-            const size_t ok_ = (size_t) t * H, ov = (size_t) t * N, og = (size_t) t * (size_t) k::NG_HC;
+            const size_t ok_ = (size_t) t * H, ov = (size_t) t * N, og = (size_t) t * (size_t) NG_HC;
             struct HCmp { const char* name; const std::vector<float>* got; const std::vector<float>* all;
                           size_t off; size_t n; };
             const HCmp cmps[] = {
                 {"key", &k_ref, &cap.key, ok_, H},          {"value", &v_ref, &cap.value, ov, N},
-                {"gate", &gt_ref, &cap.gate, og, (size_t) k::NG_HC},
+                {"gate", &gt_ref, &cap.gate, og, (size_t) NG_HC},
                 {"gated", &gd_ref, &cap.gated, ok_, H},     {"normalized", &nm_ref, &cap.normalized, ok_, H},
                 {"conv_out", &cv_ref, &cap.conv_out, ok_, H},
                 {"result", &rs_ref, &cap.result, ok_, H},

@@ -202,15 +202,38 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 constexpr float EPS = 1e-6f;
-// the shape the engine is compiled for (include/strata/core/geometry.hpp; -DSTRATA_GEOMETRY picks it)
-constexpr int64_t N = strata::core::kCompiledGeometry.n_embd, HC = strata::core::kCompiledGeometry.hc, D = N * HC, LR = strata::core::kCompiledGeometry.hc_lr, K = strata::core::kCompiledGeometry.n_expert_used, NE = strata::core::kCompiledGeometry.n_expert;
-constexpr int64_t C = strata::core::kCompiledGeometry.ssm_conv_channels, ZV = strata::core::kCompiledGeometry.ssm_value_dim, HV = strata::core::kCompiledGeometry.ssm_v_heads;
+// The loaded model's sizes (core::get_kernel_geometry), set by read_kernel_sizes; variables because one program runs
+// every compiled shape.
+int64_t N, HC, D, LR, K, NE;
+int64_t C, ZV, HV;
 // widths the buffers and kernel arguments below are written in (int, as the literals they replace were)
-constexpr int kEmbd = (int) strata::core::kCompiledGeometry.n_embd, kFF = (int) strata::core::kCompiledGeometry.n_ff, kFF2 = 2 * kFF;
-constexpr int kNHead = (int) strata::core::kCompiledGeometry.n_head, kNKv = (int) strata::core::kCompiledGeometry.n_head_kv, kHeadDim = (int) strata::core::kCompiledGeometry.head_dim;
-constexpr int kQW = kNHead * kHeadDim, kQFull = 2 * kQW, kKvW = kNKv * kHeadDim;
-static_assert(kQW == strata::core::kCompiledGeometry.ssm_value_dim, "prefill: the attention width (heads x head_dim) and the GDN value width share the m.q / m.attn / m.attn_h buffers, so they must be equal");
-constexpr int kIdxQHeads = (int) strata::core::kCompiledGeometry.idx_q_heads, kIdxK = (int) strata::core::kCompiledGeometry.idx_key_dim, kIdxQW = kIdxQHeads * kIdxK;
+int kEmbd, kFF, kFF2;
+int kNHead, kNKv, kHeadDim;
+int kQW, kQFull, kKvW;
+int kIdxQHeads, kIdxK, kIdxQW;
+static_assert([] {
+    for (const strata::core::ModelGeometry& g : strata::core::kCompiledGeometries)
+        if (g.n_head * g.head_dim != g.ssm_value_dim) return false;
+    return true;
+}(), "prefill: the attention width (heads x head_dim) and the GDN value width share the m.q / m.attn / m.attn_h "
+     "buffers, so they must be equal");
+/// The largest expert count of the compiled shapes: the length of PeerPrefill's per-group arrays.
+constexpr int64_t kMaxNE = strata::kernels::cpu::get_largest_compiled(&strata::core::ModelGeometry::n_expert);
+
+/// Sets the sizes above once; its first caller (Prefill::init or a bytes_needed) runs after core::set_kernel_shape.
+void read_kernel_sizes() {
+    static const bool done = [] {
+        const strata::core::ModelGeometry& g = strata::core::get_kernel_geometry();
+        N = g.n_embd, HC = g.hc, D = N * HC, LR = g.hc_lr, K = g.n_expert_used, NE = g.n_expert;
+        C = g.ssm_conv_channels, ZV = g.ssm_value_dim, HV = g.ssm_v_heads;
+        kEmbd = (int) g.n_embd, kFF = (int) g.n_ff, kFF2 = 2 * kFF;
+        kNHead = (int) g.n_head, kNKv = (int) g.n_head_kv, kHeadDim = (int) g.head_dim;
+        kQW = kNHead * kHeadDim, kQFull = 2 * kQW, kKvW = kNKv * kHeadDim;
+        kIdxQHeads = (int) g.idx_q_heads, kIdxK = (int) g.idx_key_dim, kIdxQW = kIdxQHeads * kIdxK;
+        return true;
+    }();
+    (void) done;
+}
 // plan v0.3 P6: staging holds the largest blob of the pack (a native pack's blobs differ per layer)
 inline int64_t MAXBLOB() { return (int64_t) strata::kernels::cpu::expert_layout().max_blob; }
 constexpr int STAGE = 8;           // host->device expert staging ring (chunks below stream_all_min())
@@ -953,7 +976,7 @@ struct PeerPrefill {
     cudaEvent_t ev_done = nullptr;  // on the peer: its rows have landed in the primary's Dm
     // multi-GPU: the result rows go back group by group on a second stream while the next group computes
     cudaStream_t s_out = nullptr;
-    static constexpr int kGrpEv = NE / 16 + 2;
+    static constexpr int kGrpEv = kMaxNE / 16 + 2;
     cudaEvent_t ev_grp[kGrpEv] = {};
     bool out_pending = false;       // s_out may still read Dm (the next layer's products wait for it)
     bool out_pipe = true;
@@ -1002,7 +1025,7 @@ struct PeerPrefill {
     int32_t* host_src = nullptr;          // the peer's rows' tokens (mapped, portable)
     int32_t* host_bounds = nullptr;       // its group bounds (mapped, portable)
     size_t host_x_cap = 0, host_rows_cap = 0, host_src_cap = 0;   // elements
-    static constexpr size_t kHostBounds = 2 * (NE + NE / 16 + 2) + 64;
+    static constexpr size_t kHostBounds = 2 * (kMaxNE + kMaxNE / 16 + 2) + 64;
     int64_t back_at = 0, back_rows = 0;
     // SUMS (the host route's default, STRATA_PF_PEER_SUMS=0: rows): the peer adds its rows into one weighted sum per
     // token (`sum`, from the routing weights `wk` and each row's routed pair `pair`) and sends that back (`host_sum`,
@@ -1893,6 +1916,7 @@ void warm_gemm_libraries(int device) {
 bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
                    core::ExpertSource* src, const core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
                    void* stream, std::string& err, void* borrow, uint64_t borrow_bytes, bool borrow_spill) {
+    read_kernel_sizes();
     Impl& m = *impl_;
     int64_t tr_last = pf_alloc_trace() ? pf_free_mib() : 0;
     pf_mark("init: start (chunk, then the sign tables)", tr_last);
@@ -2234,7 +2258,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         }
     }
     m.ple_emb = o.take<float>(T * N, ok);
-    m.ple_norm = o.take<float>((size_t) strata::kernels::NG_HC_DIM, ok);
+    m.ple_norm = o.take<float>((size_t) g.hc_dim(), ok);
     take_stage(o, ss, s, m.stage, ok);
     m.T = (int64_t) T;
     m.group_cap = pf_group_scratch() && !m.fused_bufs ? group_cap_rows(T, m.g->n_expert) : 0;
@@ -2369,7 +2393,7 @@ bool Prefill::reserve_chunk(size_t T, std::string& err) {
         if (m.ple_raw_dev)
             (void) strata::core::release_device(m.ple_raw_dev);
         if (strata::core::allocate_device((void**) &m.ple_raw_dev,
-                T * strata::kernels::PLE_N_HEADS * strata::kernels::PLE_ROW_BYTES,
+                T * strata::kernels::PLE_N_HEADS * strata::kernels::get_ple_row_bytes(*m.g),
                 {"other", "Device allocations", "Prompt processing"}) != cudaSuccess) {
             m.ple_raw_dev = nullptr;
             (void) cudaGetLastError();
@@ -2380,6 +2404,7 @@ bool Prefill::reserve_chunk(size_t T, std::string& err) {
 }
 
 uint64_t Prefill::host_bytes_needed(int64_t chunk, bool hand_off) {
+    read_kernel_sizes();
     Alloc o;
     o.count_only = true;
     float* unused[2] = {};
@@ -2782,6 +2807,7 @@ uint64_t Prefill::bytes_needed_owned(const core::ModelGeometry& g, const core::S
 
 uint64_t Prefill::bytes_needed_impl(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk,
                                     bool owned_pages, bool src) {
+    read_kernel_sizes();
     // the same allocation sequence as `init` (`carve`), counted - with the MoE layout `carve` picks for the same source
     const size_t T = (size_t) chunk;
     bool ok = true;
@@ -2838,7 +2864,7 @@ uint64_t Prefill::bytes_needed_impl(const core::ModelGeometry& g, const core::Se
         for (int i = 0; i < stage_slots(T); ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
     }
     f(T * N);
-    f((size_t) strata::kernels::NG_HC_DIM);
+    f((size_t) g.hc_dim());
     strata::kernels::KvHostPools stage;
     take_stage(o, ss, s, stage, ok);
     return o.used + (8u << 20);   // alignment slack
@@ -3272,7 +3298,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     const bool ple_batch_env = ple_batch_enabled();
     const bool ple_batch = ple_on && ple_batch_env && strata::kernels::ple_native_postops_enabled() &&
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
-                           m.region_bytes / ((uint64_t) (3 * strata::kernels::NG_HC_DIM + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
+                           m.region_bytes / ((uint64_t) (3 * g.hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     const int32_t prev0[2] = {prev[0], prev[1]};
     auto ple_gather = [&m, &ss, tokens, n, prev0, C](int64_t c0, int buf, std::string& e) -> bool {
         const int64_t T = std::min(C, n - c0);
@@ -3444,7 +3470,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 return false;
             }
             // #1996: the pageable fallback (no RAM to pin) goes up through a pinned slot; the pinned buffers as before
-            const size_t raw_bytes = (size_t) T * strata::kernels::PLE_N_HEADS * strata::kernels::PLE_ROW_BYTES;
+            const size_t raw_bytes = (size_t) T * strata::kernels::PLE_N_HEADS * strata::kernels::get_ple_row_bytes(g);
             // STRATA_PLE_COPY_STREAM: the raw rows go up on their own stream once the previous chunk's dequant has read
             // the buffer (ple_raw_free), and the compute stream waits for them (ple_copied) only at the dequant - the
             // DMA overlaps layer 0 instead of idling the compute queue.  ple_copied still marks that buffer's upload
@@ -3857,7 +3883,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 pt.mark(kPfPle, cs);
                 const auto tp = Clock::now();
                 const strata::kernels::PleWeights& pw = ss.ple.w;
-                constexpr int64_t HD = strata::kernels::NG_HC_DIM;
+                const int64_t HD = g.hc_dim();
                 const uint64_t per_token = (uint64_t) (3 * HD + N + 4) * 4 + (uint64_t) N * (bf16x2(m.f16_io) ? 4 : 2) + 4096;
                 const int64_t SB = std::min<int64_t>(T, (int64_t) (m.region_bytes / per_token));
                 for (int64_t s0 = 0; s0 < T; s0 += SB) {
@@ -6173,7 +6199,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         const int64_t last = (n - 1) % C;
         std::fprintf(stderr, "strata dbg: prompt end: last residual row");
         bad(m.R + last * D, D);
-        if (ss.ple.ready()) { std::fprintf(stderr, "; PLE history"); bad(ss.ple.hist, (int64_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM); }
+        if (ss.ple.ready()) { std::fprintf(stderr, "; PLE history"); bad(ss.ple.hist, strata::kernels::NG_HIST * g.hc_dim()); }
         std::fprintf(stderr, "; GDN state 0");
         bad(ss.gdn_state, 64 * 1024);
         std::fprintf(stderr, "\n");
@@ -6668,7 +6694,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
     const bool ple_batch_env = ple_batch_enabled();
     const bool ple_batch = ple_on && ple_batch_env && strata::kernels::ple_native_postops_enabled() &&
                            (m.ss->ple.w.key_bf16 != nullptr || m.ss->ple.w.key_native_data != nullptr) &&
-                           m.region_bytes / ((uint64_t) (3 * strata::kernels::NG_HC_DIM + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
+                           m.region_bytes / ((uint64_t) (3 * g.hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     // ---- the plan.  A segment is cut into pieces of at most S tokens (the usual super-chunks), each piece into
     // sub-chunks of m.T tokens from the piece's start; pieces of several segments are packed into one super-chunk while
     // their rows fit S.  One segment: exactly the usual super-chunks.
@@ -7224,7 +7250,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                     pt.mark(kPfPle, cs);
                     const auto tp = Clock::now();
                     const strata::kernels::PleWeights& pw = m.ss->ple.w;
-                    constexpr int64_t HD = strata::kernels::NG_HC_DIM;
+                    const int64_t HD = g.hc_dim();
                     const uint64_t per_token = (uint64_t) (3 * HD + N + 4) * 4 + (uint64_t) N * (bf16x2(m.f16_io) ? 4 : 2) + 4096;
                     const int64_t SB = std::min<int64_t>(T, (int64_t) (m.region_bytes / per_token));
                     for (int64_t s0 = 0; s0 < T; s0 += SB) {

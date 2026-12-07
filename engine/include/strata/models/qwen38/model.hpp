@@ -250,9 +250,6 @@ public:
     /// --batch: each slot's session, one per stage
     std::vector<std::vector<std::unique_ptr<strata::core::SessionState>>> bslot_ss;
     strata::core::MtpDrafter mtp;
-    /// The draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference; the
-    /// batch slots' draft-KV copies use this one too
-    static inline const strata::core::ModelGeometry draft_geometry = strata::core::kCompiledGeometry;
     std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;   ///< --batch-mtp: each batch slot's drafter
     const strata::core::WeightRef* wo = nullptr;   ///< the canonical head's weight (output.weight)
     int64_t n_vocab = 0;

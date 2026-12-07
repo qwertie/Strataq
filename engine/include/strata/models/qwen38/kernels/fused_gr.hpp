@@ -53,6 +53,7 @@ struct FusedGrArgs {
     const float* s_up = nullptr;
 };
 
+/// Returns true when a compiled shape has these sizes.
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr);
 /// STRATA_HC_Q8: n int8 codes with one fp32 scale per 32 -> bf16 (the prompt path's GEMMs take bf16).
 void hc_q8_to_bf16(const void* codes, const float* scales, uint16_t* out, long long n, void* stream);

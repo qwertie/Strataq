@@ -10,7 +10,7 @@
 #if defined(STRATA_MMQ_TAB) && !defined(__HIPCC__)
 #include "moe_mmq_tab.hpp"   // declarations only: the tab kernels live in the per-type mmq-tab-*.cu TUs
 #endif
-#include "strata/common/kernels/prefill/moe_fused.hpp"   // kMoeEmbd, kMoeFF: the compiled geometry's widths
+#include "strata/common/kernels/prefill/moe_fused.hpp"   // MoeWidths: a compiled shape's widths
 #include "strata/common/kernels/prefill/moe_iq4_w4a8.hpp"
 
 #include "strata/common/kernels/prefill/mmq_kq_abi.hpp"
@@ -108,16 +108,25 @@ __global__ void copy1_kernel(const uint8_t* __restrict__ a, int64_t na, const ui
 }
 
 // Strata blob: gate/up codes [2 F][E / 4 B], down codes [E][F / 4 B], gate/up scales [2 F][E / 64] f16, down scales
-// [E][F / 64] f16 (the layout of prefill/kernels.cu's blob_dequant_kernel; E, F the compiled geometry's: Flash-Next
+// [E][F / 64] f16 (the layout of prefill/kernels.cu's blob_dequant_kernel; E, F the compiled shape's: Flash-Next
 // [1280][640 B], [2560][160 B], [1280][40], [2560][10]).  A GGUF Q2_0 block is {f16 d; 16 code
 // bytes} with the same 2-bit codes in the same order, so a block is a scale and a 16-byte run of codes.
-constexpr int Q2_GU_ROWS = fused::kMoeGuRows, Q2_ROW_GU = fused::kMoeEmbd / 4, Q2_ROW_D = fused::kMoeFF / 4, Q2_SC_GU = fused::kMoeEmbd / 64, Q2_SC_D = fused::kMoeFF / 64;
-static_assert(fused::kMoeEmbd % 64 == 0 && fused::kMoeFF % 64 == 0, "the Strata Q2 blob holds whole 64-weight blocks");
+template <class Shape> struct Q2Sizes {
+    static constexpr int kMoeEmbd = fused::MoeWidths<Shape>::kMoeEmbd, kMoeFF = fused::MoeWidths<Shape>::kMoeFF;
+    static constexpr int Q2_GU_ROWS = fused::MoeWidths<Shape>::kMoeGuRows, Q2_ROW_GU = kMoeEmbd / 4,
+                         Q2_ROW_D = kMoeFF / 4, Q2_SC_GU = kMoeEmbd / 64, Q2_SC_D = kMoeFF / 64;
+    static_assert(kMoeEmbd % 64 == 0 && kMoeFF % 64 == 0, "the Strata Q2 blob holds whole 64-weight blocks");
+    /// GGUF blocks of an expert: gate/up's, then down's
+    static constexpr int64_t N_GU = (int64_t) Q2_GU_ROWS * Q2_SC_GU, N_D = (int64_t) kMoeEmbd * Q2_SC_D;
+};
+template <class Shape, class Z = Q2Sizes<Shape>>
 __global__ void strata_q2_kernel(const uint8_t* __restrict__ blob, uint16_t* __restrict__ gu, uint16_t* __restrict__ dn) {
-    constexpr size_t O_D_CODES = (size_t) Q2_GU_ROWS * Q2_ROW_GU, O_GU_SC = O_D_CODES + (size_t) fused::kMoeEmbd * Q2_ROW_D,
+    constexpr int Q2_GU_ROWS = Z::Q2_GU_ROWS, Q2_ROW_GU = Z::Q2_ROW_GU, Q2_ROW_D = Z::Q2_ROW_D, Q2_SC_GU = Z::Q2_SC_GU,
+                  Q2_SC_D = Z::Q2_SC_D;
+    constexpr size_t O_D_CODES = (size_t) Q2_GU_ROWS * Q2_ROW_GU, O_GU_SC = O_D_CODES + (size_t) Z::kMoeEmbd * Q2_ROW_D,
                      O_D_SC = O_GU_SC + (size_t) Q2_GU_ROWS * Q2_SC_GU * 2;
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;   // one GGUF block
-    const int64_t n_gu = (int64_t) Q2_GU_ROWS * Q2_SC_GU, n_d = (int64_t) fused::kMoeEmbd * Q2_SC_D;
+    const int64_t n_gu = Z::N_GU, n_d = Z::N_D;
     const uint8_t* codes;
     const uint16_t* scale;
     uint16_t* out;
@@ -743,8 +752,10 @@ bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gu_half_byt
 }
 
 void gather_strata_q2(const uint8_t* blob, void* gu_dst, void* d_dst, void* stream) {
-    strata_q2_kernel<<<blocks((int64_t) Q2_GU_ROWS * Q2_SC_GU + (int64_t) fused::kMoeEmbd * Q2_SC_D), 256, 0, (cudaStream_t) stream>>>(blob, (uint16_t*) gu_dst,
-                                                                                         (uint16_t*) d_dst);
+    core::with_kernel_shape([&]<class Shape, class Z = Q2Sizes<Shape>>() {
+        strata_q2_kernel<Shape><<<blocks(Z::N_GU + Z::N_D), 256, 0, (cudaStream_t) stream>>>(
+            blob, (uint16_t*) gu_dst, (uint16_t*) d_dst);
+    });
     ck(cudaGetLastError(), "gather_strata_q2");
 }
 

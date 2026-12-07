@@ -46,6 +46,8 @@
 namespace fs = std::filesystem;
 
 namespace {
+/// Flash-Next's Q2 blob size (the default compiled shape), which these tests write packs of.
+const size_t BLOB = strata::kernels::cpu::get_q2_sizes().BLOB;
 
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);

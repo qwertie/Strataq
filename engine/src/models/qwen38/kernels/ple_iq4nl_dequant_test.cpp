@@ -23,6 +23,10 @@
 namespace {
 using namespace strata::kernels;
 
+// The rows are Flash-Next's (the default compiled shape).
+constexpr int PLE_HEAD_DIM = get_ple_head_dim(strata::core::FlashNext::g);
+constexpr int PLE_ROW_BYTES = get_ple_row_bytes(strata::core::FlashNext::g);
+
 int check(const std::vector<uint8_t>& raw, int64_t rows, const char* what) {
     float* dout = nullptr;
     uint8_t* draw = nullptr;

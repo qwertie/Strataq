@@ -27,6 +27,8 @@
 #include <vector>
 
 namespace cpu = strata::kernels::cpu;
+/// Flash-Next's Q2_0 sizes (the default compiled shape).
+const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
 
 namespace {
 
@@ -42,13 +44,13 @@ double rel_l1(const float* a, const float* b, int n, double* mag_out = nullptr) 
 }
 
 bool read_blob(const char* path, long long index, std::vector<uint8_t>& out) {
-    out.assign(cpu::BLOB, 0);
+    out.assign(q2.BLOB, 0);
     std::FILE* f = std::fopen(path, "rb");
     if (!f) return false;
 #if defined(_MSC_VER)
-    if (_fseeki64(f, (long long) index * (long long) cpu::BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
+    if (_fseeki64(f, (long long) index * (long long) q2.BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
 #else
-    if (fseeko(f, (off_t) index * (off_t) cpu::BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
+    if (fseeko(f, (off_t) index * (off_t) q2.BLOB, SEEK_SET) != 0) { std::fclose(f); return false; }
 #endif
     const size_t got = std::fread(out.data(), 1, out.size(), f);
     std::fclose(f);
@@ -119,15 +121,15 @@ int main(int argc, char** argv) {
     {
         int nonzero = 0;
         float smin = 1e30f, smax = -1e30f;
-        for (int b = 0; b < cpu::SC_GU; ++b) {
-            const float s = f16_at(blob, cpu::O_GU_SCALES + (size_t) b * 2);
+        for (int b = 0; b < q2.SC_GU; ++b) {
+            const float s = f16_at(blob, q2.O_GU_SCALES + (size_t) b * 2);
             if (s != 0.f) ++nonzero;
             smin = std::fmin(smin, std::fabs(s));
             smax = std::fmax(smax, std::fabs(s));
         }
-        const bool ok = nonzero > cpu::SC_GU / 2 && std::isfinite(smin) && std::isfinite(smax) && smax > 0.f;
+        const bool ok = nonzero > q2.SC_GU / 2 && std::isfinite(smin) && std::isfinite(smax) && smax > 0.f;
         std::printf("  %-44s %s (%d/%d non-zero, |s| in [%.4g, %.4g])\n", "blob decodes to live scales",
-                    ok ? "yes" : "*** NO ***", nonzero, cpu::SC_GU, (double) smin, (double) smax);
+                    ok ? "yes" : "*** NO ***", nonzero, q2.SC_GU, (double) smin, (double) smax);
         if (!ok) ++bad;
     }
     {
@@ -146,19 +148,19 @@ int main(int argc, char** argv) {
     // ---- a realistic activation
     std::mt19937 rng(4242);
     std::normal_distribution<float> gauss(0.0f, 1.0f);
-    std::vector<float> x(cpu::H);
+    std::vector<float> x(q2.H);
     for (auto& v : x) v = gauss(rng);
 
     cpu::ExpertScratch ws;
-    std::vector<float> vnni(cpu::H), scalar_q(cpu::H), scalar_fp(cpu::H);
+    std::vector<float> vnni(q2.H), scalar_q(q2.H), scalar_fp(q2.H);
     cpu::s2_expert_vnni(blob.data(), x.data(), vnni.data(), ws);
     cpu::s2_expert_scalar(blob.data(), x.data(), scalar_q.data(), true);
     cpu::s2_expert_scalar(blob.data(), x.data(), scalar_fp.data(), false);
 
     double mag = 0;
-    const double rel_kernel = rel_l1(scalar_q.data(), vnni.data(), cpu::H, &mag);
-    const double rel_contract = rel_l1(scalar_fp.data(), vnni.data(), cpu::H);
-    const double trap_contract = rel_l1(scalar_fp.data(), scalar_q.data(), cpu::H);
+    const double rel_kernel = rel_l1(scalar_q.data(), vnni.data(), q2.H, &mag);
+    const double rel_contract = rel_l1(scalar_fp.data(), vnni.data(), q2.H);
+    const double trap_contract = rel_l1(scalar_fp.data(), scalar_q.data(), q2.H);
 
     // ---- the activation contract must be OBSERVABLE, or check 1 is vacuous
     {

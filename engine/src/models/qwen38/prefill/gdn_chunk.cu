@@ -31,7 +31,9 @@
 namespace strata::prefill {
 namespace {
 
-constexpr int S = strata::core::kCompiledGeometry.ssm_state_size, HK = strata::core::kCompiledGeometry.ssm_k_heads, HV = strata::core::kCompiledGeometry.ssm_v_heads, C = strata::core::kCompiledGeometry.ssm_conv_channels;  // as src/models/qwen38/prefill/kernels.cu
+constexpr int S = 128;                               // the state size, as src/models/qwen38/prefill/kernels.cu
+static_assert(strata::core::all_shapes_have(&strata::core::ModelGeometry::ssm_state_size, S),
+              "gdn_chunk is compiled for core/geometry.hpp");
 constexpr int CH = 64;                               // tokens per chunk (the reference's chunk)
 constexpr int NS = 32;                               // value columns per fwd CTA
 constexpr int NSE = S / NS;                          // 4 slices per head
@@ -52,6 +54,7 @@ void check(const char* what) {
 
 // g_cumsum[lt * HV + h] = inclusive cumsum of gate over the segment's tokens (lt = segment-local token).
 // One block of 64 per (chunk, head): a Kogge-Stone scan of 64 values, two tokens' worth of nothing.
+template <class Shape, int HV = Shape::g.ssm_v_heads>
 __global__ void __launch_bounds__(CH) gdn_chunk_cumsum_kernel(float* __restrict__ gcum,
                                                               const float* __restrict__ gate, int ntok) {
     const int h = blockIdx.y;
@@ -75,6 +78,7 @@ __global__ void __launch_bounds__(CH) gdn_chunk_cumsum_kernel(float* __restrict_
 // in f32 (CH x CH per chunk-head; the upper triangle of A and P is never written and never read).  Every
 // decay factor is a decay from a LATER token back to an EARLIER one - <= 1 for a real GDN gate - so nothing
 // here can overflow, and delta stays O(beta v) in the fwd solve (gdn_chunk.hpp derives the form).
+template <class Shape, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>
 __global__ void __launch_bounds__(128) gdn_chunk_kkt_kernel(float* __restrict__ A, float* __restrict__ P,
                                                             const float* __restrict__ h,
                                                             const float* __restrict__ beta,
@@ -126,6 +130,7 @@ __global__ void __launch_bounds__(128) gdn_chunk_kkt_kernel(float* __restrict__ 
 // the solve and output sums are serial FMA chains, and a global load inside the chain (L2, ~200 cycles)
 // throttles the whole CTA to it.  One __syncthreads per token (the shared dlt row plus the partials), one
 // after the token loop (the last dlt row before the state update).
+template <class Shape, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>
 __global__ void __launch_bounds__(128) gdn_chunk_fwd_kernel(float* __restrict__ state, float* __restrict__ oc,
                                                             const float* __restrict__ h,
                                                             const float* __restrict__ beta,
@@ -231,11 +236,13 @@ __global__ void __launch_bounds__(128) gdn_chunk_fwd_kernel(float* __restrict__ 
 // accumulations, the solve and the state are f32.  FP32-level, not bit-exact - see gdn_chunk_parity.
 #if !defined(__HIPCC__)
 
+template <class Shape>
 __global__ void __launch_bounds__(128) gdn_chunk_wmma_kernel(float* __restrict__ state, float* __restrict__ oc,
                                                              const float* __restrict__ h,
                                                              const float* __restrict__ beta,
                                                              const float* __restrict__ gcum, int nchunks) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700   // named in every device pass of a multi-arch build; only sm_70+ has wmma
+    constexpr int HK = Shape::g.ssm_k_heads, HV = Shape::g.ssm_v_heads, C = Shape::g.ssm_conv_channels;
     namespace wmma = ::nvcuda::wmma;
     // smem (84.5 KB, opt-in):  Ks/Qs the chunk's k and q rows f16; W16 the state slice f16 (U's operand);
     //  Ug[128][32] f32 aliasing the 64x64 Gram scratch and then U = [K;Q] W;  As/Ps f16;  dlt f32 + f16.
@@ -468,12 +475,13 @@ struct Ws {
             strata::core::release_device(gcum);
         cudaGetLastError();   // a free of another device's pointer must not surface in the mallocs below
         cap = chunks;
-        const size_t mat = chunks * HV * CH * CH;
+        const size_t hv = strata::core::get_kernel_geometry().ssm_v_heads;
+        const size_t mat = chunks * hv * CH * CH;
         if (strata::core::allocate_device((void**) &A, mat * sizeof(float),
             {"other", "Device allocations", "gdn chunk buffers"}) != cudaSuccess ||
             strata::core::allocate_device((void**) &P, mat * sizeof(float),
                 {"other", "Device allocations", "gdn chunk buffers"}) != cudaSuccess ||
-            strata::core::allocate_device((void**) &gcum, (size_t) chunks * CH * HV * sizeof(float),
+            strata::core::allocate_device((void**) &gcum, (size_t) chunks * CH * hv * sizeof(float),
                 {"other", "Device allocations", "gdn chunk buffers"}) != cudaSuccess) {
             int dev = 0;
             cudaGetDevice(&dev);
@@ -550,100 +558,102 @@ void gdn_chunk_recurrence(float* state, const float* h, const float* gate, const
     std::fprintf(stderr, "gdn_chunk_recurrence: not built for HIP\n");
     std::exit(1);
 #else
-    if (T <= 0) return;
-    const int64_t T64 = T - T % CH;
-    if (T64 <= 0) return;
-    cudaStream_t cs = (cudaStream_t) stream;
-    // the wmma path is the default; STRATA_GDN_CHUNK=2 selects the FP32-only FMA scan (the parity test's
-    // oracle - same math, no FP16 staging) and anything below sm_70 has no wmma to use.  Read per call (the
-    // tests flip it between launches).
-    const int forced = strata::settings().int_or("gdn-chunk", -1);
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) {
-        cudaGetLastError();
-        dev = 0;
-    }
-#if !defined(__HIPCC__)
-    const bool wmma_ok = gdn_chunk_cc_of(dev) == 70;
-#else
-    const bool wmma_ok = false;
-#endif
-    // The shared-memory opt-in is a property of the DEVICE's context, not the process: a layer split runs
-    // this call on more than one card, and each card needs its own cudaFuncSetAttribute before that card's
-    // past-48KB launches (a process-global std::call_once left the second card at the 48 KB default, and its
-    // first chunked launch failed with "invalid argument").  Per device, once; every attempt clears the
-    // runtime error so a refused opt-in cannot surface in a later check() as a spurious failure.
-    static std::mutex attr_mu;
-    static bool attr_done[64] = {};
-    static bool wmma_attr[64] = {};
-    {
-        std::lock_guard<std::mutex> lk(attr_mu);
-        if (dev >= 0 && dev < 64 && !attr_done[dev]) {
-            const cudaError_t ek = cudaFuncSetAttribute(gdn_chunk_kkt_kernel,
-                                                        cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                                        2 * CH * (S + 1) * (int) sizeof(float));
-            const cudaError_t ew = cudaFuncSetAttribute(gdn_chunk_wmma_kernel,
-                                                        cudaFuncAttributeMaxDynamicSharedMemorySize, WMMA_SMEM);
+    core::with_kernel_shape([&]<class Shape, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>() {
+        if (T <= 0) return;
+        const int64_t T64 = T - T % CH;
+        if (T64 <= 0) return;
+        cudaStream_t cs = (cudaStream_t) stream;
+        // the wmma path is the default; STRATA_GDN_CHUNK=2 selects the FP32-only FMA scan (the parity test's
+        // oracle - same math, no FP16 staging) and anything below sm_70 has no wmma to use.  Read per call (the
+        // tests flip it between launches).
+        const int forced = strata::settings().int_or("gdn-chunk", -1);
+        int dev = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess) {
             cudaGetLastError();
-            (void) ek;   // a refused opt-in leaves the FMA path's own launch to report it
-            wmma_attr[dev] = ew == cudaSuccess;
-            attr_done[dev] = true;
+            dev = 0;
         }
-    }
-    const bool use_wmma = wmma_ok && forced != 2 && dev >= 0 && dev < 64 && wmma_attr[dev];
-    Ws& w = ws();
-    const size_t chunks_total = (size_t) (T64 / CH);
-    w.ensure(chunks_total < SEG ? (chunks_total ? chunks_total : 1) : SEG);
-    // STRATA_GDN_CHUNK_PROF=1: per-stage milliseconds over the whole call (a dev tool, not a hot path)
-    static const bool prof = strata::settings().is_on("gdn-chunk-prof", false);
-    cudaEvent_t pe0{}, pe1{};
-    float ms[3] = {0, 0, 0};
-    if (prof) gpu::create_event(&pe0), gpu::create_event(&pe1);
-    for (int64_t t0 = 0; t0 < T64; t0 += (int64_t) SEG * CH) {
-        const int64_t left = (T64 - t0) / CH;
-        const int nch = (int) (left < SEG ? left : SEG);
-        const int ntok = nch * CH;
-        if (prof) gpu::record_event(pe0, cs);
-        gdn_chunk_cumsum_kernel<<<dim3((unsigned) nch, HV), CH, 0, cs>>>(w.gcum, gate + t0 * HV, ntok);
-        check("cumsum");
+#if !defined(__HIPCC__)
+        const bool wmma_ok = gdn_chunk_cc_of(dev) == 70;
+#else
+        const bool wmma_ok = false;
+#endif
+        // The shared-memory opt-in is a property of the DEVICE's context, not the process: a layer split runs
+        // this call on more than one card, and each card needs its own cudaFuncSetAttribute before that card's
+        // past-48KB launches (a process-global std::call_once left the second card at the 48 KB default, and its
+        // first chunked launch failed with "invalid argument").  Per device, once; every attempt clears the
+        // runtime error so a refused opt-in cannot surface in a later check() as a spurious failure.
+        static std::mutex attr_mu;
+        static bool attr_done[64] = {};
+        static bool wmma_attr[64] = {};
+        {
+            std::lock_guard<std::mutex> lk(attr_mu);
+            if (dev >= 0 && dev < 64 && !attr_done[dev]) {
+                const cudaError_t ek = cudaFuncSetAttribute(gdn_chunk_kkt_kernel<Shape>,
+                                                            cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                            2 * CH * (S + 1) * (int) sizeof(float));
+                const cudaError_t ew = cudaFuncSetAttribute(gdn_chunk_wmma_kernel<Shape>,
+                                                            cudaFuncAttributeMaxDynamicSharedMemorySize, WMMA_SMEM);
+                cudaGetLastError();
+                (void) ek;   // a refused opt-in leaves the FMA path's own launch to report it
+                wmma_attr[dev] = ew == cudaSuccess;
+                attr_done[dev] = true;
+            }
+        }
+        const bool use_wmma = wmma_ok && forced != 2 && dev >= 0 && dev < 64 && wmma_attr[dev];
+        Ws& w = ws();
+        const size_t chunks_total = (size_t) (T64 / CH);
+        w.ensure(chunks_total < SEG ? (chunks_total ? chunks_total : 1) : SEG);
+        // STRATA_GDN_CHUNK_PROF=1: per-stage milliseconds over the whole call (a dev tool, not a hot path)
+        static const bool prof = strata::settings().is_on("gdn-chunk-prof", false);
+        cudaEvent_t pe0{}, pe1{};
+        float ms[3] = {0, 0, 0};
+        if (prof) gpu::create_event(&pe0), gpu::create_event(&pe1);
+        for (int64_t t0 = 0; t0 < T64; t0 += (int64_t) SEG * CH) {
+            const int64_t left = (T64 - t0) / CH;
+            const int nch = (int) (left < SEG ? left : SEG);
+            const int ntok = nch * CH;
+            if (prof) gpu::record_event(pe0, cs);
+            gdn_chunk_cumsum_kernel<Shape><<<dim3((unsigned) nch, HV), CH, 0, cs>>>(w.gcum, gate + t0 * HV, ntok);
+            check("cumsum");
+            if (prof) {
+                gpu::record_event(pe1, cs);
+                gpu::synchronize_event(pe1);
+                gpu::get_elapsed_time(&ms[0], pe0, pe1);
+                gpu::record_event(pe0, cs);
+            }
+            if (use_wmma) {
+                gdn_chunk_wmma_kernel<Shape><<<dim3(NSE, HV), 128, WMMA_SMEM, cs>>>(
+                    state, oc + t0 * HV * S, h + t0 * C, beta + t0 * HV, w.gcum, nch);
+                check("wmma");
+            } else {
+                gdn_chunk_kkt_kernel<Shape><<<dim3((unsigned) nch, HV), 128, 2 * CH * (S + 1) * sizeof(float), cs>>>(
+                    w.A, w.P, h + t0 * C, beta + t0 * HV, w.gcum, nch);
+                check("kkt");
+            }
+            if (prof) {
+                gpu::record_event(pe1, cs);
+                gpu::synchronize_event(pe1);
+                gpu::get_elapsed_time(&ms[1], pe0, pe1);
+                gpu::record_event(pe0, cs);
+            }
+            if (!use_wmma) {
+                gdn_chunk_fwd_kernel<Shape><<<dim3(NSE, HV), 128, 0, cs>>>(state, oc + t0 * HV * S, h + t0 * C,
+                                                                           beta + t0 * HV, w.gcum, w.A, w.P, nch);
+                check("fwd");
+            }
+            if (prof) {
+                gpu::record_event(pe1, cs);
+                gpu::synchronize_event(pe1);
+                gpu::get_elapsed_time(&ms[2], pe0, pe1);
+            }
+        }
         if (prof) {
-            gpu::record_event(pe1, cs);
-            gpu::synchronize_event(pe1);
-            gpu::get_elapsed_time(&ms[0], pe0, pe1);
-            gpu::record_event(pe0, cs);
+            std::printf("gdn_chunk prof T=%lld: cumsum %.3fms stage2 %.3fms stage3 %.3fms\n", (long long) T, ms[0],
+                        ms[1], ms[2]);
+            gpu::destroy_event(pe0);
+            gpu::destroy_event(pe1);
         }
-        if (use_wmma) {
-            gdn_chunk_wmma_kernel<<<dim3(NSE, HV), 128, WMMA_SMEM, cs>>>(
-                state, oc + t0 * HV * S, h + t0 * C, beta + t0 * HV, w.gcum, nch);
-            check("wmma");
-        } else {
-            gdn_chunk_kkt_kernel<<<dim3((unsigned) nch, HV), 128, 2 * CH * (S + 1) * sizeof(float), cs>>>(
-                w.A, w.P, h + t0 * C, beta + t0 * HV, w.gcum, nch);
-            check("kkt");
-        }
-        if (prof) {
-            gpu::record_event(pe1, cs);
-            gpu::synchronize_event(pe1);
-            gpu::get_elapsed_time(&ms[1], pe0, pe1);
-            gpu::record_event(pe0, cs);
-        }
-        if (!use_wmma) {
-            gdn_chunk_fwd_kernel<<<dim3(NSE, HV), 128, 0, cs>>>(state, oc + t0 * HV * S, h + t0 * C, beta + t0 * HV,
-                                                                w.gcum, w.A, w.P, nch);
-            check("fwd");
-        }
-        if (prof) {
-            gpu::record_event(pe1, cs);
-            gpu::synchronize_event(pe1);
-            gpu::get_elapsed_time(&ms[2], pe0, pe1);
-        }
-    }
-    if (prof) {
-        std::printf("gdn_chunk prof T=%lld: cumsum %.3fms stage2 %.3fms stage3 %.3fms\n", (long long) T, ms[0],
-                    ms[1], ms[2]);
-        gpu::destroy_event(pe0);
-        gpu::destroy_event(pe1);
-    }
+    });
 #endif
 }
 

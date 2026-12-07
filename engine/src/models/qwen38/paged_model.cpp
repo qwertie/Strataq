@@ -654,7 +654,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     facts.drafter_start = "--mtp and a --lookahead above 0";
     facts.expert_bytes = get_blob_bytes(m, false);
     if (drafter != nullptr)
-        facts.drafter_expert_bytes = strata::kernels::cpu::BLOB * (uint64_t) m.g.n_expert;
+        facts.drafter_expert_bytes = strata::kernels::cpu::get_q2_sizes().BLOB * (uint64_t) m.g.n_expert;
     const int64_t pool_experts = get_pool_max_experts(m);
     for (size_t i = 0; i < m.profile_all.size() && (int64_t) i < pool_experts; ++i)
         facts.split_ranking.push_back({m.profile_all[i].first, m.profile_all[i].second});
@@ -663,7 +663,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     facts.adapt_swaps = o.adapt_swaps;
     facts.adapt_min_gain = o.adapt_min_gain;
     facts.adapt_decay = o.adapt_decay;
-    facts.row_bytes = (uint64_t) strata::kernels::cpu::H * sizeof(float);
+    facts.row_bytes = (uint64_t) m.g.n_embd * sizeof(float);
     facts.cpu_expert_ms = kCpuExpertMs;
     const bool cards_refined = model_cards.size() == 1 || pcie_auto_split_ok();
     if (o.pcie_frac_auto && o.pcie_probe_gbps > 0.0 && o.peer_device < 0 && cards_refined) {
@@ -781,7 +781,7 @@ std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter) {
     for (int64_t l = 0; l < m.g.n_layers; ++l)
         blobs.push_back(strata::kernels::cpu::expert_layout().blob_bytes(l));
     if (drafter && !m.o.mtp.empty())
-        blobs.push_back(strata::kernels::cpu::BLOB);
+        blobs.push_back(strata::kernels::cpu::get_q2_sizes().BLOB);
     return blobs;
 }
 
@@ -1796,7 +1796,7 @@ bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err) {
         strata::core::ExpertFileLayout& drafter = layers.emplace_back();
         drafter.n_exp = (int) m.g.n_expert;
         drafter.file[0] = (int) paths.size();
-        drafter.stride[0] = drafter.bytes[0] = drafter.blob = strata::kernels::cpu::BLOB;
+        drafter.stride[0] = drafter.bytes[0] = drafter.blob = strata::kernels::cpu::get_q2_sizes().BLOB;
         paths.push_back(m.o.mtp + "/experts.bin");
     }
     const bool opened = files.open(paths, std::move(layers), err, m.src.model_inputs());

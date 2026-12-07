@@ -32,9 +32,11 @@ namespace {
 namespace mmq = strata::prefill::mmq;
 namespace fused = strata::prefill::fused;
 
-// The compiled geometry's widths and top-k (Flash-Next: 2560 x 640, top 10); the blob is the Strata Q2 layout at that shape
-// (Flash-Next: 1,382,400 B): gate/up codes [2 FF][N / 4 B], down codes [N][FF / 4 B], gate/up scales [2 FF][N / 64] f16, down scales [N][FF / 64] f16.
-constexpr int N = fused::kMoeEmbd, FF = fused::kMoeFF, FF2 = fused::kMoeGuRows, K = (int) strata::core::kCompiledGeometry.n_expert_used, GROUP = 16, Q2 = 42;   // GGML_TYPE_Q2_0
+// Flash-Next's widths and top-k (2560 x 640, top 10; the default compiled shape).  The blob is the Strata Q2 layout
+// at that shape (1,382,400 B): gate/up codes [2 FF][N / 4 B], down codes [N][FF / 4 B], gate/up scales
+// [2 FF][N / 64] f16, down scales [N][FF / 64] f16.
+constexpr const strata::core::ModelGeometry& G = strata::core::FlashNext::g;
+constexpr int N = (int) G.n_embd, FF = (int) G.n_ff, FF2 = 2 * FF, K = (int) G.n_expert_used, GROUP = 16, Q2 = 42;   // GGML_TYPE_Q2_0
 constexpr int ROW_GU = N / 4, ROW_D = FF / 4, SC_GU = N / 64, SC_D = FF / 64;
 constexpr size_t O_D_CODES = (size_t) FF2 * ROW_GU, O_GU_SC = O_D_CODES + (size_t) N * ROW_D, O_D_SC = O_GU_SC + (size_t) FF2 * SC_GU * 2,
                  BLOB = O_D_SC + (size_t) N * SC_D * 2;

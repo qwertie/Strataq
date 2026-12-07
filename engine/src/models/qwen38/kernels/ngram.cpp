@@ -134,7 +134,8 @@ const int8_t kIq4Nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 
 int iq4nl_code(int code) { return kIq4Nl[code & 15]; }
 
 void iq4nl_dequant_row(const uint8_t* row, float* out160) {
-    for (int b = 0; b < PLE_HEAD_DIM / 32; ++b) {
+    const int blocks = get_ple_head_dim() / 32;
+    for (int b = 0; b < blocks; ++b) {
         const uint8_t* blk = row + (size_t) b * 18;
         uint16_t dbits;
         std::memcpy(&dbits, blk, 2);
@@ -166,14 +167,16 @@ const Fp8Table kFp8;
 }  // namespace
 
 void fp8_e4m3_dequant_row(const uint8_t* row, float scale, float* out160) {
-    for (int j = 0; j < PLE_HEAD_DIM; ++j) out160[j] = kFp8.v[row[j]] * scale;
+    const int head_dim = get_ple_head_dim();
+    for (int j = 0; j < head_dim; ++j) out160[j] = kFp8.v[row[j]] * scale;
 }
 
 void bf16_dequant_row(const uint8_t* row, float* out160) {
     // bfloat16 IS the top 16 bits of a float32, so widening is exact for every value, normal or not - no rounding,
     // no clamp, no scale. Bytes are assembled little-endian explicitly rather than reinterpreted, so this is the
     // same on a big-endian host.
-    for (int j = 0; j < PLE_HEAD_DIM; ++j) {
+    const int head_dim = get_ple_head_dim();
+    for (int j = 0; j < head_dim; ++j) {
         const uint32_t bits = (uint32_t) row[2 * j] | ((uint32_t) row[2 * j + 1] << 8);
         const uint32_t wide = bits << 16;
         float v;
@@ -187,11 +190,12 @@ void bf16_dequant_row(const uint8_t* row, float* out160) {
 // value = e2m1(code) * e4m3(block scale) * table scale, exactly what vLLM's nvfp4 PLE lookup computes.
 void nvfp4_row_dequant(const uint8_t* row, float scale, float* out160) {
     static const float kE2M1[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
-    for (int j = 0; j < PLE_HEAD_DIM; ++j) {
+    const int head_dim = get_ple_head_dim();
+    for (int j = 0; j < head_dim; ++j) {
         const uint8_t byte = row[j >> 1];
         const uint8_t code = (j & 1) ? (uint8_t) (byte >> 4) : (uint8_t) (byte & 15);
         const float v = kE2M1[code & 7];
-        const float s = kFp8.v[row[PLE_HEAD_DIM / 2 + (j >> 4)]];
+        const float s = kFp8.v[row[head_dim / 2 + (j >> 4)]];
         out160[j] = ((code & 8) ? -v : v) * s * scale;
     }
 }
@@ -201,7 +205,8 @@ void nvfp4_row_dequant(const uint8_t* row, float scale, float* out160) {
 namespace {
 template <void (*Block)(const uint8_t*, float*), int BlockBytes>
 void dequant_blocks(const uint8_t* row, float /*scale*/, float* out160) {
-    for (int b = 0; b < PLE_HEAD_DIM / 32; ++b) Block(row + (size_t) b * BlockBytes, out160 + b * 32);
+    const int blocks = get_ple_head_dim() / 32;
+    for (int b = 0; b < blocks; ++b) Block(row + (size_t) b * BlockBytes, out160 + b * 32);
 }
 void dequant_iq4_nl(const uint8_t* row, float, float* out160) { iq4nl_dequant_row(row, out160); }
 void dequant_fp8(const uint8_t* row, float scale, float* out160) { fp8_e4m3_dequant_row(row, scale, out160); }
@@ -209,20 +214,20 @@ void dequant_bf16(const uint8_t* row, float, float* out160) { bf16_dequant_row(r
 void dequant_nvfp4(const uint8_t* row, float scale, float* out160) { nvfp4_row_dequant(row, scale, out160); }
 
 const PleFormatInfo kPleFormats[] = {
-    {PleFormat::IQ4_NL, "IQ4_NL", "IQ4_NL", PLE_ROW_BYTES, false, dequant_iq4_nl},
-    {PleFormat::Q5_0, "Q5_0", "Q5_0", (PLE_HEAD_DIM / 32) * 22, false, dequant_blocks<strata::dequantize_q5_0, 22>},
-    {PleFormat::F8_E4M3, "F8_E4M3", "I8", PLE_ROW_BYTES_FP8, true, dequant_fp8},
+    {PleFormat::IQ4_NL, "IQ4_NL", "IQ4_NL", 18, false, dequant_iq4_nl},
+    {PleFormat::Q5_0, "Q5_0", "Q5_0", 22, false, dequant_blocks<strata::dequantize_q5_0, 22>},
+    {PleFormat::F8_E4M3, "F8_E4M3", "I8", 32, true, dequant_fp8},   // one byte a value
     // Ordinary GGUFs ship the table in other types: Unsloth's UD-Q6_K_XL and Swift-1.5 Q4_K_L as Q8_0, a Q5_K_M finetune as Q5_1
-    {PleFormat::Q5_1, "Q5_1", "Q5_1", PLE_ROW_BYTES_Q5_1, false, dequant_blocks<strata::dequantize_q5_1, 24>},
-    {PleFormat::Q8_0, "Q8_0", "Q8_0", PLE_ROW_BYTES_Q8_0, false, dequant_blocks<strata::dequantize_q8_0, 34>},
+    {PleFormat::Q5_1, "Q5_1", "Q5_1", 24, false, dequant_blocks<strata::dequantize_q5_1, 24>},
+    {PleFormat::Q8_0, "Q8_0", "Q8_0", 34, false, dequant_blocks<strata::dequantize_q8_0, 34>},
     // Q4_0 (plain llama-quantize Q4_0 files, #599): 90-byte rows like IQ4_NL (18-byte blocks), a linear 4-bit grid
-    {PleFormat::Q4_0, "Q4_0", "Q4_0", PLE_ROW_BYTES, false, dequant_blocks<strata::dequantize_q4_0, 18>},
+    {PleFormat::Q4_0, "Q4_0", "Q4_0", 18, false, dequant_blocks<strata::dequantize_q4_0, 18>},
     // BF16 (#586): the checkpoint's own table at full precision, 320-byte rows; self-describing, so no scale and no
     // metadata to trust (tools/ple_fp8_pack.py writes the FP8 form of the same table)
-    {PleFormat::BF16, "BF16", "BF16", PLE_ROW_BYTES_BF16, false, dequant_bf16},
+    {PleFormat::BF16, "BF16", "BF16", 64, false, dequant_bf16},
     // NVFP4 x16 (NVIDIA's Qwen3.8-Flash-Next-FP4-Local, tools/nvfp4_local_pack.py ple): 90-byte rows, I8 bytes marked
     // strata.ple.format = nvfp4x16 with strata.ple.scale. The tensor is [90, rows]: ne0 is the row's byte count.
-    {PleFormat::NVFP4, "NVFP4", "I8", PLE_ROW_BYTES_NVFP4, true, dequant_nvfp4},
+    {PleFormat::NVFP4, "NVFP4", "I8", 18, true, dequant_nvfp4},
 };
 constexpr int kPleFormatCount = (int) (sizeof kPleFormats / sizeof kPleFormats[0]);
 }  // namespace
@@ -244,8 +249,6 @@ std::string ple_format_list() {
     }
     return out;
 }
-
-static_assert(PLE_ROW_BYTES_MAX >= PLE_ROW_BYTES && PLE_ROW_BYTES_MAX >= PLE_ROW_BYTES_FP8, "row buffers too small");
 
 struct PleTable::Impl {
     GgufFile* file = nullptr;
@@ -270,7 +273,7 @@ struct PleTable::Impl {
     uint32_t prefetch_keys[kMaxPrefetch][PLE_N_HEADS] = {};
     uint8_t prefetch_raw[kMaxPrefetch][PLE_N_HEADS * PLE_ROW_BYTES_MAX] = {};
     float scale = 1.0f;               // the FP8 table's one scale
-    uint32_t rb = PLE_ROW_BYTES;      // bytes per row
+    uint32_t rb = get_ple_row_bytes();   // bytes per row
     void decode(const uint8_t* row, float* out160) const { fmt->dequant(row, scale, out160); }
     // STRATA_PLE_CHECK=1 (a diagnostic for #3602, off by default): the file and the table's offset, to re-read a row whose decoded
     // values are not plausible and compare the bytes the direct reader delivered with the file's own
@@ -286,7 +289,7 @@ struct PleTable::Impl {
     void check_row(const char* where, uint32_t row, const uint8_t* raw, const float* out160) const {
         if (check_reports >= 8 || row >= n_rows) return;
         int bad = -1;
-        for (int j = 0; j < PLE_HEAD_DIM; ++j)
+        for (int j = 0; j < get_ple_head_dim(); ++j)
             if (!std::isfinite(out160[j]) || std::fabs(out160[j]) > 1e5f) { bad = j; break; }
         if (bad < 0) return;
         ++check_reports;
@@ -348,7 +351,8 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     // is I8 bytes with ne0 = 90 (the row's byte count), marked strata.ple.format = nvfp4x16.
     const MetaValue* fmt_key = impl_->file->get("strata.ple.format");
     const bool nvfp4x16 = std::strcmp(t->type_name(), "I8") == 0 && fmt_key != nullptr && fmt_key->s == "nvfp4x16";
-    const uint64_t want_ne0 = nvfp4x16 ? (uint64_t) PLE_ROW_BYTES_NVFP4 : (uint64_t) PLE_HEAD_DIM;
+    const uint64_t want_ne0 = nvfp4x16 ? (uint64_t) ple_format_info(PleFormat::NVFP4).row_bytes()
+                                       : (uint64_t) get_ple_head_dim();
     if (t->shape.size() != 2 || t->shape[0] != want_ne0) {
         err = "per_layer_token_embd.weight has an unexpected shape";
         close();
@@ -375,7 +379,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->scale = (float) s->num();
     }
     impl_->fmt = fmt;
-    impl_->rb = fmt->row_bytes;
+    impl_->rb = fmt->row_bytes();
     // PleReader's row_bytes has been a runtime parameter since the FP8 table (160 B rows) needed it; Q5_0's
     // 110 B rows go through the exact same generic path (ple_reader_test --selftest covers both 90 and 110 B
     // rows: straddling, caching, in-flight tickets, keep-alive). This refusal was stale.
@@ -559,7 +563,7 @@ void PleTable::close() {
     impl_->file = nullptr;
     impl_->data = nullptr;
     impl_->n_rows = 0;
-    impl_->rb = PLE_ROW_BYTES;
+    impl_->rb = get_ple_row_bytes();
     impl_->fmt = &ple_format_info(PleFormat::IQ4_NL);
     impl_->scale = 1.0f;
     impl_->bytes_read = 0;
@@ -587,7 +591,7 @@ void PleTable::read_row(uint32_t row, float* out160) const {
         std::string err;
         const auto t = impl_->reader.issue(&row, 1, raw);
         if (!impl_->reader.collect(t, err)) {
-            std::memset(out160, 0, (size_t) PLE_HEAD_DIM * sizeof(float));
+            std::memset(out160, 0, (size_t) get_ple_head_dim() * sizeof(float));
             return;
         }
         impl_->decode(raw, out160);
@@ -596,7 +600,7 @@ void PleTable::read_row(uint32_t row, float* out160) const {
         return;
     }
     if (impl_->data == nullptr || row >= impl_->n_rows) {
-        std::memset(out160, 0, (size_t) PLE_HEAD_DIM * sizeof(float));
+        std::memset(out160, 0, (size_t) get_ple_head_dim() * sizeof(float));
         return;
     }
     impl_->decode(impl_->data + (size_t) row * impl_->rb, out160);
@@ -636,22 +640,23 @@ bool PleTable::collect(float* out2560, std::string& err) {
     impl_->pending = false;
     if (impl_->mode == PleIo::Direct) {
         if (!impl_->reader.collect(impl_->ticket, err)) return false;
+        const size_t head_dim = (size_t) get_ple_head_dim();
         for (int h = 0; h < PLE_N_HEADS; ++h)
-            impl_->decode(impl_->raw + (size_t) h * impl_->rb, out2560 + (size_t) h * PLE_HEAD_DIM);
+            impl_->decode(impl_->raw + (size_t) h * impl_->rb, out2560 + (size_t) h * head_dim);
         if (Impl::check_on())
             for (int h = 0; h < PLE_N_HEADS; ++h)
-                impl_->check_row("collect", impl_->rows[h], impl_->raw + (size_t) h * impl_->rb, out2560 + (size_t) h * PLE_HEAD_DIM);
+                impl_->check_row("collect", impl_->rows[h], impl_->raw + (size_t) h * impl_->rb, out2560 + (size_t) h * head_dim);
         impl_->bytes_read += (uint64_t) PLE_N_HEADS * impl_->rb;
         return true;
     }
-    for (int h = 0; h < PLE_N_HEADS; ++h) read_row(impl_->rows[h], out2560 + (size_t) h * PLE_HEAD_DIM);
+    for (int h = 0; h < PLE_N_HEADS; ++h) read_row(impl_->rows[h], out2560 + (size_t) h * get_ple_head_dim());
     return true;
 }
 
 bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, std::string& err) {
     std::lock_guard<std::recursive_mutex> lk(impl_->mu);
     if (impl_->pending) { err = "PleTable::gather_batch while a token is in flight"; return false; }
-    const size_t n = n_tokens * (size_t) PLE_N_HEADS;
+    const size_t n = n_tokens * (size_t) PLE_N_HEADS, head_dim = (size_t) get_ple_head_dim();
     if (impl_->mode == PleIo::Direct) {
         // Fast path: match each requested token to any in-flight/completed prefetch slot, then collect directly
         // without issuing a second PleReader ticket or copying through RowCache.
@@ -678,11 +683,11 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
                 for (size_t t = 0; t < n_tokens; ++t) {
                     for (int h = 0; h < PLE_N_HEADS; ++h) {
                         impl_->decode(impl_->prefetch_raw[matched[t]] + (size_t) h * impl_->rb,
-                                      out + (t * PLE_N_HEADS + (size_t) h) * PLE_HEAD_DIM);
+                                      out + (t * PLE_N_HEADS + (size_t) h) * head_dim);
                         if (Impl::check_on())
                             impl_->check_row("gather_batch (prefetched)", rows[t * PLE_N_HEADS + (size_t) h],
                                              impl_->prefetch_raw[matched[t]] + (size_t) h * impl_->rb,
-                                             out + (t * PLE_N_HEADS + (size_t) h) * PLE_HEAD_DIM);
+                                             out + (t * PLE_N_HEADS + (size_t) h) * head_dim);
                     }
                 }
                 impl_->bytes_read += (uint64_t) n * impl_->rb;
@@ -694,8 +699,8 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
         const auto ticket = impl_->reader.issue(rows, n, raw.data());
         if (!impl_->reader.collect(ticket, err)) return false;
         for (size_t i = 0; i < n; ++i) {
-            impl_->decode(raw.data() + i * impl_->rb, out + i * PLE_HEAD_DIM);
-            if (Impl::check_on()) impl_->check_row("gather_batch", rows[i], raw.data() + i * impl_->rb, out + i * PLE_HEAD_DIM);
+            impl_->decode(raw.data() + i * impl_->rb, out + i * head_dim);
+            if (Impl::check_on()) impl_->check_row("gather_batch", rows[i], raw.data() + i * impl_->rb, out + i * head_dim);
         }
         impl_->bytes_read += (uint64_t) n * impl_->rb;
         return true;
@@ -732,28 +737,29 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
     for (size_t w = 0; w < n; w += kWin) {
         if (w + kWin < n) hint(w + kWin, std::min(n, w + 2 * kWin));
         const size_t e = std::min(n, w + kWin);
-        for (size_t i = w; i < e; ++i) read_row(rows[i], out + i * PLE_HEAD_DIM);
+        for (size_t i = w; i < e; ++i) read_row(rows[i], out + i * head_dim);
     }
     return true;
 }
 
 bool PleTable::gather_raw_iq4nl(const uint32_t* rows, size_t n_tokens, uint8_t* out) const {
     std::lock_guard<std::recursive_mutex> lk(impl_->mu);
-    if (impl_->data == nullptr || impl_->fmt->id != PleFormat::IQ4_NL || impl_->rb != PLE_ROW_BYTES) return false;
+    const uint32_t row_bytes = get_ple_row_bytes();
+    if (impl_->data == nullptr || impl_->fmt->id != PleFormat::IQ4_NL || impl_->rb != row_bytes) return false;
     const size_t n = n_tokens * (size_t) PLE_N_HEADS;
     for (size_t i = 0; i < n; ++i) {
-        uint8_t* o = out + i * PLE_ROW_BYTES;
+        uint8_t* o = out + i * row_bytes;
         if (rows[i] >= impl_->n_rows) {
             // a row past the table reads as +0.0f (read_row): scale 0 and code 8 (value +1) in every nibble decode to +0.0f
             // on the device, where all-zero bytes would decode to -0.0f (scale 0 times code 0's value -127)
-            for (int b = 0; b < PLE_HEAD_DIM / 32; ++b) {
+            for (int b = 0; b < get_ple_head_dim() / 32; ++b) {
                 uint8_t* blk = o + (size_t) b * 18;
                 std::memset(blk, 0, 2);
                 std::memset(blk + 2, 0x88, 16);
             }
-        } else std::memcpy(o, impl_->data + (size_t) rows[i] * PLE_ROW_BYTES, PLE_ROW_BYTES);
+        } else std::memcpy(o, impl_->data + (size_t) rows[i] * row_bytes, row_bytes);
     }
-    impl_->bytes_read += (uint64_t) n * PLE_ROW_BYTES;
+    impl_->bytes_read += (uint64_t) n * row_bytes;
     return true;
 }
 
@@ -784,7 +790,7 @@ void PleTable::gather(const uint32_t* rows16, float* out2560) const {
         std::string err;
         if (!self->issue(rows16) || !self->collect(out2560, err)) {
             std::fprintf(stderr, "PleTable::gather: %s\n", err.empty() ? "a token is already in flight" : err.c_str());
-            std::memset(out2560, 0, (size_t) NG_N_EMBD * sizeof(float));
+            std::memset(out2560, 0, (size_t) core::get_kernel_geometry().n_embd * sizeof(float));
         }
         return;
     }
@@ -792,7 +798,7 @@ void PleTable::gather(const uint32_t* rows16, float* out2560) const {
     //
     // **THIS COST 2.10-2.61 ms PER TOKEN AND HAD NEVER BEEN IN THE PLAN'S BUDGET AT ALL.**  The round-309
     // `token host phases` line put it second behind the layer loop among avoidable terms, and the arithmetic
-    // says why: the table is 320,001,536 rows of `PLE_ROW_BYTES` = 90 B in a 26.8 GB mapping, so the sixteen
+    // says why: the table is 320,001,536 rows of 90 B (IQ4_NL) in a 26.8 GB mapping, so the sixteen
     // rows a token needs are 1,440 B - **0.5 MB/s**.  That is not bandwidth, it is latency: sixteen reads into
     // sixteen different 4 KB pages scattered across 26.8 GB, taken ONE AT A TIME, and on this machine the PLE
     // shard is 26.8 GB against 63 GB of RAM that the 31.6 GB expert arena is also competing for, so they are
@@ -818,7 +824,7 @@ void PleTable::gather(const uint32_t* rows16, float* out2560) const {
     // HEAD-SLOWEST, which is what `ggml_get_rows` does and what the source's own comment says: head h's 160
     // values occupy [h*160, (h+1)*160).  A head-fastest layout would put element (d, h) at d*16 + h and needs
     // a real transpose - a reshape of the same flat buffer compares equal and would make the check vacuous.
-    for (int h = 0; h < PLE_N_HEADS; ++h) read_row(rows16[h], out2560 + (size_t) h * PLE_HEAD_DIM);
+    for (int h = 0; h < PLE_N_HEADS; ++h) read_row(rows16[h], out2560 + (size_t) h * get_ple_head_dim());
 }
 
 }  // namespace strata::kernels

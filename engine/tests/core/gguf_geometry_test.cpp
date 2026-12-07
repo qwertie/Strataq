@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
     const std::string p = "qwen4exp.";
     {
         const Result r = run(d.path, full_keys());
-        ModelGeometry want = strata::core::kCompiledGeometry;
+        ModelGeometry want = strata::core::FlashNext::g;
         want.n_vocab = 1000;
         check(r.read_err.empty(), "the full key set reads" + (r.read_err.empty() ? "" : ": " + r.read_err));
         check(same_shape(r.g, want), "  and gives the compiled shape (vocabulary from tokenizer.ggml.tokens)");
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
             fixture::u32(p + "expert_used_count", 10),        fixture::u32(p + "attention.head_count", 24),
             fixture::u32(p + "attention.head_count_kv", 2)};
         const Result r = run(d.path, six);
-        check(r.read_err.empty() && same_shape(r.g, strata::core::kCompiledGeometry) && r.guard.empty(),
+        check(r.read_err.empty() && same_shape(r.g, strata::core::FlashNext::g) && r.guard.empty(),
               "only the six required keys: the rest keeps the compiled values");
         for (const char* key : {"block_count", "embedding_length", "expert_count", "expert_used_count",
                                 "attention.head_count", "attention.head_count_kv"}) {

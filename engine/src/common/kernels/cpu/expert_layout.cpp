@@ -494,7 +494,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
     L.n_expert = n_expert;
     std::ifstream in(pack_dir + "/native_experts.txt");
     if (!in) {
-        L.total = (uint64_t) n_layers * (uint64_t) n_expert * (uint64_t) BLOB;
+        L.total = (uint64_t) n_layers * (uint64_t) n_expert * (uint64_t) get_q2_sizes().BLOB;
         hadamard_set({});
         g_layout = L;
         return true;
@@ -540,7 +540,8 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
             return false;
         }
         NativeFmt f;
-        if (!native_fmt((int) gt, (int) dt, H, FF, f, err)) return false;
+        const Q2Sizes z = get_q2_sizes();
+        if (!native_fmt((int) gt, (int) dt, z.H, z.FF, f, err)) return false;
         if (f.bytes != blob) {
             err = "native_experts.txt: layer " + std::to_string(l) + " blob is " + std::to_string(blob) +
                   " B but its formats make " + std::to_string(f.bytes);

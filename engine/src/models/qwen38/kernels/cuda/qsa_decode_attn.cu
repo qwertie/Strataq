@@ -23,9 +23,14 @@ namespace strata::kernels {
 namespace {
 
 constexpr int HD = 256;          // head_dim
-constexpr int G = strata::core::kCompiledGeometry.n_head / strata::core::kCompiledGeometry.n_head_kv;   // query heads per KV head (12 for Flash-Next; 1..16, a multiple of 4)
-static_assert(G % 4 == 0 && G <= 16, "qsa_decode_attn: query heads per KV head must be 4, 8, 12 or 16 (float4 probability rows, the 16-lane score reduce)");
-static_assert(HD == strata::core::kCompiledGeometry.head_dim && G == strata::core::kCompiledGeometry.n_head / strata::core::kCompiledGeometry.n_head_kv, "qsa_decode_attn is compiled for core/geometry.hpp");
+static_assert(strata::core::all_shapes_have(&strata::core::ModelGeometry::head_dim, HD),
+              "qsa_decode_attn is compiled for core/geometry.hpp");
+template <class Shape> struct Sizes {
+    // query heads per KV head (12 for Flash-Next; 1..16, a multiple of 4)
+    static constexpr int G = Shape::g.n_head / Shape::g.n_head_kv;
+    static_assert(G % 4 == 0 && G <= 16, "qsa_decode_attn: query heads per KV head must be 4, 8, 12 or 16 "
+                                         "(float4 probability rows, the 16-lane score reduce)");
+};
 constexpr int CHUNK = 64;        // cells per block
 constexpr int THREADS = 256;
 constexpr int WARPS = THREADS / 32;
@@ -140,9 +145,9 @@ template <int GG> __device__ __forceinline__ void fold_cell(float (&acc)[GG], co
     }
 }
 
-// the q8_v3 kernel's value loop: Flash-Next (12 heads per KV head) keeps the expressions this kernel always had (its device code is
-// unchanged); any other G folds the cell with fold_cell.  A template, so the branch not taken is not instantiated (G is not 12 in a
-// non-Flash-Next build, and the 12-element initialiser below would not compile).
+// the q8_v3 kernel's value loop: Flash-Next (12 heads per KV head) keeps the expressions this kernel always had (its
+// device code is unchanged); any other G folds the cell with fold_cell.  A template, so the branch not taken is not
+// instantiated (G is not 12 in another compiled shape, and the 12-element initialiser below would not compile).
 template <int GG> __device__ __forceinline__ void fold_cell_v3(float (&acc)[GG], const float* w, float v) {
     if constexpr (GG == 12) {
         const float4 p0 = *reinterpret_cast<const float4*>(&w[0]);
@@ -190,7 +195,7 @@ __device__ __forceinline__ int reduce12_head_of_lane(int lane) {
 // The chunk kernel's body; `p` is the query's KV pools (the call's one set, or blockIdx.z's slot's set).
 // (the body is a device function so the batch window's rows kernel below can run it over each query's own pools without
 // the default kernel's signature, or the function-pointer types the pre-sm_75 / HIP selections build, changing)
-template <int KV_MODE, bool LANE_CELL, bool QUERY_SWIZZLE, bool REDUCE12>
+template <class Shape, int KV_MODE, bool LANE_CELL, bool QUERY_SWIZZLE, bool REDUCE12, int G = Sizes<Shape>::G>
 __device__ __forceinline__ void attn_chunk_body(const float* __restrict__ q, QsaAttnPools p,
                                                 const int32_t* __restrict__ ids, const int32_t* __restrict__ step,
                                                 int n_kv_heads, int page_size, float scale,
@@ -332,21 +337,21 @@ __device__ __forceinline__ void attn_chunk_body(const float* __restrict__ q, Qsa
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
 }
 
-template <int KV_MODE, bool LANE_CELL = false, bool QUERY_SWIZZLE = false, bool REDUCE12 = false>
+template <class Shape, int KV_MODE, bool LANE_CELL = false, bool QUERY_SWIZZLE = false, bool REDUCE12 = false>
 __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __restrict__ q, QsaAttnPools p,
                                                              const int32_t* __restrict__ ids,
                                                              const int32_t* __restrict__ step, int n_kv_heads,
                                                              int page_size, float scale, float* __restrict__ part_acc,
                                                              float* __restrict__ part_m, float* __restrict__ part_l,
                                                              int n_chunks, int cap = 0, long long scratch_stride = 0) {
-    attn_chunk_body<KV_MODE, LANE_CELL, QUERY_SWIZZLE, REDUCE12>(q, p, ids, step, n_kv_heads, page_size, scale,
-                                                                 part_acc, part_m, part_l, n_chunks, cap,
-                                                                 scratch_stride);
+    attn_chunk_body<Shape, KV_MODE, LANE_CELL, QUERY_SWIZZLE, REDUCE12>(q, p, ids, step, n_kv_heads, page_size, scale,
+                                                                        part_acc, part_m, part_l, n_chunks, cap,
+                                                                        scratch_stride);
 }
 
 // The same blocks for queries of different slots: query blockIdx.z reads its own slot's pools, everything else is
 // attn_chunk_kernel's batched form (qsa_decode_attn_slots).
-template <int KV_MODE, bool LANE_CELL>
+template <class Shape, int KV_MODE, bool LANE_CELL>
 __global__ void __launch_bounds__(THREADS) attn_chunk_slots_kernel(const float* __restrict__ q, QsaAttnSlotPools ps,
                                                                    const int32_t* __restrict__ ids,
                                                                    const int32_t* __restrict__ step, int n_kv_heads,
@@ -355,12 +360,13 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_slots_kernel(const float* 
                                                                    float* __restrict__ part_m,
                                                                    float* __restrict__ part_l, int n_chunks, int cap,
                                                                    long long scratch_stride) {
-    attn_chunk_body<KV_MODE, LANE_CELL, false, false>(q, ps.p[blockIdx.z], ids, step, n_kv_heads, page_size, scale,
-                                                      part_acc, part_m, part_l, n_chunks, cap, scratch_stride);
+    attn_chunk_body<Shape, KV_MODE, LANE_CELL, false, false>(q, ps.p[blockIdx.z], ids, step, n_kv_heads, page_size,
+                                                             scale, part_acc, part_m, part_l, n_chunks, cap,
+                                                             scratch_stride);
 }
 
 // Batch windows: query blockIdx.z attends over its own slot's pools (rows.p[z]); the default kernel otherwise.
-template <int KV_MODE>
+template <class Shape, int KV_MODE>
 __global__ void __launch_bounds__(THREADS) attn_chunk_rows_kernel(const float* __restrict__ q, QsaAttnPoolsRows rows,
                                                                   const int32_t* __restrict__ ids,
                                                                   const int32_t* __restrict__ step, int n_kv_heads,
@@ -369,8 +375,8 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_rows_kernel(const float* _
                                                                   float* __restrict__ part_m,
                                                                   float* __restrict__ part_l, int n_chunks, int cap,
                                                                   long long scratch_stride) {
-    attn_chunk_body<KV_MODE, false, false, false>(q, rows.p[blockIdx.z], ids, step, n_kv_heads, page_size, scale,
-                                                  part_acc, part_m, part_l, n_chunks, cap, scratch_stride);
+    attn_chunk_body<Shape, KV_MODE, false, false, false>(q, rows.p[blockIdx.z], ids, step, n_kv_heads, page_size, scale,
+                                                         part_acc, part_m, part_l, n_chunks, cap, scratch_stride);
 }
 
 #if !defined(__HIPCC__)
@@ -385,6 +391,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_rows_kernel(const float* _
 // RTX 2080 Ti, 2051 selected cells: 1 / 2 / 3 / 4 queries 51.6 / 78.5 / 110 / 146 -> 34.5 / 41.0 / 73.0 / 84.9 us
 // (with the merge); 600 cells 45.9 / 74.6 / 105 / 137 -> 28.6 / 32.8 / 33.5 / 33.3 us.  STRATA_ATTN_V3=0 keeps the
 // default kernel; =1 takes this one on any CUDA card.
+template <class Shape, int G = Sizes<Shape>::G>
 __global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* __restrict__ q, QsaAttnPools p,
                                                                    const int32_t* __restrict__ ids,
                                                                    const int32_t* __restrict__ step, int n_kv_heads,
@@ -553,7 +560,7 @@ __device__ __forceinline__ int head_of_lane(int lane) {
     return ((lane >> 4) & 1) * 8 + ((lane >> 3) & 1) * 4 + ((lane >> 2) & 1) * 2 + ((lane >> 1) & 1);
 }
 
-template <int KV_MODE, int NC_ = 2, bool DPP_ = false>
+template <class Shape, int KV_MODE, int NC_ = 2, bool DPP_ = false, int G = Sizes<Shape>::G>
 __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* __restrict__ q, QsaAttnPools p,
                                                              const int32_t* __restrict__ ids,
                                                              const int32_t* __restrict__ step, int n_kv_heads,
@@ -694,6 +701,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* 
 }
 #endif  // STRATA_ATTN_PRE75_BUILT
 
+template <class Shape, int G = Sizes<Shape>::G>
 __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict__ part_acc,
                                                         const float* __restrict__ part_m,
                                                         const float* __restrict__ part_l, int n_chunks,
@@ -735,7 +743,7 @@ __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict_
 //     L and acc as they were, as its `continue` does.
 constexpr int kMergeU = 16;
 
-template <int U, bool TAIL>
+template <class Shape, int U, bool TAIL, int G = Sizes<Shape>::G>
 __device__ __forceinline__ void merge_max_block(const float* __restrict__ pm, int c0, int n_act, float& M) {
     float mm[U];
 #pragma unroll
@@ -745,7 +753,7 @@ __device__ __forceinline__ void merge_max_block(const float* __restrict__ pm, in
         if (!TAIL || c0 + u < n_act) M = fmaxf(M, mm[u]);
 }
 
-template <int U, bool TAIL>
+template <class Shape, int U, bool TAIL, int G = Sizes<Shape>::G>
 __device__ __forceinline__ void merge_sum_block(const float* __restrict__ pm, const float* __restrict__ pl,
                                                 const float* __restrict__ pa, int c0, int n_act, float M, float& L,
                                                 float& acc) {
@@ -768,7 +776,7 @@ __device__ __forceinline__ void merge_sum_block(const float* __restrict__ pm, co
     }
 }
 
-template <int U>
+template <class Shape, int U, int G = Sizes<Shape>::G>
 __global__ void __launch_bounds__(HD) attn_merge_v2_kernel(const float* __restrict__ part_acc,
                                                            const float* __restrict__ part_m,
                                                            const float* __restrict__ part_l, int n_chunks,
@@ -791,11 +799,11 @@ __global__ void __launch_bounds__(HD) attn_merge_v2_kernel(const float* __restri
     const float* pa = part_acc + base * HD + (size_t) d;
     const int n_full = n_act - n_act % U;
     float M = -FLT_MAX;
-    for (int c0 = 0; c0 < n_full; c0 += U) merge_max_block<U, false>(pm, c0, n_act, M);
-    if (n_full < n_act) merge_max_block<U, true>(pm, n_full, n_act, M);
+    for (int c0 = 0; c0 < n_full; c0 += U) merge_max_block<Shape, U, false>(pm, c0, n_act, M);
+    if (n_full < n_act) merge_max_block<Shape, U, true>(pm, n_full, n_act, M);
     float L = 0.0f, acc = 0.0f;
-    for (int c0 = 0; c0 < n_full; c0 += U) merge_sum_block<U, false>(pm, pl, pa, c0, n_act, M, L, acc);
-    if (n_full < n_act) merge_sum_block<U, true>(pm, pl, pa, n_full, n_act, M, L, acc);
+    for (int c0 = 0; c0 < n_full; c0 += U) merge_sum_block<Shape, U, false>(pm, pl, pa, c0, n_act, M, L, acc);
+    if (n_full < n_act) merge_sum_block<Shape, U, true>(pm, pl, pa, n_full, n_act, M, L, acc);
     attn[(size_t) h * HD + d] = L > 0.0f ? acc / L : 0.0f;
 }
 
@@ -890,16 +898,16 @@ bool pre75_attn() {
 #endif
 #endif  // ready-made CUDA engine
 }
-// `PRE` picks PR #540's kernel; the environment's choice is STRATA_ATTN_CHUNK.
+// `PRE` picks PR #540's kernel; the environment's choice is STRATA_ATTN_CHUNK.  Both use the `Shape` in scope.
 #if defined(__HIPCC__)
-#define STRATA_ATTN_CHUNK_SEL(M, PRE) ((PRE) ? attn_chunk_kernel_pre75<M, 8, true> : attn_chunk_kernel<M>)
+#define STRATA_ATTN_CHUNK_SEL(M, PRE) ((PRE) ? attn_chunk_kernel_pre75<Shape, M, 8, true> : attn_chunk_kernel<Shape, M>)
 #else
-#define STRATA_ATTN_CHUNK_SEL(M, PRE) ((PRE) ? attn_chunk_kernel_pre75<M> : attn_chunk_kernel<M>)
+#define STRATA_ATTN_CHUNK_SEL(M, PRE) ((PRE) ? attn_chunk_kernel_pre75<Shape, M> : attn_chunk_kernel<Shape, M>)
 #endif
 #define STRATA_ATTN_CHUNK(M) STRATA_ATTN_CHUNK_SEL(M, pre75_attn())
 #else
-#define STRATA_ATTN_CHUNK_SEL(M, PRE) attn_chunk_kernel<M>
-#define STRATA_ATTN_CHUNK(M) attn_chunk_kernel<M>
+#define STRATA_ATTN_CHUNK_SEL(M, PRE) attn_chunk_kernel<Shape, M>
+#define STRATA_ATTN_CHUNK(M) attn_chunk_kernel<Shape, M>
 #endif
 
 // S25: STRATA_ATTN_LANECELL=1 - the score phase one cell per thread (bit-identical scores, no shuffle reductions)
@@ -921,18 +929,20 @@ int attn_merge_v2() {
 }
 
 // the merge of `n_q` queries' partials: v2 = 0 attn_merge_kernel, 1 attn_merge_v2_kernel (bitwise the same output)
+template <class Shape>
 void launch_merge(int v2, const float* part_acc, const float* part_m, const float* part_l, int n_chunks,
                   const int32_t* steps, float* attn, long long stride, unsigned n_head, unsigned n_q, cudaStream_t st) {
     if (v2)
-        attn_merge_v2_kernel<kMergeU><<<dim3(n_head, n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, steps,
-                                                                         attn, stride);
+        attn_merge_v2_kernel<Shape, kMergeU><<<dim3(n_head, n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks,
+                                                                                steps, attn, stride);
     else
-        attn_merge_kernel<<<dim3(n_head, n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn, stride);
+        attn_merge_kernel<Shape><<<dim3(n_head, n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn, stride);
 }
 
 // qsa_decode_attn_batch's chunk pass: `n_q` queries' partials into `scratch` (one stride each).  `kernel` < 0 is the
 // environment's choice (lane cell, gfx906 swizzle, STRATA_ATTN_DAILY / PR #540); 0 is attn_chunk_kernel and 1 PR #540's
 // kernel where it is built (the parity harness: never the environment).
+template <class Shape>
 void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                          int64_t cap, const QsaShapes& s, float* scratch, int64_t n_q, cudaStream_t st, int kernel) {
     const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
@@ -962,7 +972,7 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
                      use_query_swizzle, (long long) n_q, (long long) cap, kv_mode, lane_cell);
     }
 #endif
-#define STRATA_ATTN_LC(M) attn_chunk_kernel<M, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
+#define STRATA_ATTN_LC(M) attn_chunk_kernel<Shape, M, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
     if (lane_cell) {
         if (kv_mode == 3) STRATA_ATTN_LC(3);
         else if (kv_mode == 2) STRATA_ATTN_LC(2);
@@ -979,7 +989,7 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
         // thread's current device to be exactly gfx906 with a 64-lane wavefront.
         static const bool reduce12 = strata::settings().is_on("gfx906-attn-reduce12", false);
         if (reduce12) {
-            attn_chunk_kernel<1, false, true, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps,
+            attn_chunk_kernel<Shape, 1, false, true, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps,
                 (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
             static const bool trace = strata::settings().is_on("gfx906-attn-reduce12-trace", false);
             static thread_local bool said = false;
@@ -989,15 +999,16 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
                              (long long) n_q, (long long) cap);
             }
         } else {
-            attn_chunk_kernel<1, false, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps,
+            attn_chunk_kernel<Shape, 1, false, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps,
                 (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
         }
     } else
 #endif
 #if !defined(__HIPCC__)
     if (kernel < 0 && kv_mode == 1 && attn_v3_on())   // (the parity harness names its kernel: never the environment)
-        attn_chunk_q8_v3_kernel<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
-                                                          scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
+        attn_chunk_q8_v3_kernel<Shape><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv,
+                                                                 (int) s.page_size, scale, part_acc, part_m, part_l,
+                                                                 n_chunks, (int) cap, stride);
     else
 #endif
     if (kv_mode == 3)
@@ -1019,6 +1030,7 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
 }
 
 // qsa_decode_attn_batch's merge pass over the partials launch_chunks_batch wrote; `v2` names the merge kernel
+template <class Shape>
 void launch_merge_batch(const int32_t* steps, int64_t cap, const QsaShapes& s, const float* scratch, float* attn,
                         int64_t n_q, int v2, cudaStream_t st) {
     const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
@@ -1026,135 +1038,142 @@ void launch_merge_batch(const int32_t* steps, int64_t cap, const QsaShapes& s, c
     const float* part_acc = scratch;
     const float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
     const float* part_l = part_m + (size_t) n_chunks * s.n_head;
-    launch_merge(v2, part_acc, part_m, part_l, n_chunks, steps, attn, stride, (unsigned) s.n_head, (unsigned) n_q, st);
+    launch_merge<Shape>(v2, part_acc, part_m, part_l, n_chunks, steps, attn, stride, (unsigned) s.n_head,
+                        (unsigned) n_q, st);
 }
 
 }  // namespace
 
 void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                            int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
-    if (n_q <= 0) return;
-    if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
-        !(pools.page_table || pools.units) || n_q > 65535) {
-        std::fprintf(stderr, "qsa_decode_attn_batch: unsupported geometry or missing buffers\n");
-        std::exit(1);
-    }
-    cudaStream_t st = (cudaStream_t) stream;
-    launch_chunks_batch(q, pools, ids, steps, cap, s, scratch, n_q, st, -1);
-    launch_merge_batch(steps, cap, s, scratch, attn, n_q, attn_merge_v2(), st);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "qsa_decode_attn_batch: %s\n", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
+        if (n_q <= 0) return;
+        if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
+            !(pools.page_table || pools.units) || n_q > 65535) {
+            std::fprintf(stderr, "qsa_decode_attn_batch: unsupported geometry or missing buffers\n");
+            std::exit(1);
+        }
+        cudaStream_t st = (cudaStream_t) stream;
+        launch_chunks_batch<Shape>(q, pools, ids, steps, cap, s, scratch, n_q, st, -1);
+        launch_merge_batch<Shape>(steps, cap, s, scratch, attn, n_q, attn_merge_v2(), st);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "qsa_decode_attn_batch: %s\n", cudaGetErrorString(e));
+            std::exit(1);
+        }
+    });
 }
 
 bool qsa_decode_attn_slots(const float* q, const QsaAttnSlotPools& pools, const int32_t* ids, const int32_t* steps,
                            int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
-    if (n_q <= 0) return true;
-    if (n_q > kQsaAttnMaxSlots) return false;
-    if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps) {
-        std::fprintf(stderr, "qsa_decode_attn_slots: unsupported geometry or missing buffers\n");
-        std::exit(1);
-    }
-    const int kv_mode = attn_kv_mode(pools.p[0]);
-    for (int64_t z = 0; z < n_q; ++z) {
-        if (!(pools.p[z].page_table || pools.p[z].units)) {
-            std::fprintf(stderr, "qsa_decode_attn_slots: missing page table\n");
+    return core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
+        if (n_q <= 0) return true;
+        if (n_q > kQsaAttnMaxSlots) return false;
+        if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps) {
+            std::fprintf(stderr, "qsa_decode_attn_slots: unsupported geometry or missing buffers\n");
             std::exit(1);
         }
-        if (attn_kv_mode(pools.p[z]) != kv_mode) return false;
-    }
-    const bool lane_cell = lane_cell_attn();
-    // only where qsa_decode_attn_batch runs attn_chunk_kernel; its other variants keep the per-query calls
+        const int kv_mode = attn_kv_mode(pools.p[0]);
+        for (int64_t z = 0; z < n_q; ++z) {
+            if (!(pools.p[z].page_table || pools.p[z].units)) {
+                std::fprintf(stderr, "qsa_decode_attn_slots: missing page table\n");
+                std::exit(1);
+            }
+            if (attn_kv_mode(pools.p[z]) != kv_mode) return false;
+        }
+        const bool lane_cell = lane_cell_attn();
+        // only where qsa_decode_attn_batch runs attn_chunk_kernel; its other variants keep the per-query calls
 #if defined(STRATA_ATTN_PRE75_BUILT)
-    if (!lane_cell && pre75_attn()) return false;
+        if (!lane_cell && pre75_attn()) return false;
 #endif
 #if defined(STRATA_HIP_GFX906)
-    static const bool query_swizzle = strata::settings().is_on("gfx906-attn-query-swizzle", false);
-    if (query_swizzle && !lane_cell && kv_mode == 1 && query_swizzle_gfx906_device()) return false;
+        static const bool query_swizzle = strata::settings().is_on("gfx906-attn-query-swizzle", false);
+        if (query_swizzle && !lane_cell && kv_mode == 1 && query_swizzle_gfx906_device()) return false;
 #endif
-    const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
-    const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);
-    float* part_acc = scratch;
-    float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
-    float* part_l = part_m + (size_t) n_chunks * s.n_head;
-    const float scale = 1.0f / sqrtf((float) HD);
-    const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
-    cudaStream_t st = (cudaStream_t) stream;
-#define STRATA_ATTN_SLOTS(M, LC) attn_chunk_slots_kernel<M, LC><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
-    if (lane_cell) {
-        if (kv_mode == 3) STRATA_ATTN_SLOTS(3, true);
-        else if (kv_mode == 2) STRATA_ATTN_SLOTS(2, true);
-        else if (kv_mode == 1) STRATA_ATTN_SLOTS(1, true);
-        else STRATA_ATTN_SLOTS(0, true);
-    } else {
-        if (kv_mode == 3) STRATA_ATTN_SLOTS(3, false);
-        else if (kv_mode == 2) STRATA_ATTN_SLOTS(2, false);
-        else if (kv_mode == 1) STRATA_ATTN_SLOTS(1, false);
-        else STRATA_ATTN_SLOTS(0, false);
-    }
+        const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
+        const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);
+        float* part_acc = scratch;
+        float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
+        float* part_l = part_m + (size_t) n_chunks * s.n_head;
+        const float scale = 1.0f / sqrtf((float) HD);
+        const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+        cudaStream_t st = (cudaStream_t) stream;
+#define STRATA_ATTN_SLOTS(M, LC) attn_chunk_slots_kernel<Shape, M, LC><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
+        if (lane_cell) {
+            if (kv_mode == 3) STRATA_ATTN_SLOTS(3, true);
+            else if (kv_mode == 2) STRATA_ATTN_SLOTS(2, true);
+            else if (kv_mode == 1) STRATA_ATTN_SLOTS(1, true);
+            else STRATA_ATTN_SLOTS(0, true);
+        } else {
+            if (kv_mode == 3) STRATA_ATTN_SLOTS(3, false);
+            else if (kv_mode == 2) STRATA_ATTN_SLOTS(2, false);
+            else if (kv_mode == 1) STRATA_ATTN_SLOTS(1, false);
+            else STRATA_ATTN_SLOTS(0, false);
+        }
 #undef STRATA_ATTN_SLOTS
-    launch_merge(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, steps, attn, stride, (unsigned) s.n_head,
-                 (unsigned) n_q, st);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "qsa_decode_attn_slots: %s\n", cudaGetErrorString(e));
-        std::exit(1);
-    }
-    return true;
+        launch_merge<Shape>(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, steps, attn, stride,
+                            (unsigned) s.n_head, (unsigned) n_q, st);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "qsa_decode_attn_slots: %s\n", cudaGetErrorString(e));
+            std::exit(1);
+        }
+        return true;
+    });
 }
 
 void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, const int32_t* ids, const int32_t* steps,
                                 int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
-    if (n_q <= 0) return;
-    const QsaAttnPools& pools = rows.p[0];
-    if (rows.n != n_q || n_q > kAttnRowsMax || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 ||
-        !scratch || !ids || !steps) {
-        std::fprintf(stderr, "qsa_decode_attn_batch_rows: unsupported geometry or missing buffers\n");
-        std::exit(1);
-    }
-    const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
-                        : (pools.k_q != nullptr ? 1 : 0));
-    const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
-    const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);
-    float* part_acc = scratch;
-    float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
-    float* part_l = part_m + (size_t) n_chunks * s.n_head;
-    const float scale = 1.0f / sqrtf((float) HD);
-    const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
-    cudaStream_t st = (cudaStream_t) stream;
-    // The plain kernel is what qsa_decode_attn_batch runs unless one of its variants is on (lane-cell scoring, the
-    // pre-sm_75 / gfx103x kernel, the gfx906 swizzle): there each row goes through that call, one launch per row.
-    static const bool lane_cell_rows = strata::settings().is_on("attn-lanecell", false);
-    bool per_row = lane_cell_rows;
+    core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
+        if (n_q <= 0) return;
+        const QsaAttnPools& pools = rows.p[0];
+        if (rows.n != n_q || n_q > kAttnRowsMax || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv ||
+            cap <= 0 || !scratch || !ids || !steps) {
+            std::fprintf(stderr, "qsa_decode_attn_batch_rows: unsupported geometry or missing buffers\n");
+            std::exit(1);
+        }
+        const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
+                            : (pools.k_q != nullptr ? 1 : 0));
+        const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
+        const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);
+        float* part_acc = scratch;
+        float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
+        float* part_l = part_m + (size_t) n_chunks * s.n_head;
+        const float scale = 1.0f / sqrtf((float) HD);
+        const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+        cudaStream_t st = (cudaStream_t) stream;
+        // The plain kernel is what qsa_decode_attn_batch runs unless one of its variants is on (lane-cell scoring, the
+        // pre-sm_75 / gfx103x kernel, the gfx906 swizzle): there each row goes through that call, one launch per row.
+        static const bool lane_cell_rows = strata::settings().is_on("attn-lanecell", false);
+        bool per_row = lane_cell_rows;
 #if defined(STRATA_ATTN_PRE75_BUILT)
-    per_row = per_row || pre75_attn();
+        per_row = per_row || pre75_attn();
 #endif
 #if defined(STRATA_HIP_GFX906)
-    per_row = true;
+        per_row = true;
 #endif
-    if (per_row) {
-        for (int64_t r = 0; r < n_q; ++r)
-            qsa_decode_attn_batch(q + (size_t) r * s.n_head * HD, rows.p[r], ids + (size_t) r * cap,
-                                  steps + (size_t) r * kStepCount, cap, s, scratch + (size_t) r * stride,
-                                  attn + (size_t) r * s.n_head * HD, 1, stream);
-        return;
-    }
-#define STRATA_ATTN_ROWS(M) attn_chunk_rows_kernel<M><<<grid, THREADS, 0, st>>>(q, rows, ids, steps, (int) s.n_head_kv, \
-        (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
-    if (kv_mode == 3) STRATA_ATTN_ROWS(3);
-    else if (kv_mode == 2) STRATA_ATTN_ROWS(2);
-    else if (kv_mode == 1) STRATA_ATTN_ROWS(1);
-    else STRATA_ATTN_ROWS(0);
+        if (per_row) {
+            for (int64_t r = 0; r < n_q; ++r)
+                qsa_decode_attn_batch(q + (size_t) r * s.n_head * HD, rows.p[r], ids + (size_t) r * cap,
+                                      steps + (size_t) r * kStepCount, cap, s, scratch + (size_t) r * stride,
+                                      attn + (size_t) r * s.n_head * HD, 1, stream);
+            return;
+        }
+#define STRATA_ATTN_ROWS(M) attn_chunk_rows_kernel<Shape, M><<<grid, THREADS, 0, st>>>(q, rows, ids, steps, \
+            (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
+        if (kv_mode == 3) STRATA_ATTN_ROWS(3);
+        else if (kv_mode == 2) STRATA_ATTN_ROWS(2);
+        else if (kv_mode == 1) STRATA_ATTN_ROWS(1);
+        else STRATA_ATTN_ROWS(0);
 #undef STRATA_ATTN_ROWS
-    launch_merge(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, steps, attn, stride, (unsigned) s.n_head,
-                 (unsigned) n_q, st);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "qsa_decode_attn_batch_rows: %s\n", cudaGetErrorString(e));
-        std::exit(1);
-    }
+        launch_merge<Shape>(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, steps, attn, stride,
+                            (unsigned) s.n_head, (unsigned) n_q, st);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "qsa_decode_attn_batch_rows: %s\n", cudaGetErrorString(e));
+            std::exit(1);
+        }
+    });
 }
 
 uint64_t qsa_decode_attn_scratch_floats(int64_t cap, const QsaShapes& s) {
@@ -1164,50 +1183,55 @@ uint64_t qsa_decode_attn_scratch_floats(int64_t cap, const QsaShapes& s) {
 
 void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* step,
                           int64_t cap, const QsaShapes& s, float* scratch, float* attn, void* stream) {
-    if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !step ||
-        !(pools.page_table || pools.units)) {
-        std::fprintf(stderr, "qsa_decode_attn: unsupported geometry or missing buffers\n");
-        std::exit(1);
-    }
-    const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
-                        : (pools.k_q != nullptr ? 1 : 0));
-    if (kv_mode == 3 ? (!pools.k_scale || !pools.v_q4)
-                     : (kv_mode == 2 ? (!pools.v_q4) : (kv_mode == 1 ? (!pools.v_q || !pools.k_scale || !pools.v_scale)
-                                                                     : (!pools.k_pool || !pools.v_pool)))) {
-        std::fprintf(stderr, "qsa_decode_attn: incomplete KV pools\n");
-        std::exit(1);
-    }
-    const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
-    float* part_acc = scratch;
-    float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
-    float* part_l = part_m + (size_t) n_chunks * s.n_head;
-    const float scale = 1.0f / sqrtf((float) HD);
-    const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv);
-    cudaStream_t st = (cudaStream_t) stream;
+    core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
+        if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !step ||
+            !(pools.page_table || pools.units)) {
+            std::fprintf(stderr, "qsa_decode_attn: unsupported geometry or missing buffers\n");
+            std::exit(1);
+        }
+        const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
+                            : (pools.k_q != nullptr ? 1 : 0));
+        if (kv_mode == 3 ? (!pools.k_scale || !pools.v_q4)
+                         : (kv_mode == 2 ? (!pools.v_q4)
+                                         : (kv_mode == 1 ? (!pools.v_q || !pools.k_scale || !pools.v_scale)
+                                                         : (!pools.k_pool || !pools.v_pool)))) {
+            std::fprintf(stderr, "qsa_decode_attn: incomplete KV pools\n");
+            std::exit(1);
+        }
+        const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
+        float* part_acc = scratch;
+        float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
+        float* part_l = part_m + (size_t) n_chunks * s.n_head;
+        const float scale = 1.0f / sqrtf((float) HD);
+        const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv);
+        cudaStream_t st = (cudaStream_t) stream;
 #if !defined(__HIPCC__)
-    if (kv_mode == 1 && attn_v3_on())
-        attn_chunk_q8_v3_kernel<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
-                                                          scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-    else
+        if (kv_mode == 1 && attn_v3_on())
+            attn_chunk_q8_v3_kernel<Shape><<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv,
+                                                                     (int) s.page_size, scale, part_acc, part_m,
+                                                                     part_l, n_chunks, 0, 0);
+        else
 #endif
-    if (kv_mode == 3)
-        STRATA_ATTN_CHUNK(3)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
-                                                        scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-    else if (kv_mode == 2)
-        STRATA_ATTN_CHUNK(2)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
-                                                        scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-    else if (kv_mode == 1)
-        STRATA_ATTN_CHUNK(1)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
-                                                        scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-    else
-        STRATA_ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
-                                                        scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-    launch_merge(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, step, attn, 0, (unsigned) s.n_head, 1u, st);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "qsa_decode_attn: %s\n", cudaGetErrorString(e));
-        std::exit(1);
-    }
+        if (kv_mode == 3)
+            STRATA_ATTN_CHUNK(3)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+                                                            scale, part_acc, part_m, part_l, n_chunks, 0, 0);
+        else if (kv_mode == 2)
+            STRATA_ATTN_CHUNK(2)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+                                                            scale, part_acc, part_m, part_l, n_chunks, 0, 0);
+        else if (kv_mode == 1)
+            STRATA_ATTN_CHUNK(1)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+                                                            scale, part_acc, part_m, part_l, n_chunks, 0, 0);
+        else
+            STRATA_ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+                                                            scale, part_acc, part_m, part_l, n_chunks, 0, 0);
+        launch_merge<Shape>(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, step, attn, 0, (unsigned) s.n_head, 1u,
+                            st);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "qsa_decode_attn: %s\n", cudaGetErrorString(e));
+            std::exit(1);
+        }
+    });
 }
 
 // qsa_merge_daily_parity: qsa_decode_attn_batch's two passes apart, the chunk kernel and the merge named by the
@@ -1216,32 +1240,37 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
 void qsa_decode_attn_chunks_only(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                                  int64_t cap, const QsaShapes& s, float* scratch, int64_t n_q, int daily_chunk,
                                  void* stream) {
-    if (n_q <= 0 || n_q > 65535 || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch ||
-        !q || !ids || !steps || !(pools.page_table || pools.units) || (daily_chunk != 0 && daily_chunk != 1)) {
-        std::fprintf(stderr, "qsa_decode_attn_chunks_only: unsupported geometry or missing buffers\n");
-        std::exit(1);
-    }
-    launch_chunks_batch(q, pools, ids, steps, cap, s, scratch, n_q, (cudaStream_t) stream, daily_chunk);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "qsa_decode_attn_chunks_only: %s\n", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
+        if (n_q <= 0 || n_q > 65535 || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 ||
+            !scratch || !q || !ids || !steps || !(pools.page_table || pools.units) ||
+            (daily_chunk != 0 && daily_chunk != 1)) {
+            std::fprintf(stderr, "qsa_decode_attn_chunks_only: unsupported geometry or missing buffers\n");
+            std::exit(1);
+        }
+        launch_chunks_batch<Shape>(q, pools, ids, steps, cap, s, scratch, n_q, (cudaStream_t) stream, daily_chunk);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "qsa_decode_attn_chunks_only: %s\n", cudaGetErrorString(e));
+            std::exit(1);
+        }
+    });
 }
 
 void qsa_decode_attn_merge_only(const int32_t* steps, int64_t cap, const QsaShapes& s, const float* scratch,
                                 float* attn, int64_t n_q, int v2, void* stream) {
-    if (n_q <= 0 || n_q > 65535 || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch ||
-        (v2 != 0 && v2 != 1) || !steps || !attn) {
-        std::fprintf(stderr, "qsa_decode_attn_merge_only: unsupported geometry or missing buffers\n");
-        std::exit(1);
-    }
-    launch_merge_batch(steps, cap, s, scratch, attn, n_q, v2, (cudaStream_t) stream);
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "qsa_decode_attn_merge_only: %s\n", cudaGetErrorString(e));
-        std::exit(1);
-    }
+    core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
+        if (n_q <= 0 || n_q > 65535 || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 ||
+            !scratch || (v2 != 0 && v2 != 1) || !steps || !attn) {
+            std::fprintf(stderr, "qsa_decode_attn_merge_only: unsupported geometry or missing buffers\n");
+            std::exit(1);
+        }
+        launch_merge_batch<Shape>(steps, cap, s, scratch, attn, n_q, v2, (cudaStream_t) stream);
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "qsa_decode_attn_merge_only: %s\n", cudaGetErrorString(e));
+            std::exit(1);
+        }
+    });
 }
 
 }  // namespace strata::kernels

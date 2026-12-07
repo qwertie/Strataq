@@ -332,7 +332,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     }
     // ---- the 512 routed experts, one blob each
     if (shared == nullptr) {
-        const uint64_t bytes = (uint64_t) g.n_expert * strata::kernels::cpu::BLOB;
+        const uint64_t bytes = (uint64_t) g.n_expert * strata::kernels::cpu::get_q2_sizes().BLOB;
         // Loader fix (0.1.15+loaderfix.2): each 64 MiB read below reached the disk as ~16k 4095-byte reads under
         // MSVC's `basic_filebuf::xsgetn`, which is what made 675 MiB of drafter experts take minutes.
         FILE* f = std::fopen((rt_dir + "/experts.bin").c_str(), "rb");
@@ -575,7 +575,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         std::fprintf(stderr, "strata mtp: shared draft weights, %.0f MiB of private state and buffers\n",
                      (double) vram_ / 1048576.0);
     } else {
-        const double experts_b = pool_ != nullptr ? 0.0 : (double) g.n_expert * strata::kernels::cpu::BLOB;
+        const double experts_b = pool_ != nullptr ? 0.0 : (double) g.n_expert * strata::kernels::cpu::get_q2_sizes().BLOB;
         std::fprintf(stderr, "strata mtp: draft layer loaded, %.0f MiB of VRAM (experts %s, dense %.0f), files read in %.2f s (%.0f MiB/s)\n",
                      (double) vram_ / 1048576.0,
                      pool_ != nullptr ? "in the page pool" : std::to_string((int64_t) (experts_b / 1048576.0)).c_str(),
@@ -1212,7 +1212,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         const PoolGroupArgs pooled{pool_ != nullptr ? pool_->res : nullptr, m_pool_,
                                    m_pool_ != nullptr ? m_pool_ + kPoolRoutedAt : nullptr, w_, parts_, N, uids_};
         moe_group_resident(ids_, (int) (T * K), (int) K, pool_ != nullptr ? pool_->base : experts_,
-                           pool_ != nullptr ? pool_->page_bytes : (int64_t) strata::kernels::cpu::BLOB, grp_ptr_,
+                           pool_ != nullptr ? pool_->page_bytes : (int64_t) strata::kernels::cpu::get_q2_sizes().BLOB, grp_ptr_,
                            grp_start_, grp_counts_, hit_dst_, hit_slot_, cs, pool_ != nullptr ? &pooled : nullptr);
         quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);
         moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K, hit_xq_,

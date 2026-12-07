@@ -19,6 +19,9 @@
 
 namespace k = strata::kernels;
 
+// The reference rows are Flash-Next's (the default compiled shape).
+constexpr int PLE_HEAD_DIM = k::get_ple_head_dim(strata::core::FlashNext::g);
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: ple_fp8_parity <ple-fp8.gguf> <reference.bin> [<iq4nl shard.gguf>]\n");
@@ -28,7 +31,7 @@ int main(int argc, char** argv) {
     int32_t n = 0;
     f.read((char*) &n, 4);
     std::vector<uint32_t> rows((size_t) n);
-    std::vector<float> ref((size_t) n * k::PLE_HEAD_DIM);
+    std::vector<float> ref((size_t) n * PLE_HEAD_DIM);
     f.read((char*) rows.data(), (std::streamsize) rows.size() * 4);
     f.read((char*) ref.data(), (std::streamsize) ref.size() * 4);
     if (!f || n <= 0) { std::fprintf(stderr, "cannot read %s\n", argv[2]); return 2; }
@@ -40,14 +43,14 @@ int main(int argc, char** argv) {
         k::PleIoOptions io;
         io.mode = mode;
         if (!t.open(argv[1], err, io)) { std::fprintf(stderr, "open: %s\n", err.c_str()); return 1; }
-        std::vector<float> got((size_t) n * k::PLE_HEAD_DIM);
-        for (int i = 0; i < n; ++i) t.read_row(rows[(size_t) i], got.data() + (size_t) i * k::PLE_HEAD_DIM);
+        std::vector<float> got((size_t) n * PLE_HEAD_DIM);
+        for (int i = 0; i < n; ++i) t.read_row(rows[(size_t) i], got.data() + (size_t) i * PLE_HEAD_DIM);
         int diff = 0;
         for (size_t j = 0; j < got.size(); ++j) diff += std::memcmp(&got[j], &ref[j], 4) != 0;
-        std::vector<float> batch((size_t) n * k::PLE_HEAD_DIM);   // the prompt path: all rows as one request
+        std::vector<float> batch((size_t) n * PLE_HEAD_DIM);   // the prompt path: all rows as one request
         const bool ok = t.gather_batch(rows.data(), (size_t) n / k::PLE_N_HEADS, batch.data(), err);
         int bdiff = 0;
-        const size_t nb = (size_t) n / k::PLE_N_HEADS * k::PLE_N_HEADS * k::PLE_HEAD_DIM;
+        const size_t nb = (size_t) n / k::PLE_N_HEADS * k::PLE_N_HEADS * PLE_HEAD_DIM;
         for (size_t j = 0; ok && j < nb; ++j) bdiff += std::memcmp(&batch[j], &ref[j], 4) != 0;
         std::printf("%-6s %s, %llu rows: read_row %d/%zu values differ, gather_batch %s %d differ\n",
                     mode == k::PleIo::Direct ? "Direct" : "Mmap", t.format(), (unsigned long long) t.rows(), diff,
@@ -60,17 +63,17 @@ int main(int argc, char** argv) {
         if (!q.open(argv[3], err)) { std::fprintf(stderr, "open %s: %s\n", argv[3], err.c_str()); return 1; }
         double cmin = 1, rsum = 0;
         int counted = 0;
-        std::vector<float> v(k::PLE_HEAD_DIM);
+        std::vector<float> v(PLE_HEAD_DIM);
         for (int i = 0; i < n; ++i) {
             q.read_row(rows[(size_t) i], v.data());
-            const float* r = ref.data() + (size_t) i * k::PLE_HEAD_DIM;
+            const float* r = ref.data() + (size_t) i * PLE_HEAD_DIM;
             double sa = 0, sb = 0, sab = 0, sa2 = 0, sb2 = 0, e2 = 0, r2 = 0;
-            for (int j = 0; j < k::PLE_HEAD_DIM; ++j) {
+            for (int j = 0; j < PLE_HEAD_DIM; ++j) {
                 sa += r[j]; sb += v[j]; sab += (double) r[j] * v[j]; sa2 += (double) r[j] * r[j]; sb2 += (double) v[j] * v[j];
                 e2 += ((double) v[j] - r[j]) * ((double) v[j] - r[j]); r2 += (double) r[j] * r[j];
             }
             if (r2 == 0) continue;                                      // an all-zero row (the table has some)
-            const double m = k::PLE_HEAD_DIM;
+            const double m = PLE_HEAD_DIM;
             const double c = (sab - sa * sb / m) / std::sqrt((sa2 - sa * sa / m) * (sb2 - sb * sb / m));
             cmin = std::fmin(cmin, c);
             rsum += std::sqrt(e2 / r2);

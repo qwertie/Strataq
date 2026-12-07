@@ -95,7 +95,7 @@ struct Rig {
     explicit Rig(const char* tag) {
         std::string err;
         require(strata::kernels::cpu::expert_layout_load(dir.path.string(), kLayers, kExperts, err), err);
-        blob = (size_t) strata::kernels::cpu::BLOB;
+        blob = (size_t) strata::kernels::cpu::get_q2_sizes().BLOB;
         truth.resize((size_t) kLayers * kExperts);
         {
             std::ofstream out(dir.path / "experts.bin", std::ios::binary);

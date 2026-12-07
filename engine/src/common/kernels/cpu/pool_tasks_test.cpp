@@ -19,20 +19,22 @@
 #include <vector>
 
 namespace cpu = strata::kernels::cpu;
+/// Flash-Next's Q2_0 sizes (the default compiled shape).
+const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
 /// Sets or removes setting `name` where the engine reads it.
 static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
 static void unset_env(const char* name) { strata::settings().unset(name); }
 
 // a synthetic Strata-form (s2) expert: random codes, fp16 scales ~0.004-0.016 (as expert_multi_test's)
 static void make_s2_blob(uint8_t* b, std::mt19937& rng) {
-    for (size_t i = 0; i < cpu::O_GU_SCALES; ++i) b[i] = (uint8_t) rng();
-    for (size_t i = cpu::O_GU_SCALES; i < cpu::BLOB; i += 2) {
+    for (size_t i = 0; i < q2.O_GU_SCALES; ++i) b[i] = (uint8_t) rng();
+    for (size_t i = q2.O_GU_SCALES; i < q2.BLOB; i += 2) {
         const uint16_t h = (uint16_t) (0x1C00 + rng() % 0x0800);
         std::memcpy(b + i, &h, 2);
     }
 }
-static bool same_h(const float* a, const float* b) { return std::memcmp(a, b, (size_t) cpu::H * sizeof(float)) == 0; }
-static void nan_h(float* a) { std::fill(a, a + cpu::H, std::numeric_limits<float>::quiet_NaN()); }
+static bool same_h(const float* a, const float* b) { return std::memcmp(a, b, (size_t) q2.H * sizeof(float)) == 0; }
+static void nan_h(float* a) { std::fill(a, a + q2.H, std::numeric_limits<float>::quiet_NaN()); }
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 4) return 2;
@@ -41,7 +43,7 @@ int main(int argc, char** argv) {
     cpu::NativeFmt f;
     std::string err;
     if (!cpu::native_fmt(argc == 4 ? std::atoi(argv[1]) : GGML_TYPE_Q4_0,
-                         argc == 4 ? std::atoi(argv[2]) : GGML_TYPE_Q4_0, cpu::H, cpu::FF, f, err)) {
+                         argc == 4 ? std::atoi(argv[2]) : GGML_TYPE_Q4_0, q2.H, q2.FF, f, err)) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 1;
     }
@@ -53,11 +55,11 @@ int main(int argc, char** argv) {
         std::fclose(file);
         if (got != blob.size()) return 2;
     } else {
-        std::vector<float> weights((size_t) cpu::H * cpu::FF);
+        std::vector<float> weights((size_t) q2.H * q2.FF);
         for (size_t i = 0; i < weights.size(); ++i) weights[i] = 0.02f * std::sin((float) i * 0.17f);
-        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data(), 0, cpu::FF, cpu::H, nullptr);
-        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data() + f.up_off, 0, cpu::FF, cpu::H, nullptr);
-        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data() + f.down_off, 0, cpu::H, cpu::FF, nullptr);
+        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data(), 0, q2.FF, q2.H, nullptr);
+        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data() + f.up_off, 0, q2.FF, q2.H, nullptr);
+        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data() + f.down_off, 0, q2.H, q2.FF, nullptr);
     }
     for (int tasks : {-1, cpu::ExpertPool::kMaxTasks + 1}) {
         try { cpu::ExpertPool invalid(1, false, true, cpu::PoolAffinity::All, tasks); return 1; }
@@ -65,23 +67,23 @@ int main(int argc, char** argv) {
     }
     std::vector<std::vector<uint8_t>> act(cpu::MAXT, std::vector<uint8_t>(cpu::kNativeActBytes));
     std::vector<cpu::ActQ> qact(cpu::MAXT);
-    std::vector<float> x(cpu::H);
+    std::vector<float> x(q2.H);
     for (int t = 0; t < cpu::MAXT; ++t) {
-        for (int i = 0; i < cpu::H; ++i) x[i] = std::sin((float) (i + 13 * t) * 0.031f);
+        for (int i = 0; i < q2.H; ++i) x[i] = std::sin((float) (i + 13 * t) * 0.031f);
         cpu::native_quant_act(f, x.data(), act[t].data());
-        cpu::act_quant_any(x.data(), cpu::H, qact[t]);
+        cpu::act_quant_any(x.data(), q2.H, qact[t]);
     }
     int checks = 0, split_checks = 0, mixed_checks = 0;
     for (int n : {1, 7, cpu::ExpertPool::kMaxSplitMulti + 1}) {
         std::vector<cpu::ExpertJobMulti> jobs(n);
-        std::vector<float> out((size_t) n * cpu::MAXT * cpu::H);
+        std::vector<float> out((size_t) n * cpu::MAXT * q2.H);
         for (int e = 0; e < n; ++e) {
             jobs[e].blob = blob.data();
             jobs[e].nt = e % 3 == 0 ? 1 : e % 3 == 1 ? 4 : cpu::MAXT;
             for (int t = 0; t < jobs[e].nt; ++t) {
                 jobs[e].nact[t] = act[t].data();
                 jobs[e].act[t] = &qact[t];
-                jobs[e].out[t] = out.data() + ((size_t) e * cpu::MAXT + t) * cpu::H;
+                jobs[e].out[t] = out.data() + ((size_t) e * cpu::MAXT + t) * q2.H;
             }
         }
         { // The default partition is the arithmetic reference; inactive token slots remain zero.
@@ -96,7 +98,7 @@ int main(int argc, char** argv) {
                 for (int repeat = 0; repeat < 2; ++repeat) {
                     std::fill(out.begin(), out.end(), 0.0f);
                     for (const auto& job : jobs) for (int t = 0; t < job.nt; ++t)
-                        std::fill(job.out[t], job.out[t] + cpu::H, std::numeric_limits<float>::quiet_NaN());
+                        std::fill(job.out[t], job.out[t] + q2.H, std::numeric_limits<float>::quiet_NaN());
                     pool.run_split_multi_native(f, jobs.data(), n);
                     if (std::memcmp(ref.data(), out.data(), out.size() * sizeof(float)) != 0) {
                         std::fprintf(stderr, "mismatch n=%d workers=%d host=%d tasks=%d repeat=%d\n",
@@ -122,7 +124,7 @@ int main(int argc, char** argv) {
                 }
                 for (int repeat = 0; repeat < 2; ++repeat) {
                     for (const auto& job : jobs) for (int t = 0; t < job.nt; ++t)
-                        std::fill(job.out[t], job.out[t] + cpu::H, std::numeric_limits<float>::quiet_NaN());
+                        std::fill(job.out[t], job.out[t] + q2.H, std::numeric_limits<float>::quiet_NaN());
                     pool.run_split_multi_native(f, jobs.data(), n);
                     if (std::memcmp(ref.data(), out.data(), out.size() * sizeof(float)) != 0) {
                         std::fprintf(stderr, "numa-split mismatch n=%d workers=%d host=%d tasks=%d repeat=%d\n",
@@ -142,29 +144,29 @@ int main(int argc, char** argv) {
         const cpu::CpuFeatures feat = cpu::cpu_features();
         if (n == 7 && feat.usable()) {
             std::mt19937 rng(7);
-            std::vector<std::vector<uint8_t>> s2(3, std::vector<uint8_t>(cpu::BLOB));
+            std::vector<std::vector<uint8_t>> s2(3, std::vector<uint8_t>(q2.BLOB));
             for (auto& b : s2) make_s2_blob(b.data(), rng);
             const int NJ = 5;   // single-token jobs: run() and run_split()
             std::vector<cpu::ExpertJob> sj(NJ);
-            std::vector<float> sout((size_t) NJ * cpu::H), sref(sout.size());
+            std::vector<float> sout((size_t) NJ * q2.H), sref(sout.size());
             std::vector<cpu::ExpertJobMulti> mj(3);   // multi-token jobs: run_split_multi(), 1, 2 and 3 tokens
-            std::vector<float> mout((size_t) 3 * cpu::MAXT * cpu::H), mref(mout.size());
+            std::vector<float> mout((size_t) 3 * cpu::MAXT * q2.H), mref(mout.size());
             {   // the serial reference: run_split and run_split_multi are bitwise run's, token for token (pool.hpp)
                 cpu::ExpertScratch ws;
                 for (int j = 0; j < NJ; ++j) {
                     sj[j].blob = s2[(size_t) j % 3].data();
                     sj[j].act = &qact[(size_t) j % cpu::MAXT];
-                    sj[j].out = sout.data() + (size_t) j * cpu::H;
+                    sj[j].out = sout.data() + (size_t) j * q2.H;
                     sj[j].slot = j;
-                    cpu::s2_expert_vnni_q(sj[j].blob, *sj[j].act, sref.data() + (size_t) j * cpu::H, ws);
+                    cpu::s2_expert_vnni_q(sj[j].blob, *sj[j].act, sref.data() + (size_t) j * q2.H, ws);
                 }
                 for (int e = 0; e < 3; ++e) {
                     mj[e].blob = s2[(size_t) e].data();
                     mj[e].nt = e + 1;
                     for (int t = 0; t < mj[e].nt; ++t) {
                         mj[e].act[t] = &qact[(size_t) t];
-                        mj[e].out[t] = mout.data() + ((size_t) e * cpu::MAXT + t) * cpu::H;
-                        cpu::s2_expert_vnni_q(mj[e].blob, qact[(size_t) t], mref.data() + ((size_t) e * cpu::MAXT + t) * cpu::H, ws);
+                        mj[e].out[t] = mout.data() + ((size_t) e * cpu::MAXT + t) * q2.H;
+                        cpu::s2_expert_vnni_q(mj[e].blob, qact[(size_t) t], mref.data() + ((size_t) e * cpu::MAXT + t) * q2.H, ws);
                     }
                 }
             }
@@ -183,12 +185,12 @@ int main(int argc, char** argv) {
                                 for (int j = 0; j < NJ; ++j) nan_h(sj[j].out);
                                 if (step == 0) pool.run(sj.data(), NJ);
                                 else pool.run_split(sj.data(), NJ);
-                                for (int j = 0; j < NJ; ++j) ok = ok && same_h(sj[j].out, sref.data() + (size_t) j * cpu::H);
+                                for (int j = 0; j < NJ; ++j) ok = ok && same_h(sj[j].out, sref.data() + (size_t) j * q2.H);
                             } else {   // 4: run_split_multi (modes 3/4)
                                 for (const auto& job : mj) for (int t = 0; t < job.nt; ++t) nan_h(job.out[t]);
                                 pool.run_split_multi(mj.data(), 3);
                                 for (int e = 0; e < 3; ++e) for (int t = 0; t < mj[e].nt; ++t)
-                                    ok = ok && same_h(mj[e].out[t], mref.data() + ((size_t) e * cpu::MAXT + t) * cpu::H);
+                                    ok = ok && same_h(mj[e].out[t], mref.data() + ((size_t) e * cpu::MAXT + t) * q2.H);
                             }
                             if (!ok) {
                                 std::fprintf(stderr, "numa-split mixed-mode mismatch step=%d workers=%d host=%d tasks=%d "

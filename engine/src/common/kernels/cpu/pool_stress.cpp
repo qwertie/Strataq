@@ -21,6 +21,8 @@
 #include <vector>
 
 namespace cpu = strata::kernels::cpu;
+/// Flash-Next's Q2_0 sizes (the default compiled shape).
+const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
 
 int main(int argc, char** argv) {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 20.0;
@@ -30,16 +32,16 @@ int main(int argc, char** argv) {
         return 0;
     }
     constexpr int NJ = 4;
-    std::vector<std::vector<uint8_t>> blobs(NJ, std::vector<uint8_t>(cpu::BLOB, 0));
-    std::vector<float> x(cpu::H, 0.25f);
+    std::vector<std::vector<uint8_t>> blobs(NJ, std::vector<uint8_t>(q2.BLOB, 0));
+    std::vector<float> x(q2.H, 0.25f);
     cpu::ActQ act;
-    cpu::act_quant_q8_1(x.data(), cpu::H, act);
-    std::vector<float> out((size_t) NJ * cpu::H);
+    cpu::act_quant_q8_1(x.data(), q2.H, act);
+    std::vector<float> out((size_t) NJ * q2.H);
     std::vector<cpu::ExpertJob> jobs(NJ);
     for (int e = 0; e < NJ; ++e) {
         jobs[(size_t) e].blob = blobs[(size_t) e].data();
         jobs[(size_t) e].act = &act;
-        jobs[(size_t) e].out = out.data() + (size_t) e * cpu::H;
+        jobs[(size_t) e].out = out.data() + (size_t) e * q2.H;
         jobs[(size_t) e].slot = e;
     }
 
@@ -78,11 +80,11 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::microseconds(rng() % 300));
         }
         const int n = (int) (rng() % (NJ + 1));
-        for (int e = 0; e < n; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + cpu::H, SENTINEL);
+        for (int e = 0; e < n; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
         if (rng() % 2) pool.run(jobs.data(), n);
         else pool.run_split(jobs.data(), n);
         for (int e = 0; e < n; ++e)
-            if (jobs[(size_t) e].out[0] == SENTINEL || jobs[(size_t) e].out[cpu::H - 1] == SENTINEL) ++missed;
+            if (jobs[(size_t) e].out[0] == SENTINEL || jobs[(size_t) e].out[q2.H - 1] == SENTINEL) ++missed;
         beat.fetch_add(1);
         ++batches;
     }

@@ -294,7 +294,7 @@ struct ExpertDispatch {
     RouterLookahead* lookahead = nullptr;   ///< CS-T: warms the next layer's predicted file-tier experts
     RemoteExperts* remote[3] = {}; ///< optional CUDA1..3 tiers for otherwise CPU-served rows
     int remote_count = 0;
-    int64_t n_expert = strata::kernels::cpu::NE;
+    int64_t n_expert = get_kernel_geometry().n_expert;
 
     /// Counters, for the driver to report rather than for control flow.
     int64_t layers = 0;

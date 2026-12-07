@@ -48,6 +48,11 @@ a change over.
   The command line (`usage`, the option loop, the per-device defaults, the process set-up before the first GPU call)
   is in `engine/src/models/qwen38/options.cpp`; the residency tables and the token graph are `Model::build_hit_tables`; the
   CLI run's prompt path and verify windows are `Conversation` (`engine/src/models/qwen38/conversation.cpp`).
+- **Model sizes (`kCompiledGeometry`, `-DSTRATA_GEOMETRY`).** Upstream compiles the engine for one model shape; this
+  fork compiles every shape in `CompiledShapes` (`engine/include/strata/core/geometry.hpp`) into one program. In a
+  hunk, a kernel that uses `kCompiledGeometry` becomes `template <class Shape>` with the same names declared from
+  `Shape::g`, its launch becomes `kernel<Shape><<<...>>>` inside `core::with_kernel_shape`, and host code reads
+  `get_kernel_geometry()` or the model's geometry. A new upstream shape header is a new shape type.
 - **Python imports** that changed with a module's move (`from serve import …`, `from strata_control import tls`)
   must be rewritten to the new package.
 
