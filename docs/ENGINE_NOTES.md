@@ -929,6 +929,61 @@ for the CPU lane (the time a token outside fetch and Engram reads 0.4 ms shorter
 that fell unevenly on the arms; the time a token outside fetch and Engram reads was 0.47 ms shorter. Rows a job
 (32, 64, 128) and computing the experts in RAM while the others are read made no difference beyond the spread.
 
+## Guessing a layer's experts early (7 December 2026)
+
+Before building an expert prefetcher we measured how well a layer's routed experts can be guessed while earlier layers
+still run. The debug setting `route-log FILE` writes each decoded token's router inputs and expert picks (strata-ds41:
+also where each expert was); it needs one row a step (`--lookahead 0`; strata-q38 then launches no window early). The
+guesses were scored offline: a later layer's router (from the GGUF) applied to an earlier input. Each layer's own
+router on its logged input gave back 100% of the logged picks.
+
+Measured on the Ryzen AI Max+ 395 (Windows, HIP), 95a10d577, 8 prompts (2 code, 3 prose, 3 chat), greedy, 128 tokens
+each. Qwen3.8 IQ3_S with every expert on the GPU and no drafter (1,056 rows). DeepSeek V4.1 IST-DAS 2.00 bpw with
+`--gpu-mib 57000 --ram-mib 36864 --dspark none` and a fixed expert profile (1,024 tokens; 5 experts a token): its
+picks were on the GPU 85.0%, in RAM 13.2% and on the SSD 1.8% (3.7 reads, 31.4 MB a token). "Misses" are the picks
+that would be fetched: DeepSeek's SSD reads; for Qwen, the picks outside a simulated 13 GiB GPU pool filled in the
+expert profile's order (6,851 of 24,576 experts; 254 misses, 521 MB a token). "Used" is the share of the guessed
+misses that the layer then picked. Layers 2 and up; widths are top-k of the guessing router.
+
+| Guess | Qwen: picks / misses caught, used | DeepSeek: picks / SSD reads caught, used |
+| --- | --- | --- |
+| Next layer's router on this layer's MoE input, top k | 67.9% / 68.8%, 64.2% | 75.2% / 52.5%, 27.8% |
+| The same, top 2k | 85.4% / 86.9%, 37.3% | 89.8% / 76.4%, 7.9% |
+| Next layer's router on its own attention input | 61.6% / 54.8%, 59.9% | 71.9% / 58.8%, 20.9% |
+| Two layers ahead (router on this layer's MoE input), top k | 58.2% / 58.4%, 53.7% | 67.9% / 44.5%, 17.6% |
+| The same layer's picks for the previous token | 36.8% / 41.7%, 41.6% | 37.3% / 0%, - |
+| The expert profile's top k of the layer | 6.4% | 8.8% |
+
+In bytes a token, top k one layer ahead: Qwen 346 MB of misses caught and 192 MB guessed in vain; DeepSeek 15.4 MB
+caught and 38.9 MB read in vain. DeepSeek's SSD reads are its hardest picks to guess: an expert just read from the SSD
+stays in the RAM pool, so an SSD read is an expert's first use in a while. Of the wasted SSD guesses, the same layer
+used 1.8% within the next token and 18.5% within 64 tokens. Rescaling the input by the two layers' norm weights
+changed nothing (under 0.4 points).
+
+Lead time against fetch time, DeepSeek (a start without the log, same prompts, `STRATA_DS4_PROF` and
+`STRATA_DS4_LANE_PROF`, 13.2-16.4 tok/s): the GPU's work is about 1.2 ms a layer (attention 25.4-26.0 ms a token,
+routing 8.9-9.3, experts before the CPU wait 9.3-10.7, between layers 1.3-5.4); the CPU wait was 9.5-20.7 ms and the
+SSD fetch 8.2-18.9 ms a token. One expert of 7.7-10.2 MB takes 2.4-4.6 ms at the engine's 2.2-3.2 GB/s, longer than a
+layer. A simple model (one read queue, the logged misses a token, the measured layer times; an estimate, not a
+measurement) gives: a perfect guess one layer ahead saves 3.6 ms a token, two layers ahead 6.5-6.7 ms. The top-k
+router guess saves 1.2-3.1 ms if wasted reads cost nothing, and costs 4.6-10.2 ms more if they queue with the needed
+reads. Qwen over PCIe 3.0 x16 (12 GB/s, every miss copied, simulated 13 and 21 GiB pools; the 3080's GPU time a layer
+not measured, 0.3 and 0.6 ms tried): a perfect next-layer guess saves 6.2-12.4 ms a token; the top-k guess, with its
+wasted copies, is 8.9 ms slower to 0.1 ms faster, since the link is already the bottleneck (521 MB a token is 43 ms).
+The simulated pool is a crude stand-in for the NVIDIA PC, where the 3060 holds some layers and the adaptive tier
+learns, so fewer experts miss there.
+
+What already exists: strata-q38's opt-in `RouterLookahead` (`engine/src/core/expert_source.cpp`) is the first guess
+above (the next layer's router on this layer's MoE input, on the CPU), with its own scoring (`--lookahead-stats`), and
+feeds the file tier's read-ahead and the Foresight swap space (`--fs-slots`: VRAM slots copied ahead). Upstream's
+DeepSeek Metal engine had a GPU version of the same guess (e527bfefc, `DS4_LOOKAHEAD`), measured slower there. The
+expert profile, the adaptive tier, `--copy-back` and `--route-prior-pct` place or favour experts; none guess ahead.
+
+What follows: an SSD prefetcher for DeepSeek on this PC is not worth building with these guesses (at most about 3 ms of
+61-76 ms a token, and a loss once wasted reads compete with needed ones). For Qwen on a card that misses many experts,
+the next-layer guess is good enough to try, but only with a byte budget the link has room for beside the needed
+copies; measure it on the NVIDIA PC with the existing `RouterLookahead` and Foresight swap rather than a new design.
+
 ## An RTX 3080 and an RTX 3060 on one PC (4 December 2026)
 
 The PC has an RTX 3080 20 GB on PCIe 3.0 x16 and an RTX 3060 12 GB on a PCIe 3.0 x4 slot behind the chipset (2.8 GB/s
