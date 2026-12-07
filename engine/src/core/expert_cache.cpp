@@ -16,6 +16,7 @@
 #include <cuda_runtime.h>
 #if !defined(STRATA_EC_NO_VMM)
 #include <cuda.h>   // #533: the virtual memory management types (the functions come through the runtime's entry points)
+#include "strata/base/gpu/vmm.hpp"
 #endif
 
 #include <algorithm>
