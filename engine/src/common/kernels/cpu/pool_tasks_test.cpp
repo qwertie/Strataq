@@ -31,33 +31,76 @@ static void make_s2_blob(uint8_t* b, std::mt19937& rng) {
         std::memcpy(b + i, &h, 2);
     }
 }
+/// Makes `blob` a native expert (gate/up rows of type `gu`, down rows of type `down`) from a smooth made-up weight
+/// pattern, and `f` its layout; false with a message when ggml-cpu cannot run the types.
+static bool make_native_expert(int gu, int down, cpu::NativeFmt& f, std::vector<uint8_t>& blob) {
+    std::string err;
+    if (!cpu::native_fmt(gu, down, cpu::H, cpu::FF, f, err)) {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        return false;
+    }
+    blob.assign(f.bytes, 0);
+    std::vector<float> weights((size_t) cpu::H * cpu::FF);
+    for (size_t i = 0; i < weights.size(); ++i)
+        weights[i] = 0.02f * std::sin((float) i * 0.17f);
+    ggml_quantize_chunk((ggml_type) gu, weights.data(), blob.data(), 0, cpu::FF, cpu::H, nullptr);
+    ggml_quantize_chunk((ggml_type) gu, weights.data(), blob.data() + f.up_off, 0, cpu::FF, cpu::H, nullptr);
+    ggml_quantize_chunk((ggml_type) down, weights.data(), blob.data() + f.down_off, 0, cpu::H, cpu::FF, nullptr);
+    return true;
+}
 static bool same_h(const float* a, const float* b) { return std::memcmp(a, b, (size_t) cpu::H * sizeof(float)) == 0; }
 static void nan_h(float* a) { std::fill(a, a + cpu::H, std::numeric_limits<float>::quiet_NaN()); }
+/// Gets `n` jobs on the expert `blob`, of 1, 4 and MAXT tokens in turn.  Token t of a job reads `act[t]` (native)
+/// and `qact[t]` and writes its own row of `out`, which this sizes to n * MAXT rows of H zeros.
+static std::vector<cpu::ExpertJobMulti> make_jobs(int n, const uint8_t* blob,
+                                                  const std::vector<std::vector<uint8_t>>& act,
+                                                  const std::vector<cpu::ActQ>& qact, std::vector<float>& out) {
+    std::vector<cpu::ExpertJobMulti> jobs(n);
+    out.assign((size_t) n * cpu::MAXT * cpu::H, 0.0f);
+    for (int e = 0; e < n; ++e) {
+        jobs[e].blob = blob;
+        jobs[e].nt = e % 3 == 0 ? 1 : e % 3 == 1 ? 4 : cpu::MAXT;
+        for (int t = 0; t < jobs[e].nt; ++t) {
+            jobs[e].nact[t] = act[t].data();
+            jobs[e].act[t] = &qact[t];
+            jobs[e].out[t] = out.data() + ((size_t) e * cpu::MAXT + t) * cpu::H;
+        }
+    }
+    return jobs;
+}
+/// Runs `jobs` as the two-phase batch's default partition (pool-dep=0), the arithmetic reference: pools of more than
+/// one worker run the one-batch layer instead.
+static void run_two_phase(const cpu::NativeFmt& f, std::vector<cpu::ExpertJobMulti>& jobs) {
+    set_env("pool-dep", "0");
+    cpu::ExpertPool(3, false).run_split_multi_native(f, jobs.data(), (int) jobs.size());
+    unset_env("pool-dep");
+}
+/// Poisons the outputs of `jobs`, runs them on `pool` and tells whether `out`, which holds those outputs, then
+/// equals `ref` bitwise.
+static bool run_and_compare(cpu::ExpertPool& pool, const cpu::NativeFmt& f, std::vector<cpu::ExpertJobMulti>& jobs,
+                            const std::vector<float>& out, const std::vector<float>& ref) {
+    for (const auto& job : jobs)
+        for (int t = 0; t < job.nt; ++t)
+            nan_h(job.out[t]);
+    pool.run_split_multi_native(f, jobs.data(), (int) jobs.size());
+    return std::memcmp(ref.data(), out.data(), out.size() * sizeof(float)) == 0;
+}
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 4) return 2;
     // its activation quantiser is the AVX one at least (act_quant_any): a CPU without AVX (Westmere) would stop on an illegal instruction
     if (!cpu::cpu_avx1_ok()) { std::printf("pool_tasks_test: no AVX on this CPU, skipped\n"); return 0; }
     cpu::NativeFmt f;
-    std::string err;
-    if (!cpu::native_fmt(argc == 4 ? std::atoi(argv[1]) : GGML_TYPE_Q4_0,
-                         argc == 4 ? std::atoi(argv[2]) : GGML_TYPE_Q4_0, cpu::H, cpu::FF, f, err)) {
-        std::fprintf(stderr, "%s\n", err.c_str());
+    std::vector<uint8_t> blob;
+    if (!make_native_expert(argc == 4 ? std::atoi(argv[1]) : GGML_TYPE_Q4_0,
+                            argc == 4 ? std::atoi(argv[2]) : GGML_TYPE_Q4_0, f, blob))
         return 1;
-    }
-    std::vector<uint8_t> blob(f.bytes);
     if (argc == 4) {
         std::FILE* file = std::fopen(argv[3], "rb");
         if (!file) return 2;
         const size_t got = std::fread(blob.data(), 1, blob.size(), file);
         std::fclose(file);
         if (got != blob.size()) return 2;
-    } else {
-        std::vector<float> weights((size_t) cpu::H * cpu::FF);
-        for (size_t i = 0; i < weights.size(); ++i) weights[i] = 0.02f * std::sin((float) i * 0.17f);
-        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data(), 0, cpu::FF, cpu::H, nullptr);
-        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data() + f.up_off, 0, cpu::FF, cpu::H, nullptr);
-        ggml_quantize_chunk(GGML_TYPE_Q4_0, weights.data(), blob.data() + f.down_off, 0, cpu::H, cpu::FF, nullptr);
     }
     for (int tasks : {-1, cpu::ExpertPool::kMaxTasks + 1}) {
         try { cpu::ExpertPool invalid(1, false, true, cpu::PoolAffinity::All, tasks); return 1; }
@@ -73,35 +116,16 @@ int main(int argc, char** argv) {
     }
     int checks = 0, split_checks = 0, mixed_checks = 0;
     for (int n : {1, 7, cpu::ExpertPool::kMaxSplitMulti + 1}) {
-        std::vector<cpu::ExpertJobMulti> jobs(n);
-        std::vector<float> out((size_t) n * cpu::MAXT * cpu::H);
-        for (int e = 0; e < n; ++e) {
-            jobs[e].blob = blob.data();
-            jobs[e].nt = e % 3 == 0 ? 1 : e % 3 == 1 ? 4 : cpu::MAXT;
-            for (int t = 0; t < jobs[e].nt; ++t) {
-                jobs[e].nact[t] = act[t].data();
-                jobs[e].act[t] = &qact[t];
-                jobs[e].out[t] = out.data() + ((size_t) e * cpu::MAXT + t) * cpu::H;
-            }
-        }
-        { // The two-phase batch's default partition is the arithmetic reference (the pools below with more than one
-          // worker run the one-batch layer); inactive token slots remain zero.
-            set_env("pool-dep", "0");
-            cpu::ExpertPool baseline(3, false);
-            baseline.run_split_multi_native(f, jobs.data(), n);
-            unset_env("pool-dep");
-        }
+        std::vector<float> out;
+        std::vector<cpu::ExpertJobMulti> jobs = make_jobs(n, blob.data(), act, qact, out);
+        run_two_phase(f, jobs);
         const auto ref = out;
         for (float v : ref) if (!std::isfinite(v)) return 1;
         for (bool host : {false, true}) for (int workers : {1, 3})
             for (int tasks : {0, 1, 41, 128, 192, 256, cpu::ExpertPool::kMaxTasks}) {
                 cpu::ExpertPool pool(workers, false, host, cpu::PoolAffinity::All, tasks);
                 for (int repeat = 0; repeat < 2; ++repeat) {
-                    std::fill(out.begin(), out.end(), 0.0f);
-                    for (const auto& job : jobs) for (int t = 0; t < job.nt; ++t)
-                        std::fill(job.out[t], job.out[t] + cpu::H, std::numeric_limits<float>::quiet_NaN());
-                    pool.run_split_multi_native(f, jobs.data(), n);
-                    if (std::memcmp(ref.data(), out.data(), out.size() * sizeof(float)) != 0) {
+                    if (!run_and_compare(pool, f, jobs, out, ref)) {
                         std::fprintf(stderr, "mismatch n=%d workers=%d host=%d tasks=%d repeat=%d\n",
                                      n, workers, host, tasks, repeat);
                         return 1;
@@ -124,10 +148,7 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 for (int repeat = 0; repeat < 2; ++repeat) {
-                    for (const auto& job : jobs) for (int t = 0; t < job.nt; ++t)
-                        std::fill(job.out[t], job.out[t] + cpu::H, std::numeric_limits<float>::quiet_NaN());
-                    pool.run_split_multi_native(f, jobs.data(), n);
-                    if (std::memcmp(ref.data(), out.data(), out.size() * sizeof(float)) != 0) {
+                    if (!run_and_compare(pool, f, jobs, out, ref)) {
                         std::fprintf(stderr, "numa-split mismatch n=%d workers=%d host=%d tasks=%d repeat=%d\n",
                                      n, workers, host, tasks, repeat);
                         return 1;
@@ -179,9 +200,7 @@ int main(int argc, char** argv) {
                         for (int step = 0; step < 6; ++step) {
                             bool ok = true;
                             if (step % 2 == 1) {   // the native batch between each pair
-                                for (const auto& job : jobs) for (int t = 0; t < job.nt; ++t) nan_h(job.out[t]);
-                                pool.run_split_multi_native(f, jobs.data(), n);
-                                ok = std::memcmp(ref.data(), out.data(), out.size() * sizeof(float)) == 0;
+                                ok = run_and_compare(pool, f, jobs, out, ref);
                             } else if (step < 4) {   // 0: run (mode 0), 2: run_split (modes 1/2)
                                 for (int j = 0; j < NJ; ++j) nan_h(sj[j].out);
                                 if (step == 0) pool.run(sj.data(), NJ);
@@ -208,6 +227,47 @@ int main(int argc, char** argv) {
         unset_env("numa-split");
         unset_env("pool-spin-us");
         if (cpu::active_numa_split().on) { std::fprintf(stderr, "numa-split plan outlived its pool\n"); return 1; }
+    }
+    int q2_checks = 0;
+    if (cpu::q2_native_kernels(GGML_TYPE_Q2_0)) {
+        // Q2_0 rows (the down rows of some IQ layers, every row of a Q2_0 pack) in the one-batch layer, against the
+        // two-phase batch
+        for (const auto [gu, down] : {std::pair{GGML_TYPE_Q4_0, GGML_TYPE_Q2_0},
+                                      std::pair{GGML_TYPE_Q2_0, GGML_TYPE_Q2_0},
+                                      std::pair{GGML_TYPE_Q2_0, GGML_TYPE_Q4_0}}) {
+            cpu::NativeFmt qf;
+            std::vector<uint8_t> qblob;
+            if (!make_native_expert(gu, down, qf, qblob))
+                return 1;
+            for (int t = 0; t < cpu::MAXT; ++t) {
+                for (int i = 0; i < cpu::H; ++i)
+                    x[i] = std::sin((float) (i + 13 * t) * 0.031f);
+                cpu::native_quant_act(qf, x.data(), act[t].data());
+            }
+            for (int n : {1, 7}) {
+                std::vector<float> out;
+                std::vector<cpu::ExpertJobMulti> jobs = make_jobs(n, qblob.data(), act, qact, out);
+                run_two_phase(qf, jobs);
+                const auto ref = out;
+                for (float v : ref)
+                    if (!std::isfinite(v))
+                        return 1;
+                for (bool host : {false, true}) for (int workers : {2, 3})
+                    for (int tasks : {0, 1, 41}) {
+                        cpu::ExpertPool pool(workers, false, host, cpu::PoolAffinity::All, tasks);
+                        for (int repeat = 0; repeat < 2; ++repeat) {
+                            if (!run_and_compare(pool, qf, jobs, out, ref)) {
+                                std::fprintf(stderr, "Q2_0 mismatch gu=%d down=%d n=%d workers=%d host=%d tasks=%d "
+                                             "repeat=%d\n", (int) gu, (int) down, n, workers, host, tasks, repeat);
+                                return 1;
+                            }
+                            ++q2_checks;
+                        }
+                    }
+            }
+        }
+    } else {
+        std::printf("pool tasks: Q2_0 rows SKIPPED (no AVX2)\n");
     }
 #if defined(__linux__)
     {   // the real split refuses STRATA_EXCHANGE_ROTATE=1 (experts move between slots, the slices need fixed ones)
@@ -361,6 +421,7 @@ int main(int argc, char** argv) {
     }
 #endif
     std::printf("pool tasks: %d bitwise comparisons passed, %d of them in NUMA-split mode (%d with modes 0-4 "
-                "interleaved)\n", checks + split_checks + mixed_checks, split_checks + mixed_checks, mixed_checks);
+                "interleaved), %d on Q2_0 rows\n", checks + split_checks + mixed_checks + q2_checks,
+                split_checks + mixed_checks, mixed_checks, q2_checks);
     return 0;
 }

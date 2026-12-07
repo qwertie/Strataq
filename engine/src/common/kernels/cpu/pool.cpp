@@ -1425,7 +1425,7 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
         mjobs_ = jobs + b0;
         nfmt_ = &f;
         narithmetic_ = arithmetic;
-        if (dep_on_ && numa_n_ == 0 && n_ > 1 && !q2_native_kernels(f.gu_type) && !q2_native_kernels(f.d_type)) {
+        if (dep_on_ && numa_n_ == 0 && n_ > 1) {
             // the whole layer as one batch (DepExpert): about as many tasks a phase as the two-phase batch has
             const auto get_expert_tasks = [&](int rows) {
                 return (std::max)(1, (std::min)(rows, (phase_tasks((int64_t) nb * rows) + nb - 1) / nb));
