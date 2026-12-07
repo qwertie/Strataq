@@ -94,8 +94,9 @@ Two things to know on Windows:
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.
 
-The settings below are environment variables, which a run config can set in its `"env"`. Only strata-qwen4
-(Qwen-3.8-Flash-Next) reads them; strata-ds41 and strata-q36 ignore them.
+The settings below are named by their environment variables. Each is also an engine flag: `STRATA_HIP_WMMA=1` is
+`--hip-wmma 1`, which a run config gives in its `"args"`. Only strata-qwen4 (Qwen-3.8-Flash-Next) reads them;
+strata-ds41 and strata-q36 ignore them.
 
 #### Qwen-3.8-Flash-Next: Integrated Radeons
 

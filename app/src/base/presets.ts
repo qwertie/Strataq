@@ -25,7 +25,8 @@ export interface Preset {
     log?: string;
     /** Folders added to PATH (Windows) or LD_LIBRARY_PATH (Linux) for the engine's libraries. */
     lib_dirs?: string[];
-    /** Extra environment variables for the engine. */
+    /** Environment variables of other programs (such as `HSA_USERPTR_FOR_PAGED_MEM`) for the engine. An engine
+     *  setting (`STRATA_NAME`) found here becomes its flag in `args` when the preset is read (`getPresetWithEnv`). */
     env?: Record<string, string>;
     /** GPU indices the engine may use (sets CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES): one card (`2`), or
      *  several (`[0, 2]` or `"0,2"`), which split the model's layers between them unless `args` has
@@ -145,6 +146,42 @@ export function setArg(args: readonly string[] | undefined, flag: string, value:
     else
         kept.push(...replacement);
     return kept.flatMap(([f, values]) => (f ? [f, ...values] : values));
+}
+
+/**
+ *  Gets `preset` with the environment variables `env` added. A variable holding an engine setting (`STRATA_NAME`)
+ *  goes into `args` as that setting's flag (`--name`), since the engines read the two alike; with `overriding` false,
+ *  a flag already in `args` keeps its value, as the engines prefer the flag. An empty value removes the flag when
+ *  `overriding`, as the engines ignore an empty variable. Other programs' variables go into `env`, which is left out
+ *  when none remain.
+ */
+export function getPresetWithEnv(preset: Preset, env: Readonly<Record<string, string>> | undefined,
+    overriding: boolean): Preset {
+    let args = preset.args;
+    const others: Record<string, string> = { ...preset.env };
+    for (const [variable, value] of Object.entries(env ?? {})) {
+        const flag = getSettingFlag(variable);
+        if (!flag)
+            others[variable] = value;
+        else if (overriding || getArg(args, flag) === undefined)
+            args = setArg(args, flag, value || undefined);
+    }
+    return { ...preset, args, env: Object.keys(others).length ? others : undefined };
+}
+
+/** Gets `preset` with the engine settings of its `env` moved into `args` (`getPresetWithEnv`), as it is read and
+ *  saved, so that each setting has one place in a preset. A retired setting's variable, which the engines ignored,
+ *  becomes a flag they refuse as unknown: the app does not know which settings are retired before it runs one. */
+export function getPresetWithSettingsAsArgs(preset: Preset): Preset {
+    return getPresetWithEnv({ ...preset, env: undefined }, preset.env, false);
+}
+
+/** Gets the engine flag of the setting that environment variable `variable` holds (`STRATA_PF_FUSED`:
+ *  `--pf-fused`), or undefined for another program's variable; the engines' `get_setting_name` in C++. */
+function getSettingFlag(variable: string): string | undefined {
+    const name = variable.startsWith('STRATA_') ? variable.slice('STRATA_'.length).toLowerCase().replaceAll('_', '-')
+        : '';
+    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ? `--${name}` : undefined;
 }
 
 /** Older spellings of engine flags that the engines still take: the current flag, and how a value of the old

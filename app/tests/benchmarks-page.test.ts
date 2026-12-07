@@ -22,7 +22,7 @@ function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: nu
         hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 21.4,
             gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24, alloc: 14.4 }] },
         settings: { standard: true, sampling: { temperature: over.temperature ?? 0.7 }, prompts: 'sp',
-            longPromptTokens: 14336, args: ['--kv', 'int8'], env: { TEST_VAR: '1' } },
+            longPromptTokens: 14336, args: ['--kv', 'int8'] },
         engineReported: { drafter: 'auto', draftRule: 'typical' },
         loads: [{ date, engine: 'test-engine', transfer: { ssd: 0.5, pcie: 12.1, ram: over.ram ?? 48, vram: [730] },
             prompt: [{ tokens: 7000, seconds: 10, drafter: true }, { tokens: 7000, seconds: 7, drafter: false }] }],
@@ -54,7 +54,7 @@ describe('benchmarks page rows', () => {
         expect(c.gpu.text).toBe('Test GPU');
         expect(c.date).toEqual({ text: '2026-12-05: abcd1234', tip: '1 run, 1 trial' });
         expect(c.concurrency.value).toBe(4);
-        expect(c.settings.text).toBe('T=.7-t, standard, no expert profile, --kv int8, TEST_VAR=1');
+        expect(c.settings.text).toBe('T=.7-t, standard, no expert profile, --kv int8');
         expect(getRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
     });
 
@@ -92,11 +92,11 @@ describe('benchmarks page rows', () => {
         entry.settings.args = ['--expert-profile expert-profile.bin', '--vram-reserve-mib 300', '--resident-experts',
             '--draft-rule typical', '--drafter auto', '--expert-skip-hack 0', '--prefill 16384'];
         expect(getRow(entry, 'k').cells.settings.text)
-            .toBe('T=.7-t, standard, --vram-reserve-mib 300 --prefill 16384, TEST_VAR=1');
+            .toBe('T=.7-t, standard, --vram-reserve-mib 300 --prefill 16384');
         entry.model = 'DeepSeek V4.1';
         entry.settings.args = ['--expert-profile mine.bin'];
         expect(getRow(entry, 'k').cells.settings.text)
-            .toBe('T=.7-t, standard, --expert-profile mine.bin, TEST_VAR=1');
+            .toBe('T=.7-t, standard, --expert-profile mine.bin');
     });
 
     it('marks unknown speeds and figures', () => {

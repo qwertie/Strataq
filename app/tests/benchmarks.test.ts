@@ -12,7 +12,7 @@ const INPUTS: EntryInputs = {
     model: 'Test-Model', quant: 'Q4_TEST', modelSpec: formatModelSpec(WEIGHTS), commit: '00000000',
     hardware: { os: 'Linux', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 32,
         gpus: [{ name: 'Test GPU', vramGB: 16, alloc: 14 }] },
-    settings: { standard: true, prompts: 'sp', longPromptTokens: 14336, args: ['--max-context 128000'], env: {},
+    settings: { standard: true, prompts: 'sp', longPromptTokens: 14336, args: ['--max-context 128000'],
         sampling: { temperature: 0.7 } },
     engineReported: { drafter: 'auto', draftRule: 'typical', prefillChunk: 4096 },
 };
