@@ -60,9 +60,9 @@ const PROMPT_SECONDS = 30;
 const AGREEMENT = 0.01;
 /** The flags of the model's files, which a benchmark records as its quant instead. */
 const MODEL_FILE_FLAGS = ['--pack', '--native', '--ple-gguf', '--mtp'];
-/** The flags the standard settings keep from the profile: the model's files and the machine's memory. */
+/** The flags the standard settings keep from the profile: the model's files and the machine's memory and GPUs. */
 const STANDARD_KEPT_FLAGS = [...MODEL_FILE_FLAGS, '--eos', '--gpu-mib', '--ram-mib', '--vram-reserve-mib',
-    '--expert-profile'];
+    '--expert-profile', '--layer-split', '--split-device'];
 /** The flags every benchmark sets: no conversations saved at the end, the memories' speeds measured at start. */
 const BENCHMARK_FLAGS: [string, string][] = [['--save-on-shutdown', 'off'], ['--measure-memory', '1']];
 /** The drafter setting's values, by the number the engine reports. */
