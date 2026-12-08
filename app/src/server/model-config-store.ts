@@ -2,7 +2,7 @@ import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from 'nod
 import path from 'node:path';
 
 import {
-    getModelConfigFileName, getModelConfigWithSettingsAsArgs, isToolServerList,
+    getModelConfigFileName, getModelConfigWithSettingsAsArgs, isReservedFileName,
     type ModelConfig, type ModelConfigEntry,
 } from '../base/model-configs.ts';
 import { findModel, findPackArch } from '../engine/launch.ts';
@@ -22,7 +22,7 @@ export class ModelConfigStore {
     async list(): Promise<ModelConfigEntry[]> {
         await mkdir(this.folder, { recursive: true });
         const names = (await readdir(this.folder))
-            .filter(f => f.endsWith('.json') && !isToolServerList(f)).sort();
+            .filter(f => f.endsWith('.json') && !isReservedFileName(f)).sort();
         return Promise.all(names.map(async f => {
             const entry: ModelConfigEntry = { name: path.basename(f, '.json'), file: path.join(this.folder, f),
                 config: {} };

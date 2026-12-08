@@ -6,6 +6,7 @@ import { DialogHost } from './common/Dialog.tsx';
 import { Button } from './common/fields.tsx';
 import { Tabs } from './common/Tabs.tsx';
 import { server$, useStatusPolling } from './data/server.ts';
+import { ApiKeyDialog } from './parts/ApiKeyDialog.tsx';
 import { offerEngineDownloads } from './parts/offer-engine-downloads.tsx';
 import { AboutTab } from './tabs/about/AboutTab.tsx';
 import { ApiMonitorTab } from './tabs/api-monitor/ApiMonitorTab.tsx';
@@ -27,7 +28,7 @@ tab$.onChange(({ value }) => history.replaceState(null, '', `#${value}`));
 /** The whole page: a header with the tabs and the model's state, and the selected tab. */
 export const App = observer(function App() {
     useStatusPolling();
-    useEffect(() => void offerEngineDownloads(() => tab$.set('models')), []);
+    useEffect(() => void offerEngineDownloads(() => tab$.set('download')), []);
     const tab = tab$.get();
     return (
         <div className="app">
@@ -47,6 +48,7 @@ export const App = observer(function App() {
                 {tab === 'about' && <AboutTab/>}
             </main>
             <DialogHost/>
+            <ApiKeyDialog/>
         </div>);
 });
 

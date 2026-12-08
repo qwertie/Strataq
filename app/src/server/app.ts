@@ -1,5 +1,5 @@
 import { stat, statfs, writeFile } from 'node:fs/promises';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +9,9 @@ import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { ENGINES, type EngineBuildStart, type EngineCheck, type EngineSetupCheck } from '../base/engines.ts';
 import {
-    MCP_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry, type ModelConfigList,
+    MCP_FILE_NAME, SERVER_SETTINGS_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry, type ModelConfigList,
 } from '../base/model-configs.ts';
+import { isNetworkExposure, NETWORK_EXPOSURES, type NetworkChange, type NetworkInfo } from '../base/network.ts';
 import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
@@ -31,6 +32,10 @@ import {
     findFile, HttpError, openFolder, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic,
 } from './http.ts';
 import { LoadedModel } from './model.ts';
+import {
+    addApiKeyIfNeeded, findLanAddresses, getRequiredKey, isAddressOrLocalhost, isAllAddresses, isFromThisComputer,
+    planListening, readServerSettings, saveServerSettings, type ListenPlan, type NetworkOptions, type ServerSettings
+} from './network.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
 import { ModelConfigStore } from './model-config-store.ts';
@@ -38,9 +43,9 @@ import { chatWithTools } from './tool-loop.ts';
 import { findUnconfiguredModels } from './unconfigured-models.ts';
 import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
 
-/** Where the server listens and where it keeps its files. */
-export interface AppOptions {
-    host: string;
+/** Where the server listens and where it keeps its files. NetworkOptions say who may use it, with the saved
+ *  ServerSettings. */
+export interface AppOptions extends NetworkOptions {
     port: number;
     /** Where the server finds and keeps its files: model configurations, logs, engines and models. */
     folders: StrataqFolders;
@@ -49,8 +54,6 @@ export interface AppOptions {
     /** Folder of the benchmark results (the checkout's `benchmarks`), served read-only at `/benchmarks/` for the
      *  benchmarks page; not served if absent. */
     benchmarksFolder?: string;
-    /** Key that clients on other computers must send; clients on this computer need none. */
-    apiKey?: string;
     /** The tool server file: the MCP servers whose tools the Chat tab can use, in Claude Desktop's format. Default:
      *  `mcp.json` in the user data folder. */
     mcpFile?: string;
@@ -97,6 +100,10 @@ export class AppServer implements ChatHost {
     private readonly statsHistory: EngineStats[] = [];
     private readonly router = new Router();
     private url = '';
+    /** The server's own settings, read again whenever it decides where to listen. */
+    private settings: ServerSettings = {};
+    /** The HTTP server and why it listens where it does. */
+    private listener?: { server: Server; plan: ListenPlan };
 
     constructor(options: AppOptions) {
         this.options = options;
@@ -108,18 +115,50 @@ export class AppServer implements ChatHost {
         this.addRoutes();
     }
 
-    /** Starts listening on `requestedPort` (default: the options' port); returns the address of the web UI. */
+    /** Starts listening on `requestedPort` (default: the options' port), on this computer only or for other
+     *  computers too as the options and the saved settings say; returns the address of the web UI. */
     async listen(requestedPort = this.options.port): Promise<string> {
-        const server = createServer(
-            (req, res) => void this.handle(req, res).catch(error => sendHttpError(res, error)));
-        await new Promise<void>((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(requestedPort, this.options.host, resolve);
-        });
+        const plan = await this.readSettingsAndPlan();
+        await this.listenOn(requestedPort, plan);
         await this.mcp.reload();
-        const { port } = server.address() as AddressInfo;
-        const host = this.options.host === '0.0.0.0' || this.options.host === '::' ? '127.0.0.1' : this.options.host;
-        return (this.url = `http://${host.includes(':') ? `[${host}]` : host}:${port}`);
+        const host = isAllAddresses(plan.host) ? '127.0.0.1' : plan.host;
+        return (this.url = `http://${host.includes(':') ? `[${host}]` : host}:${this.getPort()}`);
+    }
+
+    /** Saves a change to the use from other computers and, if it changes where the server listens, listens there
+     *  instead, on the same port. Requests under way go on. */
+    async changeNetwork(change: NetworkChange): Promise<NetworkInfo> {
+        if (change.exposure !== undefined && !isNetworkExposure(change.exposure))
+            throw new RangeError(`exposure must be one of ${NETWORK_EXPOSURES.join(', ')}.`);
+        if (change.requireApiKey !== undefined && typeof change.requireApiKey !== 'boolean')
+            throw new RangeError('requireApiKey must be true or false.');
+        await this.saveSettings({ ...this.settings, ...change.exposure && { exposure: change.exposure },
+            ...change.requireApiKey !== undefined && { requireApiKey: change.requireApiKey } });
+        const plan = await this.readSettingsAndPlan(), old = this.listener!;
+        if (plan.host !== old.plan.host) {
+            const port = this.getPort();
+            old.server.close();
+            await this.listenOn(port, plan).catch(async (e: unknown) => {
+                await this.listenOn(port, old.plan);
+                throw e;
+            });
+        }
+        return this.getNetworkInfo(true);
+    }
+
+    /** Gets what the Connect section shows about use from other computers; the API key only for `forThisComputer`.
+     */
+    getNetworkInfo(forThisComputer: boolean): NetworkInfo {
+        const { plan } = this.listener!;
+        const requiredKey = getRequiredKey(this.options, this.settings);
+        const lanAddresses = !plan.exposed ? [] : isAllAddresses(plan.host) ? findLanAddresses() : [plan.host];
+        return {
+            exposure: this.settings.exposure ?? 'auto', fixedBy: plan.fixedBy, autoExpose: !!this.options.autoExpose,
+            exposed: plan.exposed, addresses: lanAddresses.map(a => `http://${a}:${this.getPort()}`),
+            requireApiKey: !!requiredKey, keyFromCommandLine: !!this.options.apiKey,
+            apiKey: forThisComputer ? this.options.apiKey ?? this.settings.apiKey : undefined,
+            canChange: forThisComputer,
+        };
     }
 
     requireModel(): LoadedModel {
@@ -192,7 +231,7 @@ export class AppServer implements ChatHost {
 
     private async handle(req: IncomingMessage, res: ServerResponse) {
         const url = new URL(req.url ?? '/', 'http://x');
-        const local = isLoopback(req.socket.remoteAddress);
+        const local = isFromThisComputer(req.socket.remoteAddress);
         if (url.pathname.startsWith('/v1/')) {
             res.setHeader('Access-Control-Allow-Origin', '*');
             res.setHeader('Access-Control-Allow-Headers', '*');
@@ -204,7 +243,7 @@ export class AppServer implements ChatHost {
         // A web page on another site must not drive this server through the visitor's browser: refuse names
         // other than our own (DNS rebinding) and state changes from foreign origins
         const hostName = (req.headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-        if (isLoopback(this.options.host) && !['localhost', '127.0.0.1', '::1'].includes(hostName)) {
+        if (local && !isAddressOrLocalhost(hostName)) {
             sendJson(res, 403, { error: { message: 'Unexpected Host header.' } });
             return;
         }
@@ -213,9 +252,9 @@ export class AppServer implements ChatHost {
             sendJson(res, 403, { error: { message: 'Requests from other sites are refused.' } });
             return;
         }
-        if (this.options.apiKey && !local
-            && !url.pathname.match(/^\/(health|assets\/|index\.html|benchmarks\.html|benchmarks\/|$)/)
-            && getKey(req) !== this.options.apiKey) {
+        const key = getRequiredKey(this.options, this.settings);
+        if (key && !local && !url.pathname.match(/^\/(health|assets\/|index\.html|benchmarks\.html|benchmarks\/|$)/)
+            && getKey(req) !== key) {
             sendJson(res, 401, { error: { message: 'An API key is required.', type: 'authentication_error' } });
             return;
         }
@@ -247,11 +286,17 @@ export class AppServer implements ChatHost {
                 throw new RangeError('mcp_servers must be a list of server names.');
             if (!servers.length)
                 return undefined;
-            requireLocalTools(req);
+            requireLocal(req, MCP_ONLY_LOCAL);
             return (model, conversation, options) => chatWithTools(model, conversation, options, this.mcp, servers);
         }));
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
+        r.add('GET', '/api/network', (req, res) =>
+            sendJson(res, 200, this.getNetworkInfo(isFromThisComputer(req.socket.remoteAddress))));
+        r.add('PUT', '/api/network', async (req, res) => {
+            requireLocal(req, 'Who may use Strataq can be changed only on the computer that runs it.');
+            sendJson(res, 200, await this.changeNetwork(await readJson<NetworkChange>(req)));
+        });
         r.add('GET', '/api/model-configs', async (_, res) => {
             const configs = await this.configs.list();
             sendJson(res, 200, { folder: this.configs.folder, configs, loaded: this.model?.entry.name,
@@ -356,11 +401,11 @@ export class AppServer implements ChatHost {
 
         // MCP servers run programs with the user's rights, and the file may hold keys: for this computer only
         r.add('GET', '/api/mcp', (req, res) => {
-            requireLocalTools(req);
+            requireLocal(req, MCP_ONLY_LOCAL);
             sendJson(res, 200, this.mcp.getOverview());
         });
         r.add('PUT', '/api/mcp', async (req, res) => {
-            requireLocalTools(req);
+            requireLocal(req, MCP_ONLY_LOCAL);
             await this.mcp.save((await readJson<{ text: string }>(req)).text);
             sendJson(res, 200, this.mcp.getOverview());
         });
@@ -454,6 +499,44 @@ export class AppServer implements ChatHost {
         entry.config.args = args;
         await this.configs.save(entry.name, entry.config, entry.name);
     }
+
+    /** Reads the saved settings and decides where to listen, making the API key the first time that other computers
+     *  can reach the server. */
+    private async readSettingsAndPlan(): Promise<ListenPlan> {
+        this.settings = await readServerSettings(this.settingsFile);
+        const plan = planListening(this.options, this.settings);
+        const settings = addApiKeyIfNeeded(plan, this.options, this.settings);
+        if (settings !== this.settings)
+            await this.saveSettings(settings);
+        return plan;
+    }
+
+    /** Starts a new HTTP server listening as `plan` says, which becomes the server's listener. Throws EADDRINUSE if
+     *  the port is taken. */
+    private async listenOn(port: number, plan: ListenPlan) {
+        // Windows lets a program listen on all addresses while another (another Strataq, say) listens on 127.0.0.1 at
+        // the same port and gets this computer's requests: count the port as taken then
+        if (isAllAddresses(plan.host) && port !== 0) {
+            const probe = await startListening(createServer(), port, '127.0.0.1');
+            await new Promise(done => probe.close(done));
+        }
+        const server = await startListening(createServer(
+            (req, res) => void this.handle(req, res).catch(error => sendHttpError(res, error))), port, plan.host);
+        this.listener = { server, plan };
+    }
+
+    private getPort() {
+        return (this.listener!.server.address() as AddressInfo).port;
+    }
+
+    private get settingsFile() {
+        return path.join(this.options.folders.userData, SERVER_SETTINGS_FILE_NAME);
+    }
+
+    private async saveSettings(settings: ServerSettings) {
+        await saveServerSettings(this.settingsFile, settings);
+        this.settings = settings;
+    }
 }
 
 /** The settings that size the engine's pools, which it rounds (saveLiveSettings). */
@@ -482,22 +565,18 @@ async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
     return report;
 }
 
+/** Starts `server` listening; resolves to it once it listens. */
+function startListening(server: Server, port: number, host: string): Promise<Server> {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => resolve(server));
+    });
+}
+
 /** Refuses a request from another computer with `message`. */
 function requireLocal(req: IncomingMessage, message: string) {
-    if (!isLoopback(req.socket.remoteAddress))
+    if (!isFromThisComputer(req.socket.remoteAddress))
         throw new HttpError(403, message);
-}
-
-/** Refuses foreign hosts even on a LAN listener, since DNS rebinding can reach it over a loopback socket. */
-function requireLocalTools(req: IncomingMessage) {
-    requireLocal(req, MCP_ONLY_LOCAL);
-    const host = new URL(`http://${req.headers.host}`).hostname.replace(/^\[|\]$/g, '');
-    if (!isLoopback(host))
-        throw new HttpError(403, MCP_ONLY_LOCAL);
-}
-
-function isLoopback(address = '') {
-    return /^(127\.|::1$|::ffff:127\.|localhost$)/.test(address);
 }
 
 function getKey(req: IncomingMessage) {

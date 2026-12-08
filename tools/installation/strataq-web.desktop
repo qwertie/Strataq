@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Strataq in browser
+Comment=Start Strataq's server and open its page in your web browser
+Exec=strataq-web
+Icon=strataq
+Terminal=true
+Categories=Development;

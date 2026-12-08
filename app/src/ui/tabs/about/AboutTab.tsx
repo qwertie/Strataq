@@ -22,8 +22,8 @@ export const AboutTab = observer(function AboutTab() {
                         <div className="muted">Engine: <code>{String(status.model.info.engine ?? '–')}</code></div>}
                 </FlexColumn>
             </Section>
-            <Section title="API key" info={<>Only needed when this page is opened from another computer and the server
-                was started with <code>--api-key</code>. It is kept in this browser.</>}>
+            <Section title="API key" info={<>Only needed when this page is opened from another computer: the page asks
+                for it then. It is kept in this browser. The computer that runs Strataq shows it on the Models tab.</>}>
                 <FlexRow align="center">
                     <input type="text" className="mono" style={{ flex: 1 }} value={key} placeholder="(none)"
                         onChange={e => setKey(e.target.value)}/>

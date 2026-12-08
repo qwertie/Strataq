@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { type DownloadsOverview } from '../src/base/downloads.ts';
 import { type MemoryReport } from '../src/base/engine-types.ts';
 import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
+import { type NetworkInfo } from '../src/base/network.ts';
 
 /** Answers of a fake server with a loaded model, by API path. */
 const STATUS: ServerStatus = {
@@ -39,8 +40,12 @@ const DOWNLOADS: DownloadsOverview = {
         doneBytes: 2 ** 30, modelFile: 'C:/models/Q/Large/Q-Large.gguf' }],
     modelsFolder: 'C:/models', ramGB: 68, graphicsGB: 69,
 };
+const NETWORK: NetworkInfo = { exposure: 'auto', autoExpose: true, exposed: true,
+    addresses: ['http://192.168.1.20:8080'], requireApiKey: true, keyFromCommandLine: false, apiKey: 'k3y',
+    canChange: true };
 const ANSWERS: Record<string, unknown> = {
     '/api/status': STATUS,
+    '/api/network': NETWORK,
     '/api/model-configs': { folder: 'C:/user-data', configs: [{ name: 'iq3_s', file: 'C:/user-data/iq3_s.json',
         config: { exe: 'strata-qwen4.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }],
         unconfigured: [DOWNLOADS.downloads[0].modelFile] },
@@ -75,6 +80,16 @@ describe('App', () => {
         window.location.hash = tab;
         const root = await showApp();
         expect(root.textContent).toContain(expected);
+        expect(errors).toEqual([]);
+    });
+
+    it('shows the addresses and the API key for other computers', async () => {
+        window.location.hash = 'models';
+        const root = await showApp();
+        expect(root.textContent).toContain('Let other computers on my network use Strataq');
+        expect(root.querySelector('select')?.selectedOptions[0].textContent).toContain('(now yes)');
+        expect(root.textContent).toContain('http://192.168.1.20:8080');
+        expect(root.textContent).toContain('k3y');
         expect(errors).toEqual([]);
     });
 
