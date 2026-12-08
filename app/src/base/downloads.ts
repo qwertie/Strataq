@@ -35,9 +35,11 @@ export interface DownloadPack {
     about?: string;
     /** True for a pack made for coding (with half of the experts), which is not recommended for other work. */
     forCoding?: boolean;
+    /** True for a pack that has not been tried with Strataq yet, which is not recommended. */
+    untested?: boolean;
     /** Memory the model's weights take when all of them are in RAM and graphics memory, in GB (10^9 bytes): every
-     *  tensor of the pack's GGUF files but the table the engine reads from the SSD (Qwen3.8's per-layer embedding
-     *  table, DeepSeek's Engram). app/scripts/pin-downloads.ts reads it from the files' headers. With less memory,
+     *  tensor of the pack's GGUF files but the table the engine reads from the SSD (Qwen3.8's and Qwen4's per-layer
+     *  embedding table, DeepSeek's Engram). app/scripts/pin-downloads.ts reads it from the files' headers. With less memory,
      *  the engine reads some experts from the SSD, which is slower. */
     memoryGB: number;
     files: DownloadFile[];
@@ -171,9 +173,10 @@ export function getPackFit(pack: DownloadPack, memoryGB: number): PackFit {
 
 /** Finds the pack of `family` to recommend for a computer with `memoryGB` of RAM and graphics memory together: of
  *  the most preferred maker (MAKERS) with a pack that fits with room to spare, the largest such pack, since a maker's
- *  larger packs keep more of the model's quality. Packs for coding are left out. Returns undefined if none fits. */
+ *  larger packs keep more of the model's quality. Packs for coding and untested packs are left out. Returns undefined
+ *  if none fits. */
 export function findRecommendedPack(family: DownloadFamily, memoryGB: number): DownloadPack | undefined {
-    const fitting = family.packs.filter(x => !x.forCoding && getPackFit(x, memoryGB) === 'fits');
+    const fitting = family.packs.filter(x => !x.forCoding && !x.untested && getPackFit(x, memoryGB) === 'fits');
     const rank = (maker: string) => MAKERS.includes(maker) ? MAKERS.indexOf(maker) : MAKERS.length;
     const maker = fitting.map(x => x.maker).sort((a, b) => rank(a) - rank(b))[0];
     return fitting.filter(x => x.maker === maker).sort((a, b) => b.memoryGB - a.memoryGB)[0];

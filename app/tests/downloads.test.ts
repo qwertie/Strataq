@@ -344,19 +344,22 @@ describe('findRecommendedPack', () => {
         return findRecommendedPack(catalog.families.find(f => f.id === family)!, memoryGB)?.id;
     }
 
-    it("picks the preferred maker's best pack that fits with room to spare, and no pack for coding", async () => {
-        // A Strix Halo PC with 128 GiB: 68.3 GB of RAM for Windows and 68.7 GB set aside for its graphics
-        expect(await recommend('Qwen3.8-Flash-Next', 68.3 + 68.7)).toBe('IQ3_S');
-        // 64 GB of RAM and a 24 GB card
-        expect(await recommend('Qwen3.8-Flash-Next', 64 + 24)).toBe('IQ3_S');
-        expect(await recommend('Qwen3.8-Flash-Next', 56)).toBe('IQ2_XS');
-        // ISTA-DASLab's smallest general pack does not fit: Gyro's smaller one does, but not the coding pack
-        expect(await recommend('Qwen3.8-Flash-Next', 48)).toBe('Gyro-S');
-        expect(await recommend('Qwen3.8-Flash-Next', 32)).toBeUndefined();
-        expect(await recommend('Qwen3.6-35B-A3B', 64)).toBe('Q8_0');
-        expect(await recommend('DeepSeek-V4.1-Flash', 137)).toBeUndefined();
-        expect(await recommend('DeepSeek-V4.1-Flash', 256)).toBe('IST-DAS-2.25bpw');
-    });
+    it("picks the preferred maker's best pack that fits with room to spare, and no pack for coding or untested",
+        async () => {
+            // A Strix Halo PC with 128 GiB: 68.3 GB of RAM for Windows and 68.7 GB set aside for its graphics
+            expect(await recommend('Qwen3.8-Flash-Next', 68.3 + 68.7)).toBe('IQ3_S');
+            // 64 GB of RAM and a 24 GB card
+            expect(await recommend('Qwen3.8-Flash-Next', 64 + 24)).toBe('IQ3_S');
+            expect(await recommend('Qwen3.8-Flash-Next', 56)).toBe('IQ2_XS');
+            // ISTA-DASLab's smallest general pack does not fit: Gyro's smaller one does, but not the coding pack
+            expect(await recommend('Qwen3.8-Flash-Next', 48)).toBe('Gyro-S');
+            expect(await recommend('Qwen3.8-Flash-Next', 32)).toBeUndefined();
+            expect(await recommend('Qwen3.6-35B-A3B', 64)).toBe('Q8_0');
+            // Only Qwen4's tested pack, though larger ones fit
+            expect(await recommend('Qwen4-35B-A3B', 137)).toBe('UD-Q4_K_S');
+            expect(await recommend('DeepSeek-V4.1-Flash', 137)).toBeUndefined();
+            expect(await recommend('DeepSeek-V4.1-Flash', 256)).toBe('IST-DAS-2.25bpw');
+        });
 
     it('tells whether a pack fits with room to spare, with little room or not at all', () => {
         const pack = (memoryGB: number) => ({ id: 'P', maker: 'M', memoryGB, files: [] });

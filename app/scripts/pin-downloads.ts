@@ -152,6 +152,10 @@ async function readSafetensorsHeader(url: string): Promise<Record<string, { data
 
 /** Reads `length` bytes from `start` of the file at `url`. Throws if the server ignores the byte range. */
 async function readRange(url: string, start: number, length: number): Promise<Buffer> {
+    return retryIfCut(() => readRangeOnce(url, start, length));
+}
+
+async function readRangeOnce(url: string, start: number, length: number): Promise<Buffer> {
     const response = await fetch(url, { headers: { ...HEADERS, Range: `bytes=${start}-${start + length - 1}` } });
     if (response.status !== 206) {
         await response.body?.cancel();
@@ -165,10 +169,26 @@ async function readRange(url: string, start: number, length: number): Promise<Bu
 }
 
 async function getJson(url: string, init?: RequestInit): Promise<unknown> {
-    const response = await fetch(url, init ?? { headers: HEADERS });
-    if (!response.ok)
-        throw new Error(`${url}: HTTP ${response.status}${getAccessHint(response.status)}`);
-    return response.json();
+    return retryIfCut(async () => {
+        const response = await fetch(url, init ?? { headers: HEADERS });
+        if (!response.ok)
+            throw new Error(`${url}: HTTP ${response.status}${getAccessHint(response.status)}`);
+        return response.json();
+    });
+}
+
+/** Calls `attempt` again, up to four more times two seconds apart, while the connection fails (fetch's TypeError):
+ *  the Hub sometimes drops connections or times out. */
+async function retryIfCut<T>(attempt: () => Promise<T>): Promise<T> {
+    for (let tries = 1; ; tries++) {
+        try {
+            return await attempt();
+        } catch (e) {
+            if (!(e instanceof TypeError) || tries === 5)
+                throw e;
+            await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+    }
 }
 
 /** Gets a hint for an HTTP status that means the repository is gated or private. */
@@ -182,7 +202,8 @@ function getOrdered(catalog: DownloadableModels): DownloadableModels {
         families: catalog.families.map(f => ({
             id: f.id, title: f.title, arch: f.arch, about: f.about,
             packs: f.packs.map((p): DownloadPack => ({
-                id: p.id, maker: p.maker, about: p.about, forCoding: p.forCoding, memoryGB: p.memoryGB,
+                id: p.id, maker: p.maker, about: p.about, forCoding: p.forCoding, untested: p.untested,
+                memoryGB: p.memoryGB,
                 files: p.files.map(getOrderedFile),
             })),
             addons: f.addons.map((a): DownloadAddon => ({
