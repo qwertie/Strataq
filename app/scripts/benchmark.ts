@@ -30,6 +30,9 @@
  *  setting that cannot change while the engine runs needs --unload-between, which starts the engine anew for
  *  each test with that test's such settings as arguments.
  *
+ *  A test with more conversations than the engine holds in graphics memory by default (its vram-conversations)
+ *  raises that limit for itself. Run without a PROFILE, it asks first whether to do so or to skip such tests.
+ *
  *  When a person runs it (in a terminal), it then shows the benchmarks page in the browser, the new results
  *  highlighted, until Enter is pressed; --no-browser skips that.
  */
@@ -104,6 +107,9 @@ interface Plan {
     standard: boolean;
     tests?: TestSettings[];
     engineSettings: EngineSetting[];
+    /** Whether a test with more conversations than the engine holds in graphics memory raises that limit
+     *  (`vram-conversations`) instead of being skipped. */
+    raiseVramLimit: boolean;
 }
 
 /** The command-line options that planning a benchmark reads. */
@@ -149,7 +155,10 @@ async function main() {
     try {
         const profiles = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
             : await askProfiles(store, input);
-        const plans = await planBenchmarks(profiles, o, input).catch((e: Error) => {
+        const raiseVramLimit = positionals.length > 0 || await askChoice(input, 'Tests run up to 4 conversations '
+            + 'at once, which may be more than fit in graphics memory by default. (1) Raise that limit so that every '
+            + 'test runs, or (2) keep it and skip the tests that do not fit? Type 1 or 2: ') === 1;
+        const plans = await planBenchmarks(profiles, o, input, raiseVramLimit).catch((e: Error) => {
             console.log(e.message);
             process.exit(1);
         });
@@ -175,14 +184,14 @@ async function main() {
 
 /** Plans the benchmark of each of `profiles`: with which settings (chooseSettings) and which tests. Throws if the
  *  battery that the options give is faulty, or needs --unload-between without it. */
-async function planBenchmarks(profiles: readonly PresetEntry[], o: Options, input: ReturnType<typeof createInterface>)
-    : Promise<Plan[]> {
+async function planBenchmarks(profiles: readonly PresetEntry[], o: Options, input: ReturnType<typeof createInterface>,
+    raiseVramLimit: boolean): Promise<Plan[]> {
     const battery = await readBattery(o);
     const plans: Plan[] = [];
     for (const entry of profiles) {
         const standard = await chooseSettings(entry, o, input), profile = getBenchmarkPreset(entry, standard);
         const engineSettings = battery === undefined ? [] : await getEngineSettings(getEngineCommand(profile, o.logs));
-        plans.push({ profile, standard, engineSettings, tests: battery === undefined ? undefined
+        plans.push({ profile, standard, engineSettings, raiseVramLimit, tests: battery === undefined ? undefined
             : checkTests(battery, engineSettings, !!o['unload-between']) });
     }
     return plans;
@@ -232,11 +241,16 @@ async function chooseSettings(profile: PresetEntry, o: Options, input: ReturnTyp
         p.sampling]);
     if (describe(getBenchmarkPreset(profile, true).preset) === describe(getBenchmarkPreset(profile, false).preset))
         return true;
+    return await askChoice(input, `${profile.name}: use (1) the profile's own settings or (2) the standard `
+        + 'settings? Type 1 or 2: ') === 2;
+}
+
+/** Asks `question` until the answer is 1 or 2, and gets it. */
+async function askChoice(input: ReturnType<typeof createInterface>, question: string): Promise<1 | 2> {
     for (;;) {
-        const answer = (await ask(input, `${profile.name}: use (1) the profile's own settings or (2) the standard `
-            + 'settings? Type 1 or 2: ')).trim();
+        const answer = (await ask(input, question)).trim();
         if (answer === '1' || answer === '2')
-            return answer === '2';
+            return answer === '1' ? 1 : 2;
     }
 }
 
@@ -317,10 +331,10 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
             const keys = { ...sampling, ...routed[i].request };
             if (drafts && !drafterTests)
                 continue;
-            // (the engine holds as many conversations in VRAM as fit by default, which may be fewer than the test's)
+            const vramLimit = Math.max(test.concurrency, getNumber(start.settings['vram-conversations']) ?? 0);
             const changed = await model.engine.changeSettings({ ...restore, concurrent: test.concurrency,
                 rows: test.rows, lookahead: test.rows - test.concurrency,
-                'vram-conversations': Math.max(test.concurrency, getNumber(start.settings['vram-conversations']) ?? 0),
+                ...plan.raiseVramLimit ? { 'vram-conversations': vramLimit } : {},
                 drafter: drafts ? start.settings.drafter ?? 'off' : 'off', ...routed[i].live }).catch((e: unknown) => {
                 if (!(e instanceof EngineRefusal))
                     throw e;
