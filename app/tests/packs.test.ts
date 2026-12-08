@@ -87,6 +87,9 @@ describe('model presets', () => {
         expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-cache', '0',
             '--mtp', 'other'])).toEqual(['--pack', 'P', '--model', 'M.gguf']);
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [])).toEqual(['--pack', 'P']);
+        // ISTA-DASLab's Coder, whose files are named like the original's, has a ranking of its own
+        expect(getModelArgs('M.gguf', { ...prepared, experts: 256 }, [])[5])
+            .toMatch(/data[\\/]expert-profile-coder\.bin$/);
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {

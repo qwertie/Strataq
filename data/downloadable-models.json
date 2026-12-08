@@ -329,6 +329,28 @@
               "sha256": "7aa36d15131d255179ab6c87fa9c9f81a0b541fc9e81e959d4c3e29eb20feb5f"
             }
           ]
+        },
+        {
+          "id": "Coder-IQ1_M",
+          "maker": "ISTA-DASLab",
+          "about": "for coding: half the experts (the ones code, tools and pictures use), so it needs less memory; weaker outside coding",
+          "memoryGB": 32,
+          "files": [
+            {
+              "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF",
+              "revision": "bba88856f8c3c0c9e40e45f82d05e228b814ac43",
+              "path": "IQ1_M/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf",
+              "size": 29608446496,
+              "sha256": "bfa3644db4adfff072fc946c20994f2909d2cf89879d83f80a4c811d4016c211"
+            },
+            {
+              "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF",
+              "revision": "bba88856f8c3c0c9e40e45f82d05e228b814ac43",
+              "path": "IQ1_M/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00002-of-00002.gguf",
+              "size": 28800138432,
+              "sha256": "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"
+            }
+          ]
         }
       ],
       "addons": [

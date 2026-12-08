@@ -25,7 +25,13 @@ export interface PreparedModel {
     pack: string;
     /** Full path of the drafter folder in the pack (Qwen3.8 with its drafter file beside it; drafter-pack.ts). */
     drafter?: string;
+    /** Number of experts in each of a Qwen3.8 model's layers (its GGUF's `qwen4exp.expert_count`): 512, or 256 in
+     *  ISTA-DASLab's Coder, which keeps the half that code, tools and pictures use. */
+    experts?: number;
 }
+
+/** Number of experts in each layer of ISTA-DASLab's Qwen3.8 Coder, whose expert ranking is a file of its own. */
+const CODER_EXPERTS = 256;
 
 /** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
  *  made before be made again. */
@@ -76,12 +82,13 @@ export function getPackFolder(file: string): string {
 /** Gets the engine arguments that name a prepared model's files, which go before a preset's own arguments: its
  *  pack and its file, and for Qwen3.8, whose engine needs a ranking of the experts by use, the one in Strataq's
  *  `data` folder, and its drafter, unless the preset's `args` choose others. */
-export function getModelArgs(file: string, { arch, pack, drafter }: PreparedModel, args: readonly string[]): string[] {
+export function getModelArgs(file: string, { arch, pack, drafter, experts }: PreparedModel, args: readonly string[])
+    : string[] {
     if (arch === 'qwen35moe')
         return ['--model', file];       // Qwen3.6's engine reads its GGUF without a pack; the pack is its tokenizer
     if (arch !== 'qwen4exp')
         return ['--pack', pack];
-    const profile = /coder/i.test(getModelBaseName(file)) ? 'expert-profile-coder.bin' : 'expert-profile.bin';
+    const profile = experts === CODER_EXPERTS ? 'expert-profile-coder.bin' : 'expert-profile.bin';
     return ['--pack', pack, '--model', file,
         ...getArg(args, '--expert-profile') === undefined
             ? ['--expert-profile', path.join(STRATAQ_FOLDER, 'data', profile)] : [],
@@ -125,7 +132,8 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         : [...getShardPaths(file), ...drafter ? [...drafter.files,
             path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin')] : []];
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
-    const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') } };
+    const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') },
+        ...arch === 'qwen4exp' && { experts: Number((await readGguf(file)).metadata['qwen4exp.expert_count']) } };
     if (await isPackCurrent(pack, source))
         return prepared;
     log('Preparing the model for its first start (this happens once).');
