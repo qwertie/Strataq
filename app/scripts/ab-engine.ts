@@ -6,8 +6,8 @@
  *      node scripts/ab-engine.ts iq3_s A:exe=C:/a/strata-qwen4.exe B:exe=C:/b/strata-qwen4.exe [--rounds 4]
  *
  *  An arm is NAME:key=value,... where `exe` replaces the preset's engine program, `xargs` appends engine arguments
- *  (separated by ';'), and every other key is set in the engine's environment (an engine setting, STRATA_NAME, as
- *  its flag --name, replacing the preset's). The preset is a name from the presets folder (--presets, default: the
+ *  (separated by ';'), and every other key is set in the engine's environment (an engine setting, STRATA_<NAME>, as
+ *  its flag --<name>, replacing the preset's). The preset is a name from the presets folder (--presets, default: the
  *  repository folder) or a path to a preset file.
  *
  *  Speeds move between engine starts (the adaptive expert tier, the order of starts, other programs on the GPU), so
