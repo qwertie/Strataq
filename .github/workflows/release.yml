@@ -1,11 +1,12 @@
 name: Release
 
-# Builds what a release offers for download and attaches it to the GitHub release of the pushed tag (release/README.md):
+# Builds what a release offers for download and attaches it to the GitHub release of the pushed tag
+# (tools/installation/README.md):
 #   the engine packages (strataq-engines-<tag>-<system>-<card>), which the app downloads, and
 #   the installers: Windows (NSIS, per-user), Linux (.deb and AppImage).
 # The engines are built for any x86-64 processor with AVX2 (STRATAQ_PORTABLE) and for the card architectures below,
 # on runners without a graphics card. The Windows AMD (HIP) package is built by hand on a Windows PC with the HIP SDK
-# and attached with `gh release upload`, as release/README.md says.
+# and attached with `gh release upload`, as tools/installation/README.md says.
 
 on:
   push:
@@ -67,8 +68,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node release/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
-          gh release upload "$TAG" release/out/strataq-engines-*.tar.gz -R "$GITHUB_REPOSITORY" --clobber
+          node tools/installation/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
+          gh release upload "$TAG" tools/installation/out/strataq-engines-*.tar.gz -R "$GITHUB_REPOSITORY" --clobber
 
   engines-windows-cuda:
     name: Engines (Windows, cuda)
@@ -99,8 +100,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node release/package-engines.ts engine/build/cuda-release "$TAG"
-          gh release upload "$TAG" release/out/strataq-engines-*.zip -R "$GITHUB_REPOSITORY" --clobber
+          node tools/installation/package-engines.ts engine/build/cuda-release "$TAG"
+          gh release upload "$TAG" tools/installation/out/strataq-engines-*.zip -R "$GITHUB_REPOSITORY" --clobber
 
   installers:
     name: Installer (${{ matrix.os }})
@@ -128,8 +129,8 @@ jobs:
         shell: bash
         run: |
           (cd app && npm ci)
-          node release/gather-installer-files.ts
-          cd app/desktop && ../node_modules/.bin/tauri build --config ../../release/tauri.release.json
+          node tools/installation/gather-installer-files.ts
+          cd app/desktop && ../node_modules/.bin/tauri build --config ../../tools/installation/tauri.release.json
       - name: Attach
         shell: bash
         env:

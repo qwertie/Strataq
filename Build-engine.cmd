@@ -9,7 +9,8 @@ rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATA
 rem chip when it cannot be detected. "--tests" builds everything, the test programs included, for ctest
 rem (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a "Missing [tool] ..." line for each tool
 rem that is not there (tool: vs, cmake, gpu, cuda, hip, hip-arch or download), which the Models tab and
-rem Install-build-tools.cmd read. For release packages (release/README.md), built on PCs without the card:
+rem Install-build-tools.cmd read. For release packages (tools/installation/README.md), built on PCs without the
+rem card:
 rem STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
 rem default: this PC's card) and STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2.
 rem Delayed expansion requires checkout and SDK paths without exclamation marks.

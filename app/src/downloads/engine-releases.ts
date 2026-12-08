@@ -1,7 +1,8 @@
 /**
  *  Strataq's prebuilt engines: packages of the engine programs and the picture reader for one system and kind of
  *  graphics card, attached to the releases of Strataq's GitHub repository as
- *  `strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>` (release/README.md says how they are made).
+ *  `strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>` (tools/installation/README.md says how they
+ *  are made).
  *  Each holds a manifest (ENGINE_MANIFEST) beside the programs.
  */
 import { execFile } from 'node:child_process';

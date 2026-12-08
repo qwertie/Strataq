@@ -9,11 +9,11 @@
     "license": "MIT",
     "category": "DeveloperTool",
     "resources": {
-      "../../release/out/installer/app/": "app/",
-      "../../release/out/installer/data/": "data/",
-      "../../release/out/installer/benchmarks/": "benchmarks/",
-      "../../release/out/installer/LICENSE": "LICENSE",
-      "../../release/out/installer/CREDITS.md": "CREDITS.md"
+      "../../tools/installation/out/installer/app/": "app/",
+      "../../tools/installation/out/installer/data/": "data/",
+      "../../tools/installation/out/installer/benchmarks/": "benchmarks/",
+      "../../tools/installation/out/installer/LICENSE": "LICENSE",
+      "../../tools/installation/out/installer/CREDITS.md": "CREDITS.md"
     },
     "windows": {
       "nsis": {

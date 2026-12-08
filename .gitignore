@@ -37,4 +37,4 @@ __pycache__/
 .cursor/
 
 node_modules/
-/release/out/
+/tools/installation/out/

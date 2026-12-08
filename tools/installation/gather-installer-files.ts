@@ -1,20 +1,20 @@
 /**
- *  Gathers what Strataq's installer installs beside the desktop window's program into `release/out/installer`, in
- *  the layout of a source checkout, so that the app finds its files the same way in both (STRATAQ_FOLDER):
+ *  Gathers what Strataq's installer installs beside the desktop window's program into
+ *  `tools/installation/out/installer`, in the layout of a source checkout, so that the app finds its files the same way in both (STRATAQ_FOLDER):
  *
  *      app/src, app/dist          the server and the built page
  *      app/node_modules           the server's packages (no developer packages)
  *      app/node/node[.exe]        the Node.js that runs the server: the one running this script
  *      data/, benchmarks/         the data files presets use, and the benchmark results the page shows
  *
- *  Run it with Node.js 24 (`node release/gather-installer-files.ts`), then build the installer with Tauri as
- *  release/README.md says. It builds the page first.
+ *  Run it with Node.js 24 (`node tools/installation/gather-installer-files.ts`), then build the installer with Tauri as
+ *  tools/installation/README.md says. It builds the page first.
  */
 import { execSync } from 'node:child_process';
 import { copyFileSync, cpSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
-const checkout = path.resolve(import.meta.dirname, '..');
+const checkout = path.resolve(import.meta.dirname, '../..');
 const app = path.join(checkout, 'app');
 const out = path.join(import.meta.dirname, 'out', 'installer');
 const outApp = path.join(out, 'app');

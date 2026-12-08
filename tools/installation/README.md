@@ -22,8 +22,8 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
    set STRATAQ_PORTABLE=ON
    set STRATAQ_HIP_ARCH=gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
    Build-engine.cmd
-   node release\package-engines.ts engine\build\hip-release v<version>
-   gh release upload v<version> release\out\strataq-engines-v<version>-windows-hip.zip
+   node tools\installation\package-engines.ts engine\build\hip-release v<version>
+   gh release upload v<version> tools\installation\out\strataq-engines-v<version>-windows-hip.zip
    ```
 
 3. Install the installer and one engine package on a PC that has never built Strataq, load a model and send one
@@ -33,12 +33,12 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
 
 - `package-engines.ts` packs a build folder: the programs, the shared libraries beside them, the `tuning` folder of
   an AMD build and a manifest (`strataq-engine.json`) that says the release and the kind of card.
-- `gather-installer-files.ts` copies what the installer installs into `release/out/installer`, in the layout of a
-  source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`).
+- `gather-installer-files.ts` copies what the installer installs into `tools/installation/out/installer`, in the
+  layout of a source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`).
 - `tauri.release.json` adds the installer settings to `app/desktop/tauri.conf.json` when the installer is built:
 
   ```sh
-  cd app/desktop && ../node_modules/.bin/tauri build --config ../../release/tauri.release.json
+  cd app/desktop && ../node_modules/.bin/tauri build --config ../../tools/installation/tauri.release.json
   ```
 
   They are kept out of `tauri.conf.json` because Tauri checks that the resource files exist whenever it builds the
