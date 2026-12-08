@@ -6,7 +6,7 @@
  *  `benchmarks/<YYYY-MM>/benchmark-results-<model>.json` (a `BenchmarkFile`), listed in `benchmarks/index.json`
  *  (a `BenchmarkIndex`). A file holds one `BenchmarkEntry` per set of inputs (model, quant, commit, hardware and
  *  settings). Each start of the engine by the benchmark script measures a battery of tests, or one test of it with
- *  --restart-between-tests; it adds an `EngineLoad` to the entry that has the same inputs, and a `TestRun` to each
+ *  --unload-between; it adds an `EngineLoad` to the entry that has the same inputs, and a `TestRun` to each
  *  of the entry's tests it measured.
  */
 

@@ -66,7 +66,7 @@ export function parseTestList(text: string): unknown[] {
  *  engine's list of its settings, and gets its tests with each setting's value of its kind's type (a number, or
  *  text for a setting of the `text` kind). Throws a message naming the first faulty test. A setting name must be a
  *  request key (ENGINE_SAMPLING_KEYS) or one of the engine's settings; one that cannot change while the engine runs
- *  needs `restart` (--restart-between-tests).
+ *  needs `restart` (--unload-between).
  */
 export function checkTests(battery: unknown, engine: readonly EngineSetting[], restart: boolean): TestSettings[] {
     if (!Array.isArray(battery) || !battery.length)
@@ -102,7 +102,7 @@ export function getStartValues(start: MemoryReport, names: readonly string[]): R
         const value = start.details[key] ?? start.settings[key];
         if (value === undefined)
             throw new Error(`The engine does not report the starting value of ${key}, which a test changes `
-                + 'before other tests run; run with --restart-between-tests.');
+                + 'before other tests run; run with --unload-between.');
         return [key, typeof value === 'number' ? setting?.words?.[value]?.[0] ?? value : value];
     }));
 }
@@ -137,7 +137,7 @@ function checkValue(name: string, value: unknown, engine: readonly EngineSetting
     : string | number {
     const { route, kind } = findTestSetting(name, engine);
     if (route === 'restart' && !restart)
-        throw new Error(`${name} cannot change while the engine runs; run with --restart-between-tests to start `
+        throw new Error(`${name} cannot change while the engine runs; run with --unload-between to start `
             + 'the engine anew for each test.');
     if (typeof value !== 'string' && typeof value !== 'number')
         throw new Error(`${name} must be a number or text.`);

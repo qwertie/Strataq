@@ -38,9 +38,9 @@ describe('a battery', () => {
         expect(check(parseTestList('1+2,1+2'))).toThrow('the battery has 1 + 2 twice');
     });
 
-    it('refuses settings that need an engine start of their own without --restart-between-tests', () => {
+    it('refuses settings that need an engine start of their own without --unload-between', () => {
         const battery = parseTestList('1+0@lookup-chain-min=4@temperature=0.5@lookahead=0');
-        expect(() => checkTests(battery, ENGINE, false)).toThrow('--restart-between-tests');
+        expect(() => checkTests(battery, ENGINE, false)).toThrow('--unload-between');
         const [test] = checkTests(battery, ENGINE, true);
         expect(routeSettings(test.set, ENGINE)).toStrictEqual({ request: { temperature: 0.5 },
             live: { lookahead: 0 }, restart: { 'lookup-chain-min': 4 } });
@@ -74,6 +74,6 @@ describe('a battery', () => {
                 'memory_mib.gpu0': 4096, draft_rule: 'typical' });
         expect(getChangeValues({ 'conversation-tokens': 4096, 'ram-mib': 1024, 'draft-rule': 'exact' }))
             .toStrictEqual({ context: 4096, 'memory_mib.ram': 1024, draft_rule: 'exact' });
-        expect(() => getStartValues(start, ['lookahead'])).toThrow('--restart-between-tests');
+        expect(() => getStartValues(start, ['lookahead'])).toThrow('--unload-between');
     });
 });

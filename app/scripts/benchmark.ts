@@ -4,14 +4,14 @@
  *  (Linux) in the checkout to be asked which profiles to use and with which settings, or give them here:
  *
  *      node scripts/benchmark.ts [PROFILE ...] [--standard | --profile-settings] [--presets DIR]
- *          [--tests LIST | --tests-file FILE] [--restart-between-tests]
+ *          [--tests LIST | --tests-file FILE] [--unload-between]
  *
  *  A PROFILE is a name from the presets folder (--presets, default: the checkout's folder) or a path to a preset
  *  file. --standard uses the profile's model, engine and memory with the standard settings (NEW_PRESET's, with
  *  every "hack" off: HACKS_OFF); --profile-settings uses all of the profile's own settings. Without either, it asks
  *  when the two differ.
  *
- *  Each profile's engine starts once (see --restart-between-tests) and measures a battery of tests: the speed of
+ *  Each profile's engine starts once (see --unload-between) and measures a battery of tests: the speed of
  *  generation with a number of conversations at once, each answering one of the standard prompts after a warm-up,
  *  and of reading a long prompt, with the drafter and without. Each measurement runs twice, or three times when the
  *  first two differ by more than 1%. The tests without draft rows run first, so that the drafter loads only once.
@@ -27,7 +27,7 @@
  *
  *  where `rows` is C + D. A setting is a request key, such as temperature, top_p or top_k, or one of the engine's
  *  settings (its --list-settings). A test's engine settings change before it runs, and change back after it. A
- *  setting that cannot change while the engine runs needs --restart-between-tests, which starts the engine anew for
+ *  setting that cannot change while the engine runs needs --unload-between, which starts the engine anew for
  *  each test with that test's such settings as arguments.
  *
  *  When a person runs it (in a terminal), it then shows the benchmarks page in the browser, the new results
@@ -113,7 +113,7 @@ interface Options {
     'profile-settings'?: boolean;
     'tests'?: string;
     'tests-file'?: string;
-    'restart-between-tests'?: boolean;
+    'unload-between'?: boolean;
     'logs': string;
 }
 
@@ -134,7 +134,7 @@ async function main() {
             'logs': { type: 'string', default: path.join(os.tmpdir(), 'strataq-benchmark-logs') },
             'tests': { type: 'string' },
             'tests-file': { type: 'string' },
-            'restart-between-tests': { type: 'boolean' },
+            'unload-between': { type: 'boolean' },
             'no-browser': { type: 'boolean' },
             'help': { type: 'boolean' },
         },
@@ -158,7 +158,7 @@ async function main() {
         for (const plan of plans) {
             const name = plan.profile.name;
             console.log(`\n${name}: ${plan.standard ? 'standard' : 'the profile\'s own'} settings`);
-            for await (const { inputs, load, results } of runBenchmark(plan, o.logs, !!o['restart-between-tests'])) {
+            for await (const { inputs, load, results } of runBenchmark(plan, o.logs, !!o['unload-between'])) {
                 const file = await saveLoad(inputs, load, results);
                 newLoads.push(load.date);
                 console.log(`${name}: saved in ${path.relative(CHECKOUT, file)}`);
@@ -175,7 +175,7 @@ async function main() {
 }
 
 /** Plans the benchmark of each of `profiles`: with which settings (chooseSettings) and which tests. Throws if the
- *  battery that the options give is faulty, or needs --restart-between-tests without it. */
+ *  battery that the options give is faulty, or needs --unload-between without it. */
 async function planBenchmarks(profiles: readonly PresetEntry[], o: Options, input: ReturnType<typeof createInterface>)
     : Promise<Plan[]> {
     const battery = await readBattery(o);
@@ -184,7 +184,7 @@ async function planBenchmarks(profiles: readonly PresetEntry[], o: Options, inpu
         const standard = await chooseSettings(entry, o, input), profile = getBenchmarkPreset(entry, standard);
         const engineSettings = battery === undefined ? [] : await getEngineSettings(getEngineCommand(profile, o.logs));
         plans.push({ profile, standard, engineSettings, tests: battery === undefined ? undefined
-            : checkTests(battery, engineSettings, !!o['restart-between-tests']) });
+            : checkTests(battery, engineSettings, !!o['unload-between']) });
     }
     return plans;
 }
@@ -310,7 +310,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         const longPrompt = getLongPromptOfTokens(model, LONG_PROMPT_TOKENS);
         const prompt: PromptTrial[] = [];
         const results: TestResult[] = [];
-        // Prompt trials are shared by drafter state. Settings that affect prefill need --restart-between-tests
+        // Prompt trials are shared by drafter state. Settings that affect prefill need --unload-between
         // for separate prompt measurements.
         const promptMeasured = new Set<boolean>();
         let drafterTests = start.settings.drafter !== 0;   // (0: off, or no drafter)
