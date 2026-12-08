@@ -1203,6 +1203,34 @@ same prompts: on the split +3% to +6% at 517 to 3,077 tokens, on the 3080 alone 
 chunk's tokens use, not only up to 8. N=32 against the default, the same runs: on the split up to 10% faster but within
 the spread between starts, on the 3080 alone no change. It stays off.
 
+**The automatic layer cut for prompts** (8 December 2026). With the 3060 first, `--layer-split auto` wants 2 layers
+on it for decode; a card with fewer than 3 is searched again (#1616), first with each card owning at least its share
+of the layers by its room for experts (#2644): 17 on the 3060. Prompts read faster with fewer. `--layer-split K` (K
+layers on the 3060), prose of 1,031 and 4,104 tokens and the word list, one read each after a warm-up read of the word
+list, two starts each, tok/s; decode is the median of three 256-token chats per start:
+
+| Layers on the 3060 | 1,031 | 4,104 | 14,334 | Decode |
+| ---: | --- | --- | --- | --- |
+| 4 | 227-233 | 891-926 | 1,428-1,500 | 44.7 |
+| 6 | 231-237 | 970-979 | 1,566-1,648 | 47.5 |
+| 8 | 278-279 | 986-996 | 1,606-1,629 | 50.5 |
+| 10 | 239 | 977 | 1,610 | 52.2 |
+| 12 | 230-239 | 961-968 | 1,616-1,617 | 52.1 |
+| 14 | 233-234 | 905-906 | 1,561-1,577 | 53.2 |
+| 17 (the old auto) | 223-224 | 787-788 | 1,332-1,333 | 47.4 |
+
+(The 1,031-token read came right after the warm-up read, while the experts that read's buffers evicted were being
+copied back; one start with 10 layers ended there with "verify batch: timed out at layer 0".) The retry now shares
+the layers by a prompt's cost instead (`split_rules::get_prompt_chunk_ms`, `find_prompt_stages`): per card, a chunk of
+1,024 tokens takes max(compute, copies) on its layers. Compute is the card's decode-layer time (its SMs x clock)
+times a factor measured on the 3080; copies are 66% (what such a chunk uses) of the bytes of its layers' experts that
+its pool cannot hold while the prompt path borrows its buffers, over the host link the engine probes at start. A chunk
+goes through the cards in turn, so the cut with the least sum wins; it is written for any number of cards, but only
+two were measured. On this PC a 3060 layer costs 22 ms while the card holds all its experts and 224 ms beyond (its x4
+link), a 3080 layer 47 ms (its copies), so the 3060 gets the 11 layers it can hold. Auto (11) against the old auto
+(17), A B B A, two reads each: 1,031 tokens 234-250 against 209-235 tok/s (+7%), 4,104 tokens 978-1,040 against
+786-818 (+26%), the word list 1,610-1,635 against 1,323-1,339 (+22%); decode 49.3-63.0 against 44.7-60.3 per chat.
+
 **Slow reads after a start.** One engine start, the word list read 4 times, 3 starts: the first read took 12.6 s each
 time, every later read 11.0-11.2 s; no read stood out. In other runs single chunks took 4 to 17 s longer, all of it
 "host staging" (`STRATA_PREFILL_TIMING`): the RAM's page pool takes experts only while the engine serves, so an expert

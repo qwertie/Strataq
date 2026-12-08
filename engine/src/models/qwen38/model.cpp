@@ -1827,9 +1827,7 @@ int Model::load() {
         strata::core::SplitProblem problem;
         problem.n_layers = g.n_layers;
         for (int i = 0; i < ns; ++i)
-            problem.cards.push_back({layer_ms[(size_t) i], link_scale[(size_t) i],
-                                     strata::program::split_rules::get_prompt_layer_ms(
-                                         layer_ms[(size_t) i], link_gbps[(size_t) i])});
+            problem.cards.push_back({layer_ms[(size_t) i], link_scale[(size_t) i], link_gbps[(size_t) i]});
         for (const auto& pr : profile)
             problem.ranked_layers.push_back(pr.first);
         problem.expert_bytes = [&](int64_t l) -> int64_t {
@@ -1955,6 +1953,7 @@ int Model::load() {
                                  "--vram-reserve-mib, an explicit --layer-split, or close other programs using the GPU\n");
         };
         problem.can_start = can_start;
+        problem.prompt_bytes = [&](int, int64_t lb, int64_t c) { return (int64_t) chunk_bytes(lb, c); };
         if (strata::core::session_pool_state()) {
             // the paged engine (strata-qwen4) carves a card's session for a page pool: it needs a GDN and a QSA layer
             const int64_t qi = std::max<int64_t>(g.qsa_interval, 1);

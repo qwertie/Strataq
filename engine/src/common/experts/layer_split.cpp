@@ -11,6 +11,10 @@
 
 namespace strata::core {
 
+namespace {
+std::vector<int64_t> find_prompt_stages(const SplitProblem& p);
+}
+
 SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
     namespace rules = strata::program::split_rules;
     const int ns = (int) p.cards.size();
@@ -246,18 +250,17 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
     if (tiny) {
         const std::vector<int64_t> first = best;
         const double first_ms = best_ms;
-        // #2644 (two cards): first a placement in which each card owns at least its share of the layers by its prompt
-        // speed (4060 Ti 16 GB + 3060 12 GB: the three-layer rule's K=3 left the 3060 idle, -44% prefill), or by its
-        // room for experts on both cards, read at the even split, if either prompt speed is unknown
+        // #2644 (two cards): first a placement in which each card owns at least its layers of the stages that read a
+        // prompt chunk fastest (4060 Ti 16 GB + 3060 12 GB: the three-layer rule's K=3 left the 3060 idle, -44%
+        // prefill), or its share of the layers by its room for experts, read at the even split, if a link is unprobed
         bool share_pick = false;
         if (ns == 2) {
             const bool timed = std::all_of(p.cards.begin(), p.cards.end(),
-                                           [](const SplitCard& c) { return c.prompt_layer_ms > 0; });
-            std::vector<double> weights((size_t) ns);
-            for (int i = 0; i < ns; ++i)
-                weights[(size_t) i] = timed ? 1.0 / p.cards[(size_t) i].prompt_layer_ms :
-                                              (double) p.room(i, L * i / ns, L * (i + 1) / ns);
-            const std::vector<int64_t> floors = rules::share_floors(weights, L);
+                                           [](const SplitCard& c) { return c.link_gbps > 0; });
+            std::vector<double> rooms((size_t) ns);
+            for (int i = 0; i < ns && !timed; ++i)
+                rooms[(size_t) i] = (double) p.room(i, L * i / ns, L * (i + 1) / ns);
+            const std::vector<int64_t> floors = timed ? find_prompt_stages(p) : rules::share_floors(rooms, L);
             if (rules::floors_exceed_minimum(floors)) {
                 reset_best();
                 stage_floors = floors;
@@ -268,10 +271,10 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
                     std::fprintf(stderr, "%sK=%s would give a stage fewer than %lld layers (a tiny expert cache there "
                                          "clamps the prompt chunk of every card, #1616) and leave that card idle; "
                                          "chose K=%s instead, which gives each card at least its share of the layers "
-                                         "by its %s (%.1f ms per decode window, not %.1f; --layer-split N sets it by "
+                                         "by %s (%.1f ms per decode window, not %.1f; --layer-split N sets it by "
                                          "hand, #2644)\n", log_prefix, format_cuts(first).c_str(),
                                  (long long) rules::kMinStageLayers, format_cuts(best).c_str(),
-                                 timed ? "prompt speed" : "room for experts", best_ms, first_ms);
+                                 timed ? "the time a prompt chunk takes" : "its room for experts", best_ms, first_ms);
             }
         }
         if (!share_pick) {
@@ -381,13 +384,55 @@ SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector
     p.n_layers = (int64_t) sizes.expert.size();
     const std::vector<double> miss_scale = strata::program::split_rules::link_miss_scale(link_gbps);
     for (size_t k = 0; k < pool_bytes.size(); ++k)
-        p.cards.push_back({layer_ms[k], miss_scale[k],
-                           strata::program::split_rules::get_prompt_layer_ms(layer_ms[k], link_gbps[k])});
+        p.cards.push_back({layer_ms[k], miss_scale[k], link_gbps[k]});
     p.expert_bytes = [expert = sizes.expert](int64_t layer) { return (int64_t) expert[(size_t) layer]; };
     p.room = [sizes, pool_bytes, conversations, tokens](int card, int64_t lb, int64_t le) {
         return (int64_t) pool_bytes[(size_t) card] - (int64_t) sizes.get_range_bytes(lb, le, conversations, tokens);
     };
     return p;
 }
+
+namespace {
+
+/// Gets each card's layers in the stages that read a prompt chunk fastest (split_rules::get_prompt_chunk_ms), each at
+/// least kMinStageLayers layers when there are enough.  A chunk goes through the cards in turn, so its time is the sum
+/// of the stages' times.  Used by plan_layer_split's share retry.
+std::vector<int64_t> find_prompt_stages(const SplitProblem& p) {
+    namespace rules = strata::program::split_rules;
+    const int64_t L = p.n_layers, ns = (int64_t) p.cards.size();
+    const int64_t least = L >= ns * rules::kMinStageLayers ? rules::kMinStageLayers : 1;
+    std::vector<int64_t> before((size_t) L + 1, 0);   // the bytes of layers [0, l)'s experts (the profile ranks each)
+    for (const int32_t l : p.ranked_layers)
+        before[(size_t) l + 1] += p.expert_bytes(l);
+    for (int64_t l = 0; l < L; ++l)
+        before[(size_t) l + 1] += before[(size_t) l];
+    const auto get_stage_ms = [&](int64_t i, int64_t lb, int64_t le) {
+        const SplitCard& c = p.cards[(size_t) i];
+        const int64_t lent = p.prompt_bytes ? p.prompt_bytes((int) i, lb, rules::kPromptChunkTokens) : 0;
+        const int64_t room = std::max<int64_t>(p.room((int) i, lb, le) - lent, 0);
+        const int64_t lacked = before[(size_t) le] - before[(size_t) lb] - room;
+        return rules::get_prompt_chunk_ms(le - lb, c.layer_ms, c.link_gbps, lacked);
+    };
+    // least_ms[i][e]: the least time of cards 0..i running layers [0, e); first[i][e]: card i's first layer then
+    std::vector<std::vector<double>> least_ms((size_t) ns, std::vector<double>((size_t) L + 1, 1e30));
+    std::vector<std::vector<int64_t>> first((size_t) ns, std::vector<int64_t>((size_t) L + 1, 0));
+    for (int64_t e = least; e <= L; ++e)
+        least_ms[0][(size_t) e] = get_stage_ms(0, 0, e);
+    for (int64_t i = 1; i < ns; ++i)
+        for (int64_t e = least * (i + 1); e <= L; ++e)
+            for (int64_t b = least * i; b + least <= e; ++b) {
+                const double ms = least_ms[(size_t) i - 1][(size_t) b] + get_stage_ms(i, b, e);
+                if (ms < least_ms[(size_t) i][(size_t) e]) {
+                    least_ms[(size_t) i][(size_t) e] = ms;
+                    first[(size_t) i][(size_t) e] = b;
+                }
+            }
+    std::vector<int64_t> layers((size_t) ns);
+    for (int64_t i = ns - 1, e = L; i >= 0; e = first[(size_t) i][(size_t) e], --i)
+        layers[(size_t) i] = e - first[(size_t) i][(size_t) e];
+    return layers;
+}
+
+}  // namespace
 
 }  // namespace strata::core

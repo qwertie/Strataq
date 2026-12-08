@@ -20,8 +20,7 @@ namespace strata::core {
 struct SplitCard {
     double layer_ms = 0;       ///< the predicted time one layer of a decode window takes on it
     double miss_scale = 1.0;   ///< the factor on the cost of its layers' missed experts (its link, split_rules)
-    /// The relative time one layer of a long prompt takes on it (split_rules::get_prompt_layer_ms); 0: unknown
-    double prompt_layer_ms = 0;
+    double link_gbps = 0;      ///< its host link's probed speed (GB/s; <= 0: unprobed), which prices a prompt's copies
 };
 
 /// One card's part of a placement: its layers and what its pool holds of the profile.
@@ -43,6 +42,9 @@ struct SplitProblem {
     /// Gets the bytes card `card` has for experts when it runs layers [lb, le): its memory less what those layers
     /// need besides experts (their conversation state, and their dense weights where the card loads only its own)
     std::function<int64_t(int card, int64_t lb, int64_t le)> room;
+    /// Gets the bytes the prompt path's buffers take on card `card`, whose first layer is `lb`, for a chunk of `tokens`
+    /// tokens; its pool lends them, so they leave fewer experts for the prompt.  Null: none
+    std::function<int64_t(int card, int64_t lb, int64_t tokens)> prompt_bytes;
     /// Tells whether the engine can start on a placement (the old engine: its prompt path's buffers); null: always
     std::function<bool(const std::vector<SplitFill>&)> can_start;
     /// Tells whether a card can run layers [lb, le) at all (the paged engine: a GDN and a QSA layer each); a hard
@@ -76,8 +78,8 @@ struct SplitPlan {
 
 /// Gets the placement with the least predicted decode window that can start.  Ties go to the placement whose slowest
 /// card has the least work; a pick that leaves a card fewer than split_rules::kMinStageLayers layers is searched again
-/// (on two cards first with each card's share of the layers by its room).  Says the retries on stderr after
-/// `log_prefix` (for example "strata generate: layer split auto: ").
+/// (on two cards first with the stages that read a prompt chunk fastest, split_rules::get_prompt_chunk_ms).  Says the
+/// retries on stderr after `log_prefix` (for example "strata generate: layer split auto: ").
 SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix);
 
 /// Says `plan` on stderr after `log_prefix`: its cuts, time and held share, and its near tie.  `n_ranked`: the

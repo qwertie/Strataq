@@ -79,8 +79,8 @@ int main() {
         CHECK(!plan.start_unchecked);
         check_fills(plan, kLayers);
     }
-    {   // the 3060 + 3080 with everything they have: the faster, larger 3080 runs most layers, and the 3060 its share by
-        // prompt speed (measured fastest there: 8 to 12 layers on the 3060)
+    {   // the 3060 + 3080 with everything they have: the faster, larger 3080 runs most layers, and the 3060 the layers
+        // whose experts it holds through a short prompt (measured fastest there: 8 to 12 layers on the 3060)
         const SplitPlan plan = plan_layer_split(get_3060_3080(11 * kGiB, 19 * kGiB), log);
         CHECK(plan.cuts.size() == 1);
         CHECK(plan.cuts[0] >= 8 && plan.cuts[0] <= 12);
@@ -104,10 +104,10 @@ int main() {
             SplitProblem p = make_paged_split_problem(get_sizes(), {11 * kGiB, 19 * kGiB},
                 {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, links, 1, 8192);
             p.ranked_layers = get_ranked_layers();
-            CHECK(p.cards[0].prompt_layer_ms == 0 || p.cards[1].prompt_layer_ms == 0);
+            CHECK(p.cards[0].link_gbps <= 0 || p.cards[1].link_gbps <= 0);
             const SplitPlan fallback = plan_layer_split(p, log);
             for (SplitCard& card : p.cards)
-                card.prompt_layer_ms = 0;
+                card.link_gbps = 0;
             CHECK(fallback.cuts == plan_layer_split(p, log).cuts);
             CHECK(fallback.cuts == std::vector<int64_t>{16});
             check_fills(fallback, kLayers);
@@ -203,8 +203,7 @@ int main() {
                                                         {3.0, 1.0, 2.0}, {1.6, 24.0, 0}, 1, 8192);
         CHECK(p.cards.size() == 3);
         CHECK(p.cards[0].layer_ms == 3.0 && p.cards[1].layer_ms == 1.0 && p.cards[2].layer_ms == 2.0);
-        CHECK(p.cards[0].prompt_layer_ms > p.cards[1].prompt_layer_ms);
-        CHECK(p.cards[2].prompt_layer_ms == 0);
+        CHECK(p.cards[0].link_gbps == 1.6 && p.cards[2].link_gbps == 0);
         CHECK(p.cards[0].miss_scale > p.cards[1].miss_scale);
         CHECK(p.cards[1].miss_scale == 1.0 && p.cards[2].miss_scale == 1.0);
         CHECK(p.room(2, 0, 4) - p.room(0, 0, 4) == 2 * (int64_t) kGiB);

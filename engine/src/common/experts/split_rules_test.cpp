@@ -1,4 +1,5 @@
 // The auto layer split's stage-size rule (#1616): no GPU, no model.
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -140,14 +141,13 @@ int main() {
         CHECK(!floors_exceed_minimum(share_floors({0, 0}, L)));
         CHECK(!below_floors({}, 48, {}));
     }
-    {   // An unprobed link must leave the prompt cost unknown so the planner can use room shares.
-        CHECK(get_prompt_layer_ms(1.0, 0.0) == 0.0 && get_prompt_layer_ms(1.0, -1.0) == 0.0);
-        CHECK(get_prompt_layer_ms(1.0, 9.0) == 1.0 + kPromptStreamMsGbps / 9.0);
-        // the 3060 (28 SMs at 1.78 GHz, 2.8 GB/s) against the 3080 (68 at 1.71, 13.4 GB/s): 10 of 48 layers by speed
-        const double c3060 = get_prompt_layer_ms(get_layer_ms(28 * 1.78), 2.8);
-        const double c3080 = get_prompt_layer_ms(get_layer_ms(68 * 1.71), 13.4);
-        const std::vector<int64_t> f = share_floors({1.0 / c3060, 1.0 / c3080}, 48);
-        CHECK(f[0] == 10 && f[1] == 37);
+    {   // a stage's prompt chunk: its compute until the copies of what its pool lacks take longer
+        const double compute = get_prompt_chunk_ms(10, 1.0, 3.0, 0);
+        CHECK(compute == 10 * kPromptTokenPerLayerMs * (double) kPromptChunkTokens && compute > 0);
+        CHECK(get_prompt_chunk_ms(10, 1.0, 3.0, -5) == compute);
+        const int64_t lacked = (int64_t) (2 * compute / kPromptChunkExpertShare * 3e6);   // twice the compute at 3 GB/s
+        CHECK(std::abs(get_prompt_chunk_ms(10, 1.0, 3.0, lacked) - 2 * compute) < 1e-6 * compute);
+        CHECK(get_prompt_chunk_ms(10, 1.0, 6.0, lacked) < get_prompt_chunk_ms(10, 1.0, 3.0, lacked));
     }
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;
