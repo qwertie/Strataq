@@ -13,7 +13,7 @@
 /** Identifies the format of a results file. */
 export const BENCHMARK_FORMAT = 'strataq-benchmarks';
 /** The version of the format this code writes; readers skip files of other versions. */
-export const BENCHMARK_VERSION = 2;
+export const BENCHMARK_VERSION = 3;
 
 /** `benchmarks/index.json`: the results files, as paths relative to the `benchmarks` folder. */
 export interface BenchmarkIndex {
@@ -61,21 +61,21 @@ export interface Hardware {
     /** `x64` or `arm64`. */
     arch: string;
     cpu: string;
-    /** The RAM in GB (2^30 bytes), as the operating system reports it: a little less than is installed. */
-    ramTotalGB: number;
-    /** The RAM's pool that the engine was given, in GB. */
+    /** The RAM in GiB, as the operating system reports it: a little less than is installed. */
+    ramTotalGiB: number;
+    /** The RAM's pool that the engine was given, in GiB. */
     ramAlloc: number;
     /** The GPUs the engine used, in its order. */
     gpus: GpuInfo[];
 }
 
-/** A GPU that ran a benchmark, with sizes in GB (2^30 bytes). */
+/** A GPU that ran a benchmark, with sizes in GiB. */
 export interface GpuInfo {
     name: string;
     /** Its own memory as the driver reports it: a little less than is installed. */
-    vramGB: number;
-    /** On a GPU that shares the RAM, the RAM it may borrow besides `vramGB`. */
-    sharedGB?: number;
+    vramGiB: number;
+    /** On a GPU that shares the RAM, the RAM it may borrow besides `vramGiB`. */
+    sharedGiB?: number;
     /** The memory the engine was given on it when the first test started: its pool and the dense weights it holds
      *  besides. */
     alloc: number;
@@ -173,12 +173,12 @@ export interface TestRun {
     date: string;
     /** Percent of the model's weights in the GPUs' memory when the test's first measurement started. */
     vramPct: number;
-    /** Each GPU's memory that experts took then, in GB (2^30 bytes). */
+    /** Each GPU's memory that experts took then, in GiB. */
     experts?: number[];
-    /** The RAM's pool that the engine had then, in GB. It and `gpuAlloc` are present only when one of them differs
+    /** The RAM's pool that the engine had then, in GiB. It and `gpuAlloc` are present only when one of them differs
      *  from its entry's Hardware (getRunAllocs). */
     ramAlloc?: number;
-    /** The memory the engine had on each GPU then, in GB, as `GpuInfo.alloc` counts it: it grows by the drafter's
+    /** The memory the engine had on each GPU then, in GiB, as `GpuInfo.alloc` counts it: it grows by the drafter's
      *  weights once the drafter has loaded. */
     gpuAlloc?: number[];
     trials: GenTrial[];
@@ -206,8 +206,8 @@ export interface BenchmarkSummary {
     /** The prompt-reading speed of the entry's engine starts with the drafter loaded if the test leaves rows free
      *  for its guesses, else without. */
     ppTps: number;
-    /** Transfer-only estimates without a drafter if every expert is in RAM (getGenBound, getPromptBound).
-     *  These omit compute and assume sequential transfers; they are not strict upper bounds. */
+    /** Transfer-only estimates without a drafter (getGenBound, getPromptBound). These omit compute and assume
+     *  sequential transfers; they are not strict upper bounds. */
     genBound?: number;
     ppBound?: number;
     transfer: TransferSpeeds;
@@ -285,7 +285,7 @@ export function addLoad(file: BenchmarkFile, inputs: EntryInputs, load: EngineLo
     }
 }
 
-/** Gets the memory the engine had when `run` started, in GB: the RAM's pool, then each GPU's. */
+/** Gets the memory the engine had when `run` started, in GiB: the RAM's pool, then each GPU's. */
 export function getRunAllocs(hardware: Hardware, run: TestRun | undefined): number[] {
     return run?.ramAlloc !== undefined && run.gpuAlloc ? [run.ramAlloc, ...run.gpuAlloc] : getAllocs(hardware);
 }
@@ -340,20 +340,20 @@ export function getTemperature(entry: BenchmarkEntry, test: TestSettings): numbe
 }
 
 /**
- *  Gets the generation speed (tokens per second, all conversations together) that the memory speeds allow without
- *  a drafter, if every expert is in RAM: each step reads the dense weights from the GPUs' memory once and, from the
- *  RAM, the experts the step's `concurrency` tokens pick (as many different ones as tokens that pick experts at
- *  random would). Undefined when the RAM's or the GPUs' speed is unknown.
+ *  Gets the generation speed (tokens per second, all conversations together) that the GPUs' memory speed allows
+ *  without a drafter: each step reads from the GPUs' memory the dense weights once and the experts the step's
+ *  `concurrency` tokens pick (as many different ones as tokens that pick experts at random would). It ignores where
+ *  the experts actually are: the share of the reads that the GPUs hold is unknown, and higher than their share of the
+ *  experts, since they hold the most used ones. Undefined when the GPUs' speed is unknown.
  *  This transfer-only estimate omits compute and overlap.
  */
 export function getGenBound(weights: ModelWeights, speeds: TransferSpeeds, concurrency: number)
     : number | undefined {
     const vram = speeds.vram?.length ? sum(speeds.vram) / speeds.vram.length : undefined;
-    if (!speeds.ram || !vram || !weights.expertsPerLayer)
+    if (!vram || !weights.expertsPerLayer)
         return undefined;
     const picked = 1 - (1 - weights.expertsPerToken / weights.expertsPerLayer) ** concurrency;
-    const seconds = getGB(weights.totalMiB - weights.expertMiB) / vram + getGB(weights.expertMiB) * picked / speeds.ram;
-    return concurrency / seconds;
+    return concurrency * vram / getGB(weights.totalMiB - weights.expertMiB + weights.expertMiB * picked);
 }
 
 /**
@@ -415,7 +415,7 @@ export function median(values: readonly number[]): number {
     return sorted.length ? (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2 : NaN;
 }
 
-/** Gets the memory given to the engine as Hardware records it, in GB: the RAM's pool, then each GPU's. */
+/** Gets the memory given to the engine as Hardware records it, in GiB: the RAM's pool, then each GPU's. */
 function getAllocs(hardware: Hardware): number[] {
     return [hardware.ramAlloc, ...hardware.gpus.map(g => g.alloc)];
 }

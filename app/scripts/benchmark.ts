@@ -444,7 +444,7 @@ async function measureTest(model: LoadedModel, label: string, keys: Record<strin
     const gpus = getGpus(report!), hardware = getHardware(report!);
     return {
         run: { date, vramPct: getVramPct(report!), trials,
-            experts: gpus.every(m => m.uses.experts !== undefined) ? gpus.map(m => getGB(m.uses.experts!))
+            experts: gpus.every(m => m.uses.experts !== undefined) ? gpus.map(m => getGiB(m.uses.experts!))
                 : undefined,
             ramAlloc: hardware.ramAlloc, gpuAlloc: hardware.gpus.map(g => g.alloc) },
         report: report!,
@@ -648,11 +648,11 @@ function getHardware(report: MemoryReport): Hardware {
     const os_ = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform as string] ?? process.platform;
     return {
         os: os_, arch: process.arch, cpu: os.cpus()[0]?.model.trim() ?? '?',
-        ramTotalGB: getGB(os.totalmem()),
-        ramAlloc: getGB((getNumber(report.settings['ram-mib']) ?? 0) * 2 ** 20),
+        ramTotalGiB: getGiB(os.totalmem()),
+        ramAlloc: getGiB((getNumber(report.settings['ram-mib']) ?? 0) * 2 ** 20),
         gpus: getGpus(report).map(m => ({
-            name: m.name ?? m.id, vramGB: getGB(m.total ?? 0),
-            ...m.shared ? { sharedGB: getGB(m.shared) } : {}, alloc: getGB(m.setting ?? 0),
+            name: m.name ?? m.id, vramGiB: getGiB(m.total ?? 0),
+            ...m.shared ? { sharedGiB: getGiB(m.shared) } : {}, alloc: getGiB(m.setting ?? 0),
         })),
     };
 }
@@ -685,8 +685,8 @@ function roundToMs(seconds: number): number {
     return Math.round(seconds * 1000) / 1000;
 }
 
-/** Converts the OS or driver's byte count to GB (2^30 bytes), without rounding. */
-function getGB(bytes: number): number {
+/** Converts the OS or driver's byte count to GiB, without rounding. */
+function getGiB(bytes: number): number {
     return bytes / 2 ** 30;
 }
 

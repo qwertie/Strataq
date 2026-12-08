@@ -10,8 +10,8 @@ import {
 const WEIGHTS: ModelWeights = { totalMiB: 10000, expertMiB: 9000, expertsPerToken: 8, expertsPerLayer: 128 };
 const INPUTS: EntryInputs = {
     model: 'Test-Model', quant: 'Q4_TEST', modelSpec: formatModelSpec(WEIGHTS), commit: '00000000',
-    hardware: { os: 'Linux', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 32,
-        gpus: [{ name: 'Test GPU', vramGB: 16, alloc: 14 }] },
+    hardware: { os: 'Linux', arch: 'x64', cpu: 'Test CPU', ramTotalGiB: 64, ramAlloc: 32,
+        gpus: [{ name: 'Test GPU', vramGiB: 16, alloc: 14 }] },
     settings: { standard: true, prompts: 'sp', longPromptTokens: 14336, args: ['--max-context 128000'],
         sampling: { temperature: 0.7 } },
     engineReported: { drafter: 'auto', draftRule: 'typical', prefillChunk: 4096 },
@@ -139,11 +139,12 @@ describe('the model spec', () => {
 
 describe('the speed bounds', () => {
     const GB = 2 ** 20 / 1e9; // GB per MiB
-    it('read the dense weights from VRAM and the picked experts from RAM per step', () => {
+    it('read the dense weights and the picked experts from VRAM per step, wherever the experts are', () => {
         const picked = 1 - (1 - 8 / 128) ** 2;
-        const seconds = 1000 * GB / 400 + 9000 * GB * picked / 60;
+        const seconds = (1000 + 9000 * picked) * GB / 400;
         expect(getGenBound(WEIGHTS, { ram: 60, vram: [400] }, 2)).toBeCloseTo(2 / seconds);
-        expect(getGenBound(WEIGHTS, { vram: [400] }, 2)).toBeUndefined();
+        expect(getGenBound(WEIGHTS, { vram: [400] }, 2)).toBeCloseTo(2 / seconds);
+        expect(getGenBound(WEIGHTS, { ram: 60 }, 2)).toBeUndefined();
     });
 
     it('copy every expert over PCIe once per prompt chunk', () => {

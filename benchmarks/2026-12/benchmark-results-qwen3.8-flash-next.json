@@ -1,6 +1,6 @@
 {
   "format": "strataq-benchmarks",
-  "version": 2,
+  "version": 3,
   "entries": [
     {
       "model": "Qwen3.8-Flash-Next",
@@ -12,13 +12,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.6,
+        "ramTotalGiB": 63.6,
         "ramAlloc": 13.7,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.6,
+            "vramGiB": 64,
+            "sharedGiB": 43.6,
             "alloc": 54.5
           }
         ]
@@ -135,13 +135,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.6,
+        "ramTotalGiB": 63.6,
         "ramAlloc": 13.6,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.6,
+            "vramGiB": 64,
+            "sharedGiB": 43.6,
             "alloc": 54.5
           }
         ]
@@ -259,17 +259,17 @@
         "os": "Linux",
         "arch": "x64",
         "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
-        "ramTotalGB": 46.9,
+        "ramTotalGiB": 46.9,
         "ramAlloc": 31.6,
         "gpus": [
           {
             "name": "NVIDIA GeForce RTX 3080",
-            "vramGB": 19.6,
+            "vramGiB": 19.6,
             "alloc": 18.1
           },
           {
             "name": "NVIDIA GeForce RTX 3060",
-            "vramGB": 11.6,
+            "vramGiB": 11.6,
             "alloc": 10
           }
         ]
@@ -377,13 +377,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.647281646728516,
+        "ramTotalGiB": 63.647281646728516,
         "ramAlloc": 13.6591796875,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.64727783203125,
+            "vramGiB": 64,
+            "sharedGiB": 43.64727783203125,
             "alloc": 54.1506233215332
           }
         ]
@@ -766,19 +766,905 @@
       "model": "Qwen3.8-Flash-Next",
       "quant": "IQ3_S",
       "modelSpec": "51201 MiB (3239 MiB dense), 10 experts per token, 512 experts per layer",
+      "commit": "efba2787",
+      "engineSha256": "d375f95606b2341d9387cd9672072dbd7586a34c493777aa9f1a5c406bd48492",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramTotalGiB": 63.647281646728516,
+        "ramAlloc": 13.6591796875,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGiB": 64,
+            "sharedGiB": 43.64727783203125,
+            "alloc": 54.1506233215332
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--vram-reserve-mib 700",
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0"
+        ]
+      },
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
+        {
+          "date": "2026-12-08T06:58:54.326Z",
+          "engine": "strata-qwen4.exe",
+          "transfer": {
+            "ssd": 2.5,
+            "pcie": 79.1,
+            "ram": 63.3,
+            "vram": [
+              231.4
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 14336,
+              "seconds": 17.387,
+              "drafter": false
+            },
+            {
+              "tokens": 14336,
+              "seconds": 17.391,
+              "drafter": false
+            },
+            {
+              "tokens": 14335,
+              "seconds": 17.738,
+              "drafter": true
+            },
+            {
+              "tokens": 14335,
+              "seconds": 17.732,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 1,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 30.301
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 30.133
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 2,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1038,
+                  "seconds": 20.028
+                },
+                {
+                  "tokens": 1040,
+                  "seconds": 20.004
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1296,
+                  "seconds": 20.015
+                },
+                {
+                  "tokens": 1293,
+                  "seconds": 20.025
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 4,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1460,
+                  "seconds": 20.016
+                },
+                {
+                  "tokens": 1468,
+                  "seconds": 20.036
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1094,
+                  "seconds": 20.025,
+                  "drafted": 896,
+                  "kept": 646
+                },
+                {
+                  "tokens": 1133,
+                  "seconds": 20.042,
+                  "drafted": 898,
+                  "kept": 678
+                },
+                {
+                  "tokens": 1109,
+                  "seconds": 20.012,
+                  "drafted": 896,
+                  "kept": 653
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ],
+              "ramAlloc": 13.6591796875,
+              "gpuAlloc": [
+                54.23629737645388
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 24.307,
+                  "drafted": 2114,
+                  "kept": 731
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 23.582,
+                  "drafted": 1946,
+                  "kept": 710
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 24.028,
+                  "drafted": 2044,
+                  "kept": 677
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ],
+              "ramAlloc": 13.6591796875,
+              "gpuAlloc": [
+                54.23629737645388
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1382,
+                  "seconds": 20.001,
+                  "drafted": 1356,
+                  "kept": 952
+                },
+                {
+                  "tokens": 1400,
+                  "seconds": 20.068,
+                  "drafted": 1368,
+                  "kept": 966
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ],
+              "ramAlloc": 13.6591796875,
+              "gpuAlloc": [
+                54.23629737645388
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "set": {
+            "temperature": 0
+          },
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1271,
+                  "seconds": 20.064,
+                  "drafted": 1368,
+                  "kept": 827
+                },
+                {
+                  "tokens": 1264,
+                  "seconds": 20.073,
+                  "drafted": 1296,
+                  "kept": 781
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ],
+              "ramAlloc": 13.6591796875,
+              "gpuAlloc": [
+                54.23629737645388
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1578,
+                  "seconds": 20.058,
+                  "drafted": 1105,
+                  "kept": 932
+                },
+                {
+                  "tokens": 1622,
+                  "seconds": 20.089,
+                  "drafted": 1105,
+                  "kept": 971
+                },
+                {
+                  "tokens": 1553,
+                  "seconds": 20.039,
+                  "drafted": 1105,
+                  "kept": 902
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ],
+              "ramAlloc": 13.6591796875,
+              "gpuAlloc": [
+                54.23629737645388
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:58:54.326Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1611,
+                  "seconds": 20.028,
+                  "drafted": 900,
+                  "kept": 805
+                },
+                {
+                  "tokens": 1623,
+                  "seconds": 20.063,
+                  "drafted": 860,
+                  "kept": 778
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ],
+              "ramAlloc": 13.6591796875,
+              "gpuAlloc": [
+                54.23629737645388
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "modelSpec": "51681 MiB (3719 MiB dense), 10 experts per token, 512 experts per layer",
+      "commit": "efba2787",
+      "engineSha256": "f93f51d6a52a230c97c9e575956a44c2640ca7e59e671365661616a589b52a62",
+      "hardware": {
+        "os": "Linux",
+        "arch": "x64",
+        "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+        "ramTotalGiB": 46.902801513671875,
+        "ramAlloc": 30.072265625,
+        "gpus": [
+          {
+            "name": "NVIDIA GeForce RTX 3060",
+            "vramGiB": 11.63262939453125,
+            "alloc": 10.356513977050781
+          },
+          {
+            "name": "NVIDIA GeForce RTX 3080",
+            "vramGiB": 19.58123779296875,
+            "alloc": 17.445537567138672
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--layer-split 8",
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0"
+        ]
+      },
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
+        {
+          "date": "2026-12-08T06:43:56.955Z",
+          "engine": "strata-qwen4",
+          "transfer": {
+            "ssd": 3.5,
+            "pcie": 2.8,
+            "ram": 42.1,
+            "vram": [
+              340.6,
+              716.8
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 14335,
+              "seconds": 11.2,
+              "drafter": false
+            },
+            {
+              "tokens": 14337,
+              "seconds": 11.202,
+              "drafter": false
+            },
+            {
+              "tokens": 14335,
+              "seconds": 11.716,
+              "drafter": true
+            },
+            {
+              "tokens": 14336,
+              "seconds": 11.688,
+              "drafter": true
+            }
+          ]
+        },
+        {
+          "date": "2026-12-08T07:20:50.324Z",
+          "engine": "strata-qwen4",
+          "transfer": {
+            "ssd": 3.5,
+            "pcie": 2.8,
+            "ram": 42.4,
+            "vram": [
+              340.4,
+              717.5
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 14334,
+              "seconds": 11.173,
+              "drafter": false
+            },
+            {
+              "tokens": 14336,
+              "seconds": 11.192,
+              "drafter": false
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 1,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 50,
+              "trials": [
+                {
+                  "tokens": 1013,
+                  "seconds": 20.012
+                },
+                {
+                  "tokens": 1011,
+                  "seconds": 20.003
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                14.126944541931152
+              ]
+            },
+            {
+              "date": "2026-12-08T07:20:50.324Z",
+              "vramPct": 50,
+              "trials": [
+                {
+                  "tokens": 1010,
+                  "seconds": 20.001
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 20.322
+                },
+                {
+                  "tokens": 1012,
+                  "seconds": 20.017
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                14.127087593078613
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 2,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 50,
+              "trials": [
+                {
+                  "tokens": 1154,
+                  "seconds": 20.042
+                },
+                {
+                  "tokens": 1224,
+                  "seconds": 20.018
+                },
+                {
+                  "tokens": 1196,
+                  "seconds": 20.028
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                14.126944541931152
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 50,
+              "trials": [
+                {
+                  "tokens": 1458,
+                  "seconds": 20.038
+                },
+                {
+                  "tokens": 1287,
+                  "seconds": 20.006
+                },
+                {
+                  "tokens": 1302,
+                  "seconds": 20.015
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                14.107537269592285
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 4,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 49.8,
+              "trials": [
+                {
+                  "tokens": 1432,
+                  "seconds": 20.026
+                },
+                {
+                  "tokens": 1424,
+                  "seconds": 20.034
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                14.012813568115234
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 47.5,
+              "trials": [
+                {
+                  "tokens": 1199,
+                  "seconds": 20.017,
+                  "drafted": 928,
+                  "kept": 698
+                },
+                {
+                  "tokens": 1249,
+                  "seconds": 20.03,
+                  "drafted": 1008,
+                  "kept": 774
+                },
+                {
+                  "tokens": 1270,
+                  "seconds": 20.008,
+                  "drafted": 1028,
+                  "kept": 785
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                12.826895713806152
+              ],
+              "ramAlloc": 30.072265625,
+              "gpuAlloc": [
+                10.356513977050781,
+                17.535789258778095
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 47.6,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 22.124,
+                  "drafted": 2149,
+                  "kept": 710
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 22.192,
+                  "drafted": 2149,
+                  "kept": 700
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                12.9194974899292
+              ],
+              "ramAlloc": 30.072265625,
+              "gpuAlloc": [
+                10.356513977050781,
+                17.535789258778095
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 47.7,
+              "trials": [
+                {
+                  "tokens": 1416,
+                  "seconds": 20.048,
+                  "drafted": 1344,
+                  "kept": 981
+                },
+                {
+                  "tokens": 1411,
+                  "seconds": 20.001,
+                  "drafted": 1392,
+                  "kept": 944
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                12.928199768066406
+              ],
+              "ramAlloc": 30.072265625,
+              "gpuAlloc": [
+                10.356513977050781,
+                17.535789258778095
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "set": {
+            "temperature": 0
+          },
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 47.7,
+              "trials": [
+                {
+                  "tokens": 1339,
+                  "seconds": 20.087,
+                  "drafted": 1374,
+                  "kept": 879
+                },
+                {
+                  "tokens": 1348,
+                  "seconds": 20.027,
+                  "drafted": 1398,
+                  "kept": 883
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                12.928199768066406
+              ],
+              "ramAlloc": 30.072265625,
+              "gpuAlloc": [
+                10.356513977050781,
+                17.535789258778095
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 47.7,
+              "trials": [
+                {
+                  "tokens": 1635,
+                  "seconds": 20.066,
+                  "drafted": 1165,
+                  "kept": 938
+                },
+                {
+                  "tokens": 1566,
+                  "seconds": 20.057,
+                  "drafted": 1065,
+                  "kept": 919
+                },
+                {
+                  "tokens": 1570,
+                  "seconds": 20.011,
+                  "drafted": 1080,
+                  "kept": 922
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                12.939763069152832
+              ],
+              "ramAlloc": 30.072265625,
+              "gpuAlloc": [
+                10.356513977050781,
+                17.535789258778095
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:43:56.955Z",
+              "vramPct": 47.5,
+              "trials": [
+                {
+                  "tokens": 1524,
+                  "seconds": 20.015,
+                  "drafted": 808,
+                  "kept": 721
+                },
+                {
+                  "tokens": 1562,
+                  "seconds": 20.013,
+                  "drafted": 816,
+                  "kept": 745
+                },
+                {
+                  "tokens": 1549,
+                  "seconds": 20.102,
+                  "drafted": 808,
+                  "kept": 733
+                }
+              ],
+              "experts": [
+                7.4951171875,
+                12.848567962646484
+              ],
+              "ramAlloc": 30.072265625,
+              "gpuAlloc": [
+                10.356513977050781,
+                17.535789258778095
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 1,
+          "set": {
+            "gpu-mib": "8600,16800"
+          },
+          "runs": [
+            {
+              "date": "2026-12-08T07:20:50.324Z",
+              "vramPct": 33.5,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 23.097
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 21.867
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 22.091
+                }
+              ],
+              "experts": [
+                5.225467681884766,
+                8.06269645690918
+              ],
+              "ramAlloc": 30.072265625,
+              "gpuAlloc": [
+                8.352506637573242,
+                16.27571678161621
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "modelSpec": "51201 MiB (3239 MiB dense), 10 experts per token, 512 experts per layer",
       "commit": "55811f9d-dirty",
       "engineSha256": "27409cf884adf7361b0b1eaa22b6e815183d0f163fe36e837e8c5aa60a3b0f8b",
       "hardware": {
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.647281646728516,
+        "ramTotalGiB": 63.647281646728516,
         "ramAlloc": 13.6591796875,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.64727783203125,
+            "vramGiB": 64,
+            "sharedGiB": 43.64727783203125,
             "alloc": 54.1506233215332
           }
         ]

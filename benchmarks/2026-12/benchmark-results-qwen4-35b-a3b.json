@@ -1,6 +1,6 @@
 {
   "format": "strataq-benchmarks",
-  "version": 2,
+  "version": 3,
   "entries": [
     {
       "model": "Qwen4-35B-A3B",
@@ -12,13 +12,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.647281646728516,
+        "ramTotalGiB": 63.647281646728516,
         "ramAlloc": 18.1591796875,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.64727783203125,
+            "vramGiB": 64,
+            "sharedGiB": 43.64727783203125,
             "alloc": 27.522125244140625
           }
         ]

@@ -38,7 +38,7 @@ const COLUMN_LIST = [
     { name: 'model', heading: 'Model, Quant', width: 200,
         getCell: ({ entry }) => ({ text: entry.quant, sub: entry.model, tip: entry.modelSpec }) },
     { name: 'memory', heading: 'RAM+VRAM', width: 100, aggregate: 'median',
-        tip: 'Memory given to Strataq in GB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
+        tip: 'Memory given to Strataq in GiB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
             + 'see the total memory and the experts in each GPU.',
         getCell: getMemoryCell },
     { name: 'transfer', heading: 'Transfer speeds (GB/s)', width: 160, aggregate: 'median',
@@ -298,11 +298,13 @@ function formatWithBound(speed: number, bound: number | undefined): string {
  *  measuring, with the memories' sizes. */
 function getMemoryCell({ entry: { hardware: hw }, test }: TestFacts): Cell {
     const run = test.runs.at(-1), memory = getRunAllocs(hw, run), experts = run?.experts;
-    const sizes = [hw.ramTotalGB, ...hw.gpus.map(g => g.sharedGB ? `${g.vramGB} (+${g.sharedGB} shared)` : g.vramGB)];
+    const formatSize = (size: number) => formatFigure(size, 1);
+    const sizes = [formatSize(hw.ramTotalGiB), ...hw.gpus.map(g => g.sharedGiB
+        ? `${formatSize(g.vramGiB)} (+${formatSize(g.sharedGiB)} shared)` : formatSize(g.vramGiB))];
     return {
-        text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
-        tip: [`Total: ${sizes.join('+')} GB`, ...experts ? [`Experts in VRAM when generation measurement `
-            + `started: ${experts.map(gb => gb.toFixed(1)).join('+')} GB`] : []].join('\n'),
+        text: memory.map(size => size.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
+        tip: [`Total: ${sizes.join('+')} GiB`, ...experts ? [`Experts in VRAM when generation measurement `
+            + `started: ${experts.map(size => size.toFixed(1)).join('+')} GiB`] : []].join('\n'),
     };
 }
 

@@ -38,7 +38,8 @@ so they serve several conversations at once, start answering sooner, and change 
 - **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
 - **Several GPUs on a layer split.** Each card holds its own layers and its own page pool, loads only its own
-  layers' weights, and the split can be moved while the engine runs. Qwen3.8 defaults to `--layer-split auto` when
+  layers' weights, and with `--layer-split auto` the split may move when a card's memory setting changes
+  while the engine runs (a split given as numbers stays). Qwen3.8 defaults to `--layer-split auto` when
   several cards are selected (`--gpu 0,1`, or `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES`), unless other options
   require a single-GPU session or reserve the other cards. A split needs an expert profile (which experts are used
   most): Qwen3.8's comes with Strataq, and Strataq learns each model's own from its use when part of the experts

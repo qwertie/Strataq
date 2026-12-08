@@ -125,6 +125,9 @@ struct PagedModelFacts {
     /// on a layer split, the first --expert-cache experts of the whole model's profile, hottest first (what one GPU
     /// would hold); empty without a split
     std::vector<strata::core::ExpertKey> split_ranking;
+    /// Keeps the requested --layer-split value (including a default of "auto") apart from the cut in use.
+    /// PagedEngine::plan_cut may choose another cut only under "auto".
+    std::string layer_split;
     int64_t gpu_experts = 0;                ///< the most experts the GPUs' pools hold (--expert-cache)
     /// the adaptive tier (the old engine's --adapt-every, --adapt-swaps, --adapt-min-gain and --adapt-decay, a factor
     /// per 4 decode steps)

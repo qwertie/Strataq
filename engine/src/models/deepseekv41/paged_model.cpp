@@ -696,6 +696,7 @@ PagedDeepSeek::PagedDeepSeek(Model& m, const Options& o, const ProgramOptions& x
     facts.draft_limits.cumulative = m.get_default_cum();
     facts.draft_limits.cool_after_rejection = true;
     facts.gpu_experts = x.gpu_experts;
+    facts.layer_split = x.layer_split;
     facts.adapt_every = x.adapt_every;
     facts.adapt_swaps = x.adapt_swaps;
     facts.adapt_min_gain = x.adapt_min_gain;
