@@ -77,7 +77,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           node tools/installation/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
-          gh release upload "$TAG" tools/installation/out/strataq-engines-*.{tar.gz,json} -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            tools/installation/out/strataq-engines-*.tar.gz tools/installation/out/strataq-engines-*.json
 
   engines-windows-cuda:
     name: Engines (Windows, cuda)
