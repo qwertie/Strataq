@@ -98,13 +98,14 @@ describe('App', () => {
         const root = document.createElement('div');
         const GiB = 2 ** 30, gpu = MEMORY.memories[0];
         const apu: MemoryReport = { ...MEMORY, memories: [
-            { ...gpu, shared: 44 * GiB, free: 30 * GiB,
+            { ...gpu, shared: 44 * GiB, free: 30 * GiB, poolOffset: 12 * GiB, settingWeights: 10 * GiB,
                 extra: { in_share: 36 * GiB, share_free: 20 * GiB, borrowed: 6 * GiB } },
             { id: 'ram', total: 64 * GiB, free: 20 * GiB, unified: false, uses: { weights: 2 * GiB }, blocks: [],
                 extra: { mapped: 2 * GiB } },
             { id: 'ssd', total: 1000 * GiB, free: 100 * GiB, unified: false, uses: {}, blocks: [], extra: {},
                 pausedBudget: 10 * GiB }] };
-        await act(async () => createRoot(root).render(<MemoryBars report={apu} onChange={async () => apu}/>));
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<MemoryBars report={apu} onChange={async () => apu}/>));
         expect(root.textContent).toContain('64.0 GiB + 44.0 GiB shared · 20.0 GiB free');
         // The engine's 40 GiB drawn as the 36 GiB it holds in the dedicated memory, then 8 GiB of others
         const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
@@ -115,7 +116,57 @@ describe('App', () => {
         // The SSD's bar is its 10 GiB budget, drawn at its share of a full 32 GiB bar, without the disk's other uses
         const bars = [...root.querySelectorAll<HTMLElement>('.memory-bar')].map(e => e.style.width);
         expect(bars).toEqual(['100%', '100%', '31.25%']);
+        expect(root.querySelector<HTMLElement>('.memory-divider')!.style.left).toBe('73.125%');
         expect(root.textContent).toContain('SSD1000 GiB');
+        const withoutCounters = { ...apu, memories: [{ ...apu.memories[0], extra: {} }] };
+        await act(async () => mounted.render(<MemoryBars report={withoutCounters} onChange={async () => apu}/>));
+        expect(root.textContent).not.toContain('30.0 GiB free');
+        expect(root.querySelector<HTMLElement>('.memory-divider')!.style.left).toBe('81.25%');
+        await act(async () => mounted.unmount());
+    });
+
+    it('grows an SSD budget with nothing paused beyond its current bar span', async () => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        const GiB = 2 ** 30;
+        const report: MemoryReport = { ...MEMORY, memories: [
+            { id: 'ssd', unified: false, uses: {}, blocks: [], extra: {}, pausedBudget: GiB }] };
+        const onChange = vi.fn(async () => report);
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<MemoryBars report={report} onChange={onChange}/>));
+        const divider = root.querySelector<HTMLElement>('.memory-divider')!;
+        expect(divider.style.left).toBe('100%');
+        const arrow = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+        await act(async () => divider.dispatchEvent(arrow));
+        expect(arrow.defaultPrevented).toBe(true);
+        await act(async () => divider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+        expect(onChange).toHaveBeenLastCalledWith({ 'ssd-pause-mib': 1280 });
+        await act(async () => mounted.unmount());
+    });
+
+    it('keeps zero-residency APU pointer resizing finite and supports cancelling keyboard changes', async () => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        const GiB = 2 ** 30;
+        const report: MemoryReport = { ...MEMORY, memories: [{ ...MEMORY.memories[0],
+            setting: GiB, extra: { in_share: 0, share_free: 64 * GiB } }] };
+        const onChange = vi.fn(async () => report);
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<MemoryBars report={report} onChange={onChange}/>));
+        const divider = root.querySelector<HTMLElement>('.memory-divider')!;
+        divider.setPointerCapture = () => {};
+        Object.defineProperty(root.querySelector('.memory-bar'), 'clientWidth', { value: 256 });
+        await act(async () => divider.dispatchEvent(new MouseEvent('pointerdown',
+            { button: 0, clientX: 0, bubbles: true })));
+        await act(async () => document.dispatchEvent(new MouseEvent('pointermove', { clientX: 1 })));
+        await act(async () => document.dispatchEvent(new MouseEvent('lostpointercapture')));
+        expect(onChange).toHaveBeenLastCalledWith({ 'gpu-mib': '1280' });
+        await act(async () => divider.dispatchEvent(new KeyboardEvent('keydown',
+            { key: 'ArrowRight', bubbles: true })));
+        await act(async () => divider.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        expect(root.querySelector('.memory-change')).toBeNull();
+        expect(divider.style.left).toBe('0%');
+        await act(async () => mounted.unmount());
     });
 
     it('resizes pools using canonical names and preserves the other cards in report order', async () => {

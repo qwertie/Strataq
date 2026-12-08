@@ -71,7 +71,7 @@ function getPoolChange(report: MemoryReport, m: MemoryInfo, mib: number): Record
  *  `gpuBorrowed`: the RAM that APUs borrow besides the engine's page-locked RAM, drawn on the RAM's bar. */
 function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
     const ssd = m.id === 'ssd', inShare = m.extra.in_share, uses = { ...m.uses };
-    // (what the engine holds in the dedicated memory beyond the allocations it names: the runtime's)
+    // The driver also counts runtime allocations that the engine does not name.
     const named = sumBytes(Object.values(uses));
     if (inShare != null && inShare > named)
         uses.other = (uses.other ?? 0) + inShare - named;
@@ -86,7 +86,7 @@ function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
         segments.push({ category: 'borrowed', bytes: gpuBorrowed, drawn: gpuBorrowed });
     const drawn = sumBytes(segments.map(x => x.drawn));
     const budgeted = sumBytes(segments.filter(x => SSD_BUDGET_USES.includes(x.category)).map(x => x.drawn));
-    const free = m.extra.share_free ?? m.free;
+    const free = m.extra.share_free ?? (m.shared ? undefined : m.free);
     const span = ssd ? Math.max(drawn, drawn - budgeted + (m.pausedBudget ?? 0)) : m.total ?? 0;
     const others = !ssd && free != null ? Math.max(0, span - free - drawn) : 0;
     if (others)
@@ -111,12 +111,11 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
     const dragging = useRef(false);
     const [error, setError] = useState('');
     const poolBytes = m.id === 'ssd' ? m.pausedBudget : m.setting;
+    // The SSD's bar spans its use and budget, so its width is not a capacity limit.
     const clamp = (mib: number) => Math.round(Math.min(Math.max(mib, (m.smallest ?? 0) / MIB),
-        (m.largest ?? span) / MIB));
+        (m.largest ?? (m.id === 'ssd' ? Infinity : span)) / MIB));
     const fromMiB = poolBytes != null ? poolBytes / MIB : undefined;
     const dividerMiB = dragMiB ?? fromMiB;
-    /** Gets where on the bar (0 to 1) a pool of `mib` MiB ends. */
-    const getPoolEnd = (mib: number) => Math.min(1, (p.bar.poolStart + mib * MIB * scale) / span);
     const name = m.id === 'ram' ? 'RAM' : m.id === 'ssd' ? 'SSD' : m.name ?? m.id.toUpperCase();
     const facts = [m.total != null && formatBytes(m.total) + (m.shared ? ` + ${formatBytes(m.shared)} shared` : ''),
         p.bar.free != null && `${formatBytes(p.bar.free)} free`,
@@ -145,7 +144,8 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
                         title="Drag to resize the engine's pool. Arrow keys move it too; Enter applies, Escape cancels."
                         xValue={{ get: () => dividerMiB, set: v => dragging.current && setDragMiB(clamp(v)) }}
                         onStartDrag={() => (dragging.current = true)}
-                        xPerPixel={() => span / scale / MIB / (bar.current?.clientWidth || 1)}
+                        // With no dedicated residency, use the unscaled size to keep resizing usable.
+                        xPerPixel={() => span / (scale || 1) / MIB / (bar.current?.clientWidth || 1)}
                         onStopDrag={e => {
                             dragging.current = false;
                             if (e?.type === 'keydown')
@@ -156,6 +156,8 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
                         onKeyDown={e => {
                             const step = (e.shiftKey ? 1024 : 256)
                                 * (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0);
+                            if (step || e.key === 'Enter' || e.key === 'Escape')
+                                e.preventDefault();
                             if (step)
                                 setDragMiB(clamp((dragMiB ?? dividerMiB) + step));
                             else if (e.key === 'Enter')
@@ -173,6 +175,11 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
             </FlexRow>
             {error && <div className="error-box">{error}</div>}
         </FlexColumn>);
+
+    /** Gets where on the bar (0 to 1) a pool of `mib` MiB ends. */
+    function getPoolEnd(mib: number) {
+        return Math.max(0, Math.min(1, (p.bar.poolStart + mib * MIB * scale) / span));
+    }
 
     async function apply() {
         const mib = dragRef.current;
