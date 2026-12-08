@@ -10,7 +10,7 @@ vi.mock('../src/engine/engine.ts', () => ({ Engine: { start } }));
 /** Supplies enough model metadata to exercise prompt validation without an engine. */
 const ENTRY = { name: 'test', file: '/user-data/test.json', config: { exe: 'mock', tokenizer: '/tokens' } };
 /** Engine folders that hold no engines: the tests' model configurations name their own program. */
-const ENGINES = { downloads: '/engines' };
+const ENGINES = { downloads: '/engines', gpuLibraries: '/gpu-libraries' };
 
 afterEach(() => {
     vi.restoreAllMocks();

@@ -51,6 +51,11 @@ export const EngineField = observer(function EngineField(p: {
                             say), so it may lack those changes.</span>
                         <Button onClick={startBuild}>Build it again</Button>
                     </FlexRow>}
+                    {build.missingLibraries && <FlexRow align="center" wrap>
+                        <span className="issue-warning">It needs {build.missingLibraries}, which this computer
+                            lacks.</span>
+                        <Button variant="primary" onClick={startDownload}>Download them</Button>
+                    </FlexRow>}
                 </>
                 : <FlexRow align="center" wrap>
                     <span className="issue-warning">{engine.name}, the engine for {engine.model}, is not on this

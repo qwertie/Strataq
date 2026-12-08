@@ -2,15 +2,17 @@
  *  The server's downloads: a queue, kept in a file so that it survives a restart, whose downloads run one at a
  *  time in the order they were asked for. A download that loses its connection waits and goes on by itself.
  */
+import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { copyFile, link, mkdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import { type DownloadState, type TensorDownload } from '../base/downloads.ts';
 import { formatBytes } from '../base/format.ts';
-import { unpackEnginePackage } from './engine-releases.ts';
 import { planTensorFile } from './tensor-file.ts';
 import { downloadRanges, retryTransfer, TransferError } from './transfer.ts';
+import { inflateZipData } from './zip.ts';
 
 /** A download that downloadQueue.add takes: what to get and where. */
 export interface NewDownload {
@@ -20,16 +22,22 @@ export interface NewDownload {
     items: DownloadItem[];
     /** The (first) model file of a pack, which the Models tab offers to configure once the download finishes. */
     modelFile?: string;
-    /** A folder to unpack the files into (they are engine packages); each file is deleted once unpacked. */
-    unpackTo?: string;
 }
 
-/** One file of a download: where it goes, and a file on the web or tensors of a release to make it from. */
-export type DownloadItem = { file: string } & ({ link: WebFile } | { tensors: TensorDownload });
+/** One file of a download: where it goes, and a file on the web or tensors of a release to make it from. A file to
+ *  `unpack` is unpacked once all files of its download have arrived, and then deleted. */
+export type DownloadItem = { file: string; unpack?: Unpacking } & ({ link: WebFile } | { tensors: TensorDownload });
 
-/** A file on the web. */
+/** How a downloaded file is unpacked: an archive with the system's tar (Windows' own reads zip archives too) into
+ *  `folder`, all of it or the files that match `members` (tar wildcards) without their first `strip` folders; or the
+ *  bytes of a file of a zip archive, compressed with deflate, into `inflateTo`, whose SHA-256 must be `sha256`. */
+export type Unpacking = { folder: string; members?: string[]; strip?: number } | { inflateTo: string; sha256: string };
+
+/** A file on the web, or a run of bytes of one. */
 export interface WebFile {
     url: string;
+    /** Where the bytes start in the file at `url`; 0 if absent. */
+    start?: number;
     /** Size in bytes. */
     size: number;
     /** SHA-256 of the contents, in lowercase hex, if known. */
@@ -53,6 +61,8 @@ export class DownloadQueue {
     private closed = false;
     /** Counts removals whose partial files may still be open. */
     private removals = 0;
+    /** The callers of whenFinished that wait, with the download each waits for. */
+    private readonly waiters: { id: string; resolve(done: boolean): void }[] = [];
 
     /** Opens the queue kept in `file` and goes on with its downloads. */
     constructor(file: string) {
@@ -76,12 +86,21 @@ export class DownloadQueue {
         });
     }
 
-    /** Adds a download at the end of the queue and starts it if nothing else is downloading. */
-    add(download: NewDownload): void {
+    /** Adds a download at the end of the queue and starts it if nothing else is downloading. Returns its id. */
+    add(download: NewDownload): string {
         const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         this.jobs.push({ ...download, id, status: 'queued' });
         this.save();
         this.runNext();
+        return id;
+    }
+
+    /** Waits until the download `id` has finished: true once it is done, false if it fails or is taken off the list.
+     *  A paused download is waited for until it goes on and finishes. */
+    whenFinished(id: string): Promise<boolean> {
+        const status = this.jobs.find(j => j.id === id)?.status;
+        return !status || status === 'done' || status === 'failed' ? Promise.resolve(status === 'done')
+            : new Promise(resolve => this.waiters.push({ id, resolve }));
     }
 
     /** Stops a download for now; its bytes are kept for when it resumes. */
@@ -115,6 +134,7 @@ export class DownloadQueue {
             this.stopIfRunning(job);
             this.jobs.splice(this.jobs.indexOf(job), 1);
             this.save();
+            this.notifyWaiters(id, false);
             await settled;
             if (job.status !== 'done')
                 await Promise.all(job.items.map(item => rm(`${item.file}.part`, { force: true })));
@@ -156,6 +176,8 @@ export class DownloadQueue {
         }).finally(() => {
             this.running = undefined;
             this.save();
+            if (job.status === 'done' || job.status === 'failed')
+                this.notifyWaiters(job.id, job.status === 'done');
             this.runNext();
         });
     }
@@ -206,8 +228,8 @@ export class DownloadQueue {
                     await copyFile(copy, `${item.file}.part`);
                     await rename(`${item.file}.part`, item.file);
                 } else if ('link' in item) {
-                    await downloadRanges(item.file, [{ url: item.link.url, start: 0, length: size }], events,
-                        stop.signal, { sha256: item.link.sha256 });
+                    await downloadRanges(item.file, [{ url: item.link.url, start: item.link.start ?? 0, length: size }],
+                        events, stop.signal, { sha256: item.link.sha256 });
                 } else {
                     const { head, ranges } = await retryTransfer(() => planTensorFile(item.tensors, stop.signal),
                         events, stop.signal);
@@ -217,13 +239,17 @@ export class DownloadQueue {
             finished += size;
             run.doneBytes = finished;
         }
-        if (job.unpackTo) {
-            await mkdir(job.unpackTo, { recursive: true });
-            for (const item of job.items) {
-                stop.signal.throwIfAborted();
-                await unpackEnginePackage(item.file, job.unpackTo);
-                await rm(item.file);
+        for (const item of job.items) {
+            stop.signal.throwIfAborted();
+            if (!item.unpack)
+                continue;
+            if ('folder' in item.unpack) {
+                await mkdir(item.unpack.folder, { recursive: true });
+                await unpackArchive(item.file, item.unpack.folder, item.unpack.members, item.unpack.strip);
+            } else {
+                await inflateZipData(item.file, item.unpack.inflateTo, item.unpack.sha256);
             }
+            await rm(item.file);
         }
     }
 
@@ -247,6 +273,14 @@ export class DownloadQueue {
         return job;
     }
 
+    /** Tells the callers of whenFinished that wait for the download `id` whether it is `done`. */
+    private notifyWaiters(id: string, done: boolean) {
+        for (const waiter of this.waiters.filter(w => w.id === id)) {
+            this.waiters.splice(this.waiters.indexOf(waiter), 1);
+            waiter.resolve(done);
+        }
+    }
+
     /** Stops `job` if it is the one that runs. */
     private stopIfRunning(job: Job) {
         if (this.running?.job === job)
@@ -266,7 +300,7 @@ export class DownloadQueue {
 }
 
 /** Gets the size of a download's file (for tensors, their data without the header). */
-function getItemSize(item: DownloadItem): number {
+export function getItemSize(item: DownloadItem): number {
     return 'link' in item ? item.link.size : item.tensors.size;
 }
 
@@ -288,4 +322,16 @@ async function checkFreeSpace(job: Job) {
     if (free < needed)
         throw new TransferError(`The download needs ${formatBytes(needed)} free on the drive of ${job.folder}, `
             + `which has ${formatBytes(free)}.`);
+}
+
+/** Unpacks the archive `archive` into `folder` with the system's tar (Windows' own reads zip archives too): all of
+ *  it, or the files that match `members` (tar wildcards) without their first `strip` folders. */
+export async function unpackArchive(archive: string, folder: string, members: readonly string[] = [], strip = 0)
+    : Promise<void> {
+    const windows = process.platform === 'win32';
+    // GNU tar from Git for Windows, which may come first on the PATH, would take "C:" for another computer's name
+    const tar = windows ? path.join(process.env.SystemRoot ?? 'C:\Windows', 'System32', 'tar.exe') : 'tar';
+    // Windows' tar (bsdtar) takes every member as a pattern; GNU tar only with --wildcards
+    await promisify(execFile)(tar, ['-xf', archive, '-C', folder, ...strip ? [`--strip-components=${strip}`] : [],
+        ...members.length && !windows ? ['--wildcards'] : [], ...members], { windowsHide: true });
 }

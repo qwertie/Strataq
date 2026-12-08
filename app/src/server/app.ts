@@ -1,4 +1,4 @@
-import { statfs } from 'node:fs/promises';
+import { stat, statfs, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { type EngineStats, type LiveValues, type MemoryReport } from '../base/engine-types.ts';
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
-import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engines.ts';
+import { ENGINES, type EngineBuildStart, type EngineCheck, type EngineSetupCheck } from '../base/engines.ts';
 import {
     MCP_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry, type ModelConfigList,
 } from '../base/model-configs.ts';
@@ -15,7 +15,7 @@ import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
 import { readCatalog, planDownloads } from '../downloads/catalog.ts';
-import { findCardKind, findEnginePackage } from '../downloads/engine-releases.ts';
+import { getSetupDownloads, planEngineSetup, queueEngineSetup } from '../downloads/engine-setup.ts';
 import { DownloadQueue } from '../downloads/queue.ts';
 import { findEngineBuild, STRATAQ_FOLDER, type EngineFolders } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
@@ -88,6 +88,8 @@ export class AppServer implements ChatHost {
     readonly engineFolders: EngineFolders;
     /** The models and add-ons being downloaded, and those downloaded before. */
     readonly downloads: DownloadQueue;
+    /** A file whose presence says that the reader declined the engine downloads that the page offers when it opens. */
+    private readonly declinedSetupFile: string;
     model?: LoadedModel;
     private loading?: string;
     private loadingStep?: string;
@@ -102,6 +104,7 @@ export class AppServer implements ChatHost {
         this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.userData, MCP_FILE_NAME));
         this.engineFolders = getEngineFolders(options.folders);
         this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'));
+        this.declinedSetupFile = path.join(options.folders.appData, 'engine-downloads-declined');
         this.addRoutes();
     }
 
@@ -304,6 +307,18 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, start);
         });
 
+        r.add('GET', '/api/engines/setup', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            const plan = await planEngineSetup(this.engineFolders);
+            const downloads = getSetupDownloads(plan, this.engineFolders);
+            sendJson(res, 200, { ready: !downloads.length, downloads, problem: plan.problem,
+                declined: !!await stat(this.declinedSetupFile).catch(() => undefined) } satisfies EngineSetupCheck);
+        });
+        r.add('POST', '/api/engines/setup/decline', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            await writeFile(this.declinedSetupFile, '');
+            sendJson(res, 200, {});
+        });
         r.add('POST', '/api/engines/download', async (req, res) => {
             requireLocal(req, MODELS_ONLY_LOCAL);
             sendJson(res, 200, { title: await this.downloadEngines() });
@@ -387,22 +402,19 @@ export class AppServer implements ChatHost {
         });
     }
 
-    /** Queues the download of the newest prebuilt engine package for this computer's graphics card, which is unpacked
-     *  into a folder of its own among the downloaded engines. Returns the download's title. Throws an HttpError if
-     *  the computer has no card Strataq's engines run on or no release has a package for it. */
+    /** Queues the downloads that the computer lacks to run Strataq's engines on its graphics card (planEngineSetup):
+     *  the newest release's engine package and the GPU libraries it needs. Returns their titles. Throws an HttpError
+     *  if no downloads can be offered. */
     private async downloadEngines(): Promise<string> {
-        const backend = await findCardKind();
-        if (!backend)
-            throw new HttpError(409, 'No NVIDIA or AMD graphics card was found. Strataq\'s engines need one of them.');
-        const found = await findEnginePackage(backend);
-        if (!found)
-            throw new HttpError(404, `No release of Strataq has engines for ${process.platform === 'win32'
-                ? 'Windows' : 'Linux'} with ${backend === 'cuda' ? 'an NVIDIA' : 'an AMD'} card yet.`);
-        const folder = this.engineFolders.downloads;
-        const title = `Strataq's engines ${found.release} for ${backend === 'cuda' ? 'NVIDIA' : 'AMD'} cards`;
-        this.downloads.add({ title, folder, items: [{ file: path.join(folder, found.name), link: found }],
-            unpackTo: path.join(folder, found.name.replace(/\.(zip|tar\.gz)$/, '')) });
-        return title;
+        const plan = await planEngineSetup(this.engineFolders);
+        if (plan.problem)
+            throw new HttpError(409, plan.problem);
+        const titles = getSetupDownloads(plan, this.engineFolders).map(d => d.title);
+        if (!titles.length)
+            throw new HttpError(409, 'This computer has the engines for its card already.');
+        void queueEngineSetup(plan, this.engineFolders, this.downloads)
+            .catch(e => console.error('[strataq] Could not download the engines:', e));
+        return titles.join(' and ');
     }
 
     /** Gets what the Download tab shows: the catalog, the downloads, where they go and the computer's memory. */

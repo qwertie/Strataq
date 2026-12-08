@@ -6,16 +6,83 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
   it installs for the current user only, in `%LOCALAPPDATA%\Programs\Strataq`, with a Start-menu entry), a `.deb`
   and an `.AppImage` (Linux).
 - **Engine packages**, `strataq-engines-<tag>-<windows|linux>-<cuda|hip>.<zip|tar.gz>`: the engine programs and the
-  picture reader for one system and one kind of graphics card. The app downloads the newest one for its PC when the
-  Models tab's **Download it** button is clicked (`app/src/downloads/engine-releases.ts`), so the installers stay
-  small and an engine update needs no new installer.
+  picture readers for one system and one kind of graphics card, each with a copy of its manifest beside it
+  (`strataq-engines-<tag>-<system>-<card>.json`). The app downloads the newest one for its PC
+  (`app/src/downloads/engine-releases.ts`), so the installers stay small and an engine update needs no new installer.
+
+The packages do not hold the graphics card maker's libraries (NVIDIA's CUDA runtime and cuBLAS, AMD's ROCm), which are
+large. The app gets them from the maker's own site, or uses an SDK that is installed already; see
+[The GPU makers' libraries](#the-gpu-makers-libraries).
+
+## How the app gets its engines
+
+When the page opens and the PC cannot run an engine on its card yet (it has no engine package, no checkout build, or
+lacks the libraries of its package), the page asks once:
+
+> You need to download the engines for your card (GPU) before you can use any AI model. Download now?
+
+with a second line that says what it downloads, from where, and how much (`app/src/ui/parts/offer-engine-downloads.tsx`,
+`GET /api/engines/setup`). Nothing is downloaded unless the reader says yes. A "Not now" is remembered (the file
+`engine-downloads-declined` in the app's data folder), so the page does not ask again; the Models tab still offers the
+download (**Download it** beside a missing engine, **Download them** beside an engine that lacks its libraries).
+
+Windows' installer asks the same question at the end of the installation (`download-engines.nsh`, which the
+installer's hooks include). On yes it runs `app\src\server\get-engines.ts` with the Node.js it installed, in a console
+window that shows what it downloads and how far it is. A silent installation skips the question. Linux's installers
+do not ask; the page does.
+
+All of them use `app/src/downloads/engine-setup.ts`, and the downloads go through the app's download queue, so they
+go on after a restart.
+
+## The GPU makers' libraries
+
+`package-engines.ts` writes into the manifest which of the maker's libraries the programs need, with exact versions,
+taken from the build (`gpu-library-manifests.ts`):
+
+- **NVIDIA**: the CUDA version comes from the build's toolkit (`version.json` beside the compiler's `bin`). The app
+  downloads NVIDIA's redistributable archives of the CUDA runtime and cuBLAS for that version from
+  `https://developer.download.nvidia.com/compute/cuda/redist/`, checks them against the SHA-256 that NVIDIA's list for
+  the version gives, and unpacks only their shared libraries (`cudart64_13.dll`, `cublas64_13.dll`,
+  `cublasLt64_13.dll`; on Linux `libcudart.so.13` and so on). NVIDIA's list for CUDA 13.0.2 gives the archives' sizes:
+  cuBLAS 404 MB on Windows and 839 MB on Linux, the runtime 3 MB and 1.5 MB.
+- **AMD**: the ROCm version comes from the SDK the build used (the `rocm_sdk_core-<version>.dist-info` folder beside a
+  wheel SDK's `_rocm_sdk_devel` folder, or `.info/version` of a Linux ROCm), and the chips (`gfx1151`) from the
+  build's `CMAKE_HIP_ARCHITECTURES`. AMD publishes ROCm as Python wheels, which are zip archives, so no Python is
+  needed: the released versions at `https://repo.amd.com/rocm/whl/<chip family>/`, nightly builds at
+  `https://rocm.nightlies.amd.com/v2/<chip family>/` and `https://rocm.nightlies.amd.com/whl-multi-arch/` (with a
+  device wheel for each chip). `package-engines.ts` reads the wheels' lists of files over the web and keeps the
+  libraries the programs import, and theirs in turn, the HIP runtime's compiler `amd_comgr` (loaded by name), and
+  the kernels and data of rocBLAS and hipBLASLt for each chip. The manifest gives each file's place in its wheel and
+  its SHA-256 (from the wheel's `RECORD`); the app fetches each one alone, with a range request, and checks it. It
+  fails if AMD's sites lack the build's ROCm version, so build the release with a version AMD publishes.
+
+The downloaded files go in `<app data>/gpu-libraries/<cuda|rocm>-<version>/` (`%LOCALAPPDATA%\Strataq` on Windows,
+`~/.local/share/strataq` on Linux), which every engine package of that version shares. The app puts that folder on
+the engine's library path (`PATH` on Windows, `LD_LIBRARY_PATH` on Linux). On Windows it also puts links to AMD's HIP
+runtime (`amdhip64_7.dll`, `amd_comgr.dll`, `rocm_kpack.dll`) beside the programs, since Windows looks in the
+program's folder and then in System32, where AMD's display driver keeps an older `amdhip64_7.dll`, before it looks on
+`PATH`. The Windows AMD package also holds Microsoft's C++ runtime (`msvcp140.dll`, `vcruntime140.dll`,
+`vcruntime140_1.dll`), which AMD's libraries import and which Microsoft lets programs carry.
+
+Nothing is downloaded when the PC has a matching SDK (`app/src/downloads/gpu-libraries.ts`):
+
+- **NVIDIA**: a folder of `CUDA_PATH` or `CUDA_PATH_V<x>_<y>` (`bin\x64` or `bin`), `/usr/local/cuda*/lib64`, or
+  Linux's own library folders, that holds all of the library names, which carry the CUDA major version.
+- **AMD**: `ROCM_PATH` or `HIP_PATH` (Linux also `/opt/rocm*`), but only an SDK of exactly the same version, since
+  ROCm's library names carry no version.
+
+AMD's libraries differ by chip, so the app needs the card's chip first. On Linux the kernel tells it
+(`/sys/class/kfd/kfd/topology/nodes/*/properties`). On Windows only the HIP runtime can, so the app downloads the
+package and the files every chip needs first, then runs the package's `strata-device --list-devices` with them, and
+then downloads the chip's files. The page's size is then an upper bound ("up to").
 
 ## Steps
 
 1. Set the version in `app/desktop/Cargo.toml` (the installers' version) and `app/package.json`, commit, and push a
    tag `v<version>`. The workflow `.github/workflows/release.yml` creates a **draft** release and attaches the Linux
-   engine packages, the Windows NVIDIA package and the installers.
-2. Build the Windows AMD package on a Windows PC with the HIP SDK, since GitHub's runners do not have it:
+   engine packages, the Windows NVIDIA package, their manifests and the installers.
+2. Build the Windows AMD package on a Windows PC with a ROCm SDK whose version AMD publishes as wheels, since
+   GitHub's runners do not have one:
 
    ```bat
    set STRATAQ_BACKEND=hip
@@ -23,18 +90,39 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
    set STRATAQ_HIP_ARCH=gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
    Build-engine.cmd
    node tools\installation\package-engines.ts engine\build\hip-release v<version>
-   gh release upload v<version> tools\installation\out\strataq-engines-v<version>-windows-hip.zip
+   gh release upload v<version> tools\installation\out\strataq-engines-v<version>-windows-hip.zip ^
+       tools\installation\out\strataq-engines-v<version>-windows-hip.json
    ```
 
-3. Install the installer and one engine package on a PC that has never built Strataq, load a model and send one
-   request. Then publish the draft: the app ignores draft releases.
+   `package-engines.ts` fails if the build lacks a picture reader (`strata-vision`, and `strata-vision-hip` and
+   `strata-device` for AMD), since Build-engine only warns when the picture reader does not build.
+3. Test the draft (below) on a PC that has never built Strataq: install the installer, let it download the engines,
+   load a model and send one request. Then publish the draft.
+
+### Testing a draft release
+
+The app ignores draft releases. To test one before publishing it, either:
+
+- Point the app at a list of releases of your own: `STRATAQ_RELEASES_URL` replaces GitHub's list
+  (`https://api.github.com/repos/qwertie/Strataq/releases?per_page=20`). Save that list (with
+  `gh api repos/<owner>/Strataq/releases`, which shows drafts to the repository's owners), change the draft's
+  `"draft": true` to `false`, serve the file (for example `npx http-server`), and start the app with
+  `STRATAQ_RELEASES_URL=http://127.0.0.1:<port>/<file>`. A draft's download links need the owner's login, so
+  serve the package and its `.json` too and point the list's `browser_download_url`s at them.
+- Or unpack an engine package by hand into `<app data>\engines\<package name without .zip>\` (for example
+  `%LOCALAPPDATA%\Strataq\engines\strataq-engines-v0.4.0-windows-hip\`). The app finds it there and, from the manifest
+  inside, offers to download the GPU libraries it lacks.
 
 ## What is where
 
-- `package-engines.ts` packs a build folder: the programs, the shared libraries beside them, the `tuning` folder of
-  an AMD build and a manifest (`strataq-engine.json`) that says the release and the kind of card.
+- `package-engines.ts` packs a build folder: the programs, the `tuning` folder of an AMD build, Microsoft's C++
+  runtime (Windows AMD), and a manifest (`strataq-engine.json`) that says the release, the kind of card and the GPU
+  libraries the programs need. `gpu-library-manifests.ts` finds those libraries.
+- `download-engines.nsh` defines `STRATAQ_OFFER_ENGINE_DOWNLOAD`, the question at the end of Windows' installation.
 - `gather-installer-files.ts` copies what the installer installs into `tools/installation/out/installer`, in the
   layout of a source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`).
+  The server is installed as TypeScript (`app/src`), not compiled: Node.js 24, which the installer installs, runs it
+  as it is.
 - `tauri.release.json` adds the installer settings to `app/desktop/tauri.conf.json` when the installer is built:
 
   ```sh
@@ -45,18 +133,37 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
   desktop window, which the checkout's launchers do without them.
 
 An installed Strataq keeps the reader's files where the system's conventions say: model configurations and `mcp.json` in
-`%APPDATA%\Strataq` (Linux: `~/.config/strataq`), downloaded engines, logs and the downloads' state in
-`%LOCALAPPDATA%\Strataq` (`~/.local/share/strataq`), and models in `~/Strataq/models` unless the reader chooses
+`%APPDATA%\Strataq` (Linux: `~/.config/strataq`), downloaded engines and GPU libraries, logs and the downloads' state
+in `%LOCALAPPDATA%\Strataq` (`~/.local/share/strataq`), and models in `~/Strataq/models` unless the reader chooses
 another folder. Uninstalling leaves them.
+
+Of all the copies of an engine program that the app finds, in a checkout's build folders (when started from a
+checkout) and in the downloaded packages, it runs the newest file (`app/src/engine/builds.ts`). An engine built in
+the checkout after a package was downloaded wins over the package, and a package downloaded later wins over the
+build.
+
+## What was checked
+
+On 2026-12-08, on Windows 11 with an AMD Radeon 8060S (gfx1151): a HIP build of strata-qwen4 and the picture readers
+against ROCm 10.2.0 (from `https://stable.repo.amd.com/rocm/whl-next/`) was packed with `package-engines.ts` (29 MB
+zip; it was not a portable build), served as a fake release through `STRATAQ_RELEASES_URL`, and downloaded by the
+server into an empty app data folder after `POST /api/engines/download`: the package, then 61 MB of ROCm files that
+every chip needs, then, once `strata-device` had found gfx1151, 20 MB of gfx1151's files (229 MB once unpacked).
+With no ROCm SDK on `PATH`, the server then loaded a Qwen3.8 model on that engine and answered a chat request.
+`get-engines.ts` was run the same way against an older package. With the app data folder at a ~145-character path,
+the engine crashed in rocBLAS while it loaded its kernels (paths of ~280 characters); at the default folder's length
+it ran.
 
 ## Not checked yet
 
 - None of the release workflow has run. The Windows installer was built and installed by hand once (a silent
-  install, the server started from the installed folder, a silent uninstall); its desktop window and the Linux
-  installers were not tried.
-- Whether an engine package runs on a PC without the CUDA Toolkit or the HIP SDK: the package takes the shared
-  libraries that the build put beside the programs, which may not be all that the programs need (the CUDA runtime
-  and cuBLAS, ROCm's libraries on Linux).
+  install, the server started from the installed folder, a silent uninstall); its desktop window, the question at the
+  end of the installation and the Linux installers were not tried.
+- The NVIDIA libraries' download and the Linux paths (AMD's Linux wheels, chips from the kernel, `LD_LIBRARY_PATH`)
+  were not tried: only unit tests with made-up archives cover them, and the list of ROCm 10.2.0's Linux files was
+  made but not run.
+- A Windows user name long enough to push rocBLAS's kernel paths past 260 characters would crash the AMD engines
+  (see above); the default folder leaves about 65 characters for the user name.
 - How much slower the portable engines (`STRATA_PORTABLE`: AVX2, no newer processor features) are than the ones
   built for one PC. Measure before relying on them on PCs whose experts run on the processor.
 - The installers are not signed, so Windows' SmartScreen warns before the first start.

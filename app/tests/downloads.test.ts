@@ -11,8 +11,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { findRecommendedPack, getPackFit, type DownloadableModels } from '../src/base/downloads.ts';
 import { ENGINE_MANIFEST } from '../src/base/engines.ts';
 import { planDownloads, readCatalog } from '../src/downloads/catalog.ts';
-import { DownloadQueue } from '../src/downloads/queue.ts';
-import { findEnginePackage, unpackEnginePackage } from '../src/downloads/engine-releases.ts';
+import { DownloadQueue, unpackArchive } from '../src/downloads/queue.ts';
+import { findEnginePackage } from '../src/downloads/engine-releases.ts';
 import { planTensorFile } from '../src/downloads/tensor-file.ts';
 import { downloadRanges, fetchBytes, TransferError } from '../src/downloads/transfer.ts';
 import { findEngineBuild } from '../src/engine/builds.ts';
@@ -283,27 +283,30 @@ describe('engine packages', () => {
         const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot!, 'System32', 'tar.exe') : 'tar';
         await promisify(execFile)(tar, ['-czf', archive, '-C', contents, '.']);
         FILES.set('package.tar.gz', await readFile(archive));
-        const asset = (name: string) => ({ name, browser_download_url: `${base}/m/resolve/abc/package.tar.gz`,
-            size: 1, digest: `sha256:${'0'.repeat(64)}` });
+        FILES.set('manifest.json', Buffer.from(JSON.stringify({ release: 'v2', backend: 'hip' })));
+        const asset = (name: string, file = 'package.tar.gz') => ({ name, size: 1,
+            browser_download_url: `${base}/m/resolve/abc/${file}`, digest: `sha256:${'0'.repeat(64)}` });
         FILES.set('releases', Buffer.from(JSON.stringify([
             { tag_name: 'v3', draft: true, prerelease: false,
                 assets: [asset(`strataq-engines-v3-${system}-hip.zip`)] },
             { tag_name: 'v2', draft: false, prerelease: false,
                 assets: [asset(`strataq-engines-v2-${system}-cuda.zip`),
-                    asset(`strataq-engines-v2-${system}-hip.tar.gz`)] },
+                    asset(`strataq-engines-v2-${system}-hip.tar.gz`),
+                    asset(`strataq-engines-v2-${system}-hip.json`, 'manifest.json')] },
         ])));
         process.env.STRATAQ_RELEASES_URL = `${base}/m/resolve/abc/releases`;
         try {
             expect(await findEnginePackage('hip')).toEqual({ release: 'v2',
                 name: `strataq-engines-v2-${system}-hip.tar.gz`, url: `${base}/m/resolve/abc/package.tar.gz`, size: 1,
-                sha256: '0'.repeat(64) });
+                sha256: '0'.repeat(64), manifest: { release: 'v2', backend: 'hip' } });
         } finally {
             delete process.env.STRATAQ_RELEASES_URL;
         }
         const engines = path.join(scratch, 'engines');
         await mkdir(path.join(engines, 'v2'), { recursive: true });
-        await unpackEnginePackage(archive, path.join(engines, 'v2'));
-        expect(findEngineBuild('strata-qwen4', { downloads: engines }))
+        await unpackArchive(archive, path.join(engines, 'v2'));
+        expect(findEngineBuild('strata-qwen4', { downloads: engines,
+            gpuLibraries: path.join(scratch, 'gpu-libraries') }))
             .toMatchObject({ exe: path.join(engines, 'v2', exe), backend: 'hip', libDirs: [] });
     });
 });

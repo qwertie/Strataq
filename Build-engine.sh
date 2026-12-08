@@ -137,8 +137,9 @@ if [ -n "$engines" ]; then
     if [ "$tests" = ON ]; then
         cmake --build "$build" --parallel || fail
     else
+        # (strata-device, which lists the cards, tells Strataq's app the chip of an AMD card)
         # shellcheck disable=SC2086
-        cmake --build "$build" --parallel --target $engines || fail
+        cmake --build "$build" --parallel --target $engines strata-device || fail
     fi
 fi
 mkdir -p "$build"

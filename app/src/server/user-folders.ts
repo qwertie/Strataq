@@ -14,7 +14,8 @@ export interface StrataqFolders {
     userData: string;
     /** Engine logs of model configurations that name no log file. */
     logs: string;
-    /** What Strataq keeps for itself on this computer: downloaded engines and the state of downloads. */
+    /** What Strataq keeps for itself on this computer: downloaded engines and GPU libraries, and the state of
+     *  downloads. */
     appData: string;
     /** Where downloaded models go unless the reader chooses another folder. */
     models: string;
@@ -51,9 +52,11 @@ export function getFolders(choices: Partial<StrataqFolders>): StrataqFolders {
     };
 }
 
-/** Gets where the engine programs of `folders` are: the checkout's builds and the downloaded engine packages. */
+/** Gets where the engine programs of `folders` are: the checkout's builds and the downloaded engine packages, with
+ *  the GPU libraries downloaded for them. */
 export function getEngineFolders(folders: StrataqFolders): EngineFolders {
-    return { checkout: folders.checkout, downloads: path.join(folders.appData, 'engines') };
+    return { checkout: folders.checkout, downloads: path.join(folders.appData, 'engines'),
+        gpuLibraries: path.join(folders.appData, 'gpu-libraries') };
 }
 
 /** Gets the default folders of the developer tools in `app/scripts`, which run from this checkout. */

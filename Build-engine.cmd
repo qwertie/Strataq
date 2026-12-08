@@ -105,7 +105,8 @@ if defined check (
 set "build=%checkout%engine\build\%backend%-release"
 
 set "what=%engines%"
-set "build_targets=--target%engines%"
+rem (strata-device, which lists the cards, tells Strataq's app the chip of an AMD card)
+set "build_targets=--target%engines% strata-device"
 if "%tests%"=="ON" (
     set "what= the engines and their tests"
     set "build_targets="
