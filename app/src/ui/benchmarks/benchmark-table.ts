@@ -298,7 +298,9 @@ function formatWithBound(speed: number, bound: number | undefined): string {
  *  measuring, with the memories' sizes. */
 function getMemoryCell({ entry: { hardware: hw }, test }: TestFacts): Cell {
     const run = test.runs.at(-1), memory = getRunAllocs(hw, run), experts = run?.experts;
-    const sizes = [hw.ramTotalGB, ...hw.gpus.map(g => g.sharedGB ? `${g.vramGB} (+${g.sharedGB} shared)` : g.vramGB)];
+    const gb = (size: number) => formatFigure(size, 1);
+    const sizes = [gb(hw.ramTotalGB),
+        ...hw.gpus.map(g => g.sharedGB ? `${gb(g.vramGB)} (+${gb(g.sharedGB)} shared)` : gb(g.vramGB))];
     return {
         text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
         tip: [`Total: ${sizes.join('+')} GB`, ...experts ? [`Experts in VRAM when generation measurement `
