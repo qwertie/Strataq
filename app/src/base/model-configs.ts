@@ -222,7 +222,7 @@ export function getNewModelConfigName(model: string, takenNames: readonly string
     const base = (model.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
         .replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'model';
     let name = base;
-    for (let n = 2; takenNames.includes(name) || isToolServerList(`${name}.json`); n++)
+    for (let n = 2; takenNames.includes(name) || isReservedFileName(`${name}.json`); n++)
         name = `${base}-${n}`;
     return name;
 }
@@ -230,19 +230,30 @@ export function getNewModelConfigName(model: string, takenNames: readonly string
 /** File name of the list of tool servers (src/mcp), kept in the user data folder beside model configurations. */
 export const MCP_FILE_NAME = 'mcp.json';
 
-/** Tells whether `file` is MCP_FILE_NAME, ignoring case as Windows does. */
-export function isToolServerList(file: string): boolean {
-    return file.toLowerCase() === MCP_FILE_NAME;
+/** File name of the server's own settings (src/server/network.ts), kept in the user data folder beside model
+ *  configurations. */
+export const SERVER_SETTINGS_FILE_NAME = 'server-settings.json';
+
+/** The user data folder's files that are not model configurations, with what each holds. */
+const RESERVED_FILES: Record<string, string> = {
+    [MCP_FILE_NAME]: 'lists the tool servers',
+    [SERVER_SETTINGS_FILE_NAME]: "holds the server's own settings",
+};
+
+/** Tells whether `file` is one of the user data folder's files that are not model configurations, ignoring case as
+ *  Windows does. */
+export function isReservedFileName(file: string): boolean {
+    return Object.hasOwn(RESERVED_FILES, file.toLowerCase());
 }
 
 /** Gets the file name of the model configuration called `name`, refusing names that could leave the model
- *  configuration folder or replace MCP_FILE_NAME. */
+ *  configuration folder or replace a file of RESERVED_FILES. */
 export function getModelConfigFileName(name: string): string {
     if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
         throw new RangeError('A model configuration name may contain only letters, digits, "-", "_" and ".".');
     const file = `${name}.json`;
-    if (isToolServerList(file))
-        throw new RangeError(`A model configuration cannot be called "${name}": ${MCP_FILE_NAME} lists the tool `
-            + 'servers.');
+    if (isReservedFileName(file))
+        throw new RangeError(`A model configuration cannot be called "${name}": ${file.toLowerCase()} `
+            + `${RESERVED_FILES[file.toLowerCase()]}.`);
     return file;
 }

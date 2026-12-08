@@ -43,6 +43,16 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
 
   They are kept out of `tauri.conf.json` because Tauri checks that the resource files exist whenever it builds the
   desktop window, which the checkout's launchers do without them.
+- The "Strataq in browser" launchers run the installed Node.js with the server, `--open --auto-expose` (the page in
+  the browser, and other computers on the network may use it unless the reader says otherwise):
+  - Windows: `Strataq-in-browser.cmd`, which `installer-hooks.nsh` (Tauri's NSIS `installerHooks`) puts in the
+    Strataq folder, with a **Strataq in browser** shortcut beside Strataq's in the Start menu. Uninstalling removes
+    both. Its console window shows the server's messages.
+  - `.deb`: `strataq-web` (installed as `/usr/bin/strataq-web`) and its menu entry `strataq-web.desktop`, which opens
+    it in a terminal.
+  - `.AppImage`: the desktop window's program with `--web` (`app/desktop/src/main.rs`). Started without a terminal,
+    from a file manager or menu, it starts itself again in a terminal window (the first of `x-terminal-emulator`,
+    `gnome-terminal`, `konsole`, `xfce4-terminal` and `xterm` that it finds). On Windows, `--web` opens a console.
 
 An installed Strataq keeps the reader's files where the system's conventions say: model configurations and `mcp.json` in
 `%APPDATA%\Strataq` (Linux: `~/.config/strataq`), downloaded engines, logs and the downloads' state in
@@ -51,6 +61,9 @@ another folder. Uninstalling leaves them.
 
 ## Not checked yet
 
+- The "Strataq in browser" launchers of the `.deb` and the AppImage, and the AppImage's terminal window, were not
+  tried. On Windows, a silent install made `Strataq-in-browser.cmd` and its Start-menu shortcut and a silent uninstall
+  removed them; the shortcut itself was not started.
 - None of the release workflow has run. The Windows installer was built and installed by hand once (a silent
   install, the server started from the installed folder, a silent uninstall); its desktop window and the Linux
   installers were not tried.

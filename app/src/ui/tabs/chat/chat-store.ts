@@ -3,7 +3,7 @@ import { observable } from '@legendapp/state';
 import { type OpenAIMessage, type RawPart } from '../../../base/dialects.ts';
 import { type ChatTabRequest, type ToolActivity, type ToolOutcome } from '../../../base/mcp-types.ts';
 import { readEventData } from '../../../base/server-events.ts';
-import { getApiKey } from '../../data/server.ts';
+import { fetchFromServer } from '../../data/server.ts';
 
 /** One turn of the chat as the page shows it. */
 export interface ChatTurn {
@@ -77,12 +77,9 @@ export async function sendMessage(text: string, pictures: string[] = []) {
         ...(s.mcpServers?.length ? { mcp_servers: s.mcpServers } : {}),
     };
     try {
-        const res = await fetch('/api/chat', {
+        const res = await fetchFromServer('/api/chat', {
             method: 'POST', signal: current.signal, body: JSON.stringify(body),
-            headers: {
-                'Content-Type': 'application/json',
-                ...(getApiKey() ? { Authorization: `Bearer ${getApiKey()}` } : {}),
-            },
+            headers: { 'Content-Type': 'application/json' },
         });
         if (!res.ok)
             throw new Error((await res.json().catch(() => ({})))?.error?.message ?? `${res.status} ${res.statusText}`);

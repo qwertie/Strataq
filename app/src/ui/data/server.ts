@@ -11,20 +11,37 @@ export const server$ = observable({
     connected: true,
     configs: [] as ModelConfigEntry[],
     userDataFolder: '',
+    /** The question for the API key that the server asked for, while the page waits for the reader's answer
+     *  (ApiKeyDialog). */
+    keyQuestion: undefined as { /** True if the server refused the key kept in this browser. */ refused: boolean }
+        | undefined,
 });
 
-/** Calls the server's API and returns its JSON answer. Throws an `Error` with the server's message on failure.
- *  Sends the API key the reader entered on the About tab, which only clients on other computers need. */
+/** Calls the server's API and returns its JSON answer. Throws an `Error` with the server's message on failure. */
 export async function callApi<T>(method: string, url: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const key = getApiKey();
-    if (key)
-        headers.Authorization = `Bearer ${key}`;
-    const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetchFromServer(url, { method, headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body) });
     const json = await res.json().catch(() => ({}));
     if (!res.ok)
         throw new Error(json?.error?.message ?? `${res.status} ${res.statusText}`);
     return json as T;
+}
+
+/** Sends a request to the server with the API key kept in this browser, which only pages opened from other computers
+ *  need. When the server asks for a key, asks the reader for it (once for all requests waiting), keeps it and sends
+ *  the request again. */
+export async function fetchFromServer(url: string, init: RequestInit & { headers?: Record<string, string> } = {})
+    : Promise<Response> {
+    for (;;) {
+        const key = getApiKey();
+        const res = await fetch(url,
+            { ...init, headers: { ...init.headers, ...key && { Authorization: `Bearer ${key}` } } });
+        if (res.status !== 401)
+            return res;
+        // A key given while this request was under way is tried without asking again
+        if (getApiKey() === key)
+            setApiKey(await askForApiKey(!!key));
+    }
 }
 
 /** Re-reads the list of model configurations. */
@@ -78,3 +95,24 @@ export function setApiKey(key: string) {
 }
 
 const API_KEY_STORAGE = 'strataq.apiKey';
+
+/** The answer to `server$.keyQuestion` that the requests refused for want of a key wait for. */
+let keyAnswer: { promise: Promise<string>; resolve(key: string): void } | undefined;
+
+/** Asks the reader for the API key (ApiKeyDialog) and resolves to it. Requests that ask while the question is open
+ *  get the same answer. */
+function askForApiKey(refused: boolean): Promise<string> {
+    if (!keyAnswer) {
+        let resolve!: (key: string) => void;
+        keyAnswer = { promise: new Promise<string>(r => resolve = r), resolve };
+        server$.keyQuestion.set({ refused });
+    }
+    return keyAnswer.promise;
+}
+
+/** Gives the API key the reader typed to the requests that wait for it. */
+export function answerKeyQuestion(key: string) {
+    keyAnswer?.resolve(key);
+    keyAnswer = undefined;
+    server$.keyQuestion.set(undefined);
+}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Starts the installed Strataq's server and opens its page in your browser: the .deb's "Strataq in browser" menu
+# entry (strataq-web.desktop), installed as /usr/bin/strataq-web. The terminal shows the page's address and the
+# server's messages; close it to stop Strataq. --auto-expose lets other computers on your network use Strataq, unless
+# the Models tab's Connect section says otherwise. Arguments go to the server (--help lists them).
+app=/usr/lib/Strataq/app
+exec "$app/node/node" "$app/src/server/main.ts" --open --auto-expose "$@"

@@ -347,20 +347,14 @@ describe('POST /api/chat', () => {
         expect(chunks.map(c => c.choices?.[0]?.delta?.content ?? '').join('')).toBe('No tools.');
     });
 
-    it('refuses a foreign Host for MCP access even with the LAN listener policy', async () => {
-        const host = app.options.host;
-        app.options.host = '0.0.0.0';
-        try {
-            const status = await new Promise<number | undefined>((resolve, reject) => {
-                request(`${url}/api/mcp`, { headers: { Host: 'attacker.example' } }, res => {
-                    res.resume();
-                    resolve(res.statusCode);
-                }).on('error', reject).end();
-            });
-            expect(status).toBe(403);
-        } finally {
-            app.options.host = host;
-        }
+    it('refuses MCP access to requests from this computer that name a foreign host (DNS rebinding)', async () => {
+        const status = await new Promise<number | undefined>((resolve, reject) => {
+            request(`${url}/api/mcp`, { headers: { Host: 'attacker.example' } }, res => {
+                res.resume();
+                resolve(res.statusCode);
+            }).on('error', reject).end();
+        });
+        expect(status).toBe(403);
     });
 
     /** Posts a streamed chat request and gets its chunks. */

@@ -5,6 +5,7 @@ import { DialogHost } from './common/Dialog.tsx';
 import { Button } from './common/fields.tsx';
 import { Tabs } from './common/Tabs.tsx';
 import { server$, useStatusPolling } from './data/server.ts';
+import { ApiKeyDialog } from './parts/ApiKeyDialog.tsx';
 import { AboutTab } from './tabs/about/AboutTab.tsx';
 import { ApiMonitorTab } from './tabs/api-monitor/ApiMonitorTab.tsx';
 import { ChatTab } from './tabs/chat/ChatTab.tsx';
@@ -42,6 +43,7 @@ export const App = observer(function App() {
                 {tab === 'about' && <AboutTab/>}
             </main>
             <DialogHost/>
+            <ApiKeyDialog/>
         </div>);
 });
 

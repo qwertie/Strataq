@@ -122,6 +122,13 @@ you alone, with no administrator rights, and adds Strataq to the Start menu), or
 Start Strataq, and on the **Models** tab download a model and its engine (see step 4 below). The installers are not
 signed yet, so Windows asks you to confirm the first start (**More info**, then **Run anyway**).
 
+The installers also add **Strataq in browser**, which opens Strataq's page in your web browser instead of its window
+(see [Use it from your browser](#use-it-from-your-browser-or-from-other-computers)):
+
+- Windows: **Strataq in browser** in the Start menu (or `Strataq-in-browser.cmd` in the Strataq folder).
+- `.deb`: **Strataq in browser** in your app menu, or `strataq-web` in a terminal.
+- `.AppImage`: start it with `--web` (`./Strataq_..._amd64.AppImage --web`).
+
 **Or build it from its source**, as below: you build the engine for your graphics card on your own PC, so you need
 a few developer tools first.
 
@@ -155,7 +162,8 @@ To check that everything is there without building anything, run `Build-engine.c
 Double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) to open Strataq's desktop window.
 The first start installs the page's packages and builds the page and the desktop window, which takes a few minutes;
 after an update it builds them again. **Run-WebUI-on-Windows.cmd** or **./Run-WebUI-on-Linux.sh** opens the same page
-in your browser instead, without Rust.
+in your browser instead, without Rust, and lets other computers on your network use Strataq
+([more](#use-it-from-your-browser-or-from-other-computers)).
 
 `Run-on-Windows.cmd --shortcut` also adds Strataq to the Start menu, and `./Run-on-Linux.sh --shortcut` to your
 desktop's app menu, so you can start it from there afterwards.
@@ -223,8 +231,32 @@ configurations written by Strata's setup (`strata-<name>.json`) work there too o
   It asks which of your model configurations to measure, then adds the results to the `benchmarks` folder. The
   benchmarks page (`benchmarks.html` at the server's address) shows them beside other people's results.
 
-The server listens on `127.0.0.1` only. `--host 0.0.0.0 --api-key KEY` makes it reachable from other computers, which
-must then send the key.
+### Use it from your browser or from other computers
+
+Strataq in your browser (**Strataq in browser**, or **Run-WebUI-on-Windows.cmd** and **./Run-WebUI-on-Linux.sh** in a
+checkout) opens a terminal window beside the page. It shows the page's address and Strataq's messages. Close it to
+stop Strataq.
+
+Other computers on your network can use Strataq too: open its page there, or point apps at it. Whether they may is
+the setting **Let other computers on my network use Strataq**, in **Connect your apps** on the Models tab:
+
+- **Auto** (the first choice): yes when Strataq runs in your browser, no in its desktop window.
+- **Yes** or **No**: always, or never.
+
+The setting is saved in the user data folder (`server-settings.json`), and a change applies at once. While other
+computers may use Strataq:
+
+- The Connect section and the terminal window show its addresses on your network, such as `http://192.168.1.20:8080`.
+- Other computers must send an **API key**, which Strataq makes the first time and shows there, with a button to copy
+  it. Apps send it as their API key. A page opened on another computer asks for it once, and that browser keeps it.
+  On a network whose computers you trust, such as your home's, you can turn the key off there.
+- The first time, Windows Firewall asks whether Node.js may use the network. Allow it on private networks.
+- Other computers can chat and use the APIs. Only the computer that runs Strataq can download models and engines,
+  build engines, change this setting and use the tools of MCP servers.
+
+On the command line, `--network-exposed yes`, `no` or `auto` wins over the saved setting, and `--host ADDRESS`
+(where to listen) wins over both. `--api-key KEY` sets the key instead of the saved one; it is then always needed.
+`node app/src/server/main.ts --help` lists them.
 
 ## Working on the code
 

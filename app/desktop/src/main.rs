@@ -2,12 +2,16 @@
 //! port 8080 the window shows it, otherwise the shell starts one (`node app/src/server/main.ts`) and stops it
 //! when the window closes. When another program holds port 8080, the next port that is free or Strataq's is used.
 //! The window's own arguments go to the server it starts (`--checkout DIR`, for example).
+//!
+//! With `--web`, it shows no window: it runs the server for the browser instead (run_for_browser), which an AppImage
+//! needs, being one program.
 
 // No console window on Windows
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -22,7 +26,31 @@ const PORT: u16 = 8080;
 /// The server this window started, which it stops on exit.
 struct Server(Mutex<Option<Child>>);
 
+/// Set in the environment of this program when it starts itself again in a new terminal window (Linux).
+const IN_NEW_TERMINAL: &str = "STRATAQ_IN_NEW_TERMINAL";
+
+/// Terminal programs tried on Linux, in order, each with the option after which it takes the command to run; the
+/// server's build windows try the same ones (app/src/server/build-window.ts).
+#[cfg(not(windows))]
+const LINUX_TERMINALS: [(&str, &str); 5] = [
+    ("x-terminal-emulator", "-e"),
+    ("gnome-terminal", "--"),
+    ("konsole", "-e"),
+    ("xfce4-terminal", "-x"),
+    ("xterm", "-e"),
+];
+
+/// The message when find_app_dir finds no app folder.
+const NO_APP_DIR: &str = "The Strataq app folder (with src/server/main.ts) was not found. Keep this program in the \
+    Strataq folder, or set STRATAQ_APP_DIR.";
+
 fn main() {
+    let context = tauri::generate_context!();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--web") {
+        let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default()).ok();
+        std::process::exit(run_for_browser(resources, args.into_iter().filter(|a| a != "--web").collect()));
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Server(Mutex::new(None)))
@@ -46,7 +74,7 @@ fn main() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the window could not be created");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
@@ -68,18 +96,13 @@ fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
     if is_strataq_running(port) {
         return Ok(format!("http://127.0.0.1:{port}"));
     }
-    let app_dir = find_app_dir(handle.path().resource_dir().ok()).ok_or(
-        "The Strataq app folder (with src/server/main.ts) was not found. Keep this program in the Strataq folder, \
-        or set STRATAQ_APP_DIR.",
-    )?;
+    let app_dir = find_app_dir(handle.path().resource_dir().ok()).ok_or(NO_APP_DIR)?;
     let log_path = std::env::temp_dir().join("strataq-server.log");
     let log = File::create(&log_path).map_err(|e| e.to_string())?;
-    let mut command = Command::new(find_node(&app_dir));
+    let mut command = get_server_command(&app_dir);
     command
-        .arg(app_dir.join("src").join("server").join("main.ts"))
         .args(["--port", &port.to_string()])
         .args(std::env::args_os().skip(1))
-        .current_dir(&app_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(log);
@@ -89,9 +112,7 @@ fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command.spawn().map_err(|e| {
-        format!("Node.js could not be started ({e}). Install Node.js 24 or newer from https://nodejs.org.")
-    })?;
+    let mut child = command.spawn().map_err(describe_node_failure)?;
     let stdout = child.stdout.take().expect("stdout is piped");
     handle.state::<Server>().0.lock().unwrap().replace(child);
 
@@ -108,6 +129,86 @@ fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
     let mut details = String::new();
     let _ = File::open(&log_path).and_then(|mut f| f.read_to_string(&mut details));
     Err(format!("The server stopped while starting. Its messages ({}):\n{details}", log_path.display()))
+}
+
+/// Runs the server for the browser (`--web`), as the "Strataq in browser" launchers of the other installers do: it
+/// opens the page in the default browser and lets other computers on the network use Strataq (`--auto-expose`).
+/// `args` go to the server. Started without a terminal (from the app menu), the program shows one, so that the reader
+/// sees the page's address and can stop Strataq by closing it: on Linux it starts itself again in a terminal window,
+/// on Windows it opens a console. Returns the exit code.
+fn run_for_browser(resources: Option<PathBuf>, args: Vec<OsString>) -> i32 {
+    let started_in_terminal = std::io::stdout().is_terminal();
+    #[cfg(not(windows))]
+    if !started_in_terminal && std::env::var_os(IN_NEW_TERMINAL).is_none() && reopen_in_terminal(&args) {
+        return 0;
+    }
+    #[cfg(windows)]
+    if !started_in_terminal {
+        // SAFETY: AllocConsole takes no arguments; it fails harmlessly if the process has a console
+        unsafe { AllocConsole() };
+    }
+    let code = match find_app_dir(resources) {
+        None => {
+            eprintln!("{NO_APP_DIR}");
+            1
+        }
+        Some(app_dir) => match get_server_command(&app_dir).args(["--open", "--auto-expose"]).args(args).status() {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(e) => {
+                eprintln!("{}", describe_node_failure(e));
+                1
+            }
+        },
+    };
+    // A terminal opened for the server closes when this program ends: keep a failure's messages readable
+    if code != 0 && (!started_in_terminal || std::env::var_os(IN_NEW_TERMINAL).is_some()) {
+        println!("\nPress Enter to close this window.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    code
+}
+
+/// Starts this program again with `--web` and `args` in a new terminal window. Returns false if no terminal program
+/// could be started (or there is no desktop).
+#[cfg(not(windows))]
+fn reopen_in_terminal(args: &[OsString]) -> bool {
+    // An AppImage's program is in a folder that disappears when it ends: start the AppImage itself again
+    let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()) else {
+        return false;
+    };
+    let has_desktop = std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    has_desktop
+        && LINUX_TERMINALS.iter().any(|(terminal, option)| {
+            Command::new(terminal)
+                .arg(option)
+                .arg(&exe)
+                .arg("--web")
+                .args(args)
+                .env(IN_NEW_TERMINAL, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+        })
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn AllocConsole() -> i32;
+}
+
+/// Gets the command that starts the Strataq server of `app_dir`, without the server's arguments.
+fn get_server_command(app_dir: &Path) -> Command {
+    let mut command = Command::new(find_node(app_dir));
+    command.arg(app_dir.join("src").join("server").join("main.ts")).current_dir(app_dir);
+    command
+}
+
+/// Explains why Node.js, which runs the server, could not be started.
+fn describe_node_failure(error: std::io::Error) -> String {
+    format!("Node.js could not be started ({error}). Install Node.js 24 or newer from https://nodejs.org.")
 }
 
 /// Returns true if a Strataq server answers on `port`.
