@@ -1,13 +1,14 @@
 import { findEngineOfProgram } from './engines.ts';
 import { getFamily, type Preset } from './presets.ts';
 
-/** A model whose conversation memory Strataq knows. Unlike `ModelFamily`, it tells Qwen3.6 from Qwen3.8, whose
- *  engines store conversations differently. */
-export type SizedModel = 'qwen38' | 'deepseek41' | 'qwen36';
+/** A model whose conversation memory Strataq may know. Unlike `ModelFamily`, it tells Qwen3.6 from Qwen3.8, whose
+ *  engines store conversations differently, and Qwen4-35B-A3B from Qwen3.8, which run on one engine at different
+ *  sizes. */
+export type SizedModel = 'qwen38' | 'qwen4' | 'deepseek41' | 'qwen36';
 
-/** Short names of the models, as the preset editor's "Model family" choices show them. */
+/** Short names of the models, as the Models tab shows them. */
 export const MODEL_NAMES: Readonly<Record<SizedModel, string>> = {
-    qwen38: 'Qwen3.8', deepseek41: 'DeepSeek V4.1', qwen36: 'Qwen3.6',
+    qwen38: 'Qwen3.8', qwen4: 'Qwen4', deepseek41: 'DeepSeek V4.1', qwen36: 'Qwen3.6',
 };
 
 /** How much memory one model's conversations take, for one way of storing their context. A missing figure is
@@ -43,6 +44,7 @@ export interface ConversationSizes {
  *  DeepSeek V4.1: pack deepseek-v4.1-flash-ist-das-2.00bpw, `--dspark auto`, 8 conversation slots.
  *  Qwen3.6: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf, one conversation slot (`--batch` unset); each further slot sets aside
  *  its own conversation memory.
+ *  Qwen4-35B-A3B is not measured yet.
  */
 export const CONVERSATION_SIZES: readonly ConversationSizes[] = [
     { model: 'qwen38', kv: 'fp16', perToken: 28640, perMaxToken: 295, perConversation: 117683200 },
@@ -53,15 +55,18 @@ export const CONVERSATION_SIZES: readonly ConversationSizes[] = [
     { model: 'qwen36', perToken: 0, perMaxToken: 51200, perConversation: 65871872 },
 ];
 
-/** Gets the model a preset runs, from its `arch` or its engine program's name; undefined if neither tells. */
+/** Gets the model a preset runs, from its `arch` or its engine program's name, and for the Qwen3.8 engine, from
+ *  the name of its model file or folder; undefined if they do not tell. */
 export function findSizedModel(preset: Preset): SizedModel | undefined {
     const arch = preset.arch ?? (preset.exe ? findEngineOfProgram(preset.exe)?.arch : undefined);
     if (arch === 'deepseek41' || !arch && getFamily(preset) === 'deepseek41')
         return 'deepseek41';
     if (arch === 'qwen35moe' || !arch && /q36|qwen3\.?6/i.test(preset.exe ?? ''))
         return 'qwen36';
-    if (arch === 'qwen4exp' || !arch && /q38|qwen3\.?8/i.test(preset.exe ?? ''))
-        return 'qwen38';
+    if (arch === 'qwen4exp' || !arch && /q38|qwen3\.?8/i.test(preset.exe ?? '')) {
+        const name = preset.model?.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '';
+        return /qwen-?4(?!\d)/i.test(name) ? 'qwen4' : 'qwen38';
+    }
     return undefined;
 }
 

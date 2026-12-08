@@ -1756,7 +1756,8 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         for (size_t l = 0; lay.native && l < lay.fmt.size(); ++l)
             if (lay.fmt[l].n_embd != N || lay.fmt[l].n_ff != kFF) {
                 err = "prefill: layer " + std::to_string(l) + "'s experts are " + std::to_string(lay.fmt[l].n_embd) +
-                      " x " + std::to_string(lay.fmt[l].n_ff) + ", not the artifact's 2560 x 640";
+                      " x " + std::to_string(lay.fmt[l].n_ff) + ", not the model's " + std::to_string(N) + " x " +
+                      std::to_string(kFF);
                 return false;
             }
         // APR: the sign vectors on this device, once (hadamard_device_signs takes a mutex and, the first time per

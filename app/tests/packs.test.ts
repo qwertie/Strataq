@@ -12,7 +12,7 @@ import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companio
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter } from '../src/packs/drafter-pack.ts';
-import { readFileRange, readGguf, writeGguf } from '../src/packs/gguf.ts';
+import { readFileRange, readGguf, readGgufModel, writeGguf } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
 import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
@@ -79,13 +79,14 @@ describe('model presets', () => {
         expect(getNewPresetName(path.join(folder, 'M-00001-of-00002.gguf'), ['M'])).toBe('M-2');
     });
 
-    it("give Qwen3.8's engine the shipped expert ranking and its drafter, unless the preset chooses others", () => {
-        const prepared = { arch: 'qwen4exp', pack: 'P', drafter: 'P/mtp' };
+    it("give Qwen3.8's engine the expert ranking and drafter found, unless the preset chooses others", () => {
+        const prepared = { arch: 'qwen4exp', pack: 'P', drafter: 'P/mtp', expertProfile: 'E.bin' };
         expect(getModelArgs('M.gguf', prepared, [])).toEqual(['--pack', 'P', '--model', 'M.gguf',
-            '--expert-profile', expect.stringMatching(/data[\\/]expert-profile\.bin$/), '--expert-cache', 'auto',
-            '--mtp', 'P/mtp']);
+            '--expert-profile', 'E.bin', '--expert-cache', 'auto', '--mtp', 'P/mtp']);
         expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-cache', '0',
             '--mtp', 'other'])).toEqual(['--pack', 'P', '--model', 'M.gguf']);
+        expect(getModelArgs('M.gguf', { arch: 'qwen4exp', pack: 'P' }, [])).toEqual(['--pack', 'P', '--model',
+            'M.gguf', '--expert-cache', 'auto']);
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [])).toEqual(['--pack', 'P']);
     });
 
@@ -262,8 +263,20 @@ describe('buildQwen38Pack (a made-up model)', () => {
         expect((await readFile(path.join(pack, 'dense.bin'))).length).toBeGreaterThan(0);
     });
 
-    /** A Qwen3.8-like model of two layers in two files: layer 1's down experts are in the second file. */
-    async function writeModel(folder: string, ssmBetaType = GGML.F32) {
+    it("finds the checkout's expert ranking for a model of its layer and expert counts only", async () => {
+        const sizes = (layers: number, experts: number): GgufKv =>
+            [['qwen4exp.block_count', layers], ['qwen4exp.expert_count', experts]];
+        const flashNext = await preparePack(await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32,
+            sizes(48, 512)), () => {});
+        expect(flashNext.expertProfile).toMatch(/data[\\/]expert-profile\.bin$/);
+        const other = await preparePack(await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32,
+            sizes(48, 256)), () => {});
+        expect(other.expertProfile).toBeUndefined();
+    });
+
+    /** A Qwen3.8-like model of two layers in two files: layer 1's down experts are in the second file. `metadata` is
+     *  added to the first file's. */
+    async function writeModel(folder: string, ssmBetaType = GGML.F32, metadata: GgufKv = []) {
         const tokenizer: GgufKv = [['tokenizer.ggml.model', 'gpt2'], ['tokenizer.ggml.tokens', ['a', 'b']],
             ['tokenizer.ggml.merges', ['a b']], ['tokenizer.ggml.token_type', [1, 1]],
             ['tokenizer.chat_template', 'x']];
@@ -286,7 +299,7 @@ describe('buildQwen38Pack (a made-up model)', () => {
         ];
         const split = (no: number): GgufKv => [['split.no', no], ['split.count', 2], ['split.tensors.count', 15]];
         await writeFile(path.join(folder, 'm-00001-of-00002.gguf'),
-            makeGguf([['general.architecture', 'qwen4exp'], ...tokenizer, ...split(0)], shard1));
+            makeGguf([['general.architecture', 'qwen4exp'], ...tokenizer, ...split(0), ...metadata], shard1));
         await writeFile(path.join(folder, 'm-00002-of-00002.gguf'), makeGguf(split(1), [experts(1, 'down')]));
         return path.join(folder, 'm-00001-of-00002.gguf');
     }
@@ -344,6 +357,61 @@ describe('buildQwen38Pack (a made-up model)', () => {
                     'f32->f16 by the loader (index kind 3, round-to-nearest-even)'],
             ]);
         expect((await Tokenizer.load(path.join(out, 'tokenizer'))).encode('a')).toEqual([0]);
+    });
+
+    it("reads Qwen4's merged tensors as their parts, and leaves its MTP block out of the pack", async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q4-'));
+        const file = path.join(folder, 'q4.gguf');
+        const experts = (layer: number) => ['gate', 'up', 'down'].map(role =>
+            q8Tensor(`blk.${layer}.ffn_${role}_exps.weight`, [32, 2, 2], layer));
+        // Second parts: 2 gate rows (ssm.inner_size), 1 alpha row (ssm.time_step_rank), 1 inject row
+        const merged = [q8Tensor('blk.0.attn_qkv_gate.weight', [32, 5], 1),
+            q8Tensor('blk.0.ssm_beta_alpha.weight', [32, 2], 2),
+            q8Tensor('blk.0.hc_attn_down_inject.weight', [32, 3], 3)];
+        await writeFile(file, makeGguf([['general.architecture', 'qwen4exp'], ['qwen4exp.block_count', 2],
+            ['qwen4exp.nextn_predict_layers', 1], ['qwen4exp.ssm.inner_size', 2], ['qwen4exp.ssm.time_step_rank', 1],
+            ['qwen4exp.hyper_connection.count', 1], ['tokenizer.ggml.model', 'gpt2'],
+            ['tokenizer.ggml.pre', 'qwen4'], ['tokenizer.ggml.tokens', ['a', 'b']], ['tokenizer.ggml.merges', ['a b']]],
+        [...merged, f32Tensor('blk.0.ffn_gate_inp.weight', [32, 2], i => i), ...experts(0),
+            f32Tensor('blk.1.ffn_gate_inp.weight', [32, 2], i => i), q8Tensor('blk.1.hc_ffn_down_inject.weight',
+                [32, 3], 4), ...experts(1)]));
+        const [model, header] = await Promise.all([readGgufModel(file), readGguf(file)]);
+        const at = (name: string) => header.tensors.find(t => t.name === name)!.offset;
+        const parts = (names: string[]) => names.map(n => model.tensors.get(n)!)
+            .map(t => [t.name, t.typeName, t.shape, t.offset, t.bytes]);
+        expect(parts(['blk.0.attn_qkv.weight', 'blk.0.attn_gate.weight', 'blk.0.ssm_beta.weight',
+            'blk.0.ssm_alpha.weight', 'blk.0.hc_attn_down.weight', 'blk.0.hc_attn_inject.weight'])).toEqual([
+            ['blk.0.attn_qkv.weight', 'Q8_0', [32, 3], at('blk.0.attn_qkv_gate.weight'), 102],
+            ['blk.0.attn_gate.weight', 'Q8_0', [32, 2], at('blk.0.attn_qkv_gate.weight') + 102, 68],
+            ['blk.0.ssm_beta.weight', 'Q8_0', [32, 1], at('blk.0.ssm_beta_alpha.weight'), 34],
+            ['blk.0.ssm_alpha.weight', 'Q8_0', [32, 1], at('blk.0.ssm_beta_alpha.weight') + 34, 34],
+            ['blk.0.hc_attn_down.weight', 'Q8_0', [32, 2], at('blk.0.hc_attn_down_inject.weight'), 68],
+            ['blk.0.hc_attn_inject.weight', 'Q8_0', [32, 1], at('blk.0.hc_attn_down_inject.weight') + 68, 34]]);
+        expect(model.tensors.has('blk.0.attn_qkv_gate.weight')).toBe(false);
+        expect(parts(['blk.1.hc_ffn_down.weight', 'blk.1.hc_ffn_inject.weight'])).toEqual([
+            ['blk.1.hc_ffn_down.weight', 'Q8_0', [32, 2], at('blk.1.hc_ffn_down_inject.weight'), 68],
+            ['blk.1.hc_ffn_inject.weight', 'Q8_0', [32, 1], at('blk.1.hc_ffn_down_inject.weight') + 68, 34]]);
+
+        const out = path.join(folder, 'pack');
+        await buildQwen38Pack(file, out, () => {});
+        const [, ...layers] = (await readFile(path.join(out, 'native_experts.txt'), 'utf8')).trimEnd().split('\n');
+        expect(layers.map(l => l.split(' ')[0])).toEqual(['0']);
+        const index = (await readFile(path.join(out, 'index.txt'), 'utf8')).trimEnd().split('\n').slice(2);
+        expect(index.map(l => l.split(' ')[0]).sort()).toEqual(['blk.0.attn_gate.weight', 'blk.0.attn_qkv.weight',
+            'blk.0.ffn_gate_inp.weight', 'blk.0.hc_attn_down.weight', 'blk.0.hc_attn_inject.weight',
+            'blk.0.ssm_alpha.weight', 'blk.0.ssm_beta.weight']);
+        // Each converted part is made from its own rows of the merged tensor
+        const conversions = JSON.parse(await readFile(path.join(out, 'conversions.json'), 'utf8'));
+        const alpha = conversions.tensors.find((r: { name: string }) => r.name === 'blk.0.ssm_alpha.weight');
+        expect(alpha.source_sha256).toBe(createHash('sha256').update(merged[1].data.subarray(34)).digest('hex'));
+        expect((await Tokenizer.load(path.join(out, 'tokenizer'))).encode('ba')).toEqual([1, 0]);
+    });
+
+    it('refuses a merged tensor whose parts the metadata does not give', async () => {
+        const file = path.join(await mkdtemp(path.join(scratch, 'q4-')), 'q4.gguf');
+        await writeFile(file, makeGguf([['general.architecture', 'qwen4exp']],
+            [q8Tensor('blk.0.ssm_beta_alpha.weight', [32, 2], 2)]));
+        await expect(readGgufModel(file)).rejects.toThrow(/cannot be split .* qwen4exp\.ssm\.time_step_rank/);
     });
 
     it('refuses, before writing, a tensor it would have to dequantize from another type', async () => {

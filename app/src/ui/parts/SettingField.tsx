@@ -13,7 +13,7 @@ const ON_OFF = [['on', 'On'], ['off', 'Off']] as const;
 /** Edits one setting of the catalog, with the widget its kind calls for and its help in an InfoTip.
  *  `value` holds the setting as engine-argument text (`true` for a present `flag`, `undefined` when absent);
  *  `live` supplies current values for help text and ranges that depend on them; `model`, the model whose figures a
- *  help table shows (all models' when it is undefined). */
+ *  help table shows (all models' when it is undefined; no table for a model whose figures are unknown). */
 export const SettingField = observer(function SettingField(p: {
     setting: SettingInfo;
     value: Holder<string | true | undefined>;
@@ -23,12 +23,13 @@ export const SettingField = observer(function SettingField(p: {
     style?: CSSProperties;
 }) {
     const s = p.setting, raw = p.value.get();
+    const table = s.helpTable?.(p.model);
     const common = {
         label: s.label,
-        infoWidth: s.helpTable ? 740 : undefined,
+        infoWidth: table?.rows.length ? 740 : undefined,
         info: <>
             <code>{s.flag}</code>: {getHelp(s, p.live)}
-            {s.helpTable && <HelpTableView table={s.helpTable(p.model)}/>}
+            {table?.rows.length ? <HelpTableView table={table}/> : undefined}
         </>,
         style: p.style,
     };

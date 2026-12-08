@@ -2591,18 +2591,21 @@ __global__ void __launch_bounds__(256) rms_rope_rows_kernel(const float* in, int
         o[tid] = sv[tid];
     }
 }
+// QH: the query heads (attention.head_count)
+template <class Shape, int QH = Shape::g.n_head>
 __global__ void split_q_kernel(const float* __restrict__ qf, float* __restrict__ q, int64_t T) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= T * 24 * 256) return;
-    const int64_t t = i / (24 * 256), h = (i / 256) % 24, d = i % 256;
-    q[i] = qf[t * 24 * 512 + h * 512 + d];
+    if (i >= T * QH * 256) return;
+    const int64_t t = i / (QH * 256), h = (i / 256) % QH, d = i % 256;
+    q[i] = qf[t * QH * 512 + h * 512 + d];
 }
+template <class Shape, int QH = Shape::g.n_head>
 __global__ void gate_attn_kernel(const float* __restrict__ a, const float* __restrict__ qf, uint16_t* __restrict__ o16,
                                  int64_t T, int64_t ld16) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= T * 24 * 256) return;
-    const int64_t t = i / (24 * 256), h = (i / 256) % 24, d = i % 256;
-    o16[t * ld16 + h * 256 + d] = hf(a[i] * (1.0f / (1.0f + expf(-qf[t * 24 * 512 + h * 512 + 256 + d]))));
+    if (i >= T * QH * 256) return;
+    const int64_t t = i / (QH * 256), h = (i / 256) % QH, d = i % 256;
+    o16[t * ld16 + h * 256 + d] = hf(a[i] * (1.0f / (1.0f + expf(-qf[t * QH * 512 + h * 512 + 256 + d]))));
 }
 
 // one block per (token, kv head, 64-value group); 64 threads. KV streaming: the pool page only if the block is
@@ -3495,12 +3498,16 @@ void rms_rope_rows(const float* in, int64_t in_ts, int64_t in_hs, float* out, in
     check("rms_rope_rows");
 }
 void split_q(const float* q_full, float* q, int64_t T, void* stream) {
-    split_q_kernel<<<blocks_for(T * 24 * 256), 256, 0, (cudaStream_t) stream>>>(q_full, q, T);
+    core::with_kernel_shape([&]<class Shape, int QH = Shape::g.n_head>() {
+        split_q_kernel<Shape><<<blocks_for(T * QH * 256), 256, 0, (cudaStream_t) stream>>>(q_full, q, T);
+    });
     check("split_q");
 }
 void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t T, void* stream, int64_t ld16) {
-    gate_attn_kernel<<<blocks_for(T * 24 * 256), 256, 0, (cudaStream_t) stream>>>(attn, q_full, out16, T,
-                                                                                ld16 > 0 ? ld16 : 24 * 256);
+    core::with_kernel_shape([&]<class Shape, int QH = Shape::g.n_head>() {
+        gate_attn_kernel<Shape><<<blocks_for(T * QH * 256), 256, 0, (cudaStream_t) stream>>>(attn, q_full, out16, T,
+                                                                                         ld16 > 0 ? ld16 : QH * 256);
+    });
     check("gate_attn");
 }
 

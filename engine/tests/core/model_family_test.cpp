@@ -4,8 +4,10 @@
 //     qwen35moe with "not ... yet" (no engine path for Qwen3.6 before T1);
 //   * geometry_from_gguf reads Qwen3.6-35B-A3B's real metadata values (hidden 2048, 40 + 1 MTP layers, 32 GDN V
 //     heads, conv 8192, no hyper-connections, no indexer) and Flash-Next's as exactly the compiled defaults;
-//   * the layout tables, on tiny files of either family: a complete file passes, a wrong shape, a missing tensor
-//     and (qwen35moe) a tensor the table does not name are refused, naming the tensor.
+//   * Qwen4-35B-A3B's metadata (qwen4exp at other sizes, an MTP block after the trunk) gives its compiled shape;
+//   * the layout tables, on tiny files of either family: a complete file passes (a qwen4exp one with an MTP block
+//     and merged tensors too), a wrong shape, a missing tensor and (qwen35moe) a tensor the table does not name are
+//     refused, naming the tensor.
 //
 // `model_family_test --real SHARD`: the same view of a real model (headers only): family, geometry, the kernels'
 // verdict and the layout check over every shard.
@@ -59,9 +61,11 @@ struct Dims {
 // Qwen3.6-35B-A3B (unsloth/Qwen3.6-35B-A3B-MTP-GGUF, every quant) and Qwen3.8-Flash-Next, as their files say
 const Dims kQwen36 = {41, 2048, 16, 2, 256, 256, 8, 512, 512, 4, 128, 16, 32, 4096, 4, 1, 0, 0, 0, 0};
 const Dims kFlashNext = {48, 2560, 24, 2, 256, 512, 10, 640, 640, 4, 128, 16, 48, 6144, 4, 0, 4, 320, 4, 128};
+const Dims kQwen4 = {41, 2048, 16, 2, 256, 256, 8, 512, 512, 4, 128, 16, 32, 4096, 4, 1, 4, 256, 4, 128};
 // tiny models of each family for the layout checks (every tensor F32, a few KB)
 const Dims kTiny36 = {5, 64, 2, 1, 16, 4, 2, 32, 32, 4, 8, 2, 4, 32, 4, 1, 0, 0, 0, 0};
 const Dims kTinyFlash = {8, 64, 2, 1, 16, 4, 2, 32, 32, 4, 8, 2, 4, 32, 4, 0, 2, 8, 2, 8};
+const Dims kTinyQwen4 = {9, 64, 2, 1, 16, 4, 2, 32, 32, 4, 8, 2, 4, 32, 4, 1, 2, 8, 2, 8};   // + an MTP block
 
 std::vector<Kv> metadata(const char* arch, const Dims& d, uint64_t vocab) {
     const std::string p = std::string(arch) + ".";
@@ -82,9 +86,9 @@ std::vector<Kv> metadata(const char* arch, const Dims& d, uint64_t vocab) {
                           fixture::u32(p + "ssm.time_step_rank", d.v_heads),
                           fixture::u32(p + "ssm.inner_size", d.inner),
                           fixture::u32(p + "full_attention_interval", d.interval)};
-    if (std::string(arch) == "qwen35moe") {
+    if (std::string(arch) == "qwen35moe" || d.nextn > 0)
         kv.push_back(fixture::u32(p + "nextn_predict_layers", d.nextn));
-    } else {
+    if (std::string(arch) != "qwen35moe") {
         kv.push_back(fixture::u32(p + "hyper_connection.count", d.hc));
         kv.push_back(fixture::u32(p + "hyper_connection.low_rank", d.hc_lr));
         kv.push_back(fixture::u32(p + "attention.indexer.head_count", d.idx_heads));
@@ -126,7 +130,8 @@ std::string layout_error(const fs::path& dir, const char* arch, const Dims& d, u
         if (!geometry_of(meta, g, k, err)) return "geometry: " + err;
     } else {
         // the qwen4exp guard pins Flash-Next's own block count and widths, so the tiny model's geometry is set here
-        g.n_layers = (int64_t) d.block_count;
+        g.n_mtp_layers = (int64_t) d.nextn;
+        g.n_layers = (int64_t) (d.block_count - d.nextn);
         g.n_embd = (int64_t) d.embd;
         g.n_head = (int64_t) d.heads;
         g.n_head_kv = (int64_t) d.heads_kv;
@@ -154,6 +159,36 @@ std::string layout_error(const fs::path& dir, const char* arch, const Dims& d, u
     size_t n = 0;
     if (!strata::core::check_gguf_layout(m, g, err, &n)) return err;
     return {};
+}
+
+/// Replaces in every layer the tensor pairs Qwen4-35B-A3B's GGUF merges with the merged tensor, the first part's rows
+/// first (llama.cpp's `create_merged`).
+void merge_pairs(std::vector<Tensor>& ts) {
+    static const char* const pairs[][3] = {{"attn_qkv", "attn_gate", "attn_qkv_gate"},
+                                           {"ssm_beta", "ssm_alpha", "ssm_beta_alpha"},
+                                           {"hc_attn_down", "hc_attn_inject", "hc_attn_down_inject"},
+                                           {"hc_ffn_down", "hc_ffn_inject", "hc_ffn_down_inject"}};
+    std::vector<Tensor> out;
+    for (const Tensor& t : ts) {
+        bool merged = false;
+        for (const auto& pair : pairs) {
+            const std::string first = std::string(".") + pair[0] + ".weight";
+            const std::string second = std::string(".") + pair[1] + ".weight";
+            if (t.name.ends_with(second)) {
+                merged = true;   // added with its first part
+            } else if (t.name.ends_with(first)) {
+                const std::string layer = t.name.substr(0, t.name.size() - first.size());
+                for (const Tensor& b : ts)
+                    if (b.name == layer + second)
+                        out.push_back({layer + "." + pair[2] + ".weight", {t.shape[0], t.shape[1] + b.shape[1]}, t.type,
+                                       t.seed});
+                merged = true;
+            }
+        }
+        if (!merged)
+            out.push_back(t);
+    }
+    ts = std::move(out);
 }
 
 int real_model(const std::string& any) {
@@ -246,6 +281,13 @@ int main(int argc, char** argv) {
         check(g.n_expert == 256 && k == 8 && g.n_ff == 512 && g.n_ff_shexp == 512 && g.n_vocab == 248320,
               "Qwen3.6 MoE: 256 experts top-8, FF 512, shared 512; vocab 248320");
         check(!get_kernel_mismatch(g).empty(), "Qwen3.6 does not match the compiled kernels");
+        const fs::path q4 = d.path / "q4g.gguf";
+        fixture::write(q4, metadata("qwen4exp", kQwen4, 248320), {});
+        std::string why;
+        const bool ok4 = geometry_of(q4, g, k, err);
+        check(ok4 && g.n_layers == 40 && g.n_mtp_layers == 1 && k == 8 && strata::core::find_kernel_shape(g, why) == 1,
+              "Qwen4-35B-A3B: 40 trunk layers + 1 MTP block, the second compiled shape" +
+                  (ok4 ? std::string() : ": " + err));
         strata::core::ModelGeometry f;
         const bool okf = geometry_of(fn, f, k, err);
         const strata::core::ModelGeometry c;
@@ -272,6 +314,10 @@ int main(int argc, char** argv) {
         const std::string ef = layout_error(d.path, "qwen4exp", kTinyFlash, 16, nullptr);
         check(ef.empty(), "a complete qwen4exp file passes its layout (hyper-connections, indexer)" +
                               (ef.empty() ? std::string() : ": " + ef));
+        const std::string eq = layout_error(d.path, "qwen4exp", kTinyQwen4, 16, nullptr);
+        check(eq.empty(), "  and with an MTP block after the trunk" + (eq.empty() ? std::string() : ": " + eq));
+        const std::string em = layout_error(d.path, "qwen4exp", kTinyQwen4, 16, merge_pairs);
+        check(em.empty(), "  and with Qwen4-35B-A3B's merged tensors" + (em.empty() ? std::string() : ": " + em));
         std::string e = layout_error(d.path, "qwen35moe", kTiny36, 16, [](std::vector<Tensor>& ts) {
             for (auto& t : ts)
                 if (t.name == "blk.1.ssm_conv1d.weight") t.shape[1] += 1;

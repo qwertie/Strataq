@@ -13,8 +13,8 @@ import { findDrafterFile } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, DRAFTER_ARCH } from './drafter-pack.ts';
-import { getShardPaths, readGguf } from './gguf.ts';
-import { buildQwen38Pack } from './qwen38-pack.ts';
+import { getShardPaths, readFileRange, readGguf, type GgufValue } from './gguf.ts';
+import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
 
 /** A model whose pack is ready. */
@@ -25,6 +25,9 @@ export interface PreparedModel {
     pack: string;
     /** Full path of the drafter folder in the pack (Qwen3.8 with its drafter file beside it; drafter-pack.ts). */
     drafter?: string;
+    /** Full path of the checkout's ranking of the model's experts by use (`data/expert-profile*.bin`), for a Qwen
+     *  model whose layer and expert counts it was made for (Qwen3.8-Flash-Next's, not Qwen4-35B-A3B's). */
+    expertProfile?: string;
 }
 
 /** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
@@ -62,7 +65,12 @@ export async function findModelFile(fileOrFolder: string): Promise<string> {
 
 /** Reads a model's architecture from its GGUF file's header. */
 export async function readModelArch(file: string): Promise<string> {
-    const arch = (await readGguf(file)).metadata['general.architecture'];
+    return getModelArch(file, (await readGguf(file)).metadata);
+}
+
+/** Gets a model's architecture from `metadata`, the header of its GGUF file `file`. */
+function getModelArch(file: string, metadata: Record<string, GgufValue>): string {
+    const arch = metadata['general.architecture'];
     if (typeof arch !== 'string')
         throw new RangeError(`${path.basename(file)} does not say which model it is (general.architecture).`);
     return arch;
@@ -74,17 +82,16 @@ export function getPackFolder(file: string): string {
 }
 
 /** Gets the engine arguments that name a prepared model's files, which go before a preset's own arguments: its
- *  pack and its file, and for Qwen3.8, whose engine needs a ranking of the experts by use, the one in the checkout's
- *  `data` folder, and its drafter, unless the preset's `args` choose others. */
-export function getModelArgs(file: string, { arch, pack, drafter }: PreparedModel, args: readonly string[]): string[] {
+ *  pack and its file, and for a Qwen model, its expert ranking and its drafter, unless the preset's `args` choose
+ *  others. */
+export function getModelArgs(file: string, { arch, pack, drafter, expertProfile }: PreparedModel,
+    args: readonly string[]): string[] {
     if (arch === 'qwen35moe')
         return ['--model', file];       // Qwen3.6's engine reads its GGUF without a pack; the pack is its tokenizer
     if (arch !== 'qwen4exp')
         return ['--pack', pack];
-    const profile = /coder/i.test(getModelBaseName(file)) ? 'expert-profile-coder.bin' : 'expert-profile.bin';
     return ['--pack', pack, '--model', file,
-        ...getArg(args, '--expert-profile') === undefined
-            ? ['--expert-profile', path.join(CHECKOUT_FOLDER, 'data', profile)] : [],
+        ...expertProfile && getArg(args, '--expert-profile') === undefined ? ['--expert-profile', expertProfile] : [],
         ...getArg(args, '--expert-cache') === undefined ? ['--expert-cache', 'auto'] : [],
         ...drafter && getArg(args, '--mtp') === undefined ? ['--mtp', drafter] : []];
 }
@@ -113,7 +120,8 @@ export async function preparePack(file: string, log: (line: string) => void): Pr
 
 /** Does preparePack's work for a model whose pack is not being made already. */
 async function preparePackCore(file: string, pack: string, log: (line: string) => void): Promise<PreparedModel> {
-    const arch = await readModelArch(file);
+    const { metadata } = await readGguf(file);
+    const arch = getModelArch(file, metadata);
     const version = PACK_VERSIONS[arch];
     if (!version)
         throw new RangeError(`${path.basename(file)} is a "${arch}" model, which Strataq does not run.`);
@@ -125,7 +133,9 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         : [...getShardPaths(file), ...drafter ? [...drafter.files,
             path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin')] : []];
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
-    const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') } };
+    const expertProfile = arch === 'qwen4exp' ? await findExpertProfile(file, metadata) : undefined;
+    const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') },
+        ...expertProfile && { expertProfile } };
     if (await isPackCurrent(pack, source))
         return prepared;
     log('Preparing the model for its first start (this happens once).');
@@ -148,6 +158,19 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     await writeFile(path.join(pack, SOURCE_FILE), JSON.stringify({ source,
         outputs: await Promise.all(outputs.map(describeFile)) }));
     return prepared;
+}
+
+/** Finds the checkout's ranking of a Qwen model's experts by use (the coding models' one if the model's file name
+ *  says it is one), if the ranking is for as many layers and experts as the model has: the engine refuses one for
+ *  other counts. `metadata` is the header of the model's file `file`. */
+async function findExpertProfile(file: string, metadata: Record<string, GgufValue>): Promise<string | undefined> {
+    const name = /coder/i.test(getModelBaseName(file)) ? 'expert-profile-coder.bin' : 'expert-profile.bin';
+    const profile = path.join(CHECKOUT_FOLDER, 'data', name);
+    // The header: "STRP", then the version, the layer count and the expert count as 32-bit integers
+    const header = await readFileRange(profile, 0, 16).catch(() => undefined);
+    return header && header.readUInt32LE(8) === getTrunkLayerCount(metadata)
+        && header.readUInt32LE(12) === metadata[`${metadata['general.architecture']}.expert_count`]
+        ? profile : undefined;
 }
 
 /** Finds what a Qwen3.8 model's drafter can be made from, in the model's folder: its drafter GGUF file, else the

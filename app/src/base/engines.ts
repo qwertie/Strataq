@@ -16,7 +16,7 @@ export interface EngineProgram {
 
 /** The engine programs. A family's main engine comes before its others: `getEngine` picks the first of a family. */
 export const ENGINES: readonly EngineProgram[] = [
-    { name: 'strata-qwen4', formerNames: ['strata-q38'], arch: 'qwen4exp', model: 'Qwen3.8',
+    { name: 'strata-qwen4', formerNames: ['strata-q38'], arch: 'qwen4exp', model: 'Qwen3.8 and Qwen4',
         packFiles: ['native_experts.txt', 'index.txt'] },
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
     // Qwen3.6 takes a GGUF through --model, so a pack folder cannot identify it.

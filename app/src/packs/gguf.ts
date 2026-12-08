@@ -36,7 +36,8 @@ export interface GgufFile {
 export interface GgufModel {
     /** The files in order; the first holds the model's metadata. */
     files: GgufFile[];
-    /** Each tensor by name, with the file that holds it. */
+    /** Each tensor by name, with the file that holds it. A merged tensor (MERGED_TENSORS) is not listed itself but
+     *  as its two parts. */
     tensors: Map<string, GgufTensor & { file: GgufFile }>;
 }
 
@@ -99,9 +100,11 @@ export async function readGgufModel(first: string): Promise<GgufModel> {
         for (const t of file.tensors) {
             if (t.bytes === undefined || t.offset + t.bytes > file.size)
                 throw new Error(`${path.basename(file.path)}: unsupported or truncated tensor ${t.name}`);
-            if (tensors.has(t.name))
-                throw new Error(`${path.basename(file.path)}: duplicate tensor ${t.name}`);
-            tensors.set(t.name, { ...t, file });
+            for (const part of getMergedParts(t, files[0].metadata)) {
+                if (tensors.has(part.name))
+                    throw new Error(`${path.basename(file.path)}: duplicate tensor ${part.name}`);
+                tensors.set(part.name, { ...part, file });
+            }
         }
     }
     return { files, tensors };
@@ -319,3 +322,34 @@ function checkSplit(files: GgufFile[]) {
     if (total !== undefined && count !== total)
         throw new Error(`the ${files.length} files hold ${count} tensors, but split.tensors.count is ${total}`);
 }
+
+/** Gets the tensors that a model's tensor `t` holds: for a merged one (MERGED_TENSORS), its two parts, each a view
+ *  of a run of its rows; otherwise `t` itself. `metadata` is the model's (its first file's). Throws for a merged
+ *  tensor whose rows do not split as the metadata says. */
+function getMergedParts(t: GgufTensor, metadata: Record<string, GgufValue>): GgufTensor[] {
+    const m = /^(blk\.\d+\.)(\w+)\.weight$/.exec(t.name);
+    const merged = m && MERGED_TENSORS.find(x => x.merged === m[2]);
+    if (!merged)
+        return [t];
+    const key = `${metadata['general.architecture']}.${merged.secondRows}`, second = metadata[key];
+    const [ne0, rows] = t.shape;
+    if (t.shape.length !== 2 || typeof second !== 'number' || !Number.isInteger(second)
+        || !(second > 0 && second < rows) || ne0 % BLOCK_GEOMETRY[t.typeName][0])
+        throw new Error(`${t.name} [${t.shape}] cannot be split into ${merged.parts.join(' and ')} by ${key} `
+            + `(${second}).`);
+    const rowBytes = t.bytes! / rows, first = rows - second;
+    return [first, second].map((n, i) => ({ ...t, name: `${m[1]}${merged.parts[i]}.weight`, shape: [ne0, n],
+        offset: t.offset + i * first * rowBytes, bytes: n * rowBytes }));
+}
+
+/** Tensors that llama.cpp's qwen4exp files (Qwen4-35B-A3B's) store merged: each holds the rows of two of the
+ *  engine's tensors, the first part's then the second's (llama.cpp's src/models/qwen4exp.cpp, `create_merged`).
+ *  `secondRows` is the metadata key, after `<architecture>.`, of the second part's row count. The engine's GGUF
+ *  reader splits them by the same rule. */
+const MERGED_TENSORS = [
+    { merged: 'attn_qkv_gate', parts: ['attn_qkv', 'attn_gate'], secondRows: 'ssm.inner_size' },
+    { merged: 'ssm_beta_alpha', parts: ['ssm_beta', 'ssm_alpha'], secondRows: 'ssm.time_step_rank' },
+    { merged: 'hc_attn_down_inject', parts: ['hc_attn_down', 'hc_attn_inject'],
+        secondRows: 'hyper_connection.count' },
+    { merged: 'hc_ffn_down_inject', parts: ['hc_ffn_down', 'hc_ffn_inject'], secondRows: 'hyper_connection.count' },
+] as const;

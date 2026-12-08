@@ -18,8 +18,8 @@ export interface Preset {
     tokenizer?: string;
     /** Model name the APIs answer to; default: the preset's name. */
     model_name?: string;
-    /** The model's architecture: an `arch` of ENGINES (`qwen4exp` for Qwen3.8, `deepseek41` for DeepSeek V4.1,
-     *  `qwen35moe` for Qwen3.6); if absent, guessed from the engine program's name. */
+    /** The model's architecture: an `arch` of ENGINES (`qwen4exp` for Qwen3.8 and Qwen4, `deepseek41` for DeepSeek
+     *  V4.1, `qwen35moe` for Qwen3.6); if absent, guessed from the engine program's name. */
     arch?: string;
     /** File the engine's log is appended to. */
     log?: string;

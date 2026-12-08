@@ -312,6 +312,14 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
             Tensor t;
             is >> t.name >> t.kind >> t.rows >> t.cols >> t.off >> t.bytes;
             if (!is) { err = "mtp: malformed dense.txt line: " + line; return false; }
+            // A drafter pack must match the model before allocating or converting its weights.
+            if (t.name == "self_attn.o_proj.weight" &&
+                (t.rows != g.n_embd || t.cols != g.n_head * g.head_dim)) {
+                err = "mtp: " + rt_dir + " is the drafter of a model with another shape "
+                      "(its self_attn.o_proj.weight is " + std::to_string(t.rows) + " x " +
+                      std::to_string(t.cols) + ")";
+                return false;
+            }
             tensors_.push_back(t);
         }
         std::vector<uint8_t> blob;

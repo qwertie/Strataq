@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 
 import { getEngine } from '../../../base/engines.ts';
 import { formatInt } from '../../../base/format.ts';
+import { findSizedModel, MODEL_NAMES } from '../../../base/model-sizes.ts';
 import { getArg, type PresetEntry } from '../../../base/presets.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
@@ -112,7 +113,10 @@ const COLUMNS: DataTableColumn<PresetEntry>[] = [
     },
     {
         name: 'family', heading: 'Family', width: 110,
-        getValue: e => getEngine(e.preset).model,
+        getValue: e => {
+            const model = findSizedModel(e.preset);
+            return model ? MODEL_NAMES[model] : getEngine(e.preset).model;
+        },
     },
     {
         name: 'context', heading: 'Max context', width: 110,

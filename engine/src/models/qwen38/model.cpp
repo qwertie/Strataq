@@ -1677,6 +1677,13 @@ int Model::load() {
         }
         std::fprintf(stderr, "strata generate: profile %s: %zu ranked pairs, built for %lld slots\n",
                      o.expert_profile.c_str(), profile.size(), (long long) pslots);
+    } else if (o.expert_cache != 0) {
+        // Interleave layers so an unprofiled model's initial cache covers the whole trunk.
+        for (int32_t e = 0; e < (int32_t) g.n_expert; ++e)
+            for (int32_t l = 0; l < (int32_t) g.n_layers; ++l)
+                profile.push_back({l, e});
+        std::fprintf(stderr, "strata generate: no --expert-profile: initial cache entries alternate across "
+                             "the layers\n");
     }
     // ---- layer split across GPUs: "auto" places the split points by a cost model of one decode window, measured on
     // the 5080 + 3090 rig:

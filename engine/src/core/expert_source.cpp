@@ -937,7 +937,7 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
     // is finite and plausible.  Refuse, name the number, and let the driver report it.
     if (n_embd != H) {
         d.failed = true;
-        d.fail = "the expert kernel is compiled for a 2560-wide activation";
+        d.fail = "the expert kernel is compiled for another activation width (embedding_length)";
         d.fail_layer = d.layers;
         return;
     }

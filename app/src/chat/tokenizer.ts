@@ -18,6 +18,9 @@ export class Tokenizer {
     readonly specialIds = new Map<string, number>();
     private readonly ranks = new Map<string, number>();
     private readonly split: (text: string) => string[];
+    /** Whether a piece that is a token of its own is that token, without merging its symbols (llama.cpp's
+     *  `ignore_merges`), which can give other ids than the merges. */
+    private readonly ignoreMerges: boolean;
     /** Matches the type-4 tokens, which are recognized even in text that may not contain control tokens. */
     private readonly alwaysRe?: RegExp;
     /** Matches all special tokens. */
@@ -33,7 +36,7 @@ export class Tokenizer {
      *  `{ 'tokenizer.ggml.eos_token_id': 248046 }`. */
     readonly roleIds: Record<string, number>;
 
-    /** @param pre the pre-tokenizer: `qwen35` (or empty) or a name starting with `deepseek`. */
+    /** @param pre the pre-tokenizer: `qwen35` (or empty), `qwen4` or a name starting with `deepseek`. */
     constructor(tokens: string[], merges: string[], tokenTypes: number[] = [], pre = 'qwen35',
         roleIds: Record<string, number> = {}) {
         this.tokens = tokens;
@@ -45,6 +48,7 @@ export class Tokenizer {
                 this.ranks.set(m, i);
         });
         const kind = getPreTokenizerKind(pre);
+        this.ignoreMerges = pre === 'qwen4';
         if (kind === 'deepseek3') {
             const patterns = DEEPSEEK3_PATTERNS.map(p => new RegExp(p, 'gu'));
             this.split = text => splitInSequence(patterns, text);
@@ -133,7 +137,8 @@ export class Tokenizer {
             let ids = this.pieceCache.get(piece);
             if (!ids) {
                 const mapped = Array.from(UTF8.encode(piece), b => BYTE_TO_UNICODE[b]).join('');
-                ids = this.bpe(mapped).map(t => {
+                const whole = this.ignoreMerges ? this.ids.get(mapped) : undefined;
+                ids = whole !== undefined ? [whole] : this.bpe(mapped).map(t => {
                     const id = this.ids.get(t);
                     if (id === undefined)
                         throw new Error(`BPE produced a token outside the vocabulary: ${JSON.stringify(t)}`);
@@ -248,9 +253,10 @@ const BYTE_TO_UNICODE: string[] = (() => {
 })();
 const UNICODE_TO_BYTE = new Map(BYTE_TO_UNICODE.map((ch, b) => [ch, b]));
 
-/** Gets which splitting rule a pack's `pre` names, or undefined for one this file does not know. */
+/** Gets which splitting rule a pack's `pre` names, or undefined for one this file does not know. llama.cpp splits
+ *  `qwen4` (Qwen4-35B-A3B's) by the `qwen35` rule, with `ignore_merges`. */
 function getPreTokenizerKind(pre: string): 'qwen35' | 'deepseek3' | undefined {
-    if (pre === '' || pre === 'qwen35')
+    if (pre === '' || pre === 'qwen35' || pre === 'qwen4')
         return 'qwen35';
     return pre.startsWith('deepseek') ? 'deepseek3' : undefined;
 }

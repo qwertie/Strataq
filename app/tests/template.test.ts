@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { fromOpenAI, type ChatMessage, type ToolDefinition } from '../src/chat/messages.ts';
@@ -13,6 +13,10 @@ const WEATHER = { type: 'function', function: { name: 'get_weather', description
     parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } } } as unknown as
     ToolDefinition;
 
+/** Qwen4-35B-A3B's chat template, in the pack Strataq made from its GGUF on the developer's computer. */
+const QWEN4_TEMPLATE = 'C:/AI-models/Qwen4-35B-A3B-GGUF/strataq-packs/Qwen4-35B-A3B-UD-Q4_K_S/tokenizer/'
+    + 'chat_template.jinja';
+
 describe('ChatTemplate', () => {
     it('renders the Qwen golden prompts as Python jinja2 did', () => {
         const qwen = bundled('qwen');
@@ -26,6 +30,30 @@ describe('ChatTemplate', () => {
                     c.name === 'thinking disabled' ? { enable_thinking: false } : {}), c.name).toBe(c.rendered);
         }
     });
+
+    it('gives a template that lacks an effort word the next stronger one it names', () => {
+        const efforts = new ChatTemplate("{%- if reasoning_effort not in ('xhigh', 'high', 'low') -%}"
+            + "{{- raise_exception('no') -}}{%- endif -%}{{- reasoning_effort -}}");
+        expect(['low', 'medium', 'high', 'xhigh'].map(e => efforts.render([], undefined, true,
+            { reasoning_effort: e }))).toEqual(['low', 'high', 'high', 'xhigh']);
+        const qwen38 = bundled('qwen'), user: ChatMessage[] = [{ role: 'user', content: 'Hi' }];
+        expect(qwen38.render(user, undefined, true, { reasoning_effort: 'medium' })).not.toMatch(/effort/);
+    });
+
+    it.skipIf(!existsSync(QWEN4_TEMPLATE))("renders Qwen4's own template with thinking on, off and at each effort",
+        () => {
+            const qwen4 = new ChatTemplate(readFileSync(QWEN4_TEMPLATE, 'utf8'));
+            const messages: ChatMessage[] = [{ role: 'system', content: 'Be brief.' },
+                { role: 'user', content: 'Weather?' }];
+            const render = (kwargs: Record<string, unknown>) => qwen4.render(messages, [WEATHER], true, kwargs);
+            expect(render({})).toMatch(/^<\|im_start\|>system\nReasoning effort is set to high\.\n\n# Tools\n/);
+            const end = '<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n'
+                + '<|im_start|>assistant\n<think>';
+            expect(render({}).slice(-end.length)).toBe(end);
+            expect(render({ enable_thinking: false })).toMatch(/effort is set to off\.[^]*<think><\/think>$/);
+            for (const effort of ['low', 'medium', 'high', 'xhigh'])
+                expect(render({ reasoning_effort: effort })).toMatch(/<think>$/);
+        });
 
     it('renders the DeepSeek golden prompts', () => {
         const ds = bundled('deepseek41');

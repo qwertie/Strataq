@@ -8,6 +8,14 @@ import { Tokenizer } from '../src/chat/tokenizer.ts';
 const golden = JSON.parse(readFileSync(new URL('./fixtures/tokenizer-golden.json', import.meta.url), 'utf8')) as
     Record<string, { folder: string; cases: { text: string; special: boolean; ids: number[] }[] }>;
 
+describe('Tokenizer', () => {
+    it("takes a piece that is a token as that token under qwen4's rule (llama.cpp's ignore_merges)", () => {
+        const tokens = ['a', 'b', 'c', 'ab', 'abc'];
+        expect(new Tokenizer(tokens, ['a b'], [], 'qwen35').encode('abc')).toEqual([3, 2]);
+        expect(new Tokenizer(tokens, ['a b'], [], 'qwen4').encode('abc')).toEqual([4]);
+    });
+});
+
 describe.each(Object.entries(golden))('Tokenizer (%s)', (_, { folder, cases }) => {
     it.skipIf(!existsSync(folder))('matches the reference ids and round-trips', async () => {
         const tok = await Tokenizer.load(folder);

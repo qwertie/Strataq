@@ -1,8 +1,8 @@
 /// <reference lib="esnext.float16" />
 /**
- *  Makes the pack the Qwen3.8 engine (strata-qwen4) reads beside a Qwen3.8-Flash-Next GGUF (architecture `qwen4exp`).
- *  A port of the deleted terminal/tools/iq_pack.py, run without `--base` or `--skip-experts`. The experts stay in
- *  the GGUF, so the pack holds:
+ *  Makes the pack the Qwen3.8 engine (strata-qwen4) reads beside a GGUF of architecture `qwen4exp`
+ *  (Qwen3.8-Flash-Next, Qwen4-35B-A3B). A port of the deleted terminal/tools/iq_pack.py, run without `--base` or
+ *  `--skip-experts`. The experts stay in the GGUF, so the pack holds:
  *
  *  - native_experts.txt: each layer's expert formats and where its gate, up and down tensors are in the GGUF files.
  *    Written last: a pack without it is unfinished.
@@ -32,7 +32,7 @@ import { writeTokenizer } from './tokenizer-export.ts';
 /** Makes the pack of the model whose single or first GGUF file is `firstShard` in the folder `out`. `log` gets a
  *  line for each step. Throws, before any file of the pack changes, if the model cannot be packed. */
 export async function buildQwen38Pack(firstShard: string, out: string, log: (line: string) => void): Promise<void> {
-    const model = await readGgufModel(firstShard);
+    const model = getTrunk(await readGgufModel(firstShard));
     const [first] = model.files;
     if (model.files.length > 1)
         log(`model shards: ${model.files.map(f => path.basename(f.path)).join(', ')}`);
@@ -119,6 +119,22 @@ const FORM: Readonly<Record<string, string>> = {
     'ple_norm_query.weight': 'F32', 'ssm_a': 'F32', 'ssm_conv1d.weight': 'F32', 'ssm_dt.bias': 'F32',
     'ssm_norm.weight': 'F32',
 };
+
+/** Gets the number of a `qwen4exp` model's trunk layers: its blocks less the MTP blocks after them
+ *  (`nextn_predict_layers`; Qwen4-35B-A3B's blk.40), which the engine counts apart. `metadata` is the model's.
+ *  Returns undefined if it has no block count. */
+export function getTrunkLayerCount(metadata: Record<string, GgufValue>): number | undefined {
+    const get = (key: string) => metadata[`${metadata['general.architecture']}.${key}`];
+    const blocks = get('block_count');
+    return typeof blocks === 'number' ? blocks - Number(get('nextn_predict_layers') ?? 0) : undefined;
+}
+
+/** Gets `model` without the tensors of its MTP blocks (getTrunkLayerCount), which the pack leaves out. */
+function getTrunk(model: GgufModel): GgufModel {
+    const trunk = getTrunkLayerCount(model.files[0].metadata) ?? Infinity;
+    const isTrunk = (name: string) => Number(/^blk\.(\d+)\./.exec(name)?.[1] ?? -1) < trunk;
+    return { ...model, tensors: new Map([...model.tensors].filter(([name]) => isTrunk(name))) };
+}
 
 /** Plans native_experts.txt: each layer's expert formats, blob size and GGUF offsets (absolute in the file that
  *  holds each tensor). A layer whose experts are not in the first file names its file; one whose roles are in

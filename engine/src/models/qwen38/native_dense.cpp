@@ -44,6 +44,9 @@ int64_t get_layer_of(const std::string& name) {
     if (name.rfind("blk.", 0) != 0 || name.find("ple") != std::string::npos) return -1;
     return std::strtol(name.c_str() + 4, nullptr, 10);
 }
+/// Whether `name` is a matrix of an MTP block the file carries after the trunk (Qwen4-35B-A3B's blk.40), which this
+/// loader leaves alone.  The trunk is the loaded shape's layer count, which the model's must equal.
+bool is_past_trunk(const std::string& name) { return get_layer_of(name) >= get_kernel_geometry().n_layers; }
 /// Gets STRATA_HC_Q8 as Settings::tri reads it, with "auto" read as no choice.
 int get_hc_q8_choice() {
     const char* v = strata::settings().text("hc-q8");
@@ -93,7 +96,7 @@ bool hc_q8_stage_local() {
 }
 bool hc_q8_name(const std::string& name) {
     if (name == "output_hc_down.weight" || name == "output_hc_up.weight") return true;   // S25: the final mixer too
-    if (name.rfind("blk.", 0) != 0) return false;
+    if (name.rfind("blk.", 0) != 0 || is_past_trunk(name)) return false;
     static const char* suffixes[] = {".hc_attn_down.weight", ".hc_attn_up.weight", ".hc_attn_inject.weight",
                                      ".hc_ffn_down.weight", ".hc_ffn_up.weight", ".hc_ffn_inject.weight"};
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
@@ -162,7 +165,7 @@ std::vector<uint8_t> q8_0_of_bf16(const uint16_t* x, uint64_t n) {
 }
 bool eligible(const strata::TensorInfo& tensor, bool include_ple_key) {
     const auto& name = tensor.name;
-    if (name.rfind("blk.", 0) != 0) return false;
+    if (name.rfind("blk.", 0) != 0 || is_past_trunk(name)) return false;
     // Match the native PLE kernel: Q2_0, IQ3_XXS, IQ4_XS and Q8_0 (UD-Q4_K_XL). Other keys retain the packed BF16
     // fallback.
     if (name == "blk.1.ple_key.weight")

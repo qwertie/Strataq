@@ -36,10 +36,23 @@ export class ChatTemplate {
         const kept = messages.filter((m, i) => i === messages.length - 1 || !isEmptyAssistantTurn(m));
         return this.template.render({
             messages: kept, tools: tools?.length ? tools : undefined, add_generation_prompt: addGenerationPrompt,
-            dict: makeDict, ...kwargs,
+            dict: makeDict, ...kwargs, ...this.getNamedEffort(kwargs.reasoning_effort),
         });
     }
+
+    /** Gets a replacement for the reasoning effort `effort` if it is a word of QWEN_EFFORTS that the template does
+     *  not name (Qwen4's template refuses "medium"): the next stronger word that it names. Returns no variables if
+     *  `effort` needs no replacement or has none. */
+    private getNamedEffort(effort: unknown): TemplateKwargs {
+        const isNamed = (word: string) => this.source.includes(`'${word}'`) || this.source.includes(`"${word}"`);
+        const at = QWEN_EFFORTS.indexOf(String(effort));
+        const stronger = at < 0 || isNamed(QWEN_EFFORTS[at]) ? undefined : QWEN_EFFORTS.slice(at + 1).find(isNamed);
+        return stronger ? { reasoning_effort: stronger } : {};
+    }
 }
+
+/** The reasoning efforts that the Qwen templates know, weakest first. */
+const QWEN_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
 function isEmptyAssistantTurn(m: ChatMessage) {
     return m.role === 'assistant' && !getText(m.content).trim() && !m.tool_calls?.length
