@@ -31,7 +31,12 @@ int main() {
     CHECK(nv_default_env(10, 0).empty());
     CHECK(nv_default_env(8, 9).empty());
     CHECK(nv_default_env(7, 5).empty());
-    CHECK(!nv_default_env(8, 6).empty());
+    const auto sm86 = nv_default_env(8, 6);
+    CHECK(sm86.size() == 7);
+    CHECK(find(sm86, "pf-fused") && *find(sm86, "pf-fused") == "1");
+    set_env("sm86-perf", "0");
+    CHECK(nv_default_env(8, 6).empty());
+    unset_env("sm86-perf");
     CHECK(!nv_default_env(6, 0).empty());
     // round 0212: STRATA_MMQ_KQ=1 is a default for compute capability 8.0+ (owner yes 11-03), with its own off switches
     unset_env("nv-kq-default");
