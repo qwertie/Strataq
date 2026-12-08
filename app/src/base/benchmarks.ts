@@ -258,12 +258,10 @@ export const ALLOC_TOLERANCE = 0.05;
 export function getInputsKey(item: EntryInputs | TestSettings): string {
     const { loads: _, tests: __, runs: ___, ...inputs } = { loads: undefined, tests: undefined, runs: undefined,
         ...item };
-    if ('hardware' in inputs) {
-        const { ramAlloc: _ram, gpus, ...hardware } = inputs.hardware;
-        return JSON.stringify(sortKeys({ ...inputs, hardware: { ...hardware,
-            gpus: gpus.map(({ alloc: _alloc, ...gpu }) => gpu) } }));
-    }
-    return JSON.stringify(sortKeys(inputs));
+    // (JSON leaves out the memory figures, made undefined)
+    const hardware = 'hardware' in inputs ? { ...inputs.hardware, ramAlloc: undefined,
+        gpus: inputs.hardware.gpus.map(g => ({ ...g, alloc: undefined })) } : undefined;
+    return JSON.stringify(sortKeys({ ...inputs, hardware }));
 }
 
 /** Adds an engine start's `load` and test `results` to the entry of `file` that has the inputs `inputs` (and to its
