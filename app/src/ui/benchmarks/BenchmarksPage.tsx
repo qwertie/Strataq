@@ -117,8 +117,9 @@ function Glossary() {
             <dd>Generation and prompt processing (prefill) speed in tokens/sec after warmup. In case of multiple
                 concurrent conversations this shows tokens accepted by all. PP reads a prompt of
                 {' '}{LONG_PROMPT_TOKENS.toLocaleString('en-US')} tokens, stopping at the end of a chunk after 30
-                seconds. In parentheses: calculated theoretical max speed without MTP based on memory bandwidth, if
-                all experts are in RAM.</dd>
+                seconds. In parentheses: calculated theoretical max speed without MTP based on memory bandwidth.
+                For generation, every weight a step uses is read from GPU memory, wherever the experts are; for PP,
+                every expert is copied to the GPU over PCIe once per chunk.</dd>
             <dt>Concurrency+MTP</dt>
             <dd>Number of concurrent conversations + max number of draft tokens = number of "rows" (in parentheses:
                 sp = standard prompts. The draft acceptance rate is shown if MTP is on).</dd>

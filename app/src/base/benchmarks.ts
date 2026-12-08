@@ -206,8 +206,8 @@ export interface BenchmarkSummary {
     /** The prompt-reading speed of the entry's engine starts with the drafter loaded if the test leaves rows free
      *  for its guesses, else without. */
     ppTps: number;
-    /** Transfer-only estimates without a drafter if every expert is in RAM (getGenBound, getPromptBound).
-     *  These omit compute and assume sequential transfers; they are not strict upper bounds. */
+    /** Transfer-only estimates without a drafter (getGenBound, getPromptBound). These omit compute and assume
+     *  sequential transfers; they are not strict upper bounds. */
     genBound?: number;
     ppBound?: number;
     transfer: TransferSpeeds;
@@ -340,20 +340,20 @@ export function getTemperature(entry: BenchmarkEntry, test: TestSettings): numbe
 }
 
 /**
- *  Gets the generation speed (tokens per second, all conversations together) that the memory speeds allow without
- *  a drafter, if every expert is in RAM: each step reads the dense weights from the GPUs' memory once and, from the
- *  RAM, the experts the step's `concurrency` tokens pick (as many different ones as tokens that pick experts at
- *  random would). Undefined when the RAM's or the GPUs' speed is unknown.
+ *  Gets the generation speed (tokens per second, all conversations together) that the GPUs' memory speed allows
+ *  without a drafter: each step reads from the GPUs' memory the dense weights once and the experts the step's
+ *  `concurrency` tokens pick (as many different ones as tokens that pick experts at random would). It ignores where
+ *  the experts actually are: the share of the reads that the GPUs hold is unknown, and higher than their share of the
+ *  experts, since they hold the most used ones. Undefined when the GPUs' speed is unknown.
  *  This transfer-only estimate omits compute and overlap.
  */
 export function getGenBound(weights: ModelWeights, speeds: TransferSpeeds, concurrency: number)
     : number | undefined {
     const vram = speeds.vram?.length ? sum(speeds.vram) / speeds.vram.length : undefined;
-    if (!speeds.ram || !vram || !weights.expertsPerLayer)
+    if (!vram || !weights.expertsPerLayer)
         return undefined;
     const picked = 1 - (1 - weights.expertsPerToken / weights.expertsPerLayer) ** concurrency;
-    const seconds = getGB(weights.totalMiB - weights.expertMiB) / vram + getGB(weights.expertMiB) * picked / speeds.ram;
-    return concurrency / seconds;
+    return concurrency * vram / getGB(weights.totalMiB - weights.expertMiB + weights.expertMiB * picked);
 }
 
 /**
