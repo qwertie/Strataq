@@ -3350,9 +3350,16 @@ bool Model::is_cpu_share_default_ok() {
 }
 
 void Model::arm_prompt_cpu_share() {
+#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+    constexpr bool cuda = false;
+#else
+    constexpr bool cuda = true;
+#endif
     // #1595: not by default when the cache holds every expert (nothing to take)
     strata::prefill::Prefill::arm_cpu_share(!o.no_pool,
-        !multi_gpu && !o.no_pool &&
+        strata::prefill::share_rules::default_share_layout(multi_gpu ? (int) split_devs.size() : 0,
+                                                           strata::settings().tri("split-cpu-share"), cuda) &&
+        !o.no_pool &&
         strata::prefill::share_rules::default_share_has_work(xcache.resident(), (int64_t) (g.n_layers * g.n_expert)) &&
         is_cpu_share_default_ok());   // H11
 }

@@ -1142,6 +1142,10 @@ warm-up, CPU share off (one start) and `auto` (two starts):
 | Off | 17-24 | 98-110 | 215-218 | 317-325 | 479-482 | 614-615 |
 | Auto | 17-24 | 147-182 | 377-406 | 504-571 | 653-666 | 688-719 |
 
+So the share is now on by default on a layer split of two cards (CUDA only), as on one card:
+`STRATA_SPLIT_CPU_SHARE=0` or `STRATA_PREFILL_CPU_SHARE=0` turns it off. Three or more cards were not measured and
+keep it off.
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no

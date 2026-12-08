@@ -1048,6 +1048,8 @@ constexpr SettingInfo kSettings[] = {
      "Skips the layer split's step that retries with fewer cards when memory is short. Off by default."},
     {"split-cover-b", Number, Qwen38, Experimental,
      "Sets the coverage-curve exponent of the layer split search. Default 3.0; setting it turns the curve on."},
+    {"split-cpu-share", Switch, Qwen38, Default,
+     "Arms the CPU prompt share by default on a layer split of two cards. On by default on CUDA; 0 turns it off."},
     {"split-early-off", Switch, Qwen38, Experimental,
      "Leaves the early explicit layer split to the placement search. Off by default."},
     {"split-link-abs", Switch, Qwen38, Experimental,
