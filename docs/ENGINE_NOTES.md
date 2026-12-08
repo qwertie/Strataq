@@ -1151,6 +1151,10 @@ stream, so the GPU's wait for the routing no longer waits for it; the activation
 and the pinned buffers are taken when the prompt path starts, not in the first prompt. Two starts each, A B B A, the
 same prompts: on the split +3% to +6% at 517 to 3,077 tokens, on the 3080 alone +2% to +4%.
 
+`STRATA_PREFILL_CPU_SHARE_NT=N` (upstream 16c3fa0cd, off by default) lets the CPU take experts that up to N of a
+chunk's tokens use, not only up to 8. N=32 against the default, the same runs: on the split up to 10% faster but within
+the spread between starts, on the 3080 alone no change. It stays off.
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no

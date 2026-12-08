@@ -905,6 +905,8 @@ constexpr SettingInfo kSettings[] = {
      "Lets the CPU pool compute rarely-routed experts in short prompts. Auto by default; 0 turns it off."},
     {"prefill-cpu-share-max", Int, Qwen38, OptIn,
      "Sets the largest chunk (tokens) the CPU share may stage. Default 3072, at least 1024."},
+    {"prefill-cpu-share-nt", Int, Qwen38, OptIn,
+     "Lets the CPU share take experts of up to this many of a chunk's tokens (at most 256). Default 8."},
     {"prefill-dump-r", Text, Qwen38, Debug, "Writes the final residuals of every 64th position to this file."},
     {"prefill-dump-r-all", Text, Qwen38, Debug,
      "Writes every position's final residual as BF16 to this file, for draft-layer training data."},

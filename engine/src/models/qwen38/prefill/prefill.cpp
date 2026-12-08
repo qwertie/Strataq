@@ -334,6 +334,17 @@ inline int64_t cpu_share_max() {
         return g_share_limit_arch > 0 ? g_share_limit_arch : strata::prefill::share_rules::default_share_limit();
     return v;
 }
+// STRATA_PREFILL_CPU_SHARE_NT (upstream BW-3 / BW-4, opt-in): the most tokens of a chunk one expert may route and
+// still be the CPU share's to take.  Unset or at most the pool's MAXT (8): only the experts a few tokens route to.  N >
+// 8: also experts of up to N tokens (cheapest first, as before), run as jobs of MAXT tokens that share the blob (each
+// token's row is the same bits whatever its job).  An expert's rows cost N x 10 KB over the link, so an expert of
+// ~300 tokens costs more to bring back than to copy in: N is clamped to 256.
+inline int cpu_share_nt() {
+    static const int v = std::clamp(strata::settings().int_or("prefill-cpu-share-nt", 0),
+                                    (int) strata::kernels::cpu::MAXT, 256);
+    return v;
+}
+constexpr int64_t kShareRowsMax = 16384;   // the CPU share's rows a layer may take: 16384 x 2560 floats = 160 MiB pinned
 // On a layer split every stage may have the pool (set_cpu_pool), and the stages read different chunks at the same time:
 // one stage at a time takes it for a chunk, the other reads its chunk with the GPU alone.
 std::atomic<bool> g_cpu_pool_busy{false};
@@ -1837,7 +1848,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     // one that cannot be had is tried again there
     if (cpu_pool_ != nullptr && cpu_share_on()) {
         const int64_t ts = std::min<int64_t>(chunk, cpu_share_max());
-        const size_t rows = (size_t) std::min<int64_t>(ts * K, (int64_t) strata::kernels::cpu::MAXT * g.n_expert);
+        const size_t rows = (size_t) std::min<int64_t>({ts * K, (int64_t) cpu_share_nt() * g.n_expert, kShareRowsMax});
         (void) Impl::pin_floats(m.cpu_x, m.cpu_x_n, (size_t) ts * N);
         (void) Impl::pin_floats(m.cpu_rows, m.cpu_rows_n, rows * N);
         (void) m.pin_ones(rows);
@@ -4429,8 +4440,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (on_routes)
                             on_routes(l, ids_h, T * K);
                         note_route_use(l, ids_h);
-                        if (cpu_maybe) {   // the rows buffer, once, at its largest (an expert takes at most MAXT tokens' rows)
-                            const size_t cap = (size_t) std::min<int64_t>(T * K, (int64_t) strata::kernels::cpu::MAXT * m.g->n_expert) * N;
+                        if (cpu_maybe) {   // the rows buffer, once, at its largest (an expert takes at most cpu_share_nt() tokens' rows)
+                            const size_t cap = (size_t) std::min<int64_t>({T * K, (int64_t) cpu_share_nt() * m.g->n_expert, kShareRowsMax}) * N;
                             if (!Impl::pin_floats(m.cpu_rows, m.cpu_rows_n, cap))
                                 cpu_share_off("the rows buffer");
                         }
@@ -4495,7 +4506,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 ++nstream;
                                 // a blob the CPU reads from RAM: page-locked, or any other that is not assembled into a
                                 // short-lived buffer (the arena's unpinned part, the mapped experts.bin's pages)
-                                if (c <= strata::kernels::cpu::MAXT && (m.src->pinned(l, e) || !m.src->transient(l, e)))
+                                if (c <= cpu_share_nt() && (m.src->pinned(l, e) || !m.src->transient(l, e)))
                                     cand.emplace_back(c, e);
                             }
                             std::sort(cand.begin(), cand.end());
@@ -4506,6 +4517,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             // calls race with this thread's own blob_stable()/pinned() ones): the pointers are taken
                             // here, and an expert without a stable blob stays on the GPU.
                             for (size_t i = 0; i < cand.size() && n_cpu < (int64_t) take; ++i) {
+                                if (rows_cpu + cand[i].first > kShareRowsMax)
+                                    break;
                                 const int32_t e = cand[i].second;
                                 const uint8_t* b = m.src->blob_stable(l, e);
                                 if (b == nullptr) continue;
@@ -4654,16 +4667,19 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 m.cpu_jobs.clear();
                                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
                                     if (!on_cpu[(size_t) e]) continue;
-                                    strata::kernels::cpu::ExpertJobMulti j;
-                                    j.blob = cpu_blob[(size_t) e];
-                                    j.nt = m.cnt[(size_t) e];
-                                    for (int r = 0; r < j.nt; ++r) {
-                                        const int64_t p = (int64_t) m.off[(size_t) e] + r;
-                                        if (q2) j.act[r] = &m.cpu_actq[(size_t) src_h[(size_t) p]];
-                                        else j.nact[r] = m.cpu_nact.data() + (size_t) src_h[(size_t) p] * AB;
-                                        j.out[r] = m.cpu_rows + (size_t) (p - r0c) * N;
+                                    // jobs of at most MAXT tokens (cpu_share_nt) that share the expert's blob
+                                    for (int r0 = 0; r0 < m.cnt[(size_t) e]; r0 += strata::kernels::cpu::MAXT) {
+                                        strata::kernels::cpu::ExpertJobMulti j;
+                                        j.blob = cpu_blob[(size_t) e];
+                                        j.nt = std::min<int>(strata::kernels::cpu::MAXT, m.cnt[(size_t) e] - r0);
+                                        for (int r = 0; r < j.nt; ++r) {
+                                            const int64_t p = (int64_t) m.off[(size_t) e] + r0 + r;
+                                            if (q2) j.act[r] = &m.cpu_actq[(size_t) src_h[(size_t) p]];
+                                            else j.nact[r] = m.cpu_nact.data() + (size_t) src_h[(size_t) p] * AB;
+                                            j.out[r] = m.cpu_rows + (size_t) (p - r0c) * N;
+                                        }
+                                        m.cpu_jobs.push_back(j);
                                     }
-                                    m.cpu_jobs.push_back(j);
                                 }
                                 cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
                                 cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
