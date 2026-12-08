@@ -19,6 +19,9 @@
  *      --save            keep the result as the pack's newest snapshot
  *      --exact           pass only when every setup is bitwise the snapshot's
  *      --noise-env N=V   start the engine again with this setting and run `gpu` there as `noise_env`
+ *      --prompt-file F   ask this file's text instead of the short question: only the question runs on the prompt
+ *                        path (the answer is fed in decode steps), so a long one checks that path's settings;
+ *                        ignored when there is a snapshot
  *      --gpu-stream      start the engine again with --gpu-experts-only and run `gpu_stream` there
  *
  *  `compare` prints the same table for two saved results (default snapshot: the pack's newest other than NEW). Both
@@ -64,6 +67,7 @@ const OPTIONS = {
     save: { type: 'boolean' },
     exact: { type: 'boolean' },
     'noise-env': { type: 'string' },
+    'prompt-file': { type: 'string' },
     'gpu-stream': { type: 'boolean' },
 } as const;
 
@@ -119,10 +123,11 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     let result: ParityResult;
     try {
         const { prompt, forced, setups, experts } = await withEngine(getStart(''), async model => {
-            const conversation = fromOpenAI({ messages: [{ role: 'user', content: PROMPT }],
+            const question = o['prompt-file'] ? readFileSync(o['prompt-file'], 'utf8') : PROMPT;
+            const conversation = fromOpenAI({ messages: [{ role: 'user', content: question }],
                 chat_template_kwargs: { enable_thinking: false } }, model.family);
             const prompt = snapshot?.prompt
-                ?? { text: PROMPT, ids: model.tokenizer.encode(model.renderPrompt(conversation), true) };
+                ?? { text: question, ids: model.tokenizer.encode(model.renderPrompt(conversation), true) };
             const forced = snapshot ? snapshot.forced.slice(0, tokens)
                 : await generateAnswer(model.engine, prompt.ids, tokens ?? ANSWER_TOKENS);
             return { prompt, forced, ...await runSetups(model.engine, prompt.ids, forced, seed) };

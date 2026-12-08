@@ -1142,6 +1142,26 @@ prose prompts and the word list, two reads each: split +15% at 517 tokens, +9% a
 little: the final rows of the 16K prose prompt differ from MMQ's by 5.6% (RMS), where the CPU share moves a 2K prompt's
 by 4.3%.
 
+**What the two defaults do to the answers** (8 December 2026). `npm run parity` feeds a short question and checks
+the answer, so only the question runs on the prompt path. Its new `--prompt-file` asks a long one instead: here prose
+of 1,144 and 4,453 tokens, with the same forced answer of 128 tokens in every run, scored in the `cpu` setup (every
+expert of the answer on the CPU, so the decode is the same and only the prompt path differs). Mean KL of the next-token
+distribution against the first run, top-1 agreement in brackets:
+
+| Change | 1,144 tokens | 4,453 tokens |
+| --- | --- | --- |
+| 3080 alone, CPU share off: `STRATA_PF_FUSED=0` against the default | 1.7e-3 (98.4%) | 1.5e-3 (98.4%) |
+| the same, the default again (noise) | 6.5e-4 (97.7%) | 6.2e-4 (99.2%) |
+| 3080 alone, defaults: `STRATA_PF_FUSED=0` | 1.2e-3 (99.2%) | 1.3e-3 (99.2%) |
+| the same, the default again (noise) | 1.3e-3 (97.7%) | 7.9e-4 (98.4%) |
+| Split (auto): `STRATA_SPLIT_CPU_SHARE=0` | 1.4e-3 (100%) | 6.3e-4 (99.2%) |
+| the same, the default again (noise) | 1.4e-3 (100%) | 8.0e-4 (100%) |
+
+Two starts of the same build do not give the same bits even with the CPU share off, so each change is compared with
+the noise of a second start. The fused kernels move the answers about 2.5 times as much as that noise, less than the
+mean KL of about 0.004 below 1,024 tokens accepted for the CPU share on one card; so they stay the default. The CPU
+share on a split moved them no more than the noise did.
+
 Below 1,024 tokens a chunk still waits for each layer's routing and then copies the experts it uses. The 2x gap
 noted here before (the 3080 alone at 512 tokens: 301 against 604 tok/s) was mostly the CPU share, which only that path
 has, and the routed stream being off. Like for like (CPU share off, 3080 alone, prose and C++, 512 tokens, three reads
