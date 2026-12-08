@@ -1236,7 +1236,75 @@ time, every later read 11.0-11.2 s; no read stood out. In other runs single chun
 "host staging" (`STRATA_PREFILL_TIMING`): the RAM's page pool takes experts only while the engine serves, so an expert
 neither it nor a card holds is read from the SSD. Reading the same 14K-token prompt 8 times in one start read about
 1 GB from the disks each time (`/proc/diskstats`; 1 MB in 10 s with the engine idle), and each read was a little slower
-than the one before (11.07 to 11.81 s). Why the pool does not keep those experts was not found.
+than the one before (11.07 to 11.81 s). Why the pool does not keep those experts: below.
+
+**Why the experts are read from the SSD again** (8 December 2026). The RAM pool's counters (`EXPERT_TRAFFIC`'s
+`ssd_bytes`), printed after each request by a temporary line, IQ3_S, 32 GiB RAM pool, one start each:
+
+| Setup | Read | From the SSD a read |
+| --- | --- | --- |
+| 3060 alone | prose, 270 / 1,037 / 3,078 tokens | 3.6-5.1 / 4.7-5.2 / 12.5-13.2 GB |
+| 3060 first with 8 layers, then the 3080 | the word list, 4 times | 10.3-11.0 GB |
+
+Most of it comes from the OS's file cache (the disks read about 1 GB a read, as above); `ssd_bytes` counts what the
+engine asks the file for. Two things add up:
+
+- The prompt path borrows its buffers from the pools (5.69 GiB of VRAM for 8,192-token chunks on the split), and the
+  cards' experts that leave for them are not in RAM: the RAM pool leaves the GPUs' experts to them, and the copy back
+  to RAM moved none in these runs ("0 copied back to RAM" in the lend's line; why was not found). So the chunks read
+  them from the SSD, and afterwards the cards' refill reads them once more.
+- The RAM pool takes experts only between requests: `fill_round` runs when the engine is idle and after the GPUs'
+  own refill. Prompts read back to back leave it no time, so the experts it lacks stay missing (on the 3060 alone
+  4,730 after the first read, 5,841 after eight more), and an expert the prompt path reads from the SSD goes to a
+  staging buffer, not into the pool. On the 3060 alone the pool could not hold them all anyway (32.5 GiB for about
+  35 GiB of experts the card lacks).
+
+Keeping each expert the prompt path reads from the SSD in a free page of the RAM pool (`RamExperts::copy_blobs`, no
+expert giving way) was tried, A B B A: the 3060 alone read the same bytes and at the same speed (no free pages); the
+split read the word list 1-5% faster per start (1,655 against 1,601 tok/s on average, within the spread between
+starts) but still read 4-11 GB a read from the file, as the RAM pool's own lend then evicts what it kept. It was not
+kept. Copying the lent experts back into RAM, or letting the RAM pool hold the experts the cards lend out, would be
+the fix; it was not done.
+
+**Where a short prompt's time goes** (8 December 2026). Prose, two reads of each size after a warm-up read of the word
+list, defaults (CPU share on), `STRATA_PREFILL_TIMING=1`, seconds of the whole request and, in brackets, the prompt
+path's own wait for expert copies:
+
+| Tokens | 3080 alone | 3060 alone | 3060 alone, CPU share off | Split, auto (17 on the 3060) |
+| ---: | --- | --- | --- | --- |
+| 264 | 1.4-1.7 (0.23-0.30) | 5.2-6.7 (2.7-3.2) | 9.5-10.7 | 2.3-3.9 (0.02-0.08) |
+| 1,031 | 2.3 (0.69-0.70) | 9.0-9.1 (6.4) | 14.2 | 2.1 (0.09-0.29) |
+| 3,072 | 3.6-3.8 (1.8) | 15.8-15.9 (12.1) | 15.8 | 4.4-4.6 (0.65-1.39) |
+
+The 3060 alone waits for its link: 6.4 s at 1,031 tokens is 18 GB at 2.8 GB/s, about three quarters of the 66% of
+the ~37 GB of experts it lacks that such a chunk uses; the CPU computes the rest. The 3080 alone waits 0.7 s (9.4 GB
+at 13.4 GB/s), and below 3,072 tokens its GPU also stands idle while the host hands over each layer's copies
+(0.33-0.50 s of "gather"). So both cards are limited by the copies, as the bytes and the link speeds predict, and the
+expert maths is not the limit. Outside the prompt path a request spends about 0.12 s before the read (taking up the
+conversation) and 0.06-0.09 s on the turn's last 6 tokens, which are read through the decode windows
+(`--short-read`) after a restore point. The split's slow first short read comes after the long warm-up read: that
+read's buffers evicted about 2,500 experts, and their refill from the SSD runs during the next reads (one 264-token
+read took 12.8 s).
+
+The CPU share copied the whole of each layer's input to RAM, though its experts read only some of the tokens. The GPU
+now gathering only those tokens' rows into mapped RAM (after the routing) was measured A B B A at 264 to 3,072
+tokens: the 3060 alone and the 3080 alone within 0.5% and 1%, the split with 10 layers on the 3060 0-3% faster, within
+the spread between starts. The copy runs in the other direction of the link than the experts, so it was not in the
+way. It was not kept.
+
+**One path for the copies: a design** (not built). The routed stream copies a layer's experts in expert-id order before
+the layer's routing is known, and the walk computes them in the same order; at 512 tokens it copied 69% of what the card
+lacks where the chunk used 54%. Copying the likeliest experts first would copy fewer unused ones, but the walk's order
+of the products would change, and with it the bits. A way that keeps the bits: keep each expert's ring slot (its
+position in id order, `k % ring`) and the walk's order, and change only the order in which the issuer fills the slots,
+by the experts' routing frequency in the profile or in the previous chunk. The walk then waits for each slot's own copy
+event, as now; an expert copied late only delays its own turn. This needs a ring that holds one layer's lacked experts
+beyond the copies in flight (on the 3080 alone about 360 experts, 0.65 GB; `ring_slots` allows up to 512 within its byte
+budget), so that the issuer can fill any slot of the current layer. What it could save: the unused copies before the
+routing, at most the 15 points between 69% and 54% at 512 tokens, about 0.1 s of the 3080's 2.5 s at that size, less
+where chunks use more of their experts (79% at 4,096 tokens). Below 3,072 tokens on one card the CPU share's staged walk
+runs instead, which waits for the routing and copies only the used experts; so the gain is limited to a split's chunks
+of 1,024 to 3,072 tokens and one card's above that.
 
 ## Wanted: the GPU's own plan on a discrete card
 
