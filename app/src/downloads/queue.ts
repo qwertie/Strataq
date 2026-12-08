@@ -343,7 +343,7 @@ export async function unpackArchive(archive: string, folder: string, members: re
 }
 
 /** Moves the files and folders in `from` into the folder `to` (made if absent), replacing files of the same name,
- *  and removes `from`. */
+ *  and removes `from`. A locked Windows file can stop a merge after earlier files moved; retrying unpacks again. */
 async function moveInto(from: string, to: string) {
     if (!await stat(to).catch(() => undefined)) {
         await rename(from, to);

@@ -326,9 +326,13 @@ describe('unpackArchive', () => {
         await writeFile(path.join(folder, 'kept.dll'), 'kept');
         await expect(unpackArchive(cut, folder)).rejects.toThrow();
         expect(await readdir(folder)).toEqual(['kept.dll']);
+        await writeFile(path.join(folder, 'a.dll'), 'old');
+        await mkdir(path.join(folder, 'sub'));
+        await writeFile(path.join(folder, 'sub', 'big.dll'), 'old');
         await writeFile(path.join(scratch, '.unpacked.unpacking', 'stale.dll'), 'stale');
         await unpackArchive(archive, folder);
         expect((await readdir(folder)).sort()).toEqual(['a.dll', 'kept.dll', 'sub']);
+        expect(await readFile(path.join(folder, 'a.dll'), 'utf8')).toBe('a');
         expect(await readFile(path.join(folder, 'sub', 'big.dll'))).toEqual(big);
         expect(await readdir(scratch)).not.toContain('.unpacked.unpacking');
     });
