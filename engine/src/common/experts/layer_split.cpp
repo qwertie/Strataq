@@ -248,7 +248,7 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
         const double first_ms = best_ms;
         // #2644 (two cards): first a placement in which each card owns at least its share of the layers by its prompt
         // speed (4060 Ti 16 GB + 3060 12 GB: the three-layer rule's K=3 left the 3060 idle, -44% prefill), or by its
-        // room for experts, read at the even split, where a card's prompt speed is unknown
+        // room for experts on both cards, read at the even split, if either prompt speed is unknown
         bool share_pick = false;
         if (ns == 2) {
             const bool timed = std::all_of(p.cards.begin(), p.cards.end(),

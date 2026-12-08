@@ -140,8 +140,8 @@ int main() {
         CHECK(!floors_exceed_minimum(share_floors({0, 0}, L)));
         CHECK(!below_floors({}, 48, {}));
     }
-    {   // a prompt layer costs the decode layer plus the expert stream over the link; an unprobed link adds nothing
-        CHECK(get_prompt_layer_ms(1.0, 0.0) == 1.0 && get_prompt_layer_ms(1.0, -1.0) == 1.0);
+    {   // An unprobed link must leave the prompt cost unknown so the planner can use room shares.
+        CHECK(get_prompt_layer_ms(1.0, 0.0) == 0.0 && get_prompt_layer_ms(1.0, -1.0) == 0.0);
         CHECK(get_prompt_layer_ms(1.0, 9.0) == 1.0 + kPromptStreamMsGbps / 9.0);
         // the 3060 (28 SMs at 1.78 GHz, 2.8 GB/s) against the 3080 (68 at 1.71, 13.4 GB/s): 10 of 48 layers by speed
         const double c3060 = get_prompt_layer_ms(get_layer_ms(28 * 1.78), 2.8);

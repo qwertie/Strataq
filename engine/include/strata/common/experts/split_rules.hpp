@@ -41,9 +41,9 @@ inline bool has_tiny_stage(const std::vector<int64_t>& cuts, int64_t n_layers) {
 // #1616 retry (every stage at least kMinStageLayers) landed on the edge of that restriction: K=3, the 3060 with 3 layers,
 // 12 GB idle, 452 tok/s of prefill against 802 at 28 layers (the prompt flows through the stages as a pipeline, so one
 // busy card is the whole rig).  So before that retry, a two-stage rig is asked for a placement in which each stage owns at
-// least its share of the layers by its prompt speed (get_prompt_layer_ms), or by its room for experts where the speed
-// is unknown; the three-layer rule stays the second try, and the first pick the last.  Shares by room gave an RTX 3060
-// (x4) + 3080 (x16) 17 of 48 layers, which read a 14K prompt 15-26% slower than 8 to 12 (see kPromptStreamMsGbps).
+// least its share of the layers by its prompt speed (get_prompt_layer_ms), or by room for experts on both cards if
+// either speed is unknown; the three-layer rule stays the second try, and the first pick the last. Shares by room gave
+// an RTX 3060 (x4) + 3080 (x16) 17 of 48 layers; 8 to 12 read a 14K prompt faster (see kPromptStreamMsGbps).
 
 /// Per stage, the fewest layers the share retry accepts: floor(n_layers x weight_i / sum of weights), at least
 /// kMinStageLayers, and (when the floors would not fit) trimmed from the largest back toward kMinStageLayers until
@@ -140,16 +140,16 @@ constexpr double kLinkScaleMin = 4.0;
 /// its clock in GHz): the old engine's fit, in which an RTX 3090 (82 SMs at 1.70 GHz) takes about 0.52 ms.
 inline double get_layer_ms(double speed) { return 0.33 * (84.0 * 2.617) / speed; }
 
-/// The cost of streaming a prompt's missing experts over a card's host link, in decode-layer milliseconds times GB/s.
-/// Fitted on an RTX 3060 (PCIe 3.0 x4, 2.8 GB/s) + RTX 3080 (x16, 13.4 GB/s), Qwen3.8 IQ3_S, 48 layers: the 14K prompt
+/// A heuristic stream weight for the two-card share retry, in decode-layer milliseconds times GB/s. It does not
+/// account for cache coverage or model size and is not a measured transfer time. Fitted on just one PC:
+/// RTX 3060 (PCIe 3.0 x4, 2.8 GB/s) + RTX 3080 (x16, 13.4 GB/s), Qwen3.8 IQ3_S, 48 layers. The 14K prompt
 /// read fastest with 10-12 layers on the 3060 when the cards overlap (1,756-1,770 tok/s, 1,499 at 17) and with 8-10
 /// when they take turns; 9.0 makes the 3060's prompt layer 3.6x the 3080's, a share of 10 layers.
 constexpr double kPromptStreamMsGbps = 9.0;
 
-/// Gets the relative time one layer of a long prompt takes on a card: its decode layer's `layer_ms` (its compute) plus
-/// the expert stream over its `link_gbps` (<= 0: not probed, no stream term).
+/// Gets a relative prompt-layer cost for the two-card share retry; returns 0 when the host link is unprobed.
 inline double get_prompt_layer_ms(double layer_ms, double link_gbps) {
-    return layer_ms + (link_gbps > 0.0 ? kPromptStreamMsGbps / link_gbps : 0.0);
+    return link_gbps > 0.0 ? layer_ms + kPromptStreamMsGbps / link_gbps : 0.0;
 }
 
 /// Per stage: the factor on its miss term, from the probed H2D GB/s of each stage (<= 0: not probed -> 1.0).
