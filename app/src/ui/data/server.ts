@@ -13,6 +13,9 @@ export const server$ = observable({
     /** The downloaded models that no model configuration names (ModelConfigList.unconfigured). */
     unconfiguredModels: [] as string[],
     userDataFolder: '',
+    /** True if this page was opened from another computer, which may change only some fields of a model
+     *  configuration (ModelConfigList.fromOtherComputer). */
+    fromOtherComputer: false,
     /** The question for the API key that the server asked for, while the page waits for the reader's answer
      *  (ApiKeyDialog). */
     keyQuestion: undefined as { /** True if the server refused the key kept in this browser. */ refused: boolean }
@@ -52,6 +55,7 @@ export async function refreshModelConfigs() {
     server$.configs.set(r.configs);
     server$.unconfiguredModels.set(r.unconfigured);
     server$.userDataFolder.set(r.folder);
+    server$.fromOtherComputer.set(r.fromOtherComputer);
 }
 
 /** Keeps `server$.status` current while the app runs. */

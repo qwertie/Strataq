@@ -118,6 +118,31 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
+    it('locks the fields that only this computer may change on a page opened from another computer', async () => {
+        window.location.hash = 'models';
+        const list = ANSWERS['/api/model-configs'] as object;
+        ANSWERS['/api/model-configs'] = { ...list, fromOtherComputer: true };
+        try {
+            await showApp();
+            const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent === text)!;
+            await act(async () => button('New model configuration').click());
+            await act(async () => button('▸ More settings').click());
+            const locks = [...document.querySelectorAll('fieldset.remote-lock')];
+            expect(locks.map(f => (f as HTMLFieldSetElement).disabled)).toEqual([true, true, true]);
+            expect(document.body.textContent?.split('Only the computer that runs Strataq can change these'))
+                .toHaveLength(4);
+            const field = (label: string) => [...document.querySelectorAll('label.field')]
+                .find(l => l.querySelector('.field-label')?.textContent?.startsWith(label))!;
+            for (const locked of ['Working folder', 'Rows per step', 'Library folders'])
+                expect(field(locked).querySelector(':disabled')).not.toBeNull();
+            for (const open of ['Model', 'GPUs', 'Temperature'])
+                expect(field(open).querySelector(':disabled')).toBeNull();
+            expect(button('Advanced settings…').matches(':disabled')).toBe(true);
+        } finally {
+            ANSWERS['/api/model-configs'] = list;
+        }
+    });
+
     it('recommends the larger pack that fits, and shows the installed size of a converted add-on', async () => {
         window.location.hash = 'download';
         const root = await showApp();

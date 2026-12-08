@@ -112,6 +112,8 @@ textarea { resize: vertical; }
 
 /* Forms */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px 14px; }
+/* The model configuration editor's fields that a page on another computer cannot change (RemoteLock) */
+.remote-lock { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 
 /* Dialogs */
 .dialog-backdrop {

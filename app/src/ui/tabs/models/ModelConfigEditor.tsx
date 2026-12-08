@@ -1,12 +1,12 @@
 import { type Observable } from '@legendapp/state';
 import { observer, useObservable } from '@legendapp/state/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { ENGINES, type EngineCheck } from '../../../base/engines.ts';
 import { findSizedModel } from '../../../base/model-sizes.ts';
 import {
-    formatArgLines, getArg, getFamily, getNewModelConfigName, NEW_MODEL_CONFIG, parseArgLines, setArg, splitArgs,
-    type ModelConfig, type ModelConfigEntry,
+    formatArgLines, getArg, getFamily, getNewModelConfig, getNewModelConfigName, isRemotelyEditable, parseArgLines,
+    setArg, splitArgs, type ModelConfig, type ModelConfigEntry,
 } from '../../../base/model-configs.ts';
 import { isForFamily, SETTINGS, type SettingInfo } from '../../../base/settings.ts';
 import { Dialog } from '../../common/Dialog.tsx';
@@ -123,50 +123,29 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                         <TextField label="Model configuration name" value={editing$.name}
                             placeholder="the model's name"
                             info="Shown in the table and used in the file name: <name>.json."/>
-                        {/* (until the model is known, from its file or the family chosen, no engine can be named) */}
-                        {(editing.config.arch || editing.config.exe) &&
-                            <EngineField config$={config$} check={check} startFolder={startFolder}/>}
                         {foundArch !== undefined && !isKnownArch && familyField}
-                        {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
                     </div>
+                    <RemoteLock fields={['exe', 'args']}>
+                        <div className="form-grid">
+                            {/* (until the model is known, from its file or the family chosen, no engine can be
+                                named) */}
+                            {(editing.config.arch || editing.config.exe) &&
+                                <EngineField config$={config$} check={check} startFolder={startFolder}/>}
+                            {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
+                        </div>
+                    </RemoteLock>
                     {check?.addons && check.model && 'file' in check.model &&
                         <ModelAddons key={check.model.file} addons={check.addons} modelFile={check.model.file}/>}
                     <Expander title="More settings">
                         <FlexColumn gap={14}>
-                            <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>
-                            <FlexRow align="center">
-                                <Button onClick={() => setShowAdvanced(true)}>Advanced settings…</Button>
-                                <span className="muted small">Every other setting the engine reads, with the engine's
-                                    own descriptions.</span>
-                            </FlexRow>
-                            <h3>Files and environment</h3>
-                            <div className="form-grid">
-                                <TextField label="Model name for the APIs" value={config$.model_name}
-                                    placeholder={editing.name || 'the model configuration name'}
-                                    info="The name clients send as `model`; any name is accepted while it is loaded."/>
-                                <PathField label="Tokenizer folder" kind="folder" value={config$.tokenizer}
-                                    startFolder={startFolder} placeholder="made from the model"
-                                    info="Folder with vocab.json, merges.txt and chat_template.jinja."/>
-                                <PathField label="Working folder" kind="folder" value={config$.cwd} placeholder="."
-                                    startFolder={startFolder}
-                                    info="Folder the engine runs in; relative paths start from it."/>
-                                <PathField label="Log file" kind="file" value={config$.log} startFolder={startFolder}
-                                    placeholder="logs/<name>.log"/>
-                                {(foundArch === undefined || isKnownArch) && familyField}
-                                <Select label="GPU type" value={config$.backend} emptyLabel="NVIDIA (CUDA)"
-                                    choices={[['hip', 'AMD (HIP)']]}/>
-                                <TextField label="GPUs" value={holdText(config$.gpu)} placeholder="all"
-                                    info="GPU numbers the engine may use, e.g. 0 or 0,1."/>
-                                <NumberField label="Loading time limit" unit="s" value={config$.engine_ready_s}
-                                    placeholder="900" min={10}/>
-                            </div>
-                            <div className="form-grid">
-                                <TextArea label="Library folders (one per line)" rows={3} commitOnBlur
-                                    value={holdLines(config$.lib_dirs)}
-                                    info="Added to PATH (Windows) or LD_LIBRARY_PATH (Linux), e.g. the ROCm folder."/>
-                                <TextArea label="Environment variables (NAME=value per line)" rows={3} commitOnBlur
-                                    value={holdEnv(config$.env)}/>
-                            </div>
+                            <RemoteLock fields={['args']}>
+                                <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>
+                                <FlexRow align="center">
+                                    <Button onClick={() => setShowAdvanced(true)}>Advanced settings…</Button>
+                                    <span className="muted small">Every other setting the engine reads, with the
+                                        engine's own descriptions.</span>
+                                </FlexRow>
+                            </RemoteLock>
                             <h3>Default sampling</h3>
                             <div className="form-grid">
                                 <NumberField label="Temperature" value={config$.sampling.temperature} min={0}
@@ -176,8 +155,39 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                                 <NumberField label="Top-k" value={config$.sampling.top_k} min={1} max={64}
                                     placeholder="model card"/>
                             </div>
-                            <OtherArguments args$={config$.args} config={editing.config}
-                                fields={SETTINGS.filter(fits)}/>
+                            <h3>Files and environment</h3>
+                            <div className="form-grid">
+                                <TextField label="Model name for the APIs" value={config$.model_name}
+                                    placeholder={editing.name || 'the model configuration name'}
+                                    info="The name clients send as `model`; any name is accepted while it is loaded."/>
+                                <PathField label="Tokenizer folder" kind="folder" value={config$.tokenizer}
+                                    startFolder={startFolder} placeholder="made from the model"
+                                    info="Folder with vocab.json, merges.txt and chat_template.jinja."/>
+                                {(foundArch === undefined || isKnownArch) && familyField}
+                                <Select label="GPU type" value={config$.backend} emptyLabel="NVIDIA (CUDA)"
+                                    choices={[['hip', 'AMD (HIP)']]}/>
+                                <TextField label="GPUs" value={holdText(config$.gpu)} placeholder="all"
+                                    info="GPU numbers the engine may use, e.g. 0 or 0,1."/>
+                                <NumberField label="Loading time limit" unit="s" value={config$.engine_ready_s}
+                                    placeholder="900" min={10}/>
+                            </div>
+                            <RemoteLock fields={['cwd', 'log', 'lib_dirs', 'env', 'args']}>
+                                <div className="form-grid">
+                                    <PathField label="Working folder" kind="folder" value={config$.cwd}
+                                        placeholder="." startFolder={startFolder}
+                                        info="Folder the engine runs in; relative paths start from it."/>
+                                    <PathField label="Log file" kind="file" value={config$.log}
+                                        startFolder={startFolder} placeholder="logs/<name>.log"/>
+                                    <TextArea label="Library folders (one per line)" rows={3} commitOnBlur
+                                        value={holdLines(config$.lib_dirs)}
+                                        info={'Added to PATH (Windows) or LD_LIBRARY_PATH (Linux), e.g. the ROCm '
+                                            + 'folder.'}/>
+                                    <TextArea label="Environment variables (NAME=value per line)" rows={3}
+                                        commitOnBlur value={holdEnv(config$.env)}/>
+                                </div>
+                                <OtherArguments args$={config$.args} config={editing.config}
+                                    fields={SETTINGS.filter(fits)}/>
+                            </RemoteLock>
                         </FlexColumn>
                     </Expander>
                 </FlexColumn>
@@ -199,6 +209,19 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
             setSaveError((e as Error).message);
         }
     }
+});
+
+/** Holds the fields of the editor that edit the model configuration's `fields`. On a page opened from another
+ *  computer, whose changes to fields that are not REMOTELY_EDITABLE the server refuses, it disables every control
+ *  inside (a disabled fieldset) and says why, once. The server's refusal is what protects; this only explains. */
+const RemoteLock = observer(function RemoteLock(p: { fields: string[]; children: ReactNode }) {
+    if (!server$.fromOtherComputer.get() || p.fields.every(isRemotelyEditable))
+        return p.children;
+    return (
+        <fieldset disabled className="remote-lock">
+            <span className="muted small">Only the computer that runs Strataq can change these.</span>
+            {p.children}
+        </fieldset>);
 });
 
 /** Edits the engine arguments that `fields` (the settings the editor shows fields for) do not cover, one flag per
@@ -276,13 +299,14 @@ function holdText(value$: Observable<ModelConfig['gpu']>): Holder<string | undef
 
 /** Gets a new model configuration of `model` (none if undefined) with the machine settings of `template` (another
  *  model configuration of the same machine) but no engine program, which comes from the model; its other settings
- *  are NEW_MODEL_CONFIG's. */
+ *  are NEW_MODEL_CONFIG's (getNewModelConfig). On a page opened from another computer, it takes only the settings
+ *  that such a page may set. */
 function newModelConfigFrom(template?: ModelConfig, model?: string): ModelConfig {
     const keep = ['cwd', 'lib_dirs', 'env', 'backend', 'gpu'] as const;
-    const config: ModelConfig = Object.fromEntries(
-        keep.filter(k => template?.[k] != null).map(k => [k, template![k]]));
-    return { ...config, ...(model && { model }), args: [...NEW_MODEL_CONFIG.args],
-        sampling: { ...NEW_MODEL_CONFIG.sampling } };
+    const config: ModelConfig = Object.fromEntries(keep
+        .filter(k => template?.[k] != null && (!server$.fromOtherComputer.peek() || isRemotelyEditable(k)))
+        .map(k => [k, template![k]]));
+    return { ...config, ...(model && { model }), ...getNewModelConfig() };
 }
 
 /** Checks a model configuration being edited; `check` is what the server found for it, and `originalName` the name it
