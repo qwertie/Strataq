@@ -118,8 +118,10 @@ bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gu_half_byt
                          void* gu_dst, size_t gu_stride, void* d_dst, size_t d_stride, void* stream,
                          size_t tail_off = 0, void* tail_dst = nullptr, size_t zero_bytes = 0);
 /// A Strata-pack Q2_0 expert blob (codes and fp16 scales in separate planes, gate/up rows interleaved) into GGUF
-/// Q2_0 blocks: gate/up [1280, 2560] at `gu_dst` (rows stay interleaved), down [2560, 640] at `d_dst`.  Same values.
-void gather_strata_q2(const uint8_t* blob, void* gu_dst, void* d_dst, void* stream);
+/// Q2_0 blocks: gate/up [2 n_ff, n_embd] at `gu_dst` (rows stay interleaved), down [n_embd, n_ff] at `d_dst`
+/// (Flash-Next [1280, 2560] and [2560, 640]).  Same values.  Only a compiled shape's widths have kernels
+/// (core::with_expert_widths).
+void gather_strata_q2(const uint8_t* blob, int64_t n_embd, int64_t n_ff, void* gu_dst, void* d_dst, void* stream);
 
 /// h[r, k] = silu(gate) * up of GU rows [2 n_ff wide]: interleaved (gate 2k, up 2k+1: the Strata pack) or split
 /// (gate k, up n_ff + k: GGUF).  FP32 out (the down product's quantizer reads floats).

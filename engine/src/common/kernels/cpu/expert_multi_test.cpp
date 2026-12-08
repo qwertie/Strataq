@@ -17,7 +17,7 @@
 
 namespace c = strata::kernels::cpu;
 /// Flash-Next's Q2_0 sizes (the default compiled shape).
-const c::Q2Sizes q2 = c::get_q2_sizes();
+const c::Q2Sizes q2{strata::core::FlashNext::g.n_embd, strata::core::FlashNext::g.n_ff};   // a Flash-Next expert
 
 namespace {
 // the pool's path: the gate/up rows, the second activation quantization, the down rows (what the engine's expert
@@ -26,12 +26,12 @@ void rows_path(const uint8_t* blob, const c::ActQ* const* a1, int n, float* cons
     float* ffp[c::MAXT];
     const c::ActQ* a2[c::MAXT];
     for (int t = 0; t < n; ++t) ffp[t] = ws.ff[t];
-    c::s2_expert_gu_rows_multi(blob, a1, n, ffp, 0, q2.FF);
+    c::s2_expert_gu_rows_multi(q2, blob, a1, n, ffp, 0, q2.FF);
     for (int t = 0; t < n; ++t) {
         c::act_quant_q8_1(ws.ff[t], q2.FF, ws.a2[t]);
         a2[t] = &ws.a2[t];
     }
-    c::s2_expert_down_rows_multi(blob, a2, n, out, 0, q2.H);
+    c::s2_expert_down_rows_multi(q2, blob, a2, n, out, 0, q2.H);
 }
 
 void make_blob(uint8_t* b, std::mt19937& rng) {
@@ -77,9 +77,9 @@ int main(int argc, char** argv) {
         for (int e = 0; e < E; ++e) {
             const uint8_t* blob = &blobs[(size_t) e * q2.BLOB];
             for (int n = 1; n <= c::MAXT; ++n) {
-                c::s2_expert_vnni_multi(blob, a1, n, outs, wsm);
+                c::s2_expert_vnni_multi(q2, blob, a1, n, outs, wsm);
                 for (int t = 0; t < n; ++t) {
-                    c::s2_expert_vnni_q(blob, acts[t], out_single, ws);
+                    c::s2_expert_vnni_q(q2, blob, acts[t], out_single, ws);
                     if (std::memcmp(out_single, out_multi[t], sizeof out_single) != 0) {
                         std::fprintf(stderr, "FAIL expert %d n=%d token %d differs\n", e, n, t);
                         ++fail;
@@ -103,9 +103,9 @@ int main(int argc, char** argv) {
     std::printf("%d experts x %.2f MB, one thread\n", E, q2.BLOB / 1e6);
     double base = 0;
     for (int n = 1; n <= 5; ++n) {
-        c::s2_expert_vnni_multi(&blobs[0], a1, n, outs, wsm);                     // warm the code path
+        c::s2_expert_vnni_multi(q2, &blobs[0], a1, n, outs, wsm);                     // warm the code path
         const double t0 = now_ms();
-        for (int e = 0; e < E; ++e) c::s2_expert_vnni_multi(&blobs[(size_t) e * q2.BLOB], a1, n, outs, wsm);
+        for (int e = 0; e < E; ++e) c::s2_expert_vnni_multi(q2, &blobs[(size_t) e * q2.BLOB], a1, n, outs, wsm);
         const double us = 1000.0 * (now_ms() - t0) / E;
         if (n == 1) base = us;
         std::printf("tokens per expert %d: %7.1f us per expert (%.2fx one token; extra token = %.2f of one read), %.1f GB/s\n",

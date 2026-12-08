@@ -48,6 +48,8 @@ inline constexpr int kMaxFF = get_largest_compiled(&core::ModelGeometry::n_ff);
 inline constexpr int MAXC = kMaxH / QKA;         // 80 activation chunks across the widest reduction in Flash-Next
 
 /// The sizes of one expert in the Strata Q2_0 form (a Q2_0 pack's blob); the comments give Flash-Next's values.
+/// The kernels below take them (ExpertLayout::get_q2_sizes has the loaded model's); H and FF are at most kMaxH and
+/// kMaxFF, which expert_layout_load checks.
 struct Q2Sizes {
     int H;                                      // hidden width, 2560
     int FF;                                     // expert intermediate width, 640
@@ -65,11 +67,6 @@ struct Q2Sizes {
 
     constexpr Q2Sizes(int64_t n_embd, int64_t n_ff) : H((int) n_embd), FF((int) n_ff) {}
 };
-/// Gets the Q2_0 form's sizes of the loaded model's shape.
-inline Q2Sizes get_q2_sizes() {
-    const core::ModelGeometry& g = core::get_kernel_geometry();
-    return {g.n_embd, g.n_ff};
-}
 
 /// One activation in Strata's planar storage: `QKA` elements per chunk.
 /// The default legacy quantizer uses FP32 scales and half-away rounding. It is
@@ -141,7 +138,7 @@ void act_quant_q8_1(const float* x, int n, ActQ& a);
 /// with the configured activation and dot contracts at both quantization boundaries.
 ///
 /// `blob` is one 1,382,400-byte expert in the pack's layout; `x` is the H-wide input; `out` is H-wide.
-void s2_expert_vnni(const uint8_t* blob, const float* x, float* out, ExpertScratch& ws);
+void s2_expert_vnni(const Q2Sizes& z, const uint8_t* blob, const float* x, float* out, ExpertScratch& ws);
 
 /// The same, with the activation ALREADY quantized in the configured contract.
 /// Workers may share this read-only activation; each must own its scratch/output.
@@ -150,7 +147,7 @@ void s2_expert_vnni(const uint8_t* blob, const float* x, float* out, ExpertScrat
 /// `s2_expert_vnni` would do the same 2560-element conversion ten times per layer per token - 480 redundant
 /// conversions per token.  P2.S3's work item is `(blob, x-hat quantized, block sums, weight, out)`, and this
 /// is the entry point that matches it.
-void s2_expert_vnni_q(const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws);
+void s2_expert_vnni_q(const Q2Sizes& z, const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws);
 
 /// Plan v0.3 P6: ONE expert applied to up to MAXT tokens that were all routed to it (a speculative verify
 /// window routes ~1.5 tokens to each distinct expert). The 1.38 MB blob is read and its 2-bit codes unpacked
@@ -163,23 +160,23 @@ inline constexpr int MAXT = 8;
 /// [r0, r1) (of H) from the intermediate's quantized image.  Together with `act_quant_q8_1(ff, FF, a2)` in
 /// between they are exactly `s2_expert_vnni_q`, row for row (same `row_dot`), so the result is bitwise the same.
 bool expert_oracle_q8_0_enabled();
-void s2_expert_gu_rows(const uint8_t* blob, const ActQ& a1, float* ff, int r0, int r1);
-void s2_expert_down_rows(const uint8_t* blob, const ActQ& a2, float* out, int r0, int r1);
+void s2_expert_gu_rows(const Q2Sizes& z, const uint8_t* blob, const ActQ& a1, float* ff, int r0, int r1);
+void s2_expert_down_rows(const Q2Sizes& z, const uint8_t* blob, const ActQ& a2, float* out, int r0, int r1);
 
 /// Plan v0.3 P6: the row-range kernels for up to MAXT tokens routed to the same expert (legacy contract only).
 /// Each token's rows are bitwise the single-token `s2_expert_gu_rows` / `s2_expert_down_rows`.
-void s2_expert_gu_rows_multi(const uint8_t* blob, const ActQ* const* a1, int n_tokens, float* const* ff, int r0,
-                             int r1);
-void s2_expert_down_rows_multi(const uint8_t* blob, const ActQ* const* a2, int n_tokens, float* const* out, int r0,
-                               int r1);
+void s2_expert_gu_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, int n_tokens,
+                             float* const* ff, int r0, int r1);
+void s2_expert_down_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a2, int n_tokens,
+                               float* const* out, int r0, int r1);
 
 struct ExpertScratchMulti {
     ActQ a2[MAXT];
     alignas(64) float ff[MAXT][kMaxFF];
     ExpertScratch single;                 // the oracle-contract fallback
 };
-void s2_expert_vnni_multi(const uint8_t* blob, const ActQ* const* a1, int n_tokens, float* const* out,
-                          ExpertScratchMulti& ws);
+void s2_expert_vnni_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, int n_tokens,
+                          float* const* out, ExpertScratchMulti& ws);
 
 /// The scalar transcription of ggml's formula - NOT a second opinion, but the ORACLE the VNNI path is checked
 /// against, and the only path available on a CPU without AVX-512.
@@ -219,6 +216,6 @@ void q2_0_gguf_rows_multi_avx1_legacy(const uint8_t* w, size_t row_bytes, int nb
                                       float* const* out, int r0, int r1);
 void act_quant_q8_1_avx1(const float* x, int n, ActQ& a);
 
-void s2_expert_scalar(const uint8_t* blob, const float* x, float* out, bool quant_acts);
+void s2_expert_scalar(const Q2Sizes& z, const uint8_t* blob, const float* x, float* out, bool quant_acts);
 
 }  // namespace strata::kernels::cpu

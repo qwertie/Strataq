@@ -16,7 +16,7 @@
 // rounding of the activations and of H) by about as much as MMQ differs from FP32 (tests/cuda/prefill_fused_moe_test).
 #pragma once
 
-#include "strata/core/geometry.hpp"
+#include "strata/core/geometry.hpp"   // core::with_expert_widths, for the launchers
 
 #include <cstddef>
 #include <cstdint>
@@ -25,11 +25,6 @@ namespace strata::prefill::fused {
 
 /// Routed rows (token, k pairs of one expert) per tile.
 constexpr int kTileRows = 64;
-/// A compiled shape's widths the expert kernels are written for: the hidden width (the K of gate/up, the rows of
-/// down), the expert width (the K of down, half the rows of gate/up) and the gate/up rows.  Flash-Next: 2560, 640, 1280.
-template <class Shape> struct MoeWidths {
-    static constexpr int kMoeEmbd = (int) Shape::g.n_embd, kMoeFF = (int) Shape::g.n_ff, kMoeGuRows = 2 * kMoeFF;
-};
 /// Experts per launch: their blob pointers travel in the launch's parameters (1 KB).
 constexpr int kMaxBatch = 128;
 /// The room of WideBatch::blob (below): a whole layer of 512 experts, which STRATA_PF_BATCH=512 (opt-in) launches at
@@ -43,14 +38,16 @@ constexpr int kBatchRoom = 512;
 
 /// This build has the kernels (a CUDA build; HIP and builds without MMQ do not).
 bool built();
-/// built(), and the current device is sm_80 or newer (mma.sync with s8 operands at m16n8k32).
-bool available();
+/// built(), and the current device is sm_80 or newer (mma.sync with s8 operands at m16n8k32), for experts `n_embd`
+/// wide (the K of gate/up, the rows of down) with `n_ff` features (the K of down, half the rows of gate/up).  Only a
+/// compiled shape's widths have kernels (core::with_expert_widths); others throw, here and below.
+bool available(int64_t n_embd, int64_t n_ff);
 /// available(), unless STRATA_PF_FUSED=0 (read once): the Q2_0 pack's fused experts, on by default since 0.1.36.
-bool enabled();
+bool enabled(int64_t n_embd, int64_t n_ff);
 /// STRATA_PF_FUSED=1 given explicitly, and available(): the native IQ packs' fused kernels (opt-in).  On gfx12 (RDNA4)
 /// only the native kernels exist: available() / enabled() / requested() stay false there and
 /// native_supported() (moe_fused_iq.hpp) reads the same opt-in itself.
-bool requested();
+bool requested(int64_t n_embd, int64_t n_ff);
 
 /// Bytes of `rows` activation rows of `cols` values (a multiple of 64) in the kernels' int8 form: per 64 values 64
 /// codes and {d, c} of each half (c = -(1.5 * 2^23 + the half's code sum), what the epilogue adds back).
@@ -83,7 +80,7 @@ struct WideBatch {
 /// The batch's products: gate/up from `xa` (quantize_act of the layer's input, [tokens][n_embd]) through the rows
 /// `src` of `group`, SwiGLU, H as int8 into `ha` (act_bytes(n, n_ff)), down into `dm` [n][n_embd] FP32 at the rows of
 /// `group`.  `n`: the layer's routed rows (tokens * k), which bounds the launch grid.
-void experts(const Batch& b, int n_expert, int64_t n, const void* scratch, const void* xa, const int32_t* src, void* ha,
-             float* dm, void* stream);
+void experts(const Batch& b, int64_t n_embd, int64_t n_ff, int n_expert, int64_t n, const void* scratch,
+             const void* xa, const int32_t* src, void* ha, float* dm, void* stream);
 
 }  // namespace strata::prefill::fused

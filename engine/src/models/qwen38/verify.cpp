@@ -2273,7 +2273,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                       nat_xq_ + (size_t) tb * (N / 32) * 36, hit_scratch_, dst_buf, cs, gy);
             } else {
                 moe_grouped_s2_window(gp, gs, gn, p_dst, p_tok, cap, cap, hit_xq_ + (size_t) tb * (N / 32) * 34,
-                                      hit_xs_ + (size_t) tb * (N / 32), hit_scratch_, dst_buf, cs, n);   // (a group holds <= n entries)
+                                      hit_xs_ + (size_t) tb * (N / 32), N, lay.n_ff, hit_scratch_, dst_buf, cs,
+                                      n);   // (a group holds <= n entries)
             }
         };
         bool hits_in_combine = false;

@@ -132,7 +132,7 @@ void Context::run(const Product&, void*) {}
 void gather_native(const void*, const void*, size_t, const void*, size_t, void*, void*, void*, const void*, void*, size_t) {}
 bool gather_native_group(const GatherGroup&, size_t, size_t, size_t, size_t, void*, size_t, void*, size_t, void*, size_t,
                          void*, size_t) { return false; }
-void gather_strata_q2(const uint8_t*, void*, void*, void*) {}
+void gather_strata_q2(const uint8_t*, int64_t, int64_t, void*, void*, void*) {}
 void swiglu(const float*, float*, int64_t, int64_t, bool, void*) {}
 bool swiglu_quant_ok(int) { return false; }
 void swiglu_quant(const float*, void*, int64_t, bool, void*) {}
@@ -153,19 +153,20 @@ void prep_group(const GuardTab&, size_t, void*, void*, size_t, void*) {}
 namespace strata::prefill::fused {
 bool built() { return false; }
 bool gfx12_iq2s_default() { return false; }   // AMD-Q: a HIP build without the fused kernels (STRATA_PREFILL_MMQ off) still links prefill.cpp's share-limit call
-bool available() { return false; }
-bool enabled() { return false; }
-bool requested() { return false; }
+bool available(int64_t, int64_t) { return false; }
+bool enabled(int64_t, int64_t) { return false; }
+bool requested(int64_t, int64_t) { return false; }
 size_t act_bytes(int64_t, int64_t) { return 0; }
 size_t group_bytes(int64_t, int) { return 0; }
 void quantize_act(const float*, int64_t, int64_t, void*, void*) {}
 void group(const int32_t*, int64_t, int, int, void*, int32_t*, int32_t*, void*) {}
-void experts(const Batch&, int, int64_t, const void*, const void*, const int32_t*, void*, float*, void*) {}
-bool native_supported(int, int) { return false; }
+void experts(const Batch&, int64_t, int64_t, int, int64_t, const void*, const void*, const int32_t*, void*, float*,
+             void*) {}
+bool native_supported(int, int, int64_t, int64_t) { return false; }
 void quantize_act_native(const float*, int64_t, int64_t, void*, void*) {}
 void experts_native(const Batch&, const NativeGeom&, int, int64_t, const void*, const void*, const int32_t*, void*,
                     float*, void*) {}
-bool native_wide() { return false; }
+bool native_wide(int64_t, int64_t) { return false; }
 void experts_native(const WideBatch&, const NativeGeom&, int, int64_t, const void*, const void*, const int32_t*, void*,
                     float*, void*) {}
 }  // namespace strata::prefill::fused
@@ -371,7 +372,7 @@ inline bool fused_ring() {
     const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
     // the Q2_0 pack: fused::enabled().  A native pack: native_supported() alone - it implies enabled() wherever the Q2_0
     // kernels exist, and on gfx12 (the native kernels only) enabled() is false while the native layers do run fused.
-    if (!lay.native) return fused::enabled();
+    if (!lay.native) return fused::enabled(lay.n_embd, lay.n_ff);
     // EVERY layer: fused_layout() shrinks the MoE buffers to the fused path's needs, so a layer the native kernels do
     // not cover (Unsloth UD-IQ4_XS's Q8_0 down projections) would run MMQ in them at the full chunk and overflow them
     // (garbage, an illegal memory access or a hung prompt on gfx1151).  A pack with such a layer keeps MMQ's buffers;
@@ -391,7 +392,7 @@ inline bool fused_ring() {
     if (known != 0) return known == 1;
     bool all = !lay.fmt.empty();
     for (const auto& f : lay.fmt)
-        if (!fused::native_supported(f.gu_type, f.d_type)) { all = false; break; }
+        if (!fused::native_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) { all = false; break; }
     per_dev[dev].store(all ? 1 : 2, std::memory_order_relaxed);
     return all;
 }
@@ -1510,7 +1511,10 @@ const MmqPlan& mmq_plan() {
                 }
                 p.fallback = true;
                 // the fused path's buffers (Xq, H) exist for it; a chunk it does not take (a small one) keeps the FP16 path
-                if (on && lay.native && fused::native_supported(gt, dt)) { p.fo[(size_t) l] = 1; p.any = true; }
+                if (on && lay.native && fused::native_supported(gt, dt, N, kFF)) {
+                    p.fo[(size_t) l] = 1;
+                    p.any = true;
+                }
                 continue;
             }
             p.layer[(size_t) l] = 1;
@@ -4146,8 +4150,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     const bool no_peer = !core::peer_portable();
                     const bool fused_only = mmq_plan().any && mmq_plan().fo[(size_t) l];
                     const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native && !had_gu && !had_d &&
-                                           fused::native_supported(mmq_gt, mmq_dt);
-                    const bool fused_l = (use_mmq && stream_all && no_peer && !lay.native && fused::enabled()) || fused_nat;
+                                           fused::native_supported(mmq_gt, mmq_dt, N, kFF);
+                    const bool fused_l = (use_mmq && stream_all && no_peer && !lay.native && fused::enabled(N, kFF)) ||
+                                         fused_nat;
                     bool dm16_used = false;   // STRATA_PF_DM16: this layer's down rows are FP16 (fused::dm_f16_used() after the experts)
                     if (m.group_cap > 0 && (fused_l || !use_mmq)) {   // GU / H / Hq are one group's size
                         err = "prefill: STRATA_PF_GROUP_SCRATCH needs MMQ on every layer (a layer took the fused or FP16 path)";
@@ -4214,7 +4219,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             const int n = strata::settings().int_or("pf-batch", 0);
                             return n > 0 ? std::min(n, fused::kBatchRoom) : fused::kMaxBatch;
                         }();
-                        const bool wide = fused_nat && pf_batch > fused::kMaxBatch && fused::native_wide();
+                        const bool wide = fused_nat && pf_batch > fused::kMaxBatch && fused::native_wide(N, kFF);
                         const int per_launch = wide ? pf_batch : std::min(pf_batch, fused::kMaxBatch);
                         for (int32_t e = 0; e < m.g->n_expert;) {
                             fused::Batch b;
@@ -4246,7 +4251,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             if (fused_nat) {
                                 fused::want_dm_f16(pf_dm16() && rows_cpu == 0 && ((reinterpret_cast<uintptr_t>(m.shared) | reinterpret_cast<uintptr_t>(m.bo)) & 15) == 0);
                                 const auto& f = lay.fmt[(size_t) l];
-                                const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off};
+                                const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off,
+                                                           f.n_embd, f.n_ff};
                                 if (wb) {
                                     wb->e0 = b.e0;
                                     wb->e1 = b.e1;
@@ -4258,7 +4264,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 }
                                 dm16_used = fused::dm_f16_used();
                             } else {
-                                fused::experts(b, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs);
+                                fused::experts(b, N, kFF, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm,
+                                               m.cs);
                             }
                             for (size_t kk = k0; kk < k; ++kk) {
                                 gpu::record_event(m.used[kk % (size_t) m.ring], m.cs);
@@ -4939,7 +4946,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                        f.tail_off ? blob_dev + f.tail_off : nullptr,
                                                        f.tail_off ? m.grp_tail + q * 4 : nullptr, last_of_group ? MMQ_TAIL : 0);
                                 } else {
-                                    mmq::gather_strata_q2(blob_dev, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs);
+                                    mmq::gather_strata_q2(blob_dev, N, kFF, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db,
+                                                          m.cs);
                                     if (last_of_group) {
                                         gpu::set_bytes_async(m.grp_gu + (size_t) (q + 1) * mmq_gub, 0, MMQ_TAIL, m.cs);
                                         gpu::set_bytes_async(m.grp_d + (size_t) (q + 1) * mmq_db, 0, MMQ_TAIL, m.cs);
@@ -6280,7 +6288,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                 mmq::gather_native(blob_dev, blob_dev + f.up_off, mmq_gub / 2, blob_dev + f.down_off, mmq_db,
                                    m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, cs);
             } else {
-                mmq::gather_strata_q2(blob_dev, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, cs);
+                mmq::gather_strata_q2(blob_dev, N, kFF, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, cs);
             }
             if (j == last_ent[u] && stage_of[u] >= 0) {   // the blob is read: its ring slot is free
                 gpu::record_event(m.used[stage_of[u]], cs);

@@ -3,9 +3,12 @@
 //
 // A model file's geometry is read from its own metadata (`strata::read_geometry`, gguf_reader.hpp), and the
 // engine passes that struct everywhere it needs a dimension.  The CUDA/HIP kernels fix most of these numbers at
-// compile time: each such kernel is a template on a compiled shape (`CompiledShapes` below), and its launcher picks
-// the instance of the loaded model's shape with `with_kernel_shape`.  A model file whose sizes no compiled shape has
-// is refused at load with the metadata key that differs (`strata::geometry_unsupported`) instead of mis-running.
+// compile time: each Qwen-only kernel is a template on a compiled shape (`CompiledShapes` below), and its launcher
+// picks the instance of the loaded model's shape with `with_kernel_shape`.  A model file whose sizes no compiled
+// shape has is refused at load with the metadata key that differs (`strata::geometry_unsupported`) instead of
+// mis-running.  A kernel that other engines share is a template on the sizes it fixes instead (`template <int H, int
+// FF>`): its launcher takes those sizes as arguments and picks the instance with `with_compiled_sizes`, so it never
+// depends on which model loaded.
 //
 // Dependency-free on purpose: the kernels include it.
 #pragma once
@@ -14,6 +17,7 @@
 
 #include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 
 namespace strata::core {
@@ -78,9 +82,8 @@ namespace strata::core {
 /// A list of compiled shapes: types with a `static constexpr ModelGeometry g` (the sizes) and a `name`.
 template <class... Shapes> struct ShapeList {};
 
-/// The shapes the kernels are compiled for: a kernel that fixes a size has one instance per shape.  The first runs
-/// until `set_kernel_shape` picks another, so FlashNext stays first: the DeepSeek and Qwen3.6 engines, which never
-/// pick one, read its sizes in the code they share.
+/// The shapes the kernels are compiled for: a kernel that fixes a size has one instance per shape (a shared kernel:
+/// one per distinct value of the sizes it fixes).  The first runs until `set_kernel_shape` picks another.
 using CompiledShapes = ShapeList<FlashNext, Qwen4_35B>;
 
 namespace detail {
@@ -95,6 +98,20 @@ template <class F, class S0, class... Rest> decltype(auto) call_with_shape(int i
         if (index > 0)
             return call_with_shape(index - 1, f, ShapeList<Rest...>{});
     return f.template operator()<S0>();
+}
+template <auto... Fields, class F, class S0, class... Rest>
+decltype(auto) call_with_sizes(const char* who, const std::array<int64_t, sizeof...(Fields)>& values, F& f,
+                               ShapeList<S0, Rest...>) {
+    if (values == std::array<int64_t, sizeof...(Fields)>{S0::g.*Fields...})
+        return f.template operator()<S0::g.*Fields...>();
+    if constexpr (sizeof...(Rest) > 0) {
+        return call_with_sizes<Fields...>(who, values, f, ShapeList<Rest...>{});
+    } else {
+        std::string sizes;
+        for (int64_t v : values)
+            sizes += (sizes.empty() ? "" : ", ") + std::to_string(v);
+        throw std::invalid_argument(std::string(who) + ": no kernels are compiled for the sizes " + sizes);
+    }
 }
 /// Index in CompiledShapes of the loaded model's shape; the engine runs one model per process.
 inline int kernel_shape = 0;
@@ -114,6 +131,29 @@ inline const ModelGeometry& get_kernel_geometry() { return kCompiledGeometries[d
 /// result.  A launcher wraps its body in it: `with_kernel_shape([&]<class Shape>() { kernel<Shape><<<...>>>(...); })`.
 template <class F> decltype(auto) with_kernel_shape(F&& f) {
     return detail::call_with_shape(detail::kernel_shape, f, CompiledShapes{});
+}
+
+/// Checks whether some compiled shape has `values` in the ModelGeometry fields `Fields`, in order.
+template <auto... Fields> constexpr bool has_compiled_sizes(const std::array<int64_t, sizeof...(Fields)>& values) {
+    for (const ModelGeometry& g : kCompiledGeometries)
+        if (std::array<int64_t, sizeof...(Fields)>{g.*Fields...} == values)
+            return true;
+    return false;
+}
+
+/// Calls the template lambda `f` with `values`, the run-time values of the ModelGeometry fields `Fields`, as template
+/// arguments, and returns its result.  A shared launcher wraps its body in it:
+/// `with_compiled_sizes<&ModelGeometry::n_expert_used>("who", {k}, [&]<int K>() { kernel<K><<<...>>>(...); })`.
+/// Only the values of some compiled shape have kernel instances: other values throw std::invalid_argument naming
+/// `who`, so a caller that has another way checks `has_compiled_sizes` first.
+template <auto... Fields, class F>
+decltype(auto) with_compiled_sizes(const char* who, const std::array<int64_t, sizeof...(Fields)>& values, F&& f) {
+    return detail::call_with_sizes<Fields...>(who, values, f, CompiledShapes{});
+}
+
+/// Calls `f` on <int H, int FF>, the expert's input/output width n_embd and intermediate width n_ff.
+template <class F> decltype(auto) with_expert_widths(const char* who, int64_t n_embd, int64_t n_ff, F&& f) {
+    return with_compiled_sizes<&ModelGeometry::n_embd, &ModelGeometry::n_ff>(who, {n_embd, n_ff}, f);
 }
 
 /// Finds the compiled shape that can run a model: the index in CompiledShapes of the first shape for which

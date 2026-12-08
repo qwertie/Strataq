@@ -137,7 +137,8 @@ bool RemoteExperts::open(int device, int slots, int64_t layers, int64_t experts,
                          const ExpertCache& primary, ExpertSource& source,
                          std::vector<uint8_t>& claimed, std::string& err, bool auto_size) {
     close();
-    const int64_t H = get_kernel_geometry().n_embd, FF = get_kernel_geometry().n_ff;
+    const auto& lay = strata::kernels::cpu::expert_layout();
+    const int64_t H = lay.n_embd, FF = lay.n_ff;
     int count = 0;
     if (!check(cudaGetDeviceCount(&count), "cudaGetDeviceCount", err, device)) return false;
     if (device < 0 || device >= count || slots <= 0 || ranked.empty() ||
@@ -150,7 +151,6 @@ bool RemoteExperts::open(int device, int slots, int64_t layers, int64_t experts,
     if (!scope.ok) { err = scope.error(device); return false; }
     device_ = device;
     n_expert_ = experts;
-    const auto& lay = strata::kernels::cpu::expert_layout();
     size_t free_bytes = 0, total_bytes = 0;
     if (!check(cudaMemGetInfo(&free_bytes, &total_bytes), "free memory", err, device)) { close(); return false; }
     uint64_t needed = 0;
@@ -279,12 +279,12 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
     // cumulative host time in here (staging and launches), reported per request by the driver
     struct Timer { double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timer() { acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } timer{ms_begin_};
-    const int64_t n = n_tok * k, H = get_kernel_geometry().n_embd;
-    if (n <= 0 || n > CAP || n_tok > strata::kernels::kWindowMaxT || k != (int) get_kernel_geometry().n_expert_used || layer < 0 ||
+    if (n_tok < 1 || n_tok > strata::kernels::kWindowMaxT || k < 1 || k > CAP / n_tok || layer < 0 ||
         (size_t) layer >= layers_present_.size() || device_ < 0) {
         err = "CUDA" + std::to_string(device_) + " experts: invalid layer, routing width or window size";
         return false;
     }
+    const int64_t n = n_tok * k, H = strata::kernels::cpu::expert_layout().n_embd;
     std::fill(owned_.begin(), owned_.begin() + n, 0);
     group_id_.clear(); ptr_.clear(); start_.clear(); dst_.clear(); tok_.clear(); original_row_.clear();
     if (!layers_present_[(size_t) layer]) return true;
@@ -353,8 +353,8 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
     } else {
         strata::kernels::quantize_q8_0_scaled(zero_copy_ ? z_x_ : d_x_, d_q8_, d_scales_, n_tok * H, s);
         strata::kernels::moe_grouped_s2_window(d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
-                                               groups_, (int64_t) dst_.size(), d_q8_, d_scales_, d_scratch_, zero_copy_ ? z_out_ : d_out_, s,
-                                               (int) n_tok);
+                                               groups_, (int64_t) dst_.size(), d_q8_, d_scales_, H, lay.n_ff,
+                                               d_scratch_, zero_copy_ ? z_out_ : d_out_, s, (int) n_tok);
     }
     const uint64_t compact_bytes = (uint64_t) dst_.size() * H * sizeof(float);
     if (!zero_copy_ && !check(cudaMemcpyAsync(h_out_, d_out_, (size_t) compact_bytes, cudaMemcpyDeviceToHost, s),
@@ -367,7 +367,7 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
 
 bool RemoteExperts::finish(float* out, std::string& err) {
     if (group_id_.empty()) return true;
-    const int64_t H = get_kernel_geometry().n_embd;
+    const int64_t H = strata::kernels::cpu::expert_layout().n_embd;
     DeviceScope scope(device_);
     if (!scope.ok) { err = scope.error(device_); return false; }
     const auto w0 = std::chrono::steady_clock::now();

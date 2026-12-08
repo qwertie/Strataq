@@ -22,7 +22,7 @@
 
 namespace cpu = strata::kernels::cpu;
 /// Flash-Next's Q2_0 sizes (the default compiled shape).
-const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
+const cpu::Q2Sizes q2{strata::core::FlashNext::g.n_embd, strata::core::FlashNext::g.n_ff};   // a Flash-Next expert
 
 int main(int argc, char** argv) {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 20.0;
@@ -81,8 +81,8 @@ int main(int argc, char** argv) {
         }
         const int n = (int) (rng() % (NJ + 1));
         for (int e = 0; e < n; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
-        if (rng() % 2) pool.run(jobs.data(), n);
-        else pool.run_split(jobs.data(), n);
+        if (rng() % 2) pool.run(q2, jobs.data(), n);
+        else pool.run_split(q2, jobs.data(), n);
         for (int e = 0; e < n; ++e)
             if (jobs[(size_t) e].out[0] == SENTINEL || jobs[(size_t) e].out[q2.H - 1] == SENTINEL) ++missed;
         beat.fetch_add(1);

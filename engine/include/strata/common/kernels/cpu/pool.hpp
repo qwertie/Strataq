@@ -241,18 +241,19 @@ public:
     PoolAffinity affinity() const { return affinity_; }
 
     /// Publish `n` jobs, then block until every one has been claimed AND every worker has parked.
-    /// `jobs` must outlive the call (it does, and the workers never touch it afterwards).
-    void run(ExpertJob* jobs, int n);
+    /// `jobs` must outlive the call (it does, and the workers never touch it afterwards).  The jobs' experts are Q2_0
+    /// blobs of sizes `z`, here and in `run_split` and `run_split_multi`.
+    void run(const Q2Sizes& z, ExpertJob* jobs, int n);
 
     /// Plan v0.3 P4: the same outputs as `run`, bitwise, with every expert split by rows across all threads
     /// (gate/up rows, then the intermediate's quantization, then down rows).  With fewer experts than threads -
     /// the case once the VRAM tier takes half of them - `run` leaves cores idle and each expert streams at one
     /// core's bandwidth; this streams every expert at all of them.  At most `kMaxSplit` experts.
-    void run_split(ExpertJob* jobs, int n);
+    void run_split(const Q2Sizes& z, ExpertJob* jobs, int n);
     static constexpr int kMaxSplit = 16;
     /// Plan v0.3 P6: `run_split` for multi-token jobs (at most `kMaxSplitMulti`); the rows of each expert are
     /// read once for all of its tokens.
-    void run_split_multi(ExpertJobMulti* jobs, int n);
+    void run_split_multi(const Q2Sizes& z, ExpertJobMulti* jobs, int n);
     /// Plan v0.3 P6: the same for a native pack's layer (ggml-cpu arithmetic, `nact` activations).
     void run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n,
                                 NativeArithmetic arithmetic = NativeArithmetic::Default);
@@ -315,6 +316,7 @@ private:
     int plan_logical_ = 0;
     bool host_works_ = true;
     ExpertJob* jobs_ = nullptr;
+    Q2Sizes q2_{0, 0};   ///< the published Q2_0 batch's expert sizes (run, run_split, run_split_multi)
     int njobs_ = 0;
     /// The host's own scratch when `host_works_`.  A separate object rather than a share of `scratch_[i]`,
     /// because a worker may own any index and the two must not be able to collide.

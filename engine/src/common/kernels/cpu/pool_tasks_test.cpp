@@ -20,7 +20,7 @@
 
 namespace cpu = strata::kernels::cpu;
 /// Flash-Next's Q2_0 sizes (the default compiled shape).
-const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
+const cpu::Q2Sizes q2{strata::core::FlashNext::g.n_embd, strata::core::FlashNext::g.n_ff};   // a Flash-Next expert
 /// Sets or removes setting `name` where the engine reads it.
 static void set_env(const char* name, const char* value) { strata::settings().set(name, value); }
 static void unset_env(const char* name) { strata::settings().unset(name); }
@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
                     sj[j].act = &qact[(size_t) j % cpu::MAXT];
                     sj[j].out = sout.data() + (size_t) j * q2.H;
                     sj[j].slot = j;
-                    cpu::s2_expert_vnni_q(sj[j].blob, *sj[j].act, sref.data() + (size_t) j * q2.H, ws);
+                    cpu::s2_expert_vnni_q(q2, sj[j].blob, *sj[j].act, sref.data() + (size_t) j * q2.H, ws);
                 }
                 for (int e = 0; e < 3; ++e) {
                     mj[e].blob = s2[(size_t) e].data();
@@ -190,7 +190,8 @@ int main(int argc, char** argv) {
                     for (int t = 0; t < mj[e].nt; ++t) {
                         mj[e].act[t] = &qact[(size_t) t];
                         mj[e].out[t] = mout.data() + ((size_t) e * cpu::MAXT + t) * q2.H;
-                        cpu::s2_expert_vnni_q(mj[e].blob, qact[(size_t) t], mref.data() + ((size_t) e * cpu::MAXT + t) * q2.H, ws);
+                        cpu::s2_expert_vnni_q(q2, mj[e].blob, qact[(size_t) t],
+                                              mref.data() + ((size_t) e * cpu::MAXT + t) * q2.H, ws);
                     }
                 }
             }
@@ -205,12 +206,12 @@ int main(int argc, char** argv) {
                                 ok = run_and_compare(pool, f, jobs, out, ref);
                             } else if (step < 4) {   // 0: run (mode 0), 2: run_split (modes 1/2)
                                 for (int j = 0; j < NJ; ++j) nan_h(sj[j].out);
-                                if (step == 0) pool.run(sj.data(), NJ);
-                                else pool.run_split(sj.data(), NJ);
+                                if (step == 0) pool.run(q2, sj.data(), NJ);
+                                else pool.run_split(q2, sj.data(), NJ);
                                 for (int j = 0; j < NJ; ++j) ok = ok && same_h(sj[j].out, sref.data() + (size_t) j * q2.H);
                             } else {   // 4: run_split_multi (modes 3/4)
                                 for (const auto& job : mj) for (int t = 0; t < job.nt; ++t) nan_h(job.out[t]);
-                                pool.run_split_multi(mj.data(), 3);
+                                pool.run_split_multi(q2, mj.data(), 3);
                                 for (int e = 0; e < 3; ++e) for (int t = 0; t < mj[e].nt; ++t)
                                     ok = ok && same_h(mj[e].out[t], mref.data() + ((size_t) e * cpu::MAXT + t) * q2.H);
                             }

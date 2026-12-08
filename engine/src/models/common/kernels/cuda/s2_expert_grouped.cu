@@ -40,10 +40,8 @@ namespace {
 // header is the CPU path's and this file must not silently follow it if the two ever disagree: the sizes below
 // are what the CPU kernel's indexing computes, and `moe_hit_parity` compares the two end to end.
 constexpr int QK = 64;                       // Q2_0's group: one fp16 scale per 64 weights
-/// A blob's sizes in a compiled shape.
-template <class Shape> struct Blob {
-    static constexpr int H = Shape::g.n_embd;
-    static constexpr int FF = Shape::g.n_ff;
+/// The sizes inside a blob of an expert H wide (its input and output) with FF features.
+template <int H, int FF> struct Blob {
     static constexpr int ROW_GU = H / 4;                // 640 B of codes per gate/up row (2 bits per element)
     static constexpr int ROW_D = FF / 4;                // 160 B per down row
     static constexpr int SC_GU = H / QK;                // 40 fp16 scales per gate/up row
@@ -136,14 +134,14 @@ __device__ __forceinline__ float warp_sum(float v) {
 /// finite, plausible numbers.  `moe_hit_parity` caught it on the first run, at worst relative error 2.2e+03.
 ///
 /// So slot `i` is DECODED from row-slot `i` and WRITTEN to the output slot its parity says it belongs to.
-template <class Shape>
+template <int H, int FF>
 __global__ void gu_kernel(const uint8_t* __restrict__ blob_base, const int32_t* __restrict__ slot_index,
                           long long blob_bytes, const uint8_t* __restrict__ x_q8_0,
                           const float* __restrict__ x_scales, float* __restrict__ gate_up, int n_hits,
                           const int32_t* __restrict__ d_count = nullptr,
                           const int32_t* __restrict__ dst_index = nullptr, int tok_div = 0) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_GU = Blob<Shape>::ROW_GU, SC_GU = Blob<Shape>::SC_GU;
-    constexpr size_t O_GU_SCALES = Blob<Shape>::O_GU_SCALES;
+    constexpr int ROW_GU = Blob<H, FF>::ROW_GU, SC_GU = Blob<H, FF>::SC_GU;
+    constexpr size_t O_GU_SCALES = Blob<H, FF>::O_GU_SCALES;
     const int warps_per_block = (int) (blockDim.x >> 5);
     const long long slot = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
     const long long rows_per_hit = 2LL * FF;
@@ -230,13 +228,13 @@ __global__ void swiglu_quantize_q8_0_scaled_kernel(float* __restrict__ gate_up, 
 ///
 /// `dst_index[h]` is which row of the shared output buffer hit `h` fills - see the header.  It is the router's
 /// slot, not `h`, and the two differ on every layer where some experts are resident and some are not.
-template <class Shape>
+template <int H, int FF>
 __global__ void down_kernel(const uint8_t* __restrict__ blob_base, const int32_t* __restrict__ slot_index,
                             const int32_t* __restrict__ dst_index, long long blob_bytes,
                             const uint8_t* __restrict__ h_q8_0, const float* __restrict__ h_scales,
                             float* __restrict__ out, int n_hits, const int32_t* __restrict__ d_count = nullptr) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_D = Blob<Shape>::ROW_D, SC_D = Blob<Shape>::SC_D;
-    constexpr size_t O_D_CODES = Blob<Shape>::O_D_CODES, O_D_SCALES = Blob<Shape>::O_D_SCALES;
+    constexpr int ROW_D = Blob<H, FF>::ROW_D, SC_D = Blob<H, FF>::SC_D;
+    constexpr size_t O_D_CODES = Blob<H, FF>::O_D_CODES, O_D_SCALES = Blob<H, FF>::O_D_SCALES;
     const int warps_per_block = (int) (blockDim.x >> 5);
     const long long row = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
     const long long total = (long long) n_hits * H;
@@ -339,14 +337,14 @@ __device__ __forceinline__ int chunk_s(const int m[8], const int X[8]) {
 /// `gu_kernel`, new: ONE WARP PER (gate, up) PAIR - row-slots `2r` and `2r + 1`, adjacent in the blob - so each
 /// activation chunk is loaded and regrouped once for both rows.  Per row, the lane's chunks, their order, the float
 /// expression and the shuffle reduction are `row_dot_s2_q8`'s; the outputs land where `gu_kernel` puts them.
-template <class Shape>
+template <int H, int FF>
 __global__ void gu_pair_kernel(const uint8_t* __restrict__ blob_base, const int32_t* __restrict__ slot_index,
                                long long blob_bytes, const uint8_t* __restrict__ x_q8_0,
                                const float* __restrict__ x_scales, float* __restrict__ gate_up, int n_hits,
                                const int32_t* __restrict__ d_count, const int32_t* __restrict__ dst_index,
                                int tok_div) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_GU = Blob<Shape>::ROW_GU, SC_GU = Blob<Shape>::SC_GU;
-    constexpr size_t O_GU_SCALES = Blob<Shape>::O_GU_SCALES;
+    constexpr int ROW_GU = Blob<H, FF>::ROW_GU, SC_GU = Blob<H, FF>::SC_GU;
+    constexpr size_t O_GU_SCALES = Blob<H, FF>::O_GU_SCALES;
     const int warps_per_block = (int) (blockDim.x >> 5);
     const long long pair = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
     const long long total = (long long) n_hits * FF;
@@ -385,13 +383,13 @@ __global__ void gu_pair_kernel(const uint8_t* __restrict__ blob_base, const int3
 }
 
 /// `down_kernel`, new: ONE WARP PER PAIR OF ROWS `r, r + 1` of one hit, the intermediate's chunk loaded once for both.
-template <class Shape>
+template <int H, int FF>
 __global__ void down_pair_kernel(const uint8_t* __restrict__ blob_base, const int32_t* __restrict__ slot_index,
                                  const int32_t* __restrict__ dst_index, long long blob_bytes,
                                  const uint8_t* __restrict__ h_q8_0, const float* __restrict__ h_scales,
                                  float* __restrict__ out, int n_hits, const int32_t* __restrict__ d_count) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_D = Blob<Shape>::ROW_D, SC_D = Blob<Shape>::SC_D;
-    constexpr size_t O_D_CODES = Blob<Shape>::O_D_CODES, O_D_SCALES = Blob<Shape>::O_D_SCALES;
+    constexpr int ROW_D = Blob<H, FF>::ROW_D, SC_D = Blob<H, FF>::SC_D;
+    constexpr size_t O_D_CODES = Blob<H, FF>::O_D_CODES, O_D_SCALES = Blob<H, FF>::O_D_SCALES;
     const int warps_per_block = (int) (blockDim.x >> 5);
     const long long pair = (long long) blockIdx.x * warps_per_block + (threadIdx.x >> 5);
     const long long total = (long long) n_hits * (H / 2);
@@ -472,15 +470,15 @@ __device__ __forceinline__ float row_dot_cpu_order(const uint8_t* codes, const u
     return __fsub_rn(acc, corr);  // Only lane zero is consumed.
 }
 
-template <class Shape, bool DOWN>
+template <int H, int FF, bool DOWN>
 __global__ void cpu_order_projection_kernel(const uint8_t* blob_base, const int32_t* slots,
                                               const int32_t* destinations, long long blob_bytes,
                                               const uint8_t* xq, const float* xs, const float* hx,
                                               float* out, int n_hits) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_GU = Blob<Shape>::ROW_GU, SC_GU = Blob<Shape>::SC_GU;
-    constexpr size_t O_GU_SCALES = Blob<Shape>::O_GU_SCALES;
-    constexpr int ROW_D = Blob<Shape>::ROW_D, SC_D = Blob<Shape>::SC_D;
-    constexpr size_t O_D_CODES = Blob<Shape>::O_D_CODES, O_D_SCALES = Blob<Shape>::O_D_SCALES;
+    constexpr int ROW_GU = Blob<H, FF>::ROW_GU, SC_GU = Blob<H, FF>::SC_GU;
+    constexpr size_t O_GU_SCALES = Blob<H, FF>::O_GU_SCALES;
+    constexpr int ROW_D = Blob<H, FF>::ROW_D, SC_D = Blob<H, FF>::SC_D;
+    constexpr size_t O_D_CODES = Blob<H, FF>::O_D_CODES, O_D_SCALES = Blob<H, FF>::O_D_SCALES;
     constexpr int rows_per_hit = DOWN ? H : 2 * FF;
     const int row = blockIdx.x * (blockDim.x / 8) + threadIdx.x / 8;
     if (row >= n_hits * rows_per_hit) return;
@@ -591,18 +589,18 @@ bool new_hit(const void* blob_base, long long blob_bytes, const void* x_q8_0, co
 }
 
 // The per-hit path's two projections, previous or new kernels (one warp per row, or per pair of rows).
-template <class Shape, int FF = Blob<Shape>::FF>
+template <int H, int FF>
 void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_index, long long blob_bytes,
                    const uint8_t* x_q8_0, const float* x_scales, float* gate_up, long long cap,
                    const int32_t* d_count, const int32_t* dst_index, int tok_div, cudaStream_t cs) {
     const int warps = THREADS / 32;
     if (fast) {
         const long long pairs = cap * (long long) FF;
-        gu_pair_kernel<Shape><<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
+        gu_pair_kernel<H, FF><<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
             blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, (int) cap, d_count, dst_index, tok_div);
     } else {
         const long long rows = cap * 2LL * FF;
-        gu_kernel<Shape><<<(unsigned) ((rows + warps - 1) / warps), THREADS, 0, cs>>>(
+        gu_kernel<H, FF><<<(unsigned) ((rows + warps - 1) / warps), THREADS, 0, cs>>>(
             blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, (int) cap, d_count, dst_index, tok_div);
     }
 }
@@ -612,7 +610,7 @@ bool swiglu_q8_on() {
     return on;
 }
 
-template <class Shape, int FF = Blob<Shape>::FF>
+template <int FF>
 void launch_hit_swiglu_q8(bool fast, float* gate_up, uint8_t* h_q8_0, float* h_scales, long long cap,
                           const float* x_scales, void* stream) {
     cudaStream_t cs = (cudaStream_t) stream;
@@ -641,18 +639,18 @@ void launch_hit_swiglu_q8(bool fast, float* gate_up, uint8_t* h_q8_0, float* h_s
     }
 }
 
-template <class Shape, int H = Blob<Shape>::H>
+template <int H, int FF>
 void launch_hit_down(bool fast, const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
                      long long blob_bytes, const uint8_t* h_q8_0, const float* h_scales, float* out, long long cap,
                      const int32_t* d_count, cudaStream_t cs) {
     const int warps = THREADS / 32;
     if (fast) {
         const long long pairs = cap * (long long) (H / 2);
-        down_pair_kernel<Shape><<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
+        down_pair_kernel<H, FF><<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
             blob_base, slot_index, dst_index, blob_bytes, h_q8_0, h_scales, out, (int) cap, d_count);
     } else {
         const long long rows = cap * (long long) H;
-        down_kernel<Shape><<<(unsigned) ((rows + warps - 1) / warps), THREADS, 0, cs>>>(
+        down_kernel<H, FF><<<(unsigned) ((rows + warps - 1) / warps), THREADS, 0, cs>>>(
             blob_base, slot_index, dst_index, blob_bytes, h_q8_0, h_scales, out, (int) cap, d_count);
     }
 }
@@ -664,10 +662,10 @@ void moe_grouped_select_old(int old) { g_select_old.store(old < 0 ? -1 : (old !=
 int moe_grouped_last_path() { return g_last_path.exchange(-1, std::memory_order_relaxed); }
 
 
-void moe_hit_grouped_s2(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
-                        int64_t n_hits, int64_t blob_bytes, const uint8_t* x_q8_0, void* scratch, float* out,
-                        void* stream, const float* x_scales) {
-    core::with_kernel_shape([&]<class Shape, int FF = Blob<Shape>::FF>() {
+void moe_hit_grouped_s2(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index, int64_t n_hits,
+                        int64_t blob_bytes, const uint8_t* x_q8_0, int64_t n_embd, int64_t n_ff, void* scratch,
+                        float* out, void* stream, const float* x_scales) {
+    core::with_expert_widths("moe_hit_grouped_s2", n_embd, n_ff, [&]<int H, int FF>() {
         if (n_hits <= 0) return;
         cudaStream_t cs = (cudaStream_t) stream;
         const bool fast = new_hit(blob_base, blob_bytes, x_q8_0, scratch, n_hits);
@@ -680,15 +678,15 @@ void moe_hit_grouped_s2(const uint8_t* blob_base, const int32_t* slot_index, con
 
         // 1. gate + up, one launch for every row of every hit.
         {
-            launch_hit_gu<Shape>(fast, blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, n_hits, nullptr,
+            launch_hit_gu<H, FF>(fast, blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, n_hits, nullptr,
                                  nullptr, 0, cs);
             check("moe_hit_grouped_s2/gu", stream);
         }
         // 2-3. silu(gate) * up and Q8_0 quantization of the intermediate (fused when fast && x_scales != nullptr).
-        launch_hit_swiglu_q8<Shape>(fast, gate_up, h_q8_0, h_scales, n_hits, x_scales, stream);
+        launch_hit_swiglu_q8<FF>(fast, gate_up, h_q8_0, h_scales, n_hits, x_scales, stream);
         // 4. down.
         {
-            launch_hit_down<Shape>(fast, blob_base, slot_index, dst_index, blob_bytes, h_q8_0,
+            launch_hit_down<H, FF>(fast, blob_base, slot_index, dst_index, blob_bytes, h_q8_0,
                                    x_scales != nullptr ? h_scales : nullptr, out, n_hits, nullptr, cs);
             check("moe_hit_grouped_s2/down", stream);
         }
@@ -760,8 +758,9 @@ void moe_hit_select(const int32_t* ids, const int32_t* res_row, int k, int n_exp
 
 void moe_hit_grouped_s2_dev(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
                             const int32_t* d_count, int64_t cap, int64_t blob_bytes, const uint8_t* x_q8_0,
-                            void* scratch, float* out, void* stream, const float* x_scales) {
-    core::with_kernel_shape([&]<class Shape, int FF = Blob<Shape>::FF>() {
+                            int64_t n_embd, int64_t n_ff, void* scratch, float* out, void* stream,
+                            const float* x_scales) {
+    core::with_expert_widths("moe_hit_grouped_s2_dev", n_embd, n_ff, [&]<int H, int FF>() {
         if (cap <= 0) return;
         cudaStream_t cs = (cudaStream_t) stream;
         const bool fast = new_hit(blob_base, blob_bytes, x_q8_0, scratch, cap);
@@ -771,13 +770,13 @@ void moe_hit_grouped_s2_dev(const uint8_t* blob_base, const int32_t* slot_index,
         uint8_t* h_q8_0 = (uint8_t*) scratch + gu_bytes;
         float* h_scales = (float*) ((uint8_t*) scratch + gu_bytes + q8_bytes);
         {
-            launch_hit_gu<Shape>(fast, blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, cap, d_count,
+            launch_hit_gu<H, FF>(fast, blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, cap, d_count,
                                  nullptr, 0, cs);
             check("moe_hit_grouped_s2_dev/gu", stream);
         }
-        launch_hit_swiglu_q8<Shape>(fast, gate_up, h_q8_0, h_scales, cap, x_scales, stream);
+        launch_hit_swiglu_q8<FF>(fast, gate_up, h_q8_0, h_scales, cap, x_scales, stream);
         {
-            launch_hit_down<Shape>(fast, blob_base, slot_index, dst_index, blob_bytes, h_q8_0,
+            launch_hit_down<H, FF>(fast, blob_base, slot_index, dst_index, blob_bytes, h_q8_0,
                                    x_scales != nullptr ? h_scales : nullptr, out, cap, d_count, cs);
             check("moe_hit_grouped_s2_dev/down", stream);
         }
@@ -793,8 +792,9 @@ void moe_hit_select_multi(const int32_t* ids, const int32_t* res_row, int n, int
 
 void moe_hit_grouped_s2_multi(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
                               const int32_t* d_count, int64_t cap, int64_t blob_bytes, const uint8_t* x_q8_0,
-                              const float* x_scales, int k_per_token, void* scratch, float* out, void* stream) {
-    core::with_kernel_shape([&]<class Shape, int FF = Blob<Shape>::FF>() {
+                              const float* x_scales, int k_per_token, int64_t n_embd, int64_t n_ff, void* scratch,
+                              float* out, void* stream) {
+    core::with_expert_widths("moe_hit_grouped_s2_multi", n_embd, n_ff, [&]<int H, int FF>() {
         if (cap <= 0) return;
         cudaStream_t cs = (cudaStream_t) stream;
         const bool fast = new_hit(blob_base, blob_bytes, x_q8_0, scratch, cap);
@@ -804,13 +804,13 @@ void moe_hit_grouped_s2_multi(const uint8_t* blob_base, const int32_t* slot_inde
         uint8_t* h_q8_0 = (uint8_t*) scratch + gu_bytes;
         float* h_scales = (float*) ((uint8_t*) scratch + gu_bytes + q8_bytes);
         {
-            launch_hit_gu<Shape>(fast, blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, cap, d_count,
+            launch_hit_gu<H, FF>(fast, blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, cap, d_count,
                                  dst_index, k_per_token, cs);
             check("moe_hit_grouped_s2_multi/gu", stream);
         }
-        launch_hit_swiglu_q8<Shape>(fast, gate_up, h_q8_0, h_scales, cap, x_scales, stream);
+        launch_hit_swiglu_q8<FF>(fast, gate_up, h_q8_0, h_scales, cap, x_scales, stream);
         {
-            launch_hit_down<Shape>(fast, blob_base, slot_index, dst_index, blob_bytes, h_q8_0,
+            launch_hit_down<H, FF>(fast, blob_base, slot_index, dst_index, blob_bytes, h_q8_0,
                                    x_scales != nullptr ? h_scales : nullptr, out, cap, d_count, cs);
             check("moe_hit_grouped_s2_multi/down", stream);
         }
@@ -854,7 +854,7 @@ __device__ __forceinline__ float chunk_dot(uint2 cb, const int* xw, float dw, fl
 // Gate/up: a block = GU_ROWS rows of ONE group.  The group's activations (each entry's token row of x_q8_0 and
 // its fp32 scales) are staged once into shared memory as aligned words; each warp then walks its rows, loading
 // each lane's code chunks once and dotting them with every entry.
-template <class Shape, int SKIP>
+template <int H, int FF, int SKIP>
 __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                          const int32_t* __restrict__ grp_start,
                                                          const int32_t* __restrict__ n_groups,
@@ -862,9 +862,9 @@ __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long lon
                                                          const uint8_t* __restrict__ x_q8_0,
                                                          const float* __restrict__ x_scales,
                                                          float* __restrict__ gate_up, int cap_entries) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_GU = Blob<Shape>::ROW_GU, SC_GU = Blob<Shape>::SC_GU;
-    constexpr size_t O_GU_SCALES = Blob<Shape>::O_GU_SCALES;
-    constexpr int GU_CHUNKS = Blob<Shape>::GU_CHUNKS;
+    constexpr int ROW_GU = Blob<H, FF>::ROW_GU, SC_GU = Blob<H, FF>::SC_GU;
+    constexpr size_t O_GU_SCALES = Blob<H, FF>::O_GU_SCALES;
+    constexpr int GU_CHUNKS = Blob<H, FF>::GU_CHUNKS;
     __shared__ int xs_q[GMAX][H / 4];          // the entries' int8 activations as words (2560 B each)
     __shared__ float xs_d[GMAX][H / 32];
     const int g = blockIdx.y;
@@ -921,7 +921,7 @@ __global__ void __launch_bounds__(256) gu_grouped_kernel(const unsigned long lon
 
 // Down: a block = D_ROWS rows of ONE group; the entries' quantized intermediates staged once.  A down row is 20
 // chunks, so lanes 0..19 each hold one chunk, as in the per-entry kernel.
-template <class Shape, int SKIP>
+template <int H, int FF, int SKIP>
 __global__ void __launch_bounds__(256) down_grouped_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                            const int32_t* __restrict__ grp_start,
                                                            const int32_t* __restrict__ n_groups,
@@ -929,8 +929,8 @@ __global__ void __launch_bounds__(256) down_grouped_kernel(const unsigned long l
                                                            const uint8_t* __restrict__ h_q8_0,
                                                            const float* __restrict__ h_scales,
                                                            float* __restrict__ out) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_D = Blob<Shape>::ROW_D, SC_D = Blob<Shape>::SC_D;
-    constexpr size_t O_D_CODES = Blob<Shape>::O_D_CODES, O_D_SCALES = Blob<Shape>::O_D_SCALES;
+    constexpr int ROW_D = Blob<H, FF>::ROW_D, SC_D = Blob<H, FF>::SC_D;
+    constexpr size_t O_D_CODES = Blob<H, FF>::O_D_CODES, O_D_SCALES = Blob<H, FF>::O_D_SCALES;
     __shared__ int hs_q[GMAX][FF / 4];
     __shared__ float hs_d[GMAX][FF / 32];
     const int g = blockIdx.y;
@@ -998,7 +998,7 @@ __device__ __forceinline__ void stage_chunk(const uint8_t* __restrict__ xb, floa
     xs_dh[i] = make_int2(__float_as_int(dx), hx);
 }
 
-template <class Shape, int SKIP, int MAX_E = GMAX>
+template <int H, int FF, int SKIP, int MAX_E = GMAX>
 __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                            const int32_t* __restrict__ grp_start,
                                                            const int32_t* __restrict__ n_groups,
@@ -1006,9 +1006,9 @@ __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long l
                                                            const uint8_t* __restrict__ x_q8_0,
                                                            const float* __restrict__ x_scales,
                                                            float* __restrict__ gate_up, int cap_entries) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_GU = Blob<Shape>::ROW_GU, SC_GU = Blob<Shape>::SC_GU;
-    constexpr size_t O_GU_SCALES = Blob<Shape>::O_GU_SCALES;
-    constexpr int GU_CHUNKS = Blob<Shape>::GU_CHUNKS;
+    constexpr int ROW_GU = Blob<H, FF>::ROW_GU, SC_GU = Blob<H, FF>::SC_GU;
+    constexpr size_t O_GU_SCALES = Blob<H, FF>::O_GU_SCALES;
+    constexpr int GU_CHUNKS = Blob<H, FF>::GU_CHUNKS;
     constexpr int NC = H / 32;
     __shared__ int xs_w[8 * MAX_E * NC];
     __shared__ int2 xs_dh[MAX_E * NC];
@@ -1113,7 +1113,7 @@ __global__ void __launch_bounds__(256) gu_grouped_t_kernel(const unsigned long l
     }
 }
 
-template <class Shape, int SKIP, int MAX_E = GMAX>
+template <int H, int FF, int SKIP, int MAX_E = GMAX>
 __global__ void __launch_bounds__(256) down_grouped_t_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                              const int32_t* __restrict__ grp_start,
                                                              const int32_t* __restrict__ n_groups,
@@ -1121,8 +1121,8 @@ __global__ void __launch_bounds__(256) down_grouped_t_kernel(const unsigned long
                                                              const uint8_t* __restrict__ h_q8_0,
                                                              const float* __restrict__ h_scales,
                                                              float* __restrict__ out) {
-    constexpr int H = Blob<Shape>::H, FF = Blob<Shape>::FF, ROW_D = Blob<Shape>::ROW_D, SC_D = Blob<Shape>::SC_D;
-    constexpr size_t O_D_CODES = Blob<Shape>::O_D_CODES, O_D_SCALES = Blob<Shape>::O_D_SCALES;
+    constexpr int ROW_D = Blob<H, FF>::ROW_D, SC_D = Blob<H, FF>::SC_D;
+    constexpr size_t O_D_CODES = Blob<H, FF>::O_D_CODES, O_D_SCALES = Blob<H, FF>::O_D_SCALES;
     constexpr int NC = FF / 32;
     __shared__ int hs_w[8 * MAX_E * NC];
     __shared__ int2 hs_dh[MAX_E * NC];
@@ -1299,7 +1299,7 @@ void moe_group_resident(const int32_t* ids, int n, int k_per_tok, const uint8_t*
     check("moe_group_resident", stream);
 }
 
-template <class Shape, int H = Blob<Shape>::H, int FF = Blob<Shape>::FF>
+template <int H, int FF>
 static void grouped_s2_impl(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
                             const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries,
                             const uint8_t* x_q8_0, const float* x_scales, void* scratch, float* out, void* stream,
@@ -1324,22 +1324,22 @@ static void grouped_s2_impl(const unsigned long long* grp_ptr, const int32_t* gr
         const dim3 grid((unsigned) (2 * FF / GU_ROWS), (unsigned) cap_groups);
         if (fast) {
             if (single_entry)   // #3264: one entry a group (the MTP draft's single token): 3 KB of shared memory instead of 25 KB
-                gu_grouped_t_kernel<Shape, 0, 1><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0,
+                gu_grouped_t_kernel<H, FF, 0, 1><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0,
                                                                        x_scales, gate_up, (int) cap_entries);
             else
-                gu_grouped_t_kernel<Shape, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0,
+                gu_grouped_t_kernel<H, FF, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0,
                                                                     x_scales, gate_up, (int) cap_entries);
             if constexpr (kWide)
                 if (second)
-                    gu_grouped_t_kernel<Shape, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok,
+                    gu_grouped_t_kernel<H, FF, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok,
                                                                            x_q8_0, x_scales, gate_up,
                                                                            (int) cap_entries);
         } else {
-            gu_grouped_kernel<Shape, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0, x_scales,
+            gu_grouped_kernel<H, FF, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0, x_scales,
                                                               gate_up, (int) cap_entries);
             if constexpr (kWide)
                 if (second)
-                    gu_grouped_kernel<Shape, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0,
+                    gu_grouped_kernel<H, FF, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0,
                                                                          x_scales, gate_up, (int) cap_entries);
         }
         check("moe_grouped_s2/gu", stream);
@@ -1376,19 +1376,20 @@ static void grouped_s2_impl(const unsigned long long* grp_ptr, const int32_t* gr
         const float* hs = x_scales != nullptr ? h_scales : nullptr;
         if (fast) {
             if (single_entry)
-                down_grouped_t_kernel<Shape, 0, 1><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0,
+                down_grouped_t_kernel<H, FF, 0, 1><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0,
                                                                          hs, out);
             else
-                down_grouped_t_kernel<Shape, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs,
+                down_grouped_t_kernel<H, FF, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0,
+                                                                      hs,
                                                                       out);
             if constexpr (kWide)
-                if (second) down_grouped_t_kernel<Shape, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups,
+                if (second) down_grouped_t_kernel<H, FF, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups,
                                                                                      ent_dst, h_q8_0, hs, out);
         } else {
-            down_grouped_kernel<Shape, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs,
+            down_grouped_kernel<H, FF, 0><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs,
                                                                 out);
             if constexpr (kWide)
-                if (second) down_grouped_kernel<Shape, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups,
+                if (second) down_grouped_kernel<H, FF, GMAX><<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups,
                                                                                    ent_dst, h_q8_0, hs, out);
         }
         check("moe_grouped_s2/down", stream);
@@ -1397,9 +1398,10 @@ static void grouped_s2_impl(const unsigned long long* grp_ptr, const int32_t* gr
 
 void moe_grouped_s2(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
                     const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries,
-                    const uint8_t* x_q8_0, const float* x_scales, void* scratch, float* out, void* stream) {
-    core::with_kernel_shape([&]<class Shape>() {
-        grouped_s2_impl<Shape>(grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries,
+                    const uint8_t* x_q8_0, const float* x_scales, int64_t n_embd, int64_t n_ff, void* scratch,
+                    float* out, void* stream) {
+    core::with_expert_widths("moe_grouped_s2", n_embd, n_ff, [&]<int H, int FF>() {
+        grouped_s2_impl<H, FF>(grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries,
                                          x_q8_0, x_scales, scratch, out, stream, GMAX);
     });
 }
@@ -1407,10 +1409,10 @@ void moe_grouped_s2(const unsigned long long* grp_ptr, const int32_t* grp_start,
 #if STRATA_VERIFY_MAX_T > 8
 void moe_grouped_s2_wide(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
                          const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries,
-                         const uint8_t* x_q8_0, const float* x_scales, void* scratch, float* out, void* stream,
-                         int max_group) {
-    core::with_kernel_shape([&]<class Shape>() {
-        grouped_s2_impl<Shape>(grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries,
+                         const uint8_t* x_q8_0, const float* x_scales, int64_t n_embd, int64_t n_ff, void* scratch,
+                         float* out, void* stream, int max_group) {
+    core::with_expert_widths("moe_grouped_s2_wide", n_embd, n_ff, [&]<int H, int FF>() {
+        grouped_s2_impl<H, FF>(grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries,
                                          x_q8_0, x_scales, scratch, out, stream, max_group);
     });
 }
@@ -1424,11 +1426,11 @@ void moe_hit_add(float* parts, const float* hit_out, const int32_t* dst, const i
     check("moe_hit_add", stream);
 }
 
-void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_index,
-                                 const int32_t* dst_index, int64_t n_hits, int64_t blob_bytes,
-                                 const uint8_t* x_q8_0, void* scratch, float* out, void* stream,
-                                 const float* x_scales, float* gate_up_trace) {
-    core::with_kernel_shape([&]<class Shape, int H = Blob<Shape>::H, int FF = Blob<Shape>::FF>() {
+void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,
+                                  int64_t n_hits, int64_t blob_bytes, const uint8_t* x_q8_0, int64_t n_embd,
+                                  int64_t n_ff, void* scratch, float* out, void* stream, const float* x_scales,
+                                  float* gate_up_trace) {
+    core::with_expert_widths("moe_hit_grouped_s2_cpu_order", n_embd, n_ff, [&]<int H, int FF>() {
         if (n_hits <= 0) return;
         if (x_scales == nullptr) {
             std::fprintf(stderr, "moe_hit_grouped_s2_cpu_order requires fp32 activation scales\n");
@@ -1447,7 +1449,7 @@ void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_
             x_q8_0, x_scales, xh, H / 32);
         check("cpu_order/input_correction", stream);
         const int rows_per_block = THREADS / 8;
-        cpu_order_projection_kernel<Shape, false>
+        cpu_order_projection_kernel<H, FF, false>
             <<<(unsigned) ((n_hits * 2 * FF + rows_per_block - 1) / rows_per_block), THREADS, 0, cs>>>(
                 blob_base, slot_index, dst_index, blob_bytes, x_q8_0, x_scales, xh, gu, (int) n_hits);
         check("cpu_order/gate_up", stream);
@@ -1463,7 +1465,7 @@ void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_
         cpu_order_quantize_kernel<<<(unsigned) ((n_hits * (FF / 32) + THREADS - 1) / THREADS), THREADS, 0, cs>>>(
             gu, hq, hs, hh, (int) n_hits * (FF / 32));
         check("cpu_order/intermediate_quantize", stream);
-        cpu_order_projection_kernel<Shape, true><<<(unsigned) ((n_hits * H + rows_per_block - 1) / rows_per_block),
+        cpu_order_projection_kernel<H, FF, true><<<(unsigned) ((n_hits * H + rows_per_block - 1) / rows_per_block),
                                                    THREADS, 0, cs>>>(
             blob_base, slot_index, dst_index, blob_bytes, hq, hs, hh, out, (int) n_hits);
         check("cpu_order/down", stream);
