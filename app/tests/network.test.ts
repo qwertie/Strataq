@@ -61,7 +61,7 @@ describe('API keys', () => {
     });
 
     it('accepts only addresses and localhost as names from this computer', () => {
-        for (const name of ['localhost', '127.0.0.1', '::1', '192.168.1.20'])
+        for (const name of ['localhost', 'LOCALHOST', '127.0.0.1', '::1', '192.168.1.20'])
             expect(isAddressOrLocalhost(name)).toBe(true);
         for (const name of ['attacker.example', 'localhost.attacker.example', ''])
             expect(isAddressOrLocalhost(name)).toBe(false);
@@ -97,6 +97,14 @@ describe('decideAccess', () => {
         // Another port or scheme is another site; so is a sandboxed page's "null"
         for (const origin of ['http://127.0.0.1:9999', 'https://127.0.0.1:8080', 'null'])
             expect(decide({ origin, requiredKey: 'k' })).toEqual([401, true]);
+    });
+
+    it('compares origins with case, default ports and bracketed IPv6 hosts', () => {
+        expect(decide({ origin: 'http://LOCALHOST:8080', host: 'LOCALHOST:8080' })).toEqual([0, false]);
+        expect(decide({ origin: 'http://127.0.0.1', host: '127.0.0.1:80' })).toEqual([0, false]);
+        expect(decide({ origin: 'http://[::1]:8080', host: '[::1]:8080' })).toEqual([0, false]);
+        expect(decide({ origin: 'http://[::1]:9999', host: '[::1]:8080' })).toEqual([403, false]);
+        expect(decide({ origin: 'http://127.0.0.1:8080@evil.example' })).toEqual([403, false]);
     });
 
     it('answers preflights without the key, unless the server has none', () => {

@@ -191,7 +191,7 @@ export function isFromThisComputer(address = '') {
  *  of another site can make the browser send requests here under its own name by changing what its name points to
  *  (DNS rebinding); such requests carry that name. */
 export function isAddressOrLocalhost(hostName: string) {
-    return hostName === 'localhost' || isIP(hostName) !== 0;
+    return hostName.toLowerCase() === 'localhost' || isIP(hostName) !== 0;
 }
 
 /** Tells whether `address` is one that listens on all of the computer's networks: ALL_ADDRESSES, or its IPv6 kin. */
