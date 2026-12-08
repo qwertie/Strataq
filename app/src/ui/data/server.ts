@@ -2,15 +2,15 @@ import { observable } from '@legendapp/state';
 import { useEffect } from 'react';
 
 import { type ServerStatus } from '../../base/monitor-types.ts';
-import { type PresetEntry } from '../../base/presets.ts';
+import { type ModelConfigEntry } from '../../base/model-configs.ts';
 
-/** What the UI knows about the server: its status (polled every second) and the preset files. */
+/** What the UI knows about the server: its status (polled every second) and the model configuration files. */
 export const server$ = observable({
     status: undefined as ServerStatus | undefined,
     /** False while the server cannot be reached. */
     connected: true,
-    presets: [] as PresetEntry[],
-    presetsFolder: '',
+    configs: [] as ModelConfigEntry[],
+    userDataFolder: '',
 });
 
 /** Calls the server's API and returns its JSON answer. Throws an `Error` with the server's message on failure.
@@ -27,11 +27,11 @@ export async function callApi<T>(method: string, url: string, body?: unknown): P
     return json as T;
 }
 
-/** Re-reads the list of presets. */
-export async function refreshPresets() {
-    const r = await callApi<{ folder: string; presets: PresetEntry[] }>('GET', '/api/presets');
-    server$.presets.set(r.presets);
-    server$.presetsFolder.set(r.folder);
+/** Re-reads the list of model configurations. */
+export async function refreshModelConfigs() {
+    const r = await callApi<{ folder: string; configs: ModelConfigEntry[] }>('GET', '/api/model-configs');
+    server$.configs.set(r.configs);
+    server$.userDataFolder.set(r.folder);
 }
 
 /** Keeps `server$.status` current while the app runs. */

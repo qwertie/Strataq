@@ -10,7 +10,7 @@ import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
 
 /** The engine's settings that can change while the model runs. Edits are staged until "Apply"; "Apply and save
- *  as default" also writes them into the preset, as engine flags, for the next start. */
+ *  as default" also writes them into the model configuration, as engine flags, for the next start. */
 export const LiveSettings = observer(function LiveSettings(p: {
     report: MemoryReport;
     onApply(set: Record<string, string>, save: boolean): Promise<unknown>;
@@ -42,7 +42,7 @@ export const LiveSettings = observer(function LiveSettings(p: {
                     <Button variant="primary" disabled={!Object.keys(changes).length} onClick={() => apply(false)}>
                         Apply</Button>
                     <Button disabled={!Object.keys(changes).length} onClick={() => apply(true)}
-                        title="Also write these settings into the preset, for the next time it loads">
+                        title="Also write these settings into the model configuration, for the next time it loads">
                         Apply and save as default</Button>
                     <Button disabled={!Object.keys(staged).length} onClick={() => staged$.set({})}>Undo edits</Button>
                     {error && <span className="error-box">{error}</span>}

@@ -168,7 +168,7 @@ whose buffers the pools can lend then. CHANGE_SETTINGS takes 256 or more (or the
 applies from the next prompt. A value above the capacity grows those buffers (page-locked RAM and GPU memory outside
 the pools; DeepSeek takes at most 32,768 tokens); when they cannot grow, the setting becomes the capacity and the
 answer says why as a shortfall. A lower value frees nothing. A saved default writes `--prefill-chunk` over a
-`--prefill` the preset has.
+`--prefill` the model configuration has.
 
 `save-on-shutdown` (`on` or `off`, default off; `INFO save_on_shutdown=0|1` at start) makes the
 engine, when its command loop ends (QUIT or the end of stdin), pause its conversations in VRAM and move those

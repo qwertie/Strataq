@@ -10,7 +10,7 @@ import {
     HACKS_OFF, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex,
     type BenchmarkSummary, type BenchmarkTest, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
-import { NEW_PRESET, splitArgs } from '../../base/presets.ts';
+import { NEW_MODEL_CONFIG, splitArgs } from '../../base/model-configs.ts';
 
 /** What a row of one test is made of: its entry, the test and the test's figures. */
 export interface TestFacts {
@@ -247,7 +247,7 @@ const ARCH_NAMES: Record<string, string> = { arm64: 'ARM' };
 /** The engine arguments the Settings column leaves out, written as the benchmark script records them
  *  (`--flag value`): the standard settings' own, the expert profile that comes with the pack, and --resident-experts,
  *  which strata-qwen4 accepts but ignores. */
-const USUAL_ARGS: ReadonlySet<string> = new Set(splitArgs([...NEW_PRESET.args, ...HACKS_OFF, '--expert-profile',
+const USUAL_ARGS: ReadonlySet<string> = new Set(splitArgs([...NEW_MODEL_CONFIG.args, ...HACKS_OFF, '--expert-profile',
     'expert-profile.bin', '--resident-experts']).map(([flag, values]) => [flag, ...values].join(' ')));
 
 /** Reads one results file into rows, throwing if it is not a results file of the version this page reads. */
@@ -329,7 +329,7 @@ function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
     return [
         t ? `T=${temperature}-${rule.charAt(0) || '?'}` : 'T=0',
         ...formatSet(test).filter(text => !text.startsWith('temperature=')),
-        s.standard ? 'standard' : 'profile',
+        s.standard ? 'standard' : 'own settings',
         ...reported.drafter === 'auto' ? [] : [`drafter ${reported.drafter}`],
         ...noProfile ? ['no expert profile'] : [],
         ...args.length ? [args.join(' ')] : [],

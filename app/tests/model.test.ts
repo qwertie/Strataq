@@ -8,8 +8,8 @@ const { start } = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock('../src/engine/engine.ts', () => ({ Engine: { start } }));
 
 /** Supplies enough model metadata to exercise prompt validation without an engine. */
-const ENTRY = { name: 'test', file: '/presets/strata-test.json', preset: { exe: 'mock', tokenizer: '/tokens' } };
-/** Engine folders that hold no engines: the tests' presets name their own program. */
+const ENTRY = { name: 'test', file: '/user-data/test.json', config: { exe: 'mock', tokenizer: '/tokens' } };
+/** Engine folders that hold no engines: the tests' model configurations name their own program. */
 const ENGINES = { downloads: '/engines' };
 
 afterEach(() => {

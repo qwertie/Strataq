@@ -27,8 +27,8 @@ const COUNT_SETTINGS = ['concurrent', 'rows'];
 
 /** Gets the standard battery's tests for an engine that started with the report `start` and whose requests'
  *  temperature is `temperature`: STANDARD_TESTS, the toggled temperature being 0.7 if `temperature` is 0 and else
- *  0, and the profile's own test if it is not among them: the engine's starting conversations, with its starting
- *  rows if the drafter is not off, else without draft rows. Tests without draft rows come first. */
+ *  0, and the model configuration's own test if it is not among them: the engine's starting conversations, with its
+ *  starting rows if the drafter is not off, else without draft rows. Tests without draft rows come first. */
 export function getStandardTests(start: MemoryReport, temperature: number): TestSettings[] {
     const tests: TestSettings[] = STANDARD_TESTS.map(({ toggleTemperature, ...test }) =>
         toggleTemperature ? { ...test, set: { temperature: temperature ? 0 : 0.7 } } : test);

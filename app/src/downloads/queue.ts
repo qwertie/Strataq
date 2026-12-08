@@ -18,7 +18,7 @@ export interface NewDownload {
     /** The folder the files go in (shared pack files and add-ons may go in its parent; see `items`). */
     folder: string;
     items: DownloadItem[];
-    /** The (first) model file of a pack, which the Models tab offers to make a preset of once it is done. */
+    /** The (first) model file of a pack, which the Models tab offers to configure once the download finishes. */
     modelFile?: string;
     /** A folder to unpack the files into (they are engine packages); each file is deleted once unpacked. */
     unpackTo?: string;

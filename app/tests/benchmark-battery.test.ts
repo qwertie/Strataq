@@ -47,7 +47,7 @@ describe('a battery', () => {
         expect(() => checkTests(parseTestList('1+0@wmma-gemm=2'), ENGINE, true)).toThrow('1 (on) or 0 (off)');
     });
 
-    it('is by default the standard one with the profile\'s own test', () => {
+    it('is by default the standard one with the model configuration\'s own test', () => {
         const report = (settings: MemoryReport['settings']) => ({ memories: [], settings, details: {},
             conversations: [] });
         const standard = getStandardTests(report({ concurrent: 2, rows: 8, drafter: 'auto' }), 0.7);

@@ -19,9 +19,9 @@ Strataq has two parts, which meet only at run time:
   API, the page (React), and the desktop window (`app/desktop`, Tauri), which shows the same page. The server starts an
   engine program and talks to it over its standard input and output (`docs/contracts/`).
 
-Other top-level folders: `data/` (data files that presets pass to the engine, such as expert profiles), `docs/` and
-`tools/`. Strata's Python programs (setup, downloads, the `strata` command, release packaging) were removed; take
-anything you need from them out of the history (the last commit that has them is the parent of the one that deleted
+Other top-level folders: `data/` (data files that model configurations pass to the engine, such as expert profiles),
+`docs/` and `tools/`. Strata's Python programs (setup, downloads, the `strata` command, release packaging) were removed;
+take anything you need from them out of the history (the last commit that has them is the parent of the one that deleted
 `terminal/`).
 
 ## Running Strataq for a user
@@ -37,13 +37,14 @@ with `Build-engine.cmd` or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPI
    (it builds it with Rust's `cargo`), `Run-WebUI-on-Windows.cmd` or `./Run-WebUI-on-Linux.sh` for the page in a
    browser, or `npm start` in `app/`. The first start needs `npm ci` and `npm run build` in `app/`, which the
    launchers do.
-2. A preset (`strata-<name>.json` in the checkout's folder, or `--presets DIR`) names the model's GGUF file or folder
-   (`model`) and the engine's arguments. The Models tab sets the model family (`arch`) from the file; without an
-   `exe`, the newest build of the family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`).
-   Create one there, or write the file. On the first load the server makes the engine's pack in `strataq-packs/`
-   beside the model (`app/src/packs/`); the pack is internal and never named in the preset.
+2. A model configuration (`<name>.json` in the checkout's `user-data` folder, or `--user-data DIR`) names the model's
+   GGUF file or folder (`model`) and the engine's arguments. The Models tab sets the model family (`arch`) from the
+   file; without an `exe`, the newest build of the family's engine runs (`app/src/base/model-configs.ts`,
+   `app/src/base/engines.ts`). Create one there, or write the file. On the first load the server makes the engine's pack
+   in `strataq-packs/` beside the model (`app/src/packs/`); the pack is internal and never named in the model
+   configuration.
 3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --checkout . --load <name>` in
-   the checkout (`--checkout` names the folder of its engine builds and presets).
+   the checkout (`--checkout` names the checkout that holds the engine builds and `user-data` folder).
 
 Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real
 request. Keep the server on `127.0.0.1` unless the user asks for more; beyond it, start it with `--api-key`.
@@ -74,10 +75,10 @@ Facts you must not invent:
   The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list), which
   ctest also runs: `node --test "tools/source-rules/*.test.ts"` in the checkout (`npm run typecheck` checks their
   types).
-  Engine speed A/B: `npm run ab -- <preset> A:exe=... B:exe=...` in `app/`. Whether a change moved the paged
-  engines' answers: `npm run parity -- run <preset> --out <dir> [--exact]` in `app/`
+  Engine speed A/B: `npm run ab -- <config> A:exe=... B:exe=...` in `app/`. Whether a change moved the paged
+  engines' answers: `npm run parity -- run <config> --out <dir> [--exact]` in `app/`
   ([engine/tests/model_parity/README.md](engine/tests/model_parity/README.md)).
-  The standard benchmark, whose results `benchmarks.html` shows: `Run-benchmark.cmd <preset> --standard` (or
+  The standard benchmark, whose results `benchmarks.html` shows: `Run-benchmark.cmd <config> --standard` (or
   `./Run-benchmark.sh`) in the checkout. It starts the engine, so run it while nothing else uses the GPU.
   On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
   Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits

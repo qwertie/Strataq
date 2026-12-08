@@ -7,8 +7,8 @@ import { InfoTip } from '../../common/InfoTip.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { callApi } from '../../data/server.ts';
 
-/** The preset editor's list of the add-ons (picture reader, drafter) that Strataq can download for the model in
- *  `modelFile`, with a button that downloads each one the computer lacks. */
+/** The model configuration editor's list of the add-ons (picture reader, drafter) that Strataq can download for the
+ *  model in `modelFile`, with a button that downloads each one the computer lacks. */
 export function ModelAddons(p: { addons: ModelAddon[]; modelFile: string }) {
     const [requested, setRequested] = useState<ModelAddon['kind'][]>([]);
     const [error, setError] = useState('');

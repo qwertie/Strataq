@@ -1,6 +1,6 @@
 /**
- *  The MCP servers that the tool server file lists (Claude Desktop's format, `mcp.json` beside the presets), and the
- *  merged list of their tools that the Chat tab's model is offered.
+ *  The MCP servers that the tool server file lists (Claude Desktop's format, `mcp.json` beside the model
+ *  configurations), and the merged list of their tools that the Chat tab's model is offered.
  */
 import { readFile, rename, writeFile } from 'node:fs/promises';
 

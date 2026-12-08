@@ -3,7 +3,7 @@
 `strata-qwen4 --list-settings` (and the same for `strata-ds41` and `strata-q36`) prints the settings that engine
 reads and ends, before it touches a GPU or a model. The list is
 [`engine/src/common/settings_list.cpp`](../../engine/src/common/settings_list.cpp): the engine's own settings and the
-shared ones, without retired ones. The app's preset editor shows them under "Advanced settings".
+shared ones, without retired ones. The app's model configuration editor shows them under "Advanced settings".
 
 Each line on stdout is one setting, its fields separated by tabs:
 

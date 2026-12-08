@@ -1,13 +1,13 @@
 import { type ModelAddon } from './downloads.ts';
-import { getFamily, type Preset } from './presets.ts';
+import { getFamily, type ModelConfig } from './model-configs.ts';
 
 /** One of Strataq's engine programs and the model it runs. */
 export interface EngineProgram {
     /** File name without `.exe`, which is also its CMake target. */
     name: string;
-    /** File names the program had before, without `.exe`, which older presets may still give in `exe`. */
+    /** File names the program had before, without `.exe`, which older model configurations may still give in `exe`. */
     formerNames?: readonly string[];
-    /** The preset `arch` value of its model. */
+    /** The model configuration `arch` value of its model. */
     arch: string;
     /** Short name of its model, for readers. */
     model: string;
@@ -55,33 +55,33 @@ export const ENGINE_MANIFEST = 'strataq-engine.json';
  *  (Install-build-tools.cmd on Windows). */
 export type EngineBuildStart = { command: string } | { missing: string[]; installer?: string };
 
-/** The server's answer to the preset editor's `POST /api/engines/check`. */
+/** The server's answer to the model configuration editor's `POST /api/engines/check`. */
 export interface EngineCheck {
-    /** The model the preset names (its `model`): its file (the first one of a split model) and `arch`, or why it
-     *  cannot be read; absent if the preset names no model. */
+    /** The configured model's file (the first one of a split model) and `arch`, or why it cannot be read; absent
+     *  if no model is named. */
     model?: { file: string; arch: string } | { error: string };
-    /** The `arch` of the model in a Strata-era preset's pack folder; null if the folder does not look like a pack
-     *  Strataq knows; absent if the preset names no pack. */
+    /** The `arch` of the model in a Strata-era model configuration's pack folder; null if the folder does not look
+     *  like a pack Strataq knows; absent if the model configuration names no pack. */
     packArch?: string | null;
-    /** The first GGUF file a Strata-era preset's pack was made from (findPackGguf), which the editor makes the
-     *  preset's `model`; absent if not found. */
+    /** The first GGUF file a Strata-era model configuration's pack was made from (findPackGguf), which the editor
+     *  makes the model configuration's `model`; absent if not found. */
     packGguf?: string;
     /** The newest build of each engine program, by name; absent for one that is not built. */
     builds: Partial<Record<string, EngineBuild>>;
     /** True if the server runs from a source checkout, whose Build-engine script can build a missing engine. */
     canBuild: boolean;
-    /** The add-ons that Strataq can download for the preset's model, and whether it has each; absent if the model
-     *  cannot be read or Strataq downloads nothing for its family. */
+    /** The add-ons that Strataq can download for the model configuration's model, and whether it has each; absent if
+     *  the model cannot be read or Strataq downloads nothing for its family. */
     addons?: ModelAddon[];
 }
 
-/** Gets the engine program that runs a preset's model: from its `arch` or executable name, else its family's main
- *  engine. */
-export function getEngine(preset: Preset): EngineProgram {
-    const family = getFamily(preset);
-    return ENGINES.find(e => e.arch === preset.arch)
-        ?? (preset.exe ? findEngineOfProgram(preset.exe) : undefined)
-        ?? (!preset.arch && /q36|qwen3\.?6/i.test(preset.exe ?? '') ? ENGINES.find(e => e.arch === 'qwen35moe')
+/** Gets the engine program that runs a model configuration's model: from its `arch` or executable name, else its
+ *  family's main engine. */
+export function getEngine(config: ModelConfig): EngineProgram {
+    const family = getFamily(config);
+    return ENGINES.find(e => e.arch === config.arch)
+        ?? (config.exe ? findEngineOfProgram(config.exe) : undefined)
+        ?? (!config.arch && /q36|qwen3\.?6/i.test(config.exe ?? '') ? ENGINES.find(e => e.arch === 'qwen35moe')
             : undefined)
         ?? ENGINES.find(e => getFamily({ arch: e.arch }) === family)!;
 }

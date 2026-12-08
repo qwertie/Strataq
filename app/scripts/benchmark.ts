@@ -1,26 +1,27 @@
 /**
- *  Records a standard benchmark of one or more profiles (presets) into the checkout's `benchmarks/` folder, which
+ *  Records a standard benchmark of one or more model configurations into the checkout's `benchmarks/` folder, which
  *  the benchmarks page (benchmarks.html) shows. Double-click Run-benchmark.cmd (Windows) or run ./Run-benchmark.sh
- *  (Linux) in the checkout to be asked which profiles to use and with which settings, or give them here:
+ *  (Linux) in the checkout to be asked which model configurations to use and with which settings, or give them here:
  *
- *      node scripts/benchmark.ts [PROFILE ...] [--standard | --profile-settings] [--presets DIR]
+ *      node scripts/benchmark.ts [CONFIG ...] [--standard | --own-settings] [--user-data DIR]
  *          [--tests LIST | --tests-file FILE] [--unload-between]
  *
- *  A PROFILE is a name from the presets folder (--presets, default: the checkout's folder) or a path to a preset
- *  file. --standard uses the profile's model, engine and memory with the standard settings (NEW_PRESET's, with
- *  every "hack" off: HACKS_OFF); --profile-settings uses all of the profile's own settings. Without either, it asks
- *  when the two differ.
+ *  A CONFIG is the name of a model configuration in the user data folder (--user-data, default: the checkout's
+ *  `user-data`) or the path of a model configuration file. --standard uses its model, engine and memory with the
+ *  standard settings (NEW_MODEL_CONFIG's, with every "hack" off: HACKS_OFF); --own-settings uses all of its own
+ *  settings. Without either, it asks when the two differ.
  *
- *  Each profile's engine starts once (see --unload-between) and measures a battery of tests: the speed of
+ *  Each model configuration's engine starts once (see --unload-between) and measures a battery of tests: the speed of
  *  generation with a number of conversations at once, each answering one of the standard prompts after a warm-up,
  *  and of reading a long prompt, with the drafter and without. Each measurement runs twice, or three times when the
  *  first two differ by more than 1%. The tests without draft rows run first, so that the drafter loads only once.
  *  The battery needs the paged engines' live row and drafter controls; Qwen3.6's engine does not expose them.
  *
  *  A test is C conversations at once and D draft rows (rows for the drafter's guesses), and may change settings.
- *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the profile's is 0),
- *  3+0, 3+5, 4+0 and 4+4, and the profile's own test if it is not among them: the engine's starting conversations,
- *  with its starting draft rows if the drafter is not off. --tests or --tests-file runs exactly the tests given:
+ *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the model
+ *  configuration's is 0), 3+0, 3+5, 4+0 and 4+4, and the model configuration's own test if it is not among them: the
+ *  engine's starting conversations, with its starting draft rows if the drafter is not off. --tests or --tests-file
+ *  runs exactly the tests given:
  *
  *      --tests 1+0,2+6,2+6@temperature=0@lookahead=3
  *      --tests-file battery.json      [{ "concurrency": 2, "rows": 8, "set": { "temperature": 0 } }, ...]
@@ -31,7 +32,7 @@
  *  each test with that test's such settings as arguments.
  *
  *  A test with more conversations than the engine holds in graphics memory by default (its vram-conversations)
- *  raises that limit for itself. Run without a PROFILE, it asks first whether to do so or to skip such tests.
+ *  raises that limit for itself. Run without a CONFIG, it asks first whether to do so or to skip such tests.
  *
  *  When a person runs it (in a terminal), it then shows the benchmarks page in the browser, the new results
  *  highlighted, until Enter is pressed; --no-browser skips that.
@@ -59,8 +60,8 @@ import {
     type EngineSetting, type EngineStats, type MemoryInfo, type MemoryReport,
 } from '../src/base/engine-types.ts';
 import {
-    getArg, getFamily, NEW_PRESET, setArg, splitArgs, type Preset, type PresetEntry,
-} from '../src/base/presets.ts';
+    getArg, getFamily, NEW_MODEL_CONFIG, setArg, splitArgs, type ModelConfig, type ModelConfigEntry,
+} from '../src/base/model-configs.ts';
 import { findSizedModel } from '../src/base/model-sizes.ts';
 import { findSetting, getNumber } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
@@ -70,13 +71,13 @@ import { getEngineCommand } from '../src/engine/launch.ts';
 import { getModelBaseName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
-import { PresetStore } from '../src/server/presets-store.ts';
-import { getCheckoutEngineFolders } from '../src/server/user-folders.ts';
+import { ModelConfigStore } from '../src/server/model-config-store.ts';
+import { getCheckoutEngineFolders, getCheckoutFolders } from '../src/server/user-folders.ts';
 import {
     checkTests, getStandardTests, getStartValues, parseTestList, routeSettings,
 } from './benchmark/battery.ts';
 
-/** The checkout's folder, where presets and `benchmarks/` are. */
+/** The checkout's folder, where `benchmarks/` is. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
 const RESULTS = path.join(CHECKOUT, 'benchmarks');
 /** The warm-up before generation is measured: at least this long and this many tokens. */
@@ -90,7 +91,8 @@ const PROMPT_SECONDS = 30;
 const AGREEMENT = 0.01;
 /** The flags of the model's files, which a benchmark records as its quant instead. */
 const MODEL_FILE_FLAGS = ['--pack', '--native', '--ple-gguf', '--mtp'];
-/** The flags the standard settings keep from the profile: the model's files and the machine's memory and GPUs. */
+/** The flags the standard settings keep from the model configuration: the model's files and the machine's memory and
+ *  GPUs. */
 const STANDARD_KEPT_FLAGS = [...MODEL_FILE_FLAGS, '--eos', '--gpu-mib', '--ram-mib', '--vram-reserve-mib',
     '--expert-profile', '--layer-split', '--split-device'];
 /** The flags every benchmark sets: no picture reading, no conversations saved at the end, the memories' speeds
@@ -101,11 +103,11 @@ const BENCHMARK_FLAGS: [string, string][] = [['--vision', 'off'], ['--save-on-sh
  *  after 50). */
 const DRAFTER_DECISION_TOKENS = 100;
 
-/** A profile to benchmark: its preset for the benchmark (getBenchmarkPreset), whether that has the standard
- *  settings, and the battery the caller gave (absent for the standard battery) with the engine's list of its
- *  settings, by which the tests' settings reach the engine (routeSettings). */
+/** A model configuration to benchmark, as getBenchmarkModelConfig prepares it, whether that has the standard
+ *  settings, and the battery the caller gave (absent for the standard battery) with the engine's list of its settings,
+ *  by which the tests' settings reach the engine (routeSettings). */
 interface Plan {
-    profile: PresetEntry;
+    entry: ModelConfigEntry;
     standard: boolean;
     tests?: TestSettings[];
     engineSettings: EngineSetting[];
@@ -117,7 +119,7 @@ interface Plan {
 /** The command-line options that planning a benchmark reads. */
 interface Options {
     'standard'?: boolean;
-    'profile-settings'?: boolean;
+    'own-settings'?: boolean;
     'tests'?: string;
     'tests-file'?: string;
     'unload-between'?: boolean;
@@ -136,8 +138,8 @@ async function main() {
         allowPositionals: true,
         options: {
             'standard': { type: 'boolean' },
-            'profile-settings': { type: 'boolean' },
-            'presets': { type: 'string', default: CHECKOUT },
+            'own-settings': { type: 'boolean' },
+            'user-data': { type: 'string', default: getCheckoutFolders().userData },
             'logs': { type: 'string', default: path.join(os.tmpdir(), 'strataq-benchmark-logs') },
             'tests': { type: 'string' },
             'tests-file': { type: 'string' },
@@ -146,28 +148,28 @@ async function main() {
             'help': { type: 'boolean' },
         },
     });
-    if (o.help || (o.standard && o['profile-settings']) || (o.tests !== undefined && o['tests-file'] !== undefined)) {
+    if (o.help || (o.standard && o['own-settings']) || (o.tests !== undefined && o['tests-file'] !== undefined)) {
         // The usage is this file's first comment
         console.log(String(await readFile(import.meta.filename, 'utf8')).split('*/')[0]
             .replace(/^\/\*\*\n|^ \*(?: {1,2})?/gm, ''));
         process.exit(o.help ? 0 : 1);
     }
-    const store = new PresetStore(o.presets);
+    const store = new ModelConfigStore(o['user-data']);
     const input = createInterface({ input: process.stdin, output: process.stdout });
     try {
-        const profiles = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
-            : await askProfiles(store, input);
+        const configs = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
+            : await askConfigs(store, input);
         const raiseVramLimit = positionals.length > 0 || await askChoice(input, 'Tests run up to 4 conversations '
             + 'at once, which may be more than fit in graphics memory by default. (1) Raise that limit so that every '
             + 'test runs, or (2) keep it and skip the tests that do not fit? Type 1 or 2: ') === 1;
-        const plans = await planBenchmarks(profiles, o, input, raiseVramLimit).catch((e: Error) => {
+        const plans = await planBenchmarks(configs, o, input, raiseVramLimit).catch((e: Error) => {
             console.log(e.message);
             process.exit(1);
         });
         const newLoads: string[] = [];
         for (const plan of plans) {
-            const name = plan.profile.name;
-            console.log(`\n${name}: ${plan.standard ? 'standard' : 'the profile\'s own'} settings`);
+            const name = plan.entry.name;
+            console.log(`\n${name}: ${plan.standard ? 'standard' : 'its own'} settings`);
             for await (const { inputs, load, results } of runBenchmark(plan, o.logs, !!o['unload-between'])) {
                 const file = await saveLoad(inputs, load, results);
                 newLoads.push(load.date);
@@ -184,18 +186,18 @@ async function main() {
     }
 }
 
-/** Plans the benchmark of each of `profiles`: with which settings (chooseSettings) and which tests. Throws if the
+/** Plans the benchmark of each of `configs`: with which settings (chooseSettings) and which tests. Throws if the
  *  battery that the options give is faulty, or needs --unload-between without it. */
-async function planBenchmarks(profiles: readonly PresetEntry[], o: Options, input: ReturnType<typeof createInterface>,
-    raiseVramLimit: boolean): Promise<Plan[]> {
+async function planBenchmarks(configs: readonly ModelConfigEntry[], o: Options,
+    input: ReturnType<typeof createInterface>, raiseVramLimit: boolean): Promise<Plan[]> {
     const battery = await readBattery(o);
     const plans: Plan[] = [];
-    for (const entry of profiles) {
-        const standard = await chooseSettings(entry, o, input), profile = getBenchmarkPreset(entry, standard);
+    for (const entry of configs) {
+        const standard = await chooseSettings(entry, o, input), benchmarked = getBenchmarkModelConfig(entry, standard);
         const engineSettings = battery === undefined ? []
-            : await getEngineSettings(getEngineCommand(profile, o.logs, getCheckoutEngineFolders()));
-        plans.push({ profile, standard, engineSettings, raiseVramLimit, tests: battery === undefined ? undefined
-            : checkTests(battery, engineSettings, !!o['unload-between']) });
+            : await getEngineSettings(getEngineCommand(benchmarked, o.logs, getCheckoutEngineFolders()));
+        plans.push({ entry: benchmarked, standard, engineSettings, raiseVramLimit,
+            tests: battery === undefined ? undefined : checkTests(battery, engineSettings, !!o['unload-between']) });
     }
     return plans;
 }
@@ -214,37 +216,41 @@ async function readBattery(o: Options): Promise<unknown> {
     }
 }
 
-/** Asks which of `store`'s profiles to benchmark; exits when there are none. */
-async function askProfiles(store: PresetStore, input: ReturnType<typeof createInterface>): Promise<PresetEntry[]> {
-    const profiles = (await store.list()).filter(e => !e.error);
-    if (!profiles.length) {
-        console.log(`There are no profiles in ${store.folder}. Create one on Strataq's Models tab first.`);
+/** Asks which of `store`'s model configurations to benchmark; exits when there are none. */
+async function askConfigs(store: ModelConfigStore, input: ReturnType<typeof createInterface>)
+    : Promise<ModelConfigEntry[]> {
+    const configs = (await store.list()).filter(e => !e.error);
+    if (!configs.length) {
+        console.log(`There are no model configurations in ${store.folder}. Create one on Strataq's Models tab `
+            + 'first.');
         process.exit(1);
     }
-    console.log('Profiles:');
-    for (const [i, profile] of profiles.entries())
-        console.log(`  ${i + 1}. ${profile.name}`);
+    console.log('Model configurations:');
+    for (const [i, entry] of configs.entries())
+        console.log(`  ${i + 1}. ${entry.name}`);
     for (;;) {
-        const answer = await ask(input, 'Which profile(s) to benchmark? Type a number, or several separated by '
-            + 'commas: ');
+        const answer = await ask(input, 'Which model configuration(s) to benchmark? Type a number, or several '
+            + 'separated by commas: ');
         const numbers = answer.split(',').map(s => Number(s.trim()));
-        if (numbers.length && numbers.every(n => Number.isInteger(n) && n >= 1 && n <= profiles.length))
-            return numbers.map(n => profiles[n - 1]);
-        console.log(`Please type numbers from 1 to ${profiles.length}.`);
+        if (numbers.length && numbers.every(n => Number.isInteger(n) && n >= 1 && n <= configs.length))
+            return numbers.map(n => configs[n - 1]);
+        console.log(`Please type numbers from 1 to ${configs.length}.`);
     }
 }
 
-/** Decides whether `profile` runs with the standard settings: as the options say, or as the user answers when
- *  the profile's own settings differ from the standard ones. */
-async function chooseSettings(profile: PresetEntry, o: Options, input: ReturnType<typeof createInterface>)
+/** Decides whether `entry` runs with the standard settings: as the options say, or as the user answers when
+ *  its own settings differ from the standard ones. */
+async function chooseSettings(entry: ModelConfigEntry, o: Options, input: ReturnType<typeof createInterface>)
     : Promise<boolean> {
-    if (o.standard || o['profile-settings'])
+    if (o.standard || o['own-settings'])
         return !!o.standard;
-    const describe = (p: Preset) => JSON.stringify([splitArgs(p.args ?? []).map(a => a.join(' ')).sort(),
-        p.sampling]);
-    if (describe(getBenchmarkPreset(profile, true).preset) === describe(getBenchmarkPreset(profile, false).preset))
+    const describe = (standard: boolean) => {
+        const p = getBenchmarkModelConfig(entry, standard).config;
+        return JSON.stringify([splitArgs(p.args ?? []).map(a => a.join(' ')).sort(), p.sampling]);
+    };
+    if (describe(true) === describe(false))
         return true;
-    return await askChoice(input, `${profile.name}: use (1) the profile's own settings or (2) the standard `
+    return await askChoice(input, `${entry.name}: use (1) its own settings or (2) the standard `
         + 'settings? Type 1 or 2: ') === 2;
 }
 
@@ -267,21 +273,21 @@ async function ask(input: ReturnType<typeof createInterface>, question: string):
     }
 }
 
-/** Gets the preset a benchmark of `profile` starts: its own settings or the standard ones (the profile's model,
- *  engine and memory, the rest NEW_PRESET's and HACKS_OFF, and for a Qwen model of the paged engine, no saving of
- *  the expert profile), with BENCHMARK_FLAGS. */
-function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntry {
-    const preset = structuredClone(profile.preset);
+/** Gets the model configuration a benchmark of `entry` starts: its own settings or the standard ones (its model,
+ *  engine and memory, the rest NEW_MODEL_CONFIG's and HACKS_OFF, and for a Qwen model of the paged engine, no
+ *  saving of the expert profile), with BENCHMARK_FLAGS. */
+function getBenchmarkModelConfig(entry: ModelConfigEntry, standard: boolean): ModelConfigEntry {
+    const config = structuredClone(entry.config);
     if (standard) {
-        preset.args = splitArgs(preset.args ?? []).filter(([flag]) => STANDARD_KEPT_FLAGS.includes(flag))
-            .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_PRESET.args, HACKS_OFF);
-        preset.sampling = { ...NEW_PRESET.sampling };
-        if (preset.arch === 'qwen4exp')     // the standard prompts must not reshape the ranking learned from real use
-            preset.args = setArg(preset.args, '--save-expert-profile', '0');
+        config.args = splitArgs(config.args ?? []).filter(([flag]) => STANDARD_KEPT_FLAGS.includes(flag))
+            .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_MODEL_CONFIG.args, HACKS_OFF);
+        config.sampling = { ...NEW_MODEL_CONFIG.sampling };
+        if (config.arch === 'qwen4exp')     // the standard prompts must not reshape the ranking learned from real use
+            config.args = setArg(config.args, '--save-expert-profile', '0');
     }
     for (const [flag, value] of BENCHMARK_FLAGS)
-        preset.args = setArg(preset.args, flag, value);
-    return { ...profile, preset };
+        config.args = setArg(config.args, flag, value);
+    return { ...entry, config };
 }
 
 /**
@@ -312,11 +318,11 @@ async function* runBenchmark(plan: Plan, logs: string, restart: boolean): AsyncG
  */
 async function measureInEngine(plan: Plan, args: Record<string, string | number>, logs: string,
     chooseTests: (start: MemoryReport, temperature: number) => TestSettings[]): Promise<Measurement | undefined> {
-    const { profile, standard } = plan;
+    const { entry, standard } = plan;
     const date = new Date().toISOString();
     const argText = Object.entries(args).map(([name, value]) => `--${name} ${value}`).join(' ');
     console.log(`  starting the engine${argText && ` with ${argText}`} and waiting for its experts to load`);
-    const model = await LoadedModel.load(getProfileWithArgs(profile, args), logs, getCheckoutEngineFolders());
+    const model = await LoadedModel.load(getModelConfigWithArgs(entry, args), logs, getCheckoutEngineFolders());
     try {
         const sampling = getSamplingKeys(getSampling(model));
         await model.engine.waitForExperts();
@@ -371,22 +377,22 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
             return undefined;
         }
         const s = start.settings;
-        const engineExe = getEngineCommand(profile, logs, getCheckoutEngineFolders()).exe;
+        const engineExe = getEngineCommand(entry, logs, getCheckoutEngineFolders()).exe;
         return {
             inputs: {
-                model: getModelName(profile.preset), quant: getQuant(profile.preset),
+                model: getModelName(entry.config), quant: getQuant(entry.config),
                 modelSpec: formatModelSpec({ totalMiB: getNumber(s.weights_mib) ?? 0,
                     expertMiB: getNumber(s.expert_weights_mib) ?? 0,
                     expertsPerToken: getNumber(s.experts_per_token) ?? 0,
                     expertsPerLayer: getNumber(s.experts_per_layer) ?? 0 }),
                 commit: getCommit(),
                 engineSha256: createHash('sha256').update(await readFile(engineExe)).digest('hex'),
-                hardware: getHardware(firstReport), settings: getSettings(profile.preset, standard, sampling),
+                hardware: getHardware(firstReport), settings: getSettings(entry.config, standard, sampling),
                 engineReported: { drafter: String(s.drafter ?? '?'), draftRule: String(s['draft-rule'] ?? '?'),
                     prefillChunk: getNumber(s['prefill-chunk']) },
             },
             load: { date, engine: path.basename(engineExe),
-                transfer: await readTransferSpeeds(profile, logs), prompt },
+                transfer: await readTransferSpeeds(entry, logs), prompt },
             results,
         };
     } finally {
@@ -394,10 +400,10 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
     }
 }
 
-/** Gets `profile` with the engine arguments `args` (by setting name) set. */
-function getProfileWithArgs(profile: PresetEntry, args: Record<string, string | number>): PresetEntry {
-    return { ...profile, preset: { ...profile.preset, args: Object.entries(args)
-        .reduce((all, [name, value]) => setArg(all, `--${name}`, String(value)), profile.preset.args ?? []) } };
+/** Gets `entry` with the engine arguments `args` (by setting name) set. */
+function getModelConfigWithArgs(entry: ModelConfigEntry, args: Record<string, string | number>): ModelConfigEntry {
+    return { ...entry, config: { ...entry.config, args: Object.entries(args)
+        .reduce((all, [name, value]) => setArg(all, `--${name}`, String(value)), entry.config.args ?? []) } };
 }
 
 /** Generates a short answer, after which the drafter's automatic setting has decided for the engine's current
@@ -556,7 +562,7 @@ async function measureGeneration(model: LoadedModel, keys: Record<string, string
     }
 }
 
-/** Gets the sampling of the benchmark's requests: the preset's, over the model card's, without thinking. */
+/** Gets the sampling for benchmark requests: configured defaults over the model card, without thinking. */
 function getSampling(model: LoadedModel): SamplingRequest {
     return model.getDefaultSampling(false);
 }
@@ -600,8 +606,8 @@ function getVramPct(report: MemoryReport): number {
 }
 
 /** Reads the speeds the engine measured at its start from its latest start's lines in its log. */
-async function readTransferSpeeds(profile: PresetEntry, logs: string): Promise<TransferSpeeds> {
-    const command = getEngineCommand(profile, logs, getCheckoutEngineFolders());
+async function readTransferSpeeds(entry: ModelConfigEntry, logs: string): Promise<TransferSpeeds> {
+    const command = getEngineCommand(entry, logs, getCheckoutEngineFolders());
     const log = String(await readFile(command.logFile!, 'utf8'));
     const lastStart = log.lastIndexOf(' engine started: ');
     const start = log.slice(lastStart >= 0 ? Math.max(0, log.lastIndexOf('\n', lastStart)) : 0);
@@ -616,18 +622,18 @@ async function readTransferSpeeds(profile: PresetEntry, logs: string): Promise<T
     };
 }
 
-/** Gets the model's name from the preset's family. */
-function getModelName(preset: Preset): string {
-    return getFamily(preset) === 'deepseek41' ? 'DeepSeek-V4.1-Flash'
-        : preset.arch === 'qwen35moe' ? 'Qwen3.6-35B-A3B'
-        : findSizedModel(preset) === 'qwen4' ? 'Qwen4-35B-A3B' : 'Qwen3.8-Flash-Next';
+/** Gets the model's name from the model configuration's family. */
+function getModelName(config: ModelConfig): string {
+    return getFamily(config) === 'deepseek41' ? 'DeepSeek-V4.1-Flash'
+        : config.arch === 'qwen35moe' ? 'Qwen3.6-35B-A3B'
+        : findSizedModel(config) === 'qwen4' ? 'Qwen4-35B-A3B' : 'Qwen3.8-Flash-Next';
 }
 
-/** Gets the quant from the model's file name (or a Strata-era preset's pack folder name), without the model's name;
- *  GGUF quant names in capitals. */
-function getQuant(preset: Preset): string {
-    const pack = getArg(preset.args, '--pack');
-    const source = preset.model ?? (typeof pack === 'string' ? pack : undefined);
+/** Gets the quant from the model's file name (or a Strata-era model configuration's pack folder name), without the
+ *  model's name; GGUF quant names in capitals. */
+function getQuant(config: ModelConfig): string {
+    const pack = getArg(config.args, '--pack');
+    const source = config.model ?? (typeof pack === 'string' ? pack : undefined);
     const name = source ? getModelBaseName(source).replace(/^.*?(?=(?:UD-)?I?Q\d|BF16|F16)/i, '') : '?';
     const quant = name.replace(/^(qwen3\.[68](?:-flash-next|-35b-a3b)?|deepseek-v4\.1-flash)-/i, '');
     return /^(i?q\d|bf16|f16)/i.test(quant) ? quant.toUpperCase() : quant;
@@ -662,10 +668,10 @@ function getGpus(report: MemoryReport): MemoryInfo[] {
     return report.memories.filter(m => m.id.startsWith('gpu'));
 }
 
-/** Gets the settings a benchmark of `preset` ran with, from the preset and the requests' `sampling`. */
-function getSettings(preset: Preset, standard: boolean, sampling: Record<string, string | number>)
+/** Gets the settings a benchmark of `config` ran with, from the model configuration and the requests' `sampling`. */
+function getSettings(config: ModelConfig, standard: boolean, sampling: Record<string, string | number>)
     : BenchmarkSettings {
-    const recorded = splitArgs(preset.args ?? []).filter(([flag]) => !MODEL_FILE_FLAGS.includes(flag)
+    const recorded = splitArgs(config.args ?? []).filter(([flag]) => !MODEL_FILE_FLAGS.includes(flag)
         && !BENCHMARK_FLAGS.some(([f]) => f === flag) && flag !== '--gpu-mib' && flag !== '--ram-mib');
     return {
         standard, sampling, prompts: 'sp', longPromptTokens: LONG_PROMPT_TOKENS,

@@ -3,33 +3,33 @@ import { observer } from '@legendapp/state/react';
 import { useState, type CSSProperties } from 'react';
 
 import { getEngine, type EngineBuildStart, type EngineCheck } from '../../../base/engines.ts';
-import { type Preset } from '../../../base/presets.ts';
+import { type ModelConfig } from '../../../base/model-configs.ts';
 import { Button } from '../../common/fields.tsx';
 import { InfoTip } from '../../common/InfoTip.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { callApi } from '../../data/server.ts';
 import { PathField } from '../../parts/PathField.tsx';
 
-/** Makes a field of the preset editor's grid take a whole row. */
+/** Makes a field of the model configuration editor's grid take a whole row. */
 const WHOLE_ROW: CSSProperties = { gridColumn: '1 / -1' };
 
-/** The preset editor's engine program: the newest build of the model's engine that the server found (`check`), or
- *  a program the reader chose instead. A source checkout can build missing engines in a terminal window. */
+/** The model configuration editor's engine program: the newest build of the model's engine that the server found
+ *  (`check`), or a program the reader chose instead. A checkout can build missing engines in a terminal window. */
 export const EngineField = observer(function EngineField(p: {
-    preset$: Observable<Preset>;
+    config$: Observable<ModelConfig>;
     check?: EngineCheck;
     startFolder?: string;
 }) {
-    const preset = p.preset$.get();
-    const engine = getEngine(preset);
+    const config = p.config$.get();
+    const engine = getEngine(config);
     const build = p.check?.builds[engine.name];
     const [choosing, setChoosing] = useState(false);
     const [buildNote, setBuildNote] = useState<{ text: string; failed?: boolean }>();
 
-    if (preset.exe || choosing)
+    if (config.exe || choosing)
         return (
             <FlexRow align="flex-end" style={WHOLE_ROW}>
-                <PathField label="Engine program" kind="file" value={p.preset$.exe} startFolder={p.startFolder}
+                <PathField label="Engine program" kind="file" value={p.config$.exe} startFolder={p.startFolder}
                     style={{ flex: 1 }} placeholder={build?.exe}
                     info={`Leave it empty to use the newest ${engine.name} Strataq finds.`}/>
                 {build && <Button onClick={chooseFound}>Use the one Strataq found</Button>}
@@ -64,7 +64,7 @@ export const EngineField = observer(function EngineField(p: {
         </FlexColumn>);
 
     function chooseFound() {
-        p.preset$.exe.set(undefined);
+        p.config$.exe.set(undefined);
         setChoosing(false);
     }
 

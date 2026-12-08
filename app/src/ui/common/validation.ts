@@ -16,9 +16,9 @@ export interface Issue {
  *  Example:
  *
  *      const issues = new ValidationIssues();
- *      if (!preset.name) issues.add('name', 'A name is required.');
+ *      if (!config.name) issues.add('name', 'A name is required.');
  *      return <ValidatedContext.Provider value={issues}>
- *          <TextField label="Name" value={preset$.name}/>
+ *          <TextField label="Name" value={config$.name}/>
  *      </ValidatedContext.Provider>;
  */
 export class ValidationIssues extends Map<string, Issue> {

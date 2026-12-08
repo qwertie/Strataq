@@ -6,10 +6,10 @@ import { EventStream, Router } from '../src/server/http.ts';
 
 describe('HTTP failures', () => {
     it('answers malformed route escapes with a client error', async () => {
-        const req = Object.assign(new IncomingMessage(new Socket()), { method: 'GET', url: '/api/presets/%zz' });
+        const req = Object.assign(new IncomingMessage(new Socket()), { method: 'GET', url: '/api/model-configs/%zz' });
         const res = new ServerResponse(req);
         const handler = vi.fn();
-        const router = new Router().add('GET', '/api/presets/:name', handler);
+        const router = new Router().add('GET', '/api/model-configs/:name', handler);
         await expect(router.handle(req, res)).resolves.toBe(true);
         expect(res.statusCode).toBe(400);
         expect(handler).not.toHaveBeenCalled();

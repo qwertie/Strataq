@@ -32,7 +32,7 @@ export function planDownloads(catalog: DownloadableModels, request: DownloadRequ
         ...request.addons.map(kind => planAddon(family, kind, addonFolder))];
 }
 
-/** Keeps later add-ons shared when a preset names a pack in the catalog's folder layout. */
+/** Keeps later add-ons shared when a model configuration names a pack in the catalog's folder layout. */
 function getAddonFolder(modelFile: string, family: DownloadFamily): string {
     const folder = path.dirname(path.resolve(modelFile));
     const parent = path.dirname(folder);

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { getNewPresetName } from '../src/base/presets.ts';
+import { getNewModelConfigName } from '../src/base/model-configs.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
@@ -81,7 +81,7 @@ describe('writeTokenizer', () => {
     });
 });
 
-describe('model presets', () => {
+describe('model configurations', () => {
     it('find the model in a folder beside its picture reader, drafter and Engram files', async () => {
         const folder = path.join(scratch, 'find-model');
         await mkdir(folder);
@@ -92,11 +92,11 @@ describe('model presets', () => {
         await writeFile(path.join(folder, 'Other.gguf'), '');
         await expect(findModelFile(folder)).rejects.toThrow(/several models/);
         expect(await findModelFile(path.join(folder, 'Other.gguf'))).toBe(path.join(folder, 'Other.gguf'));
-        expect(getNewPresetName(path.join(folder, 'M-00001-of-00002.gguf'), ['M'])).toBe('M-2');
+        expect(getNewModelConfigName(path.join(folder, 'M-00001-of-00002.gguf'), ['M'])).toBe('M-2');
     });
 
-    it("give Qwen3.8's engine the expert ranking, where to save it and the drafter found, unless the preset chooses "
-        + 'others', () => {
+    it("give Qwen3.8's engine the expert ranking, where to save it and the drafter found, unless the model "
+        + 'configuration chooses others', () => {
         const prepared = { arch: 'qwen4exp', pack: 'P', drafter: 'P/mtp', expertProfile: 'E.bin' };
         const save = path.join('P', 'expert-profile.bin');
         expect(getModelArgs('M.gguf', prepared, [])).toEqual(['--pack', 'P', '--model', 'M.gguf',
@@ -198,7 +198,7 @@ describe('model presets', () => {
         expect(existsSync(out + '.part')).toBe(false);
     });
 
-    it('make a Qwen3.6 pack once and name its files for the engine, not in the saved preset', async () => {
+    it('makes a Qwen3.6 pack once and passes its files to the engine without saving them', async () => {
         const folder = path.join(scratch, 'qwen36');
         await mkdir(folder);
         const file = path.join(folder, 'Q36.gguf');
@@ -206,29 +206,29 @@ describe('model presets', () => {
             ['tokenizer.ggml.pre', 'qwen35'], ['tokenizer.ggml.tokens', ['a', 'b', 'ab']],
             ['tokenizer.ggml.merges', ['a b']], ['tokenizer.chat_template', '{{ messages }}']], []));
         const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'),
-            preset: { model: folder, args: ['--max-context', '4096'] } };
+            config: { model: folder, args: ['--max-context', '4096'] } };
         const steps: string[] = [];
         const prepared = await prepareModel(entry, line => steps.push(line));
-        expect(prepared.preset).toMatchObject({ arch: 'qwen35moe',
+        expect(prepared.config).toMatchObject({ arch: 'qwen35moe',
             tokenizer: path.join(getPackFolder(file), 'tokenizer'),
             args: ['--model', file, '--max-context', '4096'] });
-        expect(entry.preset).toEqual({ model: folder, args: ['--max-context', '4096'] });
-        expect((await Tokenizer.load(prepared.preset.tokenizer!)).encode('ab', true)).toEqual([2]);
+        expect(entry.config).toEqual({ model: folder, args: ['--max-context', '4096'] });
+        expect((await Tokenizer.load(prepared.config.tokenizer!)).encode('ab', true)).toEqual([2]);
         expect(steps.length).toBeGreaterThan(0);
         steps.length = 0;
         await prepareModel(entry, line => steps.push(line));
         expect(steps).toEqual([]);
-        expect((await prepareModel(prepared)).preset.args).toEqual(prepared.preset.args);
-        const relative = { ...entry, preset: { ...entry.preset, cwd: 'qwen36', model: 'Q36.gguf' } };
-        expect((await prepareModel(relative)).preset.args).toEqual(prepared.preset.args);
+        expect((await prepareModel(prepared)).config.args).toEqual(prepared.config.args);
+        const relative = { ...entry, config: { ...entry.config, cwd: 'qwen36', model: 'Q36.gguf' } };
+        expect((await prepareModel(relative)).config.args).toEqual(prepared.config.args);
         await rm(path.join(getPackFolder(file), 'tokenizer', 'vocab.json'));
         await Promise.all([prepareModel(entry, line => steps.push(line)),
             prepareModel(relative, line => steps.push(line))]);
         expect(steps.filter(line => line.startsWith('Preparing'))).toHaveLength(1);
-        expect((await Tokenizer.load(prepared.preset.tokenizer!)).encode('ab', true)).toEqual([2]);
+        expect((await Tokenizer.load(prepared.config.tokenizer!)).encode('ab', true)).toEqual([2]);
     });
 
-    it("find a Qwen model's picture reader by the width of its rows, unless the preset turns pictures off",
+    it("finds a Qwen picture reader by its row width, unless the model configuration turns pictures off",
         async () => {
             const folder = path.join(scratch, 'pictures', 'IQ3_S');
             await mkdir(folder, { recursive: true });
@@ -238,7 +238,7 @@ describe('model presets', () => {
             const reader = (name: string, width: number) => writeFile(path.join(scratch, 'pictures', name),
                 makeGguf([['general.architecture', 'clip'], ['clip.has_vision_encoder', true],
                     ['clip.vision.projection_dim', width]], []));
-            const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), preset: {
+            const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), config: {
                 exe: 'engine/strata-qwen4', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
                     cpu_exe: 'engine/strata-vision', gpu: true } } };
             const engines = { downloads: path.join(scratch, 'downloads') };
@@ -253,10 +253,10 @@ describe('model presets', () => {
                     args: ['--mmproj', mmproj, '--model', model, '--gpu', '--max-tokens', '1024'] },
                 { exe: path.join(scratch, 'engine', 'strata-vision'), gpu: false, env: engine.env,
                     args: ['--mmproj', mmproj, '--model', model, '--max-tokens', '300'] }] });
-            const off = { ...entry, preset: { ...entry.preset, args: ['--vision', 'off'] } };
+            const off = { ...entry, config: { ...entry.config, args: ['--vision', 'off'] } };
             expect(await findPictureSetup(off, engine, engines))
                 .toEqual({ off: expect.stringMatching(/--vision off/) });
-            const deepSeek = { ...entry, preset: { arch: 'deepseek41', args: ['--pack', 'P'] } };
+            const deepSeek = { ...entry, config: { arch: 'deepseek41', args: ['--pack', 'P'] } };
             expect(await findPictureSetup(deepSeek, engine, engines)).toEqual({ pack: path.join(scratch, 'P') });
         });
 
@@ -269,7 +269,7 @@ describe('model presets', () => {
         await writeFile(path.join(folder, 'pack', 'ds4.txt'), 'model_dir models\n');
         await writeFile(path.join(folder, 'pack', 'tensors.txt'), 'file 0 M.gguf\n');
         expect(await findPackGguf({ name: 'm', file: path.join(scratch, 'strata-m.json'),
-            preset: { cwd: folder, args: ['--pack', 'pack'] } })).toBe(model);
+            config: { cwd: folder, args: ['--pack', 'pack'] } })).toBe(model);
     });
 });
 

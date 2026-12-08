@@ -1,5 +1,5 @@
 import { findEngineOfProgram } from './engines.ts';
-import { getFamily, type Preset } from './presets.ts';
+import { getFamily, type ModelConfig } from './model-configs.ts';
 
 /** A model whose conversation memory Strataq may know. Unlike `ModelFamily`, it tells Qwen3.6 from Qwen3.8, whose
  *  engines store conversations differently, and Qwen4-35B-A3B from Qwen3.8, which run on one engine at different
@@ -61,16 +61,16 @@ export const CONVERSATION_SIZES: readonly ConversationSizes[] = [
     { model: 'qwen36', perToken: 0, perMaxToken: 51200, perConversation: 65871872 },
 ];
 
-/** Gets the model a preset runs, from its `arch` or its engine program's name, and for the Qwen3.8 engine, from
- *  the name of its model file or folder; undefined if they do not tell. */
-export function findSizedModel(preset: Preset): SizedModel | undefined {
-    const arch = preset.arch ?? (preset.exe ? findEngineOfProgram(preset.exe)?.arch : undefined);
-    if (arch === 'deepseek41' || !arch && getFamily(preset) === 'deepseek41')
+/** Gets the model a model configuration runs, from its `arch` or its engine program's name, and for the Qwen3.8
+ *  engine, from the name of its model file or folder; undefined if they do not tell. */
+export function findSizedModel(config: ModelConfig): SizedModel | undefined {
+    const arch = config.arch ?? (config.exe ? findEngineOfProgram(config.exe)?.arch : undefined);
+    if (arch === 'deepseek41' || !arch && getFamily(config) === 'deepseek41')
         return 'deepseek41';
-    if (arch === 'qwen35moe' || !arch && /q36|qwen3\.?6/i.test(preset.exe ?? ''))
+    if (arch === 'qwen35moe' || !arch && /q36|qwen3\.?6/i.test(config.exe ?? ''))
         return 'qwen36';
-    if (arch === 'qwen4exp' || !arch && /q38|qwen3\.?8/i.test(preset.exe ?? '')) {
-        const name = preset.model?.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '';
+    if (arch === 'qwen4exp' || !arch && /q38|qwen3\.?8/i.test(config.exe ?? '')) {
+        const name = config.model?.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '';
         return /qwen-?4(?!\d)/i.test(name) ? 'qwen4' : 'qwen38';
     }
     return undefined;

@@ -20,14 +20,14 @@ npm run parity -- run deepseek-v4.1-flash-ist-das-2.00bpw --out ../results/parit
 npm run parity -- compare ../results/parity/q38.json.gz     # again, against the newest snapshot
 ```
 
-The first word after `run` is a preset: the name of a `strata-<name>.json` in the presets folder (`--presets`, by
-default the checkout's folder), or the path of a preset file. A snapshot's `meta` holds the engine arguments and
-environment it was made with. `--exe` runs another engine program, and arguments after a second `--` go to the
-engine last. Each of `--noise-env` and `--gpu-stream` adds an engine start. Without `--gpu-stream`, a run took about
-2.5 minutes for Qwen3.8 and 5 minutes for DeepSeek with `--noise-env` on the Strix Halo (with the Python tool this
-one replaced), and ends with a table and PASS or FAIL against the pack's newest snapshot. Add `--exact` when the
-change should change nothing: then only bitwise equal numbers pass. Compare runs made with the same engine
-arguments: the rows a step runs, for example, change the order of the sums. `--save` keeps the run as the pack's
+The first word after `run` is a model configuration: the name of a `<name>.json` in the model configurations folder
+(`--user-data`, by default the checkout's `user-data`), or the path of a model configuration file. A snapshot's `meta`
+holds the engine arguments and environment it was made with. `--exe` runs another engine program, and arguments after a
+second `--` go to the engine last. Each of `--noise-env` and `--gpu-stream` adds an engine start. Without
+`--gpu-stream`, a run took about 2.5 minutes for Qwen3.8 and 5 minutes for DeepSeek with `--noise-env` on the Strix Halo
+(with the Python tool this one replaced), and ends with a table and PASS or FAIL against the pack's newest snapshot. Add
+`--exact` when the change should change nothing: then only bitwise equal numbers pass. Compare runs made with the same
+engine arguments: the rows a step runs, for example, change the order of the sums. `--save` keeps the run as the pack's
 newest snapshot. `npm run parity` alone lists every option.
 
 ## How it works

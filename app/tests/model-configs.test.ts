@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { getArg, getNewPresetName, getPresetFileName, getPresetWithEnv, setArg } from '../src/base/presets.ts';
-import { PresetStore } from '../src/server/presets-store.ts';
+import {
+    getArg, getModelConfigFileName, getModelConfigWithEnv, getNewModelConfigName, setArg,
+} from '../src/base/model-configs.ts';
+import { ModelConfigStore } from '../src/server/model-config-store.ts';
 
 describe('getArg and setArg', () => {
     it('read and replace a flag in place', () => {
@@ -42,51 +44,52 @@ describe('getArg and setArg', () => {
     });
 });
 
-describe('getNewPresetName', () => {
-    it('names a preset after its pack folder, as a valid preset name not yet taken', () => {
-        expect(getNewPresetName('../Strata-data/packs/iq3_s', [])).toBe('iq3_s');
-        expect(getNewPresetName('C:\\packs\\deepseek-v4.1-flash-ist-das-2.00bpw\\', [])).toBe(
+describe('getNewModelConfigName', () => {
+    it('names a model configuration after its pack folder, as a valid model configuration name not yet taken', () => {
+        expect(getNewModelConfigName('../Strata-data/packs/iq3_s', [])).toBe('iq3_s');
+        expect(getNewModelConfigName('C:\\packs\\deepseek-v4.1-flash-ist-das-2.00bpw\\', [])).toBe(
             'deepseek-v4.1-flash-ist-das-2.00bpw');
-        expect(getNewPresetName('/m/iq3_s', ['iq3_s', 'iq3_s-2'])).toBe('iq3_s-3');
-        const odd = getNewPresetName('/m/.my pack (new)', []);
+        expect(getNewModelConfigName('/m/iq3_s', ['iq3_s', 'iq3_s-2'])).toBe('iq3_s-3');
+        const odd = getNewModelConfigName('/m/.my pack (new)', []);
         expect(odd).toBe('my-pack-new-');
-        expect(getPresetFileName(odd)).toBe('strata-my-pack-new-.json');
-        expect(getNewPresetName('/', [])).toBe('model');
+        expect(getModelConfigFileName(odd)).toBe('my-pack-new-.json');
+        expect(getNewModelConfigName('/', [])).toBe('model');
+        expect(getNewModelConfigName('/m/MCP.gguf', ['MCP-2'])).toBe('MCP-3');
     });
 });
 
-describe('getPresetWithEnv', () => {
+describe('getModelConfigWithEnv', () => {
     it('preserves explicit inline settings unless the environment overrides them', () => {
-        const preset = { args: ['--pf-fused=0', '--rows', '4'] };
+        const config = { args: ['--pf-fused=0', '--rows', '4'] };
         const env = { STRATA_PF_FUSED: '1' };
-        expect(getPresetWithEnv(preset, env, false).args).toEqual(preset.args);
-        expect(getPresetWithEnv(preset, env, true).args).toEqual(['--pf-fused', '1', '--rows', '4']);
-        expect(preset.args).toEqual(['--pf-fused=0', '--rows', '4']);
+        expect(getModelConfigWithEnv(config, env, false).args).toEqual(config.args);
+        expect(getModelConfigWithEnv(config, env, true).args).toEqual(['--pf-fused', '1', '--rows', '4']);
+        expect(config.args).toEqual(['--pf-fused=0', '--rows', '4']);
     });
 
     it('gives engine settings as flags and keeps the variables of other programs', () => {
-        const preset = { args: ['--rows', '4', '--pf-fused', '0'], env: { HSA_X: '1' } };
+        const config = { args: ['--rows', '4', '--pf-fused', '0'], env: { HSA_X: '1' } };
         const env = { STRATA_PF_FUSED: '1', STRATA_PREFILL_STREAM_MIN: '128', STRATA_ROWS: '', ROCBLAS_Y: '2' };
         // without overriding, a flag in args wins, as in the engines
-        expect(getPresetWithEnv(preset, env, false)).toEqual({ args: ['--rows', '4', '--pf-fused', '0',
+        expect(getModelConfigWithEnv(config, env, false)).toEqual({ args: ['--rows', '4', '--pf-fused', '0',
             '--prefill-stream-min', '128'], env: { HSA_X: '1', ROCBLAS_Y: '2' } });
         // overriding, the variable wins and an empty one removes the flag
-        expect(getPresetWithEnv(preset, env, true)).toEqual({ args: ['--pf-fused', '1', '--prefill-stream-min',
+        expect(getModelConfigWithEnv(config, env, true)).toEqual({ args: ['--pf-fused', '1', '--prefill-stream-min',
             '128'], env: { HSA_X: '1', ROCBLAS_Y: '2' } });
-        expect(getPresetWithEnv({ args: [] }, { STRATA_HIP_WMMA: '1' }, false).env).toBeUndefined();
+        expect(getModelConfigWithEnv({ args: [] }, { STRATA_HIP_WMMA: '1' }, false).env).toBeUndefined();
     });
 });
 
-describe('PresetStore', () => {
-    it('reads the settings in a preset\'s env as flags and saves the preset without them', async () => {
-        const folder = await mkdtemp(path.join(tmpdir(), 'strataq-test-')), file = path.join(folder, 'strata-p.json');
+describe('ModelConfigStore', () => {
+    it('reads the settings in a model configuration\'s env as flags and saves it without them', async () => {
+        const folder = await mkdtemp(path.join(tmpdir(), 'strataq-test-')), file = path.join(folder, 'p.json');
         try {
             const env = { STRATA_PF_GEMM: '1' };
             await writeFile(file, JSON.stringify({ arch: 'qwen4exp', args: ['--rows', '8'], env }));
-            const store = new PresetStore(folder), { preset } = await store.get('p');
-            expect(preset.args).toEqual(['--rows', '8', '--pf-gemm', '1']);
-            expect(preset.env).toBeUndefined();
-            await store.save('p', { ...preset, env: { STRATA_PA_FAST: '1' } }, 'p');
+            const store = new ModelConfigStore(folder), { config } = await store.get('p');
+            expect(config.args).toEqual(['--rows', '8', '--pf-gemm', '1']);
+            expect(config.env).toBeUndefined();
+            await store.save('p', { ...config, env: { STRATA_PA_FAST: '1' } }, 'p');
             expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ arch: 'qwen4exp',
                 args: ['--rows', '8', '--pf-gemm', '1', '--pa-fast', '1'] });
         } finally {

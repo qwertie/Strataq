@@ -3,8 +3,8 @@ import { type ReactNode } from 'react';
 import { type SettingInfo } from '../../base/settings.ts';
 import { InfoTip } from '../common/InfoTip.tsx';
 
-/** Lays out settings in a form grid, with the `risky` ones last under "Performance hacks". Used by the preset
- *  editor and the Monitor tab's live settings; `field` draws one setting. */
+/** Lays out settings in a form grid, with the `risky` ones last under "Performance hacks". Used by the model
+ *  configuration editor and the Monitor tab's live settings; `field` draws one setting. */
 export function SettingGroups(p: { settings: readonly SettingInfo[]; field(s: SettingInfo): ReactNode }) {
     const hacks = p.settings.filter(s => s.risky);
     return <>

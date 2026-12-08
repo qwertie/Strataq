@@ -2,7 +2,7 @@ import { Template } from '@huggingface/jinja';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { type ModelFamily } from '../base/presets.ts';
+import { type ModelFamily } from '../base/model-configs.ts';
 import { type ChatMessage, type ToolDefinition, getText } from './messages.ts';
 
 /** Template variables besides the messages, e.g. `enable_thinking` or `reasoning_effort`. */

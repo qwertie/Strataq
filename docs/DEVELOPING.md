@@ -12,12 +12,11 @@ contributors; the README covers everyday use. The app's tests are in [AGENTS.md]
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
 `engine/tools/hip/` into a `tuning` folder beside the engine (see below), and on Windows the HIP runtime's DLLs too.
 
-The app runs the newest copy of a preset's engine it finds, unless the preset names its own `exe`. With `--checkout`,
-it searches `build*` folders of the checkout and `engine/`, and folders of `engine/build/`, including their `Release`
-and `bin` folders. It also searches downloaded packages in `<app-data>/engines/`, one folder per package. The checkout's
-launchers and `npm start` pass `--checkout`; running the server directly requires that option to use local builds. For
-a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH` (Windows) or `LD_LIBRARY_PATH`
-(Linux).
+The app runs the newest copy of the model's engine it finds, unless the model configuration names its own `exe`. With `--checkout`, it searches `build*` folders of the checkout and `engine/`, and folders of `engine/build/`,
+including their `Release` and `bin` folders. It also searches downloaded packages in `<app-data>/engines/`, one folder
+per package. The checkout's launchers and `npm start` pass `--checkout`; running the server directly requires that
+option to use local builds. For a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH`
+(Windows) or `LD_LIBRARY_PATH` (Linux).
 
 Build the engine of your model (`strata-qwen4` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
@@ -177,8 +176,8 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 
 | Tool | What it does |
 | --- | --- |
-| `npm run ab` in `app/` (`app/scripts/ab-engine.ts`) | Two engine builds or environments on one preset, alternating the arms over rounds; decode and prompt speeds from the engine's own statistics. |
-| `Run-benchmark.cmd` / `Run-benchmark.sh` in the checkout (`app/scripts/benchmark.ts`) | The standard benchmark of one or more presets: after the experts load and a warm-up, two or three trials of prompt reading (a prompt of about 14,336 tokens, more than one 8,192-token chunk; it stops at the end of a chunk after 30 s) and of generation (as many conversations as the engine runs at once, on the standard prompts). It adds the results to `benchmarks/<month>/benchmark-results-<model>.json`, which `benchmarks.html` shows. It asks which presets and settings to use; `Run-benchmark p1.json --standard` does not ask. `--tests 1+0,2+6@temperature=0` (or `--tests-file`) runs other tests, which may change settings; `--unload-between` starts the engine anew for each test, which a setting that cannot change while the engine runs needs. `--help` lists the options. |
+| `npm run ab` in `app/` (`app/scripts/ab-engine.ts`) | Two engine builds or environments on one model configuration, alternating the arms over rounds; decode and prompt speeds from the engine's own statistics. |
+| `Run-benchmark.cmd` / `Run-benchmark.sh` in the checkout (`app/scripts/benchmark.ts`) | The standard benchmark of one or more model configurations: after the experts load and a warm-up, two or three trials of prompt reading (a prompt of about 14,336 tokens, more than one 8,192-token chunk; it stops at the end of a chunk after 30 s) and of generation (as many conversations as the engine runs at once, on the standard prompts). It adds the results to `benchmarks/<month>/benchmark-results-<model>.json`, which `benchmarks.html` shows. It asks which model configurations and settings to use; `Run-benchmark p1.json --standard` does not ask. `--tests 1+0,2+6@temperature=0` (or `--tests-file`) runs other tests, which may change settings; `--unload-between` starts the engine anew for each test, which a setting that cannot change while the engine runs needs. `--help` lists the options. |
 
 ### Switches that were measured and left off
 

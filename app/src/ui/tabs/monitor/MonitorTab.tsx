@@ -54,7 +54,7 @@ export const MonitorTab = observer(function MonitorTab() {
     const [history, setHistory] = useState<EngineStats[]>([]);
     const [memory, setMemory] = useState<MemoryReport>();
     const [memoryError, setMemoryError] = useState('');
-    // Pool sizes changed on the memory bars since they were last saved as the preset's defaults.
+    // Pool sizes changed on the memory bars since they were last saved as the model configuration's defaults.
     // This reminder lasts only while the tab is mounted; switching tabs discards it.
     const [unsavedSizes, setUnsavedSizes] = useState<string[]>([]);
     const loaded = !!status?.model;
@@ -63,7 +63,7 @@ export const MonitorTab = observer(function MonitorTab() {
         setMemory(undefined);
         setMemoryError('');
         setHistory([]);
-    }, [status?.model?.preset, status?.loading]);
+    }, [status?.model?.config, status?.loading]);
     usePolling(async () => loaded && setHistory(await callApi<EngineStats[]>('GET', '/api/stats')), 2000, [loaded]);
     usePolling(async () => {
         if (loaded)
@@ -83,7 +83,7 @@ export const MonitorTab = observer(function MonitorTab() {
             <Section title={m.modelName} info={<>Engine facts reported at start:<pre>{Object.entries(m.info)
                 .map(([k, v]) => `${k}=${v}`).join('\n')}</pre></>}>
                 <div className="muted">
-                    Preset {m.preset} · {m.family} · context {formatInt(m.maxContext)} tokens
+                    Model configuration {m.config} · {m.family} · context {formatInt(m.maxContext)} tokens
                     {m.info.engine ? ` · engine ${m.info.engine}` : ''}
                 </div>
             </Section>
@@ -103,7 +103,7 @@ export const MonitorTab = observer(function MonitorTab() {
             <Section title="Memory" info={<>Each bar is a memory: the GPU(s), RAM and the SSD. Drag a bar's divider to
                 resize the engine's pool in it while the model runs (Escape while dragging cancels).</>}
                 actions={unsavedSizes.length > 0 && <Button onClick={saveSizes}
-                    title="Write the pools' sizes into the preset, for the next time it loads">
+                    title="Write the pools' sizes into the model configuration, for the next time it loads">
                     Save sizes as default</Button>}>
                 {memoryError && <div className="error-box">{memoryError}</div>}
                 {memory && <MemoryBars report={memory} onChange={resizePools}/>}
@@ -120,22 +120,22 @@ export const MonitorTab = observer(function MonitorTab() {
         }
     }
 
-    /** Changes live settings and gets the engine's report afterwards; with `save`, they also become the preset's
-     *  defaults, as do the current values of the settings in `saveAlso`. Throws the engine's refusal. */
+    /** Changes live settings and gets the engine's report afterwards; with `save`, they also become the model
+     *  configuration's defaults, including the current values of `saveAlso`. Throws the engine's refusal. */
     async function changeSettings(set: Record<string, number | string>, save = false, saveAlso: string[] = []) {
         const report = await callApi<MemoryReport>('POST', '/api/memory', { set, save, saveAlso });
         setMemory(report);
         return report;
     }
 
-    /** Tracks the pool sizes changed through the memory bars for the preset's save button. */
+    /** Tracks the pool sizes changed through the memory bars for the model configuration's save button. */
     async function resizePools(set: Record<string, number | string>) {
         const report = await changeSettings(set);
         setUnsavedSizes(keys => [...new Set([...keys, ...Object.keys(set).filter(k => k !== 'shared_memory')])]);
         return report;
     }
 
-    /** Writes the resized pools' current sizes into the loaded preset. */
+    /** Writes the resized pools' current sizes into the loaded model configuration. */
     async function saveSizes() {
         try {
             await changeSettings({}, true, unsavedSizes);

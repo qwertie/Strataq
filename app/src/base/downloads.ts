@@ -1,7 +1,7 @@
 /**
  *  The models Strataq can download, as `data/downloadable-models.json` lists them, and the server's downloads as the
- *  Models tab sees them. Downloading a model is separate from presets: a download fills a folder of the models
- *  folder, and a preset then names the model's file.
+ *  Models tab sees them. Downloading a model is separate from model configurations: a download fills a folder of the
+ *  models folder, and a model configuration then names the model's file.
  */
 
 /** The models Strataq can download: `data/downloadable-models.json`. */
@@ -16,7 +16,7 @@ export interface DownloadFamily {
     id: string;
     /** Name shown to the reader (`Qwen3.8-Flash-Next`). */
     title: string;
-    /** `general.architecture` of its GGUF files, which is a preset's `arch` (`qwen4exp`). */
+    /** `general.architecture` of its GGUF files, which is a model configuration's `arch` (`qwen4exp`). */
     arch: string;
     /** One sentence about the model, for the reader. */
     about: string;
@@ -24,7 +24,7 @@ export interface DownloadFamily {
     addons: DownloadAddon[];
 }
 
-/** One quantization of a model: the files a preset's `model` names. */
+/** One quantization of a model: the files a model configuration's `model` names. */
 export interface DownloadPack {
     /** Name of the pack's folder in its family's folder, which also identifies it in its family (`IQ3_S`). */
     id: string;
@@ -101,7 +101,7 @@ export interface DownloadState {
     speed?: number;
     /** Why it failed, or why it waits (the connection dropped; it tries again by itself). */
     message?: string;
-    /** For a finished pack, its (first) model file, which a new preset can name. */
+    /** For a finished pack, its (first) model file, which a new model configuration can name. */
     modelFile?: string;
 }
 
@@ -118,7 +118,7 @@ export interface DownloadRequest {
     modelFile?: string;
 }
 
-/** An add-on of a model on the computer (a preset's), and whether the model has it. */
+/** An add-on of a model on the computer (a model configuration's), and whether the model has it. */
 export interface ModelAddon {
     /** The catalog's family of the model, which a download request names. */
     family: string;

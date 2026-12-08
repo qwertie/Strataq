@@ -16,8 +16,8 @@ import { PathField } from '../../parts/PathField.tsx';
 import { DownloadList, RUNNING_STATUSES, type CallDownloadsApi } from './DownloadList.tsx';
 
 /** The Models tab's section that downloads models: a chooser of a model's pack and add-ons, and the server's
- *  downloads. `onMakePreset` opens the preset editor on a new preset of a downloaded model file. */
-export function DownloadsSection(p: { onMakePreset(modelFile: string): void }) {
+ *  downloads. `onMakeModelConfig` opens the editor to configure a downloaded model file. */
+export function DownloadsSection(p: { onMakeModelConfig(modelFile: string): void }) {
     const [overview, setOverview] = useState<DownloadsOverview>();
     const [loadError, setLoadError] = useState('');
     const [actionError, setActionError] = useState('');
@@ -29,15 +29,15 @@ export function DownloadsSection(p: { onMakePreset(modelFile: string): void }) {
     return (
         <Section title="Download a model" info={<>Strataq downloads a model's files from Hugging Face, one download
             at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and try again
-            by themselves. A downloaded model runs once a preset names it: click <b>Make a preset</b> when it has
-            finished.</>}>
+            by themselves. A downloaded model runs once a model configuration names it: click <b>Make a model
+            configuration</b> when it has finished.</>}>
             <FlexColumn gap={12}>
                 {overview && (overview.catalog.families.length
                     ? <DownloadChooser overview={overview}
                         onDownload={request => act('POST', '/api/downloads', request)}/>
                     : <span className="muted">Strataq lists no models to download.</span>)}
                 {!!overview?.downloads.length &&
-                    <DownloadList downloads={overview.downloads} act={act} onMakePreset={p.onMakePreset}/>}
+                    <DownloadList downloads={overview.downloads} act={act} onMakeModelConfig={p.onMakeModelConfig}/>}
                 {error && <div className="error-box">{error}</div>}
             </FlexColumn>
         </Section>);
@@ -89,7 +89,8 @@ const DownloadChooser = observer(function DownloadChooser(p: {
             <Table<DownloadPack, string> list={family.packs} columns={columns} selection={selection}
                 selMode="single" getSelKey={x => x.id} getKey={x => x.id} maxHeight="40vh"/>
             {family.addons.length > 0 && <FlexColumn gap={4}>
-                <span className="field-label">Add-ons (a preset's editor can also download them later)</span>
+                <span className="field-label">
+                    Add-ons (the model configuration editor can also download them later)</span>
                 {family.addons.map(a => <Checkbox key={a.kind} value={holdAddon(a)} info={a.about}
                     label={`${a.title} (${formatBytes(getAddonSize(a))})`}/>)}
             </FlexColumn>}

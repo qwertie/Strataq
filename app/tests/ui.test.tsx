@@ -9,7 +9,7 @@ import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types
 
 /** Answers of a fake server with a loaded model, by API path. */
 const STATUS: ServerStatus = {
-    model: { preset: 'iq3_s', modelName: 'qwen3.8', family: 'qwen', maxContext: 65536, info: { engine: '0.1.59' },
+    model: { config: 'iq3_s', modelName: 'qwen3.8', family: 'qwen', maxContext: 65536, info: { engine: '0.1.59' },
         caps: ['settings'] },
     active: [{ id: 'q2', path: '/v1/chat/completions', startedAt: Date.now(), state: 'reading', stream: true, read: 10,
         promptTokens: 40 }],
@@ -29,8 +29,8 @@ const DETAIL: RequestDetail = { ...STATUS.active[0], input: '{}', prompt: '<|im_
     output: 'Hello', toolCalls: [] };
 const ANSWERS: Record<string, unknown> = {
     '/api/status': STATUS,
-    '/api/presets': { folder: 'C:/presets', presets: [{ name: 'iq3_s', file: 'C:/presets/strata-iq3_s.json',
-        preset: { exe: 'strata-qwen4.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }] },
+    '/api/model-configs': { folder: 'C:/user-data', configs: [{ name: 'iq3_s', file: 'C:/user-data/iq3_s.json',
+        config: { exe: 'strata-qwen4.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }] },
     '/api/memory': MEMORY,
     '/api/stats': [STATUS.stats, { seconds: 3, decode: { steps: 20, rows: 40, conversations: 22 } }],
     '/api/requests': [DETAIL],
@@ -64,7 +64,7 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it('opens the preset editor with validation, more settings and the advanced settings', async () => {
+    it('opens the model configuration editor with validation, more settings and the advanced settings', async () => {
         window.location.hash = 'models';
         const { App } = await import('../src/ui/App.tsx');
         const root = document.createElement('div');
@@ -73,8 +73,8 @@ describe('App', () => {
         await act(() => new Promise(resolve => setTimeout(resolve, 50)));
         const click = (text: string) => act(async () => [...document.querySelectorAll('button')]
             .find(b => b.textContent === text)!.click());
-        await click('New model preset');
-        expect(document.body.textContent).toContain('Give the preset a name.');
+        await click('New model configuration');
+        expect(document.body.textContent).toContain('Give the model configuration a name.');
         expect(document.body.textContent).toContain("Choose the model's file or folder.");
         expect(document.body.textContent).not.toContain('Model pack folder');
         expect(document.body.textContent).not.toContain('Browse…');
@@ -89,7 +89,7 @@ describe('App', () => {
         expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(2);
         await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
         expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-        expect(document.body.textContent).toContain('New model preset');
+        expect(document.body.textContent).toContain('New model configuration');
         expect(errors).toEqual([]);
     });
 

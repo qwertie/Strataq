@@ -7,7 +7,7 @@
 import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { getArg } from '../base/presets.ts';
+import { getArg } from '../base/model-configs.ts';
 import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import { findDrafterFile, getDrafterFolders } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
@@ -19,7 +19,7 @@ import { writeTokenizer } from './tokenizer-export.ts';
 
 /** A model whose pack is ready. */
 export interface PreparedModel {
-    /** The model's architecture (`general.architecture` of its GGUF), which is a preset's `arch`. */
+    /** The model's architecture (`general.architecture` of its GGUF), which is a model configuration's `arch`. */
     arch: string;
     /** Full path of the pack folder. */
     pack: string;
@@ -50,8 +50,8 @@ const COMPANION_FILE = /^(mmproj|dspark|mtp)|engram/i;
 /** Packs being made in this server, by folder. Separate server processes can still race when rebuilding a pack. */
 const building = new Map<string, Promise<PreparedModel>>();
 
-/** Finds the model a preset names: the GGUF file itself, or the one model in a folder (the first file of a split
- *  model). Throws a `RangeError` if there is none or the folder holds several. */
+/** Finds the model a model configuration names: the GGUF file itself, or the one model in a folder (the first file
+ *  of a split model). Throws a `RangeError` if there is none or the folder holds several. */
 export async function findModelFile(fileOrFolder: string): Promise<string> {
     const info = await stat(fileOrFolder).catch(() => undefined);
     if (!info)
@@ -88,9 +88,9 @@ export function getPackFolder(file: string): string {
     return path.join(path.dirname(file), 'strataq-packs', getModelBaseName(file));
 }
 
-/** Gets the engine arguments that name a prepared model's files, which go before a preset's own arguments: its
- *  pack and its file, and for a Qwen model, its expert ranking, where to save what it learns of its experts' use and
- *  its drafter, unless the preset's `args` choose others. */
+/** Gets the engine arguments that name a prepared model's files, which go before a model configuration's own
+ *  arguments: its pack and its file, and for a Qwen model, its expert ranking, where to save what it learns of its
+ *  experts' use and its drafter, unless the model configuration's `args` choose others. */
 export function getModelArgs(file: string, { arch, pack, drafter, expertProfile }: PreparedModel,
     args: readonly string[]): string[] {
     if (arch === 'qwen35moe')

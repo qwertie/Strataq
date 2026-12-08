@@ -67,11 +67,11 @@ check which loop it means.
 
 | Layer | Folder | What belongs here | May use |
 |---|---|---|---|
-| 0 | `app/src/base/` | What the server and the page share: the API and engine-report types, presets and their engine arguments, the settings catalog (labels, help, ranges), formatting | nothing |
+| 0 | `app/src/base/` | What the server and the page share: the API and engine-report types, model configurations and their engine arguments, the settings catalog (labels, help, ranges), formatting | nothing |
 | 1 | `app/src/chat/` | The model's text side: the tokenizer, chat templates, converting API requests into messages, parsing the model's output (reasoning, tool calls) | `base/` |
 | 1 | `app/src/engine/` | Starting an engine program and its line protocol (`docs/contracts/`) | `base/` |
 | 1 | `app/src/mcp/` | Talking to MCP servers, whose tools the Chat tab's model can use: the stdio and HTTP transports, the tool server file | `base/` |
-| 2 | `app/src/server/` | The HTTP server: the OpenAI and Anthropic APIs, preset files, the loaded model, the API monitor, the Chat tab's tool loop | layers 0–1 |
+| 2 | `app/src/server/` | The HTTP server: the OpenAI and Anthropic APIs, model configuration files, the loaded model, the API monitor, the Chat tab's tool loop | layers 0–1 |
 | 2 | `app/src/ui/` | The page (React and Legend-State) | `base/` |
 | 1 | `app/src/downloads/` | Downloading models, their add-ons and prebuilt engines: the catalog (`data/downloadable-models.json`), resumable transfers and the download queue | `base/` |
 | 3 | `app/scripts/` | Developer tools run with `node` (the A/B speed tool, the answer-parity check) | anything |

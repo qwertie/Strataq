@@ -1,6 +1,6 @@
 /**
  *  Whether a model on the computer has its add-ons (data/downloadable-models.json's): the picture reader's weights
- *  and a drafter, which the preset editor offers to download when they are missing.
+ *  and a drafter, which the model configuration editor offers to download when they are missing.
  */
 import { type DownloadAddon } from '../base/downloads.ts';
 import { findPictureReaderWeights } from './companions.ts';

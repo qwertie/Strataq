@@ -16,7 +16,7 @@ export const AboutTab = observer(function AboutTab() {
                     <div>Strataq runs large mixture-of-experts models on one PC with an NVIDIA or AMD GPU, keeping the
                         experts a token needs in the GPU and the rest in RAM or on the SSD. It is a fork of{' '}
                         <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noreferrer">Strata</a>.</div>
-                    <div className="muted">Presets folder: <code>{server$.presetsFolder.get() || '–'}</code></div>
+                    <div className="muted">User data folder: <code>{server$.userDataFolder.get() || '–'}</code></div>
                     <div className="muted">API: <code>{status?.apiBase ?? '–'}</code></div>
                     {status?.model &&
                         <div className="muted">Engine: <code>{String(status.model.info.engine ?? '–')}</code></div>}

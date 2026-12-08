@@ -1,14 +1,15 @@
 /**
- *  A/B-compares engine builds or environments on one preset: starts the engine once per arm per round
+ *  A/B-compares engine builds or environments on one model configuration: starts the engine once per arm per round
  *  (alternating which arm goes first), sends the same greedy requests, and prints decode and prompt-reading
  *  speeds from the engine's own statistics, with each arm's median and geometric mean.
  *
  *      node scripts/ab-engine.ts iq3_s A:exe=C:/a/strata-qwen4.exe B:exe=C:/b/strata-qwen4.exe [--rounds 4]
  *
- *  An arm is NAME:key=value,... where `exe` replaces the preset's engine program, `xargs` appends engine arguments
- *  (separated by ';'), and every other key is set in the engine's environment (an engine setting, STRATA_<NAME>, as
- *  its flag --<name>, replacing the preset's). The preset is a name from the presets folder (--presets, default: the
- *  repository folder) or a path to a preset file.
+ *  An arm is NAME:key=value,... where `exe` replaces the model configuration's engine program, `xargs` appends engine
+ *  arguments (separated by ';'), and every other key is set in the engine's environment (an engine setting,
+ *  STRATA_<NAME>, as its flag --<name>, replacing the model configuration's). The model configuration is a name from
+ *  the model configurations folder (--user-data, default: the checkout's `user-data`) or a path to a model
+ *  configuration file.
  *
  *  Speeds move between engine starts (the adaptive expert tier, the order of starts, other programs on the GPU), so
  *  compare medians over an even number of rounds, and run it while nothing else uses the GPU. Each start gets its own
@@ -20,11 +21,11 @@ import { parseArgs } from 'node:util';
 
 import { getLongPrompt, median } from '../src/base/benchmarks.ts';
 import { type DoneStats } from '../src/base/engine-types.ts';
-import { getPresetWithEnv, type PresetEntry } from '../src/base/presets.ts';
+import { getModelConfigWithEnv, type ModelConfigEntry } from '../src/base/model-configs.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { LoadedModel } from '../src/server/model.ts';
-import { PresetStore } from '../src/server/presets-store.ts';
-import { getCheckoutEngineFolders } from '../src/server/user-folders.ts';
+import { ModelConfigStore } from '../src/server/model-config-store.ts';
+import { getCheckoutEngineFolders, getCheckoutFolders } from '../src/server/user-folders.ts';
 
 /** Short chat requests; each is answered in up to `ANSWER_TOKENS` tokens. */
 const PROMPTS = [
@@ -34,7 +35,7 @@ const PROMPTS = [
 ];
 const ANSWER_TOKENS = 256;
 
-/** One arm of the comparison: its name and its changes to the preset. */
+/** One arm of the comparison: its name and its changes to the model configuration. */
 interface Arm {
     name: string;
     exe?: string;
@@ -56,17 +57,17 @@ async function main() {
         allowPositionals: true,
         options: {
             rounds: { type: 'string', default: '2' },
-            presets: { type: 'string', default: path.resolve(import.meta.dirname, '../..') },
+            'user-data': { type: 'string', default: getCheckoutFolders().userData },
             logs: { type: 'string', default: path.resolve('ab-logs') },
         },
     });
-    const [presetName, ...armSpecs] = positionals;
-    if (!presetName || armSpecs.length < 2) {
+    const [configName, ...armSpecs] = positionals;
+    if (!configName || armSpecs.length < 2) {
         // The usage is this file's first comment
         console.log(readFileSync(import.meta.filename, 'utf8').split('*/')[0].replace(/^\/\*\*\n|^ \*(?: {1,2})?/gm, ''));
         process.exit(1);
     }
-    const base = await new PresetStore(o.presets).getByNameOrFile(presetName);
+    const base = await new ModelConfigStore(o['user-data']).getByNameOrFile(configName);
     const arms = armSpecs.map(parseArm);
     const samples: Sample[] = [];
     for (let round = 0; round < Number(o.rounds); round++) {
@@ -128,12 +129,12 @@ function parseArm(spec: string): Arm {
     return arm;
 }
 
-function applyArm(base: PresetEntry, arm: Arm): PresetEntry {
-    const preset = structuredClone(base.preset);
+function applyArm(base: ModelConfigEntry, arm: Arm): ModelConfigEntry {
+    const config = structuredClone(base.config);
     if (arm.exe)
-        preset.exe = path.resolve(arm.exe);
-    preset.args = [...preset.args ?? [], ...arm.extraArgs];
-    return { ...base, preset: getPresetWithEnv(preset, arm.env, true) };
+        config.exe = path.resolve(arm.exe);
+    config.args = [...config.args ?? [], ...arm.extraArgs];
+    return { ...base, config: getModelConfigWithEnv(config, arm.env, true) };
 }
 
 function geomean(values: number[]) {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { findEngineOfProgram, getEngine, getPackArch, getRenamedProgram } from '../src/base/engines.ts';
-import { type Preset } from '../src/base/presets.ts';
+import { type ModelConfig } from '../src/base/model-configs.ts';
 import { findEngineBuild, getBuildRuntime, type EngineFolders } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
 import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
@@ -49,7 +49,7 @@ describe('findMissingBuildTools', () => {
 });
 
 describe('getEngine', () => {
-    it('picks the engine of the preset\'s arch, else of the family its engine program\'s name implies', () => {
+    it('picks the engine by the configured arch, else the family implied by the program name', () => {
         expect(getEngine({ arch: 'qwen35moe' }).name).toBe('strata-q36');
         expect(getEngine({ arch: 'deepseek41' }).name).toBe('strata-ds41');
         expect(getEngine({ exe: './engine-dsv41/strata-dsv41.exe' }).name).toBe('strata-ds41');
@@ -88,7 +88,7 @@ describe('with a temporary folder', () => {
 
         await makeFiles(folder, ['packs/ds/ds4.txt', 'packs/ds/tensors.txt', 'packs/other/readme.txt']);
         const entry = (pack?: string) => ({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { args: pack ? ['--pack', pack] : [] } });
+            config: { args: pack ? ['--pack', pack] : [] } });
         expect(await findPackArch(entry('packs/ds'))).toBe('deepseek41');
         expect(await findPackArch(entry('packs/other'))).toBeNull();
         expect(await findPackArch(entry('packs/missing'))).toBeNull();
@@ -103,7 +103,7 @@ describe('with a temporary folder', () => {
         await mkdir(path.join(folder, 'data/models/other'), { recursive: true });
         await writeFile(path.join(folder, `data/models/other/${shard}`), 'too long');   // (another size)
         const entry = { name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { args: ['--pack', 'data/packs/q'] } };
+            config: { args: ['--pack', 'data/packs/q'] } };
         expect(await findPackGguf(entry)).toBeUndefined();
         await mkdir(path.join(folder, 'data/models/Q'), { recursive: true });
         await writeFile(path.join(folder, `data/models/Q/${shard}`), 'GGUF');
@@ -166,17 +166,17 @@ describe('with a temporary folder', () => {
         expect(getBuildRuntime('')).toEqual({ libDirs: [] });
     });
 
-    it('starts a preset\'s own engine program when it names one', () => {
+    it('starts a model configuration\'s own engine program when it names one', () => {
         const command = getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { exe: 'bin/strata-qwen4.exe', lib_dirs: ['rocm'] } }, folder, getFolders());
+            config: { exe: 'bin/strata-qwen4.exe', lib_dirs: ['rocm'] } }, folder, getFolders());
         expect(command.exe).toBe(path.join(folder, 'bin/strata-qwen4.exe'));
         expect(Object.values(command.env).some(v => v?.startsWith(path.join(folder, 'rocm')))).toBe(true);
     });
 
-    it('starts the renamed engine program for a preset that gives its former name, if it is built', async () => {
+    it('starts the renamed engine if built when the model configuration names the old program', async () => {
         const exe = process.platform === 'win32' ? '.exe' : '';
-        const getExe = (preset: Preset) => getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset }, folder, getFolders()).exe;
+        const getExe = (config: ModelConfig) => getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
+            config }, folder, getFolders()).exe;
         await mkdir(path.join(folder, 'bin'));
         await writeFile(path.join(folder, 'bin', `strata-q38${exe}`), '');
         expect(getExe({ exe: `bin/strata-q38${exe}` })).toBe(path.join(folder, 'bin', `strata-q38${exe}`));
@@ -192,8 +192,8 @@ describe('with a temporary folder', () => {
         expect(getArgs({ arch: 'deepseek41', args })).toEqual(['--vision', 'off', '--max-context', '8192']);
     });
 
-    it('splits the layers over several GPUs as the preset\'s "layer_split" says, unless its args decide', () => {
-        const split: Preset = { gpu: [0, 1], layer_split: '8' };
+    it('splits layers over GPUs as the configured layer_split says, unless its args decide', () => {
+        const split: ModelConfig = { gpu: [0, 1], layer_split: '8' };
         expect(getArgs(split)).toEqual(['--layer-split', '8']);
         expect(getArgs({ gpu: '0, 1,2', layer_split: [24, 36] })).toEqual(['--layer-split', '24,36']);
         expect(getArgs({ gpu: '0,1' })).toEqual(['--layer-split', 'auto']);
@@ -208,7 +208,7 @@ describe('with a temporary folder', () => {
             expect(() => getArgs({ gpu: [0, 1], layer_split: bad })).toThrow(/rising number/);
     });
 
-    it('lets the preset\'s "parallel" requests decode together, unless its args set the batch', () => {
+    it('lets the model configuration\'s "parallel" requests decode together, unless its args set the batch', () => {
         expect(getArgs({ parallel: 4 })).toEqual(['--batch', '4']);
         expect(getArgs({ parallel: 1 })).toEqual([]);
         expect(getArgs({ parallel: 2.5 })).toEqual([]);
@@ -217,7 +217,7 @@ describe('with a temporary folder', () => {
             .toEqual(['--batch', '2', '--layer-split', 'auto']);
     });
 
-    it('starts without the drafter when the preset\'s "mtp" or "drafting" turns it off', () => {
+    it('starts without the drafter when the model configuration\'s "mtp" or "drafting" turns it off', () => {
         const args = ['--mtp', 'mtp.gguf', '--drafter', 'auto', '--lookup-chain', '3'];
         expect(getArgs({ args })).toEqual(args);
         expect(getArgs({ args, mtp: false })).toEqual(['--drafter', 'off', '--lookup-chain', '3']);
@@ -238,10 +238,10 @@ describe('with a temporary folder', () => {
         return findEngineBuild(program, getFolders());
     }
 
-    /** Gets the arguments the engine of `preset`, with a program of its own in the temporary folder, starts with. */
-    function getArgs(preset: Preset): string[] {
+    /** Gets the arguments the engine of `config`, with a program of its own in the temporary folder, starts with. */
+    function getArgs(config: ModelConfig): string[] {
         return getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { exe: 'e.exe', ...preset } }, folder, getFolders()).args;
+            config: { exe: 'e.exe', ...config } }, folder, getFolders()).args;
     }
 });
 

@@ -83,17 +83,17 @@ export interface GpuInfo {
 
 /** The settings a benchmark ran with, which its tests may override (TestSettings). */
 export interface BenchmarkSettings {
-    /** True for the standard settings (the profile's model, engine and memory, the rest standard), false for all of
-     *  the profile's settings. */
+    /** True for the standard settings (the model configuration's model, engine and memory, the rest standard),
+     *  false for all of its own settings. */
     standard: boolean;
-    /** Request keys after model defaults and profile overrides, including sampling and penalties. */
+    /** Request keys after model defaults and model configuration overrides, including sampling and penalties. */
     sampling?: Record<string, string | number>;
     /** Which prompts the conversations got: `sp` for STANDARD_PROMPTS. */
     prompts: string;
     /** The size of the prompt that measures prompt reading, in tokens (LONG_PROMPT_TOKENS when it was made). */
     longPromptTokens: number;
-    /** The engine's other arguments, without file paths, e.g. `--kv int8`; the settings of the preset's `env` among
-     *  them as flags. */
+    /** The engine's other arguments, without file paths, e.g. `--kv int8`; the settings of the model configuration's
+     *  `env` among them as flags. */
     args: string[];
 }
 

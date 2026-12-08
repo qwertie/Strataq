@@ -17,7 +17,7 @@ export class HttpError extends Error {
 export type Handler = (req: IncomingMessage, res: ServerResponse, params: Record<string, string>) =>
     unknown | Promise<unknown>;
 
-/** Dispatches requests to handlers by method and path pattern (`/api/presets/:name`). A handler's thrown
+/** Dispatches requests to handlers by method and path pattern (`/api/model-configs/:name`). A handler's thrown
  *  `HttpError` becomes that status; a `RangeError` or `TypeError` becomes 400 (a bad request); anything else
  *  500. */
 export class Router {

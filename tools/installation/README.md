@@ -44,7 +44,7 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
   They are kept out of `tauri.conf.json` because Tauri checks that the resource files exist whenever it builds the
   desktop window, which the checkout's launchers do without them.
 
-An installed Strataq keeps the reader's files where the system's conventions say: presets and `mcp.json` in
+An installed Strataq keeps the reader's files where the system's conventions say: model configurations and `mcp.json` in
 `%APPDATA%\Strataq` (Linux: `~/.config/strataq`), downloaded engines, logs and the downloads' state in
 `%LOCALAPPDATA%\Strataq` (`~/.local/share/strataq`), and models in `~/Strataq/models` unless the reader chooses
 another folder. Uninstalling leaves them.

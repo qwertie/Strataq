@@ -1,11 +1,11 @@
 import { type EngineSetting, type LiveValues } from './engine-types.ts';
 import { formatBytesPrecisely } from './format.ts';
 import { getConversationSizes, MODEL_NAMES, type SizedModel } from './model-sizes.ts';
-import { type ModelFamily } from './presets.ts';
+import { type ModelFamily } from './model-configs.ts';
 
 /**
- *  An engine setting that a preset or the live settings panel can change: how it is shown, which engine flag
- *  sets it at start, and whether it can change while the model runs.
+ *  An engine setting that a model configuration or the live settings panel can change: how it is shown, which engine
+ *  flag sets it at start, and whether it can change while the model runs.
  */
 export interface SettingInfo {
     /** Engine flag that sets it at start, e.g. `--max-context`. */
@@ -28,7 +28,7 @@ export interface SettingInfo {
     unit?: string;
     min?: number | ((s: LiveValues) => number | undefined);
     max?: number | ((s: LiveValues) => number | undefined);
-    /** Shown outside the "More settings" part of the preset editor. */
+    /** Shown outside the "More settings" part of the model configuration editor. */
     basic?: boolean;
     /** Families whose engine takes it; all if absent. */
     families?: ModelFamily[];
@@ -60,7 +60,7 @@ const EXPERT_SKIP_HELP = 'In each layer the model picks several experts for each
     + 'room for more: then the expert is used and brought into the GPU. A left-out expert still counts as used when '
     + 'the GPU chooses which experts to keep.';
 
-/** Every setting Strataq shows, basic ones first, then in the order of the preset editor's advanced part. */
+/** Every setting Strataq shows, basic ones first, then in the order of the editor's advanced part. */
 export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--pack', label: 'Model pack folder', kind: 'folder', basic: true,
@@ -182,7 +182,8 @@ export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--prefill-chunk', live: true, label: 'Max prompt chunk', kind: 'int', unit: 'tokens', min: 256,
         help: 'Most prompt tokens read in one pass through the model. Larger chunks read long prompts with fewer '
-            + 'expert reads but borrow more of the pools\' memory. "auto" in a preset file lets the engine choose.',
+            + 'expert reads but borrow more of the pools\' memory. "auto" in a model configuration file lets the '
+            + 'engine choose.',
     },
     {
         flag: '--lookahead', live: true, label: 'Max lookahead', kind: 'int', min: 0,
@@ -320,8 +321,8 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
 ];
 
-/** Gets how the preset editor shows a setting of the engine's own list that the catalog does not describe: by its
- *  name, with the engine's doc. A switch is written 1 or 0, as the engine reads it. */
+/** Gets how the model configuration editor shows a setting of the engine's own list that the catalog does not
+ *  describe: by its name, with the engine's doc. A switch is written 1 or 0, as the engine reads it. */
 export function getEngineSettingInfo(e: EngineSetting): SettingInfo {
     return { flag: `--${e.name}`, label: e.name, help: e.doc, kind: e.kind === 'switch' ? 'words' : e.kind,
         ...(e.kind === 'switch' ? { words: [['1', 'On'], ['0', 'Off']], bare: '1' } : {}) };

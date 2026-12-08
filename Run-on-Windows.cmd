@@ -3,7 +3,7 @@ rem Starts Strataq's desktop window from a source checkout. The first start inst
 rem page and the desktop app, which needs Rust (https://rustup.rs); they are built again whenever their sources
 rem changed. Run-WebUI-on-Windows.cmd starts Strataq with its page in your browser instead. "--shortcut" also adds
 rem Strataq to the Start menu, as a shortcut to this file. The window's server gets this checkout's folder
-rem (--checkout), which holds its engine builds and presets.
+rem (--checkout), which holds its engine builds and user-data folder.
 setlocal
 set "STRATAQ_LAUNCHER=%~f0"
 if "%~1"=="--shortcut" powershell -NoProfile -Command ^

@@ -8,7 +8,7 @@ import { type EngineStats, type LiveValues, type MemoryReport } from '../base/en
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engines.ts';
-import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
+import { MCP_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
 import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
@@ -28,7 +28,7 @@ import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFi
 import { LoadedModel } from './model.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
-import { PresetStore } from './presets-store.ts';
+import { ModelConfigStore } from './model-config-store.ts';
 import { chatWithTools } from './tool-loop.ts';
 import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
 
@@ -36,7 +36,7 @@ import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
 export interface AppOptions {
     host: string;
     port: number;
-    /** Where the server finds and keeps its files: presets, logs, engines and models. */
+    /** Where the server finds and keeps its files: model configurations, logs, engines and models. */
     folders: StrataqFolders;
     /** Folder of the built web UI. */
     webRoot: string;
@@ -46,7 +46,7 @@ export interface AppOptions {
     /** Key that clients on other computers must send; clients on this computer need none. */
     apiKey?: string;
     /** The tool server file: the MCP servers whose tools the Chat tab can use, in Claude Desktop's format. Default:
-     *  `mcp.json` in the presets folder. */
+     *  `mcp.json` in the user data folder. */
     mcpFile?: string;
 }
 
@@ -71,10 +71,10 @@ async function getModelAddons(modelFile: string, arch: string): Promise<ModelAdd
 }
 
 /** The Strataq server: the OpenAI- and Anthropic-compatible APIs, the web UI and the API the UI uses to manage
- *  presets and the loaded model. One model is loaded at a time. */
+ *  model configurations and the loaded model. One model is loaded at a time. */
 export class AppServer implements ChatHost {
     readonly monitor = new ApiMonitor();
-    readonly presets: PresetStore;
+    readonly configs: ModelConfigStore;
     /** The MCP servers of the tool server file, started when the server starts listening. */
     readonly mcp: McpHub;
     readonly options: AppOptions;
@@ -92,8 +92,8 @@ export class AppServer implements ChatHost {
 
     constructor(options: AppOptions) {
         this.options = options;
-        this.presets = new PresetStore(options.folders.presets);
-        this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.presets, 'mcp.json'));
+        this.configs = new ModelConfigStore(options.folders.userData);
+        this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.userData, MCP_FILE_NAME));
         this.engineFolders = getEngineFolders(options.folders);
         this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'));
         this.addRoutes();
@@ -124,14 +124,14 @@ export class AppServer implements ChatHost {
         return this.model ? [this.model.modelName] : [];
     }
 
-    /** Loads a preset's model, unloading the current one first. */
+    /** Loads the model named by a configuration, unloading the current one first. */
     async load(name: string) {
         if (this.loading)
             throw new HttpError(409, `"${this.loading}" is loading; wait for it to finish.`);
         this.loading = name;
         this.modelError = undefined;
         try {
-            const entry = await this.presets.get(name);
+            const entry = await this.configs.get(name);
             await this.unload();
             const model = this.model = await LoadedModel.load(entry, this.options.folders.logs, this.engineFolders,
                 line => this.loadingStep = line);
@@ -172,7 +172,7 @@ export class AppServer implements ChatHost {
         const m = this.model;
         return {
             model: m && {
-                preset: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
+                config: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
                 info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
             },
             loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
@@ -243,20 +243,20 @@ export class AppServer implements ChatHost {
         }));
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
-        r.add('GET', '/api/presets', async (_, res) => sendJson(res, 200, {
-            folder: this.presets.folder, presets: await this.presets.list(), loaded: this.model?.entry.name,
+        r.add('GET', '/api/model-configs', async (_, res) => sendJson(res, 200, {
+            folder: this.configs.folder, configs: await this.configs.list(), loaded: this.model?.entry.name,
         }));
-        r.add('PUT', '/api/presets/:name', async (req, res, p) => {
-            const body = await readJson<{ preset: Preset; oldName?: string }>(req);
-            sendJson(res, 200, await this.presets.save(p.name, body.preset, body.oldName));
+        r.add('PUT', '/api/model-configs/:name', async (req, res, p) => {
+            const body = await readJson<{ config: ModelConfig; oldName?: string }>(req);
+            sendJson(res, 200, await this.configs.save(p.name, body.config, body.oldName));
         });
-        r.add('DELETE', '/api/presets/:name', async (_, res, p) => {
+        r.add('DELETE', '/api/model-configs/:name', async (_, res, p) => {
             if (this.model?.entry.name === p.name)
-                throw new HttpError(409, 'Unload the model before deleting its preset.');
-            await this.presets.delete(p.name);
+                throw new HttpError(409, 'Unload the model before deleting its model configuration.');
+            await this.configs.delete(p.name);
             sendJson(res, 200, {});
         });
-        r.add('POST', '/api/presets/:name/load', async (_, res, p) => {
+        r.add('POST', '/api/model-configs/:name/load', async (_, res, p) => {
             await this.load(p.name);
             sendJson(res, 200, this.getStatus());
         });
@@ -272,8 +272,8 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, await getEngineSettings(await this.readEngineCommand(req))));
         r.add('POST', '/api/engines/check', async (req, res) => {
             requireLocal(req, 'Engines can be looked for only on this computer.');
-            const { preset } = await readJson<{ preset: Preset }>(req);
-            const entry = this.getUnsavedEntry(preset);
+            const { config } = await readJson<{ config: ModelConfig }>(req);
+            const entry = this.getUnsavedEntry(config);
             const model = await findModel(entry);
             sendJson(res, 200, {
                 model, packArch: await findPackArch(entry), packGguf: await findPackGguf(entry),
@@ -400,26 +400,26 @@ export class AppServer implements ChatHost {
             modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9 };
     }
 
-    /** Gets the command that starts the engine of the preset a request sends, to run the engine for what it tells
-     *  about itself. It runs a program the request names, so only for the reader's own computer. */
+    /** Gets the command that starts the engine of the model configuration a request sends, to run the engine for what
+     *  it tells about itself. It runs a program the request names, so only for the reader's own computer. */
     private async readEngineCommand(req: IncomingMessage): Promise<EngineCommand> {
         requireLocal(req, 'Engines can be asked about themselves only on this computer.');
-        const { preset } = await readJson<{ preset: Preset }>(req);
-        return getEngineCommand(this.getUnsavedEntry(preset), this.options.folders.logs, this.engineFolders);
+        const { config } = await readJson<{ config: ModelConfig }>(req);
+        return getEngineCommand(this.getUnsavedEntry(config), this.options.folders.logs, this.engineFolders);
     }
 
-    /** Gets a preset that the editor has not saved as if it were a file in the presets folder, so that its relative
-     *  paths start where they will once it is saved. */
-    private getUnsavedEntry(preset: Preset): PresetEntry {
-        return { name: 'unsaved', file: path.join(this.presets.folder, 'unsaved.json'), preset };
+    /** Gets a model configuration that the editor has not saved as if it were a file in the model configurations
+     *  folder, so that its relative paths start where they will once it is saved. */
+    private getUnsavedEntry(config: ModelConfig): ModelConfigEntry {
+        return { name: 'unsaved', file: path.join(this.configs.folder, 'unsaved.json'), config };
     }
 
-    /** Writes changed live settings into the loaded preset's engine arguments, as its new defaults. Settings
-     *  without an engine flag (such as `shared_memory`) are left out. A pool's size (`gpu-mib`, `ram-mib`) is saved
-     *  as the engine has it after the change (`settings`, its live values), as it rounds the size asked for. */
+    /** Writes changed live settings into the loaded model configuration's engine arguments, as its new defaults.
+     *  Settings without an engine flag (such as `shared_memory`) are left out. A pool's size (`gpu-mib`, `ram-mib`) is
+     *  saved as the engine has it after the change (`settings`, its live values), as it rounds the size asked for. */
     private async saveLiveSettings(values: LiveValues, settings: LiveValues) {
         const entry = this.requireModel().entry;
-        let args = entry.preset.args ?? [];
+        let args = entry.config.args ?? [];
         for (const [name, value] of Object.entries(values)) {
             const setting = findSetting(`--${name}`);
             if (setting?.live)
@@ -427,8 +427,8 @@ export class AppServer implements ChatHost {
                     : setting.kind !== 'switch' ? String(value)
                     : value === 'on' || Number(value) === 1 ? 'on' : 'off');
         }
-        entry.preset.args = args;
-        await this.presets.save(entry.name, entry.preset, entry.name);
+        entry.config.args = args;
+        await this.configs.save(entry.name, entry.config, entry.name);
     }
 }
 

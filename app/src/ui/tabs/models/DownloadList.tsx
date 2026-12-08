@@ -18,21 +18,24 @@ const STATUS_WORDS: Record<DownloadState['status'], string> = {
 };
 
 /** The server's downloads, each with its progress and buttons that pause, resume or remove it, and a button that
- *  makes a preset of a finished model (`onMakePreset`). */
+ *  makes a model configuration of a finished model (`onMakeModelConfig`). */
 export function DownloadList(p: {
     downloads: DownloadState[];
     act: CallDownloadsApi;
-    onMakePreset(modelFile: string): void;
+    onMakeModelConfig(modelFile: string): void;
 }) {
     return (
         <FlexColumn gap={10}>
             <h3>Downloads</h3>
-            {p.downloads.map(d => <DownloadRow key={d.id} download={d} act={p.act} onMakePreset={p.onMakePreset}/>)}
+            {p.downloads.map(d =>
+                <DownloadRow key={d.id} download={d} act={p.act} onMakeModelConfig={p.onMakeModelConfig}/>)}
         </FlexColumn>);
 }
 
 /** Shows one download: its progress, status and buttons. */
-function DownloadRow(p: { download: DownloadState; act: CallDownloadsApi; onMakePreset(modelFile: string): void }) {
+function DownloadRow(p: {
+    download: DownloadState; act: CallDownloadsApi; onMakeModelConfig(modelFile: string): void;
+}) {
     const d = p.download, url = `/api/downloads/${encodeURIComponent(d.id)}`;
     const fraction = d.totalBytes ? d.doneBytes / d.totalBytes : 0;
     const modelFile = d.status === 'done' ? d.modelFile : undefined;
@@ -50,7 +53,8 @@ function DownloadRow(p: { download: DownloadState; act: CallDownloadsApi; onMake
                 {(d.status === 'paused' || d.status === 'failed') &&
                     <Button onClick={() => p.act('POST', `${url}/resume`)}>Resume</Button>}
                 {modelFile &&
-                    <Button variant="primary" onClick={() => p.onMakePreset(modelFile)}>Make a preset</Button>}
+                    <Button variant="primary" onClick={() => p.onMakeModelConfig(modelFile)}>
+                        Make a model configuration</Button>}
                 <Button variant="danger" onClick={remove}>Remove</Button>
             </FlexRow>
             {d.message && <span className={d.status === 'failed' ? 'error-box' : 'muted small'}>{d.message}</span>}
