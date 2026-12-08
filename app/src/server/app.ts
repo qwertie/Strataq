@@ -1,4 +1,4 @@
-import { stat, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, stat, statfs, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -361,6 +361,7 @@ export class AppServer implements ChatHost {
         });
         r.add('POST', '/api/engines/setup/decline', async (req, res) => {
             requireLocal(req, MODELS_ONLY_LOCAL);
+            await mkdir(path.dirname(this.declinedSetupFile), { recursive: true });
             await writeFile(this.declinedSetupFile, '');
             sendJson(res, 200, {});
         });

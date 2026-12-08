@@ -111,5 +111,6 @@ export function isAllAddresses(address: string) {
 
 /** Tells whether `address` (an IP address or `localhost`) is this computer's own loopback address. */
 export function isLoopback(address = '') {
-    return /^(127\.|::1$|::ffff:127\.|localhost$)/.test(address);
+    const ip = address.replace(/^::ffff:/, '');
+    return address === 'localhost' || ip === '::1' || (isIP(ip) === 4 && ip.startsWith('127.'));
 }

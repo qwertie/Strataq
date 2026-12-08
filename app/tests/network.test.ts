@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { AppServer } from '../src/server/app.ts';
 import {
-    addApiKeyIfNeeded, getRequiredKey, isAddressOrLocalhost, planListening, type ListenPlan
+    addApiKeyIfNeeded, getRequiredKey, isAddressOrLocalhost, isLoopback, planListening, type ListenPlan
 } from '../src/server/network.ts';
 import { getFolders } from '../src/server/user-folders.ts';
 
@@ -15,6 +15,13 @@ describe('planListening', () => {
             .toEqual({ host: '0.0.0.0', exposed: true, fixedBy: '--host 0.0.0.0' });
         expect(planListening({ host: 'localhost', autoExpose: true }, { exposure: 'yes' }))
             .toEqual({ host: 'localhost', exposed: false, fixedBy: '--host localhost' });
+    });
+
+    it('does not treat a DNS name beginning with 127 as a loopback address', () => {
+        expect(isLoopback('127.attacker.example')).toBe(false);
+        expect(planListening({ host: '127.attacker.example' }, {})).toMatchObject({ exposed: true });
+        expect(isLoopback('127.0.0.2')).toBe(true);
+        expect(isLoopback('::ffff:127.0.0.1')).toBe(true);
     });
 
     it('lets --network-exposed win over the saved choice', () => {
@@ -67,7 +74,7 @@ describe('AppServer network settings', () => {
     beforeEach(async () => {
         folder = await mkdtemp(path.join(tmpdir(), 'strataq-network-'));
         await writeFile(path.join(folder, 'server-settings.json'), '{"exposure": "no", "apiKey": "saved"}');
-        server = new AppServer({ port: 0, autoExpose: true, folders: getFolders({ userData: folder, appData: folder }),
+        server = new AppServer({ port: 0, autoExpose: true, folders: getFolders({ userData: folder, appData: path.join(folder, 'app-data') }),
             webRoot: folder });
         url = await server.listen();
     });
@@ -89,6 +96,12 @@ describe('AppServer network settings', () => {
         expect(JSON.parse(await readFile(path.join(folder, 'server-settings.json'), 'utf8')))
             .toEqual({ exposure: 'no', apiKey: 'saved', requireApiKey: false });
         await expect(server.changeNetwork(JSON.parse('{"exposure": "always"}'))).rejects.toThrow('must be one of');
+    });
+
+    it('remembers declining downloads before the app data folder exists', async () => {
+        const res = await fetch(`${url}/api/engines/setup/decline`, { method: 'POST' });
+        expect(res.status).toBe(200);
+        expect(await readFile(path.join(folder, 'app-data', 'engine-downloads-declined'), 'utf8')).toBe('');
     });
 
     it('keeps the settings file out of the model configurations', async () => {
