@@ -96,7 +96,7 @@ int main() {
     // although the first pick K=2 was the same problem; the share of the room gives it 13 layers of 48.
     {
         const int64_t MiB = 1 << 20, L = 48;
-        const std::vector<int64_t> room{14500 * MiB, 5632 * MiB};
+        const std::vector<double> room{14500.0 * MiB, 5632.0 * MiB};
         const std::vector<int64_t> f = share_floors(room, L);
         CHECK(f.size() == 2 && f[0] == 34 && f[1] == 13);
         CHECK(floors_exceed_minimum(f));
@@ -132,13 +132,22 @@ int main() {
         std::printf("split_rules_test: #2644 floors %lld,%lld; 3060 first: old retry K=%lld, share retry K=%lld\n",
                     (long long) f[0], (long long) f[1], (long long) pick({}), (long long) pick(r));
         // identical cards: the even split, and the floors never exceed the layers
-        const std::vector<int64_t> eq = share_floors({10000 * MiB, 10000 * MiB}, L);
+        const std::vector<int64_t> eq = share_floors({10000.0 * MiB, 10000.0 * MiB}, L);
         CHECK(eq[0] == 24 && eq[1] == 24);
-        const std::vector<int64_t> three = share_floors({1 * MiB, 1 * MiB, 30000 * MiB}, 12);
+        const std::vector<int64_t> three = share_floors({1.0 * MiB, 1.0 * MiB, 30000.0 * MiB}, 12);
         CHECK(three[0] == 3 && three[1] == 3 && three[2] == 6);   // lifted to 3, the big one trimmed to fit 12
         CHECK(share_floors({0, 0}, L)[0] == kMinStageLayers && share_floors({-5, 0}, L)[1] == kMinStageLayers);
         CHECK(!floors_exceed_minimum(share_floors({0, 0}, L)));
         CHECK(!below_floors({}, 48, {}));
+    }
+    {   // a prompt layer costs the decode layer plus the expert stream over the link; an unprobed link adds nothing
+        CHECK(get_prompt_layer_ms(1.0, 0.0) == 1.0 && get_prompt_layer_ms(1.0, -1.0) == 1.0);
+        CHECK(get_prompt_layer_ms(1.0, 9.0) == 1.0 + kPromptStreamMsGbps / 9.0);
+        // the 3060 (28 SMs at 1.78 GHz, 2.8 GB/s) against the 3080 (68 at 1.71, 13.4 GB/s): 10 of 48 layers by speed
+        const double c3060 = get_prompt_layer_ms(get_layer_ms(28 * 1.78), 2.8);
+        const double c3080 = get_prompt_layer_ms(get_layer_ms(68 * 1.71), 13.4);
+        const std::vector<int64_t> f = share_floors({1.0 / c3060, 1.0 / c3080}, 48);
+        CHECK(f[0] == 10 && f[1] == 37);
     }
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;

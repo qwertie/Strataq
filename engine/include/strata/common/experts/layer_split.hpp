@@ -20,6 +20,8 @@ namespace strata::core {
 struct SplitCard {
     double layer_ms = 0;       ///< the predicted time one layer of a decode window takes on it
     double miss_scale = 1.0;   ///< the factor on the cost of its layers' missed experts (its link, split_rules)
+    /// The relative time one layer of a long prompt takes on it (split_rules::get_prompt_layer_ms); 0: unknown
+    double prompt_layer_ms = 0;
 };
 
 /// One card's part of a placement: its layers and what its pool holds of the profile.

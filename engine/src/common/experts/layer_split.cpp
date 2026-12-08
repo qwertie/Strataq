@@ -246,15 +246,18 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
     if (tiny) {
         const std::vector<int64_t> first = best;
         const double first_ms = best_ms;
-        // #2644 (two cards): first a placement in which each card owns at least its share of the layers by its room
-        // for experts (4060 Ti 16 GB + 3060 12 GB: the three-layer rule's K=3 left the 3060 idle, -44% prefill); the
-        // rooms are read at the even split
+        // #2644 (two cards): first a placement in which each card owns at least its share of the layers by its prompt
+        // speed (4060 Ti 16 GB + 3060 12 GB: the three-layer rule's K=3 left the 3060 idle, -44% prefill), or by its
+        // room for experts, read at the even split, where a card's prompt speed is unknown
         bool share_pick = false;
         if (ns == 2) {
-            std::vector<int64_t> rooms((size_t) ns);
+            const bool timed = std::all_of(p.cards.begin(), p.cards.end(),
+                                           [](const SplitCard& c) { return c.prompt_layer_ms > 0; });
+            std::vector<double> weights((size_t) ns);
             for (int i = 0; i < ns; ++i)
-                rooms[(size_t) i] = p.room(i, L * i / ns, L * (i + 1) / ns);
-            const std::vector<int64_t> floors = rules::share_floors(rooms, L);
+                weights[(size_t) i] = timed ? 1.0 / p.cards[(size_t) i].prompt_layer_ms :
+                                              (double) p.room(i, L * i / ns, L * (i + 1) / ns);
+            const std::vector<int64_t> floors = rules::share_floors(weights, L);
             if (rules::floors_exceed_minimum(floors)) {
                 reset_best();
                 stage_floors = floors;
@@ -265,9 +268,10 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
                     std::fprintf(stderr, "%sK=%s would give a stage fewer than %lld layers (a tiny expert cache there "
                                          "clamps the prompt chunk of every card, #1616) and leave that card idle; "
                                          "chose K=%s instead, which gives each card at least its share of the layers "
-                                         "by its room for experts (%.1f ms per decode window, not %.1f; --layer-split "
-                                         "N sets it by hand, #2644)\n", log_prefix, format_cuts(first).c_str(),
-                                 (long long) rules::kMinStageLayers, format_cuts(best).c_str(), best_ms, first_ms);
+                                         "by its %s (%.1f ms per decode window, not %.1f; --layer-split N sets it by "
+                                         "hand, #2644)\n", log_prefix, format_cuts(first).c_str(),
+                                 (long long) rules::kMinStageLayers, format_cuts(best).c_str(),
+                                 timed ? "prompt speed" : "room for experts", best_ms, first_ms);
             }
         }
         if (!share_pick) {
@@ -377,7 +381,8 @@ SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector
     p.n_layers = (int64_t) sizes.expert.size();
     const std::vector<double> miss_scale = strata::program::split_rules::link_miss_scale(link_gbps);
     for (size_t k = 0; k < pool_bytes.size(); ++k)
-        p.cards.push_back({layer_ms[k], miss_scale[k]});
+        p.cards.push_back({layer_ms[k], miss_scale[k],
+                           strata::program::split_rules::get_prompt_layer_ms(layer_ms[k], link_gbps[k])});
     p.expert_bytes = [expert = sizes.expert](int64_t layer) { return (int64_t) expert[(size_t) layer]; };
     p.room = [sizes, pool_bytes, conversations, tokens](int card, int64_t lb, int64_t le) {
         return (int64_t) pool_bytes[(size_t) card] - (int64_t) sizes.get_range_bytes(lb, le, conversations, tokens);
