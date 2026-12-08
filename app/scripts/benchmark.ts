@@ -4,17 +4,31 @@
  *  (Linux) in the checkout to be asked which profiles to use and with which settings, or give them here:
  *
  *      node scripts/benchmark.ts [PROFILE ...] [--standard | --profile-settings] [--presets DIR]
+ *          [--tests LIST | --tests-file FILE] [--restart-between-tests]
  *
  *  A PROFILE is a name from the presets folder (--presets, default: the checkout's folder) or a path to a preset
  *  file. --standard uses the profile's model, engine and memory with the standard settings (NEW_PRESET's, with
  *  every "hack" off: HACKS_OFF); --profile-settings uses all of the profile's own settings. Without either, it asks
  *  when the two differ.
  *
- *  Each profile's engine starts once and measures a battery of tests (STANDARD_TESTS): the speed of generation with
- *  a number of conversations at once, each answering one of the standard prompts after a warm-up, and of reading a
- *  long prompt, with the drafter and without. Each measurement runs twice, or three times when the first two differ
- *  by more than 1%.
+ *  Each profile's engine starts once (see --restart-between-tests) and measures a battery of tests: the speed of
+ *  generation with a number of conversations at once, each answering one of the standard prompts after a warm-up,
+ *  and of reading a long prompt, with the drafter and without. Each measurement runs twice, or three times when the
+ *  first two differ by more than 1%. The tests without draft rows run first, so that the drafter loads only once.
  *  The battery needs the paged engines' live row and drafter controls; Qwen3.6's engine does not expose them.
+ *
+ *  A test is C conversations at once and D draft rows (rows for the drafter's guesses), and may change settings.
+ *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the profile's is 0),
+ *  3+0, 3+5, 4+0 and 4+4, and the profile's own test if it is not among them: the engine's starting conversations,
+ *  with its starting draft rows if the drafter is not off. --tests or --tests-file runs exactly the tests given:
+ *
+ *      --tests 1+0,2+6,2+6@temperature=0@lookahead=3
+ *      --tests-file battery.json      [{ "concurrency": 2, "rows": 8, "set": { "temperature": 0 } }, ...]
+ *
+ *  where `rows` is C + D. A setting is a request key, such as temperature, top_p or top_k, or one of the engine's
+ *  settings (its --list-settings). A test's engine settings change before it runs, and change back after it. A
+ *  setting that cannot change while the engine runs needs --restart-between-tests, which starts the engine anew for
+ *  each test with that test's such settings as arguments.
  *
  *  When a person runs it (in a terminal), it then shows the benchmarks page in the browser, the new results
  *  highlighted, until Enter is pressed; --no-browser skips that.
@@ -38,17 +52,21 @@ import {
     type TransferSpeeds,
 } from '../src/base/benchmarks.ts';
 import { type SamplingRequest } from '../src/base/dialects.ts';
-import { type EngineStats, type MemoryInfo, type MemoryReport } from '../src/base/engine-types.ts';
+import {
+    type EngineSetting, type EngineStats, type MemoryInfo, type MemoryReport,
+} from '../src/base/engine-types.ts';
 import {
     getArg, getFamily, NEW_PRESET, setArg, splitArgs, type Preset, type PresetEntry,
 } from '../src/base/presets.ts';
 import { findSetting } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
+import { getEngineSettings } from '../src/engine/engine-help.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
 import { getModelBaseName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
+import { checkTests, getStandardTests, parseTestList, routeSettings } from './benchmark/battery.ts';
 
 /** The checkout's folder, where presets and `benchmarks/` are. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
@@ -74,14 +92,33 @@ const DRAFTER_MODES = ['off', 'on', 'auto'];
 /** The tokens of an answer after which the drafter's automatic setting has decided for new settings (it decides
  *  after 50). */
 const DRAFTER_DECISION_TOKENS = 100;
-/** The battery of tests: conversations at once and rows (the conversations' and the drafter's guesses together).
- *  `toggleTemperature` runs a test at the other temperature (getTests). */
-const STANDARD_TESTS: readonly (Omit<TestSettings, 'temperature'> & { toggleTemperature?: boolean })[] = [
-    { concurrency: 1, rows: 1 }, { concurrency: 1, rows: 3 }, { concurrency: 1, rows: 8 },
-    { concurrency: 2, rows: 2 }, { concurrency: 2, rows: 8 }, { concurrency: 2, rows: 8, toggleTemperature: true },
-    { concurrency: 3, rows: 3 }, { concurrency: 3, rows: 8 },
-    { concurrency: 4, rows: 4 }, { concurrency: 4, rows: 8 },
-];
+
+/** A profile to benchmark: its preset for the benchmark (getBenchmarkPreset), whether that has the standard
+ *  settings, and the battery the caller gave (absent for the standard battery) with the engine's list of its
+ *  settings, by which the tests' settings reach the engine (routeSettings). */
+interface Plan {
+    profile: PresetEntry;
+    standard: boolean;
+    tests?: TestSettings[];
+    engineSettings: EngineSetting[];
+}
+
+/** The command-line options that planning a benchmark reads. */
+interface Options {
+    'standard'?: boolean;
+    'profile-settings'?: boolean;
+    'tests'?: string;
+    'tests-file'?: string;
+    'restart-between-tests'?: boolean;
+    'logs': string;
+}
+
+/** What one start of the engine measured: its entry's inputs, the start's measurements and its tests'. */
+interface Measurement {
+    inputs: EntryInputs;
+    load: EngineLoad;
+    results: TestResult[];
+}
 
 async function main() {
     const { values: o, positionals } = parseArgs({
@@ -91,11 +128,14 @@ async function main() {
             'profile-settings': { type: 'boolean' },
             'presets': { type: 'string', default: CHECKOUT },
             'logs': { type: 'string', default: path.join(os.tmpdir(), 'strataq-benchmark-logs') },
+            'tests': { type: 'string' },
+            'tests-file': { type: 'string' },
+            'restart-between-tests': { type: 'boolean' },
             'no-browser': { type: 'boolean' },
             'help': { type: 'boolean' },
         },
     });
-    if (o.help || (o.standard && o['profile-settings'])) {
+    if (o.help || (o.standard && o['profile-settings']) || (o.tests !== undefined && o['tests-file'] !== undefined)) {
         // The usage is this file's first comment
         console.log(String(await readFile(import.meta.filename, 'utf8')).split('*/')[0]
             .replace(/^\/\*\*\n|^ \*(?: {1,2})?/gm, ''));
@@ -106,17 +146,19 @@ async function main() {
     try {
         const profiles = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
             : await askProfiles(store, input);
-        const plans: { profile: PresetEntry; standard: boolean }[] = [];
+        const plans = await planBenchmarks(profiles, o, input).catch((e: Error) => {
+            console.log(e.message);
+            process.exit(1);
+        });
         const newLoads: string[] = [];
-        for (const profile of profiles)
-            plans.push({ profile, standard: await chooseSettings(profile, o, input) });
-        for (const { profile, standard } of plans) {
-            console.log(`\n${profile.name}: ${standard ? 'standard' : 'the profile\'s own'} settings`);
-            const { inputs, load, results } = await runBenchmark(getBenchmarkPreset(profile, standard), standard,
-                o.logs);
-            const file = await saveLoad(inputs, load, results);
-            newLoads.push(load.date);
-            console.log(`${profile.name}: saved in ${path.relative(CHECKOUT, file)}`);
+        for (const plan of plans) {
+            const name = plan.profile.name;
+            console.log(`\n${name}: ${plan.standard ? 'standard' : 'the profile\'s own'} settings`);
+            for await (const { inputs, load, results } of runBenchmark(plan, o.logs, !!o['restart-between-tests'])) {
+                const file = await saveLoad(inputs, load, results);
+                newLoads.push(load.date);
+                console.log(`${name}: saved in ${path.relative(CHECKOUT, file)}`);
+            }
         }
         if (process.stdin.isTTY && !o['no-browser'])
             await showResults(newLoads, input);
@@ -125,6 +167,35 @@ async function main() {
                 + '(http://127.0.0.1:8080/benchmarks.html by default).');
     } finally {
         input.close();
+    }
+}
+
+/** Plans the benchmark of each of `profiles`: with which settings (chooseSettings) and which tests. Throws if the
+ *  battery that the options give is faulty, or needs --restart-between-tests without it. */
+async function planBenchmarks(profiles: readonly PresetEntry[], o: Options, input: ReturnType<typeof createInterface>)
+    : Promise<Plan[]> {
+    const battery = await readBattery(o);
+    const plans: Plan[] = [];
+    for (const entry of profiles) {
+        const standard = await chooseSettings(entry, o, input), profile = getBenchmarkPreset(entry, standard);
+        const engineSettings = battery === undefined ? [] : await getEngineSettings(getEngineCommand(profile, o.logs));
+        plans.push({ profile, standard, engineSettings, tests: battery === undefined ? undefined
+            : checkTests(battery, engineSettings, !!o['restart-between-tests']) });
+    }
+    return plans;
+}
+
+/** Reads the battery that --tests or --tests-file gives, in the form of a battery file; undefined for the standard
+ *  battery. */
+async function readBattery(o: Options): Promise<unknown> {
+    const file = o['tests-file'];
+    if (file === undefined)
+        return o.tests === undefined ? undefined : parseTestList(o.tests);
+    const text = await readFile(file, 'utf8');
+    try {
+        return JSON.parse(text);
+    } catch (e) {
+        throw new Error(`${file} is not JSON: ${(e as Error).message}`);
     }
 }
 
@@ -150,8 +221,8 @@ async function askProfiles(store: PresetStore, input: ReturnType<typeof createIn
 
 /** Decides whether `profile` runs with the standard settings: as the options say, or as the user answers when
  *  the profile's own settings differ from the standard ones. */
-async function chooseSettings(profile: PresetEntry, o: { 'standard'?: boolean; 'profile-settings'?: boolean },
-    input: ReturnType<typeof createInterface>): Promise<boolean> {
+async function chooseSettings(profile: PresetEntry, o: Options, input: ReturnType<typeof createInterface>)
+    : Promise<boolean> {
     if (o.standard || o['profile-settings'])
         return !!o.standard;
     const describe = (p: Preset) => JSON.stringify([splitArgs(p.args ?? []).map(a => a.join(' ')).sort(),
@@ -192,37 +263,66 @@ function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntr
 }
 
 /**
- *  Starts the engine of `profile`, measures the battery of tests in it (getTests) and stops it. A test that leaves
- *  rows free for the drafter's guesses runs only if the drafter loads (as its setting and the GPUs' memory decide);
- *  prompt reading is measured before the first test without such rows and before the first with them. Gets the
- *  entry's inputs, the engine start's measurements and the tests'.
+ *  Measures the tests of `plan`, or the standard battery (getStandardTests) if it has none: in one start of the
+ *  engine, or with `restart` in a start of its own for each test, which gets the settings of the test that cannot
+ *  change while the engine runs as arguments. Yields each start's measurements.
+ *  The memory each start was given (Hardware's `ramAlloc` and `alloc`) is among an entry's inputs and differs a
+ *  little from start to start, so the starts of `restart` usually add their loads to different entries.
  */
-async function runBenchmark(profile: PresetEntry, standard: boolean, logs: string)
-    : Promise<{ inputs: EntryInputs; load: EngineLoad; results: TestResult[] }> {
+async function* runBenchmark(plan: Plan, logs: string, restart: boolean): AsyncGenerator<Measurement> {
+    let battery = plan.tests;
+    for (let i = 0; i < (restart ? battery?.length ?? 1 : 1); i++) {
+        const args = restart && battery ? routeSettings(battery[i].set, plan.engineSettings).restart : {};
+        const measured = await measureInEngine(plan, args, logs, (start, temperature) => {
+            battery ??= getStandardTests(start, temperature);
+            return restart ? [battery[i]] : battery;
+        });
+        if (measured)
+            yield measured;
+    }
+}
+
+/**
+ *  Starts the engine of `plan` with the extra arguments `args` (by setting name), measures the tests that
+ *  `chooseTests` chooses for it and stops it. `chooseTests` gets the engine's report at start and the temperature
+ *  of its requests. A test that leaves rows free for the drafter's guesses runs only if the drafter loads (as its
+ *  setting and the GPUs' memory decide); prompt reading is measured before the first test without such rows and
+ *  before the first with them. Gets the entry's inputs, the engine start's measurements and the tests', or
+ *  undefined if no test could run.
+ */
+async function measureInEngine(plan: Plan, args: Record<string, string | number>, logs: string,
+    chooseTests: (start: MemoryReport, temperature: number) => TestSettings[]): Promise<Measurement | undefined> {
+    const { profile, standard } = plan;
     const date = new Date().toISOString();
-    console.log('  starting the engine and waiting for its experts to load');
-    const model = await LoadedModel.load(profile, logs);
+    const argText = Object.entries(args).map(([name, value]) => `--${name} ${value}`).join(' ');
+    console.log(`  starting the engine${argText && ` with ${argText}`} and waiting for its experts to load`);
+    const model = await LoadedModel.load(getProfileWithArgs(profile, args), logs);
     try {
         const sampling = getSamplingKeys(getSampling(model));
         await model.engine.waitForExperts();
         const start = await model.engine.getMemory();
+        const tests = chooseTests(start, Number(sampling.temperature ?? 0))
+            .toSorted((a, b) => Number(a.rows > a.concurrency) - Number(b.rows > b.concurrency));
+        const routed = tests.map(t => routeSettings(t.set, plan.engineSettings));
+        const restore = getStartValues(start, routed.slice(0, -1).flatMap(r => Object.keys(r.live)));
         const longPrompt = getLongPromptOfTokens(model, LONG_PROMPT_TOKENS);
         const prompt: PromptTrial[] = [];
         const results: TestResult[] = [];
         const promptMeasured = new Set<boolean>();   // (whether the tests had free rows for the drafter)
         let drafterTests = start.settings.drafter !== 0;   // (0: off, or no drafter)
         let firstReport: MemoryReport | undefined;
-        for (const test of getTests(start, Number(sampling.temperature ?? 0), standard)) {
+        for (const [i, test] of tests.entries()) {
             const label = formatTest(test), drafts = test.rows > test.concurrency;
-            const keys = { ...sampling, ...test.temperature === undefined ? {} : { temperature: test.temperature } };
+            const keys = { ...sampling, ...routed[i].request };
             if (drafts && !drafterTests)
                 continue;
-            const set = await model.engine.changeSettings({ concurrent: test.concurrency, rows: test.rows,
-                lookahead: test.rows - test.concurrency,
-                drafter: drafts ? DRAFTER_MODES[start.settings.drafter] ?? 'off' : 'off' });
-            if (set.settings.concurrent !== test.concurrency || set.settings.rows !== test.rows) {
-                console.log(`  ${label}: skipped; the engine took ${set.settings.concurrent} conversations and `
-                    + `${set.settings.rows} rows`);
+            const changed = await model.engine.changeSettings({ ...restore, concurrent: test.concurrency,
+                rows: test.rows, lookahead: test.rows - test.concurrency,
+                drafter: drafts ? DRAFTER_MODES[start.settings.drafter] ?? 'off' : 'off',
+                ...getChangeValues(routed[i].live) });
+            if (changed.settings.concurrent !== test.concurrency || changed.settings.rows !== test.rows) {
+                console.log(`  ${label}: skipped; the engine took ${changed.settings.concurrent} conversations and `
+                    + `${changed.settings.rows} rows`);
                 continue;
             }
             if (!promptMeasured.has(drafts)) {
@@ -238,8 +338,10 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, logs: strin
             firstReport ??= report;
             results.push({ test, run });
         }
-        if (!firstReport)
-            throw new Error('No test could run.');
+        if (!firstReport) {
+            console.log('  no test could run in this start of the engine');
+            return undefined;
+        }
         const s = start.settings;
         return {
             inputs: {
@@ -262,18 +364,33 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, logs: strin
     }
 }
 
-/** Gets the tests to run in an engine that started with the report `start`: STANDARD_TESTS, the toggled temperature
- *  being 0.7 if the settings' `temperature` is 0 and else 0, and in profile mode (not `standard`) the engine's
- *  starting number of conversations and rows if they are not among them. Tests without free rows for the drafter's
- *  guesses come first, so that the drafter loads only once. */
-function getTests(start: MemoryReport, temperature: number, standard: boolean): TestSettings[] {
-    const tests: TestSettings[] = STANDARD_TESTS.map(({ toggleTemperature, ...test }) =>
-        toggleTemperature ? { ...test, temperature: temperature ? 0 : 0.7 } : test);
-    const own = { concurrency: start.settings.concurrent ?? 1, rows: start.settings.rows ?? 1 };
-    if (!standard && !tests.some(t => t.concurrency === own.concurrency && t.rows === own.rows
-        && t.temperature === undefined))
-        tests.push(own);
-    return tests.sort((a, b) => Number(a.rows > a.concurrency) - Number(b.rows > b.concurrency));
+/** Gets `profile` with the engine arguments `args` (by setting name) set. */
+function getProfileWithArgs(profile: PresetEntry, args: Record<string, string | number>): PresetEntry {
+    return { ...profile, preset: { ...profile.preset, args: Object.entries(args)
+        .reduce((all, [name, value]) => setArg(all, `--${name}`, String(value)), profile.preset.args ?? []) } };
+}
+
+/** Gets the values that put back the live settings `names` (by their own names), which tests change, as the
+ *  engine's report at `start` gives them, by CHANGE_SETTINGS' names. Throws if the report lacks one. */
+function getStartValues(start: MemoryReport, names: readonly string[]): Record<string, string | number> {
+    return Object.fromEntries(names.map(getChangeName).map(name => {
+        const value = start.details[name] ?? start.settings[name];
+        if (value === undefined)
+            throw new Error(`The engine does not report the starting value of ${name}, which a test changes `
+                + 'before other tests run; run with --restart-between-tests.');
+        return [name, value];
+    }));
+}
+
+/** Converts live setting values by their own names into CHANGE_SETTINGS' names. */
+function getChangeValues(values: Record<string, string | number>): Record<string, string | number> {
+    return Object.fromEntries(Object.entries(values).map(([name, value]) => [getChangeName(name), value]));
+}
+
+/** Gets the name by which CHANGE_SETTINGS and the engine's report know a live setting, e.g. `draft_rule` for
+ *  `draft-rule`. A few differ otherwise (`context` for `conversation-tokens`), which this does not know. */
+function getChangeName(name: string): string {
+    return name.replaceAll('-', '_');
 }
 
 /** Generates a short answer, after which the drafter's automatic setting has decided for the engine's current

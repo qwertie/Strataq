@@ -237,6 +237,11 @@ export class LoadedModel {
 /** Tokens kept free at the end of the context (the engine needs a few for its own bookkeeping). */
 const CONTEXT_SLACK = 8;
 
+/** The engine's request options that getSamplingKeys may send for sampling and penalties; the benchmark script
+ *  (app/scripts/benchmark/battery.ts) lets a test set them. */
+export const ENGINE_SAMPLING_KEYS: readonly string[] = ['temperature', 'top_p', 'top_k', 'min_p', 'seed',
+    'penalty_repeat', 'penalty_freq', 'penalty_present', 'penalty_last_n'];
+
 /** Gets the engine's request options for sampling settings; only values that differ from the engine's
  *  defaults are sent. */
 export function getSamplingKeys(s: ChatOptions): Record<string, string | number> {

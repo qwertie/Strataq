@@ -45,7 +45,7 @@ describe('addLoad', () => {
         expect(file.entries).toHaveLength(2);
     });
 
-    it('keeps different engine binaries, sampling requests and test temperatures separate', () => {
+    it('keeps different engine binaries, sampling requests and tests\' settings separate', () => {
         const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
         const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
         const inputs = { ...INPUTS, engineSha256: 'binary-a' };
@@ -54,8 +54,10 @@ describe('addLoad', () => {
         addLoad(file, { ...inputs, settings: { ...inputs.settings, sampling: { temperature: 0.7, top_k: 40 } } },
             load, results);
         expect(file.entries).toHaveLength(3);
-        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, temperature: 0 } }]);
-        expect(file.entries[0].tests).toHaveLength(3);
+        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, set: { temperature: 0 } } }]);
+        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, set: { lookahead: 3 } } }]);
+        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, set: { temperature: 0 } } }]);
+        expect(file.entries[0].tests.map(t => t.runs.length)).toEqual([1, 1, 2, 1]);
     });
 });
 
@@ -93,9 +95,10 @@ describe('summarize', () => {
 });
 
 describe('formatTest', () => {
-    it('shows conversations + draft rows, and a temperature of its own', () => {
+    it('shows conversations + draft rows, and the settings it changes', () => {
         expect(formatTest({ concurrency: 2, rows: 8 })).toBe('2 + 6');
-        expect(formatTest({ concurrency: 2, rows: 8, temperature: 0 })).toBe('2 + 6, T=0');
+        expect(formatTest({ concurrency: 2, rows: 8, set: { temperature: 0, 'draft-rule': 'exact' } }))
+            .toBe('2 + 6, temperature=0, draft-rule=exact');
     });
 });
 

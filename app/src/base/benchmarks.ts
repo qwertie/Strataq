@@ -5,8 +5,9 @@
  *  Results live in the checkout's `benchmarks/` folder, one file per month and model:
  *  `benchmarks/<YYYY-MM>/benchmark-results-<model>.json` (a `BenchmarkFile`), listed in `benchmarks/index.json`
  *  (a `BenchmarkIndex`). A file holds one `BenchmarkEntry` per set of inputs (model, quant, commit, hardware and
- *  settings). Each run of the benchmark script starts the engine once and measures a battery of tests in it; it adds
- *  an `EngineLoad` to the entry that has the same inputs, and a `TestRun` to each of the entry's tests it measured.
+ *  settings). Each start of the engine by the benchmark script measures a battery of tests, or one test of it with
+ *  --restart-between-tests; it adds an `EngineLoad` to the entry that has the same inputs, and a `TestRun` to each
+ *  of the entry's tests it measured.
  */
 
 /** Identifies the format of a results file. */
@@ -155,8 +156,9 @@ export interface TestSettings {
     /** Most tokens per step: the conversations' and the drafter's guesses together, which take the rows the
      *  conversations leave free. */
     rows: number;
-    /** The temperature of the test's requests, when it differs from `settings.sampling`'s. */
-    temperature?: number;
+    /** The settings the test changes, by name: request keys (as `BenchmarkSettings.sampling` names them, e.g.
+     *  `temperature`) and the engine's settings (as its `--list-settings` names them, e.g. `lookahead`). */
+    set?: Record<string, string | number>;
 }
 
 /** One test of an entry and its runs, each in another start of the engine. */
@@ -296,15 +298,19 @@ export function summarize(entry: BenchmarkEntry, test: BenchmarkTest): Benchmark
 }
 
 /** Describes a test as the benchmarks page and the benchmark script show it: conversations + draft rows, with the
- *  test's own temperature, e.g. `2 + 6, T=0`. */
+ *  settings it changes, e.g. `2 + 6, temperature=0`. */
 export function formatTest(test: TestSettings): string {
-    return `${test.concurrency} + ${test.rows - test.concurrency}`
-        + (test.temperature === undefined ? '' : `, T=${test.temperature}`);
+    return [`${test.concurrency} + ${test.rows - test.concurrency}`, ...formatSet(test)].join(', ');
+}
+
+/** Gets the settings a test changes as `name=value` texts. */
+export function formatSet(test: TestSettings): string[] {
+    return Object.entries(test.set ?? {}).map(([name, value]) => `${name}=${value}`);
 }
 
 /** Gets the temperature of a test's requests. */
 export function getTemperature(entry: BenchmarkEntry, test: TestSettings): number {
-    return test.temperature ?? Number(entry.settings.sampling?.temperature ?? 0);
+    return Number(test.set?.temperature ?? entry.settings.sampling?.temperature ?? 0);
 }
 
 /**

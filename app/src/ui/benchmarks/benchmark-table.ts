@@ -6,8 +6,8 @@
 import { SortDirection } from 'datatable-tree';
 
 import {
-    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatTest, getHighlightKey, getTemperature, HACKS_OFF, isSlow, median,
-    summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkSummary,
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatSet, formatTest, getHighlightKey, getTemperature, HACKS_OFF, isSlow,
+    median, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkSummary,
     type BenchmarkTest, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
 import { NEW_PRESET, splitArgs } from '../../base/presets.ts';
@@ -316,15 +316,17 @@ function getGpuNames(hw: BenchmarkEntry['hardware']): string {
     return hw.gpus.map(g => shortenHardwareName(g.name)).join(' + ') || '?';
 }
 
-/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, standard, drafter on, --kv int8`. */
+/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, lookahead=3, standard, drafter on,
+ *  --kv int8`, where `-t` is the draft rule's initial. */
 function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
     const s = entry.settings, reported = entry.engineReported, t = getTemperature(entry, test);
-    const temperature = String(t).replace(/^0\./, '.');
+    const temperature = String(t).replace(/^0\./, '.'), rule = String(test.set?.['draft-rule'] ?? reported.draftRule);
     const args = s.args.filter(arg => !USUAL_ARGS.has(arg));
     // Without --expert-profile, strata-ds41 reads the pack's expert-profile.bin but strata-qwen4 starts with none
     const noProfile = !/deepseek/i.test(entry.model) && !s.args.some(arg => arg.startsWith('--expert-profile '));
     return [
-        t ? `T=${temperature}-${reported.draftRule.charAt(0) || '?'}` : 'T=0',
+        t ? `T=${temperature}-${rule.charAt(0) || '?'}` : 'T=0',
+        ...formatSet(test).filter(text => !text.startsWith('temperature=')),
         s.standard ? 'standard' : 'profile',
         ...reported.drafter === 'auto' ? [] : [`drafter ${reported.drafter}`],
         ...noProfile ? ['no expert profile'] : [],

@@ -75,15 +75,17 @@ describe('benchmarks page rows', () => {
     it('makes a row of each test, with its temperature and its drafter state\'s prompt speed', () => {
         const entry = makeEntry();
         entry.hardware.gpus[0].sharedGB = 40;
-        entry.tests.push({ concurrency: 1, rows: 1, temperature: 0,
+        entry.tests.push({ concurrency: 1, rows: 1, set: { temperature: 0 },
             runs: [{ date: entry.loads[0].date, vramPct: 20, trials: [{ tokens: 500, seconds: 10 }] }] });
         const [drafting, plain] = getTestRows(entry, 'k');
         expect(plain.key).toBe('k/1');
-        expect(plain.groups?.test).toBe('1 + 0, T=0');
+        expect(plain.groups?.test).toBe('1 + 0, temperature=0');
         expect(plain.cells.concurrency.text).toBe('1 + 0 (sp)');
         expect(plain.cells.pp.text).toMatch(/^1000 /);
         expect(drafting.cells.pp.text).toMatch(/^700 /);
-        expect(plain.cells.settings.text).toMatch(/^T=0, /);
+        expect(plain.cells.settings.text).toMatch(/^T=0, standard, /);
+        entry.tests[0].set = { 'draft-rule': 'exact', lookahead: 3 };
+        expect(getTestRows(entry, 'k')[0].cells.settings.text).toMatch(/^T=.7-e, draft-rule=exact, lookahead=3, /);
         expect(plain.cells.memory.tip).toBe('Total: 64+24 (+40 shared) GB');
     });
 
