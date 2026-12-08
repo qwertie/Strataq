@@ -1,5 +1,5 @@
 // src/common/experts/layer_split.cpp - the layer split's planner (layer_split.hpp).  The search, its tie rules and its
-// retries are the old engine's `--layer-split auto` (src/models/qwen38/model.cpp), whose placements must not move.
+// retries are the old engine's `--layer-split auto` (src/models/qwen38/model_split.cpp), whose placements must not move.
 #include "strata/common/experts/layer_split.hpp"
 
 #include "strata/common/experts/split_rules.hpp"

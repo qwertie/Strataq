@@ -359,7 +359,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
 
   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
   add_library(strata_prefill STATIC src/common/kernels/prefill/gemm.cu src/models/qwen38/prefill/kernels.cu
-                                    src/models/qwen38/prefill/prefill.cpp)
+                                    src/models/qwen38/prefill/prefill.cpp src/models/qwen38/prefill/prefill_run.cpp
+                                    src/models/qwen38/prefill/prefill_layer_major.cpp)
   if(STRATA_ENABLE_HIP)
     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
     target_sources(strata_prefill PRIVATE src/common/kernels/prefill/wmma_gemm.cu)
@@ -404,8 +405,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
 
   # Qwen3.8's model loader (strata::qwen38::Model) and its paged engine model, which strata-qwen4 runs
-  add_library(strata_qwen38 STATIC src/models/qwen38/model.cpp src/models/qwen38/conversation.cpp
-              src/models/qwen38/options.cpp src/models/qwen38/conversation_pages.cpp
+  add_library(strata_qwen38 STATIC src/models/qwen38/model.cpp src/models/qwen38/model_split.cpp
+              src/models/qwen38/conversation.cpp src/models/qwen38/options.cpp src/models/qwen38/conversation_pages.cpp
               src/models/qwen38/conversation_drafter.cpp src/models/qwen38/paged_model.cpp
               src/models/qwen38/session_identity.cpp)
   target_include_directories(strata_qwen38 PRIVATE ${_strata_gpu_include_directories})

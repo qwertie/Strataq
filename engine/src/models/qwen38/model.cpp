@@ -2,8 +2,10 @@
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/base/settings.hpp"
 // src/models/qwen38/model.cpp - Model::load, Qwen3.8's model loader (it was inline in main() in
-// src/program/generate.cpp), and the helpers it shares with that program's serve loop.
+// src/program/generate.cpp), its phases (the layer split's are in model_split.cpp), and the helpers it shares with that
+// program's serve loop.
 #include "strata/models/qwen38/model.hpp"
+#include "model_load.hpp"
 #include "strata/common/spec/window_planner.hpp"
 
 #include "strata/base/platform/memory.hpp"
@@ -117,9 +119,6 @@
 namespace strata::qwen38 {
 namespace {
 using Clock = std::chrono::steady_clock;
-namespace nib = strata::core::nibble;
-/// How many cache slots a prompt-path loan leaves behind, in Model::load's checks of a layer split's start.
-constexpr int64_t kLendKeep = 128;
 double g_last_h2d_gbps = -1.0;   // the last probe's reading, for the prompt planner (#2824)
 // HIP: the thread that warms hipBLAS's libraries while the expert arena loads (see warm_gemm_libraries); joined at exit.
 std::thread g_warm_thr;
@@ -131,17 +130,30 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
 bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g, std::string& summary,
                           uint64_t& digest, std::string& err);
 bool pcie_auto_fork_arch_ok();
-double probe_pcie_h2d_gbps(std::string* samples = nullptr);
-double pcie_frac_for_gbps(double gbps, double base);
 strata::kernels::cpu::PoolAffinity measure_pool_affinity(strata::core::ExpertSource* src, int workers, bool host_works,
                                                          int tasks);
 double ple_direct_rows_per_s(strata::kernels::PleTable& t);
 bool pcie_share_gfx12_default();
-uint64_t nibble_max_slot_bytes();
-void print_startup_gpu_report(const std::vector<int>& devices);
 }  // namespace
 
 int Model::load() {
+    LoadState ls;
+    for (const auto phase : {&Model::apply_options, &Model::read_geometry, &Model::resolve_rope,
+                             &Model::load_expert_layout, &Model::select_devices, &Model::load_embedding,
+                             &Model::find_skipped_tensors, &Model::plan_split_spill, &Model::load_dense_weights,
+                             &Model::configure_layers, &Model::load_ple, &Model::skip_split_if_fits,
+                             &Model::create_stages, &Model::load_expert_profile, &Model::place_layer_split,
+                             &Model::load_late_weights, &Model::create_sessions, &Model::load_drafter_and_head,
+                             &Model::open_expert_source, &Model::start_cpu_pool, &Model::size_expert_cache,
+                             &Model::open_expert_cache, &Model::open_stage_caches, &Model::check_nibble_residency,
+                             &Model::probe_split_start, &Model::open_remote_experts, &Model::wire_expert_paths,
+                             &Model::capture_graphs})
+        if (const int status = (this->*phase)(ls); status != 0)
+            return status;
+    return 0;
+}
+
+int Model::apply_options(LoadState& ls) {
     strata::core::set_coupled_draft(o.coupled_draft);
     {   // host-core, before the pool and the session pin any thread
         const std::string hc = strata::settings().text("host-core") ? strata::settings().text("host-core") : "first";
@@ -297,9 +309,7 @@ int Model::load() {
     // like a stage's (below), the helpers' refills read through the source (the RAM copy when it holds the bytes),
     // and the two adaptive tiers already keep each other's experts out (helper_holds in the primary's candidates).
     // Measured on RX 6800 + RX 6600, Windows.
-    // the helper-GPU expert caches (--expert-cache-remote): CUDA1..3 on one GPU; with a layer
-    // split, the visible GPUs no stage runs on, in order
-    int remote_dev[3] = {1, 2, 3};
+    auto& remote_dev = ls.remote_dev;
     if (primary_device != 0) {
         // STRATA_PRIMARY_DEVICE: the helpers are the visible devices except the primary, in order
         int n_vis = 1;
@@ -604,199 +614,209 @@ int Model::load() {
         std::fprintf(stderr, "--native-head-gguf requires --stream-token\n");
         return 2;
     }
+    return 0;
+}
+
+int Model::read_geometry(LoadState& ls) {
     // the default compiled shape; a native model's file replaces it below with its own metadata (read_geometry),
     // which a pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from
     g = strata::core::get_kernel_geometry();
-    strata::kernels::PleConsts ple_consts_run = strata::kernels::ple_artifact_consts();   // the model file's PLE hash constants when it has them
+    ls.ple_consts_run = strata::kernels::ple_artifact_consts();
     K = g.n_expert_used;
+    if (!o.native_preset.empty()) {
+        // The geometry is the model file's (core::geometry_from_gguf: every "<arch>.*" shape key), checked
+        // against the shapes this engine's kernels are built for.  The expert count and top-k are run-time
+        // sizes: a pruned variant (GSQ-RCO Coder) ships fewer experts than the canonical 512x10.
+        try {
+            strata::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
+            std::string gerr;
+            if (!strata::core::geometry_from_gguf(model_gguf, g, K, gerr)) {
+                std::fprintf(stderr, "strata generate: %s\n", gerr.c_str());
+                return 1;
+            }
+            std::string mismatch;
+            const int shape = strata::core::find_kernel_shape(g, mismatch);
+            if (shape < 0) {
+                std::fprintf(stderr, "strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
+                return 1;
+            }
+            strata::core::set_kernel_shape(shape);
+            const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
+            if (const strata::MetaValue* v = model_gguf.get(p + "rope.freq_base")) ls.gguf_rope_base = v->num();
+            if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.type")) ls.gguf_rope_type = v->s;
+            if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.factor")) ls.gguf_rope_factor = v->num();
+            if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.original_context_length"))
+                ls.gguf_rope_orig_ctx = v->num();
+            // The PLE hash constants (multipliers, head sizes, head offsets) when the file carries them; the artifact's
+            // own values stay the default for a file that does not.
+            {
+                auto arr = [&](const char* k, std::vector<uint64_t>& out) {
+                    const strata::MetaValue* v = model_gguf.get(p + k);
+                    if (v == nullptr || v->type != strata::MetaType::ARRAY) return false;
+                    for (const strata::MetaValue& e : v->items) out.push_back(e.u);
+                    return true;
+                };
+                std::vector<uint64_t> pm, pv, po;
+                const bool a1 = arr("ple.layer_multipliers", pm), a2 = arr("ple.head_vocab_sizes", pv), a3 = arr("ple.head_offsets", po);
+                if (a1 || a2 || a3) {
+                    std::string perr;
+                    if (!(a1 && a2 && a3) ||
+                        !strata::kernels::ple_consts_from_arrays(pm, pv, po, 0, ls.ple_consts_run, perr)) {
+                        std::fprintf(stderr, "strata generate: %s: the PLE hash constants in the model file are not usable: %s\n",
+                                     o.native_preset.c_str(), (a1 && a2 && a3) ? perr.c_str() : "one of the three arrays is missing");
+                        return 1;
+                    }
+                }
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "strata generate: reading the model's geometry from %s: %s\n",
+                         o.native_preset.c_str(), e.what());
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int Model::resolve_rope(LoadState& ls) {
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
     // and `session_init` below builds the rope table from it and captures the kernels reading its constants
     // (rope_scaling.hpp); the only hard constraint is "set before that", and dying on a bad rope key beats
     // scanning gigabytes of shards first.  Precedence: an EXPLICIT flag over the model file's rope keys over
     // the struct defaults.  The empty --rope-scaling and the 0 --rope-scale mean the flag is absent, so the
     // model file decides; an explicit value - `none` and `1` included, the opt-outs - wins over the model file.
-    {
-        // The model file's rope keys (llama.cpp's names under the arch prefix), when it carries any - the
-        // artifact today ships none, so this is a no-op defaults channel for future fine-tunes.
-        std::string gguf_rope_type;
-        double gguf_rope_base = 0, gguf_rope_factor = 0, gguf_rope_orig_ctx = 0;
-        if (!o.native_preset.empty()) {
-            // The geometry is the model file's (core::geometry_from_gguf: every "<arch>.*" shape key), checked
-            // against the shapes this engine's kernels are built for.  The expert count and top-k are run-time
-            // sizes: a pruned variant (GSQ-RCO Coder) ships fewer experts than the canonical 512x10.
-            try {
-                strata::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
-                std::string gerr;
-                if (!strata::core::geometry_from_gguf(model_gguf, g, K, gerr)) {
-                    std::fprintf(stderr, "strata generate: %s\n", gerr.c_str());
-                    return 1;
-                }
-                std::string mismatch;
-                const int shape = strata::core::find_kernel_shape(g, mismatch);
-                if (shape < 0) {
-                    std::fprintf(stderr, "strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
-                    return 1;
-                }
-                strata::core::set_kernel_shape(shape);
-                const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
-                if (const strata::MetaValue* v = model_gguf.get(p + "rope.freq_base")) gguf_rope_base = v->num();
-                if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.type")) gguf_rope_type = v->s;
-                if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.factor")) gguf_rope_factor = v->num();
-                if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.original_context_length"))
-                    gguf_rope_orig_ctx = v->num();
-                // The PLE hash constants (multipliers, head sizes, head offsets) when the file carries them; the artifact's
-                // own values stay the default for a file that does not.
-                {
-                    auto arr = [&](const char* k, std::vector<uint64_t>& out) {
-                        const strata::MetaValue* v = model_gguf.get(p + k);
-                        if (v == nullptr || v->type != strata::MetaType::ARRAY) return false;
-                        for (const strata::MetaValue& e : v->items) out.push_back(e.u);
-                        return true;
-                    };
-                    std::vector<uint64_t> pm, pv, po;
-                    const bool a1 = arr("ple.layer_multipliers", pm), a2 = arr("ple.head_vocab_sizes", pv), a3 = arr("ple.head_offsets", po);
-                    if (a1 || a2 || a3) {
-                        std::string perr;
-                        if (!(a1 && a2 && a3) || !strata::kernels::ple_consts_from_arrays(pm, pv, po, 0, ple_consts_run, perr)) {
-                            std::fprintf(stderr, "strata generate: %s: the PLE hash constants in the model file are not usable: %s\n",
-                                         o.native_preset.c_str(), (a1 && a2 && a3) ? perr.c_str() : "one of the three arrays is missing");
-                            return 1;
-                        }
-                    }
-                }
-            } catch (const std::exception& e) {
-                std::fprintf(stderr, "strata generate: reading the model's geometry from %s: %s\n",
-                             o.native_preset.c_str(), e.what());
-                return 1;
-            }
-        }
-        using RST = strata::kernels::RopeScalingType;
-        if (!o.rope_scaling.empty()) {
-            // the early validation pinned the spelling; `none` here is the CLI opting OUT of the model file's keys
-            if (o.rope_scaling == "linear") rope_cfg.type = RST::Linear;
-            else if (o.rope_scaling == "yarn") rope_cfg.type = RST::YaRN;
-            else rope_cfg.type = RST::None;
-        } else if (!gguf_rope_type.empty()) {
-            if (gguf_rope_type == "linear") rope_cfg.type = RST::Linear;
-            else if (gguf_rope_type == "yarn") rope_cfg.type = RST::YaRN;
-            else if (gguf_rope_type != "none") {
-                std::fprintf(stderr, "strata generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
-                             o.native_preset.c_str(), gguf_rope_type.c_str());
-                return 2;
-            }
-        }
-        if (o.rope_scale > 0) rope_cfg.factor = o.rope_scale;            // an explicit factor, 1 included
-        else if (gguf_rope_factor > 1.0) rope_cfg.factor = gguf_rope_factor;
-        if (o.rope_freq_base > 0) rope_cfg.freq_base = o.rope_freq_base;
-        else if (gguf_rope_base > 1.0) rope_cfg.freq_base = gguf_rope_base;
-        if (o.yarn_orig_ctx > 0) rope_cfg.orig_ctx = o.yarn_orig_ctx;
-        else if (gguf_rope_orig_ctx >= 1) rope_cfg.orig_ctx = gguf_rope_orig_ctx;
-        rope_cfg.freq_scale_in = o.rope_freq_scale;
-        rope_cfg.ext_factor = o.yarn_ext_factor >= 0 ? o.yarn_ext_factor
-                                                     : (rope_cfg.type == RST::YaRN ? 1.0 : 0.0);
-        rope_cfg.attn_factor = o.yarn_attn_factor;
-        rope_cfg.beta_fast = o.yarn_beta_fast;
-        rope_cfg.beta_slow = o.yarn_beta_slow;
-        if (rope_cfg.type == RST::None) {
-            // none is the trained rotation, exactly: the scaling knobs are inert (the table builder and
-            // `kernel_args` ignore them), and resetting them keeps the logged/queried config honest.  Only the
-            // frequency base survives - it is the rotation itself, not a scaling knob.
-            const bool knobs = o.rope_scale > 1.0 || o.rope_freq_scale > 0 || o.yarn_ext_factor > 0 ||
-                               o.yarn_attn_factor != 1.0;
-            const double base = rope_cfg.freq_base;
-            rope_cfg = strata::kernels::RopeScaling{};
-            rope_cfg.freq_base = base;
-            if (knobs)
-                std::fprintf(stderr, "strata generate: note: no rope scaling is active (none), so --rope-scale, "
-                                     "--rope-freq-scale and the --yarn-* knobs have no effect\n");
-        }
-        // THE RESOLVED CONFIG IS VALIDATED AS A WHOLE, with the one rule every rotation site also applies
-        // (rope_scaling.hpp): the CLI ranges above cannot see a model-file value, nor a combination such as a
-        // --rope-freq-scale that turns the resolved factor non-finite.
-        if (const char* why = strata::kernels::rope_scaling_invalid(rope_cfg)) {
-            std::fprintf(stderr, "strata generate: invalid rope scaling configuration: %s (type %s, factor %g, "
-                                 "freq_scale %g, base %g, original context %g)\n",
-                         why, rope_cfg.type == RST::YaRN ? "yarn" : rope_cfg.type == RST::Linear ? "linear" : "none",
-                         rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.orig_ctx);
+    const std::string& gguf_rope_type = ls.gguf_rope_type;
+    const double gguf_rope_base = ls.gguf_rope_base, gguf_rope_factor = ls.gguf_rope_factor,
+                 gguf_rope_orig_ctx = ls.gguf_rope_orig_ctx;
+    using RST = strata::kernels::RopeScalingType;
+    if (!o.rope_scaling.empty()) {
+        // the early validation pinned the spelling; `none` here is the CLI opting OUT of the model file's keys
+        if (o.rope_scaling == "linear") rope_cfg.type = RST::Linear;
+        else if (o.rope_scaling == "yarn") rope_cfg.type = RST::YaRN;
+        else rope_cfg.type = RST::None;
+    } else if (!gguf_rope_type.empty()) {
+        if (gguf_rope_type == "linear") rope_cfg.type = RST::Linear;
+        else if (gguf_rope_type == "yarn") rope_cfg.type = RST::YaRN;
+        else if (gguf_rope_type != "none") {
+            std::fprintf(stderr, "strata generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
+                         o.native_preset.c_str(), gguf_rope_type.c_str());
             return 2;
         }
-        strata::kernels::rope_scaling_set(rope_cfg);
-        if (rope_cfg.type != RST::None) {
-            const char* tn = rope_cfg.type == RST::YaRN ? "yarn" : "linear";
-            std::fprintf(stderr,
-                         "strata generate: rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "
-                         "--max-context %lld against a trained context of %.0f\n",
-                         tn, rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.mscale(),
-                         (long long) o.max_context, rope_cfg.orig_ctx);
-            if ((double) o.max_context <= rope_cfg.orig_ctx)
-                std::fprintf(stderr,
-                             "strata generate: note: the context is within the trained %.0f - no position needs the "
-                             "extension, and the resolved scaling still applies to every angle\n",
-                             rope_cfg.orig_ctx);
-            // only when there IS a magnitude correction: YaRN's log term (ext_factor != 0) or an explicit
-            // --yarn-attn-factor; plain linear (mscale 1) has none, and saying otherwise was TODO 22
-            if (rope_cfg.mscale() != 1.0)
-                std::fprintf(stderr,
-                             "strata generate: note: the %s magnitude correction scales cos and sin by %.6f "
-                             "at every position\n",
-                             rope_cfg.type == RST::YaRN ? "YaRN" : "--yarn-attn-factor", rope_cfg.mscale());
-        }
     }
+    if (o.rope_scale > 0) rope_cfg.factor = o.rope_scale;            // an explicit factor, 1 included
+    else if (gguf_rope_factor > 1.0) rope_cfg.factor = gguf_rope_factor;
+    if (o.rope_freq_base > 0) rope_cfg.freq_base = o.rope_freq_base;
+    else if (gguf_rope_base > 1.0) rope_cfg.freq_base = gguf_rope_base;
+    if (o.yarn_orig_ctx > 0) rope_cfg.orig_ctx = o.yarn_orig_ctx;
+    else if (gguf_rope_orig_ctx >= 1) rope_cfg.orig_ctx = gguf_rope_orig_ctx;
+    rope_cfg.freq_scale_in = o.rope_freq_scale;
+    rope_cfg.ext_factor = o.yarn_ext_factor >= 0 ? o.yarn_ext_factor
+                                                 : (rope_cfg.type == RST::YaRN ? 1.0 : 0.0);
+    rope_cfg.attn_factor = o.yarn_attn_factor;
+    rope_cfg.beta_fast = o.yarn_beta_fast;
+    rope_cfg.beta_slow = o.yarn_beta_slow;
+    if (rope_cfg.type == RST::None) {
+        // none is the trained rotation, exactly: the scaling knobs are inert (the table builder and
+        // `kernel_args` ignore them), and resetting them keeps the logged/queried config honest.  Only the
+        // frequency base survives - it is the rotation itself, not a scaling knob.
+        const bool knobs = o.rope_scale > 1.0 || o.rope_freq_scale > 0 || o.yarn_ext_factor > 0 ||
+                           o.yarn_attn_factor != 1.0;
+        const double base = rope_cfg.freq_base;
+        rope_cfg = strata::kernels::RopeScaling{};
+        rope_cfg.freq_base = base;
+        if (knobs)
+            std::fprintf(stderr, "strata generate: note: no rope scaling is active (none), so --rope-scale, "
+                                 "--rope-freq-scale and the --yarn-* knobs have no effect\n");
+    }
+    // THE RESOLVED CONFIG IS VALIDATED AS A WHOLE, with the one rule every rotation site also applies
+    // (rope_scaling.hpp): the CLI ranges above cannot see a model-file value, nor a combination such as a
+    // --rope-freq-scale that turns the resolved factor non-finite.
+    if (const char* why = strata::kernels::rope_scaling_invalid(rope_cfg)) {
+        std::fprintf(stderr, "strata generate: invalid rope scaling configuration: %s (type %s, factor %g, "
+                             "freq_scale %g, base %g, original context %g)\n",
+                     why, rope_cfg.type == RST::YaRN ? "yarn" : rope_cfg.type == RST::Linear ? "linear" : "none",
+                     rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.orig_ctx);
+        return 2;
+    }
+    strata::kernels::rope_scaling_set(rope_cfg);
+    if (rope_cfg.type != RST::None) {
+        const char* tn = rope_cfg.type == RST::YaRN ? "yarn" : "linear";
+        std::fprintf(stderr,
+                     "strata generate: rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "
+                     "--max-context %lld against a trained context of %.0f\n",
+                     tn, rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.mscale(),
+                     (long long) o.max_context, rope_cfg.orig_ctx);
+        if ((double) o.max_context <= rope_cfg.orig_ctx)
+            std::fprintf(stderr,
+                         "strata generate: note: the context is within the trained %.0f - no position needs the "
+                         "extension, and the resolved scaling still applies to every angle\n",
+                         rope_cfg.orig_ctx);
+        // only when there IS a magnitude correction: YaRN's log term (ext_factor != 0) or an explicit
+        // --yarn-attn-factor; plain linear (mscale 1) has none, and saying otherwise was TODO 22
+        if (rope_cfg.mscale() != 1.0)
+            std::fprintf(stderr,
+                         "strata generate: note: the %s magnitude correction scales cos and sin by %.6f "
+                         "at every position\n",
+                         rope_cfg.type == RST::YaRN ? "YaRN" : "--yarn-attn-factor", rope_cfg.mscale());
+    }
+    return 0;
+}
+
+int Model::load_expert_layout(LoadState& ls) {
     // Plan v0.3 P6: where the experts live.  A native pack (tools/iq_pack.py: the IQ2_XS / IQ3_XXS files) keeps
     // every quantized tensor in its GGUF form, so it needs --native (the dense projections, head and embedding
     // come from the model file) and runs its experts in verify windows only (--spec).
-    {
-        if (!strata::kernels::cpu::expert_layout_load(o.pack, g.n_layers, g.n_expert, g.n_embd, g.n_ff, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+    if (!strata::kernels::cpu::expert_layout_load(o.pack, g.n_layers, g.n_expert, g.n_embd, g.n_ff, err)) {
+        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        return 1;
+    }
+    // Every layer's formats must have GPU expert kernels and a prompt-path dequantizer, checked here, before
+    // anything is allocated: an unsupported down type used to exit from inside the first verify window, and
+    // an unsupported dequant type left the prompt path's fp16 buffer unwritten.
+    const auto& lay = strata::kernels::cpu::expert_layout();
+    for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
+        const auto& f = lay.fmt[(size_t) l];
+        if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
+            std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
+                                 "engine has no GPU kernels for\n", (long long) l,
+                         strata::ggml_type_name((uint32_t) f.gu_type), strata::ggml_type_name((uint32_t) f.d_type),
+                         f.gu_type, f.d_type);
             return 1;
         }
-        // Every layer's formats must have GPU expert kernels and a prompt-path dequantizer, checked here, before
-        // anything is allocated: an unsupported down type used to exit from inside the first verify window, and
-        // an unsupported dequant type left the prompt path's fp16 buffer unwritten.
-        const auto& lay = strata::kernels::cpu::expert_layout();
-        for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
-            const auto& f = lay.fmt[(size_t) l];
-            if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
-                std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
-                                     "engine has no GPU kernels for\n", (long long) l,
-                             strata::ggml_type_name((uint32_t) f.gu_type), strata::ggml_type_name((uint32_t) f.d_type),
-                             f.gu_type, f.d_type);
-                return 1;
-            }
 #if defined(STRATA_PREFILL_MMQ)
-            // MODEL-UPDATE Phase 1: the K-quants' prompt kernels (STRATA_MMQ_KQ=1) are a library of their own on CUDA
-            // (strata_kq): asking for the formats opens it now, before the expert cache takes the free VRAM
-            (void) strata::prefill::mmq::supported(f.gu_type);
-            (void) strata::prefill::mmq::supported(f.d_type);
+        // MODEL-UPDATE Phase 1: the K-quants' prompt kernels (STRATA_MMQ_KQ=1) are a library of their own on CUDA
+        // (strata_kq): asking for the formats opens it now, before the expert cache takes the free VRAM
+        (void) strata::prefill::mmq::supported(f.gu_type);
+        (void) strata::prefill::mmq::supported(f.d_type);
 #endif
-        }
-        // APR (prism.hadamard) packs: every expert path rotates its activations (CPU pool: native_quant_act / _h;
-        // GPU verify, remote GPUs, prompt FP16 path: hadamard_rows).  Validated end to end on CUDA (sm_86, sm_89 with
-        // a two-GPU layer split and peer decode, sm_120) and on HIP gfx1151.  Other HIP architectures run the same
-        // kernels but have not been run end to end with such a pack: said here, not refused (the P2P prompt peer
-        // says the same in Prefill::set_peer).  The former opt-in STRATA_APR is no longer read.
-        if (strata::kernels::cpu::hadamard_spec().any()) {
-            std::fprintf(stderr, "strata generate: APR pack: Hadamard-folded experts (block %d)\n",
-                         strata::kernels::cpu::hadamard_spec().block);
+    }
+    // APR (prism.hadamard) packs: every expert path rotates its activations (CPU pool: native_quant_act / _h;
+    // GPU verify, remote GPUs, prompt FP16 path: hadamard_rows).  Validated end to end on CUDA (sm_86, sm_89 with
+    // a two-GPU layer split and peer decode, sm_120) and on HIP gfx1151.  Other HIP architectures run the same
+    // kernels but have not been run end to end with such a pack: said here, not refused (the P2P prompt peer
+    // says the same in Prefill::set_peer).  The former opt-in STRATA_APR is no longer read.
+    if (strata::kernels::cpu::hadamard_spec().any()) {
+        std::fprintf(stderr, "strata generate: APR pack: Hadamard-folded experts (block %d)\n",
+                     strata::kernels::cpu::hadamard_spec().block);
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
-            int dev = 0;
-            cudaDeviceProp p{};
-            if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
-                std::string arch(p.gcnArchName);
-                if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
-                if (arch != "gfx1151")
-                    std::fprintf(stderr, "strata generate: warning: Hadamard-folded experts are validated end to end "
-                                         "on gfx1151 among AMD GPUs, not yet on %s\n", arch.c_str());
-            } else {
-                (void) cudaGetLastError();
-            }
-#endif
+        int dev = 0;
+        cudaDeviceProp p{};
+        if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+            std::string arch(p.gcnArchName);
+            if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
+            if (arch != "gfx1151")
+                std::fprintf(stderr, "strata generate: warning: Hadamard-folded experts are validated end to end "
+                                     "on gfx1151 among AMD GPUs, not yet on %s\n", arch.c_str());
+        } else {
+            (void) cudaGetLastError();
         }
+#endif
     }
     native_pack = strata::kernels::cpu::expert_layout().native;
-    // STRATA_MMQ_DIRECT: the room each sized expert slot keeps after its blob (0 unless it is on: the slot costs and
-    // the arena are then today's, byte for byte)
-    const int64_t slot_guard = native_pack ? (int64_t) strata::prefill::Prefill::slot_guard_bytes() : 0;
+    ls.slot_guard = native_pack ? (int64_t) strata::prefill::Prefill::slot_guard_bytes() : 0;
+    return 0;
+}
+
+int Model::select_devices(LoadState& ls) {
     // STRATA_PRIMARY_DEVICE: switch the engine's own thread to the chosen card BEFORE any GPU
     // context or allocation exists below (the helper preflights, the PCIe probe, the weights and the
     // arena all follow it).  Every other device switch in the engine saves and restores the current
@@ -826,25 +846,13 @@ int Model::load() {
                              "strata-qwen4 keeps the GGUF slots; the expert slots stay GGUF blocks\n");
         nib::set_layers({});
     }
-    // STRATA_EARLY_REMOTE_CONTEXTS=1: create EVERY secondary context here, like CUDA1's.  Under WSL2 the driver's
-    // pinned/mapped host budget (dxg gpadl, ~1 GiB) is spent by CUDA0's weights and MTP before the later loop runs,
-    // and a new context then fails with cudaErrorMemoryAllocation (CUDA2: "cudaSetDevice(2) failed: out of memory").
-    const bool early_remote = strata::settings().is_on("early-remote-contexts", false);
-    // Creates the context of remote expert cache r's GPU; false after saying why it could not
-    auto ready_remote_context = [&](int r) {
-        double free_gib = 0;
-        if (!strata::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return false;
-        }
-        std::fprintf(stderr, "strata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
-                     remote_dev[r], free_gib);
-        return true;
-    };
+    ls.early_remote = strata::settings().is_on("early-remote-contexts", false);
     // Keep CUDA1's proven startup order: initialise its context before
     // allocating GPU0 weights or mapping the large host expert arena.
     for (int r = 0; r < 3; ++r)
-        if (o.expert_cache_remote[(size_t) r] > 0 && (r == 0 || early_remote) && !ready_remote_context(r)) return 1;
+        if (o.expert_cache_remote[(size_t) r] > 0 && (r == 0 || ls.early_remote) &&
+            !ready_remote_context(ls.remote_dev[r]))
+            return 1;
     // plan v0.3 P6: the PCIe share of the missed experts, measured per kind of pack (the paper, finding on PCIe).
     // PR #44: a x8 link carries half of what the native default assumes - the GPU's SMs read that share over the
     // link (the copy kernel, since 0.1.14), so on a slower link it must shrink or the window waits for it.  The
@@ -904,6 +912,10 @@ int Model::load() {
             std::fprintf(stderr, "strata generate: integrated GPU -> pcie_frac default %.2f\n", o.pcie_frac);
         }
     }
+    return 0;
+}
+
+int Model::load_embedding(LoadState&) {
     // the canonical Q2_0 pack's CPU kernels are AVX-512 only; a native pack runs on AVX2 CPUs as well
     if (!native_pack) {
         // #2347: an NVFP4 / i-quant / Unsloth pack IS a native pack and runs on an AVX2 CPU (its rows have AVX2
@@ -954,9 +966,13 @@ int Model::load() {
                      (double) native_embed.bytes() / 1048576.0,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - embed_t0).count());
     }
+    return 0;
+}
+
+int Model::find_skipped_tensors(LoadState& ls) {
     // Plan v0.3 P1: tensors served in native form are not also loaded in canonical form (~2.7 GB of VRAM back
     // to the expert cache with --native).  `--keep-canonical` loads both, as before.
-    std::set<std::string> skip;
+    std::set<std::string>& skip = ls.skip;
     if (!o.keep_canonical) {
         if (!o.native_dense_gguf.empty() &&
             !strata::core::NativeDense::served_names(o.native_dense_gguf, o.native_ple_key, skip, err)) {
@@ -980,103 +996,16 @@ int Model::load() {
     // Layer split: every card holds the dense weights of its own layers only (load_card_layers), with the model-wide
     // tensors and the PLE's beside them, so no card keeps a copy (~3.4 GB for the Coder) that its stage never reads.
     card_skip = skip;
-    // ---- THE LAYER SPLIT'S SPILL WALK (include/strata/common/experts/split_walk.hpp), EARLY.  When a card in the split is short (two 8 GB cards, which a copy of the dense set
-    // beside its session, head, drafter, a working cache and the prompt buffers would not fit), the split is chosen here, before anything is loaded, from what each card has free once
-    // its fixed costs are paid, so every layer gets the same cache bytes on every card; it then runs as an explicit split.  The dense set's size is estimated from the pack (the native
-    // projections at the ratio the IQ3_S pack has).  Never reached by cards with room; STRATA_SPLIT_EARLY_OFF=1 or STRATA_SPILL_OFF=1 leaves the split to the search.
-    if (multi_gpu && split_auto && !split_devs.empty() && !strata::settings().is_on("spill-off", false) &&
-        !strata::settings().is_on("split-early-off", false) && spill_discrete_gpu()) {
-        namespace sw = strata::program::split_walk;
-        sw::Model wm;
-        uint64_t pool_est = 0;
-        std::string perr;
-        if (strata::core::WeightTable::pool_bytes(o.pack, pool_est, perr, skip.empty() ? nullptr : &skip)) {
-            wm.dense_mib = (int64_t) ((pool_est + (o.native_dense_gguf.empty() ? 0 : pool_est * 138 / 100)) >> 20);
-            std::vector<int> devs{primary_device};
-            devs.insert(devs.end(), split_devs.begin(), split_devs.end());
-            const int nd = (int) devs.size();
-            wm.session_mib = (int64_t) (strata::core::session_bytes(g, o.max_context, K, 0, (g.n_layers + nd - 1) / nd) >> 20);
-            if (!o.native_head_gguf.empty()) wm.head_mib = 410;   // the Q5_K head of this model family (0.41 GiB); the exact figure is read once the head loads
-            wm.drafter_mib = !o.mtp.empty() ? strata::program::stage_reserve::kDrafterMib : 0;
-            wm.slot_mib = 3;
-            const int64_t later_reserve = (o.vram_reserve_later_mib >= 0 ? o.vram_reserve_later_mib : o.vram_reserve_mib) + strata::program::stage_reserve::kWindowMib;
-            wm.reserve_mib = later_reserve;
-            std::vector<int64_t> free_mib((size_t) nd, 0), room_mib((size_t) nd, 0);
-            bool short_any = false;
-            int short_dev = 0;
-            int64_t short_free = 0;
-            for (int i = 0; i < nd; ++i) {
-                const strata::core::OnDevice on_e(devs[(size_t) i]);
-                size_t fb_e = 0, tb_e = 0;
-                if (cudaMemGetInfo(&fb_e, &tb_e) != cudaSuccess) { (void) cudaGetLastError(); fb_e = 0; }
-                free_mib[(size_t) i] = (int64_t) (fb_e >> 20);
-                const bool last_e = i + 1 == nd;
-                if (!short_any && sw::trim_needed(free_mib[(size_t) i], wm, last_e)) { short_any = true; short_dev = devs[(size_t) i]; short_free = free_mib[(size_t) i]; }
-                room_mib[(size_t) i] = free_mib[(size_t) i] - sw::kContextMib - (i == 0 ? (int64_t) o.vram_reserve_mib : later_reserve) - sw::kStageLateAllocMib -
-                                       (last_e ? wm.head_mib + wm.drafter_mib : 0);
-            }
-            // FEWER CARDS (step 6): when even the whole walk (the drafter and the head moved off) does not pay for every layer on these cards, the card with the least room is left
-            // out, one at a time, said plainly; with only CUDA0 left the start is the single card's, with its own walk and the rest of the experts in RAM.
-            const int64_t per_layer_f = (wm.dense_mib + (int64_t) (strata::core::session_bytes(g, o.max_context, K, 0, g.n_layers) >> 20)) / std::max<int64_t>(g.n_layers, 1);
-            auto base_room_of = [&](int i) {
-                return free_mib[(size_t) i] - sw::kContextMib - (i == 0 ? (int64_t) o.vram_reserve_mib : later_reserve) - sw::kStageLateAllocMib;
-            };
-            while (short_any && devs.size() >= 2) {
-                const int ndl = (int) devs.size();
-                std::vector<int64_t> base_room((size_t) ndl);
-                int64_t sum_room = 0;
-                for (int i = 0; i < ndl; ++i) { base_room[(size_t) i] = base_room_of(i); sum_room += base_room[(size_t) i]; }
-                if (sw::split_feasible(base_room.data(), ndl, g.n_layers, per_layer_f, wm.head_mib + wm.drafter_mib)) break;
-                int worst = 1;
-                for (int i = 2; i < ndl; ++i) if (base_room[(size_t) i] < base_room[(size_t) worst]) worst = i;
-                std::fprintf(stderr, "strata generate: short of GPU memory: even with the drafter and the head moved off, %d cards with %.2f GiB of room in all cannot hold the %lld layers "
-                                     "(%.2f GiB): the layer split runs without CUDA%d\n", ndl, (double) sum_room / 1024.0, (long long) g.n_layers,
-                             (double) (per_layer_f * g.n_layers) / 1024.0, devs[(size_t) worst]);
-                devs.erase(devs.begin() + worst);
-                free_mib.erase(free_mib.begin() + worst);
-            }
-            if (short_any && devs.size() == 1) {
-                std::fprintf(stderr, "strata generate: short of GPU memory: no other card has room, so the model runs on CUDA%d alone with the experts that do not fit in RAM\n", devs[0]);
-                multi_gpu = false;
-                split_auto = false;
-                split_devs.clear();
-                split_at.clear();
-                o.layer_split.clear();
-                short_any = false;
-            }
-            if (short_any) {
-                const int nd = (int) devs.size();
-                split_devs.assign(devs.begin() + 1, devs.end());
-                // each remaining card's room; the last carries the head, and the drafter unless the room does not pay for it (the drafter step drops it then)
-                room_mib.assign((size_t) nd, 0);
-                int64_t sum_room = 0;
-                for (int i = 0; i < nd; ++i) { room_mib[(size_t) i] = base_room_of(i); sum_room += room_mib[(size_t) i]; }
-                room_mib[(size_t) nd - 1] -= wm.head_mib + (sum_room - wm.head_mib >= per_layer_f * g.n_layers + wm.drafter_mib ? wm.drafter_mib : 0);
-                std::vector<int64_t> share((size_t) nd, 0);
-                sw::proportional_layers(room_mib.data(), nd, g.n_layers, share.data());
-                bool share_ok = true;
-                for (const int64_t s : share) share_ok = share_ok && s >= 2;
-                if (share_ok) {
-                    std::vector<int64_t> at;
-                    std::string ks;
-                    int64_t run = 0;
-                    for (int i = 0; i + 1 < nd; ++i) { run += share[(size_t) i]; at.push_back(run); ks += (ks.empty() ? "" : ",") + std::to_string(run); }
-                    std::fprintf(stderr, "strata generate: short of GPU memory: CUDA%d has %.2f GiB free and a layer split card needs about %.2f GiB beside a full copy of the dense weights "
-                                         "(%.2f GiB): the split is chosen from what each card has free (--layer-split %s)\n",
-                                 short_dev, (double) short_free / 1024.0,
-                                 (double) sw::untrimmed_need_mib(wm, true) / 1024.0, (double) wm.dense_mib / 1024.0, ks.c_str());
-                    split_at = at;
-                    split_auto = false;
-                    o.layer_split = ks;
-                }
-            }
-        }
-    }
+    return 0;
+}
+
+int Model::load_dense_weights(LoadState& ls) {
+    std::set<std::string>& skip = ls.skip;
     // `--layer-split auto` chooses its split points once the expert profile, the drafter's card and the prompt buffers
     // are settled, so the cards' layer weights load after that search, which prices them from the pack
     // (get_layer_bytes); an explicit split loads them here and in the stage loop.  CUDA0's arena holds the model-wide
     // tensors either way (the PLE is wired from them before the search).
-    const bool late_weights = multi_gpu && split_auto;
+    ls.late_weights = multi_gpu && split_auto;
     if (multi_gpu) {
         const std::set<std::string> layer_names = get_layer_names(0, g.n_layers);
         skip.insert(layer_names.begin(), layer_names.end());
@@ -1163,11 +1092,14 @@ int Model::load() {
         std::fprintf(stderr, "strata generate: %zu native projection matrices, %.2f MiB of weights, in %.1f s\n",
                      native_dense.tensor_count(), (double) native_dense.weight_bytes() / (1024.0 * 1024.0), load_s());
     }
-    if (multi_gpu && !late_weights && !load_card_layers(wt, native_dense, layer_arenas, 0, split_at[0], err)) {
+    if (multi_gpu && !ls.late_weights && !load_card_layers(wt, native_dense, layer_arenas, 0, split_at[0], err)) {
         std::fprintf(stderr, "strata generate: layer split, CUDA0 weights: %s\n", err.c_str());
         return 1;
     }
+    return 0;
+}
 
+int Model::configure_layers(LoadState&) {
     strata::kernels::gr_set_fp32_activations(o.gr_fp32_activations);
     strata::kernels::gr_set_native_mmvf(o.gr_native_mmvf);
     // Plan v0.3 P3: the fused hyper-connection read rides the native (FP32-activation) contract; the per-stage
@@ -1260,7 +1192,10 @@ int Model::load() {
         return 1;
     }
     ss.db = &db;
+    return 0;
+}
 
+int Model::load_ple(LoadState& ls) {
     // ================================ THE PLE ================================
     //
     // **ITS ABSENCE IS WHY GATE C1 FAILED** (LEDGER L123): layer 1 carries six `blk.1.ple_*` tensors, the whole
@@ -1450,11 +1385,12 @@ int Model::load() {
             return 1;
         }
         ss.ple.w.conv1d_f16 = (const uint16_t*) wc->data;
-        ss.ple.consts = ple_consts_run;
+        ss.ple.consts = ls.ple_consts_run;
         for (int h = 0; h < strata::kernels::PLE_N_HEADS; ++h) {   // the hash may only reach rows the table has
-            if (ple_consts_run.offset[h] + ple_consts_run.vocab[h] > ple_table.rows()) {
+            if (ls.ple_consts_run.offset[h] + ls.ple_consts_run.vocab[h] > ple_table.rows()) {
                 std::fprintf(stderr, "strata generate: PLE head %d reaches row %llu but the table has %llu rows (the model file's hash constants do not fit its PLE table)\n",
-                             h, (unsigned long long) (ple_consts_run.offset[h] + ple_consts_run.vocab[h]), (unsigned long long) ple_table.rows());
+                             h, (unsigned long long) (ls.ple_consts_run.offset[h] + ls.ple_consts_run.vocab[h]),
+                             (unsigned long long) ple_table.rows());
                 return 1;
             }
         }
@@ -1486,157 +1422,10 @@ int Model::load() {
         std::fprintf(stderr, "strata generate: the parts buffer failed\n");
         return 1;
     }
+    return 0;
+}
 
-    // ---- --split-skip-if-fits: before any later stage loads, does CUDA0 alone hold every profiled pair?  What it
-    // still has to allocate on one GPU is every layer's dense weights, the whole session (the KV of every layer), the
-    // drafter and the head (kDrafterMib below), the verify windows and the reserve; the prompt path borrows from the
-    // cache.  If the profile's pairs fit in what is left, a split would only add the hand-offs: run on CUDA0 alone.
-    if (multi_gpu && split_auto && o.split_skip_if_fits) {
-        std::vector<std::pair<int32_t, int32_t>> prof;
-        int64_t pslots = 0;
-        std::string perr;
-        std::vector<uint64_t> layer_bytes;
-        if (!get_layer_bytes(wt, layer_bytes, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
-        if (remote_caches || o.expert_profile.empty() ||
-            !strata::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, prof, pslots, perr)) {
-            std::fprintf(stderr, "strata generate: --split-skip-if-fits: %s; the split stays\n",
-                         remote_caches ? "remote expert caches are in use"
-                                       : perr.empty() ? "no expert profile" : perr.c_str());
-        } else {
-            const auto& lay = strata::kernels::cpu::expert_layout();
-            int64_t pairs_bytes = 0;
-            for (const auto& pr : prof)
-                pairs_bytes += native_pack ? strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(pr.first), slot_guard)
-                                           : (int64_t) lay.max_blob;
-            size_t fb = 0, tb = 0;
-            cudaMemGetInfo(&fb, &tb);
-            const int64_t session = (int64_t) strata::core::session_bytes(g, o.max_context, K, 0, g.n_layers);
-            const int64_t held_back = session + (int64_t) std::accumulate(layer_bytes.begin(), layer_bytes.end(), (uint64_t) 0) +
-                                      (((int64_t) o.vram_reserve_mib + 1000 + 96) << 20);   // + drafter/head, windows
-            const int64_t room = (int64_t) fb - held_back;
-            cudaDeviceProp dp{};
-            cudaGetDeviceProperties(&dp, 0);
-            if (pairs_bytes <= room) {
-                std::fprintf(stderr, "strata generate: layer split skipped (--split-skip-if-fits): CUDA0 (%s) holds all "
-                                     "%zu profiled pairs (%.2f GiB) with the session (%.2f GiB, %lld-token context), "
-                                     "the drafter and the reserve: %.2f GiB free, %.2f GiB to spare - one GPU\n",
-                             dp.name, prof.size(), (double) pairs_bytes / 1073741824.0, (double) session / 1073741824.0,
-                             (long long) o.max_context, (double) fb / 1073741824.0,
-                             (double) (room - pairs_bytes) / 1073741824.0);
-                multi_gpu = false;
-                split_auto = false;
-                split_devs.clear();
-                split_at.clear();
-                o.layer_split.clear();
-            } else {
-                std::fprintf(stderr, "strata generate: --split-skip-if-fits: CUDA0 (%s) would hold only %.2f of the "
-                                     "profile's %.2f GiB (%.2f GiB free, %.2f GiB for the session, drafter and "
-                                     "reserve): the split stays\n", dp.name,
-                             (double) std::max<int64_t>(room, 0) / 1073741824.0, (double) pairs_bytes / 1073741824.0,
-                             (double) fb / 1073741824.0, (double) held_back / 1073741824.0);
-            }
-        }
-    }
-    strata::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
-    // ---- layer split across GPUs: each later stage's own copy of the dense weights, its session and (the last) the
-    // head, made on its device before the host arena is mapped (as the drafter below, for the same WDDM reason)
-    // A later stage's dense weights on its device (the caller has made it current): the model-wide tensors in one
-    // arena, then the layers it runs, [lb, le)
-    std::set<std::string> wide_skip = card_skip;
-    for (const std::string& n : get_layer_names(0, g.n_layers))
-        wide_skip.insert(n);
-    auto load_stage_weights = [&](GpuStage& st, int64_t lb, int64_t le) -> bool {
-        uint64_t pool_s = 0;
-        void* arena_s = nullptr;
-        if (!strata::core::WeightTable::pool_bytes(o.pack, pool_s, err, &wide_skip)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return false;
-        }
-        if (strata::core::allocate_device(&arena_s, pool_s,
-            {"weights", "Device allocations", "Dense weight arena"}) != cudaSuccess ||
-            !st.wt.load(o.pack, arena_s, pool_s, err, &wide_skip) ||
-            !load_card_layers(st.wt, st.dense, st.layer_arenas, lb, le, err)) {
-            cudaGetLastError();
-            size_t free_b = 0, total_b = 0;   // #486: what that card had free
-            cudaMemGetInfo(&free_b, &total_b);
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d weights: %s (%llu MiB of %llu MiB free on that "
-                                 "card)\n", st.dev, err.empty() ? "the weight arena does not fit" : err.c_str(),
-                         (unsigned long long) (free_b >> 20), (unsigned long long) (total_b >> 20));
-            {   // #3797: every card of the run, and who else is on it
-                std::vector<int> report_devs;
-                int cur = 0;
-                if (cudaGetDevice(&cur) == cudaSuccess) report_devs.push_back(cur); else (void) cudaGetLastError();
-                for (const int d : split_devs) report_devs.push_back(d);
-                print_startup_gpu_report(report_devs);
-            }
-            return false;
-        }
-        std::fprintf(stderr, "strata generate: layer split: CUDA%d loads the dense weights of layers %lld-%lld only\n",
-                     st.dev, (long long) lb, (long long) le - 1);
-        return true;
-    };
-    for (size_t i = 0; multi_gpu && i < split_devs.size(); ++i) {
-        stages.push_back(std::make_unique<GpuStage>());
-        GpuStage& st = *stages.back();
-        st.dev = split_devs[i];
-        double free_gib = 0;   // A stage may use CUDA0; the preflight otherwise treats it as a helper GPU.
-        if (st.dev != primary_device && !strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
-        const strata::core::OnDevice on(st.dev);
-        // an explicit split's stage loads its weights here, `auto`'s after the split search (late_weights)
-        if (!late_weights && !load_stage_weights(st, split_at[i], i + 1 < split_at.size() ? split_at[i + 1] : g.n_layers))
-            return 1;
-        // THE SESSION AND THE HEAD WAIT FOR THE SPLIT SEARCH.  `session_bytes` prices a stage's session by its
-        // LAYER RANGE (the carve - every stage used to hold all 48 layers' state whatever it ran), so the
-        // sessions are allocated after the search below has set `st.lb`/`st.le`; the last stage's head follows.
-        if (gpu::create_stream_with_flags(&st.stream, cudaStreamNonBlocking) != cudaSuccess ||
-            gpu::create_stream_with_flags(&st.adapt_stream, cudaStreamNonBlocking) != cudaSuccess ||
-            gpu::create_event_with_flags(&st.adapt_ev, cudaEventDisableTiming) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: its streams failed\n", st.dev);
-            return 1;
-        }
-        // a control vector (the speed projection): its tables on this device too - the stage's layers apply it here
-        if (!strata::kernels::cvec_replicate(err)) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: %s\n", st.dev, err.c_str());
-            return 1;
-        }
-        // --vision: this device's image-position table (the identity until a picture request), read by every rope
-        // kernel its stage runs - set before any of its graphs is captured
-        if (o.vision) {
-            if (strata::core::allocate_device(&st.mrope, mrope_host.size() * sizeof(int32_t),
-                {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
-                gpu::copy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
-                    cudaSuccess) {
-                std::fprintf(stderr, "strata generate: layer split, CUDA%d: the image position table failed\n", st.dev);
-                return 1;
-            }
-            strata::kernels::mrope_table_set(st.mrope);
-        }
-        // its own PCIe share of the missed experts (the same rule as CUDA0's above: its link is probed).  A given
-        // --pcie-frac is every stage's share and skips these probes (pcie_given); there is no per-stage setting yet.
-        st.pcie_frac = o.pcie_frac;
-        if (!pcie_given && native_pack) {
-            std::string bursts;
-            const double bw = probe_pcie_h2d_gbps(&bursts);
-            if (bw > 0.0) st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
-            st.link_gbps = bw;
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
-                                 "%.2f\n", st.dev, bw, bursts.c_str(), st.pcie_frac);
-        }
-        if (!late_weights) {
-            size_t fb = 0, tb = 0;
-            cudaMemGetInfo(&fb, &tb);
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d holds its weights; %.2f GiB free (its session "
-                                 "follows the split search)\n", st.dev, (double) fb / 1073741824.0);
-        }
-    }
-    last_st = stages.empty() ? nullptr : stages.back().get();
-
+int Model::load_expert_profile(LoadState&) {
     if (!o.expert_profile.empty()) {
         int64_t pslots = 0;
         if (!strata::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, profile, pslots, err)) {
@@ -1685,379 +1474,10 @@ int Model::load() {
         std::fprintf(stderr, "strata generate: no --expert-profile: initial cache entries alternate across "
                              "the layers\n");
     }
-    // ---- layer split across GPUs: "auto" places the split points by a cost model of one decode window, measured on
-    // the 5080 + 3090 rig:
-    //   - every layer costs its GPU a time inversely proportional to SMs x clock (0.33 ms on an RTX 5080, 0.50 on a
-    //     3090: the per-layer round trip and kernels, not the bytes - both cards have ~950 GB/s);
-    //   - an expert no cache holds costs ~190 ms per unit of routed mass: the CPU pool in decode and the PCIe stream
-    //     in prompts (fitted: the sweep's best K, 26-28, is where one more layer on the faster card stops paying
-    //     for the ~0.1% of the mass it pushes out of its cache);
-    //     SCALED PER STAGE BY ITS PROBED LINK against the 20 GB/s x16 reference (pcie_frac_for_gbps' rule): the
-    //     prompt path fetches a missed expert over ITS stage's link, so a stage on a narrow link pays
-    //     proportionally more per missed unit.  Without this the search is blind to asymmetric cards:
-    //     2026-10-04, 2x 4090 D with CUDA1 on a physical x1 link (1.6 GB/s), auto chose K=22 and read prompts
-    //     at ~350 tok/s; with the scale (x12 on CUDA1) it chooses the fit-in-cache boundary K=38: ~1400 tok/s.
-    //     With every scale 1.0 the objective is the formula the 190 ms was fitted with (unchanged).
-    //   - which experts a cache holds: its layers' profiled pairs, hottest first, until its free VRAM (less the
-    //     reserve, the prompt path's buffers and, on a later GPU, 1 GiB for its windows and the drafter) is used;
-    //     the routed mass a cache holds follows the COVERAGE CURVE below, not the (r+1)^-1.2 this used to use.
-    // Up to 4 GPUs every placement is tried; beyond, the layers are shared in proportion to speed.
-    // A FOUR-WAY PLACEMENT USED TO BE THE PROPORTIONAL GUESS AND NOTHING ELSE.  That formula reads only
-    // `layer_ms`, so on four GPUs the free VRAM a placement leaves for expert caches - the whole point of
-    // the search - never entered it.  It does now; see the ns == 4 branch below.
-    // STRATA_SPLIT_MISS_MS tunes the miss cost (a slower CPU: higher).
-    // The prompt path's buffers: this estimate stands in for buffers that cannot be priced exactly yet because the
-    // sessions do not exist.  `plan_lend` uses the exact `Prefill::bytes_needed` as soon as it can.
-    // (#340: the estimate predates the streamed ring: from 1024-token chunks the prompt path also holds a ring of
-    // whole expert blobs, which a split sizes at 96 (Prefill::set_ring_override below) and books here - without it
-    // a split filled the cards and the draft head no longer fit)
-    const int64_t split_ring_mib =
-        (multi_gpu && o.prefill_chunk >= strata::prefill::Prefill::stream_all_min_tokens())
-            ? (int64_t) ((96ull * (uint64_t) strata::kernels::cpu::expert_layout().max_blob + (1ull << 20) - 1) >> 20)
-            : 0;
-    if (split_ring_mib > 0) strata::prefill::Prefill::set_ring_override(96);
-    split_pf_mib = o.prefill_chunk > 0 ? 160 + (o.prefill_chunk * 680) / 1024 + split_ring_mib : 0;
-    // ---- WHAT A STAGE RESERVES, AND ON WHICH STAGE.  The flat 1 GiB this used to withhold from EVERY stage
-    // after the first was booked "for its windows and the drafter", but the windows measure 75 MiB ("window up
-    // to 6 tokens, 74.1 MiB of device buffers", on every boot) and the drafter is loaded on ONE stage - the
-    // last one, which is also the only one that holds the head.  On the two identical 8 GB cards that GiB was
-    // the entire difference between CUDA0's cache and CUDA1's: 814 slots against 188, 2026-09-30.  Both of
-    // those allocations are already made before a stage's cache is sized, so what has to be held back here is
-    // the windows and - only on the stage that carries them - the drafter and the head.
-    // (the arithmetic is models/qwen38/stage_reserve.hpp's: 96 MiB for the verify windows - 75 MiB measured, rounded
-    // up - and 1000 MiB for the MTP drafter and the head on the last stage only; pinned by
-    // tests/program/stage_reserve_test.cpp)
-    // ---- `--layer-split auto`: the cards' layer weights (and a later card's model-wide tensors) load after this search,
-    // so they are not in `cudaMemGetInfo` yet and are priced from the pack for each candidate range [lb, le): each
-    // layer's arena and native projections as load_card_layers allocates them (get_layer_bytes), a later card's
-    // model-wide arena by `pool_bytes`, every allocation rounded to its granule.  Priced as the full copy and without the
-    // projections, a small card was over-credited and `auto` gave it layers it could not hold: P40 24 GB + RTX 3070
-    // 8 GB picked K=2 where K=16 is right (#1238, #880).
-    std::vector<uint64_t> cuda0_layer_bytes, stage_layer_bytes;
-    uint64_t stage_wide_bytes = 0;
-    if (multi_gpu && split_auto) {
-        uint64_t native_wide = 0;
-        if (!get_layer_bytes(wt, cuda0_layer_bytes, err) ||
-            !get_layer_bytes(strata::core::WeightTable(), stage_layer_bytes, err) ||
-            !strata::core::WeightTable::pool_bytes(o.pack, stage_wide_bytes, err, &wide_skip) ||
-            (!o.native_dense_gguf.empty() && !strata::core::NativeDense::weight_bytes_for(
-                 o.native_dense_gguf, wt, o.native_ple_key, 0, 0, native_wide, err))) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-            return 1;
-        }
-        stage_wide_bytes = strata::core::NativeDense::get_device_bytes(stage_wide_bytes) + native_wide;
-    }
-    // the device memory card `i` (0: CUDA0) takes for its weights when it runs layers [lb, le), beyond what it holds
-    auto carve_bytes = [&](int i, int64_t lb, int64_t le) -> uint64_t {
-        const std::vector<uint64_t>& per_layer = i == 0 ? cuda0_layer_bytes : stage_layer_bytes;
-        return std::accumulate(per_layer.begin() + lb, per_layer.begin() + le, i == 0 ? (uint64_t) 0 : stage_wide_bytes);
-    };
-    auto stage_room = [&](int dev, bool later, bool drafter, bool search = false) -> int64_t {
-        const strata::core::OnDevice on(dev);
-        size_t fb = 0, tb = 0;
-        if (const cudaError_t e = cudaMemGetInfo(&fb, &tb); e != cudaSuccess)
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d free memory: %s\n", dev < 0 ? 0 : dev,
-                         cudaGetErrorString(e));
-        // strata-qwen4 lends each prompt its buffers from the card's page pool (paged_model.cpp), so its cards keep no
-        // reserve for them
-        const int64_t pf = search ? 0 : split_pf_mib;
-        // what a later stage allocates after its cache and nothing prices (cuBLAS, the modules and the MMQ pool the prompt path warms up, ~250 MiB measured): the single card prices
-        // it (kLateAllocMib, #4474); a stage did not, and two 16 GB cards ended a start with 131 MiB free and ran out of memory in the first long prompt.  Not under STRATA_DEFAULTS=026.
-        const int64_t late_alloc = later && !strata::defaults_026() ? strata::program::split_walk::kStageLateAllocMib : 0;
-        const int64_t base_reserve =
-            (later && o.vram_reserve_later_mib >= 0 ? o.vram_reserve_later_mib : o.vram_reserve_mib) + late_alloc;
-        strata::program::stage_reserve::Inputs rin;
-        rin.base_reserve_mib = base_reserve;
-        rin.prompt_buffers_mib = pf;
-        rin.later = later;
-        rin.drafter = drafter;
-        return strata::program::stage_reserve::room_bytes((int64_t) fb, rin);
-    };
-    if (multi_gpu && split_auto) {
-        const auto& lay = strata::kernels::cpu::expert_layout();
-        const int ns = (int) stages.size() + 1;
-        std::vector<int64_t> cap((size_t) ns);
-        // what stage i has left for experts if it runs [lb, le): its room, minus its session and (a later stage) its weights
-        auto stage_left = [&](int i, int64_t lb, int64_t le) -> int64_t {
-            return cap[(size_t) i] - (int64_t) strata::core::session_bytes(g, o.max_context, K, lb, le) -
-                   (int64_t) carve_bytes(i, lb, le);
-        };
-        std::vector<double> layer_ms((size_t) ns);
-        for (int i = 0; i < ns; ++i) {
-            const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
-            cap[(size_t) i] = stage_room(i == 0 ? -1 : dev, i > 0, i + 1 == ns, true);
-            int sms = 0, khz = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            if (cudaDeviceGetAttribute(&khz, cudaDevAttrClockRate, dev) != cudaSuccess || khz <= 0) khz = 1800000;
-            cudaGetLastError();
-            double speed = std::max(1.0, (double) sms * (double) khz / 1e6);   // SMs x GHz
-            // STRATA_SPLIT_SPEED_SCALE="1,0.55": each stage's speed times this factor (a test seam: an unequal pair, e.g. the
-            // 4060 Ti + 3060 of #2644, on two equal cards); unset = nothing changes.
-            if (const char* sc = strata::settings().text("split-speed-scale")) {
-                const char* p = sc;
-                for (int k = 0; k < i && p != nullptr; ++k) { p = std::strchr(p, ','); if (p) ++p; }
-                const double f = p != nullptr ? std::atof(p) : 0.0;
-                if (f > 0.0) speed = std::max(1.0, speed * f);
-            }
-            layer_ms[(size_t) i] = strata::program::split_rules::get_layer_ms(speed);
-            std::fprintf(stderr, "strata generate: layer split auto: CUDA%d %d SMs at %.2f GHz -> %.2f ms per layer, "
-                                 "%.2f GiB free before its session carve\n", dev, sms, khz / 1e6, layer_ms[(size_t) i],
-                         (double) cap[(size_t) i] / 1073741824.0);
-        }
-        // The per-stage link, measured here (the stage-setup probes are skipped when --pcie-frac is given, and the
-        // search needs the reading either way).
-        std::vector<double> link_gbps((size_t) ns, -1.0);
-        for (int i = 0; i < ns; ++i) {
-            const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
-            const strata::core::OnDevice on(dev);
-            std::string bursts;
-            link_gbps[(size_t) i] = native_pack ? probe_pcie_h2d_gbps(&bursts) : -1.0;
-        }
-        // #2007: relative to the fastest stage's link and only from a 4x gap on (split_rules::link_miss_scale): a
-        // symmetric rig, or a moderate gap, keeps the fitted formula.  STRATA_SPLIT_LINK_ABS=1: 0.1.41's 20 GB/s rule.
-        // STRATA_SPLIT_UNIFORM=1: no per-link scaling at all (the pre-0.1.41 uniform miss cost), for A/B on links
-        // where any scaling moves auto off the balanced placement.
-        static const bool link_abs = strata::settings().is_on("split-link-abs", false);
-        static const bool split_uniform = strata::settings().is_on("split-uniform", false);
-        std::vector<double> link_scale = strata::program::split_rules::link_miss_scale(link_gbps);
-        for (int i = 0; i < ns; ++i) {
-            const double bw = link_gbps[(size_t) i];
-            if (split_uniform) link_scale[(size_t) i] = 1.0;
-            else if (link_abs) link_scale[(size_t) i] = bw > 0.0 ? std::clamp(20.0 / bw, 1.0, 64.0) : 1.0;
-            std::fprintf(stderr, "strata generate: layer split auto: CUDA%d link %.1f GB/s -> miss cost x%.2f\n",
-                         i == 0 ? 0 : stages[(size_t) i - 1]->dev, bw, link_scale[(size_t) i]);
-        }
-        const double miss_ms = strata::settings().double_or("split-miss-ms", 190.0);
-        // the profile's routed mass by rank (layer_split.cpp): up to 3 GPUs the 0.1.39 curve (r+1)^-1.2, so 2- and 3-GPU
-        // placements do not move; the coverage curve was fitted on a 4-way rig.  STRATA_SPLIT_COVER_B asks for the
-        // coverage curve at any GPU count, with that exponent (a model whose routing is sharper or flatter).
-        strata::core::SplitProblem problem;
-        problem.n_layers = g.n_layers;
-        for (int i = 0; i < ns; ++i)
-            problem.cards.push_back({layer_ms[(size_t) i], link_scale[(size_t) i]});
-        for (const auto& pr : profile)
-            problem.ranked_layers.push_back(pr.first);
-        problem.expert_bytes = [&](int64_t l) -> int64_t {
-            return native_pack ? strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(l), slot_guard)
-                               : (int64_t) lay.max_blob;
-        };
-        problem.room = stage_left;
-        problem.miss_ms = miss_ms;
-        problem.cover_b = strata::settings().double_or("split-cover-b", 3.0);
-        problem.coverage_curve = ns >= 4 || strata::settings().text("split-cover-b") != nullptr;
-        problem.near_tie_pct = strata::settings().double_or("split-near-tie-pct", 4.0);
-        const int64_t kAutoLendPct = get_auto_lend_pct();
-        // ---- LAYER SPLIT STARTABILITY GATE (LAYER 1).  The search must not price placements only by decode time:
-        // a split is usable only if the prompt path can start, which requires (serve, `fits_one` 5625-5636 + own_fits
-        // 5855-5869): every participant must lend a chunk, or else afford its own prompt buffers with the serve-time
-        // 512 MiB headroom.  Here we check it for the last-resort chunk (512 tokens, bottom of kStepChunks 5849),
-        // which is necessary and sufficient by monotonicity (both the slot test and `bytes_needed` grow with c).
-        //
-        // chunk_bytes uses a no-alloc fake SessionState.  qsa_state_init is NOT used: with base=nullptr it would
-        // cudaMemcpy a null page table and kv_stream_reset a null map (CUDA "invalid argument") on a streamed
-        // state.  bytes_needed only reads max_cells and kv_mode/n_pages/kv_int8/kv_q4/kv_hybrid, so we set those
-        // fields directly, replicating kv_plan's arithmetic (layer.cpp:634) with the public getters.
-        auto chunk_bytes = [&](int64_t lb, int64_t c) -> uint64_t {
-            strata::core::qsa_set_kv_resident(o.kv_resident);
-            const strata::kernels::QsaShapes s = strata::kernels::qsa_shapes(g);
-            const int64_t pages = (o.max_context + s.page_size - 1) / s.page_size;
-            int mode = 0;
-            const int64_t kv_res = strata::core::qsa_kv_resident();
-            if (kv_res > 0) {
-                const int64_t r = (std::max(kv_res, strata::core::qsa_kv_resident_min()) + s.page_size - 1) / s.page_size;
-                if (r < pages) mode = 1;
-            }
-            const bool q4 = strata::core::qsa_kv_q4();
-            const bool hyb = strata::core::qsa_kv_hybrid();
-            const bool i8 = strata::core::qsa_kv_int8() && !q4;
-            std::vector<strata::core::QsaState> qs((size_t) g.n_qsa_layers());
-            for (int64_t j = 0; j < g.n_qsa_layers(); ++j) {
-                qs[(size_t) j].max_cells = o.max_context;
-                qs[(size_t) j].kv_mode = mode;
-                qs[(size_t) j].n_pages = pages;
-                qs[(size_t) j].kv_int8 = i8;
-                qs[(size_t) j].kv_q4 = q4;
-                qs[(size_t) j].kv_hybrid = hyb;
-            }
-            strata::core::SessionState ss{};
-            ss.max_cells = o.max_context;
-            ss.qsa_states = qs.data();
-            const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-            ss.qsa_ord0 = (int) (lb / I);
-            // no_ring: serve sizes the streamed ring to what the rig affords (scan's ring_room), so the gate's
-            // discriminator is the MOE set against each cache's slots - the ring is a separate budget, not a
-            // reason a stage cannot lend.  bytes_needed's default ring (384 slots) would inflate a 2-layer
-            // stage's need past its cache and reject a split serve accepts.
-            return strata::prefill::Prefill::bytes_needed_no_ring(g, ss, c);
-        };
-        auto can_start = [&](const std::vector<strata::core::SplitFill>& parts) -> bool {
-            const int64_t kMaxBlob = (int64_t) nibble_max_slot_bytes();   // max_blob (or a larger 4-bit slot)
-            auto slots_est_of = [&](int i, uint64_t cn) -> int64_t {
-                if (parts[i].held <= 0) return -1;
-                const uint64_t avg = (parts[i].used > 0)
-                    ? (uint64_t) parts[i].used / (uint64_t) parts[i].held : (uint64_t) kMaxBlob;
-                return (int64_t) ((cn + avg - 1) / avg);
-            };
-            auto fit_one = [&](int i, int64_t c) -> bool {   // mirrors fits_one (5820-5824)
-                const int64_t k = slots_est_of(i, chunk_bytes(parts[i].lb, c));
-                return k > 0 && k + kLendKeep <= parts[i].held;
-            };
-            auto all_fit = [&](int64_t c) -> bool {
-                for (int i = 0; i < ns; ++i) if (!fit_one(i, c)) return false;
-                return true;
-            };
-            // the chunk serve picks: the largest the WHOLE rig can lend (scan(nullptr), 5876-5895).  A stage
-            // whose cache is smaller than its layers' chunk (CUDA1's 512 slots for one layer) lends nothing, so
-            // the search finds 0 and the loan is off - the host then has to afford its own buffers.
-            int64_t chunk = 0;
-            for (int64_t c = o.prefill_chunk; c >= 256; c /= 2)
-                if (all_fit(c)) {
-                    chunk = c;
-                    break;
-                }
-            auto room_mib = [&](int i) -> int64_t { return (int64_t) ((parts[i].room - parts[i].used) >> 20); };
-            static const bool gate_dbg = strata::settings().is_on("layer-split-gate", false);
-            if (gate_dbg) {
-                std::fprintf(stderr, "gate: K=%lld chunk=%lld", (long long) (ns == 2 ? parts[1].lb : 0), (long long) chunk);
-                for (int i = 0; i < ns; ++i) {
-                    const uint64_t cn = chunk_bytes(parts[i].lb, chunk > 0 ? chunk : 256);
-                    std::fprintf(stderr, " | CUDA%d lb=%lld cnt=%lld used=%lldMiB cap=%lldMiB room=%lldMiB need=%lldMiB slots=%lld",
-                                 i == 0 ? 0 : (int) stages[(size_t) i - 1]->dev, (long long) parts[i].lb,
-                                 (long long) parts[i].held, (long long) (parts[i].used >> 20),
-                                 (long long) (parts[i].room >> 20), (long long) room_mib(i),
-                                 (long long) (cn >> 20), (long long) slots_est_of(i, cn));
-                }
-                std::fprintf(stderr, "\n");
-            }
-            if (chunk == 0) {   // no loan: every participant must afford its own buffers (serve 5960-5975)
-                for (int i = 0; i < ns; ++i)
-                    if (room_mib(i) < (int64_t) (chunk_bytes(parts[i].lb, 256) >> 20) + 1536) return false;
-                return true;
-            }
-            for (int i = 0; i < ns; ++i) {
-                const uint64_t cn = chunk_bytes(parts[i].lb, chunk);
-                const int64_t k = slots_est_of(i, cn);
-                const bool lends = k > 0 && k + kLendKeep <= parts[i].held && k * 100 <= kAutoLendPct * parts[i].held;
-                if (lends) continue;
-                if (room_mib(i) >= (int64_t) (cn >> 20) + 1536) continue;   // affords its own buffers
-                return false;
-            }
-            return true;
-        };
-        auto split_diagnosis = [&](const std::vector<int64_t>& at) {
-            const int64_t c = 512;
-            for (int i = 0; i < ns; ++i) {
-                const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
-                const int64_t lb = i == 0 ? 0 : at[(size_t) i - 1];
-                const int64_t le = i + 1 < ns ? at[(size_t) i] : g.n_layers;
-                const uint64_t cn = chunk_bytes(lb, c);
-                const int64_t room_mib = (int64_t) (stage_left(i, lb, le) >> 20);
-                std::fprintf(stderr, "strata generate:   CUDA%d: a 512-token prompt needs %lld MiB of its own buffers "
-                                     "(+512 MiB headroom); %lld MiB is left for them after its session and cache\n",
-                             dev, (long long) (cn >> 20), (long long) room_mib);
-            }
-            std::fprintf(stderr, "strata generate: to make room: a smaller --max-context, --prefill 512, a smaller "
-                                 "--vram-reserve-mib, an explicit --layer-split, or close other programs using the GPU\n");
-        };
-        problem.can_start = can_start;
-        if (strata::core::session_pool_state()) {
-            // the paged engine (strata-qwen4) carves a card's session for a page pool: it needs a GDN and a QSA layer
-            const int64_t qi = std::max<int64_t>(g.qsa_interval, 1);
-            problem.can_run = [qi](int64_t lb, int64_t le) {
-                const int64_t qsa = le / qi - lb / qi;
-                return qsa != 0 && qsa != le - lb;
-            };
-        }
-        const char* const log_prefix = "strata generate: layer split auto: ";
-        // THE LAYER SPLIT'S SPILL WALK, STEP 2: THE KV WINDOW DOWN.  No placement can start the prompt path with the window asked for: the sessions of the cards are smaller with a
-        // smaller one (the rest of the K/V streams from pinned RAM), so the search runs again at 20480, 8192, 4096 cells a layer (the engine's smallest) and keeps the first window
-        // that has a startable placement.  The context and the number of requests are not touched.  Never reached by a start that has a placement.
-        const bool kv_walk = !strata::settings().is_on("spill-off", false) && spill_discrete_gpu();
-        problem.choose_unchecked = !kv_walk;
-        strata::core::SplitPlan plan = strata::core::plan_layer_split(problem, log_prefix);
-        if (plan.cuts.empty() && kv_walk) {
-            const int64_t kv_asked = o.kv_resident;
-            for (int64_t w; plan.cuts.empty() &&
-                            (w = strata::program::split_walk::next_kv_window(o.kv_resident, o.max_context, strata::core::qsa_kv_resident_min())) > 0;) {
-                o.kv_resident = w;
-                strata::core::qsa_set_kv_resident(w);
-                plan = strata::core::plan_layer_split(problem, log_prefix);
-                if (!plan.cuts.empty())
-                    std::fprintf(stderr, "strata generate: short of GPU memory: the KV window is %lld cells a layer in VRAM instead of %s, the rest is read from RAM: the context "
-                                         "(%lld tokens) is unchanged\n", (long long) w,
-                                 kv_asked > 0 ? std::to_string((long long) kv_asked).c_str() : "the whole context", (long long) o.max_context);
-            }
-            if (plan.cuts.empty()) {
-                o.kv_resident = kv_asked;
-                strata::core::qsa_set_kv_resident(kv_asked);
-                problem.choose_unchecked = true;
-                plan = strata::core::plan_layer_split(problem, log_prefix);
-            }
-        }
-        if (plan.start_unchecked && !plan.cuts.empty()) split_diagnosis(plan.cuts);
-        if (plan.cuts.empty()) {
-            std::fprintf(stderr, "strata generate: --layer-split auto: no valid split for %d GPUs (this model has %lld layers)\n",
-                         ns, (long long) g.n_layers);
-            return 2;
-        }
-        split_at = plan.cuts;
-        strata::core::print_layer_split(plan, profile.size(), log_prefix);
-    }
-    for (size_t i = 0; i < split_at.size(); ++i)
-        if (split_at[i] >= g.n_layers) {
-            std::fprintf(stderr, "strata generate: --layer-split: layer %lld is past the last (%lld)\n",
-                         (long long) split_at[i], (long long) (g.n_layers - 1));
-            return 2;
-        }
-    // the whole ranking, hottest first, before each stage takes its own layers' share: the resident RAM copy ranks
-    // the experts no GPU holds over ALL the layers (with CUDA0's share alone, a copy that did not fit kept only layers
-    // 0..K-1's experts and read every later layer's from the files)
-    if (multi_gpu) {
-        profile_all = profile;
-        std::vector<std::pair<int32_t, int32_t>> mine;
-        for (const auto& pr : profile) {
-            const int st = stage_of(pr.first);
-            (st == 0 ? mine : stages[(size_t) st - 1]->profile).push_back(pr);
-        }
-        profile.swap(mine);
-        for (size_t i = 0; i < stages.size(); ++i) {
-            stages[i]->lb = split_at[i];
-            stages[i]->le = i + 1 < stages.size() ? split_at[i + 1] : g.n_layers;
-        }
-    }
+    return 0;
+}
 
-    // ---- `--layer-split auto`: THE CARDS' WEIGHTS, NOW THAT THE SPLIT IS KNOWN.  Each card loads the dense weights of
-    // the layers it runs and nothing else; the search priced them from the pack (carve_bytes).  A split that
-    // --split-skip-if-fits turned down leaves CUDA0 every layer.
-    if (late_weights)
-        for (size_t i = 0; i <= stages.size(); ++i) {
-            GpuStage* st = i == 0 ? nullptr : stages[i - 1].get();
-            const int dev = st != nullptr ? st->dev : primary_device;
-            const int64_t lb = st != nullptr ? st->lb : 0, le = st != nullptr ? st->le : split_at.empty() ? g.n_layers : split_at[0];
-            const strata::core::OnDevice on(dev);
-            size_t before = 0, total_b = 0;   // what this card's load really costs, against what the search priced
-            cudaMemGetInfo(&before, &total_b);
-            if (st != nullptr ? !load_stage_weights(*st, lb, le)
-                              : !load_card_layers(wt, native_dense, layer_arenas, lb, le, err)) {
-                if (st == nullptr) std::fprintf(stderr, "strata generate: layer split, CUDA0 weights: %s\n", err.c_str());
-                return 1;
-            }
-            size_t fb = 0, tb = 0;
-            cudaMemGetInfo(&fb, &tb);
-            if (multi_gpu) {
-                // under-pricing is what put layers on a card that could not hold them (#1238); a little over-pricing is
-                // by design (a granule per matrix runs ~0.8% high).  Past 5% the pricing has drifted from the loading.
-                const uint64_t took = before > fb ? (uint64_t) (before - fb) : 0;
-                const uint64_t priced = carve_bytes((int) i, lb, le);
-                if (priced < took || priced - took > took / 20)
-                    std::fprintf(stderr, "strata generate: layer split, CUDA%d: WARNING the split search priced this "
-                                         "card's weights at %llu MiB, it took %llu MiB\n", dev,
-                                 (unsigned long long) (priced >> 20), (unsigned long long) (took >> 20));
-            }
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d holds its weights; %.2f GiB free (its session "
-                                 "follows)\n", dev, (double) fb / 1073741824.0);
-        }
-
+int Model::create_sessions(LoadState&) {
     // Sessions cover every layer so the paged engine can move a split's cut at run time.
     {
         const strata::core::OnDevice on0(primary_device);   // STRATA_PRIMARY_DEVICE (upstream: a literal 0)
@@ -2122,7 +1542,10 @@ int Model::load() {
                              "%.2f GiB free\n", st.dev, (long long) st.lb, (long long) st.le,
                      last ? " and the head" : "", (double) fb / 1073741824.0);
     }
+    return 0;
+}
 
+int Model::load_drafter_and_head(LoadState& ls) {
     // KVA (0.2.7: opt-in with STRATA_KVA=1; unset is the exact 0.2.6 path): what only the engine knows.  A layer split and
     // the batch slots read their prompts in pieces and in stages, which the one-device, one-cold-read rule of the
     // approximate prompt read cannot follow, so they stay on the exact path (and say so here, once).  The draft layer
@@ -2188,8 +1611,12 @@ int Model::load() {
     }
     // Create the additional contexts after MTP has secured CUDA0 memory.
     for (int r = 1; r < 3; ++r)
-        if (o.expert_cache_remote[(size_t) r] > 0 && !early_remote && !ready_remote_context(r)) return 1;
+        if (o.expert_cache_remote[(size_t) r] > 0 && !ls.early_remote && !ready_remote_context(ls.remote_dev[r]))
+            return 1;
+    return 0;
+}
 
+int Model::open_expert_source(LoadState&) {
     // ---- the experts' source and the CPU expert pool
     {   // the card, and whether this build has code for it (a binary built for other GPUs fails at its first kernel
         // otherwise)
@@ -2330,6 +1757,10 @@ int Model::load() {
         }
     }
 #endif
+    return 0;
+}
+
+int Model::start_cpu_pool(LoadState&) {
     if (o.pool_measure)
         o.pool_affinity = measure_pool_affinity(srcp, o.pool_workers, !o.no_host_worker, o.pool_tasks);
     strata::kernels::cpu::ExpertPool& pool = cpu_pool.emplace(o.pool_workers, /*pin=*/true,
@@ -2370,6 +1801,10 @@ int Model::load() {
                      strata::aux_cpus::set_topology(ht.host_core, std::vector<int>(wc.begin(), wc.begin() + (long) nw)).c_str());
     }
     if (o.no_ple_prefetch) strata::kernels::ple_prefetch_enable(false);
+    return 0;
+}
+
+int Model::size_expert_cache(LoadState&) {
     // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `cudaMemGetInfo` inside `open`
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
@@ -2586,6 +2021,10 @@ int Model::load() {
             o.expert_cache = (int) fit;
         }
     }
+    return 0;
+}
+
+int Model::open_expert_cache(LoadState& ls) {
     // plan v0.3 P6: a native pack's blobs differ per layer, so the same VRAM holds more experts than slots of
     // the largest blob would. The shared cache below sizes slots in profile order.
     // #369: that list does not match --expert-cache-per-layer. A range is layer * quota + n, so a size cut for
@@ -2603,7 +2042,7 @@ int Model::load() {
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         uint64_t sum = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
-            sum += (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(l), slot_guard);
+            sum += (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(l), ls.slot_guard);
         int64_t q = sum > 0 ? (int64_t) (cap / sum) : 0;
         if (q > g.n_expert) q = g.n_expert;
         if (q > 0) {
@@ -2631,7 +2070,8 @@ int Model::load() {
         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         for (const auto& pr : profile) {
-            const uint64_t b = (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(pr.first), slot_guard);
+            const uint64_t b = (uint64_t) strata::core::ExpertCache::slot_stride(
+                (int64_t) nib::slot_bytes(pr.first), ls.slot_guard);
             if (used + b > cap) break;
             used += b;
             sized_slots.push_back((int64_t) nib::slot_bytes(pr.first));
@@ -2646,10 +2086,11 @@ int Model::load() {
         o.expert_cache = (int) sized_slots.size();
     }
     // STRATA_MMQ_DIRECT: the guard after each sized slot
-    xcache.set_slot_guard(slot_guard);
-    if (slot_guard > 0 && o.expert_cache > 0) {
+    xcache.set_slot_guard(ls.slot_guard);
+    if (ls.slot_guard > 0 && o.expert_cache > 0) {
         if (!sized_slots.empty())
-            std::fprintf(stderr, "strata generate: +%lld B guard per sized slot (STRATA_MMQ_DIRECT)\n", (long long) slot_guard);
+            std::fprintf(stderr, "strata generate: +%lld B guard per sized slot (STRATA_MMQ_DIRECT)\n",
+                         (long long) ls.slot_guard);
         else   // every slot is the largest blob's size, and no guard is added
             std::fprintf(stderr, "strata generate: uniform expert slots, no guard (STRATA_MMQ_DIRECT): an expert is read "
                                  "in its slot where the slot's slack covers the over-read\n");
@@ -2684,134 +2125,10 @@ int Model::load() {
         }
     }
     // (strata-qwen4 fills the experts' pools after READY, by PagedEngine::fill_experts)
-    nib_st.reserve(stages.size());   // (a stage's fill holds a reference to its entry)
+    return 0;
+}
 
-    for (auto& stp : stages) {
-        GpuStage& st = *stp;
-        const auto& lay = strata::kernels::cpu::expert_layout();
-        // the drafter and the head are already allocated by now (they load above, before this), so what is left
-        // to hold back is the windows - and `free_b` has already lost the drafter.
-        int64_t room = open_stage_pages ? 0 : stage_room(st.dev, true, false);
-        // THE LAYER SPLIT'S SPILL WALK, STEP 5: THE OUTPUT HEAD ON THE HOST, LAST.  The card that holds the head (the last stage) has no room for a working cache beside it: the head
-        // (0.41 GiB) moves to mapped pinned host memory and every logits row reads it over PCIe (decode is slower, the start works).  Only a card that would otherwise refuse.
-        if (!open_stage_pages && &st == last_st && st.head.loaded() && !st.head.on_host() && !o.vram_reserve_given &&
-            !strata::settings().is_on("head-host-off", false) &&
-            !strata::settings().is_on("spill-off", false) &&
-            spill_discrete_gpu() &&
-            room < strata::program::split_walk::kWorkingCacheSlots * (int64_t) lay.max_blob) {
-            std::string herr;
-            const uint64_t head_mib = st.head.weight_bytes() >> 20;
-            if (st.head.to_host(herr)) {
-                room = std::max<int64_t>(stage_room(st.dev, true, false), 0);
-                std::fprintf(stderr, "strata generate: short of GPU memory: CUDA%d: the cache would have no room, so the output head (%llu MiB) moves to pinned host memory and is read over "
-                                     "PCIe for every logits row: decode is slower; the room for experts is now %.2f GiB\n",
-                             st.dev, (unsigned long long) head_mib, (double) room / 1073741824.0);
-            } else {
-                std::fprintf(stderr, "strata generate: short of GPU memory: CUDA%d: the output head stays in VRAM (%s)\n", st.dev,
-                             herr.empty() ? "type or build not movable" : herr.c_str());
-            }
-        }
-        const strata::core::OnDevice on(st.dev);
-        if (!open_stage_pages) {
-            size_t fb = 0, tb = 0;
-            cudaMemGetInfo(&fb, &tb);
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: %.2f GiB free of %.2f, room for experts %.2f GiB\n",
-                         st.dev, (double) fb / 1073741824.0, (double) tb / 1073741824.0, (double) room / 1073741824.0);
-        }
-        std::vector<int64_t> sized;
-        int64_t used = 0;
-        for (const auto& pr : st.profile) {
-            const int64_t b = native_pack ? strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(pr.first), slot_guard)
-                                          : (int64_t) lay.max_blob;
-            if (used + b > room) break;
-            used += b;
-            sized.push_back((int64_t) nib::slot_bytes(pr.first));
-        }
-        // #841: a stage's cache can fail to open with the VRAM free (the card's allocation is also charged to the
-        // Windows commit, or the free figure ran high): it is tried again with 90% of the slots, up to 3 times, each
-        // try said.  Nothing changes when the first open works.
-        st.cache.set_slot_guard(slot_guard);   // STRATA_MMQ_DIRECT: the stages' prompt MMQ reads their own slots
-        // (with open_stage_pages `sized` is empty: the hook opened the cache, or `err` says why not)
-        bool stage_open = open_stage_pages && open_stage_pages(st, err);
-        for (int attempt = 0; !sized.empty(); ++attempt) {
-            stage_open = native_pack ? st.cache.open_sized(sized, g.n_layers, g.n_expert, err)
-                                     : st.cache.open((int64_t) sized.size(), g.n_layers, g.n_expert, (int64_t) lay.max_blob, err);
-            if (stage_open || attempt >= 3) break;
-            (void) cudaGetLastError();
-            const size_t keep = sized.size() * 9 / 10;
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s; trying %zu of %zu slots "
-                                 "(try %d of 3)\n", st.dev, err.c_str(), keep, sized.size(), attempt + 1);
-            if (keep == 0) break;
-            st.cache.close();
-            sized.resize(keep);
-        }
-        if (!stage_open) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
-                         sized.empty() && !open_stage_pages ? "no room" : err.c_str());
-            return 1;
-        }
-        if (!open_stage_pages) {
-            int64_t filled = 0;
-            strata::core::NibbleCache& nib_c = nib_st.emplace_back();   // STRATA_EXPERT_NIBBLE: this stage's converted slots
-            if (nib::any_on()) {
-                int64_t conv = 0;
-                for (const auto& pr : st.profile) conv += nib::layer(pr.first).on ? 1 : 0;
-                if (conv > 0 && !nib_c.begin(st.cache, conv, err)) {
-                    std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
-                    return 1;
-                }
-            }
-            for (const auto& pr : st.profile) {
-                if (filled >= st.cache.slots()) break;
-                const int32_t slot = st.cache.admit(pr.first, pr.second);
-                if (slot == strata::core::kNotResident) break;
-                const uint8_t* b = srcp->blob_stable(pr.first, pr.second);
-                const bool nib_pair = nib_c.active() && nib::layer(pr.first).on;   // STRATA_EXPERT_NIBBLE
-                if (b == nullptr || !(nib_pair ? nib_c.add(pr.first, pr.second, slot, b, err)
-                                               : st.cache.fill_slot_blocking(slot, b, err, (int64_t) lay.blob_bytes(pr.first)))) {
-                    std::fprintf(stderr, "strata generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
-                                 st.dev, (long long) filled, err.c_str());
-                    return 1;
-                }
-                ++filled;
-            }
-            if (nib_c.active() && !nib_c.finish(err)) {
-                std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
-                return 1;
-            }
-            // (STRATA_EXPERT_NIBBLE: a converted slot holds 4-bit codes, not the blob's bytes - the 4-bit check below is its check)
-            if (filled == 0 || (!nib::layer(st.profile[0].first).on &&
-                                !st.cache.verify_slot(st.cache.slot_of(st.profile[0].first, st.profile[0].second),
-                                                      srcp->blob_stable(st.profile[0].first, st.profile[0].second), err,
-                                                      (int64_t) lay.blob_bytes(st.profile[0].first)))) {
-                std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
-                             filled == 0 ? "nothing filled" : err.c_str());
-                return 1;
-            }
-            if (nib_c.active() && nib_c.n > 0) {   // STRATA_EXPERT_NIBBLE: as CUDA0's above
-                size_t c = 0;
-                while (c < st.profile.size() && !nib::layer(st.profile[c].first).on) ++c;
-                const auto& pc = st.profile[c];
-                if (!nib_c.check(pc.first, pc.second, srcp->blob_stable(pc.first, pc.second), err)) {
-                    std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
-                    return 1;
-                }
-                std::set<int32_t> ls;
-                for (const auto& pr : nib_c.pairs) ls.insert(pr.first);
-                std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %lld slots of %zu layers transcoded to "
-                                     "4-bit codes (%.2f s; every item round-tripped, every slot's GGUF blocks rebuilt and "
-                                     "compared, slot hashes recorded); layer %d expert %d read back\n", st.dev,
-                             (long long) nib_c.n, ls.size(), nib_c.seconds, (int) pc.first, (int) pc.second);
-            }
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d runs layers %lld-%lld, expert cache %lld slots "
-                                 "(%.2f GiB), %lld of its %zu profiled pairs; slot 0 verified\n",
-                         st.dev, (long long) st.lb, (long long) (st.le - 1),
-                         (long long) st.cache.slots(), st.cache.gib(),
-                         (long long) filled, st.profile.size());
-        }
-    }
-    if (multi_gpu)
-        std::fprintf(stderr, "strata generate: layer split: CUDA0 runs layers 0-%lld\n", (long long) (split_at[0] - 1));
+int Model::check_nibble_residency(LoadState&) {
     if (nib::any_on()) {
         // STRATA_EXPERT_NIBBLE: every expert of every layer must be in VRAM, in the cache of the card that runs the layer.
         // A converted layer's miss would be computed from the GGUF blob by the CPU or over PCIe, and a non-converted
@@ -2846,52 +2163,10 @@ int Model::load() {
                              "the expert caches are sealed (nothing writes a slot from here on)\n",
                      (long long) g.n_expert, (long long) g.n_layers);
     }
+    return 0;
+}
 
-    // ---- LAYER 2: exact startability probe on the live free figures.  Every session, cache and batch slot is
-    // carved by now, so `cudaMemGetInfo` reads what serve's own_fits (5855-5869) will read.  Run serve's own
-    // predicates on the chosen split: every participant must lend a 512-token chunk, or afford its own buffers
-    // with the 512 MiB headroom.  Serve's live checks stay as the guard; this is the pre-flight confirmation.
-    // STRATA_LAYER_SPLIT_PROBE=0 skips it.
-    static const bool split_probe = strata::settings().is_on("layer-split-probe", true);
-    if (multi_gpu && split_auto && split_probe && !split_at.empty()) {
-        const int ns = (int) stages.size() + 1;
-        const int64_t kPct = get_auto_lend_pct();
-        const int64_t c = 512;
-        bool probe_ok = true;
-        int probe_dev = 0;
-        int64_t probe_need = 0, probe_fb = 0, probe_slots = 0, probe_est = 0;
-        for (int i = 0; i < ns; ++i) {
-            const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
-            const strata::core::OnDevice on(dev);
-            size_t fb = 0, tb = 0;
-            cudaMemGetInfo(&fb, &tb);
-            const strata::core::ExpertCache& xc = i == 0 ? xcache : stages[(size_t) i - 1]->cache;
-            const uint64_t cn = strata::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[(size_t) i - 1]->ss, c);
-            const int64_t slots = xc.slots();
-            const uint64_t avg = slots > 0 ? xc.bytes() / (uint64_t) slots
-                                           : (uint64_t) strata::kernels::cpu::expert_layout().max_blob;
-            const int64_t slots_est = (int64_t) (((cn + 255) / 256 * 256 + avg - 1) / avg);
-            const bool lends = slots > 0 && slots_est > 0 && slots_est + kLendKeep <= slots && slots_est * 100 <= kPct * slots;
-            if (lends) continue;
-            if ((int64_t) cn + (512ll << 20) > (int64_t) fb) {
-                probe_ok = false; probe_dev = dev; probe_need = (int64_t) cn; probe_fb = (int64_t) fb;
-                probe_slots = slots; probe_est = slots_est;
-                break;
-            }
-        }
-        if (probe_ok) {
-            std::fprintf(stderr, "strata generate: layer split auto: L2 probe: the split is startable on the live free figures\n");
-        } else {
-            std::fprintf(stderr, "strata generate: layer split auto: L2 probe: CUDA%d cannot start the prompt path: "
-                                 "a 512-token chunk needs %lld MiB of its own buffers (+512 MiB headroom) with %lld MiB "
-                                 "free, and its %lld-slot cache cannot lend it (needs %lld slots)\n",
-                         probe_dev, (long long) (probe_need >> 20), (long long) (probe_fb >> 20),
-                         (long long) probe_slots, (long long) probe_est);
-            std::fprintf(stderr, "strata generate: to make room: a smaller --max-context, --prefill 512, a smaller "
-                                 "--vram-reserve-mib, an explicit --layer-split, or close other programs using the GPU\n");
-        }
-    }
-
+int Model::open_remote_experts(LoadState& ls) {
     const bool multi_remote = o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
     if (o.expert_cache_remote[0] > 0) {
         if (o.expert_cache <= 0 || profile.empty() || o.no_pool) {
@@ -2964,14 +2239,14 @@ int Model::load() {
                 if (st->cache.slot_of(pr.first, pr.second) >= 0)
                     claimed[(size_t) pr.first * (size_t) g.n_expert + (size_t) pr.second] = 1;
         for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0) {
-            if (!remote_experts[(size_t) r].open(remote_dev[r], o.expert_cache_remote[(size_t) r],
+            if (!remote_experts[(size_t) r].open(ls.remote_dev[r], o.expert_cache_remote[(size_t) r],
                      g.n_layers, g.n_expert, by_device[(size_t) r], xcache, *srcp, claimed, err,
                      o.expert_cache_remote_auto[(size_t) r])) {
                 std::fprintf(stderr, "strata generate: %s\n", err.c_str());
                 return 1;
             }
             std::fprintf(stderr, "strata generate: CUDA%d: %lld additional experts, %.2f GiB; "
-                                 "results return through pinned host rows\n", remote_dev[r],
+                                 "results return through pinned host rows\n", ls.remote_dev[r],
                          (long long) remote_experts[(size_t) r].resident(), remote_experts[(size_t) r].gib());
         }
     }
@@ -2993,7 +2268,11 @@ int Model::load() {
                      std::chrono::duration<double>(Clock::now() - tp0).count(), (long long) xcache.slots(),
                      (long long) (peer.resident() + xcache.slots()), (long long) (g.n_layers * g.n_expert));
     }
+    return 0;
+}
 
+int Model::wire_expert_paths(LoadState&) {
+    strata::kernels::cpu::ExpertPool& pool = *cpu_pool;
     for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
         drive.d.remote[drive.d.remote_count++] = &remote_experts[(size_t) r];
     drive.d.peer = peer.valid() ? &peer : nullptr;
@@ -3115,7 +2394,10 @@ int Model::load() {
     std::fprintf(stderr, "strata generate: %d expert-pool workers%s%s\n", pool.workers(),
                  pool.host_works() ? " + the host thread" : "",
                  o.no_pool ? " (UNUSED: --no-pool)" : "");
+    return 0;
+}
 
+int Model::capture_graphs(LoadState&) {
     // **THE MISALIGNMENT WARNING THAT STOOD HERE IS GONE, BECAUSE THE MISALIGNMENT IS FIXED.**
     //
     // It said the tokens were not the model's, and it was true: `session_loop` handed layer `l`'s expert
@@ -3177,6 +2459,17 @@ int Model::load() {
     mem_mark("the expert cache and the graphs");
     std::fprintf(stderr, "strata generate: session is up (engine %s)\n", STRATA_VERSION);
     return 0;
+}
+
+bool Model::ready_remote_context(int dev) {
+    double free_gib = 0;
+    if (!strata::core::RemoteExperts::preflight(dev, free_gib, err)) {
+        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        return false;
+    }
+    std::fprintf(stderr, "strata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
+                 dev, free_gib);
+    return true;
 }
 
 int Model::build_hit_tables(bool dumping_layers) {
@@ -3860,6 +3153,7 @@ bool pcie_share_gfx12_default() {
     return false;
 #endif
 }
+}  // namespace
 
 // The effective host->device bandwidth of the PCIe link: copies from pinned host memory, as the expert arena's
 // reads are.  The native default share (0.55) was measured on x16 links (~26-28 GB/s); a x8 card in a x8 slot
@@ -3941,6 +3235,7 @@ double probe_pcie_h2d_gbps(std::string* samples) {
 double pcie_frac_for_gbps(double gbps, double base) {
     return gbps <= 0.0 ? base : base * std::min(1.0, gbps / 20.0);
 }
+namespace {
 
 // --pool-affinity measure: `all` against `p-cores` on a hybrid CPU, timed on this pack's own experts.
 //
@@ -4066,6 +3361,8 @@ double ple_direct_rows_per_s(strata::kernels::PleTable& t) {
     }
     return el > 0 ? (double) done / el : -1.0;
 }
+}  // namespace
+
 /// Gets the largest slot an expert cache can hold for this pack: the GGUF `max_blob`, or a converted layer's 4-bit slot
 /// when STRATA_EXPERT_NIBBLE makes that larger (the sizings that count slots of the largest blob would otherwise come
 /// out short of a full cache and leave converted experts out of VRAM, which the switch refuses).
@@ -4120,5 +3417,4 @@ void print_startup_gpu_report(const std::vector<int>& devices) {
                  gr::format_gpu_memory_report(cards, self).c_str());
 }
 
-}  // namespace
 }  // namespace strata::qwen38
