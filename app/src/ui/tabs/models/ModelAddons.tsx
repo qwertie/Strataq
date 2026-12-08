@@ -34,7 +34,7 @@ export function ModelAddons(p: { addons: ModelAddon[]; modelFile: string }) {
         try {
             const request: DownloadRequest = { family: addon.family, addons: [addon.kind], modelFile: p.modelFile };
             await callApi('POST', '/api/downloads', request);
-            setRequested([...requested, addon.kind]);
+            setRequested(current => [...current, addon.kind]);
             setError('');
         } catch (e) {
             setError((e as Error).message);

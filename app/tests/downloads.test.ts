@@ -11,9 +11,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type DownloadableModels } from '../src/base/downloads.ts';
 import { ENGINE_MANIFEST } from '../src/base/engines.ts';
 import { planDownloads } from '../src/downloads/catalog.ts';
+import { DownloadQueue } from '../src/downloads/queue.ts';
 import { findEnginePackage, unpackEnginePackage } from '../src/downloads/engine-releases.ts';
 import { planTensorFile } from '../src/downloads/tensor-file.ts';
-import { downloadRanges, TransferError } from '../src/downloads/transfer.ts';
+import { downloadRanges, fetchBytes, TransferError } from '../src/downloads/transfer.ts';
 import { findEngineBuild } from '../src/engine/builds.ts';
 
 /** The files the test server serves, by path. */
@@ -22,6 +23,8 @@ const FILES = new Map<string, Buffer>();
 const asked: string[] = [];
 /** Number of answers left that the test server cuts off after half their bytes. */
 let dropsLeft = 0;
+/** Files whose response stays open so the tests can stop an active transfer. */
+const heldFiles = new Set<string>();
 let server: Server;
 let base: string;
 let scratch: string;
@@ -35,6 +38,10 @@ beforeAll(async () => {
             res.writeHead(404).end();
             return;
         }
+        if (req.url === '/whole-index') {
+            res.end(file);
+            return;
+        }
         if (!range) {
             res.end(file);
             return;
@@ -44,6 +51,10 @@ beforeAll(async () => {
         res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${file.length}`,
             'Content-Length': end - start + 1 });
         const bytes = file.subarray(start, end + 1);
+        if (heldFiles.has(req.url!)) {
+            res.write(bytes.subarray(0, bytes.length >> 1));
+            return;
+        }
         if (dropsLeft-- > 0) {
             res.write(bytes.subarray(0, bytes.length >> 1), () => res.destroy());
             return;
@@ -64,12 +75,19 @@ afterAll(async () => {
 beforeEach(() => {
     asked.length = 0;
     dropsLeft = 0;
+    heldFiles.clear();
 });
 
 describe('downloadRanges', () => {
     const data = Buffer.from(Array.from({ length: 100_000 }, (_, i) => i * 7 % 256));
     const sha256 = createHash('sha256').update(data).digest('hex');
     const events = { onProgress() {}, onWaiting() {} };
+
+    it('accepts a whole metadata response but refuses it for a bounded range', async () => {
+        FILES.set('/whole-index', Buffer.from('{}'));
+        expect(await fetchBytes(`${base}/whole-index`)).toEqual(Buffer.from('{}'));
+        await expect(fetchBytes(`${base}/whole-index`, 0, 1)).rejects.toThrow(TransferError);
+    });
 
     it('continues after a dropped connection and checks the result', async () => {
         FILES.set('a.bin', data);
@@ -103,6 +121,59 @@ describe('downloadRanges', () => {
     });
 });
 
+describe('DownloadQueue', () => {
+    it('stops at shutdown and resumes the saved queue on restart', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'queue-'));
+        const state = path.join(folder, 'downloads.json');
+        const data = Buffer.alloc(1000, 42);
+        FILES.set('/held.bin', data);
+        FILES.set('/next.bin', data);
+        heldFiles.add('/held.bin');
+        const queue = new DownloadQueue(state);
+        const job = (name: string) => ({ title: name, folder,
+            items: [{ file: path.join(folder, name), link: { url: `${base}/${name}`, size: data.length } }] });
+        try {
+            queue.add(job('held.bin'));
+            queue.add(job('next.bin'));
+            await expect.poll(() => asked.some(a => a.startsWith('/held.bin '))).toBe(true);
+        } finally {
+            await queue.close();
+        }
+        expect(asked.some(a => a.startsWith('/next.bin '))).toBe(false);
+        expect(JSON.parse(await readFile(state, 'utf8'))).toMatchObject([
+            { status: 'downloading' }, { status: 'queued' }]);
+        heldFiles.clear();
+        const restarted = new DownloadQueue(state);
+        try {
+            await expect.poll(() => restarted.getStates().every(d => d.status === 'done')).toBe(true);
+            expect(await readFile(path.join(folder, 'held.bin'))).toEqual(data);
+            expect(await readFile(path.join(folder, 'next.bin'))).toEqual(data);
+        } finally {
+            await restarted.close();
+        }
+    });
+
+    it('closes an active partial file before removing it and starts the next job', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'remove-'));
+        FILES.set('/remove.bin', Buffer.alloc(1000));
+        FILES.set('/after.bin', Buffer.alloc(1000));
+        heldFiles.add('/remove.bin');
+        const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+        try {
+            for (const name of ['remove.bin', 'after.bin']) {
+                queue.add({ title: name, folder, items: [{ file: path.join(folder, name),
+                    link: { url: `${base}/${name}`, size: 1000 } }] });
+            }
+            await expect.poll(() => queue.getStates()[0].doneBytes).toBeGreaterThan(0);
+            await queue.remove(queue.getStates()[0].id);
+            await expect(readFile(path.join(folder, 'remove.bin.part'))).rejects.toThrow();
+            await expect.poll(() => queue.getStates()[0].status, { timeout: 3000 }).toBe('done');
+        } finally {
+            await queue.close();
+        }
+    });
+});
+
 describe('planTensorFile', () => {
     it('takes the tensors with a prefix from a release\'s files into one safetensors file', async () => {
         FILES.set('model.safetensors.index.json', Buffer.from(JSON.stringify({ weight_map: {
@@ -116,6 +187,16 @@ describe('planTensorFile', () => {
             { head });
         expect(await readFile(file)).toEqual(makeSafetensors({ 'mtp.a': [5, 6], 'mtp.b': [7, 8, 9] }));
         await expect(planTensorFile({ ...tensors, size: 6 })).rejects.toThrow(TransferError);
+        const folder = await mkdtemp(path.join(scratch, 'tensor-retry-'));
+        const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+        dropsLeft = 1;
+        try {
+            queue.add({ title: 'drafter', folder, items: [{ file: path.join(folder, tensors.file), tensors }] });
+            await expect.poll(() => queue.getStates()[0].status, { timeout: 3000 }).toBe('done');
+            expect(await readFile(path.join(folder, tensors.file))).toEqual(await readFile(file));
+        } finally {
+            await queue.close();
+        }
     });
 
     /** Makes a safetensors file of U8 tensors, padded as tensor-file.ts pads them. */
@@ -185,6 +266,9 @@ describe('planDownloads', () => {
             path.join(models, 'Q', 'P', 'Q-P-00001-of-00002.gguf'), path.join(shared, 'engram.gguf')]);
         expect(pack.modelFile).toBe(path.join(models, 'Q', 'P', 'Q-P-00001-of-00002.gguf'));
         expect(pictures.items.map(i => i.file)).toEqual([path.join(shared, 'mmproj-Q.gguf')]);
+        const [later] = planDownloads(catalog, { family: 'Q', addons: ['pictures'], modelFile: pack.modelFile },
+            path.resolve('different-models-folder'));
+        expect(later.items.map(i => i.file)).toEqual(pictures.items.map(i => i.file));
     });
 
     it('puts the add-ons of a model on the computer in its folder', () => {

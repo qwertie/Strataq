@@ -27,9 +27,17 @@ export function planDownloads(catalog: DownloadableModels, request: DownloadRequ
         throw new RangeError(`Strataq cannot download a model called "${request.family}".`);
     const familyFolder = path.join(path.resolve(request.folder ?? modelsFolder), family.id);
     const sharedFolder = path.join(familyFolder, `${family.id}-shared`);
-    const addonFolder = request.modelFile ? path.dirname(request.modelFile) : sharedFolder;
+    const addonFolder = request.modelFile ? getAddonFolder(request.modelFile, family) : sharedFolder;
     return [...request.pack ? [planPack(family, request.pack, familyFolder, sharedFolder)] : [],
         ...request.addons.map(kind => planAddon(family, kind, addonFolder))];
+}
+
+/** Keeps later add-ons shared when a preset names a pack in the catalog's folder layout. */
+function getAddonFolder(modelFile: string, family: DownloadFamily): string {
+    const folder = path.dirname(path.resolve(modelFile));
+    const parent = path.dirname(folder);
+    return path.basename(parent) === family.id && family.packs.some(p => p.id === path.basename(folder))
+        ? path.join(parent, `${family.id}-shared`) : folder;
 }
 
 /** Gets the download of a pack of `family` into its folder in `familyFolder`; the files that packs share go in

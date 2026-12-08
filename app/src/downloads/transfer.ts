@@ -41,18 +41,29 @@ export async function downloadRanges(file: string, ranges: readonly ByteRange[],
     const total = head.length + ranges.reduce((sum, r) => sum + r.length, 0);
     const part = `${file}.part`;
     const hash = { hash: createHash('sha256'), bytes: 0 };
+    await retryTransfer(() => writeMissingBytes(part, total, head, ranges, hash, events, signal), events, signal,
+        () => hash.bytes);
+    signal.throwIfAborted();
+    if (sha256 && hash.hash.digest('hex') !== sha256) {
+        await rm(part, { force: true });
+        throw new TransferError(`${file} arrived damaged (its SHA-256 does not match); download it again.`);
+    }
+    await rename(part, file);
+}
+
+/** Retries network work for the queue, including the small reads that plan a tensor download. */
+export async function retryTransfer<T>(work: () => Promise<T>, events: TransferEvents, signal: AbortSignal,
+    getProgress = () => 0): Promise<T> {
     let failures = 0;
     for (;;) {
         signal.throwIfAborted();
-        const before = hash.bytes;
+        const before = getProgress();
         try {
-            await writeMissingBytes(part, total, head, ranges, hash, events, signal);
-            break;
+            return await work();
         } catch (e) {
             if (signal.aborted || e instanceof TransferError)
                 throw e;
-            // The waits grow while tries bring nothing, and start small again after one that brought bytes
-            if (hash.bytes > before)
+            if (getProgress() > before)
                 failures = 0;
             const wait = Math.min(MAX_RETRY_WAIT, 1000 * 2 ** failures++);
             events.onWaiting(`${(e as Error).message} Trying again in ${Math.round(wait / 1000)} s.`);
@@ -60,11 +71,6 @@ export async function downloadRanges(file: string, ranges: readonly ByteRange[],
             events.onWaiting(undefined);
         }
     }
-    if (sha256 && hash.hash.digest('hex') !== sha256) {
-        await rm(part, { force: true });
-        throw new TransferError(`${file} arrived damaged (its SHA-256 does not match); download it again.`);
-    }
-    await rename(part, file);
 }
 
 /** Gets the URL of a file of a Hugging Face repository at a commit, on Hugging Face or the mirror that `HF_ENDPOINT`
@@ -77,7 +83,9 @@ export function getHuggingFaceUrl(repo: string, revision: string, filePath: stri
 /** Reads `length` bytes from `start` of the file at `url`, or the whole file if `length` is absent (a small read: a
  *  header or an index). */
 export async function fetchBytes(url: string, start = 0, length?: number, signal?: AbortSignal): Promise<Buffer> {
-    const response = await openRange(url, start, length === undefined ? undefined : start + length - 1, signal);
+    const timeout = AbortSignal.timeout(STALL_TIME);
+    const response = await openRange(url, start, length === undefined ? undefined : start + length - 1,
+        signal ? AbortSignal.any([signal, timeout]) : timeout);
     const bytes = Buffer.from(await response.arrayBuffer());
     if (length !== undefined && bytes.length !== length)
         throw new Error(`${url} gave ${bytes.length} bytes where ${length} were asked for.`);
@@ -98,9 +106,13 @@ async function writeMissingBytes(part: string, total: number, head: Buffer, rang
     const output = await open(part, 'a');
     try {
         const write = async (bytes: Uint8Array) => {
-            await output.write(bytes);
-            hash.hash.update(bytes);
-            size = hash.bytes += bytes.length;
+            for (let offset = 0; offset < bytes.length;) {
+                signal.throwIfAborted();
+                const { bytesWritten } = await output.write(bytes.subarray(offset));
+                hash.hash.update(bytes.subarray(offset, offset + bytesWritten));
+                size = hash.bytes += bytesWritten;
+                offset += bytesWritten;
+            }
         };
         if (size < head.length)
             await write(head.subarray(size));
@@ -163,15 +175,19 @@ async function* streamRange(url: string, start: number, end: number, signal: Abo
 async function openRange(url: string, start: number, end?: number, signal?: AbortSignal): Promise<Response> {
     for (let redirects = 0; redirects < 10; redirects++) {
         const token = process.env.HF_TOKEN || process.env.HUGGING_FACE_HUB_TOKEN;
-        const isHuggingFace = /(^|\.)huggingface\.co$/.test(new URL(url).hostname);
+        const target = new URL(url);
+        const isHuggingFace = target.protocol === 'https:' && /(^|\.)huggingface\.co$/.test(target.hostname);
         const response = await fetch(url, { signal, redirect: 'manual', headers: {
             Range: `bytes=${start}-${end ?? ''}`,
             ...token && isHuggingFace && { Authorization: `Bearer ${token}` } } });
         const location = response.headers.get('location');
         if (response.status >= 300 && response.status < 400 && location) {
+            await response.body?.cancel();
             url = new URL(location, url).href;
             continue;
         }
+        if (response.status === 200 && start === 0 && end === undefined)
+            return response;
         if (response.status === 206 && response.headers.get('content-range')?.startsWith(`bytes ${start}-`))
             return response;
         await response.body?.cancel();
@@ -188,11 +204,17 @@ async function openRange(url: string, start: number, end?: number, signal?: Abor
 
 /** Waits `ms` milliseconds; throws an AbortError at once when `signal` aborts. */
 function waitFor(ms: number, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(resolve, ms);
-        signal.addEventListener('abort', () => {
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', abort);
+            resolve();
+        }, ms);
+        signal.addEventListener('abort', abort, { once: true });
+
+        function abort() {
             clearTimeout(timer);
             reject(signal.reason);
-        }, { once: true });
+        }
     });
 }

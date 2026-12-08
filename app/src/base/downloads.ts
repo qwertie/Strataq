@@ -106,7 +106,8 @@ export interface DownloadState {
 }
 
 /** What `POST /api/downloads` asks for: a pack and the add-ons to get with it, or add-ons alone for a model on the
- *  computer (its first file, `modelFile`), which go in the model's own folder. */
+ *  computer (its first file, `modelFile`). Add-ons go in the family's shared folder for downloaded packs, or the
+ *  model's own folder otherwise. */
 export interface DownloadRequest {
     family: string;
     pack?: string;

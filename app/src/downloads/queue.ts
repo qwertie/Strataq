@@ -2,15 +2,15 @@
  *  The server's downloads: a queue, kept in a file so that it survives a restart, whose downloads run one at a
  *  time in the order they were asked for. A download that loses its connection waits and goes on by itself.
  */
-import { mkdirSync, readFileSync } from 'node:fs';
-import { mkdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 
 import { type DownloadState, type TensorDownload } from '../base/downloads.ts';
 import { formatBytes } from '../base/format.ts';
 import { unpackEnginePackage } from './engine-releases.ts';
 import { planTensorFile } from './tensor-file.ts';
-import { downloadRanges, TransferError } from './transfer.ts';
+import { downloadRanges, retryTransfer, TransferError } from './transfer.ts';
 
 /** A download that downloadQueue.add takes: what to get and where. */
 export interface NewDownload {
@@ -48,7 +48,11 @@ export class DownloadQueue {
     private readonly file: string;
     private readonly jobs: Job[];
     /** The job that runs, and how to stop it. */
-    private running?: { job: Job; stop: AbortController; doneBytes: number; speed?: number };
+    private running?: { job: Job; stop: AbortController; doneBytes: number; speed?: number; settled?: Promise<void> };
+    /** Prevents the queue from starting work after shutdown begins. */
+    private closed = false;
+    /** Counts removals whose partial files may still be open. */
+    private removals = 0;
 
     /** Opens the queue kept in `file` and goes on with its downloads. */
     constructor(file: string) {
@@ -105,21 +109,31 @@ export class DownloadQueue {
     /** Takes a download off the list; an unfinished one's partial files are deleted, finished files are kept. */
     async remove(id: string): Promise<void> {
         const job = this.getJob(id);
-        this.stopIfRunning(job);
-        this.jobs.splice(this.jobs.indexOf(job), 1);
-        this.save();
-        if (job.status !== 'done')
-            await Promise.all(job.items.map(item => rm(`${item.file}.part`, { force: true })));
+        this.removals++;
+        try {
+            const settled = this.running?.job === job ? this.running.settled : undefined;
+            this.stopIfRunning(job);
+            this.jobs.splice(this.jobs.indexOf(job), 1);
+            this.save();
+            await settled;
+            if (job.status !== 'done')
+                await Promise.all(job.items.map(item => rm(`${item.file}.part`, { force: true })));
+        } finally {
+            this.removals--;
+            this.runNext();
+        }
     }
 
-    /** Stops the download that runs, keeping its bytes for the next start. */
-    close(): void {
+    /** Stops the active download and waits for its files to close, keeping its bytes for the next start. */
+    async close(): Promise<void> {
+        this.closed = true;
         this.running?.stop.abort();
+        await this.running?.settled;
     }
 
     /** Starts the oldest queued download if none runs. */
     private runNext() {
-        if (this.running)
+        if (this.running || this.closed || this.removals)
             return;
         // A download that ran when the server stopped goes on first
         const job = this.jobs.find(j => j.status === 'downloading' || j.status === 'waiting')
@@ -129,7 +143,9 @@ export class DownloadQueue {
         const run: DownloadQueue['running'] & {} = { job, stop: new AbortController(), doneBytes: 0 };
         this.running = run;
         job.status = 'downloading';
-        void this.download(run).then(() => {
+        run.settled = this.download(run).then(() => {
+            if (run.stop.signal.aborted)
+                return;
             job.status = 'done';
             job.message = undefined;
         }, (e: Error) => {
@@ -152,6 +168,7 @@ export class DownloadQueue {
         let finished = 0;
         let sample = { time: Date.now(), bytes: 0 };
         for (const item of job.items) {
+            stop.signal.throwIfAborted();
             const size = getItemSize(item);
             if (!await isOnDisk(item)) {
                 await mkdir(path.dirname(item.file), { recursive: true });
@@ -174,7 +191,8 @@ export class DownloadQueue {
                     await downloadRanges(item.file, [{ url: item.link.url, start: 0, length: size }], events,
                         stop.signal, { sha256: item.link.sha256 });
                 } else {
-                    const { head, ranges } = await planTensorFile(item.tensors, stop.signal);
+                    const { head, ranges } = await retryTransfer(() => planTensorFile(item.tensors, stop.signal),
+                        events, stop.signal);
                     await downloadRanges(item.file, ranges, events, stop.signal, { head });
                 }
             }
@@ -184,6 +202,7 @@ export class DownloadQueue {
         if (job.unpackTo) {
             await mkdir(job.unpackTo, { recursive: true });
             for (const item of job.items) {
+                stop.signal.throwIfAborted();
                 await unpackEnginePackage(item.file, job.unpackTo);
                 await rm(item.file);
             }
@@ -206,9 +225,13 @@ export class DownloadQueue {
 
     /** Writes the queue to its file. */
     private save() {
-        mkdirSync(path.dirname(this.file), { recursive: true });
-        void writeFile(this.file, JSON.stringify(this.jobs, undefined, 1))
-            .catch(e => console.error(`[strataq] Could not save the downloads in ${this.file}:`, e));
+        try {
+            mkdirSync(path.dirname(this.file), { recursive: true });
+            writeFileSync(`${this.file}.tmp`, JSON.stringify(this.jobs, undefined, 1));
+            renameSync(`${this.file}.tmp`, this.file);
+        } catch (e) {
+            console.error(`[strataq] Could not save the downloads in ${this.file}:`, e);
+        }
     }
 }
 

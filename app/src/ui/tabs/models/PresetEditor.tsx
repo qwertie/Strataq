@@ -129,7 +129,7 @@ export const PresetEditor = observer(function PresetEditor(p: {
                         {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
                     </div>
                     {check?.addons && check.model && 'file' in check.model &&
-                        <ModelAddons addons={check.addons} modelFile={check.model.file}/>}
+                        <ModelAddons key={check.model.file} addons={check.addons} modelFile={check.model.file}/>}
                     <Expander title="More settings">
                         <FlexColumn gap={14}>
                             <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>

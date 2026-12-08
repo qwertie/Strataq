@@ -165,8 +165,7 @@ export class AppServer implements ChatHost {
 
     /** Unloads the model and ends the MCP servers, before the server exits. */
     async close() {
-        this.downloads.close();
-        await Promise.all([this.unload(), this.mcp.close()]);
+        await Promise.all([this.downloads.close(), this.unload(), this.mcp.close()]);
     }
 
     getStatus(): ServerStatus {
