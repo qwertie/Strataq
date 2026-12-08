@@ -71,6 +71,12 @@ const COLUMN_LIST = [
     { name: 'date', heading: 'Date and git hash', width: 150,
         getCell: ({ entry, test, summary: s }) => ({ text: `${s.date.slice(0, 10)}: ${entry.commit}`,
             tip: `${countOf(test.runs.length, 'run')}, ${countOf(s.trials, 'trial')}` }) },
+    { name: 'answers', heading: 'Answers', width: 170,
+        tip: 'The first 4 hex digits of a hash of the greedy answer to each standard prompt. Rows with the same digits '
+            + 'answered the same, so a change of code or settings that changes them changed the output. Hover over the '
+            + 'digits to see the start of each answer.',
+        getCell: ({ summary: { answers } }) => ({ text: answers?.map(a => a.hash.slice(0, 4)).join(' ') ?? '',
+            tip: answers?.map((a, i) => `${i + 1}. ${a.hash}: ${a.start}`).join('\n') }) },
     { name: 'settings', heading: 'Settings & Notes', width: 420,
         getCell: facts => {
             const text = getSettingsText(facts.entry, facts.test);

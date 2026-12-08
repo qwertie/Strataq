@@ -45,7 +45,7 @@ describe('addLoad', () => {
         expect(file.entries).toHaveLength(2);
     });
 
-    it('keeps optional answer fingerprints without changing the page summary', () => {
+    it('keeps optional answer fingerprints and puts the latest in the page summary', () => {
         const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
         const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
         addLoad(file, INPUTS, load, results);
@@ -56,7 +56,7 @@ describe('addLoad', () => {
         expect(saved.entries).toHaveLength(1);
         expect(saved.entries[0].loads[0].answers).toBeUndefined();
         expect(saved.entries[0].loads[1].answers).toEqual(answers);
-        expect(summarize(entry, entry.tests[0])).toEqual({ ...before, trials: before.trials * 2 });
+        expect(summarize(entry, entry.tests[0])).toEqual({ ...before, trials: before.trials * 2, answers });
     });
 
     it('keeps different engine binaries, sampling requests and tests\' settings separate', () => {

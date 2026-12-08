@@ -229,6 +229,8 @@ export interface BenchmarkSummary {
     /** The latest run's date. */
     date: string;
     trials: number;
+    /** The answer fingerprints of the latest engine start of the test that recorded any (EngineLoad.answers). */
+    answers?: AnswerPrint[];
 }
 
 /** The prompts the benchmark's conversations get, in order (`sp`). The first is the one upstream Strata uses. */
@@ -332,6 +334,7 @@ export function summarize(entry: BenchmarkEntry, test: BenchmarkTest): Benchmark
         acceptance: drafted > 0 ? kept / drafted : undefined,
         date: test.runs.map(r => r.date).sort().at(-1) ?? '',
         trials: trials.length,
+        answers: loads.filter(l => l.answers).sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.answers,
     };
 }
 
