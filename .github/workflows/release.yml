@@ -5,8 +5,10 @@ name: Release
 #   the engine packages (strataq-engines-<tag>-<system>-<card>), which the app downloads, and
 #   the installers: Windows (NSIS, per-user), Linux (.deb and AppImage).
 # The engines are built for any x86-64 processor with AVX2 (STRATAQ_PORTABLE) and for the card architectures below,
-# on runners without a graphics card. The Windows AMD (HIP) package is built by hand on a Windows PC with the HIP SDK
-# and attached with `gh release upload`, as tools/installation/README.md says.
+# on runners without a graphics card. The AMD (HIP) engines are built against AMD's ROCm wheels that
+# data/rocm-wheels.json pins (tools/installation/get-rocm-sdk.ts), the libraries the app downloads to run them; the
+# Windows AMD package is built by hand on a Windows PC and attached with `gh release upload`, as
+# tools/installation/README.md says.
 
 on:
   push:
@@ -47,18 +49,23 @@ jobs:
       matrix:
         include:
           - { backend: cuda, image: 'nvidia/cuda:13.0.2-devel-ubuntu24.04' }
-          - { backend: hip, image: 'rocm/dev-ubuntu-24.04:7.2.4-complete' }
+          - { backend: hip, image: 'ubuntu:24.04' }
     steps:
       - name: Tools
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ gh
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ gh unzip
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: ROCm SDK
+        if: matrix.backend == 'hip'
+        run: |
+          node tools/installation/get-rocm-sdk.ts "$RUNNER_TEMP/rocm"
+          echo "ROCM_PATH=$RUNNER_TEMP/rocm/_rocm_sdk_devel" >> "$GITHUB_ENV"
       - name: Build
         env:
           STRATAQ_BACKEND: ${{ matrix.backend }}
