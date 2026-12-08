@@ -46,6 +46,8 @@ While making changes:
 
 Use a subagent to review the code you just wrote, but start by giving the subagent minimal context: instruct it to read the main AGENTS.md, and the diff hunks themselves, plus some basic context that including the name of the class and function(s) being modified and a few relevant lines of code above, but not below, the changes. Limiting context is deliberate because the subagent is asked to notice things that are unclear when broad context is missing. Also direct it to read SKILL.second-pass.md in this skill's folder, which you need not read yourself.
 
+When one feature lands as several small commits, review the whole series once (its combined diff), not once per commit.
+
 The subagent should call you back to get your user's original prompts, Q&A, and user-approved final plan if any, to help it finish the review. It'll report its changes and any unresolved findings. If you made a commit already, DO NOT make a second one for second-pass changes; amend instead.
 
 If it found an issue that is hard to avoid without a lot more code or work,
