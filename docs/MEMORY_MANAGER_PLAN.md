@@ -215,7 +215,7 @@ paired starts against the build before it: one conversation 32.6 → 33.6 tokens
 (+4%). The GPU's idle time between windows fell from 2.6–3.5 ms to 1.6–1.8 ms. It does not engage with the drafter
 (4 rows), with `--gpu-mib 30000` (experts on the CPU) or on prompts, and there the speed is unchanged. The setting
 is on by default on every card, although only the Strix Halo has measured it. `STRATA_EARLY_LAUNCH=0` turns it off
-at start. `CHANGE_SETTINGS early_launch=0/1` switches it between requests; turning it on requires that it was on
+at start. `CHANGE_SETTINGS early-launch=0/1` switches it between requests; turning it on requires that it was on
 at start. It does not work with the stage profiler (`STRATA_VERIFY_PROFILE`); the verify trace was not tested with it.
 
 Why it stays off with the drafter: the drafter decides how many rows the next step needs only after the window before
@@ -360,9 +360,10 @@ New engine commands (between and during requests, like `LIST_CONVERSATIONS`):
 - `GET_MEMORY_USE` reports every pool: per memory, its size and its pages by use (experts, active conversations, paused
   conversations, drafter, free), and the settings above. The old engines answer it too, read-only, from what they know
   (sizes from their startup, `LIST_CONVERSATIONS` bytes), so the panel shows them.
-- `CHANGE_SETTINGS <name>=<value> [...]` changes settings live: `memory_mib.<memory>`, `tokens_min`, `tokens_max`,
-  `ssd_pause_mib`, `drafter on|off`, `concurrent`, `rows`, `lookahead`. The engine answers with the new
-  `GET_MEMORY_USE` report or `ERR <why>` (for example "the biggest active conversation needs 3.1 GiB").
+- `CHANGE_SETTINGS <name>=<value> [...]` changes settings live, by their names in the settings list: `gpu-mib`,
+  `ram-mib`, `tokens-min`, `tokens-max`, `ssd-pause-mib`, `drafter on|off`, `concurrent`, `rows`, `lookahead`.
+  The engine answers with the new `GET_MEMORY_USE` report or `ERR <why>`
+  (for example "the biggest active conversation needs 3.1 GiB").
 
 The server forwards both through one endpoint (`GET/POST /v1/memory`); "save as default" writes the run config
 (`strata-<model>.json`), the one file the web page, the app and the Terminal all read.

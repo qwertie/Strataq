@@ -5,8 +5,9 @@
  *  Results live in the checkout's `benchmarks/` folder, one file per month and model:
  *  `benchmarks/<YYYY-MM>/benchmark-results-<model>.json` (a `BenchmarkFile`), listed in `benchmarks/index.json`
  *  (a `BenchmarkIndex`). A file holds one `BenchmarkEntry` per set of inputs (model, quant, commit, hardware and
- *  settings). Each run of the benchmark script starts the engine once and measures a battery of tests in it; it adds
- *  an `EngineLoad` to the entry that has the same inputs, and a `TestRun` to each of the entry's tests it measured.
+ *  settings). Each start of the engine by the benchmark script measures a battery of tests, or one test of it with
+ *  --unload-between; it adds an `EngineLoad` to the entry that has the same inputs (the memory given to the engine
+ *  may differ a little: ALLOC_TOLERANCE), and a `TestRun` to each of the entry's tests it measured.
  */
 
 /** Identifies the format of a results file. */
@@ -28,7 +29,8 @@ export interface BenchmarkFile {
     entries: BenchmarkEntry[];
 }
 
-/** The results of one set of inputs. Every field but `loads` and `tests` identifies the entry (getInputsKey). */
+/** The results of one set of inputs. Every field but `loads` and `tests` identifies the entry (getInputsKey); the
+ *  memory given to the engine need only match within ALLOC_TOLERANCE. */
 export interface BenchmarkEntry {
     /** The model's name, e.g. `Qwen3.8-Flash-Next`. */
     model: string;
@@ -155,8 +157,9 @@ export interface TestSettings {
     /** Most tokens per step: the conversations' and the drafter's guesses together, which take the rows the
      *  conversations leave free. */
     rows: number;
-    /** The temperature of the test's requests, when it differs from `settings.sampling`'s. */
-    temperature?: number;
+    /** The settings the test changes, by name: request keys (as `BenchmarkSettings.sampling` names them, e.g.
+     *  `temperature`) and the engine's settings (as its `--list-settings` names them, e.g. `lookahead`). */
+    set?: Record<string, string | number>;
 }
 
 /** One test of an entry and its runs, each in another start of the engine. */
@@ -172,6 +175,12 @@ export interface TestRun {
     vramPct: number;
     /** Each GPU's memory that experts took then, in GB (2^30 bytes). */
     experts?: number[];
+    /** The RAM's pool that the engine had then, in GB. It and `gpuAlloc` are present only when one of them differs
+     *  from its entry's Hardware (getRunAllocs). */
+    ramAlloc?: number;
+    /** The memory the engine had on each GPU then, in GB, as `GpuInfo.alloc` counts it: it grows by the drafter's
+     *  weights once the drafter has loaded. */
+    gpuAlloc?: number[];
     trials: GenTrial[];
 }
 
@@ -235,31 +244,50 @@ export const SLOW_LIMITS = { vramPct: 20, ssd: 1, pcie: 5, ram: 25, vram: 200 } 
 export const HACKS_OFF: readonly string[] = ['--expert-skip-hack', '0', '--expert-drop-pct-hack', '0',
     '--disk-skip-hack', '0', '--route-prior-pct', '0'];
 
+/**
+ *  How much the memory given to the engine (Hardware's `ramAlloc` and each GPU's `alloc`) may differ between two
+ *  engine starts that share an entry, as a share of the larger figure. The engine takes what the operating system
+ *  has free at its start, which varies by a few percent, and a GPU's figure grows by the drafter's weights when the
+ *  drafter loads; a separate entry for each would split the runs of one setup.
+ */
+export const ALLOC_TOLERANCE = 0.05;
+
 /** Gets the key that tells whether two entries, or two tests, have the same inputs: every field but their
- *  measurements (`loads`, `tests` and `runs`). */
+ *  measurements (`loads`, `tests` and `runs`) and the memory given to the engine, which addLoad compares within
+ *  ALLOC_TOLERANCE. */
 export function getInputsKey(item: EntryInputs | TestSettings): string {
     const { loads: _, tests: __, runs: ___, ...inputs } = { loads: undefined, tests: undefined, runs: undefined,
         ...item };
-    return JSON.stringify(sortKeys(inputs));
+    // (JSON leaves out the memory figures, made undefined)
+    const hardware = 'hardware' in inputs ? { ...inputs.hardware, ramAlloc: undefined,
+        gpus: inputs.hardware.gpus.map(g => ({ ...g, alloc: undefined })) } : undefined;
+    return JSON.stringify(sortKeys({ ...inputs, hardware }));
 }
 
 /** Adds an engine start's `load` and test `results` to the entry of `file` that has the inputs `inputs` (and to its
- *  tests that have the results' settings), adding the entry and tests that are not there yet. */
+ *  tests that have the results' settings), adding the entry and tests that are not there yet. The entry keeps its
+ *  memory figures; a run keeps its own (`TestRun.ramAlloc`, `gpuAlloc`) only where they differ from them. */
 export function addLoad(file: BenchmarkFile, inputs: EntryInputs, load: EngineLoad,
     results: readonly TestResult[]): void {
-    const key = getInputsKey(inputs);
-    let entry = file.entries.find(e => getInputsKey(e) === key);
+    const key = getInputsKey(inputs), allocs = getAllocs(inputs.hardware);
+    let entry = file.entries.find(e => getInputsKey(e) === key && getAllocs(e.hardware)
+        .every((gb, i) => Math.abs(gb - allocs[i]) <= ALLOC_TOLERANCE * Math.max(gb, allocs[i])));
     if (!entry)
         file.entries.push(entry = { ...inputs, loads: [], tests: [] });
     entry.loads.push(load);
     for (const { test, run } of results) {
-        const testKey = getInputsKey(test);
+        const testKey = getInputsKey(test), recorded = omitEntryAllocs(run, entry.hardware);
         const existing = entry.tests.find(t => getInputsKey(t) === testKey);
         if (existing)
-            existing.runs.push(run);
+            existing.runs.push(recorded);
         else
-            entry.tests.push({ ...test, runs: [run] });
+            entry.tests.push({ ...test, runs: [recorded] });
     }
+}
+
+/** Gets the memory the engine had when `run` started, in GB: the RAM's pool, then each GPU's. */
+export function getRunAllocs(hardware: Hardware, run: TestRun | undefined): number[] {
+    return run?.ramAlloc !== undefined && run.gpuAlloc ? [run.ramAlloc, ...run.gpuAlloc] : getAllocs(hardware);
 }
 
 /** Summarizes one of an entry's tests over all of its runs and trials. */
@@ -296,15 +324,19 @@ export function summarize(entry: BenchmarkEntry, test: BenchmarkTest): Benchmark
 }
 
 /** Describes a test as the benchmarks page and the benchmark script show it: conversations + draft rows, with the
- *  test's own temperature, e.g. `2 + 6, T=0`. */
+ *  settings it changes, e.g. `2 + 6, temperature=0`. */
 export function formatTest(test: TestSettings): string {
-    return `${test.concurrency} + ${test.rows - test.concurrency}`
-        + (test.temperature === undefined ? '' : `, T=${test.temperature}`);
+    return [`${test.concurrency} + ${test.rows - test.concurrency}`, ...formatSet(test)].join(', ');
+}
+
+/** Gets the settings a test changes as `name=value` texts. */
+export function formatSet(test: TestSettings): string[] {
+    return Object.entries(test.set ?? {}).map(([name, value]) => `${name}=${value}`);
 }
 
 /** Gets the temperature of a test's requests. */
 export function getTemperature(entry: BenchmarkEntry, test: TestSettings): number {
-    return test.temperature ?? Number(entry.settings.sampling?.temperature ?? 0);
+    return Number(test.set?.temperature ?? entry.settings.sampling?.temperature ?? 0);
 }
 
 /**
@@ -381,6 +413,17 @@ export function getLongPrompt(words = 6000): string {
 export function median(values: readonly number[]): number {
     const sorted = [...values].sort((a, b) => a - b);
     return sorted.length ? (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2 : NaN;
+}
+
+/** Gets the memory given to the engine as Hardware records it, in GB: the RAM's pool, then each GPU's. */
+function getAllocs(hardware: Hardware): number[] {
+    return [hardware.ramAlloc, ...hardware.gpus.map(g => g.alloc)];
+}
+
+/** Gets `run` without its memory figures when they are its entry's (`hardware`). */
+function omitEntryAllocs(run: TestRun, hardware: Hardware): TestRun {
+    const { ramAlloc: _, gpuAlloc: __, ...rest } = run, entryAllocs = getAllocs(hardware);
+    return getRunAllocs(hardware, run).every((gb, i) => gb === entryAllocs[i]) ? rest : run;
 }
 
 function sum(values: readonly number[]): number {

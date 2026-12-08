@@ -24,6 +24,9 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"gu-swiglu", "1"},           // -0.8, -1.4
             {"qsa-rows", "1"},            // -0.5, -1.2
             {"b6-mmvq-rows", "1"},        // A4000 0, 3060 -1.7
+            // the fused prompt expert kernels instead of MMQ (they round differently).  Qwen3.8 IQ3_S, each card alone,
+            // 2 starts x 2 reads: 1K prompt RTX 3080 365 -> 387 tok/s, RTX 3060 89 -> 93; 4K-16K within 1%.
+            {"pf-fused", "1"},
         };
     } else if (mj == 6 && mn == 0) {
         if (!strata::settings().is_on("sm60-perf", true)) return t;
@@ -48,7 +51,7 @@ std::vector<std::string> apply_nv_defaults(int major, int minor) {
     }
     if (!set.empty()) {
         const bool sm86 = strata::cc_major_of(major) == 8;
-        std::fprintf(stderr, "strata: %s: %zu exact speed switches on by default (%s=0 turns them off; a switch you set is kept): ",
+        std::fprintf(stderr, "strata: %s: %zu speed switches on by default (%s=0 turns them off; a switch you set is kept): ",
                      sm86 ? "sm_86 (Ampere)" : "sm_60 (Pascal)", set.size(),
                      strata::get_variable_name(sm86 ? "sm86-perf" : "sm60-perf").c_str());
         for (size_t i = 0; i < set.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", set[i].c_str());

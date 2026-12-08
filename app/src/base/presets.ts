@@ -26,7 +26,8 @@ export interface Preset {
     /** Folders added to PATH (Windows) or LD_LIBRARY_PATH (Linux) for the engine's libraries. */
     lib_dirs?: string[];
     /** Environment variables of other programs (such as `HSA_USERPTR_FOR_PAGED_MEM`) for the engine. An engine
-     *  setting (`STRATA_NAME`) found here becomes its flag in `args` when the preset is read (`getPresetWithEnv`). */
+     *  setting (`STRATA_<NAME>`) found here becomes its flag in `args` when the preset is read
+     *  (`getPresetWithEnv`). */
     env?: Record<string, string>;
     /** GPU indices the engine may use (sets CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES): one card (`2`), or
      *  several (`[0, 2]` or `"0,2"`), which split the model's layers between them unless `args` has
@@ -154,8 +155,8 @@ export function setArg(args: readonly string[] | undefined, flag: string, value:
 }
 
 /**
- *  Gets `preset` with the environment variables `env` added. A variable holding an engine setting (`STRATA_NAME`)
- *  goes into `args` as that setting's flag (`--name`), since the engines read the two alike; with `overriding` false,
+ *  Gets `preset` with the environment variables `env` added. A variable holding an engine setting (`STRATA_<NAME>`)
+ *  goes into `args` as that setting's flag (`--<name>`), since the engines read the two alike; with `overriding` false,
  *  a flag already in `args` keeps its value, as the engines prefer the flag. An empty value removes the flag when
  *  `overriding`, as the engines ignore an empty variable. Other programs' variables go into `env`, which is left out
  *  when none remain. Precedence across older spellings is limited to FLAG_ALIASES; the full alias catalog
@@ -195,6 +196,7 @@ function getSettingFlag(variable: string): string | undefined {
 const FLAG_ALIASES: Record<string, { flag: string; convert(value: string): string }> = {
     // --route-tail-skip R keeps each token's top R experts, which --expert-skip-hack spells -R
     '--route-tail-skip': { flag: '--expert-skip-hack', convert: v => /^\d+$/.test(v) ? String(-Number(v)) : v },
+    '--prefill': { flag: '--prefill-chunk', convert: v => v },
 };
 
 /** Tells whether `f` is `flag` or one of its older spellings. */

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -54,7 +55,7 @@ describe('picture files', () => {
         const file = path.join(scratch, 'four.png');
         await writeFile(file, png);
         expect(await readPicture(file)).toEqual(png);
-        expect(await readPicture(new URL(`file:///${file.replaceAll('\\', '/')}`).href)).toEqual(png);
+        expect(await readPicture(pathToFileURL(file).href)).toEqual(png);
         for (const source of ['\\\\host\\share\\x.png', '//host/share/x.png'])
             await expect(readPicture(source)).rejects.toThrow(/network paths/);
         await expect(readPicture('relative/x.png')).rejects.toThrow(/full path/);

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -18,7 +18,9 @@ import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/
 import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
 import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
 
-const scratch = await mkdtemp(path.join(os.tmpdir(), 'strataq-packs-test-'));
+// The real path, as preparePack names a pack by its model's real folder and a temporary folder may be a short name
+// such as C:\Users\RUNNER~1 or a link
+const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), 'strataq-packs-test-')));
 afterAll(() => rm(scratch, { recursive: true, force: true }));
 
 describe('formatPythonFloat and formatPythonJson', () => {

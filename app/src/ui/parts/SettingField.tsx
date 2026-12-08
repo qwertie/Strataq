@@ -1,8 +1,9 @@
 import { observer } from '@legendapp/state/react';
 import { type CSSProperties } from 'react';
 
+import { type LiveValues } from '../../base/engine-types.ts';
 import { type SizedModel } from '../../base/model-sizes.ts';
-import { getBound, getHelp, type HelpTable, type LiveValues, type SettingInfo } from '../../base/settings.ts';
+import { getBound, getHelp, type HelpTable, type SettingInfo } from '../../base/settings.ts';
 import { Checkbox, NumberField, Select, TextField } from '../common/fields.tsx';
 import { type Holder } from '../common/holders.ts';
 import { PathField } from './PathField.tsx';

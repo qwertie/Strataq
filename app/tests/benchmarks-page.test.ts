@@ -58,6 +58,12 @@ describe('benchmarks page rows', () => {
         expect(getRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
     });
 
+    it('shows the memory of the test\'s latest run when it differs from the entry\'s', () => {
+        const entry = makeEntry();
+        entry.tests[0].runs.push({ ...entry.tests[0].runs[0], ramAlloc: 21.4, gpuAlloc: [14.9] });
+        expect(getRow(entry).cells.memory.text).toBe('21.4+14.9');
+    });
+
     it('shortens the usual CPU and GPU names', () => {
         const entry = makeEntry();
         entry.hardware.cpu = 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S';
@@ -75,15 +81,17 @@ describe('benchmarks page rows', () => {
     it('makes a row of each test, with its temperature and its drafter state\'s prompt speed', () => {
         const entry = makeEntry();
         entry.hardware.gpus[0].sharedGB = 40;
-        entry.tests.push({ concurrency: 1, rows: 1, temperature: 0,
+        entry.tests.push({ concurrency: 1, rows: 1, set: { temperature: 0 },
             runs: [{ date: entry.loads[0].date, vramPct: 20, trials: [{ tokens: 500, seconds: 10 }] }] });
         const [drafting, plain] = getTestRows(entry, 'k');
         expect(plain.key).toBe('k/1');
-        expect(plain.groups?.test).toBe('1 + 0, T=0');
+        expect(plain.groups?.test).toBe('1 + 0, temperature=0');
         expect(plain.cells.concurrency.text).toBe('1 + 0 (sp)');
         expect(plain.cells.pp.text).toMatch(/^1000 /);
         expect(drafting.cells.pp.text).toMatch(/^700 /);
-        expect(plain.cells.settings.text).toMatch(/^T=0, /);
+        expect(plain.cells.settings.text).toMatch(/^T=0, standard, /);
+        entry.tests[0].set = { 'draft-rule': 'exact', lookahead: 3 };
+        expect(getTestRows(entry, 'k')[0].cells.settings.text).toMatch(/^T=.7-e, draft-rule=exact, lookahead=3, /);
         expect(plain.cells.memory.tip).toBe('Total: 64+24 (+40 shared) GB');
     });
 

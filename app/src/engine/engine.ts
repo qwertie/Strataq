@@ -208,7 +208,8 @@ export class Engine extends EventEmitter {
         return parseMemoryReport(await this.ask('GET_MEMORY_USE', 'END_MEMORY', 30));
     }
 
-    /** Changes live settings (`{ rows: 4 }`, engine spellings) and gets the memory report after the change.
+    /** Changes live settings (`{ rows: 4 }`, by their names in the engine's list or an alias there) and gets the
+     *  memory report after the change.
      *  Throws with the engine's reason if it refused, in which case nothing changed. */
     async changeSettings(values: Record<string, string | number>): Promise<MemoryReport> {
         const pairs = Object.entries(values).map(([k, v]) => `${k}=${v}`).join(' ');
