@@ -112,6 +112,8 @@ textarea { resize: vertical; }
 
 /* Forms */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px 14px; }
+/* Six to a row at the Monitor tab's width */
+.form-grid-narrow { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 
 /* Dialogs */
 .dialog-backdrop {
@@ -136,16 +138,21 @@ textarea { resize: vertical; }
 .data-table-wrap th { color: var(--muted); font-size: 12px; }
 
 /* Memory bars */
-.memory-bar { position: relative; height: 26px; border-radius: 4px; overflow: hidden; background: var(--panel-2);
-    display: flex; }
+.memory-bar { position: relative; height: 26px; }
+.memory-segments { display: flex; height: 100%; border-radius: 4px; overflow: hidden; background: var(--panel-2); }
 .memory-segment { height: 100%; }
+/* The divider's handle sticks out above and below the bar, striped so that it reads as something to grab */
 .memory-divider {
-    position: absolute; top: -3px; bottom: -3px; width: 10px; margin-left: -5px; cursor: col-resize; z-index: 2;
-    display: flex; justify-content: center;
+    position: absolute; top: -6px; bottom: -6px; width: 10px; margin-left: -5px; cursor: ew-resize; z-index: 2;
+    border-radius: 3px; border: 2px solid var(--panel); touch-action: none; box-sizing: border-box;
+    background: repeating-linear-gradient(var(--text) 0 3px, var(--panel) 3px 4px);
 }
-.memory-divider::after { content: ''; width: 3px; background: var(--text); border-radius: 2px; }
-.memory-divider:focus { outline: none; }
-.memory-divider:focus::after { background: var(--accent); }
+.memory-divider:focus {
+    outline: none; background: repeating-linear-gradient(var(--accent) 0 3px, var(--panel) 3px 4px);
+}
+/* What a drag moved the divider over, before the change is applied */
+.memory-change { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: 0.35;
+    pointer-events: none; }
 .progress-bar { flex: 1; height: 8px; border-radius: 4px; overflow: hidden; background: var(--panel-2); }
 .progress-fill { height: 100%; background: var(--accent); }
 .legend-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }

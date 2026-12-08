@@ -79,7 +79,7 @@ export const MonitorTab = observer(function MonitorTab() {
     }));
 
     return (
-        <FlexColumn gap={14} style={{ maxWidth: 1200, margin: '0 auto' }}>
+        <FlexColumn gap={14} style={{ maxWidth: 1400, margin: '0 auto' }}>
             <Section title={m.modelName} info={<>Engine facts reported at start:<pre>{Object.entries(m.info)
                 .map(([k, v]) => `${k}=${v}`).join('\n')}</pre></>}>
                 <div className="muted">

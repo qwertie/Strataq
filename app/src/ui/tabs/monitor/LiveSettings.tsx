@@ -30,7 +30,7 @@ export const LiveSettings = observer(function LiveSettings(p: {
         <Section title="Live settings" info={<>These change the running engine. Values shown are the engine's
             current ones; changed fields are applied together.</>}>
             <FlexColumn gap={12}>
-                <SettingGroups settings={shown} field={s => <SettingField key={s.flag} setting={s} live={live}
+                <SettingGroups narrow settings={shown} field={s => <SettingField key={s.flag} setting={s} live={live}
                     value={{
                         get: () => staged[getSettingName(s)] ?? String(live[getSettingName(s)]),
                         set: v => staged$[getSettingName(s)].set(v === true ? 'on' : v),

@@ -7,6 +7,7 @@
 #include "strata/base/platform/memory.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <cuda_runtime.h>
@@ -58,11 +59,13 @@ inline bool read_share_use(int device, platform::GpuLocalMemory& share) {
 /// Reads GPU `device`'s memory as GET_MEMORY_USE reports it: as read_gpu_memory, except that on an integrated GPU
 /// whose dedicated share the display driver states (platform::read_driver_memory_size; Windows only), `total` is that
 /// share and `shared` the rest of the runtime's total, the system RAM the GPU may borrow beyond it; `shared` is 0
-/// elsewhere.  `free` stays the runtime's, across both.
+/// elsewhere.  `free` stays the runtime's, across both; `share` gets the dedicated memory's use (gpu_local_memory)
+/// where `shared` is set and Windows answers, and is reset otherwise.
 inline void read_reported_gpu_memory(int device, std::string& name, uint64_t& total, uint64_t& shared, uint64_t& free,
-                                     bool& integrated) {
+                                     bool& integrated, std::optional<platform::GpuLocalMemory>& share) {
     read_gpu_memory(device, name, total, free, integrated);
     shared = 0;
+    share.reset();
     cudaDeviceProp p{};
     if (!integrated || cudaGetDeviceProperties(&p, device) != cudaSuccess) {
         (void) cudaGetLastError();
@@ -73,6 +76,8 @@ inline void read_reported_gpu_memory(int device, std::string& name, uint64_t& to
     if (platform::read_driver_memory_size(p.luid, dedicated, why) && dedicated < total) {
         shared = total - dedicated;
         total = dedicated;
+        if (platform::GpuLocalMemory use; platform::gpu_local_memory(p.luid, use, why))
+            share = use;
     }
 }
 

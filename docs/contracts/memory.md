@@ -54,7 +54,12 @@ its own, and the GPU's driver counts both parts as GPU memory. On Windows, the
 engine reads the share the display driver states, so the `MEMORY` line's `total`
 is the dedicated memory alone and `shared=<B>` is the rest of the driver's size:
 the RAM the GPU may borrow. `free` stays what the driver has free across both
-parts. The panel's bar spans `total` plus `shared`, and its heading names both,
+parts. Where Windows' D3DKMT statistics answer, the line also has `in_share=<B>`
+(what the engine holds in the dedicated memory), `share_free=<B>` (what is free
+there after all programs' use) and `borrowed=<B>` (what the engine holds in RAM
+the GPU maps, including the RAM's page-locked `mapped`). The panel's bar spans the
+dedicated memory only, with the engine's uses scaled to `in_share`; what the GPU
+borrows beyond `mapped` is drawn on the RAM's bar. Its heading names both parts,
 such as "64.0 GiB + 43.6 GiB shared". On the test PC (Radeon 8060S, 128 GB
 installed), the driver states 64.0 GiB, HIP counts 107.6 GiB and Windows sees
 63.6 GiB of RAM. Where the share is not known (on Linux, which has no such

@@ -93,14 +93,29 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it("draws an APU's bar over its dedicated and shared memory", async () => {
+    it("draws an APU's dedicated memory, its borrowed RAM on the RAM's bar and the SSD's budget", async () => {
         const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
         const root = document.createElement('div');
-        const apu = { ...MEMORY, memories: [{ ...MEMORY.memories[0], shared: 44 * 2 ** 30 }] };
+        const GiB = 2 ** 30, gpu = MEMORY.memories[0];
+        const apu: MemoryReport = { ...MEMORY, memories: [
+            { ...gpu, shared: 44 * GiB, free: 30 * GiB,
+                extra: { in_share: 36 * GiB, share_free: 20 * GiB, borrowed: 6 * GiB } },
+            { id: 'ram', total: 64 * GiB, free: 20 * GiB, unified: false, uses: { weights: 2 * GiB }, blocks: [],
+                extra: { mapped: 2 * GiB } },
+            { id: 'ssd', total: 1000 * GiB, free: 100 * GiB, unified: false, uses: {}, blocks: [], extra: {},
+                pausedBudget: 10 * GiB }] };
         await act(async () => createRoot(root).render(<MemoryBars report={apu} onChange={async () => apu}/>));
-        expect(root.textContent).toContain('64.0 GiB + 44.0 GiB shared · 8.0 GiB free');
+        expect(root.textContent).toContain('64.0 GiB + 44.0 GiB shared · 20.0 GiB free');
+        // The engine's 40 GiB drawn as the 36 GiB it holds in the dedicated memory, then 8 GiB of others
         const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
-        expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(100 * (108 - 8) / 108);
+        expect(widths.slice(0, 3).reduce((a, b) => a + b, 0)).toBeCloseTo(100 * 44 / 64);
+        // The 6 GiB borrowed less the RAM's 2 GiB page-locked pool, which the RAM counts as the engine's
+        expect(root.textContent).toContain('borrowed by the GPU 4.0 GiB');
+        expect(root.textContent).toContain('RAM');
+        // The SSD's bar is its 10 GiB budget, drawn at its share of a full 32 GiB bar, without the disk's other uses
+        const bars = [...root.querySelectorAll<HTMLElement>('.memory-bar')].map(e => e.style.width);
+        expect(bars).toEqual(['100%', '100%', '31.25%']);
+        expect(root.textContent).toContain('SSD1000 GiB');
     });
 
     it('resizes pools using canonical names and preserves the other cards in report order', async () => {

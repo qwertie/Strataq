@@ -6,7 +6,8 @@ import { formatBytes, formatInt } from '../../../base/format.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 
-/** Colors and descriptions of the engine's memory categories; others get a neutral color. */
+/** Colors and descriptions of the engine's memory categories and of the segments the panel adds (`borrowed`,
+ *  `others`); other categories get a neutral color. */
 const CATEGORIES: Record<string, [color: string, help: string]> = {
     weights: ['#6b7fd7', 'The model\'s weights that every token uses.'],
     experts: ['#2c9c8c', 'Experts (parts of the model that only some tokens use) held here.'],
@@ -16,16 +17,34 @@ const CATEGORIES: Record<string, [color: string, help: string]> = {
     drafter: ['#9b59b6', 'The drafter that guesses tokens ahead.'],
     scratch: ['#8892a0', 'Working buffers.'],
     pool_free: ['#9fd8cf', 'Room in the engine\'s pool that is not in use yet.'],
+    borrowed: ['#c0607a', 'RAM the graphics chip borrows beyond its own memory.'],
+    others: ['#c7ccd4', 'Memory used outside Strataq: other programs and the system.'],
 };
 const MIB = 2 ** 20;
+/** Size (32 GiB) at which a memory's bar fills the width, so that a small card is drawn shorter than the RAM
+ *  without becoming a sliver. */
+const FULL_BAR = 32 * 2 ** 30;
+/** The SSD's uses that its paused budget (`ssd-pause-mib`) limits. */
+const SSD_BUDGET_USES = ['paused', 'paused_unusable'];
+
+/** A part of a memory's bar: its category, its bytes and the bytes it is drawn as (see BarLayout's `scale`). */
+interface Segment { category: string; bytes: number; drawn: number }
+/** How a memory's bar is drawn. `span`: the bytes its width stands for; `scale`: drawn bytes per byte the engine
+ *  named; `poolStart`: the drawn bytes before its pool; `free`: free bytes in what the bar spans. */
+interface BarLayout { segments: Segment[]; span: number; scale: number; poolStart: number; free?: number }
 
 /** Draws a bar per memory showing what the engine holds in it. A memory with a resizable pool has a divider
  *  at the pool's end, which can be dragged (or moved with the arrow keys) to resize the pool. */
 export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }) {
+    const ram = p.report.memories.find(m => m.id === 'ram');
+    // The RAM's page-locked pool is in the APUs' borrowed bytes too, and is drawn as the engine's on the RAM's bar
+    const gpuBorrowed = Math.max(0, sumBytes(p.report.memories.map(m => m.extra.borrowed ?? 0))
+        - (ram?.extra.mapped ?? 0));
     return (
         <FlexColumn gap={14}>
-            {p.report.memories.filter(m => m.total).map(m => <MemoryBar key={m.id} memory={m}
-                onChange={(mib, also) => p.onChange({ ...getPoolChange(p.report, m, mib), ...also })}/>)}
+            {p.report.memories.map(m => [m, layOutBar(m, gpuBorrowed)] as const).filter(([, bar]) => bar.span > 0)
+                .map(([m, bar]) => <MemoryBar key={m.id} memory={m} bar={bar}
+                    onChange={(mib, also) => p.onChange({ ...getPoolChange(p.report, m, mib), ...also })}/>)}
             {p.report.shortfall && <div className="issue-warning">{p.report.shortfall}</div>}
         </FlexColumn>);
 }
@@ -46,11 +65,42 @@ function getPoolChange(report: MemoryReport, m: MemoryInfo, mib: number): Record
     return { 'gpu-mib': cards.join(',') };
 }
 
-/** Draws a memory's bar; `onChange` resizes its pool to `mib` MiB, changing the fields of `also` with it. */
-function MemoryBar(p: { memory: MemoryInfo; onChange(mib: number, also?: Record<string, string>)
+/** Lays out memory `m`'s bar. An APU's bar is its dedicated memory alone, with the engine's uses scaled to what it
+ *  holds there (`in_share`), since Windows does not say which allocation landed where; the legend keeps the engine's
+ *  numbers. The SSD's bar is what the engine holds there plus the room left in its paused budget, not the disk.
+ *  `gpuBorrowed`: the RAM that APUs borrow besides the engine's page-locked RAM, drawn on the RAM's bar. */
+function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
+    const ssd = m.id === 'ssd', inShare = m.extra.in_share, uses = { ...m.uses };
+    // (what the engine holds in the dedicated memory beyond the allocations it names: the runtime's)
+    const named = sumBytes(Object.values(uses));
+    if (inShare != null && inShare > named)
+        uses.other = (uses.other ?? 0) + inShare - named;
+    const used = sumBytes(Object.values(uses));
+    const scale = inShare != null && used ? Math.min(1, inShare / used) : 1;
+    const segments: Segment[] = Object.entries(uses).filter(([, b]) => b > 0)
+        .map(([category, bytes]) => ({ category, bytes, drawn: bytes * scale }));
+    if (ssd)   // the budget's uses last, so that the divider ends them
+        segments.sort((a, b) => Number(SSD_BUDGET_USES.includes(a.category))
+            - Number(SSD_BUDGET_USES.includes(b.category)));
+    if (m.id === 'ram' && gpuBorrowed)
+        segments.push({ category: 'borrowed', bytes: gpuBorrowed, drawn: gpuBorrowed });
+    const drawn = sumBytes(segments.map(x => x.drawn));
+    const budgeted = sumBytes(segments.filter(x => SSD_BUDGET_USES.includes(x.category)).map(x => x.drawn));
+    const free = m.extra.share_free ?? m.free;
+    const span = ssd ? Math.max(drawn, drawn - budgeted + (m.pausedBudget ?? 0)) : m.total ?? 0;
+    const others = !ssd && free != null ? Math.max(0, span - free - drawn) : 0;
+    if (others)
+        segments.push({ category: 'others', bytes: others, drawn: others });
+    // The setting counts the card's dense weights, which the bar draws before the pool's start
+    const poolStart = ssd ? drawn - budgeted : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0)) * scale;
+    return { segments, span, scale, poolStart, free };
+}
+
+/** Draws a memory's bar as `bar` lays it out; `onChange` resizes its pool to `mib` MiB, changing the fields of
+ *  `also` with it. */
+function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number, also?: Record<string, string>)
     : Promise<MemoryReport> }) {
-    // An APU's bar spans its dedicated memory and the RAM it may borrow, both of which `free` counts
-    const m = p.memory, total = m.total!, span = total + (m.shared ?? 0);
+    const m = p.memory, { segments, span, scale } = p.bar;
     const bar = useRef<HTMLDivElement>(null);
     // The pool size being dragged to (MiB); undefined when not dragging. Also kept in a ref, since Draggable
     // calls the handlers it was given when the drag started
@@ -61,42 +111,41 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(mib: number, also?: Record<
     const dragging = useRef(false);
     const [error, setError] = useState('');
     const poolBytes = m.id === 'ssd' ? m.pausedBudget : m.setting;
-    const used = Object.values(m.uses).reduce((a, b) => a + b, 0);
-    const others = m.free != null ? Math.max(0, span - m.free - used) : 0;
-    const segments: [string, number, string][] = [
-        ...Object.entries(m.uses).filter(([, b]) => b > 0)
-            .map(([cat, b]) => [cat, b, CATEGORIES[cat]?.[0] ?? '#a0a8b5'] as [string, number, string]),
-        ...(others ? [['used by others', others, '#c7ccd4'] as [string, number, string]] : []),
-    ];
     const clamp = (mib: number) => Math.round(Math.min(Math.max(mib, (m.smallest ?? 0) / MIB),
         (m.largest ?? span) / MIB));
-    const dividerMiB = dragMiB ?? (poolBytes != null ? poolBytes / MIB : undefined);
-    // The setting counts the card's dense weights, which the bar draws before the pool's start
-    const dividerAt = dividerMiB == null ? undefined
-        : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0) + dividerMiB * MIB) / span;
-    const size = formatBytes(total) + (m.shared ? ` + ${formatBytes(m.shared)} shared` : '');
+    const fromMiB = poolBytes != null ? poolBytes / MIB : undefined;
+    const dividerMiB = dragMiB ?? fromMiB;
+    /** Gets where on the bar (0 to 1) a pool of `mib` MiB ends. */
+    const getPoolEnd = (mib: number) => Math.min(1, (p.bar.poolStart + mib * MIB * scale) / span);
+    const name = m.id === 'ram' ? 'RAM' : m.id === 'ssd' ? 'SSD' : m.name ?? m.id.toUpperCase();
+    const facts = [m.total != null && formatBytes(m.total) + (m.shared ? ` + ${formatBytes(m.shared)} shared` : ''),
+        p.bar.free != null && `${formatBytes(p.bar.free)} free`,
+        dividerMiB != null && `${m.settingWeights ? 'pool and dense weights' : 'pool'} ${formatInt(dividerMiB)} MiB`];
 
     return (
         <FlexColumn gap={4}>
             <FlexRow align="baseline">
-                <b>{m.name ?? m.id}</b>
-                <span className="muted small">{size} · {formatBytes(m.free)} free
-                    {dividerMiB != null
-                        ? ` · ${m.settingWeights ? 'pool and dense weights' : 'pool'} ${formatInt(dividerMiB)} MiB`
-                        : ''}</span>
+                <b>{name}</b>
+                <span className="muted small">{facts.filter(Boolean).join(' · ')}</span>
             </FlexRow>
-            <div className="memory-bar" ref={bar}>
-                {segments.map(([cat, bytes, color]) =>
-                    <div key={cat} className="memory-segment"
-                        style={{ width: `${100 * bytes / span}%`, background: color }}
-                        title={`${cat}: ${formatBytes(bytes)}${CATEGORIES[cat] ? ` (${CATEGORIES[cat][1]})` : ''}`}/>)}
-                {dividerAt != null &&
+            <div className="memory-bar" ref={bar} style={{ width: `${100 * Math.min(1, span / FULL_BAR)}%` }}>
+                <div className="memory-segments">
+                    {segments.map(x =>
+                        <div key={x.category} className="memory-segment" title={describeSegment(x)}
+                            style={{ width: `${100 * x.drawn / span}%`, background: getColor(x.category) }}/>)}
+                </div>
+                {dragMiB != null && fromMiB != null &&
+                    <div className="memory-change" style={{
+                        left: `${100 * getPoolEnd(Math.min(fromMiB, dragMiB))}%`,
+                        width: `${100 * Math.abs(getPoolEnd(dragMiB) - getPoolEnd(fromMiB))}%`,
+                    }}/>}
+                {dividerMiB != null &&
                     <Draggable className="memory-divider" tabIndex={0}
-                        style={{ left: `${100 * Math.min(1, dividerAt)}%` }}
-                        title="Drag to resize the engine's pool"
-                        xValue={{ get: () => dividerMiB!, set: v => dragging.current && setDragMiB(clamp(v)) }}
+                        style={{ left: `${100 * getPoolEnd(dividerMiB)}%` }}
+                        title="Drag to resize the engine's pool. Arrow keys move it too; Enter applies, Escape cancels."
+                        xValue={{ get: () => dividerMiB, set: v => dragging.current && setDragMiB(clamp(v)) }}
                         onStartDrag={() => (dragging.current = true)}
-                        xPerPixel={() => span / MIB / (bar.current?.clientWidth || 1)}
+                        xPerPixel={() => span / scale / MIB / (bar.current?.clientWidth || 1)}
                         onStopDrag={e => {
                             dragging.current = false;
                             if (e?.type === 'keydown')
@@ -108,7 +157,7 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(mib: number, also?: Record<
                             const step = (e.shiftKey ? 1024 : 256)
                                 * (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0);
                             if (step)
-                                setDragMiB(clamp((dragMiB ?? dividerMiB!) + step));
+                                setDragMiB(clamp((dragMiB ?? dividerMiB) + step));
                             else if (e.key === 'Enter')
                                 void apply();
                             else if (e.key === 'Escape')
@@ -116,9 +165,10 @@ function MemoryBar(p: { memory: MemoryInfo; onChange(mib: number, also?: Record<
                         }}/>}
             </div>
             <FlexRow wrap gap={12} className="small muted">
-                {segments.map(([cat, bytes, color]) =>
-                    <span key={cat}>
-                        <span className="legend-swatch" style={{ background: color }}/>{cat} {formatBytes(bytes)}
+                {segments.map(x =>
+                    <span key={x.category} title={describeSegment(x)}>
+                        <span className="legend-swatch" style={{ background: getColor(x.category) }}/>
+                        {getLabel(x.category)} {formatBytes(x.bytes)}
                     </span>)}
             </FlexRow>
             {error && <div className="error-box">{error}</div>}
@@ -150,4 +200,23 @@ function isSharedMemoryWanted(m: MemoryInfo, asked: number) {
         message: <>{formatBytes(fixed + (m.setting ?? 0) - (m.extra.pool_shared ?? 0))} of {formatBytes(fixed + asked)}
             {' '}is available as dedicated memory. If you wish, you can allocate the remainder as shared memory, which
             may be slower.</> });
+}
+
+/** Gets a segment's name in the bar's legend. */
+function getLabel(category: string) {
+    return category === 'borrowed' ? 'borrowed by the GPU' : category === 'others' ? 'used by others' : category;
+}
+
+function getColor(category: string) {
+    return CATEGORIES[category]?.[0] ?? '#a0a8b5';
+}
+
+/** Gets a segment's tooltip: its name, its bytes and what it is. */
+function describeSegment(x: Segment) {
+    const help = CATEGORIES[x.category]?.[1];
+    return `${getLabel(x.category)}: ${formatBytes(x.bytes)}${help ? ` (${help})` : ''}`;
+}
+
+function sumBytes(values: number[]) {
+    return values.reduce((a, b) => a + b, 0);
 }
