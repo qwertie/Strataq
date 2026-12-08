@@ -8,7 +8,8 @@
 # STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
 # programs included, for ctest (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a
 # "Missing [tool] ..." line for each tool that is not there (tool: cmake, compiler, gpu, cuda, hip, hip-arch or
-# download), which the Models tab reads. For release packages (release/README.md), built on PCs without the card:
+# download), which the Models tab reads. For release packages (tools/installation/README.md), built on PCs without
+# the card:
 # STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
 # default: this PC's card) and STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2.
 set -e

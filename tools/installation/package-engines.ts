@@ -2,27 +2,27 @@
  *  Packs an engine build folder into the engine package that Strataq downloads from a GitHub release
  *  (app/src/downloads/engine-releases.ts):
  *
- *      node release/package-engines.ts <build folder> <release>
+ *      node tools/installation/package-engines.ts <build folder> <release>
  *
- *  for example `node release/package-engines.ts engine/build/cuda-release v0.4.0` after
- *  `STRATAQ_PORTABLE=ON Build-engine.cmd` (release/README.md). It writes
- *  `release/out/strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>`, which holds the build's programs,
- *  the shared libraries beside them, its `tuning` folder (AMD) and a manifest (ENGINE_MANIFEST) that says which card
+ *  for example `node tools/installation/package-engines.ts engine/build/cuda-release v0.4.0` after
+ *  `STRATAQ_PORTABLE=ON Build-engine.cmd` (tools/installation/README.md). It writes
+ *  `tools/installation/out/strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>`, which holds the
+ *  build's programs, the shared libraries beside them, its `tuning` folder (AMD) and a manifest (ENGINE_MANIFEST) that says which card
  *  the programs are for.
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { ENGINE_MANIFEST, type EngineManifest } from '../app/src/base/engines.ts';
-import { getBuildRuntime } from '../app/src/engine/builds.ts';
+import { ENGINE_MANIFEST, type EngineManifest } from '../../app/src/base/engines.ts';
+import { getBuildRuntime } from '../../app/src/engine/builds.ts';
 
 /** The programs an engine package holds, without `.exe`. */
 const PROGRAMS = ['strata-qwen4', 'strata-ds41', 'strata-q36', 'strata-vision', 'strata-vision-hip', 'strata-device'];
 
 const [buildFolder, release] = process.argv.slice(2);
 if (!buildFolder || !release) {
-    console.error('Usage: node release/package-engines.ts <build folder> <release>');
+    console.error('Usage: node tools/installation/package-engines.ts <build folder> <release>');
     process.exit(1);
 }
 const windows = process.platform === 'win32';
