@@ -155,10 +155,10 @@ set /a problems+=1
 exit /b 0
 
 rem Builds the picture reader (engine\tools\vision) into the engines' folder: llama.cpp's picture library, from its
-rem source at the commit the engine's ggml comes from, for this PC's processor and, on an AMD card, the card too (an
+rem source at the reader's pinned commit, for this PC's processor and, on an AMD card, the card too (an
 rem NVIDIA build reads on the card or the processor). Fails if the download fails.
 :build_readers
-set /p commit=<"%checkout%engine\third_party\llama.cpp.commit"
+set /p commit=<"%checkout%engine\tools\vision\llama.cpp.commit" || exit /b 1
 set "llama=%checkout%engine\third_party\llama.cpp"
 rem The source is an unpacked archive, not a Git checkout, so its commit is kept in a file of its own
 set "have="
@@ -185,10 +185,11 @@ if "%backend%"=="cuda" (
 )
 exit /b 0
 
-rem Builds one picture reader in engine\build\<%1> with reader_options and copies it, as %2.exe, beside the engines.
+rem Keep build folders per llama.cpp revision so Ninja never reuses objects from an older download.
+rem Builds the reader with reader_options and copies %2.exe beside the engines.
 rem It is built for the processors the engines are built for (STRATA_PORTABLE).
 :build_reader
-set "folder=%checkout%engine\build\%~1"
+set "folder=%checkout%engine\build\%~1-%commit:~0,12%"
 echo Building the picture reader %~2 in "%folder%"
 cmake -S "%checkout%engine\tools\vision" -B "%folder%" -G Ninja -DCMAKE_BUILD_TYPE=Release ^
     -DSTRATA_PORTABLE=%portable% "-DLLAMA_DIR=%llama:\=/%" %reader_options% || exit /b 1

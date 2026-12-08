@@ -1,5 +1,5 @@
 # tools/vision - strata-vision, the image encoder for Strata's multimodal path.  Build-engine.cmd / Build-engine.sh
-# build it beside the engines.  Uses llama.cpp's mtmd library at the same pinned commit as the engine's ggml.
+# build it beside the engines. Uses llama.cpp's mtmd library at the commit pinned in llama.cpp.commit.
 #
 #   cmake -S tools/vision -B build-vision -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR=third_party/llama.cpp
 #         [-DSTRATA_VISION_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native] [-DSTRATA_PORTABLE=OFF]

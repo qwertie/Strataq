@@ -44,7 +44,7 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 
 Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a separate
 CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines (`Build-engine strata-vision`
-builds only it): it downloads llama.cpp's source at the commit in `engine/third_party/llama.cpp.commit` into
+builds only it): it downloads llama.cpp's source at the commit in `engine/tools/vision/llama.cpp.commit` into
 `engine/third_party/llama.cpp` with curl and tar, builds the readers in `engine/build/vision-*` and copies them beside the
 engines. By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
 With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader, `strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`,

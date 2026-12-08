@@ -147,10 +147,11 @@ if [ "$backend" = hip ]; then
     mkdir -p "$build/tuning"
     cp "$checkout"/engine/tools/hip/*.txt "$build/tuning/"
 fi
-# Builds one picture reader (engine/tools/vision) in engine/build/<$1> with the options after $2, and copies it, as $2,
+# Builds one picture reader (engine/tools/vision) with the options after $2 and copies it, as $2,
 # beside the engines. It is built for the processors the engines are built for (STRATA_PORTABLE).
 build_reader() {
-    folder="$checkout/engine/build/$1"
+    # Keep build folders per llama.cpp revision so Ninja never reuses objects from an older download.
+    folder="$checkout/engine/build/$1-$(printf '%.12s' "$commit")"
     program=$2
     shift 2
     echo "Building the picture reader $program in $folder"
@@ -161,10 +162,11 @@ build_reader() {
         && cp "$folder/bin/$program" "$build/"
 }
 
-# Builds the picture readers: llama.cpp's picture library, from its source at the commit the engine's ggml comes from,
+# Builds the picture readers from llama.cpp's source at the reader's pinned commit,
 # for this PC's processor and, on an AMD card, the card too (an NVIDIA build reads on the card or the processor)
 build_readers() {
-    commit=$(cat "$checkout/engine/third_party/llama.cpp.commit")
+    commit=$(cat "$checkout/engine/tools/vision/llama.cpp.commit") || return 1
+    [ -n "$commit" ] || return 1
     llama="$checkout/engine/third_party/llama.cpp"
     # The source is an unpacked archive, not a Git checkout, so its commit is kept in a file of its own
     if [ "$(cat "$llama/strataq-commit.txt" 2>/dev/null)" != "$commit" ]; then
