@@ -1,0 +1,126 @@
+{
+  "version": "10.2.0",
+  "index": "https://stable.repo.amd.com/rocm/whl-next/",
+  "wheels": {
+    "core": {
+      "win_amd64": {
+        "size": 829862637,
+        "sha256": "29bee175603f9fee6824027adf227a994be77e34d398f1700a817cbd17aa722f"
+      },
+      "linux_x86_64": {
+        "size": 480115833,
+        "sha256": "0245a694c7551a317a78666f2fc518c87b40d9fb64e2d76f1f0efa165e579428"
+      }
+    },
+    "devel": {
+      "win_amd64": {
+        "size": 672529822,
+        "sha256": "96715919ce8089884c0e2c799f4934fefc80e41712a199fcfdd0fb4bc76f3566"
+      },
+      "linux_x86_64": {
+        "size": 780341698,
+        "sha256": "181a2c0dbf7d99bbdffc6b75540c165931d3246aa0657d09699c9f3a61c304c7"
+      }
+    },
+    "libraries": {
+      "win_amd64": {
+        "size": 124764403,
+        "sha256": "68371e193500750f3b6b5f441097457c15204dc6edccd6dc808e8aa40c9d0ca6"
+      },
+      "linux_x86_64": {
+        "size": 287786035,
+        "sha256": "8b75768f43dc372e1b36dd2fbfe0f82add1d06780a08d09addf445b42366441e"
+      }
+    },
+    "device-gfx1030": {
+      "win_amd64": {
+        "size": 60657420,
+        "sha256": "e3fe607ddf6193127a6e362997817f6b9f9eae8c2988d39e0358e6ef7bdd4aba"
+      },
+      "linux_x86_64": {
+        "size": 490606577,
+        "sha256": "3d4fd9b45a4bb972d8a06dc47f15766363e8ec99e11a73117e64a36bbeb3e7fb"
+      }
+    },
+    "device-gfx1100": {
+      "win_amd64": {
+        "size": 214012344,
+        "sha256": "3b7e70b6ac994570c3167efd1347501c05fdce81a0c1a52b5befd83a4cab13c7"
+      },
+      "linux_x86_64": {
+        "size": 239105043,
+        "sha256": "4e2c394ce46c594ba85968b615bfdfcb5b945d7deb45ded470ecfb465c9591b8"
+      }
+    },
+    "device-gfx1101": {
+      "win_amd64": {
+        "size": 209798459,
+        "sha256": "4f6d0be252216e5788625591289f2219637a803665e0c15df457ec3a88bd4a85"
+      },
+      "linux_x86_64": {
+        "size": 233084686,
+        "sha256": "bcb3ba7070285b24819788eff7bfec3d42a43c56188d05beba29b7d9d106a592"
+      }
+    },
+    "device-gfx1102": {
+      "win_amd64": {
+        "size": 206558136,
+        "sha256": "a48583e408ca559c4c95e4f371a618e8a8a6c62c6750a793072ed175775e2f08"
+      },
+      "linux_x86_64": {
+        "size": 230633223,
+        "sha256": "296a48279ab0af0c5780d4796634d5105d0f0560cbaffd82ac306d8d4931a9ea"
+      }
+    },
+    "device-gfx1103": {
+      "win_amd64": {
+        "size": 61816077,
+        "sha256": "165258731283637f22890956683f5cdd8667252bd6c76c017d218155809e4e93"
+      },
+      "linux_x86_64": {
+        "size": 60886842,
+        "sha256": "82afc22c4618bdbe2f7b6c40b5c3776f2423f843276a77869ca54a0be7e5b9c4"
+      }
+    },
+    "device-gfx1150": {
+      "win_amd64": {
+        "size": 151820365,
+        "sha256": "59aceffd5d45bf14b273eb0c000729700bb48f64fb6229ca02248630cd2fcb4d"
+      },
+      "linux_x86_64": {
+        "size": 161359306,
+        "sha256": "2ff4771e8c708c2af5d21981edcba4614a64812a7165d561738d2cef2c195c01"
+      }
+    },
+    "device-gfx1151": {
+      "win_amd64": {
+        "size": 154942082,
+        "sha256": "5fd52d1e0a18cd5a8a0598e11157ae448b8ff7b4c350603d894453d291ebf286"
+      },
+      "linux_x86_64": {
+        "size": 185008044,
+        "sha256": "ae6f022bf59f5565b3a88440dd5a7c67aed73d33fa42ac89036ebcdb8df14288"
+      }
+    },
+    "device-gfx1200": {
+      "win_amd64": {
+        "size": 391471794,
+        "sha256": "7f1145898c2c7789c96696dcfa7fba2b94326e97fdbfb677ddc6ac6b11c4d3d0"
+      },
+      "linux_x86_64": {
+        "size": 415690944,
+        "sha256": "7732069dcff4c649b6a6b4e80cbe810eb57dfe6ddd9dc5dc546e44664389752a"
+      }
+    },
+    "device-gfx1201": {
+      "win_amd64": {
+        "size": 322351969,
+        "sha256": "1a002f3552287c49886f57afc8868db34603cd7189fd3431256dc7c724e57577"
+      },
+      "linux_x86_64": {
+        "size": 349170795,
+        "sha256": "d6934e85db3464238e5e7abd7ada21c7e13e9458bd19e59c3f109080dcb452c9"
+      }
+    }
+  }
+}

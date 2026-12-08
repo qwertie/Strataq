@@ -81,10 +81,13 @@ then downloads the chip's files. The page's size is then an upper bound ("up to"
 1. Set the version in `app/desktop/Cargo.toml` (the installers' version) and `app/package.json`, commit, and push a
    tag `v<version>`. The workflow `.github/workflows/release.yml` creates a **draft** release and attaches the Linux
    engine packages, the Windows NVIDIA package, their manifests and the installers.
-2. Build the Windows AMD package on a Windows PC with a ROCm SDK whose version AMD publishes as wheels, since
-   GitHub's runners do not have one:
+2. Build the Windows AMD package on a Windows PC with Visual Studio's C++ tools. It is built against the ROCm
+   version that `data/rocm-wheels.json` pins, whose libraries the app downloads to run it: `get-rocm-sdk.ts`
+   downloads AMD's files of that version (1.6 GB) and unpacks them into a new folder, without Python:
 
    ```bat
+   node tools\installation\get-rocm-sdk.ts .rocm-sdk
+   set ROCM_PATH=%CD%\.rocm-sdk\_rocm_sdk_devel
    set STRATAQ_BACKEND=hip
    set STRATAQ_PORTABLE=ON
    set STRATAQ_HIP_ARCH=gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
