@@ -4,6 +4,7 @@
  */
 import { formatTest, getInputsKey, type TestSettings } from '../../src/base/benchmarks.ts';
 import { type EngineSetting, type MemoryReport } from '../../src/base/engine-types.ts';
+import { findSetting } from '../../src/base/settings.ts';
 import { ENGINE_SAMPLING_KEYS } from '../../src/server/model.ts';
 
 /** How a setting of a test's `set` reaches the engine: in its requests, by CHANGE_SETTINGS before the test, or as
@@ -27,7 +28,7 @@ const COUNT_SETTINGS = ['concurrent', 'rows'];
 /** Gets the standard battery's tests for an engine that started with the report `start` and whose requests'
  *  temperature is `temperature`: STANDARD_TESTS, the toggled temperature being 0.7 if `temperature` is 0 and else
  *  0, and the profile's own test if it is not among them: the engine's starting conversations, with its starting
- *  rows if the drafter is not off, else without draft rows. */
+ *  rows if the drafter is not off, else without draft rows. Tests without draft rows come first. */
 export function getStandardTests(start: MemoryReport, temperature: number): TestSettings[] {
     const tests: TestSettings[] = STANDARD_TESTS.map(({ toggleTemperature, ...test }) =>
         toggleTemperature ? { ...test, set: { temperature: temperature ? 0 : 0.7 } } : test);
@@ -35,7 +36,7 @@ export function getStandardTests(start: MemoryReport, temperature: number): Test
     const own = { concurrency, rows: start.settings.drafter ? start.settings.rows ?? concurrency : concurrency };
     if (!tests.some(t => getInputsKey(t) === getInputsKey(own)))
         tests.push(own);
-    return tests;
+    return tests.sort((a, b) => Number(a.rows > a.concurrency) - Number(b.rows > b.concurrency));
 }
 
 /** Converts the short form of a battery, e.g. `1+0,2+6@temperature=0@lookahead=3` (C conversations + D draft rows,
@@ -93,6 +94,24 @@ export function routeSettings(set: TestSettings['set'], engine: readonly EngineS
     return routed;
 }
 
+/** Gets values for the benchmark to restore live settings after a test, using CHANGE_SETTINGS' names and word
+ *  choices. Throws if the starting report lacks a requested setting. */
+export function getStartValues(start: MemoryReport, names: readonly string[]): Record<string, string | number> {
+    return Object.fromEntries(names.map(name => {
+        const key = getChangeName(name), setting = findSetting(`--${name}`);
+        const value = start.details[key] ?? start.settings[key];
+        if (value === undefined)
+            throw new Error(`The engine does not report the starting value of ${key}, which a test changes `
+                + 'before other tests run; run with --restart-between-tests.');
+        return [key, typeof value === 'number' ? setting?.words?.[value]?.[0] ?? value : value];
+    }));
+}
+
+/** Converts the benchmark's live setting names into CHANGE_SETTINGS' names. */
+export function getChangeValues(values: Record<string, string | number>): Record<string, string | number> {
+    return Object.fromEntries(Object.entries(values).map(([name, value]) => [getChangeName(name), value]));
+}
+
 /** Checks one test of a battery (see checkTests). */
 function checkTest(item: unknown, engine: readonly EngineSetting[], restart: boolean): TestSettings {
     if (!isRecord(item))
@@ -145,6 +164,11 @@ function findTestSetting(name: string, engine: readonly EngineSetting[])
         throw new Error(`unknown setting "${name}": it is neither a request key (${ENGINE_SAMPLING_KEYS.join(', ')}) `
             + 'nor one of the engine\'s settings (its --list-settings).');
     return { route: setting.live ? 'live' : 'restart', kind: setting.kind };
+}
+
+/** Gets the protocol name for a canonical engine setting; the app's catalog covers exceptions such as context. */
+function getChangeName(name: string): string {
+    return findSetting(`--${name}`)?.live ?? name.replaceAll('-', '_');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

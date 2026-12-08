@@ -66,7 +66,9 @@ import { getModelBaseName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
-import { checkTests, getStandardTests, parseTestList, routeSettings } from './benchmark/battery.ts';
+import {
+    checkTests, getChangeValues, getStandardTests, getStartValues, parseTestList, routeSettings,
+} from './benchmark/battery.ts';
 
 /** The checkout's folder, where presets and `benchmarks/` are. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
@@ -85,8 +87,10 @@ const MODEL_FILE_FLAGS = ['--pack', '--native', '--ple-gguf', '--mtp'];
 /** The flags the standard settings keep from the profile: the model's files and the machine's memory and GPUs. */
 const STANDARD_KEPT_FLAGS = [...MODEL_FILE_FLAGS, '--eos', '--gpu-mib', '--ram-mib', '--vram-reserve-mib',
     '--expert-profile', '--layer-split', '--split-device'];
-/** The flags every benchmark sets: no conversations saved at the end, the memories' speeds measured at start. */
-const BENCHMARK_FLAGS: [string, string][] = [['--save-on-shutdown', 'off'], ['--measure-memory', '1']];
+/** The flags every benchmark sets: no picture reading, no conversations saved at the end, the memories' speeds
+ *  measured at start. */
+const BENCHMARK_FLAGS: [string, string][] = [['--vision', 'off'], ['--save-on-shutdown', 'off'],
+    ['--measure-memory', '1']];
 /** The drafter setting's values, by the number the engine reports. */
 const DRAFTER_MODES = ['off', 'on', 'auto'];
 /** The tokens of an answer after which the drafter's automatic setting has decided for new settings (it decides
@@ -248,7 +252,7 @@ async function ask(input: ReturnType<typeof createInterface>, question: string):
 }
 
 /** Gets the preset a benchmark of `profile` starts: its own settings or the standard ones (the profile's model,
- *  engine and memory, the rest NEW_PRESET's and HACKS_OFF), without picture reading, with BENCHMARK_FLAGS. */
+ *  engine and memory, the rest NEW_PRESET's and HACKS_OFF), with BENCHMARK_FLAGS. */
 function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntry {
     const preset = structuredClone(profile.preset);
     if (standard) {
@@ -256,7 +260,6 @@ function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntr
             .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_PRESET.args, HACKS_OFF);
         preset.sampling = { ...NEW_PRESET.sampling };
     }
-    preset.args = setArg(preset.args, '--vision', 'off');
     for (const [flag, value] of BENCHMARK_FLAGS)
         preset.args = setArg(preset.args, flag, value);
     return { ...profile, preset };
@@ -301,14 +304,15 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         const sampling = getSamplingKeys(getSampling(model));
         await model.engine.waitForExperts();
         const start = await model.engine.getMemory();
-        const tests = chooseTests(start, Number(sampling.temperature ?? 0))
-            .toSorted((a, b) => Number(a.rows > a.concurrency) - Number(b.rows > b.concurrency));
+        const tests = chooseTests(start, Number(sampling.temperature ?? 0));
         const routed = tests.map(t => routeSettings(t.set, plan.engineSettings));
         const restore = getStartValues(start, routed.slice(0, -1).flatMap(r => Object.keys(r.live)));
         const longPrompt = getLongPromptOfTokens(model, LONG_PROMPT_TOKENS);
         const prompt: PromptTrial[] = [];
         const results: TestResult[] = [];
-        const promptMeasured = new Set<boolean>();   // (whether the tests had free rows for the drafter)
+        // Prompt trials are shared by drafter state. Settings that affect prefill need --restart-between-tests
+        // for separate prompt measurements.
+        const promptMeasured = new Set<boolean>();
         let drafterTests = start.settings.drafter !== 0;   // (0: off, or no drafter)
         let firstReport: MemoryReport | undefined;
         for (const [i, test] of tests.entries()) {
@@ -368,29 +372,6 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
 function getProfileWithArgs(profile: PresetEntry, args: Record<string, string | number>): PresetEntry {
     return { ...profile, preset: { ...profile.preset, args: Object.entries(args)
         .reduce((all, [name, value]) => setArg(all, `--${name}`, String(value)), profile.preset.args ?? []) } };
-}
-
-/** Gets the values that put back the live settings `names` (by their own names), which tests change, as the
- *  engine's report at `start` gives them, by CHANGE_SETTINGS' names. Throws if the report lacks one. */
-function getStartValues(start: MemoryReport, names: readonly string[]): Record<string, string | number> {
-    return Object.fromEntries(names.map(getChangeName).map(name => {
-        const value = start.details[name] ?? start.settings[name];
-        if (value === undefined)
-            throw new Error(`The engine does not report the starting value of ${name}, which a test changes `
-                + 'before other tests run; run with --restart-between-tests.');
-        return [name, value];
-    }));
-}
-
-/** Converts live setting values by their own names into CHANGE_SETTINGS' names. */
-function getChangeValues(values: Record<string, string | number>): Record<string, string | number> {
-    return Object.fromEntries(Object.entries(values).map(([name, value]) => [getChangeName(name), value]));
-}
-
-/** Gets the name by which CHANGE_SETTINGS and the engine's report know a live setting, e.g. `draft_rule` for
- *  `draft-rule`. A few differ otherwise (`context` for `conversation-tokens`), which this does not know. */
-function getChangeName(name: string): string {
-    return name.replaceAll('-', '_');
 }
 
 /** Generates a short answer, after which the drafter's automatic setting has decided for the engine's current
