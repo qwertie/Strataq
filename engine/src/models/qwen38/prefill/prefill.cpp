@@ -3373,8 +3373,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         // the same bits.  The threaded issuer only, and not with STRATA_PREFILL_COPY_EVENT_EVERY > 1 or
         // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write
         // (routed_stream::eligible); off, nothing here runs and the loop below is the walk.  A layer on the fused
-        // kernels groups on the GPU and publishes nothing, so only the queue limit applies to it.  That was
-        // not measured, so the default leaves out the fused ring (fused_ring()), though not a fused layer outside it.
+        // kernels groups on the GPU, so publishing its routing costs a download of its ids.  The default leaves out
+        // the fused ring (fused_ring()), though not a fused layer outside it.
         // Declared before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
         static const int rs_set = strata::settings().tri("prefill-routed-stream");
         const bool rs_want = rs_set >= 0 ? rs_set != 0 : !fused_ring();
@@ -3384,6 +3384,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             stream_all, issuer_on, copy_event_every, copy_wait_dedupe);
         routed_stream::RouteGate rs_gate;
         size_t rs_dropped = 0;
+        // per entry: the routed walk copied it (written before a_issued passes it); the fused layers wait on the last
+        // one copied of a batch
+        std::vector<char> rs_copied(rs_on ? seq.size() : 0, 0);
         if (rs_on) {
             rs_gate.reset(g.n_layers, (int32_t) m.g->n_expert);
             if (static bool said = false; !said) {
@@ -3445,6 +3448,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         [](const StreamEntry& en) { return en.job < 0; },
                         [&](size_t idx, int sl) {
                             const StreamEntry& en = seq[idx];
+                            rs_copied[idx] = 1;
                             const auto th = Clock::now();
                             if (m.upload_to_slot(sl, en.blob, en.job, (size_t) lay0.blob_bytes(en.l)))
                                 ++iss_dma;
@@ -4277,9 +4281,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     if (fused_l && nib_l.on) core::nibble::fatal(l, "the prompt path's fused experts", "they read GGUF blocks");
 #endif
                     if (fused_l) {
-                        // this path groups on the GPU, so on_routes and route_use cost a download of the ids that only
-                        // they make
-                        if (on_routes || route_use) {
+                        // this path groups on the GPU, so on_routes, route_use and the routed walk's skipping cost a
+                        // download of the ids that only they make
+                        if (on_routes || route_use || rs_on) {
                             if (m.up_ring.d2h_sync(m.ids_host.data(), m.ids, (size_t) T * K * 4, m.cs) !=
                                 cudaSuccess) {
                                 err = "prefill: the routed ids' download failed";
@@ -4288,6 +4292,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             if (on_routes)
                                 on_routes(l, m.ids_host.data(), T * K);
                             note_route_use(l, m.ids_host.data());
+                            if (rs_on) {
+                                std::fill(m.cnt.begin(), m.cnt.end(), 0);
+                                for (int64_t i = 0; i < T * K; ++i)
+                                    if (m.ids_host[(size_t) i] >= 0 && m.ids_host[(size_t) i] < m.g->n_expert)
+                                        ++m.cnt[(size_t) m.ids_host[(size_t) i]];
+                                rs_gate.publish(l, m.cnt.data());
+                            }
                         }
                         if (static bool said = false; !said) {
                             said = true;
@@ -4336,10 +4347,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             }
                             b.e1 = e;
                             if (k > k0) {
-                                // one copy stream, in order: the batch's last blob covers the others
+                                // one copy stream, in order: the batch's last blob copied covers the others (the routed
+                                // walk drops some; no token reads their slots)
                                 pt.mark(kPfWaitCopy, cs);
                                 wait_issued(k - 1);
-                                wait_copied(k - 1, (k - 1) % (size_t) m.ring);
+                                size_t last = k;
+                                while (last > k0 && rs_on && !rs_copied[last - 1])
+                                    --last;
+                                if (last > k0)
+                                    wait_copied(last - 1, (last - 1) % (size_t) m.ring);
                             }
                             pt.mark(kPfGemmGU, cs);
                             if (fused_nat) {

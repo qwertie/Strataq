@@ -1124,6 +1124,17 @@ the 3080 alone, 8,192-token chunks: 1,822 / 1,699 before, 2,113 / 1,788 after, t
 split, the routed stream copied 49% (word list) and 58% (prose) of the experts the 3080's stage lacks, where the chunks
 used 39% and 51%: the rest were copied before their layer's routing was known.
 
+**The fused expert kernels skip too.** `STRATA_PF_FUSED=1` runs these packs' experts on the fused kernels, which
+group the tokens on the GPU, so the routed stream could not see which experts a chunk uses and copied them all. Now,
+with `STRATA_PREFILL_ROUTED_STREAM=1`, each layer's ids are downloaded once its router has run, and the experts no
+token uses are skipped as on the MMQ path; the answers are the same bits as without the skipping (prose prompt, final
+rows). Word list / prose, two reads after a warm-up, CPU share off, tok/s:
+
+| Setup | MMQ (2 starts) | Fused, every expert copied | Fused, skipping |
+| --- | --- | --- | --- |
+| Split | 1,292-1,255 / 1,123-1,176 | 1,077-1,085 / 1,109-1,182 | 1,365-1,402 / 1,166-1,245 |
+| 3080 alone | 1,512-1,587 / 1,363-1,492 | 1,393-1,407 / 1,346-1,481 | 1,518-1,667 / 1,370-1,538 |
+
 Below 1,024 tokens, copying in a fixed order is much slower (the 3080 alone at 512 tokens: 301 instead of 604 tok/s;
 the reason was not measured, likely the copies running ahead of the routing). Such chunks still copy each layer's used
 experts after its routing. The fused expert kernels (used by some packs on some cards; the packs measured here did not
