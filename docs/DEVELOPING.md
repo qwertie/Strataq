@@ -12,8 +12,10 @@ contributors; the README covers everyday use. The app's tests are in [AGENTS.md]
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
 `engine/tools/hip/` into a `tuning` folder beside the engine (see below), and on Windows the HIP runtime's DLLs too.
 
-The app runs the newest copy of a preset's engine that it finds in a `build*` folder of the checkout or of `engine/`,
-in a folder of `engine/build/`, or in the `Release` folder of one of those, unless the preset names its own `exe`. For
+The app runs the newest copy of a preset's engine it finds, unless the preset names its own `exe`. With `--checkout`,
+it searches `build*` folders of the checkout and `engine/`, and folders of `engine/build/`, including their `Release`
+and `bin` folders. It also searches downloaded packages in `<app-data>/engines/`, one folder per package. The checkout's
+launchers and `npm start` pass `--checkout`; running the server directly requires that option to use local builds. For
 a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH` (Windows) or `LD_LIBRARY_PATH`
 (Linux).
 

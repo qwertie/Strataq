@@ -85,8 +85,10 @@ export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand
         ...old.cpu_exe ? [{ exe: resolve(old.cpu_exe)!, gpu: false, libDirs: [] }] : []]
         : findReaderPrograms(engine.exe, engine.backend === 'hip', engines);
     if (!programs.length)
-        return { off: 'The picture reader (strata-vision) is not built: run Build-engine.cmd strata-vision '
-            + "(Windows) or ./Build-engine.sh strata-vision (Linux) in Strataq's folder." };
+        return { off: 'The picture reader (strata-vision) was not found.' + (engines.checkout
+            ? ' Run Build-engine.cmd strata-vision (Windows) or ./Build-engine.sh strata-vision (Linux) in '
+                + `"${engines.checkout}".`
+            : ' Choose a picture reader program in the preset\'s vision section, or install it beside the engine.') };
     return { readers: programs.map(r => ({
         exe: r.exe, gpu: r.gpu, env: addLibDirs(engine.env, r.libDirs),
         args: ['--mmproj', mmproj, '--model', model, ...r.gpu ? ['--gpu'] : [],

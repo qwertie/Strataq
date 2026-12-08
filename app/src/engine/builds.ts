@@ -20,7 +20,8 @@ export interface EngineFolders {
  *  one changed last. Returns undefined if there is none. */
 export function findEngineBuild(program: string, folders: EngineFolders): EngineBuild | undefined {
     const file = program + (process.platform === 'win32' ? '.exe' : '');
-    const roots = [...folders.checkout ? getBuildFolders(folders.checkout) : [], ...listFolders(folders.downloads)];
+    const builds = folders.checkout ? getBuildFolders(folders.checkout) : [];
+    const roots = [...builds, ...listFolders(folders.downloads)];
     const copies = roots.flatMap(root => ['', 'Release', 'bin'].flatMap(sub => {
         const exe = path.join(root, sub, file);
         const info = statSync(exe, { throwIfNoEntry: false });
@@ -33,7 +34,7 @@ export function findEngineBuild(program: string, folders: EngineFolders): Engine
     try {
         cache = readFileSync(path.join(newest.root, 'CMakeCache.txt'), 'utf8');
     } catch { /* not a CMake build folder: nothing is known about the program's libraries */ }
-    const isOlderThanSource = !!folders.checkout && isInside(newest.root, folders.checkout)
+    const isOlderThanSource = !!folders.checkout && builds.includes(newest.root)
         && getSourceChangedAt(folders.checkout) > newest.builtAt;
     return { exe: newest.exe, builtAt: newest.builtAt, ...getBuildRuntime(cache),
         ...isOlderThanSource && { isOlderThanSource } };
@@ -101,10 +102,4 @@ function listFolders(parent: string, pattern = /^/): string[] {
     } catch {
         return [];
     }
-}
-
-/** Tells whether `file` is in `folder` or a folder in it. */
-function isInside(file: string, folder: string): boolean {
-    const relative = path.relative(folder, file);
-    return !!relative && !relative.startsWith('..') && !path.isAbsolute(relative);
 }

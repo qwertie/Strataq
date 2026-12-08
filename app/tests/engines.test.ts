@@ -128,6 +128,22 @@ describe('with a temporary folder', () => {
             libDirs: [] });
     });
 
+    it('finds downloaded engines without a checkout and compares them with local builds', async () => {
+        const exe = `strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
+        const downloaded = path.join(folder, 'downloads', 'package', exe);
+        const local = path.join(folder, 'engine', 'build', 'cuda-release', exe);
+        await makeFiles(folder, [path.relative(folder, downloaded), path.relative(folder, local),
+            'engine/src/common/a.cpp']);
+        await utimes(downloaded, new Date(2026, 1), new Date(2026, 1));
+        await utimes(local, new Date(2026, 0), new Date(2026, 0));
+        expect(findEngineBuild('strata-qwen4', { downloads: path.join(folder, 'downloads') }))
+            .toEqual({ exe: downloaded, builtAt: new Date(2026, 1).getTime(), libDirs: [] });
+        expect(findBuild('strata-qwen4')).toEqual({ exe: downloaded,
+            builtAt: new Date(2026, 1).getTime(), libDirs: [] });
+        await utimes(local, new Date(2099, 0), new Date(2099, 0));
+        expect(findBuild('strata-qwen4')?.exe).toBe(local);
+    });
+
     it('says when the checkout\'s engine source changed after the build', async () => {
         const exe = `engine/build/cuda-release/strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
         await makeFiles(folder, [exe, 'engine/src/common/a.cpp']);

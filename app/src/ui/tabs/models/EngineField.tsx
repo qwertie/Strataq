@@ -14,7 +14,7 @@ import { PathField } from '../../parts/PathField.tsx';
 const WHOLE_ROW: CSSProperties = { gridColumn: '1 / -1' };
 
 /** The preset editor's engine program: the newest build of the model's engine that the server found (`check`), or
- *  a program the reader chose instead. When the engine is not built, it offers to build it in a terminal window. */
+ *  a program the reader chose instead. A source checkout can build missing engines in a terminal window. */
 export const EngineField = observer(function EngineField(p: {
     preset$: Observable<Preset>;
     check?: EngineCheck;
@@ -31,14 +31,14 @@ export const EngineField = observer(function EngineField(p: {
             <FlexRow align="flex-end" style={WHOLE_ROW}>
                 <PathField label="Engine program" kind="file" value={p.preset$.exe} startFolder={p.startFolder}
                     style={{ flex: 1 }} placeholder={build?.exe}
-                    info={`Leave it empty to use the newest ${engine.name} built in Strataq's folder.`}/>
+                    info={`Leave it empty to use the newest ${engine.name} Strataq finds.`}/>
                 {build && <Button onClick={chooseFound}>Use the one Strataq found</Button>}
             </FlexRow>);
     return (
         <FlexColumn gap={4} className="field" style={WHOLE_ROW}>
             <span className="field-label">Engine program <InfoTip>The program that runs the model on the graphics
-                card. Strataq uses the newest {engine.name} built in its folder, whether by the <b>Build it</b> button
-                or by hand.</InfoTip></span>
+                card. Strataq uses the newest {engine.name} it finds among downloaded engines
+                and this checkout's builds, if started from a checkout.</InfoTip></span>
             {!p.check ? <span className="muted">Looking for it…</span>
                 : build ? <>
                     <FlexRow align="center" wrap>
