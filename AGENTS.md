@@ -95,7 +95,8 @@ Facts you must not invent:
 
 After writing code (unless asked to "bypass" this or to "prototype"), use a subagent to review the code you just
 wrote, sending it the user's original prompts, Q&A, and user-approved final plan if any, asking it to follow these
-instructions to edit the changes:
+instructions to edit the changes. When one feature lands as several small commits, review the whole series once (its
+combined diff), not once per commit:
 
 1. Look for inelegancy (such as repetition) and ways to write the new code more concisely, e.g. combine this example into one LoC:
 
