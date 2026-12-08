@@ -23,7 +23,7 @@ The computer's fans were on full in every run but the first greedy round of 3 x 
 back on full and was 9% slower than its other two rounds.
 
 The tables and what follows from them are in
-[ENGINE_NOTES.md](../../../docs/ENGINE_NOTES.md#rows-per-step-lookahead-and-conversations-at-once-strata-q38).
+[ENGINE_NOTES.md](../../../docs/ENGINE_NOTESENGINE_NOTES_QWEN.md#rows-per-step-lookahead-and-conversations-at-once-strata-qwen4).
 `python tools/measure_rows.py --report greedy.json sampled.json greedy-3x6.json sampled-3x6.json greedy-4x.json
 sampled-4x.json` printed the medians (the tool is in the git history:
 `git show eec98ed7c:terminal/tools/measure_rows.py`).

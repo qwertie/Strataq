@@ -325,7 +325,7 @@ Found during the work; each needs a decision or a later step.
   `gpu-expert-plan 0` goes back to the pool's plan); a layer split's cards with a PCIe share keep the pool's plan. On
   the Strix Halo the two plans gave the same tokens and the same speed with the same share and skip (Qwen3.8 IQ3_S,
   `--gpu-mib 30000`); a discrete card is not measured yet
-  ([ENGINE_NOTES.md](ENGINE_NOTES.md#wanted-the-gpus-own-plan-on-a-discrete-card)). An own thread on the
+  ([ENGINE_NOTES.md](ENGINE_NOTESENGINE_NOTES_RTX_3000.md#the-gpus-own-plan-on-one-card-7-december-2026)). An own thread on the
   host's core slowed the expert copies between windows 3x (0.66 to 2.1-3.2 s a 256-token answer); on the core's
   other logical processor it does not. Not shared: the worker pools (see above) and the format kernels.
 - **DeepSeek's draft sampling is its own.** Since B2, DeepSeek's plain draw is the shared `sample_tokens` (the same
