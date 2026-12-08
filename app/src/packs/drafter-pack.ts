@@ -19,13 +19,13 @@
  *  - dense.bin, dense.txt: every other tensor, 256-byte aligned, listed as `name kind rows cols offset bytes`. The
  *    large projections become Q8_0 (ggml's reference rounding), the norm weights F32 and the rest BF16. The drafter
  *    file's norm weights get Gemma's "+1"; a model's GGUF stores them with it.
- *  - draft_vocab.bin: the draft head's token subset, the checkout's data/draft_vocab.bin (made for Qwen3.8, whose
+ *  - draft_vocab.bin: the draft head's token subset, Strataq's data/draft_vocab.bin (made for Qwen3.8, whose
  *    vocabulary Qwen4-35B-A3B shares).
  */
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { CHECKOUT_FOLDER } from '../engine/builds.ts';
+import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import {
     DECODABLE_TYPES, decodeValues, readFileRange, readGguf, readGgufModel, roundToBf16, type GgufModel,
     type GgufTensor,
@@ -203,7 +203,7 @@ async function writeDense(out: string, tensors: DenseTensor[], plusOne: boolean)
 
 /** Copies the checkout's draft vocabulary into the drafter folder `out`. */
 function copyDraftVocab(out: string) {
-    return copyFile(path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin'), path.join(out, 'draft_vocab.bin'));
+    return copyFile(path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin'), path.join(out, 'draft_vocab.bin'));
 }
 
 /** Gets one expert's blob from its gate-and-up rows (gate rows first, then up rows) and its down rows, all Q2_0. */

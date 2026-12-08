@@ -14,7 +14,8 @@
 //     [EXPERT_FILL loaded=<0|1> pending=<n>]                                     paged engines: experts' fill
 //     [EXPERT_TRAFFIC <memory-id> hits=<n> misses=<n> loads=<n> evictions=<n> swaps=<n>
 //                     [ssd_reads=<n> ssd_bytes=<B> ssd_wait_us=<us>]]            paged engines: per expert pool
-//     SETTINGS [context=<tokens>] [concurrent=<n>] [rows=<n>] [lookahead=<n>] [tokens_min=<tokens>]
+//     SETTINGS [<setting>=<value> ...] [<figure>=<n> ...]         such as concurrent=<n> gpu-mib=<MiB>[,<MiB>...]
+//                                                                 context_capacity=<tokens>
 //     [SHORTFALL <text>]                                                         CHANGE_SETTINGS' answer only
 //     END_MEMORY
 //
@@ -35,12 +36,12 @@
 // (strata-qwen4's), of which allocated_pages hold experts or conversations and fragmented_pages are free in runs
 // shorter than the smallest expert, which no expert can use.  setting: the bytes the engine's pool there takes now
 // and, on a GPU of the paged engines, the dense weights it holds besides (setting_weights: their bytes, which a layer
-// cut move or the drafter switch trades against the pool) - its `memory_mib.<id>` setting; smallest, largest: the
-// range CHANGE_SETTINGS accepts for it now (largest: the estimate of what the GPU's dedicated memory holds; a growth
-// finds the real end).  pool_shared: the bytes of an
-// integrated GPU's pool that went to shared memory; dedicated_full=1: the pool's last growth stopped
+// cut move or the drafter switch trades against the pool) - its card's entry of `gpu-mib`, or `ram-mib`; smallest,
+// largest: the range CHANGE_SETTINGS accepts for it now (largest: the estimate of what the GPU's dedicated memory
+// holds; a growth finds the real end).  pool_shared: the bytes of an integrated GPU's pool that went to shared
+// memory; dedicated_full=1: the pool's last growth stopped
 // where the dedicated memory ended (CHANGE_SETTINGS' shared_memory=on lets the next one go on).  kept_free: the bytes
-// the engine's pools leave unallocated on the GPU for other programs (its `vram_reserve_mib` setting).
+// the engine's pools leave unallocated on the GPU for other programs (its `vram-reserve-mib` setting).
 // dedicated_room: the bytes still available below an integrated GPU's measured dedicated-memory limit, after all
 // programs' current use (Windows' D3DKMT statistics). Absent until a pool's growth finds that limit; 0 means full.
 // Readers using another counter for free memory clamp this to their free bytes and draw the rest as unusable.
@@ -48,9 +49,10 @@
 // file) less what all programs have committed; it limits the RAM's `largest` as much as free RAM does.
 // mapped: the bytes of it that are page-locked for the GPUs to read (strata-qwen4's RAM pool); Windows counts them in a
 // GPU's shared use too, so a reader takes them off that. name: the device's name, to the end of the line.
-// settings: the context in tokens, the conversations decoded at once, the rows one step computes,
-// the most guesses one conversation adds in
-// a step, the conversation tokens kept free of experts, and what else the engine can change.  EXPERT_FILL (the paged
+// SETTINGS: each setting the engine can change while it runs by its name in the settings list
+// (src/common/settings_list.cpp), with its value as CHANGE_SETTINGS takes it (gpu-mib: one per card, in the order of
+// their MEMORY lines), and figures that are not settings, whose names have '_' (context_capacity, weights_mib, ...),
+// or are one word (slots).  EXPERT_FILL (the paged
 // engines, which fill their expert pools after READY): loaded=1 when no pool can take more experts now, which an
 // eviction or a grown pool turns back to 0; pending: the experts the pools should hold and do not, counting those that
 // wait for pages conversations hold.  EXPERT_TRAFFIC (the paged engines): counts since the engine started for
@@ -67,8 +69,8 @@
 // A change the engine accepted can still get less than asked (a memory had less to give than it said); the answer
 // then has a SHORTFALL line saying what, and its MEMORY lines show the sizes reached.
 //
-// The names are those of SETTINGS, and `memory_mib.<id>` for a memory's `setting` in MiB; what each takes is the
-// engine's (strata-qwen4's: paged_engine.hpp).
+// The names are the settings list's, or an alias of one there (settings_list.hpp, get_primary_setting); what each takes
+// is the engine's (the paged engines': paged_engine.hpp).
 #pragma once
 
 #include "strata/common/state/token_listing.hpp"
@@ -76,6 +78,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <utility>
@@ -143,7 +146,7 @@ struct Memory {
 /// What an engine says about its memories and settings (EngineHooks::describe_memory).
 struct MemoryReport {
     std::deque<Memory> memories;   ///< (a deque: at() keeps the references it gave out valid)
-    std::vector<std::pair<std::string, int64_t>> settings;   ///< SETTINGS' keys, in order
+    std::vector<std::pair<std::string, std::string>> settings;   ///< SETTINGS' keys and values, in order
     /// Each conversation the engine holds gets a CONVERSATION line (what it takes, conversation by conversation).
     bool per_conversation = false;
     /// Whether the expert pools hold all they can take now (EXPERT_FILL's loaded); unset, no EXPERT_FILL line, for an
@@ -167,6 +170,11 @@ struct MemoryReport {
     }
     /// Gets GPU `device`'s memory (at("gpu<device>")).
     Memory& gpu(int device) { return at("gpu" + std::to_string(device)); }
+    /// Appends SETTINGS entries whose values are whole numbers.
+    void add_settings(std::initializer_list<std::pair<const char*, int64_t>> numbers) {
+        for (const auto& [key, value] : numbers)
+            settings.emplace_back(key, std::to_string(value));
+    }
 };
 /// Encodes a UTF-8 protocol field without limiting the category or label vocabulary.
 inline std::string encode_memory_label(const std::string& text) {
@@ -275,8 +283,8 @@ inline std::string format_memory_report(MemoryReport report, const std::vector<c
         s += '\n';
     }
     s += "SETTINGS";
-    for (const auto& [key, v] : report.settings)
-        s += " " + key + "=" + std::to_string(v);
+    for (const auto& [key, value] : report.settings)
+        s += " " + key + "=" + value;
     s += '\n';
     if (!report.shortfall.empty())
         s += "SHORTFALL " + report.shortfall + '\n';

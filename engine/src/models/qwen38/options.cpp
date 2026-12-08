@@ -561,7 +561,7 @@ int apply_device_defaults(Options& o) {
                              "#1630); 7500 and below were stable. Kept as asked.\n",
                      o.prefill_cap_warn.c_str());
 #if !defined(STRATA_USE_HIP)
-    {   // CUDA sm_86 / sm_60: the switches that are exact AND faster there are on by default (strata/core/nv_defaults.hpp), when every
+    {   // CUDA sm_86 / sm_60: the measured speed switches are on by default (strata/core/nv_defaults.hpp), when every
         // visible card has that one compute capability; before any engine code reads its switches, the user's own settings are kept
         int nd = 0;
         if (cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {

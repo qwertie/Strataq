@@ -1,13 +1,52 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { findEngineOfProgram, getEngine, getPackArch, getRenamedProgram } from '../src/base/engines.ts';
 import { type Preset } from '../src/base/presets.ts';
-import { findEngineBuild, getBuildRuntime } from '../src/engine/builds.ts';
+import { findEngineBuild, getBuildRuntime, type EngineFolders } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
 import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
+import { findMissingBuildTools } from '../src/server/build-window.ts';
+
+const checkResult = vi.hoisted(() => {
+    const result: { error: Error | null; stdout: string; stderr: string } = { error: null, stdout: '', stderr: '' };
+    return result;
+});
+
+vi.mock('node:child_process', async importOriginal => {
+    const original = await importOriginal<typeof import('node:child_process')>();
+    return { ...original, execFile: vi.fn((_exe: string, _args: string[], _options: object,
+        callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        callback(checkResult.error, checkResult.stdout, checkResult.stderr);
+        return new original.ChildProcess();
+    }) };
+});
+
+describe('findMissingBuildTools', () => {
+    beforeEach(() => Object.assign(checkResult, { error: null, stdout: '', stderr: '' }));
+
+    it('accepts a successful check', async () => {
+        checkResult.stdout = 'Everything needed to build is here.\n';
+        expect(await findMissingBuildTools('checkout')).toBeUndefined();
+    });
+
+    it('keeps missing tools from a check that exits with failure', async () => {
+        checkResult.error = new Error('Exit code 1');
+        checkResult.stdout = 'Missing [cuda] Install CUDA.\r\nMissing [vs] Install C++ tools.\r\n';
+        expect(await findMissingBuildTools('checkout'))
+            .toMatchObject({ missing: ['Install CUDA.', 'Install C++ tools.'] });
+    });
+
+    it('reports a failed check instead of treating it as ready to build', async () => {
+        checkResult.error = new Error('Exit code 1');
+        checkResult.stderr = 'The build script could not be opened.';
+        await expect(findMissingBuildTools('checkout')).rejects.toThrow(checkResult.stderr);
+        checkResult.stderr = '';
+        await expect(findMissingBuildTools('checkout')).rejects.toThrow('Exit code 1');
+    });
+});
 
 describe('getEngine', () => {
     it('picks the engine of the preset\'s arch, else of the family its engine program\'s name implies', () => {
@@ -76,17 +115,42 @@ describe('with a temporary folder', () => {
         const copies = ['build-hip-win', 'engine/build/hip-release', 'engine/build-cuda/Release', 'other']
             .map(f => `${f}/strata-qwen4${exe}`);
         await makeFiles(folder, copies);
-        expect(findEngineBuild('strata-ds41', folder)).toBeUndefined();
+        expect(findBuild('strata-ds41')).toBeUndefined();
         for (const [i, file] of copies.entries()) {
             const time = new Date(Date.UTC(2026, 0, 1 + (i === 2 ? 9 : i)));
             await utimes(path.join(folder, file), time, time);
         }
         // "other" is not a build folder, so its newer copy does not count
         await utimes(path.join(folder, copies[3]), new Date(2027, 0), new Date(2027, 0));
-        expect(findEngineBuild('strata-qwen4', folder)?.exe).toBe(path.join(folder, copies[2]));
+        expect(findBuild('strata-qwen4')?.exe).toBe(path.join(folder, copies[2]));
         await utimes(path.join(folder, copies[1]), new Date(2026, 5), new Date(2026, 5));
-        expect(findEngineBuild('strata-qwen4', folder)).toMatchObject({ exe: path.join(folder, copies[1]),
+        expect(findBuild('strata-qwen4')).toMatchObject({ exe: path.join(folder, copies[1]),
             libDirs: [] });
+    });
+
+    it('finds downloaded engines without a checkout and compares them with local builds', async () => {
+        const exe = `strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
+        const downloaded = path.join(folder, 'downloads', 'package', exe);
+        const local = path.join(folder, 'engine', 'build', 'cuda-release', exe);
+        await makeFiles(folder, [path.relative(folder, downloaded), path.relative(folder, local),
+            'engine/src/common/a.cpp']);
+        await utimes(downloaded, new Date(2026, 1), new Date(2026, 1));
+        await utimes(local, new Date(2026, 0), new Date(2026, 0));
+        expect(findEngineBuild('strata-qwen4', { downloads: path.join(folder, 'downloads') }))
+            .toEqual({ exe: downloaded, builtAt: new Date(2026, 1).getTime(), libDirs: [] });
+        expect(findBuild('strata-qwen4')).toEqual({ exe: downloaded,
+            builtAt: new Date(2026, 1).getTime(), libDirs: [] });
+        await utimes(local, new Date(2099, 0), new Date(2099, 0));
+        expect(findBuild('strata-qwen4')?.exe).toBe(local);
+    });
+
+    it('says when the checkout\'s engine source changed after the build', async () => {
+        const exe = `engine/build/cuda-release/strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
+        await makeFiles(folder, [exe, 'engine/src/common/a.cpp']);
+        await utimes(path.join(folder, exe), new Date(2026, 0), new Date(2026, 0));
+        expect(findBuild('strata-qwen4')?.isOlderThanSource).toBe(true);
+        await utimes(path.join(folder, exe), new Date(2099, 0), new Date(2099, 0));
+        expect(findBuild('strata-qwen4')?.isOlderThanSource).toBeUndefined();
     });
 
     it('takes a HIP build\'s backend and ROCm library folder from its CMakeCache.txt', async () => {
@@ -104,7 +168,7 @@ describe('with a temporary folder', () => {
 
     it('starts a preset\'s own engine program when it names one', () => {
         const command = getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { exe: 'bin/strata-qwen4.exe', lib_dirs: ['rocm'] } }, folder);
+            preset: { exe: 'bin/strata-qwen4.exe', lib_dirs: ['rocm'] } }, folder, getFolders());
         expect(command.exe).toBe(path.join(folder, 'bin/strata-qwen4.exe'));
         expect(Object.values(command.env).some(v => v?.startsWith(path.join(folder, 'rocm')))).toBe(true);
     });
@@ -112,7 +176,7 @@ describe('with a temporary folder', () => {
     it('starts the renamed engine program for a preset that gives its former name, if it is built', async () => {
         const exe = process.platform === 'win32' ? '.exe' : '';
         const getExe = (preset: Preset) => getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset }, folder).exe;
+            preset }, folder, getFolders()).exe;
         await mkdir(path.join(folder, 'bin'));
         await writeFile(path.join(folder, 'bin', `strata-q38${exe}`), '');
         expect(getExe({ exe: `bin/strata-q38${exe}` })).toBe(path.join(folder, 'bin', `strata-q38${exe}`));
@@ -164,10 +228,20 @@ describe('with a temporary folder', () => {
         expect(getArgs({ args, mtp: false, arch: 'qwen35moe' })).toEqual(args.slice(2));
     });
 
+    /** Gets the engine folders of a checkout in the temporary folder. */
+    function getFolders(): EngineFolders {
+        return { checkout: folder, downloads: path.join(folder, 'downloads') };
+    }
+
+    /** Finds the newest build of `program` in the temporary folder's checkout. */
+    function findBuild(program: string) {
+        return findEngineBuild(program, getFolders());
+    }
+
     /** Gets the arguments the engine of `preset`, with a program of its own in the temporary folder, starts with. */
     function getArgs(preset: Preset): string[] {
         return getEngineCommand({ name: 'p', file: path.join(folder, 'strata-p.json'),
-            preset: { exe: 'e.exe', ...preset } }, folder).args;
+            preset: { exe: 'e.exe', ...preset } }, folder, getFolders()).args;
     }
 });
 

@@ -4,17 +4,34 @@
  *  (Linux) in the checkout to be asked which profiles to use and with which settings, or give them here:
  *
  *      node scripts/benchmark.ts [PROFILE ...] [--standard | --profile-settings] [--presets DIR]
+ *          [--tests LIST | --tests-file FILE] [--unload-between]
  *
  *  A PROFILE is a name from the presets folder (--presets, default: the checkout's folder) or a path to a preset
  *  file. --standard uses the profile's model, engine and memory with the standard settings (NEW_PRESET's, with
  *  every "hack" off: HACKS_OFF); --profile-settings uses all of the profile's own settings. Without either, it asks
  *  when the two differ.
  *
- *  Each profile's engine starts once and measures a battery of tests (STANDARD_TESTS): the speed of generation with
- *  a number of conversations at once, each answering one of the standard prompts after a warm-up, and of reading a
- *  long prompt, with the drafter and without. Each measurement runs twice, or three times when the first two differ
- *  by more than 1%.
+ *  Each profile's engine starts once (see --unload-between) and measures a battery of tests: the speed of
+ *  generation with a number of conversations at once, each answering one of the standard prompts after a warm-up,
+ *  and of reading a long prompt, with the drafter and without. Each measurement runs twice, or three times when the
+ *  first two differ by more than 1%. The tests without draft rows run first, so that the drafter loads only once.
  *  The battery needs the paged engines' live row and drafter controls; Qwen3.6's engine does not expose them.
+ *
+ *  A test is C conversations at once and D draft rows (rows for the drafter's guesses), and may change settings.
+ *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the profile's is 0),
+ *  3+0, 3+5, 4+0 and 4+4, and the profile's own test if it is not among them: the engine's starting conversations,
+ *  with its starting draft rows if the drafter is not off. --tests or --tests-file runs exactly the tests given:
+ *
+ *      --tests 1+0,2+6,2+6@temperature=0@lookahead=3
+ *      --tests-file battery.json      [{ "concurrency": 2, "rows": 8, "set": { "temperature": 0 } }, ...]
+ *
+ *  where `rows` is C + D. A setting is a request key, such as temperature, top_p or top_k, or one of the engine's
+ *  settings (its --list-settings). A test's engine settings change before it runs, and change back after it. A
+ *  setting that cannot change while the engine runs needs --unload-between, which starts the engine anew for
+ *  each test with that test's such settings as arguments.
+ *
+ *  A test with more conversations than the engine holds in graphics memory by default (its vram-conversations)
+ *  raises that limit for itself. Run without a PROFILE, it asks first whether to do so or to skip such tests.
  *
  *  When a person runs it (in a terminal), it then shows the benchmarks page in the browser, the new results
  *  highlighted, until Enter is pressed; --no-browser skips that.
@@ -38,18 +55,26 @@ import {
     type TransferSpeeds,
 } from '../src/base/benchmarks.ts';
 import { type SamplingRequest } from '../src/base/dialects.ts';
-import { type EngineStats, type MemoryInfo, type MemoryReport } from '../src/base/engine-types.ts';
+import {
+    type EngineSetting, type EngineStats, type MemoryInfo, type MemoryReport,
+} from '../src/base/engine-types.ts';
 import {
     getArg, getFamily, NEW_PRESET, setArg, splitArgs, type Preset, type PresetEntry,
 } from '../src/base/presets.ts';
 import { findSizedModel } from '../src/base/model-sizes.ts';
-import { findSetting } from '../src/base/settings.ts';
+import { findSetting, getNumber } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
+import { EngineRefusal } from '../src/engine/engine.ts';
+import { getEngineSettings } from '../src/engine/engine-help.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
 import { getModelBaseName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
+import { getCheckoutEngineFolders } from '../src/server/user-folders.ts';
+import {
+    checkTests, getStandardTests, getStartValues, parseTestList, routeSettings,
+} from './benchmark/battery.ts';
 
 /** The checkout's folder, where presets and `benchmarks/` are. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
@@ -68,21 +93,43 @@ const MODEL_FILE_FLAGS = ['--pack', '--native', '--ple-gguf', '--mtp'];
 /** The flags the standard settings keep from the profile: the model's files and the machine's memory and GPUs. */
 const STANDARD_KEPT_FLAGS = [...MODEL_FILE_FLAGS, '--eos', '--gpu-mib', '--ram-mib', '--vram-reserve-mib',
     '--expert-profile', '--layer-split', '--split-device'];
-/** The flags every benchmark sets: no conversations saved at the end, the memories' speeds measured at start. */
-const BENCHMARK_FLAGS: [string, string][] = [['--save-on-shutdown', 'off'], ['--measure-memory', '1']];
-/** The drafter setting's values, by the number the engine reports. */
-const DRAFTER_MODES = ['off', 'on', 'auto'];
+/** The flags every benchmark sets: no picture reading, no conversations saved at the end, the memories' speeds
+ *  measured at start. */
+const BENCHMARK_FLAGS: [string, string][] = [['--vision', 'off'], ['--save-on-shutdown', 'off'],
+    ['--measure-memory', '1']];
 /** The tokens of an answer after which the drafter's automatic setting has decided for new settings (it decides
  *  after 50). */
 const DRAFTER_DECISION_TOKENS = 100;
-/** The battery of tests: conversations at once and rows (the conversations' and the drafter's guesses together).
- *  `toggleTemperature` runs a test at the other temperature (getTests). */
-const STANDARD_TESTS: readonly (Omit<TestSettings, 'temperature'> & { toggleTemperature?: boolean })[] = [
-    { concurrency: 1, rows: 1 }, { concurrency: 1, rows: 3 }, { concurrency: 1, rows: 8 },
-    { concurrency: 2, rows: 2 }, { concurrency: 2, rows: 8 }, { concurrency: 2, rows: 8, toggleTemperature: true },
-    { concurrency: 3, rows: 3 }, { concurrency: 3, rows: 8 },
-    { concurrency: 4, rows: 4 }, { concurrency: 4, rows: 8 },
-];
+
+/** A profile to benchmark: its preset for the benchmark (getBenchmarkPreset), whether that has the standard
+ *  settings, and the battery the caller gave (absent for the standard battery) with the engine's list of its
+ *  settings, by which the tests' settings reach the engine (routeSettings). */
+interface Plan {
+    profile: PresetEntry;
+    standard: boolean;
+    tests?: TestSettings[];
+    engineSettings: EngineSetting[];
+    /** Whether a test with more conversations than the engine holds in graphics memory raises that limit
+     *  (`vram-conversations`) instead of being skipped. */
+    raiseVramLimit: boolean;
+}
+
+/** The command-line options that planning a benchmark reads. */
+interface Options {
+    'standard'?: boolean;
+    'profile-settings'?: boolean;
+    'tests'?: string;
+    'tests-file'?: string;
+    'unload-between'?: boolean;
+    'logs': string;
+}
+
+/** What one start of the engine measured: its entry's inputs, the start's measurements and its tests'. */
+interface Measurement {
+    inputs: EntryInputs;
+    load: EngineLoad;
+    results: TestResult[];
+}
 
 async function main() {
     const { values: o, positionals } = parseArgs({
@@ -92,11 +139,14 @@ async function main() {
             'profile-settings': { type: 'boolean' },
             'presets': { type: 'string', default: CHECKOUT },
             'logs': { type: 'string', default: path.join(os.tmpdir(), 'strataq-benchmark-logs') },
+            'tests': { type: 'string' },
+            'tests-file': { type: 'string' },
+            'unload-between': { type: 'boolean' },
             'no-browser': { type: 'boolean' },
             'help': { type: 'boolean' },
         },
     });
-    if (o.help || (o.standard && o['profile-settings'])) {
+    if (o.help || (o.standard && o['profile-settings']) || (o.tests !== undefined && o['tests-file'] !== undefined)) {
         // The usage is this file's first comment
         console.log(String(await readFile(import.meta.filename, 'utf8')).split('*/')[0]
             .replace(/^\/\*\*\n|^ \*(?: {1,2})?/gm, ''));
@@ -107,17 +157,22 @@ async function main() {
     try {
         const profiles = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
             : await askProfiles(store, input);
-        const plans: { profile: PresetEntry; standard: boolean }[] = [];
+        const raiseVramLimit = positionals.length > 0 || await askChoice(input, 'Tests run up to 4 conversations '
+            + 'at once, which may be more than fit in graphics memory by default. (1) Raise that limit so that every '
+            + 'test runs, or (2) keep it and skip the tests that do not fit? Type 1 or 2: ') === 1;
+        const plans = await planBenchmarks(profiles, o, input, raiseVramLimit).catch((e: Error) => {
+            console.log(e.message);
+            process.exit(1);
+        });
         const newLoads: string[] = [];
-        for (const profile of profiles)
-            plans.push({ profile, standard: await chooseSettings(profile, o, input) });
-        for (const { profile, standard } of plans) {
-            console.log(`\n${profile.name}: ${standard ? 'standard' : 'the profile\'s own'} settings`);
-            const { inputs, load, results } = await runBenchmark(getBenchmarkPreset(profile, standard), standard,
-                o.logs);
-            const file = await saveLoad(inputs, load, results);
-            newLoads.push(load.date);
-            console.log(`${profile.name}: saved in ${path.relative(CHECKOUT, file)}`);
+        for (const plan of plans) {
+            const name = plan.profile.name;
+            console.log(`\n${name}: ${plan.standard ? 'standard' : 'the profile\'s own'} settings`);
+            for await (const { inputs, load, results } of runBenchmark(plan, o.logs, !!o['unload-between'])) {
+                const file = await saveLoad(inputs, load, results);
+                newLoads.push(load.date);
+                console.log(`${name}: saved in ${path.relative(CHECKOUT, file)}`);
+            }
         }
         if (process.stdin.isTTY && !o['no-browser'])
             await showResults(newLoads, input);
@@ -126,6 +181,36 @@ async function main() {
                 + '(http://127.0.0.1:8080/benchmarks.html by default).');
     } finally {
         input.close();
+    }
+}
+
+/** Plans the benchmark of each of `profiles`: with which settings (chooseSettings) and which tests. Throws if the
+ *  battery that the options give is faulty, or needs --unload-between without it. */
+async function planBenchmarks(profiles: readonly PresetEntry[], o: Options, input: ReturnType<typeof createInterface>,
+    raiseVramLimit: boolean): Promise<Plan[]> {
+    const battery = await readBattery(o);
+    const plans: Plan[] = [];
+    for (const entry of profiles) {
+        const standard = await chooseSettings(entry, o, input), profile = getBenchmarkPreset(entry, standard);
+        const engineSettings = battery === undefined ? []
+            : await getEngineSettings(getEngineCommand(profile, o.logs, getCheckoutEngineFolders()));
+        plans.push({ profile, standard, engineSettings, raiseVramLimit, tests: battery === undefined ? undefined
+            : checkTests(battery, engineSettings, !!o['unload-between']) });
+    }
+    return plans;
+}
+
+/** Reads the battery that --tests or --tests-file gives, in the form of a battery file; undefined for the standard
+ *  battery. */
+async function readBattery(o: Options): Promise<unknown> {
+    const file = o['tests-file'];
+    if (file === undefined)
+        return o.tests === undefined ? undefined : parseTestList(o.tests);
+    const text = await readFile(file, 'utf8');
+    try {
+        return JSON.parse(text);
+    } catch (e) {
+        throw new Error(`${file} is not JSON: ${(e as Error).message}`);
     }
 }
 
@@ -151,19 +236,24 @@ async function askProfiles(store: PresetStore, input: ReturnType<typeof createIn
 
 /** Decides whether `profile` runs with the standard settings: as the options say, or as the user answers when
  *  the profile's own settings differ from the standard ones. */
-async function chooseSettings(profile: PresetEntry, o: { 'standard'?: boolean; 'profile-settings'?: boolean },
-    input: ReturnType<typeof createInterface>): Promise<boolean> {
+async function chooseSettings(profile: PresetEntry, o: Options, input: ReturnType<typeof createInterface>)
+    : Promise<boolean> {
     if (o.standard || o['profile-settings'])
         return !!o.standard;
     const describe = (p: Preset) => JSON.stringify([splitArgs(p.args ?? []).map(a => a.join(' ')).sort(),
         p.sampling]);
     if (describe(getBenchmarkPreset(profile, true).preset) === describe(getBenchmarkPreset(profile, false).preset))
         return true;
+    return await askChoice(input, `${profile.name}: use (1) the profile's own settings or (2) the standard `
+        + 'settings? Type 1 or 2: ') === 2;
+}
+
+/** Asks `question` until the answer is 1 or 2, and gets it. */
+async function askChoice(input: ReturnType<typeof createInterface>, question: string): Promise<1 | 2> {
     for (;;) {
-        const answer = (await ask(input, `${profile.name}: use (1) the profile's own settings or (2) the standard `
-            + 'settings? Type 1 or 2: ')).trim();
+        const answer = (await ask(input, question)).trim();
         if (answer === '1' || answer === '2')
-            return answer === '2';
+            return answer === '1' ? 1 : 2;
     }
 }
 
@@ -179,7 +269,7 @@ async function ask(input: ReturnType<typeof createInterface>, question: string):
 
 /** Gets the preset a benchmark of `profile` starts: its own settings or the standard ones (the profile's model,
  *  engine and memory, the rest NEW_PRESET's and HACKS_OFF, and for a Qwen model of the paged engine, no saving of
- *  the expert profile), without picture reading, with BENCHMARK_FLAGS. */
+ *  the expert profile), with BENCHMARK_FLAGS. */
 function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntry {
     const preset = structuredClone(profile.preset);
     if (standard) {
@@ -189,44 +279,78 @@ function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntr
         if (preset.arch === 'qwen4exp')     // the standard prompts must not reshape the ranking learned from real use
             preset.args = setArg(preset.args, '--save-expert-profile', '0');
     }
-    preset.args = setArg(preset.args, '--vision', 'off');
     for (const [flag, value] of BENCHMARK_FLAGS)
         preset.args = setArg(preset.args, flag, value);
     return { ...profile, preset };
 }
 
 /**
- *  Starts the engine of `profile`, measures the battery of tests in it (getTests) and stops it. A test that leaves
- *  rows free for the drafter's guesses runs only if the drafter loads (as its setting and the GPUs' memory decide);
- *  prompt reading is measured before the first test without such rows and before the first with them. Gets the
- *  entry's inputs, the engine start's measurements and the tests'.
+ *  Measures the tests of `plan`, or the standard battery (getStandardTests) if it has none: in one start of the
+ *  engine, or with `restart` in a start of its own for each test, which gets the settings of the test that cannot
+ *  change while the engine runs as arguments. Yields each start's measurements.
  */
-async function runBenchmark(profile: PresetEntry, standard: boolean, logs: string)
-    : Promise<{ inputs: EntryInputs; load: EngineLoad; results: TestResult[] }> {
+async function* runBenchmark(plan: Plan, logs: string, restart: boolean): AsyncGenerator<Measurement> {
+    let battery = plan.tests;
+    for (let i = 0; i < (restart ? battery?.length ?? 1 : 1); i++) {
+        const args = restart && battery ? routeSettings(battery[i].set, plan.engineSettings).restart : {};
+        const measured = await measureInEngine(plan, args, logs, (start, temperature) => {
+            battery ??= getStandardTests(start, temperature);
+            return restart ? [battery[i]] : battery;
+        });
+        if (measured)
+            yield measured;
+    }
+}
+
+/**
+ *  Starts the engine of `plan` with the extra arguments `args` (by setting name), measures the tests that
+ *  `chooseTests` chooses for it and stops it. `chooseTests` gets the engine's report at start and the temperature
+ *  of its requests. A test that leaves rows free for the drafter's guesses runs only if the drafter loads (as its
+ *  setting and the GPUs' memory decide); prompt reading is measured before the first test without such rows and
+ *  before the first with them. Gets the entry's inputs, the engine start's measurements and the tests', or
+ *  undefined if no test could run.
+ */
+async function measureInEngine(plan: Plan, args: Record<string, string | number>, logs: string,
+    chooseTests: (start: MemoryReport, temperature: number) => TestSettings[]): Promise<Measurement | undefined> {
+    const { profile, standard } = plan;
     const date = new Date().toISOString();
-    console.log('  starting the engine and waiting for its experts to load');
-    const model = await LoadedModel.load(profile, logs);
+    const argText = Object.entries(args).map(([name, value]) => `--${name} ${value}`).join(' ');
+    console.log(`  starting the engine${argText && ` with ${argText}`} and waiting for its experts to load`);
+    const model = await LoadedModel.load(getProfileWithArgs(profile, args), logs, getCheckoutEngineFolders());
     try {
         const sampling = getSamplingKeys(getSampling(model));
         await model.engine.waitForExperts();
         const start = await model.engine.getMemory();
+        const tests = chooseTests(start, Number(sampling.temperature ?? 0));
+        const routed = tests.map(t => routeSettings(t.set, plan.engineSettings));
+        const restore = getStartValues(start, routed.slice(0, -1).flatMap(r => Object.keys(r.live)));
         const longPrompt = getLongPromptOfTokens(model, LONG_PROMPT_TOKENS);
         const prompt: PromptTrial[] = [];
         const results: TestResult[] = [];
-        const promptMeasured = new Set<boolean>();   // (whether the tests had free rows for the drafter)
-        let drafterTests = start.settings.drafter !== 0;   // (0: off, or no drafter)
+        // Prompt trials are shared by drafter state. Settings that affect prefill need --unload-between
+        // for separate prompt measurements.
+        const promptMeasured = new Set<boolean>();
+        let drafterTests = start.settings.drafter !== 'off';   // (also without a drafter)
         let firstReport: MemoryReport | undefined;
-        for (const test of getTests(start, Number(sampling.temperature ?? 0), standard)) {
+        for (const [i, test] of tests.entries()) {
             const label = formatTest(test), drafts = test.rows > test.concurrency;
-            const keys = { ...sampling, ...test.temperature === undefined ? {} : { temperature: test.temperature } };
+            const keys = { ...sampling, ...routed[i].request };
             if (drafts && !drafterTests)
                 continue;
-            const set = await model.engine.changeSettings({ concurrent: test.concurrency, rows: test.rows,
-                lookahead: test.rows - test.concurrency,
-                drafter: drafts ? DRAFTER_MODES[start.settings.drafter] ?? 'off' : 'off' });
-            if (set.settings.concurrent !== test.concurrency || set.settings.rows !== test.rows) {
-                console.log(`  ${label}: skipped; the engine took ${set.settings.concurrent} conversations and `
-                    + `${set.settings.rows} rows`);
+            const vramLimit = Math.max(test.concurrency, getNumber(start.settings['vram-conversations']) ?? 0);
+            const changed = await model.engine.changeSettings({ ...restore, concurrent: test.concurrency,
+                rows: test.rows, lookahead: test.rows - test.concurrency,
+                ...plan.raiseVramLimit ? { 'vram-conversations': vramLimit } : {},
+                drafter: drafts ? start.settings.drafter ?? 'off' : 'off', ...routed[i].live }).catch((e: unknown) => {
+                if (!(e instanceof EngineRefusal))
+                    throw e;
+                console.log(`  ${label}: skipped; the engine refused its settings: ${e.message}`);
+            });
+            if (!changed)
+                continue;
+            if (changed.settings.concurrent !== test.concurrency || changed.settings.rows !== test.rows) {
+                console.log(`  ${label}: skipped; the engine took ${changed.settings.concurrent} conversations and `
+                    + `${changed.settings.rows} rows`);
                 continue;
             }
             if (!promptMeasured.has(drafts)) {
@@ -242,22 +366,26 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, logs: strin
             firstReport ??= report;
             results.push({ test, run });
         }
-        if (!firstReport)
-            throw new Error('No test could run.');
+        if (!firstReport) {
+            console.log('  no test could run in this start of the engine');
+            return undefined;
+        }
         const s = start.settings;
+        const engineExe = getEngineCommand(profile, logs, getCheckoutEngineFolders()).exe;
         return {
             inputs: {
                 model: getModelName(profile.preset), quant: getQuant(profile.preset),
-                modelSpec: formatModelSpec({ totalMiB: s.weights_mib ?? 0, expertMiB: s.expert_weights_mib ?? 0,
-                    expertsPerToken: s.experts_per_token ?? 0, expertsPerLayer: s.experts_per_layer ?? 0 }),
+                modelSpec: formatModelSpec({ totalMiB: getNumber(s.weights_mib) ?? 0,
+                    expertMiB: getNumber(s.expert_weights_mib) ?? 0,
+                    expertsPerToken: getNumber(s.experts_per_token) ?? 0,
+                    expertsPerLayer: getNumber(s.experts_per_layer) ?? 0 }),
                 commit: getCommit(),
-                engineSha256: createHash('sha256').update(await readFile(getEngineCommand(profile, logs).exe))
-                    .digest('hex'),
+                engineSha256: createHash('sha256').update(await readFile(engineExe)).digest('hex'),
                 hardware: getHardware(firstReport), settings: getSettings(profile.preset, standard, sampling),
-                engineReported: { drafter: DRAFTER_MODES[s.drafter ?? 0] ?? '?',
-                    draftRule: start.details.draft_rule ?? '?', prefillChunk: s.prefill_chunk },
+                engineReported: { drafter: String(s.drafter ?? '?'), draftRule: String(s['draft-rule'] ?? '?'),
+                    prefillChunk: getNumber(s['prefill-chunk']) },
             },
-            load: { date, engine: path.basename(getEngineCommand(profile, logs).exe),
+            load: { date, engine: path.basename(engineExe),
                 transfer: await readTransferSpeeds(profile, logs), prompt },
             results,
         };
@@ -266,18 +394,10 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, logs: strin
     }
 }
 
-/** Gets the tests to run in an engine that started with the report `start`: STANDARD_TESTS, the toggled temperature
- *  being 0.7 if the settings' `temperature` is 0 and else 0, and in profile mode (not `standard`) the engine's
- *  starting number of conversations and rows if they are not among them. Tests without free rows for the drafter's
- *  guesses come first, so that the drafter loads only once. */
-function getTests(start: MemoryReport, temperature: number, standard: boolean): TestSettings[] {
-    const tests: TestSettings[] = STANDARD_TESTS.map(({ toggleTemperature, ...test }) =>
-        toggleTemperature ? { ...test, temperature: temperature ? 0 : 0.7 } : test);
-    const own = { concurrency: start.settings.concurrent ?? 1, rows: start.settings.rows ?? 1 };
-    if (!standard && !tests.some(t => t.concurrency === own.concurrency && t.rows === own.rows
-        && t.temperature === undefined))
-        tests.push(own);
-    return tests.sort((a, b) => Number(a.rows > a.concurrency) - Number(b.rows > b.concurrency));
+/** Gets `profile` with the engine arguments `args` (by setting name) set. */
+function getProfileWithArgs(profile: PresetEntry, args: Record<string, string | number>): PresetEntry {
+    return { ...profile, preset: { ...profile.preset, args: Object.entries(args)
+        .reduce((all, [name, value]) => setArg(all, `--${name}`, String(value)), profile.preset.args ?? []) } };
 }
 
 /** Generates a short answer, after which the drafter's automatic setting has decided for the engine's current
@@ -321,11 +441,12 @@ async function measureTest(model: LoadedModel, label: string, keys: Record<strin
         trials.push({ ...trial, seconds: roundToMs(trial.seconds) });
         console.log(`  ${label}, trial ${trials.length}: ${(trial.tokens / trial.seconds).toFixed(2)} tok/s`);
     }
-    const gpus = getGpus(report!);
+    const gpus = getGpus(report!), hardware = getHardware(report!);
     return {
         run: { date, vramPct: getVramPct(report!), trials,
             experts: gpus.every(m => m.uses.experts !== undefined) ? gpus.map(m => getGB(m.uses.experts!))
-                : undefined },
+                : undefined,
+            ramAlloc: hardware.ramAlloc, gpuAlloc: hardware.gpus.map(g => g.alloc) },
         report: report!,
     };
 }
@@ -370,7 +491,7 @@ async function readPrompt(model: LoadedModel, prompt: string, keys: Record<strin
 async function measureGeneration(model: LoadedModel, keys: Record<string, string | number>,
     onStart: () => Promise<void>): Promise<GenTrial> {
     const report = await model.engine.getMemory();
-    const conversations = Math.max(1, report.settings.concurrent ?? 1);
+    const conversations = Math.max(1, getNumber(report.settings.concurrent) ?? 1);
     const stop = new AbortController();
     const generating = new Array<boolean>(conversations).fill(false);
     let phase: 'warm-up' | 'measure' = 'warm-up';
@@ -472,14 +593,16 @@ function getRoom(model: LoadedModel, prompt: readonly number[]): number {
  *  engines keep the dense weights in the GPUs). The report's expert category also includes drafter experts;
  *  exact main-model residency needs a separate engine counter. */
 function getVramPct(report: MemoryReport): number {
-    const total = report.settings.weights_mib ?? 0, experts = report.settings.expert_weights_mib ?? 0;
+    const total = getNumber(report.settings.weights_mib) ?? 0;
+    const experts = getNumber(report.settings.expert_weights_mib) ?? 0;
     const gpuExperts = getGpus(report).reduce((sum, m) => sum + (m.uses.experts ?? 0), 0) / 2 ** 20;
     return total > 0 ? Math.round(1000 * (total - experts + gpuExperts) / total) / 10 : 0;
 }
 
 /** Reads the speeds the engine measured at its start from its latest start's lines in its log. */
 async function readTransferSpeeds(profile: PresetEntry, logs: string): Promise<TransferSpeeds> {
-    const log = String(await readFile(getEngineCommand(profile, logs).logFile!, 'utf8'));
+    const command = getEngineCommand(profile, logs, getCheckoutEngineFolders());
+    const log = String(await readFile(command.logFile!, 'utf8'));
     const lastStart = log.lastIndexOf(' engine started: ');
     const start = log.slice(lastStart >= 0 ? Math.max(0, log.lastIndexOf('\n', lastStart)) : 0);
     const find = (pattern: RegExp) => {
@@ -526,7 +649,7 @@ function getHardware(report: MemoryReport): Hardware {
     return {
         os: os_, arch: process.arch, cpu: os.cpus()[0]?.model.trim() ?? '?',
         ramTotalGB: getGB(os.totalmem()),
-        ramAlloc: getGB((report.settings['memory_mib.ram'] ?? 0) * 2 ** 20),
+        ramAlloc: getGB((getNumber(report.settings['ram-mib']) ?? 0) * 2 ** 20),
         gpus: getGpus(report).map(m => ({
             name: m.name ?? m.id, vramGB: getGB(m.total ?? 0),
             ...m.shared ? { sharedGB: getGB(m.shared) } : {}, alloc: getGB(m.setting ?? 0),
@@ -548,7 +671,6 @@ function getSettings(preset: Preset, standard: boolean, sampling: Record<string,
         standard, sampling, prompts: 'sp', longPromptTokens: LONG_PROMPT_TOKENS,
         args: recorded.map(([flag, values]) => [flag, ...values.map(v => isPathFlag(flag) ? path.basename(v) : v)]
             .join(' ')),
-        env: preset.env ?? {},
     };
 }
 

@@ -10,6 +10,7 @@ import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '
 import { readPicture } from '../chat/pictures.ts';
 import { ChatTemplate } from '../chat/template.ts';
 import { Detokenizer, Tokenizer } from '../chat/tokenizer.ts';
+import { type EngineFolders } from '../engine/builds.ts';
 import { Engine } from '../engine/engine.ts';
 import { findPictureSetup, getEngineCommand, getTokenizerFolder, prepareModel } from '../engine/launch.ts';
 import { startPictures, type PictureInput, type PictureRequest } from './pictures.ts';
@@ -68,16 +69,18 @@ export class LoadedModel {
         this.stopIds = new Set(endTexts.map(t => tokenizer.findId(t)).filter(id => id !== undefined));
     }
 
-    /** Starts the engine of `entry` and loads its tokenizer and chat template, making the model's pack first if
-     *  needed (`log` gets a line for each step of that), and gets ready to read pictures if the model can. */
-    static async load(entry: PresetEntry, logsFolder: string, log?: (line: string) => void): Promise<LoadedModel> {
+    /** Starts the engine of `entry` (found among `engines` unless the preset names it; its logs go in
+     *  `logsFolder`) and loads its tokenizer and chat template, making the model's pack first if needed (`log` gets
+     *  a line for each step of that), and gets ready to read pictures if the model can. */
+    static async load(entry: PresetEntry, logsFolder: string, engines: EngineFolders, log?: (line: string) => void)
+        : Promise<LoadedModel> {
         const prepared = await prepareModel(entry, log);
         const folder = getTokenizerFolder(prepared);
         const tokenizer = await Tokenizer.load(folder);
         const family = getFamily(prepared.preset);
         const template = ChatTemplate.load(folder, family);
-        const command = getEngineCommand(prepared, logsFolder);
-        const setup = await findPictureSetup(prepared, command);
+        const command = getEngineCommand(prepared, logsFolder, engines);
+        const setup = await findPictureSetup(prepared, command, engines);
         // The Qwen engines' --vision is a switch, which a preset's "--vision off" must not reach
         if (family === 'qwen')
             command.args = setArg(command.args, '--vision', 'readers' in setup);
@@ -236,6 +239,11 @@ export class LoadedModel {
 
 /** Tokens kept free at the end of the context (the engine needs a few for its own bookkeeping). */
 const CONTEXT_SLACK = 8;
+
+/** The engine's request options that getSamplingKeys may send for sampling and penalties; the benchmark script
+ *  (app/scripts/benchmark/battery.ts) lets a test set them. */
+export const ENGINE_SAMPLING_KEYS: readonly string[] = ['temperature', 'top_p', 'top_k', 'min_p', 'seed',
+    'penalty_repeat', 'penalty_freq', 'penalty_present', 'penalty_last_n'];
 
 /** Gets the engine's request options for sampling settings; only values that differ from the engine's
  *  defaults are sent. */

@@ -35,11 +35,12 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { findEngineOfProgram } from '../src/base/engines.ts';
-import { getArg, setArg, type PresetEntry } from '../src/base/presets.ts';
+import { getArg, getPresetWithEnv, setArg, type PresetEntry } from '../src/base/presets.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { LoadedModel } from '../src/server/model.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
+import { getCheckoutEngineFolders } from '../src/server/user-folders.ts';
 import { FORMAT, SNAPSHOTS, findSnapshot, getPackKey, loadResult, report, saveResult,
     type ParityResult } from './parity/results.ts';
 import { NOISE_ROWS, PURE_LAYERS, generateAnswer, runOnGpus, runSetups, runStreamed,
@@ -97,7 +98,7 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     if (!Number.isSafeInteger(seed) || (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 1)))
         throw new Error('--seed must be an integer and --tokens must be a positive integer.');
     const command = getEngineCommand({ ...entry, preset: { ...entry.preset,
-        ...o.exe && { exe: path.resolve(o.exe) } } }, path.dirname(out));
+        ...o.exe && { exe: path.resolve(o.exe) } } }, path.dirname(out), getCheckoutEngineFolders());
     const exe = command.exe;
     const commit = getCommit(), date = getLocalTime();
     let args = setArg(setArg(entry.preset.args, '--vision', undefined), '--save-on-shutdown', 'off');
@@ -113,9 +114,8 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
     const snapshot = o['no-snapshot'] ? undefined : o.snapshot ? loadResult(o.snapshot) : findSnapshot(packKey);
     const getStart = (suffix: string, extraArgs: string[] = [], env: Record<string, string> = {}): PresetEntry => ({
         ...entry,
-        preset: { ...entry.preset, exe: o.exe ? exe : entry.preset.exe,
-            args: [...runArgs, ...extraArgs], env: { ...entry.preset.env, ...env },
-            log: `${out}${suffix}.log` },
+        preset: getPresetWithEnv({ ...entry.preset, exe: o.exe ? exe : entry.preset.exe,
+            args: [...runArgs, ...extraArgs], log: `${out}${suffix}.log` }, env, true),
     });
     let result: ParityResult;
     try {
@@ -168,7 +168,7 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
  *  are loaded, gets use(model) and unloads it. */
 async function withEngine<T>(entry: PresetEntry, use: (model: LoadedModel) => Promise<T>): Promise<T> {
     const model = await LoadedModel.load({ ...entry, preset: { ...entry.preset, model: undefined } },
-        path.dirname(entry.file));
+        path.dirname(entry.file), getCheckoutEngineFolders());
     try {
         console.log(`waited ${(await model.engine.waitForExperts()).toFixed(1)} s for experts`);
         return await use(model);

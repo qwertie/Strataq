@@ -21,8 +21,9 @@ const MEMORY: MemoryReport = {
         id: 'gpu0', name: 'Radeon', total: 64 * 2 ** 30, free: 8 * 2 ** 30, unified: true, setting: 50 * 2 ** 30,
         smallest: 2 ** 30, largest: 60 * 2 ** 30, uses: { weights: 10 * 2 ** 30, experts: 30 * 2 ** 30 }, blocks: [],
         extra: {} }],
-    settings: { concurrent: 2, rows: 8, drafter: 1, copy_back: 2, tokens_max: 401000 },
-    details: { draft_rule: 'typical' }, conversations: [],
+    settings: { concurrent: 2, rows: 8, drafter: 'on', 'copy-back': 'auto', 'tokens-max': 401000,
+        'draft-rule': 'typical', 'gpu-mib': 51200 },
+    details: {}, conversations: [],
 };
 const DETAIL: RequestDetail = { ...STATUS.active[0], input: '{}', prompt: '<|im_start|>user\nHi', reasoning: '',
     output: 'Hello', toolCalls: [] };
@@ -100,5 +101,29 @@ describe('App', () => {
         expect(root.textContent).toContain('64.0 GiB + 44.0 GiB shared · 8.0 GiB free');
         const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
         expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(100 * (108 - 8) / 108);
+    });
+
+    it('resizes pools using canonical names and preserves the other cards in report order', async () => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        const memory = MEMORY.memories[0];
+        const report: MemoryReport = { ...MEMORY,
+            settings: { ...MEMORY.settings, 'gpu-mib': '51200,40960' },
+            memories: [memory, { ...memory, id: 'gpu2', setting: 40 * 2 ** 30 },
+                { ...memory, id: 'ram' }, { ...memory, id: 'ssd', pausedBudget: 50 * 2 ** 30 }] };
+        const onChange = vi.fn(async () => report);
+        await act(async () => createRoot(root).render(<MemoryBars report={report} onChange={onChange}/>));
+        const dividers = root.querySelectorAll('.memory-divider');
+        for (const [index, expected] of [
+            [1, { 'gpu-mib': '51200,41216' }],
+            [2, { 'ram-mib': 51456 }],
+            [3, { 'ssd-pause-mib': 51456 }],
+        ] as const) {
+            await act(async () => dividers[index].dispatchEvent(new KeyboardEvent('keydown',
+                { key: 'ArrowRight', bubbles: true })));
+            await act(async () => dividers[index].dispatchEvent(new KeyboardEvent('keydown',
+                { key: 'Enter', bubbles: true })));
+            expect(onChange).toHaveBeenLastCalledWith(expected);
+        }
     });
 });

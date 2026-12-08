@@ -1,5 +1,5 @@
 // include/strata/common/kernels/draft_rule.hpp - how a verify row of a sampled request judges the drafter's guess:
-// the rule (a field of SamplerParams), its setting's text (--draft-rule, CHANGE_SETTINGS draft_rule=) and
+// the rule (a field of SamplerParams), its setting's text (--draft-rule, CHANGE_SETTINGS draft-rule=) and
 // pick_verified_token, the one decision both paged engines' verifiers make, on the GPU or the host.
 //
 // At a verify row, p is the request's sampler chain over the kept list (descending), d the draft the row judges and

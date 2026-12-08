@@ -12,8 +12,10 @@ contributors; the README covers everyday use. The app's tests are in [AGENTS.md]
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
 `engine/tools/hip/` into a `tuning` folder beside the engine (see below), and on Windows the HIP runtime's DLLs too.
 
-The app runs the newest copy of a preset's engine that it finds in a `build*` folder of the checkout or of `engine/`,
-in a folder of `engine/build/`, or in the `Release` folder of one of those, unless the preset names its own `exe`. For
+The app runs the newest copy of a preset's engine it finds, unless the preset names its own `exe`. With `--checkout`,
+it searches `build*` folders of the checkout and `engine/`, and folders of `engine/build/`, including their `Release`
+and `bin` folders. It also searches downloaded packages in `<app-data>/engines/`, one folder per package. The checkout's
+launchers and `npm start` pass `--checkout`; running the server directly requires that option to use local builds. For
 a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH` (Windows) or `LD_LIBRARY_PATH`
 (Linux).
 
@@ -43,8 +45,8 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 
 Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a separate
 CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines (`Build-engine strata-vision`
-builds only it): it gets llama.cpp at the commit in `engine/third_party/llama.cpp.commit` into
-`engine/third_party/llama.cpp` with Git, builds the readers in `engine/build/vision-*` and copies them beside the
+builds only it): it downloads llama.cpp's source at the commit in `engine/third_party/llama.cpp.commit` into
+`engine/third_party/llama.cpp` with curl and tar, builds the readers in `engine/build/vision-*` and copies them beside the
 engines. By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
 With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader, `strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`,
 `strata-vision` reads on an NVIDIA card; otherwise it reads on the CPU. The app looks for it beside the engine
@@ -94,8 +96,9 @@ Two things to know on Windows:
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.
 
-The settings below are environment variables, which a run config can set in its `"env"`. Only strata-qwen4
-(Qwen-3.8-Flash-Next) reads them; strata-ds41 and strata-q36 ignore them.
+The settings below are named by their environment variables. Each is also an engine flag: `STRATA_HIP_WMMA=1` is
+`--hip-wmma 1`, which a run config gives in its `"args"`. Only strata-qwen4 (Qwen-3.8-Flash-Next) reads them;
+strata-ds41 and strata-q36 ignore them.
 
 #### Qwen-3.8-Flash-Next: Integrated Radeons
 
@@ -175,7 +178,7 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 | Tool | What it does |
 | --- | --- |
 | `npm run ab` in `app/` (`app/scripts/ab-engine.ts`) | Two engine builds or environments on one preset, alternating the arms over rounds; decode and prompt speeds from the engine's own statistics. |
-| `Run-benchmark.cmd` / `Run-benchmark.sh` in the checkout (`app/scripts/benchmark.ts`) | The standard benchmark of one or more presets: after the experts load and a warm-up, two or three trials of prompt reading (a prompt of about 14,336 tokens, more than one 8,192-token chunk; it stops at the end of a chunk after 30 s) and of generation (as many conversations as the engine runs at once, on the standard prompts). It adds the results to `benchmarks/<month>/benchmark-results-<model>.json`, which `benchmarks.html` shows. It asks which presets and settings to use; `Run-benchmark p1.json --standard` does not ask. |
+| `Run-benchmark.cmd` / `Run-benchmark.sh` in the checkout (`app/scripts/benchmark.ts`) | The standard benchmark of one or more presets: after the experts load and a warm-up, two or three trials of prompt reading (a prompt of about 14,336 tokens, more than one 8,192-token chunk; it stops at the end of a chunk after 30 s) and of generation (as many conversations as the engine runs at once, on the standard prompts). It adds the results to `benchmarks/<month>/benchmark-results-<model>.json`, which `benchmarks.html` shows. It asks which presets and settings to use; `Run-benchmark p1.json --standard` does not ask. `--tests 1+0,2+6@temperature=0` (or `--tests-file`) runs other tests, which may change settings; `--unload-between` starts the engine anew for each test, which a setting that cannot change while the engine runs needs. `--help` lists the options. |
 
 ### Switches that were measured and left off
 

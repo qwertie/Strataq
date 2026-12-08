@@ -42,11 +42,9 @@
           "--expert-drop-pct-hack 0",
           "--disk-skip-hack 0",
           "--route-prior-pct 0",
-          "--vision off"
-        ],
-        "env": {
-          "STRATA_VRAM_CONVERSATIONS": "4"
-        }
+          "--vision off",
+          "--vram-conversations 4"
+        ]
       },
       "engineReported": {
         "drafter": "auto",

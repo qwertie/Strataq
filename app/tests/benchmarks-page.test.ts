@@ -22,7 +22,7 @@ function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: nu
         hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 21.4,
             gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24, alloc: 14.4 }] },
         settings: { standard: true, sampling: { temperature: over.temperature ?? 0.7 }, prompts: 'sp',
-            longPromptTokens: 14336, args: ['--kv', 'int8'], env: { TEST_VAR: '1' } },
+            longPromptTokens: 14336, args: ['--kv', 'int8'] },
         engineReported: { drafter: 'auto', draftRule: 'typical' },
         loads: [{ date, engine: 'test-engine', transfer: { ssd: 0.5, pcie: 12.1, ram: over.ram ?? 48, vram: [730] },
             prompt: [{ tokens: 7000, seconds: 10, drafter: true }, { tokens: 7000, seconds: 7, drafter: false }] }],
@@ -54,8 +54,14 @@ describe('benchmarks page rows', () => {
         expect(c.gpu.text).toBe('Test GPU');
         expect(c.date).toEqual({ text: '2026-12-05: abcd1234', tip: '1 run, 1 trial' });
         expect(c.concurrency.value).toBe(4);
-        expect(c.settings.text).toBe('T=.7-t, standard, no expert profile, --kv int8, TEST_VAR=1');
+        expect(c.settings.text).toBe('T=.7-t, standard, no expert profile, --kv int8');
         expect(getRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
+    });
+
+    it('shows the memory of the test\'s latest run when it differs from the entry\'s', () => {
+        const entry = makeEntry();
+        entry.tests[0].runs.push({ ...entry.tests[0].runs[0], ramAlloc: 21.4, gpuAlloc: [14.9] });
+        expect(getRow(entry).cells.memory.text).toBe('21.4+14.9');
     });
 
     it('shortens the usual CPU and GPU names', () => {
@@ -75,15 +81,17 @@ describe('benchmarks page rows', () => {
     it('makes a row of each test, with its temperature and its drafter state\'s prompt speed', () => {
         const entry = makeEntry();
         entry.hardware.gpus[0].sharedGB = 40;
-        entry.tests.push({ concurrency: 1, rows: 1, temperature: 0,
+        entry.tests.push({ concurrency: 1, rows: 1, set: { temperature: 0 },
             runs: [{ date: entry.loads[0].date, vramPct: 20, trials: [{ tokens: 500, seconds: 10 }] }] });
         const [drafting, plain] = getTestRows(entry, 'k');
         expect(plain.key).toBe('k/1');
-        expect(plain.groups?.test).toBe('1 + 0, T=0');
+        expect(plain.groups?.test).toBe('1 + 0, temperature=0');
         expect(plain.cells.concurrency.text).toBe('1 + 0 (sp)');
         expect(plain.cells.pp.text).toMatch(/^1000 /);
         expect(drafting.cells.pp.text).toMatch(/^700 /);
-        expect(plain.cells.settings.text).toMatch(/^T=0, /);
+        expect(plain.cells.settings.text).toMatch(/^T=0, standard, /);
+        entry.tests[0].set = { 'draft-rule': 'exact', lookahead: 3 };
+        expect(getTestRows(entry, 'k')[0].cells.settings.text).toMatch(/^T=.7-e, draft-rule=exact, lookahead=3, /);
         expect(plain.cells.memory.tip).toBe('Total: 64+24 (+40 shared) GB');
     });
 
@@ -92,11 +100,11 @@ describe('benchmarks page rows', () => {
         entry.settings.args = ['--expert-profile expert-profile.bin', '--vram-reserve-mib 300', '--resident-experts',
             '--draft-rule typical', '--drafter auto', '--expert-skip-hack 0', '--prefill 16384'];
         expect(getRow(entry, 'k').cells.settings.text)
-            .toBe('T=.7-t, standard, --vram-reserve-mib 300 --prefill 16384, TEST_VAR=1');
+            .toBe('T=.7-t, standard, --vram-reserve-mib 300 --prefill 16384');
         entry.model = 'DeepSeek V4.1';
         entry.settings.args = ['--expert-profile mine.bin'];
         expect(getRow(entry, 'k').cells.settings.text)
-            .toBe('T=.7-t, standard, --expert-profile mine.bin, TEST_VAR=1');
+            .toBe('T=.7-t, standard, --expert-profile mine.bin');
     });
 
     it('marks unknown speeds and figures', () => {

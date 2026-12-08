@@ -4,17 +4,25 @@ rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build
 rem engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "Build-engine.cmd strata-vision" builds
 rem only the picture reader; without a name it builds all three engines and the reader. strata-q38 is the old name of
 rem strata-qwen4. The Models tab runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
-rem tools with CMake, NVIDIA's CUDA Toolkit or AMD's HIP SDK, and Git for the picture reader's llama.cpp source.
-rem STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the
-rem test programs included, for ctest (docs/DEVELOPING.md, "GPU tests").
+rem tools with CMake, and NVIDIA's CUDA Toolkit or AMD's HIP SDK (Install-build-tools.cmd installs them); it downloads
+rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD
+rem chip when it cannot be detected. "--tests" builds everything, the test programs included, for ctest
+rem (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a "Missing [tool] ..." line for each tool
+rem that is not there (tool: vs, cmake, gpu, cuda, hip, hip-arch or download), which the Models tab and
+rem Install-build-tools.cmd read. For release packages (release/README.md), built on PCs without the card:
+rem STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
+rem default: this PC's card) and STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2.
 rem Delayed expansion requires checkout and SDK paths without exclamation marks.
 setlocal EnableExtensions EnableDelayedExpansion
 set "checkout=%~dp0"
 set "tests=OFF"
+set "check="
 set "targets="
 for %%a in (%*) do (
     if "%%a"=="--tests" (
         set "tests=ON"
+    ) else if "%%a"=="--check" (
+        set "check=1"
     ) else if "%%a"=="strata-q38" (
         set "targets=!targets! strata-qwen4"
     ) else (
@@ -33,6 +41,8 @@ for %%t in (%targets%) do (
     )
 )
 
+rem The tools: each one that is missing is reported, so that one try lists everything to install
+set "problems=0"
 rem Visual Studio's C++ tools, which also bring CMake and Ninja
 set "vs="
 set "find_vs=-latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
@@ -42,42 +52,56 @@ pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" 2>nul && (
     )
     popd
 )
+if defined vs call "%vs%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || set "vs="
 if not defined vs (
-    echo Visual Studio's C++ tools were not found. Install "Build Tools for Visual Studio" from
-    echo https://visualstudio.microsoft.com/downloads/ and choose "Desktop development with C++", then try again.
-    goto :failed
-)
-call "%vs%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || goto :failed
-where cmake >nul 2>nul && where ninja >nul 2>nul || (
-    echo CMake or Ninja was not found. In the Visual Studio Installer, modify your Build Tools and add
-    echo "C++ CMake tools for Windows", then try again.
-    goto :failed
+    call :missing vs "Visual Studio's C++ tools were not found. Install Build Tools for Visual Studio from" ^
+        "https://visualstudio.microsoft.com/downloads/ with Desktop development with C++ and C++ CMake tools" ^
+        "for Windows."
+) else (
+    where cmake >nul 2>nul && where ninja >nul 2>nul || call :missing cmake "CMake or Ninja was not found. In the" ^
+        "Visual Studio Installer, modify your Build Tools and add C++ CMake tools for Windows."
 )
 
 rem The graphics card: an NVIDIA card wins over an AMD one, which may be the processor's own
-set "backend="
-for /f "delims=" %%n in ('powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController).Name"') do (
+set "backend=%STRATAQ_BACKEND%"
+if not defined backend for /f "delims=" %%n in (
+    'powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController).Name"') do (
     echo %%n| findstr /i "NVIDIA" >nul && set "backend=cuda"
     if not defined backend echo %%n| findstr /i "AMD Radeon" >nul && set "backend=hip"
 )
-if not defined backend (
-    echo No NVIDIA or AMD graphics card was found. Strataq's engines need one of them.
-    goto :failed
-)
-set "build=%checkout%engine\build\%backend%-release"
 rem gpu_options: the compiler options of the card, which the picture reader's GPU build takes too
 set "gpu_options="
-if "%backend%"=="cuda" (
+set "cuda_arch=native"
+if defined STRATAQ_CUDA_ARCH set "cuda_arch=%STRATAQ_CUDA_ARCH%"
+set "portable=OFF"
+if /i "%STRATAQ_PORTABLE%"=="ON" set "portable=ON"
+if not defined backend (
+    call :missing gpu "No NVIDIA or AMD graphics card was found. Strataq's engines need one of them."
+) else if "%backend%"=="cuda" (
     where nvcc >nul 2>nul || if defined CUDA_PATH set "PATH=!CUDA_PATH!\bin;!PATH!"
-    where nvcc >nul 2>nul || (
-        echo NVIDIA's CUDA Toolkit was not found. Install it from https://developer.nvidia.com/cuda-downloads,
-        echo then try again.
-        goto :failed
-    )
-    set "gpu_options=-DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_CUDA_ARCHITECTURES=native"
+    where nvcc >nul 2>nul || call :missing cuda "NVIDIA's CUDA Toolkit was not found. Install it from" ^
+        "https://developer.nvidia.com/cuda-downloads."
+    set "gpu_options=-DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_CUDA_ARCHITECTURES=%cuda_arch%"
 ) else (
-    call :find_hip || goto :failed
+    call :find_hip
 )
+rem Windows' own copies: GNU tar, which Git for Windows puts on the PATH, takes "C:" for the name of another computer
+set "windows_curl=%SystemRoot%\System32\curl.exe"
+set "windows_tar=%SystemRoot%\System32\tar.exe"
+if not exist "%windows_curl%" call :missing download "Windows' curl, which downloads the picture reader's source," ^
+    "was not found. Windows 10 and 11 come with it."
+if not exist "%windows_tar%" call :missing download "Windows' tar, which unpacks the picture reader's source, was" ^
+    "not found. Windows 10 and 11 come with it."
+if not "%problems%"=="0" (
+    echo.
+    echo Install what is missing ^(Install-build-tools.cmd installs most of it^), then try again.
+    goto :failed
+)
+if defined check (
+    echo Everything needed to build is here.
+    exit /b 0
+)
+set "build=%checkout%engine\build\%backend%-release"
 
 set "what=%engines%"
 set "build_targets=--target%engines%"
@@ -88,7 +112,7 @@ if "%tests%"=="ON" (
 if not "%engines%"=="" (
     echo Building%what% for %backend% in "%build%"
     cmake -S "%checkout%engine" -B "%build%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON ^
-        -DSTRATA_BUILD_TESTS=%tests% %gpu_options% || goto :failed
+        -DSTRATA_BUILD_TESTS=%tests% -DSTRATA_PORTABLE=%portable% %gpu_options% || goto :failed
     cmake --build "%build%" %build_targets% || goto :failed
 )
 if not exist "%build%" mkdir "%build%"
@@ -115,32 +139,38 @@ if "%~1"=="" pause
 exit /b 0
 
 :failed
+rem (an "exit /b 1" inside a parenthesized block does not reach a caller that started this file without "call")
+if defined check exit /b 1
 echo.
 echo The build did not finish. The messages above say why.
 rem (double-clicked: keep the window open)
 if "%~1"=="" pause
 exit /b 1
 
+rem Reports a missing tool: %1 is its tag, %2 to %4 the parts of what to do about it.
+:missing
+echo Missing [%~1] %~2 %~3 %~4
+set /a problems+=1
+exit /b 0
+
 rem Builds the picture reader (engine\tools\vision) into the engines' folder: llama.cpp's picture library, from its
 rem source at the commit the engine's ggml comes from, for this PC's processor and, on an AMD card, the card too (an
-rem NVIDIA build reads on the card or the processor). Fails if Git or the download is missing.
+rem NVIDIA build reads on the card or the processor). Fails if the download fails.
 :build_readers
-where git >nul 2>nul || (
-    echo Git, which gets the picture reader's llama.cpp source, was not found. Install it from https://git-scm.com,
-    echo then try again.
-    exit /b 1
-)
 set /p commit=<"%checkout%engine\third_party\llama.cpp.commit"
 set "llama=%checkout%engine\third_party\llama.cpp"
+rem The source is an unpacked archive, not a Git checkout, so its commit is kept in a file of its own
 set "have="
-if exist "%llama%\.git" for /f %%h in ('git -C "%llama%" rev-parse HEAD 2^>nul') do set "have=%%h"
+if exist "%llama%\strataq-commit.txt" set /p have=<"%llama%\strataq-commit.txt"
 if not "%have%"=="%commit%" (
     echo Getting llama.cpp %commit% for the picture reader
-    if not exist "%llama%\.git" git init -q "%llama%" || exit /b 1
-    git -C "%llama%" remote remove origin >nul 2>nul
-    git -C "%llama%" remote add origin https://github.com/ggml-org/llama.cpp.git || exit /b 1
-    git -C "%llama%" fetch -q --depth 1 origin %commit% || exit /b 1
-    git -C "%llama%" checkout -q --force FETCH_HEAD || exit /b 1
+    if exist "%llama%" rmdir /s /q "%llama%"
+    mkdir "%llama%" || exit /b 1
+    "%windows_curl%" -fsSL -o "%llama%.tar.gz" "https://github.com/ggml-org/llama.cpp/archive/%commit%.tar.gz" ^
+        || exit /b 1
+    "%windows_tar%" -xzf "%llama%.tar.gz" -C "%llama%" --strip-components=1 || exit /b 1
+    del "%llama%.tar.gz"
+    >"%llama%\strataq-commit.txt" echo %commit%
 )
 if "%backend%"=="cuda" (
     set "reader_options=-DSTRATA_VISION_CUDA=ON %gpu_options%"
@@ -155,18 +185,19 @@ if "%backend%"=="cuda" (
 exit /b 0
 
 rem Builds one picture reader in engine\build\<%1> with reader_options and copies it, as %2.exe, beside the engines.
-rem It is built for this PC's processor only (STRATA_PORTABLE=OFF), as the engines are.
+rem It is built for the processors the engines are built for (STRATA_PORTABLE).
 :build_reader
 set "folder=%checkout%engine\build\%~1"
 echo Building the picture reader %~2 in "%folder%"
-cmake -S "%checkout%engine\tools\vision" -B "%folder%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF ^
-    "-DLLAMA_DIR=%llama:\=/%" %reader_options% || exit /b 1
+cmake -S "%checkout%engine\tools\vision" -B "%folder%" -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+    -DSTRATA_PORTABLE=%portable% "-DLLAMA_DIR=%llama:\=/%" %reader_options% || exit /b 1
 cmake --build "%folder%" --target strata-vision || exit /b 1
 copy /y "%folder%\bin\%~2.exe" "%build%\" >nul || exit /b 1
 exit /b 0
 
 rem Finds the HIP SDK (ROCM_PATH, HIP_PATH, the checkout's .rocm-win or the rocm-sdk command), its compiler and the
-rem card's chip, and adds the HIP options to gpu_options. Sets rocm to the SDK's folder and arch to the chips.
+rem card's chip, and adds the HIP options to gpu_options, or reports what is missing. Sets rocm to the SDK's folder
+rem and arch to the chips.
 :find_hip
 set "rocm=%ROCM_PATH%"
 if not defined rocm set "rocm=%HIP_PATH%"
@@ -190,9 +221,9 @@ if not defined arch (
     if not "!found!"==";" set "arch=!found:~1,-1!"
 )
 if not defined arch (
-    echo The AMD graphics chip could not be detected. Set STRATAQ_HIP_ARCH to its name, for example
-    echo "set STRATAQ_HIP_ARCH=gfx1100" for a Radeon RX 7900, and run this again.
-    exit /b 1
+    call :missing hip-arch "The AMD graphics chip could not be detected. Set STRATAQ_HIP_ARCH to its name, for" ^
+        "example set STRATAQ_HIP_ARCH=gfx1100 for a Radeon RX 7900."
+    exit /b 0
 )
 rem CMake is told the SDK's folder: it would otherwise ask the first hipconfig on PATH, which may be another SDK's
 set "clang=%llvm:\=/%"
@@ -214,6 +245,6 @@ set "PATH=%rocm%\bin;%PATH%"
 exit /b 0
 
 :no_hip
-echo AMD's HIP SDK was not found. Install it from https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html
-echo or set ROCM_PATH to a ROCm folder, then try again.
-exit /b 1
+call :missing hip "AMD's HIP SDK was not found. Install it from" ^
+    "https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html or set ROCM_PATH to a ROCm folder."
+exit /b 0

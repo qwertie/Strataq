@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -18,7 +18,9 @@ import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/
 import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
 import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
 
-const scratch = await mkdtemp(path.join(os.tmpdir(), 'strataq-packs-test-'));
+// The real path, as preparePack names a pack by its model's real folder and a temporary folder may be a short name
+// such as C:\Users\RUNNER~1 or a link
+const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), 'strataq-packs-test-')));
 afterAll(() => rm(scratch, { recursive: true, force: true }));
 
 describe('formatPythonFloat and formatPythonJson', () => {
@@ -115,6 +117,14 @@ describe('model presets', () => {
             makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
         await writeFile(path.join(folder, 'notes.gguf'), 'not a GGUF file');
         expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf'))).toBeUndefined();
+        // A shared folder beside the model's serves every pack of the model; a drafter beside the model comes first
+        await mkdir(path.join(scratch, 'm-shared'));
+        await writeFile(path.join(scratch, 'm-shared', 'shared-drafter.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf')))
+            .toBe(path.join(scratch, 'm-shared', 'shared-drafter.gguf'));
+        // (other tests' models are in folders beside it too)
+        await rm(path.join(scratch, 'm-shared'), { recursive: true });
         await writeFile(path.join(folder, 'my-drafter.gguf'),
             makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
         expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf')))
@@ -231,21 +241,23 @@ describe('model presets', () => {
             const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), preset: {
                 exe: 'engine/strata-qwen4', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
                     cpu_exe: 'engine/strata-vision', gpu: true } } };
-            const engine = getEngineCommand(entry, scratch);
-            expect(await findPictureSetup(entry, engine)).toEqual({ off: expect.stringMatching(/mmproj/) });
+            const engines = { downloads: path.join(scratch, 'downloads') };
+            const engine = getEngineCommand(entry, scratch, engines);
+            expect(await findPictureSetup(entry, engine, engines)).toEqual({ off: expect.stringMatching(/mmproj/) });
             await reader('mmproj-A-other.gguf', 32);
             await reader('mmproj-B-Q38.gguf', 64);
             const mmproj = path.join(scratch, 'pictures', 'mmproj-B-Q38.gguf');
             expect(await findPictureReaderWeights(model)).toBe(mmproj);
-            expect(await findPictureSetup(entry, engine)).toEqual({ readers: [
+            expect(await findPictureSetup(entry, engine, engines)).toEqual({ readers: [
                 { exe: path.join(scratch, 'engine', 'strata-vision-hip'), gpu: true, env: engine.env,
                     args: ['--mmproj', mmproj, '--model', model, '--gpu', '--max-tokens', '1024'] },
                 { exe: path.join(scratch, 'engine', 'strata-vision'), gpu: false, env: engine.env,
                     args: ['--mmproj', mmproj, '--model', model, '--max-tokens', '300'] }] });
             const off = { ...entry, preset: { ...entry.preset, args: ['--vision', 'off'] } };
-            expect(await findPictureSetup(off, engine)).toEqual({ off: expect.stringMatching(/--vision off/) });
+            expect(await findPictureSetup(off, engine, engines))
+                .toEqual({ off: expect.stringMatching(/--vision off/) });
             const deepSeek = { ...entry, preset: { arch: 'deepseek41', args: ['--pack', 'P'] } };
-            expect(await findPictureSetup(deepSeek, engine)).toEqual({ pack: path.join(scratch, 'P') });
+            expect(await findPictureSetup(deepSeek, engine, engines)).toEqual({ pack: path.join(scratch, 'P') });
         });
 
     it('resolves a legacy DeepSeek model directory from the engine working folder', async () => {
@@ -262,7 +274,7 @@ describe('model presets', () => {
 });
 
 describe('buildQwen38Pack (a made-up model)', () => {
-    it('rebuilds when a later shard changes or a generated tensor file is truncated', async () => {
+    it('rebuilds when a later shard changes, a generated tensor file is truncated or the pack is deleted', async () => {
         const folder = await mkdtemp(path.join(scratch, 'q38-cache-'));
         const file = await writeModel(folder);
         const steps: string[] = [];
@@ -277,24 +289,32 @@ describe('buildQwen38Pack (a made-up model)', () => {
         await preparePack(file, line => steps.push(line));
         expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
         expect((await readFile(path.join(pack, 'dense.bin'))).length).toBeGreaterThan(0);
+        steps.length = 0;
+        await rm(path.dirname(pack), { recursive: true });
+        await preparePack(file, line => steps.push(line));
+        expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
+        expect(existsSync(path.join(pack, 'dense.bin'))).toBe(true);
     });
 
-    it("finds the learned expert ranking, else the checkout's, for a model of its layer and expert counts only",
+    it("finds the learned expert ranking, else Strataq's, for a model of its layer and expert counts only",
         async () => {
         const sizes = (layers: number, experts: number): GgufKv =>
             [['qwen4exp.block_count', layers], ['qwen4exp.expert_count', experts]];
         const flashNextFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(48, 512));
         const flashNext = await preparePack(flashNextFile, () => {});
         expect(flashNext.expertProfile).toMatch(/data[\\/]expert-profile\.bin$/);
-        const otherFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(48, 256));
+        // ISTA-DASLab's Coder, whose files are named like the original's, has a ranking of its own
+        const coderFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(48, 256));
+        expect((await preparePack(coderFile, () => {})).expertProfile).toMatch(/data[\\/]expert-profile-coder\.bin$/);
+        const otherFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(40, 256));
         const other = await preparePack(otherFile, () => {});
         expect(other.expertProfile).toBeUndefined();
 
         // the ranking the engine learned in the pack comes first, if it is for the model's counts
-        await writeFile(path.join(flashNext.pack, 'expert-profile.bin'), makeProfileHeader(48, 256));
+        await writeFile(path.join(flashNext.pack, 'expert-profile.bin'), makeProfileHeader(40, 256));
         expect((await preparePack(flashNextFile, () => {})).expertProfile).toMatch(/data[\\/]expert-profile\.bin$/);
         const learned = path.join(other.pack, 'expert-profile.bin');
-        const invalid = makeProfileHeader(48, 256);
+        const invalid = makeProfileHeader(40, 256);
         invalid.write('oops');
         await writeFile(learned, invalid);
         expect((await preparePack(otherFile, () => {})).expertProfile).toBeUndefined();
@@ -302,14 +322,14 @@ describe('buildQwen38Pack (a made-up model)', () => {
         invalid.writeUInt32LE(2, 4);
         await writeFile(learned, invalid);
         expect((await preparePack(otherFile, () => {})).expertProfile).toBeUndefined();
-        await writeFile(learned, makeProfileHeader(48, 256));
+        await writeFile(learned, makeProfileHeader(40, 256));
         expect((await preparePack(otherFile, () => {})).expertProfile).toBe(learned);
         // and survives the pack being made again
         await appendFile(path.join(path.dirname(otherFile), 'm-00002-of-00002.gguf'), Buffer.alloc(32));
         const steps: string[] = [];
         expect((await preparePack(otherFile, line => steps.push(line))).expertProfile).toBe(learned);
         expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
-        expect(await readFile(learned)).toEqual(makeProfileHeader(48, 256));
+        expect(await readFile(learned)).toEqual(makeProfileHeader(40, 256));
         // A learned profile can grow independently of the generated pack files.
         await appendFile(learned, Buffer.alloc(32));
         steps.length = 0;

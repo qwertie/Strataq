@@ -6,8 +6,9 @@
  *      node scripts/ab-engine.ts iq3_s A:exe=C:/a/strata-qwen4.exe B:exe=C:/b/strata-qwen4.exe [--rounds 4]
  *
  *  An arm is NAME:key=value,... where `exe` replaces the preset's engine program, `xargs` appends engine arguments
- *  (separated by ';'), and every other key is set in the engine's environment. The preset is a name from the
- *  presets folder (--presets, default: the repository folder) or a path to a preset file.
+ *  (separated by ';'), and every other key is set in the engine's environment (an engine setting, STRATA_<NAME>, as
+ *  its flag --<name>, replacing the preset's). The preset is a name from the presets folder (--presets, default: the
+ *  repository folder) or a path to a preset file.
  *
  *  Speeds move between engine starts (the adaptive expert tier, the order of starts, other programs on the GPU), so
  *  compare medians over an even number of rounds, and run it while nothing else uses the GPU. Each start gets its own
@@ -19,10 +20,11 @@ import { parseArgs } from 'node:util';
 
 import { getLongPrompt, median } from '../src/base/benchmarks.ts';
 import { type DoneStats } from '../src/base/engine-types.ts';
-import { type PresetEntry } from '../src/base/presets.ts';
+import { getPresetWithEnv, type PresetEntry } from '../src/base/presets.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { LoadedModel } from '../src/server/model.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
+import { getCheckoutEngineFolders } from '../src/server/user-folders.ts';
 
 /** Short chat requests; each is answered in up to `ANSWER_TOKENS` tokens. */
 const PROMPTS = [
@@ -71,7 +73,7 @@ async function main() {
         const order = round % 2 ? [...arms].reverse() : arms;
         for (const arm of order) {
             console.log(`round ${round + 1}, ${arm.name}: starting the engine`);
-            const model = await LoadedModel.load(applyArm(base, arm), o.logs);
+            const model = await LoadedModel.load(applyArm(base, arm), o.logs, getCheckoutEngineFolders());
             try {
                 console.log(`  waited ${(await model.engine.waitForExperts()).toFixed(1)} s for the experts to load`);
                 const marker = `[run ${Date.now().toString(36)}]`;
@@ -131,8 +133,7 @@ function applyArm(base: PresetEntry, arm: Arm): PresetEntry {
     if (arm.exe)
         preset.exe = path.resolve(arm.exe);
     preset.args = [...preset.args ?? [], ...arm.extraArgs];
-    preset.env = { ...preset.env, ...arm.env };
-    return { ...base, preset };
+    return { ...base, preset: getPresetWithEnv(preset, arm.env, true) };
 }
 
 function geomean(values: number[]) {

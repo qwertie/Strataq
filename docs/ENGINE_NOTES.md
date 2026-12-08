@@ -198,7 +198,7 @@ responsiveness at so little free memory was not measured, which is why the defau
 At start, strata-qwen4's pools also leave room for what it allocates after them: 256 MiB
 a card (352 on a later card of a layer split), what the old engine measured after its expert cache (#4474), and the
 drafter's head. The Memory panel changes the reserve while the engine runs ("Reserve free VRAM",
-`vram_reserve_mib`). A change counts from the next growth: in the largest size the panel offers, and in what a growth
+`vram-reserve-mib`). A change counts from the next growth: in the largest size the panel offers, and in what a growth
 gives back or holds to keep it free in dedicated memory. Saved as the default, it counts from the next start. It does
 not resize a pool by itself. The GPU's bar shows the reserve as "Kept free for other programs", at the start of the free
 memory (no more than is free and usable). After a growth found where the dedicated memory ends, the free memory past
@@ -700,7 +700,7 @@ guesses instead of the model's where the planner expects them to pay) and lookup
 (`--lookup-chain 1`), six choices in all. It sends only the settings a choice changes, so a `--suffix-draft` or
 `--lookup-chain` the engine started with stays unless the choice needs another value.
 
-**Draft acceptance** (`--draft-rule`, the Memory panel's choice of the same name, `CHANGE_SETTINGS draft_rule=`)
+**Draft acceptance** (`--draft-rule`, the Memory panel's choice of the same name, `CHANGE_SETTINGS draft-rule=`)
 decides which guesses a sampled request keeps. A greedy request always compares its guesses with the most likely
 token. `exact` keeps a guess only when it is the token the model draws without guesses, so the answers are those of
 decoding without drafts. `speculative` keeps a guess with probability min(1, p/q) and otherwise draws from what is
@@ -1174,24 +1174,45 @@ every bit (parity `--exact`: `cpu`, `mix20`, `gpu_stream`).
   1% with the 3080 alone). That start drops the experts the GPU evicts (`--copy-back auto` chose it: copying back 3.3
   GB/s against the SSD's 3.5), so these are probably reads from the SSD (not confirmed).
 
-## Wanted: the GPU's own plan on a discrete card
+## The GPU's own plan on one card (7 December 2026)
 
-Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no
-longer waits in each layer for the CPU's plan (the pool's plan). On the Strix Halo both plans gave the same tokens and
-the same speed. It has not been measured on a discrete card, where it may be faster or slower. To measure it:
+Since 2026-12-04 one card can plan for itself which missing experts it reads over PCIe, instead of waiting in each
+layer for the CPU's plan (`gpu-expert-plan`). Measured with Qwen3.8 IQ3_S, `STRATA_GPU_EXPERT_PLAN=0` against the
+default, standard benchmark settings:
 
-1. Start strata-qwen4 on one card with a model that does not fit in VRAM (Qwen3.8 IQ3_S on 10-12 GB), one conversation,
-   your usual settings plus `--stats --step-profile on`. Write down the start's `PCIe probe ... -> pcie_frac` line
-   and any later `PCIe share:` line.
-2. In that one engine, switch between the plans with `CHANGE_SETTINGS gpu_expert_plan=1` and `gpu_expert_plan=0`,
-   each time also giving the same `pcie_frac=<the share from step 1>` and `expert_skip_hack=<your value>`. Run the
-   arms in the order 1, 0, 0, 1, 1, 0, 0, 1, each time two prompts of 256 tokens, greedy, and note the tok/s of each
-   answer (the DONE line) and the `verify=` milliseconds of the `step-profile` lines.
-3. With `gpu_expert_plan=1`, run `pcie_frac` 0, 0.25, the probe's share, 0.75 and 1 in the same way.
-4. Tokens: start again with `--adapt-every 0`, so that no expert moves between arms, and run both plans with
-   `pcie_frac=0.25` and the skip on. Their answers should be the same tokens. Say if they are not.
+| Setup | GPU plan | CPU plan | Rounds |
+|---|---|---|---|
+| RTX 3080 alone (nixos) | decode 45.9, prompt 1,300 tok/s | 46.5, 1,293 | 2 |
+| RTX 3060 alone (nixos) | decode 18.9, prompt 366 | 17.2 (-8.8%), 367 | 2 |
+| Strix Halo, all experts on the GPU (`--gpu-mib 55800`) | decode 46.8, prompt 8K 714 | 46.3, 724 | 2 |
+| Strix Halo, half the experts (`--gpu-mib 29700`) | ms a token per chat: 25.4-35.1 | 24.7-30.0, faster in 6 of 6 | 4 |
 
-Report the card, its PCIe generation and width, the CPU and RAM, `--gpu-mib` and `--ram-mib`, and whether the RAM
-pool held all the experts the GPU lacked (`GET_MEMORY_USE`). While the GPU reads experts from the RAM pool, the pool
-takes in the experts read from the SSD only after each step, with one more copy each, so a small RAM may make the
-GPU's plan slower.
+So the GPU's plan stays the default on a discrete card, and an integrated GPU now has the CPU plan by default
+(`is_gpu_plan_chosen`). On the Strix Halo with half the experts, the CPU's plan sent many more experts to the GPU's
+pool (10,600-24,000 a chat against 1,300-2,000).
+
+## RTX 3000 cards against upstream's defaults (7 December 2026)
+
+Upstream Strata turns on about 17 switches by default on sm_86 cards; Strataq turns on 7. Each missing one that
+Strataq has was tried on the nixos PC's RTX 3080 + RTX 3060 split (Qwen3.8 IQ3_S, 2 rounds, decode 54.8 and prompt
+888 tok/s without them). None was faster, so none became a default:
+
+| Switch | Decode | Prompt | Answers |
+|---|---|---|---|
+| `STRATA_EXP_MODE=8` | 52.1 | 883 | same |
+| `STRATA_LFUSE=1` | 54.4 | 879 | same |
+| `STRATA_GDN_TC=1` + `STRATA_GDN_CONVL2=2` | 51.8 | 892 | changed |
+| `DEQUANT_SIDE`, `PLE_COMPACT`, `PLE_COPY_STREAM`, `HC_UPMIX` together | 52.9 | 883 | changed |
+| `STRATA_ADAPT_OVERLAP=off` (Strataq's own, for contrast) | 46.8 (-14.5%) | 886 | same |
+
+- **Fused prompt kernels** (`pf-fused`), each card alone: 1K prompts 365 -> 387 tok/s on the 3080 and 89 -> 93 on the
+  3060, 4K to 16K within 1%; per layer they are 1.4x faster than MMQ at 2K-token chunks, so the expert math is not
+  what limits long prompts. They are now an sm_86 default. On the Strix Halo they never run for IQ3_S: its experts
+  take the dequantize + GEMM path at 1K and 8K alike.
+- **Upstream's one-token CPU rows** (`cpu-iq-all-exact1`, ggml's AVX2 dot with Q8_K activations), on the Ryzen 5 5600G
+  of that PC: 2-31% faster per expert than the Q8F rows in the micro-bench, but decode on the 3060 alone 19.13 ->
+  19.14 tok/s and on the 3080 alone within noise (4 rounds each). Not taken; the branch `exact1-experiment` was deleted.
+- **CPU prompt share** on one card, on against off: 3080 158/124 tok/s at 264 tokens, 443/291 at 1K, 666/561 at 2K;
+  3060 45/26, 113/63, 172/123. It stays on. Short prompts on one card stay slow even so (1K tokens: 2.8 s on the 3080,
+  9 s on the 3060); the cause is not known yet.
+

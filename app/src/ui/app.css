@@ -146,6 +146,8 @@ textarea { resize: vertical; }
 .memory-divider::after { content: ''; width: 3px; background: var(--text); border-radius: 2px; }
 .memory-divider:focus { outline: none; }
 .memory-divider:focus::after { background: var(--accent); }
+.progress-bar { flex: 1; height: 8px; border-radius: 4px; overflow: hidden; background: var(--panel-2); }
+.progress-fill { height: 100%; background: var(--accent); }
 .legend-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
 
 /* Cards on the Monitor tab */

@@ -1,15 +1,15 @@
 /**
  *  Model packs: the folder each paged engine reads beside a model's GGUF files (its tensor index, its small float
  *  tensors, its tokenizer). Readers choose only the model; Strataq makes its pack the first time the model loads, in
- *  a `strataq-packs` folder beside the model's files, so that every checkout on the computer shares it, and makes it
- *  again when the model's files or the pack format change.
+ *  a `strataq-packs` folder beside the model's files, so that every copy of Strataq on the computer shares it, and
+ *  makes it again when the model's files or the pack format change.
  */
 import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getArg } from '../base/presets.ts';
-import { CHECKOUT_FOLDER } from '../engine/builds.ts';
-import { findDrafterFile } from './companions.ts';
+import { STRATAQ_FOLDER } from '../engine/builds.ts';
+import { findDrafterFile, getDrafterFolders } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
@@ -27,9 +27,9 @@ export interface PreparedModel {
      *  holds its MTP block; drafter-pack.ts). */
     drafter?: string;
     /** Full path of the ranking of a Qwen model's experts by use that its engine starts from: the one the engine
-     *  learned from this computer's use (LEARNED_PROFILE in the pack), else the checkout's
-     *  (`data/expert-profile*.bin`), whichever is for the model's layer and expert counts first; none for a model
-     *  that has neither (Qwen4-35B-A3B before its first use). */
+     *  learned from this computer's use (LEARNED_PROFILE in the pack), else one in Strataq's `data` folder, whichever
+     *  is for the model's layer and expert counts first; none for a model that has neither (Qwen4-35B-A3B before its
+     *  first use). */
     expertProfile?: string;
 }
 
@@ -140,9 +140,9 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         ? [...deepSeekFiles.shards, deepSeekFiles.engram, deepSeekFiles.engramMeta, deepSeekFiles.dspark,
             deepSeekFiles.mmproj].filter(f => f !== undefined)
         : [...getShardPaths(file), ...drafter ? [...drafter.files,
-            path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin')] : []];
+            path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin')] : []];
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
-    const expertProfile = arch === 'qwen4exp' ? await findExpertProfile(file, pack, metadata) : undefined;
+    const expertProfile = arch === 'qwen4exp' ? await findExpertProfile(pack, metadata) : undefined;
     const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') },
         ...expertProfile && { expertProfile } };
     if (await isPackCurrent(pack, source))
@@ -155,7 +155,7 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     if (deepSeekFiles) {
         await buildDeepSeekPack(deepSeekFiles, pack, log);
         // The engine starts its RAM store with the experts this ranking puts first
-        await copyFile(path.join(CHECKOUT_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
+        await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
             path.join(pack, 'expert-profile.bin'));
     }
     else if (arch === 'qwen4exp') {
@@ -174,13 +174,12 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
 }
 
 /** Finds the ranking of a Qwen model's experts by use that its engine starts from (PreparedModel.expertProfile):
- *  the one learned in its pack `pack`, else the checkout's (the coding models' one if the model's file name says it
- *  is one), the first that ranks as many layers and experts as the model has: the engine refuses one for other
- *  counts. `metadata` is the header of the model's file `file`. */
-async function findExpertProfile(file: string, pack: string, metadata: Record<string, GgufValue>)
-    : Promise<string | undefined> {
-    const name = /coder/i.test(getModelBaseName(file)) ? 'expert-profile-coder.bin' : 'expert-profile.bin';
-    for (const profile of [path.join(pack, LEARNED_PROFILE), path.join(CHECKOUT_FOLDER, 'data', name)]) {
+ *  the one learned in its pack `pack`, else Qwen3.8's or its Coder's (ISTA-DASLab's, of 256 experts a layer) in
+ *  Strataq's `data` folder, the first that ranks as many layers and experts as the model has: the engine refuses one
+ *  for other counts. `metadata` is the header of the model's file. */
+async function findExpertProfile(pack: string, metadata: Record<string, GgufValue>): Promise<string | undefined> {
+    for (const profile of [path.join(pack, LEARNED_PROFILE), ...['expert-profile.bin', 'expert-profile-coder.bin']
+        .map(name => path.join(STRATAQ_FOLDER, 'data', name))]) {
         // The header: "STRP", then the version, the layer count and the expert count as 32-bit integers
         const header = await readFileRange(profile, 0, 16).catch(() => undefined);
         if (header && header.toString('ascii', 0, 4) === 'STRP' && header.readUInt32LE(4) === 1
@@ -192,18 +191,22 @@ async function findExpertProfile(file: string, pack: string, metadata: Record<st
 }
 
 /** Finds what a `qwen4exp` model's drafter can be made from: the model's own GGUF if it holds its MTP block
- *  (Qwen4-35B-A3B), else, in the model's folder, Qwen3.8's drafter GGUF file, else the safetensors files of Qwen's
- *  full-precision release that hold the drafter, which are converted to such a file first (minutes). Returns the
- *  files the drafter is made from besides the model's and a function that makes the engine's drafter folder from
- *  them, or undefined if there are none. */
-async function findDrafterSource(file: string)
+ *  (Qwen4-35B-A3B), else, in its drafter folders (the model's own first), Qwen3.8's drafter GGUF file, else
+ *  safetensors files that hold the drafter's tensors (Qwen's full-precision release, or the file of them that
+ *  Strataq downloads), which are converted to such a file first (minutes). Returns the files the drafter is made from
+ *  besides the model's and a function that makes the engine's drafter folder from them, or undefined if there are
+ *  none. */
+export async function findDrafterSource(file: string)
     : Promise<{ files: string[]; build(out: string, log: (line: string) => void): Promise<void> } | undefined> {
     if (await hasInFileDrafter(file))
         return { files: [], build: (out, log) => buildInFileDrafter(file, out, log) };
     const drafterFile = await findDrafterFile(file);
     if (drafterFile)
         return { files: [drafterFile], build: out => buildDrafter(drafterFile, out) };
-    const tensors = await findDrafterTensors(path.dirname(file));
+    let tensors;
+    for (const folder of await getDrafterFolders(path.dirname(file))) {
+        tensors ??= await findDrafterTensors(folder);
+    }
     return tensors && { files: [...new Set(tensors.map(t => t.file))], build: async (out, log) => {
         log('Converting the full-precision drafter (this takes a few minutes).');
         const converted = path.join(path.dirname(out), 'mtp-q2_0.gguf');

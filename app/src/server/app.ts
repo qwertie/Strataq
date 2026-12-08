@@ -4,20 +4,25 @@ import { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { type EngineStats, type MemoryReport } from '../base/engine-types.ts';
+import { type EngineStats, type LiveValues, type MemoryReport } from '../base/engine-types.ts';
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
-import { ENGINES, type EngineCheck } from '../base/engines.ts';
+import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engines.ts';
 import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
-import { SETTINGS } from '../base/settings.ts';
+import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
-import { findEngineBuild } from '../engine/builds.ts';
+import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
+import { readCatalog, planDownloads } from '../downloads/catalog.ts';
+import { findCardKind, findEnginePackage } from '../downloads/engine-releases.ts';
+import { DownloadQueue } from '../downloads/queue.ts';
+import { findEngineBuild, STRATAQ_FOLDER, type EngineFolders } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
 import { findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
+import { hasAddon } from '../packs/addons.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
-import { openBuildWindow } from './build-window.ts';
+import { findMissingBuildTools, openBuildWindow } from './build-window.ts';
 import { type ChatHost } from './chat-api.ts';
 import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
 import { LoadedModel } from './model.ts';
@@ -25,15 +30,14 @@ import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
 import { PresetStore } from './presets-store.ts';
 import { chatWithTools } from './tool-loop.ts';
+import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
 
 /** Where the server listens and where it keeps its files. */
 export interface AppOptions {
     host: string;
     port: number;
-    /** Folder of the preset files. */
-    presetsFolder: string;
-    /** Folder for engine logs of presets that name no log file. */
-    logsFolder: string;
+    /** Where the server finds and keeps its files: presets, logs, engines and models. */
+    folders: StrataqFolders;
     /** Folder of the built web UI. */
     webRoot: string;
     /** Folder of the benchmark results (the checkout's `benchmarks`), served read-only at `/benchmarks/` for the
@@ -52,6 +56,20 @@ const STATS_HISTORY = 300;
 /** The refusal of the MCP routes for clients on other computers. */
 const MCP_ONLY_LOCAL = 'Tools from MCP servers can be used and set up only on the computer that runs Strataq.';
 
+/** The refusal of the download routes for clients on other computers. */
+const MODELS_ONLY_LOCAL = 'Models can be downloaded only on the computer that runs Strataq.';
+
+/** The catalog of the models Strataq can download. */
+const CATALOG_FILE = path.join(STRATAQ_FOLDER, 'data', 'downloadable-models.json');
+
+/** Gets the add-ons that Strataq can download for the model whose (first) file is `modelFile`, of architecture
+ *  `arch`, and whether it has each; undefined if the catalog has no family of that architecture. */
+async function getModelAddons(modelFile: string, arch: string): Promise<ModelAddon[] | undefined> {
+    const family = (await readCatalog(CATALOG_FILE).catch(() => undefined))?.families.find(f => f.arch === arch);
+    return family && Promise.all(family.addons.map(async a => ({ family: family.id, kind: a.kind, title: a.title,
+        about: a.about, size: getAddonSize(a), present: await hasAddon(modelFile, arch, a.kind) })));
+}
+
 /** The Strataq server: the OpenAI- and Anthropic-compatible APIs, the web UI and the API the UI uses to manage
  *  presets and the loaded model. One model is loaded at a time. */
 export class AppServer implements ChatHost {
@@ -60,6 +78,10 @@ export class AppServer implements ChatHost {
     /** The MCP servers of the tool server file, started when the server starts listening. */
     readonly mcp: McpHub;
     readonly options: AppOptions;
+    /** Where the engine programs are: the checkout's builds and the downloaded engines. */
+    readonly engineFolders: EngineFolders;
+    /** The models and add-ons being downloaded, and those downloaded before. */
+    readonly downloads: DownloadQueue;
     model?: LoadedModel;
     private loading?: string;
     private loadingStep?: string;
@@ -70,8 +92,10 @@ export class AppServer implements ChatHost {
 
     constructor(options: AppOptions) {
         this.options = options;
-        this.presets = new PresetStore(options.presetsFolder);
-        this.mcp = new McpHub(options.mcpFile ?? path.join(options.presetsFolder, 'mcp.json'));
+        this.presets = new PresetStore(options.folders.presets);
+        this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.presets, 'mcp.json'));
+        this.engineFolders = getEngineFolders(options.folders);
+        this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'));
         this.addRoutes();
     }
 
@@ -109,7 +133,7 @@ export class AppServer implements ChatHost {
         try {
             const entry = await this.presets.get(name);
             await this.unload();
-            const model = this.model = await LoadedModel.load(entry, this.options.logsFolder,
+            const model = this.model = await LoadedModel.load(entry, this.options.folders.logs, this.engineFolders,
                 line => this.loadingStep = line);
             this.statsHistory.length = 0;
             model.engine.once('exit', code => {
@@ -118,7 +142,7 @@ export class AppServer implements ChatHost {
                 this.model = undefined;
                 void model.unload().catch(error => console.error('[strataq] Could not close the model:', error));
                 this.modelError = `The engine stopped by itself (exit code ${code}). Its log is in `
-                    + `${this.options.logsFolder}.`;
+                    + `${this.options.folders.logs}.`;
             });
             model.engine.on('stats', (s: EngineStats) => {
                 this.statsHistory.push(s);
@@ -141,7 +165,7 @@ export class AppServer implements ChatHost {
 
     /** Unloads the model and ends the MCP servers, before the server exits. */
     async close() {
-        await Promise.all([this.unload(), this.mcp.close()]);
+        await Promise.all([this.downloads.close(), this.unload(), this.mcp.close()]);
     }
 
     getStatus(): ServerStatus {
@@ -250,17 +274,58 @@ export class AppServer implements ChatHost {
             requireLocal(req, 'Engines can be looked for only on this computer.');
             const { preset } = await readJson<{ preset: Preset }>(req);
             const entry = this.getUnsavedEntry(preset);
+            const model = await findModel(entry);
             sendJson(res, 200, {
-                model: await findModel(entry), packArch: await findPackArch(entry),
-                packGguf: await findPackGguf(entry),
-                builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name)])),
+                model, packArch: await findPackArch(entry), packGguf: await findPackGguf(entry),
+                builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name, this.engineFolders)])),
+                canBuild: !!this.options.folders.checkout,
+                addons: model && 'file' in model ? await getModelAddons(model.file, model.arch) : undefined,
             } satisfies EngineCheck);
         });
         r.add('POST', '/api/engines/:name/build', async (req, res, p) => {
             requireLocal(req, 'Engines can be built only on this computer.');
             if (!ENGINES.some(e => e.name === p.name))
                 throw new HttpError(404, `There is no engine called "${p.name}".`);
-            sendJson(res, 200, { command: await openBuildWindow(p.name) });
+            const checkout = this.options.folders.checkout;
+            if (!checkout)
+                throw new HttpError(409, 'This Strataq was installed rather than built from its source, so it cannot '
+                    + 'build engines.');
+            const start: EngineBuildStart = await findMissingBuildTools(checkout)
+                ?? { command: await openBuildWindow(p.name, checkout) };
+            sendJson(res, 200, start);
+        });
+
+        r.add('POST', '/api/engines/download', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            sendJson(res, 200, { title: await this.downloadEngines() });
+        });
+
+        // Downloads write to this computer's drives: for this computer only
+        r.add('GET', '/api/downloads', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            sendJson(res, 200, await this.getDownloadsOverview());
+        });
+        r.add('POST', '/api/downloads', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            const request = await readJson<DownloadRequest>(req);
+            for (const download of planDownloads(await readCatalog(CATALOG_FILE), request, this.options.folders.models))
+                this.downloads.add(download);
+            sendJson(res, 200, await this.getDownloadsOverview());
+        });
+        r.add('POST', '/api/downloads/:id/:action', async (req, res, p) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            if (p.action === 'pause')
+                this.downloads.pause(p.id);
+            else if (p.action === 'resume')
+                this.downloads.resume(p.id);
+            else
+                throw new HttpError(404, `A download cannot "${p.action}".`);
+            sendJson(res, 200, await this.getDownloadsOverview());
+        });
+        r.add('DELETE', '/api/downloads/:id', async (req, res, p) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            await this.downloads.remove(p.id);
+            sendJson(res, 200, await this.getDownloadsOverview());
         });
 
         // MCP servers run programs with the user's rights, and the file may hold keys: for this computer only
@@ -311,12 +376,36 @@ export class AppServer implements ChatHost {
         });
     }
 
+    /** Queues the download of the newest prebuilt engine package for this computer's graphics card, which is unpacked
+     *  into a folder of its own among the downloaded engines. Returns the download's title. Throws an HttpError if
+     *  the computer has no card Strataq's engines run on or no release has a package for it. */
+    private async downloadEngines(): Promise<string> {
+        const backend = await findCardKind();
+        if (!backend)
+            throw new HttpError(409, 'No NVIDIA or AMD graphics card was found. Strataq\'s engines need one of them.');
+        const found = await findEnginePackage(backend);
+        if (!found)
+            throw new HttpError(404, `No release of Strataq has engines for ${process.platform === 'win32'
+                ? 'Windows' : 'Linux'} with ${backend === 'cuda' ? 'an NVIDIA' : 'an AMD'} card yet.`);
+        const folder = this.engineFolders.downloads;
+        const title = `Strataq's engines ${found.release} for ${backend === 'cuda' ? 'NVIDIA' : 'AMD'} cards`;
+        this.downloads.add({ title, folder, items: [{ file: path.join(folder, found.name), link: found }],
+            unpackTo: path.join(folder, found.name.replace(/\.(zip|tar\.gz)$/, '')) });
+        return title;
+    }
+
+    /** Gets what the Models tab shows about downloads: the catalog, the downloads and where they go. */
+    private async getDownloadsOverview(): Promise<DownloadsOverview> {
+        return { catalog: await readCatalog(CATALOG_FILE), downloads: this.downloads.getStates(),
+            modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9 };
+    }
+
     /** Gets the command that starts the engine of the preset a request sends, to run the engine for what it tells
      *  about itself. It runs a program the request names, so only for the reader's own computer. */
     private async readEngineCommand(req: IncomingMessage): Promise<EngineCommand> {
         requireLocal(req, 'Engines can be asked about themselves only on this computer.');
         const { preset } = await readJson<{ preset: Preset }>(req);
-        return getEngineCommand(this.getUnsavedEntry(preset), this.options.logsFolder);
+        return getEngineCommand(this.getUnsavedEntry(preset), this.options.folders.logs, this.engineFolders);
     }
 
     /** Gets a preset that the editor has not saved as if it were a file in the presets folder, so that its relative
@@ -326,19 +415,15 @@ export class AppServer implements ChatHost {
     }
 
     /** Writes changed live settings into the loaded preset's engine arguments, as its new defaults. Settings
-     *  without an engine flag (such as `shared_memory`) are left out. A pool's size is saved as the engine has it
-     *  after the change (`settings`, its live values); `--gpu-mib` takes one size per card, so a change to any card
-     *  saves every card's, in the engine's order. */
-    private async saveLiveSettings(values: Record<string, number | string>, settings: Record<string, number>) {
+     *  without an engine flag (such as `shared_memory`) are left out. A pool's size (`gpu-mib`, `ram-mib`) is saved
+     *  as the engine has it after the change (`settings`, its live values), as it rounds the size asked for. */
+    private async saveLiveSettings(values: LiveValues, settings: LiveValues) {
         const entry = this.requireModel().entry;
         let args = entry.preset.args ?? [];
-        const cards = Object.keys(settings).filter(k => k.startsWith('memory_mib.gpu'));
-        if (cards.some(k => k in values))
-            args = setArg(args, '--gpu-mib', cards.map(k => settings[k]).join(','));
-        for (const [key, value] of Object.entries(values)) {
-            const setting = !cards.includes(key) && SETTINGS.find(s => s.live === key);
-            if (setting)
-                args = setArg(args, setting.flag, key === 'memory_mib.ram' ? String(settings[key])
+        for (const [name, value] of Object.entries(values)) {
+            const setting = findSetting(`--${name}`);
+            if (setting?.live)
+                args = setArg(args, setting.flag, POOL_SIZES.includes(name) ? String(settings[name])
                     : setting.kind !== 'switch' ? String(value)
                     : value === 'on' || Number(value) === 1 ? 'on' : 'off');
         }
@@ -347,8 +432,11 @@ export class AppServer implements ChatHost {
     }
 }
 
+/** The settings that size the engine's pools, which it rounds (saveLiveSettings). */
+const POOL_SIZES = ['gpu-mib', 'ram-mib'];
+
 /** Adds the sizes the engine leaves to the system: the RAM's, and the SSD's (the disk of the engine's pause
- *  folder, whose pool is the pause allowance `ssd_pause_mib`). */
+ *  folder, whose pool is the pause allowance `ssd-pause-mib`). */
 async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
     const ram = report.memories.find(m => m.id === 'ram');
     if (ram) {
@@ -360,7 +448,7 @@ async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
     if (ssd && disk) {
         ssd.total ??= disk.blocks * disk.bsize;
         ssd.free ??= disk.bavail * disk.bsize;
-        const budget = report.settings.ssd_pause_mib;
+        const budget = getNumber(report.settings['ssd-pause-mib']);
         if (budget != null && ssd.pausedBudget == null) {
             ssd.pausedBudget = budget * 2 ** 20;
             ssd.smallest ??= 0;

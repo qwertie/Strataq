@@ -16,7 +16,9 @@ ds4-async-t	int	default	0	Sets the largest decode window, in rows, that runs on 
 2. The kind: `switch` (`1` on, `0` off; a bare `--<name>` is on), `int`, `number` or `text`.
 3. The status: `default` (the normal path), `opt-in` (off unless set), `rollback` (takes a newer default back),
    `experimental` (another code path or tuning knob, for measuring) or `debug` (prints, traces, dumps and checks).
-4. `1` if the setting can change while the engine runs (`CHANGE_SETTINGS`, with `_` for `-`), else `0`.
+4. `1` if the setting can change while the engine runs, else `0`. The paged engines' `CHANGE_SETTINGS` takes it
+   by its name (or an alias of it in the list), and their memory report's `SETTINGS` line gives its value under
+   that name ([memory.md](memory.md)).
 5. What it does and its default, in one or two sentences.
 
 An engine older than this option prints nothing on stdout for it.

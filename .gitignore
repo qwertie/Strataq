@@ -7,6 +7,7 @@ engine/bench/micro/*.dll
 engine/bench/micro/*.txt
 /engine/third_party/llama.cpp
 /engine/third_party/*.zip
+/engine/third_party/*.tar.gz
 *.nsys-rep
 *.done
 dist-hip/
@@ -36,3 +37,4 @@ __pycache__/
 .cursor/
 
 node_modules/
+/release/out/
