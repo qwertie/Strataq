@@ -8,7 +8,7 @@ namespace strata::qwen38 {
 
 bool Conversation::init_prompt(Model& m, strata::core::SessionState& ss, void* borrow, uint64_t borrow_bytes,
                                std::string& err) {
-    if (!m.multi_gpu && !m.o.no_pool) sp.set_cpu_pool(&*m.cpu_pool);
+    if (!m.o.no_pool) sp.set_cpu_pool(&*m.cpu_pool);
     return sp.init(m.wt, m.g, ss, m.srcp, m.o.expert_cache > 0 ? &m.xcache : nullptr,
                    m.host_res.empty() ? nullptr : m.host_res.data(), m.o.prefill_chunk, m.main_cs, err, borrow,
                    borrow_bytes);

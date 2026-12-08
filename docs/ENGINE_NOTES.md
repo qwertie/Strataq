@@ -1132,6 +1132,16 @@ list's second read in each start: auto split 1,302 and 1,308 tok/s off, 1,324 an
 layers (`--layer-split 8`, the split the notes above found best) 1,562 and 1,564 off, 1,568 and 1,576 on. The prose
 prompt's last chunk is 10 tokens, so it is read as before. `--prefill-pipe 0` turns it off.
 
+**The CPU share on a layer split.** On one card the idle CPU computes some of the experts a short chunk lacks, so
+fewer are copied over PCIe. A layer split never gave its cards the CPU, so `STRATA_PREFILL_CPU_SHARE=auto` did nothing
+there. Now every card of a split has it, one card at a time. Auto split, prose prompts, tok/s of two reads after a
+warm-up, CPU share off (one start) and `auto` (two starts):
+
+| Prompt (tokens) | 37 | 133 | 517 | 1,029 | 2,053 | 3,077 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Off | 17-24 | 98-110 | 215-218 | 317-325 | 479-482 | 614-615 |
+| Auto | 17-24 | 147-182 | 377-406 | 504-571 | 653-666 | 688-719 |
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no
