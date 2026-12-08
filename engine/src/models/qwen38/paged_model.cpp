@@ -52,6 +52,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -318,14 +319,34 @@ public:
     void print_done(const strata::serve::RequestDone& done) const override;
 
 private:
-    /// Copies the small state beside the page-pool regions, independent of the current layer cut.
-    bool save_running_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err) const;
+    /// One card's part of the state a restore point keeps, taken while the other cards may be at other positions.
+    struct PartState {
+        int64_t at = -1;                ///< the tokens the card had read when it was taken
+        std::vector<uint8_t> unpaged;   ///< what conversation_unpaged_save copies
+        std::vector<uint8_t> gdn;       ///< the card's GDN rows
+    };
+    /// Saved states of the parts in the order of `parts`; null where a part's live state is to be read.
+    using PartStates = std::vector<const PartState*>;
+    /// Copies card part `p`'s share of the state to `out`. Synchronizes its device.
+    bool save_part_state(const Part& p, int64_t at, PartState& out, std::string& err) const;
+    /// Copies the small state beside the page-pool regions, independent of the current layer cut (from `saved`
+    /// where it has a part's).
+    bool save_running_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err,
+                            const PartStates* saved = nullptr) const;
+    /// keep_restore_point with the parts' states from `saved` where it has them.
+    bool keep_restore_point_from(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
+                                 bool shared, const PartStates* saved, std::string& err);
+    /// Keeps a restore point at `tokens` after a layer split's stopped read: the earlier cards' parts from the
+    /// oldest entry of their `ahead` queues (none kept unless each is at `tokens`), the last card's live.
+    void keep_read_by_all(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
+                          const std::vector<std::deque<PartState>>& ahead);
     /// Restores the small state and the indexer's partially written pooled row.
     bool restore_running_state(const std::vector<uint8_t>& state, const PagedParts& parts,
                                const std::vector<int32_t>& live, std::string& err) const;
-    /// Copies whole-model recurrent rows between a RAM checkpoint and the current GPU layer ranges.
+    /// Copies whole-model recurrent rows between a RAM checkpoint and the current GPU layer ranges (into the
+    /// checkpoint from `saved` where it has a part's).
     bool copy_recurrent_state(std::vector<uint8_t>& state, const PagedParts& parts, bool to_gpu,
-                              std::string& err) const;
+                              std::string& err, const PartStates* saved = nullptr) const;
     /// Holds the chain layout consumed by both synchronous and pipelined verifier calls.
     struct RowInputs {
         std::array<int, strata::kernels::kVerifyMaxT> sessions{};
@@ -1124,16 +1145,36 @@ void PagedQwen::start_request(int session, const strata::serve::RequestStart& r)
 // The state beside the pages is every QSA layer's indexer state (tail, dead, block_pos) in the layers' order, its
 // size first, then the PLE history of the card that owns layer 1, its size first.
 // Image rotary coordinates, when present, follow the history.
-bool PagedQwen::save_running_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err) const {
+bool PagedQwen::save_part_state(const Part& p, int64_t at, PartState& out, std::string& err) const {
+    strata::core::ConversationStateSizes sizes;
+    if (!strata::core::conversation_state_sizes(m_.g, sizes, err))
+        return false;
+    const strata::core::OnDevice on(p.dev);
+    out.at = at;
+    out.gdn.resize((size_t) p.ss.gdn_alloc * (sizes.gdn / (size_t) m_.g.n_gdn_layers()));
+    if (!strata::core::conversation_unpaged_save(p.ss, m_.g, out.unpaged, err))
+        return false;
+    if (!strata::core::gpu_copy(out.gdn.data(), p.ss.gdn_state, out.gdn.size())) {
+        err = "the card's recurrent state could not be copied";
+        return false;
+    }
+    strata::core::count_gpu_traffic(p.dev, 0, out.gdn.size());
+    return true;
+}
+
+bool PagedQwen::save_running_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err,
+                                   const PartStates* saved) const {
     strata::core::ConversationStateSizes z;
     if (!strata::core::conversation_state_sizes(m_.g, z, err))
         return false;
     std::vector<uint8_t> qsa, ple;
-    for (const std::unique_ptr<strata::serve::PagedPart>& part : parts) {
-        const Part& p = get_part(*part);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const Part& p = get_part(*parts[i]);
         const strata::core::OnDevice on(p.dev);
         std::vector<uint8_t> one;   // the PLE history, then each of the card's QSA layers' (tail, dead, block_pos)
-        if (!strata::core::conversation_unpaged_save(p.ss, m_.g, one, err))
+        if (saved != nullptr && (*saved)[i] != nullptr)
+            one = (*saved)[i]->unpaged;
+        else if (!strata::core::conversation_unpaged_save(p.ss, m_.g, one, err))
             return false;
         const size_t n = one.size() - (size_t) p.ss.qsa_alloc * (z.tail + z.dead + z.block_pos);
         if (p.ss.layer_lo <= 1 && p.ss.layer_hi > 1) {
@@ -1278,7 +1319,7 @@ bool PagedQwen::rewind(const PagedParts& parts, int64_t tokens, std::string& err
 }
 
 bool PagedQwen::copy_recurrent_state(std::vector<uint8_t>& state, const PagedParts& parts, bool to_gpu,
-                                     std::string& err) const {
+                                     std::string& err, const PartStates* saved) const {
     strata::core::ConversationStateSizes sizes;
     if (!strata::core::conversation_state_sizes(m_.g, sizes, err))
         return false;
@@ -1289,11 +1330,15 @@ bool PagedQwen::copy_recurrent_state(std::vector<uint8_t>& state, const PagedPar
         return false;
     }
     const size_t layer_bytes = sizes.gdn / (size_t) m_.g.n_gdn_layers();
-    for (const auto& part : parts) {
-        Part& p = get_part(*part);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        Part& p = get_part(*parts[i]);
         const strata::core::OnDevice on(p.dev);
         void* host = state.data() + (size_t) p.ss.gdn_ord0 * layer_bytes;
         const size_t bytes = (size_t) p.ss.gdn_alloc * layer_bytes;
+        if (!to_gpu && saved != nullptr && (*saved)[i] != nullptr && (*saved)[i]->gdn.size() == bytes) {
+            std::memcpy(host, (*saved)[i]->gdn.data(), bytes);
+            continue;
+        }
         if (!strata::core::gpu_copy(to_gpu ? p.ss.gdn_state : host, to_gpu ? host : p.ss.gdn_state, bytes)) {
             err = "the checkpoint's recurrent state could not be copied";
             return false;
@@ -1305,6 +1350,11 @@ bool PagedQwen::copy_recurrent_state(std::vector<uint8_t>& state, const PagedPar
 
 bool PagedQwen::keep_restore_point(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
                                    bool shared, std::string& err) {
+    return keep_restore_point_from(parts, ids, tokens, shared, nullptr, err);
+}
+
+bool PagedQwen::keep_restore_point_from(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
+                                        bool shared, const PartStates* saved, std::string& err) {
     Part& lead = get_part(*parts.front());
     if (!lead.checkpoint_enabled)
         return true;
@@ -1319,8 +1369,8 @@ bool PagedQwen::keep_restore_point(const PagedParts& parts, const std::vector<in
     strata::core::append_state_u64(captured.state, tokens > 1 ? (uint64_t) ids[(size_t) tokens - 2] : UINT64_MAX);
     strata::core::append_state_u64(captured.state, (uint64_t) ids[(size_t) tokens - 1]);
     std::vector<uint8_t> state;
-    if (!wait_state(err) || !save_running_state(parts, state, err) ||
-        !copy_recurrent_state(captured.recurrent, parts, false, err))
+    if (!wait_state(err) || !save_running_state(parts, state, err, saved) ||
+        !copy_recurrent_state(captured.recurrent, parts, false, err, saved))
         return false;
     captured.state.insert(captured.state.end(), state.begin(), state.end());
     const auto pick_victim = [this](const std::vector<strata::core::MarkUse>& u) {
@@ -1393,6 +1443,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
         }
         return true;
     }
+    bool refused = false;   // on_chunk asked to stop: every card has read up to the chunk it was given
     last.on_chunk = [&](const float* R_rows, int64_t T, int64_t pos0, std::string& e) -> bool {
         if (drafting) {
             next.assign(ids.begin() + pos0 + 1, ids.begin() + pos0 + T + 1);
@@ -1401,16 +1452,56 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
                                        e))
                 return false;
         }
-        return on_chunk(pos0, T, e);
+        refused = !on_chunk(pos0, T, e);
+        return !refused;
     };
+    // A layer split's whole read: the earlier cards run ahead of the last one, so a stop keeps a restore point where
+    // the last card stopped, made of the parts of the state each earlier card saved at that chunk's end.
+    const bool keep_on_stop = cards_.size() > 1 && n > conv_.sp.chunk() && get_part(*parts.front()).checkpoint_enabled;
+    std::mutex ahead_mu;
+    std::vector<std::deque<PartState>> ahead(cards_.size() - 1);   // per earlier card, from the oldest chunk end
+    int64_t read_by_all = -1;   // the tokens every card has read
+    for (size_t k = 0; keep_on_stop && k < cards_.size(); ++k)
+        cards_[k].sp->on_stage_chunk = [&, k](int64_t done, std::string& e) {
+            PartState s;
+            if (k + 1 < cards_.size() && !save_part_state(get_part(*parts[k]), done, s, e))
+                return false;
+            const std::lock_guard<std::mutex> lock(ahead_mu);
+            if (k + 1 < cards_.size()) {
+                ahead[k].push_back(std::move(s));
+                return true;
+            }
+            read_by_all = done;
+            for (std::deque<PartState>& d : ahead)
+                while (!d.empty() && d.front().at < done)
+                    d.pop_front();
+            return true;
+        };
     // Single-chunk reads keep their completed chunk on STOP, through on_chunk alone.
     conv_.sp.should_stop = n > conv_.sp.chunk() ? control.should_stop : std::function<bool()>{};
     const bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
     conv_.sp.should_stop = nullptr;
     last.on_chunk = nullptr;
+    for (ModelCard& card : cards_)
+        card.sp->on_stage_chunk = nullptr;
     if (!ok && n > conv_.sp.chunk())   // (layer-major or on a layer split, earlier layers ran past the last on_chunk)
         took = -1;
+    if (!ok && keep_on_stop && (refused || err == "cancelled") && read_by_all > from)
+        keep_read_by_all(parts, ids, read_by_all, ahead);
     return ok;
+}
+
+void PagedQwen::keep_read_by_all(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
+                                 const std::vector<std::deque<PartState>>& ahead) {
+    PartStates saved(parts.size(), nullptr);
+    for (size_t k = 0; k < ahead.size(); ++k) {
+        if (ahead[k].empty() || ahead[k].front().at != tokens)
+            return;
+        saved[k] = &ahead[k].front();
+    }
+    if (std::string err; !keep_restore_point_from(parts, ids, tokens, false, &saved, err))
+        std::fprintf(stderr, "strata: the stopped prompt's restore point at token %lld was not kept: %s\n",
+                     (long long) tokens, err.c_str());
 }
 
 bool PagedQwen::run_rows(const std::vector<strata::spec::StepRow>& rows,

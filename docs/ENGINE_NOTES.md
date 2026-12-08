@@ -1081,8 +1081,13 @@ same setting differed by up to 10% between two starts. "Word list" is the benchm
 **The two cards now work at the same time.** The engine read a prompt in one call per chunk, and each call waited for
 both cards. So the 3080 began its second chunk only when the 3060 had finished the first. Now a split reads the whole
 prompt in one call when no other conversation is writing an answer, and the 3080 reads the second chunk while the 3060
-reads the first. Word list on the split: 864 before, 1,031 and 1,038 after. A stop in the middle of such a read goes
-back to the last saved point of the conversation, as it already did for the layer-by-layer read.
+reads the first. Word list on the split: 864 before, 1,031 and 1,038 after. A stop in the middle of such a read now keeps
+every chunk that both cards have read: the 3080 saves its part of the conversation's state at the end of each chunk,
+and the stop keeps a restore point there. The word list's 17,261-token version, stopped 7, 9 and 10 seconds into its
+read and then sent again: before, 0 tokens were reused (13.4-14.1 s to read it again); now 8,192, 16,384 and 16,384
+(9.9, 3.3 and 3.7 s). With the CPU share off, the rows read after such a restore were the same bits as those of a read
+that was not stopped. The saves cost no measurable time (word list, A B B A, three reads each: 1,316-1,352 tok/s with
+them, 1,318-1,351 without).
 
 **How many experts a chunk uses.** `STRATA_PREFILL_ROUTE_USE=1` prints it for each chunk. Measured on four prompts
 (the word list, prose, 16,384 tokens of C++ and of TypeScript), with the chunk set by `--prefill-chunk`. The share of a
