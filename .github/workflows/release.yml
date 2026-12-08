@@ -96,6 +96,16 @@ jobs:
         with:
           cuda: '13.0.2'
           method: network
+      # package-engines.ts reads the toolkit's version from its version.json to name NVIDIA's libraries of it; check
+      # that the installer made one before the long build
+      - name: Check the CUDA version file
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:CUDA_PATH\version.json")) {
+            Write-Output "::error::$env:CUDA_PATH has no version.json, which package-engines.ts reads the CUDA version from."
+            exit 1
+          }
+          (Get-Content "$env:CUDA_PATH\version.json" -Raw | ConvertFrom-Json).cuda.version
       - name: Build
         shell: cmd
         env:

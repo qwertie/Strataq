@@ -16,6 +16,7 @@ import { DownloadQueue } from '../src/downloads/queue.ts';
 import { getZipDataStart, inflateZipData, readZipEntries, readZipFile, type ReadBytes } from '../src/downloads/zip.ts';
 import { findChipFamily, getImportedLibraries, makeCudaLibraries, makeRocmLibraries }
     from '../../tools/installation/gpu-library-manifests.ts';
+import { type RocmWheels } from '../../tools/installation/rocm-wheels.ts';
 
 /** The files the test server serves, by path. */
 const FILES = new Map<string, Buffer>();
@@ -114,6 +115,33 @@ describe('making the manifest', () => {
             ['bin/rocblas/library/Kernels_gfx1151.hsaco', ['gfx1151']], ['bin/rocblas/library/TensileManifest.txt',
                 ['gfx1151']]]);
     });
+
+    it('takes the wheels of a version that data/rocm-wheels.json pins from it, not from the index\'s pages',
+        async () => {
+            const index = `${base}/pinned/`;
+            const pins: RocmWheels = { version: '7.13.0', index, wheels: {
+                core: servePinnedWheel('core', [{ name: '_rocm_sdk_core/bin/amdhip64_7.dll', data: makePe([]) }]),
+                libraries: servePinnedWheel('libraries', [{ name: '_rocm_sdk_libraries/bin/rocblas.dll',
+                    data: makePe(['amdhip64_7.dll'], [], 'rocblas') }]),
+                'device-gfx1151': servePinnedWheel('device-gfx1151', [
+                    { name: '_rocm_sdk_libraries/bin/rocblas/library/k.hsaco', data: Buffer.from('k') }]) } };
+            const make = (version: string) => makeRocmLibraries(version, ['gfx1151'], ['rocblas.dll'], true,
+                [{ index, byFamily: false, pins }]);
+            const libs = await make('7.13.0');
+            expect(libs.archives.map(a => 'files' in a && [a.url, a.files.map(f => f.path)])).toEqual([
+                [`${index}rocm-sdk-core/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl`, ['bin/amdhip64_7.dll']],
+                [`${index}rocm-sdk-libraries/rocm_sdk_libraries-7.13.0-py3-none-win_amd64.whl`, ['bin/rocblas.dll']],
+                [`${index}rocm-sdk-device-gfx1151/rocm_sdk_device_gfx1151-7.13.0-py3-none-win_amd64.whl`,
+                    ['bin/rocblas/library/k.hsaco']]]);
+            // Another version is looked for on the index's pages, which it lacks
+            await expect(make('7.12.0')).rejects.toThrow(/None of AMD's indexes/);
+
+            /** Serves the Windows wheel of the package `name` (core, libraries, device-<chip>) where the pins say. */
+            function servePinnedWheel(name: string, files: { name: string; data: Buffer }[]) {
+                const file = `rocm_sdk_${name.replaceAll('-', '_')}-7.13.0-py3-none-win_amd64.whl`;
+                return { win_amd64: { size: serveWheel(`/pinned/rocm-sdk-${name}/${file}`, files), sha256: '' } };
+            }
+        });
 });
 
 describe('getting the libraries', () => {
@@ -182,6 +210,11 @@ describe('installed SDKs', () => {
         await mkdir(path.join(linuxSdk, '.info'), { recursive: true });
         await writeFile(path.join(linuxSdk, '.info', 'version'), '7.2.4-123\n');
         expect(findRocmVersion(linuxSdk)).toBe('7.2.4');
+        // A wheel SDK's .info/version omits a nightly's date, so only its dist-info folder counts
+        const wheelSdk = path.join(sdks, 'unnamed', '_rocm_sdk_devel');
+        await mkdir(path.join(wheelSdk, '.info'), { recursive: true });
+        await writeFile(path.join(wheelSdk, '.info', 'version'), '10.2.0\n');
+        expect(findRocmVersion(wheelSdk)).toBeUndefined();
     });
 });
 
@@ -194,10 +227,7 @@ async function serveRocm(): Promise<GpuLibraries> {
     const whl = (name: string, files: { name: string; data: Buffer }[]) => {
         const file = path.posix.basename(name), project = file.split('-')[0].replace(/_/g, '-');
         FILES.set(`${path.posix.dirname(name)}/${project}/`, Buffer.from(`<a href="../${file}#sha256=0">${file}</a>`));
-        const record = files.map(f => `${f.name},sha256=${createHash('sha256').update(f.data).digest('base64url')},`
-            + f.data.length).join('\n');
-        FILES.set(name, makeZip([...files.map(f => ({ ...f, deflate: true })),
-            { name: `${path.basename(name).split('-')[0]}.dist-info/RECORD`, data: Buffer.from(record) }]));
+        serveWheel(name, files);
     };
     FILES.set('/whl/', Buffer.from('<a href="gfx110X-all/">gfx110X-all</a><a href="gfx1151/">gfx1151</a>'));
     whl('/whl/gfx1151/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl', [
@@ -214,6 +244,16 @@ async function serveRocm(): Promise<GpuLibraries> {
         { name: '_rocm_sdk_libraries_gfx1151/bin/rocblas/library/TensileManifest.txt', data: Buffer.from('m') }]);
     return makeRocmLibraries('7.13.0', ['gfx1151'], ['amdhip64_7.dll', 'rocblas.dll', 'KERNEL32.dll'], true,
         [{ index: `${base}/whl/`, byFamily: true }]);
+}
+
+/** Serves a wheel at the path `name` that holds `files`, with a RECORD of their SHA-256. Returns its size. */
+function serveWheel(name: string, files: { name: string; data: Buffer }[]): number {
+    const record = files.map(f => `${f.name},sha256=${createHash('sha256').update(f.data).digest('base64url')},`
+        + f.data.length).join('\n');
+    const wheel = makeZip([...files.map(f => ({ ...f, deflate: true })),
+        { name: `${path.posix.basename(name).split('-')[0]}.dist-info/RECORD`, data: Buffer.from(record) }]);
+    FILES.set(name, wheel);
+    return wheel.length;
 }
 
 /** Runs `download` in a download queue of its own and waits until it is done. */

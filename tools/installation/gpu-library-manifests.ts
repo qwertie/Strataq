@@ -16,9 +16,10 @@ import path from 'node:path';
 import { type GpuLibraries, type LibraryArchive, type ZipFileRange } from '../../app/src/base/engines.ts';
 import { findBuildRocm, readCacheValue } from '../../app/src/engine/builds.ts';
 import { findRocmVersion } from '../../app/src/downloads/gpu-libraries.ts';
-import { fetchBytes } from '../../app/src/downloads/transfer.ts';
+import { fetchBytes, makeHttpError, retryRequest } from '../../app/src/downloads/transfer.ts';
 import { getZipDataStart, readZipEntries, readZipFile, type ReadBytes, type ZipEntry }
     from '../../app/src/downloads/zip.ts';
+import { getPinnedWheel, ROCM_WHEELS, type RocmWheels } from './rocm-wheels.ts';
 
 /** NVIDIA's redistributable CUDA components, with a list `redistrib_<version>.json` for each CUDA version. */
 export const NVIDIA_REDIST = 'https://developer.download.nvidia.com/compute/cuda/redist/';
@@ -28,12 +29,13 @@ export const NVIDIA_REDIST = 'https://developer.download.nvidia.com/compute/cuda
 const CUDA_COMPONENTS = ['cuda_cudart', 'libcublas'];
 
 /** AMD's indexes of ROCm wheels (Python package indexes, with a page for each package that links its wheels), in the
- *  order they are tried: released versions, then nightly builds. Some have a folder of packages for each family of
- *  chips (`gfx110X-all/`), others a device package for each chip (`rocm-sdk-device-gfx1151`). */
+ *  order they are tried: the one of data/rocm-wheels.json, whose version the release's engines are built against
+ *  (get-rocm-sdk.ts), then other released versions, then nightly builds. Some have a folder of packages for each
+ *  family of chips (`gfx110X-all/`), others a device package for each chip (`rocm-sdk-device-gfx1151`). */
 export const ROCM_SOURCES: readonly RocmSource[] = [
+    { index: ROCM_WHEELS.index, byFamily: false, pins: ROCM_WHEELS },
     { index: 'https://repo.amd.com/rocm/whl/', byFamily: true },
     { index: 'https://repo.amd.com/rocm/whl-multi-arch/', byFamily: false },
-    { index: 'https://stable.repo.amd.com/rocm/whl-next/', byFamily: false },
     { index: 'https://rocm.nightlies.amd.com/v2/', byFamily: true },
     { index: 'https://rocm.nightlies.amd.com/whl-multi-arch/', byFamily: false },
 ];
@@ -44,6 +46,9 @@ export interface RocmSource {
     index: string;
     /** True if the index has a folder of wheels for each family of chips, false if a device wheel for each chip. */
     byFamily: boolean;
+    /** The index's wheels of one version, whose addresses and sizes are taken from here rather than from the index's
+     *  pages, so that a build of that version gets the wheels its SDK came from (a device-wheel index only). */
+    pins?: RocmWheels;
 }
 
 /** Libraries that a ROCm library loads by name rather than by its import table: the HIP runtime's compiler
@@ -65,7 +70,16 @@ export function findCudaVersion(cmakeCache: string): string {
     if (!nvcc)
         throw new Error('The build names no CUDA compiler (CMAKE_CUDA_COMPILER).');
     const file = path.join(path.dirname(path.dirname(nvcc)), 'version.json');
-    return (JSON.parse(readFileSync(file, 'utf8')) as { cuda: { version: string } }).cuda.version;
+    let text: string;
+    try {
+        text = readFileSync(file, 'utf8');
+    } catch {
+        // The compiler's own version (CMAKE_CUDA_COMPILER_VERSION, 13.0.88) is not the toolkit's, which names
+        // NVIDIA's list of its components
+        throw new Error(`The CUDA Toolkit's ${file} was not found, so the version of the toolkit that the build used `
+            + 'is unknown. Install the whole toolkit, which has it.');
+    }
+    return (JSON.parse(text) as { cuda: { version: string } }).cuda.version;
 }
 
 /** Finds the version of ROCm and the chips (`gfx1151`) that a HIP build (its CMakeCache.txt) was built for. */
@@ -262,16 +276,19 @@ async function findRocmWheels(source: RocmSource, version: string, chips: readon
             chips: [] })), ...chips.map(chip => ({ index: source.index, project: `rocm-sdk-device-${chip}`,
             chips: [chip] })));
     }
-    const urls: string[] = [];
+    const pins = source.pins?.version === version ? source.pins : undefined;
+    const found: { url: string; size?: number }[] = [];
     for (const p of packages) {
-        const url = await findWheelUrl(p.index, p.project, version, platform);
-        if (!url && !urls.length)
+        const wheel = pins ? getPinnedWheel(pins, p.project.replace(/^rocm-sdk-/, ''), platform)
+            : await findWheelUrl(p.index, p.project, version, platform).then(url => url && { url });
+        if (!wheel && !found.length)
             return undefined;
-        if (!url)
+        if (!wheel)
             throw new Error(`${p.index}${p.project}/ has no wheel of ROCm ${version} for ${platform}.`);
-        urls.push(url);
+        found.push(wheel);
     }
-    return Promise.all(packages.map((p, i) => readWheel(urls[i], p.chips, chips, p.project === 'rocm-sdk-core')));
+    return Promise.all(packages.map((p, i) => readWheel(found[i].url, found[i].size, p.chips, chips,
+        p.project === 'rocm-sdk-core')));
 }
 
 /** Finds the address of the wheel of `project` (`rocm-sdk-core`) of `version` for the platform `platform` (a wheel's
@@ -279,27 +296,35 @@ async function findRocmWheels(source: RocmSource, version: string, chips: readon
 async function findWheelUrl(index: string, project: string, version: string, platform: string)
     : Promise<string | undefined> {
     const page = new URL(`${project}/`, index).href;
-    const response = await fetch(page);
-    if (response.status === 404)
+    const text = await retryRequest(async () => {
+        const response = await fetch(page);
+        if (response.status === 404)
+            return undefined;
+        if (!response.ok)
+            throw makeHttpError(response.status, `${page} could not be read (${response.status}).`);
+        return response.text();
+    });
+    if (text === undefined)
         return undefined;
-    if (!response.ok)
-        throw new Error(`${page} could not be read (${response.status}).`);
     const file = `${project.replace(/-/g, '_')}-${version}-py3-none-${platform}.whl`;
-    const href = [...(await response.text()).matchAll(/href="([^"#]+)/g)].map(m => m[1])
+    const href = [...text.matchAll(/href="([^"#]+)/g)].map(m => m[1])
         .find(h => decodeURIComponent(h.split('/').at(-1)!) === file);
     return href && new URL(href, page).href;
 }
 
-/** Reads the list of files of the wheel at `url`, whose files are for cards of `wheelChips` (empty: every card), and
- *  keeps those that may go in the library folder: the files in its top folders named `_rocm_sdk_*` (not the
- *  development SDK's, `_rocm_sdk_devel`, of which device wheels hold a second copy), for no chip or one of `chips`. */
-async function readWheel(url: string, wheelChips: readonly string[], chips: readonly string[], isCore: boolean)
-    : Promise<Wheel> {
-    const read: ReadBytes = (start, length) => fetchBytes(url, start, length);
-    const head = await fetch(url, { method: 'HEAD' });
-    if (!head.ok)
-        throw new Error(`${url} could not be read (${head.status}).`);
-    const entries = await readZipEntries(read, Number(head.headers.get('content-length')));
+/** Reads the list of files of the wheel at `url` (of `size` bytes, if known), whose files are for cards of
+ *  `wheelChips` (empty: every card), and keeps those that may go in the library folder: the files in its top folders
+ *  named `_rocm_sdk_*` (not the development SDK's, `_rocm_sdk_devel`, of which device wheels hold a second copy), for
+ *  no chip or one of `chips`. */
+async function readWheel(url: string, size: number | undefined, wheelChips: readonly string[],
+    chips: readonly string[], isCore: boolean): Promise<Wheel> {
+    const read: ReadBytes = (start, length) => retryRequest(() => fetchBytes(url, start, length));
+    const entries = await readZipEntries(read, size ?? await retryRequest(async () => {
+        const head = await fetch(url, { method: 'HEAD' });
+        if (!head.ok)
+            throw makeHttpError(head.status, `${url} could not be read (${head.status}).`);
+        return Number(head.headers.get('content-length'));
+    }));
     const record = entries.find(e => /^[^/]+\.dist-info\/RECORD$/.test(e.name));
     const hashes = new Map(record ? String(await readZipFile(read, record)).split(/\r?\n/).map(line => {
         const [file, hash] = line.split(',');
@@ -347,8 +372,10 @@ async function fetchJson<T>(url: string): Promise<T> {
 
 /** Reads the text file at `url`; throws if it cannot be read. */
 async function fetchText(url: string): Promise<string> {
-    const response = await fetch(url);
-    if (!response.ok)
-        throw new Error(`${url} could not be read (${response.status}).`);
-    return response.text();
+    return retryRequest(async () => {
+        const response = await fetch(url);
+        if (!response.ok)
+            throw makeHttpError(response.status, `${url} could not be read (${response.status}).`);
+        return response.text();
+    });
 }

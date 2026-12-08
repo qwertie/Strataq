@@ -11,6 +11,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 import { type EngineManifest } from '../base/engines.ts';
+import { makeHttpError, retryRequest } from './transfer.ts';
 
 /** An engine package of a release, as GitHub lists it. */
 export interface EnginePackage {
@@ -32,11 +33,8 @@ const RELEASES_URL = 'https://api.github.com/repos/qwertie/Strataq/releases?per_
 /** Finds the newest release's engine package for this system and the card kind `backend`. Returns undefined if no
  *  release has one. */
 export async function findEnginePackage(backend: EngineManifest['backend']): Promise<EnginePackage | undefined> {
-    const response = await fetch(process.env.STRATAQ_RELEASES_URL || RELEASES_URL,
-        { headers: { Accept: 'application/vnd.github+json' } });
-    if (!response.ok)
-        throw new Error(`GitHub's list of Strataq's releases could not be read (${response.status}).`);
-    const releases = await response.json() as {
+    const releases = await fetchJson(process.env.STRATAQ_RELEASES_URL || RELEASES_URL,
+        'GitHub\'s list of Strataq\'s releases', { Accept: 'application/vnd.github+json' }) as {
         tag_name: string; draft: boolean; prerelease: boolean;
         assets: { name: string; browser_download_url: string; size: number; digest?: string }[];
     }[];
@@ -51,13 +49,10 @@ export async function findEnginePackage(backend: EngineManifest['backend']): Pro
         if (!manifestUrl)
             throw new Error(`Strataq's release ${release.tag_name} lacks ${manifestName}, which says what its engines `
                 + 'need.');
-        const manifestResponse = await fetch(manifestUrl);
-        if (!manifestResponse.ok)
-            throw new Error(`${manifestName} of Strataq's release ${release.tag_name} could not be read `
-                + `(${manifestResponse.status}).`);
         return { release: release.tag_name, name: asset.name, url: asset.browser_download_url, size: asset.size,
             sha256: asset.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1],
-            manifest: await manifestResponse.json() as EngineManifest };
+            manifest: await fetchJson(manifestUrl, `${manifestName} of Strataq's release ${release.tag_name}`) as
+                EngineManifest };
     }
     return undefined;
 }
@@ -73,3 +68,12 @@ export async function findCardKind(): Promise<EngineManifest['backend'] | undefi
     return /NVIDIA|0x10de/i.test(vendors) ? 'cuda' : /AMD|Radeon|0x1002/i.test(vendors) ? 'hip' : undefined;
 }
 
+/** Reads the JSON file at `url`, which `what` names in an error, trying again when the connection fails. */
+async function fetchJson(url: string, what: string, headers?: Record<string, string>): Promise<unknown> {
+    return retryRequest(async () => {
+        const response = await fetch(url, { headers });
+        if (!response.ok)
+            throw makeHttpError(response.status, `${what} could not be read (${response.status}).`);
+        return response.json();
+    });
+}

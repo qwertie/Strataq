@@ -108,6 +108,8 @@ export function getBuildRuntime(cmakeCache: string): Pick<EngineBuild, 'backend'
         ?? readCacheValue(cmakeCache, 'STRATA_VISION_HIP') ?? ''))
         return { libDirs: [] };
     const rocm = findBuildRocm(cmakeCache);
+    // One folder is enough for a wheel SDK too: its `_rocm_sdk_devel` holds links to the files of the core and
+    // libraries packages and of the device packages for its chips, as `rocm-sdk init` and get-rocm-sdk.ts make them
     return { backend: 'hip', libDirs: rocm ? [path.join(rocm, process.platform === 'win32' ? 'bin' : 'lib')] : [] };
 }
 

@@ -83,6 +83,9 @@ export function findRocmVersion(sdk: string): string | undefined {
     const wheel = listFolders(path.dirname(sdk), /^rocm_sdk_core-.+\.dist-info$/)[0];
     if (wheel)
         return path.basename(wheel).match(/^rocm_sdk_core-(.+)\.dist-info$/)![1];
+    // A wheel's .info/version says 10.2.0 for the nightly 10.2.0a20260930 too
+    if (path.basename(sdk).startsWith('_rocm_sdk_'))
+        return undefined;
     try {
         return readFileSync(path.join(sdk, '.info', 'version'), 'utf8').trim().split('-')[0] || undefined;
     } catch {

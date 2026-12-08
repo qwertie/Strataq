@@ -289,6 +289,10 @@ describe('engine packages', () => {
         FILES.set('releases', Buffer.from(JSON.stringify([
             { tag_name: 'v3', draft: true, prerelease: false,
                 assets: [asset(`strataq-engines-v3-${system}-hip.zip`)] },
+            // A release of Strata's, whose packages are named otherwise
+            { tag_name: 'v2.5', draft: false, prerelease: false,
+                assets: [asset('strata-engine-0.1.59.1-windows-x86_64-hip-rdna3.tar.gz'),
+                    asset('strata-engine-0.1.59.1-linux-x86_64-cuda-cuda13.tar.gz')] },
             { tag_name: 'v2', draft: false, prerelease: false,
                 assets: [asset(`strataq-engines-v2-${system}-cuda.zip`),
                     asset(`strataq-engines-v2-${system}-hip.tar.gz`),

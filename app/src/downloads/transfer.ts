@@ -29,6 +29,10 @@ export class TransferError extends Error {}
 /** Longest wait between two tries after a lost connection, in milliseconds. */
 const MAX_RETRY_WAIT = 60_000;
 
+/** Number of tries of retryRequest, and its first wait between two tries in milliseconds, which doubles each time. */
+const REQUEST_TRIES = 5;
+const REQUEST_RETRY_WAIT = 2000;
+
 /** Time without a byte after which a connection counts as lost and is opened again, in milliseconds. */
 const STALL_TIME = 60_000;
 
@@ -71,6 +75,27 @@ export async function retryTransfer<T>(work: () => Promise<T>, events: TransferE
             events.onWaiting(undefined);
         }
     }
+}
+
+/** Calls `attempt` again after a failure, up to REQUEST_TRIES tries in all with growing waits, unless it fails with a
+ *  TransferError (makeHttpError): AMD's, NVIDIA's and Hugging Face's servers sometimes drop connections. For requests
+ *  outside the download queue, whose downloads retryTransfer tries for as long as it takes. */
+export async function retryRequest<T>(attempt: () => Promise<T>): Promise<T> {
+    for (let tries = 1; ; tries++) {
+        try {
+            return await attempt();
+        } catch (e) {
+            if (e instanceof TransferError || tries === REQUEST_TRIES)
+                throw e;
+            await new Promise(resolve => setTimeout(resolve, REQUEST_RETRY_WAIT * 2 ** (tries - 1)));
+        }
+    }
+}
+
+/** Makes the error for an HTTP answer of `status` that is not the one asked for, which `message` describes: an Error
+ *  for a server's failure (5xx), a timeout or too many requests, which may pass, else a TransferError. */
+export function makeHttpError(status: number, message: string): Error {
+    return status >= 500 || status === 408 || status === 429 ? new Error(message) : new TransferError(message);
 }
 
 /** Gets the URL of a file of a Hugging Face repository at a commit, on Hugging Face or the mirror that `HF_ENDPOINT`

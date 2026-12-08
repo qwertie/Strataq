@@ -15,7 +15,6 @@
  *  unpacks the zip files; Linux needs `unzip`.
  */
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
     closeSync, createReadStream, createWriteStream, existsSync, linkSync, mkdirSync, openSync, readdirSync,
     readFileSync, readSync, realpathSync, rmSync, statSync, symlinkSync,
@@ -23,16 +22,9 @@ import {
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { ReadableStream } from 'node:stream/web';
 
-/** The contents of data/rocm-wheels.json. */
-interface RocmWheels {
-    version: string;
-    /** The wheel index, whose `rocm-sdk-<package>/` folders hold the wheels */
-    index: string;
-    /** The wheels' sizes and hashes by package (core, devel, libraries, device-<chip>) and platform tag */
-    wheels: Record<string, Record<string, { size: number; sha256: string }>>;
-}
+import { downloadRanges } from '../../app/src/downloads/transfer.ts';
+import { getPinnedWheel, ROCM_WHEELS, type PinnedWheel } from './rocm-wheels.ts';
 
 /** A file link of the SDK: `dest` is to be a hard link to `target`, a path relative to `dest`'s folder. */
 interface Link {
@@ -45,19 +37,15 @@ if (!folder) {
     console.error('Usage: node tools/installation/get-rocm-sdk.ts <new folder> [<chip, e.g. gfx1151> ...]');
     process.exit(1);
 }
-const pins: RocmWheels = JSON.parse(
-    readFileSync(path.join(import.meta.dirname, '../../data/rocm-wheels.json'), 'utf8'));
 const platform = process.platform === 'win32' ? 'win_amd64' : 'linux_x86_64';
 const packages = ['core', 'devel', 'libraries', ...chips.map(chip => `device-${chip}`)];
-const missing = packages.filter(p => !pins.wheels[p]?.[platform]);
-if (missing.length)
-    throw new Error(`data/rocm-wheels.json has no ${platform} wheel of ${missing.join(', ')}.`);
+const pinned = packages.map(p => getPinnedWheel(ROCM_WHEELS, p, platform));
 if (existsSync(folder) && readdirSync(folder).length)
     throw new Error(`${folder} is not empty. Name a new folder, or delete this one first.`);
 mkdirSync(folder, { recursive: true });
 
-console.log(`Downloading ROCm ${pins.version} (${packages.join(', ')})`);
-const wheels = await Promise.all(packages.map(downloadWheel));
+console.log(`Downloading ROCm ${ROCM_WHEELS.version} (${packages.join(', ')})`);
+const wheels = await Promise.all(pinned.map(downloadWheel));
 for (const wheel of wheels) {
     unzip(wheel, folder);
     rmSync(wheel);
@@ -73,28 +61,17 @@ for (const manifest of existsSync(deviceLinks) ? readdirSync(deviceLinks) : []) 
         readFileSync(path.join(deviceLinks, manifest), 'utf8')).links;
     makeLinks(links.map(l => ({ dest: path.join(devel, l.relpath), target: l.target })));
 }
-console.log(`ROCm ${pins.version} is in ${folder}. Build against it with ROCM_PATH=${path.resolve(devel)}`);
+console.log(`ROCm ${ROCM_WHEELS.version} is in ${folder}. Build against it with ROCM_PATH=${path.resolve(devel)}`);
 
-/** Downloads one package's wheel into the folder, checks its sha256 and returns its path. */
-async function downloadWheel(name: string): Promise<string> {
-    const file = `rocm_sdk_${name.replaceAll('-', '_')}-${pins.version}-py3-none-${platform}.whl`;
-    const url = `${pins.index}rocm-sdk-${name}/${file}`;
-    const response = await fetch(url);
-    if (!response.ok || !response.body)
-        throw new Error(`${url}: ${response.status} ${response.statusText}`);
-    const hash = createHash('sha256');
-    const wheel = path.join(folder, file);
-    await pipeline(Readable.fromWeb(response.body as ReadableStream<Uint8Array>), async function* (chunks) {
-        for await (const chunk of chunks) {
-            hash.update(chunk);
-            yield chunk;
-        }
-    }, createWriteStream(wheel));
-    const sha256 = hash.digest('hex');
-    if (sha256 !== pins.wheels[name][platform].sha256)
-        throw new Error(`${url} has sha256 ${sha256}, not the ${pins.wheels[name][platform].sha256} that `
-            + 'data/rocm-wheels.json pins.');
-    return wheel;
+/** Downloads a wheel into the folder, checking its sha256, and returns its path. A dropped connection is tried
+ *  again, from where it stopped. */
+async function downloadWheel(wheel: PinnedWheel): Promise<string> {
+    const file = path.join(folder, path.posix.basename(wheel.url));
+    await downloadRanges(file, [{ url: wheel.url, start: 0, length: wheel.size }], {
+        onProgress: () => {},
+        onWaiting: message => message && console.log(`${path.basename(file)}: ${message}`),
+    }, new AbortController().signal, { sha256: wheel.sha256 });
+    return file;
 }
 
 /** Unpacks a zip file into a folder with Windows' own tar (GNU tar from Git for Windows reads no zip) or unzip. */

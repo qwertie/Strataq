@@ -48,7 +48,10 @@ taken from the build (`gpu-library-manifests.ts`):
 - **AMD**: the ROCm version comes from the SDK the build used (the `rocm_sdk_core-<version>.dist-info` folder beside a
   wheel SDK's `_rocm_sdk_devel` folder, or `.info/version` of a Linux ROCm), and the chips (`gfx1151`) from the
   build's `CMAKE_HIP_ARCHITECTURES`. AMD publishes ROCm as Python wheels, which are zip archives, so no Python is
-  needed: the released versions at `https://repo.amd.com/rocm/whl/<chip family>/`, nightly builds at
+  needed. The version that `data/rocm-wheels.json` pins, which the release is built against, comes from the wheels
+  it lists (`https://stable.repo.amd.com/rocm/whl-next/`, a device wheel for each chip), the same ones
+  `get-rocm-sdk.ts` builds with. Other versions are looked for among the released versions at
+  `https://repo.amd.com/rocm/whl/<chip family>/` and `https://repo.amd.com/rocm/whl-multi-arch/`, and nightly builds at
   `https://rocm.nightlies.amd.com/v2/<chip family>/` and `https://rocm.nightlies.amd.com/whl-multi-arch/` (with a
   device wheel for each chip). `package-engines.ts` reads the wheels' lists of files over the web and keeps the
   libraries the programs import, and theirs in turn, the HIP runtime's compiler `amd_comgr` (loaded by name), and

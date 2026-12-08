@@ -9,9 +9,7 @@
 !define STRATAQ_BROWSER_SHORTCUT "Strataq in browser.lnk"
 
 ; STRATAQ_OFFER_ENGINE_DOWNLOAD, which offers to download the engines at the end of setup
-!if /FileExists "${STRATAQ_INSTALLATION_FOLDER}\download-engines.nsh"
-  !include "${STRATAQ_INSTALLATION_FOLDER}\download-engines.nsh"
-!endif
+!include "${STRATAQ_INSTALLATION_FOLDER}\download-engines.nsh"
 
 !macro NSIS_HOOK_POSTINSTALL
   File "/oname=$INSTDIR\${STRATAQ_BROWSER_LAUNCHER}" "${STRATAQ_INSTALLATION_FOLDER}\${STRATAQ_BROWSER_LAUNCHER}"
@@ -21,9 +19,7 @@
     CreateShortCut "$SMPROGRAMS\$AppStartMenuFolder\${STRATAQ_BROWSER_SHORTCUT}" \
       "$INSTDIR\${STRATAQ_BROWSER_LAUNCHER}" "" "$INSTDIR\${MAINBINARYNAME}.exe" 0
   ${EndIf}
-  !ifmacrodef STRATAQ_OFFER_ENGINE_DOWNLOAD
-    !insertmacro STRATAQ_OFFER_ENGINE_DOWNLOAD
-  !endif
+  !insertmacro STRATAQ_OFFER_ENGINE_DOWNLOAD
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

@@ -17,6 +17,7 @@ import { parseArgs } from 'node:util';
 import type {
     DownloadableModels, DownloadAddon, DownloadFile, DownloadPack, TensorDownload,
 } from '../src/base/downloads.ts';
+import { makeHttpError, retryRequest } from '../src/downloads/transfer.ts';
 import { getTensorBytesWithout, readGgufHeader } from '../src/packs/gguf.ts';
 
 /** The catalog this script fills in. */
@@ -152,15 +153,15 @@ async function readSafetensorsHeader(url: string): Promise<Record<string, { data
 
 /** Reads `length` bytes from `start` of the file at `url`. Throws if the server ignores the byte range. */
 async function readRange(url: string, start: number, length: number): Promise<Buffer> {
-    return retryIfCut(() => readRangeOnce(url, start, length));
+    return retryRequest(() => readRangeOnce(url, start, length));
 }
 
 async function readRangeOnce(url: string, start: number, length: number): Promise<Buffer> {
     const response = await fetch(url, { headers: { ...HEADERS, Range: `bytes=${start}-${start + length - 1}` } });
     if (response.status !== 206) {
         await response.body?.cancel();
-        throw new Error(`${url}: HTTP ${response.status} to a request for bytes ${start} to ${start + length - 1}`
-            + getAccessHint(response.status));
+        throw makeHttpError(response.status, `${url}: HTTP ${response.status} to a request for bytes ${start} to `
+            + `${start + length - 1}${getAccessHint(response.status)}`);
     }
     const data = Buffer.from(await response.arrayBuffer());
     if (data.length !== length)
@@ -169,26 +170,12 @@ async function readRangeOnce(url: string, start: number, length: number): Promis
 }
 
 async function getJson(url: string, init?: RequestInit): Promise<unknown> {
-    return retryIfCut(async () => {
+    return retryRequest(async () => {
         const response = await fetch(url, init ?? { headers: HEADERS });
         if (!response.ok)
-            throw new Error(`${url}: HTTP ${response.status}${getAccessHint(response.status)}`);
+            throw makeHttpError(response.status, `${url}: HTTP ${response.status}${getAccessHint(response.status)}`);
         return response.json();
     });
-}
-
-/** Calls `attempt` again, up to four more times two seconds apart, while the connection fails (fetch's TypeError):
- *  the Hub sometimes drops connections or times out. */
-async function retryIfCut<T>(attempt: () => Promise<T>): Promise<T> {
-    for (let tries = 1; ; tries++) {
-        try {
-            return await attempt();
-        } catch (e) {
-            if (!(e instanceof TypeError) || tries === 5)
-                throw e;
-            await new Promise(resolve => setTimeout(resolve, 2000));
-        }
-    }
 }
 
 /** Gets a hint for an HTTP status that means the repository is gated or private. */
