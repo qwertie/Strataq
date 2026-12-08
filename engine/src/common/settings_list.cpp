@@ -262,7 +262,7 @@ constexpr SettingInfo kSettings[] = {
     {"pf-f16-bn", Int, Shared, Experimental,
      "Forces the F16 prompt kernel tile width to 64 or 128 columns; 0 picks by shape. Default 0."},
     {"pf-fused", Switch, Shared, Default,
-     "Turns the fused prompt expert kernels on or off. The per-card defaults turn it on for gfx1151 and sm_121."},
+     "Turns the fused prompt expert kernels on or off. The per-card defaults turn it on for gfx1151, sm_86 and sm_121."},
     {"pf-fused-f16", Switch, Shared, OptIn,
      "Uses F16 products in the 256-thread fused kernels on sm_80 and up; changes output at rounding level."},
     {"pf-fused-iq2s", Switch, Shared, Default,
@@ -642,7 +642,7 @@ constexpr SettingInfo kSettings[] = {
      "Prints a message once when the gfx906 12-way reduction attention kernel is used."},
     {"gpu-expert-plan", Switch, Qwen38, Rollback,
      "One GPU plans each layer's experts itself: those in its pool and its pcie-frac share of the others. On by "
-     "default; 0 has the CPU plan them, as on a layer split.", true},
+     "default on a discrete GPU, off on an integrated one; 0 has the CPU plan them, as on a layer split.", true},
     {"gr-down-max4", Switch, Qwen38, Experimental,
      "Holds 4 tokens' sums per thread in the fused down projection for launches of up to 4 tokens. Off."},
     {"gr-down-tg", Int, Qwen38, OptIn,

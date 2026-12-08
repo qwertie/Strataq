@@ -433,9 +433,10 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
                      int handoff_rows, std::string& err);
 void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split);
 /// Tells whether card k's verify windows plan its experts on the GPU (Verifier::set_gpu_plan): always in
-/// gpu-experts-only mode; on one card (`split` null) as the setting gpu-expert-plan says; on a layer split only with no
-/// PCIe share, which the GPU's plan does not give a split's cards (their share and peer GPUs: the pool's plan).
-bool is_gpu_plan_chosen(const SplitDrive* split, size_t k);
+/// gpu-experts-only mode; on one card (`split` null) as the setting gpu-expert-plan says (by default not on an
+/// integrated GPU, which `dev` names); on a layer split only with no PCIe share, which the GPU's plan does not give a
+/// split's cards (their share and peer GPUs: the pool's plan).
+bool is_gpu_plan_chosen(const SplitDrive* split, size_t k, int dev);
 std::string get_unsupported_reason(const Model& m);
 /// Selects the single-gfx1151 IQ3_S policy; the verifier applies it only to fully resident batch graphs.
 bool should_inline_resident_shared(const Model& m);
@@ -689,8 +690,9 @@ void PagedQwen::apply_plan_settings() {
         std::fprintf(stderr, "%s: PCIe share: pcie_frac %.2f (pcie-frac)\n", kProgram.c_str(), frac);
     }
     for (size_t k = 0; k < cards_.size(); ++k) {
-        cards_[k].ver->set_gpu_plan(is_gpu_plan_chosen(cards_.size() > 1 ? &split_ : nullptr, k));
-        cards_[k].ver->set_ram_share(every_miss_ ? 256 : m_.drive.d.pcie_num);
+        strata::core::Verifier& ver = *cards_[k].ver;
+        ver.set_gpu_plan(is_gpu_plan_chosen(cards_.size() > 1 ? &split_ : nullptr, k, ver.device()));
+        ver.set_ram_share(every_miss_ ? 256 : m_.drive.d.pcie_num);
     }
 }
 
@@ -1926,7 +1928,7 @@ void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split) {
             ver->set_pool(&drive_pool_split, split);
         else
             ver->set_pool(&drive_pool_multi, &m.drive);
-        ver->set_gpu_plan(is_gpu_plan_chosen(split, k));
+        ver->set_gpu_plan(is_gpu_plan_chosen(split, k, ver->device()));
         vers.push_back(ver);
     }
     // The host spins through decode and copies experts between windows, so prefer its SMT sibling, else let the
@@ -1947,9 +1949,16 @@ void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split) {
     }, cpus, vers[0]->device());
 }
 
-bool is_gpu_plan_chosen(const SplitDrive* split, size_t k) {
-    return strata::settings().is_on("gpu-experts-only", false) ||
-           (split == nullptr ? strata::settings().is_on("gpu-expert-plan", true) : split->pcie_num[k] == 0);
+bool is_gpu_plan_chosen(const SplitDrive* split, size_t k, int dev) {
+    if (strata::settings().is_on("gpu-experts-only", false))
+        return true;
+    if (split != nullptr)
+        return split->pcie_num[k] == 0;
+    // Off by default on an integrated GPU: Strix Halo (IQ3_S, half the experts in its pool, 4 rounds) decoded 3-15%
+    // slower per prompt with its own plan; an RTX 3060 alone decoded 8.8% slower without it.
+    int integrated = 0;
+    const bool igpu = cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev) == cudaSuccess && integrated != 0;
+    return strata::settings().is_on("gpu-expert-plan", !igpu);
 }
 
 /// Reads a size append_state_u64 wrote at `at` in `bytes` and moves `at` past it.
