@@ -1,0 +1,403 @@
+{
+  "format": "strataq-benchmarks",
+  "version": 2,
+  "entries": [
+    {
+      "model": "Qwen4-35B-A3B",
+      "quant": "UD-Q4_K_S",
+      "modelSpec": "22294 MiB (3862 MiB dense), 8 experts per token, 256 experts per layer",
+      "commit": "55811f9d-dirty",
+      "engineSha256": "27409cf884adf7361b0b1eaa22b6e815183d0f163fe36e837e8c5aa60a3b0f8b",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramTotalGB": 63.647281646728516,
+        "ramAlloc": 18.1591796875,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGB": 64,
+            "sharedGB": 43.64727783203125,
+            "alloc": 27.522125244140625
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0",
+          "--vision off"
+        ],
+        "env": {
+          "STRATA_VRAM_CONVERSATIONS": "4"
+        }
+      },
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
+        {
+          "date": "2026-12-08T06:24:39.509Z",
+          "engine": "strata-qwen4.exe",
+          "transfer": {
+            "ssd": 2.4,
+            "pcie": 69,
+            "ram": 59.5,
+            "vram": [
+              210.3
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 14336,
+              "seconds": 12.659,
+              "drafter": false
+            },
+            {
+              "tokens": 14338,
+              "seconds": 12.99,
+              "drafter": false
+            },
+            {
+              "tokens": 14336,
+              "seconds": 12.833,
+              "drafter": false
+            },
+            {
+              "tokens": 14338,
+              "seconds": 12.906,
+              "drafter": true
+            },
+            {
+              "tokens": 14336,
+              "seconds": 12.765,
+              "drafter": true
+            },
+            {
+              "tokens": 14337,
+              "seconds": 12.918,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 1,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 22.151
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 24.502
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 21.103
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 2,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1458,
+                  "seconds": 20
+                },
+                {
+                  "tokens": 1418,
+                  "seconds": 20.016
+                },
+                {
+                  "tokens": 1506,
+                  "seconds": 20.026
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1869,
+                  "seconds": 20.015
+                },
+                {
+                  "tokens": 1884,
+                  "seconds": 20.006
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 4,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2076,
+                  "seconds": 20.027
+                },
+                {
+                  "tokens": 2096,
+                  "seconds": 20.006
+                },
+                {
+                  "tokens": 2100,
+                  "seconds": 20.029
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1448,
+                  "seconds": 20.006,
+                  "drafted": 1238,
+                  "kept": 842
+                },
+                {
+                  "tokens": 1477,
+                  "seconds": 20.019,
+                  "drafted": 1198,
+                  "kept": 793
+                },
+                {
+                  "tokens": 1454,
+                  "seconds": 20.013,
+                  "drafted": 1204,
+                  "kept": 772
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 26.644,
+                  "drafted": 3066,
+                  "kept": 547
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 25.416,
+                  "drafted": 2933,
+                  "kept": 553
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 26.028,
+                  "drafted": 3045,
+                  "kept": 569
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1837,
+                  "seconds": 20.055,
+                  "drafted": 1944,
+                  "kept": 1203
+                },
+                {
+                  "tokens": 1797,
+                  "seconds": 20.02,
+                  "drafted": 1938,
+                  "kept": 1171
+                },
+                {
+                  "tokens": 1830,
+                  "seconds": 20.011,
+                  "drafted": 1938,
+                  "kept": 1196
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "temperature": 0,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1724,
+                  "seconds": 20.017,
+                  "drafted": 1944,
+                  "kept": 1084
+                },
+                {
+                  "tokens": 1707,
+                  "seconds": 20.05,
+                  "drafted": 1926,
+                  "kept": 1076
+                },
+                {
+                  "tokens": 1712,
+                  "seconds": 20.033,
+                  "drafted": 1836,
+                  "kept": 1027
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2158,
+                  "seconds": 20.003,
+                  "drafted": 1580,
+                  "kept": 1235
+                },
+                {
+                  "tokens": 2127,
+                  "seconds": 20.039,
+                  "drafted": 1545,
+                  "kept": 1215
+                },
+                {
+                  "tokens": 2116,
+                  "seconds": 20.025,
+                  "drafted": 1550,
+                  "kept": 1204
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:24:39.509Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 2320,
+                  "seconds": 20.001,
+                  "drafted": 1220,
+                  "kept": 1105
+                },
+                {
+                  "tokens": 2318,
+                  "seconds": 20.049,
+                  "drafted": 1232,
+                  "kept": 1101
+                }
+              ],
+              "experts": [
+                18
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

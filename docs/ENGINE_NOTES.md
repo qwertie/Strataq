@@ -986,6 +986,98 @@ What follows: an SSD prefetcher for DeepSeek on this PC is not worth building wi
 the next-layer guess is good enough to try, but only with a byte budget the link has room for beside the needed
 copies; measure it on the NVIDIA PC (the old `RouterLookahead` and Foresight swap are in the git history).
 
+## Qwen4-35B-A3B on strata-qwen4: speed and memory (7 December 2026)
+
+Measured on the Ryzen AI Max+ 395 (Radeon 8060S, gfx1151; Windows 11 Pro build 26300, AMD driver 32.0.32015.7029,
+the pip ROCm SDK 10.2.0a20260930; Windows sees 63.6 GB of RAM, the engine reports 64 GB of graphics memory), fans on,
+under the machine lease, 7 December 23:29 to 8 December 00:54. Before each speed run, Task Manager, VS Code and Edge
+used under 30% of one processor each and no other program used the GPU; a Rust build and an Edge window (about one
+processor each) were busy as the first drafter series ended. "B" is strata-qwen4
+built from the tree of 55811f9d9 (sha256 27409cf884adf736...). Speeds are the engine's own, in tokens a second.
+
+**Flash-Next before and after the shape templates.** A is strata-q38 at ff92bfa2e (main just before the qwen4
+branch). The preset was `strata-iq3_s.json` (IQ3_S, drafter on, lookahead 5, `--vision`, `--kv int8`, `--gpu-mib
+55800`) with `--save-on-shutdown off`. 8 starts in the order A B B A A B B A; each start: a warm-up, three chat prompts
+and a prompt of 7,255 tokens, greedy 128-token answers, the same prompts in every start. The answers and the drafts
+accepted were the same in every start of both builds. Medians of 4 starts (range):
+
+| Request | A (ff92bfa2e) | B |
+| --- | --- | --- |
+| Chat 1, decode | 72.59 (71.43-73.71) | 71.02 (63.06-72.78) |
+| Chat 2, decode | 45.04 (41.88-46.28) | 46.26 (44.87-46.53) |
+| Chat 3, decode | 47.88 (47.51-48.28) | 47.71 (32.06-48.08) |
+| Decode after the long prompt | 44.28 (42.88-44.59) | 43.90 (43.56-44.37) |
+| Reading the long prompt | 706.5 (702.8-713.0) | 708.0 (695.5-714.3) |
+
+Equal within the spread. B's two slowest figures came from one start (the seventh).
+
+**Qwen4's drafter, off and on.** Qwen4-35B-A3B-UD-Q4_K_S with its in-file MTP layer (`"mtp": true`),
+`--max-context 65536`, the engine's defaults for the rest (`--kv` fp16, 8 rows, lookahead 3, draft rule exact). The
+drafter was switched live inside one start, off on on off, then on off off on in the next. Each block had its own
+prompt marker, and over two starts both arms got the same four sets of prompts. Same requests as above. The answers
+were the same with the drafter on and off. Two series of 2 starts; the second (00:19-00:24, nothing else busy):
+
+| | Drafter off | Drafter on |
+| --- | --- | --- |
+| Chat decode, median of 12 (range) | 49.10 (45.41-49.81) | 58.18 (50.64-77.91) |
+| Chat decode, geometric mean of each block | 47.78-49.34 | 59.07-62.89 (+24%) |
+| Decode after the long prompt | 45.91 (45.06-46.52) | 46.70 (44.86-48.69) |
+| Reading the long prompt | 1114.5 (1072.8-1148.8) | 1103.7 (1059.4-1134.6) |
+
+Prompt by prompt, on was 1.02 to 1.60 times off; 28-61% of the drafts were accepted (median 39%). The first series
+(23:40-23:44) agreed but for one slow block with the drafter on (45.77 against 59-63) and slower blocks without it in
+its first start (43.1 and 44.7).
+
+**Standard benchmarks.** `node scripts/benchmark.ts <preset> --standard` (this branch's tool: temperature 0.7,
+`--max-context 240000`, `--drafter auto`, hacks off), with `STRATA_VRAM_CONVERSATIONS=4` in the preset's env: without
+it the engine held 3 conversations in graphics memory and refused the tests with 4 (this branch's tool does not raise
+that limit). Each trial's speed, lowest to highest:
+
+| Test | Qwen4-35B-A3B UD-Q4_K_S | Flash-Next IQ3_S |
+| --- | --- | --- |
+| Reading a 14,336-token prompt | 1103.8-1132.5 | 606.8-607.5 |
+| The same, drafter loaded | 1109.9-1123.1 | 596.0-596.5 |
+| 1 + 0 | 40.81-47.39 | 31.91-32.48 |
+| 2 + 0 | 70.84-75.20 | 51.00-51.04 |
+| 3 + 0 | 93.38-94.17 | 63.64-63.68 |
+| 4 + 0 | 103.66-104.85 | 71.61-71.87 |
+| 1 + 2 | 72.38-73.78 | 54.65-54.67 |
+| 1 + 7 | 37.53-39.35 | 40.66-42.32 |
+| 2 + 6 | 89.76-91.60 | 68.25-69.21 |
+| 2 + 6, T=0 | 85.14-86.13 | 62.50-62.51 |
+| 3 + 5 | 105.67-107.88 | 76.50-79.10 |
+| 4 + 4 | 115.61-115.99 | 75.05-81.25 |
+
+With 7 draft rows, one Qwen4 conversation was slower than with none. The results are in `benchmarks/2026-12/`. Their
+commit reads `55811f9d-dirty` because the tree had uncommitted engine changes made after B was built. The tool named
+Qwen4 "Qwen3.8-Flash-Next" (its `getModelName` knows no Qwen4), so its entry was moved by hand into its own file
+with the name corrected.
+
+**Conversation memory** (`CONVERSATION_SIZES` in `app/src/base/model-sizes.ts`). 8 starts of B without a request,
+with the drafter loaded and no `--gpu-mib`, at `--max-context` 32768 and 131072 for each `--kv`:
+
+| `--kv` | Bytes a token | Bytes a conversation | Bytes a token of max context |
+| --- | --- | --- | --- |
+| fp16 | 24,068 | 65,863,680 | 281 |
+| int8 | 13,112 | 65,863,680 | 281 |
+| k8v4 | 10,672 | 65,863,680 | 281 |
+| q4_0 | 7,832 | 65,863,680 | 281 |
+
+Without `--gpu-mib` the pool grows with `--max-context` (the default of `--tokens-max`): at fp16 it was 2.25 GiB
+larger at 131072. The blocks outside the pool grew by 281 bytes a token: the model's working buffers 270, the
+verifier 8, the drafter 3.
+
+**Answers against llama.cpp.** llama.cpp master aa16847d7 (CPU build) and strata-qwen4 (HIP, built 7 December
+18:50, defaults, every expert on the GPU) read the same token ids: 4 chat prompts (a fact, code, a math step, a
+Chinese one), thinking off, each with llama.cpp's greedy 128-token answer forced. Over the 494 positions, the most
+likely token agreed at 94.9%, with a mean KL of 4.1e-2 (median 3.9e-5, max 2.5) from the 20 listed tokens. That is
+this model's own spread, not an engine fault: llama.cpp's decode against its own prompt path gave 3.7e-2, llama.cpp
+with the file's Q8_0 hyper-connection weights against F32 copies 3.9e-2, and strata-qwen4's `hc-q8` on against off
+3.3e-2. The large values sit at near-ties. The same method on Flash-Next IQ3_S gives 1.3e-3, so Qwen4 is about 30
+times as sensitive to rounding, and a Qwen4 parity check needs a looser bar than Flash-Next's.
+
+Not measured: CUDA and other cards, sampled answers in the drafter A/B, contexts beyond the 14,336-token prompt.
+
 ## An RTX 3080 and an RTX 3060 on one PC (4 December 2026)
 
 The PC has an RTX 3080 20 GB on PCIe 3.0 x16 and an RTX 3060 12 GB on a PCIe 3.0 x4 slot behind the chipset (2.8 GB/s

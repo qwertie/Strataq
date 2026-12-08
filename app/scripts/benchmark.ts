@@ -42,6 +42,7 @@ import { type EngineStats, type MemoryInfo, type MemoryReport } from '../src/bas
 import {
     getArg, getFamily, NEW_PRESET, setArg, splitArgs, type Preset, type PresetEntry,
 } from '../src/base/presets.ts';
+import { findSizedModel } from '../src/base/model-sizes.ts';
 import { findSetting } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
@@ -492,7 +493,8 @@ async function readTransferSpeeds(profile: PresetEntry, logs: string): Promise<T
 /** Gets the model's name from the preset's family. */
 function getModelName(preset: Preset): string {
     return getFamily(preset) === 'deepseek41' ? 'DeepSeek-V4.1-Flash'
-        : preset.arch === 'qwen35moe' ? 'Qwen3.6-35B-A3B' : 'Qwen3.8-Flash-Next';
+        : preset.arch === 'qwen35moe' ? 'Qwen3.6-35B-A3B'
+        : findSizedModel(preset) === 'qwen4' ? 'Qwen4-35B-A3B' : 'Qwen3.8-Flash-Next';
 }
 
 /** Gets the quant from the model's file name (or a Strata-era preset's pack folder name), without the model's name;

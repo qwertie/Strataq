@@ -29,7 +29,7 @@ describe('conversation sizes', () => {
         expect(getConversationSizes()).toBe(CONVERSATION_SIZES);
         expect(getConversationSizes('qwen38').map(s => s.kv)).toEqual(['fp16', 'int8', 'k8v4', 'q4_0']);
         expect(getConversationSizes('deepseek41')).toHaveLength(1);
-        expect(getConversationSizes('qwen4')).toEqual([]);
+        expect(getConversationSizes('qwen4').map(s => s.kv)).toEqual(['fp16', 'int8', 'k8v4', 'q4_0']);
     });
 
     it('fill the max-context help table', () => {

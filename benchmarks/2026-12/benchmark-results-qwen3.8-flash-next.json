@@ -369,6 +369,389 @@
           ]
         }
       ]
+    },
+    {
+      "model": "Qwen3.8-Flash-Next",
+      "quant": "IQ3_S",
+      "modelSpec": "51201 MiB (3239 MiB dense), 10 experts per token, 512 experts per layer",
+      "commit": "55811f9d-dirty",
+      "engineSha256": "27409cf884adf7361b0b1eaa22b6e815183d0f163fe36e837e8c5aa60a3b0f8b",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "ramTotalGB": 63.647281646728516,
+        "ramAlloc": 13.6591796875,
+        "gpus": [
+          {
+            "name": "AMD Radeon(TM) 8060S Graphics",
+            "vramGB": 64,
+            "sharedGB": 43.64727783203125,
+            "alloc": 54.1506233215332
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--expert-profile expert-profile.bin",
+          "--vram-reserve-mib 700",
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0",
+          "--vision off"
+        ],
+        "env": {
+          "STRATA_PF_FUSED": "1",
+          "STRATA_PF_GEMM": "1",
+          "STRATA_HC_UPMIX": "1",
+          "STRATA_PA_FAST": "1",
+          "STRATA_HIP_WMMA": "1",
+          "STRATA_SELECT_WMMA": "1",
+          "STRATA_PF_SWITCH_MIN_T": "4096",
+          "STRATA_PREFILL_STREAM_MIN": "128",
+          "STRATA_VRAM_CONVERSATIONS": "4"
+        }
+      },
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
+        {
+          "date": "2026-12-08T06:39:29.196Z",
+          "engine": "strata-qwen4.exe",
+          "transfer": {
+            "ssd": 2.5,
+            "pcie": 69.6,
+            "ram": 58.8,
+            "vram": [
+              216.5
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 14337,
+              "seconds": 23.599,
+              "drafter": false
+            },
+            {
+              "tokens": 14338,
+              "seconds": 23.629,
+              "drafter": false
+            },
+            {
+              "tokens": 14336,
+              "seconds": 24.056,
+              "drafter": true
+            },
+            {
+              "tokens": 14338,
+              "seconds": 24.039,
+              "drafter": true
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 1,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 31.342
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 30.859
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 30.789
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 2,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1022,
+                  "seconds": 20.038
+                },
+                {
+                  "tokens": 1022,
+                  "seconds": 20.025
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1275,
+                  "seconds": 20.021
+                },
+                {
+                  "tokens": 1275,
+                  "seconds": 20.034
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 4,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1436,
+                  "seconds": 20.052
+                },
+                {
+                  "tokens": 1440,
+                  "seconds": 20.036
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1095,
+                  "seconds": 20.037,
+                  "drafted": 882,
+                  "kept": 647
+                },
+                {
+                  "tokens": 1094,
+                  "seconds": 20.011,
+                  "drafted": 884,
+                  "kept": 649
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 1,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 23.883,
+                  "drafted": 1925,
+                  "kept": 693
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 23.627,
+                  "drafted": 1911,
+                  "kept": 674
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 24.595,
+                  "drafted": 2100,
+                  "kept": 720
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1388,
+                  "seconds": 20.056,
+                  "drafted": 1344,
+                  "kept": 951
+                },
+                {
+                  "tokens": 1365,
+                  "seconds": 20,
+                  "drafted": 1344,
+                  "kept": 937
+                },
+                {
+                  "tokens": 1384,
+                  "seconds": 20.01,
+                  "drafted": 1284,
+                  "kept": 898
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 8,
+          "temperature": 0,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1251,
+                  "seconds": 20.016,
+                  "drafted": 1356,
+                  "kept": 821
+                },
+                {
+                  "tokens": 1251,
+                  "seconds": 20.013,
+                  "drafted": 1350,
+                  "kept": 818
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1550,
+                  "seconds": 20.057,
+                  "drafted": 1080,
+                  "kept": 923
+                },
+                {
+                  "tokens": 1586,
+                  "seconds": 20.049,
+                  "drafted": 1090,
+                  "kept": 948
+                },
+                {
+                  "tokens": 1537,
+                  "seconds": 20.091,
+                  "drafted": 1070,
+                  "kept": 912
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 8,
+          "runs": [
+            {
+              "date": "2026-12-08T06:39:29.196Z",
+              "vramPct": 100,
+              "trials": [
+                {
+                  "tokens": 1506,
+                  "seconds": 20.066,
+                  "drafted": 800,
+                  "kept": 721
+                },
+                {
+                  "tokens": 1560,
+                  "seconds": 20.026,
+                  "drafted": 824,
+                  "kept": 750
+                },
+                {
+                  "tokens": 1627,
+                  "seconds": 20.024,
+                  "drafted": 860,
+                  "kept": 783
+                }
+              ],
+              "experts": [
+                46.83837890625
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }
