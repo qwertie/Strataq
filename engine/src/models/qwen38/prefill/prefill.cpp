@@ -3374,10 +3374,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write
         // (routed_stream::eligible); off, nothing here runs and the loop below is the walk.  A layer on the fused
         // kernels groups on the GPU, so publishing its routing costs a download of its ids.  The default leaves out
-        // the fused ring (fused_ring()), though not a fused layer outside it.
+        // the fused ring (fused_ring()), though not a fused layer outside it, except where it was measured
+        // (fused::skip_default).
         // Declared before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
         static const int rs_set = strata::settings().tri("prefill-routed-stream");
-        const bool rs_want = rs_set >= 0 ? rs_set != 0 : !fused_ring();
+        const bool rs_want = rs_set >= 0 ? rs_set != 0 : !fused_ring() || fused::skip_default();
         static const int rs_depth = routed_stream::clamp_depth(
             strata::settings().int_or("prefill-routed-stream-depth", routed_stream::kDefaultDepth));
         const bool rs_on = rs_want && routed_stream::eligible(

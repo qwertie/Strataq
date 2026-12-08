@@ -1135,6 +1135,13 @@ rows). Word list / prose, two reads after a warm-up, CPU share off, tok/s:
 | Split | 1,292-1,255 / 1,123-1,176 | 1,077-1,085 / 1,109-1,182 | 1,365-1,402 / 1,166-1,245 |
 | 3080 alone | 1,512-1,587 / 1,363-1,492 | 1,393-1,407 / 1,346-1,481 | 1,518-1,667 / 1,370-1,538 |
 
+So the fused kernels with the skipping are now the default on cards of compute capability 8.6 (RTX 30 series) for
+these packs' formats; `STRATA_PF_FUSED=0` keeps MMQ. Defaults (CPU share on) against `STRATA_PF_FUSED=0`, A B B A,
+prose prompts and the word list, two reads each: split +15% at 517 tokens, +9% at 2,053, +2% at 4,102, 0 to +5% at
+8,197, word list +8%, 16K prose +4%; the 3080 alone +1% to +4% at every size, never slower. The answers change a
+little: the final rows of the 16K prose prompt differ from MMQ's by 5.6% (RMS), where the CPU share moves a 2K prompt's
+by 4.3%.
+
 Below 1,024 tokens, copying in a fixed order is much slower (the 3080 alone at 512 tokens: 301 instead of 604 tok/s;
 the reason was not measured, likely the copies running ahead of the routing). Such chunks still copy each layer's used
 experts after its routing. The fused expert kernels (used by some packs on some cards; the packs measured here did not

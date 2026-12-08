@@ -1717,6 +1717,7 @@ struct DevInfo {
     bool t75 = false;   // Turing (STRATA_PF_FUSED_SM75): the Q2_0 / Q2_0 layers only (what was set up and checked there)
     bool q2n = false;   // sm_80+ with STRATA_PF_FUSED_Q2N=1: the native Q2_0 pack's Q2_0 gate/up is set up as well (opt-in)
     bool s120 = false;  // compute capability 12.0 (sm120_series.hpp): the default for the formats measured there
+    bool s86 = false;   // compute capability 8.6: the same default, with the routed stream's skipping (skip_default)
     int sms = 0, occ = 1;
     int occ_nt = 0;     // blocks per multiprocessor of the NT = 256 kernels (0: not set up)
     bool ws = false;    // STRATA_PF_FUSED_WS: the warp-specialized kernels are set up
@@ -1854,6 +1855,7 @@ template <class Shape> const DevInfo& dev_info_core() {
     d.s120 = strata::sm120_default(major, minor);   // (takes the raw attributes, as is_sm120 does)
     major = strata::cc_major_of(major);   // STRATA_EMULATE_CC counts (tests)
     minor = strata::cc_minor_of(minor);
+    d.s86 = major == 8 && minor == 6;
     cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
     // Turing (sm_75): the same kernels with plain copies and m8n8k16 MMAs, opt-in (STRATA_PF_FUSED_SM75=1)
     static const bool sm75 = strata::settings().is_on("pf-fused-sm75", false);
@@ -2074,7 +2076,9 @@ bool native_supported(int gu_type, int d_type) {
     // prompt +7.0% 4K, +5.2% 20K, +3.4% 98K; teacher-forced KL against MMQ 0.0002 over 5998 positions, 0.0010 over 1760 long
     // ones; first-token KL against the FP16 prompt path 0.01181 vs MMQ's 0.01236 over 48 prompts; HumanEval, reasoning,
     // agent, needles, CJK and tool calls the same).  IQ2_XXS / IQ2_XS gate/up (the IQ3_XXS and IQ2_XS packs) keep MMQ until
-    // measured.  Every other CUDA card: opt-in as before.
+    // measured.  Compute capability 8.6 (RTX 3080 + RTX 3060, IQ3_S pack, with the routed stream skipping the unrouted
+    // copies, skip_default): word list / prose prompt +3% to +8% on a layer split, +1% to +6% on the 3080 alone
+    // (docs/ENGINE_NOTES.md).  Every other CUDA card: opt-in as before.
     if (env < 0) {
         // the native Q2_0 pack's Q2_0 / Q2_0 layers: only with STRATA_PF_FUSED_Q2N=1 (d.q2n), on any sm_80+ card
         if (gu_type == T_Q2_0) { const DevInfo& d = dev_info(); return d.ok && d.q2n && d_type == T_Q2_0 && d_covered_on(d_type, d); }
@@ -2082,7 +2086,7 @@ bool native_supported(int gu_type, int d_type) {
         const DevInfo& d = dev_info();
         // 12.0 cards with 80+ SMs only (RTX PRO 5000 / 6000, RTX 5080 / 5090): on an RTX 5070 (48 SMs, IQ2_XS pack, experts
         // partly in RAM) the fused kernels were 4.7% slower on 20K prompts (0/6 pairs) - it keeps MMQ unless STRATA_PF_FUSED=1
-        return d.ok && d.s120 && d.sms >= 80 && !d.t75 && d_covered_on(d_type, d);
+        return d.ok && ((d.s120 && d.sms >= 80) || d.s86) && !d.t75 && d_covered_on(d_type, d);
     }
     if (gu_type == T_Q2_0 && d_type != T_Q2_0) return false;   // the opt-in (STRATA_PF_FUSED=1 as well) takes the Q2_0 / Q2_0 pair only
 #endif
@@ -2244,6 +2248,7 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
 }
 
 bool native_wide() { const DevInfo& d = dev_info(); return d.occ_nt > 0 || d.ws; }
+bool skip_default() { return dev_info().s86; }
 
 template <class Shape, int GU_ROWS_N = NativeSizes<Shape>::GU_ROWS_N, int D_ROWS_N = NativeSizes<Shape>::D_ROWS_N>
 static void experts_native_core(const WideBatch& b, const NativeGeom& g, int n_expert, int64_t n, const void* scratch,
