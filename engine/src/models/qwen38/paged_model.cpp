@@ -333,7 +333,7 @@ private:
     /// where it has a part's).
     bool save_running_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err,
                             const PartStates* saved = nullptr) const;
-    /// keep_restore_point with the parts' states from `saved` where it has them.
+    /// Does keep_restore_point, taking the parts' states from `saved` where it has them.
     bool keep_restore_point_from(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
                                  bool shared, const PartStates* saved, std::string& err);
     /// Keeps a restore point at `tokens` after a layer split's stopped read: the earlier cards' parts from the
@@ -1463,14 +1463,15 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     int64_t read_by_all = -1;   // the tokens every card has read
     for (size_t k = 0; keep_on_stop && k < cards_.size(); ++k)
         cards_[k].sp->on_stage_chunk = [&, k](int64_t done, std::string& e) {
-            PartState s;
-            if (k + 1 < cards_.size() && !save_part_state(get_part(*parts[k]), done, s, e))
-                return false;
-            const std::lock_guard<std::mutex> lock(ahead_mu);
-            if (k + 1 < cards_.size()) {
+            if (k < ahead.size()) {
+                PartState s;
+                if (!save_part_state(get_part(*parts[k]), done, s, e))
+                    return false;
+                const std::lock_guard<std::mutex> lock(ahead_mu);
                 ahead[k].push_back(std::move(s));
                 return true;
             }
+            const std::lock_guard<std::mutex> lock(ahead_mu);
             read_by_all = done;
             for (std::deque<PartState>& d : ahead)
                 while (!d.empty() && d.front().at < done)
@@ -1486,7 +1487,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
         card.sp->on_stage_chunk = nullptr;
     if (!ok && n > conv_.sp.chunk())   // (layer-major or on a layer split, earlier layers ran past the last on_chunk)
         took = -1;
-    if (!ok && keep_on_stop && (refused || err == "cancelled") && read_by_all > from)
+    if (!ok && keep_on_stop && refused && read_by_all > from)
         keep_read_by_all(parts, ids, read_by_all, ahead);
     return ok;
 }

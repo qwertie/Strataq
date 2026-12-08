@@ -336,7 +336,7 @@ inline int64_t cpu_share_max() {
 }
 // STRATA_PREFILL_CPU_SHARE_NT (upstream BW-3 / BW-4, opt-in): the most tokens of a chunk one expert may route and
 // still be the CPU share's to take.  Unset or at most the pool's MAXT (8): only the experts a few tokens route to.  N >
-// 8: also experts of up to N tokens (cheapest first, as before), run as jobs of MAXT tokens that share the blob (each
+// 8: also experts of up to N tokens (the fewest tokens first), run as jobs of MAXT tokens that share the blob (each
 // token's row is the same bits whatever its job).  An expert's rows cost N x 10 KB over the link, so an expert of
 // ~300 tokens costs more to bring back than to copy in: N is clamped to 256.
 inline int cpu_share_nt() {
@@ -344,7 +344,13 @@ inline int cpu_share_nt() {
                                     (int) strata::kernels::cpu::MAXT, 256);
     return v;
 }
-constexpr int64_t kShareRowsMax = 16384;   // the CPU share's rows a layer may take: 16384 x 2560 floats = 160 MiB pinned
+// the most rows of a layer the CPU share takes (x 2560 floats: 160 MiB pinned)
+constexpr int64_t kShareRowsMax = 16384;
+/// Gets the most rows the CPU share may take in one layer of a chunk of `tokens` (`used` experts each, of `n_expert`):
+/// the size of its pinned rows buffer.
+inline int64_t share_rows_cap(int64_t tokens, int64_t used, int64_t n_expert) {
+    return std::min<int64_t>({tokens * used, (int64_t) cpu_share_nt() * n_expert, kShareRowsMax});
+}
 // On a layer split every stage may have the pool (set_cpu_pool), and the stages read different chunks at the same time:
 // one stage at a time takes it for a chunk, the other reads its chunk with the GPU alone.
 std::atomic<bool> g_cpu_pool_busy{false};
@@ -1433,6 +1439,10 @@ void Prefill::release() {
     impl_->steps_up.release();
     impl_->tok_up.release();
     impl_->up_ring.release();
+    if (impl_->cpu_x_stream) {   // before cpu_x, which its download may still be writing
+        gpu::synchronize_stream(impl_->cpu_x_stream);
+        gpu::destroy_stream(impl_->cpu_x_stream);
+    }
     for (float* p : {impl_->cpu_x, impl_->cpu_rows, impl_->cpu_ones})
         if (p)
             strata::core::release_host(p);
@@ -1440,10 +1450,6 @@ void Prefill::release() {
         if (e) gpu::destroy_event(e);
     for (cudaEvent_t e : {impl_->cpu_x_ready, impl_->cpu_x_done})
         if (e) gpu::destroy_event(e);
-    if (impl_->cpu_x_stream) {
-        gpu::synchronize_stream(impl_->cpu_x_stream);
-        gpu::destroy_stream(impl_->cpu_x_stream);
-    }
     for (cudaEvent_t e : impl_->cpu_wall)
         if (e) gpu::destroy_event(e);
     for (void* p : impl_->owned)
@@ -1848,7 +1854,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     // one that cannot be had is tried again there
     if (cpu_pool_ != nullptr && cpu_share_on()) {
         const int64_t ts = std::min<int64_t>(chunk, cpu_share_max());
-        const size_t rows = (size_t) std::min<int64_t>({ts * K, (int64_t) cpu_share_nt() * g.n_expert, kShareRowsMax});
+        const size_t rows = (size_t) share_rows_cap(ts, K, g.n_expert);
         (void) Impl::pin_floats(m.cpu_x, m.cpu_x_n, (size_t) ts * N);
         (void) Impl::pin_floats(m.cpu_rows, m.cpu_rows_n, rows * N);
         (void) m.pin_ones(rows);
@@ -4457,8 +4463,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (on_routes)
                             on_routes(l, ids_h, T * K);
                         note_route_use(l, ids_h);
-                        if (cpu_maybe) {   // the rows buffer, once, at its largest (an expert takes at most cpu_share_nt() tokens' rows)
-                            const size_t cap = (size_t) std::min<int64_t>({T * K, (int64_t) cpu_share_nt() * m.g->n_expert, kShareRowsMax}) * N;
+                        if (cpu_maybe) {   // the rows buffer, once, at its largest
+                            const size_t cap = (size_t) share_rows_cap(T, K, m.g->n_expert) * N;
                             if (!Impl::pin_floats(m.cpu_rows, m.cpu_rows_n, cap))
                                 cpu_share_off("the rows buffer");
                         }
@@ -4638,7 +4644,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 if (m.cpu_ev[0] == nullptr) { gpu::create_event(&m.cpu_ev[0]); gpu::create_event(&m.cpu_ev[1]); }
                                 gpu::record_event(m.cpu_ev[0], m.cs);
                             }
-                            cpu_fut = std::async(std::launch::async, [&m, &on_cpu, &cpu_blob, &cf, &cpu_ms, src_h, l, T, r0c, cpu_x_async, this]() -> bool {
+                            cpu_fut = std::async(std::launch::async, [&m, &on_cpu, &cpu_blob, &cf, &cpu_ms, src_h, l, T,
+                                                                      r0c, cpu_x_async, this]() -> bool {
                                 const auto t0 = std::chrono::steady_clock::now();
                                 constexpr size_t AB = strata::kernels::cpu::kNativeActBytes;
                                 // a Q2_0 layer (gate/up on the pool's Q2_0 kernels): ActQ activations, as decode's
@@ -4675,7 +4682,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                         for (size_t i = (size_t) task * kQuantTokens; i < i1; ++i) {
                                             const size_t t = (size_t) (*q.toks)[i];
                                             if (q.q2)
-                                                strata::kernels::cpu::act_quant_any(q.m->cpu_x + t * N, (int) N, q.m->cpu_actq[t]);
+                                                strata::kernels::cpu::act_quant_any(q.m->cpu_x + t * N, (int) N,
+                                                                                    q.m->cpu_actq[t]);
                                             else
                                                 strata::kernels::cpu::native_quant_act(*q.cf, q.m->cpu_x + t * N,
                                                                                        q.m->cpu_nact.data() + t * AB);
@@ -5281,7 +5289,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         }
                     }
                     pt.mark(kPfCombine, cs);
-                    if (cpu_x_async && !cpu_fut.valid())   // no CPU thread waited for it: `mixed` is rewritten next layer
+                    // no CPU thread waited for cpu_x's download: `mixed` is rewritten by the next layer
+                    if (cpu_x_async && !cpu_fut.valid())
                         gpu::queue_wait_for_event(m.cs, m.cpu_x_done);
                     if (cpu_fut.valid()) {   // set_cpu_pool: the CPU's rows into Dm's tail, row_sd 1 (s_down is in them)
                         if (cpu_share_env() < 0.0)   // after the GPU's expert work

@@ -361,7 +361,7 @@ private:
     // run_split state: mode 0 = whole experts, 1 = gate/up row parts, 2 = down row parts, 8 = run_range's tasks
     int mode_ = 0;
     void (*range_fn_)(void*, int) = nullptr;   ///< run_range's task
-    void* range_ctx_ = nullptr;
+    void* range_ctx_ = nullptr;                ///< its argument
     int parts_a_ = 1, parts_b_ = 1;
     struct SplitBuf {
         alignas(64) float ff[kMaxFF];
