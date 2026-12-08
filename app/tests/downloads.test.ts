@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type DownloadableModels } from '../src/base/downloads.ts';
 import { ENGINE_MANIFEST } from '../src/base/engines.ts';
@@ -16,6 +16,11 @@ import { findEnginePackage, unpackEnginePackage } from '../src/downloads/engine-
 import { planTensorFile } from '../src/downloads/tensor-file.ts';
 import { downloadRanges, fetchBytes, TransferError } from '../src/downloads/transfer.ts';
 import { findEngineBuild } from '../src/engine/builds.ts';
+
+vi.mock('node:fs/promises', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, link: vi.fn(fs.link), copyFile: vi.fn(fs.copyFile), statfs: vi.fn(fs.statfs) };
+});
 
 /** The files the test server serves, by path. */
 const FILES = new Map<string, Buffer>();
@@ -73,6 +78,9 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+    vi.mocked(link).mockReset();
+    vi.mocked(copyFile).mockReset();
+    vi.mocked(statfs).mockReset();
     asked.length = 0;
     dropsLeft = 0;
     heldFiles.clear();
@@ -153,22 +161,53 @@ describe('DownloadQueue', () => {
         }
     });
 
-    it('makes a file that an earlier download has under another name from that one, without downloading it',
-        async () => {
+    it.each(['link', 'copy', 'failed copy', 'no space'] as const)(
+        'reuses an earlier download with a stale partial file: %s', async mode => {
             const folder = await mkdtemp(path.join(scratch, 'copy-'));
             FILES.set('/shared.bin', Buffer.alloc(1000, 7));
-            const link = { url: `${base}/shared.bin`, size: 1000, sha256: createHash('sha256')
+            const webFile = { url: `${base}/shared.bin`, size: 1000, sha256: createHash('sha256')
                 .update(Buffer.alloc(1000, 7)).digest('hex') };
             const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+            const target = path.join(folder, 'b.bin');
             try {
-                for (const name of ['a.bin', 'b.bin'])
-                    queue.add({ title: name, folder, items: [{ file: path.join(folder, name), link }] });
+                queue.add({ title: 'a.bin', folder, items: [{ file: path.join(folder, 'a.bin'), link: webFile }] });
+                await expect.poll(() => queue.getStates()[0].status).toBe('done');
+                await writeFile(`${target}.part`, Buffer.alloc(500));
+                if (mode !== 'link')
+                    vi.mocked(link).mockRejectedValue(new Error('Cross-device link'));
+                if (mode === 'failed copy') {
+                    vi.mocked(copyFile).mockImplementationOnce(async (_source, destination) => {
+                        await writeFile(destination, Buffer.alloc(1000));
+                        throw new Error('Copy interrupted');
+                    });
+                }
+                if (mode === 'link' || mode === 'no space') {
+                    const disk = await statfs(folder);
+                    vi.mocked(statfs).mockResolvedValue({ ...disk, bavail: 0 });
+                }
+                queue.add({ title: 'b.bin', folder, items: [{ file: target, link: webFile }] });
+                if (mode === 'no space' || mode === 'failed copy') {
+                    await expect.poll(() => queue.getStates()[1].status).toBe('failed');
+                    await expect(readFile(target)).rejects.toThrow();
+                    if (mode === 'no space') {
+                        expect(copyFile).not.toHaveBeenCalled();
+                        expect(queue.getStates()[1].message).toContain('free on the drive');
+                        return;
+                    }
+                    expect(queue.getStates()[1].message).toBe('Copy interrupted');
+                    queue.resume(queue.getStates()[1].id);
+                }
                 await expect.poll(() => queue.getStates().every(d => d.status === 'done')).toBe(true);
             } finally {
                 await queue.close();
             }
             expect(asked.filter(a => a.startsWith('/shared.bin '))).toHaveLength(1);
-            expect(await readFile(path.join(folder, 'b.bin'))).toEqual(Buffer.alloc(1000, 7));
+            expect(await readFile(target)).toEqual(Buffer.alloc(1000, 7));
+            await expect(readFile(`${target}.part`)).rejects.toThrow();
+            if (mode === 'link') {
+                expect(copyFile).not.toHaveBeenCalled();
+                expect((await stat(target)).ino).toBe((await stat(path.join(folder, 'a.bin'))).ino);
+            }
         });
 
     it('closes an active partial file before removing it and starts the next job', async () => {

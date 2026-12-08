@@ -3,7 +3,7 @@
  *  time in the order they were asked for. A download that loses its connection waits and goes on by itself.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { copyFile, link, mkdir, rm, stat, statfs } from 'node:fs/promises';
+import { copyFile, link, mkdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 
 import { type DownloadState, type TensorDownload } from '../base/downloads.ts';
@@ -164,7 +164,21 @@ export class DownloadQueue {
     private async download(run: NonNullable<DownloadQueue['running']>) {
         const { job, stop } = run;
         await mkdir(job.folder, { recursive: true });
-        await checkFreeSpace(job, async item => 'link' in item && !!await this.findCopy(item.file, item.link.sha256));
+        // Try hard links before checking space; a fallback copy still needs room for the whole file.
+        for (const item of job.items) {
+            stop.signal.throwIfAborted();
+            if (await isOnDisk(item))
+                continue;
+            const copy = 'link' in item ? await this.findCopy(item.file, item.link.sha256) : undefined;
+            if (!copy)
+                continue;
+            await mkdir(path.dirname(item.file), { recursive: true });
+            const part = `${item.file}.part`;
+            await rm(part, { force: true });
+            if (await link(copy, part).then(() => true, () => false))
+                await rename(part, item.file);
+        }
+        await checkFreeSpace(job);
         let finished = 0;
         let sample = { time: Date.now(), bytes: 0 };
         for (const item of job.items) {
@@ -189,8 +203,8 @@ export class DownloadQueue {
                 };
                 const copy = 'link' in item ? await this.findCopy(item.file, item.link.sha256) : undefined;
                 if (copy) {
-                    // A hard link takes no room, but works only on the same drive
-                    await link(copy, item.file).catch(() => copyFile(copy, item.file));
+                    await copyFile(copy, `${item.file}.part`);
+                    await rename(`${item.file}.part`, item.file);
                 } else if ('link' in item) {
                     await downloadRanges(item.file, [{ url: item.link.url, start: 0, length: size }], events,
                         stop.signal, { sha256: item.link.sha256 });
@@ -262,12 +276,11 @@ async function isOnDisk(item: DownloadItem): Promise<boolean> {
     return 'link' in item ? size === item.link.size : size !== undefined;
 }
 
-/** Throws a TransferError if the drive of a download's folder has less room than its missing bytes need, leaving out
- *  the files that `hasCopy` says another download's file can be linked to. */
-async function checkFreeSpace(job: Job, hasCopy: (item: DownloadItem) => Promise<boolean>) {
+/** Throws a TransferError if the drive of a download's folder has less room than its missing bytes need. */
+async function checkFreeSpace(job: Job) {
     let needed = 0;
     for (const item of job.items) {
-        if (!await isOnDisk(item) && !await hasCopy(item))
+        if (!await isOnDisk(item))
             needed += getItemSize(item) - ((await stat(`${item.file}.part`).catch(() => undefined))?.size ?? 0);
     }
     const disk = await statfs(job.folder);
