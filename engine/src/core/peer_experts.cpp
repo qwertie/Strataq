@@ -237,8 +237,8 @@ bool PeerExperts::attach(int device, const ExpertCache& cache, const int32_t* re
 bool PeerExperts::open_buffers(int device, std::string& err) {
     const auto& lay = strata::kernels::cpu::expert_layout();
     device_ = device;
-    const int64_t H = strata::core::get_kernel_geometry().n_embd;
-    int64_t ff = strata::core::get_kernel_geometry().n_ff;
+    const int64_t H = lay.n_embd;
+    int64_t ff = lay.n_ff;
     if (lay.native)
         for (const auto& f : lay.fmt) ff = std::max<int64_t>(ff, f.n_ff);
     const size_t scratch = std::max<size_t>((size_t) strata::kernels::moe_hit_grouped_scratch_bytes(CAP, H, ff),
@@ -280,7 +280,7 @@ bool PeerExperts::direct_mode() {
 
 bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k,
                          const int32_t* kind, std::string& err, float* out) {
-    const int64_t H = strata::core::get_kernel_geometry().n_embd;
+    const int64_t H = strata::kernels::cpu::expert_layout().n_embd;
     const bool direct = direct_mode() && out != nullptr && !attached_;
     struct Timer {
         double& acc;
@@ -357,7 +357,7 @@ bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int6
 }
 
 bool PeerExperts::finish(float* out, std::string& err) {
-    const int64_t H = strata::core::get_kernel_geometry().n_embd;
+    const int64_t H = strata::kernels::cpu::expert_layout().n_embd;
     if (launched_rows_ == 0) return true;
     ++launches;
     const auto t0 = std::chrono::steady_clock::now();

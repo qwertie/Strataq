@@ -28,7 +28,7 @@
 
 namespace cpu = strata::kernels::cpu;
 /// Flash-Next's Q2_0 sizes (the default compiled shape).
-const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
+const cpu::Q2Sizes q2{strata::core::FlashNext::g.n_embd, strata::core::FlashNext::g.n_ff};   // a Flash-Next expert
 
 namespace {
 
@@ -153,9 +153,9 @@ int main(int argc, char** argv) {
 
     cpu::ExpertScratch ws;
     std::vector<float> vnni(q2.H), scalar_q(q2.H), scalar_fp(q2.H);
-    cpu::s2_expert_vnni(blob.data(), x.data(), vnni.data(), ws);
-    cpu::s2_expert_scalar(blob.data(), x.data(), scalar_q.data(), true);
-    cpu::s2_expert_scalar(blob.data(), x.data(), scalar_fp.data(), false);
+    cpu::s2_expert_vnni(q2, blob.data(), x.data(), vnni.data(), ws);
+    cpu::s2_expert_scalar(q2, blob.data(), x.data(), scalar_q.data(), true);
+    cpu::s2_expert_scalar(q2, blob.data(), x.data(), scalar_fp.data(), false);
 
     double mag = 0;
     const double rel_kernel = rel_l1(scalar_q.data(), vnni.data(), q2.H, &mag);

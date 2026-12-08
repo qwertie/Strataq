@@ -28,7 +28,7 @@
 
 namespace cpu = strata::kernels::cpu;
 /// Flash-Next's Q2_0 sizes (the default compiled shape).
-const cpu::Q2Sizes q2 = cpu::get_q2_sizes();
+const cpu::Q2Sizes q2{strata::core::FlashNext::g.n_embd, strata::core::FlashNext::g.n_ff};   // a Flash-Next expert
 
 namespace {
 
@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
     {
         cpu::ExpertScratch ws;
         for (int e = 0; e < NEXP; ++e)
-            cpu::s2_expert_vnni_q(blobs[(size_t) e].data(), act, ref.data() + (size_t) e * q2.H, ws);
+            cpu::s2_expert_vnni_q(q2, blobs[(size_t) e].data(), act, ref.data() + (size_t) e * q2.H, ws);
     }
 
     // ---- the pool
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
         jobs[(size_t) e].slot = e;
         std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
     }
-    pool.run(jobs.data(), NEXP);
+    pool.run(q2, jobs.data(), NEXP);
 
     long long not_run = 0, diff = 0;
     float worst = 0.f;
@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
         int repeats_bad = 0;
         for (int r = 0; r < 200; ++r) {
             for (int e = 0; e < NEXP; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
-            pool.run(jobs.data(), NEXP);
+            pool.run(q2, jobs.data(), NEXP);
             for (int e = 0; e < NEXP && !repeats_bad; ++e)
                 for (int i = 0; i < q2.H; ++i)
                     if (std::memcmp(&ref[(size_t) e * q2.H + i], &got[(size_t) e * q2.H + i], 4) != 0) {
@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
                       pool.workers() + 1, NEXP}) {
             if (n < 1 || n > NEXP) continue;
             for (int e = 0; e < n; ++e) std::fill(jobs[(size_t) e].out, jobs[(size_t) e].out + q2.H, SENTINEL);
-            pool.run(jobs.data(), n);
+            pool.run(q2, jobs.data(), n);
             for (int e = 0; e < n && !size_bad; ++e)
                 for (int i = 0; i < q2.H; ++i)
                     if (std::memcmp(&ref[(size_t) e * q2.H + i], &got[(size_t) e * q2.H + i], 4) != 0) {
@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
         std::vector<double> t((size_t) REPS, 0.0);
         for (int r = 0; r < REPS; ++r) {
             const double t0 = now_ms();
-            pool.run(jobs.data(), NEXP);
+            pool.run(q2, jobs.data(), NEXP);
             t[(size_t) r] = now_ms() - t0;
         }
         std::vector<double> sorted = t;

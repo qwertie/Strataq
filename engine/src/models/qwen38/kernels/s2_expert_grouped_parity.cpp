@@ -294,7 +294,7 @@ void check_all() {
             Run r;
             const std::string name = std::string("moe_hit_grouped_s2") + (scaled ? " (fp32 scales)" : " (fp16 d)");
             twice(name.c_str(), d_out, (size_t) K * H, s, [&] {
-                k::moe_hit_grouped_s2(fx.d, d_slot, d_dst, n_hits, (int64_t) BLOB, d_x, s.p, d_out, nullptr,
+                k::moe_hit_grouped_s2(fx.d, d_slot, d_dst, n_hits, (int64_t) BLOB, d_x, H, FF, s.p, d_out, nullptr,
                                       scaled ? d_xs : nullptr);
             }, &r);
             reference(name.c_str(), r, s, ent, x, scaled ? &xs : nullptr);
@@ -320,7 +320,8 @@ void check_all() {
         for (int i = 0; i < count; ++i) ent.push_back({fx.hb(slot[i]), 0, dst[i]});
         Run r;
         twice("moe_hit_grouped_s2_dev (count 7 of 10)", d_out, (size_t) K * H, s, [&] {
-            k::moe_hit_grouped_s2_dev(fx.d, d_slot, d_dst, d_count, cap, (int64_t) BLOB, d_x, s.p, d_out, nullptr,
+            k::moe_hit_grouped_s2_dev(fx.d, d_slot, d_dst, d_count, cap, (int64_t) BLOB, d_x, H, FF, s.p, d_out,
+                                      nullptr,
                                       d_xs);
         }, &r);
         reference("moe_hit_grouped_s2_dev (count 7 of 10)", r, s, ent, x, &xs);
@@ -360,7 +361,8 @@ void check_all() {
         for (int i = 0; i < count; ++i) ent.push_back({fx.hb(slot[i]), dst[i] / K, dst[i]});
         Run r;
         twice("moe_hit_grouped_s2_multi (4 tokens, 29 hits)", d_out, (size_t) n * H, s, [&] {
-            k::moe_hit_grouped_s2_multi(fx.d, d_slot, d_dst, d_count, n, (int64_t) BLOB, d_x, d_xs, K, s.p, d_out,
+            k::moe_hit_grouped_s2_multi(fx.d, d_slot, d_dst, d_count, n, (int64_t) BLOB, d_x, d_xs, K, H, FF, s.p,
+                                        d_out,
                                         nullptr);
         }, &r);
         reference("moe_hit_grouped_s2_multi (4 tokens, 29 hits)", r, s, ent, x, &xs);
@@ -417,7 +419,7 @@ void check_all() {
                                      (scaled ? ", fp32 scales)" : ", fp16 d)");
             twice(name.c_str(), d_out, (size_t) n * H, s, [&] {
                 k::moe_grouped_s2(d_gptr, d_gstart, d_ng, d_edst, d_etok, cap_groups, n, d_x, scaled ? d_xs : nullptr,
-                                  s.p, d_out, nullptr);
+                                  H, FF, s.p, d_out, nullptr);
             }, &r);
             reference(name.c_str(), r, s, ent, x, scaled ? &xs : nullptr);
         }
@@ -453,7 +455,8 @@ void check_all() {
             const std::string name = std::string("moe_group_resident + moe_grouped_s2 T=") + std::to_string(T) +
                                      (scaled ? " (fp32)" : " (fp16)");
             twice(name.c_str(), d_out, (size_t) n * H, s, [&] {
-                k::moe_grouped_s2(d_gptr, d_gstart, d_counts, d_edst, d_etok, n, n, d_x, scaled ? d_xs : nullptr, s.p,
+                k::moe_grouped_s2(d_gptr, d_gstart, d_counts, d_edst, d_etok, n, n, d_x, scaled ? d_xs : nullptr, H,
+                                  FF, s.p,
                                   d_out, nullptr);
             }, &r);
             reference(name.c_str(), r, s, ent, x, scaled ? &xs : nullptr);
@@ -476,7 +479,8 @@ void check_all() {
         for (int i = 0; i < n_hits; ++i) ent.push_back({fx.hb(slot[i]), 0, dst[i]});
         Run r;
         twice("moe_hit_grouped_s2 (2-byte aligned x)", d_out, (size_t) K * H, s, [&] {
-            k::moe_hit_grouped_s2(fx.d, d_slot, d_dst, n_hits, (int64_t) BLOB, d_x2 + 2, s.p, d_out, nullptr, d_xs);
+            k::moe_hit_grouped_s2(fx.d, d_slot, d_dst, n_hits, (int64_t) BLOB, d_x2 + 2, H, FF, s.p, d_out, nullptr,
+                                  d_xs);
         }, &r, /*expect_new=*/false);
         reference("moe_hit_grouped_s2 (2-byte aligned x)", r, s, ent, x, &xs);
     }
@@ -504,7 +508,8 @@ void check_all() {
         {
             Run r;
             twice("moe_hit_grouped_s2 (slot stride BLOB + 4)", d_out, (size_t) K * H, s, [&] {
-                k::moe_hit_grouped_s2(d_arena, d_slot, d_dst, n_hits, (int64_t) STRIDE, d_x, s.p, d_out, nullptr,
+                k::moe_hit_grouped_s2(d_arena, d_slot, d_dst, n_hits, (int64_t) STRIDE, d_x, H, FF, s.p, d_out,
+                                      nullptr,
                                       d_xs);
             }, &r, /*expect_new=*/false);
             reference("moe_hit_grouped_s2 (slot stride BLOB + 4)", r, s, ent, x, &xs);
@@ -514,7 +519,8 @@ void check_all() {
         {
             Run r;
             twice("moe_hit_grouped_s2 (arena 4 mod 8)", d_out, (size_t) K * H, s, [&] {
-                k::moe_hit_grouped_s2(d_arena + 4, d_slot, d_dst, n_hits, (int64_t) BLOB, d_x, s.p, d_out, nullptr,
+                k::moe_hit_grouped_s2(d_arena + 4, d_slot, d_dst, n_hits, (int64_t) BLOB, d_x, H, FF, s.p, d_out,
+                                      nullptr,
                                       d_xs);
             }, &r, /*expect_new=*/false);
             reference("moe_hit_grouped_s2 (arena 4 mod 8)", r, s, ent, x, &xs);
@@ -592,7 +598,8 @@ void bench() {
         float* d_out = dalloc<float>((size_t) K * H);
         const std::string name = "moe_hit_grouped_s2, " + std::to_string(n_hits) + " hits";
         ab(name.c_str(), n_hits, [&](int set) {
-            k::moe_hit_grouped_s2(fx.d, d_slots + (size_t) set * n_hits, d_dst, n_hits, (int64_t) BLOB, d_x, s.p,
+            k::moe_hit_grouped_s2(fx.d, d_slots + (size_t) set * n_hits, d_dst, n_hits, (int64_t) BLOB, d_x, H, FF,
+                                  s.p,
                                   d_out, nullptr, d_xs);
         });
     }
@@ -657,7 +664,7 @@ void bench() {
         std::snprintf(name, sizeof name, "moe_grouped_s2, %s (%.0f groups)", sh.what, groups);
         ab(name, groups, [&](int set) {
             k::moe_grouped_s2(d_gptr + (size_t) set * n, d_gstart + (size_t) set * (n + 1), d_ng + set,
-                              d_edst + (size_t) set * n, d_etok + (size_t) set * n, n, n, d_x, d_xs, s.p, d_out,
+                              d_edst + (size_t) set * n, d_etok + (size_t) set * n, n, n, d_x, d_xs, H, FF, s.p, d_out,
                               nullptr);
         });
     }

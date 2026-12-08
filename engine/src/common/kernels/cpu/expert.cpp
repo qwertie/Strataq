@@ -339,8 +339,8 @@ inline void row_dot_multi(const uint8_t* codes, const uint8_t* scales, const Act
 }
 
 template<int NT>
-void expert_multi(const uint8_t* blob, const ActQ* const* a1, float* const* out, ExpertScratchMulti& ws) {
-    const Q2Sizes z = get_q2_sizes();
+void expert_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, float* const* out,
+                  ExpertScratchMulti& ws) {
     const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
     const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
                  O_D_SCALES = z.O_D_SCALES;
@@ -365,8 +365,7 @@ void expert_multi(const uint8_t* blob, const ActQ* const* a1, float* const* out,
     }
 }
 
-void expert_oracle_q8_0(const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws) {
-    const Q2Sizes z = get_q2_sizes();
+void expert_oracle_q8_0(const Q2Sizes& z, const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws) {
     const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
     const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
                  O_D_SCALES = z.O_D_SCALES;
@@ -457,17 +456,16 @@ void act_quant_q8_1(const float* x, int n, ActQ& a) {
     }
 }
 
-void s2_expert_vnni(const uint8_t* blob, const float* x, float* out, ExpertScratch& ws) {
-    act_quant_q8_1(x, get_q2_sizes().H, ws.a1);
-    s2_expert_vnni_q(blob, ws.a1, out, ws);
+void s2_expert_vnni(const Q2Sizes& z, const uint8_t* blob, const float* x, float* out, ExpertScratch& ws) {
+    act_quant_q8_1(x, z.H, ws.a1);
+    s2_expert_vnni_q(z, blob, ws.a1, out, ws);
 }
 
-void s2_expert_vnni_q(const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws) {
+void s2_expert_vnni_q(const Q2Sizes& z, const uint8_t* blob, const ActQ& a1, float* out, ExpertScratch& ws) {
     if (expert_oracle_q8_0_enabled()) {
-        expert_oracle_q8_0(blob, a1, out, ws);
+        expert_oracle_q8_0(z, blob, a1, out, ws);
         return;
     }
-    const Q2Sizes z = get_q2_sizes();
     const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
     const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
                  O_D_SCALES = z.O_D_SCALES;
@@ -487,8 +485,7 @@ void s2_expert_vnni_q(const uint8_t* blob, const ActQ& a1, float* out, ExpertScr
 }
 
 
-void s2_expert_gu_rows(const uint8_t* blob, const ActQ& a1, float* ff, int r0, int r1) {
-    const Q2Sizes z = get_q2_sizes();
+void s2_expert_gu_rows(const Q2Sizes& z, const uint8_t* blob, const ActQ& a1, float* ff, int r0, int r1) {
     const int ROW_GU = z.ROW_GU, SC_GU = z.SC_GU;
     const size_t O_GU_CODES = z.O_GU_CODES, O_GU_SCALES = z.O_GU_SCALES;
     for (int r = r0; r < r1; ++r) {
@@ -500,8 +497,7 @@ void s2_expert_gu_rows(const uint8_t* blob, const ActQ& a1, float* ff, int r0, i
     }
 }
 
-void s2_expert_down_rows(const uint8_t* blob, const ActQ& a2, float* out, int r0, int r1) {
-    const Q2Sizes z = get_q2_sizes();
+void s2_expert_down_rows(const Q2Sizes& z, const uint8_t* blob, const ActQ& a2, float* out, int r0, int r1) {
     const int ROW_D = z.ROW_D, SC_D = z.SC_D;
     const size_t O_D_CODES = z.O_D_CODES, O_D_SCALES = z.O_D_SCALES;
     for (int r = r0; r < r1; ++r)
@@ -510,8 +506,7 @@ void s2_expert_down_rows(const uint8_t* blob, const ActQ& a2, float* out, int r0
 
 namespace {
 template<int NT>
-void gu_rows_multi(const uint8_t* blob, const ActQ* const* a1, float* const* ff, int r0, int r1) {
-    const Q2Sizes z = get_q2_sizes();
+void gu_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, float* const* ff, int r0, int r1) {
     const int ROW_GU = z.ROW_GU, SC_GU = z.SC_GU;
     const size_t O_GU_CODES = z.O_GU_CODES, O_GU_SCALES = z.O_GU_SCALES;
     float g[NT], u[NT];
@@ -524,8 +519,7 @@ void gu_rows_multi(const uint8_t* blob, const ActQ* const* a1, float* const* ff,
     }
 }
 template<int NT>
-void down_rows_multi(const uint8_t* blob, const ActQ* const* a2, float* const* out, int r0, int r1) {
-    const Q2Sizes z = get_q2_sizes();
+void down_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a2, float* const* out, int r0, int r1) {
     const int ROW_D = z.ROW_D, SC_D = z.SC_D;
     const size_t O_D_CODES = z.O_D_CODES, O_D_SCALES = z.O_D_SCALES;
     float o[NT];
@@ -537,31 +531,31 @@ void down_rows_multi(const uint8_t* blob, const ActQ* const* a2, float* const* o
 }
 }  // namespace
 
-void s2_expert_gu_rows_multi(const uint8_t* blob, const ActQ* const* a1, int n_tokens, float* const* ff, int r0,
-                             int r1) {
+void s2_expert_gu_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, int n_tokens,
+                             float* const* ff, int r0, int r1) {
     switch (n_tokens) {
-        case 1: gu_rows_multi<1>(blob, a1, ff, r0, r1); break;
-        case 2: gu_rows_multi<2>(blob, a1, ff, r0, r1); break;
-        case 3: gu_rows_multi<3>(blob, a1, ff, r0, r1); break;
-        case 4: gu_rows_multi<4>(blob, a1, ff, r0, r1); break;
-        case 5: gu_rows_multi<5>(blob, a1, ff, r0, r1); break;
-        case 6: gu_rows_multi<6>(blob, a1, ff, r0, r1); break;
-        case 7: gu_rows_multi<7>(blob, a1, ff, r0, r1); break;
-        default: gu_rows_multi<8>(blob, a1, ff, r0, r1); break;
+        case 1: gu_rows_multi<1>(z, blob, a1, ff, r0, r1); break;
+        case 2: gu_rows_multi<2>(z, blob, a1, ff, r0, r1); break;
+        case 3: gu_rows_multi<3>(z, blob, a1, ff, r0, r1); break;
+        case 4: gu_rows_multi<4>(z, blob, a1, ff, r0, r1); break;
+        case 5: gu_rows_multi<5>(z, blob, a1, ff, r0, r1); break;
+        case 6: gu_rows_multi<6>(z, blob, a1, ff, r0, r1); break;
+        case 7: gu_rows_multi<7>(z, blob, a1, ff, r0, r1); break;
+        default: gu_rows_multi<8>(z, blob, a1, ff, r0, r1); break;
     }
 }
 
-void s2_expert_down_rows_multi(const uint8_t* blob, const ActQ* const* a2, int n_tokens, float* const* out, int r0,
-                               int r1) {
+void s2_expert_down_rows_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a2, int n_tokens,
+                               float* const* out, int r0, int r1) {
     switch (n_tokens) {
-        case 1: down_rows_multi<1>(blob, a2, out, r0, r1); break;
-        case 2: down_rows_multi<2>(blob, a2, out, r0, r1); break;
-        case 3: down_rows_multi<3>(blob, a2, out, r0, r1); break;
-        case 4: down_rows_multi<4>(blob, a2, out, r0, r1); break;
-        case 5: down_rows_multi<5>(blob, a2, out, r0, r1); break;
-        case 6: down_rows_multi<6>(blob, a2, out, r0, r1); break;
-        case 7: down_rows_multi<7>(blob, a2, out, r0, r1); break;
-        default: down_rows_multi<8>(blob, a2, out, r0, r1); break;
+        case 1: down_rows_multi<1>(z, blob, a2, out, r0, r1); break;
+        case 2: down_rows_multi<2>(z, blob, a2, out, r0, r1); break;
+        case 3: down_rows_multi<3>(z, blob, a2, out, r0, r1); break;
+        case 4: down_rows_multi<4>(z, blob, a2, out, r0, r1); break;
+        case 5: down_rows_multi<5>(z, blob, a2, out, r0, r1); break;
+        case 6: down_rows_multi<6>(z, blob, a2, out, r0, r1); break;
+        case 7: down_rows_multi<7>(z, blob, a2, out, r0, r1); break;
+        default: down_rows_multi<8>(z, blob, a2, out, r0, r1); break;
     }
 }
 
@@ -626,26 +620,25 @@ void q2_0_gguf_rows_multi(const uint8_t* w, size_t row_bytes, int nblocks, const
     }
 }
 
-void s2_expert_vnni_multi(const uint8_t* blob, const ActQ* const* a1, int n_tokens, float* const* out,
-                          ExpertScratchMulti& ws) {
+void s2_expert_vnni_multi(const Q2Sizes& z, const uint8_t* blob, const ActQ* const* a1, int n_tokens,
+                          float* const* out, ExpertScratchMulti& ws) {
     if (expert_oracle_q8_0_enabled() || n_tokens < 1 || n_tokens > MAXT) {
-        for (int t = 0; t < n_tokens; ++t) s2_expert_vnni_q(blob, *a1[t], out[t], ws.single);
+        for (int t = 0; t < n_tokens; ++t) s2_expert_vnni_q(z, blob, *a1[t], out[t], ws.single);
         return;
     }
     switch (n_tokens) {
-        case 1: expert_multi<1>(blob, a1, out, ws); break;
-        case 2: expert_multi<2>(blob, a1, out, ws); break;
-        case 3: expert_multi<3>(blob, a1, out, ws); break;
-        case 4: expert_multi<4>(blob, a1, out, ws); break;
-        case 5: expert_multi<5>(blob, a1, out, ws); break;
-        case 6: expert_multi<6>(blob, a1, out, ws); break;
-        case 7: expert_multi<7>(blob, a1, out, ws); break;
-        default: expert_multi<8>(blob, a1, out, ws); break;
+        case 1: expert_multi<1>(z, blob, a1, out, ws); break;
+        case 2: expert_multi<2>(z, blob, a1, out, ws); break;
+        case 3: expert_multi<3>(z, blob, a1, out, ws); break;
+        case 4: expert_multi<4>(z, blob, a1, out, ws); break;
+        case 5: expert_multi<5>(z, blob, a1, out, ws); break;
+        case 6: expert_multi<6>(z, blob, a1, out, ws); break;
+        case 7: expert_multi<7>(z, blob, a1, out, ws); break;
+        default: expert_multi<8>(z, blob, a1, out, ws); break;
     }
 }
 
-void s2_expert_scalar(const uint8_t* blob, const float* x_in, float* out, bool quant_acts) {
-    const Q2Sizes z = get_q2_sizes();
+void s2_expert_scalar(const Q2Sizes& z, const uint8_t* blob, const float* x_in, float* out, bool quant_acts) {
     const int H = z.H, FF = z.FF, ROW_GU = z.ROW_GU, ROW_D = z.ROW_D, SC_GU = z.SC_GU, SC_D = z.SC_D;
     const size_t O_GU_CODES = z.O_GU_CODES, O_D_CODES = z.O_D_CODES, O_GU_SCALES = z.O_GU_SCALES,
                  O_D_SCALES = z.O_D_SCALES;

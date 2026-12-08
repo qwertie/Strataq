@@ -204,7 +204,7 @@ int synthetic(int gu_type, int d_type) {
 // pack: strata::GgufFile keeps only the first 64 items of a metadata array, so it cannot read sign_values.)
 int real(const char* pack, const char* path, int layer, int expert) {
     std::string err;
-    if (!expert_layout_load(pack, 48, 512, err)) { std::fprintf(stderr, "expert_layout_load: %s\n", err.c_str()); return 1; }
+    if (!expert_layout_load(pack, 48, 512, 2560, 640, err)) { std::fprintf(stderr, "expert_layout_load: %s\n", err.c_str()); return 1; }
     const ExpertLayout& lay = expert_layout();
     const HadamardSpec& hs = hadamard_spec();
     if (!lay.native || !hs.any() || lay.version != 5) { std::fprintf(stderr, "%s: not a v5 (Hadamard) native pack\n", pack); return 1; }

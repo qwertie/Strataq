@@ -70,17 +70,25 @@ void act_quant_q8_1(const float* x, int n, ActQ& a) {
 
 void act_quant_q8_1_avx2(const float* x, int n, ActQ& a) { act_quant_q8_1(x, n, a); }
 
-void s2_expert_vnni(const uint8_t*, const float*, float*, ExpertScratch&) { unsupported("the Q2_0 expert kernel"); }
-void s2_expert_vnni_q(const uint8_t*, const ActQ&, float*, ExpertScratch&) { unsupported("the Q2_0 expert kernel"); }
-void s2_expert_gu_rows(const uint8_t*, const ActQ&, float*, int, int) { unsupported("the Q2_0 expert kernel"); }
-void s2_expert_down_rows(const uint8_t*, const ActQ&, float*, int, int) { unsupported("the Q2_0 expert kernel"); }
-void s2_expert_gu_rows_multi(const uint8_t*, const ActQ* const*, int, float* const*, int, int) {
+void s2_expert_vnni(const Q2Sizes&, const uint8_t*, const float*, float*, ExpertScratch&) {
     unsupported("the Q2_0 expert kernel");
 }
-void s2_expert_down_rows_multi(const uint8_t*, const ActQ* const*, int, float* const*, int, int) {
+void s2_expert_vnni_q(const Q2Sizes&, const uint8_t*, const ActQ&, float*, ExpertScratch&) {
     unsupported("the Q2_0 expert kernel");
 }
-void s2_expert_vnni_multi(const uint8_t*, const ActQ* const*, int, float* const*, ExpertScratchMulti&) {
+void s2_expert_gu_rows(const Q2Sizes&, const uint8_t*, const ActQ&, float*, int, int) {
+    unsupported("the Q2_0 expert kernel");
+}
+void s2_expert_down_rows(const Q2Sizes&, const uint8_t*, const ActQ&, float*, int, int) {
+    unsupported("the Q2_0 expert kernel");
+}
+void s2_expert_gu_rows_multi(const Q2Sizes&, const uint8_t*, const ActQ* const*, int, float* const*, int, int) {
+    unsupported("the Q2_0 expert kernel");
+}
+void s2_expert_down_rows_multi(const Q2Sizes&, const uint8_t*, const ActQ* const*, int, float* const*, int, int) {
+    unsupported("the Q2_0 expert kernel");
+}
+void s2_expert_vnni_multi(const Q2Sizes&, const uint8_t*, const ActQ* const*, int, float* const*, ExpertScratchMulti&) {
     unsupported("the Q2_0 expert kernel");
 }
 void q2_0_gguf_rows_multi(const uint8_t*, size_t, int, const ActQ* const*, int, float* const*, int, int) {
@@ -96,7 +104,8 @@ void q2_0_gguf_rows_multi_avx2_legacy(const uint8_t*, size_t, int, const ActQ* c
 void q2_0_gguf_rows_multi_avx2_v(bool, const uint8_t*, size_t, int, const ActQ* const*, int, float* const*, int, int) {
     unsupported("the Q2_0 GGUF row kernel");
 }
-void s2_expert_scalar(const uint8_t*, const float*, float*, bool) { unsupported("the Q2_0 scalar oracle"); }
+void s2_expert_scalar(const Q2Sizes&, const uint8_t*, const float*, float*,
+                      bool) { unsupported("the Q2_0 scalar oracle"); }
 
 void q50_512_down_rows(const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
     unsupported("the AVX-512 Q5_0 down kernel");

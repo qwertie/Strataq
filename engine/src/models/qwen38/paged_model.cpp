@@ -62,6 +62,7 @@ using strata::serve::print_response;
 namespace strata::qwen38 {
 namespace {
 
+using strata::kernels::cpu::Q2Sizes;
 using strata::serve::PagedCard;
 using strata::serve::PagedCards;
 using strata::serve::PagedParts;
@@ -651,7 +652,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     facts.drafter_start = "--mtp and a --lookahead above 0";
     facts.expert_bytes = get_blob_bytes(m, false);
     if (drafter != nullptr)
-        facts.drafter_expert_bytes = strata::kernels::cpu::get_q2_sizes().BLOB * (uint64_t) m.g.n_expert;
+        facts.drafter_expert_bytes = Q2Sizes(m.g.n_embd, m.g.n_ff).BLOB * (uint64_t) m.g.n_expert;
     const int64_t pool_experts = get_pool_max_experts(m);
     for (size_t i = 0; i < m.profile_all.size() && (int64_t) i < pool_experts; ++i)
         facts.split_ranking.push_back({m.profile_all[i].first, m.profile_all[i].second});
@@ -778,7 +779,7 @@ std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter) {
     for (int64_t l = 0; l < m.g.n_layers; ++l)
         blobs.push_back(strata::kernels::cpu::expert_layout().blob_bytes(l));
     if (drafter && !m.o.mtp.empty())
-        blobs.push_back(strata::kernels::cpu::get_q2_sizes().BLOB);
+        blobs.push_back(Q2Sizes(m.g.n_embd, m.g.n_ff).BLOB);
     return blobs;
 }
 
@@ -1810,7 +1811,7 @@ bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err) {
         strata::core::ExpertFileLayout& drafter = layers.emplace_back();
         drafter.n_exp = (int) m.g.n_expert;
         drafter.file[0] = (int) paths.size();
-        drafter.stride[0] = drafter.bytes[0] = drafter.blob = strata::kernels::cpu::get_q2_sizes().BLOB;
+        drafter.stride[0] = drafter.bytes[0] = drafter.blob = Q2Sizes(m.g.n_embd, m.g.n_ff).BLOB;
         paths.push_back(m.o.mtp + "/experts.bin");
     }
     const bool opened = files.open(paths, std::move(layers), err, m.src.model_inputs());

@@ -48,11 +48,11 @@ constexpr int MAGIC = 0x4B400000;       // the bits of 1.5 * 2^23
 constexpr float MAGICF = 12582912.0f;
 // The Strata Q2_0 blob (moe_mmq.cu strata_q2_kernel, kernels.cu blob_dequant_kernel): gate/up codes [2 F][E / 4 B]
 // (rows interleaved: gate of feature f at row 2f, its up at 2f + 1), down codes [E][F / 4 B], gate/up scales
-// [2 F][E / 64] fp16, down scales [E][F / 64] fp16; E, F the compiled shape's (Flash-Next 2560, 640: [1280][640 B],
+// [2 F][E / 64] fp16, down scales [E][F / 64] fp16; E, F the template's H, FF (Flash-Next 2560, 640: [1280][640 B],
 // [2560][160 B], [1280][40], [2560][10]).
-template <class Shape> struct Q2Blob {
-    static constexpr int kMoeEmbd = MoeWidths<Shape>::kMoeEmbd, kMoeFF = MoeWidths<Shape>::kMoeFF;
-    static constexpr int GU_ROWS = MoeWidths<Shape>::kMoeGuRows, D_ROWS = kMoeEmbd;   // weight rows of the two products
+template <int H, int FF> struct Q2Blob {
+    static constexpr int kMoeEmbd = H, kMoeFF = FF;
+    static constexpr int GU_ROWS = 2 * FF, D_ROWS = kMoeEmbd;   // weight rows of the two products
     static constexpr int ROW_GU = kMoeEmbd / 4, ROW_D = kMoeFF / 4;   // code bytes per weight row
     static constexpr int SC_GU = kMoeEmbd / 64, SC_D = kMoeFF / 64;   // 64-weight blocks (scales) a row = stages along K
     static constexpr int H_ROW_BYTES = SC_D * AB;                     // bytes of a row of H (AB per 64 values)
@@ -65,8 +65,8 @@ constexpr int THREADS = 512;            // 16 warps: 4 along the weight rows (64
 constexpr int WROWS = 256;              // weight rows per work item: 128 features of gate/up, or 256 outputs of down
 constexpr int STAGES = 4;               // cp.async pipeline depth, one 64-weight block of K per stage
 constexpr int STAGE_BYTES = WROWS * 16 + kTileRows * AB;
-template <class Shape> constexpr size_t smem_bytes(bool gu) {
-    return (size_t) WROWS * (gu ? Q2Blob<Shape>::SC_GU : Q2Blob<Shape>::SC_D) * 2 + STAGES * STAGE_BYTES +
+template <int H, int FF> constexpr size_t smem_bytes(bool gu) {
+    return (size_t) WROWS * (gu ? Q2Blob<H, FF>::SC_GU : Q2Blob<H, FF>::SC_D) * 2 + STAGES * STAGE_BYTES +
            kTileRows * 4;
 }
 
@@ -237,12 +237,12 @@ __device__ __forceinline__ void mma_s8(int (&d)[4], const uint32_t (&a)[4], uint
 // !GU: down rows (256 outputs) against H (`act` per row), FP32 into `dm` per row.
 // Warp (wf, wt): weight rows 64 wf.. as four m16 tiles (GU: a tile = 8 features, its gate rows as mma rows 0-7 and
 // its up rows as 8-15, so a lane holds gate and up of one feature: SwiGLU in registers), tile rows 16 wt.. as two n8.
-template <class Shape, bool GU>
+template <int H, int FF, bool GU>
 __global__ void __launch_bounds__(THREADS, 1)
 expert_kernel(const Batch b, const Tables tb, const uint8_t* __restrict__ act, const int32_t* __restrict__ src,
               uint8_t* __restrict__ out, float* __restrict__ dm) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
-    using Q = Q2Blob<Shape>;
+    using Q = Q2Blob<H, FF>;
     constexpr int GU_ROWS = Q::GU_ROWS, D_ROWS = Q::D_ROWS, ROW_GU = Q::ROW_GU, ROW_D = Q::ROW_D, SC_GU = Q::SC_GU,
                   SC_D = Q::SC_D, H_ROW_BYTES = Q::H_ROW_BYTES, kMoeEmbd = Q::kMoeEmbd;
     constexpr size_t O_GU_CODES = Q::O_GU_CODES, O_D_CODES = Q::O_D_CODES, O_GU_SC = Q::O_GU_SC, O_D_SC = Q::O_D_SC;
@@ -432,12 +432,12 @@ __device__ __forceinline__ w11_i8 wmma_iu8(w11_i4 a, w11_i4 b, w11_i8 c) {
 #endif
 }
 
-template <class Shape, bool GU>
+template <int H, int FF, bool GU>
 __global__ void __launch_bounds__(W_THREADS)
 expert_w11_kernel(const Batch b, const Tables tb, const uint8_t* __restrict__ act, const int32_t* __restrict__ src,
                   uint8_t* __restrict__ out, float* __restrict__ dm) {
 #if STRATA_FUSED_W11
-    using Q = Q2Blob<Shape>;
+    using Q = Q2Blob<H, FF>;
     constexpr int GU_ROWS = Q::GU_ROWS, D_ROWS = Q::D_ROWS, ROW_GU = Q::ROW_GU, ROW_D = Q::ROW_D, SC_GU = Q::SC_GU,
                   SC_D = Q::SC_D, H_ROW_BYTES = Q::H_ROW_BYTES, kMoeEmbd = Q::kMoeEmbd;
     constexpr size_t O_GU_CODES = Q::O_GU_CODES, O_D_CODES = Q::O_D_CODES, O_GU_SC = Q::O_GU_SC, O_D_SC = Q::O_D_SC;
@@ -635,8 +635,8 @@ static int wgp_blocks(int occ) {
     return env > 0 ? env : 2 * std::max(occ, 1);
 }
 #endif
-// Gets the current device's DevInfo for the kernel instances of Shape, set up on the first call.
-template <class Shape> const DevInfo& dev_info_core() {
+// Gets the current device's DevInfo for the kernel instances of widths H, FF, set up on the first call.
+template <int H, int FF> const DevInfo& dev_info_core() {
     static DevInfo per_dev[32];
     int dev = 0;
     cudaGetDevice(&dev);
@@ -654,13 +654,13 @@ template <class Shape> const DevInfo& dev_info_core() {
         cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
         hipFuncAttributes fa{};
         if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess || !strata::kernels::gfx_arch_is_gfx11_wmma(prop.gcnArchName) ||
-            hipFuncGetAttributes(&fa, reinterpret_cast<const void*>(expert_w11_kernel<Shape, true>)) != hipSuccess) {
+            hipFuncGetAttributes(&fa, reinterpret_cast<const void*>(expert_w11_kernel<H, FF, true>)) != hipSuccess) {
             cudaGetLastError();
             return d;
         }
-        if (hipOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_gu, expert_w11_kernel<Shape, true>, W_THREADS, 0) !=
+        if (hipOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_gu, expert_w11_kernel<H, FF, true>, W_THREADS, 0) !=
                 hipSuccess ||
-            hipOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_d, expert_w11_kernel<Shape, false>, W_THREADS, 0) !=
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_d, expert_w11_kernel<H, FF, false>, W_THREADS, 0) !=
                 hipSuccess)
             d.occ_gu = d.occ_d = 0;
         d.cc = d.occ_gu >= 1 && d.occ_d >= 1 ? 80 : 0;
@@ -678,37 +678,49 @@ template <class Shape> const DevInfo& dev_info_core() {
     if (d.cc < 75 || (d.cc < 80 && !sm75)) { d.cc = d.cc < 80 ? 0 : d.cc; return d; }
     // the device code of this card's arch must have the kernels (a build without an sm_75+ target has an empty body)
     cudaFuncAttributes fa{};
-    if (cudaFuncGetAttributes(&fa, expert_kernel<Shape, true>) != cudaSuccess ||
+    if (cudaFuncGetAttributes(&fa, expert_kernel<H, FF, true>) != cudaSuccess ||
         fa.ptxVersion < (d.cc >= 80 ? 80 : 75)) {
         cudaGetLastError();
         d.cc = 0;
         return d;
     }
-    ck(cudaFuncSetAttribute(expert_kernel<Shape, true>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                            (int) smem_bytes<Shape>(true)), "smem gu");
-    ck(cudaFuncSetAttribute(expert_kernel<Shape, false>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                            (int) smem_bytes<Shape>(false)), "smem down");
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_gu, expert_kernel<Shape, true>, THREADS,
-                                                  smem_bytes<Shape>(true));
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_d, expert_kernel<Shape, false>, THREADS,
-                                                  smem_bytes<Shape>(false));
+    ck(cudaFuncSetAttribute(expert_kernel<H, FF, true>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                            (int) smem_bytes<H, FF>(true)), "smem gu");
+    ck(cudaFuncSetAttribute(expert_kernel<H, FF, false>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                            (int) smem_bytes<H, FF>(false)), "smem down");
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_gu, expert_kernel<H, FF, true>, THREADS,
+                                                  smem_bytes<H, FF>(true));
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&d.occ_d, expert_kernel<H, FF, false>, THREADS,
+                                                  smem_bytes<H, FF>(false));
     if (d.occ_gu < 1 || d.occ_d < 1) d.cc = 0;                   // does not fit this card: the MMQ path
     cudaGetLastError();
 #endif
     return d;
 }
-const DevInfo& dev_info() {
-    return core::with_kernel_shape([]<class Shape>() -> const DevInfo& { return dev_info_core<Shape>(); });
+const DevInfo& dev_info(int64_t n_embd, int64_t n_ff) {
+    return core::with_expert_widths("prefill fused experts", n_embd, n_ff,
+                                    []<int H, int FF>() -> const DevInfo& { return dev_info_core<H, FF>(); });
+}
+// Gets the grouping grid's device limit independently of the expert widths.
+int get_sm_count() {
+    static int per_dev[32]{};
+    int dev = 0;
+    cudaGetDevice(&dev);
+    std::lock_guard<std::mutex> lk(g_mu);
+    int& sms = per_dev[dev & 31];
+    if (sms == 0)
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    return sms;
 }
 
 }  // namespace
 
 bool built() { return true; }
-bool available() { return dev_info().cc >= 75; }
+bool available(int64_t n_embd, int64_t n_ff) { return dev_info(n_embd, n_ff).cc >= 75; }
 // 0.1.36: on by default for the Q2_0 pack (+13-23% prompts on an RTX 5070; teacher-forced against the FP16 path as
 // close as MMQ at 8K and closer at 32K: phaseA-tests s18-tf); STRATA_PF_FUSED=0 keeps MMQ.  The native packs' kernels
 // (moe_fused_iq) stay opt-in: STRATA_PF_FUSED=1 (requested()).
-bool enabled() {
+bool enabled(int64_t n_embd, int64_t n_ff) {
     static const bool env = [] {
         const int v = strata::settings().tri("pf-fused");
 #if defined(__HIPCC__)
@@ -717,11 +729,11 @@ bool enabled() {
         return v != 0;
 #endif
     }();
-    return env && available() && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
+    return env && available(n_embd, n_ff) && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
 }
-bool requested() {
+bool requested(int64_t n_embd, int64_t n_ff) {
     static const bool env = strata::settings().tri("pf-fused") == 1;
-    return env && available() && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
+    return env && available(n_embd, n_ff) && strata::prefill::pf_fused_override().load(std::memory_order_relaxed) != 0;
 }
 
 size_t act_bytes(int64_t rows, int64_t cols) { return (size_t) rows * (size_t) (cols / 64) * AB; }
@@ -746,7 +758,7 @@ void group(const int32_t* ids, int64_t n, int k, int n_expert, void* scratch, in
     const Tables tb = tables(scratch, n_expert);
     ck(gpu::set_bytes_async(tb.cnt, 0, (size_t) n_expert * 4, s), "group memset");
     if (n > 0) {
-        const unsigned nb = std::min<unsigned>(blocks(n, 1024), 4u * (unsigned) std::max(dev_info().sms, 1));
+        const unsigned nb = std::min<unsigned>(blocks(n, 1024), 4u * (unsigned) std::max(get_sm_count(), 1));
         count_kernel<<<nb, 1024, (size_t) n_expert * 4, s>>>(ids, n, n_expert, tb.cnt);
     }
     scan_kernel<<<1, (unsigned) ((n_expert + 31) / 32 * 32), 0, s>>>(tb, n_expert);
@@ -754,12 +766,12 @@ void group(const int32_t* ids, int64_t n, int k, int n_expert, void* scratch, in
     ck(cudaGetLastError(), "group");
 }
 
-void experts(const Batch& b, int n_expert, int64_t n, const void* scratch, const void* xa, const int32_t* src,
-             void* ha, float* dm, void* stream) {
+void experts(const Batch& b, int64_t n_embd, int64_t n_ff, int n_expert, int64_t n, const void* scratch,
+             const void* xa, const int32_t* src, void* ha, float* dm, void* stream) {
     if (b.e1 <= b.e0 || n <= 0) return;
-    core::with_kernel_shape([&]<class Shape>() {
-        constexpr int GU_ROWS = Q2Blob<Shape>::GU_ROWS, D_ROWS = Q2Blob<Shape>::D_ROWS;
-        const DevInfo& d = dev_info_core<Shape>();
+    core::with_expert_widths("prefill fused experts", n_embd, n_ff, [&]<int H, int FF>() {
+        constexpr int GU_ROWS = Q2Blob<H, FF>::GU_ROWS, D_ROWS = Q2Blob<H, FF>::D_ROWS;
+        const DevInfo& d = dev_info_core<H, FF>();
         const cudaStream_t s = (cudaStream_t) stream;
         const Tables tb = tables(const_cast<void*>(scratch), n_expert);
         // the most tiles the batch can have: every row in it, plus a partial tile per expert
@@ -769,15 +781,15 @@ void experts(const Batch& b, int n_expert, int64_t n, const void* scratch, const
                                                            (int64_t) d.sms * wgp_blocks(d.occ_gu));
         const unsigned g_d = (unsigned) std::min<int64_t>(tiles * (D_ROWS / W_ROWS),
                                                           (int64_t) d.sms * wgp_blocks(d.occ_d));
-        expert_w11_kernel<Shape, true><<<g_gu, W_THREADS, 0, s>>>(b, tb, (const uint8_t*) xa, src, (uint8_t*) ha,
+        expert_w11_kernel<H, FF, true><<<g_gu, W_THREADS, 0, s>>>(b, tb, (const uint8_t*) xa, src, (uint8_t*) ha,
                                                                   nullptr);
-        expert_w11_kernel<Shape, false><<<g_d, W_THREADS, 0, s>>>(b, tb, (const uint8_t*) ha, src, nullptr, dm);
+        expert_w11_kernel<H, FF, false><<<g_d, W_THREADS, 0, s>>>(b, tb, (const uint8_t*) ha, src, nullptr, dm);
 #else
         const unsigned g_gu = (unsigned) std::min<int64_t>(tiles * (GU_ROWS / WROWS), (int64_t) d.sms * d.occ_gu);
         const unsigned g_d = (unsigned) std::min<int64_t>(tiles * (D_ROWS / WROWS), (int64_t) d.sms * d.occ_d);
-        expert_kernel<Shape, true><<<g_gu, THREADS, smem_bytes<Shape>(true), s>>>(b, tb, (const uint8_t*) xa, src,
+        expert_kernel<H, FF, true><<<g_gu, THREADS, smem_bytes<H, FF>(true), s>>>(b, tb, (const uint8_t*) xa, src,
                                                                                   (uint8_t*) ha, nullptr);
-        expert_kernel<Shape, false><<<g_d, THREADS, smem_bytes<Shape>(false), s>>>(b, tb, (const uint8_t*) ha, src,
+        expert_kernel<H, FF, false><<<g_d, THREADS, smem_bytes<H, FF>(false), s>>>(b, tb, (const uint8_t*) ha, src,
                                                                                    nullptr, dm);
 #endif
         ck(cudaGetLastError(), "experts");

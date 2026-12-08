@@ -49,9 +49,10 @@ namespace strata::prefill::fused::f16 {
 constexpr int AB = 80;           // activation / H bytes per 64 values: 64 codes, {d0, d1}, {sum0, sum1}
 constexpr int THREADS = 256;
 constexpr int ROWS = 128;        // weight rows per work item
-/// The work items per tile and the row strides for a compiled shape (Flash-Next: 10 gate/up and 20 down items a tile).
-template <class Shape> struct Sizes {
-    static constexpr int kMoeEmbd = MoeWidths<Shape>::kMoeEmbd, kMoeFF = MoeWidths<Shape>::kMoeFF;
+/// The work items per tile and the row strides for experts H wide with FF features (Flash-Next: 10 gate/up and 20
+/// down items a tile).
+template <int H, int FF> struct Sizes {
+    static constexpr int kMoeEmbd = H, kMoeFF = FF;
     static_assert(kMoeFF % 64 == 0 && kMoeEmbd % ROWS == 0, "the F16 expert kernels: the expert width must be a multiple of 64 (a gate/up item is 64 features) and the hidden width of 128 (a down item is 128 output rows)");
     static constexpr int GU_NFB = kMoeFF / 64, D_NFB = kMoeEmbd / ROWS;   // work items a tile: 64 features, 128 rows
     static constexpr int GU_ACT_LD = kMoeEmbd / 64 * AB, H_LD = kMoeFF / 64 * AB;   // bytes per activation / H row
@@ -181,7 +182,7 @@ constexpr int GU_EPI_BYTES = 8 * GU_EPI_PLANE * 4, D_EPI_BYTES = 8 * 256 * 4;
 /// Gate/up epilogue (every wave; `lds` at least GU_EPI_BYTES, free): per token tile, each wave's 16 x 16
 /// accumulators as plane [token][row] (waves 0-3 the gate rows, 4-7 the up rows), then a thread per (token, half of
 /// the 64 features): SwiGLU, H as int8 per 32 features with its scale and the codes' sum (native_w11_kernel's H).
-template <class Shape, int BN, int H_LD = Sizes<Shape>::H_LD>
+template <int H, int FF, int BN, int H_LD = Sizes<H, FF>::H_LD>
 __device__ __forceinline__ void gu_epilogue(const v8f (&acc)[BN / 16], uint8_t* lds, int tid, int live_tiles, int nrows, int row0,
                                             int fb, uint8_t* __restrict__ out) {
     const int wave = tid >> 5, lane = tid & 31, sub_lane = lane & 15, half_id = lane >> 4;
@@ -231,7 +232,7 @@ __device__ __forceinline__ void gu_epilogue(const v8f (&acc)[BN / 16], uint8_t* 
 /// consecutive FP32 rows per routed row into dm [routed row][kMoeEmbd].
 /// D16 (STRATA_PF_DM16): the rows go out as FP16 (saturated at +-65504, kMoeEmbd halves a row, two neighbouring columns in one 4-byte store from the even lane)
 /// for moe_combine16 - half the bytes written here and read there.
-template <class Shape, int BN, bool D16 = false, int kMoeEmbd = Sizes<Shape>::kMoeEmbd>
+template <int H, int FF, int BN, bool D16 = false, int kMoeEmbd = Sizes<H, FF>::kMoeEmbd>
 __device__ __forceinline__ void down_epilogue(const v8f (&acc)[BN / 16], uint8_t* lds, int tid, int live_tiles, int nrows, int row0,
                                               int fb, float* __restrict__ dm) {
     const int wave = tid >> 5, lane = tid & 31, sub_lane = lane & 15, half_id = lane >> 4;
