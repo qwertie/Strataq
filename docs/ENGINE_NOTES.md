@@ -1081,10 +1081,10 @@ same setting differed by up to 10% between two starts. "Word list" is the benchm
 **The two cards now work at the same time.** The engine read a prompt in one call per chunk, and each call waited for
 both cards. So the 3080 began its second chunk only when the 3060 had finished the first. Now a split reads the whole
 prompt in one call when no other conversation is writing an answer, and the 3080 reads the second chunk while the 3060
-reads the first. Word list on the split: 864 before, 1,031 and 1,038 after. A stop in the middle of such a read now keeps
-every chunk that both cards have read: the 3080 saves its part of the conversation's state at the end of each chunk,
-and the stop keeps a restore point there. The word list's 17,261-token version, stopped 7, 9 and 10 seconds into its
-read and then sent again: before, 0 tokens were reused (13.4-14.1 s to read it again); now 8,192, 16,384 and 16,384
+reads the first. Word list on the split: 864 before, 1,031 and 1,038 after. A stop in the middle of such a read now
+keeps every chunk that both cards have read: the 3080 saves its part of the conversation's state at the end of each
+chunk, and the stop keeps a restore point there. The word list's 17,261-token version, stopped 7, 9 and 10 seconds into
+its read and then sent again: before, 0 tokens were reused (13.4-14.1 s to read it again); now 8,192, 16,384 and 16,384
 (9.9, 3.3 and 3.7 s). With the CPU share off, the rows read after such a restore were the same bits as those of a read
 that was not stopped. The saves cost no measurable time (word list, A B B A, three reads each: 1,316-1,352 tok/s with
 them, 1,318-1,351 without).
@@ -1142,11 +1142,16 @@ prose prompts and the word list, two reads each: split +15% at 517 tokens, +9% a
 little: the final rows of the 16K prose prompt differ from MMQ's by 5.6% (RMS), where the CPU share moves a 2K prompt's
 by 4.3%.
 
-Below 1,024 tokens, copying in a fixed order is much slower (the 3080 alone at 512 tokens: 301 instead of 604 tok/s;
-the reason was not measured, likely the copies running ahead of the routing). Such chunks still copy each layer's used
-experts after its routing. The fused expert kernels (used by some packs on some cards; the packs measured here did not
-use them) keep the routing on the GPU, so the routed stream cannot skip anything there. It stays off there unless set
-to 1.
+Below 1,024 tokens a chunk still waits for each layer's routing and then copies the experts it uses. The 2x gap
+noted here before (the 3080 alone at 512 tokens: 301 against 604 tok/s) was mostly the CPU share, which only that path
+has, and the routed stream being off. Like for like (CPU share off, 3080 alone, prose and C++, 512 tokens, three reads
+after a warm-up, one start each): waiting for the routing 218-236 tok/s, routed stream 172-199, every expert copied
+148-153; at 256 tokens all three about 140. With 510 tokens the routed stream copied 12,690 of the 18,355 experts the
+3080 lacks, where the chunk used about 54% of them (`STRATA_TRACE=1`, `STRATA_PREFILL_ROUTE_USE=1`): before a layer's
+routing is known it copies that layer's experts in id order, and a fifth of what it copies is never used. That is the
+extra 0.36 s of waiting for copies in its 2.5 s (`STRATA_PREFILL_TIMING`). Fewer copies queued ahead do not help:
+`STRATA_PREFILL_ROUTED_STREAM_DEPTH=4` copied as many and read 141-166 tok/s, `=1` 121-137. Copying the likeliest
+experts first would need the walk to take a layer's experts out of id order; that was not done.
 
 **Even chunks on a layer split.** `--prefill-pipe 1`, now the default on a layer split, reads a prompt in as many chunks
 as before but of equal size, so that neither card waits long for the other: the word list in two chunks of 7,168
@@ -1177,6 +1182,13 @@ same prompts: on the split +3% to +6% at 517 to 3,077 tokens, on the 3080 alone 
 `STRATA_PREFILL_CPU_SHARE_NT=N` (upstream 16c3fa0cd, off by default) lets the CPU take experts that up to N of a
 chunk's tokens use, not only up to 8. N=32 against the default, the same runs: on the split up to 10% faster but within
 the spread between starts, on the 3080 alone no change. It stays off.
+
+**Slow reads after a start.** One engine start, the word list read 4 times, 3 starts: the first read took 12.6 s each
+time, every later read 11.0-11.2 s; no read stood out. In other runs single chunks took 4 to 17 s longer, all of it
+"host staging" (`STRATA_PREFILL_TIMING`): the RAM's page pool takes experts only while the engine serves, so an expert
+neither it nor a card holds is read from the SSD. Reading the same 14K-token prompt 8 times in one start read about
+1 GB from the disks each time (`/proc/diskstats`; 1 MB in 10 s with the engine idle), and each read was a little slower
+than the one before (11.07 to 11.81 s). Why the pool does not keep those experts was not found.
 
 ## Wanted: the GPU's own plan on a discrete card
 
