@@ -9,6 +9,8 @@ vi.mock('../src/engine/engine.ts', () => ({ Engine: { start } }));
 
 /** Supplies enough model metadata to exercise prompt validation without an engine. */
 const ENTRY = { name: 'test', file: '/presets/strata-test.json', preset: { exe: 'mock', tokenizer: '/tokens' } };
+/** Engine folders that hold no engines: the tests' presets name their own program. */
+const ENGINES = { downloads: '/engines' };
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -18,14 +20,14 @@ afterEach(() => {
 describe('Model startup and prompt validation', () => {
     it('does not start an engine when the tokenizer cannot load', async () => {
         vi.spyOn(Tokenizer, 'load').mockRejectedValue(new Error('missing vocabulary'));
-        await expect(LoadedModel.load(ENTRY, '/logs')).rejects.toThrow('missing vocabulary');
+        await expect(LoadedModel.load(ENTRY, '/logs', ENGINES)).rejects.toThrow('missing vocabulary');
         expect(start).not.toHaveBeenCalled();
     });
 
     it('does not start an engine when its template cannot load', async () => {
         vi.spyOn(Tokenizer, 'load').mockResolvedValue(new Tokenizer(['a'], []));
         vi.spyOn(ChatTemplate, 'load').mockImplementation(() => { throw new Error('invalid template'); });
-        await expect(LoadedModel.load(ENTRY, '/logs')).rejects.toThrow('invalid template');
+        await expect(LoadedModel.load(ENTRY, '/logs', ENGINES)).rejects.toThrow('invalid template');
         expect(start).not.toHaveBeenCalled();
     });
 
@@ -33,7 +35,7 @@ describe('Model startup and prompt validation', () => {
         vi.spyOn(Tokenizer, 'load').mockResolvedValue(new Tokenizer(['a'], []));
         vi.spyOn(ChatTemplate, 'load').mockReturnValue(new ChatTemplate('a'));
         start.mockResolvedValue({ maxContext: 8 });
-        const model = await LoadedModel.load(ENTRY, '/logs');
+        const model = await LoadedModel.load(ENTRY, '/logs', ENGINES);
         await expect(model.chat({ messages: [], kwargs: {} }, {}).next()).rejects.toThrow('does not fit');
     });
 
@@ -41,7 +43,7 @@ describe('Model startup and prompt validation', () => {
         vi.spyOn(Tokenizer, 'load').mockResolvedValue(new Tokenizer(['a'], []));
         vi.spyOn(ChatTemplate, 'load').mockReturnValue(new ChatTemplate('a'));
         start.mockResolvedValue({ maxContext: 8192 });
-        const model = await LoadedModel.load(ENTRY, '/logs');
+        const model = await LoadedModel.load(ENTRY, '/logs', ENGINES);
         await expect(model.chat({ messages: [], kwargs: {} }, { maxTokens }).next())
             .rejects.toThrow('positive whole number');
     });

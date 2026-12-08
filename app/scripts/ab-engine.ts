@@ -24,6 +24,7 @@ import { getPresetWithEnv, type PresetEntry } from '../src/base/presets.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { LoadedModel } from '../src/server/model.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
+import { getCheckoutEngineFolders } from '../src/server/user-folders.ts';
 
 /** Short chat requests; each is answered in up to `ANSWER_TOKENS` tokens. */
 const PROMPTS = [
@@ -72,7 +73,7 @@ async function main() {
         const order = round % 2 ? [...arms].reverse() : arms;
         for (const arm of order) {
             console.log(`round ${round + 1}, ${arm.name}: starting the engine`);
-            const model = await LoadedModel.load(applyArm(base, arm), o.logs);
+            const model = await LoadedModel.load(applyArm(base, arm), o.logs, getCheckoutEngineFolders());
             try {
                 console.log(`  waited ${(await model.engine.waitForExperts()).toFixed(1)} s for the experts to load`);
                 const marker = `[run ${Date.now().toString(36)}]`;

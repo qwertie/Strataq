@@ -214,21 +214,23 @@ describe('model presets', () => {
             const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), preset: {
                 exe: 'engine/strata-qwen4', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
                     cpu_exe: 'engine/strata-vision', gpu: true } } };
-            const engine = getEngineCommand(entry, scratch);
-            expect(await findPictureSetup(entry, engine)).toEqual({ off: expect.stringMatching(/mmproj/) });
+            const engines = { downloads: path.join(scratch, 'downloads') };
+            const engine = getEngineCommand(entry, scratch, engines);
+            expect(await findPictureSetup(entry, engine, engines)).toEqual({ off: expect.stringMatching(/mmproj/) });
             await reader('mmproj-A-other.gguf', 32);
             await reader('mmproj-B-Q38.gguf', 64);
             const mmproj = path.join(scratch, 'pictures', 'mmproj-B-Q38.gguf');
             expect(await findPictureReaderWeights(model)).toBe(mmproj);
-            expect(await findPictureSetup(entry, engine)).toEqual({ readers: [
+            expect(await findPictureSetup(entry, engine, engines)).toEqual({ readers: [
                 { exe: path.join(scratch, 'engine', 'strata-vision-hip'), gpu: true, env: engine.env,
                     args: ['--mmproj', mmproj, '--model', model, '--gpu', '--max-tokens', '1024'] },
                 { exe: path.join(scratch, 'engine', 'strata-vision'), gpu: false, env: engine.env,
                     args: ['--mmproj', mmproj, '--model', model, '--max-tokens', '300'] }] });
             const off = { ...entry, preset: { ...entry.preset, args: ['--vision', 'off'] } };
-            expect(await findPictureSetup(off, engine)).toEqual({ off: expect.stringMatching(/--vision off/) });
+            expect(await findPictureSetup(off, engine, engines))
+                .toEqual({ off: expect.stringMatching(/--vision off/) });
             const deepSeek = { ...entry, preset: { arch: 'deepseek41', args: ['--pack', 'P'] } };
-            expect(await findPictureSetup(deepSeek, engine)).toEqual({ pack: path.join(scratch, 'P') });
+            expect(await findPictureSetup(deepSeek, engine, engines)).toEqual({ pack: path.join(scratch, 'P') });
         });
 
     it('resolves a legacy DeepSeek model directory from the engine working folder', async () => {

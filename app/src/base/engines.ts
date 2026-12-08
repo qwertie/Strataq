@@ -56,6 +56,8 @@ export interface EngineCheck {
     packGguf?: string;
     /** The newest build of each engine program, by name; absent for one that is not built. */
     builds: Partial<Record<string, EngineBuild>>;
+    /** True if the server runs from a source checkout, whose Build-engine script can build a missing engine. */
+    canBuild: boolean;
 }
 
 /** Gets the engine program that runs a preset's model: from its `arch` or executable name, else its family's main

@@ -9,12 +9,12 @@
  *  - dense.bin, dense.txt: every other tensor, 256-byte aligned, listed as `name kind rows cols offset bytes`. The
  *    large projections become Q8_0 (ggml's reference rounding), the norm weights F32 with Gemma's "+1" applied, and
  *    the rest stay BF16.
- *  - draft_vocab.bin: the draft head's token subset, the checkout's data/draft_vocab.bin.
+ *  - draft_vocab.bin: the draft head's token subset, Strataq's data/draft_vocab.bin.
  */
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { CHECKOUT_FOLDER } from '../engine/builds.ts';
+import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import { readFileRange, readGguf, type GgufTensor } from './gguf.ts';
 
 /** The architecture a drafter GGUF file declares, which tells it from a model. */
@@ -57,7 +57,7 @@ export async function buildDrafter(file: string, out: string): Promise<void> {
     }
     await writeFile(path.join(out, 'dense.bin'), Buffer.concat(parts));
     await writeFile(path.join(out, 'dense.txt'), lines.join('\n') + '\n');
-    await copyFile(path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin'), path.join(out, 'draft_vocab.bin'));
+    await copyFile(path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin'), path.join(out, 'draft_vocab.bin'));
 }
 
 /** Qwen3.8's hidden width, expert width and expert count. */

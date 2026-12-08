@@ -1,6 +1,7 @@
 //! Strataq's desktop window. It shows the same page as a browser would: if a Strataq server already answers on
 //! port 8080 the window shows it, otherwise the shell starts one (`node app/src/server/main.ts`) and stops it
 //! when the window closes. When another program holds port 8080, the next port that is free or Strataq's is used.
+//! The window's own arguments go to the server it starts (`--checkout DIR`, for example).
 
 // No console window on Windows
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -75,6 +76,7 @@ fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
     command
         .arg(app_dir.join("src").join("server").join("main.ts"))
         .args(["--port", &port.to_string()])
+        .args(std::env::args_os().skip(1))
         .current_dir(&app_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

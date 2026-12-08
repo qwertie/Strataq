@@ -1,0 +1,63 @@
+import os from 'node:os';
+import path from 'node:path';
+
+import { STRATAQ_FOLDER, type EngineFolders } from '../engine/builds.ts';
+
+/** Where the server finds and keeps its files. Its command line sets each (main.ts); the defaults are the folders
+ *  an installed program uses on the system (getUserFolders), and the source checkout's launchers name the checkout
+ *  instead. */
+export interface StrataqFolders {
+    /** A source checkout, whose builds are the engines and whose Build-engine script builds missing ones; absent
+     *  where Strataq was installed. */
+    checkout?: string;
+    /** The preset files and the tool server file (mcp.json): the user's settings. */
+    presets: string;
+    /** Engine logs of presets that name no log file. */
+    logs: string;
+    /** What Strataq keeps for itself on this computer: downloaded engines and the state of downloads. */
+    appData: string;
+    /** Where downloaded models go unless the reader chooses another folder. */
+    models: string;
+}
+
+/** Gets the folders in which Strataq keeps the user's files, by the system's conventions: settings in `%APPDATA%`
+ *  (Windows) or `~/.config` (Linux, or `$XDG_CONFIG_HOME`), its own data in `%LOCALAPPDATA%` or `~/.local/share`
+ *  (`$XDG_DATA_HOME`), and models in a `Strataq/models` folder of the home folder, where people can find them. */
+export function getUserFolders(): Omit<StrataqFolders, 'checkout' | 'logs'> {
+    const home = os.homedir();
+    const windows = process.platform === 'win32';
+    const env = (name: string, fallback: string) => process.env[name] || fallback;
+    return {
+        presets: windows ? path.join(env('APPDATA', path.join(home, 'AppData', 'Roaming')), 'Strataq')
+            : path.join(env('XDG_CONFIG_HOME', path.join(home, '.config')), 'strataq'),
+        appData: windows ? path.join(env('LOCALAPPDATA', path.join(home, 'AppData', 'Local')), 'Strataq')
+            : path.join(env('XDG_DATA_HOME', path.join(home, '.local', 'share')), 'strataq'),
+        models: path.join(home, 'Strataq', 'models'),
+    };
+}
+
+/** Gets the folders of `choices`, each one that is absent taking its default: getUserFolders', except that a
+ *  checkout keeps presets in its own folder and logs in its `logs` folder, and logs otherwise go in the app's data
+ *  folder. */
+export function getFolders(choices: Partial<StrataqFolders>): StrataqFolders {
+    const user = getUserFolders();
+    const checkout = choices.checkout && path.resolve(choices.checkout);
+    const appData = path.resolve(choices.appData ?? user.appData);
+    return {
+        checkout, appData,
+        presets: path.resolve(choices.presets ?? checkout ?? user.presets),
+        logs: path.resolve(choices.logs ?? path.join(checkout ?? appData, 'logs')),
+        models: path.resolve(choices.models ?? user.models),
+    };
+}
+
+/** Gets where the engine programs of `folders` are: the checkout's builds and the downloaded engine packages. */
+export function getEngineFolders(folders: StrataqFolders): EngineFolders {
+    return { checkout: folders.checkout, downloads: path.join(folders.appData, 'engines') };
+}
+
+/** Gets where the engine programs are for the developer tools in `app/scripts`, which run from a checkout: its
+ *  builds and the engines that Strataq downloaded. */
+export function getCheckoutEngineFolders(): EngineFolders {
+    return getEngineFolders(getFolders({ checkout: STRATAQ_FOLDER }));
+}

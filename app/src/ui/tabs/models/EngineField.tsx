@@ -53,9 +53,9 @@ export const EngineField = observer(function EngineField(p: {
                     </FlexRow>}
                 </>
                 : <FlexRow align="center" wrap>
-                    <span className="issue-warning">{engine.name}, the engine for {engine.model}, is not built on
-                        this computer yet.</span>
-                    <Button variant="primary" onClick={startBuild}>Build it</Button>
+                    <span className="issue-warning">{engine.name}, the engine for {engine.model}, is not on this
+                        computer yet.</span>
+                    {p.check.canBuild && <Button variant="primary" onClick={startBuild}>Build it</Button>}
                     <Button onClick={() => setChoosing(true)}>Choose a program…</Button>
                 </FlexRow>}
             {buildNote && <span className={buildNote.failed ? 'error-box' : 'muted'}>{buildNote.text}</span>}

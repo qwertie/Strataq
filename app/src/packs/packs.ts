@@ -1,14 +1,14 @@
 /**
  *  Model packs: the folder each paged engine reads beside a model's GGUF files (its tensor index, its small float
  *  tensors, its tokenizer). Readers choose only the model; Strataq makes its pack the first time the model loads, in
- *  a `strataq-packs` folder beside the model's files, so that every checkout on the computer shares it, and makes it
- *  again when the model's files or the pack format change.
+ *  a `strataq-packs` folder beside the model's files, so that every copy of Strataq on the computer shares it, and
+ *  makes it again when the model's files or the pack format change.
  */
 import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getArg } from '../base/presets.ts';
-import { CHECKOUT_FOLDER } from '../engine/builds.ts';
+import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import { findDrafterFile } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
@@ -74,7 +74,7 @@ export function getPackFolder(file: string): string {
 }
 
 /** Gets the engine arguments that name a prepared model's files, which go before a preset's own arguments: its
- *  pack and its file, and for Qwen3.8, whose engine needs a ranking of the experts by use, the one in the checkout's
+ *  pack and its file, and for Qwen3.8, whose engine needs a ranking of the experts by use, the one in Strataq's
  *  `data` folder, and its drafter, unless the preset's `args` choose others. */
 export function getModelArgs(file: string, { arch, pack, drafter }: PreparedModel, args: readonly string[]): string[] {
     if (arch === 'qwen35moe')
@@ -84,7 +84,7 @@ export function getModelArgs(file: string, { arch, pack, drafter }: PreparedMode
     const profile = /coder/i.test(getModelBaseName(file)) ? 'expert-profile-coder.bin' : 'expert-profile.bin';
     return ['--pack', pack, '--model', file,
         ...getArg(args, '--expert-profile') === undefined
-            ? ['--expert-profile', path.join(CHECKOUT_FOLDER, 'data', profile)] : [],
+            ? ['--expert-profile', path.join(STRATAQ_FOLDER, 'data', profile)] : [],
         ...getArg(args, '--expert-cache') === undefined ? ['--expert-cache', 'auto'] : [],
         ...drafter && getArg(args, '--mtp') === undefined ? ['--mtp', drafter] : []];
 }
@@ -123,7 +123,7 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         ? [...deepSeekFiles.shards, deepSeekFiles.engram, deepSeekFiles.engramMeta, deepSeekFiles.dspark,
             deepSeekFiles.mmproj].filter(f => f !== undefined)
         : [...getShardPaths(file), ...drafter ? [...drafter.files,
-            path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin')] : []];
+            path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin')] : []];
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
     const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') } };
     if (await isPackCurrent(pack, source))
@@ -133,7 +133,7 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     if (deepSeekFiles) {
         await buildDeepSeekPack(deepSeekFiles, pack, log);
         // The engine starts its RAM store with the experts this ranking puts first
-        await copyFile(path.join(CHECKOUT_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
+        await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
             path.join(pack, 'expert-profile.bin'));
     }
     else if (arch === 'qwen4exp') {

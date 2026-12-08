@@ -2,7 +2,8 @@
 # Starts Strataq's desktop window from a source checkout. The first start installs the packages and builds the
 # page and the desktop app, which needs Rust (https://rustup.rs); they are built again whenever their sources
 # changed. ./Run-WebUI-on-Linux.sh starts Strataq with its page in your browser instead. "--shortcut" also adds
-# Strataq to the desktop's app menu, as a launcher of this file.
+# Strataq to the desktop's app menu, as a launcher of this file. The window's server gets this checkout's folder
+# (--checkout), which holds its engine builds and presets.
 set -e
 checkout=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" = --shortcut ]; then
@@ -15,4 +16,4 @@ if [ "$1" = --shortcut ]; then
 fi
 cd "$checkout/app"
 sh scripts/prepare.sh --desktop
-exec desktop/target/release/strataq
+exec desktop/target/release/strataq --checkout "$checkout"

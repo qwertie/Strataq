@@ -11,7 +11,7 @@ import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engine
 import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
-import { findEngineBuild } from '../engine/builds.ts';
+import { findEngineBuild, type EngineFolders } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
 import { findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
@@ -25,15 +25,14 @@ import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
 import { PresetStore } from './presets-store.ts';
 import { chatWithTools } from './tool-loop.ts';
+import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
 
 /** Where the server listens and where it keeps its files. */
 export interface AppOptions {
     host: string;
     port: number;
-    /** Folder of the preset files. */
-    presetsFolder: string;
-    /** Folder for engine logs of presets that name no log file. */
-    logsFolder: string;
+    /** Where the server finds and keeps its files: presets, logs, engines and models. */
+    folders: StrataqFolders;
     /** Folder of the built web UI. */
     webRoot: string;
     /** Folder of the benchmark results (the checkout's `benchmarks`), served read-only at `/benchmarks/` for the
@@ -60,6 +59,8 @@ export class AppServer implements ChatHost {
     /** The MCP servers of the tool server file, started when the server starts listening. */
     readonly mcp: McpHub;
     readonly options: AppOptions;
+    /** Where the engine programs are: the checkout's builds and the downloaded engines. */
+    readonly engineFolders: EngineFolders;
     model?: LoadedModel;
     private loading?: string;
     private loadingStep?: string;
@@ -70,8 +71,9 @@ export class AppServer implements ChatHost {
 
     constructor(options: AppOptions) {
         this.options = options;
-        this.presets = new PresetStore(options.presetsFolder);
-        this.mcp = new McpHub(options.mcpFile ?? path.join(options.presetsFolder, 'mcp.json'));
+        this.presets = new PresetStore(options.folders.presets);
+        this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.presets, 'mcp.json'));
+        this.engineFolders = getEngineFolders(options.folders);
         this.addRoutes();
     }
 
@@ -109,7 +111,7 @@ export class AppServer implements ChatHost {
         try {
             const entry = await this.presets.get(name);
             await this.unload();
-            const model = this.model = await LoadedModel.load(entry, this.options.logsFolder,
+            const model = this.model = await LoadedModel.load(entry, this.options.folders.logs, this.engineFolders,
                 line => this.loadingStep = line);
             this.statsHistory.length = 0;
             model.engine.once('exit', code => {
@@ -118,7 +120,7 @@ export class AppServer implements ChatHost {
                 this.model = undefined;
                 void model.unload().catch(error => console.error('[strataq] Could not close the model:', error));
                 this.modelError = `The engine stopped by itself (exit code ${code}). Its log is in `
-                    + `${this.options.logsFolder}.`;
+                    + `${this.options.folders.logs}.`;
             });
             model.engine.on('stats', (s: EngineStats) => {
                 this.statsHistory.push(s);
@@ -253,14 +255,20 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, {
                 model: await findModel(entry), packArch: await findPackArch(entry),
                 packGguf: await findPackGguf(entry),
-                builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name)])),
+                builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name, this.engineFolders)])),
+                canBuild: !!this.options.folders.checkout,
             } satisfies EngineCheck);
         });
         r.add('POST', '/api/engines/:name/build', async (req, res, p) => {
             requireLocal(req, 'Engines can be built only on this computer.');
             if (!ENGINES.some(e => e.name === p.name))
                 throw new HttpError(404, `There is no engine called "${p.name}".`);
-            const start: EngineBuildStart = await findMissingBuildTools() ?? { command: await openBuildWindow(p.name) };
+            const checkout = this.options.folders.checkout;
+            if (!checkout)
+                throw new HttpError(409, 'This Strataq was installed rather than built from its source, so it cannot '
+                    + 'build engines.');
+            const start: EngineBuildStart = await findMissingBuildTools(checkout)
+                ?? { command: await openBuildWindow(p.name, checkout) };
             sendJson(res, 200, start);
         });
 
@@ -317,7 +325,7 @@ export class AppServer implements ChatHost {
     private async readEngineCommand(req: IncomingMessage): Promise<EngineCommand> {
         requireLocal(req, 'Engines can be asked about themselves only on this computer.');
         const { preset } = await readJson<{ preset: Preset }>(req);
-        return getEngineCommand(this.getUnsavedEntry(preset), this.options.logsFolder);
+        return getEngineCommand(this.getUnsavedEntry(preset), this.options.folders.logs, this.engineFolders);
     }
 
     /** Gets a preset that the editor has not saved as if it were a file in the presets folder, so that its relative

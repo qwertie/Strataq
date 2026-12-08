@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Strataq's server, web UI and desktop shell around the C++ engine",
   "scripts": {
-    "start": "node src/server/main.ts",
+    "start": "node src/server/main.ts --checkout ..",
     "dev": "vite",
     "build": "vite build",
     "desktop": "cargo build --release --manifest-path desktop/Cargo.toml",

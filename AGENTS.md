@@ -39,7 +39,8 @@ or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand))
    `exe`, the newest build of the family's engine runs (`app/src/base/presets.ts`, `app/src/base/engines.ts`).
    Create one there, or write the file. On the first load the server makes the engine's pack in `strataq-packs/`
    beside the model (`app/src/packs/`); the pack is internal and never named in the preset.
-3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --load <name>`.
+3. Load it on the Models tab, or start the server with `node app/src/server/main.ts --checkout . --load <name>` in
+   the checkout (`--checkout` names the folder of its engine builds and presets).
 
 Check the result before you report success: `/health` and `/v1/models` at the printed address, then one real
 request. Keep the server on `127.0.0.1` unless the user asks for more; beyond it, start it with `--api-key`.

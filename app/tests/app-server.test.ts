@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppServer } from '../src/server/app.ts';
 import { LoadedModel } from '../src/server/model.ts';
+import { getFolders } from '../src/server/user-folders.ts';
 
 describe('AppServer', () => {
     let folder: string;
@@ -13,7 +14,7 @@ describe('AppServer', () => {
     beforeEach(async () => {
         folder = await mkdtemp(path.join(tmpdir(), 'strataq-test-'));
         server = new AppServer({
-            host: '127.0.0.1', port: 0, presetsFolder: folder, logsFolder: folder, webRoot: folder,
+            host: '127.0.0.1', port: 0, folders: getFolders({ presets: folder, appData: folder }), webRoot: folder,
         });
     });
     afterEach(async () => {

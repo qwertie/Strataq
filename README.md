@@ -156,7 +156,8 @@ update Strataq's source, the Models tab says when the engine is older than its s
 Choose the largest context a conversation may have, and save. Select the preset and click **Load model**. The first
 time a model loads, Strataq prepares the files its engine needs (an index of the model's parts and its tokenizer) in a
 `strataq-packs` folder beside the model, so the first load takes longer; if you delete that folder, it is made again.
-Every other engine setting is under **Advanced**, each with an explanation behind its 🛈. A preset is a file, `strata-<name>.json`, in the checkout's folder; presets written by Strata's setup work too.
+Every other engine setting is under **Advanced**, each with an explanation behind its 🛈. A preset is a file,
+`strata-<name>.json`, in the checkout's folder; presets written by Strata's setup work too.
 
 ### If the build fails
 
@@ -187,8 +188,9 @@ Every other engine setting is under **Advanced**, each with an explanation behin
 - Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or
   `http://127.0.0.1:8080` (Anthropic Messages). The Models tab shows the addresses and examples for Claude Code,
   Codex and OpenAI-compatible apps.
-- Without the page: `node app/src/server/main.ts --load <preset name>` serves a preset from the command line
-  (`--help` lists the options).
+- Without the page: `node app/src/server/main.ts --checkout . --load <preset name>`, in the checkout, serves a preset
+  from the command line (`--help` lists the options; `--checkout` names the folder of the engine builds and
+  presets).
 - To measure your PC, double-click `Run-benchmark.cmd` (Windows) or run `./Run-benchmark.sh` (Linux) in the checkout.
   It asks which of your presets to measure, then adds the results to the `benchmarks` folder. The benchmarks page
   (`benchmarks.html` at the server's address) shows them beside other people's results.

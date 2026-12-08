@@ -49,6 +49,7 @@ import { getModelBaseName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
+import { getCheckoutEngineFolders } from '../src/server/user-folders.ts';
 
 /** The checkout's folder, where presets and `benchmarks/` are. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
@@ -201,7 +202,7 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, logs: strin
     : Promise<{ inputs: EntryInputs; load: EngineLoad; results: TestResult[] }> {
     const date = new Date().toISOString();
     console.log('  starting the engine and waiting for its experts to load');
-    const model = await LoadedModel.load(profile, logs);
+    const model = await LoadedModel.load(profile, logs, getCheckoutEngineFolders());
     try {
         const sampling = getSamplingKeys(getSampling(model));
         await model.engine.waitForExperts();
@@ -241,19 +242,19 @@ async function runBenchmark(profile: PresetEntry, standard: boolean, logs: strin
         if (!firstReport)
             throw new Error('No test could run.');
         const s = start.settings;
+        const engineExe = getEngineCommand(profile, logs, getCheckoutEngineFolders()).exe;
         return {
             inputs: {
                 model: getModelName(profile.preset), quant: getQuant(profile.preset),
                 modelSpec: formatModelSpec({ totalMiB: s.weights_mib ?? 0, expertMiB: s.expert_weights_mib ?? 0,
                     expertsPerToken: s.experts_per_token ?? 0, expertsPerLayer: s.experts_per_layer ?? 0 }),
                 commit: getCommit(),
-                engineSha256: createHash('sha256').update(await readFile(getEngineCommand(profile, logs).exe))
-                    .digest('hex'),
+                engineSha256: createHash('sha256').update(await readFile(engineExe)).digest('hex'),
                 hardware: getHardware(firstReport), settings: getSettings(profile.preset, standard, sampling),
                 engineReported: { drafter: DRAFTER_MODES[s.drafter ?? 0] ?? '?',
                     draftRule: start.details.draft_rule ?? '?', prefillChunk: s.prefill_chunk },
             },
-            load: { date, engine: path.basename(getEngineCommand(profile, logs).exe),
+            load: { date, engine: path.basename(engineExe),
                 transfer: await readTransferSpeeds(profile, logs), prompt },
             results,
         };
@@ -475,7 +476,8 @@ function getVramPct(report: MemoryReport): number {
 
 /** Reads the speeds the engine measured at its start from its latest start's lines in its log. */
 async function readTransferSpeeds(profile: PresetEntry, logs: string): Promise<TransferSpeeds> {
-    const log = String(await readFile(getEngineCommand(profile, logs).logFile!, 'utf8'));
+    const command = getEngineCommand(profile, logs, getCheckoutEngineFolders());
+    const log = String(await readFile(command.logFile!, 'utf8'));
     const lastStart = log.lastIndexOf(' engine started: ');
     const start = log.slice(lastStart >= 0 ? Math.max(0, log.lastIndexOf('\n', lastStart)) : 0);
     const find = (pattern: RegExp) => {

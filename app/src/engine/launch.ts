@@ -6,7 +6,7 @@ import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type Engin
 import { getArg, getFamily, setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
 import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
-import { findEngineBuild } from './builds.ts';
+import { findEngineBuild, type EngineFolders } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 import { type PictureReaderCommand } from './picture-reader.ts';
 
@@ -29,14 +29,14 @@ export async function prepareModel(entry: PresetEntry, log: (line: string) => vo
 }
 
 /** Gets the command that starts the engine of a preset (one that prepareModel returned, if it has a `model`): its
- *  `exe`, or the newest build of its model's engine.
- *  Relative paths in the preset start from its `cwd`, which starts from the preset file's folder; the engine's own
- *  arguments are relative to `cwd` too, since the engine runs there. */
-export function getEngineCommand(entry: PresetEntry, logsFolder: string): EngineCommand {
+ *  `exe`, or the newest build of its model's engine among `engines`. Its log goes in `logsFolder` unless it
+ *  names its own. Relative paths in the preset start from its `cwd`, which starts from the preset file's folder;
+ *  the engine's own arguments are relative to `cwd` too, since the engine runs there. */
+export function getEngineCommand(entry: PresetEntry, logsFolder: string, engines: EngineFolders): EngineCommand {
     const p = entry.preset;
     const cwd = getWorkingFolder(entry);
     const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: findProgram(path.resolve(cwd, p.exe)), libDirs: [] }
-        : getEngineBuild(entry);
+        : getEngineBuild(entry, engines);
     const env = addLibDirs({ ...process.env, ...p.env },
         [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs]);
     const backend = p.backend ?? program.backend;
@@ -63,8 +63,10 @@ export type PictureSetup = { readers: PictureReaderCommand[] } | { pack: string 
 /** Finds how the model of a preset (one that prepareModel returned) reads pictures; `engine` is the command that
  *  starts its engine. Pictures are on unless the preset says `--vision off`. A Qwen model needs its picture reader's
  *  weights (an mmproj file beside the model, findPictureReaderWeights) and the picture reader program
- *  (findReaderPrograms), which a Strata-era preset's `vision` section may name instead. */
-export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand): Promise<PictureSetup> {
+ *  (findReaderPrograms, which looks among `engines` too), which a Strata-era preset's `vision` section may name
+ *  instead. */
+export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand, engines: EngineFolders)
+    : Promise<PictureSetup> {
     const p = entry.preset;
     if (getArg(p.args, '--vision') === 'off')
         return { off: 'The preset turns pictures off (--vision off).' };
@@ -81,7 +83,7 @@ export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand
         return { off: "The picture reader's weights for this model (an mmproj file) are not beside the model." };
     const programs = old.exe ? [{ exe: resolve(old.exe)!, gpu: old.gpu === true, libDirs: [] },
         ...old.cpu_exe ? [{ exe: resolve(old.cpu_exe)!, gpu: false, libDirs: [] }] : []]
-        : findReaderPrograms(engine.exe, engine.backend === 'hip');
+        : findReaderPrograms(engine.exe, engine.backend === 'hip', engines);
     if (!programs.length)
         return { off: 'The picture reader (strata-vision) is not built: run Build-engine.cmd strata-vision '
             + "(Windows) or ./Build-engine.sh strata-vision (Linux) in Strataq's folder." };
@@ -239,12 +241,13 @@ interface StrataVisionSection {
 /** Gets the picture reader programs for an engine, best first, with the folders of the libraries each one's build
  *  needs: for AMD cards the GPU reader strata-vision-hip, then the CPU reader strata-vision; otherwise strata-vision
  *  on the GPU (a build without GPU support reads on the CPU), then on the CPU. Each is looked for beside the engine
- *  program (as in an engine package), then among the checkout's builds. */
-function findReaderPrograms(engineExe: string, hip: boolean): { exe: string; gpu: boolean; libDirs: string[] }[] {
+ *  program (as in an engine package), then among `engines`. */
+function findReaderPrograms(engineExe: string, hip: boolean, engines: EngineFolders)
+    : { exe: string; gpu: boolean; libDirs: string[] }[] {
     return [{ name: hip ? 'strata-vision-hip' : 'strata-vision', gpu: true }, { name: 'strata-vision', gpu: false }]
         .flatMap(({ name, gpu }) => {
             const beside = path.join(path.dirname(engineExe), name + (process.platform === 'win32' ? '.exe' : ''));
-            const build = existsSync(beside) ? { exe: beside, libDirs: [] } : findEngineBuild(name);
+            const build = existsSync(beside) ? { exe: beside, libDirs: [] } : findEngineBuild(name, engines);
             return build ? [{ exe: build.exe, gpu, libDirs: build.libDirs }] : [];
         });
 }
@@ -260,12 +263,12 @@ function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.
 }
 
 /** Gets the newest build of the engine that runs a preset's model; throws if there is none. */
-function getEngineBuild(entry: PresetEntry): EngineBuild {
+function getEngineBuild(entry: PresetEntry, engines: EngineFolders): EngineBuild {
     const engine = getEngine(entry.preset);
-    const build = findEngineBuild(engine.name);
+    const build = findEngineBuild(engine.name, engines);
     if (!build)
-        throw new Error(`The engine for ${engine.model} (${engine.name}) is not built yet. Edit the preset `
-            + `"${entry.name}" on the Models tab and click "Build it".`);
+        throw new Error(`The engine for ${engine.model} (${engine.name}) is not on this computer yet. Edit the `
+            + `preset "${entry.name}" on the Models tab, which offers to get it.`);
     return build;
 }
 
