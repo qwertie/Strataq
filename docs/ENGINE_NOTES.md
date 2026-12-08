@@ -1146,6 +1146,11 @@ So the share is now on by default on a layer split of two cards (CUDA only), as 
 `STRATA_SPLIT_CPU_SHARE=0` or `STRATA_PREFILL_CPU_SHARE=0` turns it off. Three or more cards were not measured and
 keep it off.
 
+Three parts of upstream's share (431a26db1) came across too: the CPU's copy of the layer's input goes over its own
+stream, so the GPU's wait for the routing no longer waits for it; the activations are converted on all pool threads;
+and the pinned buffers are taken when the prompt path starts, not in the first prompt. Two starts each, A B B A, the
+same prompts: on the split +3% to +6% at 517 to 3,077 tokens, on the 3080 alone +2% to +4%.
+
 ## Wanted: the GPU's own plan on a discrete card
 
 Since 2026-12-04 one card plans for itself which missing experts it reads over PCIe, as the integrated GPU did, and no

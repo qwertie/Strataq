@@ -257,6 +257,9 @@ public:
     void run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n,
                                 NativeArithmetic arithmetic = NativeArithmetic::Default);
     static constexpr int kMaxSplitMulti = 96;
+    /// Runs `fn(ctx, task)` for every task in [0, n_tasks) on the pool's threads (and the host's when it works).
+    /// For independent short tasks, such as the prompt share's per-token activation quantizing (prefill.cpp).
+    void run_range(int n_tasks, void (*fn)(void*, int), void* ctx);
 
     /// Total `_mm_pause` iterations spent waiting, over all workers, is no longer counted - see the note on the
     /// atomics below.  It was a LOCKED read-modify-write in the park loop, so measuring the contention added to
@@ -355,8 +358,10 @@ private:
     std::chrono::microseconds spin_before_sleep_{kSpinBeforeSleep};
     std::vector<std::thread> threads_;
     std::vector<ExpertScratch> scratch_;   // one per worker: no allocation, no false sharing of the hot data
-    // run_split state: mode 0 = whole experts, 1 = gate/up row parts, 2 = down row parts
+    // run_split state: mode 0 = whole experts, 1 = gate/up row parts, 2 = down row parts, 8 = run_range's tasks
     int mode_ = 0;
+    void (*range_fn_)(void*, int) = nullptr;   ///< run_range's task
+    void* range_ctx_ = nullptr;
     int parts_a_ = 1, parts_b_ = 1;
     struct SplitBuf {
         alignas(64) float ff[kMaxFF];
@@ -430,7 +435,7 @@ private:
     void native_rows(bool gate_up, int e, int r0, int r1);
     /// Quantizes expert `e`'s intermediate (its gate/up output) for its down rows.
     void quant_intermediate(int e);
-    bool numa_phase() const { return numa_n_ > 0 && mode_ >= 5; }
+    bool numa_phase() const { return numa_n_ > 0 && mode_ >= 5 && mode_ != 8; }
     /// The claim of `claim()` on slice `slice`'s head: `base + i`, or -1.
     int claim_slice(uint32_t epoch, int slice);
     std::atomic<uint32_t>& parked_of(int id) { return numa_n_ > 0 ? nsync_[(size_t) wslice_[(size_t) id]].parked : parked_; }
