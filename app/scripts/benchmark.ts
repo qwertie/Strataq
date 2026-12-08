@@ -60,6 +60,7 @@ import {
 } from '../src/base/presets.ts';
 import { findSetting } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
+import { EngineRefusal } from '../src/engine/engine.ts';
 import { getEngineSettings } from '../src/engine/engine-help.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
 import { getModelBaseName } from '../src/packs/packs.ts';
@@ -318,10 +319,18 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
             const keys = { ...sampling, ...routed[i].request };
             if (drafts && !drafterTests)
                 continue;
+            // (the engine holds as many conversations in VRAM as fit by default, which may be fewer than the test's)
             const changed = await model.engine.changeSettings({ ...restore, concurrent: test.concurrency,
                 rows: test.rows, lookahead: test.rows - test.concurrency,
+                vram_conversations: Math.max(test.concurrency, start.settings.vram_conversations ?? 0),
                 drafter: drafts ? DRAFTER_MODES[start.settings.drafter] ?? 'off' : 'off',
-                ...getChangeValues(routed[i].live) });
+                ...getChangeValues(routed[i].live) }).catch((e: unknown) => {
+                if (!(e instanceof EngineRefusal))
+                    throw e;
+                console.log(`  ${label}: skipped; the engine refused its settings: ${e.message}`);
+            });
+            if (!changed)
+                continue;
             if (changed.settings.concurrent !== test.concurrency || changed.settings.rows !== test.rows) {
                 console.log(`  ${label}: skipped; the engine took ${changed.settings.concurrent} conversations and `
                     + `${changed.settings.rows} rows`);
