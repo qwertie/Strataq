@@ -262,7 +262,8 @@ constexpr SettingInfo kSettings[] = {
     {"pf-f16-bn", Int, Shared, Experimental,
      "Forces the F16 prompt kernel tile width to 64 or 128 columns; 0 picks by shape. Default 0."},
     {"pf-fused", Switch, Shared, Default,
-     "Turns the fused prompt expert kernels on or off. The per-card defaults turn it on for gfx1151, sm_86 and sm_121."},
+     "Turns the fused prompt expert kernels on or off. Defaults depend on the card, format and operating system. "
+     "The sm_86 table turns it on."},
     {"pf-fused-f16", Switch, Shared, OptIn,
      "Uses F16 products in the 256-thread fused kernels on sm_80 and up; changes output at rounding level."},
     {"pf-fused-iq2s", Switch, Shared, Default,
@@ -367,7 +368,8 @@ constexpr SettingInfo kSettings[] = {
     {"sm75-perf", Switch, Shared, OptIn,
      "Turns on the ported sm_75 (Turing) kernel set. Off by default; 1 turns it on."},
     {"sm86-perf", Switch, Shared, Rollback,
-     "Turns on the sm_86 table of nine switches. On by default; 0 turns it off."},
+     "Turns on the sm_86 speed defaults, including fused prompt kernels that change rounding. "
+     "On by default; 0 turns it off."},
     {"small-unr", Int, Shared, Default,
      "Sets the unroll count of small-batch kernels. The per-card defaults set 3 for gfx12 and gfx1151."},
     {"spec-cost", Switch, Shared, Default,
