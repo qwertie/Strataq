@@ -1,13 +1,51 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { findEngineOfProgram, getEngine, getPackArch, getRenamedProgram } from '../src/base/engines.ts';
 import { type Preset } from '../src/base/presets.ts';
 import { findEngineBuild, getBuildRuntime } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
 import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
+import { findMissingBuildTools } from '../src/server/build-window.ts';
+
+const checkResult = vi.hoisted(() => {
+    const result: { error: Error | null; stdout: string; stderr: string } = { error: null, stdout: '', stderr: '' };
+    return result;
+});
+
+vi.mock('node:child_process', async importOriginal => {
+    const original = await importOriginal<typeof import('node:child_process')>();
+    return { ...original, execFile: vi.fn((_exe: string, _args: string[], _options: object,
+        callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        callback(checkResult.error, checkResult.stdout, checkResult.stderr);
+        return new original.ChildProcess();
+    }) };
+});
+
+describe('findMissingBuildTools', () => {
+    beforeEach(() => Object.assign(checkResult, { error: null, stdout: '', stderr: '' }));
+
+    it('accepts a successful check', async () => {
+        checkResult.stdout = 'Everything needed to build is here.\n';
+        expect(await findMissingBuildTools()).toBeUndefined();
+    });
+
+    it('keeps missing tools from a check that exits with failure', async () => {
+        checkResult.error = new Error('Exit code 1');
+        checkResult.stdout = 'Missing [cuda] Install CUDA.\r\nMissing [vs] Install C++ tools.\r\n';
+        expect(await findMissingBuildTools()).toMatchObject({ missing: ['Install CUDA.', 'Install C++ tools.'] });
+    });
+
+    it('reports a failed check instead of treating it as ready to build', async () => {
+        checkResult.error = new Error('Exit code 1');
+        checkResult.stderr = 'The build script could not be opened.';
+        await expect(findMissingBuildTools()).rejects.toThrow(checkResult.stderr);
+        checkResult.stderr = '';
+        await expect(findMissingBuildTools()).rejects.toThrow('Exit code 1');
+    });
+});
 
 describe('getEngine', () => {
     it('picks the engine of the preset\'s arch, else of the family its engine program\'s name implies', () => {

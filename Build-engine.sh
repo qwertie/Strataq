@@ -43,12 +43,16 @@ missing() {
 # The start of the command that installs packages on this Linux, for the messages
 if command -v apt-get >/dev/null; then
     install="sudo apt install"
+    build_packages="cmake ninja-build g++"
 elif command -v dnf >/dev/null; then
     install="sudo dnf install"
+    build_packages="cmake ninja-build gcc-c++"
 elif command -v pacman >/dev/null; then
     install="sudo pacman -S"
+    build_packages="cmake ninja gcc"
 else
     install="your package manager:"
+    build_packages="CMake, Ninja and a C++ compiler"
 fi
 
 # The engines among the targets; the picture reader is built in any case
@@ -62,8 +66,10 @@ for t in $targets; do
     esac
 done
 # The tools: each one that is missing is reported, so that one try lists everything to install
-command -v cmake >/dev/null || missing cmake "CMake was not found. Install it with $install cmake ninja-build"
-command -v c++ >/dev/null || missing compiler "No C++ compiler was found. Install one with $install g++"
+command -v cmake >/dev/null || missing cmake "CMake was not found. Install it with $install $build_packages"
+command -v c++ >/dev/null || missing compiler "No C++ compiler was found. Install one with $install $build_packages"
+command -v ninja >/dev/null || command -v make >/dev/null || missing cmake \
+    "Ninja or Make is needed. Install it with $install $build_packages"
 command -v curl >/dev/null && command -v tar >/dev/null || missing download \
     "curl or tar, which download the picture reader's source, was not found. Install them with $install curl tar"
 

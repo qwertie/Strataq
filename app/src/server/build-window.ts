@@ -13,12 +13,18 @@ const LINUX_TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--']
 export async function findMissingBuildTools(): Promise<Extract<EngineBuildStart, { missing: string[] }> | undefined> {
     const windows = process.platform === 'win32';
     const [exe, args] = windows
-        ? ['cmd.exe', ['/d', '/c', 'call', path.join(CHECKOUT_FOLDER, 'Build-engine.cmd'), '--check']]
+        ? ['cmd.exe', ['/d', '/v:off', '/s', '/c', '""%STRATAQ_BUILD_SCRIPT%" --check"']]
         : ['sh', [path.join(CHECKOUT_FOLDER, 'Build-engine.sh'), '--check']];
-    const output = await new Promise<string>(resolve =>
-        execFile(exe, args, { windowsHide: true }, (_, stdout) => resolve(stdout)));
-    const missing = output.split(/\r?\n/).filter(line => line.startsWith('Missing ['))
+    const { error, stdout, stderr } = await new Promise<{
+        error: Error | null; stdout: string; stderr: string;
+    }>(resolve => execFile(exe, args, {
+        windowsHide: true, windowsVerbatimArguments: windows, timeout: 60_000,
+        env: { ...process.env, STRATAQ_BUILD_SCRIPT: path.join(CHECKOUT_FOLDER, 'Build-engine.cmd') },
+    }, (error, stdout, stderr) => resolve({ error, stdout, stderr })));
+    const missing = stdout.split(/\r?\n/).filter(line => line.startsWith('Missing ['))
         .map(line => line.replace(/^Missing \[[^\]]*\] /, '').trim());
+    if (error && !missing.length)
+        throw new Error(`The build tools could not be checked: ${stderr.trim() || stdout.trim() || error.message}`);
     return missing.length
         ? { missing, ...windows && { installer: path.join(CHECKOUT_FOLDER, 'Install-build-tools.cmd') } }
         : undefined;

@@ -120,6 +120,10 @@ has no `!` in it.
 | AMD card | AMD's [HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html) | [ROCm](https://rocm.docs.amd.com/projects/install-on-linux/) |
 | Desktop window (optional) | [Rust](https://rustup.rs) | Rust |
 
+For the desktop window on Linux, also install
+[Tauri's system libraries](https://v2.tauri.app/start/prerequisites/#linux), including WebKitGTK. That page has the
+commands for each distribution.
+
 On Windows, double-click **Install-build-tools.cmd**: it installs what is missing with winget (for an AMD card it opens
 the HIP SDK's download page, which winget does not have). Then close its window, so that the next window sees the new
 tools.
