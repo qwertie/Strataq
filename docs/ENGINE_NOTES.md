@@ -1203,6 +1203,46 @@ same prompts: on the split +3% to +6% at 517 to 3,077 tokens, on the 3080 alone 
 chunk's tokens use, not only up to 8. N=32 against the default, the same runs: on the split up to 10% faster but within
 the spread between starts, on the 3080 alone no change. It stays off.
 
+**Which experts the CPU takes** (8 December 2026). The share used to give the CPU only experts that at most 8 of a
+chunk's tokens use. On the 3060 alone that left the CPU idle most of the time: at 1,031 tokens it computed 4,700
+experts (about 3 tokens each) in 0.8 s while the GPU waited 7.5 s for 9,500 copies over its x4 link; at 264 tokens
+0.9 s against 3.0 s; on the 3080 alone 0.6 s against 1.5 s. Measured on this PC (IQ3_S, experts of about 2.2 MB, 5
+AVX2 workers; a least-squares fit over 466 layers, r² 0.99), the CPU takes 0.03-0.05 ms per expert plus 0.024 ms per
+token it computes, and the GPU 0.8 ms per expert it copies on the 3060 (2.8 GB/s) and 0.23-0.33 ms on the 3080.
+So an expert that 20 tokens use still costs the CPU less than the 3060's link. All on the CPU
+(`STRATA_PREFILL_CPU_SHARE=1`, `STRATA_PREFILL_CPU_SHARE_NT=256`, 3060 alone): 264 tokens in 3.5-3.8 s (the old share:
+4.4-5.0 s), 1,031 in 10.5-10.7 s (8.5 s).
+
+Now the CPU takes the experts with the fewest tokens first until its predicted time reaches the GPU's for the rest
+(`strata/common/experts/cpu_share_rule.hpp`). The prices are learned while the prompt is read, from the layers the CPU
+took part in: the CPU's time per expert and per token, its time to fetch and convert the layer's input, and the GPU's
+time beside its copies. A copy is priced at the link speed probed at start, and each token row the CPU sends back is
+priced the same way. A CPU that ends late holds the layer up, so the CPU stops short by how far its predictions
+missed so far. With nothing else changed the CPU then ended about 10 ms a layer after the 3080's GPU (at 14 GiB,
+3,072 tokens) and the on/off check flipped sharing off for most of some prompts, because on that link the CPU saves
+about what it costs. So under the new rule the check now weighs it against the old rule, not against none. At
+1,031 tokens on the 3060 the CPU now works 3.6 s and the GPU 4.2 s. The 8-token limit no longer applies
+(`STRATA_PREFILL_CPU_SHARE_NT` still sets one); the share still stops at 3,072-token chunks (not measured above).
+`STRATA_PREFILL_CPU_SHARE_RULE=count` brings back the old rule. A B B A, two reads each after a warm-up read of the
+word list and a 10-second pause after each read, prose, tok/s (the machine was busier during the 3060 and split runs
+than in earlier ones, so compare within a row pair):
+
+| Setup | Rule | 264 | 1,031 | 3,072 |
+| --- | --- | --- | --- | --- |
+| 3060 alone | old | 44.1-58.9 | 101.9-112.8 | 189.5-222.8 |
+| 3060 alone | new | 69.9-83.4 | 160.4-165.7 | 245.5-289.8 |
+| 3080 alone, `--gpu-mib 14336` | old | 154.5-167.1 | 382.2-386.0 | 712.1-741.3 |
+| 3080 alone, `--gpu-mib 14336` | new | 154.3-165.3 | 379.2-389.7 | 714.8-733.6 |
+| Split, auto | old | 219.4-270.0 | 579.1-659.3 | 884.2-977.6 |
+| Split, auto | new | 249.3-294.7 | 628.1-670.9 | 935.2-1,021.0 |
+
+8,192-token prompts do not use the share (an earlier build: the same speed both ways). Decode, the old app's standard
+benchmark, on the 3080 at 14 GiB in the order old, new, new, old: 45.0-54.9 against 47.5-52.4 tok/s; one start each
+on the 3060 alone, 18.8-18.9 against 18.7-19.4, and on the split, 66.2-71.4 against 66.0-70.6 (an earlier build of the
+rule; decode does not run it). Mean KL of the next token against the share off after a 1K prompt (128 forced tokens):
+on the 3060 alone 1.24e-3 against the old rule's 1.52e-3, on the 3080 at 14 GiB 1.01e-3 against 1.27e-3; two starts
+of one build differ by 0.93e-3 to 1.71e-3. Top-1 agreement was 99.2-100% throughout.
+
 **The automatic layer cut for prompts** (8 December 2026). With the 3060 first, `--layer-split auto` wants 2 layers
 on it for decode; a card with fewer than 3 is searched again (#1616), first with each card owning at least its share
 of the layers by its room for experts (#2644): 17 on the 3060. Prompts read faster with fewer. `--layer-split K` (K

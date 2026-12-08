@@ -3330,7 +3330,8 @@ bool Model::is_cpu_share_default_ok() {
         sm.avail_ram = hm.available;
         sm.avail_commit = hm.commit == ~uint64_t{0} ? strata::prefill::share_rules::kUnknown : hm.commit;
     }
-    sm.buffer_bytes = (uint64_t) (1024 + 8 * g.n_expert) * (uint64_t) g.n_embd * 4 + (256ull << 20);
+    sm.buffer_bytes = (uint64_t) (1024 + strata::prefill::share_rules::kShareRowsMax) * (uint64_t) g.n_embd * 4 +
+                      (256ull << 20);
     if (srcp == &src) {
         const auto& lay = strata::kernels::cpu::expert_layout();
         for (int64_t l = 0; l < g.n_layers; ++l)

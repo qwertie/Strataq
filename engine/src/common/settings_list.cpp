@@ -537,6 +537,8 @@ constexpr SettingInfo kSettings[] = {
      "Fuses the three control-vector write steps in prefill; the per-card defaults set it for gfx12, gfx1151."},
     {"cvec-fuse-check", Int, Qwen38, Debug,
      "Sets how many first fused writes are also run the three-kernel way and compared bit for bit. Default 0."},
+    {"dbg-cpu-share", Switch, Qwen38, Debug,
+     "Prints each reading of the CPU share's prices: the CPU's experts, rows and time, the GPU's copies and time."},
     {"dbg-cpu-gate", Switch, Qwen38, Debug,
      "Prints each reading of the CPU-sharing gate and what the next layers do."},
     {"dbg-feat", Text, Qwen38, Debug, "Writes the routed expert ids and weights of each MoE layer to this file."},
@@ -906,7 +908,11 @@ constexpr SettingInfo kSettings[] = {
     {"prefill-cpu-share-max", Int, Qwen38, OptIn,
      "Sets the largest chunk (tokens) the CPU share may stage. Default 3072, at least 1024."},
     {"prefill-cpu-share-nt", Int, Qwen38, OptIn,
-     "Lets the CPU share take experts of up to this many of a chunk's tokens (at most 256). Default 8."},
+     "Lets the CPU share take experts of up to this many of a chunk's tokens (at most 256). Default 8 (256 under "
+     "the cost rule)."},
+    {"prefill-cpu-share-rule", Text, Qwen38, Default,
+     "Chooses how the measured CPU share picks its experts: cost (the fewest-token experts until the CPU's predicted "
+     "time reaches the GPU's, the default) or count (the old share of their number)."},
     {"prefill-dump-r", Text, Qwen38, Debug, "Writes the final residuals of every 64th position to this file."},
     {"prefill-dump-r-all", Text, Qwen38, Debug,
      "Writes every position's final residual as BF16 to this file, for draft-layer training data."},

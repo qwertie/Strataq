@@ -1959,6 +1959,7 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
         mc.hand_in = k == 0 ? nullptr : hand[k - 1];
         mc.hand_out = k + 1 == n ? nullptr : hand[k];
         set_stage(cards, model_cards, k);
+        mc.sp->set_host_link(card.link.to_gbps);
         if (k > 0 && !o.no_pool)
             mc.sp->set_cpu_pool(&*m.cpu_pool);
         // its buffers are lent for each prompt and laid out then (lay_out_prompt); `init` writes none of them, so

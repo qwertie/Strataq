@@ -29,6 +29,10 @@ constexpr int64_t default_share_limit(bool raise = true) { return raise ? kShare
 constexpr int64_t kShareLimitGfx12Fused = 1536;
 constexpr int64_t gfx12_share_limit(bool fused_iq2s) { return fused_iq2s ? kShareLimitGfx12Fused : kShareLimitNew; }
 
+/// Most token rows the CPU share takes in one layer (x 2560 floats: 160 MiB pinned); prefill.cpp and
+/// Model::is_cpu_share_default_ok's RAM estimate use it.
+constexpr int64_t kShareRowsMax = 16384;
+
 // ---- which card layouts arm the default share (upstream 38e6a0506, BW-F) ----
 // A layer split of two CUDA cards gains from the share as one card does (RTX 3080 + RTX 3060 on PCIe 3.0 x4, IQ3_S,
 // 133-3,077-token prompts: +14% to +80%, docs/ENGINE_NOTES.md; upstream: two RTX 5060 Ti); three and more cards and
