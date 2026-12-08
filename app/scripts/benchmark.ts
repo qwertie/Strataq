@@ -269,8 +269,6 @@ function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntr
  *  Measures the tests of `plan`, or the standard battery (getStandardTests) if it has none: in one start of the
  *  engine, or with `restart` in a start of its own for each test, which gets the settings of the test that cannot
  *  change while the engine runs as arguments. Yields each start's measurements.
- *  The memory each start was given (Hardware's `ramAlloc` and `alloc`) is among an entry's inputs and differs a
- *  little from start to start, so the starts of `restart` usually add their loads to different entries.
  */
 async function* runBenchmark(plan: Plan, logs: string, restart: boolean): AsyncGenerator<Measurement> {
     let battery = plan.tests;
@@ -415,11 +413,12 @@ async function measureTest(model: LoadedModel, label: string, keys: Record<strin
         trials.push({ ...trial, seconds: roundToMs(trial.seconds) });
         console.log(`  ${label}, trial ${trials.length}: ${(trial.tokens / trial.seconds).toFixed(2)} tok/s`);
     }
-    const gpus = getGpus(report!);
+    const gpus = getGpus(report!), hardware = getHardware(report!);
     return {
         run: { date, vramPct: getVramPct(report!), trials,
             experts: gpus.every(m => m.uses.experts !== undefined) ? gpus.map(m => getGB(m.uses.experts!))
-                : undefined },
+                : undefined,
+            ramAlloc: hardware.ramAlloc, gpuAlloc: hardware.gpus.map(g => g.alloc) },
         report: report!,
     };
 }

@@ -58,6 +58,12 @@ describe('benchmarks page rows', () => {
         expect(getRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
     });
 
+    it('shows the memory of the test\'s latest run when it differs from the entry\'s', () => {
+        const entry = makeEntry();
+        entry.tests[0].runs.push({ ...entry.tests[0].runs[0], ramAlloc: 21.4, gpuAlloc: [14.9] });
+        expect(getRow(entry).cells.memory.text).toBe('21.4+14.9');
+    });
+
     it('shortens the usual CPU and GPU names', () => {
         const entry = makeEntry();
         entry.hardware.cpu = 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S';

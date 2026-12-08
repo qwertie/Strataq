@@ -6,9 +6,9 @@
 import { SortDirection } from 'datatable-tree';
 
 import {
-    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatSet, formatTest, getHighlightKey, getTemperature, HACKS_OFF, isSlow,
-    median, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkSummary,
-    type BenchmarkTest, type SLOW_LIMITS,
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatSet, formatTest, getHighlightKey, getRunAllocs, getTemperature,
+    HACKS_OFF, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex,
+    type BenchmarkSummary, type BenchmarkTest, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
 import { NEW_PRESET, splitArgs } from '../../base/presets.ts';
 
@@ -294,10 +294,10 @@ function formatWithBound(speed: number, bound: number | undefined): string {
     return bound === undefined ? formatFigure(speed) : `${formatFigure(speed)} (${formatFigure(bound)})`;
 }
 
-/** Gets the cell of the memory the engine was given, with the memories' sizes and the experts in each GPU when
- *  the test's latest run started measuring. */
+/** Gets the cell of the memory the engine was given and the experts in each GPU when the test's latest run started
+ *  measuring, with the memories' sizes. */
 function getMemoryCell({ entry: { hardware: hw }, test }: TestFacts): Cell {
-    const memory = [hw.ramAlloc, ...hw.gpus.map(g => g.alloc)], experts = test.runs.at(-1)?.experts;
+    const run = test.runs.at(-1), memory = getRunAllocs(hw, run), experts = run?.experts;
     const sizes = [hw.ramTotalGB, ...hw.gpus.map(g => g.sharedGB ? `${g.vramGB} (+${g.sharedGB} shared)` : g.vramGB)];
     return {
         text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
