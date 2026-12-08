@@ -467,6 +467,8 @@ int run_paged_engine(int argc, char** argv) {
         return 2;
     }
     strata::serve::set_paged_runtime_env(settings, !o.layer_split.empty() && hop_refusal.empty());
+    // (the load may turn "auto" in `o` into the numbers it chose)
+    const std::string layer_split = o.layer_split;
     prime_gpu_queues();
     const bool shared_stream_override = strata::settings().text("sh-stream") != nullptr;
     if (const int status = apply_device_defaults(o); status >= 0) return status;
@@ -608,6 +610,7 @@ int run_paged_engine(int argc, char** argv) {
             mc.ver->set_batch_graph_limit(kWindowGraphs);
     PagedQwen model(m, conv, cards, model_cards, split, ram, files, drafting ? &drafter : nullptr, slots,
                     window_rows.total);
+    model.facts.layer_split = layer_split;
     // (loaded for the pool's layout of the drafter's K/V, and its experts ranked; may be switched on later)
     if (drafting && !settings.drafter && !model.switch_drafter(false, err)) {
         std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());

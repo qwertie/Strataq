@@ -65,7 +65,8 @@ On a GPU of the paged engines, the card's entry of `gpu-mib` (live, and as the f
 is the card's pool together with the dense weights of its layers and, while the drafter
 is on, the drafter's dense weights (`setting_weights` in the report). The pool uses the
 setting minus those weights. The model-wide tensors, such as the embedding, are
-outside the setting, like the reserve. When a change moves the layer cut, the moved
+outside the setting, like the reserve. With `--layer-split auto`, a change of a card's size runs the layer split's
+planner again. A split given as numbers stays at its current cut. When a change moves the layer cut, the moved
 layers' weights take their bytes from the pool of the card that gains them (whole
 chunks, at least as many) and give them back to the pool of the card that loses them
 (at most as many), and turning the drafter on or off trades its weights against the

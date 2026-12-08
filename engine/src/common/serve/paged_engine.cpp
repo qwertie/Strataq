@@ -224,8 +224,9 @@ private:
     void report_resize(const char* name, const strata::core::PagePoolReport& before,
                        const strata::core::PagePoolReport& after, Clock::time_point t0) const;
     /// Runs the layer split's planner on the cards' pool sizes (their memory settings), for the conversations that
-    /// decode and the token minimum; gets the cut it chose (get_cut's form), or today's when no other can run (the
-    /// model cannot run a card's layers: PagedModel::can_run_layers).
+    /// decode and the token minimum; gets the cut it chose (get_cut's form), or today's when the cut was set by hand
+    /// (PagedModelFacts::layer_split) or no other can run (the model cannot run a card's layers:
+    /// PagedModel::can_run_layers).
     std::vector<int64_t> plan_cut() const;
     /// Moves the layer cut to `cut` between two steps: every conversation is paused into the RAM's pool, each card
     /// takes its new layers (the pool's layout for them, the conversations' state and the model's side of the card)
@@ -3318,6 +3319,8 @@ std::vector<int64_t> PagedEngine::plan_cut() const {
     using namespace strata::core;
     if (cards_.size() < 2)
         return {};
+    if (facts_.layer_split != "auto")
+        return get_cut();
     const LayerSizes sizes = model_.get_layer_sizes(cards_[0].experts.pool().page_bytes());
     int64_t decoding = 0, tokens = settings_.tokens_min;   // the cards keep room for these conversations' state
     for (const std::unique_ptr<Held>& h : held_)
