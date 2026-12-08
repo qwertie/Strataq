@@ -13,7 +13,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { type GpuLibraries, type ZipFileRange } from '../base/engines.ts';
-import { listFolders } from '../engine/builds.ts';
+import { listFolders } from '../base/file-system.ts';
 import { type DownloadItem, type NewDownload } from './queue.ts';
 
 /** Gets the folder that the downloaded copy of `libs` goes in, within `root` (the app data's `gpu-libraries`):

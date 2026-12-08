@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { ENGINE_MANIFEST, type EngineBuild, type EngineManifest } from '../base/engines.ts';
+import { listFolders } from '../base/file-system.ts';
 import { describeLibraries, findLibraryFolder, placeBesidePrograms } from '../downloads/gpu-libraries.ts';
 
 /** Strataq's own folder, which holds `app`, `data` and `benchmarks`: the source checkout the app runs from, or the
@@ -134,14 +135,4 @@ function getBuildFolders(checkout: string): string[] {
     const engine = path.join(checkout, 'engine');
     return [...listFolders(checkout, /^build/), ...listFolders(engine, /^build/),
         ...listFolders(path.join(engine, 'build'))];
-}
-
-/** Lists the folders in `parent` whose names match `pattern`; none if it cannot be read. */
-export function listFolders(parent: string, pattern = /^/): string[] {
-    try {
-        return readdirSync(parent, { withFileTypes: true }).filter(e => e.isDirectory() && pattern.test(e.name))
-            .map(e => path.join(parent, e.name));
-    } catch {
-        return [];
-    }
 }
