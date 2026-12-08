@@ -62,3 +62,17 @@ describe.skipIf(!driver)('Engine (protocol driver)', () => {
         await engine.stop();
     });
 });
+
+// Validation must run before any engine I/O; no process is needed for these refusals.
+describe('live setting protocol validation', () => {
+    it('refuses injected commands and extra settings in keys or values', async () => {
+        const inputs: Record<string, string | number>[] = [
+            { rows: '2\nQUIT' }, { 'rows=2\nQUIT\nrows': 2 },
+            { rows: '2 concurrent=100' }, { rows: '2\rQUIT' }, { rows: '2\0hidden' },
+        ];
+        for (const values of inputs) {
+            await expect(Engine.prototype.changeSettings(values))
+                .rejects.toThrow('simple names and single-token values');
+        }
+    });
+});

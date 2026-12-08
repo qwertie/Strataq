@@ -212,7 +212,12 @@ export class Engine extends EventEmitter {
      *  memory report after the change.
      *  Throws with the engine's reason if it refused, in which case nothing changed. */
     async changeSettings(values: Record<string, string | number>): Promise<MemoryReport> {
-        const pairs = Object.entries(values).map(([k, v]) => `${k}=${v}`).join(' ');
+        const entries = Object.entries(values);
+        if (entries.some(([name, value]) => !/^[a-z][a-z0-9_-]*$/.test(name)
+            || (typeof value !== 'number' && typeof value !== 'string')
+            || !/^[^\s=\x00-\x1f\x7f]+$/.test(String(value))))
+            throw new RangeError('Live settings must have simple names and single-token values.');
+        const pairs = entries.map(([k, v]) => `${k}=${v}`).join(' ');
         return parseMemoryReport(await this.ask(`CHANGE_SETTINGS ${pairs}`, 'END_MEMORY', 30));
     }
 
