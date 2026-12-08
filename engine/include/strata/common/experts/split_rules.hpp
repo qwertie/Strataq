@@ -41,20 +41,21 @@ inline bool has_tiny_stage(const std::vector<int64_t>& cuts, int64_t n_layers) {
 // #1616 retry (every stage at least kMinStageLayers) landed on the edge of that restriction: K=3, the 3060 with 3 layers,
 // 12 GB idle, 452 tok/s of prefill against 802 at 28 layers (the prompt flows through the stages as a pipeline, so one
 // busy card is the whole rig).  So before that retry, a two-stage rig is asked for a placement in which each stage owns at
-// least its share of the layers by its room for experts; the three-layer rule stays the second try, and the first pick
-// the last.
+// least its share of the layers by its prompt speed (get_prompt_layer_ms), or by its room for experts where the speed
+// is unknown; the three-layer rule stays the second try, and the first pick the last.  Shares by room gave an RTX 3060
+// (x4) + 3080 (x16) 17 of 48 layers, which read a 14K prompt 15-26% slower than 8 to 12 (see kPromptStreamMsGbps).
 
-/// Per stage, the fewest layers the share-of-room retry accepts: floor(n_layers x room_i / sum of rooms), at least
+/// Per stage, the fewest layers the share retry accepts: floor(n_layers x weight_i / sum of weights), at least
 /// kMinStageLayers, and (when the floors would not fit) trimmed from the largest back toward kMinStageLayers until
-/// they do.  Rooms <= 0 count as 0; no room anywhere gives every stage kMinStageLayers.
-inline std::vector<int64_t> share_floors(const std::vector<int64_t>& room, int64_t n_layers) {
-    std::vector<int64_t> floors(room.size(), kMinStageLayers);
+/// they do.  Weights <= 0 count as 0; no weight anywhere gives every stage kMinStageLayers.
+inline std::vector<int64_t> share_floors(const std::vector<double>& weight, int64_t n_layers) {
+    std::vector<int64_t> floors(weight.size(), kMinStageLayers);
     double total = 0.0;
-    for (const int64_t r : room) total += r > 0 ? (double) r : 0.0;
+    for (const double w : weight) total += w > 0 ? w : 0.0;
     if (total <= 0.0) return floors;
     int64_t sum = 0;
-    for (size_t i = 0; i < room.size(); ++i) {
-        const double share = (room[i] > 0 ? (double) room[i] : 0.0) / total * (double) n_layers;
+    for (size_t i = 0; i < weight.size(); ++i) {
+        const double share = (weight[i] > 0 ? weight[i] : 0.0) / total * (double) n_layers;
         floors[i] = std::max<int64_t>(kMinStageLayers, (int64_t) share);   // truncated: the floors sum to <= n_layers
         sum += floors[i];
     }
@@ -80,7 +81,7 @@ inline bool below_floors(const std::vector<int64_t>& cuts, int64_t n_layers, con
     return false;
 }
 
-/// The share-of-room retry is worth running when some floor is above the plain three-layer rule's.
+/// The share retry is worth running when some floor is above the plain three-layer rule's.
 inline bool floors_exceed_minimum(const std::vector<int64_t>& floors) {
     for (const int64_t f : floors)
         if (f > kMinStageLayers) return true;
@@ -138,6 +139,18 @@ constexpr double kLinkScaleMin = 4.0;
 /// Gets the predicted milliseconds one layer of a decode window takes on a card of `speed` (its multiprocessors times
 /// its clock in GHz): the old engine's fit, in which an RTX 3090 (82 SMs at 1.70 GHz) takes about 0.52 ms.
 inline double get_layer_ms(double speed) { return 0.33 * (84.0 * 2.617) / speed; }
+
+/// The cost of streaming a prompt's missing experts over a card's host link, in decode-layer milliseconds times GB/s.
+/// Fitted on an RTX 3060 (PCIe 3.0 x4, 2.8 GB/s) + RTX 3080 (x16, 13.4 GB/s), Qwen3.8 IQ3_S, 48 layers: the 14K prompt
+/// read fastest with 10-12 layers on the 3060 when the cards overlap (1,756-1,770 tok/s, 1,499 at 17) and with 8-10
+/// when they take turns; 9.0 makes the 3060's prompt layer 3.6x the 3080's, a share of 10 layers.
+constexpr double kPromptStreamMsGbps = 9.0;
+
+/// Gets the relative time one layer of a long prompt takes on a card: its decode layer's `layer_ms` (its compute) plus
+/// the expert stream over its `link_gbps` (<= 0: not probed, no stream term).
+inline double get_prompt_layer_ms(double layer_ms, double link_gbps) {
+    return layer_ms + (link_gbps > 0.0 ? kPromptStreamMsGbps / link_gbps : 0.0);
+}
 
 /// Per stage: the factor on its miss term, from the probed H2D GB/s of each stage (<= 0: not probed -> 1.0).
 inline std::vector<double> link_miss_scale(const std::vector<double>& gbps, double min_ratio = kLinkScaleMin) {

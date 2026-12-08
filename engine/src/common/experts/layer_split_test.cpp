@@ -79,11 +79,11 @@ int main() {
         CHECK(!plan.start_unchecked);
         check_fills(plan, kLayers);
     }
-    {   // the 3060 + 3080 with everything they have: the faster, larger 3080 runs most layers, and neither card runs
-        // fewer than the three-layer floor
+    {   // the 3060 + 3080 with everything they have: the faster, larger 3080 runs most layers, and the 3060 its share by
+        // prompt speed (measured fastest there: 8 to 12 layers on the 3060)
         const SplitPlan plan = plan_layer_split(get_3060_3080(11 * kGiB, 19 * kGiB), log);
         CHECK(plan.cuts.size() == 1);
-        CHECK(plan.cuts[0] >= strata::program::split_rules::kMinStageLayers && plan.cuts[0] < 24);
+        CHECK(plan.cuts[0] >= 8 && plan.cuts[0] <= 12);
         check_fills(plan, kLayers);
         std::printf("3060 x4 (11 GiB) + 3080 x16 (19 GiB): K=%lld, %lld of %lld experts on the cards, %.1f ms\n",
                     (long long) plan.cuts[0], (long long) plan.held, (long long) (kLayers * kExperts), plan.ms);
