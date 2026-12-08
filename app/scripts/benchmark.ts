@@ -178,13 +178,16 @@ async function ask(input: ReturnType<typeof createInterface>, question: string):
 }
 
 /** Gets the preset a benchmark of `profile` starts: its own settings or the standard ones (the profile's model,
- *  engine and memory, the rest NEW_PRESET's and HACKS_OFF), without picture reading, with BENCHMARK_FLAGS. */
+ *  engine and memory, the rest NEW_PRESET's and HACKS_OFF, and for a Qwen model of the paged engine, no saving of
+ *  the expert profile), without picture reading, with BENCHMARK_FLAGS. */
 function getBenchmarkPreset(profile: PresetEntry, standard: boolean): PresetEntry {
     const preset = structuredClone(profile.preset);
     if (standard) {
         preset.args = splitArgs(preset.args ?? []).filter(([flag]) => STANDARD_KEPT_FLAGS.includes(flag))
             .flatMap(([flag, values]) => [flag, ...values]).concat(NEW_PRESET.args, HACKS_OFF);
         preset.sampling = { ...NEW_PRESET.sampling };
+        if (preset.arch === 'qwen4exp')     // the standard prompts must not reshape the ranking learned from real use
+            preset.args = setArg(preset.args, '--save-expert-profile', '0');
     }
     preset.args = setArg(preset.args, '--vision', 'off');
     for (const [flag, value] of BENCHMARK_FLAGS)

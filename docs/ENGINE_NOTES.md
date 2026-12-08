@@ -249,7 +249,8 @@ ranking. A short session therefore adds to a long history instead of replacing i
 has fewer than 8 routings an expert in all. The host counts only the layers of a card that lacks some of its experts:
 a card that holds all of them picks them on the GPU, so a model that fits on its GPU learns little. The app passes
 `--expert-profile-save` with the pack's `expert-profile.bin`, and starts the model from that file once it exists (else
-from the checkout's `data/expert-profile.bin` for Flash-Next). DeepSeek keeps its own counts in its pack's
+from the checkout's `data/expert-profile.bin` for Flash-Next). Saving is on by default; `--save-expert-profile 0`
+leaves the file unchanged. Standard benchmarks disable saving. DeepSeek keeps its own counts in its pack's
 `expert-profile.bin`.
 
 With `--adapt-overlap on` ("Move experts while decoding"), the tier's copies run while the next decode steps run.

@@ -616,7 +616,8 @@ int run_paged_engine(int argc, char** argv) {
         return 1;
     }
     const int status = strata::serve::serve_paged_model(model, cards, ram, copy_back_gain, settings);
-    if (const char* path = strata::settings().text("expert-profile-save"); path != nullptr && status == 0)
+    if (const char* path = strata::settings().text("expert-profile-save");
+        path != nullptr && status == 0 && strata::settings().is_on("save-expert-profile", true))
         std::fprintf(stderr, "%s: expert profile: %s\n", kProgram.c_str(),
                      strata::core::save_learned_profile(path, m.g.n_layers, m.g.n_expert, model.routed_since_start,
                                                         m.profile_all.empty() ? m.profile : m.profile_all).c_str());

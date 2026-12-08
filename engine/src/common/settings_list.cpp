@@ -580,8 +580,9 @@ constexpr SettingInfo kSettings[] = {
     {"embed-vram", Switch, Qwen38, OptIn,
      "Keeps the embedding table in VRAM when it fits with 512 MiB spare, for slow PCIe links. Off by default."},
     {"expert-profile-save", Text, Qwen38, OptIn,
-     "Adds the experts' use counted while serving to the profile file at this path when the engine stops, and ranks "
-     "its experts by their use, for --expert-profile at the next start. Off unless set (the app sets it)."},
+     "Adds the experts' use counted while serving to the profile file at this path when the engine stops (if "
+     "save-expert-profile is on), and ranks its experts by their use, for --expert-profile at the next start. Off "
+     "unless set (the app sets it)."},
     {"f16-range", Switch, Qwen38, Debug,
      "Tracks FP16 activation range in prompt processing and prints the maximum values at the end."},
     {"fuse-convab", Switch, Qwen38, Experimental,
@@ -1009,6 +1010,8 @@ constexpr SettingInfo kSettings[] = {
     {"route-resident-ranks", Text, Qwen38, Experimental,
      "Sets the expert rank range lo-hi that residency-biased routing may swap. Default 6-9."},
     {"route-stats", Switch, Qwen38, Debug, "Collects per-layer routing statistics on the GPU. Off by default."},
+    {"save-expert-profile", Switch, Qwen38, Default,
+     "Saves the experts' use to expert-profile-save's file when the engine stops. On by default; 0 leaves it as is."},
     {"scores-dx", Int, Qwen38, Experimental,
      "Forces the DX block-scores kernel on (1) or off (0). Unset: on for compute capability 6.x cards."},
     {"scores-halve", Switch, Qwen38, OptIn,
