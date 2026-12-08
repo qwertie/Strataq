@@ -119,8 +119,9 @@ Strataq is a C++ engine with a Node.js server and a page you use in a browser or
 **The easy way: install it.** Download the installer from the
 [releases page](https://github.com/qwertie/Strataq/releases): `Strataq_..._x64-setup.exe` on Windows (it installs for
 you alone, with no administrator rights, and adds Strataq to the Start menu), or the `.deb` or `.AppImage` on Linux.
-Start Strataq, and on the **Models** tab download a model and its engine (see step 4 below). The installers are not
-signed yet, so Windows asks you to confirm the first start (**More info**, then **Run anyway**).
+Start Strataq: it offers to download the engines for your graphics card, and the **Download** tab downloads a model
+(see step 4 below). The installers are not signed yet, so Windows asks you to confirm the first start (**More
+info**, then **Run anyway**).
 
 The installers also add **Strataq in browser**, which opens Strataq's page in your web browser instead of its window
 (see [Use it from your browser](#use-it-from-your-browser-or-from-other-computers)):
@@ -170,7 +171,7 @@ desktop's app menu, so you can start it from there afterwards.
 
 ### 4. Get a model and load it
 
-**Download a model** on the **Models** tab: choose the model and a pack (a version of its files; the tab says how
+**Download a model** on the **Download** tab: choose the model and a pack (a version of its files; the tab says how
 much memory each needs and recommends one that fits your PC), tick the add-ons you want (the picture reader, and the
 drafter that writes faster), check the folder, and click **Download**. Downloads are large (tens to hundreds of GB),
 go on by themselves after a lost connection or a restart, and can be paused. When a pack has finished, **Make a
