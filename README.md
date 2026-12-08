@@ -3,10 +3,10 @@
 **Run large mixture-of-experts models on your own computer, with several conversations at once.**
 
 Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221. It runs Qwen3.8-Flash-Next,
-Qwen3.6-35B-A3B and DeepSeek V4.1-Flash behind an OpenAI- and Anthropic-compatible API, with a chat and monitor web
-page. Its engines for Qwen3.8 and DeepSeek keep conversations and experts in shared memory pools, so they serve
-several conversations at once, start answering sooner, and change most settings while they run. (Qwen3.6 still runs
-on its own engine, as in upstream.)
+Qwen4-35B-A3B, Qwen3.6-35B-A3B and DeepSeek V4.1-Flash behind an OpenAI- and Anthropic-compatible API, with a chat and
+monitor web page. Its engines for Qwen3.8, Qwen4 and DeepSeek keep conversations and experts in shared memory pools,
+so they serve several conversations at once, start answering sooner, and change most settings while they run.
+(Qwen3.6 still runs on its own engine, as in upstream.)
 
 ## What is new in Strataq
 
@@ -14,6 +14,10 @@ on its own engine, as in upstream.)
   ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), so Qwen3.8 and DeepSeek V4.1 run on one shared engine (the "paged
   engine"), and NVIDIA (CUDA) and AMD (HIP) builds compile the same sources. A fix in the shared part reaches every
   model.
+- **Qwen4-35B-A3B on the Qwen3.8 engine.** One engine program, `strata-qwen4`, runs Qwen3.8-Flash-Next and
+  Qwen4-35B-A3B from the published GGUF files as they are, with Qwen4's own drafter, which is inside its GGUF. On
+  the Strix Halo below, Qwen4 UD-Q4_K_S read prompts at about 1,100 tokens/s and decoded one conversation at 41 to 47
+  tokens/s; its drafter made chat answers about 24% faster ([measurements](docs/ENGINE_NOTES.md)).
 - **Conversations take memory as they grow.** Upstream reserves memory for an entire full context window for each
   conversation. In Strataq you only pay for what you use, and conversation pages share the same memory pool as experts
   and prompt processing, allowing old ones to be evicted. It's designed for running multiple conversations at once
@@ -36,7 +40,9 @@ on its own engine, as in upstream.)
 - **Several GPUs on a layer split.** Each card holds its own layers and its own page pool, loads only its own
   layers' weights, and the split can be moved while the engine runs. Qwen3.8 defaults to `--layer-split auto` when
   several cards are selected (`--gpu 0,1`, or `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES`), unless other options
-  require a single-GPU session or reserve the other cards. A split needs `--expert-profile`.
+  require a single-GPU session or reserve the other cards. A split needs an expert profile (which experts are used
+  most): Qwen3.8's comes with Strataq, and Strataq learns each model's own from its use when part of the experts
+  live outside graphics memory.
 - **Better drafting.** Qwen3.8 can combine MTP, suffix and lookup drafting, with a live acceptance rule. DeepSeek
   drafts with DSpark for several conversations in one pass.
 - **More to watch.** Log probabilities on the API and a Probabilities tab, per-conversation activity, live RAM↔GPU
@@ -77,6 +83,9 @@ Other Qwen3.8 packs: Unsloth (UD-IQ4_XS to Q8_0, about 72 to 136 GB for all expe
 Gyro-M: the least memory, slower), Coder (IQ1_M, for coding, around 32 GB of RAM), Swift and NVFP4 (NVIDIA cards).
 When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 
+**Qwen4-35B-A3B** (Unsloth files): tested with `UD-Q4_K_S` (34.2 GB in two files). Other quantizations are not
+tested.
+
 **Qwen3.6-35B-A3B** (Unsloth files): `UD-Q4_K_XL` (22.9 GB file; plan for 32 GB of RAM),
 `UD-Q6_K_XL` (32.6 GB, 44 GB) and `Q8_0` (37.8 GB, 52 GB).
 
@@ -99,7 +108,8 @@ out. Strataq uses the drafter when it is in the model's folder, in either form:
   `model.safetensors.index.json` names. The first load converts them, which took 5 minutes on an AMD Strix Halo
   PC (Radeon 8060S).
 
-Without either, Qwen3.8 runs without its drafter.
+Without either, Qwen3.8 runs without its drafter. Qwen4-35B-A3B's drafter is inside its GGUF, and Strataq uses it
+without extra files. Whether Qwen4 reads pictures is not tested.
 
 ## Get started
 
@@ -119,12 +129,12 @@ which needs [Rust](https://rustup.rs) and takes a few minutes; after an update i
 **Run-WebUI-on-Windows.cmd** or **./Run-WebUI-on-Linux.sh** opens the same page in your browser instead, without
 Rust.
 
-On the **Models** tab, click **New model preset** and choose the model's GGUF file (the first one, if the model comes in
-several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog; in a browser,
-type or paste the path. Strataq tells the model from the file, names the preset after it and finds the engine program
-for it (`strata-qwen4` for Qwen3.8, `strata-ds41` for DeepSeek, `strata-q36` for Qwen3.6) among the programs built in
-its folder. `strata-qwen4` was called `strata-q38` before; presets can keep the old program name. If that
-engine is not built yet, click **Build it**: a window opens and builds it, which you can also do yourself with
+On the **Models** tab, click **New model preset** and choose the model's GGUF file (the first one, if the model comes
+in several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog; in a
+browser, type or paste the path. Strataq tells the model from the file, names the preset after it and finds the engine
+program for it (`strata-qwen4` for Qwen3.8 and Qwen4, `strata-ds41` for DeepSeek, `strata-q36` for Qwen3.6) among the
+programs built in its folder. `strata-qwen4` was called `strata-q38` before; presets can keep the old program name.
+If that engine is not built yet, click **Build it**: a window opens and builds it, which you can also do yourself with
 `Build-engine.cmd` (Windows) or `./Build-engine.sh` (Linux) in the checkout. Choose the largest context a conversation
 may have, and save. Select the preset and click **Load model**. The first time a model loads, Strataq prepares the files
 its engine needs (an index of the model's parts and its tokenizer) in a `strataq-packs` folder beside the model, so the

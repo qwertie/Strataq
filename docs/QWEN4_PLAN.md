@@ -3,9 +3,9 @@
 Status: steps 1 (the new name), 2 (shape templates) and 3 (Qwen4 in the engine and the app's pack) are done.
 Qwen4-35B-A3B (Unsloth UD-Q4_K_S) loads in `strata-qwen4` through the app and answers on the Strix Halo (HIP), and
 drafts with the MTP block in its GGUF (section 4). It ships no expert profile: the cache ranks its experts evenly until
-the engine has saved one from the user's own use (`--expert-profile-save`, docs/ENGINE_NOTES.md). Not yet: a layer
-split across GPUs (needs that profile; not tried), checks of its answers against llama.cpp, speed measurements, the
-README.
+the engine has saved one from the user's own use (`--expert-profile-save`, docs/ENGINE_NOTES.md). Its answers were
+checked against llama.cpp's, and its speed was measured (docs/ENGINE_NOTES.md). Not yet: a layer split across GPUs
+(needs that profile; not tried), Qwen4's picture reader, a long-context needle test.
 
 ## Goal
 
