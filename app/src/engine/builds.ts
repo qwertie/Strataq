@@ -23,7 +23,40 @@ export function findEngineBuild(program: string, checkout = CHECKOUT_FOLDER): En
     try {
         cache = readFileSync(path.join(newest.root, 'CMakeCache.txt'), 'utf8');
     } catch { /* not a CMake build folder: nothing is known about the program's libraries */ }
-    return { exe: newest.exe, builtAt: newest.builtAt, ...getBuildRuntime(cache) };
+    return { exe: newest.exe, builtAt: newest.builtAt, ...getBuildRuntime(cache),
+        ...getSourceChangedAt(checkout) > newest.builtAt && { isOlderThanSource: true } };
+}
+
+/** The files and folders of a checkout's `engine` folder that its builds compile; a change to them after a build
+ *  makes the build out of date. */
+const ENGINE_SOURCES = ['src', 'include', 'cmake', 'tools/vision', 'third_party/strata-ggml', 'CMakeLists.txt',
+    'third_party/llama.cpp.commit'];
+
+/** How long getSourceChangedAt keeps its answer, in milliseconds: the Models tab asks every few seconds, and a walk
+ *  of the engine's source takes tens of milliseconds. */
+const SOURCE_TIME_LIFE = 30_000;
+
+/** getSourceChangedAt's answers, by checkout, with when each was found. */
+const sourceTimes = new Map<string, { changedAt: number; foundAt: number }>();
+
+/** Gets when the engine source of a checkout last changed (the newest change time of its ENGINE_SOURCES, in
+ *  milliseconds since 1970), or 0 if it has none. */
+function getSourceChangedAt(checkout: string): number {
+    const known = sourceTimes.get(checkout);
+    if (known && Date.now() - known.foundAt < SOURCE_TIME_LIFE)
+        return known.changedAt;
+    let changedAt = 0;
+    for (const source of ENGINE_SOURCES) {
+        const top = path.join(checkout, 'engine', source);
+        const files = statSync(top, { throwIfNoEntry: false })?.isDirectory()
+            ? readdirSync(top, { recursive: true, withFileTypes: true }).filter(e => e.isFile())
+                .map(e => path.join(e.parentPath, e.name))
+            : [top];
+        for (const file of files)
+            changedAt = Math.max(changedAt, statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+    }
+    sourceTimes.set(checkout, { changedAt, foundAt: Date.now() });
+    return changedAt;
 }
 
 /** Gets what the programs of a build need at run time from its CMakeCache.txt: whether they are for AMD cards, and

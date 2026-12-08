@@ -1,6 +1,11 @@
 @echo off
 rem Starts Strataq's desktop window from a source checkout. The first start installs the packages and builds the
 rem page and the desktop app, which needs Rust (https://rustup.rs); they are built again whenever their sources
-rem changed. Run-WebUI-on-Windows.cmd starts Strataq with its page in your browser instead.
+rem changed. Run-WebUI-on-Windows.cmd starts Strataq with its page in your browser instead. "--shortcut" also adds
+rem Strataq to the Start menu, as a shortcut to this file.
+if "%~1"=="--shortcut" powershell -NoProfile -Command ^
+    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Programs') + '\Strataq.lnk');" ^
+    "$s.TargetPath = '%~f0'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0app\desktop\icons\icon.ico';" ^
+    "$s.WindowStyle = 7; $s.Save(); 'Strataq is in the Start menu now.'"
 call "%~dp0app\scripts\prepare.cmd" --desktop || (pause & exit /b 1)
 start "" "%~dp0app\desktop\target\release\strataq.exe"

@@ -103,33 +103,69 @@ Without either, Qwen3.8 runs without its drafter.
 
 ## Get started
 
-Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window. You need:
+Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window. To run it
+from its source, you build the engine for your graphics card on your own PC, so you need a few developer tools first.
 
-- [Node.js](https://nodejs.org) 24 or newer.
-- The tools that build the engine program for your card: on Windows, Visual Studio's Build Tools with "Desktop
-  development with C++" and "C++ CMake tools for Windows"; on Linux, CMake and a C++ compiler. Also NVIDIA's CUDA
-  Toolkit for an NVIDIA card, or AMD's HIP SDK (ROCm on Linux) for an AMD card, and [Git](https://git-scm.com), which
-  gets the picture reader's source. Strataq builds the engine itself (see below);
-  [DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand.
-- The model's GGUF files (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
+### 1. Get the source
 
-Then double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) in the checkout to open
-Strataq's desktop window. The first start installs the page's packages and builds the page and the desktop window,
-which needs [Rust](https://rustup.rs) and takes a few minutes; after an update it builds them again.
-**Run-WebUI-on-Windows.cmd** or **./Run-WebUI-on-Linux.sh** opens the same page in your browser instead, without
-Rust.
+Download it from GitHub (**Code → Download ZIP**, then unpack it) or clone it with Git. Put it in a folder whose path
+has no `!` in it.
 
+### 2. Install the tools
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Always | [Node.js](https://nodejs.org) 24 or newer; Visual Studio's Build Tools with **Desktop development with C++** and **C++ CMake tools for Windows** | Node.js 24 or newer, CMake, Ninja, a C++ compiler (g++), curl |
+| NVIDIA card | NVIDIA's [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) | the CUDA Toolkit |
+| AMD card | AMD's [HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html) | [ROCm](https://rocm.docs.amd.com/projects/install-on-linux/) |
+| Desktop window (optional) | [Rust](https://rustup.rs) | Rust |
+
+On Windows, double-click **Install-build-tools.cmd**: it installs what is missing with winget (for an AMD card it opens
+the HIP SDK's download page, which winget does not have). Then close its window, so that the next window sees the new
+tools.
+
+To check that everything is there without building anything, run `Build-engine.cmd --check` (Windows) or
+`./Build-engine.sh --check` (Linux). It lists everything that is missing at once, with what to install.
+
+### 3. Start Strataq
+
+Double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) to open Strataq's desktop window.
+The first start installs the page's packages and builds the page and the desktop window, which takes a few minutes;
+after an update it builds them again. **Run-WebUI-on-Windows.cmd** or **./Run-WebUI-on-Linux.sh** opens the same page
+in your browser instead, without Rust.
+
+`Run-on-Windows.cmd --shortcut` also adds Strataq to the Start menu, and `./Run-on-Linux.sh --shortcut` to your
+desktop's app menu, so you can start it from there afterwards.
+
+### 4. Load a model
+
+You need the model's GGUF files (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
 On the **Models** tab, click **New model preset** and choose the model's GGUF file (the first one, if the model comes in
 several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog; in a browser,
 type or paste the path. Strataq tells the model from the file, names the preset after it and finds the engine program
 for it (`strata-qwen4` for Qwen3.8, `strata-ds41` for DeepSeek, `strata-q36` for Qwen3.6) among the programs built in
 its folder. `strata-qwen4` was called `strata-q38` before; presets can keep the old program name. If that
-engine is not built yet, click **Build it**: a window opens and builds it, which you can also do yourself with
-`Build-engine.cmd` (Windows) or `./Build-engine.sh` (Linux) in the checkout. Choose the largest context a conversation
-may have, and save. Select the preset and click **Load model**. The first time a model loads, Strataq prepares the files
-its engine needs (an index of the model's parts and its tokenizer) in a `strataq-packs` folder beside the model, so the
-first load takes longer. Every other engine setting is under **Advanced**, each with an explanation behind its 🛈. A
-preset is a file, `strata-<name>.json`, in the checkout's folder; presets written by Strata's setup work too.
+engine is not built yet, click **Build it**: Strataq first checks the tools (and lists any that are missing), then a
+window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or `./Build-engine.sh`
+(Linux) in the checkout ([DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand). After you
+update Strataq's source, the Models tab says when the engine is older than its source and offers to build it again.
+Choose the largest context a conversation may have, and save. Select the preset and click **Load model**. The first
+time a model loads, Strataq prepares the files its engine needs (an index of the model's parts and its tokenizer) in a
+`strataq-packs` folder beside the model, so the first load takes longer; if you delete that folder, it is made again.
+Every other engine setting is under **Advanced**, each with an explanation behind its 🛈. A preset is a file, `strata-<name>.json`, in the checkout's folder; presets written by Strata's setup work too.
+
+### If the build fails
+
+- **"Visual Studio's C++ tools were not found"**, or **CMake or Ninja**: run Install-build-tools.cmd, or in the Visual
+  Studio Installer modify your Build Tools and tick **Desktop development with C++** and **C++ CMake tools for
+  Windows**.
+- **"NVIDIA's CUDA Toolkit was not found"** although you installed it: open a new window, or restart, so that its
+  folder is on the `PATH`.
+- **"The AMD graphics chip could not be detected"**: set `STRATAQ_HIP_ARCH` to your chip's name (`gfx1100` for a
+  Radeon RX 7900, `gfx1151` for a Ryzen AI Max) before you run the build again.
+- **"Strataq needs Node.js 24 or newer"**: install it from [nodejs.org](https://nodejs.org), then open a new window.
+- The picture reader's source is downloaded from GitHub during the build: without the internet the engines are built,
+  and models read text only.
 
 ## Using it
 

@@ -4,16 +4,21 @@
 # engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "./Build-engine.sh strata-vision" builds only
 # the picture reader; without a name it builds all three engines and the reader. strata-q38 is the old name of
 # strata-qwen4. The Models tab runs it in a new window when a model's engine is missing. It needs CMake, a C++
-# compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and Git for the picture reader's llama.cpp source. STRATAQ_HIP_ARCH
-# (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test programs
-# included, for ctest (docs/DEVELOPING.md, "GPU tests").
+# compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and curl and tar for the picture reader's llama.cpp source.
+# STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
+# programs included, for ctest (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a
+# "Missing [tool] ..." line for each tool that is not there (tool: cmake, compiler, gpu, cuda, hip, hip-arch or
+# download), which the Models tab reads.
 set -e
 checkout=$(cd "$(dirname "$0")" && pwd)
 tests=OFF
+check=
 targets=
 for a in "$@"; do
     if [ "$a" = --tests ]; then
         tests=ON
+    elif [ "$a" = --check ]; then
+        check=1
     elif [ "$a" = strata-q38 ]; then
         targets="$targets strata-qwen4"
     else
@@ -23,9 +28,28 @@ done
 targets=${targets:-strata-qwen4 strata-ds41 strata-q36}
 
 fail() {
-    printf '%s\n' "$@" "" "The build did not finish. The messages above say why."
+    printf '%s\n' "$@"
+    [ -z "$check" ] || exit 1
+    printf '\n%s\n' "The build did not finish. The messages above say why."
     exit 1
 }
+
+# Reports a missing tool: $1 is its tag, $2 what to do about it.
+problems=0
+missing() {
+    echo "Missing [$1] $2"
+    problems=$((problems + 1))
+}
+# The start of the command that installs packages on this Linux, for the messages
+if command -v apt-get >/dev/null; then
+    install="sudo apt install"
+elif command -v dnf >/dev/null; then
+    install="sudo dnf install"
+elif command -v pacman >/dev/null; then
+    install="sudo pacman -S"
+else
+    install="your package manager:"
+fi
 
 # The engines among the targets; the picture reader is built in any case
 engines=
@@ -37,18 +61,21 @@ for t in $targets; do
         "the picture reader is strata-vision." ;;
     esac
 done
-command -v cmake >/dev/null || fail "CMake was not found. Install it with your package manager, for example:" \
-    "sudo apt install cmake ninja-build g++"
+# The tools: each one that is missing is reported, so that one try lists everything to install
+command -v cmake >/dev/null || missing cmake "CMake was not found. Install it with $install cmake ninja-build"
+command -v c++ >/dev/null || missing compiler "No C++ compiler was found. Install one with $install g++"
+command -v curl >/dev/null && command -v tar >/dev/null || missing download \
+    "curl or tar, which download the picture reader's source, was not found. Install them with $install curl tar"
 
 # The graphics card: an NVIDIA card wins over an AMD one, which may be the processor's own
+backend=
 if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
     backend=cuda
 elif command -v rocminfo >/dev/null || lspci 2>/dev/null | grep -Eiq '(VGA|Display|3D).*(AMD|ATI)'; then
     backend=hip
 else
-    fail "No NVIDIA or AMD graphics card was found. Strataq's engines need one of them."
+    missing gpu "No NVIDIA or AMD graphics card was found. Strataq's engines need one of them."
 fi
-build="$checkout/engine/build/$backend-release"
 # The positional parameters hold the card's compiler options, which the picture reader's GPU build takes too
 set --
 generator=
@@ -59,23 +86,32 @@ if [ "$backend" = cuda ]; then
     if ! command -v nvcc >/dev/null && [ -x /usr/local/cuda/bin/nvcc ]; then
         PATH="/usr/local/cuda/bin:$PATH"
     fi
-    command -v nvcc >/dev/null || fail "NVIDIA's CUDA Toolkit was not found. Install it from" \
-        "https://developer.nvidia.com/cuda-downloads, then try again."
+    command -v nvcc >/dev/null || missing cuda \
+        "NVIDIA's CUDA Toolkit was not found. Install it from https://developer.nvidia.com/cuda-downloads."
     set -- "$@" -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_CUDA_ARCHITECTURES=native
-else
+elif [ "$backend" = hip ]; then
     rocm=${ROCM_PATH:-/opt/rocm}
-    [ -x "$rocm/llvm/bin/clang++" ] || fail "ROCm was not found in $rocm. Install it" \
-        "(https://rocm.docs.amd.com/projects/install-on-linux/) or set ROCM_PATH to its folder, then try again."
     # The chips of the AMD cards, each once (amdgpu-arch lists one line per card), separated by ";"
     arch=${STRATAQ_HIP_ARCH:-$( ("$rocm/llvm/bin/amdgpu-arch" 2>/dev/null || rocminfo 2>/dev/null) \
         | grep -o 'gfx[0-9a-f]*' | grep -v '^gfx000$' | sort -u | paste -sd ';' -)}
-    [ -n "$arch" ] || fail "The AMD graphics chip could not be detected. Set STRATAQ_HIP_ARCH to its name, for" \
-        "example \"STRATAQ_HIP_ARCH=gfx1100 $0\" for a Radeon RX 7900."
+    if [ ! -x "$rocm/llvm/bin/clang++" ]; then
+        missing hip "ROCm was not found in $rocm. Install it (https://rocm.docs.amd.com/projects/install-on-linux/)\
+ or set ROCM_PATH to its folder."
+    elif [ -z "$arch" ]; then
+        missing hip-arch "The AMD graphics chip could not be detected. Set STRATAQ_HIP_ARCH to its name, for\
+ example \"STRATAQ_HIP_ARCH=gfx1100 $0\" for a Radeon RX 7900."
+    fi
     # CMake is told the SDK's folder: it would otherwise ask the first hipconfig on PATH, which may be another SDK's
     set -- "$@" -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF "-DCMAKE_HIP_ARCHITECTURES=$arch" \
         "-DCMAKE_PREFIX_PATH=$rocm" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$rocm" "-DCMAKE_HIP_COMPILER=$rocm/llvm/bin/clang++"
     export ROCM_PATH="$rocm" PATH="$rocm/bin:$PATH"
 fi
+[ "$problems" = 0 ] || fail "" "Install what is missing, then try again."
+if [ -n "$check" ]; then
+    echo "Everything needed to build is here."
+    exit 0
+fi
+build="$checkout/engine/build/$backend-release"
 
 what=$engines
 [ "$tests" = OFF ] || what=" the engines and their tests"
@@ -113,19 +149,15 @@ build_reader() {
 # Builds the picture readers: llama.cpp's picture library, from its source at the commit the engine's ggml comes from,
 # for this PC's processor and, on an AMD card, the card too (an NVIDIA build reads on the card or the processor)
 build_readers() {
-    command -v git >/dev/null || {
-        echo "Git, which gets the picture reader's llama.cpp source, was not found. Install it, then try again."
-        return 1
-    }
     commit=$(cat "$checkout/engine/third_party/llama.cpp.commit")
     llama="$checkout/engine/third_party/llama.cpp"
-    if [ "$(git -C "$llama" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+    # The source is an unpacked archive, not a Git checkout, so its commit is kept in a file of its own
+    if [ "$(cat "$llama/strataq-commit.txt" 2>/dev/null)" != "$commit" ]; then
         echo "Getting llama.cpp $commit for the picture reader"
-        [ -d "$llama/.git" ] || git init -q "$llama" || return 1
-        git -C "$llama" remote remove origin 2>/dev/null
-        git -C "$llama" remote add origin https://github.com/ggml-org/llama.cpp.git \
-            && git -C "$llama" fetch -q --depth 1 origin "$commit" \
-            && git -C "$llama" checkout -q --force FETCH_HEAD || return 1
+        rm -rf "$llama" && mkdir -p "$llama" \
+            && curl -fsSL -o "$llama.tar.gz" "https://github.com/ggml-org/llama.cpp/archive/$commit.tar.gz" \
+            && tar -xzf "$llama.tar.gz" -C "$llama" --strip-components=1 && rm "$llama.tar.gz" \
+            && echo "$commit" >"$llama/strataq-commit.txt" || return 1
     fi
     if [ "$backend" = cuda ]; then
         build_reader vision-cuda strata-vision -DSTRATA_VISION_CUDA=ON "$@"

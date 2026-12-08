@@ -89,6 +89,15 @@ describe('with a temporary folder', () => {
             libDirs: [] });
     });
 
+    it('says when the checkout\'s engine source changed after the build', async () => {
+        const exe = `engine/build/cuda-release/strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
+        await makeFiles(folder, [exe, 'engine/src/common/a.cpp']);
+        await utimes(path.join(folder, exe), new Date(2026, 0), new Date(2026, 0));
+        expect(findEngineBuild('strata-qwen4', folder)?.isOlderThanSource).toBe(true);
+        await utimes(path.join(folder, exe), new Date(2099, 0), new Date(2099, 0));
+        expect(findEngineBuild('strata-qwen4', folder)?.isOlderThanSource).toBeUndefined();
+    });
+
     it('takes a HIP build\'s backend and ROCm library folder from its CMakeCache.txt', async () => {
         const lib = process.platform === 'win32' ? 'bin' : 'lib';
         const hip = (compiler: string) =>

@@ -245,7 +245,7 @@ describe('model presets', () => {
 });
 
 describe('buildQwen38Pack (a made-up model)', () => {
-    it('rebuilds when a later shard changes or a generated tensor file is truncated', async () => {
+    it('rebuilds when a later shard changes, a generated tensor file is truncated or the pack is deleted', async () => {
         const folder = await mkdtemp(path.join(scratch, 'q38-cache-'));
         const file = await writeModel(folder);
         const steps: string[] = [];
@@ -260,6 +260,11 @@ describe('buildQwen38Pack (a made-up model)', () => {
         await preparePack(file, line => steps.push(line));
         expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
         expect((await readFile(path.join(pack, 'dense.bin'))).length).toBeGreaterThan(0);
+        steps.length = 0;
+        await rm(path.dirname(pack), { recursive: true });
+        await preparePack(file, line => steps.push(line));
+        expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
+        expect(existsSync(path.join(pack, 'dense.bin'))).toBe(true);
     });
 
     /** A Qwen3.8-like model of two layers in two files: layer 1's down experts are in the second file. */

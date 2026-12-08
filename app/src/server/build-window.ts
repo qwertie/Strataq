@@ -1,12 +1,28 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 
-import { ENGINES } from '../base/engines.ts';
+import { ENGINES, type EngineBuildStart } from '../base/engines.ts';
 import { CHECKOUT_FOLDER } from '../engine/builds.ts';
 
 /** Terminal programs tried on Linux, in order, each with the option after which it takes the command to run. */
 const LINUX_TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--'], ['konsole', '-e'],
     ['xfce4-terminal', '-x'], ['xterm', '-e']];
+
+/** Asks the checkout's Build-engine script (`--check`) which of the tools that building an engine needs are missing
+ *  on the server's computer. Returns undefined if none is. */
+export async function findMissingBuildTools(): Promise<Extract<EngineBuildStart, { missing: string[] }> | undefined> {
+    const windows = process.platform === 'win32';
+    const [exe, args] = windows
+        ? ['cmd.exe', ['/d', '/c', 'call', path.join(CHECKOUT_FOLDER, 'Build-engine.cmd'), '--check']]
+        : ['sh', [path.join(CHECKOUT_FOLDER, 'Build-engine.sh'), '--check']];
+    const output = await new Promise<string>(resolve =>
+        execFile(exe, args, { windowsHide: true }, (_, stdout) => resolve(stdout)));
+    const missing = output.split(/\r?\n/).filter(line => line.startsWith('Missing ['))
+        .map(line => line.replace(/^Missing \[[^\]]*\] /, '').trim());
+    return missing.length
+        ? { missing, ...windows && { installer: path.join(CHECKOUT_FOLDER, 'Install-build-tools.cmd') } }
+        : undefined;
+}
 
 /** Opens a terminal window on the server's computer that builds an engine program (`strata-qwen4`, …) with the
  *  checkout's Build-engine script; the window stays open when the build ends, so that its messages can be read.

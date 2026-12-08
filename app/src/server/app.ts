@@ -7,7 +7,7 @@ import path from 'node:path';
 import { type EngineStats, type MemoryReport } from '../base/engine-types.ts';
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
-import { ENGINES, type EngineCheck } from '../base/engines.ts';
+import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engines.ts';
 import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
@@ -17,7 +17,7 @@ import { findModel, findPackArch, findPackGguf, getEngineCommand } from '../engi
 import { McpHub } from '../mcp/hub.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
-import { openBuildWindow } from './build-window.ts';
+import { findMissingBuildTools, openBuildWindow } from './build-window.ts';
 import { type ChatHost } from './chat-api.ts';
 import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
 import { LoadedModel } from './model.ts';
@@ -260,7 +260,8 @@ export class AppServer implements ChatHost {
             requireLocal(req, 'Engines can be built only on this computer.');
             if (!ENGINES.some(e => e.name === p.name))
                 throw new HttpError(404, `There is no engine called "${p.name}".`);
-            sendJson(res, 200, { command: await openBuildWindow(p.name) });
+            const start: EngineBuildStart = await findMissingBuildTools() ?? { command: await openBuildWindow(p.name) };
+            sendJson(res, 200, start);
         });
 
         // MCP servers run programs with the user's rights, and the file may hold keys: for this computer only

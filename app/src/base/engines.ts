@@ -33,7 +33,15 @@ export interface EngineBuild {
     backend?: 'hip';
     /** Folders of the libraries it needs that are not beside it (the ROCm folder of a HIP build). */
     libDirs: string[];
+    /** True if it was built in a source checkout whose engine source changed after the build (by an update, say),
+     *  so that it may lack the changes. */
+    isOlderThanSource?: boolean;
 }
+
+/** The server's answer to `POST /api/engines/:name/build`: the command of the window that builds the engine, or the
+ *  tools the build needs that the computer lacks, each with what to install, and the script that installs them
+ *  (Install-build-tools.cmd on Windows). */
+export type EngineBuildStart = { command: string } | { missing: string[]; installer?: string };
 
 /** The server's answer to the preset editor's `POST /api/engines/check`. */
 export interface EngineCheck {
