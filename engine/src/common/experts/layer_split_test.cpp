@@ -99,6 +99,20 @@ int main() {
         CHECK(small.cuts.size() == 1 && small.cuts[0] <= plan.cuts[0]);
         check_fills(small, kLayers);
     }
+    {   // A partial probe must use room shares for both cards, regardless of which link is unknown.
+        for (const std::vector<double>& links : {std::vector<double>{0, 24}, {3.2, 0}, {0, 0}}) {
+            SplitProblem p = make_paged_split_problem(get_sizes(), {11 * kGiB, 19 * kGiB},
+                {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, links, 1, 8192);
+            p.ranked_layers = get_ranked_layers();
+            CHECK(p.cards[0].prompt_layer_ms == 0 || p.cards[1].prompt_layer_ms == 0);
+            const SplitPlan fallback = plan_layer_split(p, log);
+            for (SplitCard& card : p.cards)
+                card.prompt_layer_ms = 0;
+            CHECK(fallback.cuts == plan_layer_split(p, log).cuts);
+            CHECK(fallback.cuts == std::vector<int64_t>{16});
+            check_fills(fallback, kLayers);
+        }
+    }
     {   // a placement the engine cannot start is not chosen; with none startable, the fastest is (without the
         // three-layer retry, which looks only among startable placements), and it says so
         SplitProblem p = get_3060_3080(11 * kGiB, 19 * kGiB);
@@ -117,7 +131,7 @@ int main() {
         const SplitPlan plan = plan_layer_split(p, log);
         CHECK(plan.cuts.size() == 1 && plan.cuts[0] >= strata::program::split_rules::kMinStageLayers);
     }
-    {   // A QSA minimum of four layers must not hide the tiny time-only pick from the share-of-room retry.
+    {   // A QSA minimum of four layers must not hide the tiny time-only pick from the share retry.
         SplitProblem p = get_3060_3080(11 * kGiB, 15 * kGiB);
         p.can_run = [](int64_t lb, int64_t le) {
             const int64_t qsa = le / 4 - lb / 4;
@@ -189,6 +203,8 @@ int main() {
                                                         {3.0, 1.0, 2.0}, {1.6, 24.0, 0}, 1, 8192);
         CHECK(p.cards.size() == 3);
         CHECK(p.cards[0].layer_ms == 3.0 && p.cards[1].layer_ms == 1.0 && p.cards[2].layer_ms == 2.0);
+        CHECK(p.cards[0].prompt_layer_ms > p.cards[1].prompt_layer_ms);
+        CHECK(p.cards[2].prompt_layer_ms == 0);
         CHECK(p.cards[0].miss_scale > p.cards[1].miss_scale);
         CHECK(p.cards[1].miss_scale == 1.0 && p.cards[2].miss_scale == 1.0);
         CHECK(p.room(2, 0, 4) - p.room(0, 0, 4) == 2 * (int64_t) kGiB);

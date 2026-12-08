@@ -1827,7 +1827,9 @@ int Model::load() {
         strata::core::SplitProblem problem;
         problem.n_layers = g.n_layers;
         for (int i = 0; i < ns; ++i)
-            problem.cards.push_back({layer_ms[(size_t) i], link_scale[(size_t) i]});
+            problem.cards.push_back({layer_ms[(size_t) i], link_scale[(size_t) i],
+                                     strata::program::split_rules::get_prompt_layer_ms(
+                                         layer_ms[(size_t) i], link_gbps[(size_t) i])});
         for (const auto& pr : profile)
             problem.ranked_layers.push_back(pr.first);
         problem.expert_bytes = [&](int64_t l) -> int64_t {
