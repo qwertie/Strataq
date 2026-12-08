@@ -71,18 +71,30 @@ export async function readGguf(file: string): Promise<GgufFile> {
     const handle = await open(file, 'r');
     try {
         // The header is read whole: a DeepSeek file's vocabulary and hash tables make it a few MB at most
-        for (let length = Math.min(size, 16 << 20); ; length = Math.min(size, length * 4)) {
+        return { path: file, size, ...await readGgufHeader(size, async length => {
             const buffer = Buffer.alloc(length);
             await handle.read(buffer, 0, length, 0);
-            try {
-                return { path: file, size, ...parseHeader(buffer) };
-            } catch (e) {
-                if (!(e instanceof HeaderEnd) || length === size)
-                    throw new Error(`${path.basename(file)}: ${(e as Error).message}`);
-            }
-        }
+            return buffer;
+        }, 16 << 20) };
+    } catch (e) {
+        throw new Error(`${path.basename(file)}: ${(e as Error).message}`);
     } finally {
         await handle.close();
+    }
+}
+
+/** Reads the header of a GGUF file of `size` bytes (version 3) through `readStart`, which gets the file's first
+ *  `length` bytes: first `firstLength` of them, then four times more until the header fits. Throws if the file is
+ *  not a GGUF file or its header is damaged. */
+export async function readGgufHeader(size: number, readStart: (length: number) => Promise<Buffer>,
+    firstLength: number): Promise<Omit<GgufFile, 'path' | 'size'>> {
+    for (let length = Math.min(size, firstLength); ; length = Math.min(size, length * 4)) {
+        try {
+            return parseHeader(await readStart(length));
+        } catch (e) {
+            if (!(e instanceof HeaderEnd) || length === size)
+                throw e;
+        }
     }
 }
 
@@ -232,6 +244,17 @@ export function getShardPaths(first: string): string[] {
     const total = Number(m[2]);
     return Array.from({ length: total }, (_, i) =>
         `${first.slice(0, m.index)}-${String(i + 1).padStart(5, '0')}-of-${m[2]}.gguf`);
+}
+
+/** Gets the bytes of the tensors of a GGUF file (its header and size) but those named in `except`. A tensor's bytes
+ *  run to the next tensor's start or the file's end: they include its alignment padding, and a tensor of a type this
+ *  reader has no block size for (Gyro's TQ1_0) counts too. */
+export function getTensorBytesWithout(file: Pick<GgufFile, 'size' | 'tensors' | 'dataStart'>,
+    except: ReadonlySet<string>): number {
+    const starts = file.tensors.map(t => t.offset).sort((a, b) => a - b);
+    const left = file.tensors.filter(t => except.has(t.name))
+        .reduce((sum, t) => sum + (starts.find(s => s > t.offset) ?? file.size) - t.offset, 0);
+    return file.size - file.dataStart - left;
 }
 
 /** Thrown by the header parser when the buffer ends before the header does. */

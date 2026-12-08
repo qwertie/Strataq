@@ -96,6 +96,7 @@
           "id": "UD-IQ4_XS",
           "maker": "Unsloth",
           "about": "about 4-bit (Unsloth Dynamic i-quant)",
+          "memoryGB": 64.9,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -124,6 +125,7 @@
           "id": "UD-Q4_K_XL",
           "maker": "Unsloth",
           "about": "4-bit (Unsloth Dynamic)",
+          "memoryGB": 82.5,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -159,6 +161,7 @@
           "id": "UD-Q5_K_XL",
           "maker": "Unsloth",
           "about": "5-bit (Unsloth Dynamic), close to Q8_0 in quality",
+          "memoryGB": 103.9,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -208,6 +211,7 @@
           "id": "UD-Q6_K_XL",
           "maker": "Unsloth",
           "about": "6-bit (Unsloth Dynamic)",
+          "memoryGB": 114.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -257,6 +261,7 @@
           "id": "Q8_0",
           "maker": "Unsloth",
           "about": "8-bit, the reference quality",
+          "memoryGB": 133.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -306,6 +311,7 @@
           "id": "Gyro-S",
           "maker": "Gyro",
           "about": "the least memory; lower quality than the 2- and 3-bit packs",
+          "memoryGB": 29.7,
           "files": [
             {
               "repo": "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF",
@@ -320,6 +326,7 @@
           "id": "Gyro-M",
           "maker": "Gyro",
           "about": "about IQ3_XXS's quality in less memory; slower than Q2_0",
+          "memoryGB": 37.6,
           "files": [
             {
               "repo": "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF",
@@ -334,7 +341,8 @@
           "id": "Coder-IQ1_M",
           "maker": "ISTA-DASLab",
           "about": "for coding: half the experts (the ones code, tools and pictures use), so it needs less memory; weaker outside coding",
-          "memoryGB": 32,
+          "forCoding": true,
+          "memoryGB": 29.6,
           "files": [
             {
               "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF",
@@ -378,6 +386,10 @@
             "prefix": "mtp.",
             "file": "Qwen3.8-Flash-Next-drafter.safetensors",
             "size": 5214301696
+          },
+          "conversion": {
+            "size": 824314919,
+            "about": "The download is the drafter's original weights, at 16 bits a number. A model's first load with it makes a smaller copy in the model's pack: its 512 experts at about 2 bits a number (Q2_0, as in the model's smallest packs), its large projections at about 8 bits (Q8_0), and the rest at 16 or 32 bits. The downloaded file stays in the model's shared folder, where every pack of the model finds it."
           }
         }
       ]
@@ -392,6 +404,7 @@
           "id": "IST-DAS-1.75bpw",
           "maker": "ISTA-DASLab",
           "about": "the smallest; fine for code and agent work, noticeably weaker on plain prose",
+          "memoryGB": 120.7,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
@@ -441,6 +454,7 @@
         {
           "id": "IST-DAS-2.00bpw",
           "maker": "ISTA-DASLab",
+          "memoryGB": 138.2,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
@@ -491,6 +505,7 @@
           "id": "IST-DAS-2.25bpw",
           "maker": "ISTA-DASLab",
           "about": "better quality than 2.00 at about the same speed",
+          "memoryGB": 155.2,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
@@ -541,6 +556,8 @@
           "id": "ISTA-DAS-Coder",
           "maker": "ISTA-DASLab",
           "about": "for coding: half of the experts (192 of 384 a layer); weaker outside coding",
+          "forCoding": true,
+          "memoryGB": 72.1,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",
@@ -629,7 +646,7 @@
           "id": "UD-Q4_K_XL",
           "maker": "Unsloth",
           "about": "4-bit (Unsloth Dynamic), the smallest",
-          "memoryGB": 32,
+          "memoryGB": 22.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
@@ -644,7 +661,7 @@
           "id": "UD-Q6_K_XL",
           "maker": "Unsloth",
           "about": "6-bit (Unsloth Dynamic), closer to the full model",
-          "memoryGB": 44,
+          "memoryGB": 32.6,
           "files": [
             {
               "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
@@ -659,7 +676,7 @@
           "id": "Q8_0",
           "maker": "Unsloth",
           "about": "8-bit, the closest to the full model",
-          "memoryGB": 52,
+          "memoryGB": 37.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",

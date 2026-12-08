@@ -17,16 +17,15 @@ const STATUS_WORDS: Record<DownloadState['status'], string> = {
     waiting: 'Waiting to try again', done: 'Done', failed: 'Failed',
 };
 
-/** The server's downloads, each with its progress and buttons that pause, resume or remove it, and a button that
- *  makes a model configuration of a finished model (`onMakeModelConfig`). */
+/** The server's downloads, each with its progress, its folder and buttons that pause, resume or remove it, and a
+ *  button that makes a model configuration of a finished model (`onMakeModelConfig`). */
 export function DownloadList(p: {
     downloads: DownloadState[];
     act: CallDownloadsApi;
     onMakeModelConfig(modelFile: string): void;
 }) {
     return (
-        <FlexColumn gap={10}>
-            <h3>Downloads</h3>
+        <FlexColumn gap={14}>
             {p.downloads.map(d =>
                 <DownloadRow key={d.id} download={d} act={p.act} onMakeModelConfig={p.onMakeModelConfig}/>)}
         </FlexColumn>);
@@ -56,6 +55,12 @@ function DownloadRow(p: {
                     <Button variant="primary" onClick={() => p.onMakeModelConfig(modelFile)}>
                         Make a model configuration</Button>}
                 <Button variant="danger" onClick={remove}>Remove</Button>
+            </FlexRow>
+            <FlexRow align="center" gap={6} wrap className="muted small">
+                {d.status === 'done' ? 'Saved in' : 'Going to'} <code>{d.folder}</code>
+                <Button className="icon-button" title="Copy the folder's path"
+                    onClick={() => navigator.clipboard?.writeText(d.folder)}>⧉</Button>
+                <Button onClick={() => p.act('POST', `${url}/open-folder`)}>Open folder</Button>
             </FlexRow>
             {d.message && <span className={d.status === 'failed' ? 'error-box' : 'muted small'}>{d.message}</span>}
         </FlexColumn>);

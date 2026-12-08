@@ -2,7 +2,7 @@ import { observable } from '@legendapp/state';
 import { useEffect } from 'react';
 
 import { type ServerStatus } from '../../base/monitor-types.ts';
-import { type ModelConfigEntry } from '../../base/model-configs.ts';
+import { type ModelConfigEntry, type ModelConfigList } from '../../base/model-configs.ts';
 
 /** What the UI knows about the server: its status (polled every second) and the model configuration files. */
 export const server$ = observable({
@@ -10,6 +10,8 @@ export const server$ = observable({
     /** False while the server cannot be reached. */
     connected: true,
     configs: [] as ModelConfigEntry[],
+    /** The downloaded models that no model configuration names (ModelConfigList.unconfigured). */
+    unconfiguredModels: [] as string[],
     userDataFolder: '',
 });
 
@@ -29,8 +31,9 @@ export async function callApi<T>(method: string, url: string, body?: unknown): P
 
 /** Re-reads the list of model configurations. */
 export async function refreshModelConfigs() {
-    const r = await callApi<{ folder: string; configs: ModelConfigEntry[] }>('GET', '/api/model-configs');
+    const r = await callApi<ModelConfigList>('GET', '/api/model-configs');
     server$.configs.set(r.configs);
+    server$.unconfiguredModels.set(r.unconfigured);
     server$.userDataFolder.set(r.folder);
 }
 

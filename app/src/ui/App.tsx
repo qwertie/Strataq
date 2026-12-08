@@ -8,12 +8,13 @@ import { server$, useStatusPolling } from './data/server.ts';
 import { AboutTab } from './tabs/about/AboutTab.tsx';
 import { ApiMonitorTab } from './tabs/api-monitor/ApiMonitorTab.tsx';
 import { ChatTab } from './tabs/chat/ChatTab.tsx';
+import { DownloadTab } from './tabs/download/DownloadTab.tsx';
 import { ModelsTab } from './tabs/models/ModelsTab.tsx';
 import { MonitorTab } from './tabs/monitor/MonitorTab.tsx';
 
 /** The tabs of the page, by key (the URL's hash) and label. */
-const TABS = [['models', 'Models'], ['chat', 'Chat'], ['monitor', 'Monitor'], ['api', 'API Monitor'],
-    ['about', 'About']] as const;
+const TABS = [['models', 'Models'], ['download', 'Download'], ['chat', 'Chat'], ['monitor', 'Monitor'],
+    ['api', 'API Monitor'], ['about', 'About']] as const;
 type TabKey = typeof TABS[number][0];
 
 /** The selected tab, kept in the URL's hash so that a reload stays on it. */
@@ -36,6 +37,7 @@ export const App = observer(function App() {
             </header>
             <main className="app-body" style={tab === 'chat' ? { overflow: 'hidden' } : undefined}>
                 {tab === 'models' && <ModelsTab/>}
+                {tab === 'download' && <DownloadTab/>}
                 {tab === 'chat' && <ChatTab/>}
                 {tab === 'monitor' && <MonitorTab/>}
                 {tab === 'api' && <ApiMonitorTab/>}

@@ -1,4 +1,4 @@
-import { exec } from 'node:child_process';
+import { exec, spawn } from 'node:child_process';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -125,6 +125,15 @@ export function getDisconnectSignal(res: ServerResponse): AbortSignal {
 export function openInBrowser(url: string) {
     // (start's first quoted argument is the window title)
     exec(`${process.platform === 'win32' ? 'start ""' : process.platform === 'darwin' ? 'open' : 'xdg-open'} "${url}"`);
+}
+
+/** Opens `folder` in the system's file manager, without waiting for it. Throws an HttpError if it is not a folder,
+ *  since the file manager would run a program. */
+export function openFolder(folder: string | undefined) {
+    if (!folder || !statSync(folder, { throwIfNoEntry: false })?.isDirectory())
+        throw new HttpError(404, 'The folder is not there yet: it is made when the download starts.');
+    spawn(process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open',
+        [folder], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
 }
 
 /** Serves a file from `root` (for the web UI); unknown paths get `index.html` so that the page handles them.
