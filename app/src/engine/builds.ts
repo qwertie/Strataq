@@ -25,7 +25,8 @@ export interface EngineFolders {
 export function findEngineBuild(program: string, folders: EngineFolders): EngineBuild | undefined {
     const file = program + (process.platform === 'win32' ? '.exe' : '');
     const builds = folders.checkout ? getBuildFolders(folders.checkout) : [];
-    const roots = [...builds, ...listFolders(folders.downloads)];
+    // (not hidden folders, such as those of packages being unpacked: unpackArchive)
+    const roots = [...builds, ...listFolders(folders.downloads, /^[^.]/)];
     const copies = roots.flatMap(root => ['', 'Release', 'bin'].flatMap(sub => {
         const exe = path.join(root, sub, file);
         const info = statSync(exe, { throwIfNoEntry: false });

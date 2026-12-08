@@ -4,7 +4,7 @@
  */
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { copyFile, link, mkdir, rename, rm, stat, statfs } from 'node:fs/promises';
+import { copyFile, link, mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -244,7 +244,6 @@ export class DownloadQueue {
             if (!item.unpack)
                 continue;
             if ('folder' in item.unpack) {
-                await mkdir(item.unpack.folder, { recursive: true });
                 await unpackArchive(item.file, item.unpack.folder, item.unpack.members, item.unpack.strip);
             } else {
                 await inflateZipData(item.file, item.unpack.inflateTo, item.unpack.sha256);
@@ -325,13 +324,37 @@ async function checkFreeSpace(job: Job) {
 }
 
 /** Unpacks the archive `archive` into `folder` with the system's tar (Windows' own reads zip archives too): all of
- *  it, or the files that match `members` (tar wildcards) without their first `strip` folders. */
+ *  it, or the files that match `members` (tar wildcards) without their first `strip` folders. It unpacks into a
+ *  hidden temporary folder beside `folder` (which the search for engines skips) and moves the files into `folder` only
+ *  once all are unpacked, since the checks for downloaded engines and libraries take a file that is there as whole;
+ *  an attempt removes what an interrupted one left there. */
 export async function unpackArchive(archive: string, folder: string, members: readonly string[] = [], strip = 0)
     : Promise<void> {
+    const temp = path.join(path.dirname(folder), `.${path.basename(folder)}.unpacking`);
+    await rm(temp, { recursive: true, force: true });
+    await mkdir(temp, { recursive: true });
     const windows = process.platform === 'win32';
     // GNU tar from Git for Windows, which may come first on the PATH, would take "C:" for another computer's name
     const tar = windows ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
     // Windows' tar (bsdtar) takes every member as a pattern; GNU tar only with --wildcards
-    await promisify(execFile)(tar, ['-xf', archive, '-C', folder, ...strip ? [`--strip-components=${strip}`] : [],
+    await promisify(execFile)(tar, ['-xf', archive, '-C', temp, ...strip ? [`--strip-components=${strip}`] : [],
         ...members.length && !windows ? ['--wildcards'] : [], ...members], { windowsHide: true });
+    await moveInto(temp, folder);
+}
+
+/** Moves the files and folders in `from` into the folder `to` (made if absent), replacing files of the same name,
+ *  and removes `from`. */
+async function moveInto(from: string, to: string) {
+    if (!await stat(to).catch(() => undefined)) {
+        await rename(from, to);
+        return;
+    }
+    for (const entry of await readdir(from, { withFileTypes: true })) {
+        const source = path.join(from, entry.name), target = path.join(to, entry.name);
+        if (entry.isDirectory())
+            await moveInto(source, target);
+        else
+            await rename(source, target);
+    }
+    await rm(from, { recursive: true, force: true });
 }

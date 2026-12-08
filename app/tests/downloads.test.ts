@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFile, link, mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -278,10 +278,7 @@ describe('engine packages', () => {
         await mkdir(contents);
         await writeFile(path.join(contents, exe), 'program');
         await writeFile(path.join(contents, ENGINE_MANIFEST), JSON.stringify({ release: 'v2', backend: 'hip' }));
-        const archive = path.join(scratch, 'package.tar.gz');
-        // (Windows' own tar: Git's, which may come first on the PATH, takes "C:" for another computer's name)
-        const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot!, 'System32', 'tar.exe') : 'tar';
-        await promisify(execFile)(tar, ['-czf', archive, '-C', contents, '.']);
+        const archive = await makeArchive(contents);
         FILES.set('package.tar.gz', await readFile(archive));
         FILES.set('manifest.json', Buffer.from(JSON.stringify({ release: 'v2', backend: 'hip' })));
         const asset = (name: string, file = 'package.tar.gz') => ({ name, size: 1,
@@ -312,6 +309,28 @@ describe('engine packages', () => {
         expect(findEngineBuild('strata-qwen4', { downloads: engines,
             gpuLibraries: path.join(scratch, 'gpu-libraries') }))
             .toMatchObject({ exe: path.join(engines, 'v2', exe), backend: 'hip', libDirs: [] });
+    });
+});
+
+describe('unpackArchive', () => {
+    it('moves files into the folder only once all are unpacked, after removing what an interruption left', async () => {
+        const contents = path.join(scratch, 'unpack-contents'), folder = path.join(scratch, 'unpacked');
+        const big = randomBytes(2 ** 21);
+        await mkdir(path.join(contents, 'sub'), { recursive: true });
+        await writeFile(path.join(contents, 'a.dll'), 'a');
+        await writeFile(path.join(contents, 'sub', 'big.dll'), big);
+        const archive = await makeArchive(contents);
+        const cut = `${archive}.cut.tar.gz`;
+        await writeFile(cut, (await readFile(archive)).subarray(0, 2 ** 20));
+        await mkdir(folder);
+        await writeFile(path.join(folder, 'kept.dll'), 'kept');
+        await expect(unpackArchive(cut, folder)).rejects.toThrow();
+        expect(await readdir(folder)).toEqual(['kept.dll']);
+        await writeFile(path.join(scratch, '.unpacked.unpacking', 'stale.dll'), 'stale');
+        await unpackArchive(archive, folder);
+        expect((await readdir(folder)).sort()).toEqual(['a.dll', 'kept.dll', 'sub']);
+        expect(await readFile(path.join(folder, 'sub', 'big.dll'))).toEqual(big);
+        expect(await readdir(scratch)).not.toContain('.unpacked.unpacking');
     });
 });
 
@@ -396,3 +415,12 @@ describe('findUnconfiguredModels', () => {
                 .toEqual([files[0], elsewhere]);
         });
 });
+
+/** Packs the files in folder `contents` into a .tar.gz archive beside it, with the system's tar; returns its path. */
+async function makeArchive(contents: string): Promise<string> {
+    const archive = `${contents}.tar.gz`;
+    // (Windows' own tar: Git's, which may come first on the PATH, takes "C:" for another computer's name)
+    const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot!, 'System32', 'tar.exe') : 'tar';
+    await promisify(execFile)(tar, ['-czf', archive, '-C', contents, '.']);
+    return archive;
+}
