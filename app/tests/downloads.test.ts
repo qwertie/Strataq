@@ -153,6 +153,24 @@ describe('DownloadQueue', () => {
         }
     });
 
+    it('makes a file that an earlier download has under another name from that one, without downloading it',
+        async () => {
+            const folder = await mkdtemp(path.join(scratch, 'copy-'));
+            FILES.set('/shared.bin', Buffer.alloc(1000, 7));
+            const link = { url: `${base}/shared.bin`, size: 1000, sha256: createHash('sha256')
+                .update(Buffer.alloc(1000, 7)).digest('hex') };
+            const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+            try {
+                for (const name of ['a.bin', 'b.bin'])
+                    queue.add({ title: name, folder, items: [{ file: path.join(folder, name), link }] });
+                await expect.poll(() => queue.getStates().every(d => d.status === 'done')).toBe(true);
+            } finally {
+                await queue.close();
+            }
+            expect(asked.filter(a => a.startsWith('/shared.bin '))).toHaveLength(1);
+            expect(await readFile(path.join(folder, 'b.bin'))).toEqual(Buffer.alloc(1000, 7));
+        });
+
     it('closes an active partial file before removing it and starts the next job', async () => {
         const folder = await mkdtemp(path.join(scratch, 'remove-'));
         FILES.set('/remove.bin', Buffer.alloc(1000));
