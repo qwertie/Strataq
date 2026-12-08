@@ -256,8 +256,11 @@ computers may use Strataq:
   Strataq, or the key is turned off), such pages are refused; to use a chat page of another site, start Strataq with
   `--api-key KEY` and give that page the key.
 - The first time, Windows Firewall asks whether Node.js may use the network. Allow it on private networks.
-- Other computers can chat and use the APIs. Only the computer that runs Strataq can download models and engines,
-  build engines, change this setting and use the tools of MCP servers.
+- Other computers can chat, use the APIs and load models. Only the computer that runs Strataq can download models
+  and engines, build engines, change this setting and use the tools of MCP servers. Other computers can change only
+  some fields of a model configuration (the model, the GPUs and sampling, say), not the engine program, its
+  folders or its arguments, which could run any program; the model's files must be on the Strataq computer's own
+  drives.
 
 On the command line, `--network-exposed yes`, `no` or `auto` wins over the saved setting, and `--host ADDRESS`
 (where to listen) wins over both. `--api-key KEY` sets the key instead of the saved one; it is then always needed.

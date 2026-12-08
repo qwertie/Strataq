@@ -66,6 +66,33 @@ export const NEW_MODEL_CONFIG
     sampling: { temperature: 0.7 },
 };
 
+/** Gets a new copy of NEW_MODEL_CONFIG, to change or save. */
+export function getNewModelConfig(): ModelConfig {
+    return { args: [...NEW_MODEL_CONFIG.args], sampling: { ...NEW_MODEL_CONFIG.sampling } };
+}
+
+/**
+ *  The fields of a model configuration that a page on another computer may change, by path (`vision.mmproj` is the
+ *  `mmproj` key of the `vision` section). The others name programs, library folders, the environment or engine
+ *  arguments, through which a model configuration could run any program on this computer, so only this computer
+ *  changes them: the server refuses another computer's change to them (the server's remote-edits.ts) and the model
+ *  configuration editor locks them (its RemoteLock). The paths among them are REMOTE_PATHS.
+ */
+export const REMOTELY_EDITABLE: readonly string[] = ['model', 'tokenizer', 'model_name', 'arch', 'backend', 'gpu',
+    'layer_split', 'parallel', 'mtp', 'drafting', 'engine_ready_s', 'sampling', 'vision.mmproj', 'vision.model',
+    'vision.gpu', 'vision.max_tokens'];
+
+/** The fields of REMOTELY_EDITABLE that name a file or folder, and which it must be: another computer may set them
+ *  only to one on this computer's own drives. */
+export const REMOTE_PATHS: Readonly<Record<string, 'file' | 'folder' | 'file or folder'>> = {
+    model: 'file or folder', tokenizer: 'folder', 'vision.mmproj': 'file', 'vision.model': 'file',
+};
+
+/** Tells whether a page on another computer may change the field at `fieldPath` (REMOTELY_EDITABLE). */
+export function isRemotelyEditable(fieldPath: string): boolean {
+    return REMOTELY_EDITABLE.includes(fieldPath);
+}
+
 /** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
 export type ModelFamily = 'qwen' | 'deepseek41';
 
@@ -87,6 +114,8 @@ export interface ModelConfigList {
     configs: ModelConfigEntry[];
     /** The name of the loaded model configuration, if any. */
     loaded?: string;
+    /** True if the page that asks is on another computer, which may change only the REMOTELY_EDITABLE fields. */
+    fromOtherComputer: boolean;
     /** The downloaded models that no model configuration names: each one's single or first GGUF file. */
     unconfigured: string[];
 }

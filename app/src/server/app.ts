@@ -9,7 +9,8 @@ import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { ENGINES, type EngineBuildStart, type EngineCheck, type EngineSetupCheck } from '../base/engines.ts';
 import {
-    MCP_FILE_NAME, SERVER_SETTINGS_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry, type ModelConfigList,
+    getNewModelConfig, MCP_FILE_NAME, SERVER_SETTINGS_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry,
+    type ModelConfigList,
 } from '../base/model-configs.ts';
 import { isNetworkExposure, NETWORK_EXPOSURES, type NetworkChange, type NetworkInfo } from '../base/network.ts';
 import { findSetting, getNumber } from '../base/settings.ts';
@@ -40,6 +41,7 @@ import {
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
 import { ModelConfigStore } from './model-config-store.ts';
+import { checkRemoteEdit } from './remote-edits.ts';
 import { chatWithTools } from './tool-loop.ts';
 import { findUnconfiguredModels } from './unconfigured-models.ts';
 import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
@@ -290,14 +292,19 @@ export class AppServer implements ChatHost {
             requireLocal(req, 'Who may use Strataq can be changed only on the computer that runs it.');
             sendJson(res, 200, await this.changeNetwork(await readJson<NetworkChange>(req)));
         });
-        r.add('GET', '/api/model-configs', async (_, res) => {
+        r.add('GET', '/api/model-configs', async (req, res) => {
             const configs = await this.configs.list();
             sendJson(res, 200, { folder: this.configs.folder, configs, loaded: this.model?.entry.name,
                 unconfigured: await findUnconfiguredModels(this.options.folders.models, this.downloads.getStates(),
-                    configs) } satisfies ModelConfigList);
+                    configs),
+                fromOtherComputer: !isFromThisComputer(req.socket.remoteAddress) } satisfies ModelConfigList);
         });
         r.add('PUT', '/api/model-configs/:name', async (req, res, p) => {
             const body = await readJson<{ config: ModelConfig; oldName?: string }>(req);
+            // Another computer could otherwise make Strataq run any program (remote-edits.ts)
+            if (!isFromThisComputer(req.socket.remoteAddress))
+                await checkRemoteEdit(body.oldName ? await this.configs.get(body.oldName)
+                    : this.getUnsavedEntry(getNewModelConfig()), body.config);
             sendJson(res, 200, await this.configs.save(p.name, body.config, body.oldName));
         });
         r.add('DELETE', '/api/model-configs/:name', async (_, res, p) => {
