@@ -44,6 +44,9 @@ struct PagedCard {
     std::string id;
     strata::core::LinkSpeed link;                 ///< its link to RAM, measured at start
     double layer_ms = 0;                          ///< the predicted ms of one layer of a decode window on it
+    /// how many times faster copying an expert its pool evicts back to RAM is than reading it from the SSD, by its own
+    /// link (open_ram_pool); --copy-back auto copies when that pays (get_copy_back_gain_for)
+    double copy_back_gain = 0;
     strata::core::ExpertPages experts;            ///< the page pool: its experts and the conversations' pages
     /// the most experts one refill puts into its pool (strata::core::get_refill_batch)
     int refill_batch = 0;

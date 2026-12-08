@@ -449,9 +449,8 @@ PagedCard& add_card(Model& m, Conversation& conv, PagedCards& cards, ModelCards&
 bool open_pages(Model& m, PagedCard& card, ModelCard& mc, const PagedSettings& s, int64_t max_experts,
                 std::string& err);
 bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err);
-bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
-              strata::core::ExpertFiles& files, strata::core::RamExperts& ram, double& copy_back_gain,
-              std::string& err);
+bool open_ram(Model& m, PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
+              strata::core::ExpertFiles& files, strata::core::RamExperts& ram, std::string& err);
 bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, SplitDrive& split,
                      int handoff_rows, std::string& err);
 void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split);
@@ -592,8 +591,7 @@ int run_paged_engine(int argc, char** argv) {
     std::string err;
     strata::core::ExpertFiles files;
     strata::core::RamExperts ram;
-    double copy_back_gain = 0;
-    if (!open_files(m, files, err) || !open_ram(m, cards, model_cards, settings, files, ram, copy_back_gain, err)) {
+    if (!open_files(m, files, err) || !open_ram(m, cards, model_cards, settings, files, ram, err)) {
         std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
         return 1;
     }
@@ -636,7 +634,7 @@ int run_paged_engine(int argc, char** argv) {
         std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
         return 1;
     }
-    return strata::serve::serve_paged_model(model, cards, ram, copy_back_gain, settings);
+    return strata::serve::serve_paged_model(model, cards, ram, settings);
 }
 
 namespace {
@@ -1913,25 +1911,25 @@ bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err) {
     return opened;
 }
 
-/// Opens the RAM's page pool `ram` beside the cards' (open_ram_pool) and gets how many times faster copying an expert
-/// a GPU's pool evicts back to it is than an SSD read (`copy_back_gain`); it takes the profile's experts once the
-/// engine serves.  Its conversation layout has the whole model's regions, so that a paused conversation is one
+/// Opens the RAM's page pool `ram` beside the cards' (open_ram_pool), which sets each card's copy_back_gain; it takes
+/// the profile's experts once the engine serves.  Its conversation layout has the whole model's regions, so that a paused conversation is one
 /// conversation in it wherever the layer cut is (PagedQwen::get_ram_span).
-bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
-              strata::core::ExpertFiles& files, strata::core::RamExperts& ram, double& copy_back_gain,
-              std::string& err) {
+bool open_ram(Model& m, PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
+              strata::core::ExpertFiles& files, strata::core::RamExperts& ram, std::string& err) {
     std::vector<strata::core::ExpertKey> profile;
     for (const auto& [l, e] : m.profile_all.empty() ? m.profile : m.profile_all)
         profile.push_back({l, e});
     strata::core::StateLayout layout;
     const int ring = strata::kernels::kVerifyMaxT * (int) m.K;   // the experts of one layer of a step
     uint64_t prompt = 0;   // every card's prompt path's host buffers
-    for (size_t k = 0; k < model_cards.size(); ++k)
+    std::vector<const uint8_t*> slots;   // each card's first expert slot, where its copy back to RAM is timed
+    for (size_t k = 0; k < model_cards.size(); ++k) {
         prompt += get_prompt_bytes(m, model_cards[k], m.o.prefill_chunk, k + 1 < model_cards.size()).host;
+        slots.push_back(model_cards[k].cache->device_slot(0));
+    }
     return get_card_layout(m, cards.back(), model_cards.back(), 0, m.g.n_layers, layout, err) &&
-           strata::serve::open_ram_pool(kProgram, s, files, m.o.resident_headroom, ring, layout, cards[0],
-                                        get_blob_bytes(m, false), m.g.n_expert, profile, m.xcache.device_slot(0), prompt,
-                                        ram, copy_back_gain, err);
+           strata::serve::open_ram_pool(kProgram, s, files, m.o.resident_headroom, ring, layout, cards,
+                                        get_blob_bytes(m, false), m.g.n_expert, profile, slots, prompt, ram, err);
 }
 
 /// Gets why strata-qwen4 cannot run the loaded model `m` (empty: it can).

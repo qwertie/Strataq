@@ -609,7 +609,6 @@ int run_paged_engine(int argc, char** argv) {
     const std::vector<uint64_t> blobs = m.get_expert_bytes();
     strata::core::StateLayout layout;
     ConversationRegions at;
-    double copy_back_gain = 0;
     if (!describe_conversation(g, 0, g.nl, has_drafter, layout, at, err) || !m.place_experts(err) ||
         !files.open(m.get_file_paths(), m.get_expert_files(), err)) {
         std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
@@ -633,20 +632,21 @@ int run_paged_engine(int argc, char** argv) {
             return 1;
         }
     }
-    PagedCard& card = cards.front();
     if (x.adapt_every > 0 && x.adapt_swaps > 0)   // the routings the engine's adaptive tier counts
         m.get_usage().assign((size_t) g.nl * (size_t) g.n_exp, 0.0f);
     const std::vector<uint64_t> trunk(blobs.begin(), blobs.begin() + g.nl);   // (the RAM's pool: the trunk's experts)
     uint64_t prompt = 0;   // every card's prompt path's host buffers at the largest chunk
-    for (const PagedCard& c : cards)
+    std::vector<const uint8_t*> pages;   // each card's first page, where its copy back to RAM is timed
+    for (const PagedCard& c : cards) {
         prompt += model.get_prompt_buffers(c, model.get_prompt_ceiling(), model.get_prompt_ceiling()).host;
-    if (!strata::serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kCpuLaneExperts, layout, card, trunk,
-                                      g.n_exp, get_ranking(m, 0, g.nl, false), card.experts.pool().page_address(0),
-                                      prompt, ram, copy_back_gain, err)) {
+        pages.push_back(c.experts.pool().page_address(0));
+    }
+    if (!strata::serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kCpuLaneExperts, layout, cards, trunk,
+                                      g.n_exp, get_ranking(m, 0, g.nl, false), pages, prompt, ram, err)) {
         std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
         return 1;
     }
-    const int status = strata::serve::serve_paged_model(model, cards, ram, copy_back_gain, settings);
+    const int status = strata::serve::serve_paged_model(model, cards, ram, settings);
     m.save_profile();
     return status;
 }
