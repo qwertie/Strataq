@@ -1,6 +1,6 @@
 {
   "format": "strataq-benchmarks",
-  "version": 2,
+  "version": 3,
   "entries": [
     {
       "model": "Qwen3.8-Flash-Next",
@@ -12,13 +12,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.6,
+        "ramTotalGiB": 63.6,
         "ramAlloc": 13.7,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.6,
+            "vramGiB": 64,
+            "sharedGiB": 43.6,
             "alloc": 54.5
           }
         ]
@@ -135,13 +135,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.6,
+        "ramTotalGiB": 63.6,
         "ramAlloc": 13.6,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.6,
+            "vramGiB": 64,
+            "sharedGiB": 43.6,
             "alloc": 54.5
           }
         ]
@@ -259,17 +259,17 @@
         "os": "Linux",
         "arch": "x64",
         "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
-        "ramTotalGB": 46.9,
+        "ramTotalGiB": 46.9,
         "ramAlloc": 31.6,
         "gpus": [
           {
             "name": "NVIDIA GeForce RTX 3080",
-            "vramGB": 19.6,
+            "vramGiB": 19.6,
             "alloc": 18.1
           },
           {
             "name": "NVIDIA GeForce RTX 3060",
-            "vramGB": 11.6,
+            "vramGiB": 11.6,
             "alloc": 10
           }
         ]
@@ -377,13 +377,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.647281646728516,
+        "ramTotalGiB": 63.647281646728516,
         "ramAlloc": 13.6591796875,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.64727783203125,
+            "vramGiB": 64,
+            "sharedGiB": 43.64727783203125,
             "alloc": 54.1506233215332
           }
         ]
@@ -772,13 +772,13 @@
         "os": "Windows",
         "arch": "x64",
         "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-        "ramTotalGB": 63.647281646728516,
+        "ramTotalGiB": 63.647281646728516,
         "ramAlloc": 13.6591796875,
         "gpus": [
           {
             "name": "AMD Radeon(TM) 8060S Graphics",
-            "vramGB": 64,
-            "sharedGB": 43.64727783203125,
+            "vramGiB": 64,
+            "sharedGiB": 43.64727783203125,
             "alloc": 54.1506233215332
           }
         ]
@@ -1159,17 +1159,17 @@
         "os": "Linux",
         "arch": "x64",
         "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
-        "ramTotalGB": 46.902801513671875,
+        "ramTotalGiB": 46.902801513671875,
         "ramAlloc": 30.072265625,
         "gpus": [
           {
             "name": "NVIDIA GeForce RTX 3060",
-            "vramGB": 11.63262939453125,
+            "vramGiB": 11.63262939453125,
             "alloc": 10.356513977050781
           },
           {
             "name": "NVIDIA GeForce RTX 3080",
-            "vramGB": 19.58123779296875,
+            "vramGiB": 19.58123779296875,
             "alloc": 17.445537567138672
           }
         ]
