@@ -198,7 +198,7 @@ responsiveness at so little free memory was not measured, which is why the defau
 At start, strata-qwen4's pools also leave room for what it allocates after them: 256 MiB
 a card (352 on a later card of a layer split), what the old engine measured after its expert cache (#4474), and the
 drafter's head. The Memory panel changes the reserve while the engine runs ("Reserve free VRAM",
-`vram_reserve_mib`). A change counts from the next growth: in the largest size the panel offers, and in what a growth
+`vram-reserve-mib`). A change counts from the next growth: in the largest size the panel offers, and in what a growth
 gives back or holds to keep it free in dedicated memory. Saved as the default, it counts from the next start. It does
 not resize a pool by itself. The GPU's bar shows the reserve as "Kept free for other programs", at the start of the free
 memory (no more than is free and usable). After a growth found where the dedicated memory ends, the free memory past
@@ -689,7 +689,7 @@ guesses instead of the model's where the planner expects them to pay) and lookup
 (`--lookup-chain 1`), six choices in all. It sends only the settings a choice changes, so a `--suffix-draft` or
 `--lookup-chain` the engine started with stays unless the choice needs another value.
 
-**Draft acceptance** (`--draft-rule`, the Memory panel's choice of the same name, `CHANGE_SETTINGS draft_rule=`)
+**Draft acceptance** (`--draft-rule`, the Memory panel's choice of the same name, `CHANGE_SETTINGS draft-rule=`)
 decides which guesses a sampled request keeps. A greedy request always compares its guesses with the most likely
 token. `exact` keeps a guess only when it is the token the model draws without guesses, so the answers are those of
 decoding without drafts. `speculative` keeps a guess with probability min(1, p/q) and otherwise draws from what is
@@ -1080,8 +1080,8 @@ the same speed. It has not been measured on a discrete card, where it may be fas
 1. Start strata-qwen4 on one card with a model that does not fit in VRAM (Qwen3.8 IQ3_S on 10-12 GB), one conversation,
    your usual settings plus `--stats --step-profile on`. Write down the start's `PCIe probe ... -> pcie_frac` line
    and any later `PCIe share:` line.
-2. In that one engine, switch between the plans with `CHANGE_SETTINGS gpu_expert_plan=1` and `gpu_expert_plan=0`,
-   each time also giving the same `pcie_frac=<the share from step 1>` and `expert_skip_hack=<your value>`. Run the
+2. In that one engine, switch between the plans with `CHANGE_SETTINGS gpu-expert-plan=1` and `gpu-expert-plan=0`,
+   each time also giving the same `pcie-frac=<the share from step 1>` and `expert-skip-hack=<your value>`. Run the
    arms in the order 1, 0, 0, 1, 1, 0, 0, 1, each time two prompts of 256 tokens, greedy, and note the tok/s of each
    answer (the DONE line) and the `verify=` milliseconds of the `step-profile` lines.
 3. With `gpu_expert_plan=1`, run `pcie_frac` 0, 0.25, the probe's share, 0.75 and 1 in the same way.

@@ -195,6 +195,7 @@ function getSettingFlag(variable: string): string | undefined {
 const FLAG_ALIASES: Record<string, { flag: string; convert(value: string): string }> = {
     // --route-tail-skip R keeps each token's top R experts, which --expert-skip-hack spells -R
     '--route-tail-skip': { flag: '--expert-skip-hack', convert: v => /^\d+$/.test(v) ? String(-Number(v)) : v },
+    '--prefill': { flag: '--prefill-chunk', convert: v => v },
 };
 
 /** Tells whether `f` is `flag` or one of its older spellings. */

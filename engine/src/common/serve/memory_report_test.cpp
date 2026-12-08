@@ -32,7 +32,8 @@ int main() {
     gpu.add("experts", 50);
     r.at("ram").paused_budget = 800;
     check(&r.at("gpu0") == &gpu && r.memories.size() == 2, "at() finds a memory by its id");
-    r.settings = {{"context", 32768}, {"concurrent", 1}};
+    r.add_settings({{"conversation-tokens", 32768}, {"concurrent", 1}});
+    r.settings.emplace_back("gpu-mib", "18000,10000");
     const int32_t ids[] = {1, 2, 3};
     const std::vector<strata::core::HeldConversation> held = {
         {"main", "vram", "holding", ids, 3, 32768, 9999, 10},
@@ -44,7 +45,7 @@ int main() {
               "name=Radeon 8060S Graphics\n"
               "MEMORY ram paused=300 paused_count=2 paused_budget=800\n"
               "MEMORY ssd paused=70 paused_count=1\n"
-              "SETTINGS context=32768 concurrent=1\n"
+              "SETTINGS conversation-tokens=32768 concurrent=1 gpu-mib=18000,10000\n"
               "END_MEMORY\n",
           "the memories, the parked conversations by place, the settings");
     r.per_conversation = true;
@@ -53,7 +54,7 @@ int main() {
               "name=Radeon 8060S Graphics\n"
               "MEMORY ram paused_count=0 paused_budget=800\n"
               "CONVERSATION main vram holding 3 32768 9999 10\n"
-              "SETTINGS context=32768 concurrent=1\n"
+              "SETTINGS conversation-tokens=32768 concurrent=1 gpu-mib=18000,10000\n"
               "END_MEMORY\n",
           "a line per conversation");
     check(format_memory_report(MemoryReport{}, {}) == "SETTINGS\nEND_MEMORY\n", "an engine that knows nothing");
@@ -179,8 +180,8 @@ int main() {
     using Values = std::vector<std::pair<std::string, std::string>>;
     Values values;
     std::string err;
-    check(parse_settings_line("CHANGE_SETTINGS memory_mib.gpu0=4096  drafter=off", values, err) &&
-              values == Values{{"memory_mib.gpu0", "4096"}, {"drafter", "off"}},
+    check(parse_settings_line("CHANGE_SETTINGS gpu-mib=4096,2048  drafter=off", values, err) &&
+              values == Values{{"gpu-mib", "4096,2048"}, {"drafter", "off"}},
           "CHANGE_SETTINGS' fields, in order");
     check(!parse_settings_line("CHANGE_SETTINGS rows", values, err) && !err.empty(), "a field without a value");
     check(!parse_settings_line("CHANGE_SETTINGS", values, err) && !err.empty(), "no field");
