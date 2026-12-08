@@ -12,7 +12,7 @@ up as a failed parity case.
 the other way, an adapter is needed for any comparison with FLA). One layer's prompt call has `T` tokens (the engine's
 prefill chunk, not the whole prompt); the state and the convolution history carry from call to call.
 
-## One layer, in the order the engine runs it (`prefill.cpp`, `pt.mark` stages)
+## One layer, in the order the engine runs it (`prefill_run.cpp`, `pt.mark` stages)
 
 | Stage (STRATA_PREFILL_TIMING name) | Work | In the harness |
 |---|---|---|

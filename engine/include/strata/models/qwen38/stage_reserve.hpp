@@ -1,6 +1,6 @@
 // include/strata/models/qwen38/stage_reserve.hpp - what the layer split keeps free on a card when it sizes the expert cache.
 //
-// This is the arithmetic of `stage_room` in Model::load (src/models/qwen38/model.cpp), moved here unchanged so a host
+// This is the arithmetic of Model::get_stage_room (src/models/qwen38/model_split.cpp), moved here unchanged so a host
 // test can pin it (tests/program/stage_reserve_test.cpp). `reserve_mib` is exactly the sum that function subtracted
 // from the card's free memory before; the default placement does not change.
 //
