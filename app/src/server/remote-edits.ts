@@ -55,6 +55,7 @@ function findChanges(before: Record<string, unknown> | undefined, after: Record<
 async function checkLocalPath(field: string, value: unknown, kind: string, workingFolder: string) {
     if (typeof value !== 'string')
         throw new HttpError(403, `"${field}" must be a path.`);
+    // Links and mapped drives can still lead to a share; only paths that name one directly are rejected here.
     const file = path.resolve(workingFolder, value);
     if (isNetworkPath(value) || isNetworkPath(file))
         throw new HttpError(403, `"${field}" must be on this computer's own drives, not a network path: ${value}`);
@@ -63,10 +64,11 @@ async function checkLocalPath(field: string, value: unknown, kind: string, worki
         throw new HttpError(403, `"${field}" must be a ${kind} on this computer, and ${value} is not one.`);
 }
 
-/** Tells whether `file` is a path on another computer: `\\server\share` or `//server/share`, or `\\?\UNC\…`. A
- *  Windows path such as `\\?\C:\…` is local. */
+/** Tells whether `file` directly names a share or an NT namespace path. Extended local drive paths such as
+ *  `\\?\C:\models` are allowed. */
 export function isNetworkPath(file: string): boolean {
-    return /^[\\/]{2}/.test(file) && !/^[\\/]{2}[?.][\\/][a-z]:/i.test(file);
+    return /^[\\/]\?\?[\\/]/.test(file)
+        || /^[\\/]{2}/.test(file) && !/^[\\/]{2}[?.][\\/][a-z]:/i.test(file);
 }
 
 function isSection(value: unknown): value is Record<string, unknown> | undefined {

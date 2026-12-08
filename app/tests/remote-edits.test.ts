@@ -67,7 +67,16 @@ describe('model configuration edits from other computers', () => {
         expect((await save('a', { ...saved, tokenizer: 'm.gguf' }, 'a'))[0]).toBe(403);
         expect(isNetworkPath('\\\\?\\UNC\\server\\share\\m.gguf')).toBe(true);
         expect(isNetworkPath('\\\\?\\C:\\models\\m.gguf')).toBe(false);
+        expect(isNetworkPath('\\??\\UNC\\server\\share\\m.gguf')).toBe(true);
         expect(isNetworkPath('C:\\models\\m.gguf')).toBe(false);
+    });
+
+    it('refuses unexpected sections and prototype keys', async () => {
+        for (const change of [JSON.parse('{"__proto__":{"exe":"calc.exe"}}'),
+            { vision: [] }, { vision: { args: ['--anything'] } }, { constructor: { exe: 'calc.exe' } }]) {
+            expect((await save('a', { ...saved, ...change }, 'a'))[0]).toBe(403);
+        }
+        expect((await save('a', { ...getNewModelConfig(), model: modelFile }))[0]).toBe(400);
     });
 
     it('lets this computer change anything', async () => {
