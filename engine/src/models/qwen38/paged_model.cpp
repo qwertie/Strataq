@@ -1000,6 +1000,7 @@ strata::core::LayerSizes PagedQwen::get_layer_sizes(uint64_t page) const {
     const strata::core::ModelGeometry& g = m_.g;
     const std::vector<strata::core::StateRegion>& whole = ram_.pages().pool().layout().regions;   // (every layer's)
     strata::core::LayerSizes sizes;
+    sizes.prompt = kPromptPrice;
     std::string err;
     if (layer_dense_.empty() && !m_.get_layer_bytes(strata::core::WeightTable(), layer_dense_, err)) {
         std::fprintf(stderr, "%s: the layers' dense weights could not be priced, so the layer cut stays: %s\n",

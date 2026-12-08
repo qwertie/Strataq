@@ -22,9 +22,11 @@ constexpr uint64_t kGiB = 1ull << 30;
 double get_layer_ms(int sms, double ghz) { return strata::program::split_rules::get_layer_ms(sms * ghz); }
 
 /// Gets per-layer sizes shaped like Qwen3.8 IQ3_S: experts of 1,510,400 to 2,662,400 bytes, 56 MB of dense weights,
-/// a GDN layer's 3 MiB of state on three of four layers and K/V on the fourth.
+/// a GDN layer's 3 MiB of state on three of four layers and K/V on the fourth, and Qwen3.8's prompt price
+/// (qwen38::kPromptPrice).
 LayerSizes get_sizes() {
     LayerSizes s;
+    s.prompt = {0.66, 0.015};
     for (int64_t l = 0; l < kLayers; ++l) {
         s.expert.push_back(1510400 + (uint64_t) (l % 7) * 192000);
         s.dense.push_back(56ull << 20);
@@ -112,6 +114,10 @@ int main() {
             CHECK(fallback.cuts == std::vector<int64_t>{16});
             check_fills(fallback, kLayers);
         }
+        // and so must a model that measured no prompt price (DeepSeek V4.1)
+        SplitProblem unpriced = get_3060_3080(11 * kGiB, 19 * kGiB);
+        unpriced.prompt_price = {};
+        CHECK(plan_layer_split(unpriced, log).cuts == std::vector<int64_t>{16});
     }
     {   // a placement the engine cannot start is not chosen; with none startable, the fastest is (without the
         // three-layer retry, which looks only among startable placements), and it says so

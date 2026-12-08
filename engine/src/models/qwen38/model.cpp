@@ -1826,6 +1826,7 @@ int Model::load() {
         // coverage curve at any GPU count, with that exponent (a model whose routing is sharper or flatter).
         strata::core::SplitProblem problem;
         problem.n_layers = g.n_layers;
+        problem.prompt_price = kPromptPrice;
         for (int i = 0; i < ns; ++i)
             problem.cards.push_back({layer_ms[(size_t) i], link_scale[(size_t) i], link_gbps[(size_t) i]});
         for (const auto& pr : profile)

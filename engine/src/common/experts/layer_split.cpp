@@ -253,13 +253,15 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
         // #2644 (two cards): first a placement in which each card owns at least its layers of the stages that read a
         // prompt chunk fastest (4060 Ti 16 GB + 3060 12 GB: the three-layer rule's K=3 left the 3060 idle, -44%
         // prefill); those stages sum to every layer, so they allow one cut, and when it cannot start (or a link is
-        // unprobed), each card's share of the layers by its room for experts, read at the even split
+        // unprobed, or the model measured no PromptPrice), each card's share of the layers by its room for experts,
+        // read at the even split
         bool share_pick = false;
         if (ns == 2) {
-            const bool timed = std::all_of(p.cards.begin(), p.cards.end(),
-                                           [](const SplitCard& c) { return c.link_gbps > 0; });
+            const bool priced = p.prompt_price.is_known() &&
+                                std::all_of(p.cards.begin(), p.cards.end(),
+                                            [](const SplitCard& c) { return c.link_gbps > 0; });
             for (const bool by_prompt : {true, false}) {
-                if (share_pick || (by_prompt && !timed))
+                if (share_pick || (by_prompt && !priced))
                     continue;
                 std::vector<int64_t> floors;
                 if (by_prompt) {
@@ -396,6 +398,7 @@ SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector
     const std::vector<double> miss_scale = strata::program::split_rules::link_miss_scale(link_gbps);
     for (size_t k = 0; k < pool_bytes.size(); ++k)
         p.cards.push_back({layer_ms[k], miss_scale[k], link_gbps[k]});
+    p.prompt_price = sizes.prompt;
     p.expert_bytes = [expert = sizes.expert](int64_t layer) { return (int64_t) expert[(size_t) layer]; };
     p.room = [sizes, pool_bytes, conversations, tokens](int card, int64_t lb, int64_t le) {
         return (int64_t) pool_bytes[(size_t) card] - (int64_t) sizes.get_range_bytes(lb, le, conversations, tokens);
@@ -424,7 +427,8 @@ std::vector<int64_t> find_prompt_stages(const SplitProblem& p) {
         const int64_t lent = p.prompt_bytes ? p.prompt_bytes((int) i, lb, rules::kPromptChunkTokens) : 0;
         const int64_t room = std::max<int64_t>(p.room((int) i, lb, le) - lent, 0);
         const int64_t lacked = before[(size_t) le] - before[(size_t) lb] - room;
-        return rules::get_prompt_chunk_ms(le - lb, c.layer_ms, c.link_gbps, lacked);
+        return rules::get_prompt_chunk_ms(le - lb, c.layer_ms, c.link_gbps, lacked, p.prompt_price.expert_share,
+                                          p.prompt_price.token_layer_ratio);
     };
     // least_ms[i][e]: the least time of cards 0..i running layers [0, e); first[i][e]: card i's first layer then
     std::vector<std::vector<double>> least_ms((size_t) ns, std::vector<double>((size_t) L + 1, HUGE_VAL));

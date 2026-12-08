@@ -1226,7 +1226,8 @@ the layers by a prompt's cost instead (`split_rules::get_prompt_chunk_ms`, `find
 times a factor measured on the 3080; copies are 66% (what such a chunk uses) of the bytes of its layers' experts that
 its pool cannot hold while the prompt path borrows its buffers, over the host link the engine probes at start. A chunk
 goes through the cards in turn, so the cut with the least sum wins; it is written for any number of cards, but only
-two were measured. On this PC a 3060 layer costs 22 ms while the card holds all its experts and 224 ms beyond (its x4
+two were measured. The 66% and the factor are Qwen3.8's (`qwen38::kPromptPrice`); DeepSeek V4.1 has not measured
+them, so its automatic cut still shares the layers by room. On this PC a 3060 layer costs 22 ms while the card holds all its experts and 224 ms beyond (its x4
 link), a 3080 layer 47 ms (its copies), so the 3060 gets the 11 layers it can hold. Auto (11) against the old auto
 (17), A B B A, two reads each: 1,031 tokens 234-250 against 209-235 tok/s (+7%), 4,104 tokens 978-1,040 against
 786-818 (+26%), the word list 1,610-1,635 against 1,323-1,339 (+22%); decode 49.3-63.0 against 44.7-60.3 per chat.
