@@ -14,7 +14,8 @@ import { findDownloadedChip, findInstalledLibraries, findLibraryFolder, findRocm
     getLibraryFolder, planLibraryDownload } from '../src/downloads/gpu-libraries.ts';
 import { DownloadQueue } from '../src/downloads/queue.ts';
 import { getZipDataStart, inflateZipData, readZipEntries, readZipFile, type ReadBytes } from '../src/downloads/zip.ts';
-import { findChipFamily, getImportedLibraries, makeCudaLibraries, makeRocmLibraries }
+import { findChipFamily, findCudaRelease, findCudaVersion, getImportedLibraries, makeCudaLibraries,
+    makeRocmLibraries }
     from '../../tools/installation/gpu-library-manifests.ts';
 import { type RocmWheels } from '../../tools/installation/rocm-wheels.ts';
 
@@ -103,6 +104,31 @@ describe('chips', () => {
 });
 
 describe('making the manifest', () => {
+    it('finds the CUDA release of a toolkit\'s components in NVIDIA\'s lists', async () => {
+        // NVIDIA's index of its lists, and the compiler and cuBLAS of each release (as NVIDIA's: 13.0.2 and 13.0.3
+        // share their compiler)
+        const releases: Record<string, [string, string]> = { '12.9.1': ['12.9.86', '12.9.1.4'],
+            '13.0.1': ['13.0.48', '13.0.2.14'], '13.0.2': ['13.0.88', '13.1.0.3'], '13.0.3': ['13.0.88', '13.1.1.3'],
+            '13.1.0': ['13.1.80', '13.2.0.9'] };
+        FILES.set('/index/', Buffer.from(Object.keys(releases)
+            .map(r => `<a href="redistrib_${r}.json">redistrib_${r}.json</a>`).join('\n')));
+        for (const [release, [nvcc, cublas]] of Object.entries(releases))
+            FILES.set(`/index/redistrib_${release}.json`, Buffer.from(JSON.stringify(
+                { cuda_nvcc: { version: nvcc }, libcublas: { version: cublas } })));
+        const redist = `${base}/index/`;
+        expect(await findCudaRelease({ cuda_nvcc: '13.0.88', libcublas: '13.1.0.3' }, redist)).toBe('13.0.2');
+        // Without cuBLAS's version, the newest of the compiler's releases
+        expect(await findCudaRelease({ cuda_nvcc: '13.0.88' }, redist)).toBe('13.0.3');
+        await expect(findCudaRelease({ cuda_nvcc: '13.0.99' }, redist)).rejects.toThrow(/cuda_nvcc 13\.0\.99/);
+    });
+
+    it('takes the CUDA version from the toolkit\'s version.json first', async () => {
+        const toolkit = path.join(scratch, 'cuda');
+        await mkdir(toolkit, { recursive: true });
+        await writeFile(path.join(toolkit, 'version.json'), JSON.stringify({ cuda: { version: '13.0.1' } }));
+        expect(await findCudaVersion(`CMAKE_CUDA_COMPILER:FILEPATH=${toolkit}/bin/nvcc.exe\n`)).toBe('13.0.1');
+    });
+
     it('takes NVIDIA\'s archives from its list for the CUDA version', async () => {
         FILES.set('/redist/redistrib_13.0.2.json', Buffer.from(JSON.stringify(Object.fromEntries(
             ['cuda_cudart', 'libcublas'].map(c => [c, { 'windows-x86_64':

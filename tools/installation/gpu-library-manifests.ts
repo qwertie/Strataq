@@ -9,8 +9,9 @@
  *    of rocBLAS and hipBLASLt for the build's chips. The app fetches each file by its byte range; the wheels' RECORD
  *    files give their SHA-256.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { type GpuLibraries, type LibraryArchive, type ZipFileRange } from '../../app/src/base/engines.ts';
@@ -63,23 +64,43 @@ const DATA_FILES = /^((bin|lib)\/(rocblas|hipblaslt)\/library\/|\.kpack\/blas_li
 /** Number of range requests that run at once while reading wheels. */
 const PARALLEL_READS = 16;
 
-/** Finds the version of the CUDA Toolkit that a CUDA build (its CMakeCache.txt) was built with, from the
- *  `version.json` of the toolkit of its compiler (`13.0.2`). */
-export function findCudaVersion(cmakeCache: string): string {
+/** Finds the version of the CUDA Toolkit (`13.0.2`) that a CUDA build (its CMakeCache.txt) was built with: the one
+ *  in the `version.json` of the toolkit of its compiler, else the release in NVIDIA's lists whose compiler has the
+ *  version of the build's (`nvcc --version`: 13.0.88) and whose cuBLAS that of the toolkit's header, if it has one:
+ *  CUDA 13.0.2 and 13.0.3 differ only in cuBLAS. A toolkit installed from packages (NVIDIA's Linux container images)
+ *  or from the redistributable archives has no version.json. */
+export async function findCudaVersion(cmakeCache: string): Promise<string> {
     const nvcc = readCacheValue(cmakeCache, 'CMAKE_CUDA_COMPILER');
     if (!nvcc)
         throw new Error('The build names no CUDA compiler (CMAKE_CUDA_COMPILER).');
-    const file = path.join(path.dirname(path.dirname(nvcc)), 'version.json');
-    let text: string;
-    try {
-        text = readFileSync(file, 'utf8');
-    } catch {
-        // The compiler's own version (CMAKE_CUDA_COMPILER_VERSION, 13.0.88) is not the toolkit's, which names
-        // NVIDIA's list of its components
-        throw new Error(`The CUDA Toolkit's ${file} was not found, so the version of the toolkit that the build used `
-            + 'is unknown. Install the whole toolkit, which has it.');
+    const toolkit = path.dirname(path.dirname(nvcc)), file = path.join(toolkit, 'version.json');
+    if (existsSync(file))
+        return (JSON.parse(readFileSync(file, 'utf8')) as { cuda: { version: string } }).cuda.version;
+    const compiler = execFileSync(nvcc, ['--version'], { encoding: 'utf8' }).match(/\bV(\d+\.\d+\.\d+)/)?.[1];
+    if (!compiler)
+        throw new Error(`${nvcc} --version did not say the compiler's version.`);
+    const cublasHeader = path.join(toolkit, 'include', 'cublas_api.h');
+    const header = existsSync(cublasHeader) ? readFileSync(cublasHeader, 'utf8') : '';
+    const cublas = ['MAJOR', 'MINOR', 'PATCH', 'BUILD']
+        .map(part => header.match(new RegExp(`#define CUBLAS_VER_${part} (\\d+)`))?.[1]);
+    return findCudaRelease({ cuda_nvcc: compiler, ...cublas.every(Boolean) && { libcublas: cublas.join('.') } });
+}
+
+/** Finds the newest CUDA release in NVIDIA's lists at `redist`, among those of the compiler's major and minor
+ *  version, whose components have the versions `components` gives (`{ cuda_nvcc: '13.0.88' }`). */
+export async function findCudaRelease(components: { cuda_nvcc: string } & Record<string, string>,
+    redist = NVIDIA_REDIST): Promise<string> {
+    const series = components.cuda_nvcc.split('.').slice(0, 2).join('.') + '.';
+    const releases = [...new Set([...(await fetchText(redist)).matchAll(/redistrib_(\d+\.\d+\.\d+)\.json/g)]
+        .map(m => m[1]).filter(r => r.startsWith(series)))]
+        .sort((a, b) => Number(b.split('.')[2]) - Number(a.split('.')[2]));
+    for (const release of releases) {
+        const list = await fetchJson<Record<string, { version?: string }>>(`${redist}redistrib_${release}.json`);
+        if (Object.entries(components).every(([component, version]) => list[component]?.version === version))
+            return release;
     }
-    return (JSON.parse(text) as { cuda: { version: string } }).cuda.version;
+    throw new Error(`None of NVIDIA's lists at ${redist} has a CUDA release of ${Object.entries(components)
+        .map(([c, v]) => `${c} ${v}`).join(' and ')}, so the version of the toolkit that the build used is unknown.`);
 }
 
 /** Finds the version of ROCm and the chips (`gfx1151`) that a HIP build (its CMakeCache.txt) was built for. */

@@ -59,7 +59,7 @@ for (const file of [...programs.map(exe), ...existsSync(path.join(buildFolder, '
 const imports = [...new Set(programs.flatMap(p => getImportedLibraries(readFileSync(path.join(buildFolder, exe(p))))))];
 const rocm = backend === 'hip' ? findRocmBuild(cmakeCache) : undefined;
 const gpuLibraries = [rocm ? await makeRocmLibraries(rocm.version, rocm.chips, imports, windows)
-    : await makeCudaLibraries(findCudaVersion(cmakeCache), windows)];
+    : await makeCudaLibraries(await findCudaVersion(cmakeCache), windows)];
 if (windows && rocm)
     copyMsvcRuntime(contents);
 const manifest = JSON.stringify({ release, backend, gpuLibraries } satisfies EngineManifest);

@@ -39,7 +39,9 @@ go on after a restart.
 `package-engines.ts` writes into the manifest which of the maker's libraries the programs need, with exact versions,
 taken from the build (`gpu-library-manifests.ts`):
 
-- **NVIDIA**: the CUDA version comes from the build's toolkit (`version.json` beside the compiler's `bin`). The app
+- **NVIDIA**: the CUDA version comes from the build's toolkit: its `version.json` (beside the compiler's `bin`), or,
+  for a toolkit without one (NVIDIA's Linux container images, the redistributable archives), the release in NVIDIA's
+  lists whose compiler and cuBLAS have the versions of the build's (CUDA 13.0.2: nvcc 13.0.88, cuBLAS 13.1.0.3). The app
   downloads NVIDIA's redistributable archives of the CUDA runtime and cuBLAS for that version from
   `https://developer.download.nvidia.com/compute/cuda/redist/`, checks them against the SHA-256 that NVIDIA's list for
   the version gives, and unpacks only their shared libraries (`cudart64_13.dll`, `cublas64_13.dll`,
