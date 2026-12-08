@@ -58,7 +58,7 @@ import {
 import {
     getArg, getFamily, NEW_PRESET, setArg, splitArgs, type Preset, type PresetEntry,
 } from '../src/base/presets.ts';
-import { findSetting } from '../src/base/settings.ts';
+import { findSetting, getNumber } from '../src/base/settings.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineSettings } from '../src/engine/engine-help.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
@@ -67,7 +67,7 @@ import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { PresetStore } from '../src/server/presets-store.ts';
 import {
-    checkTests, getChangeValues, getStandardTests, getStartValues, parseTestList, routeSettings,
+    checkTests, getStandardTests, getStartValues, parseTestList, routeSettings,
 } from './benchmark/battery.ts';
 
 /** The checkout's folder, where presets and `benchmarks/` are. */
@@ -91,8 +91,6 @@ const STANDARD_KEPT_FLAGS = [...MODEL_FILE_FLAGS, '--eos', '--gpu-mib', '--ram-m
  *  measured at start. */
 const BENCHMARK_FLAGS: [string, string][] = [['--vision', 'off'], ['--save-on-shutdown', 'off'],
     ['--measure-memory', '1']];
-/** The drafter setting's values, by the number the engine reports. */
-const DRAFTER_MODES = ['off', 'on', 'auto'];
 /** The tokens of an answer after which the drafter's automatic setting has decided for new settings (it decides
  *  after 50). */
 const DRAFTER_DECISION_TOKENS = 100;
@@ -311,7 +309,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         // Prompt trials are shared by drafter state. Settings that affect prefill need --unload-between
         // for separate prompt measurements.
         const promptMeasured = new Set<boolean>();
-        let drafterTests = start.settings.drafter !== 0;   // (0: off, or no drafter)
+        let drafterTests = start.settings.drafter !== 'off';   // (also without a drafter)
         let firstReport: MemoryReport | undefined;
         for (const [i, test] of tests.entries()) {
             const label = formatTest(test), drafts = test.rows > test.concurrency;
@@ -320,8 +318,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
                 continue;
             const changed = await model.engine.changeSettings({ ...restore, concurrent: test.concurrency,
                 rows: test.rows, lookahead: test.rows - test.concurrency,
-                drafter: drafts ? DRAFTER_MODES[start.settings.drafter] ?? 'off' : 'off',
-                ...getChangeValues(routed[i].live) });
+                drafter: drafts ? start.settings.drafter ?? 'off' : 'off', ...routed[i].live });
             if (changed.settings.concurrent !== test.concurrency || changed.settings.rows !== test.rows) {
                 console.log(`  ${label}: skipped; the engine took ${changed.settings.concurrent} conversations and `
                     + `${changed.settings.rows} rows`);
@@ -348,14 +345,16 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         return {
             inputs: {
                 model: getModelName(profile.preset), quant: getQuant(profile.preset),
-                modelSpec: formatModelSpec({ totalMiB: s.weights_mib ?? 0, expertMiB: s.expert_weights_mib ?? 0,
-                    expertsPerToken: s.experts_per_token ?? 0, expertsPerLayer: s.experts_per_layer ?? 0 }),
+                modelSpec: formatModelSpec({ totalMiB: getNumber(s.weights_mib) ?? 0,
+                    expertMiB: getNumber(s.expert_weights_mib) ?? 0,
+                    expertsPerToken: getNumber(s.experts_per_token) ?? 0,
+                    expertsPerLayer: getNumber(s.experts_per_layer) ?? 0 }),
                 commit: getCommit(),
                 engineSha256: createHash('sha256').update(await readFile(getEngineCommand(profile, logs).exe))
                     .digest('hex'),
                 hardware: getHardware(firstReport), settings: getSettings(profile.preset, standard, sampling),
-                engineReported: { drafter: DRAFTER_MODES[s.drafter ?? 0] ?? '?',
-                    draftRule: start.details.draft_rule ?? '?', prefillChunk: s.prefill_chunk },
+                engineReported: { drafter: String(s.drafter ?? '?'), draftRule: String(s['draft-rule'] ?? '?'),
+                    prefillChunk: getNumber(s['prefill-chunk']) },
             },
             load: { date, engine: path.basename(getEngineCommand(profile, logs).exe),
                 transfer: await readTransferSpeeds(profile, logs), prompt },
@@ -463,7 +462,7 @@ async function readPrompt(model: LoadedModel, prompt: string, keys: Record<strin
 async function measureGeneration(model: LoadedModel, keys: Record<string, string | number>,
     onStart: () => Promise<void>): Promise<GenTrial> {
     const report = await model.engine.getMemory();
-    const conversations = Math.max(1, report.settings.concurrent ?? 1);
+    const conversations = Math.max(1, getNumber(report.settings.concurrent) ?? 1);
     const stop = new AbortController();
     const generating = new Array<boolean>(conversations).fill(false);
     let phase: 'warm-up' | 'measure' = 'warm-up';
@@ -565,7 +564,8 @@ function getRoom(model: LoadedModel, prompt: readonly number[]): number {
  *  engines keep the dense weights in the GPUs). The report's expert category also includes drafter experts;
  *  exact main-model residency needs a separate engine counter. */
 function getVramPct(report: MemoryReport): number {
-    const total = report.settings.weights_mib ?? 0, experts = report.settings.expert_weights_mib ?? 0;
+    const total = getNumber(report.settings.weights_mib) ?? 0;
+    const experts = getNumber(report.settings.expert_weights_mib) ?? 0;
     const gpuExperts = getGpus(report).reduce((sum, m) => sum + (m.uses.experts ?? 0), 0) / 2 ** 20;
     return total > 0 ? Math.round(1000 * (total - experts + gpuExperts) / total) / 10 : 0;
 }
@@ -618,7 +618,7 @@ function getHardware(report: MemoryReport): Hardware {
     return {
         os: os_, arch: process.arch, cpu: os.cpus()[0]?.model.trim() ?? '?',
         ramTotalGB: getGB(os.totalmem()),
-        ramAlloc: getGB((report.settings['memory_mib.ram'] ?? 0) * 2 ** 20),
+        ramAlloc: getGB((getNumber(report.settings['ram-mib']) ?? 0) * 2 ** 20),
         gpus: getGpus(report).map(m => ({
             name: m.name ?? m.id, vramGB: getGB(m.total ?? 0),
             ...m.shared ? { sharedGB: getGB(m.shared) } : {}, alloc: getGB(m.setting ?? 0),

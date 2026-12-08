@@ -2,7 +2,7 @@ import { observer, useObservable } from '@legendapp/state/react';
 import { useState } from 'react';
 
 import { type MemoryReport } from '../../../base/engine-types.ts';
-import { SETTINGS, type LiveValues, type SettingInfo } from '../../../base/settings.ts';
+import { getSettingName, SETTINGS } from '../../../base/settings.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
@@ -18,14 +18,13 @@ export const LiveSettings = observer(function LiveSettings(p: {
     const staged$ = useObservable<Record<string, string | undefined>>({});
     const [error, setError] = useState('');
     const staged = staged$.get();
-    const live = getLiveValues(p.report);
-    const shown = SETTINGS.filter(s => s.live && !s.live.startsWith('memory_mib.') && live[s.live] !== undefined
-        && (s.live !== 'context' || live.context_capacity !== undefined));
-    const changes: Record<string, string> = Object.fromEntries(shown
-        .filter(s => staged[s.live!] !== undefined && staged[s.live!] !== formatLive(s, live[s.live!]))
-        .map(s => [s.live!, staged[s.live!]!]));
-    const unlisted = Object.entries(p.report.settings).filter(([k]) => !SETTINGS.some(s => s.live === k)
-        && !k.startsWith('memory_mib.'));
+    const live = p.report.settings;
+    const shown = SETTINGS.filter(s => s.live && live[getSettingName(s)] !== undefined
+        && (s.flag !== '--conversation-tokens' || live.context_capacity !== undefined));
+    const changes: Record<string, string> = Object.fromEntries(shown.map(getSettingName)
+        .filter(name => staged[name] !== undefined && staged[name] !== String(live[name]))
+        .map(name => [name, staged[name]!]));
+    const unlisted = Object.entries(live).filter(([k]) => !shown.some(s => getSettingName(s) === k));
 
     return (
         <Section title="Live settings" info={<>These change the running engine. Values shown are the engine's
@@ -33,9 +32,9 @@ export const LiveSettings = observer(function LiveSettings(p: {
             <FlexColumn gap={12}>
                 <SettingGroups settings={shown} field={s => <SettingField key={s.flag} setting={s} live={live}
                     value={{
-                        get: () => staged[s.live!] ?? formatLive(s, live[s.live!]),
-                        set: v => staged$[s.live!].set(v === true ? 'on' : v),
-                        name: s.live,
+                        get: () => staged[getSettingName(s)] ?? String(live[getSettingName(s)]),
+                        set: v => staged$[getSettingName(s)].set(v === true ? 'on' : v),
+                        name: getSettingName(s),
                     }}/>}/>
                 {unlisted.length > 0 && <div className="muted small">Also reported: {unlisted.map(([k, v]) =>
                     `${k}=${v}`).join(', ')}</div>}
@@ -52,7 +51,7 @@ export const LiveSettings = observer(function LiveSettings(p: {
         </Section>);
 
     async function apply(save: boolean) {
-        const risky = SETTINGS.filter(s => s.risky && s.live && s.live in changes);
+        const risky = shown.filter(s => s.risky && getSettingName(s) in changes);
         if (risky.length && !await askToConfirm({ title: 'Change a risky setting?', confirmLabel: 'Change it',
             message: <>{risky.map(s => s.label).join(' and ')} can make answers worse. Change it anyway?</> }))
             return;
@@ -65,19 +64,3 @@ export const LiveSettings = observer(function LiveSettings(p: {
         }
     }
 });
-
-/** Gets the live values the engine reported, with the text facts it reports separately (the draft rule). */
-function getLiveValues(report: MemoryReport): LiveValues {
-    return { ...report.settings, ...(report.details.draft_rule ? { draft_rule: report.details.draft_rule } : {}) };
-}
-
-/** Formats a reported value the way the engine takes it: switches as on/off, word settings as their word. */
-function formatLive(s: SettingInfo, value: number | string | undefined): string | undefined {
-    if (value === undefined)
-        return undefined;
-    if (s.kind === 'switch')
-        return Number(value) ? 'on' : 'off';
-    if (s.kind === 'words' && typeof value === 'number')
-        return s.words?.[value]?.[0] ?? String(value);
-    return String(value);
-}

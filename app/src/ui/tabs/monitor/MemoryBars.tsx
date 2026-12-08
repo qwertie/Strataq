@@ -24,7 +24,8 @@ const MIB = 2 ** 20;
 export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }) {
     return (
         <FlexColumn gap={14}>
-            {p.report.memories.filter(m => m.total).map(m => <MemoryBar key={m.id} memory={m} onChange={p.onChange}/>)}
+            {p.report.memories.filter(m => m.total).map(m => <MemoryBar key={m.id} memory={m}
+                onChange={(mib, also) => p.onChange({ ...getPoolChange(p.report, m, mib), ...also })}/>)}
             {p.report.shortfall && <div className="issue-warning">{p.report.shortfall}</div>}
         </FlexColumn>);
 }
@@ -32,7 +33,22 @@ export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }
 /** Changes live settings and gets the engine's report afterwards. */
 type ChangeSettings = (set: Record<string, number | string>) => Promise<MemoryReport>;
 
-function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
+/** Gets the settings that make memory `m`'s pool (with a GPU's dense weights) `mib` MiB: `ssd-pause-mib`,
+ *  `ram-mib`, or `gpu-mib` with every card's size as `report` has it but `m`'s, the cards being the GPU memories
+ *  in the report's order. */
+function getPoolChange(report: MemoryReport, m: MemoryInfo, mib: number): Record<string, number | string> {
+    if (m.id === 'ssd')
+        return { 'ssd-pause-mib': mib };
+    if (m.id === 'ram')
+        return { 'ram-mib': mib };
+    const cards = String(report.settings['gpu-mib']).split(',');
+    cards[report.memories.filter(x => x.id.startsWith('gpu')).findIndex(x => x.id === m.id)] = String(mib);
+    return { 'gpu-mib': cards.join(',') };
+}
+
+/** Draws a memory's bar; `onChange` resizes its pool to `mib` MiB, changing the fields of `also` with it. */
+function MemoryBar(p: { memory: MemoryInfo; onChange(mib: number, also?: Record<string, string>)
+    : Promise<MemoryReport> }) {
     // An APU's bar spans its dedicated memory and the RAM it may borrow, both of which `free` counts
     const m = p.memory, total = m.total!, span = total + (m.shared ?? 0);
     const bar = useRef<HTMLDivElement>(null);
@@ -44,7 +60,6 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
     // Draggable restores the start value after an Escape has ended the drag; that is ignored
     const dragging = useRef(false);
     const [error, setError] = useState('');
-    const key = m.id === 'ssd' ? 'ssd_pause_mib' : `memory_mib.${m.id}`;
     const poolBytes = m.id === 'ssd' ? m.pausedBudget : m.setting;
     const used = Object.values(m.uses).reduce((a, b) => a + b, 0);
     const others = m.free != null ? Math.max(0, span - m.free - used) : 0;
@@ -78,7 +93,7 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
                 {dividerAt != null &&
                     <Draggable className="memory-divider" tabIndex={0}
                         style={{ left: `${100 * Math.min(1, dividerAt)}%` }}
-                        title={`Drag to resize the engine's pool (${key})`}
+                        title="Drag to resize the engine's pool"
                         xValue={{ get: () => dividerMiB!, set: v => dragging.current && setDragMiB(clamp(v)) }}
                         onStartDrag={() => (dragging.current = true)}
                         xPerPixel={() => span / MIB / (bar.current?.clientWidth || 1)}
@@ -114,11 +129,10 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
         if (mib == null)
             return;
         try {
-            const set = { [key]: mib };
-            const now = (await p.onChange(set)).memories.find(x => x.id === m.id);
+            const now = (await p.onChange(mib)).memories.find(x => x.id === m.id);
             if (now?.extra.dedicated_full && mib * MIB > (now.setting ?? 0)
                 && await isSharedMemoryWanted(now, mib * MIB))
-                await p.onChange({ ...set, shared_memory: 'on' });
+                await p.onChange(mib, { shared_memory: 'on' });
             setError('');
         } catch (e) {
             setError((e as Error).message);

@@ -4,12 +4,12 @@ import { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { type EngineStats, type MemoryReport } from '../base/engine-types.ts';
+import { type EngineStats, type LiveValues, type MemoryReport } from '../base/engine-types.ts';
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { ENGINES, type EngineCheck } from '../base/engines.ts';
 import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
-import { SETTINGS } from '../base/settings.ts';
+import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { findEngineBuild } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
@@ -326,19 +326,15 @@ export class AppServer implements ChatHost {
     }
 
     /** Writes changed live settings into the loaded preset's engine arguments, as its new defaults. Settings
-     *  without an engine flag (such as `shared_memory`) are left out. A pool's size is saved as the engine has it
-     *  after the change (`settings`, its live values); `--gpu-mib` takes one size per card, so a change to any card
-     *  saves every card's, in the engine's order. */
-    private async saveLiveSettings(values: Record<string, number | string>, settings: Record<string, number>) {
+     *  without an engine flag (such as `shared_memory`) are left out. A pool's size (`gpu-mib`, `ram-mib`) is saved
+     *  as the engine has it after the change (`settings`, its live values), as it rounds the size asked for. */
+    private async saveLiveSettings(values: LiveValues, settings: LiveValues) {
         const entry = this.requireModel().entry;
         let args = entry.preset.args ?? [];
-        const cards = Object.keys(settings).filter(k => k.startsWith('memory_mib.gpu'));
-        if (cards.some(k => k in values))
-            args = setArg(args, '--gpu-mib', cards.map(k => settings[k]).join(','));
-        for (const [key, value] of Object.entries(values)) {
-            const setting = !cards.includes(key) && SETTINGS.find(s => s.live === key);
-            if (setting)
-                args = setArg(args, setting.flag, key === 'memory_mib.ram' ? String(settings[key])
+        for (const [name, value] of Object.entries(values)) {
+            const setting = findSetting(`--${name}`);
+            if (setting?.live)
+                args = setArg(args, setting.flag, POOL_SIZES.includes(name) ? String(settings[name])
                     : setting.kind !== 'switch' ? String(value)
                     : value === 'on' || Number(value) === 1 ? 'on' : 'off');
         }
@@ -347,8 +343,11 @@ export class AppServer implements ChatHost {
     }
 }
 
+/** The settings that size the engine's pools, which it rounds (saveLiveSettings). */
+const POOL_SIZES = ['gpu-mib', 'ram-mib'];
+
 /** Adds the sizes the engine leaves to the system: the RAM's, and the SSD's (the disk of the engine's pause
- *  folder, whose pool is the pause allowance `ssd_pause_mib`). */
+ *  folder, whose pool is the pause allowance `ssd-pause-mib`). */
 async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
     const ram = report.memories.find(m => m.id === 'ram');
     if (ram) {
@@ -360,7 +359,7 @@ async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
     if (ssd && disk) {
         ssd.total ??= disk.blocks * disk.bsize;
         ssd.free ??= disk.bavail * disk.bsize;
-        const budget = report.settings.ssd_pause_mib;
+        const budget = getNumber(report.settings['ssd-pause-mib']);
         if (budget != null && ssd.pausedBudget == null) {
             ssd.pausedBudget = budget * 2 ** 20;
             ssd.smallest ??= 0;

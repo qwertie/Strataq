@@ -9,6 +9,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -28,6 +29,12 @@ int main() {
     check(std::strcmp(strata::get_primary_option("--reserve-mib"), "--vram-reserve-mib") == 0, "--reserve-mib");
     for (const char* name : {"--gpu", "--prefill-chunk", "--model", "native", "--native-dense-gguf"})
         check(strata::get_primary_option(name) == name, "a name outside the table is kept");
+    // a name given outside the command line, as CHANGE_SETTINGS gives it: an alias's primary and value
+    using Setting = std::pair<std::string, std::string>;
+    check(strata::get_primary_setting("route-tail-skip", "7") == Setting("expert-skip-hack", "-7") &&
+              strata::get_primary_setting("prefill", "4096") == Setting("prefill-chunk", "4096") &&
+              strata::get_primary_setting("rows", "4") == Setting("rows", "4"),
+          "get_primary_setting");
 
     // listed settings leave the command line for the settings, in each form; other arguments stay in order
     strata::Settings& s = strata::settings();

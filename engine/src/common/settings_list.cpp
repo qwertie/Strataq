@@ -423,7 +423,7 @@ constexpr SettingInfo kSettings[] = {
     {"conversation-idle-seconds", Int, Shared, Default,
      "Sets the age after which an idle conversation may leave the GPU when memory is short. Default 66.", true},
     {"conversation-tokens", Int, Shared, Default,
-     "Sets the most tokens one conversation may hold (live as `context`). Default: the loaded capacity.", true},
+     "Sets the most tokens one conversation may hold. Default: the loaded capacity.", true},
     {"copy-back", Text, Shared, Default,
      "Copies experts the GPU's pool evicts to the RAM's pool: auto (where faster than the SSD), on or off.", true},
     {"decode-share-percent", Int, Shared, Default,
@@ -453,8 +453,8 @@ constexpr SettingInfo kSettings[] = {
      "Lets each token leave out this many of its lowest-ranked experts that the GPU lacks; -R keeps its top R "
      "instead. Changes answers. Default: the model's (strata-qwen4: 3 where it helps).", true},
     {"gpu-mib", Text, Shared, Default,
-     "Sets each card's memory for its pool and dense weights in MiB, one per card (live as memory_mib.<card>). "
-     "Default: what the GPU has free.", true},
+     "Sets each card's memory for its pool and dense weights in MiB, one per card (the last serves the cards "
+     "beyond it). Default: what the GPU has free.", true},
     {"lookahead", Int, Shared, Default, "Sets how many drafted tokens a conversation's step checks.", true},
     {"lookup-chain", Int, Shared, Default,
      "Sets how many tokens a lookup in the conversation may draft (0 to 7). Default 0, off.", true},
@@ -469,7 +469,7 @@ constexpr SettingInfo kSettings[] = {
     {"raise-io-priority", Switch, Shared, OptIn,
      "Windows, paged engines: puts a low inherited disk priority back to normal at start. Off by default."},
     {"ram-mib", Int, Shared, Default,
-     "Sets the RAM's pool in MiB (live as memory_mib.ram). Default: the room the RAM has.", true},
+     "Sets the RAM's pool in MiB. Default: the room the RAM has.", true},
     {"remote-experts", Text, Shared, Default,
      "Lets a card compute experts of other cards' layers in one hop: auto, on or off. Default auto."},
     {"route-log", Text, Shared, Debug,
@@ -1810,7 +1810,7 @@ std::string negate(std::string_view value) {
 
 constexpr SettingAlias kAliases[] = {
     // older names of engine options: strata-dsv41's and strata-q36's, and the Qwen engines' --prefill and --native,
-    // which the app still writes (app/src/base/settings.ts)
+    // which older presets have and the app still writes (app/src/base/settings.ts)
     {"reserve-mib", "vram-reserve-mib", true},
     {"eos", "eos-ids", true},
     {"slots", "batch", true},
@@ -1862,6 +1862,12 @@ const SettingInfo* find_setting(std::string_view name) {
     const auto it = std::find_if(std::begin(kSettings), std::end(kSettings),
                                  [&](const SettingInfo& s) { return name == s.name; });
     return it != std::end(kSettings) ? &*it : nullptr;
+}
+
+std::pair<std::string, std::string> get_primary_setting(std::string_view name, std::string_view value) {
+    const SettingAlias* a = find_alias(name);
+    return a != nullptr ? std::pair(std::string(a->primary), get_primary_value(*a, value))
+                        : std::pair(std::string(name), std::string(value));
 }
 
 const char* get_primary_option(const char* option) {

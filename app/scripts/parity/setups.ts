@@ -34,7 +34,7 @@ export const PURE_LAYERS = 0.1;
 /** The mixed setups and their share of the experts on the GPU. */
 const GPU_SHARE = { mix80: 0.8, mix20: 0.2, cpu: 0 };
 /** The settings that make routing depend on where the experts are. */
-const ROUTING_SETTINGS = ['route_prior_pct', 'expert_skip_hack', 'expert_drop_pct_hack', 'disk_skip_hack'];
+const ROUTING_SETTINGS = ['route-prior-pct', 'expert-skip-hack', 'expert-drop-pct-hack', 'disk-skip-hack'];
 /** Most runs of a setup that adds the experts its previous run reached outside its placement. */
 const MAX_RUNS = 8;
 
@@ -80,10 +80,10 @@ export async function runSetups(engine: ParityEngine, ids: number[], forced: num
 
 /** Sets the route prior and the expert skips to 0 where the engine has them and they are not; gets their old values,
  *  which `changeSettings` puts back. */
-export async function switchRoutingOff(engine: ParityEngine): Promise<Record<string, number>> {
+export async function switchRoutingOff(engine: ParityEngine): Promise<Record<string, number | string>> {
     const { settings } = await engine.getMemory();
     const routing = Object.fromEntries(ROUTING_SETTINGS.filter(k => (settings[k] ?? 0) !== 0)
-        .map(k => [k, settings[k]]));
+        .map(k => [k, settings[k]!]));
     if (Object.keys(routing).length)
         await engine.changeSettings(Object.fromEntries(Object.keys(routing).map(k => [k, 0])));
     return routing;
