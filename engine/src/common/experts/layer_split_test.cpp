@@ -44,9 +44,10 @@ std::vector<int32_t> get_ranked_layers() {
 }
 
 /// Gets the problem of a 3060 (12 GB, x4 link) then a 3080 (20 GB, x16) whose engine takes `mem_3060` and `mem_3080`.
-SplitProblem get_3060_3080(uint64_t mem_3060, uint64_t mem_3080) {
+/// `links`: the links' probed GB/s (0: unprobed).
+SplitProblem get_3060_3080(uint64_t mem_3060, uint64_t mem_3080, const std::vector<double>& links = {3.2, 24.0}) {
     SplitProblem p = make_paged_split_problem(get_sizes(), {mem_3060, mem_3080},
-                                              {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, {3.2, 24.0}, 1, 8192);
+                                              {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, links, 1, 8192);
     p.ranked_layers = get_ranked_layers();
     return p;
 }
@@ -98,17 +99,16 @@ int main() {
         const SplitPlan small = plan_layer_split(get_3060_3080(3 * kGiB, 19 * kGiB), log);
         CHECK(small.cuts.size() == 1 && small.cuts[0] <= plan.cuts[0]);
         check_fills(small, kLayers);
+        // a cut the 3060 cannot run: the prompt's next best, not the three-layer rule's K=3
+        SplitProblem p = get_3060_3080(11 * kGiB, 19 * kGiB);
+        p.can_run = [k = plan.cuts[0]](int64_t lb, int64_t le) { return lb > 0 || le != k; };
+        const SplitPlan next = plan_layer_split(p, log);
+        CHECK(next.cuts.size() == 1 && next.cuts[0] != plan.cuts[0] && next.cuts[0] >= 8 && next.cuts[0] <= 13);
+        check_fills(next, kLayers);
     }
     {   // A partial probe must use room shares for both cards, regardless of which link is unknown.
         for (const std::vector<double>& links : {std::vector<double>{0, 24}, {3.2, 0}, {0, 0}}) {
-            SplitProblem p = make_paged_split_problem(get_sizes(), {11 * kGiB, 19 * kGiB},
-                {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, links, 1, 8192);
-            p.ranked_layers = get_ranked_layers();
-            CHECK(p.cards[0].link_gbps <= 0 || p.cards[1].link_gbps <= 0);
-            const SplitPlan fallback = plan_layer_split(p, log);
-            for (SplitCard& card : p.cards)
-                card.link_gbps = 0;
-            CHECK(fallback.cuts == plan_layer_split(p, log).cuts);
+            const SplitPlan fallback = plan_layer_split(get_3060_3080(11 * kGiB, 19 * kGiB, links), log);
             CHECK(fallback.cuts == std::vector<int64_t>{16});
             check_fills(fallback, kLayers);
         }
@@ -120,6 +120,9 @@ int main() {
         p.can_start = [&](const std::vector<SplitFill>& f) { return f[1].lb != free_pick.cuts[0]; };
         const SplitPlan gated = plan_layer_split(p, log);
         CHECK(!gated.cuts.empty() && gated.cuts != free_pick.cuts && !gated.start_unchecked);
+        // (the prompt's one cut cannot start: the shares by room decide, as with an unprobed link, not the three-layer
+        // rule's K=3)
+        CHECK(gated.cuts == std::vector<int64_t>{16});
         p.can_start = [](const std::vector<SplitFill>&) { return false; };
         const SplitPlan none = plan_layer_split(p, log);
         CHECK(none.start_unchecked && none.cuts == std::vector<int64_t>{2});

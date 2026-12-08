@@ -45,17 +45,17 @@ inline bool has_tiny_stage(const std::vector<int64_t>& cuts, int64_t n_layers) {
 // its room for experts if either host link is unprobed; the three-layer rule stays the second try, and the first pick
 // the last.  Shares by room gave an RTX 3060 (x4) + 3080 (x16) 17 of 48 layers; 6 to 12 read a 14K prompt 21% faster.
 
-/// Per stage, the fewest layers the share retry accepts: floor(n_layers x weight_i / sum of weights), at least
-/// kMinStageLayers, and (when the floors would not fit) trimmed from the largest back toward kMinStageLayers until
-/// they do.  Weights <= 0 count as 0; no weight anywhere gives every stage kMinStageLayers.
-inline std::vector<int64_t> share_floors(const std::vector<double>& weight, int64_t n_layers) {
-    std::vector<int64_t> floors(weight.size(), kMinStageLayers);
+/// Per stage, the fewest layers the share retry accepts when a host link is unprobed: floor(n_layers x room_i / sum of
+/// rooms), at least kMinStageLayers, and (when the floors would not fit) trimmed from the largest back toward
+/// kMinStageLayers until they do.  Rooms <= 0 count as 0; no room anywhere gives every stage kMinStageLayers.
+inline std::vector<int64_t> share_floors(const std::vector<int64_t>& room, int64_t n_layers) {
+    std::vector<int64_t> floors(room.size(), kMinStageLayers);
     double total = 0.0;
-    for (const double w : weight) total += w > 0 ? w : 0.0;
+    for (const int64_t r : room) total += r > 0 ? (double) r : 0.0;
     if (total <= 0.0) return floors;
     int64_t sum = 0;
-    for (size_t i = 0; i < weight.size(); ++i) {
-        const double share = (weight[i] > 0 ? weight[i] : 0.0) / total * (double) n_layers;
+    for (size_t i = 0; i < room.size(); ++i) {
+        const double share = (room[i] > 0 ? (double) room[i] : 0.0) / total * (double) n_layers;
         floors[i] = std::max<int64_t>(kMinStageLayers, (int64_t) share);   // truncated: the floors sum to <= n_layers
         sum += floors[i];
     }
@@ -156,17 +156,17 @@ constexpr int64_t kPromptChunkTokens = 1024;
 /// independent tokens would reach 97% of them by the profile's frequencies.
 constexpr double kPromptChunkExpertShare = 0.66;
 
-/// The compute time of one prompt token through one layer, as a share of the card's decode layer (get_layer_ms).
+/// The compute time of one prompt token through one layer over that of the card's decode layer (get_layer_ms).
 /// Both are matrix products whose rate scales with the card's SMs x clock; this was measured on an RTX 3080 (sm_86,
 /// Qwen3.8 IQ3_S, 7K-token chunks of a 14K prompt: STRATA_PREFILL_TIMING's GPU time less its wait for copies, 9.1-9.4
 /// us per token and layer, against its layer_ms of 0.62).  On an RTX 3060 it predicts 21.3 us; measured 21-23.
-constexpr double kPromptTokenPerLayerMs = 0.015;
+constexpr double kPromptTokenLayerRatio = 0.015;
 
 /// Gets the predicted milliseconds a stage of `layers` layers takes for a chunk of kPromptChunkTokens tokens on a card
-/// whose decode layer takes `layer_ms` and whose host link moves `link_gbps`, when its pool lacks `lacked_bytes` of
-/// those layers' experts.
+/// whose decode layer takes `layer_ms` and whose host link moves `link_gbps` (> 0), when its pool lacks `lacked_bytes`
+/// of those layers' experts.
 inline double get_prompt_chunk_ms(int64_t layers, double layer_ms, double link_gbps, int64_t lacked_bytes) {
-    const double compute = (double) layers * layer_ms * kPromptTokenPerLayerMs * (double) kPromptChunkTokens;
+    const double compute = (double) layers * layer_ms * kPromptTokenLayerRatio * (double) kPromptChunkTokens;
     const double copies = kPromptChunkExpertShare * (double) std::max<int64_t>(lacked_bytes, 0) / (link_gbps * 1e6);
     return std::max(compute, copies);
 }

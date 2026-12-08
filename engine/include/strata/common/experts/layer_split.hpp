@@ -42,8 +42,8 @@ struct SplitProblem {
     /// Gets the bytes card `card` has for experts when it runs layers [lb, le): its memory less what those layers
     /// need besides experts (their conversation state, and their dense weights where the card loads only its own)
     std::function<int64_t(int card, int64_t lb, int64_t le)> room;
-    /// Gets the bytes the prompt path's buffers take on card `card`, whose first layer is `lb`, for a chunk of `tokens`
-    /// tokens; its pool lends them, so they leave fewer experts for the prompt.  Null: none
+    /// Gets the bytes the prompt path's buffers take on card `card`, whose first layer is `lb`, for a chunk of
+    /// `tokens` tokens; its pool lends them, so they leave fewer experts for the prompt.  Null: none
     std::function<int64_t(int card, int64_t lb, int64_t tokens)> prompt_bytes;
     /// Tells whether the engine can start on a placement (the old engine: its prompt path's buffers); null: always
     std::function<bool(const std::vector<SplitFill>&)> can_start;
@@ -78,8 +78,9 @@ struct SplitPlan {
 
 /// Gets the placement with the least predicted decode window that can start.  Ties go to the placement whose slowest
 /// card has the least work; a pick that leaves a card fewer than split_rules::kMinStageLayers layers is searched again
-/// (on two cards first with the stages that read a prompt chunk fastest, split_rules::get_prompt_chunk_ms).  Says the
-/// retries on stderr after `log_prefix` (for example "strata generate: layer split auto: ").
+/// (on two cards first with the stages that read a prompt chunk fastest, split_rules::get_prompt_chunk_ms, or by the
+/// cards' room when a link is unprobed).  Says the retries on stderr after `log_prefix` (for example "strata generate:
+/// layer split auto: ").
 SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix);
 
 /// Says `plan` on stderr after `log_prefix`: its cuts, time and held share, and its near tie.  `n_ranked`: the
