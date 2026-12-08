@@ -258,7 +258,7 @@ function findReaderPrograms(engineExe: string, hip: boolean, engines: EngineFold
 }
 
 /** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux. */
-function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
+export function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
     if (!libDirs.length)
         return env;
     // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
@@ -271,9 +271,10 @@ function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.
 function getEngineBuild(entry: ModelConfigEntry, engines: EngineFolders): EngineBuild {
     const engine = getEngine(entry.config);
     const build = findEngineBuild(engine.name, engines);
-    if (!build)
-        throw new Error(`The engine for ${engine.model} (${engine.name}) is not on this computer yet. Edit the `
-            + `model configuration "${entry.name}" on the Models tab, which offers to get it.`);
+    if (!build || build.missingLibraries)
+        throw new Error(`The engine for ${engine.model} (${engine.name}) `
+            + (build ? `needs ${build.missingLibraries}, which this computer lacks` : 'is not on this computer yet')
+            + `. Edit the model configuration "${entry.name}" on the Models tab, which offers to get them.`);
     return build;
 }
 

@@ -136,7 +136,8 @@ describe('with a temporary folder', () => {
             'engine/src/common/a.cpp']);
         await utimes(downloaded, new Date(2026, 1), new Date(2026, 1));
         await utimes(local, new Date(2026, 0), new Date(2026, 0));
-        expect(findEngineBuild('strata-qwen4', { downloads: path.join(folder, 'downloads') }))
+        expect(findEngineBuild('strata-qwen4', { downloads: path.join(folder, 'downloads'),
+            gpuLibraries: path.join(folder, 'gpu-libraries') }))
             .toEqual({ exe: downloaded, builtAt: new Date(2026, 1).getTime(), libDirs: [] });
         expect(findBuild('strata-qwen4')).toEqual({ exe: downloaded,
             builtAt: new Date(2026, 1).getTime(), libDirs: [] });
@@ -230,7 +231,8 @@ describe('with a temporary folder', () => {
 
     /** Gets the engine folders of a checkout in the temporary folder. */
     function getFolders(): EngineFolders {
-        return { checkout: folder, downloads: path.join(folder, 'downloads') };
+        return { checkout: folder, downloads: path.join(folder, 'downloads'),
+            gpuLibraries: path.join(folder, 'gpu-libraries') };
     }
 
     /** Finds the newest build of `program` in the temporary folder's checkout. */

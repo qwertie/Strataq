@@ -10,7 +10,8 @@ describe('getFolders', () => {
         expect(getFolders({ checkout })).toEqual({ checkout, userData: path.join(checkout, 'user-data'),
             logs: path.join(checkout, 'logs'), appData: user.appData, models: user.models });
         expect(getEngineFolders(getFolders({ checkout })))
-            .toEqual({ checkout, downloads: path.join(user.appData, 'engines') });
+            .toEqual({ checkout, downloads: path.join(user.appData, 'engines'),
+                gpuLibraries: path.join(user.appData, 'gpu-libraries') });
     });
 
     it('uses the user\'s folders without a checkout, and the folders it is given', () => {

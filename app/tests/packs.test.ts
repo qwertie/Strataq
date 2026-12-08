@@ -241,7 +241,8 @@ describe('model configurations', () => {
             const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), config: {
                 exe: 'engine/strata-qwen4', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
                     cpu_exe: 'engine/strata-vision', gpu: true } } };
-            const engines = { downloads: path.join(scratch, 'downloads') };
+            const engines = { downloads: path.join(scratch, 'downloads'),
+                gpuLibraries: path.join(scratch, 'gpu-libraries') };
             const engine = getEngineCommand(entry, scratch, engines);
             expect(await findPictureSetup(entry, engine, engines)).toEqual({ off: expect.stringMatching(/mmproj/) });
             await reader('mmproj-A-other.gguf', 32);

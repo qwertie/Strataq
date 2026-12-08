@@ -2,12 +2,12 @@
  *  Strataq's prebuilt engines: packages of the engine programs and the picture reader for one system and kind of
  *  graphics card, attached to the releases of Strataq's GitHub repository as
  *  `strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>` (tools/installation/README.md says how they
- *  are made).
- *  Each holds a manifest (ENGINE_MANIFEST) beside the programs.
+ *  are made). Each holds a manifest (ENGINE_MANIFEST) beside the programs, and a copy of it is attached beside
+ *  the package as `<package name>.json`, which tells what else the package needs (the GPU maker's libraries)
+ *  before it is downloaded.
  */
 import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { type EngineManifest } from '../base/engines.ts';
@@ -21,6 +21,8 @@ export interface EnginePackage {
     size: number;
     /** SHA-256 of the package, which GitHub reports for each release file; absent for older files. */
     sha256?: string;
+    /** The package's manifest, from the copy attached beside it. */
+    manifest: EngineManifest;
 }
 
 /** The list of releases of Strataq's GitHub repository, unless `STRATAQ_RELEASES_URL` names another (for tests and
@@ -42,9 +44,20 @@ export async function findEnginePackage(backend: EngineManifest['backend']): Pro
     for (const release of releases.filter(r => !r.draft && !r.prerelease)) {
         const asset = release.assets.find(a => /^strataq-engines-.*\.(zip|tar\.gz)$/.test(a.name)
             && a.name.replace(/\.(zip|tar\.gz)$/, '').endsWith(ending));
-        if (asset)
-            return { release: release.tag_name, name: asset.name, url: asset.browser_download_url, size: asset.size,
-                sha256: asset.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1] };
+        if (!asset)
+            continue;
+        const manifestName = asset.name.replace(/.(zip|tar.gz)$/, '.json');
+        const manifestUrl = release.assets.find(a => a.name === manifestName)?.browser_download_url;
+        if (!manifestUrl)
+            throw new Error(`Strataq's release ${release.tag_name} lacks ${manifestName}, which says what its engines `
+                + 'need.');
+        const manifestResponse = await fetch(manifestUrl);
+        if (!manifestResponse.ok)
+            throw new Error(`${manifestName} of Strataq's release ${release.tag_name} could not be read `
+                + `(${manifestResponse.status}).`);
+        return { release: release.tag_name, name: asset.name, url: asset.browser_download_url, size: asset.size,
+            sha256: asset.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1],
+            manifest: await manifestResponse.json() as EngineManifest };
     }
     return undefined;
 }
@@ -60,9 +73,3 @@ export async function findCardKind(): Promise<EngineManifest['backend'] | undefi
     return /NVIDIA|0x10de/i.test(vendors) ? 'cuda' : /AMD|Radeon|0x1002/i.test(vendors) ? 'hip' : undefined;
 }
 
-/** Unpacks the engine package `archive` into `folder` with the system's tar (Windows' own reads zip files too). */
-export async function unpackEnginePackage(archive: string, folder: string): Promise<void> {
-    const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
-        : 'tar';
-    await promisify(execFile)(tar, ['-xf', archive, '-C', folder], { windowsHide: true });
-}

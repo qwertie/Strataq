@@ -1,10 +1,12 @@
 import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
+import { useEffect } from 'react';
 
 import { DialogHost } from './common/Dialog.tsx';
 import { Button } from './common/fields.tsx';
 import { Tabs } from './common/Tabs.tsx';
 import { server$, useStatusPolling } from './data/server.ts';
+import { offerEngineDownloads } from './parts/offer-engine-downloads.tsx';
 import { AboutTab } from './tabs/about/AboutTab.tsx';
 import { ApiMonitorTab } from './tabs/api-monitor/ApiMonitorTab.tsx';
 import { ChatTab } from './tabs/chat/ChatTab.tsx';
@@ -24,6 +26,7 @@ tab$.onChange(({ value }) => history.replaceState(null, '', `#${value}`));
 /** The whole page: a header with the tabs and the model's state, and the selected tab. */
 export const App = observer(function App() {
     useStatusPolling();
+    useEffect(() => void offerEngineDownloads(() => tab$.set('models')), []);
     const tab = tab$.get();
     return (
         <div className="app">
