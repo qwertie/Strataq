@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { rename, rm } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
@@ -87,17 +87,21 @@ export async function readZipFile(read: ReadBytes, entry: ZipEntry): Promise<Buf
 }
 
 /** Writes the file whose bytes, as a zip archive stores them compressed with deflate (method 8), are in the file
- *  `data`, into `to`, and checks that its SHA-256 is `sha256`. Deletes `to` if the check fails. */
+ *  `data`, into `to`, and checks that its SHA-256 is `sha256`. Publishes the file only after it passes. */
 export async function inflateZipData(data: string, to: string, sha256: string): Promise<void> {
     const hash = createHash('sha256');
     const hashing = new Transform({ transform(chunk: Buffer, _, done) {
         hash.update(chunk);
         done(null, chunk);
     } });
-    await pipeline(createReadStream(data), createInflateRaw(), hashing, createWriteStream(to));
-    if (hash.digest('hex') !== sha256) {
-        await rm(to, { force: true });
-        throw new Error(`${to} arrived damaged (its SHA-256 does not match); download it again.`);
+    const part = `${to}.part`;
+    try {
+        await pipeline(createReadStream(data), createInflateRaw(), hashing, createWriteStream(part));
+        if (hash.digest('hex') !== sha256)
+            throw new Error(`${to} arrived damaged (its SHA-256 does not match); download it again.`);
+        await rename(part, to);
+    } finally {
+        await rm(part, { force: true });
     }
 }
 

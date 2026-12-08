@@ -51,6 +51,15 @@ describe('zip archives', () => {
     const files = [{ name: 'top/a.txt', data: Buffer.from('stored file') },
         { name: 'top/bin/b.dll', data: Buffer.alloc(5000, 'b'), deflate: true }];
 
+    it('does not publish a partial library when decompression fails', async () => {
+        const data = path.join(scratch, 'truncated.deflated'), to = path.join(scratch, 'truncated.dll');
+        const compressed = deflateRawSync(Buffer.alloc(100_000, 'a'));
+        await writeFile(data, compressed.subarray(0, compressed.length - 2));
+        await expect(inflateZipData(data, to, 'unused')).rejects.toThrow();
+        await expect(readFile(to)).rejects.toThrow();
+        await expect(readFile(`${to}.part`)).rejects.toThrow();
+    });
+
     it.each([false, true])('lists files, finds their bytes and unpacks them (zip64: %s)', async zip64 => {
         const zip = makeZip(files, zip64);
         const read: ReadBytes = async (start, length) => zip.subarray(start, start + length);

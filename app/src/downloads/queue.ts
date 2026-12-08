@@ -330,7 +330,7 @@ export async function unpackArchive(archive: string, folder: string, members: re
     : Promise<void> {
     const windows = process.platform === 'win32';
     // GNU tar from Git for Windows, which may come first on the PATH, would take "C:" for another computer's name
-    const tar = windows ? path.join(process.env.SystemRoot ?? 'C:\Windows', 'System32', 'tar.exe') : 'tar';
+    const tar = windows ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
     // Windows' tar (bsdtar) takes every member as a pattern; GNU tar only with --wildcards
     await promisify(execFile)(tar, ['-xf', archive, '-C', folder, ...strip ? [`--strip-components=${strip}`] : [],
         ...members.length && !windows ? ['--wildcards'] : [], ...members], { windowsHide: true });
