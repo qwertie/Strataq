@@ -128,6 +128,39 @@ export async function readFileRange(file: string, offset: number, length: number
     }
 }
 
+/** The tensor types decodeValues decodes. */
+export const DECODABLE_TYPES: ReadonlySet<string> = new Set(['F32', 'F16', 'BF16', 'Q8_0', 'Q5_K']);
+
+/** Decodes a tensor's values (DECODABLE_TYPES) to F32 as ggml's dequantizers do: the float types and Q8_0 exactly. */
+export function decodeValues(raw: Buffer, type: string): Float32Array {
+    const bytes = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length);
+    if (type === 'F32')
+        return new Float32Array(bytes);
+    if (type === 'F16')
+        return Float32Array.from(new Float16Array(bytes));
+    if (type === 'BF16')
+        return new Float32Array(Uint32Array.from(new Uint16Array(bytes), h => h << 16).buffer);
+    if (type === 'Q5_K')
+        return decodeQ5K(raw);
+    if (type !== 'Q8_0')
+        throw new Error(`Cannot decode ${type} values.`);
+    // A Q8_0 block of 32 values: an F16 scale and 32 signed bytes
+    const values = new Float32Array(raw.length / 34 * 32);
+    const scale = new Float16Array(1), scaleBits = new Uint16Array(scale.buffer);
+    for (let block = 0; block * 34 < raw.length; block++) {
+        scaleBits[0] = raw.readUInt16LE(block * 34);
+        for (let i = 0; i < 32; i++)
+            values[block * 32 + i] = scale[0] * raw.readInt8(block * 34 + 2 + i);
+    }
+    return values;
+}
+
+/** Rounds F32 values to BF16 to nearest-even, halfway cases included, as ggml does for finite values. */
+export function roundToBf16(values: Float32Array): Uint16Array {
+    const bits = new Uint32Array(values.buffer, values.byteOffset, values.length);
+    return Uint16Array.from(bits, b => (b + 0x7FFF + ((b >>> 16) & 1)) >>> 16);
+}
+
 /** A tensor for writeGguf: its header and a function that makes its data, which is called once, in order. */
 export interface GgufTensorSource {
     name: string;
@@ -288,6 +321,31 @@ const SCALARS: Readonly<Record<number, { size: number; read(b: Buffer, at: numbe
     11: { size: 8, read: (b, at) => Number(b.readBigInt64LE(at)) },
     12: { size: 8, read: (b, at) => b.readDoubleLE(at) },
 };
+
+/** Decodes Q5_K blocks as ggml's dequantize_row_q5_K does, in float32. A block of 256 values holds an F16 scale d
+ *  and minimum m, then the six-bit scale and minimum of each of its eight runs of 32 values (12 bytes), then each
+ *  value's fifth bit (32 bytes: value l of run j is bit j of byte l), then its four low bits (128 bytes: runs 2k and
+ *  2k + 1 in the low and high halves of bytes 32k to 32k + 31). A value is d * scale * code - m * minimum. */
+function decodeQ5K(raw: Buffer): Float32Array {
+    const values = new Float32Array(raw.length / 176 * 256);
+    const halves = new Float16Array(2), halfBits = new Uint16Array(halves.buffer);
+    for (let at = 0, y = 0; at < raw.length; at += 176) {
+        halfBits[0] = raw.readUInt16LE(at);
+        halfBits[1] = raw.readUInt16LE(at + 2);
+        const sm = at + 4, high = at + 16, low = at + 48;
+        for (let j = 0; j < 8; j++) {
+            // ggml's get_scale_min_k4
+            const scale = j < 4 ? raw[sm + j] & 63 : (raw[sm + j + 4] & 15) | (raw[sm + j - 4] >> 6) << 4;
+            const min = j < 4 ? raw[sm + j + 4] & 63 : (raw[sm + j + 4] >> 4) | (raw[sm + j] >> 6) << 4;
+            const factor = Math.fround(halves[0] * scale), offset = Math.fround(halves[1] * min);
+            for (let l = 0; l < 32; l++) {
+                const code = (raw[low + (j >> 1) * 32 + l] >> (j & 1) * 4 & 15) + (raw[high + l] >> j & 1) * 16;
+                values[y++] = Math.fround(factor * code) - offset;
+            }
+        }
+    }
+    return values;
+}
 
 /** Gets the data size of a tensor; undefined if its type's block is unknown or its values do not fill whole
  *  blocks. */

@@ -1,8 +1,8 @@
 # Qwen4-35B-A3B in one engine: plan
 
 Status: steps 1 (the new name), 2 (shape templates) and 3 (Qwen4 in the engine and the app's pack) are done.
-Qwen4-35B-A3B (Unsloth UD-Q4_K_S) loads in `strata-qwen4` through the app and answers on the Strix Halo (HIP). Not yet:
-its MTP drafter, an expert profile of its own (the cache ranks its experts evenly), a layer split across GPUs (needs
+Qwen4-35B-A3B (Unsloth UD-Q4_K_S) loads in `strata-qwen4` through the app and answers on the Strix Halo (HIP), and
+drafts with the MTP block in its GGUF (section 4). Not yet: an expert profile of its own (the cache ranks its experts evenly), a layer split across GPUs (needs
 a profile), checks of its answers against llama.cpp, speed measurements, the README.
 
 ## Goal
@@ -115,8 +115,13 @@ upstream's `qwen4_intake_fixtures`) differs from Flash-Next's in two ways:
 - **The MTP block `blk.40`** is left out of the trunk: the engine's geometry counts it in `n_mtp_layers` (section 2),
   and the pack builder leaves its experts out of `native_experts.txt`.
 
-Later: the drafter. Upstream converts the separate MTP file with Python (`mtp_qwen4_rt.py`); the engine could instead
-read the drafter from `blk.40`, which the published GGUF already holds.
+**The drafter.** The pack builder makes the drafter folder that `--mtp` reads from `blk.40` itself
+(`app/src/packs/drafter-pack.ts`), as upstream's `mtp_qwen4_rt.py` did from a separate MTP file: the projections
+become Q8_0 and the small tensors BF16, as in Flash-Next's drafter folder, and the routed experts keep the GGUF's
+Q5_K rows, which `experts.txt` names, so the engine runs them with the trunk's native expert kernels. On the Strix
+Halo, 4 prompts at temperature 0 gave the same answers with and without the drafter, with 301 of 611 drafts kept
+(about 1.4 kept a step). The hidden input's norm per stream (`--mtp-hnorm stream`, as llama.cpp's graph does it) kept
+fewer (288 of 650), so the default stays.
 
 ## 5. The app
 

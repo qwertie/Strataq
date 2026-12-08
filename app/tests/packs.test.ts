@@ -11,8 +11,8 @@ import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '
 import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
-import { buildDrafter } from '../src/packs/drafter-pack.ts';
-import { readFileRange, readGguf, readGgufModel, writeGguf } from '../src/packs/gguf.ts';
+import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
+import { decodeValues, readFileRange, readGguf, readGgufModel, writeGguf } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
 import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
@@ -29,6 +29,20 @@ describe('formatPythonFloat and formatPythonJson', () => {
         expect(formatPythonJson(new Map([['1', 0], ['0', 1]]))).toBe('{"1": 0, "0": 1}');
         expect(formatPythonJson({ a: [1, 2], b: {}, c: 'é', e: 0 }, { indent: 1, floatKeys: ['e'] }))
             .toBe('{\n "a": [\n  1,\n  2\n ],\n "b": {},\n "c": "\\u00e9",\n "e": 0.0\n}');
+    });
+});
+
+describe('decodeValues', () => {
+    it('decodes Q5_K as ggml does', () => {
+        // d 1, minimum 0.5; runs 0-3: scale 2, minimum 1; runs 4-7: scale 3, minimum 1; every low nibble 1 and high
+        // nibble 2; the fifth bit set in run 0 only
+        const block = Buffer.alloc(176);
+        block.writeUInt16LE(0x3C00, 0);
+        block.writeUInt16LE(0x3800, 2);
+        block.fill(2, 4, 8).fill(1, 8, 12).fill(0x13, 12, 16).fill(1, 16, 48).fill(0x21, 48, 176);
+        const values = decodeValues(block, 'Q5_K');
+        expect(Array.from({ length: 8 }, (_, run) => values[run * 32 + 31]))
+            .toEqual([33.5, 3.5, 1.5, 3.5, 2.5, 5.5, 2.5, 5.5]);
     });
 });
 
@@ -405,6 +419,64 @@ describe('buildQwen38Pack (a made-up model)', () => {
         const alpha = conversions.tensors.find((r: { name: string }) => r.name === 'blk.0.ssm_alpha.weight');
         expect(alpha.source_sha256).toBe(createHash('sha256').update(merged[1].data.subarray(34)).digest('hex'));
         expect((await Tokenizer.load(path.join(out, 'tokenizer'))).encode('ba')).toEqual([1, 0]);
+    });
+
+    it("makes Qwen4's drafter from the MTP block in its GGUF", async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q4-mtp-'));
+        const file = path.join(folder, 'q4.gguf'), out = path.join(folder, 'mtp');
+        const experts = ['gate', 'up', 'down'].map((role, i) =>
+            q8Tensor(`blk.1.ffn_${role}_exps.weight`, i === 2 ? [2, 32, 2] : [32, 2, 2], i));
+        const norm = f32Tensor('blk.1.nextn.enorm.weight', [32], i => 1 + i / 8);
+        const dense = [
+            f32Tensor('blk.1.nextn.eh_proj.weight', [64, 2], i => i), norm,
+            ...['nextn.hnorm', 'nextn.hc_head_norm', 'hc_attn_norm', 'hc_ffn_norm', 'attn_q_norm', 'attn_k_norm']
+                .map(n => f32Tensor(`blk.1.${n}.weight`, [32], () => 1)),
+            ...['nextn.hc_head_down', 'nextn.hc_head_up', 'hc_attn_down', 'hc_attn_up', 'hc_attn_inject',
+                'hc_ffn_down', 'hc_ffn_up', 'hc_ffn_inject', 'attn_q', 'attn_k', 'attn_v', 'attn_output',
+                'ffn_gate_shexp', 'ffn_up_shexp', 'ffn_down_shexp']
+                .map((n, i) => q8Tensor(`blk.1.${n}.weight`, [32, 2], i)),
+            f32Tensor('blk.1.ffn_gate_inp.weight', [32, 2], i => i),
+            f32Tensor('blk.1.ffn_gate_inp_shexp.weight', [32], i => i)];
+        const blocks = (n: number): GgufKv => [['general.architecture', 'qwen4exp'], ['qwen4exp.block_count', 2],
+            ['qwen4exp.nextn_predict_layers', n]];
+        await writeFile(file, makeGguf(blocks(1), [...dense, ...experts]));
+        expect(await hasInFileDrafter(file)).toBe(true);
+        await buildInFileDrafter(file, out, () => {});
+
+        expect(await readFile(path.join(out, 'experts.txt'), 'utf8'))
+            .toBe('format native\ngu_type 8\nd_type 8\nn_expert 2\nn_embd 32\nn_ff 2\nblob_bytes 204\n');
+        // each expert's gate, up and down rows (2 Q8_0 rows of 34 bytes each)
+        const expert = (e: number) => experts.map(t => t.data.subarray(e * 68, (e + 1) * 68));
+        expect(await readFile(path.join(out, 'experts.bin'))).toEqual(Buffer.concat([...expert(0), ...expert(1)]));
+        const lines = (await readFile(path.join(out, 'dense.txt'), 'utf8')).trimEnd().split('\n')
+            .map(l => l.split(' '));
+        expect(lines).toHaveLength(26);
+        expect(Object.fromEntries(lines.map(([name, kind, rows, cols]) => [name, `${kind} ${rows} ${cols}`])))
+            .toMatchObject({ 'fc_embedding.weight': 'q8_0 2 32', 'fc_hidden.weight': 'q8_0 2 32',
+                'pre_fc_norm_embedding.weight': 'f32 1 32', 'self_attn.o_proj.weight': 'q8_0 2 32',
+                'attn_hyper_connection.block_inject_weight.weight': 'bf16 2 32',
+                'mlp.shared_expert_gate.weight': 'bf16 1 32' });
+        const bin = await readFile(path.join(out, 'dense.bin'));
+        const read = (name: string, type: string) => {
+            const [, , , , offset, bytes] = lines.find(l => l[0] === name)!;
+            return [...decodeValues(bin.subarray(Number(offset), Number(offset) + Number(bytes)), type)];
+        };
+        // eh_proj's rows are [embedding columns | hidden columns]; Q8_0 rounds each to within 0.5 here
+        for (const [name, first] of [['fc_embedding.weight', 0], ['fc_hidden.weight', 32]] as const)
+            expect(read(name, 'Q8_0').every((v, i) => Math.abs(v - ((i >> 5) * 64 + first + i % 32)) < 0.5)).toBe(true);
+        expect(read('pre_fc_norm_embedding.weight', 'F32')).toEqual([...new Float32Array(norm.data.buffer)]);
+
+        for (const [index, shape] of [[1, [32, 4, 1]], [2, [1, 64, 2]]] as const) {
+            const invalid = experts.map((t, i) => i === index ? { ...t, shape: [...shape] } : t);
+            await writeFile(file, makeGguf(blocks(1), [...dense, ...invalid]));
+            expect(await hasInFileDrafter(file)).toBe(false);
+        }
+        const invalidProjection = f32Tensor('blk.1.nextn.eh_proj.weight', [62, 2], i => i);
+        await writeFile(file, makeGguf(blocks(1), [invalidProjection, ...dense.slice(1), ...experts]));
+        expect(await hasInFileDrafter(file)).toBe(false);
+
+        await writeFile(file, makeGguf(blocks(0), [...dense, ...experts]));
+        expect(await hasInFileDrafter(file)).toBe(false);
     });
 
     it('refuses a merged tensor whose parts the metadata does not give', async () => {

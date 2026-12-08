@@ -24,7 +24,8 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import {
-    readFileRange, readGgufModel, type GgufFile, type GgufModel, type GgufTensor, type GgufValue,
+    decodeValues, readFileRange, readGgufModel, roundToBf16, type GgufFile, type GgufModel, type GgufTensor,
+    type GgufValue,
 } from './gguf.ts';
 import { formatPythonJson, type JsonLike } from './python-format.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
@@ -66,7 +67,7 @@ export async function buildQwen38Pack(firstShard: string, out: string, log: (lin
 }
 
 /** One layer's routed experts, and where they go in experts.bin. */
-interface ExpertLayer {
+export interface ExpertLayer {
     layer: number;
     /** The layer's gate, up and down expert tensors (ROLES). */
     tensors: ModelTensor[];
@@ -311,8 +312,7 @@ function convertTensor(name: string, type: string, form: string, raw: Buffer): C
             return { kind: '4', data, dstBytes: data.length, record: {
                 method: "f32->bf16: the values are BF16's (low 16 bits zero)", exact: true, max_abs_err: 0 } };
         }
-        // ggml's round-to-nearest-even, halfway cases included
-        const halves = Uint16Array.from(bits, b => (b + 0x7FFF + ((b >>> 16) & 1)) >>> 16);
+        const halves = roundToBf16(values);
         const data = toBuffer(halves);
         const method = `${FLOAT_TYPES.has(type) ? lower : 'dequantize'}->bf16 round-to-nearest-even (--compat-bf16)`;
         const got = new Float32Array(Uint32Array.from(halves, h => h << 16).buffer);
@@ -346,31 +346,10 @@ function compareValues(got: ArrayLike<number>, values: Float32Array) {
     return { exact, max_abs_err: maxError };
 }
 
-/** Decodes a tensor's values (F32, F16, BF16 or Q8_0) to F32, exactly. */
-function decodeValues(raw: Buffer, type: string): Float32Array {
-    const bytes = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length);
-    if (type === 'F32')
-        return new Float32Array(bytes);
-    if (type === 'F16')
-        return Float32Array.from(new Float16Array(bytes));
-    if (type === 'BF16')
-        return new Float32Array(Uint32Array.from(new Uint16Array(bytes), h => h << 16).buffer);
-    if (type !== 'Q8_0')
-        throw new Error(`Cannot decode ${type} values.`);
-    // A Q8_0 block of 32 values: an F16 scale and 32 signed bytes
-    const values = new Float32Array(raw.length / 34 * 32);
-    const scale = new Float16Array(1), scaleBits = new Uint16Array(scale.buffer);
-    for (let block = 0; block * 34 < raw.length; block++) {
-        scaleBits[0] = raw.readUInt16LE(block * 34);
-        for (let i = 0; i < 32; i++)
-            values[block * 32 + i] = scale[0] * raw.readInt8(block * 34 + 2 + i);
-    }
-    return values;
-}
-
 /** Writes experts.bin: per layer, each expert's gate, up and down rows as the GGUF stores them, then the NVFP4
- *  scales {s_gate, s_up, s_down, 0} (1.0 for a projection in another format). Written under a temporary name. */
-async function writeExpertsBin(model: GgufModel, layers: ExpertLayer[], expertCount: number, target: string,
+ *  scales {s_gate, s_up, s_down, 0} (1.0 for a projection in another format). Written under a temporary name. Also
+ *  writes a drafter's experts (drafter-pack.ts). */
+export async function writeExpertsBin(model: GgufModel, layers: ExpertLayer[], expertCount: number, target: string,
     log: (line: string) => void) {
     const temp = `${target}.tmp`;
     const out = await open(temp, 'w');

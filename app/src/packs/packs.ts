@@ -12,7 +12,7 @@ import { CHECKOUT_FOLDER } from '../engine/builds.ts';
 import { findDrafterFile } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
-import { buildDrafter, DRAFTER_ARCH } from './drafter-pack.ts';
+import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
 import { getShardPaths, readFileRange, readGguf, type GgufValue } from './gguf.ts';
 import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
@@ -23,7 +23,8 @@ export interface PreparedModel {
     arch: string;
     /** Full path of the pack folder. */
     pack: string;
-    /** Full path of the drafter folder in the pack (Qwen3.8 with its drafter file beside it; drafter-pack.ts). */
+    /** Full path of the drafter folder in the pack (Qwen3.8 with its drafter file beside it, or a model whose GGUF
+     *  holds its MTP block; drafter-pack.ts). */
     drafter?: string;
     /** Full path of the checkout's ranking of the model's experts by use (`data/expert-profile*.bin`), for a Qwen
      *  model whose layer and expert counts it was made for (Qwen3.8-Flash-Next's, not Qwen4-35B-A3B's). */
@@ -173,12 +174,15 @@ async function findExpertProfile(file: string, metadata: Record<string, GgufValu
         ? profile : undefined;
 }
 
-/** Finds what a Qwen3.8 model's drafter can be made from, in the model's folder: its drafter GGUF file, else the
- *  safetensors files of Qwen's full-precision release that hold the drafter, which are converted to such a file
- *  first (minutes). Returns the files the drafter is made from and a function that makes the engine's drafter
- *  folder from them, or undefined if there are none. */
+/** Finds what a `qwen4exp` model's drafter can be made from: the model's own GGUF if it holds its MTP block
+ *  (Qwen4-35B-A3B), else, in the model's folder, Qwen3.8's drafter GGUF file, else the safetensors files of Qwen's
+ *  full-precision release that hold the drafter, which are converted to such a file first (minutes). Returns the
+ *  files the drafter is made from besides the model's and a function that makes the engine's drafter folder from
+ *  them, or undefined if there are none. */
 async function findDrafterSource(file: string)
     : Promise<{ files: string[]; build(out: string, log: (line: string) => void): Promise<void> } | undefined> {
+    if (await hasInFileDrafter(file))
+        return { files: [], build: (out, log) => buildInFileDrafter(file, out, log) };
     const drafterFile = await findDrafterFile(file);
     if (drafterFile)
         return { files: [drafterFile], build: out => buildDrafter(drafterFile, out) };

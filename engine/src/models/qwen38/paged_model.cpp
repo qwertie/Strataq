@@ -419,6 +419,7 @@ private:
 std::string get_split_hop_refusal(const Options& o);
 std::string get_default_split_refusal(const Options& o);
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter);
+uint64_t get_drafter_blob_bytes(const Model& m);
 bool has_drafter(const Model& m, const ModelCard& card);
 uint64_t get_head_bind_bytes(const Model& m, const ModelCard& card);
 int64_t get_pool_max_experts(const Model& m);
@@ -651,7 +652,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     facts.drafter_start = "--mtp and a --lookahead above 0";
     facts.expert_bytes = get_blob_bytes(m, false);
     if (drafter != nullptr)
-        facts.drafter_expert_bytes = strata::kernels::cpu::get_q2_sizes().BLOB * (uint64_t) m.g.n_expert;
+        facts.drafter_expert_bytes = get_drafter_blob_bytes(m) * (uint64_t) m.g.n_expert;
     const int64_t pool_experts = get_pool_max_experts(m);
     for (size_t i = 0; i < m.profile_all.size() && (int64_t) i < pool_experts; ++i)
         facts.split_ranking.push_back({m.profile_all[i].first, m.profile_all[i].second});
@@ -772,14 +773,23 @@ PagedParts PagedQwen::make_parts(PagedCard& card, size_t first, size_t count, st
 }
 
 /// Gets the bytes of one expert of each of `m`'s layers, then (`drafter`) of its MTP drafter's layer when it has one
-/// (--mtp): the pool of the card that runs the drafter keeps those 512 experts as layer n_layers.
+/// (--mtp): the pool of the card that runs the drafter keeps its experts as layer n_layers.
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter) {
     std::vector<uint64_t> blobs;
     for (int64_t l = 0; l < m.g.n_layers; ++l)
         blobs.push_back(strata::kernels::cpu::expert_layout().blob_bytes(l));
     if (drafter && !m.o.mtp.empty())
-        blobs.push_back(strata::kernels::cpu::get_q2_sizes().BLOB);
+        blobs.push_back(get_drafter_blob_bytes(m));
     return blobs;
+}
+
+/// Gets the bytes of one expert of `m`'s MTP drafter (--mtp) as its folder stores them.
+uint64_t get_drafter_blob_bytes(const Model& m) {
+    strata::core::MtpDrafter::ExpertForm form;
+    std::string err;
+    // (the drafter's load refused a folder whose form cannot be read, and cleared --mtp)
+    strata::core::MtpDrafter::read_expert_form(m.o.mtp, m.g, form, err);
+    return form.blob_bytes;
 }
 
 /// Gets whether `card` runs `m`'s MTP drafter (--mtp), which Model::load_drafter puts on a layer split's last card.
@@ -1810,7 +1820,7 @@ bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err) {
         strata::core::ExpertFileLayout& drafter = layers.emplace_back();
         drafter.n_exp = (int) m.g.n_expert;
         drafter.file[0] = (int) paths.size();
-        drafter.stride[0] = drafter.bytes[0] = drafter.blob = strata::kernels::cpu::get_q2_sizes().BLOB;
+        drafter.stride[0] = drafter.bytes[0] = drafter.blob = get_drafter_blob_bytes(m);
         paths.push_back(m.o.mtp + "/experts.bin");
     }
     const bool opened = files.open(paths, std::move(layers), err, m.src.model_inputs());
