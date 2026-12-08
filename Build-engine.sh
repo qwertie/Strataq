@@ -8,8 +8,12 @@
 # STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
 # programs included, for ctest (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a
 # "Missing [tool] ..." line for each tool that is not there (tool: cmake, compiler, gpu, cuda, hip, hip-arch or
-# download), which the Models tab reads.
+# download), which the Models tab reads. For release packages (release/README.md), built on PCs without the card:
+# STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
+# default: this PC's card) and STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2.
 set -e
+portable=OFF
+[ "$STRATAQ_PORTABLE" != ON ] || portable=ON
 checkout=$(cd "$(dirname "$0")" && pwd)
 tests=OFF
 check=
@@ -74,8 +78,10 @@ command -v curl >/dev/null && command -v tar >/dev/null || missing download \
     "curl or tar, which download the picture reader's source, was not found. Install them with $install curl tar"
 
 # The graphics card: an NVIDIA card wins over an AMD one, which may be the processor's own
-backend=
-if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+backend=$STRATAQ_BACKEND
+if [ -n "$backend" ]; then
+    :
+elif command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
     backend=cuda
 elif command -v rocminfo >/dev/null || lspci 2>/dev/null | grep -Eiq '(VGA|Display|3D).*(AMD|ATI)'; then
     backend=hip
@@ -94,7 +100,8 @@ if [ "$backend" = cuda ]; then
     fi
     command -v nvcc >/dev/null || missing cuda \
         "NVIDIA's CUDA Toolkit was not found. Install it from https://developer.nvidia.com/cuda-downloads."
-    set -- "$@" -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_CUDA_ARCHITECTURES=native
+    set -- "$@" -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF \
+        "-DCMAKE_CUDA_ARCHITECTURES=${STRATAQ_CUDA_ARCH:-native}"
 elif [ "$backend" = hip ]; then
     rocm=${ROCM_PATH:-/opt/rocm}
     # The chips of the AMD cards, each once (amdgpu-arch lists one line per card), separated by ";"
@@ -125,7 +132,7 @@ if [ -n "$engines" ]; then
     echo "Building$what for $backend in $build"
     # shellcheck disable=SC2086 # the generator is two words; one target per word
     cmake -S "$checkout/engine" -B "$build" $generator -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON \
-        "-DSTRATA_BUILD_TESTS=$tests" "$@" || fail
+        "-DSTRATA_BUILD_TESTS=$tests" "-DSTRATA_PORTABLE=$portable" "$@" || fail
     if [ "$tests" = ON ]; then
         cmake --build "$build" --parallel || fail
     else
@@ -140,14 +147,15 @@ if [ "$backend" = hip ]; then
     cp "$checkout"/engine/tools/hip/*.txt "$build/tuning/"
 fi
 # Builds one picture reader (engine/tools/vision) in engine/build/<$1> with the options after $2, and copies it, as $2,
-# beside the engines. It is built for this PC's processor only (STRATA_PORTABLE=OFF), as the engines are.
+# beside the engines. It is built for the processors the engines are built for (STRATA_PORTABLE).
 build_reader() {
     folder="$checkout/engine/build/$1"
     program=$2
     shift 2
     echo "Building the picture reader $program in $folder"
     # shellcheck disable=SC2086 # the generator is two words
-    cmake -S "$checkout/engine/tools/vision" -B "$folder" $generator -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF \
+    cmake -S "$checkout/engine/tools/vision" -B "$folder" $generator -DCMAKE_BUILD_TYPE=Release \
+        "-DSTRATA_PORTABLE=$portable" \
         "-DLLAMA_DIR=$llama" "$@" && cmake --build "$folder" --parallel --target strata-vision \
         && cp "$folder/bin/$program" "$build/"
 }

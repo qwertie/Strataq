@@ -11,10 +11,15 @@ import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engine
 import { setArg, type Preset, type PresetEntry } from '../base/presets.ts';
 import { SETTINGS } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
-import { findEngineBuild, type EngineFolders } from '../engine/builds.ts';
+import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
+import { readCatalog, planDownloads } from '../downloads/catalog.ts';
+import { findCardKind, findEnginePackage } from '../downloads/engine-releases.ts';
+import { DownloadQueue } from '../downloads/queue.ts';
+import { findEngineBuild, STRATAQ_FOLDER, type EngineFolders } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
 import { findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
+import { hasAddon } from '../packs/addons.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { findMissingBuildTools, openBuildWindow } from './build-window.ts';
@@ -51,6 +56,20 @@ const STATS_HISTORY = 300;
 /** The refusal of the MCP routes for clients on other computers. */
 const MCP_ONLY_LOCAL = 'Tools from MCP servers can be used and set up only on the computer that runs Strataq.';
 
+/** The refusal of the download routes for clients on other computers. */
+const MODELS_ONLY_LOCAL = 'Models can be downloaded only on the computer that runs Strataq.';
+
+/** The catalog of the models Strataq can download. */
+const CATALOG_FILE = path.join(STRATAQ_FOLDER, 'data', 'downloadable-models.json');
+
+/** Gets the add-ons that Strataq can download for the model whose (first) file is `modelFile`, of architecture
+ *  `arch`, and whether it has each; undefined if the catalog has no family of that architecture. */
+async function getModelAddons(modelFile: string, arch: string): Promise<ModelAddon[] | undefined> {
+    const family = (await readCatalog(CATALOG_FILE).catch(() => undefined))?.families.find(f => f.arch === arch);
+    return family && Promise.all(family.addons.map(async a => ({ family: family.id, kind: a.kind, title: a.title,
+        about: a.about, size: getAddonSize(a), present: await hasAddon(modelFile, arch, a.kind) })));
+}
+
 /** The Strataq server: the OpenAI- and Anthropic-compatible APIs, the web UI and the API the UI uses to manage
  *  presets and the loaded model. One model is loaded at a time. */
 export class AppServer implements ChatHost {
@@ -61,6 +80,8 @@ export class AppServer implements ChatHost {
     readonly options: AppOptions;
     /** Where the engine programs are: the checkout's builds and the downloaded engines. */
     readonly engineFolders: EngineFolders;
+    /** The models and add-ons being downloaded, and those downloaded before. */
+    readonly downloads: DownloadQueue;
     model?: LoadedModel;
     private loading?: string;
     private loadingStep?: string;
@@ -74,6 +95,7 @@ export class AppServer implements ChatHost {
         this.presets = new PresetStore(options.folders.presets);
         this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.presets, 'mcp.json'));
         this.engineFolders = getEngineFolders(options.folders);
+        this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'));
         this.addRoutes();
     }
 
@@ -143,6 +165,7 @@ export class AppServer implements ChatHost {
 
     /** Unloads the model and ends the MCP servers, before the server exits. */
     async close() {
+        this.downloads.close();
         await Promise.all([this.unload(), this.mcp.close()]);
     }
 
@@ -252,11 +275,12 @@ export class AppServer implements ChatHost {
             requireLocal(req, 'Engines can be looked for only on this computer.');
             const { preset } = await readJson<{ preset: Preset }>(req);
             const entry = this.getUnsavedEntry(preset);
+            const model = await findModel(entry);
             sendJson(res, 200, {
-                model: await findModel(entry), packArch: await findPackArch(entry),
-                packGguf: await findPackGguf(entry),
+                model, packArch: await findPackArch(entry), packGguf: await findPackGguf(entry),
                 builds: Object.fromEntries(ENGINES.map(e => [e.name, findEngineBuild(e.name, this.engineFolders)])),
                 canBuild: !!this.options.folders.checkout,
+                addons: model && 'file' in model ? await getModelAddons(model.file, model.arch) : undefined,
             } satisfies EngineCheck);
         });
         r.add('POST', '/api/engines/:name/build', async (req, res, p) => {
@@ -270,6 +294,39 @@ export class AppServer implements ChatHost {
             const start: EngineBuildStart = await findMissingBuildTools(checkout)
                 ?? { command: await openBuildWindow(p.name, checkout) };
             sendJson(res, 200, start);
+        });
+
+        r.add('POST', '/api/engines/download', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            sendJson(res, 200, { title: await this.downloadEngines() });
+        });
+
+        // Downloads write to this computer's drives: for this computer only
+        r.add('GET', '/api/downloads', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            sendJson(res, 200, await this.getDownloadsOverview());
+        });
+        r.add('POST', '/api/downloads', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            const request = await readJson<DownloadRequest>(req);
+            for (const download of planDownloads(await readCatalog(CATALOG_FILE), request, this.options.folders.models))
+                this.downloads.add(download);
+            sendJson(res, 200, await this.getDownloadsOverview());
+        });
+        r.add('POST', '/api/downloads/:id/:action', async (req, res, p) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            if (p.action === 'pause')
+                this.downloads.pause(p.id);
+            else if (p.action === 'resume')
+                this.downloads.resume(p.id);
+            else
+                throw new HttpError(404, `A download cannot "${p.action}".`);
+            sendJson(res, 200, await this.getDownloadsOverview());
+        });
+        r.add('DELETE', '/api/downloads/:id', async (req, res, p) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            await this.downloads.remove(p.id);
+            sendJson(res, 200, await this.getDownloadsOverview());
         });
 
         // MCP servers run programs with the user's rights, and the file may hold keys: for this computer only
@@ -318,6 +375,30 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, { id: p.id, tokens, text: model.tokenizer.decode(tokens),
                 pieces: tokens.map(t => model.tokenizer.decode([t])) });
         });
+    }
+
+    /** Queues the download of the newest prebuilt engine package for this computer's graphics card, which is unpacked
+     *  into a folder of its own among the downloaded engines. Returns the download's title. Throws an HttpError if
+     *  the computer has no card Strataq's engines run on or no release has a package for it. */
+    private async downloadEngines(): Promise<string> {
+        const backend = await findCardKind();
+        if (!backend)
+            throw new HttpError(409, 'No NVIDIA or AMD graphics card was found. Strataq\'s engines need one of them.');
+        const found = await findEnginePackage(backend);
+        if (!found)
+            throw new HttpError(404, `No release of Strataq has engines for ${process.platform === 'win32'
+                ? 'Windows' : 'Linux'} with ${backend === 'cuda' ? 'an NVIDIA' : 'an AMD'} card yet.`);
+        const folder = this.engineFolders.downloads;
+        const title = `Strataq's engines ${found.release} for ${backend === 'cuda' ? 'NVIDIA' : 'AMD'} cards`;
+        this.downloads.add({ title, folder, items: [{ file: path.join(folder, found.name), link: found }],
+            unpackTo: path.join(folder, found.name.replace(/\.(zip|tar\.gz)$/, '')) });
+        return title;
+    }
+
+    /** Gets what the Models tab shows about downloads: the catalog, the downloads and where they go. */
+    private async getDownloadsOverview(): Promise<DownloadsOverview> {
+        return { catalog: await readCatalog(CATALOG_FILE), downloads: this.downloads.getStates(),
+            modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9 };
     }
 
     /** Gets the command that starts the engine of the preset a request sends, to run the engine for what it tells

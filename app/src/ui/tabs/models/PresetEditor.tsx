@@ -21,6 +21,7 @@ import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
 import { AdvancedSettings } from './AdvancedSettings.tsx';
 import { EngineField } from './EngineField.tsx';
+import { ModelAddons } from './ModelAddons.tsx';
 
 /** Engine flags replaced by the editor's model selection. */
 const MODEL_FLAGS = ['--pack', '--model', '--native', '--ple-gguf'];
@@ -32,16 +33,17 @@ interface Editing {
 }
 
 /** A dialog that creates or edits a preset. `original` is the preset being edited (undefined for a new one);
- *  `template` supplies a new preset's engine settings. The model decides the model family and the engine program,
- *  and names a new preset. */
+ *  `template` supplies a new preset's engine settings, and `model` its model file, if already chosen. The model
+ *  decides the model family and the engine program, and names a new preset. */
 export const PresetEditor = observer(function PresetEditor(p: {
     original?: PresetEntry;
     template?: Preset;
+    model?: string;
     onClose(): void;
 }) {
     const editing$ = useObservable<Editing>(() => ({
         name: p.original?.name ?? '',
-        preset: structuredClone(p.original?.preset ?? newPresetFrom(p.template)),
+        preset: structuredClone(p.original?.preset ?? newPresetFrom(p.template, p.model)),
     }));
     const preset$ = editing$.preset;
     const editing = editing$.get();
@@ -126,6 +128,8 @@ export const PresetEditor = observer(function PresetEditor(p: {
                         {foundArch !== undefined && !isKnownArch && familyField}
                         {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
                     </div>
+                    {check?.addons && check.model && 'file' in check.model &&
+                        <ModelAddons addons={check.addons} modelFile={check.model.file}/>}
                     <Expander title="More settings">
                         <FlexColumn gap={14}>
                             <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>
@@ -269,12 +273,12 @@ function holdText(value$: Observable<Preset['gpu']>): Holder<string | undefined>
     };
 }
 
-/** Gets a new preset with the machine settings of `template` (another preset of the same machine) but no model
- *  and no engine program, which come from the model the reader chooses; its other settings are NEW_PRESET's. */
-function newPresetFrom(template?: Preset): Preset {
+/** Gets a new preset of `model` (none if undefined) with the machine settings of `template` (another preset of the
+ *  same machine) but no engine program, which comes from the model; its other settings are NEW_PRESET's. */
+function newPresetFrom(template?: Preset, model?: string): Preset {
     const keep = ['cwd', 'lib_dirs', 'env', 'backend', 'gpu'] as const;
     const preset: Preset = Object.fromEntries(keep.filter(k => template?.[k] != null).map(k => [k, template![k]]));
-    return { ...preset, args: [...NEW_PRESET.args], sampling: { ...NEW_PRESET.sampling } };
+    return { ...preset, ...(model && { model }), args: [...NEW_PRESET.args], sampling: { ...NEW_PRESET.sampling } };
 }
 
 /** Checks a preset being edited; `check` is what the server found for it, and `originalName` the name it had

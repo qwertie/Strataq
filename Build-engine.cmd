@@ -9,7 +9,9 @@ rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATA
 rem chip when it cannot be detected. "--tests" builds everything, the test programs included, for ctest
 rem (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a "Missing [tool] ..." line for each tool
 rem that is not there (tool: vs, cmake, gpu, cuda, hip, hip-arch or download), which the Models tab and
-rem Install-build-tools.cmd read.
+rem Install-build-tools.cmd read. For release packages (release/README.md), built on PCs without the card:
+rem STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
+rem default: this PC's card) and STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2.
 rem Delayed expansion requires checkout and SDK paths without exclamation marks.
 setlocal EnableExtensions EnableDelayedExpansion
 set "checkout=%~dp0"
@@ -61,20 +63,25 @@ if not defined vs (
 )
 
 rem The graphics card: an NVIDIA card wins over an AMD one, which may be the processor's own
-set "backend="
-for /f "delims=" %%n in ('powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController).Name"') do (
+set "backend=%STRATAQ_BACKEND%"
+if not defined backend for /f "delims=" %%n in (
+    'powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController).Name"') do (
     echo %%n| findstr /i "NVIDIA" >nul && set "backend=cuda"
     if not defined backend echo %%n| findstr /i "AMD Radeon" >nul && set "backend=hip"
 )
 rem gpu_options: the compiler options of the card, which the picture reader's GPU build takes too
 set "gpu_options="
+set "cuda_arch=native"
+if defined STRATAQ_CUDA_ARCH set "cuda_arch=%STRATAQ_CUDA_ARCH%"
+set "portable=OFF"
+if /i "%STRATAQ_PORTABLE%"=="ON" set "portable=ON"
 if not defined backend (
     call :missing gpu "No NVIDIA or AMD graphics card was found. Strataq's engines need one of them."
 ) else if "%backend%"=="cuda" (
     where nvcc >nul 2>nul || if defined CUDA_PATH set "PATH=!CUDA_PATH!\bin;!PATH!"
     where nvcc >nul 2>nul || call :missing cuda "NVIDIA's CUDA Toolkit was not found. Install it from" ^
         "https://developer.nvidia.com/cuda-downloads."
-    set "gpu_options=-DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_CUDA_ARCHITECTURES=native"
+    set "gpu_options=-DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DCMAKE_CUDA_ARCHITECTURES=%cuda_arch%"
 ) else (
     call :find_hip
 )
@@ -105,7 +112,7 @@ if "%tests%"=="ON" (
 if not "%engines%"=="" (
     echo Building%what% for %backend% in "%build%"
     cmake -S "%checkout%engine" -B "%build%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON ^
-        -DSTRATA_BUILD_TESTS=%tests% %gpu_options% || goto :failed
+        -DSTRATA_BUILD_TESTS=%tests% -DSTRATA_PORTABLE=%portable% %gpu_options% || goto :failed
     cmake --build "%build%" %build_targets% || goto :failed
 )
 if not exist "%build%" mkdir "%build%"
@@ -178,12 +185,12 @@ if "%backend%"=="cuda" (
 exit /b 0
 
 rem Builds one picture reader in engine\build\<%1> with reader_options and copies it, as %2.exe, beside the engines.
-rem It is built for this PC's processor only (STRATA_PORTABLE=OFF), as the engines are.
+rem It is built for the processors the engines are built for (STRATA_PORTABLE).
 :build_reader
 set "folder=%checkout%engine\build\%~1"
 echo Building the picture reader %~2 in "%folder%"
-cmake -S "%checkout%engine\tools\vision" -B "%folder%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF ^
-    "-DLLAMA_DIR=%llama:\=/%" %reader_options% || exit /b 1
+cmake -S "%checkout%engine\tools\vision" -B "%folder%" -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+    -DSTRATA_PORTABLE=%portable% "-DLLAMA_DIR=%llama:\=/%" %reader_options% || exit /b 1
 cmake --build "%folder%" --target strata-vision || exit /b 1
 copy /y "%folder%\bin\%~2.exe" "%build%\" >nul || exit /b 1
 exit /b 0

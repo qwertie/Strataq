@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { getArg } from '../base/presets.ts';
 import { STRATAQ_FOLDER } from '../engine/builds.ts';
-import { findDrafterFile } from './companions.ts';
+import { findDrafterFile, getDrafterFolders } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, DRAFTER_ARCH } from './drafter-pack.ts';
@@ -150,16 +150,20 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     return prepared;
 }
 
-/** Finds what a Qwen3.8 model's drafter can be made from, in the model's folder: its drafter GGUF file, else the
- *  safetensors files of Qwen's full-precision release that hold the drafter, which are converted to such a file
- *  first (minutes). Returns the files the drafter is made from and a function that makes the engine's drafter
- *  folder from them, or undefined if there are none. */
-async function findDrafterSource(file: string)
+/** Finds what a Qwen3.8 model's drafter can be made from, in its drafter folders (the model's own first): its
+ *  drafter GGUF file, else safetensors files that hold the drafter's tensors (Qwen's full-precision release, or the
+ *  file of them that Strataq downloads), which are converted to such a file first (minutes). Returns the files the
+ *  drafter is made from and a function that makes the engine's drafter folder from them, or undefined if there are
+ *  none. */
+export async function findDrafterSource(file: string)
     : Promise<{ files: string[]; build(out: string, log: (line: string) => void): Promise<void> } | undefined> {
     const drafterFile = await findDrafterFile(file);
     if (drafterFile)
         return { files: [drafterFile], build: out => buildDrafter(drafterFile, out) };
-    const tensors = await findDrafterTensors(path.dirname(file));
+    let tensors;
+    for (const folder of await getDrafterFolders(path.dirname(file))) {
+        tensors ??= await findDrafterTensors(folder);
+    }
     return tensors && { files: [...new Set(tensors.map(t => t.file))], build: async (out, log) => {
         log('Converting the full-precision drafter (this takes a few minutes).');
         const converted = path.join(path.dirname(out), 'mtp-q2_0.gguf');

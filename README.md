@@ -103,8 +103,16 @@ Without either, Qwen3.8 runs without its drafter.
 
 ## Get started
 
-Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window. To run it
-from its source, you build the engine for your graphics card on your own PC, so you need a few developer tools first.
+Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window.
+
+**The easy way: install it.** Download the installer from the
+[releases page](https://github.com/qwertie/Strataq/releases): `Strataq_..._x64-setup.exe` on Windows (it installs for
+you alone, with no administrator rights, and adds Strataq to the Start menu), or the `.deb` or `.AppImage` on Linux.
+Start Strataq, and on the **Models** tab download a model and its engine (see step 4 below). The installers are not
+signed yet, so Windows asks you to confirm the first start (**More info**, then **Run anyway**).
+
+**Or build it from its source**, as below: you build the engine for your graphics card on your own PC, so you need
+a few developer tools first.
 
 ### 1. Get the source
 
@@ -141,16 +149,24 @@ in your browser instead, without Rust.
 `Run-on-Windows.cmd --shortcut` also adds Strataq to the Start menu, and `./Run-on-Linux.sh --shortcut` to your
 desktop's app menu, so you can start it from there afterwards.
 
-### 4. Load a model
+### 4. Get a model and load it
 
-You need the model's GGUF files (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
+**Download a model** on the **Models** tab: choose the model and a pack (a version of its files; the tab says how
+much memory each needs and recommends one that fits your PC), tick the add-ons you want (the picture reader, and the
+drafter that writes faster), check the folder, and click **Download**. Downloads are large (tens to hundreds of GB),
+go on by themselves after a lost connection or a restart, and can be paused. When a pack has finished, **Make a
+preset** sets it up. Add-ons you skipped can be downloaded later from the preset's **Add-ons** row. A model that
+needs a Hugging Face account gets it from `HF_TOKEN`.
+
+Or use GGUF files you already have (for DeepSeek, also the Engram and DSpark files that come with the ISTA-DAS sets).
 On the **Models** tab, click **New model preset** and choose the model's GGUF file (the first one, if the model comes in
 several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog; in a browser,
 type or paste the path. Strataq tells the model from the file, names the preset after it and finds the engine program
-for it (`strata-qwen4` for Qwen3.8, `strata-ds41` for DeepSeek, `strata-q36` for Qwen3.6) among the programs built in
-its folder. `strata-qwen4` was called `strata-q38` before; presets can keep the old program name. If that
-engine is not built yet, click **Build it**: Strataq first checks the tools (and lists any that are missing), then a
-window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or `./Build-engine.sh`
+for it (`strata-qwen4` for Qwen3.8, `strata-ds41` for DeepSeek, `strata-q36` for Qwen3.6) among the engines it
+downloaded and the programs built in its folder. `strata-qwen4` was called `strata-q38` before; presets can keep the
+old program name. If that engine is not there yet, click **Download it** for the prebuilt engines of the newest
+release, or, in a source checkout, **Build it**: Strataq first checks the tools (and lists any that are missing), then
+a window opens and builds it, which you can also do yourself with `Build-engine.cmd` (Windows) or `./Build-engine.sh`
 (Linux) in the checkout ([DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how to build it by hand). After you
 update Strataq's source, the Models tab says when the engine is older than its source and offers to build it again.
 Choose the largest context a conversation may have, and save. Select the preset and click **Load model**. The first

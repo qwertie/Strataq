@@ -11,13 +11,14 @@ import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, refreshPresets, server$ } from '../../data/server.ts';
 import { ConnectSection } from './ConnectSection.tsx';
+import { DownloadsSection } from './DownloadsSection.tsx';
 import { PresetEditor } from './PresetEditor.tsx';
 
-/** The editor dialog's state: which preset it edits, or a template for a new one. */
-type EditorState = { original?: PresetEntry; template?: PresetEntry['preset'] };
+/** The editor dialog's state: which preset it edits, or a template for a new one and the model file it names. */
+type EditorState = { original?: PresetEntry; template?: PresetEntry['preset']; model?: string };
 
-/** The Models tab: the presets (model and settings files), buttons to add, edit, delete and load them, and how
- *  to connect apps to the loaded model. */
+/** The Models tab: the presets (model and settings files), buttons to add, edit, delete and load them, the models
+ *  Strataq can download, and how to connect apps to the loaded model. */
 export const ModelsTab = observer(function ModelsTab() {
     const presets = server$.presets.get();
     const status = server$.status.get();
@@ -52,7 +53,7 @@ export const ModelsTab = observer(function ModelsTab() {
                             <b> New model preset</b> to choose a model.</>}
                         itemProps={node => ({ onDoubleClick: () => edit(node.item) })}/>
                     <FlexRow align="center" wrap>
-                        <Button onClick={() => editor$.set({ template: (selected ?? presets[0])?.preset })}>
+                        <Button onClick={() => startPreset()}>
                             New model preset
                         </Button>
                         <Button disabled={!selected} onClick={() => selected && edit(selected)}>Edit</Button>
@@ -71,10 +72,15 @@ export const ModelsTab = observer(function ModelsTab() {
                         <div className="error-box">{error || status?.modelError}</div>}
                 </FlexColumn>
             </Section>
+            <DownloadsSection onMakePreset={startPreset}/>
             <ConnectSection/>
-            {editor && <PresetEditor original={editor.original} template={editor.template}
+            {editor && <PresetEditor original={editor.original} template={editor.template} model={editor.model}
                 onClose={() => editor$.set(undefined)}/>}
         </FlexColumn>);
+
+    function startPreset(model?: string) {
+        editor$.set({ template: (selected ?? presets[0])?.preset, model });
+    }
 
     function edit(entry: PresetEntry) {
         editor$.set({ original: entry });

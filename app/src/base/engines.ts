@@ -1,3 +1,4 @@
+import { type ModelAddon } from './downloads.ts';
 import { getFamily, type Preset } from './presets.ts';
 
 /** One of Strataq's engine programs and the model it runs. */
@@ -38,6 +39,17 @@ export interface EngineBuild {
     isOlderThanSource?: boolean;
 }
 
+/** What `strataq-engine.json` (ENGINE_MANIFEST) beside the programs of a prebuilt engine package says about them. */
+export interface EngineManifest {
+    /** The release the package belongs to (`v0.4.0`). */
+    release: string;
+    /** The kind of graphics card the programs are built for. */
+    backend: 'cuda' | 'hip';
+}
+
+/** The file of a prebuilt engine package that describes it. */
+export const ENGINE_MANIFEST = 'strataq-engine.json';
+
 /** The server's answer to `POST /api/engines/:name/build`: the command of the window that builds the engine, or the
  *  tools the build needs that the computer lacks, each with what to install, and the script that installs them
  *  (Install-build-tools.cmd on Windows). */
@@ -58,6 +70,9 @@ export interface EngineCheck {
     builds: Partial<Record<string, EngineBuild>>;
     /** True if the server runs from a source checkout, whose Build-engine script can build a missing engine. */
     canBuild: boolean;
+    /** The add-ons that Strataq can download for the preset's model, and whether it has each; absent if the model
+     *  cannot be read or Strataq downloads nothing for its family. */
+    addons?: ModelAddon[];
 }
 
 /** Gets the engine program that runs a preset's model: from its `arch` or executable name, else its family's main

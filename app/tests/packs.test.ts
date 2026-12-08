@@ -98,6 +98,14 @@ describe('model presets', () => {
             makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
         await writeFile(path.join(folder, 'notes.gguf'), 'not a GGUF file');
         expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf'))).toBeUndefined();
+        // A shared folder beside the model's serves every pack of the model; a drafter beside the model comes first
+        await mkdir(path.join(scratch, 'm-shared'));
+        await writeFile(path.join(scratch, 'm-shared', 'shared-drafter.gguf'),
+            makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
+        expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf')))
+            .toBe(path.join(scratch, 'm-shared', 'shared-drafter.gguf'));
+        // (other tests' models are in folders beside it too)
+        await rm(path.join(scratch, 'm-shared'), { recursive: true });
         await writeFile(path.join(folder, 'my-drafter.gguf'),
             makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
         expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf')))

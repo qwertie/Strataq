@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { type EngineBuild } from '../base/engines.ts';
+import { ENGINE_MANIFEST, type EngineBuild, type EngineManifest } from '../base/engines.ts';
 
 /** Strataq's own folder, which holds `app`, `data` and `benchmarks`: the source checkout the app runs from, or the
  *  folder an installer put it in. */
@@ -30,14 +30,24 @@ export function findEngineBuild(program: string, folders: EngineFolders): Engine
     const newest = copies.sort((a, b) => b.builtAt - a.builtAt)[0];
     if (!newest)
         return undefined;
-    let cache = '';
-    try {
-        cache = readFileSync(path.join(newest.root, 'CMakeCache.txt'), 'utf8');
-    } catch { /* not a CMake build folder: nothing is known about the program's libraries */ }
     const isOlderThanSource = !!folders.checkout && builds.includes(newest.root)
         && getSourceChangedAt(folders.checkout) > newest.builtAt;
-    return { exe: newest.exe, builtAt: newest.builtAt, ...getBuildRuntime(cache),
+    return { exe: newest.exe, builtAt: newest.builtAt, ...getRuntime(newest.root),
         ...isOlderThanSource && { isOlderThanSource } };
+}
+
+/** Gets what the programs of a build or an engine package need at run time, from the build's CMakeCache.txt or the
+ *  package's manifest (whose programs carry their libraries beside them). */
+function getRuntime(root: string): Pick<EngineBuild, 'backend' | 'libDirs'> {
+    try {
+        return getBuildRuntime(readFileSync(path.join(root, 'CMakeCache.txt'), 'utf8'));
+    } catch { /* not a CMake build folder */ }
+    try {
+        const manifest = JSON.parse(readFileSync(path.join(root, ENGINE_MANIFEST), 'utf8')) as EngineManifest;
+        return { libDirs: [], ...manifest.backend === 'hip' && { backend: 'hip' } };
+    } catch {
+        return { libDirs: [] };
+    }
 }
 
 /** The files and folders of a checkout's `engine` folder that its builds compile; a change to them after a build

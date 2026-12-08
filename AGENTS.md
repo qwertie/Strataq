@@ -25,10 +25,11 @@ anything you need from them out of the history (the last commit that has them is
 
 ## Running Strataq for a user
 
-Strataq does not download engines or models. The user needs an engine program built for their card and the model's
-GGUF files.
-The Models tab finds the engine among the checkout's builds and offers to build a missing one with `Build-engine.cmd`
-or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)).
+The user needs an engine program for their card and the model's GGUF files. The Models tab downloads the models in
+`data/downloadable-models.json` (pinned Hugging Face files, with their picture reader and drafter as add-ons) and
+the prebuilt engines of Strataq's GitHub releases (`release/README.md`). It finds engines among the downloaded ones
+and, when started from a checkout (`--checkout`), among the checkout's builds, and offers to build a missing one
+with `Build-engine.cmd` or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)).
 
 1. Start it: `Run-on-Windows.cmd` (Windows) or `./Run-on-Linux.sh` (Linux) in the checkout for the desktop window
    (it builds it with Rust's `cargo`), `Run-WebUI-on-Windows.cmd` or `./Run-WebUI-on-Linux.sh` for the page in a

@@ -68,8 +68,10 @@ fn find_or_start_server(handle: &tauri::AppHandle) -> Result<String, String> {
     if is_strataq_running(port) {
         return Ok(format!("http://127.0.0.1:{port}"));
     }
-    let app_dir = find_app_dir().ok_or("The Strataq app folder (with src/server/main.ts) was not found. \
-        Keep this program in the Strataq folder, or set STRATAQ_APP_DIR.")?;
+    let app_dir = find_app_dir(handle.path().resource_dir().ok()).ok_or(
+        "The Strataq app folder (with src/server/main.ts) was not found. Keep this program in the Strataq folder, \
+        or set STRATAQ_APP_DIR.",
+    )?;
     let log_path = std::env::temp_dir().join("strataq-server.log");
     let log = File::create(&log_path).map_err(|e| e.to_string())?;
     let mut command = Command::new(find_node(&app_dir));
@@ -123,8 +125,9 @@ fn is_strataq_running(port: u16) -> bool {
 }
 
 /// Finds the folder of the Strataq app (the one holding `src/server/main.ts`): `STRATAQ_APP_DIR`, or the folder
-/// this program is in or one above it, or such a folder's `app` subfolder.
-fn find_app_dir() -> Option<PathBuf> {
+/// this program is in or one above it, or such a folder's `app` subfolder, or the `app` folder among an installed
+/// program's resources (`resources`; on Linux they are not beside the program).
+fn find_app_dir(resources: Option<PathBuf>) -> Option<PathBuf> {
     let is_app = |dir: &Path| dir.join("src").join("server").join("main.ts").is_file();
     if let Some(dir) = std::env::var_os("STRATAQ_APP_DIR").map(PathBuf::from) {
         return is_app(&dir).then_some(dir);
@@ -133,6 +136,7 @@ fn find_app_dir() -> Option<PathBuf> {
     exe.ancestors()
         .skip(1)
         .flat_map(|dir| [dir.to_path_buf(), dir.join("app")])
+        .chain(resources.map(|dir| dir.join("app")))
         .find(|dir| is_app(dir))
 }
 

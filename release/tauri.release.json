@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "deb", "appimage"],
+    "publisher": "Strataq",
+    "shortDescription": "Run large mixture-of-experts models on your own computer",
+    "longDescription": "Strataq runs Qwen3.8-Flash-Next, Qwen3.6-35B-A3B and DeepSeek V4.1-Flash behind an OpenAI- and Anthropic-compatible API, with a chat and monitor page.",
+    "license": "MIT",
+    "category": "DeveloperTool",
+    "resources": {
+      "../../release/out/installer/app/": "app/",
+      "../../release/out/installer/data/": "data/",
+      "../../release/out/installer/benchmarks/": "benchmarks/",
+      "../../release/out/installer/LICENSE": "LICENSE",
+      "../../release/out/installer/CREDITS.md": "CREDITS.md"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "startMenuFolder": "Strataq"
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "devel"
+      }
+    }
+  }
+}

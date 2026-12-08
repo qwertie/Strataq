@@ -21,21 +21,33 @@ export async function findPictureReaderWeights(modelFile: string): Promise<strin
         g => g.metadata['clip.has_vision_encoder'] === true && g.metadata['clip.vision.projection_dim'] === width);
 }
 
-/** Finds the drafter of the Qwen3.8 model whose (first) file is `modelFile`: a GGUF file in the model's folder whose
- *  header says it is one (DRAFTER_ARCH; Strata named it mtp-q2_0.gguf). Returns undefined if there is none. */
+/** Finds the drafter of the Qwen3.8 model whose (first) file is `modelFile`: a GGUF file in its folder or a shared
+ *  folder beside it (getDrafterFolders) whose header says it is one (DRAFTER_ARCH; Strata named it mtp-q2_0.gguf).
+ *  Returns undefined if there is none. */
 export async function findDrafterFile(modelFile: string): Promise<string | undefined> {
-    return findCompanion([path.dirname(modelFile)],
+    return findCompanion(await getDrafterFolders(path.dirname(modelFile)),
         n => /\.gguf$/i.test(n) && !/-\d{5}-of-\d{5}\.gguf$/i.test(n),
         g => g.metadata['general.architecture'] === DRAFTER_ARCH);
 }
 
 /** Gets the folders a model's companion files may be in: the model's own, the one above it, and the `*-shared`
- *  folders beside the model's (setup downloaded the files the sets share to one). */
+ *  folders beside the model's (where Strata's setup put the files that a model's sets share, and Strataq's downloads
+ *  put a model's add-ons). */
 export async function getCompanionFolders(folder: string) {
+    return [folder, path.dirname(folder), ...await getSharedFolders(folder)];
+}
+
+/** Gets the folders a Qwen3.8 model's drafter may be in: the model's own and the `*-shared` folders beside it. The
+ *  folder above it is left out: it may hold other models' folders and drafters. */
+export async function getDrafterFolders(folder: string) {
+    return [folder, ...await getSharedFolders(folder)];
+}
+
+/** Gets the `*-shared` folders beside a model's folder, by name. */
+async function getSharedFolders(folder: string) {
     const parent = path.dirname(folder);
-    const shared = (await readdir(parent, { withFileTypes: true }).catch(() => []))
+    return (await readdir(parent, { withFileTypes: true }).catch(() => []))
         .filter(e => e.isDirectory() && e.name.endsWith('-shared')).map(e => path.join(parent, e.name)).sort();
-    return [folder, parent, ...shared];
 }
 
 /** Finds the first file, in `folders` order and by name, whose name passes `isNamed` and whose header passes

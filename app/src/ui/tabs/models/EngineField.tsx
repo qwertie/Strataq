@@ -55,6 +55,8 @@ export const EngineField = observer(function EngineField(p: {
                 : <FlexRow align="center" wrap>
                     <span className="issue-warning">{engine.name}, the engine for {engine.model}, is not on this
                         computer yet.</span>
+                    <Button variant={p.check.canBuild ? undefined : 'primary'} onClick={startDownload}>
+                        Download it</Button>
                     {p.check.canBuild && <Button variant="primary" onClick={startBuild}>Build it</Button>}
                     <Button onClick={() => setChoosing(true)}>Choose a program…</Button>
                 </FlexRow>}
@@ -75,6 +77,17 @@ export const EngineField = observer(function EngineField(p: {
                     + (start.installer ? `\n${start.installer} installs most of them.` : '') }
                 : { text: `A new window is building ${engine.name}. When it has finished, Strataq finds the `
                     + 'program by itself. If the window shows an error, it says what went wrong.' });
+        } catch (e) {
+            setBuildNote({ text: (e as Error).message, failed: true });
+        }
+    }
+
+    async function startDownload() {
+        try {
+            setBuildNote({ text: 'Looking for the engines of the newest release…' });
+            const { title } = await callApi<{ title: string }>('POST', '/api/engines/download');
+            setBuildNote({ text: `Downloading ${title}; the downloads list on the Models tab shows how far it is. `
+                + 'When it has finished, Strataq finds the program by itself.' });
         } catch (e) {
             setBuildNote({ text: (e as Error).message, failed: true });
         }
