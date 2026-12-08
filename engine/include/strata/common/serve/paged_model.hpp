@@ -173,6 +173,10 @@ public:
     /// Per session: the LP lines its request asked for, which the engine starts with each request and prints with
     /// the tokens a step keeps; the model notes them as it picks tokens (note_logprobs).
     std::vector<RowLogprobs> logprobs;
+    /// Per expert of the trunk's layers (layer * n_expert + expert): the routings get_usage counted while the engine
+    /// served, without the adaptive tier's decay; empty when get_usage is.  What the model may keep of its experts'
+    /// use once serve_paged_model returns.
+    std::vector<float> routed_since_start;
 
     /// Notes the LP line of `token`, picked after `session`'s row at `pos`, when its request asked for one; `copy`
     /// then writes that row's head logits (`vocab` floats) on the host.

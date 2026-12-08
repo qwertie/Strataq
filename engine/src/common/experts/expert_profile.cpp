@@ -4,12 +4,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
+#include <numeric>
 
 namespace strata::core {
 
@@ -17,11 +18,14 @@ namespace {
 /// Bytes of a profile's body: where they start and how many.
 using Bytes = std::pair<const void*, size_t>;
 bool write_profile_atomically(const std::string& path, const char* who, const uint32_t (&hdr)[5],
-                              std::initializer_list<Bytes> body, std::string& err);
+                              const std::vector<Bytes>& body, std::string& err);
+/// Marks the routing counts after a profile's rank table (read_expert_profile).
+constexpr char kUseTag[4] = {'U', 'S', 'E', 'S'};
 }  // namespace
 
 bool read_expert_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
-                         std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots, std::string& err) {
+                         std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots, std::string& err,
+                         std::vector<float>* use) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (f == nullptr) {
         err = "read_expert_profile: cannot open " + path;
@@ -73,6 +77,24 @@ bool read_expert_profile(const std::string& path, int64_t n_layers, int64_t n_ex
         err = "read_expert_profile: the ranked list is truncated";
         return false;
     }
+    if (use != nullptr) {
+        use->clear();
+        char tag[4] = {0, 0, 0, 0};
+        const size_t n = (size_t) (n_layers * n_expert);
+        if (std::fseek(f, (long) (n * 4), SEEK_CUR) == 0 && std::fread(tag, 1, 4, f) == 4 &&
+            std::memcmp(tag, kUseTag, 4) == 0) {
+            use->resize(n);
+            if (std::fread(use->data(), 4, n, f) != n ||
+                std::any_of(use->begin(), use->end(), [](float count) {
+                    return !std::isfinite(count) || count < 0;
+                })) {
+                std::fclose(f);
+                use->clear();
+                err = "read_expert_profile: the routing counts in " + path + " are truncated or invalid";
+                return false;
+            }
+        }
+    }
     std::fclose(f);
     for (uint32_t i = 0; i < n_ranked; ++i) {
         const int32_t l = (int32_t) raw[(size_t) i * 2], e = (int32_t) raw[(size_t) i * 2 + 1];
@@ -90,8 +112,7 @@ bool read_expert_profile(const std::string& path, int64_t n_layers, int64_t n_ex
 }
 
 std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, int64_t n_expert,
-                                                              const std::vector<uint8_t>& resident,
-                                                              const std::vector<double>& heat,
+                                                              const std::vector<float>& heat,
                                                               const std::vector<std::pair<int32_t, int32_t>>& prior) {
     const size_t n = (size_t) (n_layers * n_expert);
     std::vector<int64_t> prior_rank(n, INT64_MAX);
@@ -99,17 +120,18 @@ std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, 
         const auto [l, e] = prior[r];
         if (l >= 0 && l < n_layers && e >= 0 && e < n_expert) {
             int64_t& pr = prior_rank[(size_t) (l * n_expert + e)];
-            if (pr == INT64_MAX) pr = (int64_t) r;
+            if (pr == INT64_MAX)
+                pr = (int64_t) r;
         }
     }
     std::vector<int64_t> order(n);
-    for (size_t i = 0; i < n; ++i) order[i] = (int64_t) i;
-    auto res = [&](int64_t i) { return (size_t) i < resident.size() && resident[(size_t) i] != 0; };
-    auto ht = [&](int64_t i) { return (size_t) i < heat.size() ? heat[(size_t) i] : 0.0; };
+    std::iota(order.begin(), order.end(), 0);
+    auto ht = [&](int64_t i) { return (size_t) i < heat.size() ? heat[(size_t) i] : 0.0f; };
     std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
-        if (res(a) != res(b)) return res(a);
-        if (ht(a) != ht(b)) return ht(a) > ht(b);
-        if (prior_rank[(size_t) a] != prior_rank[(size_t) b]) return prior_rank[(size_t) a] < prior_rank[(size_t) b];
+        if (ht(a) != ht(b))
+            return ht(a) > ht(b);
+        if (prior_rank[(size_t) a] != prior_rank[(size_t) b])
+            return prior_rank[(size_t) a] < prior_rank[(size_t) b];
         return a < b;
     });
     std::vector<std::pair<int32_t, int32_t>> ranked(n);
@@ -119,8 +141,10 @@ std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, 
 }
 
 bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
-                          const std::vector<std::pair<int32_t, int32_t>>& ranked, std::string& err) {
-    if (n_layers <= 0 || n_expert <= 0 || n_layers > 65535 || n_expert > 65535) {
+                          const std::vector<std::pair<int32_t, int32_t>>& ranked, std::string& err,
+                          const std::vector<float>& use) {
+    if (n_layers <= 0 || n_expert <= 0 || n_layers > 65535 || n_expert > 65535 ||
+        (!use.empty() && use.size() != (size_t) (n_layers * n_expert))) {
         err = "write_expert_profile: the model's layout does not fit the format";
         return false;
     }
@@ -137,9 +161,59 @@ bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_e
         pairs.push_back((uint16_t) l);
         pairs.push_back((uint16_t) e);
     }
+    std::vector<Bytes> body = {{pairs.data(), pairs.size() * 2}, {table.data(), table.size() * 4}};
+    if (!use.empty())
+        body.insert(body.end(), {{kUseTag, 4}, {use.data(), use.size() * 4}});
     return write_profile_atomically(path, "write_expert_profile", {1u, (uint32_t) n_layers, (uint32_t) n_expert,
-                                    (uint32_t) ranked.size(), (uint32_t) ranked.size()},
-                                    {{pairs.data(), pairs.size() * 2}, {table.data(), table.size() * 4}}, err);
+                                    (uint32_t) ranked.size(), (uint32_t) ranked.size()}, body, err);
+}
+
+std::string save_learned_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
+                                 const std::vector<float>& routed,
+                                 const std::vector<std::pair<int32_t, int32_t>>& start) {
+    const size_t n = (size_t) (n_layers * n_expert);
+    if (routed.size() != n)
+        return "not saved: no routing was counted (the adaptive tier is off)";
+    std::vector<std::pair<int32_t, int32_t>> prior;
+    std::vector<float> use;
+    int64_t slots = 0;
+    std::string err;
+    // Concurrent engines need external serialization to avoid losing one run in this read/merge/write sequence.
+    if (!read_expert_profile(path, n_layers, n_expert, prior, slots, err, &use)) {
+        prior = start;
+        use.clear();
+    }
+    use.resize(n, 0.0f);
+    double counted = 0;
+    for (size_t i = 0; i < n; ++i) {
+        counted += routed[i];
+        use[i] += routed[i];
+    }
+    // Every layer routes as many experts a token, so ranking by each layer's shares ranks as the counts would, and a
+    // layer this run did not count (or counted only while its card's pool filled) keeps its earlier shares.
+    std::vector<float> share(n);
+    int64_t least = 0;
+    double least_sum = INFINITY;
+    for (int64_t l = 0; l < n_layers; ++l) {
+        const auto first = use.begin() + l * n_expert;
+        const double sum = std::accumulate(first, first + n_expert, 0.0);
+        if (sum < least_sum) {
+            least = l;
+            least_sum = sum;
+        }
+        for (int64_t e = 0; e < n_expert; ++e)
+            share[(size_t) (l * n_expert + e)] = sum > 0 ? (float) (first[e] / sum) : 0.0f;
+    }
+    char said[200];
+    std::snprintf(said, sizeof said, "%.0f routings counted; the least counted layer, %lld, has %.0f in all",
+                  counted, (long long) least, least_sum);
+    if (least_sum < kLearnedProfileMinUse * (double) n_expert)
+        return "not saved: " + std::string(said) + ", under " + std::to_string((int) kLearnedProfileMinUse) +
+               " an expert";
+    if (!write_expert_profile(path, n_layers, n_expert, rank_learned_profile(n_layers, n_expert, share, prior), err,
+                              use))
+        return err;
+    return "saved " + path + ": " + said;
 }
 
 bool read_expert_counts(const std::string& path, int64_t n_expert, uint32_t max_rows,
@@ -198,11 +272,10 @@ namespace {
 
 /// Publishes a complete profile by replacing the destination. `who` names the caller in errors.
 bool write_profile_atomically(const std::string& path, const char* who, const uint32_t (&hdr)[5],
-                              std::initializer_list<Bytes> body, std::string& err) {
-    // Version 1 retains its temporary path and diagnostics; counts may be saved by separate engines.
+                              const std::vector<Bytes>& body, std::string& err) {
     static std::atomic<uint64_t> next_save{0};
-    const std::string tmp = path + ".tmp" + (hdr[0] == 2 ? "." +
-        std::to_string(platform::get_process_id()) + "." + std::to_string(next_save.fetch_add(1)) : "");
+    const std::string tmp = path + ".tmp." + std::to_string(platform::get_process_id()) + "." +
+                            std::to_string(next_save.fetch_add(1));
     std::FILE* f = std::fopen(tmp.c_str(), "wb");
     if (f == nullptr) {
         err = std::string(who) + ": cannot create " + tmp;

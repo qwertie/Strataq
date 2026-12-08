@@ -93,14 +93,16 @@ describe('model presets', () => {
         expect(getNewPresetName(path.join(folder, 'M-00001-of-00002.gguf'), ['M'])).toBe('M-2');
     });
 
-    it("give Qwen3.8's engine the expert ranking and drafter found, unless the preset chooses others", () => {
+    it("give Qwen3.8's engine the expert ranking, where to save it and the drafter found, unless the preset chooses "
+        + 'others', () => {
         const prepared = { arch: 'qwen4exp', pack: 'P', drafter: 'P/mtp', expertProfile: 'E.bin' };
+        const save = path.join('P', 'expert-profile.bin');
         expect(getModelArgs('M.gguf', prepared, [])).toEqual(['--pack', 'P', '--model', 'M.gguf',
-            '--expert-profile', 'E.bin', '--expert-cache', 'auto', '--mtp', 'P/mtp']);
-        expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-cache', '0',
-            '--mtp', 'other'])).toEqual(['--pack', 'P', '--model', 'M.gguf']);
+            '--expert-profile', 'E.bin', '--expert-profile-save', save, '--expert-cache', 'auto', '--mtp', 'P/mtp']);
+        expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-profile-save', 'mine.bin',
+            '--expert-cache', '0', '--mtp', 'other'])).toEqual(['--pack', 'P', '--model', 'M.gguf']);
         expect(getModelArgs('M.gguf', { arch: 'qwen4exp', pack: 'P' }, [])).toEqual(['--pack', 'P', '--model',
-            'M.gguf', '--expert-cache', 'auto']);
+            'M.gguf', '--expert-profile-save', save, '--expert-cache', 'auto']);
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [])).toEqual(['--pack', 'P']);
     });
 
@@ -277,16 +279,56 @@ describe('buildQwen38Pack (a made-up model)', () => {
         expect((await readFile(path.join(pack, 'dense.bin'))).length).toBeGreaterThan(0);
     });
 
-    it("finds the checkout's expert ranking for a model of its layer and expert counts only", async () => {
+    it("finds the learned expert ranking, else the checkout's, for a model of its layer and expert counts only",
+        async () => {
         const sizes = (layers: number, experts: number): GgufKv =>
             [['qwen4exp.block_count', layers], ['qwen4exp.expert_count', experts]];
-        const flashNext = await preparePack(await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32,
-            sizes(48, 512)), () => {});
+        const flashNextFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(48, 512));
+        const flashNext = await preparePack(flashNextFile, () => {});
         expect(flashNext.expertProfile).toMatch(/data[\\/]expert-profile\.bin$/);
-        const other = await preparePack(await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32,
-            sizes(48, 256)), () => {});
+        const otherFile = await writeModel(await mkdtemp(path.join(scratch, 'q38-')), GGML.F32, sizes(48, 256));
+        const other = await preparePack(otherFile, () => {});
         expect(other.expertProfile).toBeUndefined();
+
+        // the ranking the engine learned in the pack comes first, if it is for the model's counts
+        await writeFile(path.join(flashNext.pack, 'expert-profile.bin'), makeProfileHeader(48, 256));
+        expect((await preparePack(flashNextFile, () => {})).expertProfile).toMatch(/data[\\/]expert-profile\.bin$/);
+        const learned = path.join(other.pack, 'expert-profile.bin');
+        const invalid = makeProfileHeader(48, 256);
+        invalid.write('oops');
+        await writeFile(learned, invalid);
+        expect((await preparePack(otherFile, () => {})).expertProfile).toBeUndefined();
+        invalid.write('STRP');
+        invalid.writeUInt32LE(2, 4);
+        await writeFile(learned, invalid);
+        expect((await preparePack(otherFile, () => {})).expertProfile).toBeUndefined();
+        await writeFile(learned, makeProfileHeader(48, 256));
+        expect((await preparePack(otherFile, () => {})).expertProfile).toBe(learned);
+        // and survives the pack being made again
+        await appendFile(path.join(path.dirname(otherFile), 'm-00002-of-00002.gguf'), Buffer.alloc(32));
+        const steps: string[] = [];
+        expect((await preparePack(otherFile, line => steps.push(line))).expertProfile).toBe(learned);
+        expect(steps.some(line => line.startsWith('Preparing'))).toBe(true);
+        expect(await readFile(learned)).toEqual(makeProfileHeader(48, 256));
+        // A learned profile can grow independently of the generated pack files.
+        await appendFile(learned, Buffer.alloc(32));
+        steps.length = 0;
+        await preparePack(otherFile, line => steps.push(line));
+        expect(steps).toEqual([]);
+        const manifest = JSON.parse(await readFile(path.join(other.pack, 'strataq-source.json'), 'utf8')) as {
+            outputs: { file: string }[];
+        };
+        expect(manifest.outputs.some(output => output.file === learned)).toBe(false);
     });
+
+    /** Gets the start of an expert ranking file for `layers` layers of `experts` experts: "STRP", then the version,
+     *  the layer count and the expert count as 32-bit integers. */
+    function makeProfileHeader(layers: number, experts: number) {
+        const header = Buffer.alloc(16);
+        header.write('STRP');
+        [1, layers, experts].forEach((value, i) => header.writeUInt32LE(value, 4 + 4 * i));
+        return header;
+    }
 
     /** A Qwen3.8-like model of two layers in two files: layer 1's down experts are in the second file. `metadata` is
      *  added to the first file's. */

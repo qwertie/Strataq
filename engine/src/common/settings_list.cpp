@@ -579,6 +579,9 @@ constexpr SettingInfo kSettings[] = {
      "Counts the VRAM saved by reusing the embedding buffer, allowing a larger chunk; changes rounding. Off."},
     {"embed-vram", Switch, Qwen38, OptIn,
      "Keeps the embedding table in VRAM when it fits with 512 MiB spare, for slow PCIe links. Off by default."},
+    {"expert-profile-save", Text, Qwen38, OptIn,
+     "Adds the experts' use counted while serving to the profile file at this path when the engine stops, and ranks "
+     "its experts by their use, for --expert-profile at the next start. Off unless set (the app sets it)."},
     {"f16-range", Switch, Qwen38, Debug,
      "Tracks FP16 activation range in prompt processing and prints the maximum values at the end."},
     {"fuse-convab", Switch, Qwen38, Experimental,

@@ -242,6 +242,16 @@ puts an expert into free pages while a pool has some. Only a full pool trades a 
 this way too. The tier moves an expert only onto the card that runs its layer, so after the start-up fill no card
 loads experts of another card's layers (`--remote-experts`).
 
+strata-qwen4 can keep what it counted for the next start. With `--expert-profile-save FILE`, when the engine stops
+cleanly it adds the routings it counted (without the tier's fading) to the counts already in FILE, ranks every expert
+by its share of its layer's sum, and writes FILE as a profile for `--expert-profile`, with the counts after the
+ranking. A short session therefore adds to a long history instead of replacing it. It writes nothing while some layer
+has fewer than 8 routings an expert in all. The host counts only the layers of a card that lacks some of its experts:
+a card that holds all of them picks them on the GPU, so a model that fits on its GPU learns little. The app passes
+`--expert-profile-save` with the pack's `expert-profile.bin`, and starts the model from that file once it exists (else
+from the checkout's `data/expert-profile.bin` for Flash-Next). DeepSeek keeps its own counts in its pack's
+`expert-profile.bin`.
+
 With `--adapt-overlap on` ("Move experts while decoding"), the tier's copies run while the next decode steps run.
 Until a copy has ended, a step reads neither the expert being copied in nor the one whose pages it takes from the
 GPU's pool, but from RAM, as for any expert the pool lacks. `off` waits for each swap's copies. When the pool holds

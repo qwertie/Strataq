@@ -26,8 +26,10 @@ export interface PreparedModel {
     /** Full path of the drafter folder in the pack (Qwen3.8 with its drafter file beside it, or a model whose GGUF
      *  holds its MTP block; drafter-pack.ts). */
     drafter?: string;
-    /** Full path of the checkout's ranking of the model's experts by use (`data/expert-profile*.bin`), for a Qwen
-     *  model whose layer and expert counts it was made for (Qwen3.8-Flash-Next's, not Qwen4-35B-A3B's). */
+    /** Full path of the ranking of a Qwen model's experts by use that its engine starts from: the one the engine
+     *  learned from this computer's use (LEARNED_PROFILE in the pack), else the checkout's
+     *  (`data/expert-profile*.bin`), whichever is for the model's layer and expert counts first; none for a model
+     *  that has neither (Qwen4-35B-A3B before its first use). */
     expertProfile?: string;
 }
 
@@ -37,6 +39,10 @@ const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 1, deepseek4
 
 /** The file in a pack that records what it was made from; written last, so a pack without it is unfinished. */
 const SOURCE_FILE = 'strataq-source.json';
+
+/** The file in a Qwen model's pack where its engine keeps the experts' use when it stops (`--expert-profile-save`),
+ *  ranked for the next start. It is not part of the pack's outputs, and survives the pack being made again. */
+const LEARNED_PROFILE = 'expert-profile.bin';
 
 /** GGUF files that belong to a model without being one: picture readers, drafters and DeepSeek's Engram tables. */
 const COMPANION_FILE = /^(mmproj|dspark|mtp)|engram/i;
@@ -83,8 +89,8 @@ export function getPackFolder(file: string): string {
 }
 
 /** Gets the engine arguments that name a prepared model's files, which go before a preset's own arguments: its
- *  pack and its file, and for a Qwen model, its expert ranking and its drafter, unless the preset's `args` choose
- *  others. */
+ *  pack and its file, and for a Qwen model, its expert ranking, where to save what it learns of its experts' use and
+ *  its drafter, unless the preset's `args` choose others. */
 export function getModelArgs(file: string, { arch, pack, drafter, expertProfile }: PreparedModel,
     args: readonly string[]): string[] {
     if (arch === 'qwen35moe')
@@ -93,6 +99,8 @@ export function getModelArgs(file: string, { arch, pack, drafter, expertProfile 
         return ['--pack', pack];
     return ['--pack', pack, '--model', file,
         ...expertProfile && getArg(args, '--expert-profile') === undefined ? ['--expert-profile', expertProfile] : [],
+        ...getArg(args, '--expert-profile-save') === undefined
+            ? ['--expert-profile-save', path.join(pack, LEARNED_PROFILE)] : [],
         ...getArg(args, '--expert-cache') === undefined ? ['--expert-cache', 'auto'] : [],
         ...drafter && getArg(args, '--mtp') === undefined ? ['--mtp', drafter] : []];
 }
@@ -134,13 +142,16 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         : [...getShardPaths(file), ...drafter ? [...drafter.files,
             path.join(CHECKOUT_FOLDER, 'data', 'draft_vocab.bin')] : []];
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
-    const expertProfile = arch === 'qwen4exp' ? await findExpertProfile(file, metadata) : undefined;
+    const expertProfile = arch === 'qwen4exp' ? await findExpertProfile(file, pack, metadata) : undefined;
     const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') },
         ...expertProfile && { expertProfile } };
     if (await isPackCurrent(pack, source))
         return prepared;
     log('Preparing the model for its first start (this happens once).');
-    await rm(pack, { recursive: true, force: true });
+    // The engine's record of the user's routings stays, even if making the pack fails
+    const learned = arch === 'qwen4exp' ? path.join(pack, LEARNED_PROFILE) : undefined;
+    await Promise.all((await readdir(pack).catch(() => [])).map(name => path.join(pack, name))
+        .filter(entry => entry !== learned).map(entry => rm(entry, { recursive: true, force: true })));
     if (deepSeekFiles) {
         await buildDeepSeekPack(deepSeekFiles, pack, log);
         // The engine starts its RAM store with the experts this ranking puts first
@@ -155,23 +166,29 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     else
         await writeTokenizer((await readGguf(file)).metadata, path.join(pack, 'tokenizer'));
     const outputs = (await readdir(pack, { recursive: true, withFileTypes: true }))
-        .filter(entry => entry.isFile()).map(entry => path.join(entry.parentPath, entry.name));
+        .filter(entry => entry.isFile()).map(entry => path.join(entry.parentPath, entry.name))
+        .filter(output => output !== learned);
     await writeFile(path.join(pack, SOURCE_FILE), JSON.stringify({ source,
         outputs: await Promise.all(outputs.map(describeFile)) }));
     return prepared;
 }
 
-/** Finds the checkout's ranking of a Qwen model's experts by use (the coding models' one if the model's file name
- *  says it is one), if the ranking is for as many layers and experts as the model has: the engine refuses one for
- *  other counts. `metadata` is the header of the model's file `file`. */
-async function findExpertProfile(file: string, metadata: Record<string, GgufValue>): Promise<string | undefined> {
+/** Finds the ranking of a Qwen model's experts by use that its engine starts from (PreparedModel.expertProfile):
+ *  the one learned in its pack `pack`, else the checkout's (the coding models' one if the model's file name says it
+ *  is one), the first that ranks as many layers and experts as the model has: the engine refuses one for other
+ *  counts. `metadata` is the header of the model's file `file`. */
+async function findExpertProfile(file: string, pack: string, metadata: Record<string, GgufValue>)
+    : Promise<string | undefined> {
     const name = /coder/i.test(getModelBaseName(file)) ? 'expert-profile-coder.bin' : 'expert-profile.bin';
-    const profile = path.join(CHECKOUT_FOLDER, 'data', name);
-    // The header: "STRP", then the version, the layer count and the expert count as 32-bit integers
-    const header = await readFileRange(profile, 0, 16).catch(() => undefined);
-    return header && header.readUInt32LE(8) === getTrunkLayerCount(metadata)
-        && header.readUInt32LE(12) === metadata[`${metadata['general.architecture']}.expert_count`]
-        ? profile : undefined;
+    for (const profile of [path.join(pack, LEARNED_PROFILE), path.join(CHECKOUT_FOLDER, 'data', name)]) {
+        // The header: "STRP", then the version, the layer count and the expert count as 32-bit integers
+        const header = await readFileRange(profile, 0, 16).catch(() => undefined);
+        if (header && header.toString('ascii', 0, 4) === 'STRP' && header.readUInt32LE(4) === 1
+            && header.readUInt32LE(8) === getTrunkLayerCount(metadata)
+            && header.readUInt32LE(12) === metadata[`${metadata['general.architecture']}.expert_count`])
+            return profile;
+    }
+    return undefined;
 }
 
 /** Finds what a `qwen4exp` model's drafter can be made from: the model's own GGUF if it holds its MTP block

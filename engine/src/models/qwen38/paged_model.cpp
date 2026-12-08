@@ -18,6 +18,7 @@
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/experts/expert_files.hpp"
 #include "strata/common/experts/expert_pages.hpp"
+#include "strata/common/experts/expert_profile.hpp"
 #include "strata/common/experts/expert_swaps.hpp"
 #include "strata/common/experts/ram_experts.hpp"
 #include "strata/common/experts/split_walk.hpp"
@@ -614,7 +615,12 @@ int run_paged_engine(int argc, char** argv) {
         std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
         return 1;
     }
-    return strata::serve::serve_paged_model(model, cards, ram, copy_back_gain, settings);
+    const int status = strata::serve::serve_paged_model(model, cards, ram, copy_back_gain, settings);
+    if (const char* path = strata::settings().text("expert-profile-save"); path != nullptr && status == 0)
+        std::fprintf(stderr, "%s: expert profile: %s\n", kProgram.c_str(),
+                     strata::core::save_learned_profile(path, m.g.n_layers, m.g.n_expert, model.routed_since_start,
+                                                        m.profile_all.empty() ? m.profile : m.profile_all).c_str());
+    return status;
 }
 
 namespace {

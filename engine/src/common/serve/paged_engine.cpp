@@ -487,6 +487,9 @@ private:
     /// layer when they beat it by --adapt-min-gain routings.  The routing counts then decay by
     /// settings_.popularity_decay per step.  False (ERR printed) when a copy failed.
     bool adapt_experts();
+    /// Adds the routings the model's usage counts gained since seen_ to PagedModel::routed_since_start; called before
+    /// the counts decay and when the engine stops.
+    void add_routed_since_seen();
     /// Moves experts into the GPUs' pools as `swaps` say (in order, at most `most` of them; ExpertSwap::out -1: into
     /// free pages only).  With adapt-overlap each card's come in one batch: the experts they replace leave the
     /// residency tables at once and are copied back to RAM together, and the new ones are copied in on the card's
@@ -913,6 +916,7 @@ int PagedEngine::serve() {
             }
         }
         seen_ = usage;
+        model_.routed_since_start.assign((size_t) (facts_.n_layers * facts_.n_expert), 0.0f);
     }
     residency_changed_ = true;   // no expert has moved yet, but the devices need their first, empty tables
     if (std::string err; !publish_residency(err)) {
@@ -980,6 +984,7 @@ int PagedEngine::serve() {
     command_loop_ = nullptr;
     if (loop.is_failed())
         return 1;
+    add_routed_since_seen();
     if (settings_.save_on_shutdown)
         save_conversations_for_restart();
     return 0;
@@ -2484,6 +2489,7 @@ bool PagedEngine::adapt_experts() {
     if (moved < 0)
         return false;
     std::string err;
+    add_routed_since_seen();
     const float decay = (float) std::pow(settings_.popularity_decay, (double) (steps_ - adapted_at_));
     adapted_at_ = steps_;
     for (float& u : usage)
@@ -2496,6 +2502,13 @@ bool PagedEngine::adapt_experts() {
     swapped_ += moved;
     adapt_ms_ += get_ms_since(t0);
     return true;
+}
+
+void PagedEngine::add_routed_since_seen() {
+    const std::vector<float>& usage = model_.get_usage();
+    std::vector<float>& routed = model_.routed_since_start;
+    for (size_t i = 0; i < routed.size() && i < usage.size() && i < seen_.size(); ++i)
+        routed[i] += std::max(0.0f, usage[i] - seen_[i]);
 }
 
 int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what) {
