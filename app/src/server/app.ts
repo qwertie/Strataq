@@ -8,7 +8,9 @@ import { type EngineStats, type LiveValues, type MemoryReport } from '../base/en
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
 import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engines.ts';
-import { MCP_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
+import {
+    MCP_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry, type ModelConfigList,
+} from '../base/model-configs.ts';
 import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
@@ -24,12 +26,16 @@ import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { findMissingBuildTools, openBuildWindow } from './build-window.ts';
 import { type ChatHost } from './chat-api.ts';
-import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
+import { findGraphicsMemory } from './graphics-memory.ts';
+import {
+    findFile, HttpError, openFolder, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic,
+} from './http.ts';
 import { LoadedModel } from './model.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
 import { ModelConfigStore } from './model-config-store.ts';
 import { chatWithTools } from './tool-loop.ts';
+import { findUnconfiguredModels } from './unconfigured-models.ts';
 import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
 
 /** Where the server listens and where it keeps its files. */
@@ -243,9 +249,12 @@ export class AppServer implements ChatHost {
         }));
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
-        r.add('GET', '/api/model-configs', async (_, res) => sendJson(res, 200, {
-            folder: this.configs.folder, configs: await this.configs.list(), loaded: this.model?.entry.name,
-        }));
+        r.add('GET', '/api/model-configs', async (_, res) => {
+            const configs = await this.configs.list();
+            sendJson(res, 200, { folder: this.configs.folder, configs, loaded: this.model?.entry.name,
+                unconfigured: await findUnconfiguredModels(this.options.folders.models, this.downloads.getStates(),
+                    configs) } satisfies ModelConfigList);
+        });
         r.add('PUT', '/api/model-configs/:name', async (req, res, p) => {
             const body = await readJson<{ config: ModelConfig; oldName?: string }>(req);
             sendJson(res, 200, await this.configs.save(p.name, body.config, body.oldName));
@@ -318,6 +327,8 @@ export class AppServer implements ChatHost {
                 this.downloads.pause(p.id);
             else if (p.action === 'resume')
                 this.downloads.resume(p.id);
+            else if (p.action === 'open-folder')
+                openFolder(this.downloads.getStates().find(d => d.id === p.id)?.folder);
             else
                 throw new HttpError(404, `A download cannot "${p.action}".`);
             sendJson(res, 200, await this.getDownloadsOverview());
@@ -394,10 +405,11 @@ export class AppServer implements ChatHost {
         return title;
     }
 
-    /** Gets what the Models tab shows about downloads: the catalog, the downloads and where they go. */
+    /** Gets what the Download tab shows: the catalog, the downloads, where they go and the computer's memory. */
     private async getDownloadsOverview(): Promise<DownloadsOverview> {
         return { catalog: await readCatalog(CATALOG_FILE), downloads: this.downloads.getStates(),
-            modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9 };
+            modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9,
+            graphicsGB: await findGraphicsMemory() / 1e9 };
     }
 
     /** Gets the command that starts the engine of the model configuration a request sends, to run the engine for what

@@ -12,7 +12,9 @@ import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companio
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
-import { decodeValues, readFileRange, readGguf, readGgufModel, writeGguf } from '../src/packs/gguf.ts';
+import {
+    decodeValues, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, writeGguf,
+} from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
 import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
@@ -45,6 +47,20 @@ describe('decodeValues', () => {
         const values = decodeValues(block, 'Q5_K');
         expect(Array.from({ length: 8 }, (_, run) => values[run * 32 + 31]))
             .toEqual([33.5, 3.5, 1.5, 3.5, 2.5, 5.5, 2.5, 5.5]);
+    });
+});
+
+describe('getTensorBytesWithout', () => {
+    it("counts a pack's weights without the table the engine reads from the SSD, padding included", async () => {
+        const out = path.join(scratch, 'weights.gguf');
+        const tensor = (name: string, count: number) =>
+            ({ name, typeName: 'F32', shape: [count], getData: async () => Buffer.alloc(count * 4) });
+        await writeGguf(out, {}, [tensor('a', 3), tensor('per_layer_token_embd.weight', 16), tensor('b', 8)]);
+        const gguf = await readGguf(out);
+        // a: 12 bytes and 20 of padding; the table: 64; b: 32, up to the file's end
+        expect(getTensorBytesWithout(gguf, new Set(['per_layer_token_embd.weight']))).toBe(32 + 32);
+        expect(getTensorBytesWithout(gguf, new Set(['b']))).toBe(32 + 64);
+        expect(getTensorBytesWithout(gguf, new Set())).toBe(gguf.size - gguf.dataStart);
     });
 });
 

@@ -3,21 +3,23 @@ import { useWatched, WatchableSet, type DataTableColumn } from 'datatable-tree';
 import { useEffect, useMemo, useState } from 'react';
 
 import {
-    getAddonSize, type DownloadAddon, type DownloadFamily, type DownloadPack, type DownloadRequest,
-    type DownloadsOverview
+    findRecommendedPack, getAddonSize, getPackFit, type DownloadAddon, type DownloadPack, type DownloadRequest,
+    type DownloadsOverview, type PackFit
 } from '../../../base/downloads.ts';
 import { formatBytes } from '../../../base/format.ts';
 import { Button, Checkbox, Select } from '../../common/fields.tsx';
 import { holdWithDefault } from '../../common/holders.ts';
+import { InfoTip } from '../../common/InfoTip.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, usePolling } from '../../data/server.ts';
 import { PathField } from '../../parts/PathField.tsx';
+import { startModelConfig } from '../models/ModelsTab.tsx';
 import { DownloadList, RUNNING_STATUSES, type CallDownloadsApi } from './DownloadList.tsx';
 
-/** The Models tab's section that downloads models: a chooser of a model's pack and add-ons, and the server's
- *  downloads. `onMakeModelConfig` opens the editor to configure a downloaded model file. */
-export function DownloadsSection(p: { onMakeModelConfig(modelFile: string): void }) {
+/** The Download tab: a chooser of a model's pack and add-ons, and the server's downloads with their progress and
+ *  folders. A finished model's button opens the Models tab's editor to configure it. */
+export function DownloadTab() {
     const [overview, setOverview] = useState<DownloadsOverview>();
     const [loadError, setLoadError] = useState('');
     const [actionError, setActionError] = useState('');
@@ -27,20 +29,23 @@ export function DownloadsSection(p: { onMakeModelConfig(modelFile: string): void
     const error = actionError || loadError;
 
     return (
-        <Section title="Download a model" info={<>Strataq downloads a model's files from Hugging Face, one download
-            at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and try again
-            by themselves. A downloaded model runs once a model configuration names it: click <b>Make a model
-            configuration</b> when it has finished.</>}>
-            <FlexColumn gap={12}>
-                {overview && (overview.catalog.families.length
-                    ? <DownloadChooser overview={overview}
-                        onDownload={request => act('POST', '/api/downloads', request)}/>
-                    : <span className="muted">Strataq lists no models to download.</span>)}
-                {!!overview?.downloads.length &&
-                    <DownloadList downloads={overview.downloads} act={act} onMakeModelConfig={p.onMakeModelConfig}/>}
-                {error && <div className="error-box">{error}</div>}
-            </FlexColumn>
-        </Section>);
+        <FlexColumn gap={14} style={{ maxWidth: 1100, margin: '0 auto' }}>
+            <Section title="Download a model" info={<>Strataq downloads a model's files from Hugging Face, one download
+                at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and try
+                again by themselves. A downloaded model runs once a model configuration names it: click <b>Make a model
+                configuration</b> when it has finished, or select the model on the Models tab.</>}>
+                <FlexColumn gap={12}>
+                    {overview && (overview.catalog.families.length
+                        ? <DownloadChooser overview={overview}
+                            onDownload={request => act('POST', '/api/downloads', request)}/>
+                        : <span className="muted">Strataq lists no models to download.</span>)}
+                    {error && <div className="error-box">{error}</div>}
+                </FlexColumn>
+            </Section>
+            {!!overview?.downloads.length && <Section title="Downloads">
+                <DownloadList downloads={overview.downloads} act={act} onMakeModelConfig={startModelConfig}/>
+            </Section>}
+        </FlexColumn>);
 
     /** Calls a downloads route, which answers with the new overview; a failure goes to `setFailure`. */
     async function call(setFailure: (message: string) => void, method: string, url: string, body?: unknown) {
@@ -53,12 +58,20 @@ export function DownloadsSection(p: { onMakeModelConfig(modelFile: string): void
     }
 }
 
+/** What the On this PC column says for each fit of a pack. */
+const FIT_WORDS: Record<PackFit, string> = {
+    'fits': 'fits in this PC\'s memory, with room to spare',
+    'tight': 'fits, but leaves little memory for other programs',
+    'too-big': 'more than this PC\'s memory: it runs, but reads some experts from the SSD, which is slower',
+};
+
 /** Chooses what to download: a model family, one of its packs, its add-ons and the models folder. */
 const DownloadChooser = observer(function DownloadChooser(p: {
     overview: DownloadsOverview;
     onDownload(request: DownloadRequest): Promise<void>;
 }) {
-    const { catalog: { families }, modelsFolder, ramGB } = p.overview;
+    const { catalog: { families }, modelsFolder, ramGB, graphicsGB } = p.overview;
+    const memoryGB = ramGB + graphicsGB;
     const form$ = useObservable({
         family: undefined as string | undefined,
         folder: modelsFolder as string | undefined,
@@ -68,8 +81,8 @@ const DownloadChooser = observer(function DownloadChooser(p: {
     useWatched(selection);
     const [busy, setBusy] = useState(false);
     const family = families.find(f => f.id === form$.family.get()) ?? families[0];
-    const recommended = findRecommendedPack(family, ramGB);
-    const columns = useMemo(() => getPackColumns(ramGB, recommended?.id), [ramGB, recommended?.id]);
+    const recommended = findRecommendedPack(family, memoryGB);
+    const columns = useMemo(() => getPackColumns(memoryGB, recommended?.id), [memoryGB, recommended?.id]);
     useEffect(() => {
         selection.clear();
         if (recommended)
@@ -77,6 +90,7 @@ const DownloadChooser = observer(function DownloadChooser(p: {
     }, [family.id]);
     const pack = family.packs.find(x => selection.has(x.id));
     const holdAddon = (addon: DownloadAddon) => holdWithDefault(form$.addons[addon.kind], true);
+    const familyFolder = joinPath(form$.folder.get() || modelsFolder, family.id);
 
     return (
         <FlexColumn gap={10}>
@@ -85,17 +99,24 @@ const DownloadChooser = observer(function DownloadChooser(p: {
                     choices={families.map(f => [f.id, f.title] as const)}/>
                 <span className="muted" style={{ flex: 1, minWidth: 240 }}>{family.about}</span>
             </FlexRow>
-            <span>Choose a pack: a version of the model's files. This PC has {Math.round(ramGB)} GB of RAM.</span>
+            <span>Choose a pack: a version of the model's files. This PC has {Math.round(ramGB)} GB of RAM
+                {graphicsGB ? ` and ${Math.round(graphicsGB)} GB of graphics memory, ${Math.round(memoryGB)} GB in all`
+                    : ' (Strataq found no graphics memory)'}.</span>
             <Table<DownloadPack, string> list={family.packs} columns={columns} selection={selection}
                 selMode="single" getSelKey={x => x.id} getKey={x => x.id} maxHeight="40vh"/>
             {family.addons.length > 0 && <FlexColumn gap={4}>
                 <span className="field-label">
                     Add-ons (the model configuration editor can also download them later)</span>
-                {family.addons.map(a => <Checkbox key={a.kind} value={holdAddon(a)} info={a.about}
-                    label={`${a.title} (${formatBytes(getAddonSize(a))})`}/>)}
+                {family.addons.map(a => <Checkbox key={a.kind} value={holdAddon(a)}
+                    info={<>{a.about}{a.conversion && <p>{a.conversion.about}</p>}</>}
+                    label={`${a.title} (${formatBytes(getAddonSize(a))}${a.conversion
+                        ? ` download, ${formatBytes(a.conversion.size)} installed` : ''})`}/>)}
             </FlexColumn>}
             <PathField label="Models folder" kind="folder" value={form$.folder} placeholder={modelsFolder}
                 info={`The model goes in its own folder inside this one: ${family.id}/<pack>.`}/>
+            <span className="muted">The pack goes in <code>{joinPath(familyFolder, pack?.id ?? '<pack>')}</code>, and
+                the add-ons in <code>{joinPath(familyFolder, `${family.id}-shared`)}</code>, where every pack finds
+                them.</span>
             <FlexRow align="center">
                 <Button variant="primary" disabled={!pack || busy} onClick={download}>Download</Button>
                 {!pack && <span className="muted">Choose a pack in the table.</span>}
@@ -110,26 +131,24 @@ const DownloadChooser = observer(function DownloadChooser(p: {
     }
 });
 
-/** Finds the pack to recommend for a computer with `ramGB` of RAM: the first whose memory is known to fit in it.
- *  The catalog lists packs in the order of recommendation: ISTA-DASLab's, then Unsloth's, then Gyro's, then
- *  others'. */
-function findRecommendedPack(family: DownloadFamily, ramGB: number): DownloadPack | undefined {
-    return family.packs.find(x => x.memoryGB != null && x.memoryGB <= ramGB);
-}
-
 /** Gets the columns of the packs table, which marks the pack `recommendedId` and compares each pack's memory with
- *  the computer's `ramGB`. */
-function getPackColumns(ramGB: number, recommendedId?: string): DataTableColumn<DownloadPack>[] {
+ *  the computer's `memoryGB` (RAM and graphics memory together). */
+function getPackColumns(memoryGB: number, recommendedId?: string): DataTableColumn<DownloadPack>[] {
     return [
         { name: 'maker', heading: 'Maker', width: 110 },
-        { name: 'id', heading: 'Pack', width: 90 },
+        { name: 'id', heading: 'Pack', width: 110 },
         {
             name: 'about', heading: 'About', width: 190,
             getValue: x => [x.id === recommendedId && '★ Recommended', x.about].filter(Boolean).join(' · '),
         },
         {
-            name: 'memoryGB', heading: 'Memory', width: 80,
-            renderCell: (_, props) => (props.value == null ? 'unknown' : `${props.value} GB`),
+            name: 'memoryGB', width: 90,
+            heading: <>Memory <InfoTip>The memory the model's weights take when all of them are in RAM and graphics
+                memory, added together. On a PC whose graphics share the RAM (such as a Ryzen AI Max), that is one
+                pool, counted once. Left out is the large table that the engine reads from the SSD (Qwen3.8's
+                per-layer table, DeepSeek's Engram). Conversations and other programs need some memory too. With less
+                memory the model still runs, but reads some experts from the SSD, which is slower.</InfoTip></>,
+            renderCell: (_, props) => `${(props.value as number).toFixed(1)} GB`,
         },
         {
             name: 'size', heading: 'Download', width: 90,
@@ -137,10 +156,14 @@ function getPackColumns(ramGB: number, recommendedId?: string): DataTableColumn<
             renderCell: (_, props) => formatBytes(props.value as number),
         },
         {
-            name: 'fit', heading: 'On this PC', width: 420, noSort: true,
-            getValue: x => (x.memoryGB == null ? '' : x.memoryGB <= ramGB ? 'fits in this PC\'s RAM'
-                : `more than this PC's ${Math.round(ramGB)} GB of RAM: needs graphics memory too, or runs slower `
-                    + 'from the SSD'),
+            name: 'fit', heading: 'On this PC', width: 400, noSort: true,
+            getValue: x => FIT_WORDS[getPackFit(x, memoryGB)],
         },
     ];
+}
+
+/** Joins a folder's path and names with the path's own separator (a Windows path's `\`, else `/`). */
+function joinPath(folder: string, ...names: string[]): string {
+    const separator = folder.includes('\\') ? '\\' : '/';
+    return [folder.replace(/[\\/]+$/, ''), ...names].join(separator);
 }

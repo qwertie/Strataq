@@ -44,6 +44,9 @@ const SOURCE_FILE = 'strataq-source.json';
  *  ranked for the next start. It is not part of the pack's outputs, and survives the pack being made again. */
 const LEARNED_PROFILE = 'expert-profile.bin';
 
+/** The folder beside a model's files that holds the packs Strataq makes for them. */
+const PACKS_FOLDER = 'strataq-packs';
+
 /** GGUF files that belong to a model without being one: picture readers, drafters and DeepSeek's Engram tables. */
 const COMPANION_FILE = /^(mmproj|dspark|mtp)|engram/i;
 
@@ -58,8 +61,7 @@ export async function findModelFile(fileOrFolder: string): Promise<string> {
         throw new RangeError(`There is no file or folder called ${fileOrFolder}.`);
     if (info.isFile())
         return fileOrFolder;
-    const candidates = (await readdir(fileOrFolder)).filter(n => /\.gguf$/i.test(n) && !COMPANION_FILE.test(n)
-        && (!/-\d{5}-of-\d{5}\.gguf$/i.test(n) || /-00001-of-\d{5}\.gguf$/i.test(n)));
+    const candidates = (await readdir(fileOrFolder)).filter(isModelFileName);
     const firsts = (await Promise.all(candidates.map(async name =>
         await readModelArch(path.join(fileOrFolder, name)).catch(() => undefined) === DRAFTER_ARCH
             ? undefined : name))).filter(name => name !== undefined);
@@ -68,6 +70,26 @@ export async function findModelFile(fileOrFolder: string): Promise<string> {
     throw new RangeError(firsts.length
         ? `The folder holds several models (${firsts.join(', ')}); choose the file of one of them.`
         : 'The folder holds no model (.gguf) file.');
+}
+
+/** Finds the models in `folder` and in its folders down to `depth` levels below it, by their file names: the single
+ *  or first GGUF file of each model whose files are all there. The packs Strataq makes are skipped. */
+export async function findModelFiles(folder: string, depth: number): Promise<string[]> {
+    const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+    const files = entries.filter(e => e.isFile() && isModelFileName(e.name)).map(e => path.join(folder, e.name));
+    const complete = await Promise.all(files.map(async file =>
+        (await Promise.all(getShardPaths(file).map(shard => stat(shard).then(() => true, () => false))))
+            .every(Boolean)));
+    const below = depth <= 0 ? [] : await Promise.all(entries.filter(e => e.isDirectory() && e.name !== PACKS_FOLDER)
+        .map(e => findModelFiles(path.join(folder, e.name), depth - 1)));
+    return [...files.filter((_, i) => complete[i]), ...below.flat()];
+}
+
+/** Tells whether `name` is that of a model's single or first GGUF file, rather than a companion's or a later
+ *  shard's. */
+function isModelFileName(name: string): boolean {
+    return /\.gguf$/i.test(name) && !COMPANION_FILE.test(name)
+        && (!/-\d{5}-of-\d{5}\.gguf$/i.test(name) || /-00001-of-\d{5}\.gguf$/i.test(name));
 }
 
 /** Reads a model's architecture from its GGUF file's header. */
@@ -85,7 +107,7 @@ function getModelArch(file: string, metadata: Record<string, GgufValue>): string
 
 /** Gets the folder of the pack Strataq makes for the model whose (first) file is `file`. */
 export function getPackFolder(file: string): string {
-    return path.join(path.dirname(file), 'strataq-packs', getModelBaseName(file));
+    return path.join(path.dirname(file), PACKS_FOLDER, getModelBaseName(file));
 }
 
 /** Gets the engine arguments that name a prepared model's files, which go before a model configuration's own

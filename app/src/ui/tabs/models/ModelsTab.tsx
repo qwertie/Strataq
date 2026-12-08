@@ -1,36 +1,54 @@
-import { observer, useObservable } from '@legendapp/state/react';
+import { observable } from '@legendapp/state';
+import { observer } from '@legendapp/state/react';
 import { useWatched, WatchableSet, type DataTableColumn } from 'datatable-tree';
 import { useEffect, useState } from 'react';
 
 import { getEngine } from '../../../base/engines.ts';
 import { formatInt } from '../../../base/format.ts';
 import { findSizedModel, MODEL_NAMES } from '../../../base/model-sizes.ts';
-import { getArg, type ModelConfigEntry } from '../../../base/model-configs.ts';
+import { getArg, type ModelConfig, type ModelConfigEntry } from '../../../base/model-configs.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, refreshModelConfigs, server$ } from '../../data/server.ts';
 import { ConnectSection } from './ConnectSection.tsx';
-import { DownloadsSection } from './DownloadsSection.tsx';
 import { ModelConfigEditor } from './ModelConfigEditor.tsx';
 
 /** The editor dialog's state: which model configuration it edits, or a template for a new one and the model file it
  *  names. */
-type EditorState = { original?: ModelConfigEntry; template?: ModelConfigEntry['config']; model?: string };
+type EditorState = { original?: ModelConfigEntry; template?: ModelConfig; model?: string };
 
-/** The Models tab: the model configurations (model and settings files), buttons to add, edit, delete and load them,
- *  the models Strataq can download, and how to connect apps to the loaded model. */
+/** A row of the models table: a model configuration, or a downloaded model that none names (`unconfigured`), whose
+ *  row has only its model file. */
+type ModelRow = ModelConfigEntry & { unconfigured?: boolean };
+
+/** The editor dialog's state while it is open, which the Download tab sets too (startModelConfig). */
+const editor$ = observable<EditorState | undefined>(undefined);
+
+/** Opens the Models tab with the editor of a new model configuration of the model file `model`, if given, whose
+ *  settings start as those of `template` (default: the first model configuration's). */
+export function startModelConfig(model?: string,
+    template: ModelConfig | undefined = server$.configs.peek()[0]?.config) {
+    editor$.set({ template, model });
+    window.location.hash = 'models';
+}
+
+/** The Models tab: the model configurations (model and settings files) and the downloaded models that none names,
+ *  buttons to add, edit, delete and load them, and how to connect apps to the loaded model. */
 export const ModelsTab = observer(function ModelsTab() {
     const configs = server$.configs.get();
+    const rows: ModelRow[] = [...configs, ...server$.unconfiguredModels.get().map(file =>
+        ({ name: '', file, config: { model: file }, unconfigured: true }))];
     const status = server$.status.get();
     const [selection] = useState(() => new WatchableSet<string>());
     useWatched(selection);
-    const editor$ = useObservable<EditorState | undefined>(undefined);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     useEffect(() => {
         refreshModelConfigs().catch(e => setError((e as Error).message));
+        // The editor closes with the tab
+        return () => editor$.set(undefined);
     }, []);
     // Select the loaded model configuration when the tab opens
     useEffect(() => {
@@ -38,7 +56,9 @@ export const ModelsTab = observer(function ModelsTab() {
             selection.add(status.model.config);
     }, [status?.model?.config]);
 
-    const selected = configs.find(e => selection.has(e.name));
+    const selectedRow = rows.find(e => selection.has(getRowKey(e)));
+    const selected = selectedRow?.unconfigured ? undefined : selectedRow;
+    const unconfiguredFile = selectedRow?.unconfigured ? selectedRow.file : undefined;
     const loaded = status?.model?.config, loading = status?.loading;
     const isSelectedLoaded = !!selected && selected.name === loaded;
     const editor = editor$.get();
@@ -48,15 +68,17 @@ export const ModelsTab = observer(function ModelsTab() {
             <Section title="Models" info={<>Each row is a model configuration: a file
                 (<code>&lt;name&gt;.json</code> in{' '}
                 <code>{server$.userDataFolder.get()}</code>) that names a model and the settings to run it with.
-                Select one and click <b>Load model</b>.</>}>
+                Select one and click <b>Load model</b>. A row with only a model is a downloaded model that no model
+                configuration names yet: select it and click <b>New model configuration</b>.</>}>
                 <FlexColumn>
-                    <Table<ModelConfigEntry, string> list={configs} columns={COLUMNS} selection={selection}
-                        selMode="single" getSelKey={e => e.name} getKey={e => e.name} maxHeight="45vh"
+                    <Table<ModelRow, string> list={rows} columns={COLUMNS} selection={selection}
+                        selMode="single" getSelKey={getRowKey} getKey={getRowKey} maxHeight="45vh"
                         empty={<>No models set up. Click
                             <b> New model configuration</b> to choose a model.</>}
-                        itemProps={node => ({ onDoubleClick: () => edit(node.item) })}/>
+                        itemProps={node => ({ onDoubleClick: () => node.item.unconfigured
+                            ? startModelConfig(node.item.file) : edit(node.item) })}/>
                     <FlexRow align="center" wrap>
-                        <Button onClick={() => startModelConfig()}>
+                        <Button onClick={() => startModelConfig(unconfiguredFile, (selected ?? configs[0])?.config)}>
                             New model configuration
                         </Button>
                         <Button disabled={!selected} onClick={() => selected && edit(selected)}>Edit</Button>
@@ -76,15 +98,10 @@ export const ModelsTab = observer(function ModelsTab() {
                         <div className="error-box">{error || status?.modelError}</div>}
                 </FlexColumn>
             </Section>
-            <DownloadsSection onMakeModelConfig={startModelConfig}/>
             <ConnectSection/>
             {editor && <ModelConfigEditor original={editor.original} template={editor.template} model={editor.model}
                 onClose={() => editor$.set(undefined)}/>}
         </FlexColumn>);
-
-    function startModelConfig(model?: string) {
-        editor$.set({ template: (selected ?? configs[0])?.config, model });
-    }
 
     function edit(entry: ModelConfigEntry) {
         editor$.set({ original: entry });
@@ -111,8 +128,8 @@ export const ModelsTab = observer(function ModelsTab() {
     }
 });
 
-/** Columns of the model configurations table. */
-const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
+/** Columns of the models table; a downloaded model's row that no model configuration names shows only its model. */
+const COLUMNS: DataTableColumn<ModelRow>[] = [
     { name: 'name', heading: 'Name', width: 180 },
     {
         name: 'model', heading: 'Model', width: 330,
@@ -123,6 +140,8 @@ const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
     {
         name: 'family', heading: 'Family', width: 110,
         getValue: e => {
+            if (e.unconfigured)
+                return '';
             const model = findSizedModel(e.config);
             return model ? MODEL_NAMES[model] : getEngine(e.config).model;
         },
@@ -130,7 +149,7 @@ const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
     {
         name: 'context', heading: 'Max context', width: 110,
         getValue: e => Number(getArg(e.config.args, '--max-context')) || undefined,
-        renderCell: (_, props) => formatInt(props.value as number | undefined),
+        renderCell: (node, props) => (node.item.unconfigured ? '' : formatInt(props.value as number | undefined)),
     },
     {
         name: 'state', heading: 'State', width: 110, noSort: true,
@@ -140,6 +159,11 @@ const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
         },
     },
 ];
+
+/** Gets what identifies a row of the models table: a model configuration's name, or a downloaded model's file. */
+function getRowKey(row: ModelRow) {
+    return row.unconfigured ? row.file : row.name;
+}
 
 function getFileName(path: string | true | undefined) {
     return typeof path === 'string' ? path.split(/[\\/]/).filter(Boolean).at(-1) ?? path : '–';

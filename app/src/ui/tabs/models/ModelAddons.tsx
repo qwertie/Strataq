@@ -19,7 +19,7 @@ export function ModelAddons(p: { addons: ModelAddon[]; modelFile: string }) {
                 {p.addons.map(a => <FlexRow key={a.kind} align="center" gap={6}>
                     {a.present ? <span>✓ {a.title}</span>
                         : requested.includes(a.kind)
-                            ? <span className="muted">{a.title}: downloading (listed on the Models tab)</span>
+                            ? <span className="muted">{a.title}: downloading (listed on the Download tab)</span>
                             : <>
                                 <span className="muted">{a.title} is not on this computer</span>
                                 <InfoTip>{a.about}</InfoTip>

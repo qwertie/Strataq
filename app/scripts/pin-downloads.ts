@@ -2,7 +2,8 @@
  *  Fills in or checks the sizes and SHA-256 hashes in data/downloadable-models.json, the models Strataq can
  *  download, from Hugging Face: each file's size and hash as the Hub lists them at the file's commit (its Git LFS
  *  pointer), and for tensors taken from a larger release (Qwen3.8's drafter), the bytes of their data, which the
- *  headers of the safetensors files that hold them give.
+ *  headers of the safetensors files that hold them give; and the memory each pack's weights take, which the headers
+ *  of its GGUF files give.
  *
  *      node app/scripts/pin-downloads.ts [--check]
  *
@@ -16,10 +17,14 @@ import { parseArgs } from 'node:util';
 import type {
     DownloadableModels, DownloadAddon, DownloadFile, DownloadPack, TensorDownload,
 } from '../src/base/downloads.ts';
+import { getTensorBytesWithout, readGgufHeader } from '../src/packs/gguf.ts';
 
 /** The catalog this script fills in. */
 const CATALOG = path.resolve(import.meta.dirname, '../../data/downloadable-models.json');
 const HUB = 'https://huggingface.co';
+/** The tables the engines read from the SSD rather than hold in memory, as llama.cpp's files call them: Qwen3.8's
+ *  per-layer embedding table, and DeepSeek's Engram (both `per_layer_token_embd`). */
+const SSD_TABLES: ReadonlySet<string> = new Set(['per_layer_token_embd.weight']);
 /** Headers of every request to the Hub. */
 const HEADERS: Record<string, string> = process.env.HF_TOKEN
     ? { Authorization: `Bearer ${process.env.HF_TOKEN}` } : {};
@@ -61,6 +66,10 @@ async function main() {
     }
     for (const tensors of tensorSets)
         setValue(tensors, 'size', await getTensorBytes(tensors), `${tensors.repo} ${tensors.prefix}*`);
+    for (const family of catalog.families) {
+        for (const pack of family.packs)
+            setValue(pack, 'memoryGB', await getMemoryGB(pack), `${family.id} ${pack.id}`);
+    }
 
     for (const line of [...problems, ...changes])
         console.log(line);
@@ -96,10 +105,22 @@ function getFileKey(f: Pick<DownloadFile, 'repo' | 'revision' | 'path'>) {
     return `${f.repo}@${f.revision}/${f.path}`;
 }
 
+/** Gets the memory the weights of `pack` take, in GB rounded to 0.1: the bytes of its GGUF files' tensors but
+ *  SSD_TABLES, which the files' headers give (read by byte ranges). */
+async function getMemoryGB(pack: DownloadPack): Promise<number> {
+    let bytes = 0;
+    for (const file of pack.files) {
+        const url = getFileUrl(file.repo, file.revision, file.path);
+        const header = await readGgufHeader(file.size, length => readRange(url, 0, length), 1 << 20);
+        bytes += getTensorBytesWithout({ ...header, size: file.size }, SSD_TABLES);
+    }
+    return Math.round(bytes / 1e8) / 10;
+}
+
 /** Gets the bytes of the data of the tensors `t` names, which the safetensors files of its release hold: the
  *  release's model.safetensors.index.json says which file holds each tensor, and each file's header says where. */
 async function getTensorBytes(t: TensorDownload): Promise<number> {
-    const resolve = (file: string) => `${HUB}/${t.repo}/resolve/${t.revision}/${file}`;
+    const resolve = (file: string) => getFileUrl(t.repo, t.revision, file);
     const index = await getJson(resolve('model.safetensors.index.json')) as { weight_map: Record<string, string> };
     const byFile = getGroups(Object.keys(index.weight_map).filter(n => n.startsWith(t.prefix)),
         n => index.weight_map[n]);
@@ -117,6 +138,11 @@ async function getTensorBytes(t: TensorDownload): Promise<number> {
     return sums.reduce((a, b) => a + b, 0);
 }
 
+/** Gets the address of the file `file` of a repository at a commit. */
+function getFileUrl(repo: string, revision: string, file: string) {
+    return `${HUB}/${repo}/resolve/${revision}/${file}`;
+}
+
 /** Reads the JSON header at the start of the safetensors file at `url`: its length as a little-endian u64, then
  *  the header, which maps each tensor's name to its byte range in the data after the header. */
 async function readSafetensorsHeader(url: string): Promise<Record<string, { data_offsets?: [number, number] }>> {
@@ -126,6 +152,10 @@ async function readSafetensorsHeader(url: string): Promise<Record<string, { data
 
 /** Reads `length` bytes from `start` of the file at `url`. Throws if the server ignores the byte range. */
 async function readRange(url: string, start: number, length: number): Promise<Buffer> {
+    return retryIfCut(() => readRangeOnce(url, start, length));
+}
+
+async function readRangeOnce(url: string, start: number, length: number): Promise<Buffer> {
     const response = await fetch(url, { headers: { ...HEADERS, Range: `bytes=${start}-${start + length - 1}` } });
     if (response.status !== 206) {
         await response.body?.cancel();
@@ -139,10 +169,26 @@ async function readRange(url: string, start: number, length: number): Promise<Bu
 }
 
 async function getJson(url: string, init?: RequestInit): Promise<unknown> {
-    const response = await fetch(url, init ?? { headers: HEADERS });
-    if (!response.ok)
-        throw new Error(`${url}: HTTP ${response.status}${getAccessHint(response.status)}`);
-    return response.json();
+    return retryIfCut(async () => {
+        const response = await fetch(url, init ?? { headers: HEADERS });
+        if (!response.ok)
+            throw new Error(`${url}: HTTP ${response.status}${getAccessHint(response.status)}`);
+        return response.json();
+    });
+}
+
+/** Calls `attempt` again, up to four more times two seconds apart, while the connection fails (fetch's TypeError):
+ *  the Hub sometimes drops connections or times out. */
+async function retryIfCut<T>(attempt: () => Promise<T>): Promise<T> {
+    for (let tries = 1; ; tries++) {
+        try {
+            return await attempt();
+        } catch (e) {
+            if (!(e instanceof TypeError) || tries === 5)
+                throw e;
+            await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+    }
 }
 
 /** Gets a hint for an HTTP status that means the repository is gated or private. */
@@ -156,7 +202,9 @@ function getOrdered(catalog: DownloadableModels): DownloadableModels {
         families: catalog.families.map(f => ({
             id: f.id, title: f.title, arch: f.arch, about: f.about,
             packs: f.packs.map((p): DownloadPack => ({
-                id: p.id, maker: p.maker, about: p.about, memoryGB: p.memoryGB, files: p.files.map(getOrderedFile),
+                id: p.id, maker: p.maker, about: p.about, forCoding: p.forCoding, untested: p.untested,
+                memoryGB: p.memoryGB,
+                files: p.files.map(getOrderedFile),
             })),
             addons: f.addons.map((a): DownloadAddon => ({
                 kind: a.kind, title: a.title, about: a.about, files: a.files?.map(getOrderedFile),
@@ -164,6 +212,7 @@ function getOrdered(catalog: DownloadableModels): DownloadableModels {
                     repo: a.tensors.repo, revision: a.tensors.revision, prefix: a.tensors.prefix,
                     file: a.tensors.file, size: a.tensors.size,
                 },
+                conversion: a.conversion && { size: a.conversion.size, about: a.conversion.about },
             })),
         })),
     };

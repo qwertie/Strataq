@@ -86,7 +86,7 @@ export const EngineField = observer(function EngineField(p: {
         try {
             setBuildNote({ text: 'Looking for the engines of the newest release…' });
             const { title } = await callApi<{ title: string }>('POST', '/api/engines/download');
-            setBuildNote({ text: `Downloading ${title}; the downloads list on the Models tab shows how far it is. `
+            setBuildNote({ text: `Downloading ${title}; the Download tab shows how far it is. `
                 + 'When it has finished, Strataq finds the program by itself.' });
         } catch (e) {
             setBuildNote({ text: (e as Error).message, failed: true });

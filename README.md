@@ -84,8 +84,8 @@ Other Qwen3.8 packs: Unsloth (UD-IQ4_XS to Q8_0, about 72 to 136 GB for all expe
 Gyro-M: the least memory, slower), Coder (IQ1_M, for coding, around 32 GB of RAM), Swift and NVFP4 (NVIDIA cards).
 When several fit, prefer ISTA-DASLab, then Unsloth, then Gyro.
 
-**Qwen4-35B-A3B** (Unsloth files): tested with `UD-Q4_K_S` (34.2 GB in two files). Other quantizations are not
-tested.
+**Qwen4-35B-A3B** (Unsloth files): tested with `UD-Q4_K_S` (34.2 GB in two files). Other quantizations, which the
+Download tab also offers, are not tested.
 
 **Qwen3.6-35B-A3B** (Unsloth files): `UD-Q4_K_XL` (22.9 GB file; plan for 32 GB of RAM),
 `UD-Q6_K_XL` (32.6 GB, 44 GB) and `Q8_0` (37.8 GB, 52 GB).

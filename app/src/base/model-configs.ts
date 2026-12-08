@@ -80,6 +80,17 @@ export interface ModelConfigEntry {
     error?: string;
 }
 
+/** The server's answer to `GET /api/model-configs`. */
+export interface ModelConfigList {
+    /** The folder of the model configuration files. */
+    folder: string;
+    configs: ModelConfigEntry[];
+    /** The name of the loaded model configuration, if any. */
+    loaded?: string;
+    /** The downloaded models that no model configuration names: each one's single or first GGUF file. */
+    unconfigured: string[];
+}
+
 /** Engine flags that take no value. Every other flag takes one (`--max-context 65536`); a few take two. */
 const SWITCH_FLAGS = new Set(['--resident-experts', '--greedy', '--no-ple', '--batch-mtp', '--prompt-cache-spread',
     '--no-capture', '--keep-canonical', '--stream-token', '--prefill-head-alias']);

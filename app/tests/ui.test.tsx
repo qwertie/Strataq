@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { type DownloadsOverview } from '../src/base/downloads.ts';
 import { type MemoryReport } from '../src/base/engine-types.ts';
 import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
 
@@ -27,10 +28,23 @@ const MEMORY: MemoryReport = {
 };
 const DETAIL: RequestDetail = { ...STATUS.active[0], input: '{}', prompt: '<|im_start|>user\nHi', reasoning: '',
     output: 'Hello', toolCalls: [] };
+/** A download whose file is the model that no model configuration names. */
+const DOWNLOADS: DownloadsOverview = {
+    catalog: { families: [{ id: 'Q', title: 'Qwen', arch: 'qwen4exp', about: 'A model.', addons: [
+        { kind: 'drafter', title: 'Drafter', about: 'Drafts.', tensors: { repo: 'r', revision: 'abc', prefix: 'mtp.',
+            file: 'd.safetensors', size: 5 * 2 ** 30 }, conversion: { size: 2 ** 29, about: 'Made smaller.' } }],
+    packs: [{ id: 'Small', maker: 'ISTA-DASLab', memoryGB: 40, files: [] },
+        { id: 'Large', maker: 'ISTA-DASLab', memoryGB: 60, files: [] }] }] },
+    downloads: [{ id: 'd1', title: 'Qwen Large', folder: 'C:/models/Q/Large', status: 'done', totalBytes: 2 ** 30,
+        doneBytes: 2 ** 30, modelFile: 'C:/models/Q/Large/Q-Large.gguf' }],
+    modelsFolder: 'C:/models', ramGB: 68, graphicsGB: 69,
+};
 const ANSWERS: Record<string, unknown> = {
     '/api/status': STATUS,
     '/api/model-configs': { folder: 'C:/user-data', configs: [{ name: 'iq3_s', file: 'C:/user-data/iq3_s.json',
-        config: { exe: 'strata-qwen4.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }] },
+        config: { exe: 'strata-qwen4.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }],
+        unconfigured: [DOWNLOADS.downloads[0].modelFile] },
+    '/api/downloads': DOWNLOADS,
     '/api/memory': MEMORY,
     '/api/stats': [STATUS.stats, { seconds: 3, decode: { steps: 20, rows: 40, conversations: 22 } }],
     '/api/requests': [DETAIL],
@@ -51,26 +65,22 @@ describe('App', () => {
         vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
     });
     afterAll(() => vi.unstubAllGlobals());
+    /** The pages the test showed, which are removed after it, as the page's state (the open editor) is shared. */
+    const shown: Root[] = [];
+    afterEach(() => act(() => shown.splice(0).forEach(r => r.unmount())));
 
-    it.each([['models', 'iq3_s'], ['chat', 'Ask qwen3.8'], ['monitor', 'Live settings'],
-        ['api', 'Context in VRAM'], ['about', 'About Strataq']])('shows the %s tab', async (tab, expected) => {
+    it.each([['models', 'iq3_s'], ['download', 'Saved in C:/models/Q/Large'], ['chat', 'Ask qwen3.8'],
+        ['monitor', 'Live settings'], ['api', 'Context in VRAM'],
+        ['about', 'About Strataq']])('shows the %s tab', async (tab, expected) => {
         window.location.hash = tab;
-        const { App } = await import('../src/ui/App.tsx');
-        const root = document.createElement('div');
-        document.body.append(root);
-        await act(async () => createRoot(root).render(<App/>));
-        await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+        const root = await showApp();
         expect(root.textContent).toContain(expected);
         expect(errors).toEqual([]);
     });
 
     it('opens the model configuration editor with validation, more settings and the advanced settings', async () => {
         window.location.hash = 'models';
-        const { App } = await import('../src/ui/App.tsx');
-        const root = document.createElement('div');
-        document.body.append(root);
-        await act(async () => createRoot(root).render(<App/>));
-        await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+        const root = await showApp();
         const click = (text: string) => act(async () => [...document.querySelectorAll('button')]
             .find(b => b.textContent === text)!.click());
         await click('New model configuration');
@@ -90,6 +100,31 @@ describe('App', () => {
         await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
         expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
         expect(document.body.textContent).toContain('New model configuration');
+        expect(errors).toEqual([]);
+    });
+
+    it('recommends the larger pack that fits, and shows the installed size of a converted add-on', async () => {
+        window.location.hash = 'download';
+        const root = await showApp();
+        const recommended = [...root.querySelectorAll('tr')].find(r => r.textContent?.includes('★ Recommended'));
+        expect(recommended?.textContent).toContain('Large');
+        expect(root.textContent).toContain('137 GB in all');
+        expect(root.textContent).toContain('Drafter (5.0 GiB download, 512 MiB installed)');
+        expect(errors).toEqual([]);
+    });
+
+    it("lists a downloaded model without a model configuration, and starts a new one for it", async () => {
+        window.location.hash = 'models';
+        const root = await showApp();
+        const row = [...root.querySelectorAll('tr')].find(r => r.textContent === 'Q-Large.gguf');
+        expect(row).toBeDefined();
+        await act(async () => row!.querySelectorAll('td')[1].click());
+        const button = (text: string) => [...root.querySelectorAll('button')].find(b => b.textContent === text)!;
+        expect(button('Edit').disabled).toBe(true);
+        await act(async () => button('New model configuration').click());
+        expect(document.body.textContent).not.toContain("Choose the model's file or folder.");
+        expect([...document.querySelectorAll('input')].some(i => i.value === 'C:/models/Q/Large/Q-Large.gguf'))
+            .toBe(true);
         expect(errors).toEqual([]);
     });
 
@@ -126,4 +161,16 @@ describe('App', () => {
             expect(onChange).toHaveBeenLastCalledWith(expected);
         }
     });
+
+    /** Shows the page in a new element, waiting for its first answers. The page is removed after the test. */
+    async function showApp() {
+        const { App } = await import('../src/ui/App.tsx');
+        const root = document.createElement('div');
+        document.body.append(root);
+        const reactRoot = createRoot(root);
+        shown.push(reactRoot);
+        await act(async () => reactRoot.render(<App/>));
+        await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+        return root;
+    }
 });

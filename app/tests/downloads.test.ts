@@ -8,14 +8,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type DownloadableModels } from '../src/base/downloads.ts';
+import { findRecommendedPack, getPackFit, type DownloadableModels } from '../src/base/downloads.ts';
 import { ENGINE_MANIFEST } from '../src/base/engines.ts';
-import { planDownloads } from '../src/downloads/catalog.ts';
+import { planDownloads, readCatalog } from '../src/downloads/catalog.ts';
 import { DownloadQueue } from '../src/downloads/queue.ts';
 import { findEnginePackage, unpackEnginePackage } from '../src/downloads/engine-releases.ts';
 import { planTensorFile } from '../src/downloads/tensor-file.ts';
 import { downloadRanges, fetchBytes, TransferError } from '../src/downloads/transfer.ts';
 import { findEngineBuild } from '../src/engine/builds.ts';
+import { findUnconfiguredModels } from '../src/server/unconfigured-models.ts';
 
 vi.mock('node:fs/promises', async importOriginal => {
     const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -311,8 +312,8 @@ describe('planDownloads', () => {
     const file = (name: string, shared?: boolean) =>
         ({ repo: 'r', revision: 'abc', path: `sub/${name}`, size: 1, sha256: '00', ...shared && { shared } });
     const catalog: DownloadableModels = { families: [{ id: 'Q', title: 'Q', arch: 'qwen4exp', about: '',
-        packs: [{ id: 'P', maker: 'M', files: [file('Q-P-00002-of-00002.gguf'), file('Q-P-00001-of-00002.gguf'),
-            file('engram.gguf', true)] }],
+        packs: [{ id: 'P', maker: 'M', memoryGB: 1,
+            files: [file('Q-P-00002-of-00002.gguf'), file('Q-P-00001-of-00002.gguf'), file('engram.gguf', true)] }],
         addons: [{ kind: 'pictures', title: 'Picture reader', about: '', files: [file('mmproj-Q.gguf')] }] }] };
 
     it('puts a pack in its family\'s folder and the shared files and add-ons beside it', () => {
@@ -334,4 +335,57 @@ describe('planDownloads', () => {
         expect(pictures.items.map(i => i.file)).toEqual([path.resolve('mine', 'mmproj-Q.gguf')]);
         expect(() => planDownloads(catalog, { family: 'Q', addons: ['drafter'] }, 'x')).toThrow(RangeError);
     });
+});
+
+describe('findRecommendedPack', () => {
+    /** Finds the recommended pack of the catalog's family `family` for a computer with `memoryGB` of memory. */
+    async function recommend(family: string, memoryGB: number) {
+        const catalog = await readCatalog(path.resolve(import.meta.dirname, '../../data/downloadable-models.json'));
+        return findRecommendedPack(catalog.families.find(f => f.id === family)!, memoryGB)?.id;
+    }
+
+    it("picks the preferred maker's best pack that fits with room to spare, and no pack for coding or untested",
+        async () => {
+            // A Strix Halo PC with 128 GiB: 68.3 GB of RAM for Windows and 68.7 GB set aside for its graphics
+            expect(await recommend('Qwen3.8-Flash-Next', 68.3 + 68.7)).toBe('IQ3_S');
+            // 64 GB of RAM and a 24 GB card
+            expect(await recommend('Qwen3.8-Flash-Next', 64 + 24)).toBe('IQ3_S');
+            expect(await recommend('Qwen3.8-Flash-Next', 56)).toBe('IQ2_XS');
+            // ISTA-DASLab's smallest general pack does not fit: Gyro's smaller one does, but not the coding pack
+            expect(await recommend('Qwen3.8-Flash-Next', 48)).toBe('Gyro-S');
+            expect(await recommend('Qwen3.8-Flash-Next', 32)).toBeUndefined();
+            expect(await recommend('Qwen3.6-35B-A3B', 64)).toBe('Q8_0');
+            // Only Qwen4's tested pack, though larger ones fit
+            expect(await recommend('Qwen4-35B-A3B', 137)).toBe('UD-Q4_K_S');
+            expect(await recommend('DeepSeek-V4.1-Flash', 137)).toBeUndefined();
+            expect(await recommend('DeepSeek-V4.1-Flash', 256)).toBe('IST-DAS-2.25bpw');
+        });
+
+    it('tells whether a pack fits with room to spare, with little room or not at all', () => {
+        const pack = (memoryGB: number) => ({ id: 'P', maker: 'M', memoryGB, files: [] });
+        expect([100, 129, 137, 138].map(gb => getPackFit(pack(gb), 137)))
+            .toEqual(['fits', 'tight', 'tight', 'too-big']);
+    });
+});
+
+describe('findUnconfiguredModels', () => {
+    it('lists the complete models of the models folder and of finished downloads that no configuration names',
+        async () => {
+            const root = path.join(scratch, 'unconfigured'), models = path.join(root, 'models');
+            const files = ['Q/P/Q-P-00001-of-00002.gguf', 'Q/P/Q-P-00002-of-00002.gguf', 'Q/R/Q-R-00001-of-00002.gguf',
+                'Q/Q-shared/mmproj-Q.gguf', 'Q/P/strataq-packs/Q-P/inner.gguf', 'Q/S/S.gguf', 'deep/a/b/c/far.gguf']
+                .map(f => path.join(models, f));
+            const elsewhere = path.join(root, 'elsewhere', 'D.gguf');
+            for (const file of [...files, elsewhere]) {
+                await mkdir(path.dirname(file), { recursive: true });
+                await writeFile(file, '');
+            }
+            const download = (modelFile: string, status: 'done' | 'paused' = 'done') => ({ id: modelFile,
+                title: 'x', folder: path.dirname(modelFile), status, totalBytes: 0, doneBytes: 0, modelFile });
+            const entries = [{ name: 's', file: path.join(root, 'user-data', 's.json'),
+                config: { model: '../models/Q/S/S.gguf' } }];
+            expect(await findUnconfiguredModels(models, [download(elsewhere), download(path.join(root, 'gone.gguf')),
+                download(path.join(root, 'elsewhere', 'paused.gguf'), 'paused')], entries))
+                .toEqual([files[0], elsewhere]);
+        });
 });
