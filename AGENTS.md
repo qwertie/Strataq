@@ -75,8 +75,9 @@ Facts you must not invent:
   The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list), which
   ctest also runs: `node --test "tools/source-rules/*.test.ts"` in the checkout (`npm run typecheck` checks their
   types).
-  Engine speed A/B: `npm run ab -- <config> A:exe=... B:exe=...` in `app/`. Whether a change moved the paged
-  engines' answers: `npm run parity -- run <config> --out <dir> [--exact]` in `app/`
+  Engine speed A/B: `npm run ab -- <config> A:exe=... B:exe=...` in `app/`; it also measures prompt speed at
+  several sizes and compares the arms' answers in the same starts. Use it rather than a script of your own. Whether
+  a change moved the paged engines' answers: `npm run parity -- run <config> --out <dir> [--exact]` in `app/`
   ([engine/tests/model_parity/README.md](engine/tests/model_parity/README.md)).
   The standard benchmark, whose results `benchmarks.html` shows: `Run-benchmark.cmd <config> --standard` (or
   `./Run-benchmark.sh`) in the checkout. It starts the engine, so run it while nothing else uses the GPU.

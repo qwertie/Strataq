@@ -49,9 +49,10 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
 import {
-    addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, formatTest, getHighlightKey, getLongPrompt,
+    addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, formatTest, getHighlightKey,
     HACKS_OFF, LONG_PROMPT_TOKENS, STANDARD_PROMPTS,
-    type BenchmarkFile, type BenchmarkIndex, type BenchmarkSettings, type EngineLoad, type EntryInputs,
+    type AnswerPrint, type BenchmarkFile, type BenchmarkIndex, type BenchmarkSettings, type EngineLoad,
+    type EntryInputs,
     type GenTrial, type Hardware, type PromptTrial, type TestResult, type TestRun, type TestSettings,
     type TransferSpeeds,
 } from '../src/base/benchmarks.ts';
@@ -64,7 +65,6 @@ import {
 } from '../src/base/model-configs.ts';
 import { findSizedModel } from '../src/base/model-sizes.ts';
 import { findSetting, getNumber } from '../src/base/settings.ts';
-import { fromOpenAI } from '../src/chat/messages.ts';
 import { EngineRefusal } from '../src/engine/engine.ts';
 import { getEngineSettings } from '../src/engine/engine-help.ts';
 import { getEngineCommand } from '../src/engine/launch.ts';
@@ -76,6 +76,10 @@ import { getCheckoutEngineFolders, getCheckoutFolders } from '../src/server/user
 import {
     checkTests, getStandardTests, getStartValues, parseTestList, routeSettings,
 } from './benchmark/battery.ts';
+import {
+    generateAnswer, getAnswerPrint, getGreedyKeys, getLongPromptOfTokens, getPromptTokens, getRoom,
+    readLatestStartLog,
+} from './common/engine-runs.ts';
 
 /** The checkout's folder, where `benchmarks/` is. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
@@ -102,6 +106,8 @@ const BENCHMARK_FLAGS: [string, string][] = [['--vision', 'off'], ['--save-on-sh
 /** The tokens of an answer after which the drafter's automatic setting has decided for new settings (it decides
  *  after 50). */
 const DRAFTER_DECISION_TOKENS = 100;
+/** The tokens of each answer that EngineLoad.answers fingerprints. */
+const ANSWER_CHECK_TOKENS = 64;
 
 /** A model configuration to benchmark, as getBenchmarkModelConfig prepares it, whether that has the standard
  *  settings, and the battery the caller gave (absent for the standard battery) with the engine's list of its settings,
@@ -327,10 +333,12 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         const sampling = getSamplingKeys(getSampling(model));
         await model.engine.waitForExperts();
         const start = await model.engine.getMemory();
+        const answers = await getGreedyAnswers(model);
         const tests = chooseTests(start, Number(sampling.temperature ?? 0));
         const routed = tests.map(t => routeSettings(t.set, plan.engineSettings));
         const restore = getStartValues(start, routed.slice(0, -1).flatMap(r => Object.keys(r.live)));
-        const longPrompt = getLongPromptOfTokens(model, LONG_PROMPT_TOKENS);
+        const longPrompt = getLongPromptOfTokens(model, LONG_PROMPT_TOKENS,   // (after readPrompt's marker)
+            `[benchmark trial 1 ${Date.now().toString(36)}] `);
         const prompt: PromptTrial[] = [];
         const results: TestResult[] = [];
         // Prompt trials are shared by drafter state. Settings that affect prefill need --unload-between
@@ -392,7 +400,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
                     prefillChunk: getNumber(s['prefill-chunk']) },
             },
             load: { date, engine: path.basename(engineExe),
-                transfer: await readTransferSpeeds(entry, logs), prompt },
+                transfer: await readTransferSpeeds(entry, logs), prompt, answers },
             results,
         };
     } finally {
@@ -416,6 +424,16 @@ async function isDrafterLoadedAfterAnswer(model: LoadedModel, keys: Record<strin
         // (only the tokens' count matters)
     }
     return !!(await model.engine.getMemory()).settings.drafter_loaded;
+}
+
+/** Gets the fingerprints of the model's greedy answers to STANDARD_PROMPTS (EngineLoad.answers), and prints their
+ *  hashes. */
+async function getGreedyAnswers(model: LoadedModel): Promise<AnswerPrint[]> {
+    const keys = getGreedyKeys(model), answers: AnswerPrint[] = [];
+    for (const prompt of STANDARD_PROMPTS)
+        answers.push(getAnswerPrint((await generateAnswer(model, prompt, ANSWER_CHECK_TOKENS, keys)).text));
+    console.log(`  greedy answers: ${answers.map(a => a.hash).join(' ')}`);
+    return answers;
 }
 
 /** Measures the reading of `prompt` after a warm-up: two trials, or three when the first two disagree
@@ -509,7 +527,7 @@ async function measureGeneration(model: LoadedModel, keys: Record<string, string
         while (!stop.signal.aborted) {
             const prompt = getPromptTokens(model, STANDARD_PROMPTS[nextPrompt++ % STANDARD_PROMPTS.length]);
             try {
-                for await (const e of model.engine.generate(prompt, { maxNew: getRoom(model, prompt), keys,
+                for await (const e of model.engine.generate(prompt, { maxNew: getRoom(model, prompt, 16384), keys,
                     signal: stop.signal })) {
                     if (e.type === 'token')
                         onToken(i);
@@ -567,34 +585,6 @@ function getSampling(model: LoadedModel): SamplingRequest {
     return model.getDefaultSampling(false);
 }
 
-/** Gets the long prompt (getLongPrompt) whose conversation, with readPrompt's marker, is about `tokens` of the
- *  model's tokens: the fewest words that reach them. */
-function getLongPromptOfTokens(model: LoadedModel, tokens: number): string {
-    const count = (words: number) => getPromptTokens(model, `[benchmark trial 1 ${Date.now().toString(36)}] `
-        + getLongPrompt(words)).length;
-    let low = 1, high = 2 * tokens;   // (a word is at least one token)
-    while (low < high) {
-        const middle = Math.floor((low + high) / 2);
-        if (count(middle) >= tokens)
-            high = middle;
-        else
-            low = middle + 1;
-    }
-    return getLongPrompt(low);
-}
-
-/** Gets the prompt tokens of a one-message conversation, without thinking. */
-function getPromptTokens(model: LoadedModel, text: string): number[] {
-    const conversation = fromOpenAI({ messages: [{ role: 'user', content: text }],
-        chat_template_kwargs: { enable_thinking: false } }, model.family);
-    return model.tokenizer.encode(model.renderPrompt(conversation), true);
-}
-
-/** Gets the most tokens an answer to `prompt` may have: as many as fit in the context, up to 16,384. */
-function getRoom(model: LoadedModel, prompt: readonly number[]): number {
-    return Math.max(1, Math.min(16384, model.engine.maxContext - prompt.length - 8));
-}
-
 /** Gets the percent of the model's weights in the GPUs' memory: their experts and every dense weight (the paged
  *  engines keep the dense weights in the GPUs). The report's expert category also includes drafter experts;
  *  exact main-model residency needs a separate engine counter. */
@@ -607,10 +597,7 @@ function getVramPct(report: MemoryReport): number {
 
 /** Reads the speeds the engine measured at its start from its latest start's lines in its log. */
 async function readTransferSpeeds(entry: ModelConfigEntry, logs: string): Promise<TransferSpeeds> {
-    const command = getEngineCommand(entry, logs, getCheckoutEngineFolders());
-    const log = String(await readFile(command.logFile!, 'utf8'));
-    const lastStart = log.lastIndexOf(' engine started: ');
-    const start = log.slice(lastStart >= 0 ? Math.max(0, log.lastIndexOf('\n', lastStart)) : 0);
+    const start = await readLatestStartLog(entry, logs);
     const find = (pattern: RegExp) => {
         const m = pattern.exec(start);
         return m ? Number(m[1]) : undefined;

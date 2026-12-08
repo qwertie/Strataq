@@ -127,6 +127,18 @@ export interface EngineLoad {
     transfer: TransferSpeeds;
     /** Measurements of reading the long prompt (getLongPrompt), with the drafter loaded and without. */
     prompt: PromptTrial[];
+    /** The greedy answers (temperature 0, one conversation at a time, in the engine's starting settings) to each of
+     *  STANDARD_PROMPTS, of up to 64 tokens each: a change of code or settings that changes them shows the model's
+     *  output changed. Absent from results recorded before 8 December 2026. */
+    answers?: AnswerPrint[];
+}
+
+/** A short fingerprint of a model's answer, by which two runs can tell whether they answered the same. */
+export interface AnswerPrint {
+    /** The answer's first characters, to help identify it when comparing runs. */
+    start: string;
+    /** The first 12 hex digits of the SHA-256 of the whole answer's text. */
+    hash: string;
 }
 
 /** Speeds in GB/s; a speed the engine did not report is absent. */
