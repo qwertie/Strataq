@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { AppServer } from '../src/server/app.ts';
 import {
-    addApiKeyIfNeeded, getRequiredKey, isAddressOrLocalhost, isLoopback, planListening, type ListenPlan
+    addApiKeyIfNeeded, decideAccess, getRequiredKey, isAddressOrLocalhost, isLoopback, planListening,
+    type ListenPlan, type RequestFacts
 } from '../src/server/network.ts';
 import { getFolders } from '../src/server/user-folders.ts';
 
@@ -67,6 +68,58 @@ describe('API keys', () => {
     });
 });
 
+describe('decideAccess', () => {
+    const SITE = 'http://evil.example';
+    /** Gets the refusal's status for a request (0: served) and whether it gets CORS headers. */
+    const decide = (facts: Partial<RequestFacts>) => {
+        const d = decideAccess({ method: 'POST', path: '/v1/chat/completions', host: '127.0.0.1:8080',
+            fromThisComputer: true, ...facts });
+        return [d.refusal?.status ?? 0, d.crossOrigin];
+    };
+
+    it('keeps the rules for programs and the own page: the key only from other computers', () => {
+        for (const origin of [undefined, 'http://127.0.0.1:8080']) {
+            expect(decide({ origin, requiredKey: 'k' })).toEqual([0, false]);
+            expect(decide({ origin, requiredKey: 'k', fromThisComputer: false })).toEqual([401, false]);
+            expect(decide({ origin, requiredKey: 'k', fromThisComputer: false, sentKey: 'k' })).toEqual([0, false]);
+            expect(decide({ origin, fromThisComputer: false })).toEqual([0, false]);
+            expect(decide({ origin, path: '/api/model-configs/a', method: 'PUT' })).toEqual([0, false]);
+        }
+        expect(decide({ origin: 'http://localhost:5173', host: 'localhost:5173', path: '/api/unload' }))
+            .toEqual([0, false]);
+    });
+
+    it('needs the key from pages of other sites, even on this computer, and refuses them without one', () => {
+        expect(decide({ origin: SITE })).toEqual([403, false]);
+        expect(decide({ origin: SITE, requiredKey: 'k' })).toEqual([401, true]);
+        expect(decide({ origin: SITE, requiredKey: 'k', sentKey: 'wrong' })).toEqual([401, true]);
+        expect(decide({ origin: SITE, requiredKey: 'k', sentKey: 'k' })).toEqual([0, true]);
+        // Another port or scheme is another site; so is a sandboxed page's "null"
+        for (const origin of ['http://127.0.0.1:9999', 'https://127.0.0.1:8080', 'null'])
+            expect(decide({ origin, requiredKey: 'k' })).toEqual([401, true]);
+    });
+
+    it('answers preflights without the key, unless the server has none', () => {
+        expect(decide({ origin: SITE, method: 'OPTIONS', requiredKey: 'k' })).toEqual([0, true]);
+        expect(decide({ origin: SITE, method: 'OPTIONS', requiredKey: 'k', fromThisComputer: false }))
+            .toEqual([0, true]);
+        expect(decide({ origin: SITE, method: 'OPTIONS' })).toEqual([403, false]);
+    });
+
+    it('keeps the page API to the own page, for every method', () => {
+        for (const method of ['GET', 'POST', 'OPTIONS'])
+            expect(decide({ origin: SITE, method, path: '/api/network', requiredKey: 'k', sentKey: 'k' }))
+                .toEqual([403, false]);
+    });
+
+    it('serves the page files to all, without CORS headers, and refuses other names from this computer', () => {
+        expect(decide({ origin: SITE, method: 'GET', path: '/', fromThisComputer: false, requiredKey: 'k' }))
+            .toEqual([0, false]);
+        expect(decide({ host: 'evil.example:8080', method: 'GET', path: '/' })).toEqual([403, false]);
+        expect(decide({ host: 'my-pc:8080', fromThisComputer: false })).toEqual([0, false]);
+    });
+});
+
 describe('AppServer network settings', () => {
     let folder: string;
     let server: AppServer;
@@ -102,6 +155,25 @@ describe('AppServer network settings', () => {
         const res = await fetch(`${url}/api/engines/setup/decline`, { method: 'POST' });
         expect(res.status).toBe(200);
         expect(await readFile(path.join(folder, 'app-data', 'engine-downloads-declined'), 'utf8')).toBe('');
+    });
+
+    it('lets pages of other sites use the APIs only with the key', async () => {
+        const site = 'http://evil.example';
+        const chat = (headers: Record<string, string>, method = 'POST') =>
+            fetch(`${url}/v1/chat/completions`, { method, headers, body: method === 'POST' ? '{}' : undefined });
+        const preflight = await chat({ Origin: site, 'Access-Control-Request-Method': 'POST',
+            'Access-Control-Request-Headers': 'authorization,content-type,x-stainless-os' }, 'OPTIONS');
+        expect(preflight.status).toBe(204);
+        expect(preflight.headers.get('access-control-allow-origin')).toBe(site);
+        expect(preflight.headers.get('access-control-allow-headers')).toContain('x-stainless-os');
+        expect(preflight.headers.get('access-control-allow-credentials')).toBeNull();
+        expect(preflight.headers.get('vary')).toBe('Origin');
+        expect((await chat({ Origin: site })).status).toBe(401);
+        // (503: no model is loaded)
+        expect((await chat({ Origin: site, Authorization: 'Bearer saved' })).status).toBe(503);
+        expect((await chat({})).status).toBe(503);
+        expect((await fetch(`${url}/api/network`, { headers: { Origin: site } })).status).toBe(403);
+        expect((await fetch(`${url}/api/network`, { headers: { Origin: url } })).status).toBe(200);
     });
 
     it('keeps the settings file out of the model configurations', async () => {

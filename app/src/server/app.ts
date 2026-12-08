@@ -33,8 +33,9 @@ import {
 } from './http.ts';
 import { LoadedModel } from './model.ts';
 import {
-    addApiKeyIfNeeded, findLanAddresses, getRequiredKey, isAddressOrLocalhost, isAllAddresses, isFromThisComputer,
-    planListening, readServerSettings, saveServerSettings, type ListenPlan, type NetworkOptions, type ServerSettings
+    addApiKeyIfNeeded, decideAccess, findLanAddresses, getCorsHeaders, getRequiredKey, isAllAddresses,
+    isFromThisComputer, planListening, readServerSettings, saveServerSettings, type ListenPlan, type NetworkOptions,
+    type ServerSettings
 } from './network.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
@@ -231,31 +232,23 @@ export class AppServer implements ChatHost {
 
     private async handle(req: IncomingMessage, res: ServerResponse) {
         const url = new URL(req.url ?? '/', 'http://x');
-        const local = isFromThisComputer(req.socket.remoteAddress);
-        if (url.pathname.startsWith('/v1/')) {
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Access-Control-Allow-Headers', '*');
+        const { origin, host } = req.headers;
+        const access = decideAccess({ method: req.method ?? 'GET', path: url.pathname, origin, host,
+            fromThisComputer: isFromThisComputer(req.socket.remoteAddress), sentKey: getKey(req),
+            requiredKey: getRequiredKey(this.options, this.settings) });
+        res.setHeader('Vary', 'Origin');
+        if (access.crossOrigin) {
+            for (const [name, value] of Object.entries(getCorsHeaders(origin!,
+                req.headers['access-control-request-headers'])))
+                res.setHeader(name, value);
+        }
+        if (access.refusal) {
+            sendJson(res, access.refusal.status, { error: { message: access.refusal.message,
+                type: access.refusal.status === 401 ? 'authentication_error' : 'permission_error' } });
+            return;
         }
         if (req.method === 'OPTIONS') {
             res.writeHead(204).end();
-            return;
-        }
-        // A web page on another site must not drive this server through the visitor's browser: refuse names
-        // other than our own (DNS rebinding) and state changes from foreign origins
-        const hostName = (req.headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-        if (local && !isAddressOrLocalhost(hostName)) {
-            sendJson(res, 403, { error: { message: 'Unexpected Host header.' } });
-            return;
-        }
-        if (url.pathname.startsWith('/api/') && req.method !== 'GET' && req.headers.origin
-            && new URL(req.headers.origin).host !== req.headers.host) {
-            sendJson(res, 403, { error: { message: 'Requests from other sites are refused.' } });
-            return;
-        }
-        const key = getRequiredKey(this.options, this.settings);
-        if (key && !local && !url.pathname.match(/^\/(health|assets\/|index\.html|benchmarks\.html|benchmarks\/|$)/)
-            && getKey(req) !== key) {
-            sendJson(res, 401, { error: { message: 'An API key is required.', type: 'authentication_error' } });
             return;
         }
         if (!await this.router.handle(req, res) && !(req.method === 'GET' && this.serveFile(req, res, url.pathname)))
@@ -580,7 +573,9 @@ function requireLocal(req: IncomingMessage, message: string) {
         throw new HttpError(403, message);
 }
 
-function getKey(req: IncomingMessage) {
-    return req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer\s+/i, '');
+/** Gets the API key a request sends, as `x-api-key` or `Authorization: Bearer`. */
+function getKey(req: IncomingMessage): string | undefined {
+    const key = req.headers['x-api-key'];
+    return (Array.isArray(key) ? key[0] : key) ?? req.headers.authorization?.replace(/^Bearer\s+/i, '');
 }
 

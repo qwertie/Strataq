@@ -251,6 +251,10 @@ computers may use Strataq:
 - Other computers must send an **API key**, which Strataq makes the first time and shows there, with a button to copy
   it. Apps send it as their API key. A page opened on another computer asks for it once, and that browser keeps it.
   On a network whose computers you trust, such as your home's, you can turn the key off there.
+- A web page of another site, open in a browser on any computer (this one too), must also send the key to use the
+  APIs. A browser could otherwise let any site you visit use Strataq. Without a key (when only this computer may use
+  Strataq, or the key is turned off), such pages are refused; to use a chat page of another site, start Strataq with
+  `--api-key KEY` and give that page the key.
 - The first time, Windows Firewall asks whether Node.js may use the network. Allow it on private networks.
 - Other computers can chat and use the APIs. Only the computer that runs Strataq can download models and engines,
   build engines, change this setting and use the tools of MCP servers.

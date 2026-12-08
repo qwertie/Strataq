@@ -131,9 +131,10 @@ const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the 
   --app-data DIR   folder for downloaded engines and the downloads' state (default: %LOCALAPPDATA%\\Strataq on
                    Windows, ~/.local/share/strataq on Linux)
   --models DIR     where downloaded models go unless you choose another folder (default: ~/Strataq/models)
-  --api-key KEY    key that clients on other computers must send (or $STRATAQ_API_KEY). Without it, Strataq
-                   makes a key when other computers may first use it, saves it in the user-data folder and shows it
-                   on the Connect section, where requiring it can be turned off
+  --api-key KEY    key that clients on other computers, and web pages of other sites on any computer, must send
+                   (or $STRATAQ_API_KEY). Without it, Strataq makes a key when other computers may first use it,
+                   saves it in the user-data folder and shows it on the Connect section, where requiring it can be
+                   turned off; pages of other sites are then refused
   --mcp FILE       the MCP servers whose tools the Chat tab can use, in Claude Desktop's format
                    (default: <user-data>/mcp.json)
   --load NAME      load the model named by this configuration at start

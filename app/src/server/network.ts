@@ -16,8 +16,98 @@ export interface NetworkOptions {
     /** `--auto-expose`: makes `auto` mean yes. The "Strataq in browser" launchers pass it. */
     autoExpose?: boolean;
     /** Key that clients on other computers must send (`--api-key` or `STRATAQ_API_KEY`). Clients on this computer
-     *  need none. Without it, the saved key is used (ServerSettings). */
+     *  need none, except pages of other sites (decideAccess). Without it, the saved key is used (ServerSettings). */
     apiKey?: string;
+}
+
+/** What decideAccess knows about a request. */
+export interface RequestFacts {
+    method: string;
+    /** The URL's path, such as `/v1/chat/completions`. */
+    path: string;
+    /** The `Origin` header: the site of the web page that sent the request, which browsers add. */
+    origin?: string;
+    /** The `Host` header: the server's name as the client knows it, such as `127.0.0.1:8080`. */
+    host?: string;
+    /** True if the request came from this computer (isFromThisComputer). */
+    fromThisComputer: boolean;
+    /** The key the request sends (`Authorization: Bearer` or `x-api-key`), if any. */
+    sentKey?: string;
+    /** The key the server requires (getRequiredKey), if any. */
+    requiredKey?: string;
+}
+
+/** Whether the server serves a request: `refusal` says why not. `crossOrigin` is true for a request from the page of
+ *  another site that may read the answer: it gets CORS headers naming that site (getCorsHeaders). */
+export interface AccessDecision {
+    refusal?: { status: 401 | 403; message: string };
+    crossOrigin: boolean;
+}
+
+/** The headers that pages of other sites may send: the key, the body's type, and what the OpenAI and Anthropic
+ *  clients add (their SDKs also send `x-stainless-…` headers, allowed by CORS_HEADER_PREFIX). */
+const CORS_HEADERS = ['authorization', 'x-api-key', 'content-type', 'anthropic-version', 'anthropic-beta',
+    'anthropic-dangerous-direct-browser-access', 'openai-organization', 'openai-project'];
+const CORS_HEADER_PREFIX = 'x-stainless-';
+
+/** Paths that anyone may get without a key: the page's files (which ask for the key themselves) and `/health`. */
+const PUBLIC_PATHS = /^\/(health|assets\/|index\.html|benchmarks\.html|benchmarks\/|$)/;
+
+/**
+ *  Decides whether the server serves a request, the one place that does. Programs (no `Origin`) and Strataq's own page
+ *  (`Origin` is the server itself) need the key only from other computers. A web page of another site can make the
+ *  visitor's browser send requests here, even on this computer, so such requests (a foreign `Origin`) need the key
+ *  always, and are refused if the server has none; the page API (`/api/`) is Strataq's own page's alone and refuses
+ *  them even with the key. Requests from this computer must name the server by an address or `localhost`: another
+ *  name is a site that made its name point here (DNS rebinding). A browser asks before a cross-site request with an
+ *  `OPTIONS` request (a preflight), which never carries the key: it is answered without one.
+ */
+export function decideAccess(r: RequestFacts): AccessDecision {
+    const hostName = (r.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+    if (r.fromThisComputer && !isAddressOrLocalhost(hostName))
+        return refuse(403, 'Unexpected Host header.');
+    const crossOrigin = isForeignOrigin(r.origin, r.host);
+    if (crossOrigin && r.path.startsWith('/api/'))
+        return refuse(403, 'Requests from other sites are refused.');
+    if (PUBLIC_PATHS.test(r.path))
+        return { crossOrigin: false };
+    if (crossOrigin && !r.requiredKey)
+        return refuse(403, 'Pages of other sites may use Strataq only with an API key, and none is set.');
+    if (r.requiredKey && (crossOrigin || !r.fromThisComputer) && r.method !== 'OPTIONS'
+        && r.sentKey !== r.requiredKey)
+        return { refusal: { status: 401, message: 'An API key is required.' }, crossOrigin };
+    return { crossOrigin };
+
+    function refuse(status: 403, message: string): AccessDecision {
+        return { refusal: { status, message }, crossOrigin: false };
+    }
+}
+
+/** Gets the CORS headers that let the page of `origin` read the answer to its request, and its preflight say which
+ *  headers it may send (`requestedHeaders`, the preflight's `Access-Control-Request-Headers`). No cookies are allowed:
+ *  the key travels in a header. */
+export function getCorsHeaders(origin: string, requestedHeaders = ''): Record<string, string> {
+    const extra = requestedHeaders.toLowerCase().split(',').map(h => h.trim())
+        .filter(h => h.startsWith(CORS_HEADER_PREFIX));
+    return {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': [...CORS_HEADERS, ...extra].join(', '),
+        'Access-Control-Max-Age': '600',
+    };
+}
+
+/** Tells whether `origin` (a request's `Origin` header) is a site other than the server at `host` (its `Host`
+ *  header). An absent origin is not foreign; one that is not a valid http URL (`null`, sent by sandboxed pages) is. */
+function isForeignOrigin(origin: string | undefined, host: string | undefined): boolean {
+    if (origin === undefined)
+        return false;
+    try {
+        const site = new URL(origin);
+        return site.protocol !== 'http:' || site.host !== new URL(`http://${host ?? ''}`).host;
+    } catch {
+        return true;
+    }
 }
 
 /** The server's own settings, which the Connect section changes, saved in the user data folder's
