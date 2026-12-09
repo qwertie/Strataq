@@ -31,7 +31,7 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 ```
 
 - `CMAKE_HIP_ARCHITECTURES` is one architecture or a list (`"gfx1100;gfx1201"`). At start the engine and
-  `strata-device` compare each card with the list the program was built for, and stop with the card's name when it is
+  `strataq-util` compare each card with the list the program was built for, and stop with the card's name when it is
   not on it.
 - Without `-DSTRATA_BUILD_DSV41=ON` there is no `strata-ds41` target. Copy it too when you copy a build folder's
   options to a new one.
@@ -91,7 +91,7 @@ engines, so parts of it may not match Strataq.
 Two things to know on Windows:
 
 - With an integrated Radeon in the PC, a discrete card is HIP device 1, not 0. `--gpu N` and the run config's `"gpu"`
-  use HIP's numbers; `strata-device --list-devices` prints them.
+  use HIP's numbers; `strataq-util --list-devices` prints them.
 - `hipMemGetInfo` does not subtract what the desktop and other programs hold on the card. The engine lowers its free
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.

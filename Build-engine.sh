@@ -2,8 +2,9 @@
 # Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine/build/cuda-release
 # (NVIDIA) or engine/build/hip-release (AMD), where the app finds them. "./Build-engine.sh strata-qwen4" builds one
 # engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "./Build-engine.sh strata-vision" builds only
-# the picture reader; without a name it builds all three engines and the reader. strata-q38 is the old name of
-# strata-qwen4. The Models tab runs it in a new window when a model's engine is missing. It needs CMake, a C++
+# the picture reader; without a name it builds all three engines and the reader. Engines come with strataq-util, which
+# reads the GPUs for the app's Monitor tab. strata-q38 is the old name of strata-qwen4.
+# The Models tab runs it in a new window when a model's engine is missing. It needs CMake, a C++
 # compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and curl and tar for the picture reader's llama.cpp source.
 # STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
 # programs included, for ctest (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a
@@ -138,7 +139,7 @@ if [ -n "$engines" ]; then
         cmake --build "$build" --parallel || fail
     else
         # shellcheck disable=SC2086
-        cmake --build "$build" --parallel --target $engines || fail
+        cmake --build "$build" --parallel --target $engines strataq-util || fail
     fi
 fi
 mkdir -p "$build"

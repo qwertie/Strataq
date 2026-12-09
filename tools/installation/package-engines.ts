@@ -18,7 +18,7 @@ import { ENGINE_MANIFEST, type EngineManifest } from '../../app/src/base/engines
 import { getBuildRuntime } from '../../app/src/engine/builds.ts';
 
 /** The programs an engine package holds, without `.exe`. */
-const PROGRAMS = ['strata-qwen4', 'strata-ds41', 'strata-q36', 'strata-vision', 'strata-vision-hip', 'strata-device'];
+const PROGRAMS = ['strata-qwen4', 'strata-ds41', 'strata-q36', 'strata-vision', 'strata-vision-hip', 'strataq-util'];
 
 const [buildFolder, release] = process.argv.slice(2);
 if (!buildFolder || !release) {

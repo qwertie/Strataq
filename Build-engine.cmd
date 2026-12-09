@@ -2,8 +2,9 @@
 rem Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine\build\cuda-release
 rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-qwen4" builds one
 rem engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "Build-engine.cmd strata-vision" builds
-rem only the picture reader; without a name it builds all three engines and the reader. strata-q38 is the old name of
-rem strata-qwen4. The Models tab runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
+rem only the picture reader; without a name it builds all three engines and the reader. Engines come with strataq-util,
+rem which reads the GPUs for the app's Monitor tab. strata-q38 is the old name of strata-qwen4.
+rem The Models tab runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
 rem tools with CMake, and NVIDIA's CUDA Toolkit or AMD's HIP SDK (Install-build-tools.cmd installs them); it downloads
 rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD
 rem chip when it cannot be detected. "--tests" builds everything, the test programs included, for ctest
@@ -105,7 +106,7 @@ if defined check (
 set "build=%checkout%engine\build\%backend%-release"
 
 set "what=%engines%"
-set "build_targets=--target%engines%"
+set "build_targets=--target%engines% strataq-util"
 if "%tests%"=="ON" (
     set "what= the engines and their tests"
     set "build_targets="

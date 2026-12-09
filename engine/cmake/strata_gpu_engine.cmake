@@ -19,8 +19,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # linker error ("unresolved external symbol cudaGraphInstantiate") names the function rather than the cause.
   target_link_libraries(strata_core PUBLIC strata_plan strata_warnings ${_strata_gpu_runtime_target})
 
-  add_executable(strata-device src/program/device_main.cpp)
-  target_link_libraries(strata-device PRIVATE strata_core)
+  add_executable(strataq-util src/program/util_main.cpp src/base/platform/hardware_monitor.cpp)
+  target_link_libraries(strataq-util PRIVATE strata_core)
+  if(WIN32)
+    target_link_libraries(strataq-util PRIVATE pdh)
+  endif()
 
   # ---- strata_kernels (P2.S2) ----
   # Naive first, each with a parity test against a reference that was itself validated against ggml.  The
@@ -1369,9 +1372,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # and writes real VRAM, so a machine without a device fails this test rather than skipping it silently -
   # which is correct: an engine that targets one GPU should not report a pass for having no GPU.
   if(STRATA_ENABLE_CUDA)
-    add_test(NAME cuda_device_selftest COMMAND strata-device --selftest)
+    add_test(NAME cuda_device_selftest COMMAND strataq-util --selftest)
   else()
-    add_test(NAME hip_device_selftest COMMAND strata-device --selftest)
+    add_test(NAME hip_device_selftest COMMAND strataq-util --selftest)
   endif()
 endif()
 endmacro()
