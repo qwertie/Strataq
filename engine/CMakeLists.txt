@@ -88,6 +88,11 @@ if(STRATA_HIP_GFX906)
   set(STRATA_ENABLE_CUDA ON CACHE BOOL "" FORCE)
 endif()
 option(STRATA_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
+# Compress GPU bundles for both AMD backends. Set this before targets and subdirectories inherit the options;
+# the language guard keeps host C++ and NVIDIA compilations unchanged. HIP unpacks the bundles when loading them.
+if(STRATA_ENABLE_HIP OR STRATA_HIP_GFX906)
+  add_compile_options("$<$<COMPILE_LANGUAGE:HIP>:--offload-compress>")
+endif()
 option(STRATA_PREFILL_MMQ "Build the optional GGML MMQ prefill path for HIP" OFF)
 # The community-made AMD changes (include/strata/core/amd_community.hpp): on by default.  This option is the build half of the one
 # switch STRATA_AMD_COMMUNITY_TUNING: OFF compiles the portable signed-byte dot for gfx1010 again (the SDWA sequence of #4855).

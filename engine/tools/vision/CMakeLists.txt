@@ -74,9 +74,8 @@ endif()
 
 add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
 if(STRATA_VISION_HIP)
-  # ggml-hip's GPU code, ~53 MB a chip (kernels for every quantization and attention shape), is stored compressed and
-  # the HIP runtime unpacks it at the start: the release's 9-chip reader went from 499 MB to 52 MB on Windows, with the
-  # same embeddings and picture time on a gfx1151.  (ggml's CUDA build compresses its GPU code by itself.)
+  # ggml-hip contains only GPU sources. On Windows ggml compiles them as CXX through hipcc, so a HIP-language
+  # guard would omit them. Keep compression on this target alone; HIP unpacks the bundles when loading them.
   target_compile_options(ggml-hip PRIVATE --offload-compress)
 endif()
 

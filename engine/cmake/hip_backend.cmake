@@ -55,10 +55,6 @@ foreach(_cfg IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
         "Flags used by the HIP compiler during ${_cfg} builds." FORCE)
   endif()
 endforeach()
-# Every HIP object's GPU code is stored zstd-compressed, and the HIP runtime unpacks it when it loads it: the release's
-# 9-chip strata-qwen4 went from 245 MB to 30 MB, with bit-identical answers and the same start time on a gfx1151.
-# (A directory option: it reaches every target made after this line.)
-add_compile_options("$<$<COMPILE_LANGUAGE:HIP>:--offload-compress>")
 find_package(hip CONFIG REQUIRED)
 find_package(hipblas CONFIG REQUIRED)
 # Older distro hipBLAS has no workspace API. The compatibility shim uses
