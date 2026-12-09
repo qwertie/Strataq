@@ -18,9 +18,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/hip.cmake)         # AMD: gfx
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_gpu_engine.cmake)    # the GPU engine both of them build
 add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}")
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
-# be read back to the exact source line
+# be read back to the exact source line. /Z7 keeps the debug information in each object file, from which the linker
+# writes the PDB; /Zi's shared compile-time PDB would keep a compiler cache (ccache, sccache) from caching any file.
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Zi>)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Z7>)
   add_link_options(/DEBUG /OPT:REF /OPT:ICF)
 endif()
 

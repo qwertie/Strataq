@@ -10,6 +10,12 @@ name: Release
 # data/rocm-wheels.json pins (tools/installation/get-rocm-sdk.ts), the libraries the app downloads to run them; the
 # Windows AMD package is built by hand on a Windows PC and attached with `gh release upload`, as
 # tools/installation/README.md says.
+# The engine jobs compile through ccache (set by the CMAKE_<language>_COMPILER_LAUNCHER variables, which CMake reads
+# from the environment, for the engines and the picture reader) and keep its cache with actions/cache, so a run
+# compiles again only what changed. Each job saves its cache after the build, even a failed, cancelled or timed-out one,
+# and prints the cache's hits and misses ("Compiler cache statistics"). GitHub lets a run restore only the caches of its
+# own tag or branch and those of the default branch, and drops caches unused for 7 days: a re-run of a tag's jobs
+# starts from that run's cache, but the first run of a new tag finds none.
 
 on:
   push:
@@ -28,6 +34,12 @@ env:
   # CMake's lists of the cards the engines are built for
   CUDA_ARCHS: 75-real;80-real;86-real;89-real;120
   HIP_ARCHS: gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
+  # The engine jobs' compiler cache. Its size is per job: three of them and backends.yml's caches (about 0.1 GB each)
+  # fit in the 10 GB GitHub keeps per repository. The compiler's content, not its date, is hashed: the ROCm and CUDA
+  # toolkits are unpacked or installed anew in each run.
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   release:
@@ -55,7 +67,7 @@ jobs:
       - name: Tools
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ gh unzip
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ gh unzip ccache
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -67,11 +79,33 @@ jobs:
         run: |
           node tools/installation/get-rocm-sdk.ts "$RUNNER_TEMP/rocm"
           echo "ROCM_PATH=$RUNNER_TEMP/rocm/_rocm_sdk_devel" >> "$GITHUB_ENV"
+      - name: Restore the compiler cache
+        id: restore-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-release-linux-${{ matrix.backend }}-${{ hashFiles('engine/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-release-linux-${{ matrix.backend }}-
       - name: Build
+        id: build
+        timeout-minutes: 220
         env:
           STRATAQ_BACKEND: ${{ matrix.backend }}
           STRATAQ_PORTABLE: 'ON'
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
+          CMAKE_HIP_COMPILER_LAUNCHER: ccache
         run: STRATAQ_CUDA_ARCH="$CUDA_ARCHS" STRATAQ_HIP_ARCH="$HIP_ARCHS" ./Build-engine.sh strata-qwen4 strata-ds41 strata-q36
+      - name: Compiler cache statistics
+        if: always() && steps.build.outcome != 'skipped'
+        run: ccache -s
+      - name: Save the compiler cache
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.restore-cache.outputs.cache-primary-key }}
       - name: Pack and attach
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,7 +118,7 @@ jobs:
     name: Engines (Windows, cuda)
     needs: release
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 270
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,14 +131,46 @@ jobs:
         with:
           cuda: '13.0.2'
           method: network
+      - name: ccache
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\ccache.zip"
+          $url = 'https://github.com/ccache/ccache/releases/download/v4.14.3/ccache-4.14.3-windows-x86_64.zip'
+          Invoke-WebRequest $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'C845C3D65BE81954C75659145A522A793A27586BF940C5DCFE18AF33FA1A67DD') {
+              throw "ccache's download does not have the expected SHA-256"
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\ccache-4.14.3-windows-x86_64" >> $env:GITHUB_PATH
+      - name: Restore the compiler cache
+        id: restore-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-release-windows-cuda-${{ hashFiles('engine/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-release-windows-cuda-
       - name: Build
+        id: build
+        timeout-minutes: 240
         shell: cmd
         env:
           STRATAQ_BACKEND: cuda
           STRATAQ_PORTABLE: 'ON'
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
         run: |
           set "STRATAQ_CUDA_ARCH=%CUDA_ARCHS%"
           call Build-engine.cmd strata-qwen4 strata-ds41 strata-q36
+      - name: Compiler cache statistics
+        if: always() && steps.build.outcome != 'skipped'
+        run: ccache -s
+      - name: Save the compiler cache
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.restore-cache.outputs.cache-primary-key }}
       - name: Pack and attach
         shell: bash
         env:
