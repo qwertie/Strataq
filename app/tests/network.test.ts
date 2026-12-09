@@ -159,12 +159,6 @@ describe('AppServer network settings', () => {
         await expect(server.changeNetwork(JSON.parse('{"exposure": "always"}'))).rejects.toThrow('must be one of');
     });
 
-    it('remembers declining downloads before the app data folder exists', async () => {
-        const res = await fetch(`${url}/api/engines/setup/decline`, { method: 'POST' });
-        expect(res.status).toBe(200);
-        expect(await readFile(path.join(folder, 'app-data', 'engine-downloads-declined'), 'utf8')).toBe('');
-    });
-
     it('lets pages of other sites use the APIs only with the key', async () => {
         const site = 'http://evil.example';
         const chat = (headers: Record<string, string>, method = 'POST') =>

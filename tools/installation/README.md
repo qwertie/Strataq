@@ -26,9 +26,11 @@ lacks the libraries of its package), the page asks once:
 > You need to download the engines for your card (GPU) before you can use any AI model. Download now?
 
 with a second line that says what it downloads, from where, and how much (`app/src/ui/parts/offer-engine-downloads.tsx`,
-`GET /api/engines/setup`). Nothing is downloaded unless the reader says yes. A "Not now" is remembered (the file
-`engine-downloads-declined` in the app's data folder), so the page does not ask again; the Models tab still offers the
-download (**Download it** beside a missing engine, **Download them** beside an engine that lacks its libraries).
+`GET /api/engines/setup`). Nothing is downloaded unless the reader says yes. A "Not now" lasts until Strataq starts
+again: the server keeps it in memory, so reloading the page does not ask again, but the next start does. (Release
+candidates of 0.2.60 kept it in the file `engine-downloads-declined` of the app's data folder, which is now ignored.)
+Meanwhile the Models tab still offers the download (**Download it** beside a missing engine, **Download them**
+beside an engine that lacks its libraries).
 
 When the PC needs an engine but none can be downloaded, the page does not ask. Instead the Download tab says that an
 engine is required but none was found to download online, and why: no release has engines for the PC's system and

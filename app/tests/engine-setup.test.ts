@@ -113,6 +113,26 @@ describe('planEngineSetup and GET /api/engines/setup, when no engine can be down
         }
     });
 
+    it('asks again after "Not now" once the server starts again', async () => {
+        const folders = getFolders({ userData: folder, appData: path.join(folder, 'app-data') });
+        // An older Strataq remembered "Not now" in this file
+        await mkdir(folders.appData, { recursive: true });
+        await writeFile(path.join(folders.appData, 'engine-downloads-declined'), '');
+        for (const run of [1, 2]) {
+            const server = new AppServer({ host: '127.0.0.1', port: 0, webRoot: folder, folders });
+            const url = await server.listen();
+            const isDeclined = async () =>
+                ((await (await fetch(`${url}/api/engines/setup`)).json()) as EngineSetupCheck).declined;
+            try {
+                expect(await isDeclined(), `run ${run}`).toBe(false);
+                expect((await fetch(`${url}/api/engines/setup/decline`, { method: 'POST' })).status).toBe(200);
+                expect(await isDeclined(), `run ${run}`).toBe(true);
+            } finally {
+                await server.close();
+            }
+        }
+    });
+
     describe.runIf(process.platform === 'win32')('with a downloaded package that lacks AMD\'s libraries', () => {
         /** AMD's libraries of the package: files every card needs and files of one chip, which only the package's
          *  strataq-util can find on Windows. */

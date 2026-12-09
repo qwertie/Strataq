@@ -14,9 +14,9 @@ import { t } from '../i18n.ts';
 const engineSetup$ = observable<EngineSetupCheck | undefined>();
 
 /** Asks the reader, when the page opens, to download the engines for the computer's graphics card if it cannot run
- *  any yet (the engine package or the GPU libraries it needs are missing), unless they declined before; the Models
- *  tab still offers them then. On yes, queues the downloads and calls `showDownloads`. If none can be downloaded,
- *  EngineSetupNotice says why. Does nothing on a page of another computer, whose server refuses. */
+ *  any yet (the engine package or the GPU libraries it needs are missing), unless they declined since the server
+ *  started; the Models tab still offers them then. On yes, queues the downloads and calls `showDownloads`. If none
+ *  can be downloaded, EngineSetupNotice says why. Does nothing on a page of another computer, whose server refuses. */
 export async function offerEngineDownloads(showDownloads: () => void) {
     const check = await callApi<EngineSetupCheck>('GET', '/api/engines/setup').catch(() => undefined);
     engineSetup$.set(check);

@@ -130,7 +130,8 @@ export interface ZipFileRange {
 export interface EngineSetupCheck {
     /** True if an engine for the card can start. */
     ready: boolean;
-    /** True if the reader declined the downloads before, so that the page does not ask again. */
+    /** True if the reader declined the downloads ("Not now") since the server started, so that the page does not
+     *  ask again until the next start. */
     declined?: boolean;
     /** The downloads that would make it ready, each with the site it comes from. */
     downloads: EngineDownload[];

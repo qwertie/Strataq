@@ -1,4 +1,4 @@
-import { mkdir, stat, statfs, writeFile } from 'node:fs/promises';
+import { statfs } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -95,8 +95,9 @@ export class AppServer implements ChatHost {
     readonly engineFolders: EngineFolders;
     /** The models and add-ons being downloaded, and those downloaded before. */
     readonly downloads: DownloadQueue;
-    /** A file whose presence says that the reader declined the engine downloads that the page offers when it opens. */
-    private readonly declinedSetupFile: string;
+    /** True once the reader declined the engine downloads that the page offers when it opens ("Not now"), so that
+     *  the page does not ask again until the server starts again. */
+    private isSetupDeclined = false;
     /** The GPUs', disks', processors' and RAM's readings for the Monitor tab. */
     readonly hardware = new HardwareMonitor(() => this.findHardwareCommand());
     model?: LoadedModel;
@@ -124,7 +125,6 @@ export class AppServer implements ChatHost {
             if (this.modelError?.includes('not on this computer yet'))
                 this.modelError = undefined;
         });
-        this.declinedSetupFile = path.join(options.folders.appData, 'engine-downloads-declined');
         this.addRoutes();
     }
 
@@ -369,14 +369,12 @@ export class AppServer implements ChatHost {
             const plan = await planEngineSetup(this.engineFolders);
             const downloads = getSetupDownloads(plan, this.engineFolders);
             sendJson(res, 200, { ready: !downloads.length && !plan.problem, downloads, problem: plan.problem,
-                pathTooLong: plan.pathTooLong, cause: plan.cause,
-                canBuild: !!this.options.folders.checkout,
-                declined: !!await stat(this.declinedSetupFile).catch(() => undefined) } satisfies EngineSetupCheck);
+                pathTooLong: plan.pathTooLong, cause: plan.cause, canBuild: !!this.options.folders.checkout,
+                declined: this.isSetupDeclined } satisfies EngineSetupCheck);
         });
         r.add('POST', '/api/engines/setup/decline', async (req, res) => {
             requireLocal(req, MODELS_ONLY_LOCAL);
-            await mkdir(path.dirname(this.declinedSetupFile), { recursive: true });
-            await writeFile(this.declinedSetupFile, '');
+            this.isSetupDeclined = true;
             sendJson(res, 200, {});
         });
         r.add('POST', '/api/engines/download', async (req, res) => {
