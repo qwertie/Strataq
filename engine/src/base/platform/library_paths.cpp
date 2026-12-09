@@ -56,11 +56,12 @@ void exit_if_library_path_problem(const char* dll, const char* subfolder) {
 
 std::string check_library_folder(const std::filesystem::path& folder, size_t limit) {
     // Listed through a \\?\ path on Windows, which has no length limit, so that the too-long paths are found too
-    const std::filesystem::path base = folder.lexically_normal();
+    const std::filesystem::path base = std::filesystem::absolute(folder).lexically_normal();
     std::filesystem::path listed = base;
 #if defined(_WIN32)
     if (base.is_absolute() && base.native().rfind(LR"(\\?\)", 0) != 0)
-        listed = LR"(\\?\)" + base.native();
+        listed = base.native().rfind(LR"(\\)", 0) == 0
+            ? LR"(\\?\UNC\)" + base.native().substr(2) : LR"(\\?\)" + base.native();
 #endif
     const size_t folder_length = base.native().size(), listed_length = listed.native().size();
     size_t longest = 0;

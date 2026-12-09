@@ -33,6 +33,19 @@ int main() {
     expect(strata::platform::find_library_path_problem("strata-no-such-library.dll", "library").empty(),
            "a library that is not loaded is no problem");
 
+    expect(strata::platform::check_library_folder(fs::relative(folder), longest - 1).find(
+               std::to_string(longest) + " characters") != std::string::npos,
+           "relative folders are measured by their absolute paths");
+#if defined(_WIN32)
+    const fs::path unicode = folder / L"\u00e9\U0001f600";
+    fs::create_directories(unicode);
+    std::ofstream(unicode / "kernel.kpack") << "x";
+    const size_t unicode_length = (unicode / "kernel.kpack").native().size();
+    expect(strata::platform::check_library_folder(unicode, unicode_length).empty(),
+           "UTF-16 code units at the limit fit");
+    expect(!strata::platform::check_library_folder(unicode, unicode_length - 1).empty(),
+           "UTF-16 code units beyond the limit fail");
+#endif
     fs::remove_all(folder);
     if (bad)
         return 1;
