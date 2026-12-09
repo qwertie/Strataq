@@ -581,6 +581,7 @@ int run_paged_engine(int argc, char** argv) {
     strata::core::RamExperts ram;
     o.expert_pages = &ram;
     Model m;
+    strata::serve::say_status("Reading the model's weights");
     if (!m.load(o, err)) {
         std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
         return 1;

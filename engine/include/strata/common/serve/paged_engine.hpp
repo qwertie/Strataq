@@ -204,7 +204,7 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s);
 void set_paged_runtime_env(const PagedSettings& s, bool hops_possible);
 /// Adds a stage running [lb, le), named gpu<dev> with .<index> for repeated GPUs. Measures the link before pool
 /// allocation, reports it after `program`, and sets speed and refill_batch for `expert_bytes`-sized experts.
-/// Successful link measurements are reused per GPU.
+/// Successful link measurements are reused per GPU. Since the pools come next, it says so in a STATUS line.
 PagedCard& add_paged_card(PagedCards& cards, int dev, int64_t lb, int64_t le, const std::string& program,
                           uint64_t expert_bytes);
 /// Holds allocation limits and diagnostics for a GPU page pool.
