@@ -477,5 +477,15 @@
         "pt": "Os arquivos delas teriam caminhos de até {length} caracteres em {folder}, e o Windows permite {limit}. Inicie o Strataq com uma pasta de dados mais curta (--app-data) para baixá-las.",
         "ru": "В {folder} пути к их файлам достигли бы {length} символов, а Windows допускает {limit}. Чтобы скачать их, запустите Strataq с более короткой папкой данных (--app-data).",
         "zh": "在 {folder} 中，它们的文件路径最长会有 {length} 个字符，而 Windows 只允许 {limit} 个。要下载它们，请用更短的数据文件夹 (--app-data) 启动 Strataq。"
+    },
+    "Show the engine's log": {
+        "de": "Protokoll der Engine anzeigen",
+        "es": "Mostrar el registro del motor",
+        "fr": "Afficher le journal du moteur",
+        "ja": "エンジンのログを表示",
+        "ko": "엔진 로그 보기",
+        "pt": "Mostrar o log do motor",
+        "ru": "Показать журнал движка",
+        "zh": "显示引擎日志"
     }
 }

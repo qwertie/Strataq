@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 
 import { type ServerStatus } from '../../base/monitor-types.ts';
 import { type ModelConfigEntry, type ModelConfigList } from '../../base/model-configs.ts';
+import { getProblem, ProblemError } from '../../base/problems.ts';
 
 /** What the UI knows about the server: its status (polled every second) and the model configuration files. */
 export const server$ = observable({
@@ -23,13 +24,15 @@ export const server$ = observable({
         | undefined,
 });
 
-/** Calls the server's API and returns its JSON answer. Throws an `Error` with the server's message on failure. */
+/** Calls the server's API and returns its JSON answer. Throws a ProblemError with the server's message, and the
+ *  details it sends with it, on failure. */
 export async function callApi<T>(method: string, url: string, body?: unknown): Promise<T> {
     const res = await fetchFromServer(url, { method, headers: { 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body) });
     const json = await res.json().catch(() => ({}));
     if (!res.ok)
-        throw new Error(json?.error?.message ?? `${res.status} ${res.statusText}`);
+        throw new ProblemError(json?.error?.message ? getProblem(json.error)
+            : { message: `${res.status} ${res.statusText}` });
     return json as T;
 }
 

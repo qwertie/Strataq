@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type MockInst
 
 import { type DownloadsOverview } from '../src/base/downloads.ts';
 import { type MemoryReport } from '../src/base/engine-types.ts';
+import { describeUnsupportedTypes } from '../src/base/engine-tensor-types.ts';
 import { type EngineCheck, type EngineSetupCheck } from '../src/base/engines.ts';
 import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
 import { type NetworkInfo } from '../src/base/network.ts';
@@ -270,6 +271,34 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
+    it('shows why the engine stopped first, and its log below, folded', async () => {
+        window.location.hash = 'models';
+        const message = "The engine stopped while starting: layer 0's experts are IQ2_XXS/IQ2_XS";
+        ANSWERS['/api/status'] = { ...STATUS, model: undefined, modelError: { message, log: ['line 1', 'line 2'] } };
+        try {
+            const root = await showApp();
+            expect(root.querySelector('.error-box')?.textContent).toBe(message);
+            const details = root.querySelector('.error-details') as HTMLDetailsElement;
+            expect(details.open).toBe(false);
+            expect(details.querySelector('summary')?.textContent).toBe("Show the engine's log");
+            expect(details.querySelector('pre')?.textContent).toBe('line 1\nline 2');
+        } finally {
+            ANSWERS['/api/status'] = STATUS;
+        }
+    });
+
+    it("words a model's unsupported types in the page's language, not the server's English", async () => {
+        window.location.hash = 'models';
+        ANSWERS['/api/status'] = { ...STATUS, model: undefined,
+            modelError: { message: 'The model could not be loaded: ...', unsupportedTypes: ['IQ2_XS', 'Q4_K'] } };
+        try {
+            const root = await showApp();
+            expect(root.querySelector('.error-box')?.textContent).toBe(describeUnsupportedTypes(['IQ2_XS', 'Q4_K']));
+        } finally {
+            ANSWERS['/api/status'] = STATUS;
+        }
+    });
+
     it('forgets the error of a load that lacked its engine when a download finishes', async () => {
         window.location.hash = 'models';
         const missing = 'The engine for Qwen3.8 and Qwen4 (strata-qwen4) is not on this computer yet.';
@@ -280,7 +309,7 @@ describe('App', () => {
             const root = await showApp();
             await act(async () => findRow(root, 'iq3_s').querySelector('td')!.click());
             ANSWERS['/api/status'] = { ...STATUS, model: undefined,
-                modelError: `The model could not be loaded: ${missing}` };
+                modelError: { message: `The model could not be loaded: ${missing}` } };
             await act(async () => findButton('Load model').click());
             expect(root.querySelector('.error-box')?.textContent).toBe(missing);
             // (the server forgets its error too)

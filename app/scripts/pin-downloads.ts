@@ -3,13 +3,15 @@
  *  download, from Hugging Face: each file's size and hash as the Hub lists them at the file's commit (its Git LFS
  *  pointer), and for tensors taken from a larger release (Qwen3.8's drafter), the bytes of their data, which the
  *  headers of the safetensors files that hold them give; and the memory each pack's weights take, which the headers
- *  of its GGUF files give. It also checks from those headers that Strataq can make the engine's pack of each Qwen
- *  pack (qwen38-pack.ts's checkTensorTypes), and fails for one it cannot, which the catalog must not offer.
+ *  of its GGUF files give. It also checks from those headers that its engine can run each pack's weights (packs.ts's
+ *  getUnsupportedTypes) and that Strataq can make the engine's pack of each Qwen pack (qwen38-pack.ts's
+ *  checkTensorTypes), and fails for a pack that fails either, which the catalog must not offer.
  *
- *      node app/scripts/pin-downloads.ts [--check]
+ *      node app/scripts/pin-downloads.ts [--check] [--remove-unsupported]
  *
  *  Without --check it writes the Hub's values into the file and prints what changed; with --check it only prints
- *  the differences, and fails if there are any. It sends HF_TOKEN, if set, for gated repositories.
+ *  the differences, and fails if there are any. --remove-unsupported removes the packs that fail those checks from
+ *  the file instead of failing (not with --check). It sends HF_TOKEN, if set, for gated repositories.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -18,8 +20,10 @@ import { parseArgs } from 'node:util';
 import type {
     DownloadableModels, DownloadAddon, DownloadFile, DownloadPack, TensorDownload,
 } from '../src/base/downloads.ts';
+import { hasTypeLimits } from '../src/base/engine-tensor-types.ts';
 import { makeHttpError, retryRequest } from '../src/downloads/transfer.ts';
 import { getGgufModel, getTensorBytesWithout, readGgufHeader, type GgufFile } from '../src/packs/gguf.ts';
+import { getUnsupportedTypes } from '../src/packs/packs.ts';
 import { checkTensorTypes } from '../src/packs/qwen38-pack.ts';
 
 /** The catalog this script fills in. */
@@ -39,7 +43,10 @@ interface LfsPointer {
 }
 
 async function main() {
-    const { values: o } = parseArgs({ options: { check: { type: 'boolean', default: false } } });
+    const { values: o } = parseArgs({ options: { check: { type: 'boolean', default: false },
+        'remove-unsupported': { type: 'boolean', default: false } } });
+    if (o.check && o['remove-unsupported'])
+        throw new Error('--remove-unsupported changes the file, which --check does not.');
     const catalog = JSON.parse(readFileSync(CATALOG, 'utf8')) as DownloadableModels;
     const addons = catalog.families.flatMap(f => f.addons);
     const files = [...catalog.families.flatMap(f => f.packs.flatMap(p => p.files)),
@@ -70,15 +77,15 @@ async function main() {
     for (const tensors of tensorSets)
         setValue(tensors, 'size', await getTensorBytes(tensors), `${tensors.repo} ${tensors.prefix}*`);
     for (const family of catalog.families) {
-        for (const pack of family.packs) {
+        for (const pack of [...family.packs]) {
             const label = `${family.id} ${pack.id}`, headers = await readHeaders(pack);
             setValue(pack, 'memoryGB', getMemoryGB(headers), label);
-            if (family.arch !== 'qwen4exp')
-                continue;
-            try {
-                checkTensorTypes(getGgufModel(headers));
-            } catch (e) {
-                problems.add(`${label}: ${(e as Error).message}`);
+            const why = getUnusableReason(family.arch, headers);
+            if (why && o['remove-unsupported']) {
+                family.packs.splice(family.packs.indexOf(pack), 1);
+                changes.add(`${label}: removed, because ${why}`);
+            } else if (why) {
+                problems.add(`${label}: ${why}`);
             }
         }
     }
@@ -92,6 +99,24 @@ async function main() {
         console.log(`${changes.size} values changed in ${CATALOG}`);
         process.exitCode = problems.size ? 1 : 0;
     }
+}
+
+/** Gets why Strataq cannot run a pack of a model of `arch` whose GGUF files' headers are `headers`: its engine
+ *  cannot run some of its types, or Strataq cannot make the engine's pack of it; undefined if it can. */
+function getUnusableReason(arch: string, headers: GgufFile[]): string | undefined {
+    if (!hasTypeLimits(arch))
+        return undefined;
+    const model = getGgufModel(headers);
+    const types = getUnsupportedTypes(model, arch);
+    if (types.length)
+        return `its engine cannot run the types ${types.join(', ')}`;
+    try {
+        if (arch === 'qwen4exp')
+            checkTensorTypes(model);
+    } catch (e) {
+        return (e as Error).message;
+    }
+    return undefined;
 }
 
 /** Gets the Git LFS pointers of `files` from the Hub (one request per repository and commit), by getFileKey. */

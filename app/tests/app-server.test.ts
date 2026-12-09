@@ -61,7 +61,8 @@ describe('AppServer', () => {
 
     it.each(['exit', 'unload'])('clears engine loading status on %s', async action => {
         await server.configs.save('m', {});
-        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {}, caps: [] });
+        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {}, caps: [],
+            describeStop: (what: string) => ({ message: `${what} (exit code 3).`, log: ['the log'] }) });
         vi.spyOn(LoadedModel, 'load').mockImplementation(async entry =>
             Object.assign(Object.create(LoadedModel.prototype), { entry, engine, family: 'qwen38' }));
         await server.load('m');
@@ -76,7 +77,8 @@ describe('AppServer', () => {
         const status = server.getStatus();
         expect(status.model).toBeUndefined();
         if (action === 'exit')
-            expect(status.modelError).toContain('exit code 3');
+            expect(status.modelError).toMatchObject({ message: expect.stringContaining('exit code 3'),
+                log: ['the log'] });
         await finishDownload();
         expect(server.getStatus().modelError).toBe(status.modelError);
     });
@@ -85,8 +87,8 @@ describe('AppServer', () => {
         await server.configs.save('m', {});
         vi.spyOn(LoadedModel, 'load').mockRejectedValue(new Error('The engine is not on this computer yet.'));
         await expect(server.load('m')).rejects.toThrow('not on this computer yet');
-        expect(server.getStatus()).toMatchObject({ modelError: expect.stringContaining('not on this computer yet'),
-            finishedDownloads: 0 });
+        expect(server.getStatus()).toMatchObject({
+            modelError: { message: expect.stringContaining('not on this computer yet') }, finishedDownloads: 0 });
         await finishDownload();
         const status = server.getStatus();
         expect(status.modelError).toBeUndefined();
@@ -104,7 +106,7 @@ describe('AppServer', () => {
         expect(server.getStatus().loadingStep).toBeUndefined();
         expect(server.getStatus().loading).toBeUndefined();
         await finishDownload();
-        expect(server.getStatus().modelError).toContain('Out of memory');
+        expect(server.getStatus().modelError?.message).toContain('Out of memory');
     });
 
     /** Completes a download from an existing file without using the network. */

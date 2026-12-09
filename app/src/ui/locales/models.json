@@ -1700,5 +1700,16 @@
         "pt": "Carregando os especialistas em segundo plano: {percent}%",
         "ru": "Эксперты загружаются в фоне: {percent} %",
         "zh": "正在后台加载专家：{percent}%"
+    },
+    "models.unsupported-types": {
+        "en": "This model file stores some of its weights as {types}, which Strataq's engine cannot run yet. Choose another pack (quantization) of this model on the Download tab.",
+        "de": "Diese Modelldatei speichert einige ihrer Gewichte als {types}, was die Engine von Strataq noch nicht ausführen kann. Wähle im Tab „Herunterladen“ ein anderes Paket (Quantisierung) dieses Modells.",
+        "es": "Este archivo de modelo guarda algunos de sus pesos como {types}, que el motor de Strataq aún no puede ejecutar. Elige otro paquete (cuantización) de este modelo en la pestaña Descargar.",
+        "fr": "Ce fichier de modèle stocke une partie de ses poids en {types}, que le moteur de Strataq ne sait pas encore exécuter. Choisissez un autre paquet (quantification) de ce modèle dans l'onglet Télécharger.",
+        "ja": "このモデルファイルは重みの一部を {types} で保存しています。Strataq のエンジンはまだこれを実行できません。「ダウンロード」タブでこのモデルの別のパック (量子化) を選んでください。",
+        "ko": "이 모델 파일은 가중치 일부를 {types}(으)로 저장합니다. Strataq의 엔진은 아직 이를 실행할 수 없습니다. 다운로드 탭에서 이 모델의 다른 팩(양자화)을 고르세요.",
+        "pt": "Este arquivo de modelo guarda alguns dos seus pesos como {types}, que o motor do Strataq ainda não consegue executar. Escolha outro pacote (quantização) deste modelo na aba Baixar.",
+        "ru": "Этот файл модели хранит часть весов в формате {types}, который движок Strataq пока не умеет выполнять. Выберите другой пакет (квантование) этой модели на вкладке «Скачать».",
+        "zh": "此模型文件的部分权重以 {types} 存储，Strataq 的引擎目前还无法运行。请在“下载”标签页选择此模型的另一个包（量化版本）。"
     }
 }

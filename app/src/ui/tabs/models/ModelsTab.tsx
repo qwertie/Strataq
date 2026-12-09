@@ -14,6 +14,7 @@ import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, refreshModelConfigs, server$, useFinishedDownloads } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
+import { ErrorBox } from '../../parts/ErrorBox.tsx';
 import { ConnectSection } from './ConnectSection.tsx';
 import { ModelConfigEditor } from './ModelConfigEditor.tsx';
 
@@ -46,12 +47,12 @@ export const ModelsTab = observer(function ModelsTab() {
     const [selection] = useState(() => new WatchableSet<string>());
     useWatched(selection);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+    const [error, setError] = useState<Error>();
     useEffect(() => () => editor$.set(undefined), []);
     const finishedDownloads = useFinishedDownloads();
     useEffect(() => {
-        setError('');
-        refreshModelConfigs().catch(e => setError((e as Error).message));
+        setError(undefined);
+        refreshModelConfigs().catch(e => setError(e as Error));
     }, [finishedDownloads]);
     // Select the loaded model configuration when the tab opens
     useEffect(() => {
@@ -98,8 +99,7 @@ export const ModelsTab = observer(function ModelsTab() {
                             {isSelectedLoaded ? t('Unload model') : t('Load model')}
                         </Button>
                     </FlexRow>
-                    {(error || status?.modelError) &&
-                        <div className="error-box">{error || status?.modelError}</div>}
+                    <ErrorBox error={error || status?.modelError}/>
                 </FlexColumn>
             </Section>
             <ConnectSection/>
@@ -121,11 +121,11 @@ export const ModelsTab = observer(function ModelsTab() {
 
     async function run(action: () => Promise<unknown>) {
         setBusy(true);
-        setError('');
+        setError(undefined);
         try {
             await action();
         } catch (e) {
-            setError((e as Error).message);
+            setError(e as Error);
         } finally {
             setBusy(false);
             await refreshModelConfigs().catch(() => {});

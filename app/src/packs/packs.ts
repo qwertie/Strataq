@@ -7,14 +7,16 @@
 import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { describeUnsupportedTypes, findUnsupportedTypes, hasTypeLimits } from '../base/engine-tensor-types.ts';
 import { describePreparing } from '../base/load-steps.ts';
 import { getArg } from '../base/model-configs.ts';
+import { ProblemError } from '../base/problems.ts';
 import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import { findDrafterFile, getDrafterFolders } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
-import { getShardPaths, readFileRange, readGguf, type GgufValue } from './gguf.ts';
+import { getShardPaths, readFileRange, readGguf, readGgufModel, type GgufModel, type GgufValue } from './gguf.ts';
 import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
 
@@ -93,6 +95,19 @@ function isModelFileName(name: string): boolean {
         && (!/-\d{5}-of-\d{5}\.gguf$/i.test(name) || /-00001-of-\d{5}\.gguf$/i.test(name));
 }
 
+/** Reads the types of the weights of the model whose (first) file is `file`, of architecture `arch`, that its
+ *  engine cannot run (findUnsupportedTypes) from the headers of its files; none for an engine without type limits
+ *  (hasTypeLimits). */
+export async function readUnsupportedTypes(file: string, arch: string): Promise<string[]> {
+    return hasTypeLimits(arch) ? getUnsupportedTypes(await readGgufModel(file), arch) : [];
+}
+
+/** Gets the types of the weights of `model`, of architecture `arch`, that its engine cannot run
+ *  (findUnsupportedTypes), its MTP blocks apart. */
+export function getUnsupportedTypes(model: GgufModel, arch: string): string[] {
+    return findUnsupportedTypes(arch, model.tensors.values(), getTrunkLayerCount(model.files[0].metadata));
+}
+
 /** Reads a model's architecture from its GGUF file's header. */
 export async function readModelArch(file: string): Promise<string> {
     return getModelArch(file, (await readGguf(file)).metadata);
@@ -157,6 +172,10 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     const version = PACK_VERSIONS[arch];
     if (!version)
         throw new RangeError(`${path.basename(file)} is a "${arch}" model, which Strataq does not run.`);
+    // Before the pack, which may be current already: the engine would refuse the model as it starts
+    const unsupportedTypes = await readUnsupportedTypes(file, arch);
+    if (unsupportedTypes.length)
+        throw new ProblemError({ message: describeUnsupportedTypes(unsupportedTypes), unsupportedTypes });
     const deepSeekFiles = arch === 'deepseek41' ? await findDeepSeekFiles(file) : undefined;
     const drafter = arch === 'qwen4exp' ? await findDrafterSource(file) : undefined;
     const sources = deepSeekFiles

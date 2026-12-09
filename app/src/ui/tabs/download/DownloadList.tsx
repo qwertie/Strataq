@@ -5,6 +5,7 @@ import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { ProgressBar } from '../../common/ProgressBar.tsx';
 import { t } from '../../i18n.ts';
+import { ErrorBox } from '../../parts/ErrorBox.tsx';
 
 /** Calls one of the server's downloads routes and shows the downloads it answers with. */
 export type CallDownloadsApi = (method: string, url: string, body?: unknown) => Promise<void>;
@@ -64,7 +65,8 @@ function DownloadRow(p: {
                     onClick={() => navigator.clipboard?.writeText(d.folder)}>⧉</Button>
                 <Button onClick={() => p.act('POST', `${url}/open-folder`)}>{t('Open folder')}</Button>
             </FlexRow>
-            {d.message && <span className={d.status === 'failed' ? 'error-box' : 'muted small'}>{d.message}</span>}
+            {d.status === 'failed' ? <ErrorBox error={d.message} inline/>
+                : d.message && <span className="muted small">{d.message}</span>}
         </FlexColumn>);
 
     async function remove() {

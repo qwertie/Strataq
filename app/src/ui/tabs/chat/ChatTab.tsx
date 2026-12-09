@@ -8,6 +8,7 @@ import { Markdown } from '../../common/Markdown.tsx';
 import { getPictureFiles, readPictureFile } from '../../common/pictures.ts';
 import { server$ } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
+import { ErrorBox } from '../../parts/ErrorBox.tsx';
 import { chat$, sendMessage, stopAnswer, type ChatTurn, type ToolRun } from './chat-store.ts';
 import { ToolServers } from './ToolServers.tsx';
 
@@ -146,7 +147,7 @@ function Turn(p: { turn: ChatTurn; streaming: boolean }) {
             {turn.tools?.map(r => <ToolRunView key={r.id} run={r} streaming={p.streaming}/>)}
             {turn.notice && <div className="muted small">{turn.notice}</div>}
             {p.streaming && !turn.content && !turn.reasoning && !turn.tools && <span className="muted">…</span>}
-            {turn.error && <div className="error-box">{turn.error}</div>}
+            <ErrorBox error={turn.error}/>
             {turn.stats && <div className="muted small">{turn.stats}</div>}
         </div>);
 }

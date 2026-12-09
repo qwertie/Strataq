@@ -194,9 +194,9 @@ export type EngineBuildStart = { command: string } | { missing: string[]; instal
 
 /** The server's answer to the model configuration editor's `POST /api/engines/check`. */
 export interface EngineCheck {
-    /** The configured model's file (the first one of a split model) and `arch`, or why it cannot be read; absent
-     *  if no model is named. */
-    model?: { file: string; arch: string } | { error: string };
+    /** The configured model's file (the first one of a split model), `arch` and the types of its weights that its
+     *  engine cannot run (findUnsupportedTypes), or why it cannot be read; absent if no model is named. */
+    model?: { file: string; arch: string; unsupportedTypes?: string[] } | { error: string };
     /** The `arch` of the model in a Strata-era model configuration's pack folder; null if the folder does not look
      *  like a pack Strataq knows; absent if the model configuration names no pack. */
     packArch?: string | null;

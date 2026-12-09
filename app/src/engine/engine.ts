@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { AsyncQueue } from '../base/async-queue.ts';
 import { type DoneStats, type EngineStats, type FinishReason, type HeldConversation,
     type MemoryReport } from '../base/engine-types.ts';
+import { ProblemError, type Problem } from '../base/problems.ts';
 import { parseConversationLine, parseMemoryReport } from './memory-report.ts';
 
 /** How to start an engine program: its path, arguments (without `--serve`), folder and environment. */
@@ -85,6 +86,8 @@ export class Engine extends EventEmitter {
     exitCode?: number | null;
 
     private readonly child: ChildProcessWithoutNullStreams;
+    /** Why the program could not be started or stopped (the child process's 'error'), if that is how it ended. */
+    private spawnError?: string;
     private readonly requests = new Map<string, AsyncQueue<string>>();
     private readonly commands = new Map<string, AsyncQueue<string>>();
     private readonly log?: WriteStream;
@@ -111,9 +114,11 @@ export class Engine extends EventEmitter {
             if (this.logTail.length > LOG_TAIL_LINES)
                 this.logTail.shift();
         });
-        this.child.on('exit', code => this.onExit(code));
+        // 'close', not 'exit': by then the last lines of its error output, which say why it stopped, are read
+        this.child.on('close', code => this.onExit(code));
         this.child.on('error', error => {
             this.logTail.push(error.message);
+            this.spawnError ??= error.message;
             this.onExit(null);
         });
     }
@@ -133,8 +138,7 @@ export class Engine extends EventEmitter {
             }, readyTimeoutS * 1000);
             const onEarlyExit = () => {
                 clearTimeout(timer);
-                reject(new Error(`The engine stopped while starting (exit code ${engine.exitCode}).\n`
-                    + engine.logTail.slice(-12).join('\n')));
+                reject(new ProblemError(engine.describeStop('The engine stopped while starting')));
             };
             engine.once('exit', onEarlyExit);
             const onLine = (line: string) => {
@@ -176,6 +180,15 @@ export class Engine extends EventEmitter {
         return this.exitCode === undefined;
     }
 
+    /** Gets why the engine stopped, beginning with `what` ("The engine stopped while starting"): why it could not
+     *  be started, the error it printed last (findEngineError), or else its exit code; with the end of its log as the
+     *  details. */
+    describeStop(what: string): Problem {
+        const error = this.spawnError ?? findEngineError(this.logTail, this.exitCode);
+        return { message: error ? `${what}: ${error}` : `${what} (exit code ${this.exitCode}).`,
+            log: this.logTail.slice(-LOG_SHOWN_LINES) };
+    }
+
     /** Runs one generation of `tokens`, yielding its events. A preempted generation is resubmitted with the
      *  output so far appended to its prompt, so callers see one uninterrupted stream. Cancelling `signal` (or
      *  leaving the loop early) cancels the generation in the engine. */
@@ -189,7 +202,7 @@ export class Engine extends EventEmitter {
         try {
             options.signal?.throwIfAborted();
             if (!this.isRunning)
-                throw new Error('The engine stopped.');
+                throw new ProblemError(this.describeStop('The engine stopped'));
             this.requests.set(id, queue);
             options.signal?.addEventListener('abort', onAbort);
             const output: number[] = [];
@@ -367,7 +380,7 @@ export class Engine extends EventEmitter {
                 throw new EngineRefusal(rest);
             }
         }
-        throw new Error(`The engine stopped (exit code ${this.exitCode}).\n${this.logTail.slice(-6).join('\n')}`);
+        throw new ProblemError(this.describeStop('The engine stopped'));
     }
 
     private formatRun(id: string, prompt: readonly number[], maxNew: number, options: GenerateOptions) {
@@ -413,7 +426,7 @@ export class Engine extends EventEmitter {
         this.exitCode = code;
         this.status = undefined;
         this.log?.end(`[strataq] ${new Date().toISOString()} engine exited with code ${code}\n`);
-        const error = new Error(`The engine stopped (exit code ${code}).`);
+        const error = new ProblemError(this.describeStop('The engine stopped'));
         for (const queue of [...this.requests.values(), ...this.commands.values()])
             queue.fail(error);
         this.emit('exit', code);
@@ -428,6 +441,23 @@ type LegStats = Omit<DoneStats, 'finish'> & { finish: string };
 
 /** Lines of the engine's log kept for error messages. */
 const LOG_TAIL_LINES = 40;
+/** Lines of the engine's log an error shows as its details. */
+const LOG_SHOWN_LINES = 20;
+
+/**
+ *  Finds the error that made an engine stop in the last lines of its log, `logTail`, without the name of the program
+ *  that printed it, or undefined if it cannot tell. The engines have no separate error channel: an engine that
+ *  refuses to go on prints why to its log as `<program>[ <command>]: <message>`, the way it prints everything else,
+ *  and exits with code 1 or 2. So the error is the last line of an engine that exited so, apart from warnings; after
+ *  a crash (another `exitCode`, or none for a signal) the last line is whatever came before it.
+ */
+export function findEngineError(logTail: readonly string[], exitCode: number | null | undefined)
+    : string | undefined {
+    if (exitCode !== 1 && exitCode !== 2)
+        return undefined;
+    const line = logTail.findLast(l => l.trim() && !/\b(warning|note):/i.test(l));
+    return line?.trim().replace(/^(?:strata|ds4)[\w-]*(?: [\w-]+){0,2}: /, '');
+}
 
 /** Parses the rest of a `DONE` line: `<produced> <prompt_tokens> <prompt_ms> <decode_ms> <finish>
  *  [drafts_accepted drafts_offered reused ...] [key=value ...]`. */

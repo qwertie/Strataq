@@ -2,6 +2,7 @@ import { observable } from '@legendapp/state';
 
 import { type OpenAIMessage, type RawPart } from '../../../base/dialects.ts';
 import { type ChatTabRequest, type ToolActivity, type ToolOutcome } from '../../../base/mcp-types.ts';
+import { getProblem, ProblemError, type Problem } from '../../../base/problems.ts';
 import { readEventData } from '../../../base/server-events.ts';
 import { fetchFromServer } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
@@ -20,7 +21,8 @@ export interface ChatTurn {
     notice?: string;
     /** "123 tokens · 45.6 tok/s", once the answer is complete. */
     stats?: string;
-    error?: string;
+    /** Why the answer stopped; text in chats kept from before errors had details. */
+    error?: string | Problem;
 }
 
 /** A tool call the model made, with what came of it if the server ran it. */
@@ -83,13 +85,14 @@ export async function sendMessage(text: string, pictures: string[] = []) {
             headers: { 'Content-Type': 'application/json' },
         });
         if (!res.ok)
-            throw new Error((await res.json().catch(() => ({})))?.error?.message ?? `${res.status} ${res.statusText}`);
+            throw new ProblemError(getProblem((await res.json().catch(() => ({})))?.error
+                ?? `${res.status} ${res.statusText}`));
         for await (const data of readEventData(res.body!)) {
             if (data === '[DONE]')
                 break;
             const chunk: Chunk = JSON.parse(data);
             if (chunk.error)
-                throw new Error(chunk.error.message);
+                throw new ProblemError(getProblem(chunk.error));
             const delta = chunk.choices?.[0]?.delta ?? {}, activity = chunk.strataq_tool;
             if ((delta.content || delta.reasoning_content || activity?.event === 'call')
                 && answer$.tools.peek()?.some(t => t.result)) {
@@ -119,7 +122,7 @@ export async function sendMessage(text: string, pictures: string[] = []) {
         }
     } catch (e) {
         if ((e as Error).name !== 'AbortError')
-            answer$.error.set((e as Error).message);
+            answer$.error.set(getProblem(e));
     } finally {
         chat$.busy.set(false);
         current = undefined;
@@ -163,7 +166,7 @@ function dropPictures(t: ChatTurn): ChatTurn {
 
 /** A server-sent chunk of a streamed chat completion, as far as the Chat tab reads it. */
 interface Chunk {
-    error?: { message: string };
+    error?: Problem;
     choices?: { delta?: { content?: string; reasoning_content?: string;
         tool_calls?: { id: string; function: { name: string; arguments: string } }[] } }[];
     timings?: { predicted_n: number; predicted_per_second: number };

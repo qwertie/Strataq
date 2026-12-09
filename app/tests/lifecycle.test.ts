@@ -16,6 +16,14 @@ class FakeChild extends EventEmitter {
         this.emit('exit', 0);
         return true;
     });
+
+    /** Emits `event`, and 'close' after 'exit', as a real child does once its output is read. */
+    override emit(event: string | symbol, ...args: unknown[]): boolean {
+        const isHandled = super.emit(event, ...args);
+        if (event === 'exit')
+            super.emit('close', ...args);
+        return isHandled;
+    }
 }
 
 describe('Engine lifecycle', () => {
