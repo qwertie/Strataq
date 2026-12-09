@@ -71,7 +71,8 @@ taken from the build (`gpu-library-manifests.ts`):
 
 The downloaded files go in `<app data>/gpu/<cuda|rocm>-<version>/` (`%LOCALAPPDATA%\Strataq` on Windows,
 `~/.local/share/strataq` on Linux), which every engine package of that version shares. (0.2.60's release candidates
-used `gpu-libraries`; the app renames that folder when it finds it.) The app puts that folder on
+used `gpu-libraries`; on Windows the app renames that folder when it finds it. Linux keeps an existing folder so
+running engines can still read its files.) The app puts that folder on
 the engine's library path (`PATH` on Windows, `LD_LIBRARY_PATH` on Linux). On Windows it also puts links to AMD's HIP
 runtime (`amdhip64_7.dll`, `amd_comgr.dll`, `rocm_kpack.dll`) beside the programs, since Windows looks in the
 program's folder and then in System32, where AMD's display driver keeps an older `amdhip64_7.dll`, before it looks on

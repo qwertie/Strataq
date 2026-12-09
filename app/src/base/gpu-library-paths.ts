@@ -49,4 +49,3 @@ function listFiles(folder: string): string[] {
         return [];
     }
 }
-
