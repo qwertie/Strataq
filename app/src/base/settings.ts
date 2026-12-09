@@ -105,8 +105,8 @@ export const SETTINGS: readonly SettingInfo[] = [
         flag: '--kv', label: t('Context storage quality'), kind: 'words', families: ['qwen'], basic: true,
         default: 'fp16',
         words: [
-            ['fp16', 'fp16 (exact)'], ['int8', 'int8 (half the memory)'], ['k8v4', 'k8v4'],
-            ['q4_0', 'q4_0 (not recommended)'],
+            ['fp16', t('fp16 (exact)')], ['int8', t('int8 (half the memory)')], ['k8v4', 'k8v4'],
+            ['q4_0', t('q4_0 (not recommended)')],
         ],
         help: t('How the attention keys and values of each conversation are stored. int8 takes half the memory of '
             + 'fp16; k8v4 keeps keys at int8 and values at 4 bits; q4_0 takes half the memory of int8 (not '

@@ -1160,5 +1160,35 @@
         "pt": "Para mudar outras configurações: na aba Modelos, clique em Descarregar o modelo, depois em Editar e depois em Mais configurações.",
         "ru": "Чтобы изменить другие настройки, на вкладке «Модели» нажмите «Выгрузить модель», затем «Изменить», затем «Другие настройки».",
         "zh": "要修改其他设置：在“模型”标签页点击“卸载模型”，然后点击“编辑”，再点击“更多设置”。"
+    },
+    "fp16 (exact)": {
+        "de": "fp16 (exakt)",
+        "es": "fp16 (exacto)",
+        "fr": "fp16 (exact)",
+        "ja": "fp16（正確）",
+        "ko": "fp16 (정확)",
+        "pt": "fp16 (exato)",
+        "ru": "fp16 (точно)",
+        "zh": "fp16（精确）"
+    },
+    "int8 (half the memory)": {
+        "de": "int8 (halber Speicherbedarf)",
+        "es": "int8 (la mitad de memoria)",
+        "fr": "int8 (moitié de la mémoire)",
+        "ja": "int8（メモリ使用量は半分）",
+        "ko": "int8 (메모리 절반)",
+        "pt": "int8 (metade da memória)",
+        "ru": "int8 (вдвое меньше памяти)",
+        "zh": "int8（内存减半）"
+    },
+    "q4_0 (not recommended)": {
+        "de": "q4_0 (nicht empfohlen)",
+        "es": "q4_0 (no recomendado)",
+        "fr": "q4_0 (déconseillé)",
+        "ja": "q4_0（非推奨）",
+        "ko": "q4_0 (권장하지 않음)",
+        "pt": "q4_0 (não recomendado)",
+        "ru": "q4_0 (не рекомендуется)",
+        "zh": "q4_0（不推荐）"
     }
 }
