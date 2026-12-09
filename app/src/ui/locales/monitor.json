@@ -1,0 +1,1091 @@
+{
+    "Live settings": {
+        "de": "Live-Einstellungen",
+        "es": "Ajustes en vivo",
+        "fr": "Réglages en direct",
+        "ja": "ライブ設定",
+        "ko": "실시간 설정",
+        "pt": "Configurações ao vivo",
+        "ru": "Настройки на ходу",
+        "zh": "实时设置"
+    },
+    "live-settings.help": {
+        "en": "These change the running engine. Values shown are the engine's current ones; changed fields are applied together.",
+        "de": "Diese ändern die laufende Engine. Angezeigt werden die aktuellen Werte der Engine; geänderte Felder werden zusammen übernommen.",
+        "es": "Cambian el motor en marcha. Los valores mostrados son los actuales del motor; los campos cambiados se aplican juntos.",
+        "fr": "Ils modifient le moteur en marche. Les valeurs affichées sont celles du moteur ; les champs modifiés sont appliqués ensemble.",
+        "ja": "実行中のエンジンを変更します。表示されている値はエンジンの現在の値で、変更した欄はまとめて適用されます。",
+        "ko": "실행 중인 엔진을 바꿉니다. 표시된 값은 엔진의 현재 값이며, 바꾼 칸은 함께 적용됩니다.",
+        "pt": "Mudam o motor em execução. Os valores mostrados são os atuais do motor; os campos alterados são aplicados juntos.",
+        "ru": "Меняют работающий движок. Показаны его текущие значения; изменённые поля применяются вместе.",
+        "zh": "这些设置会修改正在运行的引擎。显示的是引擎的当前值；修改的字段会一起应用。"
+    },
+    "Also reported:": {
+        "de": "Außerdem gemeldet:",
+        "es": "También informa:",
+        "fr": "Également signalé :",
+        "ja": "その他の報告値:",
+        "ko": "그 밖의 보고 값:",
+        "pt": "Também informado:",
+        "ru": "Также сообщается:",
+        "zh": "其他报告值："
+    },
+    "Apply": {
+        "de": "Übernehmen",
+        "es": "Aplicar",
+        "fr": "Appliquer",
+        "ja": "適用",
+        "ko": "적용",
+        "pt": "Aplicar",
+        "ru": "Применить",
+        "zh": "应用"
+    },
+    "Also write these settings into the model configuration, for the next time it loads": {
+        "de": "Diese Einstellungen auch in die Modellkonfiguration schreiben, für das nächste Laden",
+        "es": "Escribir también estos ajustes en la configuración de modelo, para la próxima vez que se cargue",
+        "fr": "Écrire aussi ces réglages dans la configuration de modèle, pour le prochain chargement",
+        "ja": "次回の読み込みのために、これらの設定をモデル構成にも書き込みます",
+        "ko": "다음에 불러올 때를 위해 이 설정을 모델 구성에도 기록합니다",
+        "pt": "Gravar também estas configurações na configuração de modelo, para a próxima vez que for carregada",
+        "ru": "Записать эти настройки и в конфигурацию модели, для следующей загрузки",
+        "zh": "同时把这些设置写入模型配置，供下次加载使用"
+    },
+    "Apply and save as default": {
+        "de": "Übernehmen und als Standard speichern",
+        "es": "Aplicar y guardar como predeterminado",
+        "fr": "Appliquer et enregistrer par défaut",
+        "ja": "適用して既定値として保存",
+        "ko": "적용하고 기본값으로 저장",
+        "pt": "Aplicar e salvar como padrão",
+        "ru": "Применить и сохранить по умолчанию",
+        "zh": "应用并保存为默认值"
+    },
+    "Undo edits": {
+        "de": "Änderungen verwerfen",
+        "es": "Deshacer cambios",
+        "fr": "Annuler les modifications",
+        "ja": "編集を取り消す",
+        "ko": "편집 취소",
+        "pt": "Desfazer alterações",
+        "ru": "Отменить правки",
+        "zh": "撤销编辑"
+    },
+    "Change a risky setting?": {
+        "de": "Eine riskante Einstellung ändern?",
+        "es": "¿Cambiar un ajuste arriesgado?",
+        "fr": "Modifier un réglage risqué ?",
+        "ja": "リスクのある設定を変更しますか?",
+        "ko": "위험한 설정을 바꿀까요?",
+        "pt": "Alterar uma configuração arriscada?",
+        "ru": "Изменить рискованную настройку?",
+        "zh": "要更改有风险的设置吗？"
+    },
+    "Change it": {
+        "de": "Ändern",
+        "es": "Cambiarlo",
+        "fr": "La modifier",
+        "ja": "変更する",
+        "ko": "바꾸기",
+        "pt": "Alterar",
+        "ru": "Изменить",
+        "zh": "更改"
+    },
+    "{settings} can make answers worse. Change it anyway?": {
+        "de": "{settings} kann die Antworten verschlechtern. Trotzdem ändern?",
+        "es": "{settings} puede empeorar las respuestas. ¿Cambiarlo de todos modos?",
+        "fr": "{settings} peut dégrader les réponses. La modifier quand même ?",
+        "ja": "{settings} は回答を悪くすることがあります。それでも変更しますか?",
+        "ko": "{settings}은(는) 답변을 나쁘게 만들 수 있습니다. 그래도 바꿀까요?",
+        "pt": "{settings} pode piorar as respostas. Alterar mesmo assim?",
+        "ru": "{settings} может ухудшить ответы. Всё равно изменить?",
+        "zh": "{settings} 可能让回答变差。仍要更改吗？"
+    },
+    "Weights": {
+        "de": "Gewichte",
+        "es": "Pesos",
+        "fr": "Poids",
+        "ja": "重み",
+        "ko": "가중치",
+        "pt": "Pesos",
+        "ru": "Веса",
+        "zh": "权重"
+    },
+    "memory.weights": {
+        "en": "The parts of the model that must always be loaded here (attention, the shared layers, the output head), unlike experts, which are loaded as they are needed.",
+        "de": "Die Teile des Modells, die hier immer geladen sein müssen (Attention, die gemeinsamen Schichten, der Ausgabekopf) – anders als Experten, die bei Bedarf geladen werden.",
+        "es": "Las partes del modelo que siempre deben estar cargadas aquí (la atención, las capas compartidas, la cabeza de salida), a diferencia de los expertos, que se cargan cuando hacen falta.",
+        "fr": "Les parties du modèle qui doivent toujours être chargées ici (l'attention, les couches partagées, la tête de sortie), contrairement aux experts, chargés au besoin.",
+        "ja": "ここに常に読み込んでおく必要があるモデルの部分 (アテンション、共有層、出力ヘッド)。エキスパートは必要に応じて読み込まれます。",
+        "ko": "여기에 항상 올려 두어야 하는 모델 부분(어텐션, 공유 층, 출력 헤드). 전문가는 필요할 때 올립니다.",
+        "pt": "As partes do modelo que precisam estar sempre carregadas aqui (a atenção, as camadas compartilhadas, a cabeça de saída), ao contrário dos especialistas, carregados conforme a necessidade.",
+        "ru": "Части модели, которые всегда должны быть загружены здесь (внимание, общие слои, выходная голова), в отличие от экспертов, которые загружаются по мере надобности.",
+        "zh": "必须始终加载在这里的模型部分（注意力、共享层、输出头），不同于按需加载的专家。"
+    },
+    "Experts": {
+        "de": "Experten",
+        "es": "Expertos",
+        "fr": "Experts",
+        "ja": "エキスパート",
+        "ko": "전문가",
+        "pt": "Especialistas",
+        "ru": "Эксперты",
+        "zh": "专家"
+    },
+    "memory.experts": {
+        "en": "Experts give the model most of its knowledge and skill. Fitting more in VRAM makes the model go faster. Conversation memory (KV cache) can take space away from experts.",
+        "de": "Experten enthalten den Großteil des Wissens und Könnens des Modells. Je mehr davon in den VRAM passen, desto schneller läuft das Modell. Das Gedächtnis der Unterhaltungen (KV-Cache) kann den Experten Platz wegnehmen.",
+        "es": "Los expertos aportan la mayor parte del conocimiento y la habilidad del modelo. Cuantos más caben en la VRAM, más rápido va el modelo. La memoria de las conversaciones (caché KV) puede quitarles espacio.",
+        "fr": "Les experts portent l'essentiel du savoir et du savoir-faire du modèle. Plus il en tient dans la VRAM, plus le modèle va vite. La mémoire des conversations (cache KV) peut leur prendre de la place.",
+        "ja": "エキスパートはモデルの知識と能力の大部分を担います。VRAM に多く収めるほどモデルは速くなります。会話のメモリ (KV キャッシュ) がエキスパートの場所を奪うことがあります。",
+        "ko": "전문가는 모델 지식과 능력의 대부분을 담고 있습니다. VRAM에 더 많이 넣을수록 모델이 빨라집니다. 대화 메모리(KV 캐시)가 전문가의 자리를 차지할 수 있습니다.",
+        "pt": "Os especialistas trazem a maior parte do conhecimento e da habilidade do modelo. Quanto mais couberem na VRAM, mais rápido o modelo fica. A memória das conversas (cache KV) pode tirar espaço deles.",
+        "ru": "Эксперты несут большую часть знаний и умений модели. Чем больше их помещается в VRAM, тем быстрее работает модель. Память бесед (KV-кэш) может отнимать у них место.",
+        "zh": "专家承载了模型的大部分知识和能力。VRAM 中放得越多，模型越快。对话记忆（KV 缓存）可能占用专家的空间。"
+    },
+    "Experts also in VRAM": {
+        "de": "Experten, die auch im VRAM liegen",
+        "es": "Expertos que también están en la VRAM",
+        "fr": "Experts aussi en VRAM",
+        "ja": "VRAM にもあるエキスパート",
+        "ko": "VRAM에도 있는 전문가",
+        "pt": "Especialistas também na VRAM",
+        "ru": "Эксперты, которые есть и в VRAM",
+        "zh": "同时在 VRAM 中的专家"
+    },
+    "memory.redundant-experts": {
+        "en": "RAM copies of experts also held in VRAM. These avoid reading the model files again or copying weights back from VRAM when an expert is evicted.",
+        "de": "RAM-Kopien von Experten, die auch im VRAM liegen. Sie ersparen es, die Modelldateien erneut zu lesen oder Gewichte aus dem VRAM zurückzukopieren, wenn ein Experte verdrängt wird.",
+        "es": "Copias en RAM de expertos que también están en la VRAM. Evitan volver a leer los archivos del modelo o copiar los pesos desde la VRAM cuando se expulsa un experto.",
+        "fr": "Copies en RAM d'experts aussi présents en VRAM. Elles évitent de relire les fichiers du modèle ou de recopier les poids depuis la VRAM quand un expert est évincé.",
+        "ja": "VRAM にもあるエキスパートの RAM 上のコピー。エキスパートが追い出されたとき、モデルファイルを読み直したり VRAM から重みを書き戻したりせずに済みます。",
+        "ko": "VRAM에도 있는 전문가의 RAM 사본. 전문가가 밀려날 때 모델 파일을 다시 읽거나 VRAM에서 가중치를 다시 복사하지 않아도 됩니다.",
+        "pt": "Cópias na RAM de especialistas que também estão na VRAM. Evitam reler os arquivos do modelo ou copiar os pesos de volta da VRAM quando um especialista é removido.",
+        "ru": "Копии в ОЗУ экспертов, которые есть и в VRAM. Благодаря им не нужно заново читать файлы модели или копировать веса обратно из VRAM, когда эксперт вытесняется.",
+        "zh": "同时在 VRAM 中的专家在内存里的副本。专家被逐出时，无需重新读取模型文件或从 VRAM 拷回权重。"
+    },
+    "Conversations": {
+        "de": "Unterhaltungen",
+        "es": "Conversaciones",
+        "fr": "Conversations",
+        "ja": "会話",
+        "ko": "대화",
+        "pt": "Conversas",
+        "ru": "Беседы",
+        "zh": "对话"
+    },
+    "What the model remembers of the conversations it is working on (their context).": {
+        "de": "Was das Modell von den Unterhaltungen behält, an denen es arbeitet (ihr Kontext).",
+        "es": "Lo que el modelo recuerda de las conversaciones en las que trabaja (su contexto).",
+        "fr": "Ce que le modèle retient des conversations en cours (leur contexte).",
+        "ja": "モデルが処理中の会話について覚えている内容 (コンテキスト)。",
+        "ko": "모델이 처리 중인 대화에 대해 기억하는 내용(컨텍스트).",
+        "pt": "O que o modelo lembra das conversas em que está trabalhando (o contexto delas).",
+        "ru": "То, что модель помнит о беседах, с которыми работает (их контекст).",
+        "zh": "模型对正在处理的对话所记住的内容（它们的上下文）。"
+    },
+    "Free in the pool": {
+        "de": "Frei im Pool",
+        "es": "Libre en el bloque",
+        "fr": "Libre dans le pool",
+        "ja": "プールの空き",
+        "ko": "풀의 여유 공간",
+        "pt": "Livre no pool",
+        "ru": "Свободно в пуле",
+        "zh": "池中空闲"
+    },
+    "Room the engine has set aside here that nothing uses yet; experts or conversations take it as needed.": {
+        "de": "Platz, den die Engine hier reserviert hat und den noch nichts nutzt; Experten oder Unterhaltungen nehmen ihn bei Bedarf.",
+        "es": "Espacio que el motor ha reservado aquí y que nada usa aún; los expertos o las conversaciones lo toman cuando lo necesitan.",
+        "fr": "Place que le moteur a réservée ici et que rien n'utilise encore ; les experts ou les conversations la prennent au besoin.",
+        "ja": "エンジンがここに確保したまだ使われていない領域。エキスパートや会話が必要に応じて使います。",
+        "ko": "엔진이 여기에 확보했지만 아직 아무것도 쓰지 않는 공간. 전문가나 대화가 필요할 때 가져갑니다.",
+        "pt": "Espaço que o motor reservou aqui e que nada usa ainda; especialistas ou conversas o ocupam quando precisam.",
+        "ru": "Место, отведённое здесь движком, которое пока ничем не занято; эксперты или беседы берут его по мере надобности.",
+        "zh": "引擎在这里预留但尚未使用的空间；专家或对话会按需占用。"
+    },
+    "Prompt buffers": {
+        "de": "Prompt-Puffer",
+        "es": "Búferes del prompt",
+        "fr": "Tampons du prompt",
+        "ja": "プロンプトバッファー",
+        "ko": "프롬프트 버퍼",
+        "pt": "Buffers do prompt",
+        "ru": "Буферы промпта",
+        "zh": "提示词缓冲区"
+    },
+    "memory.prompt-buffers": {
+        "en": "Working space lent from the pool while a prompt is read; experts and conversations get it back when the prompt has been read.",
+        "de": "Arbeitsplatz, der aus dem Pool geliehen wird, während ein Prompt gelesen wird; Experten und Unterhaltungen bekommen ihn zurück, wenn der Prompt gelesen ist.",
+        "es": "Espacio de trabajo prestado del bloque mientras se lee un prompt; los expertos y las conversaciones lo recuperan cuando se termina de leer.",
+        "fr": "Espace de travail emprunté au pool pendant la lecture d'un prompt ; les experts et les conversations le récupèrent une fois le prompt lu.",
+        "ja": "プロンプトを読む間だけプールから借りる作業領域。読み終わるとエキスパートと会話に戻ります。",
+        "ko": "프롬프트를 읽는 동안 풀에서 빌리는 작업 공간. 다 읽으면 전문가와 대화가 돌려받습니다.",
+        "pt": "Espaço de trabalho emprestado do pool enquanto um prompt é lido; especialistas e conversas o recebem de volta quando o prompt termina de ser lido.",
+        "ru": "Рабочее место, взятое из пула на время чтения промпта; когда промпт прочитан, оно возвращается экспертам и беседам.",
+        "zh": "读取提示词时从池中借用的工作空间；读完后归还给专家和对话。"
+    },
+    "Paused conversations": {
+        "de": "Pausierte Unterhaltungen",
+        "es": "Conversaciones en pausa",
+        "fr": "Conversations en pause",
+        "ja": "一時停止中の会話",
+        "ko": "일시 중지된 대화",
+        "pt": "Conversas pausadas",
+        "ru": "Приостановленные беседы",
+        "zh": "暂停的对话"
+    },
+    "Conversations put aside for now, kept here until they continue.": {
+        "de": "Vorerst beiseitegelegte Unterhaltungen, die hier bleiben, bis sie weitergehen.",
+        "es": "Conversaciones apartadas por ahora, guardadas aquí hasta que continúen.",
+        "fr": "Conversations mises de côté pour l'instant, gardées ici jusqu'à leur reprise.",
+        "ja": "いったん脇に置かれ、続きが来るまでここに保存されている会話。",
+        "ko": "잠시 미뤄 둔 대화로, 이어질 때까지 여기에 보관됩니다.",
+        "pt": "Conversas deixadas de lado por enquanto, guardadas aqui até continuarem.",
+        "ru": "Беседы, отложенные на время; они хранятся здесь, пока не продолжатся.",
+        "zh": "暂时搁置的对话，保存在这里直到继续。"
+    },
+    "Unusable pause files": {
+        "de": "Unbrauchbare Pausendateien",
+        "es": "Archivos de pausa inservibles",
+        "fr": "Fichiers de pause inutilisables",
+        "ja": "使えない一時停止ファイル",
+        "ko": "쓸 수 없는 일시 중지 파일",
+        "pt": "Arquivos de pausa inutilizáveis",
+        "ru": "Непригодные файлы паузы",
+        "zh": "无法使用的暂停文件"
+    },
+    "memory.paused-unusable": {
+        "en": "Paused conversations this model cannot continue: saved by another model or with other settings, or damaged. They count toward the SSD allowance and are deleted first, the oldest first, when paused conversations need the room.",
+        "de": "Pausierte Unterhaltungen, die dieses Modell nicht fortsetzen kann: von einem anderen Modell oder mit anderen Einstellungen gespeichert, oder beschädigt. Sie zählen zum SSD-Kontingent und werden zuerst gelöscht, die ältesten zuerst, wenn pausierte Unterhaltungen den Platz brauchen.",
+        "es": "Conversaciones en pausa que este modelo no puede continuar: guardadas por otro modelo o con otros ajustes, o dañadas. Cuentan para el cupo del SSD y se borran primero, empezando por las más antiguas, cuando las conversaciones en pausa necesitan espacio.",
+        "fr": "Conversations en pause que ce modèle ne peut pas reprendre : enregistrées par un autre modèle ou avec d'autres réglages, ou endommagées. Elles comptent dans le quota du SSD et sont supprimées en premier, les plus anciennes d'abord, quand les conversations en pause ont besoin de place.",
+        "ja": "このモデルでは続けられない一時停止中の会話 (別のモデルや別の設定で保存されたもの、または壊れたもの)。SSD の割り当てに含まれ、一時停止中の会話に場所が必要になると、古いものから先に削除されます。",
+        "ko": "이 모델이 이어 갈 수 없는 일시 중지된 대화(다른 모델이나 다른 설정으로 저장되었거나 손상됨). SSD 할당량에 포함되며, 일시 중지된 대화에 공간이 필요하면 가장 오래된 것부터 먼저 삭제됩니다.",
+        "pt": "Conversas pausadas que este modelo não consegue continuar: salvas por outro modelo ou com outras configurações, ou danificadas. Contam para a cota do SSD e são apagadas primeiro, as mais antigas antes, quando as conversas pausadas precisam do espaço.",
+        "ru": "Приостановленные беседы, которые эта модель не может продолжить: сохранённые другой моделью или с другими настройками либо повреждённые. Они входят в квоту SSD и удаляются первыми, начиная со старых, когда приостановленным беседам нужно место.",
+        "zh": "此模型无法继续的暂停对话：由其他模型或以其他设置保存，或已损坏。它们计入 SSD 配额；当暂停的对话需要空间时，会最先被删除，从最旧的开始。"
+    },
+    "Drafter experts": {
+        "de": "Experten des Drafters",
+        "es": "Expertos del borrador",
+        "fr": "Experts du brouillon",
+        "ja": "ドラフターのエキスパート",
+        "ko": "드래프터 전문가",
+        "pt": "Especialistas do rascunho",
+        "ru": "Эксперты черновика",
+        "zh": "草稿模型的专家"
+    },
+    "Expert weights used by the model that guesses words ahead.": {
+        "de": "Expertengewichte des Modells, das Wörter vorausrät.",
+        "es": "Pesos de expertos que usa el modelo que adivina palabras por adelantado.",
+        "fr": "Poids d'experts utilisés par le modèle qui devine les mots à l'avance.",
+        "ja": "先の単語を推測するモデルが使うエキスパートの重み。",
+        "ko": "다음 단어를 미리 추측하는 모델이 쓰는 전문가 가중치.",
+        "pt": "Pesos de especialistas usados pelo modelo que adivinha palavras adiante.",
+        "ru": "Веса экспертов модели, которая угадывает слова наперёд.",
+        "zh": "提前猜测词语的模型所用的专家权重。"
+    },
+    "Drafter": {
+        "de": "Drafter",
+        "es": "Borrador",
+        "fr": "Brouillon",
+        "ja": "ドラフター",
+        "ko": "드래프터",
+        "pt": "Rascunho",
+        "ru": "Черновик",
+        "zh": "草稿模型"
+    },
+    "The small model that guesses the next words ahead, so that answers come faster.": {
+        "de": "Das kleine Modell, das die nächsten Wörter vorausrät, damit Antworten schneller kommen.",
+        "es": "El modelo pequeño que adivina las siguientes palabras por adelantado para que las respuestas lleguen antes.",
+        "fr": "Le petit modèle qui devine les mots suivants à l'avance, pour que les réponses arrivent plus vite.",
+        "ja": "回答が速く出るように、次の単語を先に推測する小さなモデル。",
+        "ko": "답이 더 빨리 나오도록 다음 단어를 미리 추측하는 작은 모델.",
+        "pt": "O modelo pequeno que adivinha as próximas palavras adiante, para que as respostas venham mais rápido.",
+        "ru": "Небольшая модель, которая угадывает следующие слова наперёд, чтобы ответы шли быстрее.",
+        "zh": "提前猜测后续词语的小模型，让回答更快。"
+    },
+    "Scratch": {
+        "de": "Arbeitsspeicher der Engine",
+        "es": "Espacio temporal",
+        "fr": "Espace de travail",
+        "ja": "作業領域",
+        "ko": "작업 공간",
+        "pt": "Espaço temporário",
+        "ru": "Рабочая память",
+        "zh": "临时空间"
+    },
+    "Working space the engine needs while it computes.": {
+        "de": "Arbeitsplatz, den die Engine beim Rechnen braucht.",
+        "es": "Espacio de trabajo que necesita el motor mientras calcula.",
+        "fr": "Espace de travail dont le moteur a besoin pour ses calculs.",
+        "ja": "計算中にエンジンが必要とする作業領域。",
+        "ko": "엔진이 계산하는 동안 필요한 작업 공간.",
+        "pt": "Espaço de trabalho de que o motor precisa enquanto calcula.",
+        "ru": "Рабочее место, нужное движку для вычислений.",
+        "zh": "引擎计算时需要的工作空间。"
+    },
+    "Engram": {
+        "de": "Engram",
+        "es": "Engram",
+        "fr": "Engram",
+        "ja": "Engram",
+        "ko": "Engram",
+        "pt": "Engram",
+        "ru": "Engram",
+        "zh": "Engram"
+    },
+    "DeepSeek's table of word patterns, read as it answers.": {
+        "de": "DeepSeeks Tabelle von Wortmustern, die beim Antworten gelesen wird.",
+        "es": "La tabla de patrones de palabras de DeepSeek, que se lee mientras responde.",
+        "fr": "La table de motifs de mots de DeepSeek, lue pendant qu'il répond.",
+        "ja": "DeepSeek の単語パターン表。回答中に読み出されます。",
+        "ko": "DeepSeek의 단어 패턴 표로, 답하는 동안 읽습니다.",
+        "pt": "A tabela de padrões de palavras do DeepSeek, lida enquanto ele responde.",
+        "ru": "Таблица словесных шаблонов DeepSeek, которую он читает по ходу ответа.",
+        "zh": "DeepSeek 的词语模式表，回答时读取。"
+    },
+    "Other": {
+        "de": "Sonstiges",
+        "es": "Otros",
+        "fr": "Autre",
+        "ja": "その他",
+        "ko": "기타",
+        "pt": "Outros",
+        "ru": "Прочее",
+        "zh": "其他"
+    },
+    "Strataq's allocations outside the expert and conversation pools.": {
+        "de": "Speicher, den Strataq außerhalb der Pools für Experten und Unterhaltungen belegt.",
+        "es": "Memoria que Strataq reserva fuera de los bloques de expertos y de conversaciones.",
+        "fr": "Allocations de Strataq hors des pools d'experts et de conversations.",
+        "ja": "エキスパートと会話のプール以外で Strataq が確保しているメモリ。",
+        "ko": "전문가 풀과 대화 풀 밖에서 Strataq가 할당한 메모리.",
+        "pt": "Alocações do Strataq fora dos pools de especialistas e de conversas.",
+        "ru": "Выделения памяти Strataq вне пулов экспертов и бесед.",
+        "zh": "Strataq 在专家池和对话池之外分配的内存。"
+    },
+    "Borrowed by the GPU": {
+        "de": "Von der GPU geliehen",
+        "es": "Prestada a la GPU",
+        "fr": "Empruntée par le GPU",
+        "ja": "GPU が借用",
+        "ko": "GPU가 빌린 메모리",
+        "pt": "Emprestada à GPU",
+        "ru": "Занято GPU",
+        "zh": "GPU 借用"
+    },
+    "Memory the graphics chip borrows from the system RAM beyond its own share.": {
+        "de": "Speicher, den der Grafikchip über seinen eigenen Anteil hinaus vom System-RAM leiht.",
+        "es": "Memoria que el chip gráfico toma prestada de la RAM del sistema, además de su propia parte.",
+        "fr": "Mémoire que la puce graphique emprunte à la RAM du système au-delà de sa propre part.",
+        "ja": "グラフィックチップが自分の割り当てを超えてシステム RAM から借りているメモリ。",
+        "ko": "그래픽 칩이 자기 몫을 넘어 시스템 RAM에서 빌려 쓰는 메모리.",
+        "pt": "Memória que o chip gráfico pega emprestada da RAM do sistema além da sua própria parte.",
+        "ru": "Память, которую графический чип занимает у системной ОЗУ сверх своей доли.",
+        "zh": "显卡芯片在自身份额之外从系统内存借用的内存。"
+    },
+    "Used by others": {
+        "de": "Von anderen belegt",
+        "es": "Usada por otros",
+        "fr": "Utilisée par d'autres",
+        "ja": "他が使用",
+        "ko": "다른 프로그램이 사용",
+        "pt": "Usada por outros",
+        "ru": "Занято другими",
+        "zh": "其他程序占用"
+    },
+    "Memory used outside Strataq, including other programs and the system.": {
+        "de": "Speicher, der außerhalb von Strataq belegt ist, auch von anderen Programmen und dem System.",
+        "es": "Memoria usada fuera de Strataq, incluidos otros programas y el sistema.",
+        "fr": "Mémoire utilisée hors de Strataq, y compris par d'autres programmes et le système.",
+        "ja": "Strataq 以外 (他のプログラムやシステムを含む) が使っているメモリ。",
+        "ko": "다른 프로그램과 시스템을 포함해 Strataq 밖에서 쓰는 메모리.",
+        "pt": "Memória usada fora do Strataq, incluindo outros programas e o sistema.",
+        "ru": "Память, занятая вне Strataq, в том числе другими программами и системой.",
+        "zh": "Strataq 之外占用的内存，包括其他程序和系统。"
+    },
+    "{size} shared": {
+        "de": "{size} geteilt",
+        "es": "{size} compartida",
+        "fr": "{size} partagée",
+        "ja": "共有 {size}",
+        "ko": "공유 {size}",
+        "pt": "{size} compartilhada",
+        "ru": "{size} общей",
+        "zh": "共享 {size}"
+    },
+    "{size} free": {
+        "de": "{size} frei",
+        "es": "{size} libre",
+        "fr": "{size} libre",
+        "ja": "空き {size}",
+        "ko": "여유 {size}",
+        "pt": "{size} livre",
+        "ru": "{size} свободно",
+        "zh": "空闲 {size}"
+    },
+    "pool and dense weights {n} MiB": {
+        "de": "Pool und dichte Gewichte {n} MiB",
+        "es": "bloque y pesos densos {n} MiB",
+        "fr": "pool et poids denses {n} Mio",
+        "ja": "プールと密な重み {n} MiB",
+        "ko": "풀과 밀집 가중치 {n} MiB",
+        "pt": "pool e pesos densos {n} MiB",
+        "ru": "пул и плотные веса {n} МиБ",
+        "zh": "池和稠密权重 {n} MiB"
+    },
+    "pool {n} MiB": {
+        "de": "Pool {n} MiB",
+        "es": "bloque {n} MiB",
+        "fr": "pool {n} Mio",
+        "ja": "プール {n} MiB",
+        "ko": "풀 {n} MiB",
+        "pt": "pool {n} MiB",
+        "ru": "пул {n} МиБ",
+        "zh": "池 {n} MiB"
+    },
+    "memory.divider-help": {
+        "en": "Drag to resize the engine's pool. Arrow keys move it too; Enter applies, Escape cancels.",
+        "de": "Ziehen, um die Größe des Engine-Pools zu ändern. Die Pfeiltasten verschieben ihn auch; Enter übernimmt, Escape bricht ab.",
+        "es": "Arrastra para cambiar el tamaño del bloque del motor. También se mueve con las flechas; Intro aplica, Esc cancela.",
+        "fr": "Faites glisser pour redimensionner le pool du moteur. Les flèches le déplacent aussi ; Entrée applique, Échap annule.",
+        "ja": "ドラッグしてエンジンのプールの大きさを変えます。矢印キーでも動かせます。Enter で適用、Esc で取り消し。",
+        "ko": "끌어서 엔진 풀의 크기를 바꿉니다. 화살표 키로도 움직일 수 있으며, Enter는 적용, Esc는 취소입니다.",
+        "pt": "Arraste para redimensionar o pool do motor. As setas também o movem; Enter aplica, Esc cancela.",
+        "ru": "Перетащите, чтобы изменить размер пула движка. Двигать можно и стрелками; Enter применяет, Esc отменяет.",
+        "zh": "拖动以调整引擎池的大小。也可用方向键移动；Enter 应用，Esc 取消。"
+    },
+    "{from} → {to}; release to apply, Escape cancels": {
+        "de": "{from} → {to}; loslassen zum Übernehmen, Escape bricht ab",
+        "es": "{from} → {to}; suelta para aplicar, Esc cancela",
+        "fr": "{from} → {to} ; relâchez pour appliquer, Échap annule",
+        "ja": "{from} → {to}。離すと適用、Esc で取り消し",
+        "ko": "{from} → {to}; 놓으면 적용, Esc는 취소",
+        "pt": "{from} → {to}; solte para aplicar, Esc cancela",
+        "ru": "{from} → {to}; отпустите, чтобы применить, Esc — отмена",
+        "zh": "{from} → {to}；松开即应用，Esc 取消"
+    },
+    "memory.drag-preview": {
+        "en": "{from} → {to} for Strataq here ({fixed} fixed, the rest resizable); release to apply, Escape cancels",
+        "de": "{from} → {to} für Strataq hier ({fixed} fest, der Rest veränderbar); loslassen zum Übernehmen, Escape bricht ab",
+        "es": "{from} → {to} para Strataq aquí ({fixed} fijos, el resto ajustable); suelta para aplicar, Esc cancela",
+        "fr": "{from} → {to} pour Strataq ici ({fixed} fixes, le reste ajustable) ; relâchez pour appliquer, Échap annule",
+        "ja": "ここでの Strataq の分 {from} → {to} ({fixed} は固定、残りは変更可能)。離すと適用、Esc で取り消し",
+        "ko": "여기서 Strataq 몫 {from} → {to}({fixed} 고정, 나머지는 조절 가능); 놓으면 적용, Esc는 취소",
+        "pt": "{from} → {to} para o Strataq aqui ({fixed} fixos, o resto ajustável); solte para aplicar, Esc cancela",
+        "ru": "{from} → {to} для Strataq здесь ({fixed} фиксировано, остальное можно менять); отпустите, чтобы применить, Esc — отмена",
+        "zh": "Strataq 在此处 {from} → {to}（{fixed} 固定，其余可调）；松开即应用，Esc 取消"
+    },
+    "Use shared memory?": {
+        "de": "Geteilten Speicher verwenden?",
+        "es": "¿Usar memoria compartida?",
+        "fr": "Utiliser la mémoire partagée ?",
+        "ja": "共有メモリを使いますか?",
+        "ko": "공유 메모리를 쓸까요?",
+        "pt": "Usar memória compartilhada?",
+        "ru": "Использовать общую память?",
+        "zh": "使用共享内存吗？"
+    },
+    "Use shared memory": {
+        "de": "Geteilten Speicher verwenden",
+        "es": "Usar memoria compartida",
+        "fr": "Utiliser la mémoire partagée",
+        "ja": "共有メモリを使う",
+        "ko": "공유 메모리 사용",
+        "pt": "Usar memória compartilhada",
+        "ru": "Использовать общую память",
+        "zh": "使用共享内存"
+    },
+    "memory.shared-question": {
+        "en": "{dedicated} of {asked} is available as dedicated memory. If you wish, you can allocate the remainder as shared memory, which may be slower.",
+        "de": "{dedicated} von {asked} sind als eigener Grafikspeicher verfügbar. Wenn du willst, kannst du den Rest als geteilten Speicher belegen, der langsamer sein kann.",
+        "es": "De {asked}, hay {dedicated} disponibles como memoria dedicada. Si quieres, puedes reservar el resto como memoria compartida, que puede ser más lenta.",
+        "fr": "{dedicated} sur {asked} sont disponibles en mémoire dédiée. Si vous le souhaitez, vous pouvez allouer le reste en mémoire partagée, qui peut être plus lente.",
+        "ja": "{asked} のうち {dedicated} を専用メモリとして使えます。希望すれば、残りを共有メモリとして確保できますが、遅くなることがあります。",
+        "ko": "{asked} 중 {dedicated}을(를) 전용 메모리로 쓸 수 있습니다. 원하면 나머지를 공유 메모리로 할당할 수 있지만 더 느릴 수 있습니다.",
+        "pt": "{dedicated} de {asked} estão disponíveis como memória dedicada. Se quiser, pode alocar o restante como memória compartilhada, que pode ser mais lenta.",
+        "ru": "Из {asked} доступно {dedicated} выделенной памяти. При желании остаток можно выделить из общей памяти, но она может быть медленнее.",
+        "zh": "{asked} 中有 {dedicated} 可作为专用内存。如果需要，可以把其余部分分配为共享内存，但可能更慢。"
+    },
+    "Experts not cached": {
+        "de": "Nicht zwischengespeicherte Experten",
+        "es": "Expertos no almacenados en caché",
+        "fr": "Experts non mis en cache",
+        "ja": "キャッシュされていないエキスパート",
+        "ko": "캐시되지 않은 전문가",
+        "pt": "Especialistas não armazenados em cache",
+        "ru": "Некэшированные эксперты",
+        "zh": "未缓存的专家"
+    },
+    "Experts held in neither VRAM nor RAM. The complete model files remain on disk.": {
+        "de": "Experten, die weder im VRAM noch im RAM liegen. Die vollständigen Modelldateien bleiben auf der Festplatte.",
+        "es": "Expertos que no están ni en la VRAM ni en la RAM. Los archivos completos del modelo siguen en el disco.",
+        "fr": "Experts présents ni en VRAM ni en RAM. Les fichiers complets du modèle restent sur le disque.",
+        "ja": "VRAM にも RAM にもないエキスパート。モデルの完全なファイルはディスクに残っています。",
+        "ko": "VRAM에도 RAM에도 없는 전문가. 전체 모델 파일은 디스크에 그대로 있습니다.",
+        "pt": "Especialistas que não estão nem na VRAM nem na RAM. Os arquivos completos do modelo continuam no disco.",
+        "ru": "Эксперты, которых нет ни в VRAM, ни в ОЗУ. Полные файлы модели остаются на диске.",
+        "zh": "既不在 VRAM 也不在内存中的专家。完整的模型文件仍在磁盘上。"
+    },
+    "SSD pause folder: {folder}": {
+        "de": "Pausenordner auf der SSD: {folder}",
+        "es": "Carpeta de pausas en el SSD: {folder}",
+        "fr": "Dossier de pause sur le SSD : {folder}",
+        "ja": "SSD の一時停止フォルダー: {folder}",
+        "ko": "SSD 일시 중지 폴더: {folder}",
+        "pt": "Pasta de pausa no SSD: {folder}",
+        "ru": "Папка паузы на SSD: {folder}",
+        "zh": "SSD 暂停文件夹：{folder}"
+    },
+    "{id}: last tokens {age} ago": {
+        "de": "{id}: letzte Token vor {age}",
+        "es": "{id}: últimos tokens hace {age}",
+        "fr": "{id} : derniers tokens il y a {age}",
+        "ja": "{id}: 最後のトークンは {age} 前",
+        "ko": "{id}: 마지막 토큰 {age} 전",
+        "pt": "{id}: últimos tokens há {age}",
+        "ru": "{id}: последние токены {age} назад",
+        "zh": "{id}：最后的令牌在 {age} 前"
+    },
+    "… and {n} more": {
+        "de": "… und {n} weitere",
+        "es": "… y {n} más",
+        "fr": "… et {n} de plus",
+        "ja": "… ほか {n} 件",
+        "ko": "… 외 {n}개",
+        "pt": "… e mais {n}",
+        "ru": "… и ещё {n}",
+        "zh": "… 以及另外 {n} 个"
+    },
+    "Generation": {
+        "de": "Generierung",
+        "es": "Generación",
+        "fr": "Génération",
+        "ja": "生成",
+        "ko": "생성",
+        "pt": "Geração",
+        "ru": "Генерация",
+        "zh": "生成"
+    },
+    "Prompt reading": {
+        "de": "Prompt-Lesen",
+        "es": "Lectura del prompt",
+        "fr": "Lecture du prompt",
+        "ja": "プロンプト読み込み",
+        "ko": "프롬프트 읽기",
+        "pt": "Leitura do prompt",
+        "ru": "Чтение промпта",
+        "zh": "提示词读取"
+    },
+    "GPU load: the share of the time the GPU was busy": {
+        "de": "GPU-Last: der Anteil der Zeit, in der die GPU beschäftigt war",
+        "es": "Carga de la GPU: la parte del tiempo en que la GPU estuvo ocupada",
+        "fr": "Charge du GPU : la part du temps où le GPU était occupé",
+        "ja": "GPU 負荷: GPU が動いていた時間の割合",
+        "ko": "GPU 부하: GPU가 바빴던 시간의 비율",
+        "pt": "Carga da GPU: a parte do tempo em que a GPU esteve ocupada",
+        "ru": "Загрузка GPU: доля времени, когда GPU был занят",
+        "zh": "GPU 负载：GPU 忙碌的时间占比"
+    },
+    "not available": {
+        "de": "nicht verfügbar",
+        "es": "no disponible",
+        "fr": "non disponible",
+        "ja": "利用不可",
+        "ko": "사용할 수 없음",
+        "pt": "indisponível",
+        "ru": "недоступно",
+        "zh": "不可用"
+    },
+    "{n} GiB of RAM too": {
+        "de": "dazu {n} GiB RAM",
+        "es": "y {n} GiB de RAM",
+        "fr": "plus {n} Gio de RAM",
+        "ja": "さらに RAM {n} GiB",
+        "ko": "RAM {n} GiB도 사용",
+        "pt": "e {n} GiB de RAM",
+        "ru": "и ещё {n} ГиБ ОЗУ",
+        "zh": "另有 {n} GiB 内存"
+    },
+    "The GPU memory all programs use": {
+        "de": "Der GPU-Speicher, den alle Programme belegen",
+        "es": "La memoria de la GPU que usan todos los programas",
+        "fr": "La mémoire du GPU utilisée par tous les programmes",
+        "ja": "すべてのプログラムが使っている GPU メモリ",
+        "ko": "모든 프로그램이 쓰는 GPU 메모리",
+        "pt": "A memória da GPU que todos os programas usam",
+        "ru": "Память GPU, занятая всеми программами",
+        "zh": "所有程序使用的 GPU 内存"
+    },
+    "System RAM the GPU holds (shared GPU memory)": {
+        "de": "System-RAM, den die GPU belegt (geteilter GPU-Speicher)",
+        "es": "RAM del sistema que ocupa la GPU (memoria compartida de la GPU)",
+        "fr": "RAM du système occupée par le GPU (mémoire GPU partagée)",
+        "ja": "GPU が保持しているシステム RAM (共有 GPU メモリ)",
+        "ko": "GPU가 차지한 시스템 RAM(공유 GPU 메모리)",
+        "pt": "RAM do sistema ocupada pela GPU (memória compartilhada da GPU)",
+        "ru": "Системная ОЗУ, занятая GPU (общая память GPU)",
+        "zh": "GPU 占用的系统内存（共享 GPU 内存）"
+    },
+    "Power": {
+        "de": "Leistung",
+        "es": "Potencia",
+        "fr": "Puissance",
+        "ja": "電力",
+        "ko": "전력",
+        "pt": "Potência",
+        "ru": "Мощность",
+        "zh": "功率"
+    },
+    "of {n} W limit": {
+        "de": "von {n} W Grenze",
+        "es": "de un límite de {n} W",
+        "fr": "sur une limite de {n} W",
+        "ja": "上限 {n} W 中",
+        "ko": "한도 {n} W 중",
+        "pt": "de um limite de {n} W",
+        "ru": "из предела {n} Вт",
+        "zh": "上限 {n} W"
+    },
+    "Disk read": {
+        "de": "Lesen von Festplatte",
+        "es": "Lectura de disco",
+        "fr": "Lecture disque",
+        "ja": "ディスク読み込み",
+        "ko": "디스크 읽기",
+        "pt": "Leitura de disco",
+        "ru": "Чтение с диска",
+        "zh": "磁盘读取"
+    },
+    "Now: {n} tokens/sec": {
+        "de": "Jetzt: {n} Token/s",
+        "es": "Ahora: {n} tokens/s",
+        "fr": "Maintenant : {n} tokens/s",
+        "ja": "現在: {n} トークン/秒",
+        "ko": "현재: 초당 {n}토큰",
+        "pt": "Agora: {n} tokens/s",
+        "ru": "Сейчас: {n} токенов/с",
+        "zh": "当前：{n} 令牌/秒"
+    },
+    "Recent average": {
+        "de": "Mittel der letzten Zeit",
+        "es": "Media reciente",
+        "fr": "Moyenne récente",
+        "ja": "最近の平均",
+        "ko": "최근 평균",
+        "pt": "Média recente",
+        "ru": "Среднее за последнее время",
+        "zh": "近期平均"
+    },
+    "unknown card": {
+        "de": "unbekannte Karte",
+        "es": "tarjeta desconocida",
+        "fr": "carte inconnue",
+        "ja": "不明なカード",
+        "ko": "알 수 없는 카드",
+        "pt": "placa desconhecida",
+        "ru": "неизвестная карта",
+        "zh": "未知显卡"
+    },
+    "To GPU {to} MB/s, from GPU {from} MB/s": {
+        "de": "Zur GPU {to} MB/s, von der GPU {from} MB/s",
+        "es": "Hacia la GPU {to} MB/s, desde la GPU {from} MB/s",
+        "fr": "Vers le GPU {to} Mo/s, depuis le GPU {from} Mo/s",
+        "ja": "GPU へ {to} MB/秒、GPU から {from} MB/秒",
+        "ko": "GPU로 {to} MB/s, GPU에서 {from} MB/s",
+        "pt": "Para a GPU {to} MB/s, da GPU {from} MB/s",
+        "ru": "В GPU {to} МБ/с, из GPU {from} МБ/с",
+        "zh": "传入 GPU {to} MB/s，传出 GPU {from} MB/s"
+    },
+    "Read from the driver's PCIe counters": {
+        "de": "Aus den PCIe-Zählern des Treibers gelesen",
+        "es": "Leído de los contadores PCIe del controlador",
+        "fr": "Lu dans les compteurs PCIe du pilote",
+        "ja": "ドライバーの PCIe カウンターから取得",
+        "ko": "드라이버의 PCIe 카운터에서 읽음",
+        "pt": "Lido dos contadores PCIe do driver",
+        "ru": "Прочитано из счётчиков PCIe драйвера",
+        "zh": "从驱动程序的 PCIe 计数器读取"
+    },
+    "Transfers": {
+        "de": "Übertragungen",
+        "es": "Transferencias",
+        "fr": "Transferts",
+        "ja": "転送",
+        "ko": "전송",
+        "pt": "Transferências",
+        "ru": "Передача данных",
+        "zh": "传输"
+    },
+    "Both ways, all cards together, including other programs' traffic": {
+        "de": "Beide Richtungen, alle Karten zusammen, einschließlich des Verkehrs anderer Programme",
+        "es": "En ambos sentidos, todas las tarjetas juntas, incluido el tráfico de otros programas",
+        "fr": "Dans les deux sens, toutes cartes confondues, y compris le trafic des autres programmes",
+        "ja": "双方向、全カード合計 (他のプログラムの通信を含む)",
+        "ko": "양방향, 모든 카드 합계(다른 프로그램의 트래픽 포함)",
+        "pt": "Nos dois sentidos, todas as placas juntas, incluindo o tráfego de outros programas",
+        "ru": "В обе стороны, по всем картам вместе, включая трафик других программ",
+        "zh": "双向，所有显卡合计，包括其他程序的流量"
+    },
+    "Both ways, all cards together, as the engine counts its own copies": {
+        "de": "Beide Richtungen, alle Karten zusammen, wie die Engine ihre eigenen Kopien zählt",
+        "es": "En ambos sentidos, todas las tarjetas juntas, según cuenta el motor sus propias copias",
+        "fr": "Dans les deux sens, toutes cartes confondues, selon le décompte que fait le moteur de ses propres copies",
+        "ja": "双方向、全カード合計 (エンジンが自分のコピーとして数えた量)",
+        "ko": "양방향, 모든 카드 합계(엔진이 자체 복사로 센 양)",
+        "pt": "Nos dois sentidos, todas as placas juntas, conforme o motor conta as suas próprias cópias",
+        "ru": "В обе стороны, по всем картам вместе, по подсчёту движком собственных копий",
+        "zh": "双向，所有显卡合计，按引擎自己统计的拷贝量"
+    },
+    "{n} experts/s": {
+        "de": "{n} Experten/s",
+        "es": "{n} expertos/s",
+        "fr": "{n} experts/s",
+        "ja": "{n} エキスパート/秒",
+        "ko": "초당 전문가 {n}개",
+        "pt": "{n} especialistas/s",
+        "ru": "{n} экспертов/с",
+        "zh": "{n} 专家/秒"
+    },
+    "monitor.experts-sent-help": {
+        "en": "Experts sent from RAM to the GPUs each second, all cards together: copied into their memory, or read by them over PCIe. An expert sent again counts again.",
+        "de": "Experten, die pro Sekunde vom RAM an die GPUs gehen, alle Karten zusammen: in ihren Speicher kopiert oder von ihnen über PCIe gelesen. Ein erneut gesendeter Experte zählt erneut.",
+        "es": "Expertos enviados por segundo desde la RAM a las GPU, todas las tarjetas juntas: copiados a su memoria o leídos por ellas a través de PCIe. Un experto que se envía otra vez cuenta otra vez.",
+        "fr": "Experts envoyés chaque seconde de la RAM aux GPU, toutes cartes confondues : copiés dans leur mémoire ou lus par eux via PCIe. Un expert renvoyé compte de nouveau.",
+        "ja": "RAM から GPU へ毎秒送られるエキスパート (全カード合計)。GPU のメモリにコピーされるか、PCIe 越しに GPU が読み出します。同じエキスパートを再度送った場合も数えます。",
+        "ko": "초마다 RAM에서 GPU로 보내는 전문가 수(모든 카드 합계): GPU 메모리로 복사하거나 GPU가 PCIe로 읽습니다. 다시 보낸 전문가도 다시 셉니다.",
+        "pt": "Especialistas enviados da RAM às GPUs por segundo, todas as placas juntas: copiados para a memória delas ou lidos por elas via PCIe. Um especialista enviado de novo conta de novo.",
+        "ru": "Эксперты, отправляемые из ОЗУ в GPU за секунду, по всем картам вместе: скопированные в их память или прочитанные ими по PCIe. Повторно отправленный эксперт считается снова.",
+        "zh": "每秒从内存发送到 GPU 的专家数，所有显卡合计：复制到显存，或由 GPU 通过 PCIe 读取。再次发送的专家会再次计数。"
+    },
+    "now {link}": {
+        "de": "jetzt {link}",
+        "es": "ahora {link}",
+        "fr": "actuellement {link}",
+        "ja": "現在 {link}",
+        "ko": "현재 {link}",
+        "pt": "agora {link}",
+        "ru": "сейчас {link}",
+        "zh": "当前 {link}"
+    },
+    "No model is loaded.": {
+        "de": "Es ist kein Modell geladen.",
+        "es": "No hay ningún modelo cargado.",
+        "fr": "Aucun modèle n'est chargé.",
+        "ja": "モデルが読み込まれていません。",
+        "ko": "불러온 모델이 없습니다.",
+        "pt": "Nenhum modelo está carregado.",
+        "ru": "Модель не загружена.",
+        "zh": "未加载模型。"
+    },
+    "Engine facts reported at start:": {
+        "de": "Beim Start gemeldete Angaben der Engine:",
+        "es": "Datos que informó el motor al arrancar:",
+        "fr": "Informations signalées par le moteur au démarrage :",
+        "ja": "起動時にエンジンが報告した情報:",
+        "ko": "시작할 때 엔진이 보고한 정보:",
+        "pt": "Dados informados pelo motor ao iniciar:",
+        "ru": "Сведения, которые движок сообщил при запуске:",
+        "zh": "引擎启动时报告的信息："
+    },
+    "Model configuration {name} · {family} · context {n} tokens": {
+        "de": "Modellkonfiguration {name} · {family} · Kontext {n} Token",
+        "es": "Configuración de modelo {name} · {family} · contexto de {n} tokens",
+        "fr": "Configuration de modèle {name} · {family} · contexte de {n} tokens",
+        "ja": "モデル構成 {name} · {family} · コンテキスト {n} トークン",
+        "ko": "모델 구성 {name} · {family} · 컨텍스트 {n}토큰",
+        "pt": "Configuração de modelo {name} · {family} · contexto de {n} tokens",
+        "ru": "Конфигурация модели {name} · {family} · контекст {n} токенов",
+        "zh": "模型配置 {name} · {family} · 上下文 {n} 个令牌"
+    },
+    "engine {version}": {
+        "de": "Engine {version}",
+        "es": "motor {version}",
+        "fr": "moteur {version}",
+        "ja": "エンジン {version}",
+        "ko": "엔진 {version}",
+        "pt": "motor {version}",
+        "ru": "движок {version}",
+        "zh": "引擎 {version}"
+    },
+    "Requests in progress": {
+        "de": "Laufende Anfragen",
+        "es": "Solicitudes en curso",
+        "fr": "Requêtes en cours",
+        "ja": "処理中のリクエスト",
+        "ko": "진행 중인 요청",
+        "pt": "Solicitações em andamento",
+        "ru": "Выполняемые запросы",
+        "zh": "进行中的请求"
+    },
+    "None.": {
+        "de": "Keine.",
+        "es": "Ninguna.",
+        "fr": "Aucune.",
+        "ja": "なし。",
+        "ko": "없음.",
+        "pt": "Nenhuma.",
+        "ru": "Нет.",
+        "zh": "无。"
+    },
+    "monitor.memory-help": {
+        "en": "Each bar is a memory: the GPU(s), RAM and the SSD. Drag a bar's divider to resize the engine's pool in it while the model runs (Escape while dragging cancels).",
+        "de": "Jeder Balken ist ein Speicher: die GPU(s), der RAM und die SSD. Zieh den Trenner eines Balkens, um den Pool der Engine darin zu ändern, während das Modell läuft (Escape beim Ziehen bricht ab).",
+        "es": "Cada barra es una memoria: la GPU (o las GPU), la RAM y el SSD. Arrastra el divisor de una barra para cambiar el tamaño del bloque del motor en ella mientras el modelo funciona (Esc durante el arrastre cancela).",
+        "fr": "Chaque barre est une mémoire : le ou les GPU, la RAM et le SSD. Faites glisser le séparateur d'une barre pour redimensionner le pool du moteur pendant que le modèle tourne (Échap pendant le glissement annule).",
+        "ja": "各バーは 1 つのメモリ (GPU、RAM、SSD) です。モデルの実行中にバーの区切りをドラッグすると、その中のエンジンのプールの大きさを変えられます (ドラッグ中に Esc で取り消し)。",
+        "ko": "각 막대는 하나의 메모리(GPU, RAM, SSD)입니다. 모델이 실행되는 동안 막대의 구분선을 끌어 그 안의 엔진 풀 크기를 바꿀 수 있습니다(끄는 중 Esc는 취소).",
+        "pt": "Cada barra é uma memória: a(s) GPU(s), a RAM e o SSD. Arraste o divisor de uma barra para redimensionar o pool do motor nela enquanto o modelo roda (Esc durante o arraste cancela).",
+        "ru": "Каждая полоса — это память: GPU, ОЗУ и SSD. Перетащите разделитель полосы, чтобы изменить размер пула движка в ней, пока модель работает (Esc во время перетаскивания отменяет).",
+        "zh": "每条横条代表一种内存：GPU、内存和 SSD。模型运行时拖动横条的分隔线可调整其中引擎池的大小（拖动时按 Esc 取消）。"
+    },
+    "Write the pools' sizes into the model configuration, for the next time it loads": {
+        "de": "Die Größen der Pools in die Modellkonfiguration schreiben, für das nächste Laden",
+        "es": "Escribir el tamaño de los bloques en la configuración de modelo, para la próxima vez que se cargue",
+        "fr": "Écrire la taille des pools dans la configuration de modèle, pour le prochain chargement",
+        "ja": "次回の読み込みのために、プールの大きさをモデル構成に書き込みます",
+        "ko": "다음에 불러올 때를 위해 풀 크기를 모델 구성에 기록합니다",
+        "pt": "Gravar os tamanhos dos pools na configuração de modelo, para a próxima vez que for carregada",
+        "ru": "Записать размеры пулов в конфигурацию модели, для следующей загрузки",
+        "zh": "把各池的大小写入模型配置，供下次加载使用"
+    },
+    "Save sizes as default": {
+        "de": "Größen als Standard speichern",
+        "es": "Guardar tamaños como predeterminados",
+        "fr": "Enregistrer les tailles par défaut",
+        "ja": "大きさを既定値として保存",
+        "ko": "크기를 기본값으로 저장",
+        "pt": "Salvar tamanhos como padrão",
+        "ru": "Сохранить размеры по умолчанию",
+        "zh": "将大小保存为默认值"
+    },
+    "Started": {
+        "de": "Gestartet",
+        "es": "Iniciada",
+        "fr": "Démarrée",
+        "ja": "開始",
+        "ko": "시작 시각",
+        "pt": "Iniciada",
+        "ru": "Начат",
+        "zh": "开始时间"
+    },
+    "Number of simultaneous conversations: {n}": {
+        "de": "Anzahl gleichzeitiger Unterhaltungen: {n}",
+        "es": "Número de conversaciones simultáneas: {n}",
+        "fr": "Nombre de conversations simultanées : {n}",
+        "ja": "同時に進行中の会話の数: {n}",
+        "ko": "동시에 진행 중인 대화 수: {n}",
+        "pt": "Número de conversas simultâneas: {n}",
+        "ru": "Число одновременных бесед: {n}",
+        "zh": "同时进行的对话数：{n}"
+    },
+    "{n} tokens/step": {
+        "de": "{n} Token/Schritt",
+        "es": "{n} tokens/paso",
+        "fr": "{n} tokens/étape",
+        "ja": "{n} トークン/ステップ",
+        "ko": "스텝당 {n}토큰",
+        "pt": "{n} tokens/passo",
+        "ru": "{n} токенов/шаг",
+        "zh": "{n} 令牌/步"
+    },
+    "monitor.rows-help": {
+        "en": "Average rows in use. A step runs its pipeline groups through the model; it computes a row for each token: a conversation's next token, or a guessed token being checked.",
+        "de": "Durchschnittlich genutzte Zeilen. Ein Schritt schickt seine Pipeline-Gruppen durch das Modell; er berechnet eine Zeile pro Token: das nächste Token einer Unterhaltung oder ein geratenes Token, das geprüft wird.",
+        "es": "Filas en uso de media. Un paso hace pasar sus grupos de canalización por el modelo; calcula una fila por token: el siguiente token de una conversación o un token adivinado que se comprueba.",
+        "fr": "Lignes utilisées en moyenne. Une étape fait passer ses groupes de pipeline dans le modèle ; elle calcule une ligne par token : le token suivant d'une conversation, ou un token deviné en cours de vérification.",
+        "ja": "使われている行の平均。1 ステップでパイプライングループをモデルに通し、トークンごとに 1 行を計算します (会話の次のトークン、または検証中の推測トークン)。",
+        "ko": "사용 중인 평균 행 수. 한 스텝은 파이프라인 그룹을 모델에 통과시키며, 토큰마다 한 행을 계산합니다: 대화의 다음 토큰 또는 검증 중인 추측 토큰.",
+        "pt": "Linhas em uso, em média. Um passo faz os seus grupos de pipeline atravessarem o modelo; calcula uma linha por token: o próximo token de uma conversa, ou um token adivinhado em verificação.",
+        "ru": "Среднее число занятых строк. Шаг прогоняет свои группы конвейера через модель и вычисляет по строке на токен: следующий токен беседы или проверяемый угаданный токен.",
+        "zh": "平均使用的行数。每一步让其流水线组通过模型，为每个令牌计算一行：对话的下一个令牌，或正在验证的猜测令牌。"
+    },
+    "Each pipeline group is set to at most {n} rows per step.": {
+        "de": "Jede Pipeline-Gruppe ist auf höchstens {n} Zeilen pro Schritt eingestellt.",
+        "es": "Cada grupo de canalización está limitado a {n} filas por paso como máximo.",
+        "fr": "Chaque groupe de pipeline est réglé sur {n} lignes par étape au plus.",
+        "ja": "各パイプライングループは 1 ステップあたり最大 {n} 行に設定されています。",
+        "ko": "각 파이프라인 그룹은 스텝당 최대 {n}행으로 설정되어 있습니다.",
+        "pt": "Cada grupo de pipeline está definido para no máximo {n} linhas por passo.",
+        "ru": "Каждая группа конвейера ограничена {n} строками за шаг.",
+        "zh": "每个流水线组设置为每步最多 {n} 行。"
+    },
+    "{n} experts/token": {
+        "de": "{n} Experten/Token",
+        "es": "{n} expertos/token",
+        "fr": "{n} experts/token",
+        "ja": "{n} エキスパート/トークン",
+        "ko": "토큰당 전문가 {n}개",
+        "pt": "{n} especialistas/token",
+        "ru": "{n} экспертов/токен",
+        "zh": "{n} 专家/令牌"
+    },
+    "monitor.experts-help": {
+        "en": "Experts computed per step, divided by the step's rows (a row is one token here).",
+        "de": "Pro Schritt berechnete Experten, geteilt durch die Zeilen des Schritts (eine Zeile ist hier ein Token).",
+        "es": "Expertos calculados por paso, divididos entre las filas del paso (aquí una fila es un token).",
+        "fr": "Experts calculés par étape, divisés par les lignes de l'étape (ici, une ligne est un token).",
+        "ja": "1 ステップで計算したエキスパート数をそのステップの行数で割った値 (ここでは 1 行が 1 トークン)。",
+        "ko": "스텝마다 계산한 전문가 수를 그 스텝의 행 수로 나눈 값(여기서 한 행은 한 토큰).",
+        "pt": "Especialistas calculados por passo, divididos pelas linhas do passo (aqui uma linha é um token).",
+        "ru": "Число экспертов, вычисленных за шаг, делённое на число строк шага (здесь строка — один токен).",
+        "zh": "每步计算的专家数除以该步的行数（这里一行就是一个令牌）。"
+    },
+    "One row alone uses {n}.": {
+        "de": "Eine Zeile allein nutzt {n}.",
+        "es": "Una fila sola usa {n}.",
+        "fr": "Une ligne seule en utilise {n}.",
+        "ja": "1 行だけなら {n} 使います。",
+        "ko": "한 행만 있으면 {n}개를 씁니다.",
+        "pt": "Uma linha sozinha usa {n}.",
+        "ru": "Одна строка сама по себе использует {n}.",
+        "zh": "单独一行使用 {n} 个。"
+    },
+    "monitor.shared-expert-help": {
+        "en": "This includes each layer's shared expert, which every token uses (it is part of the memory bars' weights). Each pipeline group counts its experts separately.",
+        "de": "Das schließt den gemeinsamen Experten jeder Schicht ein, den jedes Token nutzt (er gehört zu den Gewichten in den Speicherbalken). Jede Pipeline-Gruppe zählt ihre Experten getrennt.",
+        "es": "Incluye el experto compartido de cada capa, que usan todos los tokens (forma parte de los pesos de las barras de memoria). Cada grupo de canalización cuenta sus expertos por separado.",
+        "fr": "Cela inclut l'expert partagé de chaque couche, que tous les tokens utilisent (il fait partie des poids des barres de mémoire). Chaque groupe de pipeline compte ses experts séparément.",
+        "ja": "すべてのトークンが使う各層の共有エキスパートを含みます (メモリバーの「重み」の一部)。パイプライングループごとにエキスパートを別々に数えます。",
+        "ko": "모든 토큰이 쓰는 각 층의 공유 전문가를 포함합니다(메모리 막대의 가중치에 속함). 파이프라인 그룹마다 전문가를 따로 셉니다.",
+        "pt": "Inclui o especialista compartilhado de cada camada, que todos os tokens usam (faz parte dos pesos das barras de memória). Cada grupo de pipeline conta os seus especialistas separadamente.",
+        "ru": "Сюда входит общий эксперт каждого слоя, которым пользуется каждый токен (он относится к весам на полосах памяти). Каждая группа конвейера считает своих экспертов отдельно.",
+        "zh": "这包括每层的共享专家，每个令牌都会用到（它属于内存横条中的权重）。每个流水线组分别统计其专家。"
+    },
+    "{cpu} on CPU, {pres} PRES": {
+        "de": "{cpu} auf der CPU, {pres} PRES",
+        "es": "{cpu} en la CPU, {pres} PRES",
+        "fr": "{cpu} sur le CPU, {pres} PRES",
+        "ja": "CPU で {cpu}、PRES {pres}",
+        "ko": "CPU에서 {cpu}, PRES {pres}",
+        "pt": "{cpu} na CPU, {pres} PRES",
+        "ru": "{cpu} на CPU, PRES {pres}",
+        "zh": "CPU 上 {cpu}，PRES {pres}"
+    },
+    "monitor.pres-help": {
+        "en": "On CPU: experts per step that the CPU computed, because they were not in VRAM.\nPRES (Per Row Expert Sharing): how much expert work and memory traffic the step saved because its rows used some of the same experts: 1 - experts/token ÷ experts one row alone uses. Rows in the same pipeline group can share experts, including the shared experts in the weights. One conversation can use several rows when checking guessed tokens.",
+        "de": "Auf der CPU: Experten pro Schritt, die die CPU berechnet hat, weil sie nicht im VRAM lagen.\nPRES (Per Row Expert Sharing): wie viel Expertenarbeit und Speicherverkehr der Schritt gespart hat, weil seine Zeilen teils dieselben Experten nutzten: 1 - Experten/Token ÷ Experten, die eine Zeile allein nutzt. Zeilen derselben Pipeline-Gruppe können Experten teilen, auch die gemeinsamen Experten in den Gewichten. Eine Unterhaltung kann mehrere Zeilen nutzen, wenn geratene Token geprüft werden.",
+        "es": "En la CPU: expertos por paso que calculó la CPU porque no estaban en la VRAM.\nPRES (Per Row Expert Sharing): cuánto trabajo de expertos y tráfico de memoria ahorró el paso porque sus filas usaron algunos expertos en común: 1 - expertos/token ÷ expertos que usa una fila sola. Las filas del mismo grupo de canalización pueden compartir expertos, incluidos los expertos compartidos de los pesos. Una conversación puede usar varias filas al comprobar tokens adivinados.",
+        "fr": "Sur le CPU : experts par étape calculés par le CPU, parce qu'ils n'étaient pas en VRAM.\nPRES (Per Row Expert Sharing) : combien de travail d'experts et de trafic mémoire l'étape a économisé parce que ses lignes ont utilisé certains experts en commun : 1 - experts/token ÷ experts qu'utilise une ligne seule. Les lignes d'un même groupe de pipeline peuvent partager des experts, y compris les experts partagés des poids. Une conversation peut utiliser plusieurs lignes quand elle vérifie des tokens devinés.",
+        "ja": "CPU で: VRAM になかったために CPU が計算した 1 ステップあたりのエキスパート数。\nPRES (Per Row Expert Sharing): 行どうしが同じエキスパートを一部共有したことで、そのステップが節約したエキスパート計算とメモリ転送の割合 = 1 - エキスパート/トークン ÷ 1 行だけで使うエキスパート数。同じパイプライングループの行は、重みに含まれる共有エキスパートも含めてエキスパートを共有できます。推測トークンを検証するとき、1 つの会話が複数の行を使うことがあります。",
+        "ko": "CPU에서: VRAM에 없어서 CPU가 계산한 스텝당 전문가 수.\nPRES(Per Row Expert Sharing): 행들이 같은 전문가를 일부 함께 써서 그 스텝이 아낀 전문가 계산과 메모리 전송의 비율 = 1 - 토큰당 전문가 ÷ 한 행만 있을 때 쓰는 전문가. 같은 파이프라인 그룹의 행은 가중치에 있는 공유 전문가를 포함해 전문가를 함께 쓸 수 있습니다. 추측 토큰을 검증할 때는 한 대화가 여러 행을 쓸 수 있습니다.",
+        "pt": "Na CPU: especialistas por passo que a CPU calculou porque não estavam na VRAM.\nPRES (Per Row Expert Sharing): quanto trabalho de especialistas e tráfego de memória o passo economizou porque as suas linhas usaram alguns especialistas em comum: 1 - especialistas/token ÷ especialistas que uma linha sozinha usa. Linhas do mesmo grupo de pipeline podem compartilhar especialistas, incluindo os especialistas compartilhados dos pesos. Uma conversa pode usar várias linhas ao verificar tokens adivinhados.",
+        "ru": "На CPU: эксперты за шаг, которых вычислил CPU, потому что их не было в VRAM.\nPRES (Per Row Expert Sharing): сколько работы экспертов и обмена с памятью сэкономил шаг благодаря тому, что его строки использовали частично одних и тех же экспертов: 1 - эксперты/токен ÷ эксперты одной строки. Строки одной группы конвейера могут делить экспертов, включая общих экспертов из весов. Одна беседа может занимать несколько строк, когда проверяет угаданные токены.",
+        "zh": "CPU 上：每步由 CPU 计算的专家数，因为它们不在 VRAM 中。\nPRES（Per Row Expert Sharing，按行共享专家）：由于各行共用了部分相同的专家，该步节省的专家计算和内存传输比例：1 - 专家/令牌 ÷ 单独一行使用的专家数。同一流水线组中的行可以共享专家，包括权重中的共享专家。验证猜测令牌时，一个对话可能占用多行。"
+    },
+    "{n} MTP acceptance": {
+        "de": "{n} MTP-Annahme",
+        "es": "{n} de aceptación MTP",
+        "fr": "{n} d'acceptation MTP",
+        "ja": "MTP 採用率 {n}",
+        "ko": "MTP 수락률 {n}",
+        "pt": "{n} de aceitação MTP",
+        "ru": "принятие MTP {n}",
+        "zh": "MTP 接受率 {n}"
+    },
+    "monitor.acceptance-help": {
+        "en": "The share of guessed tokens (the MTP drafter's and suffix lookup's) that the model kept.",
+        "de": "Der Anteil geratener Token (vom MTP-Drafter und der Suffix-Suche), den das Modell behalten hat.",
+        "es": "La proporción de tokens adivinados (por el borrador MTP y la búsqueda de sufijos) que el modelo conservó.",
+        "fr": "La part des tokens devinés (par le brouillon MTP et la recherche de suffixes) que le modèle a gardés.",
+        "ja": "推測トークン (MTP ドラフターとサフィックス検索によるもの) のうち、モデルが採用した割合。",
+        "ko": "추측 토큰(MTP 드래프터와 접미사 조회가 낸 것) 중 모델이 받아들인 비율.",
+        "pt": "A parte dos tokens adivinhados (pelo rascunho MTP e pela busca de sufixos) que o modelo manteve.",
+        "ru": "Доля угаданных токенов (от черновика MTP и поиска по суффиксам), которые модель оставила.",
+        "zh": "模型保留的猜测令牌（来自 MTP 草稿模型和后缀查找）所占比例。"
+    },
+    "monitor.drafts-per-step": {
+        "en": "On average {offered} draft tokens are being submitted per conversation per step, and {kept} are accepted.",
+        "de": "Im Mittel werden pro Unterhaltung und Schritt {offered} Entwurfs-Token eingereicht und {kept} angenommen.",
+        "es": "De media se envían {offered} tokens de borrador por conversación y paso, y se aceptan {kept}.",
+        "fr": "En moyenne, {offered} tokens de brouillon sont soumis par conversation et par étape, et {kept} sont acceptés.",
+        "ja": "1 会話 1 ステップあたり平均 {offered} 個の下書きトークンが提出され、{kept} 個が採用されています。",
+        "ko": "대화당 스텝마다 평균 {offered}개의 초안 토큰이 제출되고 {kept}개가 받아들여집니다.",
+        "pt": "Em média, {offered} tokens de rascunho são enviados por conversa por passo, e {kept} são aceitos.",
+        "ru": "В среднем за шаг на беседу подаётся {offered} черновых токенов, принимается {kept}.",
+        "zh": "平均每个对话每步提交 {offered} 个草稿令牌，接受 {kept} 个。"
+    },
+    "monitor.draft-room": {
+        "en": "Per current settings, at most {n} tokens can be submitted; the actual number is reduced to save time when the drafter is not confident in its guesses.",
+        "de": "Nach den aktuellen Einstellungen können höchstens {n} Token eingereicht werden; die tatsächliche Zahl wird verringert, um Zeit zu sparen, wenn sich der Drafter seiner Vermutungen nicht sicher ist.",
+        "es": "Con los ajustes actuales se pueden enviar como máximo {n} tokens; la cifra real se reduce para ahorrar tiempo cuando el borrador no confía en sus conjeturas.",
+        "fr": "Avec les réglages actuels, au plus {n} tokens peuvent être soumis ; le nombre réel est réduit pour gagner du temps quand le brouillon n'est pas sûr de ses suppositions.",
+        "ja": "現在の設定では最大 {n} トークンまで提出できます。ドラフターが推測に自信がないときは、時間を節約するため実際の数を減らします。",
+        "ko": "현재 설정으로는 최대 {n}토큰을 제출할 수 있습니다. 드래프터가 추측에 자신이 없으면 시간을 아끼려고 실제 수를 줄입니다.",
+        "pt": "Com as configurações atuais, podem ser enviados no máximo {n} tokens; o número real é reduzido para poupar tempo quando o rascunho não confia nas suas suposições.",
+        "ru": "При текущих настройках можно подать не больше {n} токенов; если черновик не уверен в догадках, их число уменьшается ради экономии времени.",
+        "zh": "按当前设置最多可提交 {n} 个令牌；当草稿模型对猜测没有把握时，会减少实际数量以节省时间。"
+    },
+    "{read} of {total} read": {
+        "de": "{read} von {total} gelesen",
+        "es": "{read} de {total} leídos",
+        "fr": "{read} sur {total} lus",
+        "ja": "{total} 中 {read} 読み込み済み",
+        "ko": "{total} 중 {read} 읽음",
+        "pt": "{read} de {total} lidos",
+        "ru": "прочитано {read} из {total}",
+        "zh": "已读取 {read} / {total}"
+    },
+    "Prompt tokens read so far, of the prompt being read": {
+        "de": "Bisher gelesene Prompt-Token des Prompts, der gerade gelesen wird",
+        "es": "Tokens leídos hasta ahora del prompt que se está leyendo",
+        "fr": "Tokens lus jusqu'ici du prompt en cours de lecture",
+        "ja": "読み込み中のプロンプトのうち、これまでに読んだトークン",
+        "ko": "읽고 있는 프롬프트에서 지금까지 읽은 토큰",
+        "pt": "Tokens lidos até agora do prompt que está sendo lido",
+        "ru": "Сколько токенов читаемого промпта уже прочитано",
+        "zh": "正在读取的提示词中已读取的令牌"
+    },
+    "Prompt tokens a kept conversation already held, which are not read again": {
+        "de": "Prompt-Token, die eine aufbewahrte Unterhaltung schon hatte und die nicht erneut gelesen werden",
+        "es": "Tokens del prompt que una conversación guardada ya tenía y que no se vuelven a leer",
+        "fr": "Tokens du prompt qu'une conversation conservée avait déjà et qui ne sont pas relus",
+        "ja": "保持されていた会話がすでに持っていて、読み直さないプロンプトのトークン",
+        "ko": "보관된 대화에 이미 있어 다시 읽지 않는 프롬프트 토큰",
+        "pt": "Tokens do prompt que uma conversa guardada já tinha e que não são lidos de novo",
+        "ru": "Токены промпта, которые уже были в сохранённой беседе и не читаются заново",
+        "zh": "已保留对话中已有、无需重新读取的提示词令牌"
+    },
+    "{n}% of time reading": {
+        "de": "{n} % der Zeit beim Lesen",
+        "es": "{n} % del tiempo leyendo",
+        "fr": "{n} % du temps en lecture",
+        "ja": "時間の {n}% を読み込みに使用",
+        "ko": "시간의 {n}%를 읽기에 사용",
+        "pt": "{n}% do tempo lendo",
+        "ru": "{n}% времени на чтение",
+        "zh": "{n}% 的时间用于读取"
+    },
+    "monitor.reading-share-help": {
+        "en": "While a prompt is read: the share of the time spent reading it. Conversations that are writing get turns in between; the Prompt reading speed leaves their turns out.",
+        "de": "Während ein Prompt gelesen wird: der Anteil der Zeit, der aufs Lesen entfällt. Unterhaltungen, die gerade schreiben, kommen dazwischen an die Reihe; die Geschwindigkeit beim Prompt-Lesen lässt ihre Runden weg.",
+        "es": "Mientras se lee un prompt: la parte del tiempo dedicada a leerlo. Las conversaciones que están escribiendo tienen turnos entre medias; la velocidad de lectura del prompt no cuenta esos turnos.",
+        "fr": "Pendant la lecture d'un prompt : la part du temps passée à le lire. Les conversations en train d'écrire ont leur tour entre-temps ; la vitesse de lecture du prompt ne compte pas leurs tours.",
+        "ja": "プロンプトを読んでいる間、そのうち読み込みに使った時間の割合。書いている途中の会話には合間に順番が回ってきます。プロンプト読み込みの速度にはその順番の時間を含めません。",
+        "ko": "프롬프트를 읽는 동안 읽기에 쓴 시간의 비율. 글을 쓰고 있는 대화는 그 사이에 차례를 받으며, 프롬프트 읽기 속도는 그 차례를 빼고 계산합니다.",
+        "pt": "Enquanto um prompt é lido: a parte do tempo gasta lendo-o. As conversas que estão escrevendo recebem vez no meio; a velocidade de leitura do prompt não conta essas vezes.",
+        "ru": "Пока читается промпт — доля времени, ушедшая на его чтение. Беседы, которые пишут ответ, получают ход в промежутках; скорость чтения промпта эти ходы не учитывает.",
+        "zh": "读取提示词期间用于读取的时间占比。正在输出的对话会在中间轮到执行；提示词读取速度不计入这些轮次。"
+    },
+    "{n} waiting": {
+        "de": "{n} wartend",
+        "es": "{n} en espera",
+        "fr": "{n} en attente",
+        "ja": "{n} 件待機中",
+        "ko": "{n}개 대기 중",
+        "pt": "{n} aguardando",
+        "ru": "ждут: {n}",
+        "zh": "{n} 个等待中"
+    },
+    "Requests waiting for their turn": {
+        "de": "Anfragen, die warten, bis sie dran sind",
+        "es": "Solicitudes que esperan su turno",
+        "fr": "Requêtes qui attendent leur tour",
+        "ja": "順番を待っているリクエスト",
+        "ko": "차례를 기다리는 요청",
+        "pt": "Solicitações aguardando a vez",
+        "ru": "Запросы, ждущие своей очереди",
+        "zh": "等待轮到的请求"
+    }
+}
