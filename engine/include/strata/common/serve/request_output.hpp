@@ -49,7 +49,7 @@ int print_response(const char* format, ...);
 /// Says what the engine is doing, for the page to show, on an untagged `STATUS <text>` line
 /// (docs/contracts/requests.md), such as what it is loading; an empty `text` says it has finished. A progress line
 /// (`is_progress`) is skipped when the last status line came less than a quarter second before, so that a call on
-/// every round of a loop makes at most four lines a second. Call it from one thread (the engine's main thread).
+/// every round of a loop makes at most four lines a second. Safe to call from several threads.
 void say_status(const std::string& text, bool is_progress = false);
 
 }  // namespace strata::serve

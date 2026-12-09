@@ -136,12 +136,15 @@ int print_response(const char* format, ...) {
 
 void say_status(const std::string& text, bool is_progress) {
     using Clock = std::chrono::steady_clock;
+    static std::mutex status_mutex;
     static std::optional<Clock::time_point> last;
+    std::lock_guard<std::mutex> lock(status_mutex);
     const Clock::time_point now = Clock::now();
     if (is_progress && last && now - *last < std::chrono::milliseconds(250))
         return;
     last = now;
-    print_response(text.empty() ? "STATUS\n" : "STATUS %s\n", text.c_str());
+    // Status is a complete line; leave any request fragments in this thread's buffer untouched.
+    emit_line(text.empty() ? "STATUS" : "STATUS " + text);
 }
 
 namespace {

@@ -7,6 +7,8 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 using namespace strata::serve;
 
@@ -31,13 +33,23 @@ int main() {
     say_status("Loading the experts: 1%", true);   // (skipped: a quarter second has not passed)
     {
         const RequestOutput output("r1");   // (a status belongs to no request)
+        print_response("T ");
         say_status("Loading the experts: 2%");
+        print_response("42\n");
     }
     say_status("");
+    std::vector<std::thread> writers;
+    for (int i = 0; i < 8; ++i)
+        writers.emplace_back([] { say_status("From a worker"); });
+    for (auto& writer : writers)
+        writer.join();
     std::fflush(stdout);
     std::ostringstream text;
     text << std::ifstream(file).rdbuf();
-    check(text.str() == "STATUS Reading the model's weights\nSTATUS Loading the experts: 2%\nSTATUS\n",
+    std::string expected = "STATUS Reading the model's weights\nSTATUS Loading the experts: 2%\nR r1 T 42\nSTATUS\n";
+    for (int i = 0; i < 8; ++i)
+        expected += "STATUS From a worker\n";
+    check(text.str() == expected,
           "status lines are untagged, an empty one ends the status, and a progress line comes at most every 250 ms");
     std::fprintf(stderr, "request_output_test: %d checks passed\n", checks);
     std::fclose(stdout);

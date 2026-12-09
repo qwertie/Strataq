@@ -197,6 +197,10 @@ serves). `READY` ends a status sent before it. Progress lines come at most four 
 none. An app that does not know `STATUS` lines writes them to the engine's log before `READY` and skips them after it,
 like any untagged line it does not know.
 
+The percentage estimates progress against the experts that fit when `READY` is sent; requests can change what
+fits while loading continues. It stays below 100 until the status clears. If loading fails or the engine stops,
+it may exit without a final `STATUS`; the app clears the status when the engine exits.
+
 The app refuses an engine that does not advertise `requests`.
 
 Build `request_protocol_driver` and `request_test` to exercise the shared C++
