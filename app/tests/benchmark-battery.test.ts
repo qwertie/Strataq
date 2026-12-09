@@ -67,9 +67,9 @@ describe('a battery', () => {
 
     it('restores the starting values of live settings', () => {
         const start: MemoryReport = { memories: [], conversations: [], details: {},
-            settings: { 'copy-back': 'auto', drafter: 'on', 'conversation-tokens': 8192, 'gpu-mib': '4096,2048',
+            settings: { 'copy-back': 'auto', drafter: 'on', 'max-context-live': 8192, 'gpu-mib': '4096,2048',
                 'draft-rule': 'typical' } };
-        expect(getStartValues(start, ['copy-back', 'drafter', 'conversation-tokens', 'gpu-mib', 'draft-rule']))
+        expect(getStartValues(start, ['copy-back', 'drafter', 'max-context-live', 'gpu-mib', 'draft-rule']))
             .toStrictEqual(start.settings);
         expect(() => getStartValues(start, ['lookahead'])).toThrow('--unload-between');
     });

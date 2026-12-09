@@ -38,7 +38,7 @@ engine).
   Higher-priority pending requests may preempt active work; Python resumes the interrupted identity.
 - `token_budget.hpp`: accounts for each GPU-resident conversation once, independently of its physical page layout
   or the number of GPUs. Reservations cover prompt reads and decode windows; pausing or forgetting returns them.
-  `tokens-max` caps their combined logical tokens. The separate live `conversation-tokens` limit cannot exceed that
+  `tokens-max` caps their combined logical tokens. The separate live `max-context-live` limit cannot exceed that
   budget or the model's loaded `context_capacity`; inconsistent edits are rejected before changing settings.
   A separate `vram-conversations` count limits fixed state as well as idle caches, independently of token counts.
   Its default adds one cached place to decode concurrency, plus one more for Qwen on cards with at least 10 GiB.
