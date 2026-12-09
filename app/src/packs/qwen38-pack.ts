@@ -338,7 +338,6 @@ function convertTensor(name: string, type: string, form: string, raw: Buffer): C
     if (form === 'BF16') {
         const bits = new Uint32Array(values.buffer, values.byteOffset, values.length);
         if (type === 'F32' && bits.every(b => (b & 0xFFFF) === 0)) {
-            // (which roundToBf16 keeps as they are)
             const data = toBuffer(roundToBf16(values));
             return { kind: '4', data, dstBytes: data.length, record: {
                 method: "f32->bf16: the values are BF16's (low 16 bits zero)", exact: true, max_abs_err: 0 } };

@@ -3,7 +3,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { getNewModelConfigName } from '../src/base/model-configs.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
@@ -13,7 +13,8 @@ import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
 import {
-    decodeValues, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, writeGguf, type GgufFile,
+    decodeValues, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, roundToBf16, widenBf16, writeGguf,
+    type GgufFile,
 } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
@@ -66,6 +67,22 @@ describe('decodeValues', () => {
         expect(createHash('sha256').update(Buffer.from(values.buffer)).digest('hex')).toBe(sha256);
     });
 
+    it('reads every F16 scale encoding in little-endian Q8_0 blocks', () => {
+        const raw = Buffer.alloc(65536 * 34);
+        for (let bits = 0; bits < 65536; bits++) {
+            raw.writeUInt16LE(bits, bits * 34);
+            raw.fill(1, bits * 34 + 2, (bits + 1) * 34);
+        }
+        const values = decodeValues(raw, 'Q8_0');
+        for (let bits = 0; bits < 65536; bits++) {
+            const sign = bits & 0x8000 ? -1 : 1, exponent = (bits >>> 10) & 31, fraction = bits & 1023;
+            const expected = exponent === 31 ? (fraction ? NaN : sign * Infinity)
+                : sign * (exponent ? (1024 + fraction) * 2 ** (exponent - 25) : fraction * 2 ** -24);
+            if (!Object.is(values[bits * 32], expected))
+                throw new Error(`F16 scale ${bits.toString(16)} decoded as ${values[bits * 32]}, expected ${expected}`);
+        }
+    });
+
     /** Makes two blocks of `blockBytes` pseudo-random bytes (seeded with `blockBytes`), whose F16 scales at
      *  `scaleOffsets` are set to numbers from 0.1 to 0.8, so that every value is finite. */
     function makeQuantBlocks(blockBytes: number, scaleOffsets: readonly number[]) {
@@ -79,6 +96,29 @@ describe('decodeValues', () => {
         }
         return raw;
     }
+});
+
+describe('BF16 bulk conversions', () => {
+    it('widens every BF16 bit pattern exactly, including NaN payloads and signed zero', () => {
+        const storage = Uint16Array.from({ length: 65538 }, (_, i) => i - 1);
+        const halves = storage.subarray(1, -1);
+        const expected = Uint32Array.from(halves, h => h << 16);
+        expect(new Uint32Array(widenBf16(halves).buffer)).toEqual(expected);
+    });
+
+    it('keeps the previous rounding bits at ties, carry boundaries and nonfinite values', () => {
+        // Every high half, with low halves on either side of rounding and carry boundaries, also covers
+        // subnormals, signed zero, infinities and both signs of signaling and quiet NaNs.
+        const lows = [0, 1, 0x7FFE, 0x7FFF, 0x8000, 0x8001, 0xFFFE, 0xFFFF];
+        const bits = new Uint32Array(65536 * lows.length + 2);
+        for (let high = 0; high < 65536; high++) {
+            for (let j = 0; j < lows.length; j++)
+                bits[1 + high * lows.length + j] = (high << 16) | lows[j];
+        }
+        const view = bits.subarray(1, -1);
+        const expected = Uint16Array.from(view, b => (b + 0x7FFF + ((b >>> 16) & 1)) >>> 16);
+        expect(roundToBf16(new Float32Array(view.buffer, view.byteOffset, view.length))).toEqual(expected);
+    });
 });
 
 describe('getTensorBytesWithout', () => {
@@ -600,11 +640,17 @@ describe('buildQwen38Pack (a made-up model)', () => {
         const folder = await mkdtemp(path.join(scratch, 'q38-'));
         const out = path.join(folder, 'pack');
         const steps: string[] = [];
-        await buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, line => steps.push(line));
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(5000);
+        try {
+            await buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, line => steps.push(line));
+        } finally {
+            clock.mockRestore();
+        }
         const conversions = JSON.parse(await readFile(path.join(out, 'conversions.json'), 'utf8'));
         expect(conversions.tensors.find((r: Record<string, unknown>) => r.name === 'blk.0.ssm_beta.weight'))
             .toMatchObject({ src_type: 'IQ4_NL', dst_type: 'BF16' });
-        // How far it is, which the Models tab shows: the first line when it starts, the last when all is written
+        // At a fixed time only the first tensor and completion should produce progress.
+        expect(steps.filter(line => line.startsWith(PREPARING_MODEL))).toHaveLength(2);
         expect(steps.filter(line => line.startsWith(PREPARING_MODEL)).at(-1))
             .toBe('Preparing the model for the engine (first load only): 0.0 of 0.0 GB');
     });

@@ -145,9 +145,9 @@ export async function readFileRange(file: string, offset: number, length: number
     }
 }
 
-/** Decodes a tensor's values (DECODABLE_TYPES) to F32 as ggml's dequantizers (dequantize_row_*) do. Every type here
- *  decodes exactly: each value is a product of an F16 scale and small integers, which float32 holds without
- *  rounding. Throws for another type. */
+/** Decodes a tensor's values (DECODABLE_TYPES) to F32 using ggml's dequantize_row_* layouts and float32
+ *  operation order. Finite values match the reference without fused multiply-add; NaN payloads are not preserved.
+ *  Reads little-endian GGUF data on the supported x86-64 hosts. Throws for another type. */
 export function decodeValues(raw: Buffer, type: string): Float32Array {
     const decode = DECODERS[type];
     if (!decode)
@@ -170,8 +170,7 @@ const DECODERS: Readonly<Record<string, (raw: Buffer) => Float32Array>> = {
 /** The tensor types decodeValues decodes. */
 export const DECODABLE_TYPES: ReadonlySet<string> = new Set(Object.keys(DECODERS));
 
-// The conversions below loop rather than call a typed array's from() with a function, which took about 100 ns a
-// value in Node 24: with it, the pack of Qwen4-35B-A3B's UD-Q4_K_S took 77 s to make on a Strix Halo PC, 7 s without.
+// Direct loops avoid the per-value callback overhead of typed-array from() during bulk pack conversion.
 
 /** Rounds F32 values to BF16 to nearest-even, halfway cases included, as ggml does for finite values. */
 export function roundToBf16(values: Float32Array): Uint16Array {
@@ -424,8 +423,8 @@ function decodeQ6K(raw: Buffer): Float32Array {
 }
 
 /** Decodes IQ4_NL blocks as ggml's dequantize_row_iq4_nl does. A block of 32 values holds an F16 scale d and 16
- *  bytes, whose low halves index the first 16 values in IQ4_NL_VALUES and high halves the last 16. A value is
- *  d * IQ4_NL_VALUES[index]. */
+ *  bytes. The low nibble of byte j indexes IQ4_NL_VALUES for output j; the high nibble indexes the same table
+ *  for output j + 16. A value is d * IQ4_NL_VALUES[index]. */
 function decodeIq4Nl(raw: Buffer): Float32Array {
     const values = new Float32Array(raw.length / 18 * 32);
     for (let at = 0, y = 0; at < raw.length; at += 18, y += 32) {
