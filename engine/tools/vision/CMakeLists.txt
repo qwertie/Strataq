@@ -73,6 +73,12 @@ if(STRATA_VISION_HIP)
 endif()
 
 add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
+if(STRATA_VISION_HIP)
+  # ggml-hip's GPU code, ~53 MB a chip (kernels for every quantization and attention shape), is stored compressed and
+  # the HIP runtime unpacks it at the start: the release's 9-chip reader went from 499 MB to 52 MB on Windows, with the
+  # same embeddings and picture time on a gfx1151.  (ggml's CUDA build compresses its GPU code by itself.)
+  target_compile_options(ggml-hip PRIVATE --offload-compress)
+endif()
 
 add_executable(strata-vision strata_vision.cpp)
 if(MSVC)   # #3202: the ANSI code page of the process is UTF-8, so a Cyrillic model folder reaches the reader intact (see ../../CMakeLists.txt)
