@@ -1,6 +1,6 @@
 import { type Observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 
 import { getEngine, type EngineBuildStart, type EngineCheck } from '../../../base/engines.ts';
 import { type ModelConfig } from '../../../base/model-configs.ts';
@@ -25,6 +25,11 @@ export const EngineField = observer(function EngineField(p: {
     const build = p.check?.builds[engine.name];
     const [choosing, setChoosing] = useState(false);
     const [buildNote, setBuildNote] = useState<{ text: string; failed?: boolean }>();
+
+    useEffect(() => {
+        if (build && !build.missingLibraries)
+            setBuildNote(undefined);
+    }, [build]);
 
     if (config.exe || choosing)
         return (

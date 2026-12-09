@@ -117,8 +117,9 @@ export class AppServer implements ChatHost {
         this.engineFolders = getEngineFolders(options.folders);
         this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'), () => {
             this.finishedDownloads++;
-            // The download may bring what the last load lacked (its engine, GPU libraries or model)
-            this.modelError = undefined;
+            // A download can supply a missing engine; unrelated load failures still need attention.
+            if (this.modelError?.includes('not on this computer yet'))
+                this.modelError = undefined;
         });
         this.declinedSetupFile = path.join(options.folders.appData, 'engine-downloads-declined');
         this.addRoutes();
@@ -233,7 +234,7 @@ export class AppServer implements ChatHost {
                 info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
             },
             loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
-            finishedDownloads: this.finishedDownloads, active:this.monitor.getActive(),
+            finishedDownloads: this.finishedDownloads, active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
         };
     }

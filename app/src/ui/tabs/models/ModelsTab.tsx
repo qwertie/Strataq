@@ -45,14 +45,12 @@ export const ModelsTab = observer(function ModelsTab() {
     useWatched(selection);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    useEffect(() => {
-        refreshModelConfigs().catch(e => setError((e as Error).message));
-        // The editor closes with the tab
-        return () => editor$.set(undefined);
-    }, []);
-    // A download may bring what the last action lacked (the engine of a load, say)
+    useEffect(() => () => editor$.set(undefined), []);
     const finishedDownloads = useFinishedDownloads();
-    useEffect(() => setError(''), [finishedDownloads]);
+    useEffect(() => {
+        setError('');
+        refreshModelConfigs().catch(e => setError((e as Error).message));
+    }, [finishedDownloads]);
     // Select the loaded model configuration when the tab opens
     useEffect(() => {
         if (!selection.size && status?.model)

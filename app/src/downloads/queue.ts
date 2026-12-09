@@ -63,10 +63,10 @@ export class DownloadQueue {
     private removals = 0;
     /** The callers of whenFinished that wait, with the download each waits for. */
     private readonly waiters: { id: string; resolve(done: boolean): void }[] = [];
-    /** Called whenever a download is done. */
+    /** Called after each successful download. */
     private readonly onDone?: () => void;
 
-    /** Opens the queue kept in `file` and goes on with its downloads; calls `onDone` whenever one is done. */
+    /** Opens the queue kept in `file` and goes on with its downloads; calls `onDone` after each succeeds. */
     constructor(file: string, onDone?: () => void) {
         this.file = file;
         this.onDone = onDone;

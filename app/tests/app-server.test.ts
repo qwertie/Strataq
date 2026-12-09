@@ -71,6 +71,8 @@ describe('AppServer', () => {
         const status = server.getStatus();
         expect(status.model).toBeUndefined();
         expect(status.modelError).toContain('exit code 3');
+        await finishDownload();
+        expect(server.getStatus().modelError).toBe(status.modelError);
     });
 
     it('counts finished downloads and forgets the error of a load that a download may have fixed', async () => {
@@ -79,13 +81,25 @@ describe('AppServer', () => {
         await expect(server.load('m')).rejects.toThrow('not on this computer yet');
         expect(server.getStatus()).toMatchObject({ modelError: expect.stringContaining('not on this computer yet'),
             finishedDownloads: 0 });
-        // (a file already on disk, so that the download finishes without the network)
-        const file = path.join(folder, 'engines.zip');
-        await writeFile(file, 'x');
-        await server.downloads.whenFinished(
-            server.downloads.add({ title: 'Engines', folder, items: [{ file, link: { url: 'http://x', size: 1 } }] }));
+        await finishDownload();
         const status = server.getStatus();
         expect(status.modelError).toBeUndefined();
         expect(status.finishedDownloads).toBe(1);
     });
+
+    it('keeps unrelated load failures visible when downloads finish', async () => {
+        await server.configs.save('m', {});
+        vi.spyOn(LoadedModel, 'load').mockRejectedValue(new Error('Out of memory'));
+        await expect(server.load('m')).rejects.toThrow('Out of memory');
+        await finishDownload();
+        expect(server.getStatus().modelError).toContain('Out of memory');
+    });
+
+    /** Completes a download from an existing file without using the network. */
+    async function finishDownload() {
+        const file = path.join(folder, 'engines.zip');
+        await writeFile(file, 'x');
+        await server.downloads.whenFinished(
+            server.downloads.add({ title: 'Engines', folder, items: [{ file, link: { url: 'http://x', size: 1 } }] }));
+    }
 });

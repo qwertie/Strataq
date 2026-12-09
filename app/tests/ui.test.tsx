@@ -279,13 +279,35 @@ describe('App', () => {
                 await act(async () => findRow(root, 'q4').querySelector('td')!.click());
                 await act(async () => findButton('Edit').click());
                 expect(document.body.textContent).toContain(missing);
+                ANSWERS['/api/engines/download'] = { title: 'AMD engines' };
+                await act(async () => findButton('Download it').click());
+                expect(document.body.textContent).toContain('Downloading AMD engines');
                 ANSWERS['/api/engines/check'] = { builds: { 'strata-qwen4': { exe, builtAt: 0, libDirs: [] } },
                     canBuild: false } satisfies EngineCheck;
                 await finishDownload();
                 expect(document.body.textContent).not.toContain(missing);
                 expect(document.body.textContent).toContain(exe);
+                expect(document.body.textContent).not.toContain('Downloading AMD engines');
             } finally {
+                delete ANSWERS['/api/engines/download'];
                 delete ANSWERS['/api/engines/check'];
+                ANSWERS['/api/status'] = STATUS;
+            }
+        });
+        expect(errors).toEqual([]);
+    });
+
+    it('adds newly downloaded models to the Models tab without reopening it', async () => {
+        window.location.hash = 'models';
+        await withModelList({ unconfigured: [] }, async () => {
+            const root = await showApp();
+            const file = 'C:/models/new-model.gguf';
+            expect(root.textContent).not.toContain('new-model.gguf');
+            ANSWERS['/api/model-configs'] = { configs: [], unconfigured: [file] };
+            try {
+                await finishDownload();
+                expect(root.textContent).toContain('new-model.gguf');
+            } finally {
                 ANSWERS['/api/status'] = STATUS;
             }
         });
