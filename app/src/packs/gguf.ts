@@ -159,7 +159,7 @@ export function decodeValues(raw: Buffer, type: string): Float32Array {
 const DECODERS: Readonly<Record<string, (raw: Buffer) => Float32Array>> = {
     F32: raw => new Float32Array(getBytes(raw)),
     F16: raw => Float32Array.from(new Float16Array(getBytes(raw))),
-    BF16: raw => new Float32Array(Uint32Array.from(new Uint16Array(getBytes(raw)), h => h << 16).buffer),
+    BF16: raw => widenBf16(new Uint16Array(getBytes(raw))),
     Q8_0: decodeQ8,
     Q4_K: raw => decodeQ4KOrQ5K(raw, false),
     Q5_K: raw => decodeQ4KOrQ5K(raw, true),
@@ -170,10 +170,24 @@ const DECODERS: Readonly<Record<string, (raw: Buffer) => Float32Array>> = {
 /** The tensor types decodeValues decodes. */
 export const DECODABLE_TYPES: ReadonlySet<string> = new Set(Object.keys(DECODERS));
 
+// The conversions below loop rather than call a typed array's from() with a function, which took about 100 ns a
+// value in Node 24: with it, the pack of Qwen4-35B-A3B's UD-Q4_K_S took 77 s to make on a Strix Halo PC, 7 s without.
+
 /** Rounds F32 values to BF16 to nearest-even, halfway cases included, as ggml does for finite values. */
 export function roundToBf16(values: Float32Array): Uint16Array {
     const bits = new Uint32Array(values.buffer, values.byteOffset, values.length);
-    return Uint16Array.from(bits, b => (b + 0x7FFF + ((b >>> 16) & 1)) >>> 16);
+    const halves = new Uint16Array(bits.length);
+    for (let i = 0; i < bits.length; i++)
+        halves[i] = (bits[i] + 0x7FFF + ((bits[i] >>> 16) & 1)) >>> 16;
+    return halves;
+}
+
+/** Gets the F32 values of BF16 `halves`, exactly. */
+export function widenBf16(halves: Uint16Array): Float32Array {
+    const bits = new Uint32Array(halves.length);
+    for (let i = 0; i < halves.length; i++)
+        bits[i] = halves[i] << 16;
+    return new Float32Array(bits.buffer);
 }
 
 /** A tensor for writeGguf: its header and a function that makes its data, which is called once, in order. */

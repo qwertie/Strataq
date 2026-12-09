@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import {
-    DECODABLE_TYPES, decodeValues, readFileRange, readGgufModel, roundToBf16, type GgufFile, type GgufModel,
+    DECODABLE_TYPES, decodeValues, readFileRange, readGgufModel, roundToBf16, widenBf16, type GgufFile, type GgufModel,
     type GgufTensor, type GgufValue,
 } from './gguf.ts';
 import { formatPythonJson, type JsonLike } from './python-format.ts';
@@ -332,15 +332,16 @@ function convertTensor(name: string, type: string, form: string, raw: Buffer): C
     if (form === 'BF16') {
         const bits = new Uint32Array(values.buffer, values.byteOffset, values.length);
         if (type === 'F32' && bits.every(b => (b & 0xFFFF) === 0)) {
-            const data = toBuffer(Uint16Array.from(bits, b => b >>> 16));
+            // (which roundToBf16 keeps as they are)
+            const data = toBuffer(roundToBf16(values));
             return { kind: '4', data, dstBytes: data.length, record: {
                 method: "f32->bf16: the values are BF16's (low 16 bits zero)", exact: true, max_abs_err: 0 } };
         }
         const halves = roundToBf16(values);
         const data = toBuffer(halves);
         const method = `${FLOAT_TYPES.has(type) ? lower : 'dequantize'}->bf16 round-to-nearest-even (--compat-bf16)`;
-        const got = new Float32Array(Uint32Array.from(halves, h => h << 16).buffer);
-        return { kind: '4', data, dstBytes: data.length, record: { method, ...compareValues(got, values) } };
+        return { kind: '4', data, dstBytes: data.length,
+            record: { method, ...compareValues(widenBf16(halves), values) } };
     }
     if (form === 'F16') {
         const halves = new Float16Array(values);
