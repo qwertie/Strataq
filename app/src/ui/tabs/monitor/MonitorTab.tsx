@@ -85,6 +85,7 @@ export const MonitorTab = observer(function MonitorTab() {
                 <div className="muted">
                     Model configuration {m.config} · {m.family} · context {formatInt(m.maxContext)} tokens
                     {m.info.engine ? ` · engine ${m.info.engine}` : ''}
+                    {m.engineStatus ? ` · ${m.engineStatus}` : ''}
                 </div>
             </Section>
             <div className="cards">

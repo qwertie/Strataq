@@ -232,6 +232,7 @@ export class AppServer implements ChatHost {
             model: m && {
                 config: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
                 info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
+                engineStatus: m.engine.status,
             },
             loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
             finishedDownloads: this.finishedDownloads, active: this.monitor.getActive(),

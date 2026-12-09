@@ -55,6 +55,8 @@ export interface ServerStatus {
         caps: string[];
         /** Why the model cannot read pictures; absent if it can. */
         picturesOff?: string;
+        /** What the engine is still loading after it became ready (the experts, say); absent once it has finished. */
+        engineStatus?: string;
     };
     /** Name of the model configuration being loaded, while its engine starts. */
     loading?: string;

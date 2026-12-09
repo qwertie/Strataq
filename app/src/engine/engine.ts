@@ -62,7 +62,8 @@ export interface GenerateOptions {
 /**
  *  A running engine program (`strata-qwen4`, `strata-ds41`, `strata-q36`) and the line protocol on its standard
  *  input and output (docs/contracts/requests.md): `RUN` generations whose events come back prefixed with their
- *  request id, `ASK` commands whose replies are prefixed with their command id, and untagged `STATS` lines.
+ *  request id, `ASK` commands whose replies are prefixed with their command id, and untagged `STATS` and `STATUS`
+ *  lines.
  *
  *  Emits `stats` (an `EngineStats`) once a second on engines that report them, `line` for each untagged line it
  *  does not understand, and `exit` (exit code) when the program ends.
@@ -76,6 +77,9 @@ export class Engine extends EventEmitter {
     maxContext = 0;
     /** Gets the latest `STATS` line. */
     stats?: EngineStats;
+    /** Gets the text of the engine's latest `STATUS` line, which says what it is loading (the experts after `READY`,
+     *  say); undefined once it says it has finished, and when it becomes ready. */
+    status?: string;
     /** Gets the last lines of the engine's log, for error messages. */
     readonly logTail: string[] = [];
     exitCode?: number | null;
@@ -114,9 +118,11 @@ export class Engine extends EventEmitter {
         });
     }
 
-    /** Starts an engine and waits until it is ready. Throws with the end of its log if it exits first or does
-     *  not get ready within `readyTimeoutS` seconds. */
-    static async start(command: EngineCommand, readyTimeoutS = 900): Promise<Engine> {
+    /** Starts an engine and waits until it is ready. `onStatus` gets the text of each `STATUS` line before then
+     *  (what the engine is loading). Throws with the end of its log if it exits first or does not get ready within
+     *  `readyTimeoutS` seconds. */
+    static async start(command: EngineCommand, readyTimeoutS = 900,
+        onStatus?: (status: string | undefined) => void): Promise<Engine> {
         const engine = new Engine(command);
         const lines = createInterface({ input: engine.child.stdout, crlfDelay: Infinity });
         await new Promise<void>((resolve, reject) => {
@@ -136,10 +142,13 @@ export class Engine extends EventEmitter {
                         const [k, v = ''] = pair.split('=', 2);
                         engine.info[k] = v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
                     }
+                } else if (engine.readStatus(line)) {
+                    onStatus?.(engine.status);
                 } else if (line.startsWith('READY')) {
                     const [, ctx, ...caps] = line.split(' ');
                     engine.maxContext = Number(ctx);
                     caps.forEach(c => engine.caps.add(c));
+                    engine.status = undefined;   // (the start's status ends with it)
                     clearTimeout(timer);
                     engine.off('exit', onEarlyExit);
                     lines.off('line', onLine);
@@ -377,9 +386,17 @@ export class Engine extends EventEmitter {
                 this.stats = JSON.parse(line.slice(6));
                 this.emit('stats', this.stats);
             } catch { /* a malformed line is skipped; the next comes in a second */ }
-        } else {
+        } else if (!this.readStatus(line)) {
             this.emit('line', line);
         }
+    }
+
+    /** Keeps the text of a `STATUS` line in `status` (undefined for an empty one) and tells whether `line` was one. */
+    private readStatus(line: string): boolean {
+        if (line !== 'STATUS' && !line.startsWith('STATUS '))
+            return false;
+        this.status = line.slice(7) || undefined;
+        return true;
     }
 
     private write(line: string) {
