@@ -1,15 +1,15 @@
 import { observer } from '@legendapp/state/react';
 import { useEffect, useState } from 'react';
 
-import { type EngineStats, type MemoryReport } from '../../../base/engine-types.ts';
+import { type EngineStats } from '../../../base/engine-types.ts';
 import { formatInt, formatRate, formatTime } from '../../../base/format.ts';
 import { type RequestSummary } from '../../../base/monitor-types.ts';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, Section } from '../../common/layout.tsx';
 import { Sparkline } from '../../common/Sparkline.tsx';
 import { Table } from '../../common/Table.tsx';
+import { useMemoryReport } from '../../data/memory-report.ts';
 import { callApi, server$, usePolling } from '../../data/server.ts';
-import { LiveSettings } from './LiveSettings.tsx';
 import { MemoryBars } from './MemoryBars.tsx';
 
 /** A speed shown on a card: its label, unit and how it is computed from two consecutive `STATS` lines. */
@@ -48,27 +48,20 @@ const METRICS: Metric[] = [
     },
 ];
 
-/** The Monitor tab: the loaded model's speeds, memory, live settings and current requests. */
+/** The Monitor tab: the loaded model's speeds, memory and current requests. */
 export const MonitorTab = observer(function MonitorTab() {
     const status = server$.status.get();
     const [history, setHistory] = useState<EngineStats[]>([]);
-    const [memory, setMemory] = useState<MemoryReport>();
-    const [memoryError, setMemoryError] = useState('');
+    const { memory, error: memoryError, setError: setMemoryError, changeSettings } = useMemoryReport();
     // Pool sizes changed on the memory bars since they were last saved as the model configuration's defaults.
     // This reminder lasts only while the tab is mounted; switching tabs discards it.
     const [unsavedSizes, setUnsavedSizes] = useState<string[]>([]);
     const loaded = !!status?.model;
     useEffect(() => {
         setUnsavedSizes([]);
-        setMemory(undefined);
-        setMemoryError('');
         setHistory([]);
     }, [status?.model?.config, status?.loading]);
     usePolling(async () => loaded && setHistory(await callApi<EngineStats[]>('GET', '/api/stats')), 2000, [loaded]);
-    usePolling(async () => {
-        if (loaded)
-            await refreshMemory();
-    }, 3000, [loaded]);
 
     if (!status?.model)
         return <div className="muted" style={{ textAlign: 'center', marginTop: 40 }}>No model is loaded.</div>;
@@ -108,25 +101,7 @@ export const MonitorTab = observer(function MonitorTab() {
                 {memoryError && <div className="error-box">{memoryError}</div>}
                 {memory && <MemoryBars report={memory} onChange={resizePools}/>}
             </Section>
-            {memory && <LiveSettings report={memory} onApply={changeSettings}/>}
         </FlexColumn>);
-
-    async function refreshMemory() {
-        try {
-            setMemory(await callApi<MemoryReport>('GET', '/api/memory'));
-            setMemoryError('');
-        } catch (e) {
-            setMemoryError((e as Error).message);
-        }
-    }
-
-    /** Changes live settings and gets the engine's report afterwards; with `save`, they also become the model
-     *  configuration's defaults, including the current values of `saveAlso`. Throws the engine's refusal. */
-    async function changeSettings(set: Record<string, number | string>, save = false, saveAlso: string[] = []) {
-        const report = await callApi<MemoryReport>('POST', '/api/memory', { set, save, saveAlso });
-        setMemory(report);
-        return report;
-    }
 
     /** Tracks the pool sizes changed through the memory bars for the model configuration's save button. */
     async function resizePools(set: Record<string, number | string>) {

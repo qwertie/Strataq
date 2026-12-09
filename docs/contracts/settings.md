@@ -8,7 +8,7 @@ shared ones, without retired ones. The app's model configuration editor shows th
 Each line on stdout is one setting, its fields separated by tabs:
 
 ```text
-ds4-async-t	int	default	0	Sets the largest decode window, in rows, that runs on the async path. Default 8. ...
+ds4-async-t	int	default	0	Sets the largest decode window, in rows, that runs on the async path. Default 8. ...	8
 ```
 
 1. The name. The command-line option is `--<name>` and the environment variable `STRATA_<NAME>` (upper case, `_`
@@ -20,5 +20,8 @@ ds4-async-t	int	default	0	Sets the largest decode window, in rows, that runs on 
    by its name (or an alias of it in the list), and their memory report's `SETTINGS` line gives its value under
    that name ([memory.md](memory.md)).
 5. What it does and its default, in one or two sentences.
+6. The default as short text, for the app's model configuration editor: a value such as `8`, or a few words where
+   the engine works it out, such as `per card`. Empty for a setting whose default only the description gives. Where
+   engines differ, each lists its own (`draft-rule`: `exact` in strata-qwen4, `speculative` in strata-ds41).
 
 An engine older than this option prints nothing on stdout for it.

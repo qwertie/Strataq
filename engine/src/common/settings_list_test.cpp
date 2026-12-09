@@ -85,6 +85,13 @@ int main() {
     check(listing.find("\npcie-frac\t") == std::string::npos &&
               listing.find("\ncpu-iq-all-exact1\t") == std::string::npos,
           "another family's and retired settings left out");
+    // a line's last field is the default: the engine's own, else the shared one, else empty
+    const auto is_listed_with_default = [&](const std::string& name, const std::string& value) {
+        const size_t at = listing.find('\n' + name + '\t'), end = listing.find('\n', at + 1);
+        return at != std::string::npos && listing.compare(end - value.size() - 1, value.size() + 1, '\t' + value) == 0;
+    };
+    check(is_listed_with_default("draft-rule", "speculative") && is_listed_with_default("rows", "8") &&
+              is_listed_with_default("pause-dir", ""), "defaults listed");
     std::puts("settings_list_test: passed");
     return 0;
 }

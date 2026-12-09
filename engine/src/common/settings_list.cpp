@@ -424,8 +424,6 @@ constexpr SettingInfo kSettings[] = {
      "Sets how many conversations decode together. Default: the engine's batch slots.", true},
     {"conversation-idle-seconds", Int, Shared, Default,
      "Sets the age after which an idle conversation may leave the GPU when memory is short. Default 66.", true},
-    {"conversation-tokens", Int, Shared, Default,
-     "Sets the most tokens one conversation may hold. Default: the loaded capacity.", true},
     {"copy-back", Text, Shared, Default,
      "Copies experts the GPU's pool evicts to the RAM's pool: auto (where faster than the SSD), on or off.", true},
     {"decode-share-percent", Int, Shared, Default,
@@ -461,6 +459,9 @@ constexpr SettingInfo kSettings[] = {
     {"lookup-chain", Int, Shared, Default,
      "Sets how many tokens a lookup in the conversation may draft (0 to 7). Default 0, off.", true},
     {"lookup-chain-min", Int, Shared, Default, "Sets the shortest match a lookup drafts from. Default 3."},
+    {"max-context-live", Int, Shared, Default,
+     "Sets the most tokens one conversation may hold; can change up to the loaded capacity (max-context). Default: "
+     "the loaded capacity; a larger value acts as it.", true},
     {"mtp-max-t", Int, Shared, Default, "Sets the rows a model drafter's step may take. Default: the model's."},
     {"pause-dir", Text, Shared, Default,
      "Sets the folder for conversations paused to the SSD. Default: the temporary folder's <program name>."},
@@ -1816,6 +1817,76 @@ std::string negate(std::string_view value) {
     return end != v.c_str() && *end == '\0' && errno == 0 && n >= 0 && n <= INT32_MAX ? std::to_string(-n) : v;
 }
 
+/// A setting's default as short text, which --list-settings gives for the app's model configuration editor: a value,
+/// or a few words where the engine works it out. A Shared entry applies to every engine without its own.
+struct SettingDefault {
+    const char* name;
+    SettingOwner owner;
+    const char* value;
+};
+
+/// The defaults of the settings that the app's editor shows, by name; each is in kSettings (checked below).
+constexpr SettingDefault kDefaults[] = {
+    {"adapt-overlap", Qwen38, "on"},
+    {"adapt-overlap", DSV41, "off"},
+    {"batch-groups", Shared, "1"},
+    {"concurrent", Shared, "--batch, or 1"},
+    {"conversation-idle-seconds", Shared, "66"},
+    {"copy-back", Shared, "auto"},
+    {"decode-share-percent", Shared, "50"},
+    {"disk-skip-hack", Shared, "0"},
+    {"draft-confidence-pct", Qwen38, "0"},
+    {"draft-confidence-pct", DSV41, "50"},
+    {"draft-cumulative-pct", Qwen38, "0"},
+    {"draft-cumulative-pct", DSV41, "per card"},
+    {"draft-rule", Qwen38, "exact"},
+    {"draft-rule", DSV41, "speculative"},
+    {"drafter", Shared, "auto"},
+    {"ds4-async-t", DSV41, "8"},
+    {"expert-drop-pct-hack", Shared, "0"},
+    {"expert-skip-hack", Qwen38, "per model and card"},
+    {"expert-skip-hack", DSV41, "0"},
+    {"gpu-mib", Shared, "the GPU's free memory"},
+    {"lookahead", Shared, "from the drafter"},
+    {"lookup-chain", Shared, "0"},
+    {"max-context-live", Shared, "max-context"},
+    {"ram-mib", Shared, "the free RAM"},
+    {"route-prior-pct", Shared, "0"},
+    {"rows", Shared, "8"},
+    {"save-on-shutdown", Shared, "off"},
+    {"ssd-pause-mib", Shared, "8192"},
+    {"step-profile", Shared, "off"},
+    {"suffix-draft", Shared, "0"},
+    {"tokens-max", Shared, "max-context"},
+    {"tokens-min", Shared, "8192"},
+    {"vram-conversations", Shared, "per card"},
+    {"vram-reserve-mib", Shared, "256"},
+};
+
+/// Gets the first setting that kDefaults names and kSettings does not list (nullptr: none).
+constexpr const char* find_unlisted_default() {
+    for (const SettingDefault& d : kDefaults)
+        if (std::none_of(std::begin(kSettings), std::end(kSettings),
+                         [&](const SettingInfo& s) { return std::string_view(s.name) == d.name; }))
+            return d.name;
+    return nullptr;
+}
+static_assert(find_unlisted_default() == nullptr, "kDefaults names a setting that kSettings does not list");
+
+/// Gets the default of setting `name` in the engine of `owner` from kDefaults ("" if it gives none).
+const char* find_default(std::string_view name, SettingOwner owner) {
+    const char* shared = "";
+    for (const SettingDefault& d : kDefaults) {
+        if (name != d.name)
+            continue;
+        if (d.owner == owner)
+            return d.value;
+        if (d.owner == Shared)
+            shared = d.value;
+    }
+    return shared;
+}
+
 constexpr SettingAlias kAliases[] = {
     // older names of engine options: strata-dsv41's and strata-q36's, and the Qwen engines' --prefill and --native,
     // which older presets have and the app still writes (app/src/base/settings.ts)
@@ -1906,7 +1977,7 @@ std::string get_settings_listing(std::string_view program) {
     for (const SettingInfo& s : kSettings)
         if ((s.owner == Shared || s.owner == own) && s.status != Retired)
             out += std::string(s.name) + '\t' + kKinds[(int) s.kind] + '\t' + kStatuses[(int) s.status] + '\t' +
-                   (s.live ? '1' : '0') + '\t' + s.doc + '\n';
+                   (s.live ? '1' : '0') + '\t' + s.doc + '\t' + find_default(s.name, own) + '\n';
     return out;
 }
 

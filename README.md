@@ -33,7 +33,7 @@ so they serve several conversations at once, start answering sooner, and change 
   with little RAM to one that holds every expert on the GPU, no specialized modes or code paths. Experts move
   between the GPU and RAM by how often they are used.
 - **Live settings.** Most settings (conversations at once, token budgets, the VRAM reserve, pool sizes, drafting,
-  prompt chunk size and more) change while the model runs, from the Monitor tab. Each setting has a
+  prompt chunk size and more) change while the model runs, from the Settings tab. Each setting has a
   tooltip that says what it is for and how to use it.
 - **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
@@ -90,7 +90,7 @@ Download tab also offers, are not tested.
 **Qwen3.6-35B-A3B** (Unsloth files): `UD-Q4_K_XL` (22.9 GB file; plan for 32 GB of RAM),
 `UD-Q6_K_XL` (32.6 GB, 44 GB) and `Q8_0` (37.8 GB, 52 GB).
 
-**DeepSeek V4.1-Flash** (ISTA-DAS sets): `IST-DAS-1.75bpw` (239 GB download),
+**DeepSeek V4.1-Flash 1017** (ISTA-DAS sets): `IST-DAS-1.75bpw` (239 GB download),
 `IST-DAS-2.00bpw` (257 GB), `IST-DAS-2.25bpw` (274 GB) and `ISTA-DAS-Coder` (191 GB). It needs a graphics card with
 12 GB or more, at least 46 GB of RAM (64 GB is comfortable) and an NVMe SSD.
 

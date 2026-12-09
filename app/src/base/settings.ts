@@ -1,6 +1,6 @@
 import { type EngineSetting, type LiveValues } from './engine-types.ts';
 import { formatBytesPrecisely } from './format.ts';
-import { getConversationSizes, MODEL_NAMES, type SizedModel } from './model-sizes.ts';
+import { getConversationSizes, MODEL_NAMES, type ConversationSizes, type SizedModel } from './model-sizes.ts';
 import { type ModelFamily } from './model-configs.ts';
 
 /**
@@ -14,13 +14,14 @@ export interface SettingInfo {
      *  name (getSettingName). */
     live?: boolean;
     label: string;
-    /** What it does, shown in an InfoTip. A function gets the live values, for help that quotes them. */
-    help: string | ((s: LiveValues) => string);
+    /** What it does, shown in an InfoTip. A function gets the live values and the model's conversation sizes, if
+     *  known, for help that quotes them. */
+    help: string | ((s: LiveValues, sizes?: ConversationSizes) => string);
     /** A table shown below the help, for one model if one is chosen (otherwise for all). */
     helpTable?: (model?: SizedModel) => HelpTable;
     /** `switch`: a flag with the value on/off; `flag`: a flag that is present or absent; `file`, `folder`: a
-     *  path. */
-    kind: 'int' | 'number' | 'switch' | 'flag' | 'file' | 'folder' | 'text' | 'words';
+     *  path; `int-list`: whole numbers separated by commas. */
+    kind: 'int' | 'number' | 'switch' | 'flag' | 'file' | 'folder' | 'text' | 'words' | 'int-list';
     /** The choices of a `words` setting: the value and its label. */
     words?: readonly (readonly [string, string])[];
     /** The choice a `words` setting's flag given without a value means, if the engine takes it bare. */
@@ -30,6 +31,12 @@ export interface SettingInfo {
     max?: number | ((s: LiveValues) => number | undefined);
     /** Shown outside the "More settings" part of the model configuration editor. */
     basic?: boolean;
+    /** The default of an engine option that the engine's `--list-settings` does not give (EngineSetting.default). */
+    default?: string;
+    /** Another setting's flag whose value in the model configuration is this one's default. */
+    defaultFrom?: string;
+    /** Shown in the empty box instead of the default. */
+    placeholder?: string;
     /** Families whose engine takes it; all if absent. */
     families?: ModelFamily[];
     /** True if changing it trades answer quality for speed; the UI shows such settings last, under "Performance
@@ -60,6 +67,9 @@ const EXPERT_SKIP_HELP = 'In each layer the model picks several experts for each
     + 'room for more: then the expert is used and brought into the GPU. A left-out expert still counts as used when '
     + 'the GPU chooses which experts to keep.';
 
+/** Tokens of the example in the help of the SSD's room for paused conversations. */
+const EXAMPLE_TOKENS = 500_000;
+
 /** Every setting Strataq shows, basic ones first, then in the order of the editor's advanced part. */
 export const SETTINGS: readonly SettingInfo[] = [
     {
@@ -71,10 +81,11 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: 'The model\'s first GGUF file (the one named …-00001-of-0000N.gguf).',
     },
     {
-        flag: '--max-context', label: 'Max context per conversation', kind: 'int', unit: 'tokens', basic: true,
+        flag: '--max-context', label: 'Per-conversation token limit (max)', kind: 'int', unit: 'tokens', basic: true,
         min: 256,
         help: 'The longest conversation allowed (in tokens, which are words or parts of words). This limit cannot '
-            + 'be raised while the model is loaded because it requires a little fixed memory per token (see table). '
+            + 'be raised while the model is loaded because it requires a little fixed memory per token (see table); '
+            + '"Per-conversation token limit (live)" can lower it while the model runs. '
             + 'However, the vast majority of conversation memory is not reserved until it is needed, so you can '
             + 'use a larger number here than you could on other engines that preallocate memory for the maximum '
             + 'conversation size.',
@@ -89,11 +100,22 @@ export const SETTINGS: readonly SettingInfo[] = [
         }),
     },
     {
-        flag: '--conversation-tokens', live: true, label: 'Per-conversation token limit', kind: 'int',
-        unit: 'tokens', min: 1, max: s => getNumber(s.context_capacity),
-        help: s => 'The longest a conversation may get, up to the loaded capacity'
-            + (s.context_capacity ? ` (${fmt(s.context_capacity)} tokens)` : '') + '. To raise the capacity, change '
-            + '"Max context per conversation" and reload the model.',
+        flag: '--kv', label: 'Context storage quality', kind: 'words', families: ['qwen'], basic: true,
+        default: 'fp16',
+        words: [
+            ['fp16', 'fp16 (exact)'], ['int8', 'int8 (half the memory)'], ['k8v4', 'k8v4'],
+            ['q4_0', 'q4_0 (not recommended)'],
+        ],
+        help: 'How the attention keys and values of each conversation are stored. int8 takes half the memory of '
+            + 'fp16; k8v4 keeps keys at int8 and values at 4 bits; q4_0 takes half the memory of int8 (not '
+            + 'recommended).',
+    },
+    {
+        flag: '--max-context-live', live: true, label: 'Per-conversation token limit (live)', kind: 'int',
+        unit: 'tokens', min: 1, max: s => getNumber(s.context_capacity), defaultFrom: '--max-context',
+        help: s => 'The longest a conversation may get. It can change while the model runs, up to "Per-conversation '
+            + 'token limit (max)"' + (s.context_capacity ? ` (${fmt(s.context_capacity)} tokens)` : '') + ', which '
+            + 'is also its default; a larger value acts as that. To go higher, raise the max and reload the model.',
     },
     {
         flag: '--ple-gguf', label: 'PLE table file', kind: 'file', families: ['qwen'],
@@ -101,24 +123,19 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--mtp', label: 'Drafter (MTP) folder', kind: 'folder', families: ['qwen'],
-        help: 'Folder of the multi-token-prediction layer, which guesses several tokens ahead to speed up answers.',
+        placeholder: 'found with the model',
+        help: 'Folder of the multi-token-prediction layer, which guesses several tokens ahead to speed up answers. '
+            + 'Normally left blank: Strataq then finds the drafter with the model (inside its GGUF file, or a '
+            + 'drafter file in its folder or in a "-shared" folder beside it) and prepares it in the model\'s pack.',
     },
     {
-        flag: '--kv', label: 'Context storage', kind: 'words', families: ['qwen'],
-        words: [
-            ['fp16', 'fp16 (exact)'], ['int8', 'int8 (half the memory)'], ['k8v4', 'k8v4'], ['q4_0', 'q4_0 (quarter)'],
-        ],
-        help: 'How the attention keys and values of each conversation are stored. int8 takes half the memory of '
-            + 'fp16; q4_0 half of int8, slightly less precise; k8v4 keeps keys at int8 and values at 4 bits.',
+        flag: '--gpu-mib', live: true, label: 'GPU pool size (MiB)', kind: 'int-list',
+        help: 'Size of the main graphics memory allocation. Used for dense weights, experts, conversations, prompt '
+            + 'processing and the drafter. With the model split over several GPUs, give one size per GPU, separated '
+            + 'by commas. Drag a GPU bar\'s divider on the Monitor tab to change it while the model runs.',
     },
     {
-        flag: '--gpu-mib', live: true, label: 'GPU pool', kind: 'text', unit: 'MiB',
-        help: 'Graphics memory the engine\'s pool takes for experts and conversations, with the dense weights of '
-            + 'the model\'s layers on the GPU. With the model split over several GPUs, give one size per GPU, '
-            + 'separated by commas. Drag a GPU bar\'s divider on the Monitor tab to change it while the model runs.',
-    },
-    {
-        flag: '--ram-mib', live: true, label: 'RAM pool', kind: 'int', unit: 'MiB', min: 0,
+        flag: '--ram-mib', live: true, label: 'RAM pool size (MiB)', kind: 'int', min: 0,
         help: 'System memory the engine\'s pool takes for experts that do not fit in the GPU and for paused '
             + 'conversations.',
     },
@@ -126,8 +143,10 @@ export const SETTINGS: readonly SettingInfo[] = [
         flag: '--vram-reserve-mib', live: true, label: 'Reserve free VRAM', kind: 'int', unit: 'MiB',
         min: 0,
         help: 'Graphics memory left free on each GPU for other programs and for the engine\'s buffers outside the '
-            + 'pools. Qwen3.8-Flash-Next\'s GPU picture reader needs about 1,536 MiB of it, so keep 2,048 MiB or more '
-            + 'for pictures. A change applies when a pool next grows.',
+            + 'pools. If the GPU pool size is too large to leave this reserve, you get a smaller pool than you asked '
+            + 'for. A change applies when a pool next grows. A Qwen model\'s picture reader is a separate program that '
+            + 'starts with the first picture and takes graphics memory outside the pool; if it cannot start on the '
+            + 'GPU, it reads pictures on the CPU instead.',
     },
     {
         flag: '--concurrent', live: true, label: 'Conversations at once', kind: 'int', min: 1,
@@ -150,7 +169,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--tokens-max', live: true, label: 'Max conversation tokens (all)', kind: 'int', unit: 'tokens',
-        min: s => getNumber(s['tokens-min']) ?? 0,
+        min: s => getNumber(s['tokens-min']) ?? 0, defaultFrom: '--max-context',
         help: s => 'The GPU token budget shared by all conversations. '
             + (s.token_bytes ? `Each token takes about ${fmt(s.token_bytes)} bytes. ` : '')
             + 'If the largest two conversations do not fit, only one can run at a time.',
@@ -224,9 +243,16 @@ export const SETTINGS: readonly SettingInfo[] = [
             + '(0: off).',
     },
     {
-        flag: '--ssd-pause-mib', live: true, label: 'SSD for paused conversations', kind: 'int',
-        unit: 'MiB',
-        min: 0, help: 'Disk space conversations may be paused to when VRAM and RAM are full.',
+        flag: '--ssd-pause-mib', live: true, label: 'Max SSD space for paused conversations (MiB)', kind: 'int',
+        min: 0,
+        help: (s, sizes) => {
+            const perToken = getNumber(s.token_bytes) ?? sizes?.perToken;
+            const perConversation = getNumber(s.conversation_bytes) ?? sizes?.perConversation ?? 0;
+            const mib = perToken && Math.ceil((EXAMPLE_TOKENS * perToken * 1.001 + perConversation) / 2 ** 20);
+            return 'Disk space conversations may be paused to when VRAM and RAM are full.' + (mib
+                ? ` Example: ${fmt(mib)} MiB is enough to store ${fmt(EXAMPLE_TOKENS)} tokens (in one conversation).`
+                : '');
+        },
     },
     {
         flag: '--save-on-shutdown', live: true, label: 'Save conversations on shutdown', kind: 'switch',
@@ -290,7 +316,9 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--step-profile', live: true, label: 'Log each step\'s timing', kind: 'switch',
-        help: 'Writes the host times of each decode step to the model\'s log. The log grows quickly.',
+        help: 'Writes the host times of each decode step to the model\'s log. The log grows quickly. The log is the '
+            + 'model configuration\'s "Log file", or else <name>.log in Strataq\'s logs folder: the checkout\'s logs '
+            + 'folder when Strataq runs from a checkout, otherwise the logs folder in its data folder.',
     },
     {
         flag: '--ds4-async-t', label: 'Largest window on the async path', kind: 'int', unit: 'rows', min: 1,
@@ -301,20 +329,15 @@ export const SETTINGS: readonly SettingInfo[] = [
             + '2026-10-25. The answers are the same; only the scheduling changes.',
     },
     {
-        flag: '--resident-experts', label: 'Low-RAM resident mode', kind: 'flag', families: ['qwen'],
-        help: 'For PCs with little RAM: the experts\' file is mapped and the CPU\'s experts stay in RAM (page-locked '
-            + 'when possible), leaving 4 GiB free. Gives the same answers.',
+        flag: '--expert-profile', label: 'Expert profile file', kind: 'file', placeholder: 'chosen by Strataq',
+        help: 'Fills the GPU with the experts this profile lists at start, instead of learning them from use. '
+            + 'Default: for a Qwen model, the profile its engine learned from your use and saved in the model\'s '
+            + 'pack (strataq-packs/<model>/expert-profile.bin), or before the first save, the profile for Qwen3.8 '
+            + 'in Strataq\'s data folder if it fits the model; for DeepSeek, the profile in its pack, which Strataq '
+            + 'copies there from its data/dsv41 folder.',
     },
     {
-        flag: '--spec', label: 'Drafter window', kind: 'int', min: 1, families: ['qwen'],
-        help: 'How many tokens the MTP drafter proposes per check.',
-    },
-    {
-        flag: '--expert-profile', label: 'Expert profile file', kind: 'file',
-        help: 'Fills the GPU with the experts this profile lists at start, instead of learning them from use.',
-    },
-    {
-        flag: '--vision', label: 'Read pictures', kind: 'switch',
+        flag: '--vision', label: 'Read pictures', kind: 'switch', default: 'on',
         help: 'Lets the model read pictures in messages; on unless set to off. A Qwen model needs the file of its '
             + 'picture reader (mmproj-....gguf) beside the model or in the folder above, and the picture reader '
             + 'program (strata-vision) built. DeepSeek reads pictures itself, with the same file beside it.',
@@ -344,14 +367,19 @@ export function getSettingName(s: SettingInfo): string {
     return s.flag.slice(2);
 }
 
-/** Gets a setting's help text for the current live values. */
-export function getHelp(setting: SettingInfo, values: LiveValues = {}): string {
-    return typeof setting.help === 'function' ? setting.help(values) : setting.help;
+/** Gets a setting's help text for the current live values and the model's conversation sizes. */
+export function getHelp(setting: SettingInfo, values: LiveValues = {}, sizes?: ConversationSizes): string {
+    return typeof setting.help === 'function' ? setting.help(values, sizes) : setting.help;
 }
 
 /** Gets a bound of a setting for the current live values. */
 export function getBound(bound: SettingInfo['min'], values: LiveValues = {}): number | undefined {
     return typeof bound === 'function' ? bound(values) : bound;
+}
+
+/** Tells whether a setting's value is whole numbers separated by commas, as an `int-list` setting takes. */
+export function isIntList(value: string | true): boolean {
+    return value !== true && /^\d+(?:,\d+)*$/.test(value);
 }
 
 /** Gets a reported value if it is a number. */

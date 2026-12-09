@@ -794,8 +794,13 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
         settings_.draft_rule = facts_.draft_rule;
     settings_.prompt_chunk = model_.get_prompt_ceiling();
     apply_settings();
-    if (settings_.conversation_context < 0)
-        settings_.conversation_context = std::min(facts_.context, settings_.tokens_max);
+    // A live limit above what loads (max-context, tokens-max) acts as that limit instead of failing the start
+    const int64_t most_context = std::min(facts_.context, settings_.tokens_max);
+    if (settings_.conversation_context > most_context)
+        say("max-context-live %lld is above the most a conversation can hold here; using %lld\n",
+            (long long) settings_.conversation_context, (long long) most_context);
+    if (settings_.conversation_context < 0 || settings_.conversation_context > most_context)
+        settings_.conversation_context = most_context;
     (void) gpu_token_budget_.try_set_limit((uint64_t) settings_.tokens_max);
     std::error_code ec;   // a folder that cannot be found or made fails each pause's save, which says so
     const std::filesystem::path dir = settings.pause_dir.empty()
@@ -2933,7 +2938,7 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
         grown += pool.pages_for(probe) * pool.page_bytes();
     }
     const auto on = [](bool b) { return std::string(b ? "on" : "off"); };
-    report.add_settings({{"conversation-tokens", settings_.conversation_context},
+    report.add_settings({{"max-context-live", settings_.conversation_context},
                          {"context_capacity", facts_.context},
                          {"concurrent", settings_.step.concurrent},
                          {"vram-conversations", settings_.vram_conversations},

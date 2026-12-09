@@ -230,6 +230,23 @@ describe('DownloadQueue', () => {
             await queue.close();
         }
     });
+
+    it('keeps a paused download\'s progress', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'pause-'));
+        FILES.set('/pause.bin', Buffer.alloc(1000));
+        heldFiles.add('/pause.bin');
+        const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+        try {
+            queue.add({ title: 'pause.bin', folder, items: [{ file: path.join(folder, 'pause.bin'),
+                link: { url: `${base}/pause.bin`, size: 1000 } }] });
+            await expect.poll(() => queue.getStates()[0].doneBytes).toBeGreaterThan(0);
+            queue.pause(queue.getStates()[0].id);
+            await queue.close();
+            expect(queue.getStates()[0]).toMatchObject({ status: 'paused', doneBytes: 500 });
+        } finally {
+            await queue.close();
+        }
+    });
 });
 
 describe('planTensorFile', () => {

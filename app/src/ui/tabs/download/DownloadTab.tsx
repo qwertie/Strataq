@@ -70,7 +70,8 @@ const FIT_WORDS: Record<PackFit, string> = {
     'too-big': 'more than this PC\'s memory: it runs, but reads some experts from the SSD, which is slower',
 };
 
-/** Chooses what to download: a model family, one of its packs, its add-ons and the models folder. */
+/** Chooses what to download: the models folder, a model family, one of its packs and its add-ons. No family is
+ *  chosen at first, so that the reader notices the choice; until one is, the rest is hidden. */
 const DownloadChooser = observer(function DownloadChooser(p: {
     overview: DownloadsOverview;
     onDownload(request: DownloadRequest): Promise<void>;
@@ -85,23 +86,29 @@ const DownloadChooser = observer(function DownloadChooser(p: {
     const [selection] = useState(() => new WatchableSet<string>());
     useWatched(selection);
     const [busy, setBusy] = useState(false);
-    const family = families.find(f => f.id === form$.family.get()) ?? families[0];
-    const recommended = findRecommendedPack(family, memoryGB);
+    const family = families.find(f => f.id === form$.family.get());
+    const recommended = family && findRecommendedPack(family, memoryGB);
     const columns = useMemo(() => getPackColumns(memoryGB, recommended?.id), [memoryGB, recommended?.id]);
     useEffect(() => {
         selection.clear();
         if (recommended)
             selection.add(recommended.id);
-    }, [family.id]);
+    }, [family?.id]);
+    const folderField = <PathField label="Models folder" kind="folder" value={form$.folder} placeholder={modelsFolder}
+        info={`Each model goes in its own folder inside this one: <model>/<pack>.`}/>;
+    const modelField = <Select label="Model" value={form$.family} emptyLabel="(choose a model)"
+        choices={families.map(f => [f.id, f.title] as const)}/>;
+    if (!family)
+        return <FlexColumn gap={10}>{folderField}{modelField}</FlexColumn>;
     const pack = family.packs.find(x => selection.has(x.id));
     const holdAddon = (addon: DownloadAddon) => holdWithDefault(form$.addons[addon.kind], true);
     const familyFolder = joinPath(form$.folder.get() || modelsFolder, family.id);
 
     return (
         <FlexColumn gap={10}>
+            {folderField}
             <FlexRow align="flex-end" wrap gap={14}>
-                <Select label="Model" value={holdWithDefault(form$.family, families[0].id)}
-                    choices={families.map(f => [f.id, f.title] as const)}/>
+                {modelField}
                 <span className="muted" style={{ flex: 1, minWidth: 240 }}>{family.about}</span>
             </FlexRow>
             <span>Choose a pack: a version of the model's files. This PC has {Math.round(ramGB)} GB of RAM
@@ -117,8 +124,6 @@ const DownloadChooser = observer(function DownloadChooser(p: {
                     label={`${a.title} (${formatBytes(getAddonSize(a))}${a.conversion
                         ? ` download, ${formatBytes(a.conversion.size)} installed` : ''})`}/>)}
             </FlexColumn>}
-            <PathField label="Models folder" kind="folder" value={form$.folder} placeholder={modelsFolder}
-                info={`The model goes in its own folder inside this one: ${family.id}/<pack>.`}/>
             <span className="muted">The pack goes in <code>{joinPath(familyFolder, pack?.id ?? '<pack>')}</code>, and
                 the add-ons in <code>{joinPath(familyFolder, `${family.id}-shared`)}</code>, where every pack finds
                 them.</span>
@@ -130,8 +135,8 @@ const DownloadChooser = observer(function DownloadChooser(p: {
 
     async function download() {
         setBusy(true);
-        await p.onDownload({ family: family.id, pack: pack!.id, folder: form$.folder.peek(),
-            addons: family.addons.filter(a => holdAddon(a).get()).map(a => a.kind) });
+        await p.onDownload({ family: family!.id, pack: pack!.id, folder: form$.folder.peek(),
+            addons: family!.addons.filter(a => holdAddon(a).get()).map(a => a.kind) });
         setBusy(false);
     }
 });

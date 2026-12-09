@@ -36,7 +36,7 @@
 // CHANGE_SETTINGS (memory_report.hpp) changes, between two steps, the pools' sizes (`gpu-mib`, one per card in the
 // cards' order, and `ram-mib`: a pool takes and gives back memory in chunks of 256 MiB; a shrink evicts the experts of
 // the chunks it gives back and moves or pauses the conversations there), and the other live settings of the list
-// (src/common/settings_list.cpp) by their names there, such as `tokens-min`, `tokens-max`, `conversation-tokens`,
+// (src/common/settings_list.cpp) by their names there, such as `tokens-min`, `tokens-max`, `max-context-live`,
 // `ssd-pause-mib`, `drafter` (off gives its weights back), `draft-rule` (draft_rule.hpp's text), `concurrent`,
 // `vram-conversations`, `rows`, `lookahead` and `vram-reserve-mib` (PagedSettings::vram_reserve_mib).
 // The GPU residency count includes idle caches and their fixed regions, and cannot fall below `concurrent`.
@@ -92,7 +92,7 @@ constexpr int64_t kPromptChunkStep = 256;
 struct PagedSettings {
     int64_t tokens_min = kDefaultTokensMin;        ///< --tokens-min
     int64_t tokens_max = -1;                       ///< combined GPU logical tokens; -1: --max-context
-    int64_t conversation_context = -1;             ///< --conversation-tokens; -1: loaded capacity or tokens_max
+    int64_t conversation_context = -1;             ///< --max-context-live; -1: loaded capacity or tokens_max
     int64_t vram_conversations = -1;               ///< --vram-conversations; -1: model-aware cached-place allowance
     int64_t conversation_idle_seconds = 66;        ///< --conversation-idle-seconds: age eligible under memory pressure
     /// --decode-share-percent: after each turn of a prompt read, the conversations that decode take steps for this

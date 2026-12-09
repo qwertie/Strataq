@@ -112,7 +112,7 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
 std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) {
     s.tokens_min = from.i64_or("tokens-min", s.tokens_min);
     s.tokens_max = from.i64_or("tokens-max", s.tokens_max);
-    s.conversation_context = from.i64_or("conversation-tokens", s.conversation_context);
+    s.conversation_context = from.i64_or("max-context-live", s.conversation_context);
     s.vram_conversations = from.i64_or("vram-conversations", s.vram_conversations);
     s.conversation_idle_seconds = from.i64_or("conversation-idle-seconds", s.conversation_idle_seconds);
     s.decode_share_percent = std::clamp<int64_t>(from.i64_or("decode-share-percent", s.decode_share_percent), 0,

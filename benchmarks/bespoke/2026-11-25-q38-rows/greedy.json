@@ -36,7 +36,7 @@
   "5",
   "--concurrent",
   "2",
-  "--conversation-tokens",
+  "--max-context-live",
   "255000",
   "--vram-conversations",
   "3",

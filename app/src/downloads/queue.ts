@@ -44,8 +44,9 @@ export interface WebFile {
     sha256?: string;
 }
 
-/** A download as the queue's file keeps it. */
-type Job = NewDownload & Pick<DownloadState, 'id' | 'status' | 'message'>;
+/** A download as the queue's file keeps it, with the bytes it had when it last stopped, which a paused download
+ *  goes on showing. */
+type Job = NewDownload & Pick<DownloadState, 'id' | 'status' | 'message'> & { doneBytes?: number };
 
 /** Time between two writes of the speed a download reports, in milliseconds. */
 const SPEED_TIME = 2000;
@@ -85,7 +86,7 @@ export class DownloadQueue {
             const totalBytes = job.items.reduce((sum, item) => sum + getItemSize(item), 0);
             return { id: job.id, title: job.title, folder: job.folder, status: job.status, message: job.message,
                 modelFile: job.modelFile, totalBytes, speed: run?.speed,
-                doneBytes: job.status === 'done' ? totalBytes : run?.doneBytes ?? 0 };
+                doneBytes: job.status === 'done' ? totalBytes : run?.doneBytes ?? job.doneBytes ?? 0 };
         });
     }
 
@@ -163,7 +164,7 @@ export class DownloadQueue {
             ?? this.jobs.find(j => j.status === 'queued');
         if (!job)
             return;
-        const run: DownloadQueue['running'] & {} = { job, stop: new AbortController(), doneBytes: 0 };
+        const run: DownloadQueue['running'] & {} = { job, stop: new AbortController(), doneBytes: job.doneBytes ?? 0 };
         this.running = run;
         job.status = 'downloading';
         run.settled = this.download(run).then(() => {
@@ -177,6 +178,7 @@ export class DownloadQueue {
             job.status = 'failed';
             job.message = e.message;
         }).finally(() => {
+            job.doneBytes = run.doneBytes;
             this.running = undefined;
             this.save();
             if (job.status === 'done')

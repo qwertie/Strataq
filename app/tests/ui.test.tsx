@@ -57,7 +57,8 @@ const ANSWERS: Record<string, unknown> = {
     '/api/requests/q2': DETAIL,
     '/api/engine-settings': [
         { name: 'ds4-chunk-x', kind: 'switch', status: 'opt-in', live: false, doc: 'Turns the x path on.' },
-        { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'The catalog shows this one.' }],
+        { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'The catalog shows this one.',
+            default: '8' }],
 };
 
 describe('App', () => {
@@ -85,7 +86,7 @@ describe('App', () => {
     });
 
     it.each([['models', 'iq3_s'], ['download', 'Saved in C:/models/Q/Large'], ['chat', 'Ask qwen3.8'],
-        ['monitor', 'Live settings'], ['api', 'Context in VRAM'],
+        ['monitor', 'Requests in progress'], ['settings', 'Live settings'], ['api', 'Context in VRAM'],
         ['about', 'About Strataq']])('shows the %s tab', async (tab, expected) => {
         window.location.hash = tab;
         const root = await showApp();
@@ -115,6 +116,8 @@ describe('App', () => {
         expect(document.body.textContent).not.toContain('Browse…');
         await click('▸ More settings');
         expect(document.body.textContent).toContain('Rows per step');
+        expect(document.body.textContent).toMatch(/Start-up settings.*Live settings/);
+        expect(document.querySelector('input[placeholder="default: 8"]')).not.toBeNull();
         expect(document.body.textContent).toContain('Other engine arguments');
         await click('Advanced settings…');
         await act(() => new Promise(resolve => setTimeout(resolve, 20)));
@@ -157,7 +160,7 @@ describe('App', () => {
         await withModelList(change, async () => {
             const root = await showApp();
             expect([...root.querySelectorAll('header [role="tab"]')].map(b => b.textContent))
-                .toEqual(['Download', 'Models', 'Chat', 'Monitor', 'API Monitor', 'About']);
+                .toEqual(['Download', 'Models', 'Chat', 'Monitor', 'Settings', 'API Monitor', 'About']);
             expect(getSelectedTab(root)).toBe(expected);
             expect(window.location.hash).toBe('');
         });
@@ -203,9 +206,15 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it('recommends the larger pack that fits, and shows the installed size of a converted add-on', async () => {
+    it('shows packs once a model is chosen, recommends the larger that fits, sizes a converted add-on', async () => {
         window.location.hash = 'download';
         const root = await showApp();
+        expect(root.querySelectorAll('table')).toHaveLength(0);
+        const select = root.querySelector('select')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'Q');
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
         const recommended = [...root.querySelectorAll('tr')].find(r => r.textContent?.includes('★ Recommended'));
         expect(recommended?.textContent).toContain('Large');
         expect(root.textContent).toContain('137 GB in all');
