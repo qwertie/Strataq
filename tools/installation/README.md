@@ -88,7 +88,8 @@ then downloads the chip's files. The page's size is then an upper bound ("up to"
    engine packages, the Windows NVIDIA package, their manifests and the installers. If an engine job fails or runs
    out of time, re-run it ("Re-run failed jobs"): it starts from the compiler cache (ccache) that the failed attempt
    saved, so it compiles only what that attempt had not. A new tag's first run compiles everything, since GitHub keeps
-   caches apart by tag.
+   caches apart by tag. For a release that changes only the app, see
+   [A release of app changes only](#a-release-of-app-changes-only).
 2. Build the Windows AMD package on a Windows PC with Visual Studio's C++ tools. It is built against the ROCm
    version that `data/rocm-wheels.json` pins, whose libraries the app downloads to run it: `get-rocm-sdk.ts`
    downloads AMD's files of that version (1.6 GB) and unpacks them into a new folder, without Python:
@@ -109,6 +110,35 @@ then downloads the chip's files. The page's size is then an upper bound ("up to"
    `strata-device` for AMD), since Build-engine only warns when the picture reader does not build.
 3. Test the draft (below) on a PC that has never built Strataq: install the installer, let it download the engines,
    load a model and send one request. Then publish the draft.
+
+### A release of app changes only
+
+In v0.2.60-rc2's run, the engine jobs took 1.3 to 2.6 hours and the installers 5½ minutes. When a release changes
+only the app (`app/`), build only its installers. The app takes its engines from the newest published release that
+has a package for its PC, so users of a release without engine packages get the engines of the release before it.
+
+A pushed tag always starts the full run, and GitHub cannot cancel one job of a run, only the whole run. So do the
+following, in a clone whose `gh repo set-default` is the repository that makes the release (or add
+`-R <owner>/Strataq` to the `gh` commands):
+
+1. Push the tag, then cancel the run that the push started (it appears in the list after a few seconds):
+
+   ```sh
+   git tag v0.2.60-rc3 && git push origin v0.2.60-rc3
+   gh run list -w release.yml -b v0.2.60-rc3 -e push
+   gh run cancel <its run ID>
+   ```
+
+2. Start a run of the installers only for that tag:
+
+   ```sh
+   gh workflow run release.yml --ref v0.2.60-rc3 -f tag=v0.2.60-rc3 -f engines=false
+   ```
+
+   `--ref` runs the tag's copy of the workflow, with its code; the default branch's copy may not have the `engines`
+   choice yet. The run creates the draft release if the cancelled run had not.
+
+To build the installers of a tag again, say after a failed installer job, run step 2 alone.
 
 ### Testing a draft release
 
@@ -180,6 +210,7 @@ it ran.
 - The "Strataq in browser" launchers of the `.deb` and the AppImage, and the AppImage's terminal window, were not
   tried. On Windows, a silent install made `Strataq-in-browser.cmd` and its Start-menu shortcut and a silent uninstall
   removed them; the shortcut itself was not started.
+- A run with `engines` off has not been tried.
 - None of the release workflow has run. The Windows installer was built and installed by hand once (a silent
   install, the server started from the installed folder, a silent uninstall); its desktop window, the question at the
   end of the installation and the Linux installers were not tried.

@@ -16,6 +16,11 @@ name: Release
 # and prints the cache's hits and misses ("Compiler cache statistics"). GitHub lets a run restore only the caches of its
 # own tag or branch and those of the default branch, and drops caches unused for 7 days: a re-run of a tag's jobs
 # starts from that run's cache, but the first run of a new tag finds none.
+# A run started by hand (workflow_dispatch) with `engines` off skips the engine jobs and builds only the installers
+# (5½ minutes in v0.2.60-rc2's run, whose engine jobs took 1.3 to 2.6 hours), for a release whose changes are all in
+# the app. A tag push always builds everything, so to release app changes alone, push the tag, cancel the run the push
+# started and start one by hand (tools/installation/README.md, "A release of app changes only"):
+#   gh workflow run release.yml --ref v0.2.60-rc3 -f tag=v0.2.60-rc3 -f engines=false
 
 on:
   push:
@@ -25,6 +30,10 @@ on:
       tag:
         description: Release tag to build and attach to (it must exist)
         required: true
+      engines:
+        description: Build the engine packages too (off builds only the installers)
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -54,6 +63,7 @@ jobs:
   engines-linux:
     name: Engines (Linux, ${{ matrix.backend }})
     needs: release
+    if: github.event_name == 'push' || inputs.engines
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     container: ${{ matrix.image }}
@@ -117,6 +127,7 @@ jobs:
   engines-windows-cuda:
     name: Engines (Windows, cuda)
     needs: release
+    if: github.event_name == 'push' || inputs.engines
     runs-on: windows-2022
     timeout-minutes: 270
     steps:
