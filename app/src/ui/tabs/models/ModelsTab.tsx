@@ -11,6 +11,7 @@ import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, refreshModelConfigs, server$ } from '../../data/server.ts';
+import { t } from '../../i18n.ts';
 import { ConnectSection } from './ConnectSection.tsx';
 import { DownloadsSection } from './DownloadsSection.tsx';
 import { ModelConfigEditor } from './ModelConfigEditor.tsx';
@@ -45,31 +46,29 @@ export const ModelsTab = observer(function ModelsTab() {
 
     return (
         <FlexColumn gap={14} style={{ maxWidth: 1100, margin: '0 auto' }}>
-            <Section title="Models" info={<>Each row is a model configuration: a file
-                (<code>&lt;name&gt;.json</code> in{' '}
-                <code>{server$.userDataFolder.get()}</code>) that names a model and the settings to run it with.
-                Select one and click <b>Load model</b>.</>}>
+            <Section title={t('Models')} info={t('Each row is a model configuration: a file (<name>.json in {folder}) '
+                + 'that names a model and the settings to run it with. Select one and click Load model.',
+            { folder: server$.userDataFolder.get() }, 'models.help')}>
                 <FlexColumn>
                     <Table<ModelConfigEntry, string> list={configs} columns={COLUMNS} selection={selection}
                         selMode="single" getSelKey={e => e.name} getKey={e => e.name} maxHeight="45vh"
-                        empty={<>No models set up. Click
-                            <b> New model configuration</b> to choose a model.</>}
+                        empty={<>{t('No models set up. Click New model configuration to choose a model.')}</>}
                         itemProps={node => ({ onDoubleClick: () => edit(node.item) })}/>
                     <FlexRow align="center" wrap>
                         <Button onClick={() => startModelConfig()}>
-                            New model configuration
+                            {t('New model configuration')}
                         </Button>
-                        <Button disabled={!selected} onClick={() => selected && edit(selected)}>Edit</Button>
+                        <Button disabled={!selected} onClick={() => selected && edit(selected)}>{t('Edit')}</Button>
                         <Button variant="danger" disabled={!selected || isSelectedLoaded}
-                            onClick={() => selected && remove(selected)}>Delete</Button>
+                            onClick={() => selected && remove(selected)}>{t('Delete')}</Button>
                         <div style={{ flex: 1 }}/>
-                        {loading && <span className="muted">Loading {loading}…
-                            {' '}{status?.loadingStep ?? '(this can take minutes)'}</span>}
+                        {loading && <span className="muted">{t('Loading {name}…', { name: loading })}
+                            {' '}{status?.loadingStep ?? t('(this can take minutes)')}</span>}
                         <Button variant="primary" disabled={!selected || busy || !!loading}
                             onClick={() => run(isSelectedLoaded ? () => callApi('POST', '/api/unload')
                                 : () => callApi('POST',
                                     `/api/model-configs/${encodeURIComponent(selected!.name)}/load`))}>
-                            {isSelectedLoaded ? 'Unload model' : 'Load model'}
+                            {isSelectedLoaded ? t('Unload model') : t('Load model')}
                         </Button>
                     </FlexRow>
                     {(error || status?.modelError) &&
@@ -91,9 +90,10 @@ export const ModelsTab = observer(function ModelsTab() {
     }
 
     async function remove(entry: ModelConfigEntry) {
-        if (await askToConfirm({ title: 'Delete model configuration', confirmLabel: 'Delete', danger: true,
-            message: <>Permanently delete the model configuration <b>{entry.name}</b>? Its file{' '}
-                <code>{entry.file}</code> is removed; the model's own files are not touched.</> }))
+        if (await askToConfirm({ title: t('Delete model configuration'), confirmLabel: t('Delete'), danger: true,
+            message: t('Permanently delete the model configuration {name}? Its file {file} is removed; the '
+                + 'model\'s own files are not touched.', { name: entry.name, file: entry.file },
+                'models.delete-question') }))
             await run(() => callApi('DELETE', `/api/model-configs/${encodeURIComponent(entry.name)}`));
     }
 
@@ -113,30 +113,31 @@ export const ModelsTab = observer(function ModelsTab() {
 
 /** Columns of the model configurations table. */
 const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
-    { name: 'name', heading: 'Name', width: 180 },
+    { name: 'name', heading: t('Name'), width: 180 },
     {
-        name: 'model', heading: 'Model', width: 330,
+        name: 'model', heading: t('Model'), width: 330,
         getValue: e => e.error
             ? `⚠ ${e.error}`
             : getFileName(e.config.model ?? getArg(e.config.args, '--native') ?? getArg(e.config.args, '--pack')),
     },
     {
-        name: 'family', heading: 'Family', width: 110,
+        name: 'family', heading: t('Family'), width: 110,
         getValue: e => {
             const model = findSizedModel(e.config);
             return model ? MODEL_NAMES[model] : getEngine(e.config).model;
         },
     },
     {
-        name: 'context', heading: 'Max context', width: 110,
+        name: 'context', heading: t('Max context'), width: 110,
         getValue: e => Number(getArg(e.config.args, '--max-context')) || undefined,
         renderCell: (_, props) => formatInt(props.value as number | undefined),
     },
     {
-        name: 'state', heading: 'State', width: 110, noSort: true,
+        name: 'state', heading: t('State'), width: 110, noSort: true,
         getValue: e => {
             const status = server$.status.get();
-            return status?.model?.config === e.name ? '● Loaded' : status?.loading === e.name ? '… Loading' : '';
+            return status?.model?.config === e.name ? `● ${t('Loaded')}`
+                : status?.loading === e.name ? `… ${t('Loading')}` : '';
         },
     },
 ];

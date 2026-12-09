@@ -33,6 +33,8 @@ const ANSWERS: Record<string, unknown> = {
         config: { exe: 'strata-qwen4.exe', args: ['--pack', 'p/iq3_s', '--max-context', '65536', '--spec', '4'] } }] },
     '/api/memory': MEMORY,
     '/api/stats': [STATUS.stats, { seconds: 3, decode: { steps: 20, rows: 40, conversations: 22 } }],
+    '/api/hardware': { readings: [{ seconds: 1, gpus: [{ device: 0, name: 'Radeon', load: 37, temperature: 61 }],
+        cpu: 12 }] },
     '/api/requests': [DETAIL],
     '/api/requests/q2': DETAIL,
     '/api/engine-settings': [
@@ -52,7 +54,7 @@ describe('App', () => {
     });
     afterAll(() => vi.unstubAllGlobals());
 
-    it.each([['models', 'iq3_s'], ['chat', 'Ask qwen3.8'], ['monitor', 'Live settings'],
+    it.each([['models', 'iq3_s'], ['chat', 'Ask qwen3.8'], ['monitor', 'Live settings'], ['monitor', '61 °C'],
         ['api', 'Context in VRAM'], ['about', 'About Strataq']])('shows the %s tab', async (tab, expected) => {
         window.location.hash = tab;
         const { App } = await import('../src/ui/App.tsx');
@@ -111,7 +113,7 @@ describe('App', () => {
         const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
         expect(widths.slice(0, 3).reduce((a, b) => a + b, 0)).toBeCloseTo(100 * 44 / 64);
         // The 6 GiB borrowed less the RAM's 2 GiB page-locked pool, which the RAM counts as the engine's
-        expect(root.textContent).toContain('borrowed by the GPU 4.0 GiB');
+        expect(root.textContent).toContain('Borrowed by the GPU 4.0 GiB');
         expect(root.textContent).toContain('RAM');
         // The SSD's bar is its 10 GiB budget, drawn at its share of a full 32 GiB bar, without the disk's other uses
         const bars = [...root.querySelectorAll<HTMLElement>('.memory-bar')].map(e => e.style.width);
@@ -167,6 +169,27 @@ describe('App', () => {
         expect(root.querySelector('.memory-change')).toBeNull();
         expect(divider.style.left).toBe('0%');
         await act(async () => mounted.unmount());
+    });
+
+    it("lists a part's memory buckets and paused conversations in its tooltip", async () => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        document.body.append(root);
+        const MiB = 2 ** 20;
+        const report: MemoryReport = { ...MEMORY, pauseDirectory: 'C:/pause', memories: [{ id: 'ssd', unified: false,
+            uses: { paused: 300 * MiB }, extra: {}, pausedBudget: 1024 * MiB,
+            blocks: [{ category: 'paused', pool: 'Paused conversations', label: 'conversation3', bytes: 300 * MiB }] }],
+            conversations: [{ id: 'conversation3', place: 'disk', state: 'parked', count: 10, capacity: 100,
+                bytes: 300 * MiB, used: 300 * MiB, lastTokensAt: Date.now() / 1000 - 90 }] };
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<MemoryBars report={report} onChange={async () => report}/>));
+        await act(async () => root.querySelector('.memory-segment')!.dispatchEvent(new MouseEvent('mouseover',
+            { bubbles: true })));
+        expect(document.querySelector('.live-tip')!.textContent).toMatch(new RegExp('^Paused conversations: 300 MiB\\. '
+            + '.*\nSSD pause folder: C:/pause\nconversation3: last tokens 1 min 30 s ago\n'
+            + 'Paused conversations / conversation3: 300 MiB$', 's'));
+        await act(async () => mounted.unmount());
+        root.remove();
     });
 
     it('resizes pools using canonical names and preserves the other cards in report order', async () => {

@@ -12,6 +12,7 @@ import { holdWithDefault } from '../../common/holders.ts';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, usePolling } from '../../data/server.ts';
+import { t } from '../../i18n.ts';
 import { PathField } from '../../parts/PathField.tsx';
 import { DownloadList, RUNNING_STATUSES, type CallDownloadsApi } from './DownloadList.tsx';
 
@@ -27,15 +28,15 @@ export function DownloadsSection(p: { onMakeModelConfig(modelFile: string): void
     const error = actionError || loadError;
 
     return (
-        <Section title="Download a model" info={<>Strataq downloads a model's files from Hugging Face, one download
-            at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and try again
-            by themselves. A downloaded model runs once a model configuration names it: click <b>Make a model
-            configuration</b> when it has finished.</>}>
+        <Section title={t('Download a model')} info={t('Strataq downloads a model\'s files from Hugging Face, one '
+            + 'download at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and '
+            + 'try again by themselves. A downloaded model runs once a model configuration names it: click Make a '
+            + 'model configuration when it has finished.', 'downloads.help')}>
             <FlexColumn gap={12}>
                 {overview && (overview.catalog.families.length
                     ? <DownloadChooser overview={overview}
                         onDownload={request => act('POST', '/api/downloads', request)}/>
-                    : <span className="muted">Strataq lists no models to download.</span>)}
+                    : <span className="muted">{t('Strataq lists no models to download.')}</span>)}
                 {!!overview?.downloads.length &&
                     <DownloadList downloads={overview.downloads} act={act} onMakeModelConfig={p.onMakeModelConfig}/>}
                 {error && <div className="error-box">{error}</div>}
@@ -81,24 +82,26 @@ const DownloadChooser = observer(function DownloadChooser(p: {
     return (
         <FlexColumn gap={10}>
             <FlexRow align="flex-end" wrap gap={14}>
-                <Select label="Model" value={holdWithDefault(form$.family, families[0].id)}
+                <Select label={t('Model')} value={holdWithDefault(form$.family, families[0].id)}
                     choices={families.map(f => [f.id, f.title] as const)}/>
                 <span className="muted" style={{ flex: 1, minWidth: 240 }}>{family.about}</span>
             </FlexRow>
-            <span>Choose a pack: a version of the model's files. This PC has {Math.round(ramGB)} GB of RAM.</span>
+            <span>{t('Choose a pack: a version of the model\'s files. This PC has {n} GB of RAM.',
+                { n: Math.round(ramGB) })}</span>
             <Table<DownloadPack, string> list={family.packs} columns={columns} selection={selection}
                 selMode="single" getSelKey={x => x.id} getKey={x => x.id} maxHeight="40vh"/>
             {family.addons.length > 0 && <FlexColumn gap={4}>
                 <span className="field-label">
-                    Add-ons (the model configuration editor can also download them later)</span>
+                    {t('Add-ons (the model configuration editor can also download them later)')}</span>
                 {family.addons.map(a => <Checkbox key={a.kind} value={holdAddon(a)} info={a.about}
                     label={`${a.title} (${formatBytes(getAddonSize(a))})`}/>)}
             </FlexColumn>}
-            <PathField label="Models folder" kind="folder" value={form$.folder} placeholder={modelsFolder}
-                info={`The model goes in its own folder inside this one: ${family.id}/<pack>.`}/>
+            <PathField label={t('Models folder')} kind="folder" value={form$.folder} placeholder={modelsFolder}
+                info={t('The model goes in its own folder inside this one: {folder}.',
+                    { folder: `${family.id}/<pack>` })}/>
             <FlexRow align="center">
-                <Button variant="primary" disabled={!pack || busy} onClick={download}>Download</Button>
-                {!pack && <span className="muted">Choose a pack in the table.</span>}
+                <Button variant="primary" disabled={!pack || busy} onClick={download}>{t('Download')}</Button>
+                {!pack && <span className="muted">{t('Choose a pack in the table.')}</span>}
             </FlexRow>
         </FlexColumn>);
 
@@ -121,26 +124,26 @@ function findRecommendedPack(family: DownloadFamily, ramGB: number): DownloadPac
  *  the computer's `ramGB`. */
 function getPackColumns(ramGB: number, recommendedId?: string): DataTableColumn<DownloadPack>[] {
     return [
-        { name: 'maker', heading: 'Maker', width: 110 },
-        { name: 'id', heading: 'Pack', width: 90 },
+        { name: 'maker', heading: t('Maker'), width: 110 },
+        { name: 'id', heading: t('Pack'), width: 90 },
         {
-            name: 'about', heading: 'About', width: 190,
-            getValue: x => [x.id === recommendedId && '★ Recommended', x.about].filter(Boolean).join(' · '),
+            name: 'about', heading: t('About'), width: 190,
+            getValue: x => [x.id === recommendedId && `★ ${t('Recommended')}`, x.about].filter(Boolean).join(' · '),
         },
         {
-            name: 'memoryGB', heading: 'Memory', width: 80,
-            renderCell: (_, props) => (props.value == null ? 'unknown' : `${props.value} GB`),
+            name: 'memoryGB', heading: t('Memory'), width: 80,
+            renderCell: (_, props) => (props.value == null ? t('unknown') : `${props.value} GB`),
         },
         {
-            name: 'size', heading: 'Download', width: 90,
+            name: 'size', heading: t('Download'), width: 90,
             getValue: x => x.files.reduce((sum, f) => sum + f.size, 0),
             renderCell: (_, props) => formatBytes(props.value as number),
         },
         {
-            name: 'fit', heading: 'On this PC', width: 420, noSort: true,
-            getValue: x => (x.memoryGB == null ? '' : x.memoryGB <= ramGB ? 'fits in this PC\'s RAM'
-                : `more than this PC's ${Math.round(ramGB)} GB of RAM: needs graphics memory too, or runs slower `
-                    + 'from the SSD'),
+            name: 'fit', heading: t('On this PC'), width: 420, noSort: true,
+            getValue: x => (x.memoryGB == null ? '' : x.memoryGB <= ramGB ? t('fits in this PC\'s RAM')
+                : t('more than this PC\'s {n} GB of RAM: needs graphics memory too, or runs slower from the SSD',
+                    { n: Math.round(ramGB) }, 'downloads.too-big')),
         },
     ];
 }

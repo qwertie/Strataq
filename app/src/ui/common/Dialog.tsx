@@ -2,6 +2,7 @@ import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
 import { useEffect, useRef, type ReactNode } from 'react';
 
+import { t } from '../i18n.ts';
 import { Button } from './fields.tsx';
 import { FlexRow } from './layout.tsx';
 
@@ -61,7 +62,7 @@ export const DialogHost = observer(function DialogHost() {
     };
     return (
         <Dialog title={q.title} onClose={() => answer(false)} width={460} buttons={<>
-            <Button onClick={() => answer(false)}>Cancel</Button>
+            <Button onClick={() => answer(false)}>{t('Cancel')}</Button>
             <Button autoFocus variant={q.danger ? 'danger' : 'primary'} onClick={() => answer(true)}>
                 {q.confirmLabel}
             </Button>

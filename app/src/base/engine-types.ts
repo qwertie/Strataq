@@ -124,9 +124,11 @@ export interface EngineSetting {
 export interface EngineStats {
     seconds: number;
     gpus?: { id: string; to_gpu: number; from_gpu: number; experts?: number }[];
+    /** `routed_rows`: the rows whose experts were counted; `guess_room`: the most guessed tokens the settings let
+     *  each conversation submit, summed over the steps. */
     decode?: {
         steps: number; rows: number; conversations: number; routings?: number; experts?: number;
-        cpu_experts?: number; guesses?: number; kept?: number;
+        cpu_experts?: number; guesses?: number; kept?: number; routed_rows?: number; guess_room?: number;
     };
     prefill?: { tokens: number; ms: number };
 }

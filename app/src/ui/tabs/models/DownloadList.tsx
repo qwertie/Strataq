@@ -4,6 +4,7 @@ import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { ProgressBar } from '../../common/ProgressBar.tsx';
+import { t } from '../../i18n.ts';
 
 /** Calls one of the server's downloads routes and shows the downloads it answers with. */
 export type CallDownloadsApi = (method: string, url: string, body?: unknown) => Promise<void>;
@@ -13,8 +14,8 @@ export const RUNNING_STATUSES: readonly string[] = ['queued', 'downloading', 'wa
 
 /** What each status of a download is called on the page. */
 const STATUS_WORDS: Record<DownloadState['status'], string> = {
-    queued: 'Waiting for its turn', downloading: 'Downloading', paused: 'Paused',
-    waiting: 'Waiting to try again', done: 'Done', failed: 'Failed',
+    queued: t('Waiting for its turn'), downloading: t('Downloading'), paused: t('Paused'),
+    waiting: t('Waiting to try again'), done: t('Done'), failed: t('Failed'),
 };
 
 /** The server's downloads, each with its progress and buttons that pause, resume or remove it, and a button that
@@ -26,7 +27,7 @@ export function DownloadList(p: {
 }) {
     return (
         <FlexColumn gap={10}>
-            <h3>Downloads</h3>
+            <h3>{t('Downloads')}</h3>
             {p.downloads.map(d =>
                 <DownloadRow key={d.id} download={d} act={p.act} onMakeModelConfig={p.onMakeModelConfig}/>)}
         </FlexColumn>);
@@ -45,25 +46,26 @@ function DownloadRow(p: {
                 <b>{d.title}</b>
                 <span className={d.status === 'failed' ? 'issue-error' : 'muted'}>{STATUS_WORDS[d.status]}</span>
                 <ProgressBar fraction={fraction}>
-                    {Math.floor(fraction * 100)}% · {formatBytes(d.doneBytes)} of {formatBytes(d.totalBytes)}
+                    {Math.floor(fraction * 100)}% · {t('{done} of {total}', { done: formatBytes(d.doneBytes),
+                        total: formatBytes(d.totalBytes) })}
                     {d.status === 'downloading' && d.speed != null && ` · ${formatBytesPrecisely(d.speed)}/s`}
                 </ProgressBar>
                 {RUNNING_STATUSES.includes(d.status) &&
-                    <Button onClick={() => p.act('POST', `${url}/pause`)}>Pause</Button>}
+                    <Button onClick={() => p.act('POST', `${url}/pause`)}>{t('Pause')}</Button>}
                 {(d.status === 'paused' || d.status === 'failed') &&
-                    <Button onClick={() => p.act('POST', `${url}/resume`)}>Resume</Button>}
+                    <Button onClick={() => p.act('POST', `${url}/resume`)}>{t('Resume')}</Button>}
                 {modelFile &&
                     <Button variant="primary" onClick={() => p.onMakeModelConfig(modelFile)}>
-                        Make a model configuration</Button>}
-                <Button variant="danger" onClick={remove}>Remove</Button>
+                        {t('Make a model configuration')}</Button>}
+                <Button variant="danger" onClick={remove}>{t('Remove')}</Button>
             </FlexRow>
             {d.message && <span className={d.status === 'failed' ? 'error-box' : 'muted small'}>{d.message}</span>}
         </FlexColumn>);
 
     async function remove() {
-        if (await askToConfirm({ title: 'Remove download', confirmLabel: 'Remove', danger: true,
-            message: <>Remove <b>{d.title}</b> from the list? The files it has finished are kept; the parts of
-                unfinished files are deleted.</> }))
+        if (await askToConfirm({ title: t('Remove download'), confirmLabel: t('Remove'), danger: true,
+            message: t('Remove {name} from the list? The files it has finished are kept; the parts of unfinished files '
+                + 'are deleted.', { name: d.title }, 'downloads.remove-question') }))
             await p.act('DELETE', url);
     }
 }

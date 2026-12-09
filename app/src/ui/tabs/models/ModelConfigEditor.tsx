@@ -16,6 +16,7 @@ import { InfoTip } from '../../common/InfoTip.tsx';
 import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { ValidatedContext, ValidationIssues } from '../../common/validation.ts';
 import { callApi, refreshModelConfigs, server$, usePolling } from '../../data/server.ts';
+import { t } from '../../i18n.ts';
 import { PathField } from '../../parts/PathField.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
@@ -99,30 +100,32 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
             editing$.name.set(modelName.current);
         }
     }, [modelPath]);
-    const familyField = <Select label="Model family" value={config$.arch} emptyLabel="(found from the model)"
-        choices={ENGINES.map(e => [e.arch, e.model] as const)}
-        info={'Decides the engine program, the chat template, tool-call format and sampling defaults. Strataq sets '
-            + 'it from the model when it can tell.'}/>;
+    const familyField = <Select label={t('Model family')} value={config$.arch}
+        emptyLabel={t('(found from the model)')} choices={ENGINES.map(e => [e.arch, e.model] as const)}
+        info={t('Decides the engine program, the chat template, tool-call format and sampling defaults. Strataq sets '
+            + 'it from the model when it can tell.', 'config.family-help')}/>;
 
     return (
-        <Dialog title={p.original ? `Edit model configuration "${p.original.name}"` : 'New model configuration'}
+        <Dialog title={p.original ? t('Edit model configuration "{name}"', { name: p.original.name })
+            : t('New model configuration')}
             onClose={p.onClose} width={900}
             buttons={<>
                 {saveError && <span className="error-box">{saveError}</span>}
-                <Button onClick={p.onClose}>Cancel</Button>
-                <Button variant="primary" disabled={issues.hasErrors()} onClick={save}>Save</Button>
+                <Button onClick={p.onClose}>{t('Cancel')}</Button>
+                <Button variant="primary" disabled={issues.hasErrors()} onClick={save}>{t('Save')}</Button>
             </>}>
             <ValidatedContext.Provider value={issues}>
                 <FlexColumn gap={12}>
                     <div className="form-grid">
-                        <PathField label="Model" kind="file" value={config$.model} startFolder={startFolder}
-                            placeholder="the model's .gguf file, or its folder"
-                            info={'The model\'s GGUF file (for a model in several files, the first one: '
+                        <PathField label={t('Model')} kind="file" value={config$.model} startFolder={startFolder}
+                            placeholder={t('the model\'s .gguf file, or its folder')}
+                            info={t('The model\'s GGUF file (for a model in several files, the first one: '
                                 + '…-00001-of-0000N.gguf), or the folder that holds it. The first time the model '
-                                + 'loads, Strataq prepares the files its engine needs beside the model.'}/>
-                        <TextField label="Model configuration name" value={editing$.name}
-                            placeholder="the model's name"
-                            info="Shown in the table and used in the file name: <name>.json."/>
+                                + 'loads, Strataq prepares the files its engine needs beside the model.',
+                            'config.model-help')}/>
+                        <TextField label={t('Model configuration name')} value={editing$.name}
+                            placeholder={t('the model\'s name')}
+                            info={t('Shown in the table and used in the file name: <name>.json.')}/>
                         {/* (until the model is known, from its file or the family chosen, no engine can be named) */}
                         {(editing.config.arch || editing.config.exe) &&
                             <EngineField config$={config$} check={check} startFolder={startFolder}/>}
@@ -131,50 +134,55 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                     </div>
                     {check?.addons && check.model && 'file' in check.model &&
                         <ModelAddons key={check.model.file} addons={check.addons} modelFile={check.model.file}/>}
-                    <Expander title="More settings">
+                    <Expander title={t('More settings')}>
                         <FlexColumn gap={14}>
                             <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>
                             <FlexRow align="center">
-                                <Button onClick={() => setShowAdvanced(true)}>Advanced settings…</Button>
-                                <span className="muted small">Every other setting the engine reads, with the engine's
-                                    own descriptions.</span>
+                                <Button onClick={() => setShowAdvanced(true)}>{t('Advanced settings…')}</Button>
+                                <span className="muted small">
+                                    {t('Every other setting the engine reads, with the engine\'s own descriptions.')}
+                                </span>
                             </FlexRow>
-                            <h3>Files and environment</h3>
+                            <h3>{t('Files and environment')}</h3>
                             <div className="form-grid">
-                                <TextField label="Model name for the APIs" value={config$.model_name}
-                                    placeholder={editing.name || 'the model configuration name'}
-                                    info="The name clients send as `model`; any name is accepted while it is loaded."/>
-                                <PathField label="Tokenizer folder" kind="folder" value={config$.tokenizer}
-                                    startFolder={startFolder} placeholder="made from the model"
-                                    info="Folder with vocab.json, merges.txt and chat_template.jinja."/>
-                                <PathField label="Working folder" kind="folder" value={config$.cwd} placeholder="."
+                                <TextField label={t('Model name for the APIs')} value={config$.model_name}
+                                    placeholder={editing.name || t('the model configuration name')}
+                                    info={t('The name clients send as `model`; any name is accepted while it is '
+                                        + 'loaded.')}/>
+                                <PathField label={t('Tokenizer folder')} kind="folder" value={config$.tokenizer}
+                                    startFolder={startFolder} placeholder={t('made from the model')}
+                                    info={t('Folder with vocab.json, merges.txt and chat_template.jinja.')}/>
+                                <PathField label={t('Working folder')} kind="folder" value={config$.cwd} placeholder="."
                                     startFolder={startFolder}
-                                    info="Folder the engine runs in; relative paths start from it."/>
-                                <PathField label="Log file" kind="file" value={config$.log} startFolder={startFolder}
+                                    info={t('Folder the engine runs in; relative paths start from it.')}/>
+                                <PathField label={t('Log file')} kind="file" value={config$.log}
+                                    startFolder={startFolder}
                                     placeholder="logs/<name>.log"/>
                                 {(foundArch === undefined || isKnownArch) && familyField}
-                                <Select label="GPU type" value={config$.backend} emptyLabel="NVIDIA (CUDA)"
+                                <Select label={t('GPU type')} value={config$.backend} emptyLabel="NVIDIA (CUDA)"
                                     choices={[['hip', 'AMD (HIP)']]}/>
-                                <TextField label="GPUs" value={holdText(config$.gpu)} placeholder="all"
-                                    info="GPU numbers the engine may use, e.g. 0 or 0,1."/>
-                                <NumberField label="Loading time limit" unit="s" value={config$.engine_ready_s}
+                                <TextField label="GPUs" value={holdText(config$.gpu)} placeholder={t('all')}
+                                    info={t('GPU numbers the engine may use, e.g. 0 or 0,1.')}/>
+                                <NumberField label={t('Loading time limit')} unit="s" value={config$.engine_ready_s}
                                     placeholder="900" min={10}/>
                             </div>
                             <div className="form-grid">
-                                <TextArea label="Library folders (one per line)" rows={3} commitOnBlur
+                                <TextArea label={t('Library folders (one per line)')} rows={3} commitOnBlur
                                     value={holdLines(config$.lib_dirs)}
-                                    info="Added to PATH (Windows) or LD_LIBRARY_PATH (Linux), e.g. the ROCm folder."/>
-                                <TextArea label="Environment variables (NAME=value per line)" rows={3} commitOnBlur
+                                    info={t('Added to PATH (Windows) or LD_LIBRARY_PATH (Linux), e.g. the ROCm '
+                                        + 'folder.')}/>
+                                <TextArea label={t('Environment variables (NAME=value per line)')} rows={3}
+                                    commitOnBlur
                                     value={holdEnv(config$.env)}/>
                             </div>
-                            <h3>Default sampling</h3>
+                            <h3>{t('Default sampling')}</h3>
                             <div className="form-grid">
-                                <NumberField label="Temperature" value={config$.sampling.temperature} min={0}
-                                    placeholder="model card"/>
+                                <NumberField label={t('Temperature')} value={config$.sampling.temperature} min={0}
+                                    placeholder={t('model card')}/>
                                 <NumberField label="Top-p" value={config$.sampling.top_p} min={0} max={1}
-                                    placeholder="model card"/>
+                                    placeholder={t('model card')}/>
                                 <NumberField label="Top-k" value={config$.sampling.top_k} min={1} max={64}
-                                    placeholder="model card"/>
+                                    placeholder={t('model card')}/>
                             </div>
                             <OtherArguments args$={config$.args} config={editing.config}
                                 fields={SETTINGS.filter(fits)}/>
@@ -221,13 +229,13 @@ const OtherArguments = observer(function OtherArguments(p: { args$: Observable<s
     };
     return (
         <FlexColumn gap={6}>
-            <TextArea label="Other engine arguments (one per line)" rows={6} commitOnBlur value={value}
-                info="Engine flags that the fields above do not cover, passed to the engine as they are."/>
+            <TextArea label={t('Other engine arguments (one per line)')} rows={6} commitOnBlur value={value}
+                info={t('Engine flags that the fields above do not cover, passed to the engine as they are.')}/>
             {others.length > 0 &&
                 <FlexRow wrap gap={10} className="small">
                     {others.filter(([f]) => f).map(([flag]) =>
-                        <span key={flag}><code>{flag}</code> <InfoTip>{help[flag] ?? 'The engine does not describe '
-                            + 'this flag (or its --help could not be read).'}</InfoTip></span>)}
+                        <span key={flag}><code>{flag}</code> <InfoTip>{help[flag] ?? t('The engine does not describe '
+                            + 'this flag (or its --help could not be read).')}</InfoTip></span>)}
                 </FlexRow>}
         </FlexColumn>);
 });
@@ -291,22 +299,22 @@ function validate(editing: Editing, check: EngineCheck | undefined, originalName
     const issues = new ValidationIssues();
     const { name, config } = editing, found = check?.model;
     if (!name)
-        issues.add('name', 'Give the model configuration a name.');
+        issues.add('name', t('Give the model configuration a name.'));
     else if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
-        issues.add('name', 'Use only letters, digits, "-", "_" and ".".');
+        issues.add('name', t('Use only letters, digits, "-", "_" and ".".'));
     else if (name !== originalName && server$.configs.peek().some(e => e.name === name))
-        issues.add('name', 'Another model configuration has this name.');
+        issues.add('name', t('Another model configuration has this name.'));
     if (!config.model && typeof getArg(config.args, '--pack') !== 'string')
-        issues.add('config.model', 'Choose the model\'s file or folder.');
+        issues.add('config.model', t('Choose the model\'s file or folder.'));
     else if (found && 'error' in found)
         issues.add('config.model', found.error);
     else if (found && !ENGINES.some(e => e.arch === found.arch))
-        issues.add('config.model', `This is a "${found.arch}" model, which Strataq does not run.`);
+        issues.add('config.model', t('This is a "{arch}" model, which Strataq does not run.', { arch: found.arch }));
     else if (!config.model && check?.packArch === null)
-        issues.add('config.model', 'Choose the model file or folder so Strataq can find its model family.',
+        issues.add('config.model', t('Choose the model file or folder so Strataq can find its model family.'),
             'warning');
     const context = Number(getArg(config.args, '--max-context'));
     if (!(context >= 256))
-        issues.add('--max-context', 'Set the context size (256 tokens or more).');
+        issues.add('--max-context', t('Set the context size (256 tokens or more).'));
     return issues;
 }

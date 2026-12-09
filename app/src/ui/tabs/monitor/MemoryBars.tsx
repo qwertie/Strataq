@@ -2,24 +2,53 @@ import { Draggable } from 'datatable-tree';
 import { useRef, useState } from 'react';
 
 import { type MemoryInfo, type MemoryReport } from '../../../base/engine-types.ts';
-import { formatBytes, formatInt } from '../../../base/format.ts';
+import { formatBytes, formatInt, formatSeconds } from '../../../base/format.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
+import { LiveTip } from '../../common/LiveTip.tsx';
+import { t } from '../../i18n.ts';
 
-/** Colors and descriptions of the engine's memory categories and of the segments the panel adds (`borrowed`,
- *  `others`); other categories get a neutral color. */
-const CATEGORIES: Record<string, [color: string, help: string]> = {
-    weights: ['#6b7fd7', 'The model\'s weights that every token uses.'],
-    experts: ['#2c9c8c', 'Experts (parts of the model that only some tokens use) held here.'],
-    redundant_experts: ['#1f6f64', 'Experts also held in another memory.'],
-    conversations: ['#d08a2e', 'The conversations\' context (KV cache and state).'],
-    paused: ['#b5651d', 'Conversations paused out of the GPU.'],
-    drafter: ['#9b59b6', 'The drafter that guesses tokens ahead.'],
-    scratch: ['#8892a0', 'Working buffers.'],
-    pool_free: ['#9fd8cf', 'Room in the engine\'s pool that is not in use yet.'],
-    borrowed: ['#c0607a', 'RAM the graphics chip borrows beyond its own memory.'],
-    others: ['#c7ccd4', 'Memory used outside Strataq: other programs and the system.'],
+/** The engine's memory categories and the parts the panel adds (`borrowed`, `others`): their color, name and what
+ *  they are. Other categories are drawn in grey under their own name. */
+const CATEGORIES: Record<string, { color: string; label: string; help: string }> = {
+    weights: { color: '#6b7fd7', label: t('Weights'), help: t('The parts of the model that must always be loaded '
+        + 'here (attention, the shared layers, the output head), unlike experts, which are loaded as they are needed.',
+    'memory.weights') },
+    experts: { color: '#2c9c8c', label: t('Experts'), help: t('Experts give the model most of its knowledge and '
+        + 'skill. Fitting more in VRAM makes the model go faster. Conversation memory (KV cache) can take space away '
+        + 'from experts.', 'memory.experts') },
+    redundant_experts: { color: '#1f6f64', label: t('Experts also in VRAM'), help: t('RAM copies of experts also '
+        + 'held in VRAM. These avoid reading the model files again or copying weights back from VRAM when an expert is '
+        + 'evicted.', 'memory.redundant-experts') },
+    conversations: { color: '#d08a2e', label: t('Conversations'), help: t('What the model remembers of the '
+        + 'conversations it is working on (their context).') },
+    pool_free: { color: '#9fd8cf', label: t('Free in the pool'), help: t('Room the engine has set aside here that '
+        + 'nothing uses yet; experts or conversations take it as needed.') },
+    prompt_buffers: { color: '#5fa8d3', label: t('Prompt buffers'), help: t('Working space lent from the pool while '
+        + 'a prompt is read; experts and conversations get it back when the prompt has been read.',
+    'memory.prompt-buffers') },
+    paused: { color: '#b5651d', label: t('Paused conversations'), help: t('Conversations put aside for now, kept here '
+        + 'until they continue.') },
+    paused_unusable: { color: '#7a4310', label: t('Unusable pause files'), help: t('Paused conversations this model '
+        + 'cannot continue: saved by another model or with other settings, or damaged. They count toward the SSD '
+        + 'allowance and are deleted first, the oldest first, when paused conversations need the room.',
+    'memory.paused-unusable') },
+    drafter_experts: { color: '#b98fd0', label: t('Drafter experts'), help: t('Expert weights used by the model that '
+        + 'guesses words ahead.') },
+    drafter: { color: '#9b59b6', label: t('Drafter'), help: t('The small model that guesses the next words ahead, so '
+        + 'that answers come faster.') },
+    scratch: { color: '#8892a0', label: t('Scratch'), help: t('Working space the engine needs while it computes.') },
+    engram: { color: '#c9a227', label: t('Engram'), help: t('DeepSeek\'s table of word patterns, read as it '
+        + 'answers.') },
+    other: { color: '#a0a8b5', label: t('Other'), help: t('Strataq\'s allocations outside the expert and conversation '
+        + 'pools.') },
+    borrowed: { color: '#c0607a', label: t('Borrowed by the GPU'), help: t('Memory the graphics chip borrows from the '
+        + 'system RAM beyond its own share.') },
+    others: { color: '#c7ccd4', label: t('Used by others'), help: t('Memory used outside Strataq, including other '
+        + 'programs and the system.') },
 };
+/** The most memory buckets a part's tooltip lists. */
+const TIP_BLOCKS = 30;
 const MIB = 2 ** 20;
 /** Size (32 GiB) at which a memory's bar fills the width, so that a small card is drawn shorter than the RAM
  *  without becoming a sliver. */
@@ -43,7 +72,7 @@ export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }
     return (
         <FlexColumn gap={14}>
             {p.report.memories.map(m => [m, layOutBar(m, gpuBorrowed)] as const).filter(([, bar]) => bar.span > 0)
-                .map(([m, bar]) => <MemoryBar key={m.id} memory={m} bar={bar}
+                .map(([m, bar]) => <MemoryBar key={m.id} memory={m} bar={bar} report={p.report}
                     onChange={(mib, also) => p.onChange({ ...getPoolChange(p.report, m, mib), ...also })}/>)}
             {p.report.shortfall && <div className="issue-warning">{p.report.shortfall}</div>}
         </FlexColumn>);
@@ -96,10 +125,10 @@ function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
     return { segments, span, scale, poolStart, free };
 }
 
-/** Draws a memory's bar as `bar` lays it out; `onChange` resizes its pool to `mib` MiB, changing the fields of
- *  `also` with it. */
-function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number, also?: Record<string, string>)
-    : Promise<MemoryReport> }) {
+/** Draws a memory's bar as `bar` lays it out; `report` is the memory report it is part of. `onChange` resizes its
+ *  pool to `mib` MiB, changing the fields of `also` with it. */
+function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; report: MemoryReport;
+    onChange(mib: number, also?: Record<string, string>): Promise<MemoryReport> }) {
     const m = p.memory, { segments, span, scale } = p.bar;
     const bar = useRef<HTMLDivElement>(null);
     // The pool size being dragged to (MiB); undefined when not dragging. Also kept in a ref, since Draggable
@@ -115,11 +144,16 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
     const clamp = (mib: number) => Math.round(Math.min(Math.max(mib, (m.smallest ?? 0) / MIB),
         (m.largest ?? (m.id === 'ssd' ? Infinity : span)) / MIB));
     const fromMiB = poolBytes != null ? poolBytes / MIB : undefined;
+    // (what the engine holds here outside the setting)
+    const fixed = Math.max(0, sumBytes(Object.values(m.uses)) - (poolBytes ?? 0));
+    const describe = (x: Segment) => describeSegment(x, m, p.report);
     const dividerMiB = dragMiB ?? fromMiB;
     const name = m.id === 'ram' ? 'RAM' : m.id === 'ssd' ? 'SSD' : m.name ?? m.id.toUpperCase();
-    const facts = [m.total != null && formatBytes(m.total) + (m.shared ? ` + ${formatBytes(m.shared)} shared` : ''),
-        p.bar.free != null && `${formatBytes(p.bar.free)} free`,
-        dividerMiB != null && `${m.settingWeights ? 'pool and dense weights' : 'pool'} ${formatInt(dividerMiB)} MiB`];
+    const facts = [m.total != null && formatBytes(m.total)
+            + (m.shared ? ' + ' + t('{size} shared', { size: formatBytes(m.shared) }) : ''),
+        p.bar.free != null && t('{size} free', { size: formatBytes(p.bar.free) }),
+        dividerMiB != null && (m.settingWeights ? t('pool and dense weights {n} MiB', { n: formatInt(dividerMiB) })
+            : t('pool {n} MiB', { n: formatInt(dividerMiB) }))];
 
     return (
         <FlexColumn gap={4}>
@@ -130,7 +164,7 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
             <div className="memory-bar" ref={bar} style={{ width: `${100 * Math.min(1, span / FULL_BAR)}%` }}>
                 <div className="memory-segments">
                     {segments.map(x =>
-                        <div key={x.category} className="memory-segment" title={describeSegment(x)}
+                        <LiveTip key={x.category} className="memory-segment" tip={describe(x)}
                             style={{ width: `${100 * x.drawn / span}%`, background: getColor(x.category) }}/>)}
                 </div>
                 {dragMiB != null && fromMiB != null &&
@@ -141,7 +175,8 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
                 {dividerMiB != null &&
                     <Draggable className="memory-divider" tabIndex={0}
                         style={{ left: `${100 * getPoolEnd(dividerMiB)}%` }}
-                        title="Drag to resize the engine's pool. Arrow keys move it too; Enter applies, Escape cancels."
+                        title={t('Drag to resize the engine\'s pool. Arrow keys move it too; Enter applies, Escape '
+                            + 'cancels.', 'memory.divider-help')}
                         xValue={{ get: () => dividerMiB, set: v => dragging.current && setDragMiB(clamp(v)) }}
                         onStartDrag={() => (dragging.current = true)}
                         // With no dedicated residency, use the unscaled size to keep resizing usable.
@@ -166,12 +201,18 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
                                 setDragMiB(undefined);
                         }}/>}
             </div>
+            {dragMiB != null && fromMiB != null && <div className="small">{m.id === 'ssd'
+                ? t('{from} → {to}; release to apply, Escape cancels', { from: formatBytes(fromMiB * MIB),
+                    to: formatBytes(dragMiB * MIB) })
+                : t('{from} → {to} for Strataq here ({fixed} fixed, the rest resizable); release to apply, Escape '
+                    + 'cancels', { from: formatBytes(fixed + fromMiB * MIB), to: formatBytes(fixed + dragMiB * MIB),
+                    fixed: formatBytes(fixed) }, 'memory.drag-preview')}</div>}
             <FlexRow wrap gap={12} className="small muted">
                 {segments.map(x =>
-                    <span key={x.category} title={describeSegment(x)}>
+                    <LiveTip key={x.category} tip={describe(x)}>
                         <span className="legend-swatch" style={{ background: getColor(x.category) }}/>
-                        {getLabel(x.category)} {formatBytes(x.bytes)}
-                    </span>)}
+                        {getLabel(m, x.category)} {formatBytes(x.bytes)}
+                    </LiveTip>)}
             </FlexRow>
             {error && <div className="error-box">{error}</div>}
         </FlexColumn>);
@@ -203,25 +244,40 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; onChange(mib: number
  *  the `asked` bytes (its setting) from shared memory, which the engine allows for one change at a time. */
 function isSharedMemoryWanted(m: MemoryInfo, asked: number) {
     const fixed = (m.poolOffset ?? 0) - (m.settingWeights ?? 0);
-    return askToConfirm({ title: 'Use shared memory?', confirmLabel: 'Use shared memory',
-        message: <>{formatBytes(fixed + (m.setting ?? 0) - (m.extra.pool_shared ?? 0))} of {formatBytes(fixed + asked)}
-            {' '}is available as dedicated memory. If you wish, you can allocate the remainder as shared memory, which
-            may be slower.</> });
+    return askToConfirm({ title: t('Use shared memory?'), confirmLabel: t('Use shared memory'),
+        message: t('{dedicated} of {asked} is available as dedicated memory. If you wish, you can allocate the '
+            + 'remainder as shared memory, which may be slower.', {
+            dedicated: formatBytes(fixed + (m.setting ?? 0) - (m.extra.pool_shared ?? 0)),
+            asked: formatBytes(fixed + asked),
+        }, 'memory.shared-question') });
 }
 
-/** Gets a segment's name in the bar's legend. */
-function getLabel(category: string) {
-    return category === 'borrowed' ? 'borrowed by the GPU' : category === 'others' ? 'used by others' : category;
+/** Gets the name of category `category` on memory `m`'s bar. */
+function getLabel(m: MemoryInfo, category: string) {
+    return m.id === 'ssd' && category === 'experts' ? t('Experts not cached') : CATEGORIES[category]?.label ?? category;
 }
 
 function getColor(category: string) {
-    return CATEGORIES[category]?.[0] ?? '#a0a8b5';
+    return CATEGORIES[category]?.color ?? '#a0a8b5';
 }
 
-/** Gets a segment's tooltip: its name, its bytes and what it is. */
-function describeSegment(x: Segment) {
-    const help = CATEGORIES[x.category]?.[1];
-    return `${getLabel(x.category)}: ${formatBytes(x.bytes)}${help ? ` (${help})` : ''}`;
+/** Gets the tooltip of a part `x` of memory `m`'s bar: its name, size and what it is, the memory buckets it is made
+ *  of and, for paused conversations, where they are and when each last got tokens. `report`: the memory report. */
+function describeSegment(x: Segment, m: MemoryInfo, report: MemoryReport) {
+    const help = m.id === 'ssd' && x.category === 'experts'
+        ? t('Experts held in neither VRAM nor RAM. The complete model files remain on disk.')
+        : CATEGORIES[x.category]?.help;
+    const blocks = m.blocks.filter(b => b.category === x.category)
+        .map(b => `${b.pool && b.label ? `${b.pool} / ${b.label}` : b.pool || b.label}: ${formatBytes(b.bytes)}`);
+    const paused = x.category !== 'paused' ? [] : [
+        ...report.pauseDirectory && m.id === 'ssd'
+            ? [t('SSD pause folder: {folder}', { folder: report.pauseDirectory })] : [],
+        ...report.conversations.filter(c => c.state === 'parked' && c.place === (m.id === 'ssd' ? 'disk' : m.id))
+            .map(c => c.lastTokensAt == null ? c.id : t('{id}: last tokens {age} ago', { id: c.id,
+                age: formatSeconds(Math.max(0, Date.now() / 1000 - c.lastTokensAt)) }))];
+    return [`${getLabel(m, x.category)}: ${formatBytes(x.bytes)}${help ? `. ${help}` : ''}`, ...paused,
+        ...blocks.slice(0, TIP_BLOCKS),
+        ...blocks.length > TIP_BLOCKS ? [t('… and {n} more', { n: blocks.length - TIP_BLOCKS })] : []].join('\n');
 }
 
 function sumBytes(values: number[]) {

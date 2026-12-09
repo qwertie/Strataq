@@ -4,6 +4,7 @@ import { type OpenAIMessage, type RawPart } from '../../../base/dialects.ts';
 import { type ChatTabRequest, type ToolActivity, type ToolOutcome } from '../../../base/mcp-types.ts';
 import { readEventData } from '../../../base/server-events.ts';
 import { getApiKey } from '../../data/server.ts';
+import { t } from '../../i18n.ts';
 
 /** One turn of the chat as the page shows it. */
 export interface ChatTurn {
@@ -112,12 +113,12 @@ export async function sendMessage(text: string, pictures: string[] = []) {
                 const { event, id, ...result } = activity;
                 answer$.tools.set(runs => runs?.map(r => (r.id === id ? { ...r, result } : r)));
             } else if (activity?.event === 'limit') {
-                answer$.notice.set(`The model used tools ${activity.maxRounds} times in a row, the most allowed, and `
-                    + 'answers now without them.');
+                answer$.notice.set(t('The model used tools {n} times in a row, the most allowed, and answers now '
+                    + 'without them.', { n: activity.maxRounds }, 'chat.tool-limit'));
             }
             if (chunk.timings)
-                answer$.stats.set(`${chunk.timings.predicted_n} tokens · `
-                    + `${chunk.timings.predicted_per_second.toFixed(1)} tok/s`);
+                answer$.stats.set(t('{n} tokens', { n: chunk.timings.predicted_n })
+                    + ` · ${chunk.timings.predicted_per_second.toFixed(1)} tok/s`);
         }
     } catch (e) {
         if ((e as Error).name !== 'AbortError')

@@ -3,6 +3,12 @@ export function formatInt(n: number | undefined): string {
     return n == null || !Number.isFinite(n) ? '–' : Math.round(n).toLocaleString('en-US');
 }
 
+/** Formats a number with thousands separators and `digits` decimals: 1234.5 → "1,234.5"; "–" when there is none. */
+export function formatNumber(n: number | undefined, digits = 0): string {
+    return n == null || !Number.isFinite(n) ? '–'
+        : n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
 /** Formats a size in bytes in GiB or MiB: 1.5 GiB, 512 MiB. */
 export function formatBytes(bytes: number | undefined): string {
     if (bytes == null)
