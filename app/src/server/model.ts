@@ -87,7 +87,8 @@ export class LoadedModel {
             command.args = setArg(command.args, '--vision', 'readers' in setup);
         log?.(STARTING_ENGINE);
 
-        const engine = await Engine.start(command, entry.config.engine_ready_s);
+        const engine = await Engine.start(command, entry.config.engine_ready_s,
+            status => log?.(status ?? STARTING_ENGINE));
         const pictures = await startPictures(setup, tokenizer, path.join(logsFolder, `${entry.name}-pictures.log`))
             .catch((e: Error) => e.message);
         return new LoadedModel({ ...entry, config: { ...entry.config, arch: prepared.config.arch } },

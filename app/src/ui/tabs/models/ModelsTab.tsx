@@ -86,10 +86,11 @@ export const ModelsTab = observer(function ModelsTab() {
                         <Button variant="danger" disabled={!selected || isSelectedLoaded}
                             onClick={() => selected && remove(selected)}>{t('Delete')}</Button>
                         <div style={{ flex: 1 }}/>
-                        {loading && <span className="muted">{t('Loading {name}…', { name: loading })}
+                        {loading ? <span className="muted">{t('Loading {name}…', { name: loading })}
                             {' '}{status?.loadingStep ? translateLoadStep(status.loadingStep)
-                                : t('(this can take minutes)')}</span>}
-
+                                : t('(this can take minutes)')}</span>
+                            : status?.model?.engineStatus
+                                && <span className="muted">{translateLoadStep(status.model.engineStatus)}</span>}
                         <Button variant="primary" disabled={!selected || busy || !!loading}
                             onClick={() => run(isSelectedLoaded ? () => callApi('POST', '/api/unload')
                                 : () => callApi('POST',

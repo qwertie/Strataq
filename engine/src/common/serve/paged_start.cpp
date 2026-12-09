@@ -14,6 +14,7 @@
 #include "strata/common/experts/split_rules.hpp"
 #include "strata/common/serve/chunk_pieces.hpp"
 #include "strata/common/serve/request.hpp"
+#include "strata/common/serve/request_output.hpp"
 #include "strata/common/settings_list.hpp"
 
 #include <algorithm>
@@ -220,6 +221,7 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
 
 PagedCard& add_paged_card(PagedCards& cards, int dev, int64_t lb, int64_t le, const std::string& program,
                           uint64_t expert_bytes) {
+    say_status("Setting up the memory pools");
     PagedCard& card = cards.emplace_back();
     card.index = cards.size() - 1;
     card.dev = dev;

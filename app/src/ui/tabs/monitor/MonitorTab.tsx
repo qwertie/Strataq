@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { type EngineStats } from '../../../base/engine-types.ts';
 import { formatInt, formatTime } from '../../../base/format.ts';
 import { type HardwareHistory } from '../../../base/hardware-types.ts';
+import { translateLoadStep } from '../../../base/load-steps.ts';
 import { type RequestSummary } from '../../../base/monitor-types.ts';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, Section } from '../../common/layout.tsx';
@@ -53,6 +54,7 @@ export const MonitorTab = observer(function MonitorTab() {
                     {t('Model configuration {name} · {family} · context {n} tokens', { name: m.config,
                         family: m.family, n: formatInt(m.maxContext) })}
                     {m.info.engine ? ` · ${t('engine {version}', { version: String(m.info.engine) })}` : ''}
+                    {m.engineStatus ? ` · ${translateLoadStep(m.engineStatus)}` : ''}
                 </div>
             </Section>
             {cards}

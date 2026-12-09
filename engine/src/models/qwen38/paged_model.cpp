@@ -536,6 +536,7 @@ int run_paged_engine(int argc, char** argv) {
         PagedCard& card = add_card(m, conv, cards, model_cards, &st);
         return open_pages(m, card, model_cards[card.index], settings, get_pool_max_experts(m), err);
     };
+    strata::serve::say_status("Reading the model's weights");
     if (const int status = m.load(); status != 0) return status;
     drafting = drafting && !o.mtp.empty();   // (Model::load clears --mtp when the drafter does not load)
     settings.drafter = settings.drafter && drafting;
