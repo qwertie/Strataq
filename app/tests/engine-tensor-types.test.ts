@@ -19,6 +19,11 @@ describe('findUnsupportedTypes', () => {
         expect(findUnsupportedTypes('qwen35moe', experts(0, 'Q4_K', 'Q5_K'))).toEqual([]);
     });
 
+    it('checks the MTP block of a Qwen3.6 model, which its engine always loads', () => {
+        const model = [...experts(0, 'Q4_K', 'Q5_K'), ...experts(1, 'IQ2_XXS', 'IQ2_XS')];
+        expect(findUnsupportedTypes('qwen35moe', model, 1)).toEqual(['IQ2_XS']);
+    });
+
     it('refuses a down type whose block does not divide the expert width (Qwen3.8: 640)', () => {
         const flashNext = (down: string) =>
             [{ name: 'blk.0.ffn_down_exps.weight', typeName: down, shape: [640, 2560, 512] }];
@@ -26,11 +31,14 @@ describe('findUnsupportedTypes', () => {
         expect(findUnsupportedTypes('qwen4exp', flashNext('IQ4_NL'))).toEqual([]);
     });
 
-    it('checks the projections the engines read from the GGUF, but not float ones or other tensors', () => {
+    it('checks the projections the engines read from the GGUF, but not other tensors', () => {
         const tensor = (name: string, typeName: string) => ({ name, typeName, shape: [2048, 2048] });
-        expect(findUnsupportedTypes('qwen35moe', [tensor('blk.0.attn_qkv.weight', 'Q4_1'),
-            tensor('output.weight', 'TQ1_0'), tensor('blk.0.ffn_up_shexp.weight', 'BF16'),
-            tensor('blk.0.ssm_alpha.weight', 'Q4_1'), tensor('token_embd.weight', 'Q2_K')])).toEqual(['Q4_1', 'TQ1_0']);
+        const model = [tensor('blk.0.attn_qkv.weight', 'Q4_1'), tensor('output.weight', 'TQ1_0'),
+            tensor('blk.0.ffn_up_shexp.weight', 'BF16'), tensor('blk.0.nextn.eh_proj.weight', 'F16'),
+            tensor('blk.0.ssm_alpha.weight', 'Q4_1'), tensor('token_embd.weight', 'Q2_K')];
+        expect(findUnsupportedTypes('qwen35moe', model)).toEqual(['Q4_1', 'TQ1_0', 'BF16', 'F16']);
+        // strata-qwen4 reads float projections from the pack
+        expect(findUnsupportedTypes('qwen4exp', model)).toEqual(['Q4_1', 'TQ1_0']);
     });
 
     it('limits no type of an engine without a table (DeepSeek)', () => {

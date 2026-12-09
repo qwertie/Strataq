@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+import { getProblem, ProblemError } from '../src/base/problems.ts';
 import { Engine, EngineRefusal, findEngineError, type GenerationEvent } from '../src/engine/engine.ts';
 
 /** The engine's model-free protocol driver (engine/src/common/serve/request_protocol_driver.cpp): it speaks the
@@ -74,6 +75,18 @@ describe('live setting protocol validation', () => {
             await expect(Engine.prototype.changeSettings(values))
                 .rejects.toThrow('simple names and single-token values');
         }
+    });
+});
+
+describe('Engine.start', () => {
+    it('says why a program stopped while starting, with its log apart, read to the end', async () => {
+        // Node itself, which refuses --serve on stderr and exits with code 9 (not an engine's 1 or 2, so the
+        // message gives the code: findEngineError's tests cover the rest)
+        const start = Engine.start({ exe: process.execPath, args: [], cwd: '.', env: process.env }, 20);
+        const error = await start.then(() => undefined, (e: unknown) => e);
+        expect(error).toBeInstanceOf(ProblemError);
+        expect(getProblem(error)).toEqual({ message: 'The engine stopped while starting (exit code 9).',
+            log: [expect.stringContaining('bad option: --serve')] });
     });
 });
 

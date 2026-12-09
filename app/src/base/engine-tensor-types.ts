@@ -13,16 +13,17 @@ import { t } from './translation.ts';
  *    blocks.
  *    engine/src/models/qwen38/model.cpp (load_expert_layout) and engine/src/models/qwen36/q36_engine.cu check every
  *    layer with it. strata-qwen4's drafter (the MTP block after the trunk) is checked too, but one it cannot run is
- *    only switched off, so the tables apply to the trunk.
+ *    only switched off, so its table applies to the trunk; strata-q36 always loads its MTP block (q36_engine.cu).
  *  - Their dense projections and output head are read from the GGUF by native_mmvq_supported()'s types
- *    (engine/src/common/kernels/cuda/native_mmvq.cu): strata-q36 refuses another type, and strata-qwen4's native head
- *    (engine/src/models/qwen38/native_head.cpp) too.
+ *    (engine/src/common/kernels/cuda/native_mmvq.cu): strata-q36 refuses another type, float ones included, and
+ *    strata-qwen4's native head (engine/src/models/qwen38/native_head.cpp) too; strata-qwen4 reads float ones from
+ *    the pack the app makes.
  *  - strata-ds41 has no entry yet. It reads GGUF experts of the types gg_type_of() lists
  *    (engine/src/models/deepseekv41/ds4_model_impl.hpp), and runs a layer whose types have no GPU kernels on its CPU
  *    lane (ds4_load.cu); its catalog packs are all of those types. (A DeepSeek model's files are not one split model
  *    that readGgufModel reads, which a check would need first.)
  */
-const QWEN_ENGINE_TYPES: EngineTypes = {
+const QWEN36_ENGINE_TYPES: EngineTypes = {
     // *_GU_FMTS, with the values in a block of each type
     expertGateUp: { IQ2_XXS: 256, IQ2_XS: 256, IQ3_XXS: 256, IQ3_S: 256, IQ2_S: 256, IQ4_XS: 256, IQ1_M: 256,
         Q2_0: 64, Q4_K: 256, Q5_K: 256, Q6_K: 256, Q5_0: 32, Q4_0: 32, Q4_1: 32, Q8_0: 32, NVFP4: 64,
@@ -33,11 +34,18 @@ const QWEN_ENGINE_TYPES: EngineTypes = {
     // native_mmvq_supported()
     dense: new Set(['Q4_0', 'Q5_0', 'Q5_1', 'Q8_0', 'Q3_K', 'Q4_K', 'Q5_K', 'Q6_K', 'IQ4_NL', 'IQ4_XS', 'Q2_0',
         'IQ2_XXS', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S', 'IQ2_S', 'IQ1_M']),
+    isDrafterOptional: false,
+};
+/** strata-qwen4: the same kernels, float projections from the pack, and a drafter it can switch off. */
+const QWEN4_ENGINE_TYPES: EngineTypes = {
+    ...QWEN36_ENGINE_TYPES,
+    dense: new Set([...QWEN36_ENGINE_TYPES.dense, 'F32', 'F16', 'BF16']),
+    isDrafterOptional: true,
 };
 
 /** The types each model family's engine runs, by the `arch` of its model configurations. */
 const ENGINE_TYPES: Readonly<Record<string, EngineTypes>> = {
-    qwen4exp: QWEN_ENGINE_TYPES, qwen35moe: QWEN_ENGINE_TYPES,
+    qwen4exp: QWEN4_ENGINE_TYPES, qwen35moe: QWEN36_ENGINE_TYPES,
 };
 
 /** The types an engine runs a model's weights in. */
@@ -46,9 +54,11 @@ interface EngineTypes {
     expertGateUp: Readonly<Record<string, number>>;
     /** The types of the routed experts' down matrices, with the values in one block of each. */
     expertDown: Readonly<Record<string, number>>;
-    /** The quantized types of the projections the engine reads from the GGUF (DENSE_NAME); float ones are read
-     *  from the pack. */
+    /** The types of the projections the engine reads from the GGUF (DENSE_NAME). */
     dense: ReadonlySet<string>;
+    /** Whether the engine runs without the model's MTP block (its drafter) when it cannot run that block's types,
+     *  which are then not checked. */
+    isDrafterOptional: boolean;
 }
 
 /** Tells whether the engine of models of `arch` refuses some types (has an entry in ENGINE_TYPES). */
@@ -65,13 +75,12 @@ export interface TensorHeader {
 
 /** The names of the projections the engines read from the GGUF besides the experts: native_dense.cpp's
  *  eligible() and q36_engine.cu's mat(), and the output head. */
-const DENSE_NAME = /^(blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down)_shexp)|output)\.weight$/;
-/** The float types, which the engines read from the pack the app makes. */
-const FLOAT_TYPES = new Set(['F32', 'F16', 'BF16']);
+const DENSE_NAME =
+    /^(blk\.\d+\.(attn_(qkv|gate|q|k|v|output)|ssm_out|ffn_(gate|up|down)_shexp|nextn\.eh_proj)|output)\.weight$/;
 
 /** Gets the types of the tensors of a model of `arch` that its engine cannot run, by name and in the order found;
  *  none if it can run them all, or its engine has no entry here. `tensors` are the model's; those of blocks
- *  `trunkLayers` and above (an MTP block) are left out. */
+ *  `trunkLayers` and above (an MTP block) are left out if the engine can do without them (isDrafterOptional). */
 export function findUnsupportedTypes(arch: string, tensors: Iterable<TensorHeader>, trunkLayers = Infinity)
     : string[] {
     const types = ENGINE_TYPES[arch];
@@ -79,12 +88,12 @@ export function findUnsupportedTypes(arch: string, tensors: Iterable<TensorHeade
         return [];
     const found = new Set<string>();
     for (const { name, typeName, shape } of tensors) {
-        if (Number(/^blk\.(\d+)\./.exec(name)?.[1] ?? -1) >= trunkLayers)
+        if (types.isDrafterOptional && Number(/^blk\.(\d+)\./.exec(name)?.[1] ?? -1) >= trunkLayers)
             continue;
         const role = /^blk\.\d+\.ffn_(gate|up|down)_exps\.weight$/.exec(name)?.[1];
         const block = role === 'down' ? types.expertDown[typeName] : role ? types.expertGateUp[typeName] : undefined;
         if (role ? block === undefined || shape[0] % block !== 0
-            : DENSE_NAME.test(name) && !FLOAT_TYPES.has(typeName) && !types.dense.has(typeName))
+            : DENSE_NAME.test(name) && !types.dense.has(typeName))
             found.add(typeName);
     }
     return [...found];

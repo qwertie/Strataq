@@ -86,6 +86,8 @@ export class Engine extends EventEmitter {
     exitCode?: number | null;
 
     private readonly child: ChildProcessWithoutNullStreams;
+    /** Why the program could not be started or stopped (the child process's 'error'), if that is how it ended. */
+    private spawnError?: string;
     private readonly requests = new Map<string, AsyncQueue<string>>();
     private readonly commands = new Map<string, AsyncQueue<string>>();
     private readonly log?: WriteStream;
@@ -112,9 +114,11 @@ export class Engine extends EventEmitter {
             if (this.logTail.length > LOG_TAIL_LINES)
                 this.logTail.shift();
         });
-        this.child.on('exit', code => this.onExit(code));
+        // 'close', not 'exit': by then the last lines of its error output, which say why it stopped, are read
+        this.child.on('close', code => this.onExit(code));
         this.child.on('error', error => {
             this.logTail.push(error.message);
+            this.spawnError ??= error.message;
             this.onExit(null);
         });
     }
@@ -134,8 +138,7 @@ export class Engine extends EventEmitter {
             }, readyTimeoutS * 1000);
             const onEarlyExit = () => {
                 clearTimeout(timer);
-                reject(new Error(`The engine stopped while starting (exit code ${engine.exitCode}).\n`
-                    + engine.logTail.slice(-12).join('\n')));
+                reject(new ProblemError(engine.describeStop('The engine stopped while starting')));
             };
             engine.once('exit', onEarlyExit);
             const onLine = (line: string) => {
@@ -177,10 +180,11 @@ export class Engine extends EventEmitter {
         return this.exitCode === undefined;
     }
 
-    /** Gets why the engine stopped, beginning with `what` ("The engine stopped while starting"): the error it
-     *  printed last (findEngineError), or else its exit code; with the end of its log as the details. */
+    /** Gets why the engine stopped, beginning with `what` ("The engine stopped while starting"): why it could not
+     *  be started, the error it printed last (findEngineError), or else its exit code; with the end of its log as the
+     *  details. */
     describeStop(what: string): Problem {
-        const error = findEngineError(this.logTail, this.exitCode);
+        const error = this.spawnError ?? findEngineError(this.logTail, this.exitCode);
         return { message: error ? `${what}: ${error}` : `${what} (exit code ${this.exitCode}).`,
             log: this.logTail.slice(-LOG_SHOWN_LINES) };
     }
@@ -376,7 +380,7 @@ export class Engine extends EventEmitter {
                 throw new EngineRefusal(rest);
             }
         }
-        throw new Error(`The engine stopped (exit code ${this.exitCode}).\n${this.logTail.slice(-6).join('\n')}`);
+        throw new ProblemError(this.describeStop('The engine stopped'));
     }
 
     private formatRun(id: string, prompt: readonly number[], maxNew: number, options: GenerateOptions) {
@@ -422,7 +426,7 @@ export class Engine extends EventEmitter {
         this.exitCode = code;
         this.status = undefined;
         this.log?.end(`[strataq] ${new Date().toISOString()} engine exited with code ${code}\n`);
-        const error = new Error(`The engine stopped (exit code ${code}).`);
+        const error = new ProblemError(this.describeStop('The engine stopped'));
         for (const queue of [...this.requests.values(), ...this.commands.values()])
             queue.fail(error);
         this.emit('exit', code);
