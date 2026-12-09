@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+
+import { describeUnsupportedTypes, findUnsupportedTypes } from '../src/base/engine-tensor-types.ts';
+
+describe('findUnsupportedTypes', () => {
+    /** A layer's expert tensors of Qwen4-35B-A3B's shape (2048 x 512, 256 experts). */
+    const experts = (layer: number, gateUp: string, down: string) => [
+        { name: `blk.${layer}.ffn_gate_exps.weight`, typeName: gateUp, shape: [2048, 512, 256] },
+        { name: `blk.${layer}.ffn_up_exps.weight`, typeName: gateUp, shape: [2048, 512, 256] },
+        { name: `blk.${layer}.ffn_down_exps.weight`, typeName: down, shape: [512, 2048, 256] },
+    ];
+
+    it("names the expert types Unsloth's Qwen4 UD-IQ2_XXS has that the Qwen engines cannot run", () => {
+        const model = [...experts(0, 'IQ2_XXS', 'IQ2_XS'), ...experts(1, 'IQ2_XS', 'IQ2_S'),
+            ...experts(2, 'IQ2_S', 'IQ3_XXS'), ...experts(3, 'Q4_K', 'Q4_K')];
+        expect(findUnsupportedTypes('qwen4exp', model)).toEqual(['IQ2_XS', 'IQ2_S', 'IQ3_XXS', 'Q4_K']);
+        // layer 3 is the MTP block of a model of three trunk layers: its drafter is only switched off
+        expect(findUnsupportedTypes('qwen4exp', model, 3)).toEqual(['IQ2_XS', 'IQ2_S', 'IQ3_XXS']);
+        expect(findUnsupportedTypes('qwen35moe', experts(0, 'Q4_K', 'Q5_K'))).toEqual([]);
+    });
+
+    it('refuses a down type whose block does not divide the expert width (Qwen3.8: 640)', () => {
+        const flashNext = (down: string) =>
+            [{ name: 'blk.0.ffn_down_exps.weight', typeName: down, shape: [640, 2560, 512] }];
+        expect(findUnsupportedTypes('qwen4exp', flashNext('IQ4_XS'))).toEqual(['IQ4_XS']);
+        expect(findUnsupportedTypes('qwen4exp', flashNext('IQ4_NL'))).toEqual([]);
+    });
+
+    it('checks the projections the engines read from the GGUF, but not float ones or other tensors', () => {
+        const tensor = (name: string, typeName: string) => ({ name, typeName, shape: [2048, 2048] });
+        expect(findUnsupportedTypes('qwen35moe', [tensor('blk.0.attn_qkv.weight', 'Q4_1'),
+            tensor('output.weight', 'TQ1_0'), tensor('blk.0.ffn_up_shexp.weight', 'BF16'),
+            tensor('blk.0.ssm_alpha.weight', 'Q4_1'), tensor('token_embd.weight', 'Q2_K')])).toEqual(['Q4_1', 'TQ1_0']);
+    });
+
+    it('limits no type of an engine without a table (DeepSeek)', () => {
+        expect(findUnsupportedTypes('deepseek41', experts(0, 'IQ1_S', 'Q2_K'))).toEqual([]);
+    });
+
+    it('says which types and what to do', () => {
+        expect(describeUnsupportedTypes(['IQ2_XS', 'Q4_K'])).toBe('This model file stores some of its weights as '
+            + 'IQ2_XS, Q4_K, which Strataq\'s engine cannot run yet. Choose another pack (quantization) of this model '
+            + 'on the Download tab.');
+    });
+});

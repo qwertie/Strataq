@@ -5,15 +5,20 @@ export interface Problem {
     message: string;
     /** The end of the engine's log, when the engine stopped: shown below the message, folded. */
     log?: string[];
+    /** The types of a model's weights that its engine cannot run, when that is what went wrong: the page words the
+     *  message itself, in its language (describeUnsupportedTypes). */
+    unsupportedTypes?: string[];
 }
 
 /** An error that carries a Problem's details besides its message. */
 export class ProblemError extends Error {
     readonly log?: string[];
+    readonly unsupportedTypes?: string[];
 
     constructor(problem: Problem) {
         super(problem.message);
         this.log = problem.log;
+        this.unsupportedTypes = problem.unsupportedTypes;
     }
 }
 
@@ -22,6 +27,6 @@ export class ProblemError extends Error {
 export function getProblem(error: unknown): Problem {
     if (typeof error !== 'object' || error === null || typeof (error as Problem).message !== 'string')
         return { message: String(error) };
-    const { message, log } = error as Problem;
-    return log?.length ? { message, log } : { message };
+    const { message, log, unsupportedTypes } = error as Problem;
+    return { message, ...log?.length && { log }, ...unsupportedTypes?.length && { unsupportedTypes } };
 }

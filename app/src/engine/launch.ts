@@ -6,7 +6,7 @@ import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type Engin
 import { getArg, getFamily, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
 import { getUsableLibDir } from '../base/gpu-library-paths.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
-import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
+import { findModelFile, getModelArgs, preparePack, readModelArch, readUnsupportedTypes } from '../packs/packs.ts';
 import { findEngineBuild, type EngineFolders } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 import { type PictureReaderCommand } from './picture-reader.ts';
@@ -110,13 +110,17 @@ export function getTokenizerFolder(entry: ModelConfigEntry): string {
     return path.join(pack, 'tokenizer');
 }
 
-/** Finds the file and architecture of `entry.config.model`, or why they cannot be found; undefined if it is absent. */
+/** Finds the file and architecture of `entry.config.model`, and the types of its weights that its engine cannot run,
+ *  or why they cannot be found; undefined if it is absent. */
 export async function findModel(entry: ModelConfigEntry): Promise<EngineCheck['model']> {
     if (!entry.config.model)
         return undefined;
     try {
         const file = await findModelFile(path.resolve(getWorkingFolder(entry), entry.config.model));
-        return { file, arch: await readModelArch(file) };
+        const arch = await readModelArch(file);
+        // (a model with missing shards is said to be so when it loads)
+        const unsupportedTypes = await readUnsupportedTypes(file, arch).catch(() => []);
+        return { file, arch, ...unsupportedTypes.length && { unsupportedTypes } };
     } catch (e) {
         return { error: (e as Error).message };
     }

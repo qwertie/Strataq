@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { getNewModelConfigName } from '../src/base/model-configs.ts';
+import { ProblemError } from '../src/base/problems.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
@@ -657,6 +658,21 @@ describe('buildQwen38Pack (a made-up model)', () => {
             .toBe('Preparing the model for the engine (first load only): 0.0 of 0.0 GB');
     });
 
+    it('refuses, before making a pack, a model whose engine cannot run the types of its experts', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q36-types-'));
+        const file = path.join(folder, 'm.gguf');
+        // Qwen3.6's engine takes Q8_0 gate/up but no IQ2_XS down (STRATA_D_FMTS); IQ2_XS blocks are 74 bytes
+        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 1]], [
+            q8Tensor('blk.0.ffn_gate_exps.weight', [256, 2, 2], 1),
+            q8Tensor('blk.0.ffn_up_exps.weight', [256, 2, 2], 2),
+            { name: 'blk.0.ffn_down_exps.weight', type: GGML.IQ2_XS, shape: [256, 2, 2], data: Buffer.alloc(4 * 74) },
+        ]));
+        const error = await preparePack(file, () => {}).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ProblemError);
+        expect(error).toMatchObject({ unsupportedTypes: ['IQ2_XS'], message: expect.stringContaining('as IQ2_XS,') });
+        expect(existsSync(getPackFolder(file))).toBe(false);
+    });
+
     it('refuses, before writing, a tensor it would have to dequantize from another type', async () => {
         const folder = await mkdtemp(path.join(scratch, 'q38-'));
         const out = path.join(folder, 'pack');
@@ -753,7 +769,7 @@ interface TestTensor {
 }
 
 /** The ggml type ids the tests use. */
-const GGML = { F32: 0, F16: 1, Q4_0: 2, Q8_0: 8, IQ4_NL: 20 };
+const GGML = { F32: 0, F16: 1, Q4_0: 2, Q8_0: 8, IQ2_XS: 17, IQ4_NL: 20 };
 
 /** Makes an F32 tensor whose value `i` is `value(i)`. */
 function f32Tensor(name: string, shape: number[], value: (i: number) => number): TestTensor {

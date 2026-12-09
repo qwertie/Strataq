@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type MockInst
 
 import { type DownloadsOverview } from '../src/base/downloads.ts';
 import { type MemoryReport } from '../src/base/engine-types.ts';
+import { describeUnsupportedTypes } from '../src/base/engine-tensor-types.ts';
 import { type EngineCheck, type EngineSetupCheck } from '../src/base/engines.ts';
 import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
 import { type NetworkInfo } from '../src/base/network.ts';
@@ -281,6 +282,18 @@ describe('App', () => {
             expect(details.open).toBe(false);
             expect(details.querySelector('summary')?.textContent).toBe("Show the engine's log");
             expect(details.querySelector('pre')?.textContent).toBe('line 1\nline 2');
+        } finally {
+            ANSWERS['/api/status'] = STATUS;
+        }
+    });
+
+    it("words a model's unsupported types in the page's language, not the server's English", async () => {
+        window.location.hash = 'models';
+        ANSWERS['/api/status'] = { ...STATUS, model: undefined,
+            modelError: { message: 'The model could not be loaded: ...', unsupportedTypes: ['IQ2_XS', 'Q4_K'] } };
+        try {
+            const root = await showApp();
+            expect(root.querySelector('.error-box')?.textContent).toBe(describeUnsupportedTypes(['IQ2_XS', 'Q4_K']));
         } finally {
             ANSWERS['/api/status'] = STATUS;
         }

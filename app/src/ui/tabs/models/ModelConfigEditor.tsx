@@ -2,6 +2,7 @@ import { type Observable } from '@legendapp/state';
 import { observer, useObservable } from '@legendapp/state/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
+import { describeUnsupportedTypes } from '../../../base/engine-tensor-types.ts';
 import { ENGINES, type EngineCheck } from '../../../base/engines.ts';
 import { findSizedModel, getConversationSizes } from '../../../base/model-sizes.ts';
 import {
@@ -352,6 +353,8 @@ function validate(editing: Editing, check: EngineCheck | undefined, originalName
         issues.add('config.model', found.error);
     else if (found && !ENGINES.some(e => e.arch === found.arch))
         issues.add('config.model', t('This is a "{arch}" model, which Strataq does not run.', { arch: found.arch }));
+    else if (found?.unsupportedTypes)
+        issues.add('config.model', describeUnsupportedTypes(found.unsupportedTypes));
     else if (!config.model && check?.packArch === null)
         issues.add('config.model', t('Choose the model file or folder so Strataq can find its model family.'),
             'warning');
