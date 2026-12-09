@@ -46,7 +46,7 @@ namespace strata::core {
 namespace {
 constexpr char kMagic[8] = {'S', 'T', 'R', 'S', 'E', 'S', 'S', '\x01'};
 constexpr char kEnd[8] = {'S', 'T', 'R', 'S', 'E', 'N', 'D', '\x01'};
-constexpr uint32_t kVersion = 2;   // v2: no control-vector flag after the layer range
+constexpr uint32_t kVersion = 2;
 constexpr size_t kHeader = 64, kTrailer = 16;
 
 // Progress for a transfer: one report after every block that was handed to (or read from) the OS, whatever its size
@@ -889,7 +889,7 @@ uint64_t session_config_fingerprint(const SessionConfig& c) {
     b.f64("rope.attn_factor", c.rope.attn_factor);
     b.f64("rope.beta_fast", c.rope.beta_fast);
     b.f64("rope.beta_slow", c.rope.beta_slow);
-    // the loaded control vectors' digest, 0 since they were removed: kept so that saved conversations still match
+    // Keep the no-control-vector fingerprint stable so saved paged conversations remain compatible.
     b.u64("cvec", 0);
     b.u64("switches", c.switches.size());
     for (const auto& [name, value] : c.switches) b.i64("switch." + name, value);
