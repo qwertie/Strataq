@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type EngineCheck } from '../base/engines.ts';
 import { getArg, getFamily, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
+import { getUsableLibDir } from '../downloads/gpu-libraries.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
 import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
 import { findEngineBuild, type EngineFolders } from './builds.ts';
@@ -257,14 +258,15 @@ function findReaderPrograms(engineExe: string, hip: boolean, engines: EngineFold
         });
 }
 
-/** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux. */
+/** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux.
+ *  On Windows a folder too deep for AMD's libraries goes on it by its short name (getUsableLibDir). */
 export function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
     if (!libDirs.length)
         return env;
     // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
     const name = process.platform === 'win32'
         ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH' : 'LD_LIBRARY_PATH';
-    return { ...env, [name]: [...libDirs, env[name]].filter(Boolean).join(path.delimiter) };
+    return { ...env, [name]: [...libDirs.map(getUsableLibDir), env[name]].filter(Boolean).join(path.delimiter) };
 }
 
 /** Finds the newest strataq-util among the engine builds that can run (the GPU libraries it needs are on the

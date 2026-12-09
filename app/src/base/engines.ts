@@ -118,10 +118,22 @@ export interface EngineSetupCheck {
     /** The downloads that would make it ready, each with the site it comes from. */
     downloads: EngineDownload[];
     /** Why no downloads can be offered although it is not ready (no NVIDIA or AMD card, no release has engines for
-     *  it, or GitHub could not be asked). */
+     *  it, GitHub could not be asked, or the app's data folder is too deep for AMD's libraries). */
     problem?: string;
+    /** Set, with `problem`, when the problem is that the folder AMD's libraries would go in is too deep for them. */
+    pathTooLong?: PathTooLong;
     /** True if the server runs from a source checkout, whose Build-engine script can build the engines instead. */
     canBuild: boolean;
+}
+
+/** A folder of AMD's libraries in which some file's path would be too long for them (gpu-libraries.ts'
+ *  MAX_AMD_PATH). */
+export interface PathTooLong {
+    folder: string;
+    /** The number of characters of the longest path in it. */
+    length: number;
+    /** The most characters a path may have. */
+    limit: number;
 }
 
 /** One download of EngineSetupCheck. */

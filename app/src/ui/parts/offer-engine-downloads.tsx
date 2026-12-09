@@ -58,9 +58,17 @@ export const EngineSetupNotice = observer(function EngineSetupNotice() {
         <Section title={t('Engines for your card')}
             actions={<Button disabled={busy} onClick={lookAgain}>{t('Look again')}</Button>}>
             <FlexColumn gap={6}>
-                <b>{t('An engine is required to run AI models, but no engines were found to download online.',
-                    'engine-setup.none')}</b>
-                <span>{check.problem}</span>
+                {check.pathTooLong ? <>
+                    <b>{t('The path of Strataq\'s data folder is too long for AMD\'s libraries.',
+                        'engine-setup.path-too-long')}</b>
+                    <span>{t('Their files would have paths of up to {length} characters in {folder}, and Windows '
+                        + 'allows {limit}. Start Strataq with a shorter data folder (--app-data) to download them.',
+                    { ...check.pathTooLong }, 'engine-setup.path-too-long-detail')}</span>
+                </> : <>
+                    <b>{t('An engine is required to run AI models, but no engines were found to download online.',
+                        'engine-setup.none')}</b>
+                    <span>{check.problem}</span>
+                </>}
                 {check.canBuild && <span>{t('This Strataq runs from its source code, so you can build the engines '
                     + 'instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click '
                     + 'Build it beside the engine in a model configuration on the Models tab.', 'engine-setup.build')}

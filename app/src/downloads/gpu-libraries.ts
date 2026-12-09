@@ -6,22 +6,55 @@
  *  share (getLibraryFolder): only the files the programs need, each checked against the SHA-256 the package's
  *  manifest gives (AMD's: fetched one by one from the maker's zip archives) or the maker's own (NVIDIA's archives).
  */
-import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, linkSync, readFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { type GpuLibraries, type ZipFileRange } from '../base/engines.ts';
+import { type GpuLibraries, type PathTooLong, type ZipFileRange } from '../base/engines.ts';
 import { listFolders } from '../base/file-system.ts';
 import { type DownloadItem, type NewDownload } from './queue.ts';
 
-/** Gets the folder that the downloaded copy of `libs` goes in, within `root` (the app data's `gpu-libraries`):
- *  one for each maker and version, which engine packages share. Keep it short: rocBLAS's kernel files have names of
- *  up to ~110 characters, and with a ~280-character path rocBLAS crashed while loading them (Windows' paths are
- *  limited to 260 characters unless a program opts out). */
+/** The most characters that the path of a file of AMD's libraries may have: Windows' limit (MAX_PATH) less its end
+ *  mark. ROCm 10.2.0's hipBLASLt and rocBLAS read their kernel files by plain paths and crash, rather than failing,
+ *  when one is longer (a 260-character path crashed, 259 worked). The engine checks the same before it uses them
+ *  (engine/include/strata/base/platform/library_paths.hpp). */
+export const MAX_AMD_PATH = 259;
+
+/** Gets the folder that the downloaded copy of `libs` goes in, within `root` (the app data's `gpu`): one for each
+ *  maker and version, which engine packages share. Keep it short: hipBLASLt's kernel files are up to 132 characters
+ *  below it (MAX_AMD_PATH). */
 export function getLibraryFolder(root: string, libs: GpuLibraries): string {
     return path.join(root, `${libs.vendor}-${libs.version}`);
+}
+
+/** Finds whether the downloaded copy of AMD's `libs` in `root` would have files whose paths are too long for AMD's
+ *  libraries (MAX_AMD_PATH), even by the folder's short (8.3) name that getUsableLibDir gives the programs. Returns
+ *  the folder and its longest path then; undefined if it fits, and for NVIDIA's libraries and on Linux. */
+export function findPathTooLong(libs: GpuLibraries, root: string): PathTooLong | undefined {
+    if (process.platform !== 'win32' || libs.vendor !== 'rocm')
+        return undefined;
+    const folder = getLibraryFolder(root, libs);
+    const deepest = Math.max(0, ...libs.archives.flatMap(a => 'files' in a ? a.files.map(f => f.path.length) : []));
+    const length = folder.length + 1 + deepest;
+    const short = length > MAX_AMD_PATH ? findShortPath(folder) : undefined;
+    return length <= MAX_AMD_PATH || short && short.length + 1 + deepest <= MAX_AMD_PATH ? undefined
+        : { folder, length, limit: MAX_AMD_PATH };
+}
+
+/** Gets the form of library folder `libDir` to put on the programs' library path: itself, or on Windows, if the
+ *  path of a kernel file of AMD's libraries in it is too long (MAX_AMD_PATH), its short (8.3) form if that is short
+ *  enough. The libraries find their kernel files beside their own DLLs, by the path they were loaded from. */
+export function getUsableLibDir(libDir: string): string {
+    if (process.platform !== 'win32')
+        return libDir;
+    const longest = Math.max(0, ...AMD_KERNEL_FOLDERS.flatMap(sub => listFiles(path.join(libDir, sub))
+        .map(file => path.join(libDir, sub, file).length)));
+    if (longest <= MAX_AMD_PATH)
+        return libDir;
+    const short = findShortPath(libDir);
+    return short && short.length + longest - libDir.length <= MAX_AMD_PATH ? short : libDir;
 }
 
 /** Gets the name of `libs` for readers: "NVIDIA's CUDA 13.0.2 libraries". */
@@ -154,6 +187,32 @@ export async function findAmdChips(device?: { exe: string; env: NodeJS.ProcessEn
 export function getChipName(gfxTargetVersion: number): string {
     const major = Math.floor(gfxTargetVersion / 10000), minor = Math.floor(gfxTargetVersion / 100) % 100;
     return `gfx${major}${minor.toString(16)}${(gfxTargetVersion % 100).toString(16)}`;
+}
+
+/** The folders below AMD's library folder (`bin`) whose kernel files hipBLASLt and rocBLAS read by path. */
+const AMD_KERNEL_FOLDERS = ['hipblaslt/library', 'rocblas/library'];
+
+/** Gets the files in `folder` and below it, by their paths relative to it; none if it cannot be read. */
+function listFiles(folder: string): string[] {
+    try {
+        return readdirSync(folder, { recursive: true, withFileTypes: true }).filter(e => e.isFile())
+            .map(e => path.relative(folder, path.join(e.parentPath, e.name)));
+    } catch {
+        return [];
+    }
+}
+
+/** Gets the short (8.3) form of path `p` on Windows: of the deepest folder of it that exists, with the rest as it
+ *  is. Undefined if Windows cannot be asked; the long form if the drive keeps no short names. */
+function findShortPath(p: string): string | undefined {
+    let existing = p;
+    while (!existsSync(existing) && path.dirname(existing) !== existing)
+        existing = path.dirname(existing);
+    // The path goes in through the environment, so that cmd reads no character of it as syntax
+    const short = spawnSync('cmd.exe', ['/d /s /c "for %I in ("%STRATAQ_PATH%") do @echo %~sI"'],
+        { env: { ...process.env, STRATAQ_PATH: existing }, encoding: 'utf8', windowsHide: true,
+            windowsVerbatimArguments: true }).stdout?.trim();
+    return short ? short + p.slice(existing.length) : undefined;
 }
 
 /** Gets the files of the zip archives of `libs` (or of `files`) that a card of chip `chip` needs (null: those every
