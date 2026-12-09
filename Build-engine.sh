@@ -162,10 +162,10 @@ build_reader() {
         && cp "$folder/bin/$program" "$build/"
 }
 
-# Builds the picture readers from llama.cpp's source at the reader's pinned commit,
+# Builds the picture readers from llama.cpp's source at the shared pin,
 # for this PC's processor and, on an AMD card, the card too (an NVIDIA build reads on the card or the processor)
 build_readers() {
-    commit=$(cat "$checkout/engine/tools/vision/llama.cpp.commit") || return 1
+    commit=$(cat "$checkout/engine/third_party/llama.cpp.commit") || return 1
     [ -n "$commit" ] || return 1
     llama="$checkout/engine/third_party/llama.cpp"
     # The source is an unpacked archive, not a Git checkout, so its commit is kept in a file of its own

@@ -4,6 +4,7 @@
 // keys that point at shards which are not there), then checks that
 //   - llama.cpp itself cannot load it (the reason the picture reader used to say "cannot open the text model"),
 //   - strata_open_text_model() can, and sees the same vocabulary.
+// The Qwen4 fixture also checks that a whole vocabulary token takes precedence over the merge rules.
 // Exit code 0 = all checks passed.
 #include "gguf_meta.h"
 
@@ -37,10 +38,10 @@ void check(bool ok, const char* what) {
     if (!ok) ++failures;
 }
 
-bool write_fixture(const std::string& path, size_t& n_vocab, bool split) {
+bool write_fixture(const std::string& path, size_t& n_vocab, bool split, const char* pre_tokenizer) {
     std::vector<std::string> tokens;
     for (int i = 0; i < 256; ++i) tokens.push_back(std::string("t") + std::to_string(i));
-    tokens.push_back("<|endoftext|>");
+    tokens.insert(tokens.end(), {"h", "i", "hi", "<|endoftext|>"});
     n_vocab = tokens.size();
     std::vector<int32_t> types(tokens.size(), 1);
     types.back() = 3;
@@ -52,7 +53,7 @@ bool write_fixture(const std::string& path, size_t& n_vocab, bool split) {
     o.num<uint64_t>(n_kv);
     o.kv_str("general.architecture", "llama");
     o.kv_str("tokenizer.ggml.model", "gpt2");
-    o.kv_str("tokenizer.ggml.pre", "default");
+    o.kv_str("tokenizer.ggml.pre", pre_tokenizer);
     o.kv_strs("tokenizer.ggml.tokens", tokens);
     o.kv_i32s("tokenizer.ggml.token_type", types);
     o.kv_strs("tokenizer.ggml.merges", {"t1 t2"});
@@ -83,11 +84,13 @@ bool write_fixture(const std::string& path, size_t& n_vocab, bool split) {
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
     llama_backend_init();
-    for (int split = 0; split < 2; ++split) {
-        const std::string label = split ? " (a first shard whose other shards are missing)" : "";
-        const std::string path = dir + "/strata-vision-gguf-test-" + std::to_string(split) + ".gguf";
+    for (int fixture = 0; fixture < 3; ++fixture) {
+        const bool split = fixture == 1, qwen4 = fixture == 2;
+        const std::string label = split ? " (missing other shards)" : qwen4 ? " (Qwen4 tokenizer)" : "";
+        const std::string path = dir + "/strata-vision-gguf-test-" + std::to_string(fixture) + ".gguf";
         size_t n_vocab = 0;
-        check(write_fixture(path, n_vocab, split == 1), ("wrote a GGUF with tensor types 145 and 146" + label).c_str());
+        check(write_fixture(path, n_vocab, split, qwen4 ? "qwen4" : "default"),
+              ("wrote a GGUF with tensor types 145 and 146" + label).c_str());
         llama_model_params mp = llama_model_default_params();
         mp.vocab_only = true;
         llama_model* plain = llama_model_load_from_file(path.c_str(), mp);
@@ -97,7 +100,13 @@ int main(int argc, char** argv) {
         llama_model* m = strata_open_text_model(path, &how);
         check(m != nullptr, ("strata_open_text_model opens it (" + how + ")" + label).c_str());
         if (m) {
-            check((size_t) llama_vocab_n_tokens(llama_model_get_vocab(m)) == n_vocab, "and sees the whole vocabulary");
+            const llama_vocab* vocab = llama_model_get_vocab(m);
+            check((size_t) llama_vocab_n_tokens(vocab) == n_vocab, "and sees the whole vocabulary");
+            if (qwen4) {
+                llama_token token;
+                check(llama_tokenize(vocab, "hi", 2, &token, 1, false, false) == 1 &&
+                      std::string(llama_vocab_get_text(vocab, token)) == "hi", "Qwen4 uses whole tokens before merges");
+            }
             llama_model_free(m);
         }
         check(how.find("header only") == 0, "by reading the header, not the weights");
