@@ -35,7 +35,7 @@ describe('planEngineSetup and GET /api/engines/setup, when no engine can be down
         answerReleases = async () => Response.json([]);
         process.env.STRATAQ_RELEASES_URL = RELEASES_URL;
         vi.stubGlobal('fetch', (url: string | URL, init?: RequestInit) =>
-            String(url) === RELEASES_URL ? answerReleases()
+            String(url).startsWith(`${RELEASES_URL}?`) ? answerReleases()
             : String(url) === MANIFEST_URL ? Promise.resolve(Response.json({ release: 'v1', backend: 'hip' }))
             : realFetch(url, init));
     });

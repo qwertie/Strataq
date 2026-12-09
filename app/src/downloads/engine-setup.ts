@@ -87,7 +87,6 @@ export function getSetupDownloads(plan: EngineSetupPlan, folders: EngineFolders)
     return [
         ...plan.package ? [{ title: getPackageTitle(plan.package), source: 'GitHub', size: plan.package.size }] : [],
         ...plan.libraries.map(({ libs, chip }): EngineDownload => {
-            const getSize = (c: string | null) => getDownloadSize(planLibraryDownload(libs, folders.gpuLibraries, c));
             const download = { title: describeLibraries(libs), source: getLibrarySource(libs),
                 size: getSize(chip ?? null) };
             if (chip !== undefined)
@@ -95,6 +94,10 @@ export function getSetupDownloads(plan: EngineSetupPlan, folders: EngineFolders)
             // Before the card's chip is known, the files every card needs, and one chip's on top
             const chipSizes = libs.chips!.map(c => getSize(c) - download.size);
             return { ...download, chipSizes: { min: Math.min(...chipSizes), max: Math.max(...chipSizes) } };
+
+            function getSize(c: string | null) {
+                return getDownloadSize(planLibraryDownload(libs, folders.gpuLibraries, c));
+            }
         }),
     ];
 }
@@ -155,9 +158,11 @@ async function findCardChips(needed: readonly GpuLibraries[], folders: EngineFol
 
 /** Finds the chips of the computer's AMD cards (findAmdChips) with the strataq-util of the engine package in
  *  `packageFolder`, which runs with the files of AMD's `libs` that every card needs. Throws if it is missing, fails or
- *  lists no AMD card. */
+ *  lists no AMD card. On Linux, where the kernel names the chips (and strataq-util is not asked), throws. */
 async function findChipsWithPackage(libs: GpuLibraries, folders: EngineFolders, packageFolder: string)
     : Promise<string[]> {
+    if (process.platform !== 'win32')
+        throw new Error('Linux lists no AMD card\'s chip in /sys/class/kfd, which AMD\'s amdgpu driver provides.');
     const libDir = path.join(getLibraryFolder(folders.gpuLibraries, libs), libs.libDir);
     placeBesidePrograms(libs, libDir, packageFolder);
     const exe = path.join(packageFolder, 'strataq-util' + (process.platform === 'win32' ? '.exe' : ''));

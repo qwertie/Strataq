@@ -38,7 +38,8 @@ let scratch: string;
 beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'strataq-downloads-'));
     server = createServer((req, res) => {
-        const file = FILES.get(req.url!.replace(/^\/m\/resolve\/abc\//, ''));
+        // (the first page of the list of releases is the file `releases`; later ones keep their query)
+        const file = FILES.get(req.url!.replace(/^\/m\/resolve\/abc\//, '').replace(/\?per_page=100&page=1$/, ''));
         const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
         if (!file) {
             res.writeHead(404).end();
@@ -307,8 +308,10 @@ describe('engine packages', () => {
         const fitting = { tag_name: 'v2', draft: false, prerelease: false,
             assets: [asset(`strataq-engines-v2-${system}-cuda.zip`), asset(`strataq-engines-v2-${system}-hip.tar.gz`),
                 asset(`strataq-engines-v2-${system}-hip.json`, 'manifest.json')] };
-        // Packages that do not fit: of another contract, of none, and without the copy of the manifest
-        const unfit = [['v2.9', 'newer-manifest.json'], ['v2.8', 'older-manifest.json'], ['v2.7']]
+        // Packages that do not fit: of another contract, of none, without the copy of the manifest, and whose copy
+        // is gone (404)
+        const unfit = [['v2.9', 'newer-manifest.json'], ['v2.8', 'older-manifest.json'], ['v2.7'],
+            ['v2.6', 'deleted-manifest.json']]
             .map(([tag, manifestFile]) => ({ tag_name: tag, draft: false, prerelease: false,
                 assets: [asset(`strataq-engines-${tag}-${system}-hip.zip`),
                     ...manifestFile ? [asset(`strataq-engines-${tag}-${system}-hip.json`, manifestFile)] : []] }));
@@ -327,6 +330,12 @@ describe('engine packages', () => {
             expect(await findEnginePackage('hip')).toEqual({ release: 'v2',
                 name: `strataq-engines-v2-${system}-hip.tar.gz`, url: `${base}/m/resolve/abc/package.tar.gz`, size: 1,
                 sha256: '0'.repeat(64), manifest });
+            // The fitting release on the second page of the list, after a full first page
+            const other = (n: number) => ({ tag_name: `v1.${n}`, draft: false, prerelease: false, assets: [] });
+            FILES.set('releases', Buffer.from(JSON.stringify([...unfit,
+                ...Array.from({ length: 100 - unfit.length }, (_, n) => other(n))])));
+            FILES.set('releases?per_page=100&page=2', Buffer.from(JSON.stringify([fitting])));
+            expect(await findEnginePackage('hip')).toMatchObject({ release: 'v2', manifest });
             FILES.set('releases', Buffer.from(JSON.stringify(unfit)));
             expect(await findEnginePackage('hip')).toBe('unfit');
         } finally {
