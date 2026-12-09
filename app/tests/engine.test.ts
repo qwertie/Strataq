@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { Engine, EngineRefusal, type GenerationEvent } from '../src/engine/engine.ts';
+import { Engine, EngineRefusal, findEngineError, type GenerationEvent } from '../src/engine/engine.ts';
 
 /** The engine's model-free protocol driver (engine/src/common/serve/request_protocol_driver.cpp): it speaks the
  *  real request protocol and generates the first prompt token over and over. Set STRATAQ_PROTOCOL_DRIVER to
@@ -74,5 +74,32 @@ describe('live setting protocol validation', () => {
             await expect(Engine.prototype.changeSettings(values))
                 .rejects.toThrow('simple names and single-token values');
         }
+    });
+});
+
+describe('findEngineError', () => {
+    const log = ['strata generate: rope scaling none', 'strataq: loading',
+        "strata generate: layer 0's experts are IQ2_XXS/IQ2_XS (ggml types 16/17), which this engine has no GPU "
+            + 'kernels for', ''];
+
+    it("finds the last line of an engine that refused to go on, without the program's name", () => {
+        expect(findEngineError(log, 1)).toBe("layer 0's experts are IQ2_XXS/IQ2_XS (ggml types 16/17), which this "
+            + 'engine has no GPU kernels for');
+        expect(findEngineError(['strata-q36: output.weight is TQ1_0, which the native MMVQ does not take'], 1))
+            .toBe('output.weight is TQ1_0, which the native MMVQ does not take');
+        expect(findEngineError(['ds4 gguf mv: job 3 unsupported'], 2)).toBe('job 3 unsupported');
+        expect(findEngineError(['iq_embed_rows: bad arguments'], 1)).toBe('iq_embed_rows: bad arguments');
+    });
+
+    it('skips warnings and notes printed after the error', () => {
+        expect(findEngineError(['strata-qwen4: --mtp is missing',
+            'strata-qwen4: WARNING: the drafter is off', 'strata generate: note: the context is short'], 2))
+            .toBe('--mtp is missing');
+    });
+
+    it('finds none after a crash or in an empty log', () => {
+        expect(findEngineError(log, 3221225477)).toBeUndefined();
+        expect(findEngineError(log, null)).toBeUndefined();
+        expect(findEngineError([], 1)).toBeUndefined();
     });
 });

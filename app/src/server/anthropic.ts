@@ -1,6 +1,7 @@
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 
 import { type AnthropicRequest } from '../base/dialects.ts';
+import { getProblem } from '../base/problems.ts';
 import { fromAnthropic } from '../chat/messages.ts';
 import { type ChatHost, getSamplingOptions, makeId, openChat } from './chat-api.ts';
 import { EventStream, readJson, sendJson } from './http.ts';
@@ -48,7 +49,7 @@ export async function handleMessages(host: ChatHost, req: IncomingMessage, res: 
     } catch (e) {
         if (!sse)
             throw e;
-        send('error', { error: { type: 'api_error', message: (e as Error).message } });
+        send('error', { error: { type: 'api_error', ...getProblem(e) } });
         sse.end();
         return;
     }

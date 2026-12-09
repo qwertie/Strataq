@@ -2,6 +2,7 @@ import { type IncomingMessage, type ServerResponse } from 'node:http';
 
 import { type OpenAIChatRequest } from '../base/dialects.ts';
 import { type ToolActivity } from '../base/mcp-types.ts';
+import { getProblem } from '../base/problems.ts';
 import { fromOpenAI } from '../chat/messages.ts';
 import { type ToolCall } from '../chat/output-parser.ts';
 import { type ChatGenerator, type ChatHost, getSamplingOptions, makeId, openChat } from './chat-api.ts';
@@ -47,7 +48,7 @@ export async function handleChatCompletions<B extends OpenAIChatRequest>(host: C
             }
             sse.send('[DONE]');
         } catch (e) {
-            sse.send({ error: { message: (e as Error).message, type: 'api_error' } });
+            sse.send({ error: { ...getProblem(e), type: 'api_error' } });
         } finally {
             sse.end();
         }

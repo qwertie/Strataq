@@ -7,6 +7,7 @@ import path from 'node:path';
 import { type EngineStats, type LiveValues, type MemoryReport } from '../base/engine-types.ts';
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
+import { getProblem, type Problem } from '../base/problems.ts';
 import { ENGINES, type EngineBuildStart, type EngineCheck, type EngineSetupCheck } from '../base/engines.ts';
 import {
     getNewModelConfig, MCP_FILE_NAME, SERVER_SETTINGS_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry,
@@ -102,7 +103,7 @@ export class AppServer implements ChatHost {
     model?: LoadedModel;
     private loading?: string;
     private loadingStep?: string;
-    private modelError?: string;
+    private modelError?: Problem;
     /** ServerStatus.finishedDownloads. */
     private finishedDownloads = 0;
     private readonly statsHistory: EngineStats[] = [];
@@ -121,7 +122,7 @@ export class AppServer implements ChatHost {
         this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'), () => {
             this.finishedDownloads++;
             // A download can supply a missing engine; unrelated load failures still need attention.
-            if (this.modelError?.includes('not on this computer yet'))
+            if (this.modelError?.message.includes('not on this computer yet'))
                 this.modelError = undefined;
         });
         this.declinedSetupFile = path.join(options.folders.appData, 'engine-downloads-declined');
@@ -197,13 +198,13 @@ export class AppServer implements ChatHost {
             const model = this.model = await LoadedModel.load(entry, this.options.folders.logs, this.engineFolders,
                 line => this.loadingStep = line);
             this.statsHistory.length = 0;
-            model.engine.once('exit', code => {
+            model.engine.once('exit', () => {
                 if (this.model !== model)
                     return;
                 this.model = undefined;
                 void model.unload().catch(error => console.error('[strataq] Could not close the model:', error));
-                this.modelError = `The engine stopped by itself (exit code ${code}). Its log is in `
-                    + `${this.options.folders.logs}.`;
+                const stop = model.engine.describeStop('The engine stopped by itself');
+                this.modelError = { ...stop, message: `${stop.message} Its log is in ${this.options.folders.logs}.` };
             });
             model.engine.on('stats', (s: EngineStats) => {
                 this.statsHistory.push(s);
@@ -211,7 +212,8 @@ export class AppServer implements ChatHost {
                     this.statsHistory.shift();
             });
         } catch (e) {
-            this.modelError = `The model could not be loaded: ${(e as Error).message}`;
+            const problem = getProblem(e);
+            this.modelError = { ...problem, message: `The model could not be loaded: ${problem.message}` };
             throw e;
         } finally {
             this.loading = this.loadingStep = undefined;

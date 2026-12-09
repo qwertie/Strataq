@@ -3,6 +3,8 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 
+import { getProblem } from '../base/problems.ts';
+
 /** An error that the router answers with its status code and message. */
 export class HttpError extends Error {
     readonly status: number;
@@ -60,7 +62,7 @@ export function sendHttpError(res: ServerResponse, error: unknown) {
     if (status === 500)
         console.error(error);
     if (!res.headersSent)
-        sendJson(res, status, { error: { message: (error as Error).message, type: errorType(status) } });
+        sendJson(res, status, { error: { ...getProblem(error), type: errorType(status) } });
     else
         res.end();
 }

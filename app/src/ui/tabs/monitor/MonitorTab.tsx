@@ -12,6 +12,7 @@ import { Table } from '../../common/Table.tsx';
 import { useMemoryReport } from '../../data/memory-report.ts';
 import { callApi, server$, usePolling } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
+import { ErrorBox } from '../../parts/ErrorBox.tsx';
 import { getStateName } from '../api-monitor/ApiMonitorTab.tsx';
 import { MemoryBars } from './MemoryBars.tsx';
 import { MonitorCards } from './MonitorCards.tsx';
@@ -43,6 +44,7 @@ export const MonitorTab = observer(function MonitorTab() {
             <FlexColumn gap={14} style={{ maxWidth: 1400, margin: '0 auto' }}>
                 {cards}
                 <div className="muted" style={{ textAlign: 'center', marginTop: 40 }}>{t('No model is loaded.')}</div>
+                <ErrorBox error={status?.modelError}/>
             </FlexColumn>);
     const m = status.model;
 
@@ -68,7 +70,7 @@ export const MonitorTab = observer(function MonitorTab() {
                 actions={unsavedSizes.length > 0 && <Button onClick={saveSizes}
                     title={t('Write the pools\' sizes into the model configuration, for the next time it loads')}>
                     {t('Save sizes as default')}</Button>}>
-                {memoryError && <div className="error-box">{memoryError}</div>}
+                <ErrorBox error={memoryError}/>
                 {memory && <MemoryBars report={memory} onChange={resizePools}/>}
             </Section>
         </FlexColumn>);

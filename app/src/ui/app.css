@@ -113,6 +113,11 @@ textarea { resize: vertical; }
     font-weight: normal; white-space: normal; max-height: 60vh; overflow: auto;
 }
 .error-box { color: var(--danger); white-space: pre-wrap; }
+/* An error's details below it (ErrorBox): the engine's log, folded, in the page's normal colour */
+.error-details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.error-details pre {
+    color: var(--text); white-space: pre-wrap; font-size: 12px; max-height: 40vh; overflow: auto; margin: 4px 0 0;
+}
 
 /* Forms */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px 14px; }

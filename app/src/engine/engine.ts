@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { AsyncQueue } from '../base/async-queue.ts';
 import { type DoneStats, type EngineStats, type FinishReason, type HeldConversation,
     type MemoryReport } from '../base/engine-types.ts';
+import { ProblemError, type Problem } from '../base/problems.ts';
 import { parseConversationLine, parseMemoryReport } from './memory-report.ts';
 
 /** How to start an engine program: its path, arguments (without `--serve`), folder and environment. */
@@ -176,6 +177,14 @@ export class Engine extends EventEmitter {
         return this.exitCode === undefined;
     }
 
+    /** Gets why the engine stopped, beginning with `what` ("The engine stopped while starting"): the error it
+     *  printed last (findEngineError), or else its exit code; with the end of its log as the details. */
+    describeStop(what: string): Problem {
+        const error = findEngineError(this.logTail, this.exitCode);
+        return { message: error ? `${what}: ${error}` : `${what} (exit code ${this.exitCode}).`,
+            log: this.logTail.slice(-LOG_SHOWN_LINES) };
+    }
+
     /** Runs one generation of `tokens`, yielding its events. A preempted generation is resubmitted with the
      *  output so far appended to its prompt, so callers see one uninterrupted stream. Cancelling `signal` (or
      *  leaving the loop early) cancels the generation in the engine. */
@@ -189,7 +198,7 @@ export class Engine extends EventEmitter {
         try {
             options.signal?.throwIfAborted();
             if (!this.isRunning)
-                throw new Error('The engine stopped.');
+                throw new ProblemError(this.describeStop('The engine stopped'));
             this.requests.set(id, queue);
             options.signal?.addEventListener('abort', onAbort);
             const output: number[] = [];
@@ -428,6 +437,23 @@ type LegStats = Omit<DoneStats, 'finish'> & { finish: string };
 
 /** Lines of the engine's log kept for error messages. */
 const LOG_TAIL_LINES = 40;
+/** Lines of the engine's log an error shows as its details. */
+const LOG_SHOWN_LINES = 20;
+
+/**
+ *  Finds the error that made an engine stop in the last lines of its log, `logTail`, without the name of the program
+ *  that printed it, or undefined if it cannot tell. The engines have no separate error channel: an engine that
+ *  refuses to go on prints why to its log as `<program>[ <command>]: <message>`, the way it prints everything else,
+ *  and exits with code 1 or 2. So the error is the last line of an engine that exited so, apart from warnings; after
+ *  a crash (another `exitCode`, or none for a signal) the last line is whatever came before it.
+ */
+export function findEngineError(logTail: readonly string[], exitCode: number | null | undefined)
+    : string | undefined {
+    if (exitCode !== 1 && exitCode !== 2)
+        return undefined;
+    const line = logTail.findLast(l => l.trim() && !/\b(warning|note):/i.test(l));
+    return line?.trim().replace(/^(?:strata|ds4)[\w-]*(?: [\w-]+){0,2}: /, '');
+}
 
 /** Parses the rest of a `DONE` line: `<produced> <prompt_tokens> <prompt_ms> <decode_ms> <finish>
  *  [drafts_accepted drafts_offered reused ...] [key=value ...]`. */

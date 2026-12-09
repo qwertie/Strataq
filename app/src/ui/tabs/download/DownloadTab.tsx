@@ -14,6 +14,7 @@ import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, useFinishedDownloads, usePolling } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
+import { ErrorBox } from '../../parts/ErrorBox.tsx';
 import { EngineSetupNotice, refreshEngineSetup } from '../../parts/offer-engine-downloads.tsx';
 import { PathField } from '../../parts/PathField.tsx';
 import { startModelConfig } from '../models/ModelsTab.tsx';
@@ -46,7 +47,7 @@ export function DownloadTab() {
                         ? <DownloadChooser overview={overview}
                             onDownload={request => act('POST', '/api/downloads', request)}/>
                         : <span className="muted">{t('Strataq lists no models to download.')}</span>)}
-                    {error && <div className="error-box">{error}</div>}
+                    <ErrorBox error={error}/>
                 </FlexColumn>
             </Section>
             {!!overview?.downloads.length && <Section title={t('Downloads')}>
