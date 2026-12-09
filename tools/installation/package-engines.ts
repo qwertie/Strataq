@@ -76,11 +76,12 @@ const manifest = JSON.stringify({ release, backend, gpuLibraries } satisfies Eng
 writeFileSync(path.join(contents, ENGINE_MANIFEST), manifest);
 writeFileSync(path.join(out, `${name}.json`), manifest);
 
-// Windows' own tar writes zip files; GNU tar from Git for Windows would take "C:" for another computer's name
+// Windows' own tar writes zip files; GNU tar from Git for Windows would take "C:" for another computer's name.
+// The entries are named, not packed as ".", because Explorer calls a zip whose names start with "./" invalid.
 const archive = path.join(out, `${name}.${windows ? 'zip' : 'tar.gz'}`);
 rmSync(archive, { force: true });
 execFileSync(windows ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar',
-    [windows ? '-acf' : '-czf', archive, '-C', contents, '.'], { stdio: 'inherit' });
+    [windows ? '-acf' : '-czf', archive, '-C', contents, ...readdirSync(contents)], { stdio: 'inherit' });
 console.log(`${archive}: ${programs.join(', ')}; it needs ${gpuLibraries.map(l => `${l.vendor} ${l.version}`
     + (l.chips ? ` for ${l.chips.join(', ')}` : '')).join(', ')}`);
 
