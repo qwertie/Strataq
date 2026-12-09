@@ -169,7 +169,8 @@ The app ignores draft releases. To test one before publishing it, either:
   libraries the programs need. `gpu-library-manifests.ts` finds those libraries.
 - `download-engines.nsh` defines `STRATAQ_OFFER_ENGINE_DOWNLOAD`, the question at the end of Windows' installation.
 - `gather-installer-files.ts` copies what the installer installs into `tools/installation/out/installer`, in the
-  layout of a source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`).
+  layout of a source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`
+  without `benchmarks/bespoke`, the one-off measurements that the benchmarks page does not show).
   The server is installed as TypeScript (`app/src`), not compiled: Node.js 24, which the installer installs, runs it
   as it is. On Windows it also writes the Windows installer's script, `tools/installation/out/installer.nsi`
   (`installer-template.ts`), which `tauri.release.json` names as Tauri's NSIS `template`.

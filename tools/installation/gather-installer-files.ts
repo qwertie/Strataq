@@ -7,6 +7,7 @@
  *      app/node_modules        the server's packages (no developer packages)
  *      app/node/node[.exe]     the Node.js that runs the server: the one running this script
  *      data/, benchmarks/      the data files model configurations use, and the benchmark results the page shows
+ *                              (not benchmarks/bespoke)
  *
  *  On Windows it also writes the Windows installer's script, `tools/installation/out/installer.nsi` (installer-template.ts).
  *  Run it with Node.js 24 (`node tools/installation/gather-installer-files.ts`), then build the installer with Tauri
@@ -28,8 +29,10 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(outApp, { recursive: true });
 for (const item of ['src', 'dist', 'package.json', 'package-lock.json'])
     cpSync(path.join(app, item), path.join(outApp, item), { recursive: true });
+// (benchmarks/bespoke holds the results of one-off measurement runs, which the benchmarks page does not show)
+const bespoke = path.join(checkout, 'benchmarks', 'bespoke');
 for (const item of ['data', 'benchmarks', 'LICENSE', 'CREDITS.md'])
-    cpSync(path.join(checkout, item), path.join(out, item), { recursive: true });
+    cpSync(path.join(checkout, item), path.join(out, item), { recursive: true, filter: from => from !== bespoke });
 execSync('npm ci --omit=dev', { cwd: outApp, stdio: 'inherit' });
 mkdirSync(path.join(outApp, 'node'));
 copyFileSync(process.execPath, path.join(outApp, 'node', path.basename(process.execPath)));
