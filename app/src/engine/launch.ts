@@ -258,7 +258,7 @@ function findReaderPrograms(engineExe: string, hip: boolean, engines: EngineFold
 }
 
 /** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux. */
-function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
+export function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
     if (!libDirs.length)
         return env;
     // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
