@@ -7,7 +7,7 @@ import { formatBytes } from '../../base/format.ts';
 import { askToConfirm } from '../common/Dialog.tsx';
 import { Button } from '../common/fields.tsx';
 import { FlexColumn, Section } from '../common/layout.tsx';
-import { callApi } from '../data/server.ts';
+import { callApi, server$ } from '../data/server.ts';
 
 /** The server's last answer to the check of the engines (offerEngineDownloads); undefined until it answers, and on a
  *  page of another computer. */
@@ -46,7 +46,7 @@ export async function offerEngineDownloads(showDownloads: () => void) {
 export const EngineSetupNotice = observer(function EngineSetupNotice() {
     const check = engineSetup$.get();
     const [busy, setBusy] = useState(false);
-    if (!check || check.ready || !check.problem)
+    if (server$.status.model.get() || !check || check.ready || !check.problem)
         return null;
     return (
         <Section title="Engines for your card"
@@ -63,7 +63,17 @@ export const EngineSetupNotice = observer(function EngineSetupNotice() {
 
     async function lookAgain() {
         setBusy(true);
-        await offerEngineDownloads(() => {});
-        setBusy(false);
+        try {
+            await offerEngineDownloads(() => {});
+        } finally {
+            setBusy(false);
+        }
     }
 });
+
+/** Refreshes the Download tab's notice when opened or downloads finish, without asking to download again. */
+export async function refreshEngineSetup() {
+    const check = await callApi<EngineSetupCheck>('GET', '/api/engines/setup').catch(() => undefined);
+    if (check)
+        engineSetup$.set(check);
+}

@@ -208,6 +208,8 @@ describe('App', () => {
         window.location.hash = 'download';
         const check = (problem: string | undefined, canBuild: boolean): EngineSetupCheck =>
             ({ ready: !problem, downloads: [], problem, canBuild });
+        ANSWERS['/api/status'] = { ...STATUS, model: undefined };
+        const timers = vi.spyOn(window, 'setTimeout');
         const notice = 'An engine is required to run AI models, but no engines were found to download online.';
         try {
             for (const canBuild of [false, true]) {
@@ -218,17 +220,41 @@ describe('App', () => {
                 expect(root.textContent).toContain('No release of Strataq has engines for Windows with an AMD card');
                 expect(root.textContent?.includes('Build-engine.cmd')).toBe(canBuild);
                 expect(document.querySelector('[role="dialog"]')).toBeNull();
+                ANSWERS['/api/engines/setup'] = check(undefined, canBuild);
                 if (canBuild) {
-                    ANSWERS['/api/engines/setup'] = check(undefined, canBuild);
                     await act(async () => [...root.querySelectorAll('button')]
                         .find(b => b.textContent === 'Look again')!.click());
-                    expect(root.textContent).not.toContain(notice);
+                } else {
+                    ANSWERS['/api/downloads'] = { ...DOWNLOADS,
+                        downloads: DOWNLOADS.downloads.map(d => ({ ...d, id: 'newly-finished' })) };
+                    await act(async () => {
+                        for (const [run] of timers.mock.calls.filter(([, delay]) => delay === 10_000)) {
+                            if (typeof run === 'function')
+                                await run();
+                        }
+                    });
                 }
+                expect(root.textContent).not.toContain(notice);
             }
         } finally {
             delete ANSWERS['/api/engines/setup'];
+            ANSWERS['/api/status'] = STATUS;
+            timers.mockRestore();
+            ANSWERS['/api/downloads'] = DOWNLOADS;
         }
         expect(errors).toEqual([]);
+    });
+
+    it('hides the missing-engine notice while a model is loaded', async () => {
+        window.location.hash = 'download';
+        ANSWERS['/api/engines/setup'] = { ready: false, downloads: [], canBuild: false,
+            problem: 'No release has engines.' } satisfies EngineSetupCheck;
+        try {
+            const root = await showApp();
+            expect(root.textContent).not.toContain('no engines were found to download online');
+        } finally {
+            delete ANSWERS['/api/engines/setup'];
+        }
     });
 
     it("lists a downloaded model without a model configuration, and starts a new one for it", async () => {
