@@ -433,5 +433,27 @@
         "pt": "Este Strataq roda a partir do código-fonte, então você pode compilar os motores: execute Build-engine.cmd (Windows) ou Build-engine.sh (Linux) na pasta dele, ou clique em Compilar ao lado do motor em uma configuração de modelo na aba Modelos.",
         "ru": "Этот Strataq запущен из исходного кода, поэтому движки можно собрать: запустите Build-engine.cmd (Windows) или Build-engine.sh (Linux) в его папке или нажмите «Собрать» рядом с движком в конфигурации модели на вкладке «Модели».",
         "zh": "这个 Strataq 是从源码运行的，所以你可以改为构建引擎：在它的文件夹中运行 Build-engine.cmd（Windows）或 Build-engine.sh（Linux），或在“模型”标签页的模型配置中点击引擎旁边的“构建”。"
+    },
+    "engine-setup.path-too-long": {
+        "en": "The path of Strataq's data folder is too long for AMD's libraries.",
+        "de": "Der Pfad des Datenordners von Strataq ist für die Bibliotheken von AMD zu lang.",
+        "es": "La ruta de la carpeta de datos de Strataq es demasiado larga para las bibliotecas de AMD.",
+        "fr": "Le chemin du dossier de données de Strataq est trop long pour les bibliothèques d'AMD.",
+        "ja": "Strataq のデータフォルダーのパスが長すぎて、AMD のライブラリが使えません。",
+        "ko": "Strataq 데이터 폴더의 경로가 AMD 라이브러리에 비해 너무 깁니다.",
+        "pt": "O caminho da pasta de dados do Strataq é longo demais para as bibliotecas da AMD.",
+        "ru": "Путь к папке данных Strataq слишком длинный для библиотек AMD.",
+        "zh": "Strataq 数据文件夹的路径太长，AMD 的库无法使用。"
+    },
+    "engine-setup.path-too-long-detail": {
+        "en": "Their files would have paths of up to {length} characters in {folder}, and Windows allows {limit}. Start Strataq with a shorter data folder (--app-data) to download them.",
+        "de": "Ihre Dateien hätten in {folder} Pfade mit bis zu {length} Zeichen, und Windows erlaubt {limit}. Starten Sie Strataq mit einem kürzeren Datenordner (--app-data), um sie herunterzuladen.",
+        "es": "Sus archivos tendrían rutas de hasta {length} caracteres en {folder}, y Windows permite {limit}. Inicie Strataq con una carpeta de datos más corta (--app-data) para descargarlas.",
+        "fr": "Leurs fichiers auraient des chemins de {length} caractères au plus dans {folder}, et Windows en permet {limit}. Démarrez Strataq avec un dossier de données plus court (--app-data) pour les télécharger.",
+        "ja": "{folder} では、ファイルのパスが最大 {length} 文字になりますが、Windows で使えるのは {limit} 文字までです。ダウンロードするには、短いデータフォルダー (--app-data) を指定して Strataq を起動してください。",
+        "ko": "{folder}에서는 파일 경로가 최대 {length}자가 되지만, Windows는 {limit}자까지만 허용합니다. 내려받으려면 더 짧은 데이터 폴더(--app-data)로 Strataq를 시작하세요.",
+        "pt": "Os arquivos delas teriam caminhos de até {length} caracteres em {folder}, e o Windows permite {limit}. Inicie o Strataq com uma pasta de dados mais curta (--app-data) para baixá-las.",
+        "ru": "В {folder} пути к их файлам достигли бы {length} символов, а Windows допускает {limit}. Чтобы скачать их, запустите Strataq с более короткой папкой данных (--app-data).",
+        "zh": "在 {folder} 中，它们的文件路径最长会有 {length} 个字符，而 Windows 只允许 {limit} 个。要下载它们，请用更短的数据文件夹 (--app-data) 启动 Strataq。"
     }
 }

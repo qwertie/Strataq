@@ -7,7 +7,8 @@
 macro(strata_gpu_engine)
 if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_core STATIC src/base/gpu/device.cu
-                               src/base/platform/memory.cpp src/base/platform/io_priority.cpp src/core/weights.cpp
+                               src/base/platform/memory.cpp src/base/platform/io_priority.cpp
+                               src/base/platform/library_paths.cpp src/core/weights.cpp
                                src/core/layout.cpp src/base/gpu/runtime.cu src/base/gpu/links.cu)
   target_include_directories(strata_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   if(STRATA_ENABLE_CUDA AND STRATA_EXPERIMENTAL_SM60)

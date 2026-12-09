@@ -1,3 +1,4 @@
+import { existsSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -56,7 +57,7 @@ export function getFolders(choices: Partial<StrataqFolders>): StrataqFolders {
  *  the GPU libraries downloaded for them. */
 export function getEngineFolders(folders: StrataqFolders): EngineFolders {
     return { checkout: folders.checkout, downloads: path.join(folders.appData, 'engines'),
-        gpuLibraries: path.join(folders.appData, 'gpu-libraries') };
+        gpuLibraries: findGpuLibrariesFolder(folders.appData) };
 }
 
 /** Gets the default folders of the developer tools in `app/scripts`, which run from this checkout. */
@@ -68,4 +69,23 @@ export function getCheckoutFolders(): StrataqFolders {
  *  engines that Strataq downloaded. */
 export function getCheckoutEngineFolders(): EngineFolders {
     return getEngineFolders(getCheckoutFolders());
+}
+
+/** Finds the folder of the GPU libraries in `appData`: `gpu`. It was `gpu-libraries` in 0.2.60's release candidates,
+ *  which made the paths of AMD's kernel files 10 characters longer than needed (they have a limit, gpu-library-paths.ts'
+ *  MAX_AMD_PATH), and is renamed the first time; if that fails (a program in it runs), the old one is used until it
+ *  succeeds. Linux keeps the old folder because renaming it can succeed while a running engine still needs files
+ *  by their old paths. */
+function findGpuLibrariesFolder(appData: string): string {
+    const folder = path.join(appData, 'gpu'), old = path.join(appData, 'gpu-libraries');
+    if (!existsSync(folder) && existsSync(old)) {
+        if (process.platform !== 'win32')
+            return old;
+        try {
+            renameSync(old, folder);
+        } catch {
+            return existsSync(folder) ? folder : old;
+        }
+    }
+    return folder;
 }

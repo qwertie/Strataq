@@ -10,5 +10,8 @@ longer ([REFACTOR_PLAN.md](../../../../docs/REFACTOR_PLAN.md#open-issues)).
 `piece_reads.hpp` reads a batch of scattered file ranges unbuffered, merged into large requests: the SSD reads of
 both families' expert stores (Qwen's `FileExpertSource`, DeepSeek's `ExpertFiles`).
 
+`library_paths.hpp` checks that AMD's hipBLASLt and rocBLAS can open their kernel files on Windows, whose paths may
+have at most 259 characters: the libraries crash instead of failing on a longer one.
+
 See [docs/ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md) for the layers and
 [docs/REFACTOR_PLAN.md](../../../../docs/REFACTOR_PLAN.md) for the steps.

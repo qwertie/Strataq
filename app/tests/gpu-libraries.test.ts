@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
@@ -10,8 +11,10 @@ import { deflateRawSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type GpuLibraries } from '../src/base/engines.ts';
-import { findDownloadedChip, findInstalledLibraries, findLibraryFolder, findRocmVersion, getChipName,
-    getLibraryFolder, planLibraryDownload } from '../src/downloads/gpu-libraries.ts';
+import { findDownloadedChip, findInstalledLibraries, findLibraryFolder, findPathTooLong, findRocmVersion,
+    getChipName, getLibraryFolder, planLibraryDownload }
+    from '../src/downloads/gpu-libraries.ts';
+import { findShortPath, getUsableLibDir, MAX_AMD_PATH } from '../src/base/gpu-library-paths.ts';
 import { DownloadQueue } from '../src/downloads/queue.ts';
 import { getZipDataStart, inflateZipData, readZipEntries, readZipFile, type ReadBytes } from '../src/downloads/zip.ts';
 import { findChipFamily, findCudaRelease, findCudaVersion, getImportedLibraries, makeCudaLibraries,
@@ -279,6 +282,43 @@ describe('getting the libraries', () => {
         expect(await readFile(path.join(root, 'cuda-13.0.2', 'libcudart.so.13'), 'utf8')).toBe('runtime');
         expect(await readFile(path.join(root, 'cuda-13.0.2', 'libcudart_static.a')).catch(() => 'none')).toBe('none');
         expect(planLibraryDownload(libs, root, null)).toBeUndefined();
+    });
+});
+
+describe.runIf(process.platform === 'win32')('paths too long for AMD\'s libraries', () => {
+    const deepFile = 'bin/hipblaslt/library/gfx1151/' + 'k'.repeat(100) + '.dat.zlib';
+    const rocm: GpuLibraries = { vendor: 'rocm', version: '10.2.0', libDir: 'bin', names: [],
+        archives: [{ url: 'x', files: [{ path: deepFile, start: 0, length: 1, method: 0, sha256: '' }] }] };
+
+    it('finds a download folder too deep for them before the download', () => {
+        expect(findPathTooLong(rocm, scratch)).toBeUndefined();
+        const deep = path.join(scratch, 'x'.repeat(200));
+        expect(findPathTooLong({ ...rocm, vendor: 'cuda' }, deep)).toBeUndefined();
+        // A folder that does not exist yet has no short name, so its long name counts
+        expect(findPathTooLong(rocm, deep)).toEqual({ folder: path.join(deep, 'rocm-10.2.0'),
+            length: path.join(deep, 'rocm-10.2.0').length + 1 + deepFile.length, limit: MAX_AMD_PATH });
+    });
+
+    it('preserves non-ASCII characters in short names', async () => {
+        const folder = path.join(scratch, '\u00e9');
+        await mkdir(folder, { recursive: true });
+        const short = findShortPath(folder);
+        expect(short).toBeDefined();
+        expect(existsSync(short!)).toBe(true);
+    });
+
+    it('gives the programs a too-deep library folder by its short name', async () => {
+        const libDir = path.join(scratch, '\u00e9', 'a long folder name for the libraries '.repeat(3).trim(), 'bin');
+        const kernels = path.join(libDir, 'rocblas', 'library', 'gfx1151');
+        const name = 'k'.repeat(100) + '.hsaco';
+        await mkdir(kernels, { recursive: true });
+        await writeFile(path.join(kernels, name), '');
+        const usable = getUsableLibDir(libDir);
+        // The drive may keep no short names; then the folder stays as it is, and the engine says why it fails
+        expect(usable === libDir || path.join(usable, 'rocblas', 'library', 'gfx1151', name).length <= MAX_AMD_PATH)
+            .toBe(true);
+        expect(existsSync(path.join(usable, 'rocblas', 'library', 'gfx1151', name))).toBe(true);
+        expect(getUsableLibDir(scratch)).toBe(scratch);
     });
 });
 

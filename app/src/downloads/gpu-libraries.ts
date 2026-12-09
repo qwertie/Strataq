@@ -12,16 +12,30 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { type GpuLibraries, type ZipFileRange } from '../base/engines.ts';
+import { type GpuLibraries, type PathTooLong, type ZipFileRange } from '../base/engines.ts';
 import { listFolders } from '../base/file-system.ts';
+import { findShortPath, MAX_AMD_PATH } from '../base/gpu-library-paths.ts';
 import { type DownloadItem, type NewDownload } from './queue.ts';
 
-/** Gets the folder that the downloaded copy of `libs` goes in, within `root` (the app data's `gpu-libraries`):
- *  one for each maker and version, which engine packages share. Keep it short: rocBLAS's kernel files have names of
- *  up to ~110 characters, and with a ~280-character path rocBLAS crashed while loading them (Windows' paths are
- *  limited to 260 characters unless a program opts out). */
+/** Gets the folder that the downloaded copy of `libs` goes in, within `root` (the app data's `gpu`): one for each
+ *  maker and version, which engine packages share. Keep it short: hipBLASLt's kernel files are up to 132 characters
+ *  below it (MAX_AMD_PATH). */
 export function getLibraryFolder(root: string, libs: GpuLibraries): string {
     return path.join(root, `${libs.vendor}-${libs.version}`);
+}
+
+/** Finds whether the downloaded copy of AMD's `libs` in `root` would have files whose paths are too long for AMD's
+ *  libraries (MAX_AMD_PATH), even by the folder's short (8.3) name that getUsableLibDir gives the programs. Returns
+ *  the folder and its longest path then; undefined if it fits, and for NVIDIA's libraries and on Linux. */
+export function findPathTooLong(libs: GpuLibraries, root: string): PathTooLong | undefined {
+    if (process.platform !== 'win32' || libs.vendor !== 'rocm')
+        return undefined;
+    const folder = path.resolve(getLibraryFolder(root, libs));
+    const deepest = Math.max(0, ...libs.archives.flatMap(a => 'files' in a ? a.files.map(f => f.path.length) : []));
+    const length = folder.length + 1 + deepest;
+    const short = length > MAX_AMD_PATH ? findShortPath(folder) : undefined;
+    return length <= MAX_AMD_PATH || short && short.length + 1 + deepest <= MAX_AMD_PATH ? undefined
+        : { folder, length, limit: MAX_AMD_PATH };
 }
 
 /** Gets the name of `libs` for readers: "NVIDIA's CUDA 13.0.2 libraries". */
