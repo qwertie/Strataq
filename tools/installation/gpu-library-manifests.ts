@@ -66,7 +66,7 @@ const PARALLEL_READS = 16;
 
 /** Finds the version of the CUDA Toolkit (`13.0.2`) that a CUDA build (its CMakeCache.txt) was built with: the one
  *  in the `version.json` of the toolkit of its compiler, else the release in NVIDIA's lists whose compiler has the
- *  version of the build's (`nvcc --version`: 13.0.88) and whose cuBLAS that of the toolkit's header, if it has one:
+ *  version of the build's (`nvcc --version`: 13.0.88) and whose cuBLAS matches the toolkit's header:
  *  CUDA 13.0.2 and 13.0.3 differ only in cuBLAS. A toolkit installed from packages (NVIDIA's Linux container images)
  *  or from the redistributable archives has no version.json. */
 export async function findCudaVersion(cmakeCache: string): Promise<string> {
@@ -79,11 +79,15 @@ export async function findCudaVersion(cmakeCache: string): Promise<string> {
     const compiler = execFileSync(nvcc, ['--version'], { encoding: 'utf8' }).match(/\bV(\d+\.\d+\.\d+)/)?.[1];
     if (!compiler)
         throw new Error(`${nvcc} --version did not say the compiler's version.`);
-    const cublasHeader = path.join(toolkit, 'include', 'cublas_api.h');
-    const header = existsSync(cublasHeader) ? readFileSync(cublasHeader, 'utf8') : '';
+    const cublasHeader = ['include', 'targets/x86_64-linux/include']
+        .map(folder => path.join(toolkit, folder, 'cublas_api.h')).find(file => existsSync(file));
+    const header = cublasHeader ? readFileSync(cublasHeader, 'utf8') : '';
     const cublas = ['MAJOR', 'MINOR', 'PATCH', 'BUILD']
-        .map(part => header.match(new RegExp(`#define CUBLAS_VER_${part} (\\d+)`))?.[1]);
-    return findCudaRelease({ cuda_nvcc: compiler, ...cublas.every(Boolean) && { libcublas: cublas.join('.') } });
+        .map(part => header.match(new RegExp(`^\\s*#\\s*define\\s+CUBLAS_VER_${part}\\s+(\\d+)\\b`, 'm'))?.[1]);
+    if (!cublas.every(Boolean))
+        throw new Error(`The CUDA Toolkit at ${toolkit} has no readable cuBLAS version in cublas_api.h. `
+            + 'Install its development headers: the compiler version alone can name several CUDA releases.');
+    return findCudaRelease({ cuda_nvcc: compiler, libcublas: cublas.join('.') });
 }
 
 /** Finds the newest CUDA release in NVIDIA's lists at `redist`, among those of the compiler's major and minor

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { deflateRawSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type GpuLibraries } from '../src/base/engines.ts';
 import { findDownloadedChip, findInstalledLibraries, findLibraryFolder, findRocmVersion, getChipName,
@@ -18,6 +18,11 @@ import { findChipFamily, findCudaRelease, findCudaVersion, getImportedLibraries,
     makeRocmLibraries }
     from '../../tools/installation/gpu-library-manifests.ts';
 import { type RocmWheels } from '../../tools/installation/rocm-wheels.ts';
+
+vi.mock('node:child_process', async importOriginal => ({
+    ...await importOriginal<typeof import('node:child_process')>(),
+    execFileSync: vi.fn(),
+}));
 
 /** The files the test server serves, by path. */
 const FILES = new Map<string, Buffer>();
@@ -127,6 +132,57 @@ describe('making the manifest', () => {
         await mkdir(toolkit, { recursive: true });
         await writeFile(path.join(toolkit, 'version.json'), JSON.stringify({ cuda: { version: '13.0.1' } }));
         expect(await findCudaVersion(`CMAKE_CUDA_COMPILER:FILEPATH=${toolkit}/bin/nvcc.exe\n`)).toBe('13.0.1');
+    });
+
+    it('refuses to guess a CUDA release without the cuBLAS header version', async () => {
+        const toolkit = path.join(scratch, 'cuda-no-header');
+        vi.mocked(execFileSync).mockReturnValue('Cuda compilation tools, release 13.0, V13.0.88');
+        await expect(findCudaVersion(`CMAKE_CUDA_COMPILER:FILEPATH=${toolkit}/bin/nvcc\n`))
+            .rejects.toThrow(/compiler version alone can name several CUDA releases/);
+    });
+
+    it('reads cuBLAS headers in the Linux target folder with preprocessor whitespace', async () => {
+        const toolkit = path.join(scratch, 'cuda-target-header');
+        const include = path.join(toolkit, 'targets/x86_64-linux/include');
+        await mkdir(include, { recursive: true });
+        await writeFile(path.join(include, 'cublas_api.h'), ['MAJOR 13', 'MINOR 1', 'PATCH 0', 'BUILD 3']
+            .map(part => `  # define CUBLAS_VER_${part.replace(' ', '\t')}\n`).join(''));
+        vi.mocked(execFileSync).mockReturnValue('Cuda compilation tools, release 13.0, V13.0.88');
+        const request = vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(new Response('redistrib_13.0.2.json'))
+            .mockResolvedValueOnce(Response.json({ cuda_nvcc: { version: '13.0.88' },
+                libcublas: { version: '13.1.0.3' } }));
+        try {
+            expect(await findCudaVersion(`CMAKE_CUDA_COMPILER:FILEPATH=${toolkit}/bin/nvcc\n`)).toBe('13.0.2');
+        } finally {
+            request.mockRestore();
+        }
+    });
+
+    it('retries a temporary failure while reading a CUDA component list', async () => {
+        const request = vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(new Response('redistrib_13.0.2.json'))
+            .mockResolvedValueOnce(new Response('temporarily unavailable', { status: 503 }))
+            .mockResolvedValueOnce(Response.json({ cuda_nvcc: { version: '13.0.88' } }));
+        try {
+            expect(await findCudaRelease({ cuda_nvcc: '13.0.88' }, `${base}/retry/`)).toBe('13.0.2');
+            expect(request).toHaveBeenCalledTimes(3);
+        } finally {
+            request.mockRestore();
+        }
+    });
+
+    it('reports a missing CUDA component list without choosing another release', async () => {
+        const request = vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(new Response('redistrib_13.0.2.json redistrib_13.0.1.json'))
+            .mockResolvedValueOnce(new Response('missing', { status: 404 }));
+        try {
+            await expect(findCudaRelease({ cuda_nvcc: '13.0.88' }, `${base}/missing/`))
+                .rejects.toThrow(/404/);
+            expect(request).toHaveBeenCalledTimes(2);
+        } finally {
+            request.mockRestore();
+        }
     });
 
     it('takes NVIDIA\'s archives from its list for the CUDA version', async () => {
