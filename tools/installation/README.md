@@ -2,9 +2,12 @@
 
 A release of Strataq offers two kinds of downloads on its GitHub release page:
 
-- **Installers** of the desktop window with the server and the page: `Strataq_<version>_x64-setup.exe` (Windows;
-  it installs for the current user only, in `%LOCALAPPDATA%\Programs\Strataq`, with a Start-menu entry), a `.deb`
-  and an `.AppImage` (Linux).
+- **Installers** of the desktop window with the server and the page: `Strataq-<version>-windows-x64-setup.exe`
+  (Windows; it installs for the current user only, in `%LOCALAPPDATA%\Programs\Strataq`, with a Start-menu entry),
+  `Strataq-<version>-linux-amd64.deb` and `Strataq-<version>-linux-x86_64.AppImage` (Linux). `<version>` is the tag
+  without its `v` (`0.2.60-rc3`). The release workflow renames Tauri's files (`Strataq_0.2.60_x64-setup.exe`) so
+  that they sort before the engine packages: the release page lists only the first 12 files until **Show all** is
+  clicked.
 - **Engine packages**, `strataq-engines-<tag>-<windows|linux>-<cuda|hip>.<zip|tar.gz>`: the engine programs and the
   picture readers for one system and one kind of graphics card, each with a copy of its manifest beside it
   (`strataq-engines-<tag>-<system>-<card>.json`). The app downloads the newest one for its PC

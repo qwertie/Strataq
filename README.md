@@ -117,8 +117,9 @@ without extra files. Whether Qwen4 reads pictures is not tested.
 Strataq is a C++ engine with a Node.js server and a page you use in a browser or in its desktop window.
 
 **The easy way: install it.** Download the installer from the
-[releases page](https://github.com/qwertie/Strataq/releases): `Strataq_..._x64-setup.exe` on Windows (it installs for
-you alone, with no administrator rights, and adds Strataq to the Start menu), or the `.deb` or `.AppImage` on Linux.
+[releases page](https://github.com/qwertie/Strataq/releases): `Strataq-<version>-windows-x64-setup.exe` on Windows (it
+installs for you alone, with no administrator rights, and adds Strataq to the Start menu), or
+`Strataq-<version>-linux-amd64.deb` or `Strataq-<version>-linux-x86_64.AppImage` on Linux.
 Start Strataq: it offers to download the engines for your graphics card, and the **Download** tab downloads a model
 (see step 4 below). The installers are not signed yet, so Windows asks you to confirm the first start (**More
 info**, then **Run anyway**).
@@ -128,7 +129,7 @@ The installers also add **Strataq in browser**, which opens Strataq's page in yo
 
 - Windows: **Strataq in browser** in the Start menu (or `Strataq-in-browser.cmd` in the Strataq folder).
 - `.deb`: **Strataq in browser** in your app menu, or `strataq-web` in a terminal.
-- `.AppImage`: start it with `--web` (`./Strataq_..._amd64.AppImage --web`).
+- `.AppImage`: start it with `--web` (`./Strataq-<version>-linux-x86_64.AppImage --web`).
 
 **Or build it from its source**, as below: you build the engine for your graphics card on your own PC, so you need
 a few developer tools first.
