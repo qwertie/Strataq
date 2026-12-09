@@ -69,13 +69,32 @@ taken from the build (`gpu-library-manifests.ts`):
   its SHA-256 (from the wheel's `RECORD`); the app fetches each one alone, with a range request, and checks it. It
   fails if AMD's sites lack the build's ROCm version, so build the release with a version AMD publishes.
 
-The downloaded files go in `<app data>/gpu-libraries/<cuda|rocm>-<version>/` (`%LOCALAPPDATA%\Strataq` on Windows,
-`~/.local/share/strataq` on Linux), which every engine package of that version shares. The app puts that folder on
+The downloaded files go in `<app data>/gpu/<cuda|rocm>-<version>/` (`%LOCALAPPDATA%\Strataq` on Windows,
+`~/.local/share/strataq` on Linux), which every engine package of that version shares. (0.2.60's release candidates
+used `gpu-libraries`; the app renames that folder when it finds it.) The app puts that folder on
 the engine's library path (`PATH` on Windows, `LD_LIBRARY_PATH` on Linux). On Windows it also puts links to AMD's HIP
 runtime (`amdhip64_7.dll`, `amd_comgr.dll`, `rocm_kpack.dll`) beside the programs, since Windows looks in the
 program's folder and then in System32, where AMD's display driver keeps an older `amdhip64_7.dll`, before it looks on
 `PATH`. The Windows AMD package also holds Microsoft's C++ runtime (`msvcp140.dll`, `vcruntime140.dll`,
 `vcruntime140_1.dll`), which AMD's libraries import and which Microsoft lets programs carry.
+
+**Windows' path limit.** AMD's hipBLASLt and rocBLAS (ROCm 10.2.0) read their kernel files by plain Windows paths,
+which may have at most 259 characters. When a path is longer, they crash with an access violation instead of failing.
+On a Strix Halo, a 260-character path to the file that hipBLASLt loads for a tuning table's solution crashed the
+engine, and 259 worked. Their deepest files are 132 characters below the `rocm-<version>` folder (hipBLASLt's
+`bin\hipblaslt\library\<chip>\TensileLibrary_..._<chip>.dat.zlib`; rocBLAS's are up to 114), so that folder's path
+must stay under about 126 characters, and the app data folder's under about 110. The default,
+`C:\Users\<name>\AppData\Local\Strataq`, is far below that. Where the folder is deeper:
+
+- The app starts the programs with the folder's short (8.3) name (`C:\Users\<name>\AppData\Local\Temp\EXAMPL~1\...`)
+  when the drive keeps short names. The libraries work as well from it.
+- When even that is too long, the Download tab says so before anything is downloaded, and asks for a shorter data
+  folder (`--app-data`).
+- The engine checks the libraries' folders too (`engine/include/strata/base/platform/library_paths.hpp`), for when it
+  is started by hand. It skips hipBLASLt with one line in its log (the prompt's matrix products then run on hipBLAS).
+  When rocBLAS's files are too deep, it ends with an error that names the folder, since nothing replaces rocBLAS.
+  The `\\?\` prefix, which lifts the limit for other programs, does not help: both libraries join paths with `/`,
+  which such paths do not allow.
 
 Nothing is downloaded when the PC has a matching SDK (`app/src/downloads/gpu-libraries.ts`):
 
