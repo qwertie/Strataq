@@ -16,7 +16,8 @@ import { getItemSize, type DownloadQueue, type NewDownload } from './queue.ts';
 
 /** What the computer lacks to run an engine on its graphics card; nothing if it lacks nothing. */
 export interface EngineSetupPlan {
-    /** Why nothing can be offered: no NVIDIA or AMD card, or no release has engines for it. */
+    /** Why nothing can be offered although the computer lacks an engine: no NVIDIA or AMD card, no release has
+     *  engines for it, or GitHub could not be asked. */
     problem?: string;
     /** The engine package to download, if the computer has none that is used. */
     package?: EnginePackage;
@@ -32,15 +33,18 @@ export interface EngineSetupPlan {
  *  release's list on GitHub if it has no engine package. */
 export async function planEngineSetup(folders: EngineFolders): Promise<EngineSetupPlan> {
     const backend = await findCardKind();
+    const build = findEngineBuild(ENGINES[0].name, folders);
+    // An engine that can start is kept even where no card was found
+    if (build && !build.missingLibraries && (!backend || (build.backend ?? 'cuda') === backend))
+        return { libraries: [] };
     if (!backend)
         return { problem: 'No NVIDIA or AMD graphics card was found. Strataq\'s engines need one of them.',
             libraries: [] };
-    const build = findEngineBuild(ENGINES[0].name, folders);
-    if (build && !build.missingLibraries && (build.backend ?? 'cuda') === backend)
-        return { libraries: [] };
     // A downloaded package that lacks only its libraries is kept
     const manifest = build?.missingLibraries ? readEngineManifest(path.dirname(build.exe)) : undefined;
-    const found = manifest ? undefined : await findEnginePackage(backend);
+    const found = manifest ? undefined : await findEnginePackage(backend).catch((e: Error) => e);
+    if (found instanceof Error)
+        return { problem: `Strataq could not look for engines on GitHub. ${found.message}`, libraries: [] };
     if (!manifest && !found)
         return { problem: `No release of Strataq has engines for ${process.platform === 'win32' ? 'Windows'
             : 'Linux'} with ${backend === 'cuda' ? 'an NVIDIA' : 'an AMD'} card yet.`, libraries: [] };

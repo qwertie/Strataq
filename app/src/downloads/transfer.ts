@@ -98,12 +98,17 @@ export function makeHttpError(status: number, message: string): Error {
     return status >= 500 || status === 408 || status === 429 ? new Error(message) : new TransferError(message);
 }
 
-/** Reads the text file at `url`, trying again when the connection fails (retryRequest); throws if it cannot be read. */
-export async function fetchText(url: string): Promise<string> {
+/** Reads the text file at `url`, trying again when the connection fails (retryRequest); throws if it cannot be read,
+ *  naming the file `what` (default: its address) and saying why. */
+export async function fetchText(url: string, { what = url, headers }: { what?: string;
+    headers?: Record<string, string> } = {}): Promise<string> {
     return retryRequest(async () => {
-        const response = await fetch(url);
+        const response = await fetch(url, { headers }).catch((e: Error) => {
+            // fetch says only "fetch failed"; its cause says why ("getaddrinfo ENOTFOUND api.github.com")
+            throw new Error(`${what} could not be read: ${e.cause instanceof Error ? e.cause.message : e.message}.`);
+        });
         if (!response.ok)
-            throw makeHttpError(response.status, `${url} could not be read (${response.status}).`);
+            throw makeHttpError(response.status, `${what} could not be read (${response.status}).`);
         return response.text();
     });
 }

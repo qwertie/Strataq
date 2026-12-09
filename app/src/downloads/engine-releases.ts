@@ -11,7 +11,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 import { type EngineManifest } from '../base/engines.ts';
-import { makeHttpError, retryRequest } from './transfer.ts';
+import { fetchText } from './transfer.ts';
 
 /** An engine package of a release, as GitHub lists it. */
 export interface EnginePackage {
@@ -70,10 +70,5 @@ export async function findCardKind(): Promise<EngineManifest['backend'] | undefi
 
 /** Reads the JSON file at `url`, which `what` names in an error, trying again when the connection fails. */
 async function fetchJson(url: string, what: string, headers?: Record<string, string>): Promise<unknown> {
-    return retryRequest(async () => {
-        const response = await fetch(url, { headers });
-        if (!response.ok)
-            throw makeHttpError(response.status, `${what} could not be read (${response.status}).`);
-        return response.json();
-    });
+    return JSON.parse(await fetchText(url, { what, headers }));
 }

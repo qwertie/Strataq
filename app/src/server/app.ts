@@ -356,7 +356,8 @@ export class AppServer implements ChatHost {
             requireLocal(req, MODELS_ONLY_LOCAL);
             const plan = await planEngineSetup(this.engineFolders);
             const downloads = getSetupDownloads(plan, this.engineFolders);
-            sendJson(res, 200, { ready: !downloads.length, downloads, problem: plan.problem,
+            sendJson(res, 200, { ready: !downloads.length && !plan.problem, downloads, problem: plan.problem,
+                canBuild: !!this.options.folders.checkout,
                 declined: !!await stat(this.declinedSetupFile).catch(() => undefined) } satisfies EngineSetupCheck);
         });
         r.add('POST', '/api/engines/setup/decline', async (req, res) => {

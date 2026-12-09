@@ -111,14 +111,17 @@ export interface ZipFileRange {
 /** The server's answer to `GET /api/engines/setup`, which the page asks for when it opens: whether this computer can
  *  run an engine on its graphics card, and if not, what to download. */
 export interface EngineSetupCheck {
-    /** True if an engine for the card can start, or if there is nothing to offer (`problem` may say why). */
+    /** True if an engine for the card can start. */
     ready: boolean;
     /** True if the reader declined the downloads before, so that the page does not ask again. */
     declined?: boolean;
     /** The downloads that would make it ready, each with the site it comes from. */
     downloads: EngineDownload[];
-    /** Why no downloads can be offered (no NVIDIA or AMD card, or no release has engines for it). */
+    /** Why no downloads can be offered although it is not ready (no NVIDIA or AMD card, no release has engines for
+     *  it, or GitHub could not be asked). */
     problem?: string;
+    /** True if the server runs from a source checkout, whose Build-engine script can build the engines instead. */
+    canBuild: boolean;
 }
 
 /** One download of EngineSetupCheck. */
