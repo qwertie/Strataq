@@ -185,6 +185,15 @@ describe('making the manifest', () => {
         }
     });
 
+    it('refuses to package a CUDA build missing its enabled K-quant library', async () => {
+        const build = path.join(scratch, 'missing-kq');
+        await mkdir(build, { recursive: true });
+        await writeFile(path.join(build, 'CMakeCache.txt'), 'STRATA_MMQ_KQUANTS:BOOL=ON\n');
+        await expect(promisify(execFile)(process.execPath,
+            [path.resolve('../tools/installation/package-engines.ts'), build, 'test-missing-kq']))
+            .rejects.toThrow(/build the K-quant prompt kernels before packaging/);
+    });
+
     it('takes NVIDIA\'s archives from its list for the CUDA version', async () => {
         FILES.set('/redist/redistrib_13.0.2.json', Buffer.from(JSON.stringify(Object.fromEntries(
             ['cuda_cudart', 'libcublas'].map(c => [c, { 'windows-x86_64':
