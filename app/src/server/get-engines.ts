@@ -9,6 +9,7 @@
  */
 import path from 'node:path';
 
+import { describeEngineDownload } from '../base/engines.ts';
 import { formatBytes } from '../base/format.ts';
 import { getSetupDownloads, planEngineSetup, queueEngineSetup } from '../downloads/engine-setup.ts';
 import { DownloadQueue } from '../downloads/queue.ts';
@@ -31,7 +32,7 @@ try {
         ok = true;
     } else {
         for (const d of downloads)
-            console.log(`  ${d.title}: ${d.isUpperBound ? 'up to ' : ''}${formatBytes(d.size)}, from ${d.source}`);
+            console.log(`  ${describeEngineDownload(d)}`);
         const queue = new DownloadQueue(path.join(folders.appData, 'downloads.json'));
         const timer = setInterval(() => {
             for (const s of queue.getStates().filter(s => s.status === 'downloading' || s.status === 'waiting'))

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { ENGINE_MANIFEST, type EngineBuild, type EngineManifest } from '../base/engines.ts';
+import { ENGINE_MANIFEST, isFittingPackage, type EngineBuild, type EngineManifest } from '../base/engines.ts';
 import { listFolders } from '../base/file-system.ts';
 import { describeLibraries, findLibraryFolder, placeBesidePrograms } from '../downloads/gpu-libraries.ts';
 
@@ -21,14 +21,17 @@ export interface EngineFolders {
 
 /** Finds the newest build of an engine program (`strata-qwen4`, …) or another program built with the engine (the
  *  picture reader `strata-vision`): of the copies in a checkout's build folders and in the downloaded packages, the
- *  one changed last. With `requireLibraries`, skips packages whose GPU libraries are missing.
+ *  one changed last. Skips packages that do not fit this app (isFittingPackage), and with `requireLibraries`
+ *  packages whose GPU libraries are missing.
  *  Returns undefined if there is none. */
 export function findEngineBuild(program: string, folders: EngineFolders, requireLibraries = false)
     : EngineBuild | undefined {
     const file = program + (process.platform === 'win32' ? '.exe' : '');
     const builds = folders.checkout ? getBuildFolders(folders.checkout) : [];
-    // (not hidden folders, such as those of packages being unpacked: unpackArchive)
-    const roots = [...builds, ...listFolders(folders.downloads, /^[^.]/)];
+    // (not hidden folders, such as those of packages being unpacked: unpackArchive), nor packages that do not fit
+    // this app, which it would start wrongly
+    const roots = [...builds, ...listFolders(folders.downloads, /^[^.]/)
+        .filter(root => isFittingPackage(readEngineManifest(root)))];
     const copies = roots.flatMap(root => ['', 'Release', 'bin'].flatMap(sub => {
         const exe = path.join(root, sub, file);
         const info = statSync(exe, { throwIfNoEntry: false });

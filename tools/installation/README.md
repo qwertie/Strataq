@@ -10,8 +10,9 @@ A release of Strataq offers two kinds of downloads on its GitHub release page:
   clicked.
 - **Engine packages**, `strataq-engines-<tag>-<windows|linux>-<cuda|hip>.<zip|tar.gz>`: the engine programs and the
   picture readers for one system and one kind of graphics card, each with a copy of its manifest beside it
-  (`strataq-engines-<tag>-<system>-<card>.json`). The app downloads the newest one for its PC
-  (`app/src/downloads/engine-releases.ts`), so the installers stay small and an engine update needs no new installer.
+  (`strataq-engines-<tag>-<system>-<card>.json`). The app downloads the newest one for its PC that fits it
+  (`app/src/downloads/engine-releases.ts`; see [The app contract number](#the-app-contract-number)), so the
+  installers stay small and an engine update needs no new installer.
 
 The packages do not hold the graphics card maker's libraries (NVIDIA's CUDA runtime and cuBLAS, AMD's ROCm), which are
 large. The app gets them from the maker's own site, or uses an SDK that is installed already; see
@@ -31,8 +32,11 @@ download (**Download it** beside a missing engine, **Download them** beside an e
 
 When the PC needs an engine but none can be downloaded, the page does not ask. Instead the Download tab says that an
 engine is required but none was found to download online, and why: no release has engines for the PC's system and
-kind of card, GitHub could not be reached (with the error), or no NVIDIA or AMD card was found. Its **Look again**
-button checks again. When Strataq runs from a source checkout, it also says that `Build-engine` can build them.
+kind of card, no release has engines that fit this version of Strataq, GitHub could not be reached (with the error),
+or no NVIDIA or AMD card was found. When a downloaded package has AMD's files that every card needs but its
+`strataq-util` cannot tell the card's chip, it says that instead, and why (`strataq-util.exe is missing`, `could not
+run: ...`, or it listed no AMD card), since downloading again would not help. Its **Look again** button checks
+again. When Strataq runs from a source checkout, it also says that `Build-engine` can build them.
 
 Windows' installer asks the same question at the end of the installation (`download-engines.nsh`, which the
 installer's hooks include). On yes it runs `app\src\server\get-engines.ts` with the Node.js it installed, in a console
@@ -107,7 +111,32 @@ Nothing is downloaded when the PC has a matching SDK (`app/src/downloads/gpu-lib
 AMD's libraries differ by chip, so the app needs the card's chip first. On Linux the kernel tells it
 (`/sys/class/kfd/kfd/topology/nodes/*/properties`). On Windows only the HIP runtime can, so the app downloads the
 package and the files every chip needs first, then runs the package's `strataq-util --list-devices` with them, and
-then downloads the chip's files. The page's size is then an upper bound ("up to").
+then downloads the chip's files. Until then the page gives the size of the files every card needs, and how much one
+chip's files add, from the smallest chip's to the largest's: "AMD's ROCm <version> libraries (<size>, plus
+<smallest>–<largest> for your card's chip, from AMD)".
+
+## The app contract number
+
+An app and an engine package work together only if they agree on the engines' settings and options, the protocol of
+their standard input and output (`docs/contracts/`), and the names of the programs. An app that passes
+`--max-context-live` fails with engines that do not know it; an app that runs `strataq-util` fails with a package that
+has only `strata-device`.
+
+So each package's manifest gives `appContract`, a whole number, and the app has its own (`APP_CONTRACT` in
+`app/src/base/engines.ts`, which `package-engines.ts` writes into the manifest). The app takes only packages whose
+number is its own:
+
+- When it looks for a package to download, it skips drafts and prereleases, and then releases whose package's
+  manifest gives no number or another one. It takes the newest release left. If releases have packages for the PC but
+  none fits, the Download tab says "No release of Strataq has engines that fit this version of Strataq yet."
+- It ignores downloaded packages in `<app data>/engines` whose number is not its own, so it offers the right download
+  instead. Builds of a source checkout have no manifest, and are used as they are.
+
+**Bump the number** (add one to `APP_CONTRACT`) in the commit that changes the contract in a way that an older or
+newer package cannot handle: a setting or option that the app passes is added, renamed or removed; the protocol
+changes; or a program the app runs is renamed. A change that both sides handle either way (a new setting the app does
+not pass yet) needs no bump. After a bump, the app finds no engines to download until a release with packages of the
+new number is published, so publish the engines with the app.
 
 ## Steps
 

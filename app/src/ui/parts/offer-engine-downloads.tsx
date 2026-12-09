@@ -2,8 +2,7 @@ import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
 import { useState } from 'react';
 
-import { type EngineSetupCheck } from '../../base/engines.ts';
-import { formatBytes } from '../../base/format.ts';
+import { describeEngineDownload, type EngineSetupCheck } from '../../base/engines.ts';
 import { askToConfirm } from '../common/Dialog.tsx';
 import { Button } from '../common/fields.tsx';
 import { FlexColumn, Section } from '../common/layout.tsx';
@@ -28,11 +27,7 @@ export async function offerEngineDownloads(showDownloads: () => void) {
         message: <>
             <p>{t('You need to download the engines for your card (GPU) before you can use any AI model. Download '
                 + 'now?', 'engine-setup.offer')}</p>
-            <p className="muted">{check.downloads.map(d => d.isUpperBound
-                ? t('{name} (up to {size}, from {source})', { name: d.title, size: formatBytes(d.size),
-                    source: d.source })
-                : t('{name} ({size}, from {source})', { name: d.title, size: formatBytes(d.size), source: d.source }))
-                .join(t(' and '))}</p>
+            <p className="muted">{check.downloads.map(describeEngineDownload).join(t(' and '))}</p>
         </> });
     if (!ok) {
         await callApi('POST', '/api/engines/setup/decline').catch(() => undefined);
@@ -64,10 +59,17 @@ export const EngineSetupNotice = observer(function EngineSetupNotice() {
                     <span>{t('Their files would have paths of up to {length} characters in {folder}, and Windows '
                         + 'allows {limit}. Start Strataq with a shorter data folder (--app-data) to download them.',
                     { ...check.pathTooLong }, 'engine-setup.path-too-long-detail')}</span>
+                </> : check.cause === 'unknown-chip' ? <>
+                    <b>{t('Strataq could not find the chip of your AMD card, which decides which of AMD\'s libraries '
+                        + 'to download.', 'engine-setup.unknown-chip')}</b>
+                    <span>{check.problem}</span>
                 </> : <>
                     <b>{t('An engine is required to run AI models, but no engines were found to download online.',
                         'engine-setup.none')}</b>
-                    <span>{check.problem}</span>
+                    <span>{check.cause === 'no-fitting-release'
+                        ? t('No release of Strataq has engines that fit this version of Strataq yet.',
+                            'engine-setup.no-fitting-release')
+                        : check.problem}</span>
                 </>}
                 {check.canBuild && <span>{t('This Strataq runs from its source code, so you can build the engines '
                     + 'instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click '

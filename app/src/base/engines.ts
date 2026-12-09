@@ -1,5 +1,7 @@
 import { type ModelAddon } from './downloads.ts';
+import { formatBytes } from './format.ts';
 import { getFamily, type ModelConfig } from './model-configs.ts';
+import { t } from './translation.ts';
 
 /** One of Strataq's engine programs and the model it runs. */
 export interface EngineProgram {
@@ -51,8 +53,23 @@ export interface EngineManifest {
     release: string;
     /** The kind of graphics card the programs are built for. */
     backend: 'cuda' | 'hip';
+    /** The version of the contract between the app and the engine programs that the programs speak (APP_CONTRACT);
+     *  absent in packages made before it existed, which no app since takes. */
+    appContract?: number;
     /** The GPU maker's libraries that the programs load, which the package leaves out. */
     gpuLibraries?: GpuLibraries[];
+}
+
+/** The version of the contract between the app and the engine programs that this app speaks: the engines' settings
+ *  and options, the protocol of their standard input and output, and the names of the programs (`strataq-util`). It
+ *  goes up by one whenever an older or newer engine package would not work with the app, and the app takes only engine
+ *  packages whose manifest gives this number (tools/installation/README.md). Builds of a checkout have no manifest,
+ *  and are taken as they are. */
+export const APP_CONTRACT = 1;
+
+/** Tells whether the engine package of `manifest` speaks this app's contract (APP_CONTRACT). */
+export function isFittingPackage(manifest: EngineManifest | undefined): manifest is EngineManifest {
+    return manifest?.appContract === APP_CONTRACT;
 }
 
 /** A GPU maker's libraries that the programs of an engine package load, which Strataq downloads from the maker's
@@ -122,9 +139,16 @@ export interface EngineSetupCheck {
     problem?: string;
     /** Set, with `problem`, when the problem is that the folder AMD's libraries would go in is too deep for them. */
     pathTooLong?: PathTooLong;
+    /** Set, with `problem`, when the problem is one that the page explains in the reader's language: releases have
+     *  engines for the card, but none that fit this app (APP_CONTRACT); or the chip of the AMD card, which picks
+     *  AMD's libraries, could not be found (`problem` says why). */
+    cause?: SetupProblemCause;
     /** True if the server runs from a source checkout, whose Build-engine script can build the engines instead. */
     canBuild: boolean;
 }
+
+/** EngineSetupCheck.cause. */
+export type SetupProblemCause = 'no-fitting-release' | 'unknown-chip';
 
 /** A folder of AMD's libraries in which some file's path would be too long for them (gpu-library-paths.ts'
  *  MAX_AMD_PATH). */
@@ -141,9 +165,22 @@ export interface EngineDownload {
     title: string;
     /** The site it comes from, for readers (`GitHub`, `NVIDIA`). */
     source: string;
-    /** Its size in bytes; the most it may be if `isUpperBound` (AMD's libraries before the card's chip is known). */
+    /** Its size in bytes: for AMD's libraries before the card's chip is known, of the files every card needs. */
     size: number;
-    isUpperBound?: boolean;
+    /** For AMD's libraries before the card's chip is known: the smallest and largest size of one chip's files, which
+     *  come on top of `size` once the chip is found. */
+    chipSizes?: { min: number; max: number };
+}
+
+/** Describes an EngineDownload for readers: "AMD's ROCm 10.2.0 libraries (58 MiB, plus 20 MiB–240 MiB for your
+ *  card's chip, from AMD)". */
+export function describeEngineDownload(d: EngineDownload): string {
+    const values = { name: d.title, size: formatBytes(d.size), source: d.source };
+    if (!d.chipSizes)
+        return t('{name} ({size}, from {source})', values);
+    const [min, max] = [formatBytes(d.chipSizes.min), formatBytes(d.chipSizes.max)];
+    return t('{name} ({size}, plus {chipSize} for your card\'s chip, from {source})',
+        { ...values, chipSize: min === max ? max : `${min}–${max}` });
 }
 
 /** The file of a prebuilt engine package that describes it. */

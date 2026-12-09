@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { findRecommendedPack, getPackFit, type DownloadableModels } from '../src/base/downloads.ts';
-import { ENGINE_MANIFEST } from '../src/base/engines.ts';
+import { APP_CONTRACT, ENGINE_MANIFEST } from '../src/base/engines.ts';
 import { planDownloads, readCatalog } from '../src/downloads/catalog.ts';
 import { DownloadQueue, unpackArchive } from '../src/downloads/queue.ts';
 import { findEnginePackage } from '../src/downloads/engine-releases.ts';
@@ -288,35 +288,47 @@ describe('planTensorFile', () => {
 });
 
 describe('engine packages', () => {
-    it('finds the newest release\'s package for this system and card, unpacks it and runs its programs', async () => {
+    it('finds the newest release\'s package for this system and card that fits the app, unpacks it and runs its '
+        + 'programs', async () => {
         const system = process.platform === 'win32' ? 'windows' : 'linux';
         const exe = `strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
         const contents = path.join(scratch, 'package');
+        const manifest = { release: 'v2', backend: 'hip', appContract: APP_CONTRACT } as const;
         await mkdir(contents);
         await writeFile(path.join(contents, exe), 'program');
-        await writeFile(path.join(contents, ENGINE_MANIFEST), JSON.stringify({ release: 'v2', backend: 'hip' }));
+        await writeFile(path.join(contents, ENGINE_MANIFEST), JSON.stringify(manifest));
         const archive = await makeArchive(contents);
         FILES.set('package.tar.gz', await readFile(archive));
-        FILES.set('manifest.json', Buffer.from(JSON.stringify({ release: 'v2', backend: 'hip' })));
+        FILES.set('manifest.json', Buffer.from(JSON.stringify(manifest)));
+        FILES.set('older-manifest.json', Buffer.from(JSON.stringify({ release: 'v2.8', backend: 'hip' })));
+        FILES.set('newer-manifest.json', Buffer.from(JSON.stringify({ ...manifest, appContract: APP_CONTRACT + 1 })));
         const asset = (name: string, file = 'package.tar.gz') => ({ name, size: 1,
             browser_download_url: `${base}/m/resolve/abc/${file}`, digest: `sha256:${'0'.repeat(64)}` });
+        const fitting = { tag_name: 'v2', draft: false, prerelease: false,
+            assets: [asset(`strataq-engines-v2-${system}-cuda.zip`), asset(`strataq-engines-v2-${system}-hip.tar.gz`),
+                asset(`strataq-engines-v2-${system}-hip.json`, 'manifest.json')] };
+        // Packages that do not fit: of another contract, of none, and without the copy of the manifest
+        const unfit = [['v2.9', 'newer-manifest.json'], ['v2.8', 'older-manifest.json'], ['v2.7']]
+            .map(([tag, manifestFile]) => ({ tag_name: tag, draft: false, prerelease: false,
+                assets: [asset(`strataq-engines-${tag}-${system}-hip.zip`),
+                    ...manifestFile ? [asset(`strataq-engines-${tag}-${system}-hip.json`, manifestFile)] : []] }));
         FILES.set('releases', Buffer.from(JSON.stringify([
             { tag_name: 'v3', draft: true, prerelease: false,
                 assets: [asset(`strataq-engines-v3-${system}-hip.zip`)] },
+            ...unfit,
             // A release of Strata's, whose packages are named otherwise
             { tag_name: 'v2.5', draft: false, prerelease: false,
                 assets: [asset('strata-engine-0.1.59.1-windows-x86_64-hip-rdna3.tar.gz'),
                     asset('strata-engine-0.1.59.1-linux-x86_64-cuda-cuda13.tar.gz')] },
-            { tag_name: 'v2', draft: false, prerelease: false,
-                assets: [asset(`strataq-engines-v2-${system}-cuda.zip`),
-                    asset(`strataq-engines-v2-${system}-hip.tar.gz`),
-                    asset(`strataq-engines-v2-${system}-hip.json`, 'manifest.json')] },
+            fitting,
         ])));
         process.env.STRATAQ_RELEASES_URL = `${base}/m/resolve/abc/releases`;
         try {
             expect(await findEnginePackage('hip')).toEqual({ release: 'v2',
                 name: `strataq-engines-v2-${system}-hip.tar.gz`, url: `${base}/m/resolve/abc/package.tar.gz`, size: 1,
-                sha256: '0'.repeat(64), manifest: { release: 'v2', backend: 'hip' } });
+                sha256: '0'.repeat(64), manifest });
+            FILES.set('releases', Buffer.from(JSON.stringify(unfit)));
+            expect(await findEnginePackage('hip')).toBe('unfit');
         } finally {
             delete process.env.STRATAQ_RELEASES_URL;
         }

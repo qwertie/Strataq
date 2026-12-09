@@ -362,15 +362,15 @@
         "ru": "Прежде чем пользоваться какой-либо моделью ИИ, нужно скачать движки для вашей видеокарты (GPU). Скачать сейчас?",
         "zh": "在使用任何 AI 模型之前，你需要下载适用于你的显卡（GPU）的引擎。现在下载吗？"
     },
-    "{name} (up to {size}, from {source})": {
-        "de": "{name} (bis zu {size}, von {source})",
-        "es": "{name} (hasta {size}, de {source})",
-        "fr": "{name} (jusqu'à {size}, depuis {source})",
-        "ja": "{name} (最大 {size}、{source} から)",
-        "ko": "{name}(최대 {size}, {source}에서)",
-        "pt": "{name} (até {size}, de {source})",
-        "ru": "{name} (до {size}, с {source})",
-        "zh": "{name}（最多 {size}，来自 {source}）"
+    "{name} ({size}, plus {chipSize} for your card's chip, from {source})": {
+        "de": "{name} ({size}, dazu {chipSize} für den Chip deiner Grafikkarte, von {source})",
+        "es": "{name} ({size}, más {chipSize} para el chip de tu tarjeta, de {source})",
+        "fr": "{name} ({size}, plus {chipSize} pour la puce de votre carte, depuis {source})",
+        "ja": "{name} ({size}、カードのチップ用に {chipSize} 追加、{source} から)",
+        "ko": "{name}({size}, 그래픽 카드 칩용 {chipSize} 추가, {source}에서)",
+        "pt": "{name} ({size}, mais {chipSize} para o chip da sua placa, de {source})",
+        "ru": "{name} ({size}, плюс {chipSize} для чипа вашей видеокарты, с {source})",
+        "zh": "{name}（{size}，另加适用于你的显卡芯片的 {chipSize}，来自 {source}）"
     },
     "{name} ({size}, from {source})": {
         "de": "{name} ({size}, von {source})",
@@ -422,6 +422,28 @@
         "pt": "É preciso um motor para rodar modelos de IA, mas nenhum motor para baixar foi encontrado online.",
         "ru": "Для запуска моделей ИИ нужен движок, но движков для скачивания в сети не найдено.",
         "zh": "运行 AI 模型需要引擎，但在网上没有找到可下载的引擎。"
+    },
+    "engine-setup.no-fitting-release": {
+        "en": "No release of Strataq has engines that fit this version of Strataq yet.",
+        "de": "Noch keine Version von Strataq hat Engines, die zu dieser Version von Strataq passen.",
+        "es": "Ninguna versión publicada de Strataq tiene todavía motores que encajen con esta versión de Strataq.",
+        "fr": "Aucune version publiée de Strataq n'a encore de moteurs adaptés à cette version de Strataq.",
+        "ja": "このバージョンの Strataq に合うエンジンを含む Strataq のリリースはまだありません。",
+        "ko": "아직 이 버전의 Strataq에 맞는 엔진이 있는 Strataq 릴리스가 없습니다.",
+        "pt": "Nenhuma versão publicada do Strataq tem ainda motores compatíveis com esta versão do Strataq.",
+        "ru": "Ни в одном выпуске Strataq пока нет движков, подходящих к этой версии Strataq.",
+        "zh": "Strataq 目前还没有任何发布版本带有适合此版本 Strataq 的引擎。"
+    },
+    "engine-setup.unknown-chip": {
+        "en": "Strataq could not find the chip of your AMD card, which decides which of AMD's libraries to download.",
+        "de": "Strataq konnte den Chip deiner AMD-Grafikkarte nicht ermitteln, der bestimmt, welche Bibliotheken von AMD heruntergeladen werden.",
+        "es": "Strataq no pudo averiguar el chip de tu tarjeta AMD, que decide qué bibliotecas de AMD hay que descargar.",
+        "fr": "Strataq n'a pas pu trouver la puce de votre carte AMD, qui détermine quelles bibliothèques d'AMD télécharger.",
+        "ja": "Strataq は AMD カードのチップを特定できませんでした。どの AMD ライブラリをダウンロードするかはチップで決まります。",
+        "ko": "Strataq가 AMD 그래픽 카드의 칩을 찾지 못했습니다. 어떤 AMD 라이브러리를 내려받을지는 칩에 따라 정해집니다.",
+        "pt": "O Strataq não conseguiu identificar o chip da sua placa AMD, que define quais bibliotecas da AMD baixar.",
+        "ru": "Strataq не смог определить чип вашей видеокарты AMD, от которого зависит, какие библиотеки AMD скачивать.",
+        "zh": "Strataq 无法确定你的 AMD 显卡的芯片，而要下载哪些 AMD 库取决于该芯片。"
     },
     "engine-setup.build": {
         "en": "This Strataq runs from its source code, so you can build the engines instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click Build it beside the engine in a model configuration on the Models tab.",

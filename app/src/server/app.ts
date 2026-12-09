@@ -369,7 +369,7 @@ export class AppServer implements ChatHost {
             const plan = await planEngineSetup(this.engineFolders);
             const downloads = getSetupDownloads(plan, this.engineFolders);
             sendJson(res, 200, { ready: !downloads.length && !plan.problem, downloads, problem: plan.problem,
-                pathTooLong: plan.pathTooLong,
+                pathTooLong: plan.pathTooLong, cause: plan.cause,
                 canBuild: !!this.options.folders.checkout,
                 declined: !!await stat(this.declinedSetupFile).catch(() => undefined) } satisfies EngineSetupCheck);
         });

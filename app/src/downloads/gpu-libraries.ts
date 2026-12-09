@@ -6,7 +6,7 @@
  *  share (getLibraryFolder): only the files the programs need, each checked against the SHA-256 the package's
  *  manifest gives (AMD's: fetched one by one from the maker's zip archives) or the maker's own (NVIDIA's archives).
  */
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { copyFileSync, existsSync, linkSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -141,7 +141,8 @@ export function planLibraryDownload(libs: GpuLibraries, root: string, chip: stri
 
 /** Finds the chips of the computer's AMD cards (`gfx1151`), in the order the HIP runtime numbers them: on Linux from
  *  the kernel's list of compute devices, on Windows (where nothing tells it without the HIP runtime) from
- *  `strataq-util --list-devices`, run as `device` says. Returns an empty list if there are none or it fails. */
+ *  `strataq-util --list-devices`, run as `device` says. Returns an empty list if there are none. Throws if
+ *  strataq-util is missing ("<exe> is missing") or fails ("<exe> could not run: <why>"). */
 export async function findAmdChips(device?: { exe: string; env: NodeJS.ProcessEnv }): Promise<string[]> {
     if (process.platform !== 'win32') {
         const nodes = '/sys/class/kfd/kfd/topology/nodes';
@@ -154,12 +155,14 @@ export async function findAmdChips(device?: { exe: string; env: NodeJS.ProcessEn
     }
     if (!device)
         return [];
+    if (!existsSync(device.exe))
+        throw new Error(`${device.exe} is missing.`);
     try {
         const { stdout } = await promisify(execFile)(device.exe, ['--list-devices'],
             { env: device.env, windowsHide: true, timeout: 60_000 });
         return [...stdout.matchAll(/\barch (gfx[0-9a-f]+)/g)].map(m => m[1]);
-    } catch {
-        return [];
+    } catch (e) {
+        throw new Error(`${device.exe} could not run: ${describeRunFailure(e as ExecFileException)}.`);
     }
 }
 
@@ -175,4 +178,15 @@ export function getChipName(gfxTargetVersion: number): string {
 function getZipFiles(libs: GpuLibraries, chip: string | null,
     files = libs.archives.flatMap(a => 'files' in a ? a.files : [])): ZipFileRange[] {
     return files.filter(f => !f.chips || chip && f.chips.includes(chip));
+}
+
+/** Describes why a program that execFile ran failed: the last line it wrote to its standard error, else its exit
+ *  code (in hex for a Windows status such as 0xC0000135, a missing library), else Node's message. */
+function describeRunFailure(e: ExecFileException & { stderr?: string }): string {
+    const said = e.stderr?.trim().split(/\r?\n/).at(-1);
+    if (said)
+        return said;
+    return typeof e.code === 'number'
+        ? `it ended with code ${e.code > 255 ? `0x${(e.code >>> 0).toString(16).toUpperCase()}` : e.code}`
+        : e.message;
 }

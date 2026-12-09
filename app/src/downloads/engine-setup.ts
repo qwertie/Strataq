@@ -6,7 +6,8 @@
  */
 import path from 'node:path';
 
-import { ENGINES, type EngineDownload, type GpuLibraries, type PathTooLong } from '../base/engines.ts';
+import { ENGINES, type EngineDownload, type GpuLibraries, type PathTooLong, type SetupProblemCause }
+    from '../base/engines.ts';
 import { findEngineBuild, readEngineManifest, type EngineFolders } from '../engine/builds.ts';
 import { addLibDirs, findUtilProgram } from '../engine/launch.ts';
 import { findCardKind, findEnginePackage, type EnginePackage } from './engine-releases.ts';
@@ -17,10 +18,13 @@ import { getItemSize, type DownloadQueue, type NewDownload } from './queue.ts';
 /** What the computer lacks to run an engine on its graphics card; nothing if it lacks nothing. */
 export interface EngineSetupPlan {
     /** Why nothing can be offered although the computer lacks an engine: no NVIDIA or AMD card, no release has
-     *  engines for it, GitHub could not be asked, or the app's data folder is too deep for AMD's libraries. */
+     *  engines for it or none that fit this app, GitHub could not be asked, the app's data folder is too deep for
+     *  AMD's libraries, or the chip of the AMD card cannot be found. */
     problem?: string;
     /** Set, with `problem`, when the app's data folder is too deep for AMD's libraries. */
     pathTooLong?: PathTooLong;
+    /** Set, with `problem`, for the problems that the page explains in the reader's language. */
+    cause?: SetupProblemCause;
     /** The engine package to download, if the computer has none that is used. */
     package?: EnginePackage;
     /** The folder of the engine package that is used, or that `package` is unpacked into. */
@@ -50,9 +54,14 @@ export async function planEngineSetup(folders: EngineFolders): Promise<EngineSet
     const found = manifest ? undefined : await findEnginePackage(backend).catch((e: Error) => e);
     if (found instanceof Error)
         return { problem: `Strataq could not look for engines on GitHub. ${found.message}`, libraries: [] };
+    if (found === 'unfit')
+        return { problem: 'No release of Strataq has engines that fit this version of Strataq yet.',
+            cause: 'no-fitting-release', libraries: [] };
     if (!manifest && !found)
         return { problem: `No release of Strataq has engines for ${process.platform === 'win32' ? 'Windows'
             : 'Linux'} with ${backend === 'cuda' ? 'an NVIDIA' : 'an AMD'} card yet.`, libraries: [] };
+    const packageFolder = found ? path.join(folders.downloads, found.name.replace(/\.(zip|tar\.gz)$/, ''))
+        : path.dirname(build!.exe);
     const needed = (manifest ?? found!.manifest).gpuLibraries
         ?.filter(libs => !findLibraryFolder(libs, folders.gpuLibraries)) ?? [];
     const pathTooLong = needed.map(libs => findPathTooLong(libs, folders.gpuLibraries)).find(Boolean);
@@ -61,26 +70,31 @@ export async function planEngineSetup(folders: EngineFolders): Promise<EngineSet
             + `paths of up to ${pathTooLong.length} characters in ${pathTooLong.folder}, and Windows allows `
             + `${pathTooLong.limit}. Choose a shorter folder for Strataq's data (--app-data).`, pathTooLong,
             libraries: [] };
-    const chips = needed.some(libs => libs.chips) ? await findCardChips(folders) : [];
+    const chips = needed.some(libs => libs.chips)
+        ? await findCardChips(needed, folders, found ? undefined : packageFolder) : [];
+    if (chips instanceof Error)
+        return { problem: chips.message, cause: 'unknown-chip', libraries: [] };
     const libraries = needed.map(libs => ({ libs,
         chip: libs.chips ? chips.find(c => libs.chips!.includes(c)) : null }));
     if (chips.length && libraries.some(l => l.chip === undefined))
         return { problem: `Strataq's engines for AMD cards are not built for your card's chip (${chips.join(', ')}).`,
             libraries: [] };
-    return { package: found, libraries,
-        packageFolder: found ? path.join(folders.downloads, found.name.replace(/\.(zip|tar\.gz)$/, ''))
-            : path.dirname(build!.exe) };
+    return { package: found, libraries, packageFolder };
 }
 
 /** Gets the downloads of `plan` for readers, with their sizes. */
 export function getSetupDownloads(plan: EngineSetupPlan, folders: EngineFolders): EngineDownload[] {
     return [
         ...plan.package ? [{ title: getPackageTitle(plan.package), source: 'GitHub', size: plan.package.size }] : [],
-        ...plan.libraries.map(({ libs, chip }) => {
-            const sizes = (chip === undefined ? libs.chips! : [chip])
-                .map(c => getDownloadSize(planLibraryDownload(libs, folders.gpuLibraries, c)));
-            return { title: describeLibraries(libs), source: getLibrarySource(libs), size: Math.max(...sizes),
-                ...chip === undefined && { isUpperBound: true } };
+        ...plan.libraries.map(({ libs, chip }): EngineDownload => {
+            const getSize = (c: string | null) => getDownloadSize(planLibraryDownload(libs, folders.gpuLibraries, c));
+            const download = { title: describeLibraries(libs), source: getLibrarySource(libs),
+                size: getSize(chip ?? null) };
+            if (chip !== undefined)
+                return download;
+            // Before the card's chip is known, the files every card needs, and one chip's on top
+            const chipSizes = libs.chips!.map(c => getSize(c) - download.size);
+            return { ...download, chipSizes: { min: Math.min(...chipSizes), max: Math.max(...chipSizes) } };
         }),
     ];
 }
@@ -105,15 +119,11 @@ export async function queueEngineSetup(plan: EngineSetupPlan, folders: EngineFol
     if (!(await Promise.all(ids.map(id => queue.whenFinished(id)))).every(done => done))
         return false;
     for (const { libs } of plan.libraries.filter(l => l.chip === undefined)) {
-        const libDir = path.join(getLibraryFolder(folders.gpuLibraries, libs), libs.libDir);
-        placeBesidePrograms(libs, libDir, plan.packageFolder!);
-        const exe = path.join(plan.packageFolder!, 'strataq-util' + (process.platform === 'win32' ? '.exe' : ''));
-        const chips = await findAmdChips({ exe, env: addLibDirs(process.env, [libDir]) });
+        const chips = await findChipsWithPackage(libs, folders, plan.packageFolder!);
         const chip = chips.find(c => libs.chips!.includes(c));
         if (!chip)
-            throw new Error(chips.length
-                ? `Strataq's engines for AMD cards are not built for your card's chip (${chips.join(', ')}).`
-                : `${exe} --list-devices found no AMD card that it can describe.`);
+            throw new Error('Strataq\'s engines for AMD cards are not built for your card\'s chip '
+                + `(${chips.join(', ')}).`);
         const download = planLibraryDownload(libs, folders.gpuLibraries, chip);
         if (download && !await queue.whenFinished(queue.add(download)))
             return false;
@@ -131,7 +141,28 @@ function getDownloadSize(download: NewDownload | undefined): number {
     return download?.items.reduce((sum, item) => sum + getItemSize(item), 0) ?? 0;
 }
 
-/** Finds the chips of the computer's AMD cards (findAmdChips), with the newest strataq-util that can run. */
-async function findCardChips(folders: EngineFolders): Promise<string[]> {
-    return findAmdChips(findUtilProgram(folders));
+/** Finds the chips of the computer's AMD cards (findAmdChips) with the newest strataq-util that can run; else, if the
+ *  engine package in `packageFolder` (one on the computer) has the files of AMD's libraries (of `needed`) that every
+ *  card needs, with its own strataq-util (findChipsWithPackage). Returns that one's error if it fails, as downloading
+ *  the libraries again would not help. Returns an empty list if no strataq-util can tell. */
+async function findCardChips(needed: readonly GpuLibraries[], folders: EngineFolders, packageFolder?: string)
+    : Promise<string[] | Error> {
+    const chips = await findAmdChips(findUtilProgram(folders)).catch(() => []);
+    const libs = needed.find(l => l.chips && !planLibraryDownload(l, folders.gpuLibraries, null));
+    return chips.length || !libs || !packageFolder ? chips
+        : findChipsWithPackage(libs, folders, packageFolder).catch((e: Error) => e);
+}
+
+/** Finds the chips of the computer's AMD cards (findAmdChips) with the strataq-util of the engine package in
+ *  `packageFolder`, which runs with the files of AMD's `libs` that every card needs. Throws if it is missing, fails or
+ *  lists no AMD card. */
+async function findChipsWithPackage(libs: GpuLibraries, folders: EngineFolders, packageFolder: string)
+    : Promise<string[]> {
+    const libDir = path.join(getLibraryFolder(folders.gpuLibraries, libs), libs.libDir);
+    placeBesidePrograms(libs, libDir, packageFolder);
+    const exe = path.join(packageFolder, 'strataq-util' + (process.platform === 'win32' ? '.exe' : ''));
+    const chips = await findAmdChips({ exe, env: addLibDirs(process.env, [libDir]) });
+    if (!chips.length)
+        throw new Error(`${exe} --list-devices found no AMD card that it can describe.`);
+    return chips;
 }

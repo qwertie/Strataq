@@ -8,7 +8,8 @@
  *  `STRATAQ_PORTABLE=ON Build-engine.cmd` (tools/installation/README.md). It writes
  *  `tools/installation/out/strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>`, which holds the
  *  build's programs and the libraries they open, its `tuning` folder (AMD) and a manifest
- *  (ENGINE_MANIFEST) that says which card the programs are for and which of the GPU maker's libraries they load
+ *  (ENGINE_MANIFEST) that says which card the programs are for, which version of the app's contract they speak
+ *  (APP_CONTRACT) and which of the GPU maker's libraries they load
  *  (gpu-library-manifests.ts), and a copy of the manifest beside it (`<package name>.json`), which the release offers
  *  too. The GPU maker's libraries are left out: the app downloads them from the maker's site. It fails if a picture
  *  reader is missing.
@@ -17,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { ENGINE_MANIFEST, type EngineManifest } from '../../app/src/base/engines.ts';
+import { APP_CONTRACT, ENGINE_MANIFEST, type EngineManifest } from '../../app/src/base/engines.ts';
 import { getBuildRuntime, readCacheValue } from '../../app/src/engine/builds.ts';
 import { findCudaVersion, findRocmBuild, getImportedLibraries, makeCudaLibraries, makeRocmLibraries }
     from './gpu-library-manifests.ts';
@@ -72,7 +73,8 @@ const gpuLibraries = [rocm ? await makeRocmLibraries(rocm.version, rocm.chips, i
     : await makeCudaLibraries(await findCudaVersion(cmakeCache), windows)];
 if (windows && rocm)
     copyMsvcRuntime(contents);
-const manifest = JSON.stringify({ release, backend, gpuLibraries } satisfies EngineManifest);
+const manifest = JSON.stringify(
+    { release, backend, appContract: APP_CONTRACT, gpuLibraries } satisfies EngineManifest);
 writeFileSync(path.join(contents, ENGINE_MANIFEST), manifest);
 writeFileSync(path.join(out, `${name}.json`), manifest);
 
