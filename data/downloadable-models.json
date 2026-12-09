@@ -902,7 +902,7 @@
     },
     {
       "id": "DeepSeek-V4.1-Flash",
-      "title": "DeepSeek V4.1-Flash",
+      "title": "DeepSeek V4.1-Flash 1017",
       "arch": "deepseek41",
       "about": "Needs a 12 GB graphics card or larger, 46 GB of RAM or more (64 GB is comfortable) and an NVMe SSD.",
       "packs": [

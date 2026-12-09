@@ -194,9 +194,15 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it('recommends the larger pack that fits, and shows the installed size of a converted add-on', async () => {
+    it('shows packs once a model is chosen, recommends the larger that fits, sizes a converted add-on', async () => {
         window.location.hash = 'download';
         const root = await showApp();
+        expect(root.querySelectorAll('table')).toHaveLength(0);
+        const select = root.querySelector('select')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'Q');
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
         const recommended = [...root.querySelectorAll('tr')].find(r => r.textContent?.includes('★ Recommended'));
         expect(recommended?.textContent).toContain('Large');
         expect(root.textContent).toContain('137 GB in all');
