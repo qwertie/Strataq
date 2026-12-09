@@ -100,6 +100,8 @@ export class AppServer implements ChatHost {
     private loading?: string;
     private loadingStep?: string;
     private modelError?: string;
+    /** ServerStatus.finishedDownloads. */
+    private finishedDownloads = 0;
     private readonly statsHistory: EngineStats[] = [];
     private readonly router = new Router();
     private url = '';
@@ -113,7 +115,11 @@ export class AppServer implements ChatHost {
         this.configs = new ModelConfigStore(options.folders.userData);
         this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.userData, MCP_FILE_NAME));
         this.engineFolders = getEngineFolders(options.folders);
-        this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'));
+        this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'), () => {
+            this.finishedDownloads++;
+            // The download may bring what the last load lacked (its engine, GPU libraries or model)
+            this.modelError = undefined;
+        });
         this.declinedSetupFile = path.join(options.folders.appData, 'engine-downloads-declined');
         this.addRoutes();
     }
@@ -227,7 +233,7 @@ export class AppServer implements ChatHost {
                 info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
             },
             loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
-            active: this.monitor.getActive(),
+            finishedDownloads: this.finishedDownloads, active:this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
         };
     }

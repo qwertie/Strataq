@@ -72,4 +72,20 @@ describe('AppServer', () => {
         expect(status.model).toBeUndefined();
         expect(status.modelError).toContain('exit code 3');
     });
+
+    it('counts finished downloads and forgets the error of a load that a download may have fixed', async () => {
+        await server.configs.save('m', {});
+        vi.spyOn(LoadedModel, 'load').mockRejectedValue(new Error('The engine is not on this computer yet.'));
+        await expect(server.load('m')).rejects.toThrow('not on this computer yet');
+        expect(server.getStatus()).toMatchObject({ modelError: expect.stringContaining('not on this computer yet'),
+            finishedDownloads: 0 });
+        // (a file already on disk, so that the download finishes without the network)
+        const file = path.join(folder, 'engines.zip');
+        await writeFile(file, 'x');
+        await server.downloads.whenFinished(
+            server.downloads.add({ title: 'Engines', folder, items: [{ file, link: { url: 'http://x', size: 1 } }] }));
+        const status = server.getStatus();
+        expect(status.modelError).toBeUndefined();
+        expect(status.finishedDownloads).toBe(1);
+    });
 });

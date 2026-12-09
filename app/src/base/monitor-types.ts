@@ -62,6 +62,9 @@ export interface ServerStatus {
     loadingStep?: string;
     /** Why no model is loaded: the last load failed or the model's engine stopped by itself. */
     modelError?: string;
+    /** How many downloads have finished since the server started. The page looks again at what depends on downloaded
+     *  files (the engines, say) when it changes. */
+    finishedDownloads: number;
     /** Requests that have not finished. */
     active: RequestSummary[];
     stats?: EngineStats;

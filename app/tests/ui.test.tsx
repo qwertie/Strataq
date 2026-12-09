@@ -16,7 +16,7 @@ const STATUS: ServerStatus = {
         caps: ['settings'] },
     active: [{ id: 'q2', path: '/v1/chat/completions', startedAt: Date.now(), state: 'reading', stream: true, read: 10,
         promptTokens: 40 }],
-    apiBase: 'http://127.0.0.1:8080/v1',
+    apiBase: 'http://127.0.0.1:8080/v1', finishedDownloads: 0,
     stats: { seconds: 2, decode: { steps: 10, rows: 20, conversations: 10 } },
 };
 const MEMORY: MemoryReport = {

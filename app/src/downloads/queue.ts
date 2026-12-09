@@ -63,10 +63,13 @@ export class DownloadQueue {
     private removals = 0;
     /** The callers of whenFinished that wait, with the download each waits for. */
     private readonly waiters: { id: string; resolve(done: boolean): void }[] = [];
+    /** Called whenever a download is done. */
+    private readonly onDone?: () => void;
 
-    /** Opens the queue kept in `file` and goes on with its downloads. */
-    constructor(file: string) {
+    /** Opens the queue kept in `file` and goes on with its downloads; calls `onDone` whenever one is done. */
+    constructor(file: string, onDone?: () => void) {
         this.file = file;
+        this.onDone = onDone;
         let jobs: Job[] = [];
         try {
             jobs = JSON.parse(readFileSync(file, 'utf8')) as Job[];
@@ -176,6 +179,8 @@ export class DownloadQueue {
         }).finally(() => {
             this.running = undefined;
             this.save();
+            if (job.status === 'done')
+                this.onDone?.();
             if (job.status === 'done' || job.status === 'failed')
                 this.notifyWaiters(job.id, job.status === 'done');
             this.runNext();
