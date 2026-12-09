@@ -205,15 +205,21 @@ With no ROCm SDK on `PATH`, the server then loaded a Qwen3.8 model on that engin
 the engine crashed in rocBLAS while it loaded its kernels (paths of ~280 characters); at the default folder's length
 it ran.
 
+The release workflow ran for [v0.2.60-rc1](https://github.com/qwertie/Strataq/actions/runs/48167728130)
+and [v0.2.60-rc2](https://github.com/qwertie/Strataq/actions/runs/48194451229). All six jobs passed for rc2:
+release creation, the three engine packages and the two installer jobs. This checks building and attaching the
+packages, not running the installed programs.
+
 ## Not checked yet
 
 - The "Strataq in browser" launchers of the `.deb` and the AppImage, and the AppImage's terminal window, were not
   tried. On Windows, a silent install made `Strataq-in-browser.cmd` and its Start-menu shortcut and a silent uninstall
   removed them; the shortcut itself was not started.
 - A run with `engines` off has not been tried.
-- None of the release workflow has run. The Windows installer was built and installed by hand once (a silent
-  install, the server started from the installed folder, a silent uninstall); its desktop window, the question at the
-  end of the installation and the Linux installers were not tried.
+- The compiler cache's restore and save steps have not run in CI.
+- The Windows installer was built and installed by hand once (a silent install, the server started from the
+  installed folder, a silent uninstall); its desktop window, the question at the end of the installation and the
+  Linux installers were not tried.
 - The NVIDIA libraries' download and the Linux paths (AMD's Linux wheels, chips from the kernel, `LD_LIBRARY_PATH`)
   were not tried: only unit tests with made-up archives cover them, and the list of ROCm 10.2.0's Linux files was
   made but not run.
