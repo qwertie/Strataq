@@ -33,9 +33,10 @@ a change over.
 ## Special cases
 
 - **Changes with no destination.** This fork deleted the Mac engine (`metal/`), the Intel Arc engine (`sycl/`), the
-  original Qwen3.8 engine (the `main()` of `src/program/generate.cpp`, `strata`) and the old DeepSeek engine (the
-  `serve` of `src/models/deepseekv41/ds4_main.cpp`, `strata-dsv41`). Skip hunks for those, and for setup's and the
-  Terminal's Mac, Intel and `--engine` paths. Record the skip in the [log](#log). A hunk in such a file can still
+  original Qwen3.8 engine (the `main()` of `src/program/generate.cpp`, `strata`), the old DeepSeek engine (the
+  `serve` of `src/models/deepseekv41/ds4_main.cpp`, `strata-dsv41`) and Qwen3.8's control vectors (`cvec`,
+  `load_control_vectors`, `--control-vector*`, `--cvec-*`, `STRATA_CVEC_FUSE`, `data/experimental-speed-projection`).
+  Skip hunks for those, and for setup's and the Terminal's Mac, Intel and `--engine` paths. Record the skip in the [log](#log). A hunk in such a file can still
   fix code that the paged engines share: check the shared file the hunk calls into.
 - **A change to code that this fork merged** (for example DeepSeek's own sampler header, replaced by the shared
   one): check whether the change also applies to the shared code; often the shared code already has it.

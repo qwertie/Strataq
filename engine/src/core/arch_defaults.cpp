@@ -44,7 +44,6 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
             {"gdn-pp", "2"},
             {"gdn-convl2", "1"},
             {"gdn-noy", "1"},
-            {"cvec-fuse", "1"},
         };
         if (defaults026) return t;   // STRATA_DEFAULTS=026: v0.2.6's table, the prompt half only
         // decode (bit-identical on the R9700 measurement above)
@@ -69,7 +68,6 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"gdn-pp", "2"},          //   two columns per lane: 64K prompt +2.9% (stream A, round 2)
         {"gdn-convl2", "1"},      // conv + q/k L2 norm in one kernel: 64K -0.3 s (stream A)
         {"gdn-noy", "1"},         // no dead FP32 store of the norm (stream A)
-        {"cvec-fuse", "1"},       // a steered layer's write, control vector and next norm in one pass (S23)
         {"hcd-exact", "1"},       // the HC down GEMM in hipBLASLt solution 1176's k order: 64K +1.8% (stream S)
         {"pf-pad", "1"},          // padded GEMM row strides (acts with STRATA_PF_GEMM; inert without it) (S23)
         {"topk-reg-min-blocks", "4096"},   // the register top-k from 16K cells, not 28K: same ids; per 2,048 queries the ref takes 1.0 / 2.4 / 3.9 ms at 16K / 20K / 24K cells, the scan 0.87 / 0.93 / 1.00

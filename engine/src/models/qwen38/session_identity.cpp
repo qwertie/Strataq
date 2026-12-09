@@ -61,7 +61,6 @@ uint64_t get_session_config_fingerprint(const Model& m) {
     const strata::kernels::RopeScaling& rope = m.rope_cfg;
     c.rope = {(int64_t) rope.type, rope.freq_base, rope.factor, rope.freq_scale(), rope.orig_ctx,
               rope.ext_factor, rope.attn_factor, rope.beta_fast, rope.beta_slow};
-    c.cvec = m.cvec_digest;
     c.switches = {
         {"no_ple", o.no_ple}, {"native_bf16", o.native_bf16}, {"native_bf16_extra", o.native_bf16_extra},
         {"native_ple_key", o.native_ple_key}, {"native_moe_combine", o.native_moe_combine},
