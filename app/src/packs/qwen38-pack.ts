@@ -66,6 +66,10 @@ export async function buildQwen38Pack(firstShard: string, out: string, log: (lin
     await publish(file('native_experts.txt'), table);
 }
 
+/** What the Models tab shows while a model's pack is made: packs.ts logs it when it starts, and writeDense adds how
+ *  far it is. */
+export const PREPARING_MODEL = 'Preparing the model for the engine (first load only)';
+
 /** One layer's routed experts, and where they go in experts.bin. */
 export interface ExpertLayer {
     layer: number;
@@ -238,6 +242,7 @@ async function writeDense(model: GgufModel, out: string, log: (line: string) => 
     const isRounding = (r: Record<string, JsonLike>) => String(r.method).includes('(--compat-bf16)');
     const rows: string[][] = [], records: Record<string, JsonLike>[] = [], rounded: JsonLike[] = [];
     let served = 0, at = 0;
+    const addDone = trackProgress(log, todo.filter(t => !isReadFromGguf(t)).reduce((sum, t) => sum + t.bytes!, 0));
     const dense = await open(file('dense.bin.tmp'), 'w');
     try {
         for (const t of todo) {
@@ -269,6 +274,7 @@ async function writeDense(model: GgufModel, out: string, log: (line: string) => 
             const pad = -size & (ALIGN - 1);
             await writeAll(dense, Buffer.alloc(pad));
             at += size + pad;
+            addDone(t.bytes!);
         }
     } catch (e) {
         await dense.close();
@@ -536,6 +542,19 @@ function getForm(name: string): string | undefined {
 function isReadFromGguf(t: GgufTensor) {
     return !FLOAT_TYPES.has(t.typeName) && (getForm(t.name) === undefined
         || (t.name === 'blk.1.ple_key.weight' && NATIVE_PLE_KEY.has(t.typeName)));
+}
+
+/** Gets a function that counts the bytes of the model's tensors done, of `total`, and logs how far making the pack
+ *  is, at most once a second and when all are done. */
+function trackProgress(log: (line: string) => void, total: number): (bytes: number) => void {
+    let done = 0, loggedAt = 0;
+    return bytes => {
+        done += bytes;
+        if (Date.now() - loggedAt < 1000 && done < total)
+            return;
+        loggedAt = Date.now();
+        log(`${PREPARING_MODEL}: ${(done / 1e9).toFixed(1)} of ${(total / 1e9).toFixed(1)} GB`);
+    };
 }
 
 /** Copies `length` bytes of `file` from `offset` to the end of `out`, a piece at a time. */

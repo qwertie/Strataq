@@ -14,7 +14,7 @@ import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
 import { getShardPaths, readFileRange, readGguf, type GgufValue } from './gguf.ts';
-import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
+import { buildQwen38Pack, getTrunkLayerCount, PREPARING_MODEL } from './qwen38-pack.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
 
 /** A model whose pack is ready. */
@@ -169,7 +169,7 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         ...expertProfile && { expertProfile } };
     if (await isPackCurrent(pack, source))
         return prepared;
-    log('Preparing the model for its first start (this happens once).');
+    log(`${PREPARING_MODEL}.`);
     // The engine's record of the user's routings stays, even if making the pack fails
     const learned = arch === 'qwen4exp' ? path.join(pack, LEARNED_PROFILE) : undefined;
     await Promise.all((await readdir(pack).catch(() => [])).map(name => path.join(pack, name))

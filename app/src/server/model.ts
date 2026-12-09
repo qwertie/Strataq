@@ -70,8 +70,8 @@ export class LoadedModel {
     }
 
     /** Starts the engine of `entry` (found among `engines` unless the model configuration names it; its logs go in
-     *  `logsFolder`) and loads its tokenizer and chat template, making the model's pack first if needed (`log` gets
-     *  a line for each step of that), and gets ready to read pictures if the model can. */
+     *  `logsFolder`) and loads its tokenizer and chat template, making the model's pack first if needed, and gets
+     *  ready to read pictures if the model can. `log` gets a line for each step, which the Models tab shows. */
     static async load(entry: ModelConfigEntry, logsFolder: string, engines: EngineFolders,
         log?: (line: string) => void): Promise<LoadedModel> {
         const prepared = await prepareModel(entry, log);
@@ -84,6 +84,7 @@ export class LoadedModel {
         // The Qwen engines' --vision is a switch, which a model configuration's "--vision off" must not reach
         if (family === 'qwen')
             command.args = setArg(command.args, '--vision', 'readers' in setup);
+        log?.('Starting the engine, which reads the model into memory.');
         const engine = await Engine.start(command, entry.config.engine_ready_s);
         const pictures = await startPictures(setup, tokenizer, path.join(logsFolder, `${entry.name}-pictures.log`))
             .catch((e: Error) => e.message);

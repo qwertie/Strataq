@@ -17,7 +17,7 @@ import {
 } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
-import { buildQwen38Pack, checkTensorTypes } from '../src/packs/qwen38-pack.ts';
+import { buildQwen38Pack, checkTensorTypes, PREPARING_MODEL } from '../src/packs/qwen38-pack.ts';
 import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
 
 // The real path, as preparePack names a pack by its model's real folder and a temporary folder may be a short name
@@ -599,10 +599,14 @@ describe('buildQwen38Pack (a made-up model)', () => {
     it('converts a tensor the engine reads as a float from a quantized type that decodeValues decodes', async () => {
         const folder = await mkdtemp(path.join(scratch, 'q38-'));
         const out = path.join(folder, 'pack');
-        await buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, () => {});
+        const steps: string[] = [];
+        await buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, line => steps.push(line));
         const conversions = JSON.parse(await readFile(path.join(out, 'conversions.json'), 'utf8'));
         expect(conversions.tensors.find((r: Record<string, unknown>) => r.name === 'blk.0.ssm_beta.weight'))
             .toMatchObject({ src_type: 'IQ4_NL', dst_type: 'BF16' });
+        // How far it is, which the Models tab shows: the first line when it starts, the last when all is written
+        expect(steps.filter(line => line.startsWith(PREPARING_MODEL)).at(-1))
+            .toBe('Preparing the model for the engine (first load only): 0.0 of 0.0 GB');
     });
 
     it('refuses, before writing, a tensor it would have to dequantize from another type', async () => {
