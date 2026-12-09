@@ -33,7 +33,7 @@ so they serve several conversations at once, start answering sooner, and change 
   with little RAM to one that holds every expert on the GPU, no specialized modes or code paths. Experts move
   between the GPU and RAM by how often they are used.
 - **Live settings.** Most settings (conversations at once, token budgets, the VRAM reserve, pool sizes, drafting,
-  prompt chunk size and more) change while the model runs, from the Monitor tab. Each setting has a
+  prompt chunk size and more) change while the model runs, from the Settings tab. Each setting has a
   tooltip that says what it is for and how to use it.
 - **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.

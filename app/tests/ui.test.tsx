@@ -77,7 +77,7 @@ describe('App', () => {
     afterEach(() => act(() => shown.splice(0).forEach(r => r.unmount())));
 
     it.each([['models', 'iq3_s'], ['download', 'Saved in C:/models/Q/Large'], ['chat', 'Ask qwen3.8'],
-        ['monitor', 'Live settings'], ['api', 'Context in VRAM'],
+        ['monitor', 'Requests in progress'], ['settings', 'Live settings'], ['api', 'Context in VRAM'],
         ['about', 'About Strataq']])('shows the %s tab', async (tab, expected) => {
         window.location.hash = tab;
         const root = await showApp();
@@ -151,7 +151,7 @@ describe('App', () => {
         await withModelList(change, async () => {
             const root = await showApp();
             expect([...root.querySelectorAll('header [role="tab"]')].map(b => b.textContent))
-                .toEqual(['Download', 'Models', 'Chat', 'Monitor', 'API Monitor', 'About']);
+                .toEqual(['Download', 'Models', 'Chat', 'Monitor', 'Settings', 'API Monitor', 'About']);
             expect(getSelectedTab(root)).toBe(expected);
             expect(window.location.hash).toBe('');
         });

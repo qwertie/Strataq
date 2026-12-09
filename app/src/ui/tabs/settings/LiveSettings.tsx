@@ -20,7 +20,7 @@ export const LiveSettings = observer(function LiveSettings(p: {
     const staged = staged$.get();
     const live = p.report.settings;
     const shown = SETTINGS.filter(s => s.live && live[getSettingName(s)] !== undefined
-        && (s.flag !== '--conversation-tokens' || live.context_capacity !== undefined));
+        && (s.flag !== '--max-context-live' || live.context_capacity !== undefined));
     const changes: Record<string, string> = Object.fromEntries(shown.map(getSettingName)
         .filter(name => staged[name] !== undefined && staged[name] !== String(live[name]))
         .map(name => [name, staged[name]!]));

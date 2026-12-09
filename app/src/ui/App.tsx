@@ -14,10 +14,11 @@ import { ChatTab } from './tabs/chat/ChatTab.tsx';
 import { DownloadTab } from './tabs/download/DownloadTab.tsx';
 import { ModelsTab } from './tabs/models/ModelsTab.tsx';
 import { MonitorTab } from './tabs/monitor/MonitorTab.tsx';
+import { SettingsTab } from './tabs/settings/SettingsTab.tsx';
 
 /** The tabs of the page, by key (the URL's hash) and label. */
 const TABS = [['download', 'Download'], ['models', 'Models'], ['chat', 'Chat'], ['monitor', 'Monitor'],
-    ['api', 'API Monitor'], ['about', 'About']] as const;
+    ['settings', 'Settings'], ['api', 'API Monitor'], ['about', 'About']] as const;
 type TabKey = typeof TABS[number][0];
 
 /** The tab the reader chose, kept in the URL's hash so that a reload stays on it; undefined until they choose one. */
@@ -49,6 +50,7 @@ export const App = observer(function App() {
                 {tab === 'download' && <DownloadTab/>}
                 {tab === 'chat' && <ChatTab/>}
                 {tab === 'monitor' && <MonitorTab/>}
+                {tab === 'settings' && <SettingsTab/>}
                 {tab === 'api' && <ApiMonitorTab/>}
                 {tab === 'about' && <AboutTab/>}
             </main>
