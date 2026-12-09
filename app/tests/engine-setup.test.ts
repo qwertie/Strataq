@@ -51,6 +51,16 @@ describe('planEngineSetup and GET /api/engines/setup, when no engine can be down
         expect(await plan()).toEqual({ libraries: [] });
     });
 
+    it('accepts a working engine of any family', async () => {
+        const engine = path.join(folder, 'engines', 'v2');
+        await mkdir(engine, { recursive: true });
+        await writeFile(path.join(engine, `strata-ds41${process.platform === 'win32' ? '.exe' : ''}`), 'program');
+        await writeFile(path.join(engine, ENGINE_MANIFEST), JSON.stringify({ release: 'v2', backend: 'hip' }));
+        expect(await plan()).toEqual({ libraries: [] });
+        card.kind = 'cuda';
+        expect((await plan()).problem).toContain('NVIDIA');
+    });
+
     it('says when no release has engines for this system and card', async () => {
         expect(await plan()).toEqual({ libraries: [], problem: NO_RELEASE });
     });
@@ -66,6 +76,16 @@ describe('planEngineSetup and GET /api/engines/setup, when no engine can be down
         await vi.runAllTimersAsync();
         expect((await planned).problem).toBe('Strataq could not look for engines on GitHub. GitHub\'s list of '
             + 'Strataq\'s releases could not be read: getaddrinfo ENOTFOUND api.github.com.');
+    });
+
+    it('retries an incomplete JSON response from GitHub', async () => {
+        vi.useFakeTimers();
+        let attempts = 0;
+        answerReleases = async () => ++attempts === 1 ? new Response('[') : Response.json([]);
+        const planned = plan();
+        await vi.runAllTimersAsync();
+        expect((await planned).problem).toBe(NO_RELEASE);
+        expect(attempts).toBe(2);
     });
 
     it('is not ready, and says whether a checkout could build the engines instead', async () => {

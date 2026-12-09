@@ -11,7 +11,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 import { type EngineManifest } from '../base/engines.ts';
-import { fetchText } from './transfer.ts';
+import { fetchJson } from './transfer.ts';
 
 /** An engine package of a release, as GitHub lists it. */
 export interface EnginePackage {
@@ -34,7 +34,7 @@ const RELEASES_URL = 'https://api.github.com/repos/qwertie/Strataq/releases?per_
  *  release has one. */
 export async function findEnginePackage(backend: EngineManifest['backend']): Promise<EnginePackage | undefined> {
     const releases = await fetchJson(process.env.STRATAQ_RELEASES_URL || RELEASES_URL,
-        'GitHub\'s list of Strataq\'s releases', { Accept: 'application/vnd.github+json' }) as {
+        { what: 'GitHub\'s list of Strataq\'s releases', headers: { Accept: 'application/vnd.github+json' } }) as {
         tag_name: string; draft: boolean; prerelease: boolean;
         assets: { name: string; browser_download_url: string; size: number; digest?: string }[];
     }[];
@@ -51,7 +51,7 @@ export async function findEnginePackage(backend: EngineManifest['backend']): Pro
                 + 'need.');
         return { release: release.tag_name, name: asset.name, url: asset.browser_download_url, size: asset.size,
             sha256: asset.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1],
-            manifest: await fetchJson(manifestUrl, `${manifestName} of Strataq's release ${release.tag_name}`) as
+            manifest: await fetchJson(manifestUrl, { what: `${manifestName} of Strataq's release ${release.tag_name}` }) as
                 EngineManifest };
     }
     return undefined;
@@ -66,9 +66,4 @@ export async function findCardKind(): Promise<EngineManifest['backend'] | undefi
         : (await Promise.all((await readdir('/sys/class/drm').catch(() => []))
             .map(card => readFile(`/sys/class/drm/${card}/device/vendor`, 'utf8').catch(() => '')))).join(' ');
     return /NVIDIA|0x10de/i.test(vendors) ? 'cuda' : /AMD|Radeon|0x1002/i.test(vendors) ? 'hip' : undefined;
-}
-
-/** Reads the JSON file at `url`, which `what` names in an error, trying again when the connection fails. */
-async function fetchJson(url: string, what: string, headers?: Record<string, string>): Promise<unknown> {
-    return JSON.parse(await fetchText(url, { what, headers }));
 }

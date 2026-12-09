@@ -29,18 +29,21 @@ export interface EngineSetupPlan {
     libraries: { libs: GpuLibraries; chip: string | null | undefined }[];
 }
 
-/** Finds what the computer lacks to run the main engine (strata-qwen4) on its graphics card, reading the newest
+/** Finds what the computer lacks to run an engine on its graphics card, reading the newest
  *  release's list on GitHub if it has no engine package. */
 export async function planEngineSetup(folders: EngineFolders): Promise<EngineSetupPlan> {
     const backend = await findCardKind();
-    const build = findEngineBuild(ENGINES[0].name, folders);
-    // An engine that can start is kept even where no card was found
-    if (build && !build.missingLibraries && (!backend || (build.backend ?? 'cuda') === backend))
+    const builds = ENGINES.flatMap(engine => {
+        const build = findEngineBuild(engine.name, folders);
+        return build && (!backend || (build.backend ?? 'cuda') === backend) ? [build] : [];
+    });
+    if (builds.some(build => !build.missingLibraries))
         return { libraries: [] };
     if (!backend)
         return { problem: 'No NVIDIA or AMD graphics card was found. Strataq\'s engines need one of them.',
             libraries: [] };
     // A downloaded package that lacks only its libraries is kept
+    const build = builds[0];
     const manifest = build?.missingLibraries ? readEngineManifest(path.dirname(build.exe)) : undefined;
     const found = manifest ? undefined : await findEnginePackage(backend).catch((e: Error) => e);
     if (found instanceof Error)

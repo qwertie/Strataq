@@ -98,10 +98,21 @@ export function makeHttpError(status: number, message: string): Error {
     return status >= 500 || status === 408 || status === 429 ? new Error(message) : new TransferError(message);
 }
 
-/** Reads the text file at `url`, trying again when the connection fails (retryRequest); throws if it cannot be read,
- *  naming the file `what` (default: its address) and saying why. */
-export async function fetchText(url: string, { what = url, headers }: { what?: string;
-    headers?: Record<string, string> } = {}): Promise<string> {
+/** Reads a text file, retrying temporary failures and naming `what` (default: the URL) in errors. */
+export function fetchText(url: string, options: { what?: string; headers?: Record<string, string> } = {})
+    : Promise<string> {
+    return fetchResponse(url, response => response.text(), options);
+}
+
+/** Reads a JSON file, retrying temporary failures including incomplete JSON responses. */
+export function fetchJson<T = unknown>(url: string, options: { what?: string; headers?: Record<string, string> } = {})
+    : Promise<T> {
+    return fetchResponse(url, response => response.json(), options);
+}
+
+/** Reads and converts a response inside the same retry so a broken response body can be fetched again. */
+async function fetchResponse<T>(url: string, read: (response: Response) => Promise<T>,
+    { what = url, headers }: { what?: string; headers?: Record<string, string> }): Promise<T> {
     return retryRequest(async () => {
         const response = await fetch(url, { headers }).catch((e: Error) => {
             // fetch says only "fetch failed"; its cause says why ("getaddrinfo ENOTFOUND api.github.com")
@@ -109,7 +120,7 @@ export async function fetchText(url: string, { what = url, headers }: { what?: s
         });
         if (!response.ok)
             throw makeHttpError(response.status, `${what} could not be read (${response.status}).`);
-        return response.text();
+        return read(response);
     });
 }
 

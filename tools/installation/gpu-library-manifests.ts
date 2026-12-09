@@ -17,7 +17,7 @@ import path from 'node:path';
 import { type GpuLibraries, type LibraryArchive, type ZipFileRange } from '../../app/src/base/engines.ts';
 import { findBuildRocm, readCacheValue } from '../../app/src/engine/builds.ts';
 import { findRocmVersion } from '../../app/src/downloads/gpu-libraries.ts';
-import { fetchBytes, fetchText, makeHttpError, retryRequest } from '../../app/src/downloads/transfer.ts';
+import { fetchBytes, fetchJson, fetchText, makeHttpError, retryRequest } from '../../app/src/downloads/transfer.ts';
 import { getZipDataStart, readZipEntries, readZipFile, type ReadBytes, type ZipEntry }
     from '../../app/src/downloads/zip.ts';
 import { getPinnedWheel, ROCM_WHEELS, type RocmWheels } from './rocm-wheels.ts';
@@ -388,9 +388,4 @@ async function mapInParallel<T, R>(items: readonly T[], work: (item: T) => Promi
         }
     }));
     return results;
-}
-
-/** Reads the JSON file at `url`. */
-async function fetchJson<T>(url: string): Promise<T> {
-    return JSON.parse(await fetchText(url)) as T;
 }
