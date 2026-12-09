@@ -31,6 +31,23 @@ describe('Engine lifecycle', () => {
         await expect(starting).rejects.toThrow('ENOENT: missing executable');
     });
 
+    it('ignores loading status after a startup timeout while the process is still exiting', async () => {
+        vi.useFakeTimers();
+        try {
+            child.kill.mockImplementation(() => true);
+            const onStatus = vi.fn();
+            const starting = start(onStatus);
+            const rejected = expect(starting).rejects.toThrow('not ready after 1 s');
+            await vi.advanceTimersByTimeAsync(1000);
+            await rejected;
+            child.stdout.write('STATUS Late loading update\n');
+            expect(onStatus).not.toHaveBeenCalled();
+            child.emit('exit', 0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('stops an engine that has no request protocol', async () => {
         const starting = start();
         child.stdin.on('data', data => {

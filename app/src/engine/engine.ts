@@ -127,6 +127,7 @@ export class Engine extends EventEmitter {
         const lines = createInterface({ input: engine.child.stdout, crlfDelay: Infinity });
         await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(() => {
+                lines.off('line', onLine);
                 engine.child.kill();
                 reject(new Error(`The engine was not ready after ${readyTimeoutS} s.`));
             }, readyTimeoutS * 1000);
