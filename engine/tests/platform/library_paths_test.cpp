@@ -1,0 +1,41 @@
+// library_paths_test: the check that AMD's BLAS libraries can open their kernel files (Windows' path limit; see
+// include/strata/base/platform/library_paths.hpp).
+#include "strata/base/platform/library_paths.hpp"
+
+#include <cstdio>
+#include <fstream>
+#include <string>
+
+namespace fs = std::filesystem;
+
+int main() {
+    int bad = 0;
+    const auto expect = [&](bool ok, const char* what) {
+        if (!ok) {
+            std::printf("FAIL: %s\n", what);
+            ++bad;
+        }
+    };
+    const fs::path folder = fs::temp_directory_path() / "strata-library-paths-test";
+    fs::remove_all(folder);
+    fs::create_directories(folder / "gfx1151");
+    const std::string name = "TensileLibrary_lazy_gfx1151.dat.zlib";
+    std::ofstream(folder / "gfx1151" / name) << "x";
+    std::ofstream(folder / "short.dat") << "x";
+    // the longest path: the folder, a separator, "gfx1151", a separator and the file's name
+    const size_t longest = folder.native().size() + 1 + 7 + 1 + name.size();
+
+    expect(strata::platform::check_library_folder(folder, longest).empty(), "a path of the limit's length fits");
+    const std::string problem = strata::platform::check_library_folder(folder, longest - 1);
+    expect(problem.find(std::to_string(longest) + " characters") != std::string::npos, "the longest path is named");
+    expect(problem.find("--app-data") != std::string::npos, "the fix is named");
+    expect(strata::platform::check_library_folder(folder / "missing").empty(), "a missing folder is no problem");
+    expect(strata::platform::find_library_path_problem("strata-no-such-library.dll", "library").empty(),
+           "a library that is not loaded is no problem");
+
+    fs::remove_all(folder);
+    if (bad)
+        return 1;
+    std::printf("library_paths_test: OK\n");
+    return 0;
+}

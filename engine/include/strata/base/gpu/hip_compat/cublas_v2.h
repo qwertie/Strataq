@@ -2,6 +2,8 @@
 #include <hipblas/hipblas.h>
 #include <hipblas/hipblas-version.h>
 
+#include "strata/base/platform/library_paths.hpp"
+
 #if hipblasVersionMajor == 0
 // Ubuntu's hipBLAS 0.54 has no workspace API or compute-type enum. Use its
 // underlying rocBLAS API directly, including ownership of the real handle,
@@ -49,7 +51,7 @@ inline rocblas_status cublasGemmEx(rocblas_handle h, rocblas_operation trans_a,
 #define CUDA_R_16BF HIP_R_16BF
 #define CUDA_R_16F HIP_R_16F
 #define CUDA_R_32F HIP_R_32F
-#define cublasCreate hipblasCreate
+#define cublasCreate strata_hipblas_create
 #define cublasDestroy hipblasDestroy
 #define cublasGemmEx hipblasGemmEx
 #define cublasSgemm hipblasSgemm                              // the Qwen3.6 engine's FP32 prompt products
@@ -60,4 +62,11 @@ inline rocblas_status cublasGemmEx(rocblas_handle h, rocblas_operation trans_a,
 #define cublasSetStream hipblasSetStream
 #define cublasSetWorkspace hipblasSetWorkspace
 #define cublasStatus_t hipblasStatus_t
+
+// rocBLAS, under hipBLAS, crashes at its first GEMM when the path of one of its kernel files passes Windows' limit;
+// the engine ends with the reason instead (strata/base/platform/library_paths.hpp)
+inline hipblasStatus_t strata_hipblas_create(hipblasHandle_t* handle) {
+    strata::platform::exit_if_library_path_problem("rocblas.dll", "rocblas\\library");
+    return hipblasCreate(handle);
+}
 #endif

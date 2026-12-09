@@ -42,6 +42,7 @@
 
 #if defined(__HIPCC__) && defined(STRATA_HIPBLASLT_AVAILABLE)
 #include "hipblaslt_tuning.hpp"
+#include "strata/base/platform/library_paths.hpp"
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -330,6 +331,14 @@ std::unique_ptr<HipLtState> create_hipblaslt_state(void* workspace, size_t works
         if (f == nullptr) return nullptr;       // no table for this card and hipBLASLt version beside the engine: plain hipBLAS as before
         std::fclose(f);
         path = path_own.c_str();
+    }
+    // hipBLASLt crashes, rather than failing, on a kernel file whose path is too long for Windows
+    if (const std::string problem = strata::platform::find_library_path_problem("libhipblaslt.dll", "hipblaslt\\library");
+        !problem.empty()) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true))
+            std::fprintf(stderr, "prefill gemm: %s; using hipBLASEx\n", problem.c_str());
+        return nullptr;
     }
     std::string error;
     if (!state->table.load(path, arch, version, error)) {

@@ -359,6 +359,10 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(io_priority_test PRIVATE include)
   add_test(NAME io_priority_test COMMAND io_priority_test)
   set_tests_properties(io_priority_test PROPERTIES SKIP_RETURN_CODE 77)
+  # AMD's BLAS libraries crash on kernel files whose paths pass Windows' limit; the check that finds them first
+  add_executable(library_paths_test tests/platform/library_paths_test.cpp src/base/platform/library_paths.cpp)
+  target_include_directories(library_paths_test PRIVATE include)
+  add_test(NAME library_paths_test COMMAND library_paths_test)
 endif()
 
 # ---- strata_plan ----------------------------------------------------------
