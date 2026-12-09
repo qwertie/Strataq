@@ -21,8 +21,10 @@ export interface EngineFolders {
 
 /** Finds the newest build of an engine program (`strata-qwen4`, …) or another program built with the engine (the
  *  picture reader `strata-vision`): of the copies in a checkout's build folders and in the downloaded packages, the
- *  one changed last. Returns undefined if there is none. */
-export function findEngineBuild(program: string, folders: EngineFolders): EngineBuild | undefined {
+ *  one changed last. With `requireLibraries`, skips packages whose GPU libraries are missing.
+ *  Returns undefined if there is none. */
+export function findEngineBuild(program: string, folders: EngineFolders, requireLibraries = false)
+    : EngineBuild | undefined {
     const file = program + (process.platform === 'win32' ? '.exe' : '');
     const builds = folders.checkout ? getBuildFolders(folders.checkout) : [];
     // (not hidden folders, such as those of packages being unpacked: unpackArchive)
@@ -32,13 +34,16 @@ export function findEngineBuild(program: string, folders: EngineFolders): Engine
         const info = statSync(exe, { throwIfNoEntry: false });
         return info?.isFile() ? [{ exe, root, builtAt: info.mtimeMs }] : [];
     }));
-    const newest = copies.sort((a, b) => b.builtAt - a.builtAt)[0];
-    if (!newest)
-        return undefined;
-    const isOlderThanSource = !!folders.checkout && builds.includes(newest.root)
-        && getSourceChangedAt(folders.checkout) > newest.builtAt;
-    return { exe: newest.exe, builtAt: newest.builtAt, ...getRuntime(newest.root, folders.gpuLibraries),
-        ...isOlderThanSource && { isOlderThanSource } };
+    for (const copy of copies.sort((a, b) => b.builtAt - a.builtAt)) {
+        const runtime = getRuntime(copy.root, folders.gpuLibraries);
+        if (requireLibraries && runtime.missingLibraries)
+            continue;
+        const isOlderThanSource = !!folders.checkout && builds.includes(copy.root)
+            && getSourceChangedAt(folders.checkout) > copy.builtAt;
+        return { exe: copy.exe, builtAt: copy.builtAt, ...runtime,
+            ...isOlderThanSource && { isOlderThanSource } };
+    }
+    return undefined;
 }
 
 /** Reads the manifest of the engine package in `folder`; undefined if it has none (a build folder, say). */

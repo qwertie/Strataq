@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { findEngineOfProgram, getEngine, getPackArch, getRenamedProgram } from '../src/base/engines.ts';
+import { ENGINE_MANIFEST, findEngineOfProgram, getEngine, getPackArch, getRenamedProgram } from '../src/base/engines.ts';
 import { type ModelConfig } from '../src/base/model-configs.ts';
 import { findEngineBuild, getBuildRuntime, type EngineFolders } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
-import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
+import { findPackArch, findPackGguf, findUtilProgram, getEngineCommand } from '../src/engine/launch.ts';
 import { findMissingBuildTools } from '../src/server/build-window.ts';
 
 const checkResult = vi.hoisted(() => {
@@ -143,6 +143,22 @@ describe('with a temporary folder', () => {
             builtAt: new Date(2026, 1).getTime(), libDirs: [] });
         await utimes(local, new Date(2099, 0), new Date(2099, 0));
         expect(findBuild('strata-qwen4')?.exe).toBe(local);
+    });
+
+    it('uses an older utility when the newest package lacks GPU libraries', async () => {
+        const exe = `strataq-util${process.platform === 'win32' ? '.exe' : ''}`;
+        const older = `engine/build/cuda-release/${exe}`, newer = `downloads/package/${exe}`;
+        await makeFiles(folder, [older, newer]);
+        await writeFile(path.join(folder, 'downloads/package', ENGINE_MANIFEST), JSON.stringify({
+            release: 'test', backend: 'cuda', gpuLibraries: [{ vendor: 'cuda', version: '99.0',
+                names: ['strataq-test-missing-library'], libDir: '', archives: [] }],
+        }));
+        await utimes(path.join(folder, older), new Date(2026, 0), new Date(2026, 0));
+        await utimes(path.join(folder, newer), new Date(2026, 1), new Date(2026, 1));
+        expect(findBuild('strataq-util')?.missingLibraries).toBeTruthy();
+        expect(findUtilProgram(getFolders())?.exe).toBe(path.join(folder, older));
+        await rm(path.join(folder, older));
+        expect(findUtilProgram(getFolders())).toBeUndefined();
     });
 
     it('says when the checkout\'s engine source changed after the build', async () => {
