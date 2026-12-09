@@ -154,7 +154,21 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
-    it('keeps the tab the reader chose before the list of models arrived', async () => {
+    it('opens Models if the list of models cannot be read', async () => {
+        forgetChosenTab();
+        const list = ANSWERS['/api/model-configs'];
+        delete ANSWERS['/api/model-configs'];
+        try {
+            const root = await showApp();
+            expect(getSelectedTab(root)).toBe('Models');
+            expect(window.location.hash).toBe('');
+        } finally {
+            ANSWERS['/api/model-configs'] = list;
+        }
+        expect(errors).toEqual([]);
+    });
+
+    it.each(['click', 'hash'])('keeps the tab chosen by %s before the model list arrived', async choice => {
         forgetChosenTab();
         let answer!: () => void;
         const list = new Promise(resolve => answer = () => resolve({ ...ANSWERS['/api/model-configs'] as object,
@@ -162,8 +176,15 @@ describe('App', () => {
         await withModelList(list, async () => {
             const root = await showApp();
             expect(getSelectedTab(root)).toBeUndefined();
-            await act(async () => [...root.querySelectorAll<HTMLElement>('header [role="tab"]')]
-                .find(b => b.textContent === 'About')!.click());
+            await act(async () => {
+                if (choice === 'click')
+                    [...root.querySelectorAll<HTMLElement>('header [role="tab"]')]
+                        .find(b => b.textContent === 'About')!.click();
+                else {
+                    window.location.hash = 'about';
+                    window.dispatchEvent(new HashChangeEvent('hashchange'));
+                }
+            });
             answer();
             await act(() => new Promise(resolve => setTimeout(resolve, 50)));
             expect(getSelectedTab(root)).toBe('About');
