@@ -267,6 +267,14 @@ export function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): 
     return { ...env, [name]: [...libDirs, env[name]].filter(Boolean).join(path.delimiter) };
 }
 
+/** Finds the newest strataq-util among the engine builds that can run (the GPU libraries it needs are on the
+ *  computer), and the environment to run it in. It describes the GPUs (`--list-devices`) and reads them for the
+ *  Monitor tab (`--hardware-monitor`). */
+export function findUtilProgram(engines: EngineFolders): { exe: string; env: NodeJS.ProcessEnv } | undefined {
+    const util = findEngineBuild('strataq-util', engines);
+    return util && !util.missingLibraries ? { exe: util.exe, env: addLibDirs(process.env, util.libDirs) } : undefined;
+}
+
 /** Gets the newest build of the engine that runs a model configuration's model; throws if there is none. */
 function getEngineBuild(entry: ModelConfigEntry, engines: EngineFolders): EngineBuild {
     const engine = getEngine(entry.config);

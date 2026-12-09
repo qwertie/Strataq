@@ -8,7 +8,7 @@ import path from 'node:path';
 
 import { ENGINES, type EngineDownload, type GpuLibraries } from '../base/engines.ts';
 import { findEngineBuild, readEngineManifest, type EngineFolders } from '../engine/builds.ts';
-import { addLibDirs } from '../engine/launch.ts';
+import { addLibDirs, findUtilProgram } from '../engine/launch.ts';
 import { findCardKind, findEnginePackage, type EnginePackage } from './engine-releases.ts';
 import { describeLibraries, findAmdChips, findLibraryFolder, getLibraryFolder, getLibrarySource,
     placeBesidePrograms, planLibraryDownload } from './gpu-libraries.ts';
@@ -125,7 +125,5 @@ function getDownloadSize(download: NewDownload | undefined): number {
 
 /** Finds the chips of the computer's AMD cards (findAmdChips), with the newest strataq-util that can run. */
 async function findCardChips(folders: EngineFolders): Promise<string[]> {
-    const device = findEngineBuild('strataq-util', folders);
-    return findAmdChips(device && !device.missingLibraries
-        ? { exe: device.exe, env: addLibDirs(process.env, device.libDirs) } : undefined);
+    return findAmdChips(findUtilProgram(folders));
 }

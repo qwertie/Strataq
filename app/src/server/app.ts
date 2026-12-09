@@ -22,7 +22,7 @@ import { DownloadQueue } from '../downloads/queue.ts';
 import { findEngineBuild, STRATAQ_FOLDER, type EngineFolders } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
 import { HardwareMonitor } from '../engine/hardware-monitor.ts';
-import { addLibDirs, findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
+import { findModel, findPackArch, findPackGguf, findUtilProgram, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
 import { hasAddon } from '../packs/addons.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
@@ -440,7 +440,11 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, await addSystemSizes(report));
         });
         r.add('GET', '/api/stats', (_, res) => sendJson(res, 200, this.statsHistory));
-        r.add('GET', '/api/hardware', (_, res) => sendJson(res, 200, this.hardware.getHistory()));
+        r.add('GET', '/api/hardware', (req, res) => {
+            // (the readings start strataq-util)
+            requireLocal(req, 'The hardware readings are shown only on the computer that runs Strataq.');
+            sendJson(res, 200, this.hardware.getHistory());
+        });
 
         r.add('GET', '/api/requests', (_, res) => sendJson(res, 200, this.monitor.list()));
         r.add('GET', '/api/requests/:id', (_, res, p) => {
@@ -497,13 +501,12 @@ export class AppServer implements ChatHost {
         return { name: 'unsaved', file: path.join(this.configs.folder, 'unsaved.json'), config };
     }
 
-    /** Gets the command of the newest strataq-util among the engine builds, which reads the GPUs and disks, or
-     *  undefined when there is none. */
+    /** Gets the command of the newest strataq-util among the engine builds that can run, which reads the GPUs and
+     *  disks, or undefined when there is none. */
     private findHardwareCommand() {
-        const build = findEngineBuild('strataq-util', this.engineFolders);
-        return build && { exe: build.exe, args: ['--hardware-monitor'], env: addLibDirs(process.env, build.libDirs) };
+        const util = findUtilProgram(this.engineFolders);
+        return util && { ...util, args: ['--hardware-monitor'] };
     }
-
 
     /** Writes changed live settings into the loaded model configuration's engine arguments, as its new defaults.
      *  Settings without an engine flag (such as `shared_memory`) are left out. A pool's size (`gpu-mib`, `ram-mib`) is

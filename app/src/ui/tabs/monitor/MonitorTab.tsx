@@ -31,8 +31,9 @@ export const MonitorTab = observer(function MonitorTab() {
         setHistory([]);
     }, [status?.model?.config, status?.loading]);
     usePolling(async () => loaded && setHistory(await callApi<EngineStats[]>('GET', '/api/stats')), 2000, [loaded]);
-    usePolling(async () => setHardware(await callApi<HardwareHistory>('GET', '/api/hardware')), 1000, []);
-
+    // (a page opened from another computer gets no readings, and shows why)
+    usePolling(async () => setHardware(await callApi<HardwareHistory>('GET', '/api/hardware')
+        .catch((e: Error) => ({ readings: [], note: e.message }))), 1000, []);
 
     const cards = <MonitorCards history={history} active={status?.active ?? []} hardware={hardware}
         rowsSetting={typeof memory?.settings.rows === 'number' ? memory.settings.rows : undefined}/>;
