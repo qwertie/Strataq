@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { patchInstallFolder } from '../../tools/installation/installer-template.ts';
+import { patchInstallFolder, writeInstallerTemplate } from '../../tools/installation/installer-template.ts';
 
 describe('patchInstallFolder', () => {
     const line = 'StrCpy $INSTDIR "$LOCALAPPDATA\\${PRODUCTNAME}"';
@@ -16,5 +16,19 @@ describe('patchInstallFolder', () => {
         expect(() => patchInstallFolder('StrCpy $INSTDIR "$LOCALAPPDATA\\Apps\\${PRODUCTNAME}"'))
             .toThrow('has 0 lines');
         expect(() => patchInstallFolder(`${line}\n${line}\n`)).toThrow('has 2 lines');
+    });
+});
+
+describe('writeInstallerTemplate', () => {
+    it('does not fetch a Windows template for Linux installers', async () => {
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
+        vi.stubGlobal('process', { ...process, platform: 'linux' });
+        try {
+            await writeInstallerTemplate('unused');
+            expect(fetch).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

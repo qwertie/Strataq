@@ -168,7 +168,7 @@ The app ignores draft releases. To test one before publishing it, either:
 - `gather-installer-files.ts` copies what the installer installs into `tools/installation/out/installer`, in the
   layout of a source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`).
   The server is installed as TypeScript (`app/src`), not compiled: Node.js 24, which the installer installs, runs it
-  as it is. It also writes the Windows installer's script, `tools/installation/out/installer.nsi`
+  as it is. On Windows it also writes the Windows installer's script, `tools/installation/out/installer.nsi`
   (`installer-template.ts`), which `tauri.release.json` names as Tauri's NSIS `template`.
 - `installer-template.ts` makes that script. Tauri installs a per-user program in `%LOCALAPPDATA%\<name>`, which for
   Strataq is the app's data folder (see below), and has no setting for another folder. So the script is Tauri's own

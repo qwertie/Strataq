@@ -8,7 +8,7 @@
  *      app/node/node[.exe]     the Node.js that runs the server: the one running this script
  *      data/, benchmarks/      the data files model configurations use, and the benchmark results the page shows
  *
- *  It also writes the Windows installer's script, `tools/installation/out/installer.nsi` (installer-template.ts).
+ *  On Windows it also writes the Windows installer's script, `tools/installation/out/installer.nsi` (installer-template.ts).
  *  Run it with Node.js 24 (`node tools/installation/gather-installer-files.ts`), then build the installer with Tauri
  *  as tools/installation/README.md says. It builds the page first.
  */

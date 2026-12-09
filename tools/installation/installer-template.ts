@@ -21,14 +21,17 @@ const DEFAULT_FOLDER_LINE = 'StrCpy $INSTDIR "$LOCALAPPDATA\\${PRODUCTNAME}"';
 const STRATAQ_FOLDER_LINE = 'StrCpy $INSTDIR "$LOCALAPPDATA\\Programs\\${PRODUCTNAME}"';
 
 /** Writes Tauri's installer script, with Strataq's installation folder, to `file`. Throws if the script cannot be
- *  read, is not the one inside the installed CLI, or no longer has the line that this changes exactly once. */
+ *  read, is not the one inside the installed CLI, or no longer has the line that this changes exactly once.
+ *  Does nothing on other systems, whose installers do not use NSIS. */
 export async function writeInstallerTemplate(file: string): Promise<void> {
+    if (process.platform !== 'win32')
+        return;
     const version = (JSON.parse(readFileSync(path.join(TAURI_PACKAGES, 'cli', 'package.json'), 'utf8')) as
         { version: string }).version;
     // The tag of each release of Tauri's npm package `@tauri-apps/cli`
     const tag = `@tauri-apps/cli-v${version}`;
-    const template = await fetchText(`https://raw.githubusercontent.com/tauri-apps/tauri/${encodeURIComponent(tag)}`
-        + '/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi');
+    const template = (await fetchText(`https://raw.githubusercontent.com/tauri-apps/tauri/${encodeURIComponent(tag)}`
+        + '/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi')).replace(/\r\n/g, '\n');
     // The CLI's program holds the script it uses (with Windows' line ends if it was built on Windows)
     const program = findCliProgram();
     const cli = readFileSync(program);
@@ -38,7 +41,7 @@ export async function writeInstallerTemplate(file: string): Promise<void> {
 }
 
 /** Changes the installation folder in Tauri's installer script `template` to Strataq's. Throws unless the script
- *  chooses it exactly once, as Tauri's script did when this was written. */
+ *  chooses it exactly once. */
 export function patchInstallFolder(template: string): string {
     const parts = template.split(DEFAULT_FOLDER_LINE);
     if (parts.length !== 2)
