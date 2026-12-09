@@ -16,16 +16,16 @@
  *  - tokenizer/: see tokenizer-export.ts.
  *
  *  Unlike iq_pack.py, it needs no `--compat-bf16`: a conversion that rounds is made whenever the engine needs one,
- *  and recorded as rounded. It converts only float and Q8_0 tensors (iq_pack.py used gguf-py's dequantizers for
- *  the other types). It does not resume an interrupted experts.bin, nor reuse one from an earlier run.
+ *  and recorded as rounded. It converts the types gguf.ts decodes (iq_pack.py used gguf-py's dequantizers for every
+ *  type). It does not resume an interrupted experts.bin, nor reuse one from an earlier run.
  */
 import { mkdir, open, rename, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import {
-    decodeValues, readFileRange, readGgufModel, roundToBf16, type GgufFile, type GgufModel, type GgufTensor,
-    type GgufValue,
+    DECODABLE_TYPES, decodeValues, readFileRange, readGgufModel, roundToBf16, type GgufFile, type GgufModel,
+    type GgufTensor, type GgufValue,
 } from './gguf.ts';
 import { formatPythonJson, type JsonLike } from './python-format.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
@@ -96,8 +96,6 @@ const ALIGN = 64;
 const NVFP4_TAIL = 16;
 /** The quantized PLE key formats the engine reads from the GGUF itself; another quantized key is converted. */
 const NATIVE_PLE_KEY = new Set(['Q2_0', 'Q8_0', 'IQ3_XXS', 'IQ4_XS']);
-/** The quantized types this file can convert to a float form. */
-const CONVERTIBLE = new Set([...FLOAT_TYPES, 'Q8_0']);
 /** The name of this tool in the files it writes. */
 const TOOL = 'app/src/packs/qwen38-pack.ts';
 
@@ -128,6 +126,37 @@ export function getTrunkLayerCount(metadata: Record<string, GgufValue>): number 
     const get = (key: string) => metadata[`${metadata['general.architecture']}.${key}`];
     const blocks = get('block_count');
     return typeof blocks === 'number' ? blocks - Number(get('nextn_predict_layers') ?? 0) : undefined;
+}
+
+/** Checks that every tensor of `model` that the engine reads from the pack in a float form (FORM) is stored in a
+ *  type this file can convert to it. Throws, naming the tensors by name pattern and type, if not. Needs only the
+ *  model's headers, so that pin-downloads.ts checks the packs Strataq offers for download with it. */
+export function checkTensorTypes(model: GgufModel): void {
+    // The tensors that cannot be converted, by type and form, and their names with `blk.*.` for `blk.N.`
+    const groups = new Map<string, { type: string; form?: string; names: Set<string>; count: number }>();
+    for (const t of getPackTensors(getTrunk(model))) {
+        if (isReadFromGguf(t) || DECODABLE_TYPES.has(t.typeName))
+            continue;
+        const form = getForm(t.name), key = `${t.typeName} ${form}`;
+        const group = groups.get(key) ?? { type: t.typeName, form, names: new Set<string>(), count: 0 };
+        group.names.add(t.name.replace(/^blk\.\d+\./, 'blk.*.'));
+        group.count++;
+        groups.set(key, group);
+    }
+    if (!groups.size)
+        return;
+    const lines = [...groups.values()].map(({ type, form, names, count }) => count === 1
+        ? `- 1 tensor (${[...names][0]}) is ${type}; the engine reads it as ${form}.`
+        : `- ${count} tensors (${[...names].join(', ')}) are ${type}; the engine reads them as ${form}.`);
+    throw new Error('Strataq checked this model file and cannot prepare it for its engine: some of its tensors are '
+        + 'stored in a type that Strataq cannot convert to the form the engine reads them in.\n'
+        + `${lines.join('\n')}\nStrataq converts ${[...DECODABLE_TYPES].join(', ')} tensors. Choose another pack `
+        + '(quantization) of this model on the Download tab.');
+}
+
+/** Gets the tensors of `model` that the pack's index lists: all but the experts and NOT_IN_PACK. */
+function getPackTensors(model: GgufModel): ModelTensor[] {
+    return [...model.tensors.values()].filter(t => !isExpert(t.name) && !NOT_IN_PACK.has(t.name));
 }
 
 /** Gets `model` without the tensors of its MTP blocks (getTrunkLayerCount), which the pack leaves out. */
@@ -200,16 +229,11 @@ function planExperts(model: GgufModel) {
  *  in a form this file cannot convert. */
 async function writeDense(model: GgufModel, out: string, log: (line: string) => void) {
     const file = (name: string) => path.join(out, name);
-    const todo = [...model.tensors.values()].filter(t => !isExpert(t.name) && !NOT_IN_PACK.has(t.name));
+    const todo = getPackTensors(model);
     const deep = todo.find(t => t.shape.length > 2);
     if (deep)
         throw new Error(`Tensor ${deep.name} has ${deep.shape.length} dimensions; the index holds two.`);
-    const problems = todo.filter(t => !isReadFromGguf(t) && !CONVERTIBLE.has(t.typeName))
-        .map(t => `${t.name} is ${t.typeName}, but the engine needs it as ${getForm(t.name)}, and Strataq converts `
-            + 'only F32, F16, BF16 and Q8_0 tensors.');
-    if (problems.length)
-        throw new Error(problems.slice(0, 8).join('\n')
-            + (problems.length > 8 ? `\n... and ${problems.length - 8} more` : ''));
+    checkTensorTypes(model);
     // The rounding conversions are the ones iq_pack.py made only with --compat-bf16
     const isRounding = (r: Record<string, JsonLike>) => String(r.method).includes('(--compat-bf16)');
     const rows: string[][] = [], records: Record<string, JsonLike>[] = [], rounded: JsonLike[] = [];

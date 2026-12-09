@@ -13,11 +13,11 @@ import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
 import {
-    decodeValues, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, writeGguf,
+    decodeValues, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, writeGguf, type GgufFile,
 } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
-import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
+import { buildQwen38Pack, checkTensorTypes } from '../src/packs/qwen38-pack.ts';
 import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
 
 // The real path, as preparePack names a pack by its model's real folder and a temporary folder may be a short name
@@ -48,6 +48,37 @@ describe('decodeValues', () => {
         expect(Array.from({ length: 8 }, (_, run) => values[run * 32 + 31]))
             .toEqual([33.5, 3.5, 1.5, 3.5, 2.5, 5.5, 2.5, 5.5]);
     });
+
+    // The expected values are those of llama.cpp's gguf-py (gguf.quants.dequantize, a port of ggml's
+    // dequantize_row_*) for the same bytes
+    it.each([
+        ['Q4_K', 144, [0, 2], '2181fcd2cb937dfefb2f51c49fc273a980f6ea82533abf82f3675475b68e2967',
+            [7.4512939453125, -0.3468017578125, 5.9921875, 26.968017578125, 33.67919921875]],
+        ['Q5_K', 176, [0, 2], 'a4f29c6b24909d9890ad8ccd18b33e45b348aaee948f06bb62e68d74da049cef',
+            [109.217041015625, 26.437255859375, -5.6644287109375, 2.036865234375, 127.943359375]],
+        ['Q6_K', 210, [208], '8702d8017d896aa72b394cd12f2aaafcb024d4b82226f03969a26f0a31e0481d',
+            [-116.971435546875, 148.163818359375, -25.19384765625, 582.2578125, -48.38818359375]],
+        ['IQ4_NL', 18, [0], '24f8153478c605b0de890906fb13680c3be4a5a0a77c9187dbfa03dabdfe8a16',
+            [-4.8988037109375, -3.4991455078125, -1.99951171875, -4.39892578125, -12.996826171875]],
+    ] as const)('decodes %s as ggml does', (type, blockBytes, scaleOffsets, sha256, samples) => {
+        const values = decodeValues(makeQuantBlocks(blockBytes, scaleOffsets), type);
+        expect([0, 1, 37, values.length / 2 + 2, values.length - 1].map(i => values[i])).toEqual(samples);
+        expect(createHash('sha256').update(Buffer.from(values.buffer)).digest('hex')).toBe(sha256);
+    });
+
+    /** Makes two blocks of `blockBytes` pseudo-random bytes (seeded with `blockBytes`), whose F16 scales at
+     *  `scaleOffsets` are set to numbers from 0.1 to 0.8, so that every value is finite. */
+    function makeQuantBlocks(blockBytes: number, scaleOffsets: readonly number[]) {
+        const raw = Buffer.alloc(2 * blockBytes);
+        for (let i = 0, x = blockBytes; i < raw.length; i++) {
+            x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+            raw[i] = x >>> 24;
+        }
+        for (let b = 0; b < 2; b++) {
+            scaleOffsets.forEach((at, k) => raw.writeUInt16LE(0x2E66 + 0x0400 * b + 0x0100 * k, b * blockBytes + at));
+        }
+        return raw;
+    }
 });
 
 describe('getTensorBytesWithout', () => {
@@ -565,12 +596,37 @@ describe('buildQwen38Pack (a made-up model)', () => {
         await expect(readGgufModel(file)).rejects.toThrow(/cannot be split .* qwen4exp\.ssm\.time_step_rank/);
     });
 
+    it('converts a tensor the engine reads as a float from a quantized type that decodeValues decodes', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q38-'));
+        const out = path.join(folder, 'pack');
+        await buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, () => {});
+        const conversions = JSON.parse(await readFile(path.join(out, 'conversions.json'), 'utf8'));
+        expect(conversions.tensors.find((r: Record<string, unknown>) => r.name === 'blk.0.ssm_beta.weight'))
+            .toMatchObject({ src_type: 'IQ4_NL', dst_type: 'BF16' });
+    });
+
     it('refuses, before writing, a tensor it would have to dequantize from another type', async () => {
         const folder = await mkdtemp(path.join(scratch, 'q38-'));
         const out = path.join(folder, 'pack');
-        await expect(buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, () => {}))
-            .rejects.toThrow(/blk\.0\.ssm_beta\.weight is IQ4_NL/);
+        await expect(buildQwen38Pack(await writeModel(folder, GGML.Q4_0), out, () => {}))
+            .rejects.toThrow(/\(blk\.\*\.ssm_beta\.weight\) is Q4_0; the engine reads it as BF16/);
         expect(existsSync(path.join(out, 'index.txt'))).toBe(false);
+    });
+
+    it('names the tensors it cannot convert by type and name pattern, and says what to do', () => {
+        const file: GgufFile = { path: 'm.gguf', size: 0, metadata: { 'general.architecture': 'qwen4exp' },
+            floatKeys: new Set(), tensors: [], dataStart: 0 };
+        const tensors = [...[0, 1].flatMap(layer => [`blk.${layer}.hc_attn_up.weight`, `blk.${layer}.hc_ffn_up.weight`]
+            .map(name => [name, 'Q4_0'])), ['blk.0.attn_q_norm.weight', 'IQ2_XXS'], ['blk.0.attn_q.weight', 'Q4_0']]
+            .map(([name, typeName]) => ({ name, typeName, typeId: 0, shape: [256], offset: 0, bytes: 0, file }));
+        expect(() => checkTensorTypes({ files: [file], tensors: new Map(tensors.map(t => [t.name, t])) }))
+            .toThrow('Strataq checked this model file and cannot prepare it for its engine: some of its tensors are '
+                + 'stored in a type that Strataq cannot convert to the form the engine reads them in.\n'
+                + '- 4 tensors (blk.*.hc_attn_up.weight, blk.*.hc_ffn_up.weight) are Q4_0; the engine reads them as '
+                + 'BF16.\n'
+                + '- 1 tensor (blk.*.attn_q_norm.weight) is IQ2_XXS; the engine reads it as F32.\n'
+                + 'Strataq converts F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL tensors. Choose another pack '
+                + '(quantization) of this model on the Download tab.');
     });
 });
 
@@ -645,7 +701,7 @@ interface TestTensor {
 }
 
 /** The ggml type ids the tests use. */
-const GGML = { F32: 0, F16: 1, Q8_0: 8, IQ4_NL: 20 };
+const GGML = { F32: 0, F16: 1, Q4_0: 2, Q8_0: 8, IQ4_NL: 20 };
 
 /** Makes an F32 tensor whose value `i` is `value(i)`. */
 function f32Tensor(name: string, shape: number[], value: (i: number) => number): TestTensor {

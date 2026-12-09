@@ -3,7 +3,8 @@
  *  download, from Hugging Face: each file's size and hash as the Hub lists them at the file's commit (its Git LFS
  *  pointer), and for tensors taken from a larger release (Qwen3.8's drafter), the bytes of their data, which the
  *  headers of the safetensors files that hold them give; and the memory each pack's weights take, which the headers
- *  of its GGUF files give.
+ *  of its GGUF files give. It also checks from those headers that Strataq can make the engine's pack of each Qwen
+ *  pack (qwen38-pack.ts's checkTensorTypes), and fails for one it cannot, which the catalog must not offer.
  *
  *      node app/scripts/pin-downloads.ts [--check]
  *
@@ -18,7 +19,8 @@ import type {
     DownloadableModels, DownloadAddon, DownloadFile, DownloadPack, TensorDownload,
 } from '../src/base/downloads.ts';
 import { makeHttpError, retryRequest } from '../src/downloads/transfer.ts';
-import { getTensorBytesWithout, readGgufHeader } from '../src/packs/gguf.ts';
+import { getGgufModel, getTensorBytesWithout, readGgufHeader, type GgufFile } from '../src/packs/gguf.ts';
+import { checkTensorTypes } from '../src/packs/qwen38-pack.ts';
 
 /** The catalog this script fills in. */
 const CATALOG = path.resolve(import.meta.dirname, '../../data/downloadable-models.json');
@@ -68,8 +70,17 @@ async function main() {
     for (const tensors of tensorSets)
         setValue(tensors, 'size', await getTensorBytes(tensors), `${tensors.repo} ${tensors.prefix}*`);
     for (const family of catalog.families) {
-        for (const pack of family.packs)
-            setValue(pack, 'memoryGB', await getMemoryGB(pack), `${family.id} ${pack.id}`);
+        for (const pack of family.packs) {
+            const label = `${family.id} ${pack.id}`, headers = await readHeaders(pack);
+            setValue(pack, 'memoryGB', getMemoryGB(headers), label);
+            if (family.arch !== 'qwen4exp')
+                continue;
+            try {
+                checkTensorTypes(getGgufModel(headers));
+            } catch (e) {
+                problems.add(`${label}: ${(e as Error).message}`);
+            }
+        }
     }
 
     for (const line of [...problems, ...changes])
@@ -106,15 +117,21 @@ function getFileKey(f: Pick<DownloadFile, 'repo' | 'revision' | 'path'>) {
     return `${f.repo}@${f.revision}/${f.path}`;
 }
 
-/** Gets the memory the weights of `pack` take, in GB rounded to 0.1: the bytes of its GGUF files' tensors but
- *  SSD_TABLES, which the files' headers give (read by byte ranges). */
-async function getMemoryGB(pack: DownloadPack): Promise<number> {
-    let bytes = 0;
+/** Reads the headers of the GGUF files of `pack` by byte ranges. */
+async function readHeaders(pack: DownloadPack): Promise<GgufFile[]> {
+    const headers: GgufFile[] = [];
     for (const file of pack.files) {
         const url = getFileUrl(file.repo, file.revision, file.path);
-        const header = await readGgufHeader(file.size, length => readRange(url, 0, length), 1 << 20);
-        bytes += getTensorBytesWithout({ ...header, size: file.size }, SSD_TABLES);
+        headers.push({ path: file.path, size: file.size,
+            ...await readGgufHeader(file.size, length => readRange(url, 0, length), 1 << 20) });
     }
+    return headers;
+}
+
+/** Gets the memory the weights of a pack take, in GB rounded to 0.1: the bytes of its GGUF files' tensors but
+ *  SSD_TABLES, which the files' `headers` give. */
+function getMemoryGB(headers: GgufFile[]): number {
+    const bytes = headers.reduce((sum, header) => sum + getTensorBytesWithout(header, SSD_TABLES), 0);
     return Math.round(bytes / 1e8) / 10;
 }
 
