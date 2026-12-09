@@ -26,6 +26,11 @@ with a second line that says what it downloads, from where, and how much (`app/s
 `engine-downloads-declined` in the app's data folder), so the page does not ask again; the Models tab still offers the
 download (**Download it** beside a missing engine, **Download them** beside an engine that lacks its libraries).
 
+When the PC needs an engine but none can be downloaded, the page does not ask. Instead the Download tab says that an
+engine is required but none was found to download online, and why: no release has engines for the PC's system and
+kind of card, GitHub could not be reached (with the error), or no NVIDIA or AMD card was found. Its **Look again**
+button checks again. When Strataq runs from a source checkout, it also says that `Build-engine` can build them.
+
 Windows' installer asks the same question at the end of the installation (`download-engines.nsh`, which the
 installer's hooks include). On yes it runs `app\src\server\get-engines.ts` with the Node.js it installed, in a console
 window that shows what it downloads and how far it is. A silent installation skips the question. Linux's installers

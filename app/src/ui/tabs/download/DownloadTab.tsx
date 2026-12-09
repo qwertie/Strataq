@@ -13,12 +13,14 @@ import { InfoTip } from '../../common/InfoTip.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
 import { callApi, usePolling } from '../../data/server.ts';
+import { EngineSetupNotice } from '../../parts/offer-engine-downloads.tsx';
 import { PathField } from '../../parts/PathField.tsx';
 import { startModelConfig } from '../models/ModelsTab.tsx';
 import { DownloadList, RUNNING_STATUSES, type CallDownloadsApi } from './DownloadList.tsx';
 
 /** The Download tab: a chooser of a model's pack and add-ons, and the server's downloads with their progress and
- *  folders. A finished model's button opens the Models tab's editor to configure it. */
+ *  folders. A finished model's button opens the Models tab's editor to configure it. Above them, a notice says if
+ *  the computer lacks an engine and none can be downloaded. */
 export function DownloadTab() {
     const [overview, setOverview] = useState<DownloadsOverview>();
     const [loadError, setLoadError] = useState('');
@@ -30,6 +32,7 @@ export function DownloadTab() {
 
     return (
         <FlexColumn gap={14} style={{ maxWidth: 1100, margin: '0 auto' }}>
+            <EngineSetupNotice/>
             <Section title="Download a model" info={<>Strataq downloads a model's files from Hugging Face, one download
                 at a time. Downloads go on after Strataq restarts, and when the connection drops they wait and try
                 again by themselves. A downloaded model runs once a model configuration names it: click <b>Make a model

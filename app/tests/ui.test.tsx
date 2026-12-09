@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { type DownloadsOverview } from '../src/base/downloads.ts';
 import { type MemoryReport } from '../src/base/engine-types.ts';
+import { type EngineSetupCheck } from '../src/base/engines.ts';
 import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
 import { type NetworkInfo } from '../src/base/network.ts';
 
@@ -200,6 +201,33 @@ describe('App', () => {
         expect(recommended?.textContent).toContain('Large');
         expect(root.textContent).toContain('137 GB in all');
         expect(root.textContent).toContain('Drafter (5.0 GiB download, 512 MiB installed)');
+        expect(errors).toEqual([]);
+    });
+
+    it('says on the Download tab why no engine can be downloaded, and looks again on request', async () => {
+        window.location.hash = 'download';
+        const check = (problem: string | undefined, canBuild: boolean): EngineSetupCheck =>
+            ({ ready: !problem, downloads: [], problem, canBuild });
+        const notice = 'An engine is required to run AI models, but no engines were found to download online.';
+        try {
+            for (const canBuild of [false, true]) {
+                ANSWERS['/api/engines/setup'] = check('No release of Strataq has engines for Windows with an AMD '
+                    + 'card yet.', canBuild);
+                const root = await showApp();
+                expect(root.textContent).toContain(notice);
+                expect(root.textContent).toContain('No release of Strataq has engines for Windows with an AMD card');
+                expect(root.textContent?.includes('Build-engine.cmd')).toBe(canBuild);
+                expect(document.querySelector('[role="dialog"]')).toBeNull();
+                if (canBuild) {
+                    ANSWERS['/api/engines/setup'] = check(undefined, canBuild);
+                    await act(async () => [...root.querySelectorAll('button')]
+                        .find(b => b.textContent === 'Look again')!.click());
+                    expect(root.textContent).not.toContain(notice);
+                }
+            }
+        } finally {
+            delete ANSWERS['/api/engines/setup'];
+        }
         expect(errors).toEqual([]);
     });
 
