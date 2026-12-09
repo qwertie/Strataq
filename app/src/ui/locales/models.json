@@ -1670,5 +1670,35 @@
         "pt": "Preparando o modelo para o motor (só no primeiro carregamento): {done} de {total} GB",
         "ru": "Модель готовится для движка (только при первой загрузке): {done} из {total} ГБ",
         "zh": "正在为引擎准备模型（仅首次加载）：{done} / {total} GB"
+    },
+    "Reading the model's weights": {
+        "de": "Die Gewichte des Modells werden gelesen",
+        "es": "Leyendo los pesos del modelo",
+        "fr": "Lecture des poids du modèle",
+        "ja": "モデルの重みを読み込んでいます",
+        "ko": "모델의 가중치를 읽는 중",
+        "pt": "Lendo os pesos do modelo",
+        "ru": "Читаются веса модели",
+        "zh": "正在读取模型的权重"
+    },
+    "Setting up the memory pools": {
+        "de": "Die Speicherpools werden eingerichtet",
+        "es": "Preparando los bloques de memoria",
+        "fr": "Mise en place des pools de mémoire",
+        "ja": "メモリープールを準備しています",
+        "ko": "메모리 풀을 설정하는 중",
+        "pt": "Preparando os pools de memória",
+        "ru": "Настраиваются пулы памяти",
+        "zh": "正在设置内存池"
+    },
+    "Loading the experts in the background: {percent}%": {
+        "de": "Die Experten werden im Hintergrund geladen: {percent} %",
+        "es": "Cargando los expertos en segundo plano: {percent}%",
+        "fr": "Chargement des experts en arrière-plan : {percent} %",
+        "ja": "バックグラウンドでエキスパートを読み込んでいます: {percent}%",
+        "ko": "백그라운드에서 전문가를 불러오는 중: {percent}%",
+        "pt": "Carregando os especialistas em segundo plano: {percent}%",
+        "ru": "Эксперты загружаются в фоне: {percent} %",
+        "zh": "正在后台加载专家：{percent}%"
     }
 }

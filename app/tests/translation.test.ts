@@ -39,6 +39,18 @@ describe('translateLoadStep', () => {
         expect(translateLoadStep(describePreparing(3e8, 5e8))).toBe('Vorbereiten: 0.3 von 0.5 GB');
         expect(translateLoadStep('experts.bin: 40 layers')).toBe('experts.bin: 40 layers');
     });
+
+    it("translates the engine's STATUS texts, and keeps the ones it does not know", () => {
+        setTranslations({ "Reading the model's weights": { de: 'Gewichte lesen' },
+            'Setting up the memory pools': { de: 'Speicherpools einrichten' },
+            'Loading the experts in the background: {percent}%': { de: 'Experten laden: {percent} %' } }, 'de');
+        expect(translateLoadStep("Reading the model's weights")).toBe('Gewichte lesen');
+        expect(translateLoadStep('Setting up the memory pools')).toBe('Speicherpools einrichten');
+        expect(translateLoadStep('Loading the experts in the background: 42%')).toBe('Experten laden: 42 %');
+        expect(translateLoadStep('Loading the experts in the background: many')).toBe(
+            'Loading the experts in the background: many');
+        expect(translateLoadStep('Warming up')).toBe('Warming up');
+    });
 });
 
 describe('the i18n script', () => {
