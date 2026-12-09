@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 
 import { getEngine } from '../../../base/engines.ts';
 import { formatInt } from '../../../base/format.ts';
+import { translateLoadStep } from '../../../base/load-steps.ts';
 import { findSizedModel, MODEL_NAMES } from '../../../base/model-sizes.ts';
 import { getArg, type ModelConfig, type ModelConfigEntry } from '../../../base/model-configs.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
@@ -86,7 +87,8 @@ export const ModelsTab = observer(function ModelsTab() {
                             onClick={() => selected && remove(selected)}>{t('Delete')}</Button>
                         <div style={{ flex: 1 }}/>
                         {loading && <span className="muted">{t('Loading {name}…', { name: loading })}
-                            {' '}{status?.loadingStep ?? t('(this can take minutes)')}</span>}
+                            {' '}{status?.loadingStep ? translateLoadStep(status.loadingStep)
+                                : t('(this can take minutes)')}</span>}
 
                         <Button variant="primary" disabled={!selected || busy || !!loading}
                             onClick={() => run(isSelectedLoaded ? () => callApi('POST', '/api/unload')

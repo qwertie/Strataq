@@ -23,6 +23,7 @@ import { mkdir, open, rename, rm, stat, writeFile, type FileHandle } from 'node:
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
+import { describePreparing } from '../base/load-steps.ts';
 import {
     DECODABLE_TYPES, decodeValues, readFileRange, readGgufModel, roundToBf16, widenBf16, type GgufFile, type GgufModel,
     type GgufTensor, type GgufValue,
@@ -65,10 +66,6 @@ export async function buildQwen38Pack(firstShard: string, out: string, log: (lin
         await writeExpertsBin(model, layers, experts.expertCount, file('experts.bin'), log);
     await publish(file('native_experts.txt'), table);
 }
-
-/** What the Models tab shows while a model's pack is made: packs.ts logs it when it starts, and writeDense adds how
- *  far it is. */
-export const PREPARING_MODEL = 'Preparing the model for the engine (first load only)';
 
 /** One layer's routed experts, and where they go in experts.bin. */
 export interface ExpertLayer {
@@ -552,7 +549,8 @@ function trackProgress(log: (line: string) => void, total: number): (bytes: numb
         if (Date.now() - loggedAt < 1000 && done < total)
             return;
         loggedAt = Date.now();
-        log(`${PREPARING_MODEL}: ${(done / 1e9).toFixed(1)} of ${(total / 1e9).toFixed(1)} GB`);
+        log(describePreparing(done, total));
+
     };
 }
 

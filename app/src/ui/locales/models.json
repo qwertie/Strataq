@@ -1640,5 +1640,35 @@
         "pt": "Só o computador que roda o Strataq pode mudar estes.",
         "ru": "Изменить это может только компьютер, на котором работает Strataq.",
         "zh": "只有运行 Strataq 的电脑才能修改这些。"
+    },
+    "Starting the engine, which reads the model into memory.": {
+        "de": "Die Engine startet und liest das Modell in den Speicher.",
+        "es": "Iniciando el motor, que carga el modelo en la memoria.",
+        "fr": "Démarrage du moteur, qui lit le modèle en mémoire.",
+        "ja": "エンジンを起動しています。エンジンがモデルをメモリーに読み込みます。",
+        "ko": "엔진을 시작하는 중입니다. 엔진이 모델을 메모리로 읽어 들입니다.",
+        "pt": "Iniciando o motor, que lê o modelo para a memória.",
+        "ru": "Запускается движок, который читает модель в память.",
+        "zh": "正在启动引擎，它会把模型读入内存。"
+    },
+    "Preparing the model for the engine (first load only).": {
+        "de": "Das Modell wird für die Engine vorbereitet (nur beim ersten Laden).",
+        "es": "Preparando el modelo para el motor (solo la primera carga).",
+        "fr": "Préparation du modèle pour le moteur (premier chargement seulement).",
+        "ja": "エンジン用にモデルを準備しています (初回の読み込みのみ)。",
+        "ko": "엔진용으로 모델을 준비하는 중입니다(처음 불러올 때만).",
+        "pt": "Preparando o modelo para o motor (só no primeiro carregamento).",
+        "ru": "Модель готовится для движка (только при первой загрузке).",
+        "zh": "正在为引擎准备模型（仅首次加载）。"
+    },
+    "Preparing the model for the engine (first load only): {done} of {total} GB": {
+        "de": "Das Modell wird für die Engine vorbereitet (nur beim ersten Laden): {done} von {total} GB",
+        "es": "Preparando el modelo para el motor (solo la primera carga): {done} de {total} GB",
+        "fr": "Préparation du modèle pour le moteur (premier chargement seulement) : {done} sur {total} Go",
+        "ja": "エンジン用にモデルを準備しています (初回の読み込みのみ): {total} GB 中 {done} GB",
+        "ko": "엔진용으로 모델을 준비하는 중(처음 불러올 때만): {total} GB 중 {done} GB",
+        "pt": "Preparando o modelo para o motor (só no primeiro carregamento): {done} de {total} GB",
+        "ru": "Модель готовится для движка (только при первой загрузке): {done} из {total} ГБ",
+        "zh": "正在为引擎准备模型（仅首次加载）：{done} / {total} GB"
     }
 }

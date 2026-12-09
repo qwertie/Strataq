@@ -18,7 +18,9 @@ import {
 } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
-import { buildQwen38Pack, checkTensorTypes, PREPARING_MODEL } from '../src/packs/qwen38-pack.ts';
+import { PREPARING_MODEL } from '../src/base/load-steps.ts';
+import { buildQwen38Pack, checkTensorTypes } from '../src/packs/qwen38-pack.ts';
+
 import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
 
 // The real path, as preparePack names a pack by its model's real folder and a temporary folder may be a short name

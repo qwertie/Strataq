@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { type SamplingRequest } from '../base/dialects.ts';
 import { type DoneStats } from '../base/engine-types.ts';
+import { STARTING_ENGINE } from '../base/load-steps.ts';
 import { type ToolActivity } from '../base/mcp-types.ts';
 import { getFamily, setArg, type ModelFamily, type ModelConfigEntry } from '../base/model-configs.ts';
 import { type ChatMessage, type ContentPart, type Conversation } from '../chat/messages.ts';
@@ -84,7 +85,8 @@ export class LoadedModel {
         // The Qwen engines' --vision is a switch, which a model configuration's "--vision off" must not reach
         if (family === 'qwen')
             command.args = setArg(command.args, '--vision', 'readers' in setup);
-        log?.('Starting the engine, which reads the model into memory.');
+        log?.(STARTING_ENGINE);
+
         const engine = await Engine.start(command, entry.config.engine_ready_s);
         const pictures = await startPictures(setup, tokenizer, path.join(logsFolder, `${entry.name}-pictures.log`))
             .catch((e: Error) => e.message);

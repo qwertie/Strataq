@@ -7,6 +7,7 @@
 import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { describePreparing } from '../base/load-steps.ts';
 import { getArg } from '../base/model-configs.ts';
 import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import { findDrafterFile, getDrafterFolders } from './companions.ts';
@@ -14,7 +15,7 @@ import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
 import { getShardPaths, readFileRange, readGguf, type GgufValue } from './gguf.ts';
-import { buildQwen38Pack, getTrunkLayerCount, PREPARING_MODEL } from './qwen38-pack.ts';
+import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
 
 /** A model whose pack is ready. */
@@ -169,7 +170,8 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         ...expertProfile && { expertProfile } };
     if (await isPackCurrent(pack, source))
         return prepared;
-    log(`${PREPARING_MODEL}.`);
+    log(describePreparing());
+
     // The engine's record of the user's routings stays, even if making the pack fails
     const learned = arch === 'qwen4exp' ? path.join(pack, LEARNED_PROFILE) : undefined;
     await Promise.all((await readdir(pack).catch(() => [])).map(name => path.join(pack, name))
