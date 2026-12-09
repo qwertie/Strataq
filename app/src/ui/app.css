@@ -97,10 +97,12 @@ textarea { resize: vertical; }
 .checkbox { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .issue { font-size: 12px; }
 .issue-error { color: var(--danger); } .issue-warning { color: var(--warn); }
-/* The icon is 55% larger than the 13px text around it; a zero line height keeps it from making the line taller,
-   so it grows up and down around the middle of the text */
+/* The icon is 46% larger than the 13px text around it; a zero line height keeps it from making the line taller,
+   so it grows up and down around the middle of the text. Lifting it half a pixel keeps its top where it was at
+   20px, so that only its bottom moves. */
 .infotip {
-    color: var(--muted); cursor: help; font-size: 20px; line-height: 0; vertical-align: middle; user-select: none;
+    color: var(--muted); cursor: help; font-size: 19px; line-height: 0; vertical-align: middle; user-select: none;
+    position: relative; top: -0.5px;
 }
 .infotip:hover, .infotip:focus { color: var(--accent); outline: none; }
 .infotip-popup {

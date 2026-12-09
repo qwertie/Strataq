@@ -118,6 +118,8 @@ export interface EngineSetting {
     live: boolean;
     /** What it does and its default, in the engine's words. */
     doc: string;
+    /** Its default as short text (e.g. `66` or `per card`), if the engine gives one. */
+    default?: string;
 }
 
 /** The engine's once-a-second `STATS` line: running totals since it became ready (see requests.md). */

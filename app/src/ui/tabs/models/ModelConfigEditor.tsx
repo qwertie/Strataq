@@ -3,12 +3,12 @@ import { observer, useObservable } from '@legendapp/state/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { ENGINES, type EngineCheck } from '../../../base/engines.ts';
-import { findSizedModel } from '../../../base/model-sizes.ts';
+import { findSizedModel, getConversationSizes } from '../../../base/model-sizes.ts';
 import {
     formatArgLines, getArg, getFamily, getNewModelConfig, getNewModelConfigName, isRemotelyEditable, parseArgLines,
     setArg, splitArgs, type ModelConfig, type ModelConfigEntry,
 } from '../../../base/model-configs.ts';
-import { isForFamily, SETTINGS, type SettingInfo } from '../../../base/settings.ts';
+import { findSetting, isForFamily, isIntList, SETTINGS, type SettingInfo } from '../../../base/settings.ts';
 import { Dialog } from '../../common/Dialog.tsx';
 import { Button, NumberField, Select, TextArea, TextField } from '../../common/fields.tsx';
 import { type Holder } from '../../common/holders.ts';
@@ -19,7 +19,7 @@ import { callApi, refreshModelConfigs, server$, usePolling } from '../../data/se
 import { PathField } from '../../parts/PathField.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
-import { AdvancedSettings } from './AdvancedSettings.tsx';
+import { AdvancedSettings, useEngineSettings } from './AdvancedSettings.tsx';
 import { EngineField } from './EngineField.tsx';
 import { ModelAddons } from './ModelAddons.tsx';
 
@@ -55,9 +55,13 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
     const startFolder = server$.userDataFolder.get();
     const fits = (s: SettingInfo) => isForFamily(s, family);
     const shows = (s: SettingInfo) => fits(s) && !MODEL_FLAGS.includes(s.flag);
+    const engineSettings = useEngineSettings(editing.config);
+    const kv = getArg(editing.config.args, '--kv') ?? findSetting('--kv')?.default;
+    const sizes = model ? getConversationSizes(model).find(x => !x.kv || x.kv === kv) : undefined;
     const field = (s: SettingInfo) =>
         <SettingField key={s.flag} setting={s} value={holdArg(config$.args, s.flag)} startFolder={startFolder}
-            model={model}/>;
+            model={model} sizes={sizes} defaultText={findDefaultText(s)}/>;
+    const shownSettings = SETTINGS.filter(s => !s.basic && shows(s));
     const modelPath = editing.config.model, pack = getArg(editing.config.args, '--pack');
     // Polled so that an engine built in the build window is found
     usePolling(async () => {
@@ -127,11 +131,11 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                     </div>
                     <RemoteLock fields={['exe', 'args']}>
                         <div className="form-grid">
+                            {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
                             {/* (until the model is known, from its file or the family chosen, no engine can be
                                 named) */}
                             {(editing.config.arch || editing.config.exe) &&
                                 <EngineField config$={config$} check={check} startFolder={startFolder}/>}
-                            {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
                         </div>
                     </RemoteLock>
                     {check?.addons && check.model && 'file' in check.model &&
@@ -139,7 +143,13 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                     <Expander title="More settings">
                         <FlexColumn gap={14}>
                             <RemoteLock fields={['args']}>
-                                <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>
+                                <SettingGroups settings={shownSettings.filter(s => !s.live)} field={field}
+                                    title={<>Start-up settings <InfoTip>These stay as they are while the model runs.
+                                        To change one, unload the model, change it here and load the model
+                                        again.</InfoTip></>}/>
+                                <SettingGroups settings={shownSettings.filter(s => s.live)} field={field}
+                                    title={<>Live settings <InfoTip>What these are when the model loads. While it
+                                        runs, they can also change on the Settings tab.</InfoTip></>}/>
                                 <FlexRow align="center">
                                     <Button onClick={() => setShowAdvanced(true)}>Advanced settings…</Button>
                                     <span className="muted small">Every other setting the engine reads, with the
@@ -191,7 +201,7 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                         </FlexColumn>
                     </Expander>
                 </FlexColumn>
-                {showAdvanced && <AdvancedSettings config={editing.config} field={field}
+                {showAdvanced && <AdvancedSettings config={editing.config} engine={engineSettings} field={field}
                     onClose={() => setShowAdvanced(false)}/>}
             </ValidatedContext.Provider>
         </Dialog>);
@@ -208,6 +218,15 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
         } catch (e) {
             setSaveError((e as Error).message);
         }
+    }
+
+    /** Gets the default that setting `s` shows while empty: another setting's value it follows, or what the engine
+     *  says. */
+    function findDefaultText(s: SettingInfo): string | undefined {
+        const from = s.defaultFrom && getArg(editing.config.args, s.defaultFrom);
+        if (typeof from === 'string')
+            return from;
+        return engineSettings.settings?.find(e => `--${e.name}` === s.flag)?.default;
     }
 });
 
@@ -332,5 +351,10 @@ function validate(editing: Editing, check: EngineCheck | undefined, originalName
     const context = Number(getArg(config.args, '--max-context'));
     if (!(context >= 256))
         issues.add('--max-context', 'Set the context size (256 tokens or more).');
+    for (const s of SETTINGS.filter(s => s.kind === 'int-list')) {
+        const value = getArg(config.args, s.flag);
+        if (value !== undefined && !isIntList(value))
+            issues.add(s.flag, 'Give whole numbers, separated by commas.');
+    }
     return issues;
 }

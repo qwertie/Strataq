@@ -257,15 +257,17 @@ async function makeFiles(root: string, files: string[]) {
 
 describe('parseSettingsListing', () => {
     it('reads the engine\'s settings, one per tab-separated line, and skips other lines', () => {
-        const text = 'ds4-async-t\tint\tdefault\t0\tSets the largest window. Default 8.\r\n'
+        const text = 'ds4-async-t\tint\tdefault\t0\tSets the largest window. Default 8.\t8\r\n'
             + 'rows\tint\tdefault\t1\tSets the rows.\nstrata-ds41: a warning\n'
+            + 'pause-dir\ttext\tdefault\t0\tSets the folder.\t\n'
             + 'x\tcolour\tdefault\t0\tan unknown kind\n'
             + 'x\tint\tdefault\t2\tan invalid live flag\n'
             + '\tint\tdefault\t0\tan empty name\n';
         expect(parseSettingsListing(text)).toEqual([
             { name: 'ds4-async-t', kind: 'int', status: 'default', live: false,
-                doc: 'Sets the largest window. Default 8.' },
+                doc: 'Sets the largest window. Default 8.', default: '8' },
             { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'Sets the rows.' },
+            { name: 'pause-dir', kind: 'text', status: 'default', live: false, doc: 'Sets the folder.' },
         ]);
     });
 });

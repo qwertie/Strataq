@@ -57,7 +57,8 @@ const ANSWERS: Record<string, unknown> = {
     '/api/requests/q2': DETAIL,
     '/api/engine-settings': [
         { name: 'ds4-chunk-x', kind: 'switch', status: 'opt-in', live: false, doc: 'Turns the x path on.' },
-        { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'The catalog shows this one.' }],
+        { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'The catalog shows this one.',
+            default: '8' }],
 };
 
 describe('App', () => {
@@ -106,6 +107,8 @@ describe('App', () => {
         expect(document.body.textContent).not.toContain('Browse…');
         await click('▸ More settings');
         expect(document.body.textContent).toContain('Rows per step');
+        expect(document.body.textContent).toMatch(/Start-up settings.*Live settings/);
+        expect(document.querySelector('input[placeholder="default: 8"]')).not.toBeNull();
         expect(document.body.textContent).toContain('Other engine arguments');
         await click('Advanced settings…');
         await act(() => new Promise(resolve => setTimeout(resolve, 20)));
