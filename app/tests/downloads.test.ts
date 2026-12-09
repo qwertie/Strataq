@@ -335,7 +335,7 @@ describe('unpackArchive', () => {
         expect(await readFile(path.join(folder, 'a.dll'), 'utf8')).toBe('a');
         expect(await readFile(path.join(folder, 'sub', 'big.dll'))).toEqual(big);
         expect(await readdir(scratch)).not.toContain('.unpacked.unpacking');
-    });
+    }, 30_000);   // two runs of the system's tar, which took over 5 s on a busy Windows PC
 });
 
 describe('planDownloads', () => {
