@@ -720,9 +720,7 @@ bool MtpDrafter::setup_coupled(std::string& err) {
 }
 
 namespace {
-// #474: what to change when the draft head's token subset does not fit the VRAM left - a smaller subset that setup
-// ships (data/draft_vocab_*.bin; their token counts below), and how to pick it.  The start used to stop at "the draft
-// head does not fit" with no hint.  Text only, after the failure: nothing changes for a start that fits.
+// Suggest a shipped token subset when MtpDrafter::bind cannot fit the draft head in VRAM.
 void draft_head_hint(int64_t n_tokens, int64_t row_bytes) {
     size_t free_b = 0, total_b = 0;
     const bool have_free = cudaMemGetInfo(&free_b, &total_b) == cudaSuccess;
@@ -741,20 +739,20 @@ void draft_head_hint(int64_t n_tokens, int64_t row_bytes) {
     std::string opts;
     for (const Subset& s : smaller)
         if (s.tokens < n_tokens) {
-            char b[160];
-            std::snprintf(b, sizeof(b), "%s--draft-vocab %s (%s, ~%.0f MiB)", opts.empty() ? "" : " or ", s.name,
-                          s.what, mib(s.tokens));
+            char b[256];
+            std::snprintf(b, sizeof(b), "%s--mtp-draft-vocab data/draft_vocab_%s.bin (%s, ~%.0f MiB)",
+                          opts.empty() ? "" : " or ", s.name, s.what, mib(s.tokens));
             opts += b;
         }
     if (!opts.empty())
-        std::fprintf(stderr, "strata mtp: hint: a smaller draft vocabulary needs less VRAM: %s. Start once with it - "
-                             "START-HERE.bat --draft-vocab en (Windows) or ./setup.sh --draft-vocab en - and the model "
-                             "keeps it (\"draft_vocab\" in its strata-*.json config); or a smaller --context in "
-                             "setup.\n",
+        std::fprintf(stderr, "strata mtp: hint: a smaller draft vocabulary needs less VRAM: %s. "
+                             "Set --mtp-draft-vocab FILE in the model configuration's engine arguments; "
+                             "the paths above are relative to the checkout. A smaller --max-context "
+                             "also leaves more room.\n",
                      opts.c_str());
     else
-        std::fprintf(stderr, "strata mtp: hint: this is already the smallest shipped draft vocabulary: a smaller "
-                             "--context (or closing what else uses the GPU) leaves it room.\n");
+        std::fprintf(stderr, "strata mtp: hint: no smaller shipped draft vocabulary is available: a smaller "
+                             "--max-context (or closing what else uses the GPU) leaves it room.\n");
 }
 }  // namespace
 
