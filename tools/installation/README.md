@@ -163,7 +163,15 @@ The app ignores draft releases. To test one before publishing it, either:
 - `gather-installer-files.ts` copies what the installer installs into `tools/installation/out/installer`, in the
   layout of a source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`).
   The server is installed as TypeScript (`app/src`), not compiled: Node.js 24, which the installer installs, runs it
-  as it is.
+  as it is. It also writes the Windows installer's script, `tools/installation/out/installer.nsi`
+  (`installer-template.ts`), which `tauri.release.json` names as Tauri's NSIS `template`.
+- `installer-template.ts` makes that script. Tauri installs a per-user program in `%LOCALAPPDATA%\<name>`, which for
+  Strataq is the app's data folder (see below), and has no setting for another folder. So the script is Tauri's own
+  with one line changed: the folder becomes `%LOCALAPPDATA%\Programs\Strataq`. Tauri changes its script often, so
+  none is kept here. The script is fetched from Tauri's GitHub repository at the tag of the Tauri CLI that `app/`
+  installed (`@tauri-apps/cli-v<version>`, the version in `app/node_modules/@tauri-apps/cli/package.json`), and must
+  be the one inside that CLI's program. It fails if that line is not in the script exactly once; then change
+  `installer-template.ts` to match Tauri's new script.
 - `tauri.release.json` adds the installer settings to `app/desktop/tauri.conf.json` when the installer is built:
 
   ```sh
@@ -188,6 +196,12 @@ An installed Strataq keeps the reader's files where the system's conventions say
 in `%LOCALAPPDATA%\Strataq` (`~/.local/share/strataq`), and models in `~/Strataq/models` unless the reader chooses
 another folder. Uninstalling leaves them.
 
+Installers built before the installation folder moved (up to v0.2.60-rc2) installed Strataq in `%LOCALAPPDATA%\Strataq`,
+beside the app's data. Tauri's installer remembers the folder of an installation (in the registry key
+`HKCU\Software\Strataq\Strataq`) and installs a new version there. To move such an installation, uninstall it first,
+ticking **Delete the application data** (which also clears the remembered folder; it does not delete the app's data
+folder), or after uninstalling, delete the key: `reg delete HKCU\Software\Strataq\Strataq /f`.
+
 Of all the copies of an engine program that the app finds, in a checkout's build folders (when started from a
 checkout) and in the downloaded packages, it runs the newest file (`app/src/engine/builds.ts`). An engine built in
 the checkout after a package was downloaded wins over the package, and a package downloaded later wins over the
@@ -209,6 +223,12 @@ The release workflow ran for [v0.2.60-rc1](https://github.com/qwertie/Strataq/ac
 and [v0.2.60-rc2](https://github.com/qwertie/Strataq/actions/runs/48194451229). All six jobs passed for rc2:
 release creation, the three engine packages and the two installer jobs. This checks building and attaching the
 packages, not running the installed programs.
+
+On 2026-12-08, with Tauri's CLI 2.13.0, the Windows installer was built with the changed script. To check its default
+folder without touching an installed Strataq, a copy was built with another name (`StrataqFolderTest`, with its own
+Start-menu folder and identifier) and installed silently without `/D`: it went into
+`%LOCALAPPDATA%\Programs\StrataqFolderTest`, with `Strataq-in-browser.cmd` and both Start-menu shortcuts. A silent
+uninstall removed the folder, the shortcuts and the uninstall entry; the remembered folder's registry key stayed.
 
 ## Not checked yet
 

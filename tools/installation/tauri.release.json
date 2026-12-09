@@ -19,6 +19,7 @@
       "nsis": {
         "installMode": "currentUser",
         "startMenuFolder": "Strataq",
+        "template": "../../tools/installation/out/installer.nsi",
         "installerHooks": "../../tools/installation/installer-hooks.nsh"
       }
     },

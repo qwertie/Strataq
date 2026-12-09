@@ -8,12 +8,15 @@
  *      app/node/node[.exe]     the Node.js that runs the server: the one running this script
  *      data/, benchmarks/      the data files model configurations use, and the benchmark results the page shows
  *
+ *  It also writes the Windows installer's script, `tools/installation/out/installer.nsi` (installer-template.ts).
  *  Run it with Node.js 24 (`node tools/installation/gather-installer-files.ts`), then build the installer with Tauri
  *  as tools/installation/README.md says. It builds the page first.
  */
 import { execSync } from 'node:child_process';
 import { copyFileSync, cpSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
+
+import { writeInstallerTemplate } from './installer-template.ts';
 
 const checkout = path.resolve(import.meta.dirname, '../..');
 const app = path.join(checkout, 'app');
@@ -30,4 +33,5 @@ for (const item of ['data', 'benchmarks', 'LICENSE', 'CREDITS.md'])
 execSync('npm ci --omit=dev', { cwd: outApp, stdio: 'inherit' });
 mkdirSync(path.join(outApp, 'node'));
 copyFileSync(process.execPath, path.join(outApp, 'node', path.basename(process.execPath)));
+await writeInstallerTemplate(path.join(import.meta.dirname, 'out', 'installer.nsi'));
 console.log(`The installer's files are in ${out}.`);

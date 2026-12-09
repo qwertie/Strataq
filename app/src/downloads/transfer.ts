@@ -98,6 +98,16 @@ export function makeHttpError(status: number, message: string): Error {
     return status >= 500 || status === 408 || status === 429 ? new Error(message) : new TransferError(message);
 }
 
+/** Reads the text file at `url`, trying again when the connection fails (retryRequest); throws if it cannot be read. */
+export async function fetchText(url: string): Promise<string> {
+    return retryRequest(async () => {
+        const response = await fetch(url);
+        if (!response.ok)
+            throw makeHttpError(response.status, `${url} could not be read (${response.status}).`);
+        return response.text();
+    });
+}
+
 /** Gets the URL of a file of a Hugging Face repository at a commit, on Hugging Face or the mirror that `HF_ENDPOINT`
  *  names (as Hugging Face's own tools take it). */
 export function getHuggingFaceUrl(repo: string, revision: string, filePath: string): string {
