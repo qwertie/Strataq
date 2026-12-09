@@ -36,5 +36,3 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
   page's wide-window layout, svg/html preview, math, Load/Unload, saved chats, edit and rewind came from PRs #3176
   (@mnott), #1628 (@thoives), #2972 and #2974 (@CC-David-CC), #3550 (@sakuumomo), #1787 (@Scotty-Hudson) and #2615
   (@uppet), and the rewind choice and sending while answering from issues #3823 and #4004 (@xvcezrqpbxtpzblrt).
-- The experimental speed projection's vector (`terminal/data/experimental-speed-projection/`): Qwen Community License 1.0, made
-  from the model's activations (see its README).

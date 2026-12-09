@@ -120,11 +120,9 @@ export interface ModelConfigList {
     unconfigured: string[];
 }
 
-/** Engine flags that take no value. Every other flag takes one (`--max-context 65536`); a few take two. */
+/** Engine flags that take no value. Every other flag takes one (`--max-context 65536`). */
 const SWITCH_FLAGS = new Set(['--resident-experts', '--greedy', '--no-ple', '--batch-mtp', '--prompt-cache-spread',
     '--no-capture', '--keep-canonical', '--stream-token', '--prefill-head-alias']);
-/** Engine flags that take two values. */
-const PAIR_FLAGS = new Set(['--control-vector-layer-range']);
 
 /** Splits engine arguments into flags with their values, in order. A value that is not preceded by a flag is
  *  kept under an empty flag name. Inline values (`--name=value`) are split from their flag. */
@@ -141,11 +139,8 @@ export function splitArgs(args: readonly string[]): [flag: string, values: strin
             out.push([flag.slice(0, equals), [flag.slice(equals + 1)]]);
             continue;
         }
-        const count = SWITCH_FLAGS.has(flag) ? 0 : PAIR_FLAGS.has(flag) ? 2 : 1;
         // A flag followed by another flag (or nothing) is a switch, whatever its name
-        let n = 0;
-        while (n < count && i + 1 + n < args.length && !args[i + 1 + n].startsWith('--'))
-            n++;
+        const n = !SWITCH_FLAGS.has(flag) && i + 1 < args.length && !args[i + 1].startsWith('--') ? 1 : 0;
         out.push([flag, args.slice(i + 1, i + 1 + n)]);
         i += n;
     }
@@ -158,14 +153,14 @@ export function formatArgLines(parts: readonly [string, string[]][]): string {
 }
 
 /** Parses arguments written one flag per line: the flag, then its value (the rest of the line, which may hold
- *  spaces) or, for a flag that takes two values, two words. */
+ *  spaces). */
 export function parseArgLines(text: string): string[] {
     return text.split('\n').map(line => line.trim()).filter(Boolean).flatMap(line => {
         const space = line.search(/\s/);
         if (space < 0)
             return [line];
         const flag = line.slice(0, space), rest = line.slice(space).trim();
-        return [flag, ...(PAIR_FLAGS.has(flag) ? rest.split(/\s+/) : [rest])];
+        return [flag, rest];
     });
 }
 

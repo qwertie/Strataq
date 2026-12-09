@@ -125,11 +125,11 @@ int main() {
     set_env("gfx12-defaults", "0");
     CHECK(!gfx12_prefill_share_default("gfx1201", false));
     unset_env("gfx12-defaults");
-    // gfx12: the five prompt switches and seven bit-identical decode switches, no bit-changing one
+    // gfx12: the four prompt switches and seven bit-identical decode switches, no bit-changing one
     unset_env("gfx12-defaults");
     for (const char* a : {"gfx1200", "gfx1201", "gfx1201:sramecc-:xnack-"}) {
         const auto t = arch_default_env(a);
-        CHECK(t.size() == 12);
+        CHECK(t.size() == 11);
         bool attn_lane = false, attn_merge = false, tsum = false, expdec = false;
         for (const auto& kv : t) {
             if (kv.first == "attn-lanecell") attn_lane = kv.second == "1";
@@ -266,13 +266,13 @@ int main() {
     const char* five[] = {"hip-wmma", "pf-gemm", "pa-fast", "select-wmma", "hc-upmix"};
     for (const char* k : five) unset_env(k);
     CHECK(apply_arch_defaults("gfx1100", false).empty());
-    // gfx12: a discrete RDNA4 card gets its own twelve switches (five prompt, seven decode); a second call has nothing to do
-    const char* g12[] = {"gdn-head", "gdn-pp",  "gdn-convl2",    "gdn-noy", "cvec-fuse",
+    // gfx12: a discrete RDNA4 card gets its own eleven switches (four prompt, seven decode); a second call has nothing to do
+    const char* g12[] = {"gdn-head", "gdn-pp",  "gdn-convl2",    "gdn-noy",
                          "attn-lanecell", "attn-merge-v2", "tsum", "expdec"};
     for (const char* k : g12) unset_env(k);
     unset_env("small-unr"); unset_env("gr-q32-g"); unset_env("gr-q8-pfs");
     const auto g12set = apply_arch_defaults("gfx1201", false);
-    CHECK(g12set.size() == 12);
+    CHECK(g12set.size() == 11);
     for (const char* k : g12) {
         CHECK(env_of(k) != nullptr);
         CHECK(std::string(env_of(k)) == (std::strcmp(k, "gdn-pp") == 0 ? "2" : "1"));
@@ -297,7 +297,7 @@ int main() {
     // x1.51), KL 0.0088 mean against the HC_Q8 bar of 0.0228.  The set is HIP_WMMA + PF_GEMM + PA_FAST + HC_UPMIX +
     // PF_FUSED (0.2.9 adds SELECT_WMMA and PF_F16 to the Windows gfx1151 set), and the 780M / 890M keep exactly what was measured on them.
     unset_env("igpu-defaults");
-    unset_env("gfx1151-defaults");   // the 19-switch gfx1151 table is live in this block (the checks above turned it off)
+    unset_env("gfx1151-defaults");   // the 18-switch gfx1151 table is live in this block (the checks above turned it off)
     CHECK(igpu_prompt_set_enabled("gfx1151", true));
     CHECK(igpu_prompt_set_enabled("gfx1151:sramecc-:xnack-", true));
     CHECK(!igpu_prompt_set_enabled("gfx1151", false));      // Linux gfx1151: still opt-in
@@ -387,7 +387,7 @@ int main() {
         CHECK(prompt_attn_imma_default(false, 86, false));
         CHECK(!prompt_attn_imma_default(false, 86, true));
         CHECK(!prompt_attn_imma_default(false, 120, true));
-        // the gfx12 decode switches: the arch table is v0.2.6's five prompt switches under 026, twelve otherwise; gfx1151 and the others do not move
+        // the gfx12 decode switches: the arch table is v0.2.6's four prompt switches under 026, eleven otherwise; gfx1151 and the others do not move
         {
             const auto t26 = strata::core::arch_default_env("gfx1201", true);
             const auto t27 = strata::core::arch_default_env("gfx1201", false);
@@ -395,13 +395,13 @@ int main() {
                 for (const auto& kv : t) if (kv.first == k) return true;
                 return false;
             };
-            CHECK(t26.size() == 5 && t27.size() == 12);
-            CHECK(has(t26, "gdn-head") && has(t26, "cvec-fuse"));
+            CHECK(t26.size() == 4 && t27.size() == 11);
+            CHECK(has(t26, "gdn-head") && has(t26, "gdn-noy"));
             CHECK(!has(t26, "attn-lanecell") && !has(t26, "attn-merge-v2") && !has(t26, "tsum") && !has(t26, "expdec"));
             CHECK(has(t27, "attn-lanecell") && has(t27, "attn-merge-v2") && has(t27, "tsum") && has(t27, "expdec"));
             CHECK(has(t27, "small-unr") && has(t27, "gr-q32-g") && has(t27, "gr-q8-pfs"));   // AMD-Q: bitwise load-ordering switches
             CHECK(!has(t26, "small-unr") && !has(t26, "gr-q32-g") && !has(t26, "gr-q8-pfs"));
-            CHECK(strata::core::arch_default_env("gfx1200", true).size() == 5);
+            CHECK(strata::core::arch_default_env("gfx1200", true).size() == 4);
             CHECK(strata::core::arch_default_env("gfx1151", true) == strata::core::arch_default_env("gfx1151", false));
             CHECK(strata::core::arch_default_env("gfx1100", true).empty() && strata::core::arch_default_env("gfx1100", false).empty());
         }

@@ -12,7 +12,6 @@
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/mrope.hpp"
 #include "strata/core/defaults_026.hpp"
-#include "strata/models/qwen38/kernels/cvec.hpp"
 #include "strata/models/qwen38/stage_reserve.hpp"
 
 #include <cuda_runtime.h>
@@ -214,11 +213,6 @@ int Model::create_stages(LoadState& ls) {
             gpu::create_stream_with_flags(&st.adapt_stream, cudaStreamNonBlocking) != cudaSuccess ||
             gpu::create_event_with_flags(&st.adapt_ev, cudaEventDisableTiming) != cudaSuccess) {
             std::fprintf(stderr, "strata generate: layer split, CUDA%d: its streams failed\n", st.dev);
-            return 1;
-        }
-        // a control vector (the speed projection): its tables on this device too - the stage's layers apply it here
-        if (!strata::kernels::cvec_replicate(err)) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: %s\n", st.dev, err.c_str());
             return 1;
         }
         // --vision: this device's image-position table (the identity until a picture request), read by every rope

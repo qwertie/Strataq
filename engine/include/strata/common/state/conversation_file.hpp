@@ -2,7 +2,7 @@
 // checkpoints the caller passes (the engine passes only the deepest one), every QSA layer's authoritative K/V and
 // the draft layer's K/V.  Pure host code: no CUDA.
 //
-// Format v1 is little-endian, with fixed-width integers and IEEE-754 floats; a big-endian build is refused at
+// Format v2 is little-endian, with fixed-width integers and IEEE-754 floats; a big-endian build is refused at
 // compile time.  The hashes detect accidental corruption; they do not authenticate a file: restore trusted files only.
 #pragma once
 
@@ -75,9 +75,6 @@ struct SessionConfig {
     int64_t kv_resident = 0, mtp_window = 0;
     bool kv_rot = false;            // STRATA_KV_ROT
     SessionRope rope;
-    // the control vectors as loaded: a digest of the tables the engine uploaded (every file's content x its exact
-    // scale, summed), the mode, the layer range and the direction; 0 when none is loaded
-    uint64_t cvec = 0;
     // the arithmetic switches that change the computed state (name, value), in a fixed order
     std::vector<std::pair<std::string, int64_t>> switches;
 };
