@@ -11,7 +11,7 @@ import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
-import { callApi, refreshModelConfigs, server$ } from '../../data/server.ts';
+import { callApi, refreshModelConfigs, server$, useFinishedDownloads } from '../../data/server.ts';
 import { ConnectSection } from './ConnectSection.tsx';
 import { ModelConfigEditor } from './ModelConfigEditor.tsx';
 
@@ -50,6 +50,9 @@ export const ModelsTab = observer(function ModelsTab() {
         // The editor closes with the tab
         return () => editor$.set(undefined);
     }, []);
+    // A download may bring what the last action lacked (the engine of a load, say)
+    const finishedDownloads = useFinishedDownloads();
+    useEffect(() => setError(''), [finishedDownloads]);
     // Select the loaded model configuration when the tab opens
     useEffect(() => {
         if (!selection.size && status?.model)

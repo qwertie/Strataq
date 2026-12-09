@@ -12,7 +12,7 @@ import { holdWithDefault } from '../../common/holders.ts';
 import { InfoTip } from '../../common/InfoTip.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
-import { callApi, usePolling } from '../../data/server.ts';
+import { callApi, useFinishedDownloads, usePolling } from '../../data/server.ts';
 import { EngineSetupNotice, refreshEngineSetup } from '../../parts/offer-engine-downloads.tsx';
 import { PathField } from '../../parts/PathField.tsx';
 import { startModelConfig } from '../models/ModelsTab.tsx';
@@ -29,8 +29,8 @@ export function DownloadTab() {
     usePolling(() => call(setLoadError, 'GET', '/api/downloads'), isRunning ? 1000 : 10_000, [isRunning]);
     const act: CallDownloadsApi = (method, url, body) => call(setActionError, method, url, body);
     const error = actionError || loadError;
-    const completedDownloads = overview?.downloads.filter(d => d.status === 'done').map(d => d.id).join(',');
-    useEffect(() => { void refreshEngineSetup(); }, [completedDownloads]);
+    const finishedDownloads = useFinishedDownloads();
+    useEffect(() => { void refreshEngineSetup(); }, [finishedDownloads]);
 
     return (
         <FlexColumn gap={14} style={{ maxWidth: 1100, margin: '0 auto' }}>

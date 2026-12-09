@@ -15,7 +15,7 @@ import { type Holder } from '../../common/holders.ts';
 import { InfoTip } from '../../common/InfoTip.tsx';
 import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { ValidatedContext, ValidationIssues } from '../../common/validation.ts';
-import { callApi, refreshModelConfigs, server$, usePolling } from '../../data/server.ts';
+import { callApi, refreshModelConfigs, server$, useFinishedDownloads, usePolling } from '../../data/server.ts';
 import { PathField } from '../../parts/PathField.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
@@ -59,14 +59,15 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
         <SettingField key={s.flag} setting={s} value={holdArg(config$.args, s.flag)} startFolder={startFolder}
             model={model}/>;
     const modelPath = editing.config.model, pack = getArg(editing.config.args, '--pack');
-    // Polled so that an engine built in the build window is found
+    // Polled so that an engine built in the build window is found, and checked again when a download finishes
+    const finishedDownloads = useFinishedDownloads();
     usePolling(async () => {
         const config = structuredClone(config$.peek());
         const result = await callApi<EngineCheck>('POST', '/api/engines/check', { config });
         const current = config$.peek();
         if (current.model === config.model && getArg(current.args, '--pack') === pack && current.cwd === config.cwd)
             setCheck(result);
-    }, 5000, [modelPath, pack, editing.config.cwd]);
+    }, 5000, [modelPath, pack, editing.config.cwd, finishedDownloads]);
     // A Strata-era model configuration names its pack; use the original model file instead when it can be found
     useEffect(() => {
         if (!check?.packGguf || config$.model.peek())

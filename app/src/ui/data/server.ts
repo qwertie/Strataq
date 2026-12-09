@@ -1,4 +1,5 @@
 import { observable } from '@legendapp/state';
+import { useSelector } from '@legendapp/state/react';
 import { useEffect } from 'react';
 
 import { type ServerStatus } from '../../base/monitor-types.ts';
@@ -68,6 +69,12 @@ export function useStatusPolling() {
             server$.connected.set(false);
         }
     }, 1000, []);
+}
+
+/** Gets how many downloads the server has finished (ServerStatus.finishedDownloads), for the effects that look again
+ *  at what depends on downloaded files (the engines, say) when a download finishes. */
+export function useFinishedDownloads(): number | undefined {
+    return useSelector(() => server$.status.finishedDownloads.get());
 }
 
 /** Calls `poll` now and then every `intervalMs` while the calling component is shown (and `deps` unchanged). */

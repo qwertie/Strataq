@@ -2,11 +2,11 @@
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { type DownloadsOverview } from '../src/base/downloads.ts';
 import { type MemoryReport } from '../src/base/engine-types.ts';
-import { type EngineSetupCheck } from '../src/base/engines.ts';
+import { type EngineCheck, type EngineSetupCheck } from '../src/base/engines.ts';
 import { type RequestDetail, type ServerStatus } from '../src/base/monitor-types.ts';
 import { type NetworkInfo } from '../src/base/network.ts';
 
@@ -62,18 +62,27 @@ const ANSWERS: Record<string, unknown> = {
 
 describe('App', () => {
     const errors: unknown[] = [];
+    /** The timers the pages started in the test, whose polls it may run (runPolls). */
+    let timers: MockInstance<Window['setTimeout']>;
     beforeAll(() => {
+        // (an answer that is a Response is sent as it is: a failure, say)
         vi.stubGlobal('fetch', async (url: string) => {
             const path = new URL(url, 'http://x').pathname;
-            return new Response(JSON.stringify(await ANSWERS[path] ?? {}), { status: path in ANSWERS ? 200 : 404 });
+            const answer = await ANSWERS[path];
+            return answer instanceof Response ? answer
+                : new Response(JSON.stringify(answer ?? {}), { status: path in ANSWERS ? 200 : 404 });
         });
         vi.stubGlobal('matchMedia', () => ({ matches: false }));
         vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
+        timers = vi.spyOn(window, 'setTimeout');
     });
     afterAll(() => vi.unstubAllGlobals());
     /** The pages the test showed, which are removed after it, as the page's state (the open editor) is shared. */
     const shown: Root[] = [];
-    afterEach(() => act(() => shown.splice(0).forEach(r => r.unmount())));
+    afterEach(() => {
+        act(() => shown.splice(0).forEach(r => r.unmount()));
+        timers.mockClear();
+    });
 
     it.each([['models', 'iq3_s'], ['download', 'Saved in C:/models/Q/Large'], ['chat', 'Ask qwen3.8'],
         ['monitor', 'Live settings'], ['api', 'Context in VRAM'],
@@ -209,7 +218,6 @@ describe('App', () => {
         const check = (problem: string | undefined, canBuild: boolean): EngineSetupCheck =>
             ({ ready: !problem, downloads: [], problem, canBuild });
         ANSWERS['/api/status'] = { ...STATUS, model: undefined };
-        const timers = vi.spyOn(window, 'setTimeout');
         const notice = 'An engine is required to run AI models, but no engines were found to download online.';
         try {
             for (const canBuild of [false, true]) {
@@ -225,23 +233,62 @@ describe('App', () => {
                     await act(async () => [...root.querySelectorAll('button')]
                         .find(b => b.textContent === 'Look again')!.click());
                 } else {
-                    ANSWERS['/api/downloads'] = { ...DOWNLOADS,
-                        downloads: DOWNLOADS.downloads.map(d => ({ ...d, id: 'newly-finished' })) };
-                    await act(async () => {
-                        for (const [run] of timers.mock.calls.filter(([, delay]) => delay === 10_000)) {
-                            if (typeof run === 'function')
-                                await run();
-                        }
-                    });
+                    await finishDownload();
                 }
                 expect(root.textContent).not.toContain(notice);
             }
         } finally {
             delete ANSWERS['/api/engines/setup'];
             ANSWERS['/api/status'] = STATUS;
-            timers.mockRestore();
-            ANSWERS['/api/downloads'] = DOWNLOADS;
         }
+        expect(errors).toEqual([]);
+    });
+
+    it('forgets the error of a load that lacked its engine when a download finishes', async () => {
+        window.location.hash = 'models';
+        const missing = 'The engine for Qwen3.8 and Qwen4 (strata-qwen4) is not on this computer yet.';
+        ANSWERS['/api/status'] = { ...STATUS, model: undefined };
+        ANSWERS['/api/model-configs/iq3_s/load'] =
+            new Response(JSON.stringify({ error: { message: missing } }), { status: 500 });
+        try {
+            const root = await showApp();
+            await act(async () => findRow(root, 'iq3_s').querySelector('td')!.click());
+            ANSWERS['/api/status'] = { ...STATUS, model: undefined,
+                modelError: `The model could not be loaded: ${missing}` };
+            await act(async () => findButton('Load model').click());
+            expect(root.querySelector('.error-box')?.textContent).toBe(missing);
+            // (the server forgets its error too)
+            await finishDownload({ modelError: undefined });
+            expect(root.textContent).not.toContain(missing);
+        } finally {
+            delete ANSWERS['/api/model-configs/iq3_s/load'];
+            ANSWERS['/api/status'] = STATUS;
+        }
+        expect(errors).toEqual([]);
+    });
+
+    it('looks for the engine again in the model configuration editor when a download finishes', async () => {
+        window.location.hash = 'models';
+        const missing = 'strata-qwen4, the engine for Qwen3.8 and Qwen4, is not on this computer yet.';
+        const exe = 'C:/engines/strata-qwen4.exe';
+        ANSWERS['/api/engines/check'] = { builds: {}, canBuild: false } satisfies EngineCheck;
+        await withModelList({ configs: [{ name: 'q4', file: 'C:/user-data/q4.json',
+            config: { arch: 'qwen4exp', model: DOWNLOADS.downloads[0].modelFile } }] }, async () => {
+            try {
+                const root = await showApp();
+                await act(async () => findRow(root, 'q4').querySelector('td')!.click());
+                await act(async () => findButton('Edit').click());
+                expect(document.body.textContent).toContain(missing);
+                ANSWERS['/api/engines/check'] = { builds: { 'strata-qwen4': { exe, builtAt: 0, libDirs: [] } },
+                    canBuild: false } satisfies EngineCheck;
+                await finishDownload();
+                expect(document.body.textContent).not.toContain(missing);
+                expect(document.body.textContent).toContain(exe);
+            } finally {
+                delete ANSWERS['/api/engines/check'];
+                ANSWERS['/api/status'] = STATUS;
+            }
+        });
         expect(errors).toEqual([]);
     });
 
@@ -316,6 +363,28 @@ describe('App', () => {
         } finally {
             ANSWERS['/api/model-configs'] = list;
         }
+    }
+
+    /** Makes the server report one more finished download, with `change` to the rest of its status, and runs the
+     *  pages' polls of the status as if a second had passed. */
+    async function finishDownload(change: Partial<ServerStatus> = {}) {
+        const status = ANSWERS['/api/status'] as ServerStatus;
+        ANSWERS['/api/status'] = { ...status, ...change, finishedDownloads: status.finishedDownloads + 1 };
+        await act(async () => {
+            for (const [run] of timers.mock.calls.filter(([, delay]) => delay === 1000)) {
+                if (typeof run === 'function')
+                    await run();
+            }
+        });
+        await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+    }
+
+    function findRow(root: HTMLElement, name: string) {
+        return [...root.querySelectorAll('tr')].find(r => r.querySelector('td')?.textContent === name)!;
+    }
+
+    function findButton(text: string) {
+        return [...document.querySelectorAll('button')].find(b => b.textContent === text)!;
     }
 
     /** Forgets the tab that an earlier test chose, as on a page opened without one. */
