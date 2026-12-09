@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type EngineCheck } from '../base/engines.ts';
 import { getArg, getFamily, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
-import { getUsableLibDir } from '../downloads/gpu-libraries.ts';
+import { getUsableLibDir } from '../base/gpu-library-paths.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
 import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
 import { findEngineBuild, type EngineFolders } from './builds.ts';

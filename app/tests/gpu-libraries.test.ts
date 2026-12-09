@@ -12,8 +12,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type GpuLibraries } from '../src/base/engines.ts';
 import { findDownloadedChip, findInstalledLibraries, findLibraryFolder, findPathTooLong, findRocmVersion,
-    getChipName, getLibraryFolder, getUsableLibDir, MAX_AMD_PATH, planLibraryDownload }
+    getChipName, getLibraryFolder, planLibraryDownload }
     from '../src/downloads/gpu-libraries.ts';
+import { findShortPath, getUsableLibDir, MAX_AMD_PATH } from '../src/base/gpu-library-paths.ts';
 import { DownloadQueue } from '../src/downloads/queue.ts';
 import { getZipDataStart, inflateZipData, readZipEntries, readZipFile, type ReadBytes } from '../src/downloads/zip.ts';
 import { findChipFamily, findCudaRelease, findCudaVersion, getImportedLibraries, makeCudaLibraries,
@@ -298,8 +299,16 @@ describe.runIf(process.platform === 'win32')('paths too long for AMD\'s librarie
             length: path.join(deep, 'rocm-10.2.0').length + 1 + deepFile.length, limit: MAX_AMD_PATH });
     });
 
+    it('preserves non-ASCII characters in short names', async () => {
+        const folder = path.join(scratch, '\u00e9');
+        await mkdir(folder, { recursive: true });
+        const short = findShortPath(folder);
+        expect(short).toBeDefined();
+        expect(existsSync(short!)).toBe(true);
+    });
+
     it('gives the programs a too-deep library folder by its short name', async () => {
-        const libDir = path.join(scratch, 'a long folder name for the libraries '.repeat(3).trim(), 'bin');
+        const libDir = path.join(scratch, '\u00e9', 'a long folder name for the libraries '.repeat(3).trim(), 'bin');
         const kernels = path.join(libDir, 'rocblas', 'library', 'gfx1151');
         const name = 'k'.repeat(100) + '.hsaco';
         await mkdir(kernels, { recursive: true });

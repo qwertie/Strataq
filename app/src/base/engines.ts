@@ -126,7 +126,7 @@ export interface EngineSetupCheck {
     canBuild: boolean;
 }
 
-/** A folder of AMD's libraries in which some file's path would be too long for them (gpu-libraries.ts'
+/** A folder of AMD's libraries in which some file's path would be too long for them (gpu-library-paths.ts'
  *  MAX_AMD_PATH). */
 export interface PathTooLong {
     folder: string;

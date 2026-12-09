@@ -3,7 +3,7 @@
 // may not be longer than MAX_PATH.  ROCm 10.2.0's crash with an access violation instead of failing when one is
 // longer: on a Strix Halo, hipBLASLt's lookup of a tuning table's solution crashed with a 260-character path to the
 // kernel file it loads and worked with 259.  The app keeps its downloaded libraries in a short folder and starts the
-// programs with the folder's short (8.3) name when the long one is too deep (app/src/downloads/gpu-libraries.ts);
+// programs with the folder's short (8.3) name when the long one is too deep (app/src/base/gpu-library-paths.ts);
 // this check is for what is left: a volume without short names, or a program started by hand.
 #pragma once
 
@@ -14,7 +14,7 @@
 namespace strata::platform {
 
 /// The most characters a kernel file's path may have for AMD's libraries to open it: MAX_PATH less its end mark.
-/// app/src/downloads/gpu-libraries.ts keeps to the same limit.
+/// app/src/base/gpu-library-paths.ts keeps to the same limit.
 inline constexpr size_t kMaxLibraryPath = 259;
 
 /// Checks the AMD library `dll` that this process loaded (`libhipblaslt.dll`): "" when the path of every file in
