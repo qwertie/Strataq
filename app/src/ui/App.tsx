@@ -1,11 +1,11 @@
 import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 import { DialogHost } from './common/Dialog.tsx';
 import { Button } from './common/fields.tsx';
 import { Tabs } from './common/Tabs.tsx';
-import { server$, useStatusPolling } from './data/server.ts';
+import { refreshModelConfigs, server$, useStatusPolling } from './data/server.ts';
 import { ApiKeyDialog } from './parts/ApiKeyDialog.tsx';
 import { offerEngineDownloads } from './parts/offer-engine-downloads.tsx';
 import { AboutTab } from './tabs/about/AboutTab.tsx';
@@ -16,25 +16,30 @@ import { ModelsTab } from './tabs/models/ModelsTab.tsx';
 import { MonitorTab } from './tabs/monitor/MonitorTab.tsx';
 
 /** The tabs of the page, by key (the URL's hash) and label. */
-const TABS = [['models', 'Models'], ['download', 'Download'], ['chat', 'Chat'], ['monitor', 'Monitor'],
+const TABS = [['download', 'Download'], ['models', 'Models'], ['chat', 'Chat'], ['monitor', 'Monitor'],
     ['api', 'API Monitor'], ['about', 'About']] as const;
 type TabKey = typeof TABS[number][0];
 
-/** The selected tab, kept in the URL's hash so that a reload stays on it. */
-const tab$ = observable<TabKey>(getTabFromHash());
+/** The tab the reader chose, kept in the URL's hash so that a reload stays on it; undefined until they choose one. */
+const tab$ = observable<TabKey | undefined>(getTabFromHash());
 window.addEventListener('hashchange', () => tab$.set(getTabFromHash()));
-tab$.onChange(({ value }) => history.replaceState(null, '', `#${value}`));
+tab$.onChange(({ value }) => {
+    if (value)
+        history.replaceState(null, '', `#${value}`);
+});
 
 /** The whole page: a header with the tabs and the model's state, and the selected tab. */
 export const App = observer(function App() {
     useStatusPolling();
     useEffect(() => void offerEngineDownloads(() => tab$.set('download')), []);
-    const tab = tab$.get();
+    const [defaultTab, setDefaultTab] = useState<TabKey>();
+    useEffect(() => void findDefaultTab().then(setDefaultTab), []);
+    const tab = tab$.get() ?? defaultTab;
     return (
         <div className="app">
             <header className="app-header">
                 <h1>Strataq</h1>
-                <Tabs selected={tab$} tabs={TABS}/>
+                <Tabs selected={{ get: () => tab, set: key => tab$.set(key) }} tabs={TABS}/>
                 <div style={{ flex: 1 }}/>
                 <StatusPill/>
                 <Button className="icon-button" title="Light or dark theme" onClick={toggleTheme}>◐</Button>
@@ -74,9 +79,20 @@ const StatusPill = observer(function StatusPill() {
         </span>);
 });
 
-function getTabFromHash(): TabKey {
+/** Finds the tab to show until the reader chooses one: Download while there is no model configuration and no
+ *  downloaded model, else Models (also when the list cannot be read). */
+async function findDefaultTab(): Promise<TabKey> {
+    try {
+        await refreshModelConfigs();
+    } catch {
+        return 'models';
+    }
+    return server$.configs.get().length || server$.unconfiguredModels.get().length ? 'models' : 'download';
+}
+
+function getTabFromHash(): TabKey | undefined {
     const key = window.location.hash.slice(1);
-    return TABS.some(([k]) => k === key) ? key as TabKey : 'models';
+    return TABS.find(([k]) => k === key)?.[0];
 }
 
 /** Switches between light and dark, remembering the choice. */

@@ -3,10 +3,10 @@ import { type ReactNode } from 'react';
 
 import { type Holder } from './holders.ts';
 
-/** A row of tab buttons; the selected tab's key is kept in `selected`. The caller shows the selected tab's
- *  content, so that tabs that are not shown are not rendered (and stop polling). */
+/** A row of tab buttons; the selected tab's key is kept in `selected` (undefined while none is). The caller shows
+ *  the selected tab's content, so that tabs that are not shown are not rendered (and stop polling). */
 export const Tabs = observer(function Tabs<K extends string>(p: {
-    selected: Holder<K>;
+    selected: Holder<K | undefined>;
     tabs: readonly (readonly [key: K, label: ReactNode])[];
     className?: string;
 }) {

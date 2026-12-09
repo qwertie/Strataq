@@ -64,7 +64,7 @@ describe('App', () => {
     beforeAll(() => {
         vi.stubGlobal('fetch', async (url: string) => {
             const path = new URL(url, 'http://x').pathname;
-            return new Response(JSON.stringify(ANSWERS[path] ?? {}), { status: path in ANSWERS ? 200 : 404 });
+            return new Response(JSON.stringify(await ANSWERS[path] ?? {}), { status: path in ANSWERS ? 200 : 404 });
         });
         vi.stubGlobal('matchMedia', () => ({ matches: false }));
         vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
@@ -120,9 +120,7 @@ describe('App', () => {
 
     it('locks the fields that only this computer may change on a page opened from another computer', async () => {
         window.location.hash = 'models';
-        const list = ANSWERS['/api/model-configs'] as object;
-        ANSWERS['/api/model-configs'] = { ...list, fromOtherComputer: true };
-        try {
+        await withModelList({ fromOtherComputer: true }, async () => {
             await showApp();
             const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent === text)!;
             await act(async () => button('New model configuration').click());
@@ -138,9 +136,40 @@ describe('App', () => {
             for (const open of ['Model', 'GPUs', 'Temperature'])
                 expect(field(open).querySelector(':disabled')).toBeNull();
             expect(button('Advanced settings…').matches(':disabled')).toBe(true);
-        } finally {
-            ANSWERS['/api/model-configs'] = list;
-        }
+        });
+    });
+
+    it.each([['Download', 'no model configuration and no downloaded model', { configs: [], unconfigured: [] }],
+        ['Models', 'a model configuration', { unconfigured: [] }],
+        ['Models', 'a downloaded model', { configs: [] }]])(
+        'puts Download first, and opens on %s when the reader has %s', async (expected, _, change) => {
+        forgetChosenTab();
+        await withModelList(change, async () => {
+            const root = await showApp();
+            expect([...root.querySelectorAll('header [role="tab"]')].map(b => b.textContent))
+                .toEqual(['Download', 'Models', 'Chat', 'Monitor', 'API Monitor', 'About']);
+            expect(getSelectedTab(root)).toBe(expected);
+            expect(window.location.hash).toBe('');
+        });
+        expect(errors).toEqual([]);
+    });
+
+    it('keeps the tab the reader chose before the list of models arrived', async () => {
+        forgetChosenTab();
+        let answer!: () => void;
+        const list = new Promise(resolve => answer = () => resolve({ ...ANSWERS['/api/model-configs'] as object,
+            configs: [], unconfigured: [] }));
+        await withModelList(list, async () => {
+            const root = await showApp();
+            expect(getSelectedTab(root)).toBeUndefined();
+            await act(async () => [...root.querySelectorAll<HTMLElement>('header [role="tab"]')]
+                .find(b => b.textContent === 'About')!.click());
+            answer();
+            await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+            expect(getSelectedTab(root)).toBe('About');
+            expect(window.location.hash).toBe('#about');
+        });
+        expect(errors).toEqual([]);
     });
 
     it('recommends the larger pack that fits, and shows the installed size of a converted add-on', async () => {
@@ -201,6 +230,28 @@ describe('App', () => {
             expect(onChange).toHaveBeenLastCalledWith(expected);
         }
     });
+
+    /** Runs `test` while the server answers `/api/model-configs` with `change` applied to the usual list, or with
+     *  the promise `change` resolves to. */
+    async function withModelList(change: object, test: () => Promise<void>) {
+        const list = ANSWERS['/api/model-configs'] as object;
+        ANSWERS['/api/model-configs'] = change instanceof Promise ? change : { ...list, ...change };
+        try {
+            await test();
+        } finally {
+            ANSWERS['/api/model-configs'] = list;
+        }
+    }
+
+    /** Forgets the tab that an earlier test chose, as on a page opened without one. */
+    function forgetChosenTab() {
+        history.replaceState(null, '', window.location.pathname);
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+    }
+
+    function getSelectedTab(root: HTMLElement) {
+        return root.querySelector('header [role="tab"][aria-selected="true"]')?.textContent;
+    }
 
     /** Shows the page in a new element, waiting for its first answers. The page is removed after the test. */
     async function showApp() {
