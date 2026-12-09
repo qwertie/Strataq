@@ -3610,7 +3610,8 @@ struct Serve {
             int dev = 0;
             (void) cudaGetDevice(&dev);
             strata::serve::Memory& gpu = r.gpu(dev);
-            strata::core::read_reported_gpu_memory(dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified);
+            strata::core::read_reported_gpu_memory(dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified,
+                                                   gpu.share);
             const Model& m = *E.m;
             gpu.add("weights", m.dense_bytes);
             for (const auto& pk : m.packed)

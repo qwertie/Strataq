@@ -12,6 +12,7 @@
     "ab": "node scripts/ab-engine.ts",
     "benchmark": "node scripts/benchmark.ts",
     "parity": "node scripts/model-parity.ts",
+    "i18n": "node scripts/i18n.ts",
     "typecheck": "tsc --noEmit && tsc -p ../tools/source-rules",
     "test": "vitest run"
   },

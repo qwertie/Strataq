@@ -1,0 +1,437 @@
+{
+    "Models": {
+        "de": "Modelle",
+        "es": "Modelos",
+        "fr": "Modèles",
+        "ja": "モデル",
+        "ko": "모델",
+        "pt": "Modelos",
+        "ru": "Модели",
+        "zh": "模型"
+    },
+    "Chat": {
+        "de": "Chat",
+        "es": "Chat",
+        "fr": "Discussion",
+        "ja": "チャット",
+        "ko": "채팅",
+        "pt": "Chat",
+        "ru": "Чат",
+        "zh": "聊天"
+    },
+    "Monitor": {
+        "de": "Monitor",
+        "es": "Monitor",
+        "fr": "Moniteur",
+        "ja": "モニター",
+        "ko": "모니터",
+        "pt": "Monitor",
+        "ru": "Монитор",
+        "zh": "监视器"
+    },
+    "API Monitor": {
+        "de": "API-Monitor",
+        "es": "Monitor de API",
+        "fr": "Moniteur d'API",
+        "ja": "APIモニター",
+        "ko": "API 모니터",
+        "pt": "Monitor de API",
+        "ru": "Монитор API",
+        "zh": "API 监视器"
+    },
+    "About": {
+        "de": "Info",
+        "es": "Acerca de",
+        "fr": "À propos",
+        "ja": "情報",
+        "ko": "정보",
+        "pt": "Sobre",
+        "ru": "О программе",
+        "zh": "关于"
+    },
+    "Light or dark theme": {
+        "de": "Helles oder dunkles Design",
+        "es": "Tema claro u oscuro",
+        "fr": "Thème clair ou sombre",
+        "ja": "ライトまたはダークテーマ",
+        "ko": "밝은 테마 또는 어두운 테마",
+        "pt": "Tema claro ou escuro",
+        "ru": "Светлая или тёмная тема",
+        "zh": "浅色或深色主题"
+    },
+    "Server not reachable": {
+        "de": "Server nicht erreichbar",
+        "es": "No se puede conectar con el servidor",
+        "fr": "Serveur injoignable",
+        "ja": "サーバーに接続できません",
+        "ko": "서버에 연결할 수 없음",
+        "pt": "Servidor inacessível",
+        "ru": "Сервер недоступен",
+        "zh": "无法连接服务器"
+    },
+    "Connecting…": {
+        "de": "Verbinde…",
+        "es": "Conectando…",
+        "fr": "Connexion…",
+        "ja": "接続中…",
+        "ko": "연결 중…",
+        "pt": "Conectando…",
+        "ru": "Подключение…",
+        "zh": "正在连接…"
+    },
+    "Loading {name}…": {
+        "de": "Lade {name}…",
+        "es": "Cargando {name}…",
+        "fr": "Chargement de {name}…",
+        "ja": "{name} を読み込み中…",
+        "ko": "{name} 불러오는 중…",
+        "pt": "Carregando {name}…",
+        "ru": "Загрузка {name}…",
+        "zh": "正在加载 {name}…"
+    },
+    "No model loaded": {
+        "de": "Kein Modell geladen",
+        "es": "Ningún modelo cargado",
+        "fr": "Aucun modèle chargé",
+        "ja": "モデルが読み込まれていません",
+        "ko": "불러온 모델 없음",
+        "pt": "Nenhum modelo carregado",
+        "ru": "Модель не загружена",
+        "zh": "未加载模型"
+    },
+    "Reading prompt · {n}%": {
+        "de": "Liest den Prompt · {n} %",
+        "es": "Leyendo el prompt · {n} %",
+        "fr": "Lecture du prompt · {n} %",
+        "ja": "プロンプトを読み込み中 · {n}%",
+        "ko": "프롬프트 읽는 중 · {n}%",
+        "pt": "Lendo o prompt · {n}%",
+        "ru": "Чтение промпта · {n}%",
+        "zh": "正在读取提示词 · {n}%"
+    },
+    "Generating": {
+        "de": "Generiert",
+        "es": "Generando",
+        "fr": "Génération",
+        "ja": "生成中",
+        "ko": "생성 중",
+        "pt": "Gerando",
+        "ru": "Генерация",
+        "zh": "正在生成"
+    },
+    "Idle": {
+        "de": "Bereit",
+        "es": "Inactivo",
+        "fr": "Inactif",
+        "ja": "待機中",
+        "ko": "대기 중",
+        "pt": "Ocioso",
+        "ru": "Простой",
+        "zh": "空闲"
+    },
+    "Language": {
+        "de": "Sprache",
+        "es": "Idioma",
+        "fr": "Langue",
+        "ja": "言語",
+        "ko": "언어",
+        "pt": "Idioma",
+        "ru": "Язык",
+        "zh": "语言"
+    },
+    "Cancel": {
+        "de": "Abbrechen",
+        "es": "Cancelar",
+        "fr": "Annuler",
+        "ja": "キャンセル",
+        "ko": "취소",
+        "pt": "Cancelar",
+        "ru": "Отмена",
+        "zh": "取消"
+    },
+    "Not a number": {
+        "de": "Keine Zahl",
+        "es": "No es un número",
+        "fr": "Pas un nombre",
+        "ja": "数値ではありません",
+        "ko": "숫자가 아닙니다",
+        "pt": "Não é um número",
+        "ru": "Не число",
+        "zh": "不是数字"
+    },
+    "At least {n}": {
+        "de": "Mindestens {n}",
+        "es": "Como mínimo {n}",
+        "fr": "Au moins {n}",
+        "ja": "{n} 以上",
+        "ko": "{n} 이상",
+        "pt": "No mínimo {n}",
+        "ru": "Не меньше {n}",
+        "zh": "至少 {n}"
+    },
+    "At most {n}": {
+        "de": "Höchstens {n}",
+        "es": "Como máximo {n}",
+        "fr": "Au plus {n}",
+        "ja": "{n} 以下",
+        "ko": "{n} 이하",
+        "pt": "No máximo {n}",
+        "ru": "Не больше {n}",
+        "zh": "至多 {n}"
+    },
+    "More information": {
+        "de": "Mehr Informationen",
+        "es": "Más información",
+        "fr": "Plus d'informations",
+        "ja": "詳細情報",
+        "ko": "자세한 정보",
+        "pt": "Mais informações",
+        "ru": "Подробнее",
+        "zh": "更多信息"
+    },
+    "The picture could not be read.": {
+        "de": "Das Bild konnte nicht gelesen werden.",
+        "es": "No se pudo leer la imagen.",
+        "fr": "L'image n'a pas pu être lue.",
+        "ja": "画像を読み込めませんでした。",
+        "ko": "그림을 읽을 수 없습니다.",
+        "pt": "Não foi possível ler a imagem.",
+        "ru": "Не удалось прочитать изображение.",
+        "zh": "无法读取图片。"
+    },
+    "The file dialog did not open: {error}": {
+        "de": "Der Dateidialog ließ sich nicht öffnen: {error}",
+        "es": "No se abrió el diálogo de archivos: {error}",
+        "fr": "La fenêtre de choix de fichier ne s'est pas ouverte : {error}",
+        "ja": "ファイルダイアログを開けませんでした: {error}",
+        "ko": "파일 대화 상자를 열지 못했습니다: {error}",
+        "pt": "A janela de arquivos não abriu: {error}",
+        "ru": "Не удалось открыть окно выбора файла: {error}",
+        "zh": "无法打开文件对话框：{error}"
+    },
+    "Browse…": {
+        "de": "Durchsuchen…",
+        "es": "Examinar…",
+        "fr": "Parcourir…",
+        "ja": "参照…",
+        "ko": "찾아보기…",
+        "pt": "Procurar…",
+        "ru": "Обзор…",
+        "zh": "浏览…"
+    },
+    "On": {
+        "de": "An",
+        "es": "Sí",
+        "fr": "Oui",
+        "ja": "オン",
+        "ko": "켜짐",
+        "pt": "Ligado",
+        "ru": "Вкл.",
+        "zh": "开"
+    },
+    "Off": {
+        "de": "Aus",
+        "es": "No",
+        "fr": "Non",
+        "ja": "オフ",
+        "ko": "꺼짐",
+        "pt": "Desligado",
+        "ru": "Выкл.",
+        "zh": "关"
+    },
+    "(default)": {
+        "de": "(Standard)",
+        "es": "(predeterminado)",
+        "fr": "(par défaut)",
+        "ja": "(既定)",
+        "ko": "(기본값)",
+        "pt": "(padrão)",
+        "ru": "(по умолчанию)",
+        "zh": "（默认）"
+    },
+    "default": {
+        "de": "Standard",
+        "es": "predeterminado",
+        "fr": "par défaut",
+        "ja": "既定",
+        "ko": "기본값",
+        "pt": "padrão",
+        "ru": "по умолчанию",
+        "zh": "默认"
+    },
+    "Performance hacks": {
+        "de": "Leistungs-Hacks",
+        "es": "Trucos de rendimiento",
+        "fr": "Astuces de performance",
+        "ja": "高速化ハック",
+        "ko": "성능 핵",
+        "pt": "Truques de desempenho",
+        "ru": "Хаки производительности",
+        "zh": "性能技巧"
+    },
+    "settings.hacks-help": {
+        "en": "These can reduce output quality. They weren't called hacks in the original Strata, but they are.",
+        "de": "Diese können die Qualität der Ausgabe senken. Im ursprünglichen Strata hießen sie nicht Hacks, aber sie sind welche.",
+        "es": "Pueden empeorar la calidad de las respuestas. En el Strata original no se llamaban trucos, pero lo son.",
+        "fr": "Elles peuvent dégrader la qualité des réponses. Le Strata d'origine ne les appelait pas des astuces, mais c'en sont.",
+        "ja": "出力の品質が下がることがあります。元の Strata ではハックと呼ばれていませんでしたが、実際にはハックです。",
+        "ko": "출력 품질이 떨어질 수 있습니다. 원래 Strata에서는 핵이라고 부르지 않았지만, 핵이 맞습니다.",
+        "pt": "Podem piorar a qualidade das respostas. No Strata original não se chamavam truques, mas são.",
+        "ru": "Они могут ухудшить качество ответов. В исходной Strata их не называли хаками, но это хаки.",
+        "zh": "这些可能降低输出质量。原版 Strata 没有称它们为技巧，但它们确实是。"
+    },
+    "Settings": {
+        "de": "Einstellungen",
+        "es": "Ajustes",
+        "fr": "Réglages",
+        "ja": "設定",
+        "ko": "설정",
+        "pt": "Configurações",
+        "ru": "Настройки",
+        "zh": "设置"
+    },
+    "API key needed": {
+        "de": "API-Schlüssel nötig",
+        "es": "Se necesita la clave de API",
+        "fr": "Clé d'API requise",
+        "ja": "API キーが必要です",
+        "ko": "API 키가 필요합니다",
+        "pt": "Chave de API necessária",
+        "ru": "Нужен ключ API",
+        "zh": "需要 API 密钥"
+    },
+    "Use this key": {
+        "de": "Diesen Schlüssel verwenden",
+        "es": "Usar esta clave",
+        "fr": "Utiliser cette clé",
+        "ja": "このキーを使う",
+        "ko": "이 키 사용",
+        "pt": "Usar esta chave",
+        "ru": "Использовать этот ключ",
+        "zh": "使用此密钥"
+    },
+    "Strataq did not accept the API key this browser kept.": {
+        "de": "Strataq hat den API-Schlüssel, den dieser Browser gespeichert hatte, nicht angenommen.",
+        "es": "Strataq no aceptó la clave de API que guardaba este navegador.",
+        "fr": "Strataq n'a pas accepté la clé d'API que ce navigateur avait gardée.",
+        "ja": "このブラウザーが保存していた API キーを Strataq は受け付けませんでした。",
+        "ko": "Strataq가 이 브라우저에 저장된 API 키를 받아들이지 않았습니다.",
+        "pt": "O Strataq não aceitou a chave de API que este navegador guardou.",
+        "ru": "Strataq не принял ключ API, сохранённый в этом браузере.",
+        "zh": "Strataq 没有接受此浏览器保存的 API 密钥。"
+    },
+    "api-key.question": {
+        "en": "This page was opened from another computer, so Strataq asks for its API key. You find it on the computer that runs Strataq, in the Connect your apps section of the Models tab. This browser keeps it for next time.",
+        "de": "Diese Seite wurde von einem anderen Computer aus geöffnet, daher fragt Strataq nach seinem API-Schlüssel. Du findest ihn auf dem Computer, auf dem Strataq läuft, im Abschnitt „Deine Apps verbinden“ auf dem Tab „Modelle“. Dieser Browser merkt ihn sich für das nächste Mal.",
+        "es": "Esta página se abrió desde otro ordenador, así que Strataq pide su clave de API. La encontrarás en el ordenador que ejecuta Strataq, en la sección Conecta tus aplicaciones de la pestaña Modelos. Este navegador la guarda para la próxima vez.",
+        "fr": "Cette page a été ouverte depuis un autre ordinateur, donc Strataq demande sa clé d'API. Vous la trouverez sur l'ordinateur qui exécute Strataq, dans la section Connecter vos applications de l'onglet Modèles. Ce navigateur la garde pour la prochaine fois.",
+        "ja": "このページは別のコンピューターから開かれたため、Strataq は API キーを求めています。キーは Strataq を実行しているコンピューターの「モデル」タブの「アプリを接続」にあります。このブラウザーは次回のためにキーを保存します。",
+        "ko": "이 페이지는 다른 컴퓨터에서 열렸으므로 Strataq가 API 키를 묻습니다. 키는 Strataq를 실행하는 컴퓨터의 모델 탭에 있는 앱 연결 섹션에서 찾을 수 있습니다. 이 브라우저는 다음을 위해 키를 기억합니다.",
+        "pt": "Esta página foi aberta de outro computador, então o Strataq pede a chave de API dele. Você a encontra no computador que roda o Strataq, na seção Conecte os seus aplicativos da aba Modelos. Este navegador a guarda para a próxima vez.",
+        "ru": "Эта страница открыта с другого компьютера, поэтому Strataq просит его ключ API. Ключ можно найти на компьютере, где работает Strataq, в разделе «Подключение приложений» на вкладке «Модели». Этот браузер запомнит его на следующий раз.",
+        "zh": "此页面是从另一台电脑打开的，所以 Strataq 需要它的 API 密钥。你可以在运行 Strataq 的电脑上，在“模型”标签页的“连接你的应用”部分找到它。此浏览器会保存它，供下次使用。"
+    },
+    "Engines for your card": {
+        "de": "Engines für deine Grafikkarte",
+        "es": "Motores para tu tarjeta",
+        "fr": "Moteurs pour votre carte",
+        "ja": "お使いのカード用のエンジン",
+        "ko": "그래픽 카드용 엔진",
+        "pt": "Motores para a sua placa",
+        "ru": "Движки для вашей видеокарты",
+        "zh": "适用于你的显卡的引擎"
+    },
+    "Not now": {
+        "de": "Nicht jetzt",
+        "es": "Ahora no",
+        "fr": "Pas maintenant",
+        "ja": "今はしない",
+        "ko": "나중에",
+        "pt": "Agora não",
+        "ru": "Не сейчас",
+        "zh": "暂不"
+    },
+    "engine-setup.offer": {
+        "en": "You need to download the engines for your card (GPU) before you can use any AI model. Download now?",
+        "de": "Bevor du ein KI-Modell verwenden kannst, musst du die Engines für deine Grafikkarte (GPU) herunterladen. Jetzt herunterladen?",
+        "es": "Antes de poder usar cualquier modelo de IA, tienes que descargar los motores para tu tarjeta (GPU). ¿Descargarlos ahora?",
+        "fr": "Vous devez télécharger les moteurs pour votre carte (GPU) avant de pouvoir utiliser un modèle d'IA. Les télécharger maintenant ?",
+        "ja": "AI モデルを使う前に、お使いのカード (GPU) 用のエンジンをダウンロードする必要があります。今すぐダウンロードしますか?",
+        "ko": "AI 모델을 쓰려면 먼저 그래픽 카드(GPU)용 엔진을 내려받아야 합니다. 지금 내려받을까요?",
+        "pt": "Você precisa baixar os motores para a sua placa (GPU) antes de usar qualquer modelo de IA. Baixar agora?",
+        "ru": "Прежде чем пользоваться какой-либо моделью ИИ, нужно скачать движки для вашей видеокарты (GPU). Скачать сейчас?",
+        "zh": "在使用任何 AI 模型之前，你需要下载适用于你的显卡（GPU）的引擎。现在下载吗？"
+    },
+    "{name} (up to {size}, from {source})": {
+        "de": "{name} (bis zu {size}, von {source})",
+        "es": "{name} (hasta {size}, de {source})",
+        "fr": "{name} (jusqu'à {size}, depuis {source})",
+        "ja": "{name} (最大 {size}、{source} から)",
+        "ko": "{name}(최대 {size}, {source}에서)",
+        "pt": "{name} (até {size}, de {source})",
+        "ru": "{name} (до {size}, с {source})",
+        "zh": "{name}（最多 {size}，来自 {source}）"
+    },
+    "{name} ({size}, from {source})": {
+        "de": "{name} ({size}, von {source})",
+        "es": "{name} ({size}, de {source})",
+        "fr": "{name} ({size}, depuis {source})",
+        "ja": "{name} ({size}、{source} から)",
+        "ko": "{name}({size}, {source}에서)",
+        "pt": "{name} ({size}, de {source})",
+        "ru": "{name} ({size}, с {source})",
+        "zh": "{name}（{size}，来自 {source}）"
+    },
+    " and ": {
+        "de": " und ",
+        "es": " y ",
+        "fr": " et ",
+        "ja": "、",
+        "ko": ", ",
+        "pt": " e ",
+        "ru": " и ",
+        "zh": "和"
+    },
+    "The engines could not be downloaded: {error}": {
+        "de": "Die Engines konnten nicht heruntergeladen werden: {error}",
+        "es": "No se pudieron descargar los motores: {error}",
+        "fr": "Les moteurs n'ont pas pu être téléchargés : {error}",
+        "ja": "エンジンをダウンロードできませんでした: {error}",
+        "ko": "엔진을 내려받지 못했습니다: {error}",
+        "pt": "Não foi possível baixar os motores: {error}",
+        "ru": "Не удалось скачать движки: {error}",
+        "zh": "无法下载引擎：{error}"
+    },
+    "Look again": {
+        "de": "Erneut suchen",
+        "es": "Buscar de nuevo",
+        "fr": "Chercher à nouveau",
+        "ja": "もう一度探す",
+        "ko": "다시 찾기",
+        "pt": "Procurar de novo",
+        "ru": "Поискать снова",
+        "zh": "重新查找"
+    },
+    "engine-setup.none": {
+        "en": "An engine is required to run AI models, but no engines were found to download online.",
+        "de": "Zum Ausführen von KI-Modellen ist eine Engine nötig, aber online wurden keine Engines zum Herunterladen gefunden.",
+        "es": "Se necesita un motor para ejecutar modelos de IA, pero no se encontró ningún motor para descargar en línea.",
+        "fr": "Un moteur est nécessaire pour exécuter des modèles d'IA, mais aucun moteur à télécharger n'a été trouvé en ligne.",
+        "ja": "AI モデルを実行するにはエンジンが必要ですが、オンラインでダウンロードできるエンジンが見つかりませんでした。",
+        "ko": "AI 모델을 실행하려면 엔진이 필요하지만, 온라인에서 내려받을 수 있는 엔진을 찾지 못했습니다.",
+        "pt": "É preciso um motor para rodar modelos de IA, mas nenhum motor para baixar foi encontrado online.",
+        "ru": "Для запуска моделей ИИ нужен движок, но движков для скачивания в сети не найдено.",
+        "zh": "运行 AI 模型需要引擎，但在网上没有找到可下载的引擎。"
+    },
+    "engine-setup.build": {
+        "en": "This Strataq runs from its source code, so you can build the engines instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click Build it beside the engine in a model configuration on the Models tab.",
+        "de": "Dieses Strataq läuft aus seinem Quellcode, also kannst du die Engines stattdessen bauen: Führe Build-engine.cmd (Windows) oder Build-engine.sh (Linux) in seinem Ordner aus, oder klicke in einer Modellkonfiguration auf dem Tab „Modelle“ neben der Engine auf „Bauen“.",
+        "es": "Este Strataq se ejecuta desde su código fuente, así que puedes compilar los motores: ejecuta Build-engine.cmd (Windows) o Build-engine.sh (Linux) en su carpeta, o haz clic en Compilarlo junto al motor en una configuración de modelo de la pestaña Modelos.",
+        "fr": "Ce Strataq tourne à partir de son code source, vous pouvez donc compiler les moteurs : lancez Build-engine.cmd (Windows) ou Build-engine.sh (Linux) dans son dossier, ou cliquez sur Le compiler à côté du moteur dans une configuration de modèle de l'onglet Modèles.",
+        "ja": "この Strataq はソースコードから動いているので、代わりにエンジンをビルドできます。フォルダー内の Build-engine.cmd (Windows) か Build-engine.sh (Linux) を実行するか、「モデル」タブのモデル構成でエンジンの横の「ビルドする」をクリックしてください。",
+        "ko": "이 Strataq는 소스 코드에서 실행되므로 대신 엔진을 빌드할 수 있습니다. 폴더에서 Build-engine.cmd(Windows)나 Build-engine.sh(Linux)를 실행하거나, 모델 탭의 모델 구성에서 엔진 옆의 빌드하기를 클릭하세요.",
+        "pt": "Este Strataq roda a partir do código-fonte, então você pode compilar os motores: execute Build-engine.cmd (Windows) ou Build-engine.sh (Linux) na pasta dele, ou clique em Compilar ao lado do motor em uma configuração de modelo na aba Modelos.",
+        "ru": "Этот Strataq запущен из исходного кода, поэтому движки можно собрать: запустите Build-engine.cmd (Windows) или Build-engine.sh (Linux) в его папке или нажмите «Собрать» рядом с движком в конфигурации модели на вкладке «Модели».",
+        "zh": "这个 Strataq 是从源码运行的，所以你可以改为构建引擎：在它的文件夹中运行 Build-engine.cmd（Windows）或 Build-engine.sh（Linux），或在“模型”标签页的模型配置中点击引擎旁边的“构建”。"
+    }
+}

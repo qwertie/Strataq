@@ -2876,7 +2876,8 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
     for (const PagedCard& card : cards_) {
         const strata::core::PagePoolReport r = card.experts.pool().report();
         strata::serve::Memory& gpu = report.at(card.id);
-        strata::core::read_reported_gpu_memory(card.dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified);
+        strata::core::read_reported_gpu_memory(card.dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified,
+                                               gpu.share);
         gpu.add_blocks(card.experts.pool().get_memory_blocks());
         gpu.add_blocks(strata::core::get_memory_manager().get_blocks(card.id));
         gpu.pool_pages = r.total.pages;

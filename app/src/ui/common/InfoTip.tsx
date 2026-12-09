@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+import { t } from '../i18n.ts';
+
 /** Default width of help without wide content, in pixels. */
 const POPUP_WIDTH = 380;
 
@@ -27,7 +29,7 @@ export function InfoTip(p: { children: ReactNode; width?: number }) {
     }, [place]);
 
     return (
-        <span ref={icon} className="infotip" tabIndex={0} aria-label="More information"
+        <span ref={icon} className="infotip" tabIndex={0} aria-label={t('More information')}
             onMouseEnter={show} onMouseLeave={hideSoon} onFocus={show} onBlur={hideSoon}>
             🛈
             {place && createPortal(

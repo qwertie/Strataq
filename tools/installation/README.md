@@ -86,7 +86,7 @@ Nothing is downloaded when the PC has a matching SDK (`app/src/downloads/gpu-lib
 
 AMD's libraries differ by chip, so the app needs the card's chip first. On Linux the kernel tells it
 (`/sys/class/kfd/kfd/topology/nodes/*/properties`). On Windows only the HIP runtime can, so the app downloads the
-package and the files every chip needs first, then runs the package's `strata-device --list-devices` with them, and
+package and the files every chip needs first, then runs the package's `strataq-util --list-devices` with them, and
 then downloads the chip's files. The page's size is then an upper bound ("up to").
 
 ## Steps
@@ -114,8 +114,8 @@ then downloads the chip's files. The page's size is then an upper bound ("up to"
        tools\installation\out\strataq-engines-v<version>-windows-hip.json
    ```
 
-   `package-engines.ts` fails if the build lacks a picture reader (`strata-vision`, and `strata-vision-hip` and
-   `strata-device` for AMD), since Build-engine only warns when the picture reader does not build.
+   `package-engines.ts` fails if the build lacks a picture reader (`strata-vision`, and `strata-vision-hip` for AMD)
+   or `strataq-util`, since Build-engine only warns when the picture reader does not build.
 3. Test the draft (below) on a PC that has never built Strataq: install the installer, let it download the engines,
    load a model and send one request. Then publish the draft.
 
@@ -221,8 +221,8 @@ On 2026-12-08, on Windows 11 with an AMD Radeon 8060S (gfx1151): a HIP build of 
 against ROCm 10.2.0 (from `https://stable.repo.amd.com/rocm/whl-next/`) was packed with `package-engines.ts` (29 MB
 zip; it was not a portable build), served as a fake release through `STRATAQ_RELEASES_URL`, and downloaded by the
 server into an empty app data folder after `POST /api/engines/download`: the package, then 61 MB of ROCm files that
-every chip needs, then, once `strata-device` had found gfx1151, 20 MB of gfx1151's files (229 MB once unpacked).
-With no ROCm SDK on `PATH`, the server then loaded a Qwen3.8 model on that engine and answered a chat request.
+every chip needs, then, once `strata-device` (now `strataq-util`) had found gfx1151, 20 MB of gfx1151's files
+(229 MB once unpacked). With no ROCm SDK on `PATH`, the server then loaded a Qwen3.8 model on that engine and answered a chat request.
 `get-engines.ts` was run the same way against an older package. With the app data folder at a ~145-character path,
 the engine crashed in rocBLAS while it loaded its kernels (paths of ~280 characters); at the default folder's length
 it ran.

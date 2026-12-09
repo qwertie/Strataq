@@ -25,7 +25,7 @@ export interface EngineSetupPlan {
     packageFolder?: string;
     /** The GPU libraries that the package needs and the computer lacks, each with the chip of the AMD card it is for:
      *  null for NVIDIA's, which are the same for every card, and undefined if the chip is found only once the package
-     *  and the libraries every card needs are on the computer (on Windows, by running the package's strata-device). */
+     *  and the libraries every card needs are on the computer (on Windows, by running the package's strataq-util). */
     libraries: { libs: GpuLibraries; chip: string | null | undefined }[];
 }
 
@@ -99,7 +99,7 @@ export async function queueEngineSetup(plan: EngineSetupPlan, folders: EngineFol
     for (const { libs } of plan.libraries.filter(l => l.chip === undefined)) {
         const libDir = path.join(getLibraryFolder(folders.gpuLibraries, libs), libs.libDir);
         placeBesidePrograms(libs, libDir, plan.packageFolder!);
-        const exe = path.join(plan.packageFolder!, 'strata-device' + (process.platform === 'win32' ? '.exe' : ''));
+        const exe = path.join(plan.packageFolder!, 'strataq-util' + (process.platform === 'win32' ? '.exe' : ''));
         const chips = await findAmdChips({ exe, env: addLibDirs(process.env, [libDir]) });
         const chip = chips.find(c => libs.chips!.includes(c));
         if (!chip)
@@ -123,9 +123,9 @@ function getDownloadSize(download: NewDownload | undefined): number {
     return download?.items.reduce((sum, item) => sum + getItemSize(item), 0) ?? 0;
 }
 
-/** Finds the chips of the computer's AMD cards (findAmdChips), with the newest strata-device that can run. */
+/** Finds the chips of the computer's AMD cards (findAmdChips), with the newest strataq-util that can run. */
 async function findCardChips(folders: EngineFolders): Promise<string[]> {
-    const device = findEngineBuild('strata-device', folders);
+    const device = findEngineBuild('strataq-util', folders);
     return findAmdChips(device && !device.missingLibraries
         ? { exe: device.exe, env: addLibDirs(process.env, device.libDirs) } : undefined);
 }

@@ -23,7 +23,7 @@ import { findCudaVersion, findRocmBuild, getImportedLibraries, makeCudaLibraries
     from './gpu-library-manifests.ts';
 
 /** The programs an engine package holds, without `.exe`. */
-const PROGRAMS = ['strata-qwen4', 'strata-ds41', 'strata-q36', 'strata-vision', 'strata-vision-hip', 'strata-device'];
+const PROGRAMS = ['strata-qwen4', 'strata-ds41', 'strata-q36', 'strata-vision', 'strata-vision-hip', 'strataq-util'];
 
 /** Microsoft's C++ runtime libraries that AMD's ROCm libraries for Windows import, which Microsoft lets programs
  *  carry beside them (the "Distributable Code" of Visual Studio's license). The engines link the runtime statically
@@ -55,8 +55,8 @@ mkdirSync(contents, { recursive: true });
 
 const programs = PROGRAMS.filter(p => existsSync(path.join(buildFolder, exe(p))));
 // Build-engine only warns when a picture reader fails to build
-// The app runs strata-device to find the chip of an AMD card on Windows
-const required = ['strata-qwen4', 'strata-vision', ...backend === 'hip' ? ['strata-vision-hip', 'strata-device'] : []];
+// The app runs strataq-util to read the GPUs for the Monitor tab, and to find the chip of an AMD card on Windows
+const required = ['strata-qwen4', 'strata-vision', 'strataq-util', ...backend === 'hip' ? ['strata-vision-hip'] : []];
 for (const program of required) {
     if (!programs.includes(program))
         throw new Error(`${buildFolder} holds no ${program}: build it first (Build-engine says why it was not `

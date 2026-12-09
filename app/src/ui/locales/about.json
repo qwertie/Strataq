@@ -1,0 +1,94 @@
+{
+    "About Strataq": {
+        "de": "Über Strataq",
+        "es": "Acerca de Strataq",
+        "fr": "À propos de Strataq",
+        "ja": "Strataq について",
+        "ko": "Strataq 정보",
+        "pt": "Sobre o Strataq",
+        "ru": "О Strataq",
+        "zh": "关于 Strataq"
+    },
+    "about.intro": {
+        "en": "Strataq runs large mixture-of-experts models on one PC with an NVIDIA or AMD GPU, keeping the experts a token needs in the GPU and the rest in RAM or on the SSD.",
+        "de": "Strataq führt große Mixture-of-Experts-Modelle auf einem PC mit einer NVIDIA- oder AMD-GPU aus. Die Experten, die ein Token braucht, liegen in der GPU, der Rest im RAM oder auf der SSD.",
+        "es": "Strataq ejecuta grandes modelos de mezcla de expertos en un PC con una GPU de NVIDIA o AMD: guarda en la GPU los expertos que necesita cada token y el resto en la RAM o en el SSD.",
+        "fr": "Strataq exécute de grands modèles à mélange d'experts sur un seul PC équipé d'un GPU NVIDIA ou AMD : les experts dont un token a besoin restent dans le GPU, les autres dans la RAM ou sur le SSD.",
+        "ja": "Strataq は、NVIDIA または AMD の GPU を 1 枚積んだ PC で大規模な混合エキスパート (MoE) モデルを動かします。トークンが必要とするエキスパートを GPU に置き、残りを RAM または SSD に置きます。",
+        "ko": "Strataq는 NVIDIA 또는 AMD GPU가 있는 PC 한 대에서 대형 전문가 혼합(MoE) 모델을 실행합니다. 토큰에 필요한 전문가는 GPU에, 나머지는 RAM이나 SSD에 둡니다.",
+        "pt": "O Strataq executa grandes modelos de mistura de especialistas num PC com uma GPU NVIDIA ou AMD: mantém na GPU os especialistas de que cada token precisa e o resto na RAM ou no SSD.",
+        "ru": "Strataq запускает большие модели со смесью экспертов на одном ПК с видеокартой NVIDIA или AMD: эксперты, нужные токену, хранятся в GPU, остальные — в ОЗУ или на SSD.",
+        "zh": "Strataq 在一台装有 NVIDIA 或 AMD GPU 的电脑上运行大型混合专家模型：令牌需要的专家放在 GPU 中，其余放在内存或 SSD 上。"
+    },
+    "It is a fork of": {
+        "de": "Es ist ein Fork von",
+        "es": "Es una bifurcación de",
+        "fr": "C'est un fork de",
+        "ja": "次のプロジェクトのフォークです:",
+        "ko": "다음 프로젝트의 포크입니다:",
+        "pt": "É um fork de",
+        "ru": "Это ответвление проекта",
+        "zh": "它是以下项目的分支："
+    },
+    "User data folder:": {
+        "de": "Ordner für Benutzerdaten:",
+        "es": "Carpeta de datos del usuario:",
+        "fr": "Dossier des données utilisateur :",
+        "ja": "ユーザーデータフォルダー:",
+        "ko": "사용자 데이터 폴더:",
+        "pt": "Pasta de dados do usuário:",
+        "ru": "Папка данных пользователя:",
+        "zh": "用户数据文件夹："
+    },
+    "Engine:": {
+        "de": "Engine:",
+        "es": "Motor:",
+        "fr": "Moteur :",
+        "ja": "エンジン:",
+        "ko": "엔진:",
+        "pt": "Motor:",
+        "ru": "Движок:",
+        "zh": "引擎："
+    },
+    "API key": {
+        "de": "API-Schlüssel",
+        "es": "Clave de API",
+        "fr": "Clé d'API",
+        "ja": "API キー",
+        "ko": "API 키",
+        "pt": "Chave de API",
+        "ru": "Ключ API",
+        "zh": "API 密钥"
+    },
+    "about.api-key-help": {
+        "en": "Only needed when this page is opened from another computer: the page asks for it then. It is kept in this browser. The computer that runs Strataq shows it on the Models tab.",
+        "de": "Nur nötig, wenn diese Seite von einem anderen Computer aus geöffnet wird: Die Seite fragt dann danach. Er wird in diesem Browser gespeichert. Der Computer, auf dem Strataq läuft, zeigt ihn auf dem Tab „Modelle“.",
+        "es": "Solo se necesita cuando esta página se abre desde otro ordenador: entonces la página la pide. Se guarda en este navegador. El ordenador que ejecuta Strataq la muestra en la pestaña Modelos.",
+        "fr": "Nécessaire seulement quand cette page est ouverte depuis un autre ordinateur : la page la demande alors. Elle est gardée dans ce navigateur. L'ordinateur qui exécute Strataq l'affiche dans l'onglet Modèles.",
+        "ja": "このページを別のコンピューターから開いたときだけ必要で、そのときページが尋ねます。キーはこのブラウザーに保存されます。Strataq を実行しているコンピューターでは「モデル」タブに表示されます。",
+        "ko": "이 페이지를 다른 컴퓨터에서 열었을 때만 필요하며, 그때 페이지가 묻습니다. 키는 이 브라우저에 저장됩니다. Strataq를 실행하는 컴퓨터는 모델 탭에 키를 보여 줍니다.",
+        "pt": "Só é necessária quando esta página é aberta de outro computador: a página a pede então. Ela fica guardada neste navegador. O computador que roda o Strataq a mostra na aba Modelos.",
+        "ru": "Нужен, только когда эта страница открыта с другого компьютера: тогда страница его спросит. Он хранится в этом браузере. Компьютер, на котором работает Strataq, показывает его на вкладке «Модели».",
+        "zh": "仅当从另一台电脑打开此页面时才需要：届时页面会询问。它保存在此浏览器中。运行 Strataq 的电脑会在“模型”标签页上显示它。"
+    },
+    "(none)": {
+        "de": "(keiner)",
+        "es": "(ninguna)",
+        "fr": "(aucune)",
+        "ja": "(なし)",
+        "ko": "(없음)",
+        "pt": "(nenhuma)",
+        "ru": "(нет)",
+        "zh": "（无）"
+    },
+    "Save": {
+        "de": "Speichern",
+        "es": "Guardar",
+        "fr": "Enregistrer",
+        "ja": "保存",
+        "ko": "저장",
+        "pt": "Salvar",
+        "ru": "Сохранить",
+        "zh": "保存"
+    }
+}

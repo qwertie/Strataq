@@ -20,7 +20,7 @@ option to use local builds. For a HIP build it adds the ROCm folder of the build
 
 Build the engine of your model (`strata-qwen4` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
-The llama.cpp commit that the CUDA prompt kernels are tested with is in `engine/third_party/llama.cpp.commit`.
+The engine's vendored ggml and the picture reader share the llama.cpp pin in `engine/third_party/llama.cpp.commit`.
 
 With CMake on Linux, for AMD (HIP):
 
@@ -31,7 +31,7 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 ```
 
 - `CMAKE_HIP_ARCHITECTURES` is one architecture or a list (`"gfx1100;gfx1201"`). At start the engine and
-  `strata-device` compare each card with the list the program was built for, and stop with the card's name when it is
+  `strataq-util` compare each card with the list the program was built for, and stop with the card's name when it is
   not on it.
 - Without `-DSTRATA_BUILD_DSV41=ON` there is no `strata-ds41` target. Copy it too when you copy a build folder's
   options to a new one.
@@ -44,9 +44,10 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 
 Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a separate
 CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines (`Build-engine strata-vision`
-builds only it): it downloads llama.cpp's source at the commit in `engine/third_party/llama.cpp.commit` into
-`engine/third_party/llama.cpp` with curl and tar, builds the readers in `engine/build/vision-*` and copies them beside the
-engines. By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
+builds only it): it downloads llama.cpp's source at the shared pin into `engine/third_party/llama.cpp` with curl and tar,
+builds the readers in revision-specific `engine/build/vision-*` folders and copies them beside the engines.
+The reader build backports Qwen4 tokenizer support from llama.cpp #33626.
+By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
 With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader, `strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`,
 `strata-vision` reads on an NVIDIA card; otherwise it reads on the CPU. The app looks for it beside the engine
 program, then in the `build*` folders like an engine (their `bin` folders too). For an AMD card it starts `strata-vision-hip` and falls back to `strata-vision` on the CPU if that does not
@@ -90,7 +91,7 @@ engines, so parts of it may not match Strataq.
 Two things to know on Windows:
 
 - With an integrated Radeon in the PC, a discrete card is HIP device 1, not 0. `--gpu N` and the run config's `"gpu"`
-  use HIP's numbers; `strata-device --list-devices` prints them.
+  use HIP's numbers; `strataq-util --list-devices` prints them.
 - `hipMemGetInfo` does not subtract what the desktop and other programs hold on the card. The engine lowers its free
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.

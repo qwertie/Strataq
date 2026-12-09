@@ -2,10 +2,12 @@ import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
 import { useEffect, useState } from 'react';
 
+import { LANGUAGES, type Language } from '../base/translation.ts';
 import { DialogHost } from './common/Dialog.tsx';
 import { Button } from './common/fields.tsx';
 import { Tabs } from './common/Tabs.tsx';
 import { refreshModelConfigs, server$, useStatusPolling } from './data/server.ts';
+import { language, setLanguage, t } from './i18n.ts';
 import { ApiKeyDialog } from './parts/ApiKeyDialog.tsx';
 import { offerEngineDownloads } from './parts/offer-engine-downloads.tsx';
 import { AboutTab } from './tabs/about/AboutTab.tsx';
@@ -17,8 +19,8 @@ import { MonitorTab } from './tabs/monitor/MonitorTab.tsx';
 import { SettingsTab } from './tabs/settings/SettingsTab.tsx';
 
 /** The tabs of the page, by key (the URL's hash) and label. */
-const TABS = [['download', 'Download'], ['models', 'Models'], ['chat', 'Chat'], ['monitor', 'Monitor'],
-    ['settings', 'Settings'], ['api', 'API Monitor'], ['about', 'About']] as const;
+const TABS = [['download', t('Download')], ['models', t('Models')], ['chat', t('Chat')],
+    ['monitor', t('Monitor')], ['settings', t('Settings')], ['api', t('API Monitor')], ['about', t('About')]] as const;
 type TabKey = typeof TABS[number][0];
 
 /** The tab the reader chose, kept in the URL's hash so that a reload stays on it; undefined until they choose one. */
@@ -43,7 +45,8 @@ export const App = observer(function App() {
                 <Tabs selected={{ get: () => tab, set: key => tab$.set(key) }} tabs={TABS}/>
                 <div style={{ flex: 1 }}/>
                 <StatusPill/>
-                <Button className="icon-button" title="Light or dark theme" onClick={toggleTheme}>◐</Button>
+                <LanguagePicker/>
+                <Button className="icon-button" title={t('Light or dark theme')} onClick={toggleTheme}>◐</Button>
             </header>
             <main className="app-body" style={tab === 'chat' ? { overflow: 'hidden' } : undefined}>
                 {tab === 'models' && <ModelsTab/>}
@@ -63,18 +66,19 @@ export const App = observer(function App() {
 const StatusPill = observer(function StatusPill() {
     const s = server$.status.get();
     if (!server$.connected.get())
-        return <span className="pill pill-error">Server not reachable</span>;
+        return <span className="pill pill-error">{t('Server not reachable')}</span>;
     if (!s)
-        return <span className="pill">Connecting…</span>;
+        return <span className="pill">{t('Connecting…')}</span>;
     if (s.loading)
-        return <span className="pill pill-busy">Loading {s.loading}…</span>;
+        return <span className="pill pill-busy">{t('Loading {name}…', { name: s.loading })}</span>;
     if (!s.model)
-        return <span className="pill">No model loaded</span>;
+        return <span className="pill">{t('No model loaded')}</span>;
     const reading = s.active.find(r => r.state === 'reading');
     const generating = s.active.filter(r => r.state === 'generating');
-    const label = reading ? `Reading prompt · ${Math.round(100 * (reading.read ?? 0) / (reading.promptTokens || 1))}%`
-        : generating.length ? `Generating${generating.length > 1 ? ` ×${generating.length}` : ''}`
-        : 'Idle';
+    const label = reading
+        ? t('Reading prompt · {n}%', { n: Math.round(100 * (reading.read ?? 0) / (reading.promptTokens || 1)) })
+        : generating.length ? t('Generating') + (generating.length > 1 ? ` ×${generating.length}` : '')
+        : t('Idle');
     return (
         <span className={`pill ${reading || generating.length ? 'pill-busy' : 'pill-ok'}`}>
             {s.model.modelName} · {label}
@@ -90,6 +94,18 @@ async function findDefaultTab(): Promise<TabKey> {
         return 'models';
     }
     return server$.configs.get().length || server$.unconfiguredModels.get().length ? 'models' : 'download';
+}
+
+/** Chooses the page's language. A globe and each language's own name, so that a reader who cannot read the page's
+ *  language still finds it. */
+function LanguagePicker() {
+    return (
+        <label className="language-picker" title={t('Language')}>
+            <span aria-hidden>🌐</span>
+            <select value={language} aria-label={t('Language')} onChange={e => setLanguage(e.target.value as Language)}>
+                {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+            </select>
+        </label>);
 }
 
 function getTabFromHash(): TabKey | undefined {

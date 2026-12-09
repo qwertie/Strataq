@@ -8,6 +8,7 @@ import { askToConfirm } from '../common/Dialog.tsx';
 import { Button } from '../common/fields.tsx';
 import { FlexColumn, Section } from '../common/layout.tsx';
 import { callApi, server$ } from '../data/server.ts';
+import { t } from '../i18n.ts';
 
 /** The server's last answer to the check of the engines (offerEngineDownloads); undefined until it answers, and on a
  *  page of another computer. */
@@ -22,11 +23,16 @@ export async function offerEngineDownloads(showDownloads: () => void) {
     engineSetup$.set(check);
     if (!check || check.ready || check.declined || !check.downloads.length)
         return;
-    const ok = await askToConfirm({ title: 'Engines for your card', confirmLabel: 'Download', cancelLabel: 'Not now',
+    const ok = await askToConfirm({ title: t('Engines for your card'), confirmLabel: t('Download'),
+        cancelLabel: t('Not now'),
         message: <>
-            <p>You need to download the engines for your card (GPU) before you can use any AI model. Download now?</p>
-            <p className="muted">{check.downloads.map(d => `${d.title} (${d.isUpperBound ? 'up to ' : ''}`
-                + `${formatBytes(d.size)}, from ${d.source})`).join(' and ')}</p>
+            <p>{t('You need to download the engines for your card (GPU) before you can use any AI model. Download '
+                + 'now?', 'engine-setup.offer')}</p>
+            <p className="muted">{check.downloads.map(d => d.isUpperBound
+                ? t('{name} (up to {size}, from {source})', { name: d.title, size: formatBytes(d.size),
+                    source: d.source })
+                : t('{name} ({size}, from {source})', { name: d.title, size: formatBytes(d.size), source: d.source }))
+                .join(t(' and '))}</p>
         </> });
     if (!ok) {
         await callApi('POST', '/api/engines/setup/decline').catch(() => undefined);
@@ -36,7 +42,7 @@ export async function offerEngineDownloads(showDownloads: () => void) {
         await callApi('POST', '/api/engines/download');
         showDownloads();
     } catch (e) {
-        alert(`The engines could not be downloaded: ${(e as Error).message}`);
+        alert(t('The engines could not be downloaded: {error}', { error: (e as Error).message }));
     }
 }
 
@@ -49,15 +55,17 @@ export const EngineSetupNotice = observer(function EngineSetupNotice() {
     if (server$.status.model.get() || !check || check.ready || !check.problem)
         return null;
     return (
-        <Section title="Engines for your card"
-            actions={<Button disabled={busy} onClick={lookAgain}>Look again</Button>}>
+        <Section title={t('Engines for your card')}
+            actions={<Button disabled={busy} onClick={lookAgain}>{t('Look again')}</Button>}>
             <FlexColumn gap={6}>
-                <b>An engine is required to run AI models, but no engines were found to download online.</b>
+                <b>{t('An engine is required to run AI models, but no engines were found to download online.',
+                    'engine-setup.none')}</b>
                 <span>{check.problem}</span>
-                {check.canBuild && <span>This Strataq runs from its source code, so you can build the engines
-                    instead: run <code>Build-engine.cmd</code> (Windows) or <code>Build-engine.sh</code> (Linux) in
-                    its folder, or click <b>Build it</b> beside the engine in a model configuration on the Models
-                    tab.</span>}
+                {check.canBuild && <span>{t('This Strataq runs from its source code, so you can build the engines '
+                    + 'instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click '
+                    + 'Build it beside the engine in a model configuration on the Models tab.', 'engine-setup.build')}
+                </span>}
+
             </FlexColumn>
         </Section>);
 

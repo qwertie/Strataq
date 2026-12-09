@@ -110,6 +110,10 @@ int main() {
     card.commit_room = 0;
     check(format_memory_report(pool, {}).find("commit_room=0 name=card\n") != std::string::npos,
           "no commit room is distinct from an unknown limit");
+    card.share = strata::platform::GpuLocalMemory{100, 120, 30, 8};
+    check(format_memory_report(pool, {}).find("commit_room=0 in_share=30 share_free=0 borrowed=8 name=card\n") !=
+              std::string::npos,
+          "an integrated GPU's dedicated memory, its free part clamped at 0 when all programs commit more");
     budget.at("ram").mapped = 7;
     budget.shortfall = "the GPU's pool: out of memory";
     check(format_memory_report(budget, {}) == "MEMORY ram paused_count=0 paused_budget=5 mapped=7\nSETTINGS\n"

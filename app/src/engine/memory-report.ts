@@ -87,7 +87,7 @@ function parseMemoryLine(f: string[]): MemoryInfo {
 
 /** Numbers on a MEMORY line that describe the memory rather than a use of it. */
 const EXTRA_KEYS = ['mapped', 'pool_shared', 'dedicated_full', 'kept_free', 'dedicated_room', 'commit_room',
-    'pool_pages', 'allocated_pages', 'fragmented_pages', 'in_share', 'borrowed', 'gpu_borrowed', 'other_apps'];
+    'pool_pages', 'allocated_pages', 'fragmented_pages', 'in_share', 'share_free', 'borrowed'];
 
 function parsePairs(words: string[]): Record<string, number> {
     return Object.fromEntries(splitPairs(words).map(([k, v]) => [k, Number(v)]));

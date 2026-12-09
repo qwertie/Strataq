@@ -2,6 +2,7 @@ import { observer } from '@legendapp/state/react';
 import { useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 
 import { type Holder } from './holders.ts';
+import { t } from '../i18n.ts';
 import { InfoTip } from './InfoTip.tsx';
 import { useIssue } from './validation.ts';
 
@@ -75,9 +76,9 @@ export const NumberField = observer(function NumberField(p: FieldProps<number | 
     const [draft, setDraft] = useState<string>();
     const text = draft ?? (held == null ? '' : String(held));
     const parsed = text.trim() === '' ? undefined : Number(text.replaceAll(',', ''));
-    const typingError = parsed !== undefined && !Number.isFinite(parsed) ? 'Not a number' :
-        parsed !== undefined && p.min != null && parsed < p.min ? `At least ${p.min}` :
-        parsed !== undefined && p.max != null && parsed > p.max ? `At most ${p.max}` : undefined;
+    const typingError = parsed !== undefined && !Number.isFinite(parsed) ? t('Not a number') :
+        parsed !== undefined && p.min != null && parsed < p.min ? t('At least {n}', { n: p.min }) :
+        parsed !== undefined && p.max != null && parsed > p.max ? t('At most {n}', { n: p.max }) : undefined;
     return (
         <Field {...p} error={typingError}>
             <span className="number-field">

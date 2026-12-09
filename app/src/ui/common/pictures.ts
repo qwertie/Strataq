@@ -1,3 +1,5 @@
+import { t } from '../i18n.ts';
+
 /** Longest side, in pixels, of a picture that readPictureFile keeps as it is; a larger one is scaled down to it. */
 const MAX_SIDE = 2048;
 
@@ -36,7 +38,7 @@ function readAsDataUrl(file: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error ?? new Error('The picture could not be read.'));
+        reader.onerror = () => reject(reader.error ?? new Error(t('The picture could not be read.')));
         reader.readAsDataURL(file);
     });
 }

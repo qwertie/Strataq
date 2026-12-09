@@ -127,7 +127,7 @@ export function planLibraryDownload(libs: GpuLibraries, root: string, chip: stri
 
 /** Finds the chips of the computer's AMD cards (`gfx1151`), in the order the HIP runtime numbers them: on Linux from
  *  the kernel's list of compute devices, on Windows (where nothing tells it without the HIP runtime) from
- *  `strata-device --list-devices`, run as `device` says. Returns an empty list if there are none or it fails. */
+ *  `strataq-util --list-devices`, run as `device` says. Returns an empty list if there are none or it fails. */
 export async function findAmdChips(device?: { exe: string; env: NodeJS.ProcessEnv }): Promise<string[]> {
     if (process.platform !== 'win32') {
         const nodes = '/sys/class/kfd/kfd/topology/nodes';
