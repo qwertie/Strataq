@@ -79,6 +79,18 @@ describe('Engine lifecycle', () => {
         child.emit('exit', 0);
     });
 
+    it('clears loading status on exit and ignores stdout that arrives afterwards', async () => {
+        const starting = start();
+        child.stdout.write('READY 8192 requests\n');
+        const engine = await starting;
+        await writeLines('STATUS Loading the experts: 42%');
+        expect(engine.status).toBe('Loading the experts: 42%');
+        child.emit('exit', 3);
+        expect(engine.status).toBeUndefined();
+        await writeLines('STATUS Loading the experts: 43%');
+        expect(engine.status).toBeUndefined();
+    });
+
     it('rejects work after the process has exited', async () => {
         const starting = start();
         child.stdout.write('READY 8192 requests\n');

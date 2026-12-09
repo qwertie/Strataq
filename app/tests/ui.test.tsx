@@ -93,6 +93,21 @@ describe('App', () => {
         expect(errors).toEqual([]);
     });
 
+    it.each(['models', 'monitor'])('shows and clears engine loading status on %s', async tab => {
+        window.location.hash = tab;
+        const text = 'Loading the experts in the background: 42%';
+        ANSWERS['/api/status'] = { ...STATUS, model: { ...STATUS.model!, engineStatus: text } };
+        try {
+            const root = await showApp();
+            expect(root.textContent).toContain(text);
+            ANSWERS['/api/status'] = STATUS;
+            await runPolls();
+            expect(root.textContent).not.toContain(text);
+        } finally {
+            ANSWERS['/api/status'] = STATUS;
+        }
+    });
+
     it('shows the addresses and the API key for other computers', async () => {
         window.location.hash = 'models';
         const root = await showApp();
@@ -392,6 +407,11 @@ describe('App', () => {
     async function finishDownload(change: Partial<ServerStatus> = {}) {
         const status = ANSWERS['/api/status'] as ServerStatus;
         ANSWERS['/api/status'] = { ...status, ...change, finishedDownloads: status.finishedDownloads + 1 };
+        await runPolls();
+    }
+
+    /** Runs the pages' status polls as if a second had passed. */
+    async function runPolls() {
         await act(async () => {
             for (const [run] of timers.mock.calls.filter(([, delay]) => delay === 1000)) {
                 if (typeof run === 'function')

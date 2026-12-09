@@ -78,7 +78,7 @@ export class Engine extends EventEmitter {
     /** Gets the latest `STATS` line. */
     stats?: EngineStats;
     /** Gets the text of the engine's latest `STATUS` line, which says what it is loading (the experts after `READY`,
-     *  say); undefined once it says it has finished, and when it becomes ready. */
+     *  say); undefined once it says it has finished, when it becomes ready, and after it exits. */
     status?: string;
     /** Gets the last lines of the engine's log, for error messages. */
     readonly logTail: string[] = [];
@@ -137,6 +137,8 @@ export class Engine extends EventEmitter {
             };
             engine.once('exit', onEarlyExit);
             const onLine = (line: string) => {
+                if (!engine.isRunning)
+                    return;
                 if (line.startsWith('INFO ')) {
                     for (const pair of line.slice(5).split(' ')) {
                         const [k, v = ''] = pair.split('=', 2);
@@ -395,7 +397,7 @@ export class Engine extends EventEmitter {
     private readStatus(line: string): boolean {
         if (line !== 'STATUS' && !line.startsWith('STATUS '))
             return false;
-        this.status = line.slice(7) || undefined;
+        this.status = this.isRunning ? line.slice(7) || undefined : undefined;
         return true;
     }
 
@@ -408,6 +410,7 @@ export class Engine extends EventEmitter {
         if (!this.isRunning)
             return;
         this.exitCode = code;
+        this.status = undefined;
         this.log?.end(`[strataq] ${new Date().toISOString()} engine exited with code ${code}\n`);
         const error = new Error(`The engine stopped (exit code ${code}).`);
         for (const queue of [...this.requests.values(), ...this.commands.values()])
