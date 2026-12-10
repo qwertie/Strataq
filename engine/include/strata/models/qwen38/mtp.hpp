@@ -24,6 +24,7 @@
 #include "strata/base/gpu/pinned_ring.hpp"
 #include "strata/base/gpu/shape_graph_cache.hpp"
 #include "strata/models/qwen38/session.hpp"
+#include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/common/kernels/sampler.hpp"
 
 #include <cuda_runtime.h>
@@ -50,6 +51,18 @@ public:
     /// Call before the VRAM expert tier is sized: this takes ~0.9 GB.
     bool load(const std::string& rt_dir, const ModelGeometry& g, SessionState& ss, int max_t, std::string& err,
               int64_t window = 32768, const MtpDrafter* shared = nullptr);
+    /// How a drafter folder stores each routed expert in its experts.bin: as a blob of Strata's Q2_0 form (Flash-Next's
+    /// drafter), or, when the folder's experts.txt says `format native`, as the GGUF's own gate, up and down rows
+    /// (the app's drafter of a model whose GGUF holds its MTP block, such as Qwen4-35B-A3B).
+    struct ExpertForm {
+        bool native = false;
+        strata::kernels::NativeExpertLayout layout;   ///< the blob's formats and offsets (native only)
+        uint64_t blob_bytes = 0;                       ///< one expert's bytes in experts.bin
+    };
+    /// Reads how the drafter folder `rt_dir` stores its experts, for a model of geometry `g`.  False (with `err`) when
+    /// its experts.txt is malformed, or names sizes other than the model's or formats the expert kernels lack.
+    static bool read_expert_form(const std::string& rt_dir, const ModelGeometry& g, ExpertForm& form,
+                                 std::string& err);
     /// The prompt's length: prefill() skips the cells the attention window can never reach again.
     void set_prompt_len(int64_t n) { prompt_len_ = n; }
     /// At most this many drafts per round (below max_t - 1): a window longer than the MTP's comes from elsewhere.
@@ -261,7 +274,8 @@ private:
     std::vector<Tensor> tensors_;
     uint8_t* dense_ = nullptr;
     uint8_t* experts_ = nullptr;
-    const PoolExperts* pool_ = nullptr;   ///< set_pool_experts: where the routed experts are (null: experts_)
+    ExpertForm expert_form_;   ///< how experts.bin stores the experts (read_expert_form)
+    const PoolExperts* pool_ = nullptr;  ///< set_pool_experts: where the routed experts are (null: experts_)
     /// With pool_, mapped: PoolGroupArgs::chain's four ints, the route prior's bonus (a float), then from
     /// kPoolRoutedAt each step's routed ids
     int32_t *h_pool_ = nullptr, *m_pool_ = nullptr;

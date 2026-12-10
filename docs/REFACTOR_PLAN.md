@@ -105,10 +105,10 @@ persistence"). The paged engines' own options (`--rows`, `--expert-skip-hack`, `
 list with a parser of its own in `paged_start.cpp`, and `CHANGE_SETTINGS` changed a struct beside the reader. Now:
 - Each of them is an entry of the one list; an entry that may change while the engine runs is marked `live`. The
   command line and the environment give its start value through `take_setting_args`, as for every other setting.
-- `CHANGE_SETTINGS` and `GET_MEMORY_USE` name a setting by its name with `_` for `-` (`expert_skip_hack`); three
-  fields keep older names because they report memory pools (`memory_mib.<card>`: `gpu-mib`, one size per card;
-  `memory_mib.ram`: `ram-mib`) or a limit the panel calls so (`context`: `conversation-tokens`). A field whose setting
-  is not live is refused.
+- `CHANGE_SETTINGS` and `GET_MEMORY_USE` name a setting by its name in the list (`expert-skip-hack`, `gpu-mib` with
+  one size per card), and `CHANGE_SETTINGS` also by an alias the list registers (owner decision, 2026-12-07: "a
+  setting should always be transmitted with the same name everywhere"). A field whose setting is not live is
+  refused.
 - One function reads every paged setting by name from a settings source (`read_paged_settings`). At the start the
   source is `strata::settings()`; for a change it is the change alone (`MemorySettings`) read over the engine's
   current settings, so a change is read, checked and refused exactly as a start value, and nothing changes on a
@@ -118,9 +118,8 @@ list with a parser of its own in `paged_start.cpp`, and `CHANGE_SETTINGS` change
   other code changes a live setting, so nothing polls for changes.
 - Persistence stays per change and stays the server's (the engine writes no files): `POST /v1/memory` with
   `"save": "default"` writes the setting as its own option, `--<name> <value>`, into the run config's `args` and
-  `user_args`, so the next start reads it through the same list. The server derives the option from the field name
-  (`runconfig.get_live_flag`) instead of keeping a second table of options.
-- Not folded yet: `prefill_chunk`, which each model takes as its own option (`--prefill-chunk`) and whose start
+  `user_args`, so the next start reads it through the same list. The option is the field's name with `--`.
+- Not folded yet: `prefill-chunk`, which each model takes as its own option (`--prefill-chunk`) and whose start
   value is the model's prompt ceiling; and the server's own checks of a change's value before it reaches the engine.
 
 **Declaring a setting.** `engine/src/common/settings_list.cpp` lists every setting once, by hand: its name, kind, owner,
@@ -326,7 +325,7 @@ Found during the work; each needs a decision or a later step.
   `gpu-expert-plan 0` goes back to the pool's plan); a layer split's cards with a PCIe share keep the pool's plan. On
   the Strix Halo the two plans gave the same tokens and the same speed with the same share and skip (Qwen3.8 IQ3_S,
   `--gpu-mib 30000`); a discrete card is not measured yet
-  ([ENGINE_NOTES.md](ENGINE_NOTES.md#wanted-the-gpus-own-plan-on-a-discrete-card)). An own thread on the
+  ([ENGINE_NOTES.md](ENGINE_NOTESENGINE_NOTES_RTX_3000.md#the-gpus-own-plan-on-one-card-7-december-2026)). An own thread on the
   host's core slowed the expert copies between windows 3x (0.66 to 2.1-3.2 s a 256-token answer); on the core's
   other logical processor it does not. Not shared: the worker pools (see above) and the format kernels.
 - **DeepSeek's draft sampling is its own.** Since B2, DeepSeek's plain draw is the shared `sample_tokens` (the same

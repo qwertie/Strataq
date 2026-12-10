@@ -23,8 +23,8 @@ const MOVING_HEADERS = new Map([['core/geometry.hpp', 'models/common/geometry.hp
  *  entry once its file no longer does. */
 const KNOWN_UPWARD_INCLUDES = new Map([
     ['common/artifact/gguf_reader.hpp', "reads a model file's shape into core/geometry.hpp's ModelGeometry"],
-    ['common/kernels/cpu/expert.hpp', "sizes the CPU experts by the compiled shapes and the loaded model's"],
-    ['common/kernels/prefill/moe_fused.hpp', 'sizes the fused prompt experts by the compiled geometry'],
+    ['common/kernels/cpu/expert.hpp', "sizes the CPU experts' buffers by the largest compiled shape"],
+    ['common/kernels/prefill/moe_fused.hpp', "picks the fused prompt experts' instance by the compiled shapes' widths"],
 ]);
 /** Matches an include of a Strata header; group 1 is its path under `include/strata/`. */
 const STRATA_INCLUDE = /^\s*#\s*include\s*"strata\/([^"]+)"/gm;

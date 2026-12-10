@@ -1,0 +1,337 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { type DownloadableModels } from '../src/base/downloads.ts';
+import { ENGINE_MANIFEST } from '../src/base/engines.ts';
+import { planDownloads } from '../src/downloads/catalog.ts';
+import { DownloadQueue } from '../src/downloads/queue.ts';
+import { findEnginePackage, unpackEnginePackage } from '../src/downloads/engine-releases.ts';
+import { planTensorFile } from '../src/downloads/tensor-file.ts';
+import { downloadRanges, fetchBytes, TransferError } from '../src/downloads/transfer.ts';
+import { findEngineBuild } from '../src/engine/builds.ts';
+
+vi.mock('node:fs/promises', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, link: vi.fn(fs.link), copyFile: vi.fn(fs.copyFile), statfs: vi.fn(fs.statfs) };
+});
+
+/** The files the test server serves, by path. */
+const FILES = new Map<string, Buffer>();
+/** The ranges the test server was asked for, as "path start-end". */
+const asked: string[] = [];
+/** Number of answers left that the test server cuts off after half their bytes. */
+let dropsLeft = 0;
+/** Files whose response stays open so the tests can stop an active transfer. */
+const heldFiles = new Set<string>();
+let server: Server;
+let base: string;
+let scratch: string;
+
+beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'strataq-downloads-'));
+    server = createServer((req, res) => {
+        const file = FILES.get(req.url!.replace(/^\/m\/resolve\/abc\//, ''));
+        const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+        if (!file) {
+            res.writeHead(404).end();
+            return;
+        }
+        if (req.url === '/whole-index') {
+            res.end(file);
+            return;
+        }
+        if (!range) {
+            res.end(file);
+            return;
+        }
+        const start = Number(range[1]), end = range[2] ? Number(range[2]) : file.length - 1;
+        asked.push(`${req.url} ${start}-${end}`);
+        res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${file.length}`,
+            'Content-Length': end - start + 1 });
+        const bytes = file.subarray(start, end + 1);
+        if (heldFiles.has(req.url!)) {
+            res.write(bytes.subarray(0, bytes.length >> 1));
+            return;
+        }
+        if (dropsLeft-- > 0) {
+            res.write(bytes.subarray(0, bytes.length >> 1), () => res.destroy());
+            return;
+        }
+        res.end(bytes);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    process.env.HF_ENDPOINT = base;
+});
+
+afterAll(async () => {
+    delete process.env.HF_ENDPOINT;
+    server.close();
+    await rm(scratch, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+    vi.mocked(link).mockReset();
+    vi.mocked(copyFile).mockReset();
+    vi.mocked(statfs).mockReset();
+    asked.length = 0;
+    dropsLeft = 0;
+    heldFiles.clear();
+});
+
+describe('downloadRanges', () => {
+    const data = Buffer.from(Array.from({ length: 100_000 }, (_, i) => i * 7 % 256));
+    const sha256 = createHash('sha256').update(data).digest('hex');
+    const events = { onProgress() {}, onWaiting() {} };
+
+    it('accepts a whole metadata response but refuses it for a bounded range', async () => {
+        FILES.set('/whole-index', Buffer.from('{}'));
+        expect(await fetchBytes(`${base}/whole-index`)).toEqual(Buffer.from('{}'));
+        await expect(fetchBytes(`${base}/whole-index`, 0, 1)).rejects.toThrow(TransferError);
+    });
+
+    it('continues after a dropped connection and checks the result', async () => {
+        FILES.set('a.bin', data);
+        dropsLeft = 1;
+        const file = path.join(scratch, 'a.bin');
+        await downloadRanges(file, [{ url: `${base}/m/resolve/abc/a.bin`, start: 0, length: data.length }], events,
+            new AbortController().signal, { sha256 });
+        expect(await readFile(file)).toEqual(data);
+        expect(asked[1]).toMatch(/ [1-9]\d*-99999$/);
+    });
+
+    it('continues a part file that an earlier start left', async () => {
+        FILES.set('b.bin', data);
+        const file = path.join(scratch, 'b.bin');
+        await writeFile(`${file}.part`, data.subarray(0, 40_000));
+        await downloadRanges(file, [{ url: `${base}/m/resolve/abc/b.bin`, start: 0, length: data.length }], events,
+            new AbortController().signal, { sha256 });
+        expect(asked).toEqual(['/m/resolve/abc/b.bin 40000-99999']);
+        expect(await readFile(file)).toEqual(data);
+    });
+
+    it('deletes a damaged download, and fails at once for a missing file', async () => {
+        FILES.set('c.bin', data);
+        const file = path.join(scratch, 'c.bin');
+        const ranges = [{ url: `${base}/m/resolve/abc/c.bin`, start: 0, length: data.length }];
+        await expect(downloadRanges(file, ranges, events, new AbortController().signal, { sha256: '00' }))
+            .rejects.toThrow(TransferError);
+        await expect(readFile(`${file}.part`)).rejects.toThrow();
+        await expect(downloadRanges(file, [{ ...ranges[0], url: `${base}/m/resolve/abc/none` }], events,
+            new AbortController().signal)).rejects.toThrow(TransferError);
+    });
+});
+
+describe('DownloadQueue', () => {
+    it('stops at shutdown and resumes the saved queue on restart', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'queue-'));
+        const state = path.join(folder, 'downloads.json');
+        const data = Buffer.alloc(1000, 42);
+        FILES.set('/held.bin', data);
+        FILES.set('/next.bin', data);
+        heldFiles.add('/held.bin');
+        const queue = new DownloadQueue(state);
+        const job = (name: string) => ({ title: name, folder,
+            items: [{ file: path.join(folder, name), link: { url: `${base}/${name}`, size: data.length } }] });
+        try {
+            queue.add(job('held.bin'));
+            queue.add(job('next.bin'));
+            await expect.poll(() => asked.some(a => a.startsWith('/held.bin '))).toBe(true);
+        } finally {
+            await queue.close();
+        }
+        expect(asked.some(a => a.startsWith('/next.bin '))).toBe(false);
+        expect(JSON.parse(await readFile(state, 'utf8'))).toMatchObject([
+            { status: 'downloading' }, { status: 'queued' }]);
+        heldFiles.clear();
+        const restarted = new DownloadQueue(state);
+        try {
+            await expect.poll(() => restarted.getStates().every(d => d.status === 'done')).toBe(true);
+            expect(await readFile(path.join(folder, 'held.bin'))).toEqual(data);
+            expect(await readFile(path.join(folder, 'next.bin'))).toEqual(data);
+        } finally {
+            await restarted.close();
+        }
+    });
+
+    it.each(['link', 'copy', 'failed copy', 'no space'] as const)(
+        'reuses an earlier download with a stale partial file: %s', async mode => {
+            const folder = await mkdtemp(path.join(scratch, 'copy-'));
+            FILES.set('/shared.bin', Buffer.alloc(1000, 7));
+            const webFile = { url: `${base}/shared.bin`, size: 1000, sha256: createHash('sha256')
+                .update(Buffer.alloc(1000, 7)).digest('hex') };
+            const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+            const target = path.join(folder, 'b.bin');
+            try {
+                queue.add({ title: 'a.bin', folder, items: [{ file: path.join(folder, 'a.bin'), link: webFile }] });
+                await expect.poll(() => queue.getStates()[0].status).toBe('done');
+                await writeFile(`${target}.part`, Buffer.alloc(500));
+                if (mode !== 'link')
+                    vi.mocked(link).mockRejectedValue(new Error('Cross-device link'));
+                if (mode === 'failed copy') {
+                    vi.mocked(copyFile).mockImplementationOnce(async (_source, destination) => {
+                        await writeFile(destination, Buffer.alloc(1000));
+                        throw new Error('Copy interrupted');
+                    });
+                }
+                if (mode === 'link' || mode === 'no space') {
+                    const disk = await statfs(folder);
+                    vi.mocked(statfs).mockResolvedValue({ ...disk, bavail: 0 });
+                }
+                queue.add({ title: 'b.bin', folder, items: [{ file: target, link: webFile }] });
+                if (mode === 'no space' || mode === 'failed copy') {
+                    await expect.poll(() => queue.getStates()[1].status).toBe('failed');
+                    await expect(readFile(target)).rejects.toThrow();
+                    if (mode === 'no space') {
+                        expect(copyFile).not.toHaveBeenCalled();
+                        expect(queue.getStates()[1].message).toContain('free on the drive');
+                        return;
+                    }
+                    expect(queue.getStates()[1].message).toBe('Copy interrupted');
+                    queue.resume(queue.getStates()[1].id);
+                }
+                await expect.poll(() => queue.getStates().every(d => d.status === 'done')).toBe(true);
+            } finally {
+                await queue.close();
+            }
+            expect(asked.filter(a => a.startsWith('/shared.bin '))).toHaveLength(1);
+            expect(await readFile(target)).toEqual(Buffer.alloc(1000, 7));
+            await expect(readFile(`${target}.part`)).rejects.toThrow();
+            if (mode === 'link') {
+                expect(copyFile).not.toHaveBeenCalled();
+                expect((await stat(target)).ino).toBe((await stat(path.join(folder, 'a.bin'))).ino);
+            }
+        });
+
+    it('closes an active partial file before removing it and starts the next job', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'remove-'));
+        FILES.set('/remove.bin', Buffer.alloc(1000));
+        FILES.set('/after.bin', Buffer.alloc(1000));
+        heldFiles.add('/remove.bin');
+        const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+        try {
+            for (const name of ['remove.bin', 'after.bin']) {
+                queue.add({ title: name, folder, items: [{ file: path.join(folder, name),
+                    link: { url: `${base}/${name}`, size: 1000 } }] });
+            }
+            await expect.poll(() => queue.getStates()[0].doneBytes).toBeGreaterThan(0);
+            await queue.remove(queue.getStates()[0].id);
+            await expect(readFile(path.join(folder, 'remove.bin.part'))).rejects.toThrow();
+            await expect.poll(() => queue.getStates()[0].status, { timeout: 3000 }).toBe('done');
+        } finally {
+            await queue.close();
+        }
+    });
+});
+
+describe('planTensorFile', () => {
+    it('takes the tensors with a prefix from a release\'s files into one safetensors file', async () => {
+        FILES.set('model.safetensors.index.json', Buffer.from(JSON.stringify({ weight_map: {
+            'mtp.b': 'part-2.safetensors', 'mtp.a': 'part-1.safetensors', 'layers.0': 'part-1.safetensors' } })));
+        FILES.set('part-1.safetensors', makeSafetensors({ 'layers.0': [1, 2, 3, 4], 'mtp.a': [5, 6] }));
+        FILES.set('part-2.safetensors', makeSafetensors({ 'mtp.b': [7, 8, 9] }));
+        const tensors = { repo: 'm', revision: 'abc', prefix: 'mtp.', file: 'drafter.safetensors', size: 5 };
+        const { head, ranges } = await planTensorFile(tensors);
+        const file = path.join(scratch, tensors.file);
+        await downloadRanges(file, ranges, { onProgress() {}, onWaiting() {} }, new AbortController().signal,
+            { head });
+        expect(await readFile(file)).toEqual(makeSafetensors({ 'mtp.a': [5, 6], 'mtp.b': [7, 8, 9] }));
+        await expect(planTensorFile({ ...tensors, size: 6 })).rejects.toThrow(TransferError);
+        const folder = await mkdtemp(path.join(scratch, 'tensor-retry-'));
+        const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+        dropsLeft = 1;
+        try {
+            queue.add({ title: 'drafter', folder, items: [{ file: path.join(folder, tensors.file), tensors }] });
+            await expect.poll(() => queue.getStates()[0].status, { timeout: 3000 }).toBe('done');
+            expect(await readFile(path.join(folder, tensors.file))).toEqual(await readFile(file));
+        } finally {
+            await queue.close();
+        }
+    });
+
+    /** Makes a safetensors file of U8 tensors, padded as tensor-file.ts pads them. */
+    function makeSafetensors(tensors: Record<string, number[]>): Buffer {
+        let offset = 0;
+        const header = Object.fromEntries(Object.entries(tensors).map(([name, values]) =>
+            [name, { dtype: 'U8', shape: [values.length], data_offsets: [offset, offset += values.length] }]));
+        const json = Buffer.from(JSON.stringify(header));
+        const padded = Buffer.concat([json, Buffer.alloc((8 - json.length % 8) % 8, ' ')]);
+        const size = Buffer.alloc(8);
+        size.writeBigUInt64LE(BigInt(padded.length));
+        return Buffer.concat([size, padded, Buffer.from(Object.values(tensors).flat())]);
+    }
+});
+
+describe('engine packages', () => {
+    it('finds the newest release\'s package for this system and card, unpacks it and runs its programs', async () => {
+        const system = process.platform === 'win32' ? 'windows' : 'linux';
+        const exe = `strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
+        const contents = path.join(scratch, 'package');
+        await mkdir(contents);
+        await writeFile(path.join(contents, exe), 'program');
+        await writeFile(path.join(contents, ENGINE_MANIFEST), JSON.stringify({ release: 'v2', backend: 'hip' }));
+        const archive = path.join(scratch, 'package.tar.gz');
+        // (Windows' own tar: Git's, which may come first on the PATH, takes "C:" for another computer's name)
+        const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot!, 'System32', 'tar.exe') : 'tar';
+        await promisify(execFile)(tar, ['-czf', archive, '-C', contents, '.']);
+        FILES.set('package.tar.gz', await readFile(archive));
+        const asset = (name: string) => ({ name, browser_download_url: `${base}/m/resolve/abc/package.tar.gz`,
+            size: 1, digest: `sha256:${'0'.repeat(64)}` });
+        FILES.set('releases', Buffer.from(JSON.stringify([
+            { tag_name: 'v3', draft: true, prerelease: false,
+                assets: [asset(`strataq-engines-v3-${system}-hip.zip`)] },
+            { tag_name: 'v2', draft: false, prerelease: false,
+                assets: [asset(`strataq-engines-v2-${system}-cuda.zip`),
+                    asset(`strataq-engines-v2-${system}-hip.tar.gz`)] },
+        ])));
+        process.env.STRATAQ_RELEASES_URL = `${base}/m/resolve/abc/releases`;
+        try {
+            expect(await findEnginePackage('hip')).toEqual({ release: 'v2',
+                name: `strataq-engines-v2-${system}-hip.tar.gz`, url: `${base}/m/resolve/abc/package.tar.gz`, size: 1,
+                sha256: '0'.repeat(64) });
+        } finally {
+            delete process.env.STRATAQ_RELEASES_URL;
+        }
+        const engines = path.join(scratch, 'engines');
+        await mkdir(path.join(engines, 'v2'), { recursive: true });
+        await unpackEnginePackage(archive, path.join(engines, 'v2'));
+        expect(findEngineBuild('strata-qwen4', { downloads: engines }))
+            .toMatchObject({ exe: path.join(engines, 'v2', exe), backend: 'hip', libDirs: [] });
+    });
+});
+
+describe('planDownloads', () => {
+    const file = (name: string, shared?: boolean) =>
+        ({ repo: 'r', revision: 'abc', path: `sub/${name}`, size: 1, sha256: '00', ...shared && { shared } });
+    const catalog: DownloadableModels = { families: [{ id: 'Q', title: 'Q', arch: 'qwen4exp', about: '',
+        packs: [{ id: 'P', maker: 'M', files: [file('Q-P-00002-of-00002.gguf'), file('Q-P-00001-of-00002.gguf'),
+            file('engram.gguf', true)] }],
+        addons: [{ kind: 'pictures', title: 'Picture reader', about: '', files: [file('mmproj-Q.gguf')] }] }] };
+
+    it('puts a pack in its family\'s folder and the shared files and add-ons beside it', () => {
+        const models = path.resolve('models');
+        const [pack, pictures] = planDownloads(catalog, { family: 'Q', pack: 'P', addons: ['pictures'] }, models);
+        const shared = path.join(models, 'Q', 'Q-shared');
+        expect(pack.items.map(i => i.file)).toEqual([path.join(models, 'Q', 'P', 'Q-P-00002-of-00002.gguf'),
+            path.join(models, 'Q', 'P', 'Q-P-00001-of-00002.gguf'), path.join(shared, 'engram.gguf')]);
+        expect(pack.modelFile).toBe(path.join(models, 'Q', 'P', 'Q-P-00001-of-00002.gguf'));
+        expect(pictures.items.map(i => i.file)).toEqual([path.join(shared, 'mmproj-Q.gguf')]);
+        const [later] = planDownloads(catalog, { family: 'Q', addons: ['pictures'], modelFile: pack.modelFile },
+            path.resolve('different-models-folder'));
+        expect(later.items.map(i => i.file)).toEqual(pictures.items.map(i => i.file));
+    });
+
+    it('puts the add-ons of a model on the computer in its folder', () => {
+        const model = path.resolve('mine', 'Q.gguf');
+        const [pictures] = planDownloads(catalog, { family: 'Q', addons: ['pictures'], modelFile: model }, 'x');
+        expect(pictures.items.map(i => i.file)).toEqual([path.resolve('mine', 'mmproj-Q.gguf')]);
+        expect(() => planDownloads(catalog, { family: 'Q', addons: ['drafter'] }, 'x')).toThrow(RangeError);
+    });
+});

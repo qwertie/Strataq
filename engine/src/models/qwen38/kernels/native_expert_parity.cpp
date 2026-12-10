@@ -788,7 +788,7 @@ int check_load(const char* pack, const char* gguf) {
     int failures = 0;
     std::string err;
     auto fail = [&](const std::string& m) { std::printf("  FAIL %s\n", m.c_str()); ++failures; };
-    if (!cpu::expert_layout_load(pack, 48, 512, err)) { fail("expert_layout_load: " + err); return failures; }
+    if (!cpu::expert_layout_load(pack, 48, 512, 2560, 640, err)) { fail("expert_layout_load: " + err); return failures; }
     const auto& lay = cpu::expert_layout();
     const auto& hs = cpu::hadamard_spec();
     int folded = 0;

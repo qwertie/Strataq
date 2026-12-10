@@ -17,7 +17,8 @@ namespace strata::kernels::cpu {
 
 struct ExpertLayout {
     bool native = false;
-    int64_t n_layers = 0, n_expert = core::get_kernel_geometry().n_expert;
+    int64_t n_layers = 0, n_expert = 0;
+    int64_t n_embd = 0, n_ff = 0;         ///< an expert's input (and output) width and its feature count
     std::vector<NativeFmt> fmt;           ///< per layer (native packs)
     std::vector<uint64_t> offset, bytes;  ///< per layer: where its 512 blobs start, bytes per blob
     /// Plan v0.3 P6: per layer, the absolute offsets of the gate / up / down tensors in their GGUF files, so the
@@ -29,9 +30,11 @@ struct ExpertLayout {
     /// and up in shard 3 (native_experts.txt v4, the `gate,up,down` shard column).
     std::vector<std::string> gguf_file;
     int version = 0;                      ///< native_experts.txt's header version (0 = none given)
-    uint64_t max_blob = get_q2_sizes().BLOB;
+    uint64_t max_blob = 0;
     uint64_t total = 0;                   ///< experts.bin size
 
+    /// Gets the sizes of these experts in the Strata Q2_0 form (a Q2_0 pack's blob).
+    Q2Sizes get_q2_sizes() const { return {n_embd, n_ff}; }
     uint64_t blob_bytes(int64_t layer) const { return native ? bytes[(size_t) layer] : (uint64_t) get_q2_sizes().BLOB; }
     uint64_t layer_offset(int64_t layer) const {
         return native ? offset[(size_t) layer]
@@ -106,11 +109,14 @@ void act_quant_any(const float* x, int n, ActQ& a);
 void q2_rows_any_legacy(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt, float* const* out,
                         int r0, int r1);
 
-/// The process-wide layout (canonical Q2_0 until `expert_layout_load` finds a native pack).
+/// The process-wide layout (empty until `expert_layout_load`).
 const ExpertLayout& expert_layout();
-/// Reads `<pack_dir>/native_experts.txt` when it exists (a native pack), else sets the canonical layout.
+/// Reads `<pack_dir>/native_experts.txt` when it exists (a native pack), else sets the canonical Q2_0 layout, for
+/// experts `n_embd` wide with `n_ff` features (the model's; more than kMaxH or kMaxFF is refused).
+/// Canonical Q2_0 widths must be multiples of QK; native packs use their formats' block sizes.
 /// Versions up to kExpertLayoutVersion are read; a newer one is refused (a newer packer wrote it).
-bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n_expert, std::string& err);
+bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n_expert, int64_t n_embd, int64_t n_ff,
+                        std::string& err);
 /// The newest native_experts.txt this engine reads.  v4 = v3 plus the per-role shard column `gate,up,down`,
 /// written only when some layer's roles are in different shards (every other pack stays v3, byte for byte).
 /// v5 = v4 plus `hadamard.txt` beside it: Hadamard-folded experts (hadamard.hpp), written only for such models,

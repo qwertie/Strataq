@@ -37,8 +37,9 @@ export interface MemoryInfo {
     uses: Record<string, number>;
     /** The labelled allocations that make up `uses`. */
     blocks: MemoryBlock[];
-    /** Size of the engine's resizable pool in this memory, set with `memory_mib.<id>` (or `ssd_pause_mib`). On a
-     *  GPU of the page-pool engines it includes the dense weights the card holds besides (`settingWeights`). */
+    /** Size of the engine's resizable pool in this memory, set with `gpu-mib` (one per card), `ram-mib` or
+     *  `ssd-pause-mib`. On a GPU of the page-pool engines it includes the dense weights the card holds besides
+     *  (`settingWeights`). */
     setting?: number;
     /** The bytes of `setting` that are dense weights rather than the pool; a layer cut move trades them against
      *  the pool. */
@@ -79,12 +80,17 @@ export interface HeldConversation {
     lastTokensAt?: number;
 }
 
+/** Values of settings as the engine reports them, by name (see MemoryReport's `settings`). */
+export type LiveValues = Record<string, number | string | undefined>;
+
 /** The engine's answer to `GET_MEMORY_USE` and `CHANGE_SETTINGS`. */
 export interface MemoryReport {
     memories: MemoryInfo[];
-    /** Live settings by the engine's names, e.g. `{ concurrent: 2, tokens_max: 401000, 'memory_mib.gpu0': 55800 }`. */
-    settings: Record<string, number>;
-    /** Text facts for settings help, e.g. `drafter_label`, `draft_rule`, `kv_quantization`. */
+    /** Live settings by their names (their flags without `--`), with values as `CHANGE_SETTINGS` takes them, and
+     *  figures that are not settings, whose names have `_`, e.g. `{ concurrent: 2, 'tokens-max': 401000, 'gpu-mib':
+     *  '55800,9000', drafter: 'auto', context_capacity: 262144 }`. A value is a number where it is one. */
+    settings: LiveValues;
+    /** Text facts for settings help, e.g. `drafter_label`, `kv_quantization`. */
     details: Record<string, string>;
     conversations: HeldConversation[];
     /** The paged engines' start-up fill of the expert pools: whether it has ended, and the experts the pools should
@@ -118,9 +124,11 @@ export interface EngineSetting {
 export interface EngineStats {
     seconds: number;
     gpus?: { id: string; to_gpu: number; from_gpu: number; experts?: number }[];
+    /** `routed_rows`: the rows whose experts were counted; `guess_room`: the most guessed tokens the settings let
+     *  each conversation submit, summed over the steps. */
     decode?: {
         steps: number; rows: number; conversations: number; routings?: number; experts?: number;
-        cpu_experts?: number; guesses?: number; kept?: number;
+        cpu_experts?: number; guesses?: number; kept?: number; routed_rows?: number; guess_room?: number;
     };
     prefill?: { tokens: number; ms: number };
 }

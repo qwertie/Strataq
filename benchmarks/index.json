@@ -1,6 +1,7 @@
 {
   "//": "this helps serve benchmarks in ../app/benchmarks.html which can't ask web server for this list",
   "files": [
-    "2026-12/benchmark-results-qwen3.8-flash-next.json"
+    "2026-12/benchmark-results-qwen3.8-flash-next.json",
+    "2026-12/benchmark-results-qwen4-35b-a3b.json"
   ]
 }

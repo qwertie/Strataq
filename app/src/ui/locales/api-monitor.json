@@ -1,0 +1,413 @@
+{
+    "Requests": {
+        "de": "Anfragen",
+        "es": "Solicitudes",
+        "fr": "Requêtes",
+        "ja": "リクエスト",
+        "ko": "요청",
+        "pt": "Solicitações",
+        "ru": "Запросы",
+        "zh": "请求"
+    },
+    "The last 100 requests to the APIs since the server started, newest first.": {
+        "de": "Die letzten 100 Anfragen an die APIs seit dem Start des Servers, die neueste zuerst.",
+        "es": "Las últimas 100 solicitudes a las API desde que se inició el servidor, la más reciente primero.",
+        "fr": "Les 100 dernières requêtes aux API depuis le démarrage du serveur, la plus récente en premier.",
+        "ja": "サーバー起動以降の API への直近 100 件のリクエスト (新しい順)。",
+        "ko": "서버 시작 이후 API에 들어온 최근 요청 100개(최신순).",
+        "pt": "As últimas 100 solicitações às APIs desde que o servidor foi iniciado, a mais recente primeiro.",
+        "ru": "Последние 100 запросов к API с момента запуска сервера, сначала новые.",
+        "zh": "服务器启动以来对 API 的最近 100 个请求，最新的在前。"
+    },
+    "No requests yet.": {
+        "de": "Noch keine Anfragen.",
+        "es": "Aún no hay solicitudes.",
+        "fr": "Aucune requête pour l'instant.",
+        "ja": "まだリクエストはありません。",
+        "ko": "아직 요청이 없습니다.",
+        "pt": "Ainda não há solicitações.",
+        "ru": "Запросов пока нет.",
+        "zh": "还没有请求。"
+    },
+    "Output": {
+        "de": "Ausgabe",
+        "es": "Salida",
+        "fr": "Sortie",
+        "ja": "出力",
+        "ko": "출력",
+        "pt": "Saída",
+        "ru": "Вывод",
+        "zh": "输出"
+    },
+    "Reasoning": {
+        "de": "Denken",
+        "es": "Razonamiento",
+        "fr": "Raisonnement",
+        "ja": "推論",
+        "ko": "추론",
+        "pt": "Raciocínio",
+        "ru": "Рассуждение",
+        "zh": "推理"
+    },
+    "Prompt (as the model read it)": {
+        "de": "Prompt (wie das Modell ihn gelesen hat)",
+        "es": "Prompt (tal como lo leyó el modelo)",
+        "fr": "Prompt (tel que le modèle l'a lu)",
+        "ja": "プロンプト (モデルが読んだとおり)",
+        "ko": "프롬프트(모델이 읽은 그대로)",
+        "pt": "Prompt (como o modelo o leu)",
+        "ru": "Промпт (как его прочитала модель)",
+        "zh": "提示词（模型读取的原样）"
+    },
+    "Request": {
+        "de": "Anfrage",
+        "es": "Solicitud",
+        "fr": "Requête",
+        "ja": "リクエスト",
+        "ko": "요청",
+        "pt": "Solicitação",
+        "ru": "Запрос",
+        "zh": "请求"
+    },
+    "Probabilities": {
+        "de": "Wahrscheinlichkeiten",
+        "es": "Probabilidades",
+        "fr": "Probabilités",
+        "ja": "確率",
+        "ko": "확률",
+        "pt": "Probabilidades",
+        "ru": "Вероятности",
+        "zh": "概率"
+    },
+    "State": {
+        "de": "Zustand",
+        "es": "Estado",
+        "fr": "État",
+        "ja": "状態",
+        "ko": "상태",
+        "pt": "Estado",
+        "ru": "Состояние",
+        "zh": "状态"
+    },
+    "Wall-clock": {
+        "de": "Gesamtzeit",
+        "es": "Tiempo total",
+        "fr": "Durée totale",
+        "ja": "経過時間",
+        "ko": "총 소요 시간",
+        "pt": "Tempo total",
+        "ru": "Общее время",
+        "zh": "总耗时"
+    },
+    "First token": {
+        "de": "Erstes Token",
+        "es": "Primer token",
+        "fr": "Premier token",
+        "ja": "最初のトークン",
+        "ko": "첫 토큰",
+        "pt": "Primeiro token",
+        "ru": "Первый токен",
+        "zh": "首个令牌"
+    },
+    "Prompt": {
+        "de": "Prompt",
+        "es": "Prompt",
+        "fr": "Prompt",
+        "ja": "プロンプト",
+        "ko": "프롬프트",
+        "pt": "Prompt",
+        "ru": "Промпт",
+        "zh": "提示词"
+    },
+    "{n} tokens": {
+        "de": "{n} Token",
+        "es": "{n} tokens",
+        "fr": "{n} tokens",
+        "ja": "{n} トークン",
+        "ko": "{n}개 토큰",
+        "pt": "{n} tokens",
+        "ru": "Токенов: {n}",
+        "zh": "{n} 个令牌"
+    },
+    "{n} reused": {
+        "de": "{n} wiederverwendet",
+        "es": "{n} reutilizados",
+        "fr": "{n} réutilisés",
+        "ja": "{n} 再利用",
+        "ko": "{n}개 재사용",
+        "pt": "{n} reutilizados",
+        "ru": "повторно: {n}",
+        "zh": "复用 {n} 个"
+    },
+    "Decode": {
+        "de": "Generierung",
+        "es": "Generación",
+        "fr": "Génération",
+        "ja": "生成",
+        "ko": "생성",
+        "pt": "Geração",
+        "ru": "Генерация",
+        "zh": "生成"
+    },
+    "Finish": {
+        "de": "Ende",
+        "es": "Fin",
+        "fr": "Fin",
+        "ja": "終了理由",
+        "ko": "종료 이유",
+        "pt": "Fim",
+        "ru": "Завершение",
+        "zh": "结束原因"
+    },
+    "(empty)": {
+        "de": "(leer)",
+        "es": "(vacío)",
+        "fr": "(vide)",
+        "ja": "(空)",
+        "ko": "(비어 있음)",
+        "pt": "(vazio)",
+        "ru": "(пусто)",
+        "zh": "（空）"
+    },
+    "Time": {
+        "de": "Zeit",
+        "es": "Hora",
+        "fr": "Heure",
+        "ja": "時刻",
+        "ko": "시각",
+        "pt": "Hora",
+        "ru": "Время",
+        "zh": "时间"
+    },
+    "Stream": {
+        "de": "Stream",
+        "es": "Streaming",
+        "fr": "Flux",
+        "ja": "ストリーム",
+        "ko": "스트리밍",
+        "pt": "Streaming",
+        "ru": "Поток",
+        "zh": "流式"
+    },
+    "yes": {
+        "de": "ja",
+        "es": "sí",
+        "fr": "oui",
+        "ja": "はい",
+        "ko": "예",
+        "pt": "sim",
+        "ru": "да",
+        "zh": "是"
+    },
+    "no": {
+        "de": "nein",
+        "es": "no",
+        "fr": "non",
+        "ja": "いいえ",
+        "ko": "아니요",
+        "pt": "não",
+        "ru": "нет",
+        "zh": "否"
+    },
+    "Duration": {
+        "de": "Dauer",
+        "es": "Duración",
+        "fr": "Durée",
+        "ja": "所要時間",
+        "ko": "소요 시간",
+        "pt": "Duração",
+        "ru": "Длительность",
+        "zh": "时长"
+    },
+    "waiting": {
+        "de": "wartet",
+        "es": "en espera",
+        "fr": "en attente",
+        "ja": "待機中",
+        "ko": "대기 중",
+        "pt": "aguardando",
+        "ru": "ожидание",
+        "zh": "等待中"
+    },
+    "reading": {
+        "de": "liest",
+        "es": "leyendo",
+        "fr": "lecture",
+        "ja": "読み込み中",
+        "ko": "읽는 중",
+        "pt": "lendo",
+        "ru": "чтение",
+        "zh": "读取中"
+    },
+    "generating": {
+        "de": "generiert",
+        "es": "generando",
+        "fr": "génération",
+        "ja": "生成中",
+        "ko": "생성 중",
+        "pt": "gerando",
+        "ru": "генерация",
+        "zh": "生成中"
+    },
+    "done": {
+        "de": "fertig",
+        "es": "terminada",
+        "fr": "terminée",
+        "ja": "完了",
+        "ko": "완료",
+        "pt": "concluída",
+        "ru": "готово",
+        "zh": "完成"
+    },
+    "error": {
+        "de": "Fehler",
+        "es": "error",
+        "fr": "erreur",
+        "ja": "エラー",
+        "ko": "오류",
+        "pt": "erro",
+        "ru": "ошибка",
+        "zh": "出错"
+    },
+    "cancelled": {
+        "de": "abgebrochen",
+        "es": "cancelada",
+        "fr": "annulée",
+        "ja": "キャンセル済み",
+        "ko": "취소됨",
+        "pt": "cancelada",
+        "ru": "отменено",
+        "zh": "已取消"
+    },
+    "Context in VRAM": {
+        "de": "Kontext im VRAM",
+        "es": "Contexto en la VRAM",
+        "fr": "Contexte en VRAM",
+        "ja": "VRAM 内のコンテキスト",
+        "ko": "VRAM의 컨텍스트",
+        "pt": "Contexto na VRAM",
+        "ru": "Контекст в VRAM",
+        "zh": "VRAM 中的上下文"
+    },
+    "context.help": {
+        "en": "The conversations the engine keeps (in the GPU, RAM or on the SSD) so that a client continuing one does not make it read the whole prompt again. Select one to see its raw context.",
+        "de": "Die Unterhaltungen, die die Engine aufbewahrt (in der GPU, im RAM oder auf der SSD), damit sie nicht den ganzen Prompt erneut lesen muss, wenn ein Client eine davon fortsetzt. Wähle eine aus, um ihren rohen Kontext zu sehen.",
+        "es": "Las conversaciones que guarda el motor (en la GPU, en la RAM o en el SSD) para no tener que volver a leer todo el prompt cuando un cliente continúa una. Selecciona una para ver su contexto en bruto.",
+        "fr": "Les conversations que le moteur conserve (dans le GPU, la RAM ou sur le SSD) pour ne pas relire tout le prompt quand un client en poursuit une. Sélectionnez-en une pour voir son contexte brut.",
+        "ja": "クライアントが会話を続けたときにプロンプト全体を読み直さずに済むよう、エンジンが保持している会話 (GPU、RAM、または SSD 上)。選ぶと生のコンテキストを表示します。",
+        "ko": "클라이언트가 대화를 이어 갈 때 프롬프트 전체를 다시 읽지 않도록 엔진이 보관하는 대화(GPU, RAM 또는 SSD). 하나를 선택하면 원본 컨텍스트를 볼 수 있습니다.",
+        "pt": "As conversas que o motor guarda (na GPU, na RAM ou no SSD) para não reler todo o prompt quando um cliente continua uma delas. Selecione uma para ver o contexto bruto.",
+        "ru": "Беседы, которые хранит движок (в GPU, ОЗУ или на SSD), чтобы не читать весь промпт заново, когда клиент продолжает одну из них. Выберите беседу, чтобы увидеть её исходный контекст.",
+        "zh": "引擎保留的对话（在 GPU、内存或 SSD 上），这样客户端继续某个对话时无需重新读取整个提示词。选择一个以查看其原始上下文。"
+    },
+    "Refresh": {
+        "de": "Aktualisieren",
+        "es": "Actualizar",
+        "fr": "Actualiser",
+        "ja": "更新",
+        "ko": "새로 고침",
+        "pt": "Atualizar",
+        "ru": "Обновить",
+        "zh": "刷新"
+    },
+    "The engine holds no conversations.": {
+        "de": "Die Engine hält keine Unterhaltungen.",
+        "es": "El motor no guarda ninguna conversación.",
+        "fr": "Le moteur ne conserve aucune conversation.",
+        "ja": "エンジンは会話を保持していません。",
+        "ko": "엔진이 보관 중인 대화가 없습니다.",
+        "pt": "O motor não guarda nenhuma conversa.",
+        "ru": "Движок не хранит ни одной беседы.",
+        "zh": "引擎没有保留任何对话。"
+    },
+    "Show tokens": {
+        "de": "Token anzeigen",
+        "es": "Mostrar tokens",
+        "fr": "Afficher les tokens",
+        "ja": "トークンを表示",
+        "ko": "토큰 표시",
+        "pt": "Mostrar tokens",
+        "ru": "Показать токены",
+        "zh": "显示令牌"
+    },
+    "page {n} of {count}": {
+        "de": "Seite {n} von {count}",
+        "es": "página {n} de {count}",
+        "fr": "page {n} sur {count}",
+        "ja": "{count} ページ中 {n} ページ",
+        "ko": "{count}쪽 중 {n}쪽",
+        "pt": "página {n} de {count}",
+        "ru": "страница {n} из {count}",
+        "zh": "第 {n} 页，共 {count} 页"
+    },
+    "Save .txt": {
+        "de": "Als .txt speichern",
+        "es": "Guardar .txt",
+        "fr": "Enregistrer en .txt",
+        "ja": ".txt で保存",
+        "ko": ".txt로 저장",
+        "pt": "Salvar .txt",
+        "ru": "Сохранить .txt",
+        "zh": "保存为 .txt"
+    },
+    "token {id}": {
+        "de": "Token {id}",
+        "es": "token {id}",
+        "fr": "token {id}",
+        "ja": "トークン {id}",
+        "ko": "토큰 {id}",
+        "pt": "token {id}",
+        "ru": "токен {id}",
+        "zh": "令牌 {id}"
+    },
+    "Conversation": {
+        "de": "Unterhaltung",
+        "es": "Conversación",
+        "fr": "Conversation",
+        "ja": "会話",
+        "ko": "대화",
+        "pt": "Conversa",
+        "ru": "Беседа",
+        "zh": "对话"
+    },
+    "Where": {
+        "de": "Wo",
+        "es": "Dónde",
+        "fr": "Où",
+        "ja": "場所",
+        "ko": "위치",
+        "pt": "Onde",
+        "ru": "Где",
+        "zh": "位置"
+    },
+    "Tokens": {
+        "de": "Token",
+        "es": "Tokens",
+        "fr": "Tokens",
+        "ja": "トークン",
+        "ko": "토큰",
+        "pt": "Tokens",
+        "ru": "Токены",
+        "zh": "令牌"
+    },
+    "Size": {
+        "de": "Größe",
+        "es": "Tamaño",
+        "fr": "Taille",
+        "ja": "サイズ",
+        "ko": "크기",
+        "pt": "Tamanho",
+        "ru": "Размер",
+        "zh": "大小"
+    },
+    "Last used": {
+        "de": "Zuletzt benutzt",
+        "es": "Último uso",
+        "fr": "Dernière utilisation",
+        "ja": "最終使用",
+        "ko": "마지막 사용",
+        "pt": "Último uso",
+        "ru": "Последнее использование",
+        "zh": "上次使用"
+    }
+}

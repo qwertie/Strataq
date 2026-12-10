@@ -11,6 +11,13 @@ describe('conversation sizes', () => {
         expect(findSizedModel({ exe: './deepseek/strata-qwen4.exe' })).toBe('qwen38');
         expect(findSizedModel({ exe: './strata-q36.exe', arch: 'qwen4exp' })).toBe('qwen38');
         expect(findSizedModel({ exe: './build/strata-q38.exe' })).toBe('qwen38');
+        expect(findSizedModel({ arch: 'qwen4exp', model: 'models/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf' }))
+            .toBe('qwen4');
+        expect(findSizedModel({ arch: 'qwen4exp', model: 'Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf' }))
+            .toBe('qwen38');
+        expect(findSizedModel({ arch: 'qwen4exp', model: 'C:/Strataq-qwen4/Qwen3.8-Flash-Next.gguf' }))
+            .toBe('qwen38');
+        expect(findSizedModel({ arch: 'qwen4exp', model: 'C:\\models\\Qwen4-35B-A3B\\' })).toBe('qwen4');
         expect(findSizedModel({ exe: './build/strata-q36' })).toBe('qwen36');
         expect(findSizedModel({ exe: './engine/strata-dsv41.exe' })).toBe('deepseek41');
         expect(findSizedModel({ exe: './strata-qwen4.exe', arch: 'deepseek41' })).toBe('deepseek41');
@@ -22,6 +29,7 @@ describe('conversation sizes', () => {
         expect(getConversationSizes()).toBe(CONVERSATION_SIZES);
         expect(getConversationSizes('qwen38').map(s => s.kv)).toEqual(['fp16', 'int8', 'k8v4', 'q4_0']);
         expect(getConversationSizes('deepseek41')).toHaveLength(1);
+        expect(getConversationSizes('qwen4').map(s => s.kv)).toEqual(['fp16', 'int8', 'k8v4', 'q4_0']);
     });
 
     it('fill the max-context help table', () => {

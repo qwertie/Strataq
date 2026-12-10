@@ -1,19 +1,21 @@
 import { observer } from '@legendapp/state/react';
 import { type CSSProperties } from 'react';
 
+import { type LiveValues } from '../../base/engine-types.ts';
 import { type SizedModel } from '../../base/model-sizes.ts';
-import { getBound, getHelp, type HelpTable, type LiveValues, type SettingInfo } from '../../base/settings.ts';
+import { getBound, getHelp, type HelpTable, type SettingInfo } from '../../base/settings.ts';
 import { Checkbox, NumberField, Select, TextField } from '../common/fields.tsx';
 import { type Holder } from '../common/holders.ts';
+import { t } from '../i18n.ts';
 import { PathField } from './PathField.tsx';
 
 /** Choices of an on/off setting; leaving it empty means the engine's default. */
-const ON_OFF = [['on', 'On'], ['off', 'Off']] as const;
+const ON_OFF = [['on', t('On')], ['off', t('Off')]] as const;
 
 /** Edits one setting of the catalog, with the widget its kind calls for and its help in an InfoTip.
  *  `value` holds the setting as engine-argument text (`true` for a present `flag`, `undefined` when absent);
  *  `live` supplies current values for help text and ranges that depend on them; `model`, the model whose figures a
- *  help table shows (all models' when it is undefined). */
+ *  help table shows (all models' when it is undefined; no table for a model whose figures are unknown). */
 export const SettingField = observer(function SettingField(p: {
     setting: SettingInfo;
     value: Holder<string | true | undefined>;
@@ -23,12 +25,13 @@ export const SettingField = observer(function SettingField(p: {
     style?: CSSProperties;
 }) {
     const s = p.setting, raw = p.value.get();
+    const table = s.helpTable?.(p.model);
     const common = {
         label: s.label,
-        infoWidth: s.helpTable ? 740 : undefined,
+        infoWidth: table?.rows.length ? 740 : undefined,
         info: <>
             <code>{s.flag}</code>: {getHelp(s, p.live)}
-            {s.helpTable && <HelpTableView table={s.helpTable(p.model)}/>}
+            {table?.rows.length ? <HelpTableView table={table}/> : undefined}
         </>,
         style: p.style,
     };
@@ -41,10 +44,10 @@ export const SettingField = observer(function SettingField(p: {
     case 'flag':
         return <Checkbox {...common} value={{ get: () => raw === true, set: v => p.value.set(v || undefined) }}/>;
     case 'switch':
-        return <Select {...common} value={text} choices={ON_OFF} emptyLabel="(default)"/>;
+        return <Select {...common} value={text} choices={ON_OFF} emptyLabel={t('(default)')}/>;
     case 'words':
         return <Select {...common} value={raw === true && s.bare ? { ...text, get: () => s.bare } : text}
-            choices={s.words ?? []} emptyLabel="(default)"/>;
+            choices={s.words ?? []} emptyLabel={t('(default)')}/>;
     case 'file':
     case 'folder':
         return <PathField {...common} kind={s.kind} value={text} startFolder={p.startFolder}/>;
@@ -53,7 +56,7 @@ export const SettingField = observer(function SettingField(p: {
         // A value such as "auto" is not a number; edit it as text so that it is kept
         if (typeof raw === 'string' && !Number.isFinite(Number(raw)))
             return <TextField {...common} value={text}/>;
-        return <NumberField {...common} unit={s.unit} placeholder="default"
+        return <NumberField {...common} unit={s.unit} placeholder={t('default')}
             min={getBound(s.min, p.live)} max={getBound(s.max, p.live)}
             value={{
                 get: () => (typeof raw === 'string' ? Number(raw) : undefined),

@@ -60,8 +60,8 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
     num("ssm.inner_size", g.ssm_value_dim);
     num("full_attention_interval", g.qsa_interval);
     g.head_dim = key_length;
+    num("nextn_predict_layers", g.n_mtp_layers);   // absent in Flash-Next's files
     if (family == strata::ModelFamily::Qwen35Moe) {
-        num("nextn_predict_layers", g.n_mtp_layers);
         g.hc = g.hc_lr = 0;                 // a plain pre-norm residual
         g.idx_q_heads = g.idx_key_dim = 0;  // dense attention, no sparse indexer
     } else {
@@ -101,8 +101,8 @@ inline int find_kernel_shape(const ModelGeometry& g, std::string& why) {
 }
 
 /// Gets the first geometry field that differs from the compiled shape `c`, as "<what> is <got>, this engine's kernels
-/// are built for <want>"; empty when none.  n_expert and top-k are run-time sizes (the Coder ships 256 experts) and
-/// n_vocab is the embedding's business.
+/// are built for <want>"; empty when none.  n_expert and top-k are run-time sizes (the Coder ships 256 experts),
+/// n_vocab is the embedding's business, and the kernels never run the MTP blocks a file carries after the trunk.
 inline std::string get_compiled_geometry_difference(const ModelGeometry& g, const ModelGeometry& c) {
     if (g.family != c.family)
         return std::string("the model is ") + strata::model_family_title(g.family) + ", this engine's kernels are built "
@@ -130,7 +130,6 @@ inline std::string get_compiled_geometry_difference(const ModelGeometry& g, cons
         {"hyper_connection.low_rank", g.hc_lr, c.hc_lr},
         {"expert_feed_forward_length", g.n_ff, c.n_ff},
         {"expert_shared_feed_forward_length", g.n_ff_shexp, c.n_ff_shexp},
-        {"the in-file MTP layers", g.n_mtp_layers, c.n_mtp_layers},
     };
     for (const F& f : fields)
         if (f.got != f.want) {
@@ -205,7 +204,7 @@ inline std::vector<TensorWant> layer_tensors(const ModelGeometry& g, int64_t lay
         add("attn_output.weight", {g.n_head * g.head_dim, N});
         add("attn_q_norm.weight", {g.head_dim});
         add("attn_k_norm.weight", {g.head_dim});
-        if (g.has_indexer() && kind == LayerKind::Attention) {
+        if (g.has_indexer()) {
             // `q_proj` is the QUERY count, `k_proj` the KEY width (round 194: they are different numbers)
             add("indexer.q_proj.weight", {N, g.idx_q_heads * g.idx_key_dim});
             add("indexer.k_proj.weight", {N, g.idx_key_dim});
@@ -217,8 +216,16 @@ inline std::vector<TensorWant> layer_tensors(const ModelGeometry& g, int64_t lay
         // the GGUF-native MTP block: eh_proj over concat(enorm(embedding), hnorm(hidden))
         add("nextn.eh_proj.weight", {2 * N, N});
         add("nextn.enorm.weight", {N});
-        add("nextn.hnorm.weight", {N});
-        add("nextn.shared_head_norm.weight", {N});
+        if (g.has_hyper_connections()) {
+            const int64_t H = g.hc_dim();
+            add("nextn.hnorm.weight", {H});
+            add("nextn.hc_head_norm.weight", {H});
+            add("nextn.hc_head_down.weight", {H, g.hc_lr});
+            add("nextn.hc_head_up.weight", {g.hc_lr, H});
+        } else {
+            add("nextn.hnorm.weight", {N});
+            add("nextn.shared_head_norm.weight", {N});
+        }
     }
     return t;
 }

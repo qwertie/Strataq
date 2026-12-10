@@ -1,32 +1,34 @@
 /**
- *  A preset is a run-config file (`strata-<name>.json`): which engine program to start, with which model and
+ *  A model configuration is a run-config file (`<name>.json`): which engine program to start, with which model and
  *  settings. The format is the one Strata's setup wrote, so existing files work unchanged; keys Strataq does not
- *  read are kept when a preset is saved.
+ *  read are kept when a model configuration is saved.
  */
-export interface Preset {
+export interface ModelConfig {
     /** Engine program: a path, relative to `cwd`; if absent, the newest build of the model's engine (see
      *  `getEngine`) in the checkout's build folders. */
     exe?: string;
     /** The model: its GGUF file (the first one of a split model) or a folder holding one model, relative to `cwd`.
-     *  Strataq makes the engine's pack for it (src/packs). Strata-era presets name a pack in `args` instead. */
+     *  Strataq makes the engine's pack for it (src/packs). Strata-era model configurations name a pack in `args`
+     *  instead. */
     model?: string;
     /** Engine arguments (without `--serve`), e.g. `["--max-context", "65536"]`. */
     args?: string[];
-    /** Folder the engine runs in and that relative paths start from; relative to the preset file's folder. */
+    /** Folder the engine runs in and that relative paths start from; relative to this file's folder. */
     cwd?: string;
     /** Folder with the model's tokenizer and chat template; default: the pack's `tokenizer` folder. */
     tokenizer?: string;
-    /** Model name the APIs answer to; default: the preset's name. */
+    /** Model name the APIs answer to; default: the model configuration's name. */
     model_name?: string;
-    /** The model's architecture: an `arch` of ENGINES (`qwen4exp` for Qwen3.8, `deepseek41` for DeepSeek V4.1,
-     *  `qwen35moe` for Qwen3.6); if absent, guessed from the engine program's name. */
+    /** The model's architecture: an `arch` of ENGINES (`qwen4exp` for Qwen3.8 and Qwen4, `deepseek41` for DeepSeek
+     *  V4.1, `qwen35moe` for Qwen3.6); if absent, guessed from the engine program's name. */
     arch?: string;
     /** File the engine's log is appended to. */
     log?: string;
     /** Folders added to PATH (Windows) or LD_LIBRARY_PATH (Linux) for the engine's libraries. */
     lib_dirs?: string[];
     /** Environment variables of other programs (such as `HSA_USERPTR_FOR_PAGED_MEM`) for the engine. An engine
-     *  setting (STRATA_<NAME>) found here becomes its flag in `args` when the preset is read (`getPresetWithEnv`). */
+     *  setting (`STRATA_<NAME>`) found here becomes its flag in `args` when the model configuration is read
+     *  (`getModelConfigWithEnv`). */
     env?: Record<string, string>;
     /** GPU indices the engine may use (sets CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES): one card (`2`), or
      *  several (`[0, 2]` or `"0,2"`), which split the model's layers between them unless `args` has
@@ -53,12 +55,13 @@ export interface Preset {
     [other: string]: unknown;
 }
 
-/** The settings a new preset starts with, which the benchmark's standard settings also use (with every "hack"
- *  off): a 240,000-token conversation limit (the paged engines set less than 300 bytes aside per token of it at
+/** The settings a new model configuration starts with, which the benchmark's standard settings also use (with every
+ *  "hack" off): a 240,000-token conversation limit (the paged engines set less than 300 bytes aside per token of it at
  *  start, CONVERSATION_SIZES; Qwen3.6 sets aside about 50 KiB, so lower it there), temperature 0.7 with typical draft
  *  acceptance, the drafter automatic, and the engine's defaults for the rest (strata-qwen4 skips a few experts where
  *  that measured faster). */
-export const NEW_PRESET: { readonly args: readonly string[]; readonly sampling: Readonly<Preset['sampling']> } = {
+export const NEW_MODEL_CONFIG
+    : { readonly args: readonly string[]; readonly sampling: Readonly<ModelConfig['sampling']> } = {
     args: ['--max-context', '240000', '--draft-rule', 'typical', '--drafter', 'auto'],
     sampling: { temperature: 0.7 },
 };
@@ -66,14 +69,14 @@ export const NEW_PRESET: { readonly args: readonly string[]; readonly sampling: 
 /** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
 export type ModelFamily = 'qwen' | 'deepseek41';
 
-/** A preset file as the server lists it. */
-export interface PresetEntry {
-    /** Name shown in the table and used in URLs: the file name without `strata-` and `.json`. */
+/** A model configuration file as the server lists it. */
+export interface ModelConfigEntry {
+    /** Name shown in the table and used in URLs: the file name without `.json`. */
     name: string;
     /** Full path of the file. */
     file: string;
-    preset: Preset;
-    /** Error that made the file unreadable, if any (then `preset` is empty). */
+    config: ModelConfig;
+    /** Error that made the file unreadable, if any (then `config` is empty). */
     error?: string;
 }
 
@@ -154,17 +157,17 @@ export function setArg(args: readonly string[] | undefined, flag: string, value:
 }
 
 /**
- *  Gets `preset` with the environment variables `env` added. A variable holding an engine setting (`STRATA_<NAME>`)
- *  goes into `args` as that setting's flag (`--name`), since the engines read the two alike; with `overriding` false,
+ *  Gets `config` with the environment variables `env` added. A variable holding an engine setting (`STRATA_<NAME>`)
+ *  goes into `args` as that setting's flag (`--<name>`), since the engines read the two alike; with `overriding` false,
  *  a flag already in `args` keeps its value, as the engines prefer the flag. An empty value removes the flag when
  *  `overriding`, as the engines ignore an empty variable. Other programs' variables go into `env`, which is left out
  *  when none remain. Precedence across older spellings is limited to FLAG_ALIASES; the full alias catalog
  *  belongs to the engine.
  */
-export function getPresetWithEnv(preset: Preset, env: Readonly<Record<string, string>> | undefined,
-    overriding: boolean): Preset {
-    let args = preset.args;
-    const others: Record<string, string> = { ...preset.env };
+export function getModelConfigWithEnv(config: ModelConfig, env: Readonly<Record<string, string>> | undefined,
+    overriding: boolean): ModelConfig {
+    let args = config.args;
+    const others: Record<string, string> = { ...config.env };
     for (const [variable, value] of Object.entries(env ?? {})) {
         const flag = getSettingFlag(variable);
         if (!flag)
@@ -172,14 +175,15 @@ export function getPresetWithEnv(preset: Preset, env: Readonly<Record<string, st
         else if (overriding || getArg(args, flag) === undefined)
             args = setArg(args, flag, value || undefined);
     }
-    return { ...preset, args, env: Object.keys(others).length ? others : undefined };
+    return { ...config, args, env: Object.keys(others).length ? others : undefined };
 }
 
-/** Gets `preset` with the engine settings of its `env` moved into `args` (`getPresetWithEnv`), as it is read and
- *  saved, so that each setting has one place in a preset. A retired setting's variable, which the engines ignored,
- *  becomes a flag they refuse as unknown: the app does not know which settings are retired before it runs one. */
-export function getPresetWithSettingsAsArgs(preset: Preset): Preset {
-    return getPresetWithEnv({ ...preset, env: undefined }, preset.env, false);
+/** Gets `config` with the engine settings of its `env` moved into `args` (`getModelConfigWithEnv`), as it is read
+ *  and saved, so that each setting has one place in a model configuration. A retired setting's variable, which the
+ *  engines ignored, becomes a flag they refuse as unknown: the app cannot identify retired settings before running
+ *  an engine. */
+export function getModelConfigWithSettingsAsArgs(config: ModelConfig): ModelConfig {
+    return getModelConfigWithEnv({ ...config, env: undefined }, config.env, false);
 }
 
 /** Gets the engine flag of the setting that environment variable `variable` holds (`STRATA_PF_FUSED`:
@@ -195,6 +199,7 @@ function getSettingFlag(variable: string): string | undefined {
 const FLAG_ALIASES: Record<string, { flag: string; convert(value: string): string }> = {
     // --route-tail-skip R keeps each token's top R experts, which --expert-skip-hack spells -R
     '--route-tail-skip': { flag: '--expert-skip-hack', convert: v => /^\d+$/.test(v) ? String(-Number(v)) : v },
+    '--prefill': { flag: '--prefill-chunk', convert: v => v },
 };
 
 /** Tells whether `f` is `flag` or one of its older spellings. */
@@ -202,28 +207,42 @@ function isSpellingOf(f: string, flag: string): boolean {
     return f === flag || FLAG_ALIASES[f]?.flag === flag;
 }
 
-/** Gets the model family a preset runs: from `arch` (which the preset editor sets from the model, and PresetStore
- *  fills in from a Strata-era preset's pack folder), else guessed from its engine program's name. */
-export function getFamily(preset: Preset): ModelFamily {
-    if (preset.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(preset.exe ?? ''))
+/** Gets the model family a model configuration runs: from `arch` (which the model configuration editor sets from the
+ *  model, and ModelConfigStore fills in from a Strata-era model configuration's pack folder), else guessed from its
+ *  engine program's name. */
+export function getFamily(config: ModelConfig): ModelFamily {
+    if (config.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(config.exe ?? ''))
         return 'deepseek41';
     return 'qwen';
 }
 
-/** Gets a name for a new preset of the model in `model` (a file or folder): its name without the shard number and
- *  extension, with the characters a preset name may not have replaced, and a number added if `takenNames` has it. */
-export function getNewPresetName(model: string, takenNames: readonly string[]): string {
+/** Gets a name for a new model configuration of the model in `model` (a file or folder): its name without the shard
+ *  number and extension, with invalid characters replaced and a number added for taken or reserved names. */
+export function getNewModelConfigName(model: string, takenNames: readonly string[]): string {
     const base = (model.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
         .replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'model';
     let name = base;
-    for (let n = 2; takenNames.includes(name); n++)
+    for (let n = 2; takenNames.includes(name) || isToolServerList(`${name}.json`); n++)
         name = `${base}-${n}`;
     return name;
 }
 
-/** Gets the file name of the preset called `name`, refusing names that could leave the presets folder. */
-export function getPresetFileName(name: string): string {
+/** File name of the list of tool servers (src/mcp), kept in the user data folder beside model configurations. */
+export const MCP_FILE_NAME = 'mcp.json';
+
+/** Tells whether `file` is MCP_FILE_NAME, ignoring case as Windows does. */
+export function isToolServerList(file: string): boolean {
+    return file.toLowerCase() === MCP_FILE_NAME;
+}
+
+/** Gets the file name of the model configuration called `name`, refusing names that could leave the model
+ *  configuration folder or replace MCP_FILE_NAME. */
+export function getModelConfigFileName(name: string): string {
     if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
-        throw new RangeError('A preset name may contain only letters, digits, "-", "_" and ".".');
-    return `strata-${name}.json`;
+        throw new RangeError('A model configuration name may contain only letters, digits, "-", "_" and ".".');
+    const file = `${name}.json`;
+    if (isToolServerList(file))
+        throw new RangeError(`A model configuration cannot be called "${name}": ${MCP_FILE_NAME} lists the tool `
+            + 'servers.');
+    return file;
 }

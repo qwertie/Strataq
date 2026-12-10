@@ -1,0 +1,395 @@
+{
+    "chat.tool-limit": {
+        "en": "The model used tools {n} times in a row, the most allowed, and answers now without them.",
+        "de": "Das Modell hat {n}-mal hintereinander Werkzeuge benutzt, so oft wie erlaubt, und antwortet jetzt ohne sie.",
+        "es": "El modelo usó herramientas {n} veces seguidas, el máximo permitido, y ahora responde sin ellas.",
+        "fr": "Le modèle a utilisé des outils {n} fois de suite, le maximum permis, et répond maintenant sans eux.",
+        "ja": "モデルがツールを許可された上限の {n} 回連続で使ったため、ツールなしで回答します。",
+        "ko": "모델이 허용된 최대 횟수인 {n}번 연속으로 도구를 사용했으므로 이제 도구 없이 답합니다.",
+        "pt": "O modelo usou ferramentas {n} vezes seguidas, o máximo permitido, e agora responde sem elas.",
+        "ru": "Модель использовала инструменты {n} раз подряд — это предел, — и теперь отвечает без них.",
+        "zh": "模型已连续使用工具 {n} 次，达到上限，现在不再使用工具直接回答。"
+    },
+    "Low": {
+        "de": "Niedrig",
+        "es": "Bajo",
+        "fr": "Faible",
+        "ja": "低",
+        "ko": "낮음",
+        "pt": "Baixo",
+        "ru": "Низкий",
+        "zh": "低"
+    },
+    "Medium": {
+        "de": "Mittel",
+        "es": "Medio",
+        "fr": "Moyen",
+        "ja": "中",
+        "ko": "보통",
+        "pt": "Médio",
+        "ru": "Средний",
+        "zh": "中"
+    },
+    "High": {
+        "de": "Hoch",
+        "es": "Alto",
+        "fr": "Élevé",
+        "ja": "高",
+        "ko": "높음",
+        "pt": "Alto",
+        "ru": "Высокий",
+        "zh": "高"
+    },
+    "The browser could not read that picture.": {
+        "de": "Der Browser konnte dieses Bild nicht lesen.",
+        "es": "El navegador no pudo leer esa imagen.",
+        "fr": "Le navigateur n'a pas pu lire cette image.",
+        "ja": "ブラウザーがその画像を読み込めませんでした。",
+        "ko": "브라우저가 그 그림을 읽지 못했습니다.",
+        "pt": "O navegador não conseguiu ler essa imagem.",
+        "ru": "Браузер не смог прочитать это изображение.",
+        "zh": "浏览器无法读取该图片。"
+    },
+    "Ask {model} something.": {
+        "de": "Frag {model} etwas.",
+        "es": "Pregúntale algo a {model}.",
+        "fr": "Posez une question à {model}.",
+        "ja": "{model} に何か聞いてみましょう。",
+        "ko": "{model}에게 무엇이든 물어보세요.",
+        "pt": "Pergunte algo a {model}.",
+        "ru": "Спросите что-нибудь у {model}.",
+        "zh": "向 {model} 提个问题吧。"
+    },
+    "Load a model on the Models tab to chat with it.": {
+        "de": "Lade auf dem Tab „Modelle“ ein Modell, um mit ihm zu chatten.",
+        "es": "Carga un modelo en la pestaña Modelos para chatear con él.",
+        "fr": "Chargez un modèle dans l'onglet Modèles pour discuter avec lui.",
+        "ja": "チャットするには「モデル」タブでモデルを読み込んでください。",
+        "ko": "채팅하려면 모델 탭에서 모델을 불러오세요.",
+        "pt": "Carregue um modelo na aba Modelos para conversar com ele.",
+        "ru": "Загрузите модель на вкладке «Модели», чтобы общаться с ней.",
+        "zh": "请在“模型”标签页加载模型后再聊天。"
+    },
+    "Picture {n}": {
+        "de": "Bild {n}",
+        "es": "Imagen {n}",
+        "fr": "Image {n}",
+        "ja": "画像 {n}",
+        "ko": "그림 {n}",
+        "pt": "Imagem {n}",
+        "ru": "Изображение {n}",
+        "zh": "图片 {n}"
+    },
+    "Remove this picture": {
+        "de": "Dieses Bild entfernen",
+        "es": "Quitar esta imagen",
+        "fr": "Retirer cette image",
+        "ja": "この画像を削除",
+        "ko": "이 그림 제거",
+        "pt": "Remover esta imagem",
+        "ru": "Убрать это изображение",
+        "zh": "移除此图片"
+    },
+    "Message (Enter sends, Shift+Enter starts a new line; paste or drop pictures here)": {
+        "de": "Nachricht (Enter sendet, Umschalt+Enter beginnt eine neue Zeile; Bilder hier einfügen oder ablegen)",
+        "es": "Mensaje (Intro envía, Mayús+Intro empieza una línea nueva; pega o suelta imágenes aquí)",
+        "fr": "Message (Entrée envoie, Maj+Entrée commence une nouvelle ligne ; collez ou déposez des images ici)",
+        "ja": "メッセージ (Enter で送信、Shift+Enter で改行。画像はここに貼り付けるかドロップ)",
+        "ko": "메시지(Enter로 보내기, Shift+Enter로 줄 바꿈, 그림은 여기에 붙여 넣거나 끌어다 놓기)",
+        "pt": "Mensagem (Enter envia, Shift+Enter inicia uma nova linha; cole ou solte imagens aqui)",
+        "ru": "Сообщение (Enter — отправить, Shift+Enter — новая строка; вставьте или перетащите сюда изображения)",
+        "zh": "消息（Enter 发送，Shift+Enter 换行；可在此粘贴或拖放图片）"
+    },
+    "Thinking": {
+        "de": "Denken",
+        "es": "Razonamiento",
+        "fr": "Réflexion",
+        "ja": "思考",
+        "ko": "생각",
+        "pt": "Raciocínio",
+        "ru": "Размышление",
+        "zh": "思考"
+    },
+    "Default": {
+        "de": "Standard",
+        "es": "Predeterminado",
+        "fr": "Par défaut",
+        "ja": "既定",
+        "ko": "기본값",
+        "pt": "Padrão",
+        "ru": "По умолчанию",
+        "zh": "默认"
+    },
+    "Temperature": {
+        "de": "Temperatur",
+        "es": "Temperatura",
+        "fr": "Température",
+        "ja": "温度",
+        "ko": "온도",
+        "pt": "Temperatura",
+        "ru": "Температура",
+        "zh": "温度"
+    },
+    "Max tokens": {
+        "de": "Max. Token",
+        "es": "Máx. de tokens",
+        "fr": "Tokens max.",
+        "ja": "最大トークン数",
+        "ko": "최대 토큰",
+        "pt": "Máx. de tokens",
+        "ru": "Макс. токенов",
+        "zh": "最大令牌数"
+    },
+    "no limit": {
+        "de": "keine Grenze",
+        "es": "sin límite",
+        "fr": "sans limite",
+        "ja": "制限なし",
+        "ko": "제한 없음",
+        "pt": "sem limite",
+        "ru": "без ограничения",
+        "zh": "无限制"
+    },
+    "Send pictures with the message (you can also paste or drop them)": {
+        "de": "Bilder mit der Nachricht senden (du kannst sie auch einfügen oder ablegen)",
+        "es": "Enviar imágenes con el mensaje (también puedes pegarlas o soltarlas)",
+        "fr": "Envoyer des images avec le message (vous pouvez aussi les coller ou les déposer)",
+        "ja": "メッセージと一緒に画像を送ります (貼り付けやドロップでも追加できます)",
+        "ko": "메시지와 함께 그림 보내기(붙여 넣거나 끌어다 놓아도 됩니다)",
+        "pt": "Enviar imagens com a mensagem (também pode colá-las ou soltá-las)",
+        "ru": "Отправить изображения с сообщением (их можно также вставить или перетащить)",
+        "zh": "随消息发送图片（也可以粘贴或拖放）"
+    },
+    "Add picture": {
+        "de": "Bild hinzufügen",
+        "es": "Añadir imagen",
+        "fr": "Ajouter une image",
+        "ja": "画像を追加",
+        "ko": "그림 추가",
+        "pt": "Adicionar imagem",
+        "ru": "Добавить изображение",
+        "zh": "添加图片"
+    },
+    "New chat": {
+        "de": "Neuer Chat",
+        "es": "Nuevo chat",
+        "fr": "Nouvelle discussion",
+        "ja": "新しいチャット",
+        "ko": "새 채팅",
+        "pt": "Novo chat",
+        "ru": "Новый чат",
+        "zh": "新对话"
+    },
+    "Stop": {
+        "de": "Stopp",
+        "es": "Detener",
+        "fr": "Arrêter",
+        "ja": "停止",
+        "ko": "중지",
+        "pt": "Parar",
+        "ru": "Остановить",
+        "zh": "停止"
+    },
+    "Send": {
+        "de": "Senden",
+        "es": "Enviar",
+        "fr": "Envoyer",
+        "ja": "送信",
+        "ko": "보내기",
+        "pt": "Enviar",
+        "ru": "Отправить",
+        "zh": "发送"
+    },
+    "System prompt": {
+        "de": "Systemprompt",
+        "es": "Prompt del sistema",
+        "fr": "Prompt système",
+        "ja": "システムプロンプト",
+        "ko": "시스템 프롬프트",
+        "pt": "Prompt do sistema",
+        "ru": "Системный промпт",
+        "zh": "系统提示词"
+    },
+    "Instructions the model reads before the conversation": {
+        "de": "Anweisungen, die das Modell vor der Unterhaltung liest",
+        "es": "Instrucciones que el modelo lee antes de la conversación",
+        "fr": "Instructions que le modèle lit avant la conversation",
+        "ja": "会話の前にモデルが読む指示",
+        "ko": "대화 전에 모델이 읽는 지시",
+        "pt": "Instruções que o modelo lê antes da conversa",
+        "ru": "Указания, которые модель читает перед беседой",
+        "zh": "模型在对话开始前读取的指示"
+    },
+    "Tools": {
+        "de": "Werkzeuge",
+        "es": "Herramientas",
+        "fr": "Outils",
+        "ja": "ツール",
+        "ko": "도구",
+        "pt": "Ferramentas",
+        "ru": "Инструменты",
+        "zh": "工具"
+    },
+    "Thinking…": {
+        "de": "Denkt nach…",
+        "es": "Pensando…",
+        "fr": "Réflexion…",
+        "ja": "考え中…",
+        "ko": "생각 중…",
+        "pt": "Pensando…",
+        "ru": "Размышляет…",
+        "zh": "思考中…"
+    },
+    "Thoughts": {
+        "de": "Gedanken",
+        "es": "Razonamiento",
+        "fr": "Réflexions",
+        "ja": "思考内容",
+        "ko": "생각",
+        "pt": "Raciocínio",
+        "ru": "Размышления",
+        "zh": "思考过程"
+    },
+    "running…": {
+        "de": "läuft…",
+        "es": "en curso…",
+        "fr": "en cours…",
+        "ja": "実行中…",
+        "ko": "실행 중…",
+        "pt": "em execução…",
+        "ru": "выполняется…",
+        "zh": "运行中…"
+    },
+    "not run": {
+        "de": "nicht ausgeführt",
+        "es": "no ejecutada",
+        "fr": "non exécuté",
+        "ja": "未実行",
+        "ko": "실행 안 됨",
+        "pt": "não executada",
+        "ru": "не запускался",
+        "zh": "未运行"
+    },
+    "failed": {
+        "de": "fehlgeschlagen",
+        "es": "falló",
+        "fr": "échec",
+        "ja": "失敗",
+        "ko": "실패",
+        "pt": "falhou",
+        "ru": "ошибка",
+        "zh": "失败"
+    },
+    "{n} characters": {
+        "de": "{n} Zeichen",
+        "es": "{n} caracteres",
+        "fr": "{n} caractères",
+        "ja": "{n} 文字",
+        "ko": "{n}자",
+        "pt": "{n} caracteres",
+        "ru": "символов: {n}",
+        "zh": "{n} 个字符"
+    },
+    "(cut for the model)": {
+        "de": "(für das Modell gekürzt)",
+        "es": "(recortado para el modelo)",
+        "fr": "(coupé pour le modèle)",
+        "ja": "(モデル向けに切り詰め)",
+        "ko": "(모델에게는 잘라서 전달)",
+        "pt": "(cortado para o modelo)",
+        "ru": "(обрезано для модели)",
+        "zh": "（为模型截断）"
+    },
+    "Picture {n} from the tool": {
+        "de": "Bild {n} vom Werkzeug",
+        "es": "Imagen {n} de la herramienta",
+        "fr": "Image {n} de l'outil",
+        "ja": "ツールからの画像 {n}",
+        "ko": "도구가 보낸 그림 {n}",
+        "pt": "Imagem {n} da ferramenta",
+        "ru": "Изображение {n} от инструмента",
+        "zh": "工具返回的图片 {n}"
+    },
+    "tools.help": {
+        "en": "The model can use the tools of the servers you tick. Tools run programs on this computer with your rights, so tick only servers you trust.",
+        "de": "Das Modell kann die Werkzeuge der Server benutzen, die du ankreuzt. Werkzeuge führen Programme auf diesem Computer mit deinen Rechten aus, kreuze also nur Server an, denen du vertraust.",
+        "es": "El modelo puede usar las herramientas de los servidores que marques. Las herramientas ejecutan programas en este ordenador con tus permisos, así que marca solo servidores de confianza.",
+        "fr": "Le modèle peut utiliser les outils des serveurs que vous cochez. Les outils lancent des programmes sur cet ordinateur avec vos droits : ne cochez que des serveurs de confiance.",
+        "ja": "チェックしたサーバーのツールをモデルが使えます。ツールはあなたの権限でこのコンピューター上のプログラムを実行するので、信頼できるサーバーだけをチェックしてください。",
+        "ko": "모델은 체크한 서버의 도구를 사용할 수 있습니다. 도구는 사용자의 권한으로 이 컴퓨터에서 프로그램을 실행하므로 신뢰하는 서버만 체크하세요.",
+        "pt": "O modelo pode usar as ferramentas dos servidores que você marcar. As ferramentas executam programas neste computador com as suas permissões, por isso marque apenas servidores confiáveis.",
+        "ru": "Модель может пользоваться инструментами отмеченных серверов. Инструменты запускают программы на этом компьютере с вашими правами, поэтому отмечайте только серверы, которым доверяете.",
+        "zh": "模型可以使用你勾选的服务器上的工具。工具会以你的权限在这台电脑上运行程序，所以只勾选你信任的服务器。"
+    },
+    "No MCP servers are listed yet: add them to the list below.": {
+        "de": "Noch keine MCP-Server eingetragen: füge sie unten zur Liste hinzu.",
+        "es": "Aún no hay servidores MCP: añádelos a la lista de abajo.",
+        "fr": "Aucun serveur MCP pour l'instant : ajoutez-en à la liste ci-dessous.",
+        "ja": "MCP サーバーはまだありません。下のリストに追加してください。",
+        "ko": "아직 등록된 MCP 서버가 없습니다. 아래 목록에 추가하세요.",
+        "pt": "Ainda não há servidores MCP: adicione-os à lista abaixo.",
+        "ru": "Серверов MCP пока нет: добавьте их в список ниже.",
+        "zh": "还没有 MCP 服务器：请添加到下方列表中。"
+    },
+    "Edit the server list": {
+        "de": "Serverliste bearbeiten",
+        "es": "Editar la lista de servidores",
+        "fr": "Modifier la liste des serveurs",
+        "ja": "サーバーリストを編集",
+        "ko": "서버 목록 편집",
+        "pt": "Editar a lista de servidores",
+        "ru": "Изменить список серверов",
+        "zh": "编辑服务器列表"
+    },
+    "tools.file-help": {
+        "en": "{file}, in Claude Desktop's format: paste its mcpServers block as is. Optional settings: timeout_s, start_timeout_s, max_result_chars, max_rounds.",
+        "de": "{file}, im Format von Claude Desktop: füge dessen mcpServers-Block unverändert ein. Optionale Einstellungen: timeout_s, start_timeout_s, max_result_chars, max_rounds.",
+        "es": "{file}, en el formato de Claude Desktop: pega su bloque mcpServers tal cual. Ajustes opcionales: timeout_s, start_timeout_s, max_result_chars, max_rounds.",
+        "fr": "{file}, au format de Claude Desktop : collez son bloc mcpServers tel quel. Réglages facultatifs : timeout_s, start_timeout_s, max_result_chars, max_rounds.",
+        "ja": "{file} (Claude Desktop と同じ形式): その mcpServers ブロックをそのまま貼り付けます。省略可能な設定: timeout_s、start_timeout_s、max_result_chars、max_rounds。",
+        "ko": "{file}, Claude Desktop 형식: 그 mcpServers 블록을 그대로 붙여 넣으세요. 선택 설정: timeout_s, start_timeout_s, max_result_chars, max_rounds.",
+        "pt": "{file}, no formato do Claude Desktop: cole o bloco mcpServers como está. Configurações opcionais: timeout_s, start_timeout_s, max_result_chars, max_rounds.",
+        "ru": "{file} в формате Claude Desktop: вставьте его блок mcpServers как есть. Необязательные настройки: timeout_s, start_timeout_s, max_result_chars, max_rounds.",
+        "zh": "{file}，采用 Claude Desktop 的格式：直接粘贴其 mcpServers 块。可选设置：timeout_s、start_timeout_s、max_result_chars、max_rounds。"
+    },
+    "Save and restart the servers": {
+        "de": "Speichern und Server neu starten",
+        "es": "Guardar y reiniciar los servidores",
+        "fr": "Enregistrer et redémarrer les serveurs",
+        "ja": "保存してサーバーを再起動",
+        "ko": "저장하고 서버 다시 시작",
+        "pt": "Salvar e reiniciar os servidores",
+        "ru": "Сохранить и перезапустить серверы",
+        "zh": "保存并重启服务器"
+    },
+    "Undo": {
+        "de": "Rückgängig",
+        "es": "Deshacer",
+        "fr": "Annuler",
+        "ja": "元に戻す",
+        "ko": "실행 취소",
+        "pt": "Desfazer",
+        "ru": "Отменить",
+        "zh": "撤销"
+    },
+    "Tools: {n}": {
+        "de": "Werkzeuge: {n}",
+        "es": "Herramientas: {n}",
+        "fr": "Outils : {n}",
+        "ja": "ツール: {n}",
+        "ko": "도구: {n}",
+        "pt": "Ferramentas: {n}",
+        "ru": "Инструменты: {n}",
+        "zh": "工具：{n}"
+    },
+    "starting…": {
+        "de": "startet…",
+        "es": "iniciando…",
+        "fr": "démarrage…",
+        "ja": "起動中…",
+        "ko": "시작 중…",
+        "pt": "iniciando…",
+        "ru": "запуск…",
+        "zh": "启动中…"
+    }
+}

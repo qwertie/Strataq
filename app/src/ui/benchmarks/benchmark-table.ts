@@ -6,11 +6,11 @@
 import { SortDirection } from 'datatable-tree';
 
 import {
-    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatTest, getHighlightKey, getTemperature, HACKS_OFF, isSlow, median,
-    summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex, type BenchmarkSummary,
-    type BenchmarkTest, type SLOW_LIMITS,
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatSet, formatTest, getHighlightKey, getRunAllocs, getTemperature,
+    HACKS_OFF, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex,
+    type BenchmarkSummary, type BenchmarkTest, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
-import { NEW_PRESET, splitArgs } from '../../base/presets.ts';
+import { NEW_MODEL_CONFIG, splitArgs } from '../../base/model-configs.ts';
 
 /** What a row of one test is made of: its entry, the test and the test's figures. */
 export interface TestFacts {
@@ -38,7 +38,7 @@ const COLUMN_LIST = [
     { name: 'model', heading: 'Model, Quant', width: 200,
         getCell: ({ entry }) => ({ text: entry.quant, sub: entry.model, tip: entry.modelSpec }) },
     { name: 'memory', heading: 'RAM+VRAM', width: 100, aggregate: 'median',
-        tip: 'Memory given to Strataq in GB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
+        tip: 'Memory given to Strataq in GiB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
             + 'see the total memory and the experts in each GPU.',
         getCell: getMemoryCell },
     { name: 'transfer', heading: 'Transfer speeds (GB/s)', width: 160, aggregate: 'median',
@@ -71,6 +71,12 @@ const COLUMN_LIST = [
     { name: 'date', heading: 'Date and git hash', width: 150,
         getCell: ({ entry, test, summary: s }) => ({ text: `${s.date.slice(0, 10)}: ${entry.commit}`,
             tip: `${countOf(test.runs.length, 'run')}, ${countOf(s.trials, 'trial')}` }) },
+    { name: 'answers', heading: 'Answers', width: 170,
+        tip: 'The first 4 hex digits of a hash of the greedy answer to each standard prompt. Rows with the same digits '
+            + 'answered the same, so a change of code or settings that changes them changed the output. Hover over the '
+            + 'digits to see the start of each answer.',
+        getCell: ({ summary: { answers } }) => ({ text: answers?.map(a => a.hash.slice(0, 4)).join(' ') ?? '',
+            tip: answers?.map((a, i) => `${i + 1}. ${a.hash}: ${a.start}`).join('\n') }) },
     { name: 'settings', heading: 'Settings & Notes', width: 420,
         getCell: facts => {
             const text = getSettingsText(facts.entry, facts.test);
@@ -247,7 +253,7 @@ const ARCH_NAMES: Record<string, string> = { arm64: 'ARM' };
 /** The engine arguments the Settings column leaves out, written as the benchmark script records them
  *  (`--flag value`): the standard settings' own, the expert profile that comes with the pack, and --resident-experts,
  *  which strata-qwen4 accepts but ignores. */
-const USUAL_ARGS: ReadonlySet<string> = new Set(splitArgs([...NEW_PRESET.args, ...HACKS_OFF, '--expert-profile',
+const USUAL_ARGS: ReadonlySet<string> = new Set(splitArgs([...NEW_MODEL_CONFIG.args, ...HACKS_OFF, '--expert-profile',
     'expert-profile.bin', '--resident-experts']).map(([flag, values]) => [flag, ...values].join(' ')));
 
 /** Reads one results file into rows, throwing if it is not a results file of the version this page reads. */
@@ -294,15 +300,17 @@ function formatWithBound(speed: number, bound: number | undefined): string {
     return bound === undefined ? formatFigure(speed) : `${formatFigure(speed)} (${formatFigure(bound)})`;
 }
 
-/** Gets the cell of the memory the engine was given, with the memories' sizes and the experts in each GPU when
- *  the test's latest run started measuring. */
+/** Gets the cell of the memory the engine was given and the experts in each GPU when the test's latest run started
+ *  measuring, with the memories' sizes. */
 function getMemoryCell({ entry: { hardware: hw }, test }: TestFacts): Cell {
-    const memory = [hw.ramAlloc, ...hw.gpus.map(g => g.alloc)], experts = test.runs.at(-1)?.experts;
-    const sizes = [hw.ramTotalGB, ...hw.gpus.map(g => g.sharedGB ? `${g.vramGB} (+${g.sharedGB} shared)` : g.vramGB)];
+    const run = test.runs.at(-1), memory = getRunAllocs(hw, run), experts = run?.experts;
+    const formatSize = (size: number) => formatFigure(size, 1);
+    const sizes = [formatSize(hw.ramTotalGiB), ...hw.gpus.map(g => g.sharedGiB
+        ? `${formatSize(g.vramGiB)} (+${formatSize(g.sharedGiB)} shared)` : formatSize(g.vramGiB))];
     return {
-        text: memory.map(gb => gb.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
-        tip: [`Total: ${sizes.join('+')} GB`, ...experts ? [`Experts in VRAM when generation measurement `
-            + `started: ${experts.map(gb => gb.toFixed(1)).join('+')} GB`] : []].join('\n'),
+        text: memory.map(size => size.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
+        tip: [`Total: ${sizes.join('+')} GiB`, ...experts ? [`Experts in VRAM when generation measurement `
+            + `started: ${experts.map(size => size.toFixed(1)).join('+')} GiB`] : []].join('\n'),
     };
 }
 
@@ -316,16 +324,18 @@ function getGpuNames(hw: BenchmarkEntry['hardware']): string {
     return hw.gpus.map(g => shortenHardwareName(g.name)).join(' + ') || '?';
 }
 
-/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, standard, drafter on, --kv int8`. */
+/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, lookahead=3, standard, drafter on,
+ *  --kv int8`, where `-t` is the draft rule's initial. */
 function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
     const s = entry.settings, reported = entry.engineReported, t = getTemperature(entry, test);
-    const temperature = String(t).replace(/^0\./, '.');
+    const temperature = String(t).replace(/^0\./, '.'), rule = String(test.set?.['draft-rule'] ?? reported.draftRule);
     const args = s.args.filter(arg => !USUAL_ARGS.has(arg));
     // Without --expert-profile, strata-ds41 reads the pack's expert-profile.bin but strata-qwen4 starts with none
     const noProfile = !/deepseek/i.test(entry.model) && !s.args.some(arg => arg.startsWith('--expert-profile '));
     return [
-        t ? `T=${temperature}-${reported.draftRule.charAt(0) || '?'}` : 'T=0',
-        s.standard ? 'standard' : 'profile',
+        t ? `T=${temperature}-${rule.charAt(0) || '?'}` : 'T=0',
+        ...formatSet(test).filter(text => !text.startsWith('temperature=')),
+        s.standard ? 'standard' : 'own settings',
         ...reported.drafter === 'auto' ? [] : [`drafter ${reported.drafter}`],
         ...noProfile ? ['no expert profile'] : [],
         ...args.length ? [args.join(' ')] : [],

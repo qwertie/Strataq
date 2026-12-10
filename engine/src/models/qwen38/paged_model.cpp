@@ -18,6 +18,7 @@
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/experts/expert_files.hpp"
 #include "strata/common/experts/expert_pages.hpp"
+#include "strata/common/experts/expert_profile.hpp"
 #include "strata/common/experts/expert_swaps.hpp"
 #include "strata/common/experts/ram_experts.hpp"
 #include "strata/common/experts/split_walk.hpp"
@@ -442,6 +443,7 @@ private:
 std::string get_split_hop_refusal(const Options& o);
 std::string get_default_split_refusal(const Options& o);
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter);
+uint64_t get_drafter_blob_bytes(const Model& m);
 bool has_drafter(const Model& m, const ModelCard& card);
 uint64_t get_head_bind_bytes(const Model& m, const ModelCard& card);
 int64_t get_pool_max_experts(const Model& m);
@@ -455,9 +457,10 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
                      int handoff_rows, std::string& err);
 void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split);
 /// Tells whether card k's verify windows plan its experts on the GPU (Verifier::set_gpu_plan): always in
-/// gpu-experts-only mode; on one card (`split` null) as the setting gpu-expert-plan says; on a layer split only with no
-/// PCIe share, which the GPU's plan does not give a split's cards (their share and peer GPUs: the pool's plan).
-bool is_gpu_plan_chosen(const SplitDrive* split, size_t k);
+/// gpu-experts-only mode; on one card (`split` null) as the setting gpu-expert-plan says (by default not on an
+/// integrated GPU, which `dev` names); on a layer split only with no PCIe share, which the GPU's plan does not give a
+/// split's cards (their share and peer GPUs: the pool's plan).
+bool is_gpu_plan_chosen(const SplitDrive* split, size_t k, int dev);
 std::string get_unsupported_reason(const Model& m);
 /// Selects the single-gfx1151 IQ3_S policy; the verifier applies it only to fully resident batch graphs.
 bool should_inline_resident_shared(const Model& m);
@@ -489,6 +492,8 @@ int run_paged_engine(int argc, char** argv) {
         return 2;
     }
     strata::serve::set_paged_runtime_env(settings, !o.layer_split.empty() && hop_refusal.empty());
+    // (the load may turn "auto" in `o` into the numbers it chose)
+    const std::string layer_split = o.layer_split;
     prime_gpu_queues();
     const bool shared_stream_override = strata::settings().text("sh-stream") != nullptr;
     if (const int status = apply_device_defaults(o); status >= 0) return status;
@@ -629,12 +634,19 @@ int run_paged_engine(int argc, char** argv) {
             mc.ver->set_batch_graph_limit(kWindowGraphs);
     PagedQwen model(m, conv, cards, model_cards, split, ram, files, drafting ? &drafter : nullptr, slots,
                     window_rows.total);
+    model.facts.layer_split = layer_split;
     // (loaded for the pool's layout of the drafter's K/V, and its experts ranked; may be switched on later)
     if (drafting && !settings.drafter && !model.switch_drafter(false, err)) {
         std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
         return 1;
     }
-    return strata::serve::serve_paged_model(model, cards, ram, settings);
+    const int status = strata::serve::serve_paged_model(model, cards, ram, settings);
+    if (const char* path = strata::settings().text("expert-profile-save");
+        path != nullptr && status == 0 && strata::settings().is_on("save-expert-profile", true))
+        std::fprintf(stderr, "%s: expert profile: %s\n", kProgram.c_str(),
+                     strata::core::save_learned_profile(path, m.g.n_layers, m.g.n_expert, model.routed_since_start,
+                                                        m.profile_all.empty() ? m.profile : m.profile_all).c_str());
+    return status;
 }
 
 namespace {
@@ -672,7 +684,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     facts.drafter_start = "--mtp and a --lookahead above 0";
     facts.expert_bytes = get_blob_bytes(m, false);
     if (drafter != nullptr)
-        facts.drafter_expert_bytes = strata::kernels::cpu::get_q2_sizes().BLOB * (uint64_t) m.g.n_expert;
+        facts.drafter_expert_bytes = get_drafter_blob_bytes(m) * (uint64_t) m.g.n_expert;
     const int64_t pool_experts = get_pool_max_experts(m);
     for (size_t i = 0; i < m.profile_all.size() && (int64_t) i < pool_experts; ++i)
         facts.split_ranking.push_back({m.profile_all[i].first, m.profile_all[i].second});
@@ -710,8 +722,9 @@ void PagedQwen::apply_plan_settings() {
         std::fprintf(stderr, "%s: PCIe share: pcie_frac %.2f (pcie-frac)\n", kProgram.c_str(), frac);
     }
     for (size_t k = 0; k < cards_.size(); ++k) {
-        cards_[k].ver->set_gpu_plan(is_gpu_plan_chosen(cards_.size() > 1 ? &split_ : nullptr, k));
-        cards_[k].ver->set_ram_share(every_miss_ ? 256 : m_.drive.d.pcie_num);
+        strata::core::Verifier& ver = *cards_[k].ver;
+        ver.set_gpu_plan(is_gpu_plan_chosen(cards_.size() > 1 ? &split_ : nullptr, k, ver.device()));
+        ver.set_ram_share(every_miss_ ? 256 : m_.drive.d.pcie_num);
     }
 }
 
@@ -793,14 +806,23 @@ PagedParts PagedQwen::make_parts(PagedCard& card, size_t first, size_t count, st
 }
 
 /// Gets the bytes of one expert of each of `m`'s layers, then (`drafter`) of its MTP drafter's layer when it has one
-/// (--mtp): the pool of the card that runs the drafter keeps those 512 experts as layer n_layers.
+/// (--mtp): the pool of the card that runs the drafter keeps its experts as layer n_layers.
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter) {
     std::vector<uint64_t> blobs;
     for (int64_t l = 0; l < m.g.n_layers; ++l)
         blobs.push_back(strata::kernels::cpu::expert_layout().blob_bytes(l));
     if (drafter && !m.o.mtp.empty())
-        blobs.push_back(strata::kernels::cpu::get_q2_sizes().BLOB);
+        blobs.push_back(get_drafter_blob_bytes(m));
     return blobs;
+}
+
+/// Gets the bytes of one expert of `m`'s MTP drafter (--mtp) as its folder stores them.
+uint64_t get_drafter_blob_bytes(const Model& m) {
+    strata::core::MtpDrafter::ExpertForm form;
+    std::string err;
+    // (the drafter's load refused a folder whose form cannot be read, and cleared --mtp)
+    strata::core::MtpDrafter::read_expert_form(m.o.mtp, m.g, form, err);
+    return form.blob_bytes;
 }
 
 /// Gets whether `card` runs `m`'s MTP drafter (--mtp), which Model::load_drafter puts on a layer split's last card.
@@ -998,7 +1020,7 @@ strata::core::LayerSizes PagedQwen::get_layer_sizes(uint64_t page) const {
     const strata::core::ModelGeometry& g = m_.g;
     const std::vector<strata::core::StateRegion>& whole = ram_.pages().pool().layout().regions;   // (every layer's)
     strata::core::LayerSizes sizes;
-    sizes.prompt = kPromptPrice;
+    sizes.prompt = get_prompt_price();
     std::string err;
     if (layer_dense_.empty() && !m_.get_layer_bytes(strata::core::WeightTable(), layer_dense_, err)) {
         std::fprintf(stderr, "%s: the layers' dense weights could not be priced, so the layer cut stays: %s\n",
@@ -1903,7 +1925,7 @@ bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err) {
         strata::core::ExpertFileLayout& drafter = layers.emplace_back();
         drafter.n_exp = (int) m.g.n_expert;
         drafter.file[0] = (int) paths.size();
-        drafter.stride[0] = drafter.bytes[0] = drafter.blob = strata::kernels::cpu::get_q2_sizes().BLOB;
+        drafter.stride[0] = drafter.bytes[0] = drafter.blob = get_drafter_blob_bytes(m);
         paths.push_back(m.o.mtp + "/experts.bin");
     }
     const bool opened = files.open(paths, std::move(layers), err, m.src.model_inputs());
@@ -2022,7 +2044,7 @@ void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split) {
             ver->set_pool(&drive_pool_split, split);
         else
             ver->set_pool(&drive_pool_multi, &m.drive);
-        ver->set_gpu_plan(is_gpu_plan_chosen(split, k));
+        ver->set_gpu_plan(is_gpu_plan_chosen(split, k, ver->device()));
         vers.push_back(ver);
     }
     // The host spins through decode and copies experts between windows, so prefer its SMT sibling, else let the
@@ -2043,9 +2065,16 @@ void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split) {
     }, cpus, vers[0]->device());
 }
 
-bool is_gpu_plan_chosen(const SplitDrive* split, size_t k) {
-    return strata::settings().is_on("gpu-experts-only", false) ||
-           (split == nullptr ? strata::settings().is_on("gpu-expert-plan", true) : split->pcie_num[k] == 0);
+bool is_gpu_plan_chosen(const SplitDrive* split, size_t k, int dev) {
+    if (strata::settings().is_on("gpu-experts-only", false))
+        return true;
+    if (split != nullptr)
+        return split->pcie_num[k] == 0;
+    // Off by default on an integrated GPU: Strix Halo (IQ3_S, half the experts in its pool, 4 rounds) decoded 3-15%
+    // slower per prompt with its own plan; an RTX 3060 alone decoded 8.8% slower without it.
+    int integrated = 0;
+    const bool igpu = cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev) == cudaSuccess && integrated != 0;
+    return strata::settings().is_on("gpu-expert-plan", !igpu);
 }
 
 /// Reads a size append_state_u64 wrote at `at` in `bytes` and moves `at` past it.

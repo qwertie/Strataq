@@ -2,29 +2,78 @@ import { Draggable } from 'datatable-tree';
 import { useRef, useState } from 'react';
 
 import { type MemoryInfo, type MemoryReport } from '../../../base/engine-types.ts';
-import { formatBytes, formatInt } from '../../../base/format.ts';
+import { formatBytes, formatInt, formatSeconds } from '../../../base/format.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
+import { LiveTip } from '../../common/LiveTip.tsx';
+import { t } from '../../i18n.ts';
 
-/** Colors and descriptions of the engine's memory categories; others get a neutral color. */
-const CATEGORIES: Record<string, [color: string, help: string]> = {
-    weights: ['#6b7fd7', 'The model\'s weights that every token uses.'],
-    experts: ['#2c9c8c', 'Experts (parts of the model that only some tokens use) held here.'],
-    redundant_experts: ['#1f6f64', 'Experts also held in another memory.'],
-    conversations: ['#d08a2e', 'The conversations\' context (KV cache and state).'],
-    paused: ['#b5651d', 'Conversations paused out of the GPU.'],
-    drafter: ['#9b59b6', 'The drafter that guesses tokens ahead.'],
-    scratch: ['#8892a0', 'Working buffers.'],
-    pool_free: ['#9fd8cf', 'Room in the engine\'s pool that is not in use yet.'],
+/** The engine's memory categories and the parts the panel adds (`borrowed`, `others`): their color, name and what
+ *  they are. Other categories are drawn in grey under their own name. */
+const CATEGORIES: Record<string, { color: string; label: string; help: string }> = {
+    weights: { color: '#6b7fd7', label: t('Weights'), help: t('The parts of the model that must always be loaded '
+        + 'here (attention, the shared layers, the output head), unlike experts, which are loaded as they are needed.',
+    'memory.weights') },
+    experts: { color: '#2c9c8c', label: t('Experts'), help: t('Experts give the model most of its knowledge and '
+        + 'skill. Fitting more in VRAM makes the model go faster. Conversation memory (KV cache) can take space away '
+        + 'from experts.', 'memory.experts') },
+    redundant_experts: { color: '#1f6f64', label: t('Experts also in VRAM'), help: t('RAM copies of experts also '
+        + 'held in VRAM. These avoid reading the model files again or copying weights back from VRAM when an expert is '
+        + 'evicted.', 'memory.redundant-experts') },
+    conversations: { color: '#d08a2e', label: t('Conversations'), help: t('What the model remembers of the '
+        + 'conversations it is working on (their context).') },
+    pool_free: { color: '#9fd8cf', label: t('Free in the pool'), help: t('Room the engine has set aside here that '
+        + 'nothing uses yet; experts or conversations take it as needed.') },
+    prompt_buffers: { color: '#5fa8d3', label: t('Prompt buffers'), help: t('Working space lent from the pool while '
+        + 'a prompt is read; experts and conversations get it back when the prompt has been read.',
+    'memory.prompt-buffers') },
+    paused: { color: '#b5651d', label: t('Paused conversations'), help: t('Conversations put aside for now, kept here '
+        + 'until they continue.') },
+    paused_unusable: { color: '#7a4310', label: t('Unusable pause files'), help: t('Paused conversations this model '
+        + 'cannot continue: saved by another model or with other settings, or damaged. They count toward the SSD '
+        + 'allowance and are deleted first, the oldest first, when paused conversations need the room.',
+    'memory.paused-unusable') },
+    drafter_experts: { color: '#b98fd0', label: t('Drafter experts'), help: t('Expert weights used by the model that '
+        + 'guesses words ahead.') },
+    drafter: { color: '#9b59b6', label: t('Drafter'), help: t('The small model that guesses the next words ahead, so '
+        + 'that answers come faster.') },
+    scratch: { color: '#8892a0', label: t('Scratch'), help: t('Working space the engine needs while it computes.') },
+    engram: { color: '#c9a227', label: t('Engram'), help: t('DeepSeek\'s table of word patterns, read as it '
+        + 'answers.') },
+    other: { color: '#a0a8b5', label: t('Other'), help: t('Strataq\'s allocations outside the expert and conversation '
+        + 'pools.') },
+    borrowed: { color: '#c0607a', label: t('Borrowed by the GPU'), help: t('Memory the graphics chip borrows from the '
+        + 'system RAM beyond its own share.') },
+    others: { color: '#c7ccd4', label: t('Used by others'), help: t('Memory used outside Strataq, including other '
+        + 'programs and the system.') },
 };
+/** The most memory buckets a part's tooltip lists. */
+const TIP_BLOCKS = 30;
 const MIB = 2 ** 20;
+/** Size (32 GiB) at which a memory's bar fills the width, so that a small card is drawn shorter than the RAM
+ *  without becoming a sliver. */
+const FULL_BAR = 32 * 2 ** 30;
+/** The SSD's uses that its paused budget (`ssd-pause-mib`) limits. */
+const SSD_BUDGET_USES = ['paused', 'paused_unusable'];
+
+/** A part of a memory's bar: its category, its bytes and the bytes it is drawn as (see BarLayout's `scale`). */
+interface Segment { category: string; bytes: number; drawn: number }
+/** How a memory's bar is drawn. `span`: the bytes its width stands for; `scale`: drawn bytes per byte the engine
+ *  named; `poolStart`: the drawn bytes before its pool; `free`: free bytes in what the bar spans. */
+interface BarLayout { segments: Segment[]; span: number; scale: number; poolStart: number; free?: number }
 
 /** Draws a bar per memory showing what the engine holds in it. A memory with a resizable pool has a divider
  *  at the pool's end, which can be dragged (or moved with the arrow keys) to resize the pool. */
 export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }) {
+    const ram = p.report.memories.find(m => m.id === 'ram');
+    // The RAM's page-locked pool is in the APUs' borrowed bytes too, and is drawn as the engine's on the RAM's bar
+    const gpuBorrowed = Math.max(0, sumBytes(p.report.memories.map(m => m.extra.borrowed ?? 0))
+        - (ram?.extra.mapped ?? 0));
     return (
         <FlexColumn gap={14}>
-            {p.report.memories.filter(m => m.total).map(m => <MemoryBar key={m.id} memory={m} onChange={p.onChange}/>)}
+            {p.report.memories.map(m => [m, layOutBar(m, gpuBorrowed)] as const).filter(([, bar]) => bar.span > 0)
+                .map(([m, bar]) => <MemoryBar key={m.id} memory={m} bar={bar} report={p.report}
+                    onChange={(mib, also) => p.onChange({ ...getPoolChange(p.report, m, mib), ...also })}/>)}
             {p.report.shortfall && <div className="issue-warning">{p.report.shortfall}</div>}
         </FlexColumn>);
 }
@@ -32,9 +81,55 @@ export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }
 /** Changes live settings and gets the engine's report afterwards. */
 type ChangeSettings = (set: Record<string, number | string>) => Promise<MemoryReport>;
 
-function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
-    // An APU's bar spans its dedicated memory and the RAM it may borrow, both of which `free` counts
-    const m = p.memory, total = m.total!, span = total + (m.shared ?? 0);
+/** Gets the settings that make memory `m`'s pool (with a GPU's dense weights) `mib` MiB: `ssd-pause-mib`,
+ *  `ram-mib`, or `gpu-mib` with every card's size as `report` has it but `m`'s, the cards being the GPU memories
+ *  in the report's order. */
+function getPoolChange(report: MemoryReport, m: MemoryInfo, mib: number): Record<string, number | string> {
+    if (m.id === 'ssd')
+        return { 'ssd-pause-mib': mib };
+    if (m.id === 'ram')
+        return { 'ram-mib': mib };
+    const cards = String(report.settings['gpu-mib']).split(',');
+    cards[report.memories.filter(x => x.id.startsWith('gpu')).findIndex(x => x.id === m.id)] = String(mib);
+    return { 'gpu-mib': cards.join(',') };
+}
+
+/** Lays out memory `m`'s bar. An APU's bar is its dedicated memory alone, with the engine's uses scaled to what it
+ *  holds there (`in_share`), since Windows does not say which allocation landed where; the legend keeps the engine's
+ *  numbers. The SSD's bar is what the engine holds there plus the room left in its paused budget, not the disk.
+ *  `gpuBorrowed`: the RAM that APUs borrow besides the engine's page-locked RAM, drawn on the RAM's bar. */
+function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
+    const ssd = m.id === 'ssd', inShare = m.extra.in_share, uses = { ...m.uses };
+    // The driver also counts runtime allocations that the engine does not name.
+    const named = sumBytes(Object.values(uses));
+    if (inShare != null && inShare > named)
+        uses.other = (uses.other ?? 0) + inShare - named;
+    const used = sumBytes(Object.values(uses));
+    const scale = inShare != null && used ? Math.min(1, inShare / used) : 1;
+    const segments: Segment[] = Object.entries(uses).filter(([, b]) => b > 0)
+        .map(([category, bytes]) => ({ category, bytes, drawn: bytes * scale }));
+    if (ssd)   // the budget's uses last, so that the divider ends them
+        segments.sort((a, b) => Number(SSD_BUDGET_USES.includes(a.category))
+            - Number(SSD_BUDGET_USES.includes(b.category)));
+    if (m.id === 'ram' && gpuBorrowed)
+        segments.push({ category: 'borrowed', bytes: gpuBorrowed, drawn: gpuBorrowed });
+    const drawn = sumBytes(segments.map(x => x.drawn));
+    const budgeted = sumBytes(segments.filter(x => SSD_BUDGET_USES.includes(x.category)).map(x => x.drawn));
+    const free = m.extra.share_free ?? (m.shared ? undefined : m.free);
+    const span = ssd ? Math.max(drawn, drawn - budgeted + (m.pausedBudget ?? 0)) : m.total ?? 0;
+    const others = !ssd && free != null ? Math.max(0, span - free - drawn) : 0;
+    if (others)
+        segments.push({ category: 'others', bytes: others, drawn: others });
+    // The setting counts the card's dense weights, which the bar draws before the pool's start
+    const poolStart = ssd ? drawn - budgeted : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0)) * scale;
+    return { segments, span, scale, poolStart, free };
+}
+
+/** Draws a memory's bar as `bar` lays it out; `report` is the memory report it is part of. `onChange` resizes its
+ *  pool to `mib` MiB, changing the fields of `also` with it. */
+function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; report: MemoryReport;
+    onChange(mib: number, also?: Record<string, string>): Promise<MemoryReport> }) {
+    const m = p.memory, { segments, span, scale } = p.bar;
     const bar = useRef<HTMLDivElement>(null);
     // The pool size being dragged to (MiB); undefined when not dragging. Also kept in a ref, since Draggable
     // calls the handlers it was given when the drag started
@@ -44,44 +139,48 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
     // Draggable restores the start value after an Escape has ended the drag; that is ignored
     const dragging = useRef(false);
     const [error, setError] = useState('');
-    const key = m.id === 'ssd' ? 'ssd_pause_mib' : `memory_mib.${m.id}`;
     const poolBytes = m.id === 'ssd' ? m.pausedBudget : m.setting;
-    const used = Object.values(m.uses).reduce((a, b) => a + b, 0);
-    const others = m.free != null ? Math.max(0, span - m.free - used) : 0;
-    const segments: [string, number, string][] = [
-        ...Object.entries(m.uses).filter(([, b]) => b > 0)
-            .map(([cat, b]) => [cat, b, CATEGORIES[cat]?.[0] ?? '#a0a8b5'] as [string, number, string]),
-        ...(others ? [['used by others', others, '#c7ccd4'] as [string, number, string]] : []),
-    ];
+    // The SSD's bar spans its use and budget, so its width is not a capacity limit.
     const clamp = (mib: number) => Math.round(Math.min(Math.max(mib, (m.smallest ?? 0) / MIB),
-        (m.largest ?? span) / MIB));
-    const dividerMiB = dragMiB ?? (poolBytes != null ? poolBytes / MIB : undefined);
-    // The setting counts the card's dense weights, which the bar draws before the pool's start
-    const dividerAt = dividerMiB == null ? undefined
-        : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0) + dividerMiB * MIB) / span;
-    const size = formatBytes(total) + (m.shared ? ` + ${formatBytes(m.shared)} shared` : '');
+        (m.largest ?? (m.id === 'ssd' ? Infinity : span)) / MIB));
+    const fromMiB = poolBytes != null ? poolBytes / MIB : undefined;
+    // (what the engine holds here outside the setting)
+    const fixed = Math.max(0, sumBytes(Object.values(m.uses)) - (poolBytes ?? 0));
+    const describe = (x: Segment) => describeSegment(x, m, p.report);
+    const dividerMiB = dragMiB ?? fromMiB;
+    const name = m.id === 'ram' ? 'RAM' : m.id === 'ssd' ? 'SSD' : m.name ?? m.id.toUpperCase();
+    const facts = [m.total != null && formatBytes(m.total)
+            + (m.shared ? ' + ' + t('{size} shared', { size: formatBytes(m.shared) }) : ''),
+        p.bar.free != null && t('{size} free', { size: formatBytes(p.bar.free) }),
+        dividerMiB != null && (m.settingWeights ? t('pool and dense weights {n} MiB', { n: formatInt(dividerMiB) })
+            : t('pool {n} MiB', { n: formatInt(dividerMiB) }))];
 
     return (
         <FlexColumn gap={4}>
             <FlexRow align="baseline">
-                <b>{m.name ?? m.id}</b>
-                <span className="muted small">{size} · {formatBytes(m.free)} free
-                    {dividerMiB != null
-                        ? ` · ${m.settingWeights ? 'pool and dense weights' : 'pool'} ${formatInt(dividerMiB)} MiB`
-                        : ''}</span>
+                <b>{name}</b>
+                <span className="muted small">{facts.filter(Boolean).join(' · ')}</span>
             </FlexRow>
-            <div className="memory-bar" ref={bar}>
-                {segments.map(([cat, bytes, color]) =>
-                    <div key={cat} className="memory-segment"
-                        style={{ width: `${100 * bytes / span}%`, background: color }}
-                        title={`${cat}: ${formatBytes(bytes)}${CATEGORIES[cat] ? ` (${CATEGORIES[cat][1]})` : ''}`}/>)}
-                {dividerAt != null &&
+            <div className="memory-bar" ref={bar} style={{ width: `${100 * Math.min(1, span / FULL_BAR)}%` }}>
+                <div className="memory-segments">
+                    {segments.map(x =>
+                        <LiveTip key={x.category} className="memory-segment" tip={describe(x)}
+                            style={{ width: `${100 * x.drawn / span}%`, background: getColor(x.category) }}/>)}
+                </div>
+                {dragMiB != null && fromMiB != null &&
+                    <div className="memory-change" style={{
+                        left: `${100 * getPoolEnd(Math.min(fromMiB, dragMiB))}%`,
+                        width: `${100 * Math.abs(getPoolEnd(dragMiB) - getPoolEnd(fromMiB))}%`,
+                    }}/>}
+                {dividerMiB != null &&
                     <Draggable className="memory-divider" tabIndex={0}
-                        style={{ left: `${100 * Math.min(1, dividerAt)}%` }}
-                        title={`Drag to resize the engine's pool (${key})`}
-                        xValue={{ get: () => dividerMiB!, set: v => dragging.current && setDragMiB(clamp(v)) }}
+                        style={{ left: `${100 * getPoolEnd(dividerMiB)}%` }}
+                        title={t('Drag to resize the engine\'s pool. Arrow keys move it too; Enter applies, Escape '
+                            + 'cancels.', 'memory.divider-help')}
+                        xValue={{ get: () => dividerMiB, set: v => dragging.current && setDragMiB(clamp(v)) }}
                         onStartDrag={() => (dragging.current = true)}
-                        xPerPixel={() => span / MIB / (bar.current?.clientWidth || 1)}
+                        // With no dedicated residency, use the unscaled size to keep resizing usable.
+                        xPerPixel={() => span / (scale || 1) / MIB / (bar.current?.clientWidth || 1)}
                         onStopDrag={e => {
                             dragging.current = false;
                             if (e?.type === 'keydown')
@@ -92,33 +191,46 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
                         onKeyDown={e => {
                             const step = (e.shiftKey ? 1024 : 256)
                                 * (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0);
+                            if (step || e.key === 'Enter' || e.key === 'Escape')
+                                e.preventDefault();
                             if (step)
-                                setDragMiB(clamp((dragMiB ?? dividerMiB!) + step));
+                                setDragMiB(clamp((dragMiB ?? dividerMiB) + step));
                             else if (e.key === 'Enter')
                                 void apply();
                             else if (e.key === 'Escape')
                                 setDragMiB(undefined);
                         }}/>}
             </div>
+            {dragMiB != null && fromMiB != null && <div className="small">{m.id === 'ssd'
+                ? t('{from} → {to}; release to apply, Escape cancels', { from: formatBytes(fromMiB * MIB),
+                    to: formatBytes(dragMiB * MIB) })
+                : t('{from} → {to} for Strataq here ({fixed} fixed, the rest resizable); release to apply, Escape '
+                    + 'cancels', { from: formatBytes(fixed + fromMiB * MIB), to: formatBytes(fixed + dragMiB * MIB),
+                    fixed: formatBytes(fixed) }, 'memory.drag-preview')}</div>}
             <FlexRow wrap gap={12} className="small muted">
-                {segments.map(([cat, bytes, color]) =>
-                    <span key={cat}>
-                        <span className="legend-swatch" style={{ background: color }}/>{cat} {formatBytes(bytes)}
-                    </span>)}
+                {segments.map(x =>
+                    <LiveTip key={x.category} tip={describe(x)}>
+                        <span className="legend-swatch" style={{ background: getColor(x.category) }}/>
+                        {getLabel(m, x.category)} {formatBytes(x.bytes)}
+                    </LiveTip>)}
             </FlexRow>
             {error && <div className="error-box">{error}</div>}
         </FlexColumn>);
+
+    /** Gets where on the bar (0 to 1) a pool of `mib` MiB ends. */
+    function getPoolEnd(mib: number) {
+        return Math.max(0, Math.min(1, (p.bar.poolStart + mib * MIB * scale) / span));
+    }
 
     async function apply() {
         const mib = dragRef.current;
         if (mib == null)
             return;
         try {
-            const set = { [key]: mib };
-            const now = (await p.onChange(set)).memories.find(x => x.id === m.id);
+            const now = (await p.onChange(mib)).memories.find(x => x.id === m.id);
             if (now?.extra.dedicated_full && mib * MIB > (now.setting ?? 0)
                 && await isSharedMemoryWanted(now, mib * MIB))
-                await p.onChange({ ...set, shared_memory: 'on' });
+                await p.onChange(mib, { shared_memory: 'on' });
             setError('');
         } catch (e) {
             setError((e as Error).message);
@@ -132,8 +244,42 @@ function MemoryBar(p: { memory: MemoryInfo; onChange: ChangeSettings }) {
  *  the `asked` bytes (its setting) from shared memory, which the engine allows for one change at a time. */
 function isSharedMemoryWanted(m: MemoryInfo, asked: number) {
     const fixed = (m.poolOffset ?? 0) - (m.settingWeights ?? 0);
-    return askToConfirm({ title: 'Use shared memory?', confirmLabel: 'Use shared memory',
-        message: <>{formatBytes(fixed + (m.setting ?? 0) - (m.extra.pool_shared ?? 0))} of {formatBytes(fixed + asked)}
-            {' '}is available as dedicated memory. If you wish, you can allocate the remainder as shared memory, which
-            may be slower.</> });
+    return askToConfirm({ title: t('Use shared memory?'), confirmLabel: t('Use shared memory'),
+        message: t('{dedicated} of {asked} is available as dedicated memory. If you wish, you can allocate the '
+            + 'remainder as shared memory, which may be slower.', {
+            dedicated: formatBytes(fixed + (m.setting ?? 0) - (m.extra.pool_shared ?? 0)),
+            asked: formatBytes(fixed + asked),
+        }, 'memory.shared-question') });
+}
+
+/** Gets the name of category `category` on memory `m`'s bar. */
+function getLabel(m: MemoryInfo, category: string) {
+    return m.id === 'ssd' && category === 'experts' ? t('Experts not cached') : CATEGORIES[category]?.label ?? category;
+}
+
+function getColor(category: string) {
+    return CATEGORIES[category]?.color ?? '#a0a8b5';
+}
+
+/** Gets the tooltip of a part `x` of memory `m`'s bar: its name, size and what it is, the memory buckets it is made
+ *  of and, for paused conversations, where they are and when each last got tokens. `report`: the memory report. */
+function describeSegment(x: Segment, m: MemoryInfo, report: MemoryReport) {
+    const help = m.id === 'ssd' && x.category === 'experts'
+        ? t('Experts held in neither VRAM nor RAM. The complete model files remain on disk.')
+        : CATEGORIES[x.category]?.help;
+    const blocks = m.blocks.filter(b => b.category === x.category)
+        .map(b => `${b.pool && b.label ? `${b.pool} / ${b.label}` : b.pool || b.label}: ${formatBytes(b.bytes)}`);
+    const paused = x.category !== 'paused' ? [] : [
+        ...report.pauseDirectory && m.id === 'ssd'
+            ? [t('SSD pause folder: {folder}', { folder: report.pauseDirectory })] : [],
+        ...report.conversations.filter(c => c.state === 'parked' && c.place === (m.id === 'ssd' ? 'disk' : m.id))
+            .map(c => c.lastTokensAt == null ? c.id : t('{id}: last tokens {age} ago', { id: c.id,
+                age: formatSeconds(Math.max(0, Date.now() / 1000 - c.lastTokensAt)) }))];
+    return [`${getLabel(m, x.category)}: ${formatBytes(x.bytes)}${help ? `. ${help}` : ''}`, ...paused,
+        ...blocks.slice(0, TIP_BLOCKS),
+        ...blocks.length > TIP_BLOCKS ? [t('… and {n} more', { n: blocks.length - TIP_BLOCKS })] : []].join('\n');
+}
+
+function sumBytes(values: number[]) {
+    return values.reduce((a, b) => a + b, 0);
 }

@@ -19,8 +19,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # linker error ("unresolved external symbol cudaGraphInstantiate") names the function rather than the cause.
   target_link_libraries(strata_core PUBLIC strata_plan strata_warnings ${_strata_gpu_runtime_target})
 
-  add_executable(strata-device src/program/device_main.cpp)
-  target_link_libraries(strata-device PRIVATE strata_core)
+  add_executable(strataq-util src/program/util_main.cpp src/base/platform/hardware_monitor.cpp)
+  target_link_libraries(strataq-util PRIVATE strata_core)
+  if(WIN32)
+    target_link_libraries(strataq-util PRIVATE pdh)
+  endif()
 
   # ---- strata_kernels (P2.S2) ----
   # Naive first, each with a parity test against a reference that was itself validated against ggml.  The
@@ -359,7 +362,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
 
   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
   add_library(strata_prefill STATIC src/common/kernels/prefill/gemm.cu src/models/qwen38/prefill/kernels.cu
-                                    src/models/qwen38/prefill/prefill.cpp)
+                                    src/models/qwen38/prefill/prefill.cpp src/models/qwen38/prefill/prefill_run.cpp
+                                    src/models/qwen38/prefill/prefill_layer_major.cpp)
   if(STRATA_ENABLE_HIP)
     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
     target_sources(strata_prefill PRIVATE src/common/kernels/prefill/wmma_gemm.cu)
@@ -404,8 +408,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
 
   # Qwen3.8's model loader (strata::qwen38::Model) and its paged engine model, which strata-qwen4 runs
-  add_library(strata_qwen38 STATIC src/models/qwen38/model.cpp src/models/qwen38/conversation.cpp
-              src/models/qwen38/options.cpp src/models/qwen38/conversation_pages.cpp
+  add_library(strata_qwen38 STATIC src/models/qwen38/model.cpp src/models/qwen38/model_split.cpp
+              src/models/qwen38/conversation.cpp src/models/qwen38/options.cpp src/models/qwen38/conversation_pages.cpp
               src/models/qwen38/conversation_drafter.cpp src/models/qwen38/paged_model.cpp
               src/models/qwen38/session_identity.cpp)
   target_include_directories(strata_qwen38 PRIVATE ${_strata_gpu_include_directories})
@@ -1368,9 +1372,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # and writes real VRAM, so a machine without a device fails this test rather than skipping it silently -
   # which is correct: an engine that targets one GPU should not report a pass for having no GPU.
   if(STRATA_ENABLE_CUDA)
-    add_test(NAME cuda_device_selftest COMMAND strata-device --selftest)
+    add_test(NAME cuda_device_selftest COMMAND strataq-util --selftest)
   else()
-    add_test(NAME hip_device_selftest COMMAND strata-device --selftest)
+    add_test(NAME hip_device_selftest COMMAND strataq-util --selftest)
   endif()
 endif()
 endmacro()

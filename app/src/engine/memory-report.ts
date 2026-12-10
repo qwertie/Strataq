@@ -27,7 +27,9 @@ export function parseMemoryReport(lines: readonly string[]): MemoryReport {
             break;
         }
         case 'SETTINGS':
-            report.settings = parsePairs(f.slice(1));
+            // (a number where it is one: a word choice or gpu-mib's list stays text)
+            report.settings = Object.fromEntries(splitPairs(f.slice(1))
+                .map(([k, v]) => [k, /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v]));
             break;
         case 'MEMORY_DETAIL':
             report.details[f[1]] = decodeField(f[2] ?? '');
@@ -85,13 +87,15 @@ function parseMemoryLine(f: string[]): MemoryInfo {
 
 /** Numbers on a MEMORY line that describe the memory rather than a use of it. */
 const EXTRA_KEYS = ['mapped', 'pool_shared', 'dedicated_full', 'kept_free', 'dedicated_room', 'commit_room',
-    'pool_pages', 'allocated_pages', 'fragmented_pages', 'in_share', 'borrowed', 'gpu_borrowed', 'other_apps'];
+    'pool_pages', 'allocated_pages', 'fragmented_pages', 'in_share', 'share_free', 'borrowed'];
 
 function parsePairs(words: string[]): Record<string, number> {
-    return Object.fromEntries(words.filter(w => w.includes('=')).map(w => {
-        const [k, v] = w.split('=', 2);
-        return [k, Number(v)];
-    }));
+    return Object.fromEntries(splitPairs(words).map(([k, v]) => [k, Number(v)]));
+}
+
+/** Gets the `key=value` words of `words` as pairs. */
+function splitPairs(words: string[]): [string, string][] {
+    return words.filter(w => w.includes('=')).map(w => w.split('=', 2) as [string, string]);
 }
 
 /** Decodes a percent-encoded report field; `~` is the empty string. */

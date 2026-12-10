@@ -2,12 +2,15 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
+import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import { AppServer } from './app.ts';
 import { openInBrowser } from './http.ts';
+import { getFolders } from './user-folders.ts';
 
 /** Starts the Strataq server from the command line:
  *
- *      node src/server/main.ts [--port 8080] [--host 127.0.0.1] [--presets DIR] [--mcp FILE] [--load NAME] [--open]
+ *      node src/server/main.ts [--port 8080] [--host 127.0.0.1] [--checkout DIR] [--user-data DIR] [--mcp FILE]
+ *          [--load NAME] [--open]
  *
  *  Prints `Strataq is at <url>` once it listens (the desktop shell waits for that line). */
 async function main() {
@@ -16,8 +19,11 @@ async function main() {
         options: {
             host: { type: 'string', default: '127.0.0.1' },
             port: { type: 'string', default: process.env.STRATAQ_PORT ?? '8080' },
-            presets: { type: 'string', default: process.env.STRATAQ_PRESETS ?? path.dirname(appFolder) },
+            checkout: { type: 'string' },
+            'user-data': { type: 'string', default: process.env.STRATAQ_USER_DATA },
             logs: { type: 'string' },
+            'app-data': { type: 'string' },
+            models: { type: 'string' },
             web: { type: 'string', default: path.join(appFolder, 'dist') },
             'api-key': { type: 'string', default: process.env.STRATAQ_API_KEY },
             mcp: { type: 'string' },
@@ -30,16 +36,15 @@ async function main() {
         console.log(HELP);
         return;
     }
-    const presetsFolder = path.resolve(o.presets);
+    const folders = getFolders({ checkout: o.checkout, userData: o['user-data'], logs: o.logs, appData: o['app-data'],
+        models: o.models });
     const app = new AppServer({
-        host: o.host, port: Number(o.port), presetsFolder, apiKey: o['api-key'],
-        mcpFile: o.mcp && path.resolve(o.mcp),
-        logsFolder: path.resolve(o.logs ?? path.join(presetsFolder, 'logs')), webRoot: path.resolve(o.web),
-        benchmarksFolder: path.join(path.dirname(appFolder), 'benchmarks'),
+        host: o.host, port: Number(o.port), folders, apiKey: o['api-key'], mcpFile: o.mcp && path.resolve(o.mcp),
+        webRoot: path.resolve(o.web), benchmarksFolder: path.join(STRATAQ_FOLDER, 'benchmarks'),
     });
     const url = await listenOrOfferAnotherPort(app);
     console.log(`Strataq is at ${url}`);
-    console.log(`Presets: ${presetsFolder}`);
+    console.log(`User data: ${folders.userData}`);
     if (o.host !== '127.0.0.1' && o.host !== 'localhost' && !o['api-key'])
         console.warn('Warning: other computers can reach this server and no --api-key is set.');
     if (o.open)
@@ -98,12 +103,19 @@ const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the 
 
   --host ADDRESS   where to listen (default 127.0.0.1: this computer only)
   --port N         port (default 8080, or $STRATAQ_PORT; 0 picks a free one)
-  --presets DIR    folder of the preset files, strata-<name>.json (default: the repository folder)
-  --logs DIR       folder for engine logs (default: <presets>/logs)
+  --checkout DIR   a source checkout of Strataq: its builds are the engines, and the Models tab can build
+                   missing ones with its Build-engine script (the checkout's launchers pass it)
+  --user-data DIR  folder of the model configuration files, <name>.json, and mcp.json (default:
+                   $STRATAQ_USER_DATA, else the checkout's user-data folder, else %APPDATA%\\Strataq on
+                   Windows and ~/.config/strataq on Linux)
+  --logs DIR       folder for engine logs (default: <checkout>/logs, else <app-data>/logs)
+  --app-data DIR   folder for downloaded engines and the downloads' state (default: %LOCALAPPDATA%\\Strataq on
+                   Windows, ~/.local/share/strataq on Linux)
+  --models DIR     where downloaded models go unless you choose another folder (default: ~/Strataq/models)
   --api-key KEY    key that clients on other computers must send (or $STRATAQ_API_KEY)
   --mcp FILE       the MCP servers whose tools the Chat tab can use, in Claude Desktop's format
-                   (default: <presets>/mcp.json)
-  --load NAME      load this preset's model at start
+                   (default: <user-data>/mcp.json)
+  --load NAME      load the model named by this configuration at start
   --open           open the page in the browser`;
 
 void main();

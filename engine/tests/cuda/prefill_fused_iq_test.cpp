@@ -77,7 +77,7 @@ struct Geo {
     fused::NativeGeom native(const Pair& p) const {
         fused::NativeGeom g;
         g.gu_type = (int) p.gu; g.d_type = (int) p.d; g.gu_row = gu_row; g.d_row = d_row; g.up_off = up_off;
-        g.down_off = down_off;
+        g.down_off = down_off; g.n_embd = N; g.n_ff = FF;
         return g;
     }
 };
@@ -664,7 +664,7 @@ int main(int argc, char** argv) {
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
         // gfx12: only the native kernels exist (fused::available() is the Q2_0 pack's), so they decide there
-        if (!fused::available() && !fused::native_supported(GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL)) {
+        if (!fused::available(N, FF) && !fused::native_supported(GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL, N, FF)) {
             std::printf("the fused kernels need sm_80 or newer (or gfx11 / gfx12 matrix cores): skipped\n");
             return 77;
         }
@@ -681,7 +681,7 @@ int main(int argc, char** argv) {
             const char* f16 = std::getenv("STRATA_PF_FUSED_F16");
             const char* ws = std::getenv("STRATA_PF_FUSED_WS");
             const bool asked = (nt && std::atoi(nt) == 256) || (f16 && f16[0] == '1') || (ws && ws[0] == '1');
-            if (asked && !fused::native_wide()) {
+            if (asked && !fused::native_wide(N, FF)) {
                 std::printf("STRATA_PF_FUSED_NT / _F16 / _WS: those kernels are not set up on this device (skipped)\n");
                 return 77;
             }
@@ -724,7 +724,7 @@ int main(int argc, char** argv) {
         ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
         for (const Pair& p : pairs) {
             if (only ? std::string(p.name).find(only) == std::string::npos : p.gu == GGML_TYPE_Q4_K || p.gu == GGML_TYPE_Q5_K) continue;
-            if (!fused::native_supported((int) p.gu, (int) p.d)) {
+            if (!fused::native_supported((int) p.gu, (int) p.d, N, FF)) {
                 // the Q2_0 / Q2_0 pair is the Turing opt-in's (STRATA_PF_FUSED_SM75=1; the only pair set up there) or, on sm_80+,
                 // STRATA_PF_FUSED_Q2N=1's: skip what this device does not take (--only=NAME still insists)
                 const bool turing_pair = p.gu == GGML_TYPE_Q2_0 && p.d == GGML_TYPE_Q2_0;
@@ -748,7 +748,7 @@ int main(int argc, char** argv) {
             // the IQ2_XS pack's layers (34 of 48 IQ2_S / Q2_0, 11 IQ2_XXS / Q2_0), the IQ3_S pack's most common, IQ3_XXS's
             for (const Pair& p : only ? pairs : std::vector<Pair>{pairs[0], pairs[1], pairs[4], pairs[3]}) {
                 if (only && std::string(p.name).find(only) == std::string::npos) continue;
-                if (!fused::native_supported((int) p.gu, (int) p.d)) continue;   // (Turing: the Q2_0 pair only)
+                if (!fused::native_supported((int) p.gu, (int) p.d, N, FF)) continue;   // (Turing: the Q2_0 pair only)
                 for (int T : chunks) timing_part(p, T, s);
             }
         }

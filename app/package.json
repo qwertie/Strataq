@@ -5,13 +5,14 @@
   "type": "module",
   "description": "Strataq's server, web UI and desktop shell around the C++ engine",
   "scripts": {
-    "start": "node src/server/main.ts",
+    "start": "node src/server/main.ts --checkout ..",
     "dev": "vite",
     "build": "vite build",
     "desktop": "cargo build --release --manifest-path desktop/Cargo.toml",
     "ab": "node scripts/ab-engine.ts",
     "benchmark": "node scripts/benchmark.ts",
     "parity": "node scripts/model-parity.ts",
+    "i18n": "node scripts/i18n.ts",
     "typecheck": "tsc --noEmit && tsc -p ../tools/source-rules",
     "test": "vitest run"
   },
@@ -21,6 +22,7 @@
   },
   "devDependencies": {
     "@legendapp/state": "3.0.0-beta.48",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

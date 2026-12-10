@@ -51,7 +51,7 @@ function getQwenSettings(metadata: Record<string, GgufValue>, vocabSize: number,
     if (model !== 'gpt2')
         throw new Error(`Expected a byte-level BPE tokenizer (model "gpt2"), but the model's is "${model}".`);
     const pre = String(metadata['tokenizer.ggml.pre'] ?? 'qwen35');
-    if (pre !== '' && pre !== 'qwen35' && !pre.startsWith('deepseek'))
+    if (!['', 'qwen35', 'qwen4'].includes(pre) && !pre.startsWith('deepseek'))
         throw new Error(`This model splits text with a rule Strataq doesn't have yet (${pre}).`);
     const specialIds = Object.fromEntries(Object.entries(metadata)
         .filter(([k]) => k.startsWith('tokenizer.ggml.') && k.endsWith('_token_id')).map(([k, v]) => [k, Number(v)]));

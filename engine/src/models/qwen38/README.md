@@ -3,7 +3,8 @@
 The Qwen3.8-Flash-Next engine. Headers: `engine/include/strata/models/qwen38/`.
 
 `model.cpp` is the model loader (`Model::load`, step M2c of
-[docs/MEMORY_MANAGER_PLAN.md](../../../../docs/MEMORY_MANAGER_PLAN.md)). `options.cpp` is the command line,
+[docs/MEMORY_MANAGER_PLAN.md](../../../../docs/MEMORY_MANAGER_PLAN.md)), one phase function per step of the load;
+`model_split.cpp` has the phases for a layer split across GPUs. `options.cpp` is the command line,
 `conversation.cpp` one sequence's prompt path and verify windows (M2c2). `conversation_pages.cpp` keeps a conversation's state in a page pool, `conversation_drafter.cpp` has
 the MTP drafter guess for each conversation from its own pages (M4), and `paged_model.cpp` is `strata-qwen4`: its
 start and Qwen3.8's side of the shared paged engine (`engine/src/common/serve/paged_engine.cpp`, D3), built on them.
@@ -16,7 +17,7 @@ drafting helpers.
 Qwen3.8 has, or that are compiled for its shapes (`core/geometry.hpp`): QSA attention with its indexer, selection and
 K/V formats (`qsa*`, `kv_*`), the gated residual (`gr`, `fused_gr`), the GDN layer and the verify window (`gdn`,
 `native_gdn*`, `verify_kernels`), the per-layer embeddings (`ple`, `ngram`), the grouped GPU experts and the shared
-expert, the control vectors; and the prompt path (`prefill/prefill.cpp`) with its
+expert, the control vectors; and the prompt path (`prefill/prefill*.cpp`) with its
 element-wise and recurrent kernels.
 
 See [docs/ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md) for the layers and

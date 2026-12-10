@@ -31,9 +31,9 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
 /// on an AMD card of architecture `gcn_arch`: on every one, as on NVIDIA cards.  gfx12 (R9700 / RX 9070 / RX 9060) keeps
 /// its own limit (share_rules::gfx12_share_limit) and switch (STRATA_GFX12_DEFAULTS=0 turns it off there); measured on
 /// an R9700 (p620, IQ3_S, 13,325 of 24,576 experts resident): prompt 500 +18.3%, 1K +30.6%, 2K -0.19%, 4K and 8K
-/// unchanged, first-token KL 0.022 at 1K.  On a Strix Halo (gfx1151, Windows, IQ3_S at --gpu-mib 14336 and a 24 GiB
-/// RAM pool, the cost rule, docs/ENGINE_NOTES.md): 264 tokens 8.2-9.7 -> 3.2 s, 1,031 10.0 -> 7.1-8.0 s, 3,072 14.0-14.9
-/// -> 12.4 s, 8,192 unchanged.  STRATA_DEFAULTS=026 (`defaults026`) turns it off everywhere, and
+/// unchanged, first-token KL 0.022 at 1K.  On a Strix Halo (gfx1151, Windows, IQ3_S at --gpu-mib 14336 and a 24 GiB RAM
+/// pool, the cost rule, docs/ENGINE_NOTES_RTX_3000.md): 264 tokens 8.2-9.7 -> 3.2 s, 1,031 10.0 -> 7.1-8.0 s, 3,072
+/// 14.0-14.9 -> 12.4 s, 8,192 unchanged.  STRATA_DEFAULTS=026 (`defaults026`) turns it off everywhere, and
 /// STRATA_PREFILL_CPU_SHARE=0 / auto / a number still decide before it.  The caller adds the single-card, no-batch-slot
 /// and "experts are missing" conditions, so a card that holds every expert never arms it.
 bool amd_prefill_share_default(const char* gcn_arch, bool defaults026);

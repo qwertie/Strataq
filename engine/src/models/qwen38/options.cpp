@@ -405,8 +405,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--draft" || a == "--draft-model" || a == "--draft-fallback" || a == "--draft-conf" || a == "--draft-cap" ||
                  a == "--draft-mtp-spec" || a == "--pipeline-windows" || a == "--peer-adapt-swaps" ||
                  a == "--vram-segment-mib" || a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
-                 a == "--conversation-cache-min-free-mib" || a == "--adapt-async" || a == "--expert-profile-save" ||
-                 a == "--lookup-max-t")
+                 a == "--conversation-cache-min-free-mib" || a == "--adapt-async" || a == "--lookup-max-t")
             next(a.c_str());
         else if (a == "--serve" || a == "--vram-elastic" || a == "--prefill-head-alias" || a == "--kv-grow" ||
                  a == "--no-kv-grow" || a == "--no-prefill-borrow" || a == "--mmap-experts" ||
@@ -562,7 +561,7 @@ int apply_device_defaults(Options& o) {
                              "#1630); 7500 and below were stable. Kept as asked.\n",
                      o.prefill_cap_warn.c_str());
 #if !defined(STRATA_USE_HIP)
-    {   // CUDA sm_86 / sm_60: the switches that are exact AND faster there are on by default (strata/core/nv_defaults.hpp), when every
+    {   // CUDA sm_86 / sm_60: the measured speed switches are on by default (strata/core/nv_defaults.hpp), when every
         // visible card has that one compute capability; before any engine code reads its switches, the user's own settings are kept
         int nd = 0;
         if (cudaGetDeviceCount(&nd) == cudaSuccess && nd > 0) {

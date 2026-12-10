@@ -12,8 +12,8 @@ describe('desktop', () => {
     });
 
     it.each([
-        ['folder', 'packs/iq3_s', 'C:\\presets', 'C:\\presets/packs/iq3_s', true],
-        ['file', 'D:\\engines\\strata-qwen4.exe', 'C:\\presets', 'D:\\engines\\strata-qwen4.exe', false],
+        ['folder', 'packs/iq3_s', 'C:\\model configurations', 'C:\\model configurations/packs/iq3_s', true],
+        ['file', 'D:\\engines\\strata-qwen4.exe', 'C:\\model configurations', 'D:\\engines\\strata-qwen4.exe', false],
         ['file', '/opt/strata/log.txt', '/home/me', '/opt/strata/log.txt', false],
         ['folder', '', '/home/me', '/home/me', true],
         ['folder', undefined, undefined, undefined, true],

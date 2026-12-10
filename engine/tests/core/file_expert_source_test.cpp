@@ -46,7 +46,8 @@ namespace fs = std::filesystem;
 
 namespace {
 /// Flash-Next's Q2 blob size (the default compiled shape), which these tests write packs of.
-const size_t BLOB = strata::kernels::cpu::get_q2_sizes().BLOB;
+const strata::kernels::cpu::Q2Sizes kQ2{2560, 640};   // a Flash-Next expert
+const size_t BLOB = kQ2.BLOB;
 
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
@@ -112,7 +113,7 @@ void test_canonical_layout() {
     TempDirectory dir;
 
     std::string err;
-    const bool layout_ok = expert_layout_load(dir.path.string(), layers, experts, err);
+    const bool layout_ok = expert_layout_load(dir.path.string(), layers, experts, kQ2.H, kQ2.FF, err);
     require(layout_ok, "could not load canonical layout: " + err);
     create_pack(dir.path, total, {{0, 'a'}, {(uint64_t) BLOB, 'b'}, {layer_bytes, 'c'},
                                   {layer_bytes + (uint64_t) BLOB, 'd'}});
@@ -176,7 +177,7 @@ void test_native_variable_layout() {
     create_pack(dir.path, total, {{0, 'a'}, {(uint64_t) first_fmt.bytes, 'b'},
                                   {layer0_bytes, 'c'}, {layer0_bytes + (uint64_t) second_fmt.bytes, 'd'}});
 
-    const bool layout_ok = expert_layout_load(dir.path.string(), layers, experts, err);
+    const bool layout_ok = expert_layout_load(dir.path.string(), layers, experts, kQ2.H, kQ2.FF, err);
     require(layout_ok, "could not load synthetic native layout: " + err);
     FileExpertSource source;
     bool opened = source.open(dir.path.string(), layers, experts, err);
@@ -287,7 +288,8 @@ void test_file_layout() {
     const uint64_t total = (uint64_t) (layers * experts) * BLOB;
     TempDirectory dir(fs::current_path());   // (not a tmpfs /tmp: ExpertFiles reads unbuffered where it can)
     std::string err;
-    require(expert_layout_load(dir.path.string(), layers, experts, err), "could not load canonical layout: " + err);
+    require(expert_layout_load(dir.path.string(), layers, experts, kQ2.H, kQ2.FF, err),
+            "could not load canonical layout: " + err);
     std::vector<uint8_t> bytes((size_t) total);
     for (size_t i = 0; i < bytes.size(); ++i)
         bytes[i] = (uint8_t) (i * 2654435761u >> 11);
@@ -394,7 +396,8 @@ void test_io_prefetch() {
     const uint64_t total = (uint64_t) layers * layer_bytes;
     TempDirectory dir(fs::current_path());
     std::string err;
-    require(expert_layout_load(dir.path.string(), layers, experts, err), "could not load canonical layout: " + err);
+    require(expert_layout_load(dir.path.string(), layers, experts, kQ2.H, kQ2.FF, err),
+            "could not load canonical layout: " + err);
     std::vector<uint8_t> bytes((size_t) total);
     uint64_t x = 0xD1B54A32D192ED03ull;
     for (uint8_t& b : bytes) {

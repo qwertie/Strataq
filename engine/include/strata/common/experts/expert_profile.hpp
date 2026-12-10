@@ -12,7 +12,9 @@ namespace strata::core {
 /// **THE STATIC RESIDENCY PLAN, READ BACK FROM THE FILE `tools/make_profile.py` WROTE.**
 ///
 /// `profile.bin` is `STRP`, then `version, n_layers, n_expert, slots, n_ranked`, then `n_ranked` `(layer,
-/// expert)` pairs ranked by descending routing frequency, then a `n_layers x n_expert` frequency table.
+/// expert)` pairs ranked by descending routing frequency, then a `n_layers x n_expert` table of each pair's rank.  A
+/// profile that --expert-profile-save wrote then has `USES` and an `n_layers x n_expert` float32 table of how often
+/// each pair was routed (save_learned_profile); older readers stop before it.
 ///
 /// **WHY A PROFILE AND NOT THE COMPULSORY-MISS POLICY THIS ENGINE ALREADY HAD.**  Compulsory-miss fills with
 /// the first `S` DISTINCT experts the run happens to route, which on this workload is whatever the prompt
@@ -21,28 +23,41 @@ namespace strata::core {
 /// 4 ms of drain.  The point of reading it from a file is that a profile built on ONE prompt can be scored on
 /// ANOTHER, which is the only way to know whether it transfers.
 ///
-/// The frequency table is not returned: it is the profile's own working, and the engine measures `h` by
-/// running rather than by re-deriving what the file claims.
+/// The rank table is not returned: the pairs say the same.  `use`, when given, gets the routing counts of a profile
+/// that has them, and is emptied for one that has none.
 bool read_expert_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
-                         std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots, std::string& err);
+                         std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots, std::string& err,
+                         std::vector<float>* use = nullptr);
 
-/// #477 (--expert-profile-save): what the adaptive tier learned, as a profile ranking EVERY (layer, expert) pair -
-/// the experts resident in VRAM now first (where the swaps left the cache), then the rest; within each, by `heat`
-/// (the routing the adaptive tier counted since the start, descending), then by `prior` (the profile the engine
-/// started from: an expert this run never routed keeps its old place), then by index.  A start from it begins
-/// where this one ended; one with more slots adds the hottest of the rest, one with fewer keeps the hottest.
-/// `resident` and `heat`: n_layers x n_expert entries (`heat` may be empty: no counts, the prior decides).
+/// Ranks EVERY (layer, expert) pair for a profile by `heat` (how often each was routed, n_layers x n_expert entries,
+/// descending), then by `prior` (a profile's ranking: an expert never routed keeps its old place), then by index.
 std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, int64_t n_expert,
-                                                              const std::vector<uint8_t>& resident,
-                                                              const std::vector<double>& heat,
+                                                              const std::vector<float>& heat,
                                                               const std::vector<std::pair<int32_t, int32_t>>& prior);
 
-/// #477: writes `ranked` in tools/make_profile.py's format, byte for byte: `STRP`, `1, n_layers, n_expert,
-/// n_ranked, n_ranked` (uint32), the pairs (uint16 layer, uint16 expert), then the n_layers x n_expert int32 table
-/// of each pair's rank (-1: not ranked).  Atomically: a `<path>.tmp` beside it, renamed over `path` once complete,
-/// so a reader (the next start) never sees half a file.  False with `err` when it could not be written.
+/// Writes `ranked` in read_expert_profile's format: `STRP`, `1, n_layers, n_expert, n_ranked, n_ranked` (uint32), the
+/// pairs (uint16 layer, uint16 expert), the n_layers x n_expert int32 table of each pair's rank (-1: not ranked), then,
+/// unless `use` is empty, `USES` and `use` (n_layers x n_expert routing counts).  Atomically: a uniquely named
+/// temporary file beside it, renamed over `path` once complete, so a reader (the next start) never sees half a file.
+/// False with `err` when it could not be written.
 bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
-                          const std::vector<std::pair<int32_t, int32_t>>& ranked, std::string& err);
+                          const std::vector<std::pair<int32_t, int32_t>>& ranked, std::string& err,
+                          const std::vector<float>& use = {});
+
+/// Saves what a run learned of its experts' use (--expert-profile-save) to the profile at `path`: `routed` (the
+/// routings the run counted, n_layers x n_expert) is added to the counts the file holds from earlier runs, every pair
+/// is ranked by its share of its layer's sum (rank_learned_profile, the file's own ranking breaking ties, or `start`,
+/// the ranking the run began with, when the file is missing or for another model) and the file is replaced.  Writes
+/// nothing when some layer's sum is under kLearnedProfileMinUse routings an expert, too few to rank by: one short
+/// session, or layers that no run counted (a card that holds all its layers' experts picks them on the GPU, where
+/// the host does not count them).  Gets what it did, for the log.
+std::string save_learned_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
+                                 const std::vector<float>& routed,
+                                 const std::vector<std::pair<int32_t, int32_t>>& start);
+
+/// The least routings an expert of each layer, on average, that save_learned_profile ranks by: below it, one short
+/// session's luck would decide the order of most experts.
+constexpr double kLearnedProfileMinUse = 8;
 
 /// Reads DeepSeek's per-expert routing counts: `STRP`, `2, n_rows, n_expert, 0, 0` (uint32), then `n_rows x
 /// n_expert` uint32 counts (one row per layer, the drafter's blocks after the layers).  A file without `STRP` (before

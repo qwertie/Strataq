@@ -33,12 +33,12 @@
 // planner says so: between two steps every conversation is paused to RAM, the cards take their new layers, and the
 // conversations come back.
 //
-// CHANGE_SETTINGS (memory_report.hpp) changes, between two steps, each pool's size (`memory_mib.gpu<N>`, per card
-// `memory_mib.gpu<N>.<card>` for a later card on the GPU of an earlier one,
-// `memory_mib.ram`: a pool takes and gives back memory in chunks of 256 MiB; a shrink evicts the experts of the
-// chunks it gives back and moves or pauses the conversations there), `tokens_min`, `tokens_max`, `context`,
-// `ssd_pause_mib`, `drafter` (off gives its weights back), `draft_rule` (draft_rule.hpp's text), `concurrent`,
-// `vram_conversations`, `rows`, `lookahead` and `vram_reserve_mib` (PagedSettings::vram_reserve_mib).
+// CHANGE_SETTINGS (memory_report.hpp) changes, between two steps, the pools' sizes (`gpu-mib`, one per card in the
+// cards' order, and `ram-mib`: a pool takes and gives back memory in chunks of 256 MiB; a shrink evicts the experts of
+// the chunks it gives back and moves or pauses the conversations there), and the other live settings of the list
+// (src/common/settings_list.cpp) by their names there, such as `tokens-min`, `tokens-max`, `conversation-tokens`,
+// `ssd-pause-mib`, `drafter` (off gives its weights back), `draft-rule` (draft_rule.hpp's text), `concurrent`,
+// `vram-conversations`, `rows`, `lookahead` and `vram-reserve-mib` (PagedSettings::vram_reserve_mib).
 // The GPU residency count includes idle caches and their fixed regions, and cannot fall below `concurrent`.
 // Pool shrinks must accommodate the biggest decoding conversation at the end of its request and the token minimum.
 // The combined GPU token budget is independent of page padding. The per-conversation limit cannot exceed it or the
@@ -102,7 +102,7 @@ struct PagedSettings {
     /// --prompt-turn-ms: the least time one turn of a prompt read lasts (it ends after a whole chunk); 0: one chunk
     /// per turn.  Longer turns switch less often between reading and decoding.
     int64_t prompt_turn_ms = 0;
-    /// (live: prefill_chunk) Caps the chunk chosen when borrowing prompt buffers, initially
+    /// (live) Caps the chunk chosen when borrowing prompt buffers, initially
     /// PagedModel::get_prompt_ceiling() (--prefill-chunk, also spelled --prefill); 0 disables borrowing.
     int64_t prompt_chunk = 0;
     /// --gpu-mib, per card of a layer split (one value: every card's): the card's memory, which holds its pool and
@@ -117,12 +117,12 @@ struct PagedSettings {
     int64_t vram_reserve_mib = kDefaultVramReserveMib;
     int64_t ssd_pause_mib = kDefaultSsdPauseMib;   ///< --ssd-pause-mib
     std::string pause_dir;                         ///< --pause-dir; empty: the temporary folder's <program name>
-    std::string copy_back = "auto";                ///< --copy-back (live: copy_back): auto, on or off
-    /// --adapt-overlap on|off (live: adapt_overlap): the adaptive tier's copies into the GPUs' pools run while the
+    std::string copy_back = "auto";                ///< --copy-back: auto, on or off
+    /// --adapt-overlap on|off: the adaptive tier's copies into the GPUs' pools run while the
     /// next decode steps do, the experts entering the residency tables once their copies have ended; off, each
     /// copy is waited for as it is made.  strata-ds41 starts with it off.
     bool adapt_overlap = true;
-    /// --batch-groups (live: batch_groups): how many groups a step's conversations split into, each group running on
+    /// --batch-groups: how many groups a step's conversations split into, each group running on
     /// a different card of a layer split at once; 0 (also --batch-groups auto): the largest divisor of live
     /// concurrency no greater than the stage count.  A count that does not divide live concurrency runs one group.
     int64_t batch_groups = 1;
@@ -131,22 +131,22 @@ struct PagedSettings {
     /// by chunk through every layer, or as each model's own rule picks (set_paged_runtime_env passes it on).
     std::string prompt_order = "auto";
     /// --expert-popularity-decay: the factor by which each decode step multiplies the adaptive tier's routing counts;
-    /// 0: --adapt-decay's (a factor per 4 steps) to the power 0.25.  --expert-half-life (live: expert_half_life)
-    /// sets it as the decode steps that halve a count (get_popularity_decay).
+    /// 0: --adapt-decay's (a factor per 4 steps) to the power 0.25.  --expert-half-life sets
+    /// it as the decode steps that halve a count (get_popularity_decay).
     double popularity_decay = 0;
     /// The expert skips (PagedModel::set_expert_skips, strata::core::ExpertSkips; change the answers): --expert-skip-hack
-    /// (live: expert_skip_hack), how many of each token's lowest-ranked picks may be left out, or -R to keep each
+    /// how many of each token's lowest-ranked picks may be left out, or -R to keep each
     /// token's top R (its alias --route-tail-skip R; strata::core::get_expert_skip_count); unset: the model's default.
     std::optional<int64_t> expert_skip_hack;
-    /// --expert-drop-pct-hack (live: expert_drop_pct_hack), the share of a token's route weight, in percent, under
-    /// which a pick may be left out; --disk-skip-hack (live: disk_skip_hack), as expert_skip_hack's count for the picks
+    /// --expert-drop-pct-hack, the share of a token's route weight, in percent, under
+    /// which a pick may be left out; --disk-skip-hack, as expert_skip_hack's count for the picks
     /// that would be read from the SSD.  0: off; -1: the model's default.
     int64_t expert_drop_pct_hack = -1, disk_skip_hack = -1;
-    /// --route-prior-pct (live: route_prior_pct): how much more likely, in percent, picking a token's experts treats
+    /// --route-prior-pct: how much more likely, in percent, picking a token's experts treats
     /// those already on the GPU as being (PagedModel::set_route_prior_pct; changes the answers); 0: none; -1: the
     /// model's default.
     int64_t route_prior_pct = -1;
-    /// --draft-confidence-pct and --draft-cumulative-pct (live: draft_confidence_pct, draft_cumulative_pct): the
+    /// --draft-confidence-pct and --draft-cumulative-pct: the
     /// least confidence, in percent, of each drafted token and of the drafted tokens together for the step to verify
     /// them (spec::DraftLimits); -1: the model's.  A change applies from the next request.
     int64_t draft_confidence_pct = -1, draft_cumulative_pct = -1;

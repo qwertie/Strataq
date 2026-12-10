@@ -1,13 +1,14 @@
 import { findEngineOfProgram } from './engines.ts';
-import { getFamily, type Preset } from './presets.ts';
+import { getFamily, type ModelConfig } from './model-configs.ts';
 
-/** A model whose conversation memory Strataq knows. Unlike `ModelFamily`, it tells Qwen3.6 from Qwen3.8, whose
- *  engines store conversations differently. */
-export type SizedModel = 'qwen38' | 'deepseek41' | 'qwen36';
+/** A model whose conversation memory Strataq may know. Unlike `ModelFamily`, it tells Qwen3.6 from Qwen3.8, whose
+ *  engines store conversations differently, and Qwen4-35B-A3B from Qwen3.8, which run on one engine at different
+ *  sizes. */
+export type SizedModel = 'qwen38' | 'qwen4' | 'deepseek41' | 'qwen36';
 
-/** Short names of the models, as the preset editor's "Model family" choices show them. */
+/** Short names of the models, as the Models tab shows them. */
 export const MODEL_NAMES: Readonly<Record<SizedModel, string>> = {
-    qwen38: 'Qwen3.8', deepseek41: 'DeepSeek V4.1', qwen36: 'Qwen3.6',
+    qwen38: 'Qwen3.8', qwen4: 'Qwen4', deepseek41: 'DeepSeek V4.1', qwen36: 'Qwen3.6',
 };
 
 /** How much memory one model's conversations take, for one way of storing their context. A missing figure is
@@ -31,8 +32,8 @@ export interface ConversationSizes {
  *  The measured conversation sizes of every model. Measured on an AMD Ryzen AI Max+ 395 (Radeon 8060S, one GPU)
  *  at commit 3fc2863f6, by starting each engine (no request) with `--max-context` 32768 and 131072 and otherwise
  *  equal settings, and reading GET_MEMORY_USE:
- *  - Paged engines (Qwen3.8, DeepSeek V4.1): `perToken` and `perConversation` are the `token_bytes` and
- *    `conversation_bytes` it reports at 32768 (at 131072 they are under 0.3% smaller, from page padding);
+ *  - Paged engines (Qwen3.8, Qwen4, DeepSeek V4.1): `perToken` and `perConversation` are the `token_bytes` and
+ *    `conversation_bytes` it reports at 32768 (at 131072 they are under 1% smaller, from page padding);
  *    `perMaxToken` is the growth of all its memory blocks between the two starts, divided by 98304 tokens.
  *  - Qwen3.6 reports no blocks and has no pool: its conversation memory, set aside at load, grew by 45056 bytes a
  *    token (11 attention layers, its MTP block's included, × K and V × 2 heads × 256 × 4-byte floats), and the GPU's
@@ -43,25 +44,35 @@ export interface ConversationSizes {
  *  DeepSeek V4.1: pack deepseek-v4.1-flash-ist-das-2.00bpw, `--dspark auto`, 8 conversation slots.
  *  Qwen3.6: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf, one conversation slot (`--batch` unset); each further slot sets aside
  *  its own conversation memory.
+ *  Qwen4-35B-A3B: Qwen4-35B-A3B-UD-Q4_K_S, measured at 55811f9d9, its drafter loaded (`--drafter auto`), no
+ *  `--vision`, 16 conversation slots and no `--gpu-mib`, so the pool grew with `--max-context` (the default of
+ *  `--tokens-max`): `perMaxToken` is the growth of the blocks outside the pool, the same with every `--kv`.
  */
 export const CONVERSATION_SIZES: readonly ConversationSizes[] = [
     { model: 'qwen38', kv: 'fp16', perToken: 28640, perMaxToken: 295, perConversation: 117683200 },
     { model: 'qwen38', kv: 'int8', perToken: 15437, perMaxToken: 295, perConversation: 117683200 },
     { model: 'qwen38', kv: 'k8v4', perToken: 12587, perMaxToken: 295, perConversation: 117683200 },
     { model: 'qwen38', kv: 'q4_0', perToken: 9252, perMaxToken: 295, perConversation: 117683200 },
+    { model: 'qwen4', kv: 'fp16', perToken: 24068, perMaxToken: 281, perConversation: 65863680 },
+    { model: 'qwen4', kv: 'int8', perToken: 13112, perMaxToken: 281, perConversation: 65863680 },
+    { model: 'qwen4', kv: 'k8v4', perToken: 10672, perMaxToken: 281, perConversation: 65863680 },
+    { model: 'qwen4', kv: 'q4_0', perToken: 7832, perMaxToken: 281, perConversation: 65863680 },
     { model: 'deepseek41', perToken: 936, perMaxToken: 72, perConversation: 10874880 },
     { model: 'qwen36', perToken: 0, perMaxToken: 51200, perConversation: 65871872 },
 ];
 
-/** Gets the model a preset runs, from its `arch` or its engine program's name; undefined if neither tells. */
-export function findSizedModel(preset: Preset): SizedModel | undefined {
-    const arch = preset.arch ?? (preset.exe ? findEngineOfProgram(preset.exe)?.arch : undefined);
-    if (arch === 'deepseek41' || !arch && getFamily(preset) === 'deepseek41')
+/** Gets the model a model configuration runs, from its `arch` or its engine program's name, and for the Qwen3.8
+ *  engine, from the name of its model file or folder; undefined if they do not tell. */
+export function findSizedModel(config: ModelConfig): SizedModel | undefined {
+    const arch = config.arch ?? (config.exe ? findEngineOfProgram(config.exe)?.arch : undefined);
+    if (arch === 'deepseek41' || !arch && getFamily(config) === 'deepseek41')
         return 'deepseek41';
-    if (arch === 'qwen35moe' || !arch && /q36|qwen3\.?6/i.test(preset.exe ?? ''))
+    if (arch === 'qwen35moe' || !arch && /q36|qwen3\.?6/i.test(config.exe ?? ''))
         return 'qwen36';
-    if (arch === 'qwen4exp' || !arch && /q38|qwen3\.?8/i.test(preset.exe ?? ''))
-        return 'qwen38';
+    if (arch === 'qwen4exp' || !arch && /q38|qwen3\.?8/i.test(config.exe ?? '')) {
+        const name = config.model?.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '';
+        return /qwen-?4(?!\d)/i.test(name) ? 'qwen4' : 'qwen38';
+    }
     return undefined;
 }
 

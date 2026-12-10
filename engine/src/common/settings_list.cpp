@@ -262,7 +262,8 @@ constexpr SettingInfo kSettings[] = {
     {"pf-f16-bn", Int, Shared, Experimental,
      "Forces the F16 prompt kernel tile width to 64 or 128 columns; 0 picks by shape. Default 0."},
     {"pf-fused", Switch, Shared, Default,
-     "Turns the fused prompt expert kernels on or off. The per-card defaults turn it on for gfx1151, sm_121, sm_86."},
+     "Turns the fused prompt expert kernels on or off. Defaults depend on the card, format and operating system. "
+     "The sm_86 table turns it on."},
     {"pf-fused-f16", Switch, Shared, OptIn,
      "Uses F16 products in the 256-thread fused kernels on sm_80 and up; changes output at rounding level."},
     {"pf-fused-iq2s", Switch, Shared, Default,
@@ -367,7 +368,8 @@ constexpr SettingInfo kSettings[] = {
     {"sm75-perf", Switch, Shared, OptIn,
      "Turns on the ported sm_75 (Turing) kernel set. Off by default; 1 turns it on."},
     {"sm86-perf", Switch, Shared, Rollback,
-     "Turns on the sm_86 table of nine switches. On by default; 0 turns it off."},
+     "Turns on the sm_86 speed defaults, including fused prompt kernels that change rounding. "
+     "On by default; 0 turns it off."},
     {"small-unr", Int, Shared, Default,
      "Sets the unroll count of small-batch kernels. The per-card defaults set 3 for gfx12 and gfx1151."},
     {"spec-cost", Switch, Shared, Default,
@@ -423,7 +425,7 @@ constexpr SettingInfo kSettings[] = {
     {"conversation-idle-seconds", Int, Shared, Default,
      "Sets the age after which an idle conversation may leave the GPU when memory is short. Default 66.", true},
     {"conversation-tokens", Int, Shared, Default,
-     "Sets the most tokens one conversation may hold (live as `context`). Default: the loaded capacity.", true},
+     "Sets the most tokens one conversation may hold. Default: the loaded capacity.", true},
     {"copy-back", Text, Shared, Default,
      "Copies experts the GPU's pool evicts to the RAM's pool: auto (where faster than the SSD), on or off.", true},
     {"decode-share-percent", Int, Shared, Default,
@@ -453,8 +455,8 @@ constexpr SettingInfo kSettings[] = {
      "Lets each token leave out this many of its lowest-ranked experts that the GPU lacks; -R keeps its top R "
      "instead. Changes answers. Default: the model's (strata-qwen4: 3 where it helps).", true},
     {"gpu-mib", Text, Shared, Default,
-     "Sets each card's memory for its pool and dense weights in MiB, one per card (live as memory_mib.<card>). "
-     "Default: what the GPU has free.", true},
+     "Sets each card's memory for its pool and dense weights in MiB, one per card (the last serves the cards "
+     "beyond it). Default: what the GPU has free.", true},
     {"lookahead", Int, Shared, Default, "Sets how many drafted tokens a conversation's step checks.", true},
     {"lookup-chain", Int, Shared, Default,
      "Sets how many tokens a lookup in the conversation may draft (0 to 7). Default 0, off.", true},
@@ -469,7 +471,7 @@ constexpr SettingInfo kSettings[] = {
     {"raise-io-priority", Switch, Shared, OptIn,
      "Windows, paged engines: puts a low inherited disk priority back to normal at start. Off by default."},
     {"ram-mib", Int, Shared, Default,
-     "Sets the RAM's pool in MiB (live as memory_mib.ram). Default: the room the RAM has.", true},
+     "Sets the RAM's pool in MiB. Default: the room the RAM has.", true},
     {"remote-experts", Text, Shared, Default,
      "Lets a card compute experts of other cards' layers in one hop: auto, on or off. Default auto."},
     {"route-log", Text, Shared, Debug,
@@ -581,6 +583,10 @@ constexpr SettingInfo kSettings[] = {
      "Counts the VRAM saved by reusing the embedding buffer, allowing a larger chunk; changes rounding. Off."},
     {"embed-vram", Switch, Qwen38, OptIn,
      "Keeps the embedding table in VRAM when it fits with 512 MiB spare, for slow PCIe links. Off by default."},
+    {"expert-profile-save", Text, Qwen38, OptIn,
+     "Adds the experts' use counted while serving to the profile file at this path when the engine stops (if "
+     "save-expert-profile is on), and ranks its experts by their use, for --expert-profile at the next start. Off "
+     "unless set (the app sets it)."},
     {"f16-range", Switch, Qwen38, Debug,
      "Tracks FP16 activation range in prompt processing and prints the maximum values at the end."},
     {"fuse-convab", Switch, Qwen38, Experimental,
@@ -644,7 +650,7 @@ constexpr SettingInfo kSettings[] = {
      "Prints a message once when the gfx906 12-way reduction attention kernel is used."},
     {"gpu-expert-plan", Switch, Qwen38, Rollback,
      "One GPU plans each layer's experts itself: those in its pool and its pcie-frac share of the others. On by "
-     "default; 0 has the CPU plan them, as on a layer split.", true},
+     "default on a discrete GPU, off on an integrated one; 0 has the CPU plan them, as on a layer split.", true},
     {"gr-down-max4", Switch, Qwen38, Experimental,
      "Holds 4 tokens' sums per thread in the fused down projection for launches of up to 4 tokens. Off."},
     {"gr-down-tg", Int, Qwen38, OptIn,
@@ -1016,6 +1022,8 @@ constexpr SettingInfo kSettings[] = {
     {"route-resident-ranks", Text, Qwen38, Experimental,
      "Sets the expert rank range lo-hi that residency-biased routing may swap. Default 6-9."},
     {"route-stats", Switch, Qwen38, Debug, "Collects per-layer routing statistics on the GPU. Off by default."},
+    {"save-expert-profile", Switch, Qwen38, Default,
+     "Saves the experts' use to expert-profile-save's file when the engine stops. On by default; 0 leaves it as is."},
     {"scores-dx", Int, Qwen38, Experimental,
      "Forces the DX block-scores kernel on (1) or off (0). Unset: on for compute capability 6.x cards."},
     {"scores-halve", Switch, Qwen38, OptIn,
@@ -1822,7 +1830,7 @@ std::string negate(std::string_view value) {
 
 constexpr SettingAlias kAliases[] = {
     // older names of engine options: strata-dsv41's and strata-q36's, and the Qwen engines' --prefill and --native,
-    // which the app still writes (app/src/base/settings.ts)
+    // which older presets have and the app still writes (app/src/base/settings.ts)
     {"reserve-mib", "vram-reserve-mib", true},
     {"eos", "eos-ids", true},
     {"slots", "batch", true},
@@ -1874,6 +1882,12 @@ const SettingInfo* find_setting(std::string_view name) {
     const auto it = std::find_if(std::begin(kSettings), std::end(kSettings),
                                  [&](const SettingInfo& s) { return name == s.name; });
     return it != std::end(kSettings) ? &*it : nullptr;
+}
+
+std::pair<std::string, std::string> get_primary_setting(std::string_view name, std::string_view value) {
+    const SettingAlias* a = find_alias(name);
+    return a != nullptr ? std::pair(std::string(a->primary), get_primary_value(*a, value))
+                        : std::pair(std::string(name), std::string(value));
 }
 
 const char* get_primary_option(const char* option) {

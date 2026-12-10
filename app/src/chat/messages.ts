@@ -1,7 +1,7 @@
 import type {
     AnthropicRequest, JsonSchema, OpenAIChatRequest, RawPart, ResponsesItem, ResponsesRequest, ResponsesTool,
 } from '../base/dialects.ts';
-import type { ModelFamily } from '../base/presets.ts';
+import type { ModelFamily } from '../base/model-configs.ts';
 
 export type { JsonSchema };
 

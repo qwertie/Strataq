@@ -3,19 +3,19 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type EngineCheck } from '../base/engines.ts';
-import { getArg, getFamily, setArg, type Preset, type PresetEntry } from '../base/presets.ts';
+import { getArg, getFamily, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
 import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
-import { findEngineBuild } from './builds.ts';
+import { findEngineBuild, type EngineFolders } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 import { type PictureReaderCommand } from './picture-reader.ts';
 
-/** Gets a preset that names its model's files the way the engine takes them: for a preset with a `model`, its pack
- *  (made first if needed; `log` gets a line for each step), the arguments that name its files (getModelArgs), its
- *  tokenizer folder and its `arch`. The result is for starting the engine, not for saving. */
-export async function prepareModel(entry: PresetEntry, log: (line: string) => void = () => {})
-    : Promise<PresetEntry> {
-    const p = entry.preset;
+/** Gets a model configuration that names its model's files the way the engine takes them: for a model configuration
+ *  with a `model`, its pack (made first if needed; `log` gets a line for each step), the arguments that name its files
+ *  (getModelArgs), its tokenizer folder and its `arch`. The result is for starting the engine, not for saving. */
+export async function prepareModel(entry: ModelConfigEntry, log: (line: string) => void = () => {})
+    : Promise<ModelConfigEntry> {
+    const p = entry.config;
     if (!p.model)
         return entry;
     const file = await findModelFile(path.resolve(getWorkingFolder(entry), p.model));
@@ -23,20 +23,20 @@ export async function prepareModel(entry: PresetEntry, log: (line: string) => vo
     let args = p.args ?? [];
     for (const flag of ['--pack', '--model', '--native', '--ple-gguf'])
         args = setArg(args, flag, undefined);
-    return { ...entry, preset: { ...p, arch: p.arch ?? prepared.arch,
+    return { ...entry, config: { ...p, arch: p.arch ?? prepared.arch,
         tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
         args: [...getModelArgs(file, prepared, args), ...args] } };
 }
 
-/** Gets the command that starts the engine of a preset (one that prepareModel returned, if it has a `model`): its
- *  `exe`, or the newest build of its model's engine.
- *  Relative paths in the preset start from its `cwd`, which starts from the preset file's folder; the engine's own
- *  arguments are relative to `cwd` too, since the engine runs there. */
-export function getEngineCommand(entry: PresetEntry, logsFolder: string): EngineCommand {
-    const p = entry.preset;
+/** Gets the command that starts the engine of a model configuration (one that prepareModel returned, if it has a
+ *  `model`): its `exe`, or the newest build of its model's engine among `engines`. Its log goes in `logsFolder` unless
+ *  it names its own. Relative paths in the model configuration start from its `cwd`, which starts from the model
+ *  configuration file's folder; the engine's own arguments are relative to `cwd` too, since the engine runs there. */
+export function getEngineCommand(entry: ModelConfigEntry, logsFolder: string, engines: EngineFolders): EngineCommand {
+    const p = entry.config;
     const cwd = getWorkingFolder(entry);
     const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: findProgram(path.resolve(cwd, p.exe)), libDirs: [] }
-        : getEngineBuild(entry);
+        : getEngineBuild(entry, engines);
     const env = addLibDirs({ ...process.env, ...p.env },
         [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs]);
     const backend = p.backend ?? program.backend;
@@ -60,17 +60,19 @@ export function getEngineCommand(entry: PresetEntry, logsFolder: string): Engine
  *  `pack` describes. */
 export type PictureSetup = { readers: PictureReaderCommand[] } | { pack: string } | { off: string };
 
-/** Finds how the model of a preset (one that prepareModel returned) reads pictures; `engine` is the command that
- *  starts its engine. Pictures are on unless the preset says `--vision off`. A Qwen model needs its picture reader's
- *  weights (an mmproj file beside the model, findPictureReaderWeights) and the picture reader program
- *  (findReaderPrograms), which a Strata-era preset's `vision` section may name instead. */
-export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand): Promise<PictureSetup> {
-    const p = entry.preset;
+/** Finds how the model in `entry` (from prepareModel) reads pictures; `engine` is the
+ *  command that starts its engine. Pictures are on unless the model configuration says `--vision off`. A Qwen model
+ *  needs its picture reader's weights (an mmproj file beside the model, findPictureReaderWeights) and the picture
+ *  reader program (findReaderPrograms, which looks among `engines` too), which a Strata-era model configuration's
+ *  `vision` section may name instead. */
+export async function findPictureSetup(entry: ModelConfigEntry, engine: EngineCommand, engines: EngineFolders)
+    : Promise<PictureSetup> {
+    const p = entry.config;
     if (getArg(p.args, '--vision') === 'off')
-        return { off: 'The preset turns pictures off (--vision off).' };
+        return { off: 'The model configuration turns pictures off (--vision off).' };
     if (getFamily(p) === 'deepseek41') {
         const pack = getPackFolder(entry);
-        return pack ? { pack } : { off: 'The preset names no model pack.' };
+        return pack ? { pack } : { off: 'The model configuration names no model pack.' };
     }
     const old = (p.vision ?? {}) as StrataVisionSection;
     const resolve = (file: unknown) => (typeof file === 'string' ? path.resolve(getWorkingFolder(entry), file)
@@ -81,10 +83,13 @@ export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand
         return { off: "The picture reader's weights for this model (an mmproj file) are not beside the model." };
     const programs = old.exe ? [{ exe: resolve(old.exe)!, gpu: old.gpu === true, libDirs: [] },
         ...old.cpu_exe ? [{ exe: resolve(old.cpu_exe)!, gpu: false, libDirs: [] }] : []]
-        : findReaderPrograms(engine.exe, engine.backend === 'hip');
+        : findReaderPrograms(engine.exe, engine.backend === 'hip', engines);
     if (!programs.length)
-        return { off: 'The picture reader (strata-vision) is not built: run Build-engine.cmd strata-vision '
-            + "(Windows) or ./Build-engine.sh strata-vision (Linux) in Strataq's folder." };
+        return { off: 'The picture reader (strata-vision) was not found.' + (engines.checkout
+            ? ' Run Build-engine.cmd strata-vision (Windows) or ./Build-engine.sh strata-vision (Linux) in '
+                + `"${engines.checkout}".`
+            : ' Choose a picture reader program in the model configuration\'s vision section, or install it beside '
+                + 'the engine.') };
     return { readers: programs.map(r => ({
         exe: r.exe, gpu: r.gpu, env: addLibDirs(engine.env, r.libDirs),
         args: ['--mmproj', mmproj, '--model', model, ...r.gpu ? ['--gpu'] : [],
@@ -92,45 +97,46 @@ export async function findPictureSetup(entry: PresetEntry, engine: EngineCommand
     })) };
 }
 
-/** Gets the folder of a preset's tokenizer and chat template (for a preset that prepareModel returned, if it has a
- *  `model`): its `tokenizer`, or the pack's `tokenizer` folder. */
-export function getTokenizerFolder(entry: PresetEntry): string {
+/** Gets the folder of a model configuration's tokenizer and chat template (for a model configuration that prepareModel
+ *  returned, if it has a `model`): its `tokenizer`, or the pack's `tokenizer` folder. */
+export function getTokenizerFolder(entry: ModelConfigEntry): string {
     const pack = getPackFolder(entry);
-    if (entry.preset.tokenizer)
-        return path.resolve(getWorkingFolder(entry), entry.preset.tokenizer);
+    if (entry.config.tokenizer)
+        return path.resolve(getWorkingFolder(entry), entry.config.tokenizer);
     if (!pack)
-        throw new Error(`The preset "${entry.name}" names neither a tokenizer folder nor a model pack (--pack).`);
+        throw new Error(`The model configuration "${entry.name}" names neither a tokenizer folder nor a model pack `
+            + '(--pack).');
     return path.join(pack, 'tokenizer');
 }
 
-/** Finds the model a preset names (its `model`) and its `arch`, or why they cannot be found; undefined if the
- *  preset names no model. */
-export async function findModel(entry: PresetEntry): Promise<EngineCheck['model']> {
-    if (!entry.preset.model)
+/** Finds the file and architecture of `entry.config.model`, or why they cannot be found; undefined if it is absent. */
+export async function findModel(entry: ModelConfigEntry): Promise<EngineCheck['model']> {
+    if (!entry.config.model)
         return undefined;
     try {
-        const file = await findModelFile(path.resolve(getWorkingFolder(entry), entry.preset.model));
+        const file = await findModelFile(path.resolve(getWorkingFolder(entry), entry.config.model));
         return { file, arch: await readModelArch(file) };
     } catch (e) {
         return { error: (e as Error).message };
     }
 }
 
-/** Finds the `arch` of the model in a preset's pack folder from the folder's files. Returns undefined if the preset
- *  names no pack, and null if the folder cannot be read or does not look like a pack of any engine. */
-export async function findPackArch(entry: PresetEntry): Promise<string | null | undefined> {
+/** Finds the `arch` of the model in a model configuration's pack folder from the folder's files. Returns undefined if
+ *  the model configuration names no pack, and null if the folder cannot be read or does not look like a pack of any
+ *  engine. */
+export async function findPackArch(entry: ModelConfigEntry): Promise<string | null | undefined> {
     const pack = getPackFolder(entry);
     return pack === undefined ? undefined : getPackArch(await readdir(pack).catch(() => [])) ?? null;
 }
 
 /**
- *  Finds the first GGUF file a preset's pack was made from, so that a Strata-era preset can name its model instead
- *  of its pack. A DeepSeek pack's ds4.txt and tensors.txt name the folder and the first file. A Qwen3.8 pack's
- *  conversions.json names its files and their sizes, and a file of that name and size is looked for within three
- *  folders below the pack's grandparent (in a Strata data folder: the pack itself, and models/<quant>/). Returns
- *  undefined if the pack names no such file or it was not found.
+ *  Finds the first GGUF file a model configuration's pack was made from, so that a Strata-era model configuration can
+ *  name its model instead of its pack. A DeepSeek pack's ds4.txt and tensors.txt name the folder and the first file. A
+ *  Qwen3.8 pack's conversions.json names its files and their sizes, and a file of that name and size is looked for
+ *  within three folders below the pack's grandparent (in a Strata data folder: the pack itself, and models/<quant>/).
+ *  Returns undefined if the pack names no such file or it was not found.
  */
-export async function findPackGguf(entry: PresetEntry): Promise<string | undefined> {
+export async function findPackGguf(entry: ModelConfigEntry): Promise<string | undefined> {
     const pack = getPackFolder(entry);
     if (!pack)
         return undefined;
@@ -147,10 +153,10 @@ export async function findPackGguf(entry: PresetEntry): Promise<string | undefin
     return first ? findSourceFile(path.dirname(path.dirname(pack)), first, 3) : undefined;
 }
 
-/** Gets a preset's engine arguments as its engine takes them: its `args`, then the engine options its
- *  `layer_split` and `parallel` keys stand for, with its `mtp` and `drafting` keys applied. A preset keeps
- *  `--vision` as a switch, as the Qwen engines take it; DeepSeek's engine reads a value after it. */
-function getEngineArgs(p: Preset): string[] {
+/** Gets a model configuration's engine arguments as its engine takes them: its `args`, then the engine options its
+ *  `layer_split` and `parallel` keys stand for, with its `mtp` and `drafting` keys applied. A model configuration
+ *  keeps `--vision` as a switch, as the Qwen engines take it; DeepSeek's engine reads a value after it. */
+function getEngineArgs(p: ModelConfig): string[] {
     const args = getArgsWithoutDrafterIfOff(p, [...p.args ?? [], ...getLayerSplitArgs(p), ...getParallelArgs(p)]);
     if (getFamily(p) !== 'deepseek41')
         return args;
@@ -158,10 +164,10 @@ function getEngineArgs(p: Preset): string[] {
         ? [arg, 'on'] : [arg]);
 }
 
-/** Gets `--layer-split` for a preset whose `gpu` names several cards, unless its `args` already split the layers
- *  or give the later cards another job (`--peer-device`, which the engine refuses beside a layer split). Throws if
- *  `layer_split` is neither "auto" nor one rising first layer, from 2 up, for each card after the first. */
-function getLayerSplitArgs(p: Preset): string[] {
+/** Gets `--layer-split` for a model configuration whose `gpu` names several cards, unless its `args` already split the
+ *  layers or give the later cards another job (`--peer-device`, which the engine refuses beside a layer split). Throws
+ *  if `layer_split` is neither "auto" nor one rising first layer, from 2 up, for each card after the first. */
+function getLayerSplitArgs(p: ModelConfig): string[] {
     const gpuCount = p.gpu == null ? 0 : String(p.gpu).split(',').filter(g => g.trim()).length;
     if (gpuCount < 2 || getArg(p.args, '--layer-split') !== undefined || getArg(p.args, '--peer-device') !== undefined)
         return [];
@@ -173,26 +179,27 @@ function getLayerSplitArgs(p: Preset): string[] {
         || Number(firsts[0]) < 2
         || firsts.some((x, i) => i > 0 && Number(x) <= Number(firsts[i - 1]))) {
         const example = Array.from({ length: gpuCount - 1 }, (_, i) => Math.round(48 * (i + 1) / gpuCount)).join(',');
-        throw new RangeError(`The preset's "layer_split" is ${JSON.stringify(value)}, but it must be the first layer `
-            + `of each GPU after the first: ${gpuCount - 1} rising number(s) from 2 up for ${gpuCount} GPUs, not `
+        throw new RangeError(`The model configuration's "layer_split" is ${JSON.stringify(value)}, but it must be `
+            + `the first layer of each GPU after the first: ${gpuCount - 1} rising number(s) from 2 up `
+            + `for ${gpuCount} GPUs, not `
             + `a count of layers per card. For example, "${example}" shares 48 layers evenly; "auto" places them `
             + 'by each card\'s free memory.');
     }
     return ['--layer-split', firsts.map(Number).join(',')];
 }
 
-/** Gets `--batch` for a preset whose `parallel` lets several requests decode together, unless its `args` set the
- *  engine's batch themselves. A `parallel` that is not a whole number is ignored. */
-function getParallelArgs(p: Preset): string[] {
+/** Gets `--batch` for a model configuration whose `parallel` lets several requests decode together, unless its `args`
+ *  set the engine's batch themselves. A `parallel` that is not a whole number is ignored. */
+function getParallelArgs(p: ModelConfig): string[] {
     const n = p.parallel;
     return typeof n === 'number' && Number.isInteger(n) && n > 1 && getArg(p.args, '--batch') === undefined
         && getArg(p.args, '--slots') === undefined ? ['--batch', String(n)] : [];
 }
 
-/** Gets `args` without the model's drafter if the preset turns it off (`"mtp": false` or `"drafting": "off"`),
- *  whatever `args` say: no draft layer options, and the paged engines load no drafter and, unless a lookup in the
- *  conversation still drafts, check no drafted tokens. */
-function getArgsWithoutDrafterIfOff(p: Preset, args: string[]): string[] {
+/** Gets `args` without the model's drafter if the model configuration turns it off (`"mtp": false` or `"drafting":
+ *  "off"`), whatever `args` say: no draft layer options, and the paged engines load no drafter and, unless a lookup in
+ *  the conversation still drafts, check no drafted tokens. */
+function getArgsWithoutDrafterIfOff(p: ModelConfig, args: string[]): string[] {
     if (p.mtp !== false && p.drafting !== 'off')
         return args;
     let out = ['--mtp', '--spec-min-p', '--batch-mtp'].reduce((kept, flag) => setArg(kept, flag, undefined), args);
@@ -204,14 +211,14 @@ function getArgsWithoutDrafterIfOff(p: Preset, args: string[]): string[] {
     return getFamily(p) === 'deepseek41' ? setArg(out, '--dspark', 'none') : out;
 }
 
-/** Gets the folder a preset's engine runs in, which relative paths in the preset start from. */
-export function getWorkingFolder(entry: PresetEntry): string {
-    return path.resolve(path.dirname(entry.file), entry.preset.cwd ?? '.');
+/** Gets the folder the engine runs in, where relative paths in `entry.config` start. */
+export function getWorkingFolder(entry: ModelConfigEntry): string {
+    return path.resolve(path.dirname(entry.file), entry.config.cwd ?? '.');
 }
 
-/** Gets the full path of a preset's model pack (`--pack`), if it names one. */
-function getPackFolder(entry: PresetEntry): string | undefined {
-    const pack = getArg(entry.preset.args, '--pack');
+/** Gets the full path of the pack named by `entry.config.args` (`--pack`), if present. */
+function getPackFolder(entry: ModelConfigEntry): string | undefined {
+    const pack = getArg(entry.config.args, '--pack');
     return typeof pack === 'string' ? path.resolve(getWorkingFolder(entry), pack) : undefined;
 }
 
@@ -219,8 +226,8 @@ function getPackFolder(entry: PresetEntry): string | undefined {
  *  picture (Strata's setup chose these). */
 const GPU_READER_TOKENS = 1024, CPU_READER_TOKENS = 300;
 
-/** The picture reader section of a Strata-era preset, which Strata's setup wrote; paths start from the preset's
- *  `cwd`. */
+/** The picture reader section of a Strata-era model configuration, which Strata's setup wrote; paths start from the
+ *  model configuration's `cwd`. */
 interface StrataVisionSection {
     /** The reader program. */
     exe?: string;
@@ -239,18 +246,19 @@ interface StrataVisionSection {
 /** Gets the picture reader programs for an engine, best first, with the folders of the libraries each one's build
  *  needs: for AMD cards the GPU reader strata-vision-hip, then the CPU reader strata-vision; otherwise strata-vision
  *  on the GPU (a build without GPU support reads on the CPU), then on the CPU. Each is looked for beside the engine
- *  program (as in an engine package), then among the checkout's builds. */
-function findReaderPrograms(engineExe: string, hip: boolean): { exe: string; gpu: boolean; libDirs: string[] }[] {
+ *  program (as in an engine package), then among `engines`. */
+function findReaderPrograms(engineExe: string, hip: boolean, engines: EngineFolders)
+    : { exe: string; gpu: boolean; libDirs: string[] }[] {
     return [{ name: hip ? 'strata-vision-hip' : 'strata-vision', gpu: true }, { name: 'strata-vision', gpu: false }]
         .flatMap(({ name, gpu }) => {
             const beside = path.join(path.dirname(engineExe), name + (process.platform === 'win32' ? '.exe' : ''));
-            const build = existsSync(beside) ? { exe: beside, libDirs: [] } : findEngineBuild(name);
+            const build = existsSync(beside) ? { exe: beside, libDirs: [] } : findEngineBuild(name, engines);
             return build ? [{ exe: build.exe, gpu, libDirs: build.libDirs }] : [];
         });
 }
 
 /** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux. */
-function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
+export function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
     if (!libDirs.length)
         return env;
     // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
@@ -259,19 +267,19 @@ function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.
     return { ...env, [name]: [...libDirs, env[name]].filter(Boolean).join(path.delimiter) };
 }
 
-/** Gets the newest build of the engine that runs a preset's model; throws if there is none. */
-function getEngineBuild(entry: PresetEntry): EngineBuild {
-    const engine = getEngine(entry.preset);
-    const build = findEngineBuild(engine.name);
+/** Gets the newest build of the engine that runs a model configuration's model; throws if there is none. */
+function getEngineBuild(entry: ModelConfigEntry, engines: EngineFolders): EngineBuild {
+    const engine = getEngine(entry.config);
+    const build = findEngineBuild(engine.name, engines);
     if (!build)
-        throw new Error(`The engine for ${engine.model} (${engine.name}) is not built yet. Edit the preset `
-            + `"${entry.name}" on the Models tab and click "Build it".`);
+        throw new Error(`The engine for ${engine.model} (${engine.name}) is not on this computer yet. Edit the `
+            + `model configuration "${entry.name}" on the Models tab, which offers to get it.`);
     return build;
 }
 
-/** Gets the program a preset's `exe` (a full path) names: the renamed engine program beside it if the file name is
- *  that program's former name and the renamed one exists (a preset written before the rename), else `exe` itself,
- *  so that a build left under its old name (an A/B run's) still runs. */
+/** Gets the program a model configuration's `exe` (a full path) names: the renamed engine program beside it if the
+ *  file name is that program's former name and the renamed one exists (a model configuration written before the
+ *  rename), else `exe` itself, so that a build left under its old name (an A/B run's) still runs. */
 function findProgram(exe: string): string {
     const renamed = getRenamedProgram(exe);
     return renamed !== exe && existsSync(renamed) ? renamed : exe;

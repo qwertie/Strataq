@@ -40,17 +40,26 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace strata::qwen38 {
-/// What Qwen3.8's prompt path measured for the layer cut's prompt price (both of its planners: Model::load and
-/// PagedQwen::get_layer_sizes).  Expert share: the mean of four prompts on IQ3_S (48% of a layer's experts at 256
-/// tokens, 66% at 1,024, 86% at 8,192; docs/ENGINE_NOTES.md); tokens chosen independently would reach 97% by the
-/// profile's frequencies.  Token-layer ratio: an RTX 3080 (sm_86, IQ3_S, 7K-token chunks of a 14K prompt:
-/// STRATA_PREFILL_TIMING's GPU time less its wait for copies) took 9.1-9.4 us per token and layer against its decode
-/// layer_ms of 0.62; on an RTX 3060 that predicts 21.3 us, and 21-23 was measured.
+/// What Qwen3.8's prompt path measured for the layer cut's prompt price (both of its planners, through
+/// get_prompt_price).  Expert share: the mean of four prompts on IQ3_S (48% of a layer's experts at 256 tokens, 66% at
+/// 1,024, 86% at 8,192; docs/ENGINE_NOTES_RTX_3000.md); tokens chosen independently would reach 97% by the profile's
+/// frequencies.  Token-layer ratio: an RTX 3080 (sm_86, IQ3_S, 7K-token chunks of a 14K prompt: STRATA_PREFILL_TIMING's
+/// GPU time less its wait for copies) took 9.1-9.4 us per token and layer against its decode layer_ms of 0.62; on an
+/// RTX 3060 that predicts 21.3 us, and 21-23 was measured.
 constexpr strata::core::PromptPrice kPromptPrice{0.66, 0.015};
+
+/// Gets the loaded model's prompt price for the layer cut (Model::load and PagedQwen::get_layer_sizes): kPromptPrice
+/// for Qwen3.8 (core::FlashNext), zero for a model that has not measured its own (Qwen4-35B-A3B).
+inline strata::core::PromptPrice get_prompt_price() {
+    return strata::core::with_kernel_shape([]<class Shape>() {
+        return std::is_same_v<Shape, strata::core::FlashNext> ? kPromptPrice : strata::core::PromptPrice{};
+    });
+}
 
 /// The pool's adapter plus the routing trace.
 struct Drive {
@@ -282,6 +291,86 @@ public:
     bool graph_hits = false;
 
 private:
+    struct LoadState;   // src/models/qwen38/model_load.hpp
+
+    // load()'s phases, in the order it runs them. Each returns 0 or main()'s exit status (it has printed the reason).
+    /// Applies the process-wide settings in `o`, reads the layer split and checks the options.
+    int apply_options(LoadState& ls);
+    /// Reads the model's geometry from its file, selects the compiled shape the kernels run, and reads the file's rope
+    /// keys and PLE hash constants.
+    int read_geometry(LoadState& ls);
+    /// Resolves the rope scaling from the flags and the model file's keys, and hands it to the kernels.
+    int resolve_rope(LoadState& ls);
+    /// Loads the pack's expert layout and checks that every layer's expert formats have GPU kernels.
+    int load_expert_layout(LoadState& ls);
+    /// Makes the primary device current, readies the helper GPUs' contexts and sets the PCIe share of the missed
+    /// experts from a probe of the link.
+    int select_devices(LoadState& ls);
+    /// Checks the CPU's expert kernels and loads a native pack's token embedding.
+    int load_embedding(LoadState& ls);
+    /// Lists the canonical tensors that another form serves (`card_skip`), which no card loads.
+    int find_skipped_tensors(LoadState& ls);
+    /// The layer split's spill walk: when a card of `--layer-split auto` is short of memory, chooses the split from
+    /// what each card has free before anything loads, leaving out the cards that cannot hold a share.
+    int plan_split_spill(LoadState& ls);
+    /// Allocates CUDA0's dense weight arena and loads the pack's weights and the native projections (with an explicit
+    /// layer split, of CUDA0's layers only).
+    int load_dense_weights(LoadState& ls);
+    /// Sets the layer kernels' switches and makes what the layers' graphs capture: the image-position table, the
+    /// control vectors, the main stream, the half dump and the doorbell.
+    int configure_layers(LoadState& ls);
+    /// Opens the per-layer embedding (PLE) table and wires it and its weights into the session, then allocates the CPU
+    /// pool's expert outputs.
+    int load_ple(LoadState& ls);
+    /// --split-skip-if-fits: drops the layer split when CUDA0 alone holds every profiled expert.
+    int skip_split_if_fits(LoadState& ls);
+    /// Creates a layer split's later stages on their devices: their streams and tables, their PCIe shares and (an
+    /// explicit split) their dense weights.
+    int create_stages(LoadState& ls);
+    /// Reads the expert profile the caches fill from (without one, an order that alternates across the layers).
+    int load_expert_profile(LoadState& ls);
+    /// Places the layer split's cut points (searching them for `auto`) and gives each stage its layers and its share of
+    /// the profile.
+    int place_layer_split(LoadState& ls);
+    /// `--layer-split auto`: loads each card's dense weights now that its layers are known.
+    int load_late_weights(LoadState& ls);
+    /// Allocates and initializes the sessions of CUDA0 and of each later stage (the last stage also loads the head).
+    int create_sessions(LoadState& ls);
+    /// Loads the MTP drafter, the native head and the logits buffer before the expert cache takes the free memory, then
+    /// readies the other helper GPUs' contexts.
+    int load_drafter_and_head(LoadState& ls);
+    /// Reports the GPU, checks that this build has code for it, and opens the experts' source in the model's files.
+    int open_expert_source(LoadState& ls);
+    /// Starts the CPU expert pool and reports where its threads run.
+    int start_cpu_pool(LoadState& ls);
+    /// Sizes CUDA0's expert cache (`--expert-cache auto`: from the free memory).
+    int size_expert_cache(LoadState& ls);
+    /// Opens CUDA0's expert cache, with slots sized per layer or by the profile for a native pack.
+    int open_expert_cache(LoadState& ls);
+    /// Opens each later stage's expert cache and fills it from its share of the profile.
+    int open_stage_caches(LoadState& ls);
+    /// STRATA_EXPERT_NIBBLE: refuses the start unless every expert is in VRAM, then seals the expert caches.
+    int check_nibble_residency(LoadState& ls);
+    /// `--layer-split auto`: checks on the live free memory that every stage can start the prompt path.
+    int probe_split_start(LoadState& ls);
+    /// Opens the helper GPUs' expert caches (--expert-cache-remote) and the peer GPU's expert tier (--peer-device).
+    int open_remote_experts(LoadState& ls);
+    /// Connects the layers to the CPU pool's adapter, the GPU hit path, the stage timing and the routing trace.
+    int wire_expert_paths(LoadState& ls);
+    /// Captures the layer graphs (a canonical pack) and refuses the --no-capture combinations that would run without
+    /// the experts or write empty dumps.
+    int capture_graphs(LoadState& ls);
+
+    /// Creates the context of a helper GPU `dev`'s expert cache; false after saying why it could not.
+    bool ready_remote_context(int dev);
+    /// Loads a layer split's later stage's dense weights on its device (the caller has made it current): the model-wide
+    /// tensors (all but `wide_skip`) in one arena, then the layers it runs, [lb, le); false after saying why not.
+    bool load_stage_weights(GpuStage& st, int64_t lb, int64_t le, const std::set<std::string>& wide_skip);
+    /// Gets the device memory a layer split's card `dev` (-1: the current one) has for its session and expert cache
+    /// after its reserve: a later stage's (`later`), the one with the drafter (`drafter`); `search`: for the split
+    /// search, which keeps no room for the prompt buffers.
+    int64_t get_stage_room(int dev, bool later, bool drafter, bool search = false) const;
+
     strata::core::NativeEmbed native_embed;   ///< the native pack's embedding table, which set_native_embed points to
     std::vector<float> ple_emb_host;          ///< the per-layer embedding row `ss.ple` stages on the host
 };

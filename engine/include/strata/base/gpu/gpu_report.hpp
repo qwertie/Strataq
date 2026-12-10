@@ -17,17 +17,7 @@
 #include <string>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
+#include "strata/base/platform/nvml.hpp"
 
 namespace strata::program::gpu_report {
 
@@ -120,43 +110,8 @@ struct NvmlProc {            // nvmlProcessInfo_v2_t / the layout the _v3 calls 
     unsigned int computeInstanceId;
 };
 constexpr unsigned long long kNvmlNotAvailable = ~0ull;
-using NvmlInit = int (*)();
-using NvmlHandleByPci = int (*)(const char*, void**);
 using NvmlProcs = int (*)(void*, unsigned int*, NvmlProc*);
 using NvmlProcName = int (*)(unsigned int, char*, unsigned int);
-
-struct Nvml {
-    void* lib = nullptr;
-    NvmlHandleByPci by_pci = nullptr;
-    NvmlProcs compute = nullptr;
-    NvmlProcs graphics = nullptr;
-    NvmlProcName name = nullptr;
-    NvmlInit shutdown = nullptr;
-};
-
-inline void* open_lib() {
-#if defined(_WIN32)
-    return (void*) LoadLibraryA("nvml.dll");
-#else
-    for (const char* n : {"libnvidia-ml.so.1", "libnvidia-ml.so"})
-        if (void* h = dlopen(n, RTLD_LAZY | RTLD_LOCAL)) return h;
-    return nullptr;
-#endif
-}
-inline void* sym(void* lib, const char* n) {
-#if defined(_WIN32)
-    return (void*) GetProcAddress((HMODULE) lib, n);
-#else
-    return dlsym(lib, n);
-#endif
-}
-inline void close_lib(void* lib) {
-#if defined(_WIN32)
-    if (lib) FreeLibrary((HMODULE) lib);
-#else
-    if (lib) dlclose(lib);
-#endif
-}
 }  // namespace detail
 
 /// The processes that hold memory on the card with this PCI bus id ("0000:65:00.0", what cudaDeviceGetPCIBusId
@@ -164,53 +119,43 @@ inline void close_lib(void* lib) {
 inline bool query_other_processes(const char* pci_bus_id, std::vector<Process>& out) {
     out.clear();
     if (pci_bus_id == nullptr || pci_bus_id[0] == '\0') return false;
-    detail::Nvml n;
-    n.lib = detail::open_lib();
-    if (n.lib == nullptr) return false;
+    const platform::Nvml nvml;
+    void* dev = nvml.find_device(pci_bus_id);
+    const auto name = nvml.find<detail::NvmlProcName>("nvmlSystemGetProcessName");
+    // _v3 and _v2 take the 24-byte record above; the unversioned (v1) call has another record, so it is not used
+    auto compute = nvml.find<detail::NvmlProcs>("nvmlDeviceGetComputeRunningProcesses_v3");
+    if (!compute) compute = nvml.find<detail::NvmlProcs>("nvmlDeviceGetComputeRunningProcesses_v2");
+    auto graphics = nvml.find<detail::NvmlProcs>("nvmlDeviceGetGraphicsRunningProcesses_v3");
+    if (!graphics) graphics = nvml.find<detail::NvmlProcs>("nvmlDeviceGetGraphicsRunningProcesses_v2");
+    if (dev == nullptr || !compute) return false;
     bool ok = false;
-    do {
-        auto init = (detail::NvmlInit) detail::sym(n.lib, "nvmlInit_v2");
-        n.shutdown = (detail::NvmlInit) detail::sym(n.lib, "nvmlShutdown");
-        n.by_pci = (detail::NvmlHandleByPci) detail::sym(n.lib, "nvmlDeviceGetHandleByPciBusId_v2");
-        n.name = (detail::NvmlProcName) detail::sym(n.lib, "nvmlSystemGetProcessName");
-        // _v3 and _v2 take the 24-byte record above; the unversioned (v1) call has another record, so it is not used
-        n.compute = (detail::NvmlProcs) detail::sym(n.lib, "nvmlDeviceGetComputeRunningProcesses_v3");
-        if (!n.compute) n.compute = (detail::NvmlProcs) detail::sym(n.lib, "nvmlDeviceGetComputeRunningProcesses_v2");
-        n.graphics = (detail::NvmlProcs) detail::sym(n.lib, "nvmlDeviceGetGraphicsRunningProcesses_v3");
-        if (!n.graphics) n.graphics = (detail::NvmlProcs) detail::sym(n.lib, "nvmlDeviceGetGraphicsRunningProcesses_v2");
-        if (!init || !n.by_pci || !n.compute || init() != 0) break;
-        void* dev = nullptr;
-        if (n.by_pci(pci_bus_id, &dev) != 0 || dev == nullptr) { if (n.shutdown) n.shutdown(); break; }
-        for (detail::NvmlProcs call : {n.compute, n.graphics}) {
-            if (!call) continue;
-            std::vector<detail::NvmlProc> recs(128);
-            unsigned int count = (unsigned int) recs.size();
-            int rc = call(dev, &count, recs.data());
-            if (rc == 7 && count > recs.size()) {            // NVML_ERROR_INSUFFICIENT_SIZE: `count` is the number
-                recs.resize((size_t) count + 8);
-                count = (unsigned int) recs.size();
-                rc = call(dev, &count, recs.data());
-            }
-            if (rc != 0) continue;
-            ok = true;
-            for (unsigned int i = 0; i < count && i < recs.size(); ++i) {
-                bool seen = false;
-                for (Process& p : out)
-                    if (p.pid == recs[i].pid) { seen = true; break; }
-                if (seen) continue;
-                Process p;
-                p.pid = recs[i].pid;
-                p.used_mib = recs[i].usedGpuMemory == detail::kNvmlNotAvailable ? 0 : (uint64_t) (recs[i].usedGpuMemory >> 20);
-                if (n.name) {
-                    char buf[260] = {};
-                    if (n.name(p.pid, buf, (unsigned int) sizeof buf) == 0) p.name = buf;
-                }
-                out.push_back(std::move(p));
-            }
+    for (detail::NvmlProcs call : {compute, graphics}) {
+        if (!call) continue;
+        std::vector<detail::NvmlProc> recs(128);
+        unsigned int count = (unsigned int) recs.size();
+        int rc = call(dev, &count, recs.data());
+        if (rc == 7 && count > recs.size()) {            // NVML_ERROR_INSUFFICIENT_SIZE: `count` is the number
+            recs.resize((size_t) count + 8);
+            count = (unsigned int) recs.size();
+            rc = call(dev, &count, recs.data());
         }
-        if (n.shutdown) n.shutdown();
-    } while (false);
-    detail::close_lib(n.lib);
+        if (rc != 0) continue;
+        ok = true;
+        for (unsigned int i = 0; i < count && i < recs.size(); ++i) {
+            bool seen = false;
+            for (Process& p : out)
+                if (p.pid == recs[i].pid) { seen = true; break; }
+            if (seen) continue;
+            Process p;
+            p.pid = recs[i].pid;
+            p.used_mib = recs[i].usedGpuMemory == detail::kNvmlNotAvailable ? 0 : (uint64_t) (recs[i].usedGpuMemory >> 20);
+            if (name) {
+                char buf[260] = {};
+                if (name(p.pid, buf, (unsigned int) sizeof buf) == 0) p.name = buf;
+            }
+            out.push_back(std::move(p));
+        }
+    }
     return ok;
 }
 

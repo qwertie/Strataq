@@ -3610,7 +3610,8 @@ struct Serve {
             int dev = 0;
             (void) cudaGetDevice(&dev);
             strata::serve::Memory& gpu = r.gpu(dev);
-            strata::core::read_reported_gpu_memory(dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified);
+            strata::core::read_reported_gpu_memory(dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified,
+                                                   gpu.share);
             const Model& m = *E.m;
             gpu.add("weights", m.dense_bytes);
             for (const auto& pk : m.packed)
@@ -3623,7 +3624,7 @@ struct Serve {
                 add(L, "experts");
             if (m.has_mtp) add(m.mtp, "drafter");
             gpu.add("conversations", (uint64_t) E.n_sess * E.layout.bytes_for(E.ctx));
-            r.settings = {{"context", E.ctx}, {"concurrent", E.n_sess}, {"lookahead", E.mtp_d}};
+            r.add_settings({{"max-context", E.ctx}, {"concurrent", E.n_sess}, {"lookahead", E.mtp_d}});
             return r;
         };
         // (QUIT is not a command here: it gets the ERR below, and the engine ends when stdin does)

@@ -7,15 +7,15 @@ engine/bench/micro/*.dll
 engine/bench/micro/*.txt
 /engine/third_party/llama.cpp
 /engine/third_party/*.zip
+/engine/third_party/*.tar.gz
 *.nsys-rep
 *.done
 dist-hip/
 /.ccache/
 /.rocm-win/
 
-# The user's presets, logs and model files kept in the checkout (the app's default presets folder)
-/strata-*.json
-/strata-*.log
+# The user's files kept in the checkout: settings in user-data, engine logs and models
+/user-data/
 /logs/
 /models/
 /packs/
@@ -36,3 +36,4 @@ __pycache__/
 .cursor/
 
 node_modules/
+/tools/installation/out/

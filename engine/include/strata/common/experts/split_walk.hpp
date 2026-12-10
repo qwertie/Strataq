@@ -2,7 +2,7 @@
 //
 // The 0.2.10 walk (draft layer dropped, a loan that keeps 16 slots, the prompt path's own small buffers, the output head in pinned host memory, a smaller KV window)
 // ran for ONE card.  A layer split went straight to "expert cache: no room" or "the GPU has too little free VRAM for the prompt path" (two 8 GB cards, 128K: 6 of 6
-// starts failed).  The arithmetic of the layer split's version is here, pure, so a host test pins it (tests/program/split_walk_test.cpp); src/models/qwen38/model.cpp
+// starts failed).  The arithmetic of the layer split's version is here, pure, so a host test pins it (tests/program/split_walk_test.cpp); src/models/qwen38/model_split.cpp
 // reads the cards and prints the lines.
 //
 // The steps, mildest first, each only when the one before did not leave the card enough:

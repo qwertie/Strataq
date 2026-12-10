@@ -180,7 +180,7 @@ struct ExpertDispatch {
     ExpertSource* src = nullptr;
     RemoteExperts* remote[3] = {}; ///< optional CUDA1..3 tiers for otherwise CPU-served rows
     int remote_count = 0;
-    int64_t n_expert = get_kernel_geometry().n_expert;
+    int64_t n_expert = 0;   ///< experts per layer (the model sets it)
 
     /// Counters, for the driver to report rather than for control flow.
     int64_t layers = 0;

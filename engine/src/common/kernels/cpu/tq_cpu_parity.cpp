@@ -424,14 +424,14 @@ int bench(bool quick, const std::string& only) {
                         }
                         thread_local float ff[FF], out[H];
                         for (int t = 0; t < nt; ++t) {   // its multi-token kernels are the same per token
-                            s2_expert_gu_rows(e.gu.data(), a1, ff, 0, FF);
-                            s2_expert_down_rows(e.gu.data(), a2, out, 0, H);
+                            s2_expert_gu_rows(Q2Sizes(H, FF), e.gu.data(), a1, ff, 0, FF);
+                            s2_expert_down_rows(Q2Sizes(H, FF), e.gu.data(), a2, out, 0, H);
                         }
                     },
                     cpu_avx512_ok()});
 
     auto make_experts = [&](int type, int count) {
-        const Q2Sizes q2 = get_q2_sizes();
+        const Q2Sizes q2(H, FF);
         std::vector<BenchExpert> v((size_t) count);
         for (int k = 0; k < count; ++k) {
             BenchExpert& e = v[(size_t) k];

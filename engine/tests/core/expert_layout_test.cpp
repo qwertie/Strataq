@@ -28,6 +28,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace fs = std::filesystem;
 using strata::kernels::cpu::ExpertLayout;
@@ -56,7 +57,28 @@ void write_text(const fs::path& p, const std::string& s) { std::ofstream(p, std:
 
 bool load(const fs::path& dir, int64_t n_layers, int64_t n_expert, std::string& err) {
     err.clear();
-    return strata::kernels::cpu::expert_layout_load(dir.string(), n_layers, n_expert, err);
+    return strata::kernels::cpu::expert_layout_load(dir.string(), n_layers, n_expert, 2560, 640, err);
+}
+
+/// Checks that explicit widths define the canonical blob and cannot truncate its weight blocks.
+void check_canonical_widths() {
+    using namespace strata::kernels::cpu;
+    TempDir d;
+    std::string err;
+    for (const auto& g : strata::core::kCompiledGeometries) {
+        const bool ok = expert_layout_load(d.path.string(), 2, 3, g.n_embd, g.n_ff, err);
+        const Q2Sizes z(g.n_embd, g.n_ff);
+        const auto& layout = expert_layout();
+        check(ok && layout.n_embd == g.n_embd && layout.n_ff == g.n_ff && layout.max_blob == z.BLOB &&
+                  layout.total == 6 * z.BLOB && layout.blob_offset(1, 2) == 5 * z.BLOB,
+              "canonical expert offsets follow the supplied widths");
+    }
+    for (const auto& widths : {std::pair<int64_t, int64_t>{0, 640}, {2560, 0}, {kMaxH + 64, 640},
+                               {2560, kMaxFF + 64}, {2559, 640}, {2560, 639}}) {
+        err.clear();
+        check(!expert_layout_load(d.path.string(), 2, 3, widths.first, widths.second, err) && !err.empty(),
+              "invalid canonical widths are refused");
+    }
 }
 
 // ---- 1. the real packs' files
@@ -327,6 +349,7 @@ int main(int argc, char** argv) {
         std::printf("usage: expert_layout_test <tests/data/native_experts>\n");
         return 2;
     }
+    check_canonical_widths();
     real_packs(argv[1]);
     columns();
     arena();

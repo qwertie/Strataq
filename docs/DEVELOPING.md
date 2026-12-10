@@ -12,14 +12,15 @@ contributors; the README covers everyday use. The app's tests are in [AGENTS.md]
 `.rocm-win` or the `rocm-sdk` command, and on Linux from `/opt/rocm`. They copy the tuning tables of
 `engine/tools/hip/` into a `tuning` folder beside the engine (see below), and on Windows the HIP runtime's DLLs too.
 
-The app runs the newest copy of a preset's engine that it finds in a `build*` folder of the checkout or of `engine/`,
-in a folder of `engine/build/`, or in the `Release` folder of one of those, unless the preset names its own `exe`. For
-a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH` (Windows) or `LD_LIBRARY_PATH`
-(Linux).
+The app runs the newest copy of the model's engine it finds, unless the model configuration names its own `exe`. With `--checkout`, it searches `build*` folders of the checkout and `engine/`, and folders of `engine/build/`,
+including their `Release` and `bin` folders. It also searches downloaded packages in `<app-data>/engines/`, one folder
+per package. The checkout's launchers and `npm start` pass `--checkout`; running the server directly requires that
+option to use local builds. For a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH`
+(Windows) or `LD_LIBRARY_PATH` (Linux).
 
 Build the engine of your model (`strata-qwen4` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
-The llama.cpp commit that the CUDA prompt kernels are tested with is in `engine/third_party/llama.cpp.commit`.
+The engine's vendored ggml and the picture reader share the llama.cpp pin in `engine/third_party/llama.cpp.commit`.
 
 With CMake on Linux, for AMD (HIP):
 
@@ -30,7 +31,7 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 ```
 
 - `CMAKE_HIP_ARCHITECTURES` is one architecture or a list (`"gfx1100;gfx1201"`). At start the engine and
-  `strata-device` compare each card with the list the program was built for, and stop with the card's name when it is
+  `strataq-util` compare each card with the list the program was built for, and stop with the card's name when it is
   not on it.
 - Without `-DSTRATA_BUILD_DSV41=ON` there is no `strata-ds41` target. Copy it too when you copy a build folder's
   options to a new one.
@@ -43,9 +44,10 @@ cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
 
 Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a separate
 CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines (`Build-engine strata-vision`
-builds only it): it gets llama.cpp at the commit in `engine/third_party/llama.cpp.commit` into
-`engine/third_party/llama.cpp` with Git, builds the readers in `engine/build/vision-*` and copies them beside the
-engines. By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
+builds only it): it downloads llama.cpp's source at the shared pin into `engine/third_party/llama.cpp` with curl and tar,
+builds the readers in revision-specific `engine/build/vision-*` folders and copies them beside the engines.
+The reader build backports Qwen4 tokenizer support from llama.cpp #33626.
+By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
 With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader, `strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`,
 `strata-vision` reads on an NVIDIA card; otherwise it reads on the CPU. The app looks for it beside the engine
 program, then in the `build*` folders like an engine (their `bin` folders too). For an AMD card it starts `strata-vision-hip` and falls back to `strata-vision` on the CPU if that does not
@@ -89,7 +91,7 @@ engines, so parts of it may not match Strataq.
 Two things to know on Windows:
 
 - With an integrated Radeon in the PC, a discrete card is HIP device 1, not 0. `--gpu N` and the run config's `"gpu"`
-  use HIP's numbers; `strata-device --list-devices` prints them.
+  use HIP's numbers; `strataq-util --list-devices` prints them.
 - `hipMemGetInfo` does not subtract what the desktop and other programs hold on the card. The engine lowers its free
   figure by what Windows' video memory budget for the process holds back, and logs the budget once
   (`strata: Windows budgets ... MiB for this process`). `STRATA_WDDM_BUDGET=0` turns that off.
@@ -175,8 +177,8 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 
 | Tool | What it does |
 | --- | --- |
-| `npm run ab` in `app/` (`app/scripts/ab-engine.ts`) | Two engine builds or environments on one preset, alternating the arms over rounds; decode and prompt speeds from the engine's own statistics. |
-| `Run-benchmark.cmd` / `Run-benchmark.sh` in the checkout (`app/scripts/benchmark.ts`) | The standard benchmark of one or more presets: after the experts load and a warm-up, two or three trials of prompt reading (a prompt of about 14,336 tokens, more than one 8,192-token chunk; it stops at the end of a chunk after 30 s) and of generation (as many conversations as the engine runs at once, on the standard prompts). It adds the results to `benchmarks/<month>/benchmark-results-<model>.json`, which `benchmarks.html` shows. It asks which presets and settings to use; `Run-benchmark p1.json --standard` does not ask. |
+| `npm run ab` in `app/` (`app/scripts/ab-engine.ts`) | Two engine builds or environments on one model configuration (or one alone), alternating the arms over rounds; decode and prompt speeds from the engine's own statistics. In each engine start it reads a long prompt of each size `--prompt-tokens 2048,14336` gives, and compares the arms' greedy answers by a hash and their beginning, so an output check needs no extra start. It prints each round's summary, then all rounds and rounds 2..N, and saves the numbers and whole answers to `ab-logs/`. Use it, or extend it, before you write a measuring script of your own. |
+| `Run-benchmark.cmd` / `Run-benchmark.sh` in the checkout (`app/scripts/benchmark.ts`) | The standard benchmark of one or more model configurations: after the experts load and a warm-up, two or three trials of prompt reading (a prompt of about 14,336 tokens, more than one 8,192-token chunk; it stops at the end of a chunk after 30 s) and of generation (as many conversations as the engine runs at once, on the standard prompts). It adds the results to `benchmarks/<month>/benchmark-results-<model>.json`, which `benchmarks.html` shows, with each start's greedy answers to the standard prompts (their beginning and a hash), which show whether a change moved the model's output. It asks which model configurations and settings to use; `Run-benchmark p1.json --standard` does not ask. `--tests 1+0,2+6@temperature=0` (or `--tests-file`) runs other tests, which may change settings; `--unload-between` starts the engine anew for each test, which a setting that cannot change while the engine runs needs. `--help` lists the options. |
 
 ### Switches that were measured and left off
 

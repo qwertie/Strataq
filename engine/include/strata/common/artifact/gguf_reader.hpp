@@ -396,15 +396,19 @@ inline MetaValue read_value(Cursor& c, MetaType t, int depth = 0) {
 
 class GgufFile {
 public:
-    explicit GgufFile(const std::string& path) : path_(path) {
-        try { open(); }
+    /// Uses `metadata` to interpret merged tensors in later shards, whose own headers may omit the model keys.
+    explicit GgufFile(const std::string& path, const GgufFile* metadata = nullptr) : path_(path) {
+        try { open(metadata); }
         catch (...) { close(); throw; }
     }
     ~GgufFile() { close(); }
     GgufFile(const GgufFile&) = delete;
     GgufFile& operator=(const GgufFile&) = delete;
 
+    /// Gets the tensors: the directory's, with each merged tensor replaced by its parts (`split_merged_tensors`).
     const std::vector<TensorInfo>& tensors() const { return tensors_; }
+    /// Gets the number of tensors the file's directory lists: a merged tensor counts once.
+    uint64_t directory_size() const { return n_directory_; }
     const std::map<std::string, MetaValue>& metadata() const { return meta_; }
     uint32_t version() const { return version_; }
     uint64_t data_start() const { return data_start_; }
@@ -430,7 +434,7 @@ public:
     const uint8_t* tensor_data(const TensorInfo& t) const { return base_ + data_start_ + t.offset; }
 
 private:
-    void open() {
+    void open(const GgufFile* metadata) {
 #ifdef _WIN32
         HANDLE h = CreateFileA(path_.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -462,7 +466,7 @@ private:
         if (p == MAP_FAILED) throw std::runtime_error("mmap failed");
         base_ = (const uint8_t*)p;
 #endif
-        parse();
+        parse(metadata);
     }
     void close() {
 #ifdef _WIN32
@@ -475,7 +479,7 @@ private:
 #endif
     }
 
-    void parse() {
+    void parse(const GgufFile* metadata) {
         Cursor c(base_, size_);
         const uint32_t magic = c.read<uint32_t>();
         if (magic != 0x46554747u) throw std::runtime_error("not a GGUF file (bad magic)");
@@ -507,6 +511,7 @@ private:
             t.offset = c.read<uint64_t>();
             tensors_.push_back(std::move(t));
         }
+        n_directory_ = n_tensors;
         uint64_t align = 32;
         if (const MetaValue* a = get("general.alignment"))
             if (a->u) align = a->u;
@@ -520,11 +525,74 @@ private:
             if (n_tensors != 0) throw std::runtime_error("GGUF: data section starts past EOF");
             data_start_ = size_;
         }
+        split_merged_tensors(names, metadata ? *metadata : *this);
+    }
+
+    /// Exposes the contiguous row ranges of llama.cpp's merged Qwen4 tensors under their separate weight names.
+    /// Each part keeps the original row width and quantization. `names` also contains the unsplit directory entries
+    /// so an explicit tensor cannot collide with a view.
+    void split_merged_tensors(std::set<std::string>& names, const GgufFile& metadata) {
+        struct Merge {
+            const char* merged;
+            const char* first;
+            const char* second;
+            const char* second_rows_key;   ///< the key under the architecture's prefix that gives the second's rows
+        };
+        static constexpr Merge merges[] = {
+            {".attn_qkv_gate.weight", ".attn_qkv.weight", ".attn_gate.weight", "ssm.inner_size"},
+            {".ssm_beta_alpha.weight", ".ssm_beta.weight", ".ssm_alpha.weight", "ssm.time_step_rank"},
+            {".hc_attn_down_inject.weight", ".hc_attn_down.weight", ".hc_attn_inject.weight", "hyper_connection.count"},
+            {".hc_ffn_down_inject.weight", ".hc_ffn_down.weight", ".hc_ffn_inject.weight", "hyper_connection.count"},
+        };
+        std::vector<TensorInfo> split;
+        split.reserve(tensors_.size());
+        for (TensorInfo& t : tensors_) {
+            const Merge* m = nullptr;
+            for (const Merge& candidate : merges)
+                if (t.name.rfind("blk.", 0) == 0 && t.name.ends_with(candidate.merged))
+                    m = &candidate;
+            if (m == nullptr) {
+                split.push_back(std::move(t));
+                continue;
+            }
+            const MetaValue* arch = metadata.get("general.architecture");
+            const std::string key = (arch ? arch->s : std::string("<general.architecture>")) + "." + m->second_rows_key;
+            const MetaValue* rows = arch ? metadata.get(key) : nullptr;
+            if (rows == nullptr || !rows->is_num() || rows->type == MetaType::F32 ||
+                rows->type == MetaType::F64 || rows->type == MetaType::BOOL)
+                throw std::runtime_error("GGUF: " + t.name + " holds two tensors, and " + key + ", which gives the "
+                                         "second one's rows, is not in " + path_);
+            int be = 0, bb = 0;
+            if (t.shape.size() != 2 || !block_geometry(t.type, be, bb) || t.shape[0] % (uint64_t) be != 0 ||
+                t.shape[0] == 0 || rows->u == 0 || rows->u >= t.shape[1])
+                throw std::runtime_error("GGUF: " + t.name + " cannot be split into whole rows with " + key + " = " +
+                                         std::to_string(rows->u) + " in " + path_);
+            const uint64_t available = size_ - data_start_;
+            if (t.offset > available || t.shape[0] / (uint64_t) be > available / (uint64_t) bb)
+                throw std::runtime_error("GGUF: " + t.name + " has no complete rows inside " + path_);
+            const uint64_t row_bytes = t.shape[0] / (uint64_t) be * (uint64_t) bb;
+            if (t.shape[1] > (available - t.offset) / row_bytes)
+                throw std::runtime_error("GGUF: " + t.name + " extends past EOF in " + path_);
+            const std::string layer = t.name.substr(0, t.name.size() - std::strlen(m->merged));
+            TensorInfo a = t, b = t;
+            a.name = layer + m->first;
+            a.shape[1] = t.shape[1] - rows->u;
+            b.name = layer + m->second;
+            b.shape[1] = rows->u;
+            b.offset = t.offset + a.shape[1] * row_bytes;
+            for (const TensorInfo* part : {&a, &b})
+                if (!names.insert(part->name).second)
+                    throw std::runtime_error("GGUF: duplicate tensor name '" + part->name + "' (a part of " + t.name +
+                                             ") in " + path_);
+            split.push_back(std::move(a));
+            split.push_back(std::move(b));
+        }
+        tensors_ = std::move(split);
     }
 
     std::string path_;
     const uint8_t* base_ = nullptr;
-    uint64_t size_ = 0, data_start_ = 0, alignment_ = 32;
+    uint64_t size_ = 0, data_start_ = 0, alignment_ = 32, n_directory_ = 0;
     uint32_t version_ = 0;
 #ifdef _WIN32
     void* file_ = nullptr;
@@ -566,7 +634,8 @@ class GgufModel {
 public:
     explicit GgufModel(const std::vector<std::string>& paths) {
         if (paths.empty()) throw std::runtime_error("GGUF: a model needs at least one shard");
-        for (const auto& p : paths) shards_.push_back(std::make_unique<GgufFile>(p));
+        for (const auto& p : paths)
+            shards_.push_back(std::make_unique<GgufFile>(p, shards_.empty() ? nullptr : shards_[0].get()));
         validate_split();
         for (size_t i = 0; i < shards_.size(); ++i)
             for (const auto& t : shards_[i]->tensors()) {
@@ -623,7 +692,7 @@ private:
                 throw std::runtime_error("GGUF: " + g.path() + " does not declare itself shard " + std::to_string(i + 1) +
                                          " of " + std::to_string(n) + " of this model (split.count / split.no / "
                                          "split.tensors.count)");
-            tensors += g.tensors().size();
+            tensors += g.directory_size();
         }
         if (total && tensors != total->u)
             throw std::runtime_error("GGUF: the " + std::to_string(n) + " shards hold " + std::to_string(tensors) +
@@ -729,6 +798,17 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
     for (const Key& k : keys)
         if (!read_int(k.key, g.*k.field, k.required)) return err;
 
+    // block_count includes the MTP blocks a file carries after the trunk (Qwen4-35B-A3B: blk.40 of 41 blocks)
+    if (const MetaValue* v = f.get(p + "nextn_predict_layers")) {
+        if (!v->is_num() || v->type == MetaType::F32 || v->type == MetaType::F64 || v->type == MetaType::BOOL)
+            return p + "nextn_predict_layers is not an integer";
+        g.n_mtp_layers = (int64_t) v->u;
+        if (g.n_mtp_layers < 0 || g.n_mtp_layers >= g.n_layers)
+            return p + "nextn_predict_layers = " + std::to_string(g.n_mtp_layers) +
+                   " leaves no trunk in block_count = " + std::to_string(g.n_layers);
+        g.n_layers -= g.n_mtp_layers;
+    }
+
     int64_t value_length = g.head_dim, ff_shexp = g.n_ff;
     if (!read_int("attention.value_length", value_length, false) ||
         !read_int("expert_shared_feed_forward_length", ff_shexp, false))
@@ -764,11 +844,14 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
         return p + "rope.dimension_count = " + std::to_string(g.n_rot) + " is not an even slice of the head widths";
 
     // The layer split, twice over: the interval, and a ratio per layer that is non-zero (the indexer's pooling
-    // block) exactly on the full-attention layers.
+    // block) exactly on the full-attention layers.  The list may also cover the MTP blocks (Qwen4-35B-A3B's lists
+    // 41 entries), whose entries are not checked.
     if (const MetaValue* v = f.get(p + "attention.compress_ratios")) {
-        if (v->type != MetaType::ARRAY || v->count != (uint64_t) g.n_layers || v->items.size() != v->count)
+        const uint64_t blocks = (uint64_t) (g.n_layers + g.n_mtp_layers);
+        if (v->type != MetaType::ARRAY || (v->count != (uint64_t) g.n_layers && v->count != blocks) ||
+            v->items.size() != v->count)
             return p + "attention.compress_ratios must list one entry for each of the " + std::to_string(g.n_layers) +
-                   " layers";
+                   " layers" + (g.n_mtp_layers ? " or " + std::to_string(blocks) + " blocks" : std::string());
         // A list of zeros only is a converter's placeholder, not a layer split (#2396: orcarouter's
         // Qwen3.8-Flash-Next-Uncensored GGUFs carry 48 zeros; 0.1.43 never read the key): it is treated as absent
         // and the compiled pooling block is used.  A list with any non-zero entry is checked in full below.

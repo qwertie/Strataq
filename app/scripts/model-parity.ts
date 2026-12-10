@@ -1,17 +1,17 @@
-/**
- *  Checks whole-model answers by where the experts run, for the paged engines (strata-qwen4, strata-ds41): do the
+/** Checks whole-model answers by where the experts run, for the paged engines (strata-qwen4, strata-ds41): do the
  *  CPU's experts give essentially the GPU's answers, and did a change move the answers?
  *  (engine/tests/model_parity/README.md)
  *
  *      node scripts/model-parity.ts run iq3_s --out ../results/parity/q38 [--save] [--exact] [-- --gpu-mib 55800]
  *      node scripts/model-parity.ts compare NEW.json.gz [--snapshot OLD.json.gz] [--exact]
  *
- *  `run` starts the engine of a preset (a name from the presets folder, --presets, default: the repository folder;
- *  or a path to a preset file), runs every setup on it (scripts/parity/setups.ts) and compares them with the pack's
- *  newest snapshot in engine/tests/model_parity, or with --snapshot FILE. It writes OUT.json.gz, and the engine's
- *  logs beside it. Arguments after `--` go to the engine last. Its other options:
+ *  `run` starts the engine of a model configuration (a name from the model configurations folder, --user-data,
+ *  default: the checkout's `user-data`; or a path to a model configuration file), runs every setup on it
+ *  (scripts/parity/setups.ts) and compares them with the pack's newest snapshot in engine/tests/model_parity, or with
+ *  --snapshot FILE. It writes OUT.json.gz, and the engine's logs beside it. Arguments after `--` go to the engine
+ *  last. Its other options:
  *
- *      --exe FILE        the engine program (default: the preset's)
+ *      --exe FILE        the engine program (default: the model configuration's)
  *      --tokens N        the forced answer's tokens: a new answer's (default 128), or the first N of the snapshot's
  *                        (a short check, compared with its first positions)
  *      --seed N          chooses the mixed setups' experts (default 1)
@@ -38,11 +38,12 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { findEngineOfProgram } from '../src/base/engines.ts';
-import { getArg, getPresetWithEnv, setArg, type PresetEntry } from '../src/base/presets.ts';
+import { getArg, getModelConfigWithEnv, setArg, type ModelConfigEntry } from '../src/base/model-configs.ts';
 import { fromOpenAI } from '../src/chat/messages.ts';
 import { getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { LoadedModel } from '../src/server/model.ts';
-import { PresetStore } from '../src/server/presets-store.ts';
+import { ModelConfigStore } from '../src/server/model-config-store.ts';
+import { getCheckoutEngineFolders, getCheckoutFolders } from '../src/server/user-folders.ts';
 import { FORMAT, SNAPSHOTS, findSnapshot, getPackKey, loadResult, report, saveResult,
     type ParityResult } from './parity/results.ts';
 import { NOISE_ROWS, PURE_LAYERS, generateAnswer, runOnGpus, runSetups, runStreamed,
@@ -57,7 +58,7 @@ const ANSWER_TOKENS = 128;
 
 /** The command line's options (see the usage above). */
 const OPTIONS = {
-    presets: { type: 'string', default: ROOT },
+    'user-data': { type: 'string', default: getCheckoutFolders().userData },
     out: { type: 'string' },
     exe: { type: 'string' },
     tokens: { type: 'string' },
@@ -93,18 +94,19 @@ async function main() {
     process.exit(await run(o, target, engineArgs) ? 0 : 1);
 }
 
-/** Starts the engine of the preset `presetName` (with `engineArgs` last), runs every setup, writes the result and
- *  prints the table; gets whether it passed. */
-async function run(o: Options, presetName: string, engineArgs: string[]): Promise<boolean> {
-    const entry = await prepareModel(await new PresetStore(o.presets).getByNameOrFile(presetName), console.log);
+/** Starts the engine of the model configuration `configName` (with `engineArgs` last), runs every setup, writes the
+ *  result and prints the table; gets whether it passed. */
+async function run(o: Options, configName: string, engineArgs: string[]): Promise<boolean> {
+    const store = new ModelConfigStore(o['user-data']);
+    const entry = await prepareModel(await store.getByNameOrFile(configName), console.log);
     const out = path.resolve(o.out!), seed = Number(o.seed), tokens = o.tokens ? Number(o.tokens) : undefined;
     if (!Number.isSafeInteger(seed) || (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens < 1)))
         throw new Error('--seed must be an integer and --tokens must be a positive integer.');
-    const command = getEngineCommand({ ...entry, preset: { ...entry.preset,
-        ...o.exe && { exe: path.resolve(o.exe) } } }, path.dirname(out));
+    const command = getEngineCommand({ ...entry, config: { ...entry.config,
+        ...o.exe && { exe: path.resolve(o.exe) } } }, path.dirname(out), getCheckoutEngineFolders());
     const exe = command.exe;
     const commit = getCommit(), date = getLocalTime();
-    let args = setArg(setArg(entry.preset.args, '--vision', undefined), '--save-on-shutdown', 'off');
+    let args = setArg(setArg(entry.config.args, '--vision', undefined), '--save-on-shutdown', 'off');
     if (findEngineOfProgram(exe)?.arch === 'qwen4exp')
         args = setArg(args, '--pcie-frac', '0');
     // What the result keeps, without the run's own folders, since a snapshot goes into the repository
@@ -115,9 +117,10 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
         : undefined;
     const runArgs = [...privatePack ? setArg(shown, '--pack', privatePack) : shown, '--pause-dir', `${out}-pause`];
     const snapshot = o['no-snapshot'] ? undefined : o.snapshot ? loadResult(o.snapshot) : findSnapshot(packKey);
-    const getStart = (suffix: string, extraArgs: string[] = [], env: Record<string, string> = {}): PresetEntry => ({
+    const getStart = (suffix: string, extraArgs: string[] = [], env: Record<string, string> = {})
+        : ModelConfigEntry => ({
         ...entry,
-        preset: getPresetWithEnv({ ...entry.preset, exe: o.exe ? exe : entry.preset.exe,
+        config: getModelConfigWithEnv({ ...entry.config, exe: o.exe ? exe : entry.config.exe,
             args: [...runArgs, ...extraArgs], log: `${out}${suffix}.log` }, env, true),
     });
     let result: ParityResult;
@@ -150,7 +153,7 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
             format: FORMAT, version: 1, prompt, forced,
             meta: { commit, date, seed, pure_layers: PURE_LAYERS, noise_rows: NOISE_ROWS, experts: experts.size,
                 ...noiseEnv && { noise_env: noiseEnv }, pack: packKey, exe,
-                exe_sha256: await hashFile(command.exe), args: shown, env: entry.preset.env ?? {} },
+                exe_sha256: await hashFile(command.exe), args: shown, env: entry.config.env ?? {} },
             setups,
         };
     } finally {
@@ -170,9 +173,9 @@ async function run(o: Options, presetName: string, engineArgs: string[]): Promis
 
 /** Loads the already prepared `entry`, preserving the parity run's private pack copy, waits until its experts
  *  are loaded, gets use(model) and unloads it. */
-async function withEngine<T>(entry: PresetEntry, use: (model: LoadedModel) => Promise<T>): Promise<T> {
-    const model = await LoadedModel.load({ ...entry, preset: { ...entry.preset, model: undefined } },
-        path.dirname(entry.file));
+async function withEngine<T>(entry: ModelConfigEntry, use: (model: LoadedModel) => Promise<T>): Promise<T> {
+    const model = await LoadedModel.load({ ...entry, config: { ...entry.config, model: undefined } },
+        path.dirname(entry.file), getCheckoutEngineFolders());
     try {
         console.log(`waited ${(await model.engine.waitForExperts()).toFixed(1)} s for experts`);
         return await use(model);

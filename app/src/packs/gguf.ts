@@ -36,7 +36,8 @@ export interface GgufFile {
 export interface GgufModel {
     /** The files in order; the first holds the model's metadata. */
     files: GgufFile[];
-    /** Each tensor by name, with the file that holds it. */
+    /** Each tensor by name, with the file that holds it. A merged tensor (MERGED_TENSORS) is not listed itself but
+     *  as its two parts. */
     tensors: Map<string, GgufTensor & { file: GgufFile }>;
 }
 
@@ -99,9 +100,11 @@ export async function readGgufModel(first: string): Promise<GgufModel> {
         for (const t of file.tensors) {
             if (t.bytes === undefined || t.offset + t.bytes > file.size)
                 throw new Error(`${path.basename(file.path)}: unsupported or truncated tensor ${t.name}`);
-            if (tensors.has(t.name))
-                throw new Error(`${path.basename(file.path)}: duplicate tensor ${t.name}`);
-            tensors.set(t.name, { ...t, file });
+            for (const part of getMergedParts(t, files[0].metadata)) {
+                if (tensors.has(part.name))
+                    throw new Error(`${path.basename(file.path)}: duplicate tensor ${part.name}`);
+                tensors.set(part.name, { ...part, file });
+            }
         }
     }
     return { files, tensors };
@@ -123,6 +126,39 @@ export async function readFileRange(file: string, offset: number, length: number
     } finally {
         await handle.close();
     }
+}
+
+/** The tensor types decodeValues decodes. */
+export const DECODABLE_TYPES: ReadonlySet<string> = new Set(['F32', 'F16', 'BF16', 'Q8_0', 'Q5_K']);
+
+/** Decodes a tensor's values (DECODABLE_TYPES) to F32 as ggml's dequantizers do: the float types and Q8_0 exactly. */
+export function decodeValues(raw: Buffer, type: string): Float32Array {
+    const bytes = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length);
+    if (type === 'F32')
+        return new Float32Array(bytes);
+    if (type === 'F16')
+        return Float32Array.from(new Float16Array(bytes));
+    if (type === 'BF16')
+        return new Float32Array(Uint32Array.from(new Uint16Array(bytes), h => h << 16).buffer);
+    if (type === 'Q5_K')
+        return decodeQ5K(raw);
+    if (type !== 'Q8_0')
+        throw new Error(`Cannot decode ${type} values.`);
+    // A Q8_0 block of 32 values: an F16 scale and 32 signed bytes
+    const values = new Float32Array(raw.length / 34 * 32);
+    const scale = new Float16Array(1), scaleBits = new Uint16Array(scale.buffer);
+    for (let block = 0; block * 34 < raw.length; block++) {
+        scaleBits[0] = raw.readUInt16LE(block * 34);
+        for (let i = 0; i < 32; i++)
+            values[block * 32 + i] = scale[0] * raw.readInt8(block * 34 + 2 + i);
+    }
+    return values;
+}
+
+/** Rounds F32 values to BF16 to nearest-even, halfway cases included, as ggml does for finite values. */
+export function roundToBf16(values: Float32Array): Uint16Array {
+    const bits = new Uint32Array(values.buffer, values.byteOffset, values.length);
+    return Uint16Array.from(bits, b => (b + 0x7FFF + ((b >>> 16) & 1)) >>> 16);
 }
 
 /** A tensor for writeGguf: its header and a function that makes its data, which is called once, in order. */
@@ -286,6 +322,31 @@ const SCALARS: Readonly<Record<number, { size: number; read(b: Buffer, at: numbe
     12: { size: 8, read: (b, at) => b.readDoubleLE(at) },
 };
 
+/** Decodes Q5_K blocks as ggml's dequantize_row_q5_K does, in float32. A block of 256 values holds an F16 scale d
+ *  and minimum m, then the six-bit scale and minimum of each of its eight runs of 32 values (12 bytes), then each
+ *  value's fifth bit (32 bytes: value l of run j is bit j of byte l), then its four low bits (128 bytes: runs 2k and
+ *  2k + 1 in the low and high halves of bytes 32k to 32k + 31). A value is d * scale * code - m * minimum. */
+function decodeQ5K(raw: Buffer): Float32Array {
+    const values = new Float32Array(raw.length / 176 * 256);
+    const halves = new Float16Array(2), halfBits = new Uint16Array(halves.buffer);
+    for (let at = 0, y = 0; at < raw.length; at += 176) {
+        halfBits[0] = raw.readUInt16LE(at);
+        halfBits[1] = raw.readUInt16LE(at + 2);
+        const sm = at + 4, high = at + 16, low = at + 48;
+        for (let j = 0; j < 8; j++) {
+            // ggml's get_scale_min_k4
+            const scale = j < 4 ? raw[sm + j] & 63 : (raw[sm + j + 4] & 15) | (raw[sm + j - 4] >> 6) << 4;
+            const min = j < 4 ? raw[sm + j + 4] & 63 : (raw[sm + j + 4] >> 4) | (raw[sm + j] >> 6) << 4;
+            const factor = Math.fround(halves[0] * scale), offset = Math.fround(halves[1] * min);
+            for (let l = 0; l < 32; l++) {
+                const code = (raw[low + (j >> 1) * 32 + l] >> (j & 1) * 4 & 15) + (raw[high + l] >> j & 1) * 16;
+                values[y++] = Math.fround(factor * code) - offset;
+            }
+        }
+    }
+    return values;
+}
+
 /** Gets the data size of a tensor; undefined if its type's block is unknown or its values do not fill whole
  *  blocks. */
 function getTensorBytes(typeName: string, shape: number[]): number | undefined {
@@ -319,3 +380,34 @@ function checkSplit(files: GgufFile[]) {
     if (total !== undefined && count !== total)
         throw new Error(`the ${files.length} files hold ${count} tensors, but split.tensors.count is ${total}`);
 }
+
+/** Gets the tensors that a model's tensor `t` holds: for a merged one (MERGED_TENSORS), its two parts, each a view
+ *  of a run of its rows; otherwise `t` itself. `metadata` is the model's (its first file's). Throws for a merged
+ *  tensor whose rows do not split as the metadata says. */
+function getMergedParts(t: GgufTensor, metadata: Record<string, GgufValue>): GgufTensor[] {
+    const m = /^(blk\.\d+\.)(\w+)\.weight$/.exec(t.name);
+    const merged = m && MERGED_TENSORS.find(x => x.merged === m[2]);
+    if (!merged)
+        return [t];
+    const key = `${metadata['general.architecture']}.${merged.secondRows}`, second = metadata[key];
+    const [ne0, rows] = t.shape;
+    if (t.shape.length !== 2 || typeof second !== 'number' || !Number.isInteger(second)
+        || !(second > 0 && second < rows) || ne0 % BLOCK_GEOMETRY[t.typeName][0])
+        throw new Error(`${t.name} [${t.shape}] cannot be split into ${merged.parts.join(' and ')} by ${key} `
+            + `(${second}).`);
+    const rowBytes = t.bytes! / rows, first = rows - second;
+    return [first, second].map((n, i) => ({ ...t, name: `${m[1]}${merged.parts[i]}.weight`, shape: [ne0, n],
+        offset: t.offset + i * first * rowBytes, bytes: n * rowBytes }));
+}
+
+/** Tensors that llama.cpp's qwen4exp files (Qwen4-35B-A3B's) store merged: each holds the rows of two of the
+ *  engine's tensors, the first part's then the second's (llama.cpp's src/models/qwen4exp.cpp, `create_merged`).
+ *  `secondRows` is the metadata key, after `<architecture>.`, of the second part's row count. The engine's GGUF
+ *  reader splits them by the same rule. */
+const MERGED_TENSORS = [
+    { merged: 'attn_qkv_gate', parts: ['attn_qkv', 'attn_gate'], secondRows: 'ssm.inner_size' },
+    { merged: 'ssm_beta_alpha', parts: ['ssm_beta', 'ssm_alpha'], secondRows: 'ssm.time_step_rank' },
+    { merged: 'hc_attn_down_inject', parts: ['hc_attn_down', 'hc_attn_inject'],
+        secondRows: 'hyper_connection.count' },
+    { merged: 'hc_ffn_down_inject', parts: ['hc_ffn_down', 'hc_ffn_inject'], secondRows: 'hyper_connection.count' },
+] as const;

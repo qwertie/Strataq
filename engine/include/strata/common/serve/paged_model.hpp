@@ -128,6 +128,9 @@ struct PagedModelFacts {
     /// on a layer split, the first --expert-cache experts of the whole model's profile, hottest first (what one GPU
     /// would hold); empty without a split
     std::vector<strata::core::ExpertKey> split_ranking;
+    /// Keeps the requested --layer-split value (including a default of "auto") apart from the cut in use.
+    /// PagedEngine::plan_cut may choose another cut only under "auto".
+    std::string layer_split;
     int64_t gpu_experts = 0;                ///< the most experts the GPUs' pools hold (--expert-cache)
     /// the adaptive tier (the old engine's --adapt-every, --adapt-swaps, --adapt-min-gain and --adapt-decay, a factor
     /// per 4 decode steps)
@@ -176,6 +179,10 @@ public:
     /// Per session: the LP lines its request asked for, which the engine starts with each request and prints with
     /// the tokens a step keeps; the model notes them as it picks tokens (note_logprobs).
     std::vector<RowLogprobs> logprobs;
+    /// Per expert of the trunk's layers (layer * n_expert + expert): the routings get_usage counted while the engine
+    /// served, without the adaptive tier's decay; empty when get_usage is.  What the model may keep of its experts'
+    /// use once serve_paged_model returns.
+    std::vector<float> routed_since_start;
 
     /// Notes the LP line of `token`, picked after `session`'s row at `pos`, when its request asked for one; `copy`
     /// then writes that row's head logits (`vocab` floats) on the host.

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, formatTest, getGenBound, getPromptBound,
-    parseModelSpec, summarize, type BenchmarkFile, type EngineLoad, type EntryInputs, type ModelWeights,
+    getRunAllocs, parseModelSpec, summarize, type BenchmarkFile, type EngineLoad, type EntryInputs, type ModelWeights,
     type TestResult,
 } from '../src/base/benchmarks.ts';
 
@@ -10,8 +10,8 @@ import {
 const WEIGHTS: ModelWeights = { totalMiB: 10000, expertMiB: 9000, expertsPerToken: 8, expertsPerLayer: 128 };
 const INPUTS: EntryInputs = {
     model: 'Test-Model', quant: 'Q4_TEST', modelSpec: formatModelSpec(WEIGHTS), commit: '00000000',
-    hardware: { os: 'Linux', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 32,
-        gpus: [{ name: 'Test GPU', vramGB: 16, alloc: 14 }] },
+    hardware: { os: 'Linux', arch: 'x64', cpu: 'Test CPU', ramTotalGiB: 64, ramAlloc: 32,
+        gpus: [{ name: 'Test GPU', vramGiB: 16, alloc: 14 }] },
     settings: { standard: true, prompts: 'sp', longPromptTokens: 14336, args: ['--max-context 128000'],
         sampling: { temperature: 0.7 } },
     engineReported: { drafter: 'auto', draftRule: 'typical', prefillChunk: 4096 },
@@ -45,7 +45,21 @@ describe('addLoad', () => {
         expect(file.entries).toHaveLength(2);
     });
 
-    it('keeps different engine binaries, sampling requests and test temperatures separate', () => {
+    it('keeps optional answer fingerprints and puts the latest in the page summary', () => {
+        const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
+        const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
+        addLoad(file, INPUTS, load, results);
+        const entry = file.entries[0], before = summarize(entry, entry.tests[0]);
+        const answers = [{ start: 'Hello', hash: '185f8db32271' }];
+        addLoad(file, INPUTS, { ...load, answers }, results);
+        const saved = JSON.parse(JSON.stringify(file)) as BenchmarkFile;
+        expect(saved.entries).toHaveLength(1);
+        expect(saved.entries[0].loads[0].answers).toBeUndefined();
+        expect(saved.entries[0].loads[1].answers).toEqual(answers);
+        expect(summarize(entry, entry.tests[0])).toEqual({ ...before, trials: before.trials * 2, answers });
+    });
+
+    it('keeps different engine binaries, sampling requests and tests\' settings separate', () => {
         const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
         const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
         const inputs = { ...INPUTS, engineSha256: 'binary-a' };
@@ -54,8 +68,37 @@ describe('addLoad', () => {
         addLoad(file, { ...inputs, settings: { ...inputs.settings, sampling: { temperature: 0.7, top_k: 40 } } },
             load, results);
         expect(file.entries).toHaveLength(3);
-        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, temperature: 0 } }]);
-        expect(file.entries[0].tests).toHaveLength(3);
+        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, set: { temperature: 0 } } }]);
+        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, set: { lookahead: 3 } } }]);
+        addLoad(file, inputs, load, [{ ...results[1], test: { ...results[1].test, set: { temperature: 0 } } }]);
+        expect(file.entries[0].tests.map(t => t.runs.length)).toEqual([1, 1, 2, 1]);
+    });
+
+    it('shares an entry among starts given memory within ALLOC_TOLERANCE, keeping the first one\'s', () => {
+        const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
+        const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
+        const withAllocs = (ram: number, gpu: number): EntryInputs => ({ ...INPUTS,
+            hardware: { ...INPUTS.hardware, ramAlloc: ram, gpus: [{ ...INPUTS.hardware.gpus[0], alloc: gpu }] } });
+        addLoad(file, INPUTS, load, results);
+        addLoad(file, withAllocs(33, 13.5), load, results);
+        expect(file.entries).toHaveLength(1);
+        expect(file.entries[0].hardware).toEqual(INPUTS.hardware);
+        addLoad(file, withAllocs(34, 14), load, results);
+        addLoad(file, withAllocs(32, 14.8), load, results);
+        expect(file.entries).toHaveLength(3);
+    });
+
+    it('records a run\'s memory figures only where they differ from its entry\'s', () => {
+        const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
+        const { load, results: [plain, drafting] } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
+        addLoad(file, INPUTS, load, [{ ...plain, run: { ...plain.run, ramAlloc: 32, gpuAlloc: [14] } },
+            { ...drafting, run: { ...drafting.run, ramAlloc: 32, gpuAlloc: [14.3] } }]);
+        const [plainRun, draftingRun] = file.entries[0].tests.map(t => t.runs[0]);
+        expect(plainRun).not.toHaveProperty('ramAlloc');
+        expect(plainRun).not.toHaveProperty('gpuAlloc');
+        expect(getRunAllocs(INPUTS.hardware, plainRun)).toEqual([32, 14]);
+        expect(draftingRun).toMatchObject({ ramAlloc: 32, gpuAlloc: [14.3] });
+        expect(getRunAllocs(INPUTS.hardware, draftingRun)).toEqual([32, 14.3]);
     });
 });
 
@@ -93,9 +136,10 @@ describe('summarize', () => {
 });
 
 describe('formatTest', () => {
-    it('shows conversations + draft rows, and a temperature of its own', () => {
+    it('shows conversations + draft rows, and the settings it changes', () => {
         expect(formatTest({ concurrency: 2, rows: 8 })).toBe('2 + 6');
-        expect(formatTest({ concurrency: 2, rows: 8, temperature: 0 })).toBe('2 + 6, T=0');
+        expect(formatTest({ concurrency: 2, rows: 8, set: { temperature: 0, 'draft-rule': 'exact' } }))
+            .toBe('2 + 6, temperature=0, draft-rule=exact');
     });
 });
 
@@ -109,11 +153,12 @@ describe('the model spec', () => {
 
 describe('the speed bounds', () => {
     const GB = 2 ** 20 / 1e9; // GB per MiB
-    it('read the dense weights from VRAM and the picked experts from RAM per step', () => {
+    it('read the dense weights and the picked experts from VRAM per step, wherever the experts are', () => {
         const picked = 1 - (1 - 8 / 128) ** 2;
-        const seconds = 1000 * GB / 400 + 9000 * GB * picked / 60;
+        const seconds = (1000 + 9000 * picked) * GB / 400;
         expect(getGenBound(WEIGHTS, { ram: 60, vram: [400] }, 2)).toBeCloseTo(2 / seconds);
-        expect(getGenBound(WEIGHTS, { vram: [400] }, 2)).toBeUndefined();
+        expect(getGenBound(WEIGHTS, { vram: [400] }, 2)).toBeCloseTo(2 / seconds);
+        expect(getGenBound(WEIGHTS, { ram: 60 }, 2)).toBeUndefined();
     });
 
     it('copy every expert over PCIe once per prompt chunk', () => {

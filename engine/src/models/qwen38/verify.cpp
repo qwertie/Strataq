@@ -2119,9 +2119,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // (measured on an RTX 3060 12 GB at 2.0: story +37.6%, code +35.2%; on an RTX PRO 5000 72 GB -1.9% / -0.5%, on 2x RTX A4000
         // -4.2% / +11.0%, so it only helps a card that streams most experts).
         const bool biased = are_picks_biased();
-        if (biased)
-            route_prior_top10(logits_ + tb * NE, hits_.d_res + l * g.n_expert, get_route_prior(), ids_ + tb * K,
-                              w_ + tb * K, n, cs, uids_ + tb * K);
+        if (biased) {
+            try {
+                route_prior_top_k(logits_ + tb * NE, hits_.d_res + l * g.n_expert, get_route_prior(), ids_ + tb * K,
+                                  w_ + tb * K, n, (int) NE, (int) K, cs, uids_ + tb * K);
+            } catch (const std::exception& e) { err = "verify route prior: " + std::string(e.what()); return false; }
+        }
         if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
             // STRATA_ROUTE_RESIDENT: after the router, before the plan/doorbell read ids_/w_ (opt-in, changes the output)
             try {
@@ -2270,7 +2273,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                       nat_xq_ + (size_t) tb * (N / 32) * 36, hit_scratch_, dst_buf, cs, gy);
             } else {
                 moe_grouped_s2_window(gp, gs, gn, p_dst, p_tok, cap, cap, hit_xq_ + (size_t) tb * (N / 32) * 34,
-                                      hit_xs_ + (size_t) tb * (N / 32), hit_scratch_, dst_buf, cs, n);   // (a group holds <= n entries)
+                                      hit_xs_ + (size_t) tb * (N / 32), N, lay.n_ff, hit_scratch_, dst_buf, cs,
+                                      n);   // (a group holds <= n entries)
             }
         };
         bool hits_in_combine = false;

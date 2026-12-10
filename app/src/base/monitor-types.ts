@@ -46,7 +46,7 @@ export const MONITOR_TEXT_LIMIT = 256 * 1024;
 export interface ServerStatus {
     /** The loaded model, if any. */
     model?: {
-        preset: string;
+        config: string;
         modelName: string;
         family: string;
         maxContext: number;
@@ -56,7 +56,7 @@ export interface ServerStatus {
         /** Why the model cannot read pictures; absent if it can. */
         picturesOff?: string;
     };
-    /** Name of the preset being loaded, while its engine starts. */
+    /** Name of the model configuration being loaded, while its engine starts. */
     loading?: string;
     /** What the load is doing now, while it prepares the model's pack (which takes a while the first time). */
     loadingStep?: string;

@@ -5,14 +5,15 @@
  *  Results live in the checkout's `benchmarks/` folder, one file per month and model:
  *  `benchmarks/<YYYY-MM>/benchmark-results-<model>.json` (a `BenchmarkFile`), listed in `benchmarks/index.json`
  *  (a `BenchmarkIndex`). A file holds one `BenchmarkEntry` per set of inputs (model, quant, commit, hardware and
- *  settings). Each run of the benchmark script starts the engine once and measures a battery of tests in it; it adds
- *  an `EngineLoad` to the entry that has the same inputs, and a `TestRun` to each of the entry's tests it measured.
+ *  settings). Each start of the engine by the benchmark script measures a battery of tests, or one test of it with
+ *  --unload-between; it adds an `EngineLoad` to the entry that has the same inputs (the memory given to the engine
+ *  may differ a little: ALLOC_TOLERANCE), and a `TestRun` to each of the entry's tests it measured.
  */
 
 /** Identifies the format of a results file. */
 export const BENCHMARK_FORMAT = 'strataq-benchmarks';
 /** The version of the format this code writes; readers skip files of other versions. */
-export const BENCHMARK_VERSION = 2;
+export const BENCHMARK_VERSION = 3;
 
 /** `benchmarks/index.json`: the results files, as paths relative to the `benchmarks` folder. */
 export interface BenchmarkIndex {
@@ -28,7 +29,8 @@ export interface BenchmarkFile {
     entries: BenchmarkEntry[];
 }
 
-/** The results of one set of inputs. Every field but `loads` and `tests` identifies the entry (getInputsKey). */
+/** The results of one set of inputs. Every field but `loads` and `tests` identifies the entry (getInputsKey); the
+ *  memory given to the engine need only match within ALLOC_TOLERANCE. */
 export interface BenchmarkEntry {
     /** The model's name, e.g. `Qwen3.8-Flash-Next`. */
     model: string;
@@ -59,21 +61,21 @@ export interface Hardware {
     /** `x64` or `arm64`. */
     arch: string;
     cpu: string;
-    /** The RAM in GB (2^30 bytes), as the operating system reports it: a little less than is installed. */
-    ramTotalGB: number;
-    /** The RAM's pool that the engine was given, in GB. */
+    /** The RAM in GiB, as the operating system reports it: a little less than is installed. */
+    ramTotalGiB: number;
+    /** The RAM's pool that the engine was given, in GiB. */
     ramAlloc: number;
     /** The GPUs the engine used, in its order. */
     gpus: GpuInfo[];
 }
 
-/** A GPU that ran a benchmark, with sizes in GB (2^30 bytes). */
+/** A GPU that ran a benchmark, with sizes in GiB. */
 export interface GpuInfo {
     name: string;
     /** Its own memory as the driver reports it: a little less than is installed. */
-    vramGB: number;
-    /** On a GPU that shares the RAM, the RAM it may borrow besides `vramGB`. */
-    sharedGB?: number;
+    vramGiB: number;
+    /** On a GPU that shares the RAM, the RAM it may borrow besides `vramGiB`. */
+    sharedGiB?: number;
     /** The memory the engine was given on it when the first test started: its pool and the dense weights it holds
      *  besides. */
     alloc: number;
@@ -81,17 +83,17 @@ export interface GpuInfo {
 
 /** The settings a benchmark ran with, which its tests may override (TestSettings). */
 export interface BenchmarkSettings {
-    /** True for the standard settings (the profile's model, engine and memory, the rest standard), false for all of
-     *  the profile's settings. */
+    /** True for the standard settings (the model configuration's model, engine and memory, the rest standard),
+     *  false for all of its own settings. */
     standard: boolean;
-    /** Request keys after model defaults and profile overrides, including sampling and penalties. */
+    /** Request keys after model defaults and model configuration overrides, including sampling and penalties. */
     sampling?: Record<string, string | number>;
     /** Which prompts the conversations got: `sp` for STANDARD_PROMPTS. */
     prompts: string;
     /** The size of the prompt that measures prompt reading, in tokens (LONG_PROMPT_TOKENS when it was made). */
     longPromptTokens: number;
-    /** The engine's other arguments, without file paths, e.g. `--kv int8`; the settings of the preset's `env` among
-     *  them as flags. */
+    /** The engine's other arguments, without file paths, e.g. `--kv int8`; the settings of the model configuration's
+     *  `env` among them as flags. */
     args: string[];
 }
 
@@ -125,6 +127,18 @@ export interface EngineLoad {
     transfer: TransferSpeeds;
     /** Measurements of reading the long prompt (getLongPrompt), with the drafter loaded and without. */
     prompt: PromptTrial[];
+    /** The greedy answers (temperature 0, one conversation at a time, in the engine's starting settings) to each of
+     *  STANDARD_PROMPTS, of up to 64 tokens each: a change of code or settings that changes them shows the model's
+     *  output changed. Absent from results recorded before 8 December 2026. */
+    answers?: AnswerPrint[];
+}
+
+/** A short fingerprint of a model's answer, by which two runs can tell whether they answered the same. */
+export interface AnswerPrint {
+    /** The answer's first characters, to help identify it when comparing runs. */
+    start: string;
+    /** The first 12 hex digits of the SHA-256 of the whole answer's text. */
+    hash: string;
 }
 
 /** Speeds in GB/s; a speed the engine did not report is absent. */
@@ -155,8 +169,9 @@ export interface TestSettings {
     /** Most tokens per step: the conversations' and the drafter's guesses together, which take the rows the
      *  conversations leave free. */
     rows: number;
-    /** The temperature of the test's requests, when it differs from `settings.sampling`'s. */
-    temperature?: number;
+    /** The settings the test changes, by name: request keys (as `BenchmarkSettings.sampling` names them, e.g.
+     *  `temperature`) and the engine's settings (as its `--list-settings` names them, e.g. `lookahead`). */
+    set?: Record<string, string | number>;
 }
 
 /** One test of an entry and its runs, each in another start of the engine. */
@@ -170,8 +185,14 @@ export interface TestRun {
     date: string;
     /** Percent of the model's weights in the GPUs' memory when the test's first measurement started. */
     vramPct: number;
-    /** Each GPU's memory that experts took then, in GB (2^30 bytes). */
+    /** Each GPU's memory that experts took then, in GiB. */
     experts?: number[];
+    /** The RAM's pool that the engine had then, in GiB. It and `gpuAlloc` are present only when one of them differs
+     *  from its entry's Hardware (getRunAllocs). */
+    ramAlloc?: number;
+    /** The memory the engine had on each GPU then, in GiB, as `GpuInfo.alloc` counts it: it grows by the drafter's
+     *  weights once the drafter has loaded. */
+    gpuAlloc?: number[];
     trials: GenTrial[];
 }
 
@@ -197,8 +218,8 @@ export interface BenchmarkSummary {
     /** The prompt-reading speed of the entry's engine starts with the drafter loaded if the test leaves rows free
      *  for its guesses, else without. */
     ppTps: number;
-    /** Transfer-only estimates without a drafter if every expert is in RAM (getGenBound, getPromptBound).
-     *  These omit compute and assume sequential transfers; they are not strict upper bounds. */
+    /** Transfer-only estimates without a drafter (getGenBound, getPromptBound). These omit compute and assume
+     *  sequential transfers; they are not strict upper bounds. */
     genBound?: number;
     ppBound?: number;
     transfer: TransferSpeeds;
@@ -208,6 +229,8 @@ export interface BenchmarkSummary {
     /** The latest run's date. */
     date: string;
     trials: number;
+    /** The answer fingerprints of the latest engine start of the test that recorded any (EngineLoad.answers). */
+    answers?: AnswerPrint[];
 }
 
 /** The prompts the benchmark's conversations get, in order (`sp`). The first is the one upstream Strata uses. */
@@ -235,31 +258,50 @@ export const SLOW_LIMITS = { vramPct: 20, ssd: 1, pcie: 5, ram: 25, vram: 200 } 
 export const HACKS_OFF: readonly string[] = ['--expert-skip-hack', '0', '--expert-drop-pct-hack', '0',
     '--disk-skip-hack', '0', '--route-prior-pct', '0'];
 
+/**
+ *  How much the memory given to the engine (Hardware's `ramAlloc` and each GPU's `alloc`) may differ between two
+ *  engine starts that share an entry, as a share of the larger figure. The engine takes what the operating system
+ *  has free at its start, which varies by a few percent, and a GPU's figure grows by the drafter's weights when the
+ *  drafter loads; a separate entry for each would split the runs of one setup.
+ */
+export const ALLOC_TOLERANCE = 0.05;
+
 /** Gets the key that tells whether two entries, or two tests, have the same inputs: every field but their
- *  measurements (`loads`, `tests` and `runs`). */
+ *  measurements (`loads`, `tests` and `runs`) and the memory given to the engine, which addLoad compares within
+ *  ALLOC_TOLERANCE. */
 export function getInputsKey(item: EntryInputs | TestSettings): string {
     const { loads: _, tests: __, runs: ___, ...inputs } = { loads: undefined, tests: undefined, runs: undefined,
         ...item };
-    return JSON.stringify(sortKeys(inputs));
+    // (JSON leaves out the memory figures, made undefined)
+    const hardware = 'hardware' in inputs ? { ...inputs.hardware, ramAlloc: undefined,
+        gpus: inputs.hardware.gpus.map(g => ({ ...g, alloc: undefined })) } : undefined;
+    return JSON.stringify(sortKeys({ ...inputs, hardware }));
 }
 
 /** Adds an engine start's `load` and test `results` to the entry of `file` that has the inputs `inputs` (and to its
- *  tests that have the results' settings), adding the entry and tests that are not there yet. */
+ *  tests that have the results' settings), adding the entry and tests that are not there yet. The entry keeps its
+ *  memory figures; a run keeps its own (`TestRun.ramAlloc`, `gpuAlloc`) only where they differ from them. */
 export function addLoad(file: BenchmarkFile, inputs: EntryInputs, load: EngineLoad,
     results: readonly TestResult[]): void {
-    const key = getInputsKey(inputs);
-    let entry = file.entries.find(e => getInputsKey(e) === key);
+    const key = getInputsKey(inputs), allocs = getAllocs(inputs.hardware);
+    let entry = file.entries.find(e => getInputsKey(e) === key && getAllocs(e.hardware)
+        .every((gb, i) => Math.abs(gb - allocs[i]) <= ALLOC_TOLERANCE * Math.max(gb, allocs[i])));
     if (!entry)
         file.entries.push(entry = { ...inputs, loads: [], tests: [] });
     entry.loads.push(load);
     for (const { test, run } of results) {
-        const testKey = getInputsKey(test);
+        const testKey = getInputsKey(test), recorded = omitEntryAllocs(run, entry.hardware);
         const existing = entry.tests.find(t => getInputsKey(t) === testKey);
         if (existing)
-            existing.runs.push(run);
+            existing.runs.push(recorded);
         else
-            entry.tests.push({ ...test, runs: [run] });
+            entry.tests.push({ ...test, runs: [recorded] });
     }
+}
+
+/** Gets the memory the engine had when `run` started, in GiB: the RAM's pool, then each GPU's. */
+export function getRunAllocs(hardware: Hardware, run: TestRun | undefined): number[] {
+    return run?.ramAlloc !== undefined && run.gpuAlloc ? [run.ramAlloc, ...run.gpuAlloc] : getAllocs(hardware);
 }
 
 /** Summarizes one of an entry's tests over all of its runs and trials. */
@@ -292,36 +334,41 @@ export function summarize(entry: BenchmarkEntry, test: BenchmarkTest): Benchmark
         acceptance: drafted > 0 ? kept / drafted : undefined,
         date: test.runs.map(r => r.date).sort().at(-1) ?? '',
         trials: trials.length,
+        answers: loads.filter(l => l.answers).sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.answers,
     };
 }
 
 /** Describes a test as the benchmarks page and the benchmark script show it: conversations + draft rows, with the
- *  test's own temperature, e.g. `2 + 6, T=0`. */
+ *  settings it changes, e.g. `2 + 6, temperature=0`. */
 export function formatTest(test: TestSettings): string {
-    return `${test.concurrency} + ${test.rows - test.concurrency}`
-        + (test.temperature === undefined ? '' : `, T=${test.temperature}`);
+    return [`${test.concurrency} + ${test.rows - test.concurrency}`, ...formatSet(test)].join(', ');
+}
+
+/** Gets the settings a test changes as `name=value` texts. */
+export function formatSet(test: TestSettings): string[] {
+    return Object.entries(test.set ?? {}).map(([name, value]) => `${name}=${value}`);
 }
 
 /** Gets the temperature of a test's requests. */
 export function getTemperature(entry: BenchmarkEntry, test: TestSettings): number {
-    return test.temperature ?? Number(entry.settings.sampling?.temperature ?? 0);
+    return Number(test.set?.temperature ?? entry.settings.sampling?.temperature ?? 0);
 }
 
 /**
- *  Gets the generation speed (tokens per second, all conversations together) that the memory speeds allow without
- *  a drafter, if every expert is in RAM: each step reads the dense weights from the GPUs' memory once and, from the
- *  RAM, the experts the step's `concurrency` tokens pick (as many different ones as tokens that pick experts at
- *  random would). Undefined when the RAM's or the GPUs' speed is unknown.
+ *  Gets the generation speed (tokens per second, all conversations together) that the GPUs' memory speed allows
+ *  without a drafter: each step reads from the GPUs' memory the dense weights once and the experts the step's
+ *  `concurrency` tokens pick (as many different ones as tokens that pick experts at random would). It ignores where
+ *  the experts actually are: the share of the reads that the GPUs hold is unknown, and higher than their share of the
+ *  experts, since they hold the most used ones. Undefined when the GPUs' speed is unknown.
  *  This transfer-only estimate omits compute and overlap.
  */
 export function getGenBound(weights: ModelWeights, speeds: TransferSpeeds, concurrency: number)
     : number | undefined {
     const vram = speeds.vram?.length ? sum(speeds.vram) / speeds.vram.length : undefined;
-    if (!speeds.ram || !vram || !weights.expertsPerLayer)
+    if (!vram || !weights.expertsPerLayer)
         return undefined;
     const picked = 1 - (1 - weights.expertsPerToken / weights.expertsPerLayer) ** concurrency;
-    const seconds = getGB(weights.totalMiB - weights.expertMiB) / vram + getGB(weights.expertMiB) * picked / speeds.ram;
-    return concurrency / seconds;
+    return concurrency * vram / getGB(weights.totalMiB - weights.expertMiB + weights.expertMiB * picked);
 }
 
 /**
@@ -381,6 +428,17 @@ export function getLongPrompt(words = 6000): string {
 export function median(values: readonly number[]): number {
     const sorted = [...values].sort((a, b) => a - b);
     return sorted.length ? (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2 : NaN;
+}
+
+/** Gets the memory given to the engine as Hardware records it, in GiB: the RAM's pool, then each GPU's. */
+function getAllocs(hardware: Hardware): number[] {
+    return [hardware.ramAlloc, ...hardware.gpus.map(g => g.alloc)];
+}
+
+/** Gets `run` without its memory figures when they are its entry's (`hardware`). */
+function omitEntryAllocs(run: TestRun, hardware: Hardware): TestRun {
+    const { ramAlloc: _, gpuAlloc: __, ...rest } = run, entryAllocs = getAllocs(hardware);
+    return getRunAllocs(hardware, run).every((gb, i) => gb === entryAllocs[i]) ? rest : run;
 }
 
 function sum(values: readonly number[]): number {

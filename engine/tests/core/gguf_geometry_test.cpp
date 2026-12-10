@@ -4,7 +4,8 @@
 //
 // The full key set is the one Unsloth's Qwen3.8-Flash-Next UD-IQ4_XS carries (read from its first shard).  Then
 // the cases: a file with only the six keys the guard has always required, a pruned expert count, keys that
-// describe one thing twice and disagree, and a shape the kernels are not compiled for.
+// describe one thing twice and disagree, a shape the kernels are not compiled for, Qwen4-35B-A3B's keys (an MTP block
+// after the trunk), and its merged tensors, which the reader shows as the two tensors each holds.
 //
 // `gguf_geometry_test --real SHARD1`: the geometry a real model's metadata shard declares, and the verdict.
 #include "gguf_fixture.hpp"
@@ -122,6 +123,131 @@ bool same_shape(const ModelGeometry& a, const ModelGeometry& b) {
            a.idx_q_heads == b.idx_q_heads && a.idx_key_dim == b.idx_key_dim && a.idx_block == b.idx_block &&
            a.idx_top_k == b.idx_top_k && a.hc == b.hc && a.hc_lr == b.hc_lr && a.n_expert == b.n_expert &&
            a.n_expert_used == b.n_expert_used && a.n_ff == b.n_ff;
+}
+
+/// Qwen4-35B-A3B's metadata (Unsloth's UD-Q4_K_S), which differs from Flash-Next's in its sizes and in the MTP
+/// block after the trunk: block_count 41 with nextn_predict_layers 1, and 41 compress_ratios.
+std::vector<fixture::Kv> qwen4_keys() {
+    const std::string p = "qwen4exp.";
+    std::vector<uint64_t> blocks = ratios(41, 4, 4);
+    blocks[40] = 4;   // the MTP block's entry, as the file gives it
+    std::vector<fixture::Kv> kv = full_keys();
+    for (const fixture::Kv& k :
+         {fixture::u32(p + "block_count", 41), fixture::u32(p + "embedding_length", 2048),
+          fixture::u32(p + "attention.head_count", 16), fixture::u32(p + "expert_count", 256),
+          fixture::u32(p + "expert_used_count", 8), fixture::u32(p + "expert_feed_forward_length", 512),
+          fixture::u32(p + "expert_shared_feed_forward_length", 512), fixture::u32(p + "ssm.time_step_rank", 32),
+          fixture::u32(p + "ssm.inner_size", 4096), fixture::u32(p + "hyper_connection.low_rank", 256),
+          fixture::u32(p + "nextn_predict_layers", 1), fixture::u32s(p + "attention.compress_ratios", blocks)})
+        kv = with(kv, k.key, &k);
+    return kv;
+}
+
+void qwen4_cases(const fs::path& dir) {
+    const std::string p = "qwen4exp.";
+    const Result r = run(dir, qwen4_keys());
+    ModelGeometry want = strata::core::Qwen4_35B::g;
+    want.n_vocab = 1000;
+    check(r.read_err.empty() && same_shape(r.g, want) && r.g.n_mtp_layers == 1,
+          "Qwen4-35B-A3B's keys read: 40 trunk layers + 1 MTP block, the qwen4_35b shape" +
+              (r.read_err.empty() ? "" : ": " + r.read_err));
+    check(r.unsupported.empty() && r.guard.empty(), "  which the kernels run, and the guard passes");
+    const fixture::Kv trunk_only = fixture::u32s(p + "attention.compress_ratios", ratios(40, 4, 4));
+    check(run(dir, with(qwen4_keys(), trunk_only.key, &trunk_only)).guard.empty(),
+          "  compress_ratios may list the trunk only (40 entries)");
+    const fixture::Kv too_long = fixture::u32s(p + "attention.compress_ratios", ratios(42, 4, 4));
+    check(has(run(dir, with(qwen4_keys(), too_long.key, &too_long)).read_err, "40 layers or 41 blocks"),
+          "  but no other length");
+    const fixture::Kv all_mtp = fixture::u32(p + "nextn_predict_layers", 41);
+    check(has(run(dir, with(qwen4_keys(), all_mtp.key, &all_mtp)).read_err, "leaves no trunk"),
+          "  nextn_predict_layers = block_count is refused");
+}
+
+/// Writes a file whose layer 0 holds the four merged tensors of Qwen4-35B-A3B's GGUF, at tiny sizes, and checks that
+/// the reader lists each one's two parts as views of its rows (llama.cpp's `create_merged`: the first part first).
+void merged_tensor_cases(const fs::path& dir) {
+    const std::string p = "qwen4exp.";
+    const std::vector<fixture::Kv> kv = {
+        fixture::str("general.architecture", "qwen4exp"), fixture::u32(p + "ssm.inner_size", 4),
+        fixture::u32(p + "ssm.time_step_rank", 3), fixture::u32(p + "hyper_connection.count", 2)};
+    const uint32_t F32 = 0, Q8_0 = 8;
+    const std::vector<fixture::Tensor> ts = {{"token_embd.weight", {64, 2}, F32, 1},
+                                             {"blk.0.attn_qkv_gate.weight", {64, 12}, Q8_0, 2},
+                                             {"blk.0.ssm_beta_alpha.weight", {16, 6}, F32, 3},
+                                             {"blk.0.hc_attn_down_inject.weight", {32, 7}, Q8_0, 4},
+                                             {"blk.0.hc_ffn_down_inject.weight", {32, 7}, Q8_0, 5}};
+    const fs::path path = dir / "merged.gguf";
+    const fixture::Written w = fixture::write(path, kv, ts);
+    const strata::GgufFile f(path.string());
+    check(f.tensors().size() == 9 && f.directory_size() == 5,
+          "a file with four merged tensors lists each one's two parts");
+    // part, merged tensor (index in ts), rows, the rows of the merged tensor before it, bytes of one of its rows
+    struct Part {
+        const char* name;
+        size_t merged;
+        uint64_t rows, row0, row_bytes;
+    };
+    const Part parts[] = {{"blk.0.attn_qkv.weight", 1, 8, 0, 68},      {"blk.0.attn_gate.weight", 1, 4, 8, 68},
+                          {"blk.0.ssm_beta.weight", 2, 3, 0, 64},      {"blk.0.ssm_alpha.weight", 2, 3, 3, 64},
+                          {"blk.0.hc_attn_down.weight", 3, 5, 0, 34},  {"blk.0.hc_attn_inject.weight", 3, 2, 5, 34},
+                          {"blk.0.hc_ffn_down.weight", 4, 5, 0, 34},   {"blk.0.hc_ffn_inject.weight", 4, 2, 5, 34}};
+    for (const Part& part : parts) {
+        const fixture::Tensor& m = ts[part.merged];
+        const strata::TensorInfo* t = f.find(part.name);
+        const uint64_t at = part.row0 * part.row_bytes, bytes = part.rows * part.row_bytes;
+        bool same_bytes = t != nullptr && strata::tensor_payload_bytes(*t) == bytes;
+        for (uint64_t i = 0; same_bytes && i < bytes; ++i)
+            same_bytes = f.tensor_data(*t)[i] == fixture::pattern(m.seed, at + i);
+        check(t != nullptr && t->type == m.type && t->shape == std::vector<uint64_t>{m.shape[0], part.rows} &&
+                  t->offset == w.offsets[part.merged] + at && same_bytes,
+              std::string("  ") + part.name + ": " + std::to_string(part.rows) + " rows from row " +
+                  std::to_string(part.row0) + " of " + m.name);
+    }
+    check(f.find("blk.0.attn_qkv_gate.weight") == nullptr, "  the merged names are not listed");
+    // the first part's tensor beside the merged one: two tensors of one name
+    std::vector<fixture::Tensor> twice = ts;
+    twice.push_back({"blk.0.attn_qkv.weight", {64, 8}, Q8_0, 6});
+    const fs::path twice_path = dir / "merged-twice.gguf";   // `f` still maps `path`
+    fixture::write(twice_path, kv, twice);
+    std::string err;
+    try {
+        strata::GgufFile g(twice_path.string());
+    } catch (const std::exception& e) {
+        err = e.what();
+    }
+    check(has(err, "duplicate tensor name 'blk.0.attn_qkv.weight'"), "a part the file also holds alone is refused");
+    // without the key that says where the second part starts
+    const fs::path keyless_path = dir / "merged-keyless.gguf";
+    fixture::write(keyless_path, {kv[0], kv[2], kv[3]}, ts);
+    err.clear();
+    try {
+        strata::GgufFile g(keyless_path.string());
+    } catch (const std::exception& e) {
+        err = e.what();
+    }
+    check(has(err, "qwen4exp.ssm.inner_size") && has(err, "blk.0.attn_qkv_gate.weight"),
+          "a merged tensor without the key that splits it is refused, naming both");
+    const fs::path truncated_path = dir / "merged-truncated.gguf";
+    fixture::write(truncated_path, kv, ts, 1);
+    err.clear();
+    try {
+        strata::GgufFile g(truncated_path.string());
+    } catch (const std::exception& e) {
+        err = e.what();
+    }
+    check(has(err, "extends past EOF"), "a truncated merged tensor is refused before creating its views");
+
+    const fs::path shard0 = dir / "merged-shard0.gguf", shard1 = dir / "merged-shard1.gguf";
+    std::vector<fixture::Kv> metadata = kv;
+    const auto first_split = fixture::split_keys(0, 2, ts.size());
+    metadata.insert(metadata.end(), first_split.begin(), first_split.end());
+    fixture::write(shard0, metadata, {});
+    fixture::write(shard1, fixture::split_keys(1, 2, ts.size()), ts);
+    const strata::GgufModel model({shard0.string(), shard1.string()});
+    size_t shard = 0;
+    const strata::TensorInfo* gate = model.find("blk.0.attn_gate.weight", &shard);
+    check(gate && shard == 1 && model.in_bounds(*gate, shard) && model.shard(1).directory_size() == ts.size(),
+          "merged tensors in a later shard use the first shard's metadata and preserve the split tensor count");
 }
 
 int real_model(const std::string& shard) {
@@ -245,8 +371,10 @@ int main(int argc, char** argv) {
         const fixture::Kv cr = fixture::u32s(p + "attention.compress_ratios", ratios(40, 4, 4));
         const Result r = run(d.path, with(with(full_keys(), bc.key, &bc), cr.key, &cr));
         check(r.read_err.empty() && r.g.n_layers == 40 && r.g.n_qsa_layers() == 10, "40 layers read: 10 QSA, 30 GDN");
-        check(r.unsupported == "qwen4exp.block_count = 40, the kernels are compiled for 48" && r.guard == r.unsupported,
-              "  and refused: " + r.unsupported);
+        check(r.unsupported == "flash_next: qwen4exp.block_count = 40, the kernels are compiled for 48; qwen4_35b: "
+                               "qwen4exp.embedding_length = 2560, the kernels are compiled for 2048" &&
+                  r.guard == r.unsupported,
+              "  and refused, naming each shape's first key: " + r.unsupported);
         const fixture::Kv hd = fixture::u32(p + "attention.key_length", 128), vd = fixture::u32(p + "attention.value_length", 128);
         const Result h = run(d.path, with(with(full_keys(), hd.key, &hd), vd.key, &vd));
         check(h.read_err.empty() && h.g.head_dim == 128 && has(h.guard, "attention.key_length = 128"),
@@ -265,6 +393,8 @@ int main(int argc, char** argv) {
         check(a.read_err == "architecture is 'glm5next', this engine requires 'qwen4exp'" && a.guard == a.read_err,
               "another architecture is refused by name, by the reader and the guard");
     }
+    qwen4_cases(d.path);
+    merged_tensor_cases(d.path);
     {
         // Qwen3.8-27B's own keys (qwen35, dense): the reader names the architecture, not the first qwen4exp key it
         // misses (which is what generate printed before the reader checked the name)

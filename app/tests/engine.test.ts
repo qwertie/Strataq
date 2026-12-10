@@ -56,7 +56,7 @@ describe.skipIf(!driver)('Engine (protocol driver)', () => {
 
     it('changes live settings and reports refusals', async () => {
         const engine = await start();
-        expect((await engine.getMemory()).settings).toEqual({ rows: 2, tokens_max: 8192 });
+        expect((await engine.getMemory()).settings).toEqual({ rows: 2, 'tokens-max': 8192 });
         expect((await engine.changeSettings({ rows: 4 })).settings.rows).toBe(4);
         await expect(engine.changeSettings({ concurrent: 1 })).rejects.toBeInstanceOf(EngineRefusal);
         await engine.stop();

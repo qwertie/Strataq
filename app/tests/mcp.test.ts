@@ -13,6 +13,7 @@ import { McpHub, parseMcpConfig } from '../src/mcp/hub.ts';
 import { AppServer } from '../src/server/app.ts';
 import { LoadedModel, type ChatEvent } from '../src/server/model.ts';
 import { chatWithTools } from '../src/server/tool-loop.ts';
+import { getFolders } from '../src/server/user-folders.ts';
 import { FAKE_TOOLS, PNG_BASE64, startHttpServer } from './fixtures/mcp-fake-server.ts';
 
 /** The fake MCP server program. */
@@ -312,9 +313,9 @@ describe('POST /api/chat', () => {
         folder = await mkdtemp(path.join(tmpdir(), 'strataq-mcp-'));
         await writeFile(path.join(folder, 'mcp.json'), JSON.stringify({
             mcpServers: { fake: { command: process.execPath, args: [FAKE] } } }));
-        app = new AppServer({ host: '127.0.0.1', port: 0, presetsFolder: folder, logsFolder: folder,
+        app = new AppServer({ host: '127.0.0.1', port: 0, folders: getFolders({ userData: folder, appData: folder }),
             webRoot: folder });
-        await app.presets.save('m', {});
+        await app.configs.save('m', {});
         const model = scriptModel(c => (!c.tools ? [{ kind: 'content', text: 'No tools.' }]
             : c.messages.at(-1)?.role === 'tool' ? [{ kind: 'content', text: 'Echoed.' }]
             : [callEvent('fake__echo', { text: 'hi' })]));

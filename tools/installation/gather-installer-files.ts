@@ -1,0 +1,27 @@
+/** Gathers what Strataq's installer installs beside the desktop window's program into
+ *  `tools/installation/out/installer`, in the layout of a source checkout, so that the app finds its files the same
+ *  way in both (STRATAQ_FOLDER): app/src, app/dist the server and the built page app/node_modules the server's
+ *  packages (no developer packages) app/node/node[.exe] the Node.js that runs the server: the one running this
+ *  script data/, benchmarks/ the data files model configurations use, and the benchmark results the page shows Run
+ *  it with Node.js 24 (`node tools/installation/gather-installer-files.ts`), then build the installer with Tauri as
+ *  tools/installation/README.md says. It builds the page first. */
+import { execSync } from 'node:child_process';
+import { copyFileSync, cpSync, mkdirSync, rmSync } from 'node:fs';
+import path from 'node:path';
+
+const checkout = path.resolve(import.meta.dirname, '../..');
+const app = path.join(checkout, 'app');
+const out = path.join(import.meta.dirname, 'out', 'installer');
+const outApp = path.join(out, 'app');
+
+execSync('npm run build', { cwd: app, stdio: 'inherit' });
+rmSync(out, { recursive: true, force: true });
+mkdirSync(outApp, { recursive: true });
+for (const item of ['src', 'dist', 'package.json', 'package-lock.json'])
+    cpSync(path.join(app, item), path.join(outApp, item), { recursive: true });
+for (const item of ['data', 'benchmarks', 'LICENSE', 'CREDITS.md'])
+    cpSync(path.join(checkout, item), path.join(out, item), { recursive: true });
+execSync('npm ci --omit=dev', { cwd: outApp, stdio: 'inherit' });
+mkdirSync(path.join(outApp, 'node'));
+copyFileSync(process.execPath, path.join(outApp, 'node', path.basename(process.execPath)));
+console.log(`The installer's files are in ${out}.`);

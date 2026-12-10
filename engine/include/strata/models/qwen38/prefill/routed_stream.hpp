@@ -3,7 +3,7 @@
 // prompt walk drops the ring entries no token of the chunk routes to, when their layer's routing is known before the
 // entry is issued.  Measured on the MMQ walk (Qwen3.8 IQ3_S and Q2_0) on an RTX 3080 (PCIe 3.0 x16) alone, chunks of
 // 4,096 and 8,192 tokens: 1.0x to 1.2x; beside an RTX 3060 (PCIe 3.0 x4), 1,024 to 8,192 tokens: 1.05x to 2.6x; the
-// same bits (docs/ENGINE_NOTES.md).
+// same bits (docs/ENGINE_NOTES_RTX_3000.md).
 //
 // A chunk of stream_all_min() tokens or more streams every non-resident expert of every layer through the ring
 // (prefill.cpp, step 3), and its issuer thread enqueues each copy as soon as the ring has room: with a ring longer

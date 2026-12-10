@@ -11,7 +11,7 @@ export interface Holder<T> {
 }
 
 /** Gets the field path of a holder: its `name`, or for a Legend-State observable, the keys from its root
- *  joined by dots (`preset$.vision.mmproj` gives `vision.mmproj`). */
+ *  joined by dots (`config$.vision.mmproj` gives `vision.mmproj`). */
 export function getFieldPath(value: Holder<unknown>): string | undefined {
     // Check this first: on an observable, `.name` would be the child observable of a `name` property
     if (!isObservable(value))

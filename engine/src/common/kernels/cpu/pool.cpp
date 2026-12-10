@@ -1169,7 +1169,7 @@ void ExpertPool::wait_done(int n) {
 
 void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
     const int s = numa_n_ == 0 ? 0 : id >= 0 ? wslice_[(size_t) id] : hslice_;
-    const Q2Sizes z = get_q2_sizes();
+    const Q2Sizes z = q2_;
     const int H = z.H, FF = z.FF;
     for (;;) {
         // STRATA_NUMA_SPLIT: a mode-5/6 batch lives on the slice heads, any other on `head_`; the epoch tag makes the
@@ -1185,15 +1185,15 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
         const int64_t tl0 = tl != nullptr ? timeline_now_ns() : 0;
         if (mode_ == 0) {
             const ExpertJob& j = jobs_[i];
-            s2_expert_vnni_q(j.blob, *j.act, j.out, scratch);
+            s2_expert_vnni_q(z, j.blob, *j.act, j.out, scratch);
         } else if (mode_ == 1) {
             const int e = (int) i / parts_a_, part = (int) i % parts_a_;
             const int r0 = FF * part / parts_a_, r1 = FF * (part + 1) / parts_a_;
-            s2_expert_gu_rows(jobs_[e].blob, *jobs_[e].act, split_[(size_t) e].ff, r0, r1);
+            s2_expert_gu_rows(z, jobs_[e].blob, *jobs_[e].act, split_[(size_t) e].ff, r0, r1);
         } else if (mode_ == 2) {
             const int e = (int) i / parts_b_, part = (int) i % parts_b_;
             const int r0 = H * part / parts_b_, r1 = H * (part + 1) / parts_b_;
-            s2_expert_down_rows(jobs_[e].blob, split_[(size_t) e].a2, jobs_[e].out, r0, r1);
+            s2_expert_down_rows(z, jobs_[e].blob, split_[(size_t) e].a2, jobs_[e].out, r0, r1);
         } else if (mode_ == 7) {
             dep_task((int) i);
         } else if (mode_ == 8) {
@@ -1229,11 +1229,11 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
                 if (mode_ == 3) {
                     float* ff[MAXT];
                     for (int t = 0; t < mjobs_[e].nt; ++t) ff[t] = sb.ff[t];
-                    s2_expert_gu_rows_multi(mjobs_[e].blob, mjobs_[e].act, mjobs_[e].nt, ff, r0, r1);
+                    s2_expert_gu_rows_multi(z, mjobs_[e].blob, mjobs_[e].act, mjobs_[e].nt, ff, r0, r1);
                 } else {
                     const ActQ* a2[MAXT];
                     for (int t = 0; t < mjobs_[e].nt; ++t) a2[t] = &sb.a2[t];
-                    s2_expert_down_rows_multi(mjobs_[e].blob, a2, mjobs_[e].nt, mjobs_[e].out, r0, r1);
+                    s2_expert_down_rows_multi(z, mjobs_[e].blob, a2, mjobs_[e].nt, mjobs_[e].out, r0, r1);
                 }
                 r += r1 - r0;
             }
@@ -1298,7 +1298,7 @@ void ExpertPool::quant_intermediate(int e) {
     SplitBufMulti& sb = split_multi_[(size_t) e];
     for (int t = 0; t < mjobs_[e].nt; ++t) {
         if (q2_native_kernels(nfmt_->d_type))
-            act_quant_any(sb.ff[t], get_q2_sizes().FF, sb.a2[t]);
+            act_quant_any(sb.ff[t], (int) nfmt_->n_ff, sb.a2[t]);
         else
             native_quant_h(*nfmt_, sb.ff[t], sb.hq[t]);
     }
@@ -1378,17 +1378,18 @@ void ExpertPool::run_phase(int mode, int n_tasks) {
     hstate_ms_.store(now_ms(), std::memory_order_relaxed);
 }
 
-void ExpertPool::run_split(ExpertJob* jobs, int n) {
+void ExpertPool::run_split(const Q2Sizes& z, ExpertJob* jobs, int n) {
     if (n <= 0) return;
-    if (n > kMaxSplit || n_ == 1 || expert_oracle_q8_0_enabled()) { run(jobs, n); return; }
+    if (n > kMaxSplit || n_ == 1 || expert_oracle_q8_0_enabled()) { run(z, jobs, n); return; }
     const auto t0 = std::chrono::steady_clock::now();
     jobs_ = jobs;
+    q2_ = z;
     const int threads = n_ + (host_works_ ? 1 : 0);
     // about three tasks per thread in each phase, so the tail is short
     parts_a_ = (std::max)(1, (3 * threads + n - 1) / n);
     parts_b_ = parts_a_;
     run_phase(1, n * parts_a_);
-    for (int e = 0; e < n; ++e) act_quant_q8_1(split_[(size_t) e].ff, get_q2_sizes().FF, split_[(size_t) e].a2);
+    for (int e = 0; e < n; ++e) act_quant_q8_1(split_[(size_t) e].ff, z.FF, split_[(size_t) e].a2);
     run_phase(2, n * parts_b_);
     mode_ = 0;
     ms_drain_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1398,7 +1399,7 @@ int ExpertPool::phase_tasks(int64_t rows) const {
     return tasks_ == 0 ? 3 * (n_ + (host_works_ ? 1 : 0)) : (int) (std::min)(rows, (int64_t) tasks_);
 }
 
-void ExpertPool::run_split_multi(ExpertJobMulti* jobs, int n) {
+void ExpertPool::run_split_multi(const Q2Sizes& z, ExpertJobMulti* jobs, int n) {
     if (n <= 0) return;
     if (n > kMaxSplitMulti || expert_oracle_q8_0_enabled()) {
         // one token at a time through the single-token path (the oracle contract has no multi kernel)
@@ -1412,12 +1413,12 @@ void ExpertPool::run_split_multi(ExpertJobMulti* jobs, int n) {
                 single.push_back(j);
             }
         for (size_t i = 0; i < single.size(); i += kMaxSplit)
-            run_split(single.data() + i, (int) (std::min)((size_t) kMaxSplit, single.size() - i));
+            run_split(z, single.data() + i, (int) (std::min)((size_t) kMaxSplit, single.size() - i));
         return;
     }
-    const Q2Sizes z = get_q2_sizes();
     const int H = z.H, FF = z.FF;
     mjobs_ = jobs;
+    q2_ = z;
     mrows_ = (int64_t) n * FF;
     mtasks_ = phase_tasks(mrows_);
     run_phase(3, mtasks_);
@@ -1470,10 +1471,10 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
     mode_ = 0;
 }
 
-void ExpertPool::run(ExpertJob* jobs, int n) {
+void ExpertPool::run(const Q2Sizes& z, ExpertJob* jobs, int n) {
     if (n <= 0) return;
     if (n_ == 1) {   // no workers: run inline, so a single-core machine still produces a token
-        for (int i = 0; i < n; ++i) s2_expert_vnni_q(jobs[i].blob, *jobs[i].act, jobs[i].out, scratch_[0]);
+        for (int i = 0; i < n; ++i) s2_expert_vnni_q(z, jobs[i].blob, *jobs[i].act, jobs[i].out, scratch_[0]);
         return;
     }
     // Wait for every worker to be parked BEFORE touching the batch, so the publish below is the only thing
@@ -1485,6 +1486,7 @@ void ExpertPool::run(ExpertJob* jobs, int n) {
     wait_parked("before a batch");
     const auto t_b = std::chrono::steady_clock::now();
     jobs_ = jobs;
+    q2_ = z;
     njobs_ = n;
     mode_ = 0;
     const uint32_t e = begin_batch(n);   // done, then head (release), then the epoch: the batch is described first
@@ -1510,7 +1512,7 @@ void ExpertPool::run(ExpertJob* jobs, int n) {
             hstate_.store(ci, std::memory_order_relaxed);
             hstate_ms_.store(now_ms(), std::memory_order_relaxed);
             const ExpertJob& j = jobs_[ci];
-            s2_expert_vnni_q(j.blob, *j.act, j.out, host_scratch_);
+            s2_expert_vnni_q(z, j.blob, *j.act, j.out, host_scratch_);
             done_.fetch_add(1, std::memory_order_release);
         }
     }

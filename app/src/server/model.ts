@@ -4,12 +4,13 @@ import path from 'node:path';
 import { type SamplingRequest } from '../base/dialects.ts';
 import { type DoneStats } from '../base/engine-types.ts';
 import { type ToolActivity } from '../base/mcp-types.ts';
-import { getFamily, setArg, type ModelFamily, type PresetEntry } from '../base/presets.ts';
+import { getFamily, setArg, type ModelFamily, type ModelConfigEntry } from '../base/model-configs.ts';
 import { type ChatMessage, type ContentPart, type Conversation } from '../chat/messages.ts';
 import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '../chat/output-parser.ts';
 import { readPicture } from '../chat/pictures.ts';
 import { ChatTemplate } from '../chat/template.ts';
 import { Detokenizer, Tokenizer } from '../chat/tokenizer.ts';
+import { type EngineFolders } from '../engine/builds.ts';
 import { Engine } from '../engine/engine.ts';
 import { findPictureSetup, getEngineCommand, getTokenizerFolder, prepareModel } from '../engine/launch.ts';
 import { startPictures, type PictureInput, type PictureRequest } from './pictures.ts';
@@ -37,8 +38,8 @@ export type ChatEvent =
 
 /** A model that is loaded: its engine process, tokenizer, chat template and what reads its pictures. */
 export class LoadedModel {
-    /** Gets the preset the model was loaded from. */
-    readonly entry: PresetEntry;
+    /** Gets the model configuration the model was loaded from. */
+    readonly entry: ModelConfigEntry;
     readonly engine: Engine;
     readonly tokenizer: Tokenizer;
     readonly template: ChatTemplate;
@@ -50,7 +51,7 @@ export class LoadedModel {
     /** Ids of the end-of-turn tokens, which end the answer and are not shown. */
     private readonly stopIds: Set<number>;
 
-    private constructor(entry: PresetEntry, engine: Engine, tokenizer: Tokenizer, template: ChatTemplate,
+    private constructor(entry: ModelConfigEntry, engine: Engine, tokenizer: Tokenizer, template: ChatTemplate,
         pictures: PictureInput | string) {
         this.entry = entry;
         this.engine = engine;
@@ -60,7 +61,7 @@ export class LoadedModel {
             this.picturesOff = pictures;
         else
             this.pictures = pictures;
-        this.family = getFamily(entry.preset);
+        this.family = getFamily(entry.config);
         this.syntax = this.family === 'deepseek41' ? 'dsml' : getToolSyntax(template.source);
         const endTexts = this.family === 'deepseek41'
             ? ['<｜end▁of▁sentence｜>']
@@ -68,29 +69,31 @@ export class LoadedModel {
         this.stopIds = new Set(endTexts.map(t => tokenizer.findId(t)).filter(id => id !== undefined));
     }
 
-    /** Starts the engine of `entry` and loads its tokenizer and chat template, making the model's pack first if
-     *  needed (`log` gets a line for each step of that), and gets ready to read pictures if the model can. */
-    static async load(entry: PresetEntry, logsFolder: string, log?: (line: string) => void): Promise<LoadedModel> {
+    /** Starts the engine of `entry` (found among `engines` unless the model configuration names it; its logs go in
+     *  `logsFolder`) and loads its tokenizer and chat template, making the model's pack first if needed (`log` gets
+     *  a line for each step of that), and gets ready to read pictures if the model can. */
+    static async load(entry: ModelConfigEntry, logsFolder: string, engines: EngineFolders,
+        log?: (line: string) => void): Promise<LoadedModel> {
         const prepared = await prepareModel(entry, log);
         const folder = getTokenizerFolder(prepared);
         const tokenizer = await Tokenizer.load(folder);
-        const family = getFamily(prepared.preset);
+        const family = getFamily(prepared.config);
         const template = ChatTemplate.load(folder, family);
-        const command = getEngineCommand(prepared, logsFolder);
-        const setup = await findPictureSetup(prepared, command);
-        // The Qwen engines' --vision is a switch, which a preset's "--vision off" must not reach
+        const command = getEngineCommand(prepared, logsFolder, engines);
+        const setup = await findPictureSetup(prepared, command, engines);
+        // The Qwen engines' --vision is a switch, which a model configuration's "--vision off" must not reach
         if (family === 'qwen')
             command.args = setArg(command.args, '--vision', 'readers' in setup);
-        const engine = await Engine.start(command, entry.preset.engine_ready_s);
+        const engine = await Engine.start(command, entry.config.engine_ready_s);
         const pictures = await startPictures(setup, tokenizer, path.join(logsFolder, `${entry.name}-pictures.log`))
             .catch((e: Error) => e.message);
-        return new LoadedModel({ ...entry, preset: { ...entry.preset, arch: prepared.preset.arch } },
+        return new LoadedModel({ ...entry, config: { ...entry.config, arch: prepared.config.arch } },
             engine, tokenizer, template, pictures);
     }
 
     /** Gets the name the APIs answer to. */
     get modelName(): string {
-        return this.entry.preset.model_name ?? this.entry.name;
+        return this.entry.config.model_name ?? this.entry.name;
     }
 
     /** Renders a conversation into the prompt text the model reads. */
@@ -225,17 +228,22 @@ export class LoadedModel {
         await Promise.all([this.engine.stop(), this.pictures?.stop()]);
     }
 
-    /** Gets the sampling the model card recommends, overridden by the preset's `sampling`. */
+    /** Gets the sampling the model card recommends, overridden by the model configuration's `sampling`. */
     getDefaultSampling(thinking: boolean): SamplingRequest {
         const card = this.family === 'deepseek41' ? { temperature: 1.0, top_p: 1.0 }
             : thinking ? { temperature: 1.0, top_p: 0.95, top_k: 20 }
             : { temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 };
-        return { ...card, ...this.entry.preset.sampling };
+        return { ...card, ...this.entry.config.sampling };
     }
 }
 
 /** Tokens kept free at the end of the context (the engine needs a few for its own bookkeeping). */
 const CONTEXT_SLACK = 8;
+
+/** The engine's request options that getSamplingKeys may send for sampling and penalties; the benchmark script
+ *  (app/scripts/benchmark/battery.ts) lets a test set them. */
+export const ENGINE_SAMPLING_KEYS: readonly string[] = ['temperature', 'top_p', 'top_k', 'min_p', 'seed',
+    'penalty_repeat', 'penalty_freq', 'penalty_present', 'penalty_last_n'];
 
 /** Gets the engine's request options for sampling settings; only values that differ from the engine's
  *  defaults are sent. */

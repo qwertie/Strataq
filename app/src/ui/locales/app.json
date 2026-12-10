@@ -1,0 +1,283 @@
+{
+    "Models": {
+        "de": "Modelle",
+        "es": "Modelos",
+        "fr": "Modèles",
+        "ja": "モデル",
+        "ko": "모델",
+        "pt": "Modelos",
+        "ru": "Модели",
+        "zh": "模型"
+    },
+    "Chat": {
+        "de": "Chat",
+        "es": "Chat",
+        "fr": "Discussion",
+        "ja": "チャット",
+        "ko": "채팅",
+        "pt": "Chat",
+        "ru": "Чат",
+        "zh": "聊天"
+    },
+    "Monitor": {
+        "de": "Monitor",
+        "es": "Monitor",
+        "fr": "Moniteur",
+        "ja": "モニター",
+        "ko": "모니터",
+        "pt": "Monitor",
+        "ru": "Монитор",
+        "zh": "监视器"
+    },
+    "API Monitor": {
+        "de": "API-Monitor",
+        "es": "Monitor de API",
+        "fr": "Moniteur d'API",
+        "ja": "APIモニター",
+        "ko": "API 모니터",
+        "pt": "Monitor de API",
+        "ru": "Монитор API",
+        "zh": "API 监视器"
+    },
+    "About": {
+        "de": "Info",
+        "es": "Acerca de",
+        "fr": "À propos",
+        "ja": "情報",
+        "ko": "정보",
+        "pt": "Sobre",
+        "ru": "О программе",
+        "zh": "关于"
+    },
+    "Light or dark theme": {
+        "de": "Helles oder dunkles Design",
+        "es": "Tema claro u oscuro",
+        "fr": "Thème clair ou sombre",
+        "ja": "ライトまたはダークテーマ",
+        "ko": "밝은 테마 또는 어두운 테마",
+        "pt": "Tema claro ou escuro",
+        "ru": "Светлая или тёмная тема",
+        "zh": "浅色或深色主题"
+    },
+    "Server not reachable": {
+        "de": "Server nicht erreichbar",
+        "es": "No se puede conectar con el servidor",
+        "fr": "Serveur injoignable",
+        "ja": "サーバーに接続できません",
+        "ko": "서버에 연결할 수 없음",
+        "pt": "Servidor inacessível",
+        "ru": "Сервер недоступен",
+        "zh": "无法连接服务器"
+    },
+    "Connecting…": {
+        "de": "Verbinde…",
+        "es": "Conectando…",
+        "fr": "Connexion…",
+        "ja": "接続中…",
+        "ko": "연결 중…",
+        "pt": "Conectando…",
+        "ru": "Подключение…",
+        "zh": "正在连接…"
+    },
+    "Loading {name}…": {
+        "de": "Lade {name}…",
+        "es": "Cargando {name}…",
+        "fr": "Chargement de {name}…",
+        "ja": "{name} を読み込み中…",
+        "ko": "{name} 불러오는 중…",
+        "pt": "Carregando {name}…",
+        "ru": "Загрузка {name}…",
+        "zh": "正在加载 {name}…"
+    },
+    "No model loaded": {
+        "de": "Kein Modell geladen",
+        "es": "Ningún modelo cargado",
+        "fr": "Aucun modèle chargé",
+        "ja": "モデルが読み込まれていません",
+        "ko": "불러온 모델 없음",
+        "pt": "Nenhum modelo carregado",
+        "ru": "Модель не загружена",
+        "zh": "未加载模型"
+    },
+    "Reading prompt · {n}%": {
+        "de": "Liest den Prompt · {n} %",
+        "es": "Leyendo el prompt · {n} %",
+        "fr": "Lecture du prompt · {n} %",
+        "ja": "プロンプトを読み込み中 · {n}%",
+        "ko": "프롬프트 읽는 중 · {n}%",
+        "pt": "Lendo o prompt · {n}%",
+        "ru": "Чтение промпта · {n}%",
+        "zh": "正在读取提示词 · {n}%"
+    },
+    "Generating": {
+        "de": "Generiert",
+        "es": "Generando",
+        "fr": "Génération",
+        "ja": "生成中",
+        "ko": "생성 중",
+        "pt": "Gerando",
+        "ru": "Генерация",
+        "zh": "正在生成"
+    },
+    "Idle": {
+        "de": "Bereit",
+        "es": "Inactivo",
+        "fr": "Inactif",
+        "ja": "待機中",
+        "ko": "대기 중",
+        "pt": "Ocioso",
+        "ru": "Простой",
+        "zh": "空闲"
+    },
+    "Language": {
+        "de": "Sprache",
+        "es": "Idioma",
+        "fr": "Langue",
+        "ja": "言語",
+        "ko": "언어",
+        "pt": "Idioma",
+        "ru": "Язык",
+        "zh": "语言"
+    },
+    "Cancel": {
+        "de": "Abbrechen",
+        "es": "Cancelar",
+        "fr": "Annuler",
+        "ja": "キャンセル",
+        "ko": "취소",
+        "pt": "Cancelar",
+        "ru": "Отмена",
+        "zh": "取消"
+    },
+    "Not a number": {
+        "de": "Keine Zahl",
+        "es": "No es un número",
+        "fr": "Pas un nombre",
+        "ja": "数値ではありません",
+        "ko": "숫자가 아닙니다",
+        "pt": "Não é um número",
+        "ru": "Не число",
+        "zh": "不是数字"
+    },
+    "At least {n}": {
+        "de": "Mindestens {n}",
+        "es": "Como mínimo {n}",
+        "fr": "Au moins {n}",
+        "ja": "{n} 以上",
+        "ko": "{n} 이상",
+        "pt": "No mínimo {n}",
+        "ru": "Не меньше {n}",
+        "zh": "至少 {n}"
+    },
+    "At most {n}": {
+        "de": "Höchstens {n}",
+        "es": "Como máximo {n}",
+        "fr": "Au plus {n}",
+        "ja": "{n} 以下",
+        "ko": "{n} 이하",
+        "pt": "No máximo {n}",
+        "ru": "Не больше {n}",
+        "zh": "至多 {n}"
+    },
+    "More information": {
+        "de": "Mehr Informationen",
+        "es": "Más información",
+        "fr": "Plus d'informations",
+        "ja": "詳細情報",
+        "ko": "자세한 정보",
+        "pt": "Mais informações",
+        "ru": "Подробнее",
+        "zh": "更多信息"
+    },
+    "The picture could not be read.": {
+        "de": "Das Bild konnte nicht gelesen werden.",
+        "es": "No se pudo leer la imagen.",
+        "fr": "L'image n'a pas pu être lue.",
+        "ja": "画像を読み込めませんでした。",
+        "ko": "그림을 읽을 수 없습니다.",
+        "pt": "Não foi possível ler a imagem.",
+        "ru": "Не удалось прочитать изображение.",
+        "zh": "无法读取图片。"
+    },
+    "The file dialog did not open: {error}": {
+        "de": "Der Dateidialog ließ sich nicht öffnen: {error}",
+        "es": "No se abrió el diálogo de archivos: {error}",
+        "fr": "La fenêtre de choix de fichier ne s'est pas ouverte : {error}",
+        "ja": "ファイルダイアログを開けませんでした: {error}",
+        "ko": "파일 대화 상자를 열지 못했습니다: {error}",
+        "pt": "A janela de arquivos não abriu: {error}",
+        "ru": "Не удалось открыть окно выбора файла: {error}",
+        "zh": "无法打开文件对话框：{error}"
+    },
+    "Browse…": {
+        "de": "Durchsuchen…",
+        "es": "Examinar…",
+        "fr": "Parcourir…",
+        "ja": "参照…",
+        "ko": "찾아보기…",
+        "pt": "Procurar…",
+        "ru": "Обзор…",
+        "zh": "浏览…"
+    },
+    "On": {
+        "de": "An",
+        "es": "Sí",
+        "fr": "Oui",
+        "ja": "オン",
+        "ko": "켜짐",
+        "pt": "Ligado",
+        "ru": "Вкл.",
+        "zh": "开"
+    },
+    "Off": {
+        "de": "Aus",
+        "es": "No",
+        "fr": "Non",
+        "ja": "オフ",
+        "ko": "꺼짐",
+        "pt": "Desligado",
+        "ru": "Выкл.",
+        "zh": "关"
+    },
+    "(default)": {
+        "de": "(Standard)",
+        "es": "(predeterminado)",
+        "fr": "(par défaut)",
+        "ja": "(既定)",
+        "ko": "(기본값)",
+        "pt": "(padrão)",
+        "ru": "(по умолчанию)",
+        "zh": "（默认）"
+    },
+    "default": {
+        "de": "Standard",
+        "es": "predeterminado",
+        "fr": "par défaut",
+        "ja": "既定",
+        "ko": "기본값",
+        "pt": "padrão",
+        "ru": "по умолчанию",
+        "zh": "默认"
+    },
+    "Performance hacks": {
+        "de": "Leistungs-Hacks",
+        "es": "Trucos de rendimiento",
+        "fr": "Astuces de performance",
+        "ja": "高速化ハック",
+        "ko": "성능 핵",
+        "pt": "Truques de desempenho",
+        "ru": "Хаки производительности",
+        "zh": "性能技巧"
+    },
+    "settings.hacks-help": {
+        "en": "These can reduce output quality. They weren't called hacks in the original Strata, but they are.",
+        "de": "Diese können die Qualität der Ausgabe senken. Im ursprünglichen Strata hießen sie nicht Hacks, aber sie sind welche.",
+        "es": "Pueden empeorar la calidad de las respuestas. En el Strata original no se llamaban trucos, pero lo son.",
+        "fr": "Elles peuvent dégrader la qualité des réponses. Le Strata d'origine ne les appelait pas des astuces, mais c'en sont.",
+        "ja": "出力の品質が下がることがあります。元の Strata ではハックと呼ばれていませんでしたが、実際にはハックです。",
+        "ko": "출력 품질이 떨어질 수 있습니다. 원래 Strata에서는 핵이라고 부르지 않았지만, 핵이 맞습니다.",
+        "pt": "Podem piorar a qualidade das respostas. No Strata original não se chamavam truques, mas são.",
+        "ru": "Они могут ухудшить качество ответов. В исходной Strata их не называли хаками, но это хаки.",
+        "zh": "这些可能降低输出质量。原版 Strata 没有称它们为技巧，但它们确实是。"
+    }
+}

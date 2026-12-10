@@ -183,16 +183,16 @@ bool FileExpertSource::open(const std::string& pack_dir, int64_t n_layers, int64
         return false;
     }
     if (!layout.native) {
-        if (blob_count > std::numeric_limits<uint64_t>::max() / (uint64_t) strata::kernels::cpu::get_q2_sizes().BLOB) {
+        const uint64_t bytes = (uint64_t) layout.get_q2_sizes().BLOB;
+        if (blob_count > std::numeric_limits<uint64_t>::max() / bytes) {
             err = "FileExpertSource: the canonical expert size overflows";
             return false;
         }
-        const uint64_t canonical_size = blob_count * (uint64_t) strata::kernels::cpu::get_q2_sizes().BLOB;
+        const uint64_t canonical_size = blob_count * bytes;
         if (want != canonical_size) {
             err = "FileExpertSource: the canonical expert layout has an inconsistent size";
             return false;
         }
-        const uint64_t bytes = (uint64_t) strata::kernels::cpu::get_q2_sizes().BLOB;
         const uint64_t layer_bytes = (uint64_t) n_expert * bytes;
         for (int64_t layer = 0; layer < n_layers; ++layer) {
             layer_offsets[(size_t) layer] = (uint64_t) layer * layer_bytes;
@@ -931,13 +931,14 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
     if (d.failed) return;   // a previous layer already failed; do not make it worse
 
     using namespace strata::kernels::cpu;
-    const int H = get_q2_sizes().H;
-    // Clause 3: the blob's internal offsets are compile-time constants, so a mismatched geometry does not
+    const Q2Sizes z = expert_layout().get_q2_sizes();
+    const int H = z.H;
+    // Clause 3: the blob's internal offsets follow the expert layout's widths, so a mismatched geometry does not
     // produce a wrong answer - it produces a walk off the end of the blob into the next expert's bytes, which
     // is finite and plausible.  Refuse, name the number, and let the driver report it.
     if (n_embd != H) {
         d.failed = true;
-        d.fail = "the expert kernel is compiled for a 2560-wide activation";
+        d.fail = "the expert layout is for another activation width (embedding_length)";
         d.fail_layer = d.layers;
         return;
     }
@@ -1034,8 +1035,8 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
     }
 
     // Plan v0.3 P4: rows of every expert across all threads (bitwise the same as `run`).
-    if (d.split_rows) d.pool->run_split(d.jobs.data(), (int) njobs);
-    else d.pool->run(d.jobs.data(), (int) njobs);
+    if (d.split_rows) d.pool->run_split(z, d.jobs.data(), (int) njobs);
+    else d.pool->run(z, d.jobs.data(), (int) njobs);
     if (d.remote_count > 0) {
         static thread_local std::string remote_error;
         for (int r = 0; r < d.remote_count; ++r)
@@ -1075,7 +1076,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                                 uint8_t* rows,
                                 strata::kernels::cpu::NativeArithmetic arithmetic) {
     using namespace strata::kernels::cpu;
-    const int H = get_q2_sizes().H;
+    const ExpertLayout& lay = expert_layout();
+    const int H = (int) lay.n_embd;
     if (d.failed) return;
     if (n_tok < 1 || n_tok > strata::kernels::kWindowMaxT) {
         d.failed = true;
@@ -1090,7 +1092,6 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         return;
     }
     if ((int64_t) d.act_multi.size() < n_tok) d.act_multi.resize((size_t) strata::kernels::kWindowMaxT);
-    const ExpertLayout& lay = expert_layout();
     const bool native = lay.native;
     if (native && d.nact_multi.size() < (size_t) strata::kernels::kWindowMaxT * kNativeActBytes)
         d.nact_multi.resize((size_t) strata::kernels::kWindowMaxT * kNativeActBytes);
@@ -1392,7 +1393,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     pt("run", njobs);
     if (njobs > 0) {
         if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs, arithmetic);
-        else d.pool->run_split_multi(d.jobs_multi.data(), njobs);
+        else d.pool->run_split_multi(lay.get_q2_sizes(), d.jobs_multi.data(), njobs);
     }
     if (d.remote_count > 0) {
         static thread_local std::string remote_error;
@@ -1530,14 +1531,14 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             d.fail = "the hit path has no fp32 activation scales (R4.2h)";
             return;
         }
-        strata::kernels::quantize_q8_0_scaled(d.mixed, d.x_q8_0_hit, d.x_q8_0_hit_scale, strata::kernels::cpu::get_q2_sizes().H,
-                                              cs);
+        const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
+        strata::kernels::quantize_q8_0_scaled(d.mixed, d.x_q8_0_hit, d.x_q8_0_hit_scale, lay.n_embd, cs);
         if (d.hit_cpu_order)
             strata::kernels::moe_hit_grouped_s2_cpu_order(d.cache_base, d.d_slot, d.d_dst, d.n_hits,
-                d.cache_blob, d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
+                d.cache_blob, d.x_q8_0_hit, lay.n_embd, lay.n_ff, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         else
             strata::kernels::moe_hit_grouped_s2(d.cache_base, d.d_slot, d.d_dst, d.n_hits, d.cache_blob,
-                d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
+                d.x_q8_0_hit, lay.n_embd, lay.n_ff, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) cudaEventRecord((cudaEvent_t) d.hit_done, cs);
         // The A/B arm: ONE driver entry here, and nothing else changes.  If the work was waiting for the host

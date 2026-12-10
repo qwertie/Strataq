@@ -19,8 +19,8 @@ function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: nu
     return {
         model: 'Test-Model', quant: over.quant ?? 'Q-TEST',
         modelSpec: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer', commit: 'abcd1234',
-        hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramTotalGB: 64, ramAlloc: 21.4,
-            gpus: [{ name: over.gpu ?? 'Test GPU', vramGB: 24, alloc: 14.4 }] },
+        hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramTotalGiB: 64, ramAlloc: 21.4,
+            gpus: [{ name: over.gpu ?? 'Test GPU', vramGiB: 24, alloc: 14.4 }] },
         settings: { standard: true, sampling: { temperature: over.temperature ?? 0.7 }, prompts: 'sp',
             longPromptTokens: 14336, args: ['--kv', 'int8'] },
         engineReported: { drafter: 'auto', draftRule: 'typical' },
@@ -42,8 +42,8 @@ describe('benchmarks page rows', () => {
         expect(c.model).toEqual({ text: 'Q-TEST', sub: 'Test-Model',
             tip: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer' });
         expect(c.memory.text).toBe('21.4+14.4');
-        expect(c.memory.tip).toBe('Total: 64+24 GB\n'
-            + 'Experts in VRAM when generation measurement started: 12.3 GB');
+        expect(c.memory.tip).toBe('Total: 64+24 GiB\n'
+            + 'Experts in VRAM when generation measurement started: 12.3 GiB');
         expect(c.memory.value).toBeCloseTo(35.8);
         expect(c.transfer.text).toBe('0.5*, 12.1, 48, 730');
         expect(c.pivr.text).toBe('15%*');
@@ -58,11 +58,17 @@ describe('benchmarks page rows', () => {
         expect(getRow(makeEntry({ temperature: 0 }), 'k').cells.settings.text).toMatch(/^T=0, /);
     });
 
+    it('shows the memory of the test\'s latest run when it differs from the entry\'s', () => {
+        const entry = makeEntry();
+        entry.tests[0].runs.push({ ...entry.tests[0].runs[0], ramAlloc: 21.4, gpuAlloc: [14.9] });
+        expect(getRow(entry).cells.memory.text).toBe('21.4+14.9');
+    });
+
     it('shortens the usual CPU and GPU names', () => {
         const entry = makeEntry();
         entry.hardware.cpu = 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S';
         entry.hardware.gpus = ['AMD Radeon(TM) 8060S Graphics', 'NVIDIA GeForce RTX 3080', 'AMD Radeon Graphics']
-            .map(name => ({ name, vramGB: 24, alloc: 1 }));
+            .map(name => ({ name, vramGiB: 24, alloc: 1 }));
         const c = getRow(entry, 'k').cells;
         expect(c.os.sub).toBe('Ryzen AI MAX+ 395');
         expect(c.gpu.text).toBe('Radeon 8060S + RTX 3080 + Radeon Graphics');
@@ -74,17 +80,19 @@ describe('benchmarks page rows', () => {
 
     it('makes a row of each test, with its temperature and its drafter state\'s prompt speed', () => {
         const entry = makeEntry();
-        entry.hardware.gpus[0].sharedGB = 40;
-        entry.tests.push({ concurrency: 1, rows: 1, temperature: 0,
+        entry.hardware.gpus[0].sharedGiB = 43.64727783203125;
+        entry.tests.push({ concurrency: 1, rows: 1, set: { temperature: 0 },
             runs: [{ date: entry.loads[0].date, vramPct: 20, trials: [{ tokens: 500, seconds: 10 }] }] });
         const [drafting, plain] = getTestRows(entry, 'k');
         expect(plain.key).toBe('k/1');
-        expect(plain.groups?.test).toBe('1 + 0, T=0');
+        expect(plain.groups?.test).toBe('1 + 0, temperature=0');
         expect(plain.cells.concurrency.text).toBe('1 + 0 (sp)');
         expect(plain.cells.pp.text).toMatch(/^1000 /);
         expect(drafting.cells.pp.text).toMatch(/^700 /);
-        expect(plain.cells.settings.text).toMatch(/^T=0, /);
-        expect(plain.cells.memory.tip).toBe('Total: 64+24 (+40 shared) GB');
+        expect(plain.cells.settings.text).toMatch(/^T=0, standard, /);
+        entry.tests[0].set = { 'draft-rule': 'exact', lookahead: 3 };
+        expect(getTestRows(entry, 'k')[0].cells.settings.text).toMatch(/^T=.7-e, draft-rule=exact, lookahead=3, /);
+        expect(plain.cells.memory.tip).toBe('Total: 64+24 (+43.6 shared) GiB');
     });
 
     it('leaves the usual engine arguments out of the settings', () => {

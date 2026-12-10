@@ -44,8 +44,10 @@ a change over.
   uses. Find it by a function or log-message name from the hunk; if it is not there, the hunk has no destination. The
   part
   from `set_coupled_draft` to "session is up" (the model loading) is `Model::load` in `engine/src/models/qwen38/model.cpp`,
-  as it was: its locals that the rest of `main()` used are `Model`'s members. It has since lost what only that
-  `main()` reached (`--serve`, the `--batch` slots and their `--batch-mtp` drafters, `--lookup-max-t`'s long windows):
+  cut into one phase function per section (a layer split's phases are in `model_split.cpp`): its locals that the rest of
+  `main()` used are `Model`'s members, and those that one phase hands to a later one are `Model::LoadState`'s
+  (`model_load.hpp`). It has since lost what only that `main()` reached (`--serve`, the `--batch` slots and their
+  `--batch-mtp` drafters, `--lookup-max-t`'s long windows):
   a hunk there has no destination. The command line (`usage`, the option loop, the per-device defaults, the process set-up before the first GPU call)
   is in `engine/src/models/qwen38/options.cpp`; the residency tables and the token graph are `Model::build_hit_tables`; the
   CLI run's prompt path and verify windows are `Conversation` (`engine/src/models/qwen38/conversation.cpp`).
@@ -242,6 +244,7 @@ env defaults; `split.py` refuses split serving with a paged engine. The paged en
 | the `serve/server.py` engine-client hunks (fatal GPU restart e1b27d54, `died_note`, restore points, `--parallel` protocol, split-engine refusals, engine-owned defaults d1121b89) | carry over | `terminal/strata_common/engine_client.py` | `request_stats`, `prefill_leg_stats` moved there too |
 | catalog additions (Unsloth v3.1 9ed3c778, ISTA-DAS Coder 85dd0852, 128K default bd7e44c9) | carry over | `terminal/strata_common/catalog.py` | `dsv41_engine.try_upgrade` deleted (no callers left) |
 | upstream's new `strata_control` modules used by the shared layer | carry over | `terminal/strata_base/sysinfo.py`; `terminal/strata_common/{vram_fit,intel_spec,dsv41_paths,cfg_paths,dsv41_flags}.py` | `shape_engine`, `discovery`, `runtime` stay; known upward loads |
+| Qwen4-35B-A3B, out of order: 89561aaaf, 3e862df6e, 8edd10483, c3fefe0ca, 355b7629c, 2ac61e992, b1d001a2d, c1b6a2cb8f | carry over, our way | the `Qwen4_35B` shape in `strata-qwen4`; `gguf_reader.hpp`, `family_layout.hpp`, `prefill/kernels.cu`; `app/src/packs/`, `app/src/chat/tokenizer.ts` | the merged tensors are split as views by both GGUF readers instead of by `qwen4_split_gguf.py`; `qsa_pattn`'s G is not ported (its score kernel is written for G = 12; Qwen4 takes the general path); `mtp_qwen4_rt.py` not ported (no Qwen4 drafter yet) |
 
 **What `memory-manager` must port by hand** when it merges this: upstream's new Qwen3.8 loader code in `generate.cpp`
 (memory rules: `--ram-keep-gib`, `g_lend_keep`, spill gate 2e7db84b, small-card `pf_fused_override` fd59c9c3) goes to
