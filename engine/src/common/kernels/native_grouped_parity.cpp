@@ -82,11 +82,11 @@ std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& r
             // exponent's top bits in the last: 0x1 / 0x2 there (0x9 / 0xA negative) keeps it in 2^-11 .. 2^-3
             const uint8_t nib = (uint8_t) ((sgn(rng) ? 0x8 : 0x0) | (1 + (byte(rng) & 1)));
             w[o + 55] = (uint8_t) ((w[o + 55] & 0x0F) | (nib << 4));
-        } else {   // the other formats start their block with the fp16 scale: 2^-13 .. 2^-6
-            // (Q4_K / Q5_K: 2^-14 .. 2^-11, their 6-bit sub-scales multiply it by up to 63)
-            const int e = (t == 12 || t == 13) ? 1 + ex(rng) % 4 : ex(rng);
+        } else {   // the other formats start their block with the fp16 scale (Q6_K ends with it): 2^-13 .. 2^-6
+            // (Q4_K / Q5_K / Q6_K: 2^-14 .. 2^-11, their sub-scales multiply it by up to 63 or 127)
+            const int e = (t == 12 || t == 13 || t == 14) ? 1 + ex(rng) % 4 : ex(rng);
             const uint16_t h = (uint16_t) ((sgn(rng) ? 0x8000 : 0) | (e << 10) | man(rng));
-            std::memcpy(&w[o], &h, 2);
+            std::memcpy(&w[o + (t == 14 ? bs - 2 : 0)], &h, 2);
             if (t == 12 || t == 13 || t == 7) {   // Q4_K / Q5_K: dmin, Q5_1: m - the second fp16, as small
                 const int em = (t == 7) ? ex(rng) : 1 + ex(rng) % 4;
                 const uint16_t m = (uint16_t) ((sgn(rng) ? 0x8000 : 0) | (em << 10) | man(rng));
