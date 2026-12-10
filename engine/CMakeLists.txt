@@ -523,16 +523,18 @@ if(STRATA_NATIVE_EXPERTS)
       endforeach()
     endforeach()
     # Qwen4-35B-A3B's 2048 x 512 experts (Qwen3.6-35B-A3B's too) against ggml, GPU decode kernels, the CPU pool and the
-    # prompt path's dequantizers: the 256-value downs of Unsloth's UD packs (IQ2_XXS .. IQ3_S, IQ1_M, Q4_K)
-    foreach(_pair iq2_xxs/iq2_xxs iq2_xxs/iq2_xs iq2_xxs/iq2_s iq2_xxs/iq3_xxs iq2_xxs/iq3_s iq2_xxs/iq1_m iq2_xxs/q4_K)
+    # prompt path's dequantizers: the 256-value downs of Unsloth's UD packs (IQ2_XXS .. IQ3_S, IQ1_M, Q4_K), and the
+    # formats ported from ggml-cuda (Q2_K, Q3_K, IQ1_S, MXFP4) in both roles
+    foreach(_pair iq2_xxs/iq2_xxs iq2_xxs/iq2_xs iq2_xxs/iq2_s iq2_xxs/iq3_xxs iq2_xxs/iq3_s iq2_xxs/iq1_m iq2_xxs/q4_K
+                  q2_K/q2_K q3_K/q3_K iq1_s/iq1_s mxfp4/mxfp4 iq2_xxs/q3_K q3_K/iq2_xs)
       string(REPLACE "/" "_" _name "${_pair}")
       add_test(NAME native_expert_parity_w512_${_name} COMMAND native_expert_parity --synthetic ${_pair})
       set_tests_properties(native_expert_parity_w512_${_name} PROPERTIES TIMEOUT 300
                            ENVIRONMENT "Q4KQ_PARITY_EMBD=2048;Q4KQ_PARITY_FF=512")
     endforeach()
     # gate/up formats at Flash-Next's 2560 x 640: Q5_1, IQ4_NL (160 dots a row, which the grid must size as the kernel
-    # does)
-    foreach(_pair q5_1/q8_0 iq4_nl/q2_0 iq4_nl/iq4_nl)
+    # does), and the ported Q2_K, Q3_K, IQ1_S and MXFP4 (MXFP4 down too: 32-value blocks)
+    foreach(_pair q5_1/q8_0 iq4_nl/q2_0 iq4_nl/iq4_nl q2_K/q8_0 q3_K/q5_0 iq1_s/q2_0 mxfp4/mxfp4)
       string(REPLACE "/" "_" _name "${_pair}")
       add_test(NAME native_expert_parity_gu_${_name} COMMAND native_expert_parity --synthetic ${_pair})
       set_tests_properties(native_expert_parity_gu_${_name} PROPERTIES TIMEOUT 300)
