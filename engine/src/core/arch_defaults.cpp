@@ -104,13 +104,14 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
     return t;
 }
 
-bool gfx12_prefill_share_default(const char* gcn_arch, bool defaults026) {
-    if (defaults026 || !strata::kernels::gfx_arch_is_gfx12(gcn_arch)) return false;
-    return strata::settings().is_on("gfx12-defaults", true);
+bool amd_prefill_share_default(const char* gcn_arch, bool defaults026) {
+    if (defaults026)
+        return false;
+    return !strata::kernels::gfx_arch_is_gfx12(gcn_arch) || strata::settings().is_on("gfx12-defaults", true);
 }
 
-bool gfx12_prefill_share_default(const char* gcn_arch) {
-    return gfx12_prefill_share_default(gcn_arch, strata::defaults_026());
+bool amd_prefill_share_default(const char* gcn_arch) {
+    return amd_prefill_share_default(gcn_arch, strata::defaults_026());
 }
 
 bool igpu_prompt_defaults_arch(const char* gcn_arch) {

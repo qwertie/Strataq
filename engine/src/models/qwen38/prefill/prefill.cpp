@@ -13,6 +13,7 @@
 #include "strata/models/qwen38/prefill/share_rules.hpp"
 #include "strata/common/experts/cpu_share_rule.hpp"
 #include "strata/core/arch_defaults.hpp"
+#include "strata/base/gpu/gfx_arch.hpp"
 #include <atomic>
 #if defined(__cpp_lib_atomic_wait)
 #define STRATA_ATOMIC_WAIT 1   // #1488: std::atomic::wait / notify_all are a GCC 11 library feature; GCC 10 spins instead
@@ -2691,18 +2692,19 @@ void Prefill::arm_cpu_share(bool applies, bool by_default) {
                              "STRATA_PREFILL_CPU_SHARE_MAX=1024 keeps the old limit.\n", (long long) cpu_share_max());
     }
 #elif defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-    // AMD-Q (owner decision 10-31): the same default on a single gfx12 card (arch_defaults.hpp: gfx12_prefill_share_default); every other AMD family stays off
+    // the same default on a single AMD card (arch_defaults.hpp: amd_prefill_share_default), gfx12 with its own limit
     if (applies && by_default && cpu_share_explicit() == -2.0 && !g_share_default) {
         int dev = 0;
         cudaDeviceProp prop;
         if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
-            strata::core::gfx12_prefill_share_default(prop.gcnArchName)) {
+            strata::core::amd_prefill_share_default(prop.gcnArchName)) {
             g_share_default = true;
-            g_share_limit_arch = strata::prefill::share_rules::gfx12_share_limit(fused::gfx12_iq2s_default());
-            std::fprintf(stderr, "prefill: the CPU share is ON by default for prompt chunks up to %lld tokens on this gfx12 card (the idle CPU "
-                                 "takes some of the experts the GPU would stream; answers can differ slightly: first-token KL ~0.02 at 1K tokens, "
-                                 "prompts of 500-1,000 tokens +18..+31%%, 2K and up unchanged). STRATA_PREFILL_CPU_SHARE=0 or STRATA_GFX12_DEFAULTS=0 turns it off, "
-                                 "STRATA_PREFILL_CPU_SHARE_MAX=1024 keeps a 1,024 limit.\n", (long long) cpu_share_max());
+            if (strata::kernels::gfx_arch_is_gfx12(prop.gcnArchName))
+                g_share_limit_arch = strata::prefill::share_rules::gfx12_share_limit(fused::gfx12_iq2s_default());
+            std::fprintf(stderr, "prefill: the CPU share is ON by default for prompt chunks up to %lld tokens on this "
+                                 "AMD card (the idle CPU takes some of the experts the GPU would fetch; answers can "
+                                 "differ slightly). STRATA_PREFILL_CPU_SHARE=0 turns it off, STRATA_PREFILL_CPU_SHARE_MAX="
+                                 "1024 keeps a 1,024 limit.\n", (long long) cpu_share_max());
         }
     }
 #else

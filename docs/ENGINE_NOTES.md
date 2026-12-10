@@ -1243,6 +1243,23 @@ rule; decode does not run it). Mean KL of the next token against the share off a
 on the 3060 alone 1.24e-3 against the old rule's 1.52e-3, on the 3080 at 14 GiB 1.01e-3 against 1.27e-3; two starts
 of one build differ by 0.93e-3 to 1.71e-3. Top-1 agreement was 99.2-100% throughout.
 
+**The share on a Strix Halo** (9 December 2026). Ryzen AI Max+ 395 (gfx1151), Windows, IQ3_S, `--gpu-mib 14336`
+and a 24 GiB RAM pool, so the GPU held about 5,000 of the 24,576 experts and the RAM about 12,300 (the rest read from
+the SSD). One engine start per column, A B C C B A, the second read after a warm-up read and a 30-second pause,
+seconds: A is the share off with `--prefill-stream-min 128` (which sent every chunk of 128 tokens or more down the
+stream of every expert, where the share does not run), B the old rule and C the new one, both at the default
+stream threshold.
+
+| Tokens | A, share off | B, old rule | C, new rule |
+| ---: | --- | --- | --- |
+| 264 | 8.2-9.7 | 3.7 | 3.2 |
+| 1,031 | 10.0 (one start 26.8, cause not found) | 7.3-7.6 | 7.1-8.0 |
+| 3,072 | 14.0-14.9 | 12.1-12.7 | 12.4 |
+| 8,192 | 23.7-24.7 | 24.7-25.1 | 24.8-26.4 |
+
+So the share is now on by default on every AMD card, as on NVIDIA's (`amd_prefill_share_default`; gfx12 keeps its
+own limit). Like everywhere, it arms only when the card lacks experts.
+
 **The automatic layer cut for prompts** (8 December 2026). With the 3060 first, `--layer-split auto` wants 2 layers
 on it for decode; a card with fewer than 3 is searched again (#1616), first with each card owning at least its share
 of the layers by its room for experts (#2644): 17 on the 3060. Prompts read faster with fewer. `--layer-split K` (K
