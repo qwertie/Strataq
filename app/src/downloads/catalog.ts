@@ -18,18 +18,26 @@ export async function readCatalog(file: string): Promise<DownloadableModels> {
     return JSON.parse(await readFile(file, 'utf8')) as DownloadableModels;
 }
 
-/** Finds the catalog's family of the model whose (first) file is `modelFile`, of architecture `arch`, whose header
- *  names it `modelName` (`general.name`), as families can share an architecture (Qwen3.8-Flash-Next and
- *  Qwen4-35B-A3B): the family with a file of that name, else the one whose id the model's name or file name holds,
- *  else the architecture's only family; undefined if none fits. */
+/** Finds the catalog's family of the model whose (first) file is `modelFile`, of architecture `arch`. Families can
+ *  share an architecture (Qwen3.8-Flash-Next and Qwen4-35B-A3B), so the first of these that fits wins:
+ *  1. the family with a file of that name;
+ *  2. the family whose id the model's own name (`modelName`, its header's `general.name`) holds;
+ *  3. the family whose id the file name holds;
+ *  4. the architecture's only family.
+ *  Where several ids fit, the longest wins (`Qwen4-35B-A3B` over `Qwen4`). Returns undefined if none fits. */
 export function findModelFamily(catalog: DownloadableModels, modelFile: string, arch: string, modelName?: string)
     : DownloadFamily | undefined {
     const families = catalog.families.filter(f => f.arch === arch);
     const fileName = path.basename(modelFile);
-    const names = [modelName ?? '', fileName].map(simplifyName);
     return families.find(f => f.packs.some(p => p.files.some(file => path.posix.basename(file.path) === fileName)))
-        ?? families.find(f => names.some(n => n.includes(simplifyName(f.id))))
+        ?? findNamedFamily(modelName ?? '') ?? findNamedFamily(fileName)
         ?? (families.length === 1 ? families[0] : undefined);
+
+    function findNamedFamily(name: string): DownloadFamily | undefined {
+        const simple = simplifyName(name);
+        return families.filter(f => simple.includes(simplifyName(f.id)))
+            .sort((a, b) => simplifyName(b.id).length - simplifyName(a.id).length)[0];
+    }
 }
 
 /** Gets the downloads that `request` asks for, `modelsFolder` being the server's models folder: the pack first,

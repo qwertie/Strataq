@@ -424,10 +424,21 @@ describe('findModelFamily', () => {
             // A file of a pack the catalog lacks: its own name
             expect(await findFamilyId('Qwen4-35B-A3B-Q8_0.gguf', 'qwen4exp')).toBe('Qwen4-35B-A3B');
             expect(await findFamilyId('mine.gguf', 'qwen4exp', 'Other')).toBeUndefined();
+            // The header's name over the file's
+            expect(await findFamilyId('Qwen3.8-Flash-Next-custom.gguf', 'qwen4exp', 'Qwen4-35B-A3B'))
+                .toBe('Qwen4-35B-A3B');
             // The one family of an architecture, whatever the model's name
             expect(await findFamilyId('mine.gguf', 'deepseek41')).toBe('DeepSeek-V4.1-Flash');
             expect(await findFamilyId('mine.gguf', 'llama')).toBeUndefined();
         });
+
+    it('prefers the longest family id that a name holds, wherever the catalog lists it', async () => {
+        const catalog = await readCatalog(path.resolve(import.meta.dirname, '../../data/downloadable-models.json'));
+        const qwen4 = catalog.families.find(f => f.id === 'Qwen4-35B-A3B')!;
+        catalog.families.unshift({ ...qwen4, id: 'Qwen4', packs: [] });
+        expect(findModelFamily(catalog, 'mine.gguf', 'qwen4exp', 'Qwen4-35B-A3B')?.id).toBe('Qwen4-35B-A3B');
+        expect(findModelFamily(catalog, 'mine.gguf', 'qwen4exp', 'Qwen4-7B')?.id).toBe('Qwen4');
+    });
 });
 
 describe('findRecommendedPack', () => {
