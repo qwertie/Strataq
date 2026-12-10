@@ -17,7 +17,7 @@ import { isNetworkExposure, NETWORK_EXPOSURES, type NetworkChange, type NetworkI
 import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
-import { readCatalog, planDownloads } from '../downloads/catalog.ts';
+import { findModelFamily, readCatalog, planDownloads } from '../downloads/catalog.ts';
 import { getSetupDownloads, planEngineSetup, queueEngineSetup } from '../downloads/engine-setup.ts';
 import { DownloadQueue } from '../downloads/queue.ts';
 import { findEngineBuild, STRATAQ_FOLDER, type EngineFolders } from '../engine/builds.ts';
@@ -26,6 +26,7 @@ import { HardwareMonitor } from '../engine/hardware-monitor.ts';
 import { findModel, findPackArch, findPackGguf, findUtilProgram, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
 import { hasAddon } from '../packs/addons.ts';
+import { readModelName } from '../packs/packs.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { findMissingBuildTools, openBuildWindow } from './build-window.ts';
@@ -77,9 +78,11 @@ const MODELS_ONLY_LOCAL = 'Models can be downloaded only on the computer that ru
 const CATALOG_FILE = path.join(STRATAQ_FOLDER, 'data', 'downloadable-models.json');
 
 /** Gets the add-ons that Strataq can download for the model whose (first) file is `modelFile`, of architecture
- *  `arch`, and whether it has each; undefined if the catalog has no family of that architecture. */
+ *  `arch`, and whether it has each; undefined if the catalog has no family of the model (findModelFamily). */
 async function getModelAddons(modelFile: string, arch: string): Promise<ModelAddon[] | undefined> {
-    const family = (await readCatalog(CATALOG_FILE).catch(() => undefined))?.families.find(f => f.arch === arch);
+    const catalog = await readCatalog(CATALOG_FILE).catch(() => undefined);
+    const family = catalog && findModelFamily(catalog, modelFile, arch,
+        await readModelName(modelFile).catch(() => undefined));
     return family && Promise.all(family.addons.map(async a => ({ family: family.id, kind: a.kind, title: a.title,
         about: a.about, size: getAddonSize(a), present: await hasAddon(modelFile, arch, a.kind) })));
 }

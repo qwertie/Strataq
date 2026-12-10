@@ -18,6 +18,20 @@ export async function readCatalog(file: string): Promise<DownloadableModels> {
     return JSON.parse(await readFile(file, 'utf8')) as DownloadableModels;
 }
 
+/** Finds the catalog's family of the model whose (first) file is `modelFile`, of architecture `arch`, whose header
+ *  names it `modelName` (`general.name`), as families can share an architecture (Qwen3.8-Flash-Next and
+ *  Qwen4-35B-A3B): the family with a file of that name, else the one whose id the model's name or file name holds,
+ *  else the architecture's only family; undefined if none fits. */
+export function findModelFamily(catalog: DownloadableModels, modelFile: string, arch: string, modelName?: string)
+    : DownloadFamily | undefined {
+    const families = catalog.families.filter(f => f.arch === arch);
+    const fileName = path.basename(modelFile);
+    const names = [modelName ?? '', fileName].map(simplifyName);
+    return families.find(f => f.packs.some(p => p.files.some(file => path.posix.basename(file.path) === fileName)))
+        ?? families.find(f => names.some(n => n.includes(simplifyName(f.id))))
+        ?? (families.length === 1 ? families[0] : undefined);
+}
+
 /** Gets the downloads that `request` asks for, `modelsFolder` being the server's models folder: the pack first,
  *  then each add-on as a download of its own. Throws a RangeError for a family, pack or add-on the catalog lacks. */
 export function planDownloads(catalog: DownloadableModels, request: DownloadRequest, modelsFolder: string)
@@ -70,4 +84,10 @@ function getItem(source: DownloadFile, folder: string): DownloadItem {
     return { file: path.join(folder, path.posix.basename(source.path)),
         link: { url: getHuggingFaceUrl(source.repo, source.revision, source.path), size: source.size,
             sha256: source.sha256 } };
+}
+
+/** Gets a model's name in lowercase letters and digits only, so that `Qwen3.8-Flash-Next GSQ-RCO` holds
+ *  `Qwen3.8-Flash-Next`'s. */
+function simplifyName(name: string): string {
+    return name.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
