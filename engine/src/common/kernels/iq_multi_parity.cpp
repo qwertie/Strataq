@@ -444,6 +444,13 @@ int main(int argc, char** argv) {
     for (int gu : {12, 13})
         for (int dt : {7, 8}) check_grouped(gu, dt, 2560, 640, s, rng);
     for (int gu : {12, 13}) check_grouped(gu, 13, 2048, 512, s, rng);   // Qwen3.6-35B-A3B's geometry
+    // the 256-value downs of Unsloth's Qwen4-35B-A3B UD packs at its 2048 x 512 (whole blocks per row; Q4_K: the Split
+    // path with STRATA_KQ_SPLIT=1)
+    for (int dt : {16, 17, 18, 21, 22, 29, 12}) check_grouped(16, dt, 2048, 512, s, rng);
+    // gate/up formats whose rows are not 80 dots at n_embd 2560 (IQ4_NL 160; Q8_0 320, split with STRATA_KQ_SPLIT=1):
+    // the grid's rows a block must be the kernel's, or the up rows are never computed (gu_rows_per_block)
+    for (int gu : {20, 8}) check_grouped(gu, 42, 2560, 640, s, rng);
+    check_grouped(20, 16, 2048, 512, s, rng);
     check_q8_1_finite(s, rng);
     if (do_bench) bench(s, rng);
     std::printf("iq_multi_parity: %d failures\n", g_fail);

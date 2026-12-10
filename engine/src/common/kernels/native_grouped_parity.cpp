@@ -396,12 +396,13 @@ int main(int argc, char** argv) {
     cudaStream_t s;
     ck(cudaStreamCreate(&s), "stream");
     std::mt19937 rng(316);
-    for (int gu : {16, 17, 18, 21, 22, 23, 29, 42, 12, 13,
+    for (int gu : {16, 17, 18, 20, 21, 22, 23, 29, 42, 12, 13,
 #ifdef STRATA_Q6K_EXPERTS
                    14,
 #endif
-                   8})        // STRATA_GU_FMTS
-        for (int dt : {20, 23, 42, 7, 8, 6}) check(gu, dt, 512, 256, s, rng);   // STRATA_D_FMTS (6 = Q5_0: UD-IQ4_XS / Q3_K_XL); IQ4_XS: n_ff % 256
+                   7, 8})        // STRATA_EXPERT_FMTS (the formats with a block layout this file sets scales for)
+        // (6 = Q5_0: UD-IQ4_XS / Q3_K_XL; the 256-value ones (IQ4_XS, the i-quants, the K-quants): n_ff % 256)
+        for (int dt : {16, 17, 18, 20, 21, 22, 23, 29, 42, 12, 13, 7, 8, 6}) check(gu, dt, 512, 256, s, rng);
     check(42, 42, 2560, 640, s, rng);
     check(21, 20, 2560, 640, s, rng);                                   // a model's shapes
     // round 0214: every expert type pair of the new Unsloth Qwen3.8-Flash-Next sets at the model's 2560 x 640

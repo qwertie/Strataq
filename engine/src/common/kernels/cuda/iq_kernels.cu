@@ -845,19 +845,22 @@ STRATA_TQP_FMT(148)
 STRATA_TQP_FMT(149)
 #undef STRATA_TQP_FMT
 
-// The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
-// entry is a kernel template for each CUDA architecture of the build, hence two lists rather than one.
-#ifdef STRATA_Q6K_EXPERTS   // opt-in build (-DSTRATA_Q6K_EXPERTS=ON): one more instance per kernel, loaded at start
-#define STRATA_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(14) X(6) X(2) X(3) X(8) X(40) X(144) X(145) X(147) X(148) X(149)
+// The formats of the grouped expert kernels, one list for both roles so that a type cannot be in one switch and
+// missing from another.  Each entry is a kernel template of each role for each architecture of the build.  A
+// 256-value format needs whole blocks per row (native_expert_supported): Flash-Next's FF 640 never selects one for its
+// down projections; the FF 512 of Qwen4-35B-A3B and Qwen3.6-35B-A3B does.
+#ifdef STRATA_Q6K_EXPERTS   // on by default (-DSTRATA_Q6K_EXPERTS=OFF drops it): one more instance per kernel
+#define STRATA_Q6K_FMT(X) X(14)
 #else
-#define STRATA_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(6) X(2) X(3) X(8) X(40) X(144) X(145) X(147) X(148) X(149)
+#define STRATA_Q6K_FMT(X)
 #endif
-// Q5_K / Q6_K downs: Qwen3.6-35B-A3B (FF 512, whole 256-blocks per row); Flash-Next's FF 640 never selects them
-#ifdef STRATA_Q6K_EXPERTS
-#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(14) X(40) X(144) X(146) X(147) X(148) X(149)
-#else
-#define STRATA_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(13) X(40) X(144) X(146) X(147) X(148) X(149)
-#endif
+#define STRATA_EXPERT_FMTS(X) \
+    X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(29)          /* the i-quants */ \
+    X(2) X(3) X(6) X(7) X(8) X(40) X(42)                     /* 32- and 64-value blocks */ \
+    X(12) X(13) STRATA_Q6K_FMT(X)                            /* the K-quants */ \
+    X(144) X(145) X(146) X(147) X(148) X(149)                /* the APR trellis types */
+#define STRATA_GU_FMTS(X) STRATA_EXPERT_FMTS(X)
+#define STRATA_D_FMTS(X) STRATA_EXPERT_FMTS(X)
 #define STRATA_MMVQ_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(7) X(6) X(2) X(3) X(8) X(40) X(144) X(145) X(146) X(147) X(148) X(149)
 template<> struct Fmt<40> { static constexpr int qk = 64, ipb = 2, step = 4;     // NVFP4: 2 calls of 32 values
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_nvfp4_q8_1(v, y, kbx, iqs); } };
@@ -3405,18 +3408,23 @@ int d_qk(int t) {
         default: return 0;
     }
 }
-bool gu_split(int t) {
-    switch (t) {
-#define STRATA_SP(T) case T: return kSplit<T> && !split_off<T>();
-        STRATA_GU_FMTS(STRATA_SP)
-#undef STRATA_SP
-        default: return false;
-    }
-}
 
 // STRATA_OLD_IQ_MMVQ=1 keeps the per-column kernels (bitwise equal to the new ones; kept for A/B timing)
 bool g_old_kernels = strata::settings().is_on("old-iq-mmvq", false);
 bool g_no_sub16_gu = strata::settings().is_on("no-sub16-gu", false);
+
+// The gate/up rows one block of launch_gu's kernel computes: 16 where it takes the 16-lane rows (row_dot_80_sub16: a
+// split format with 80 dots a row at n_embd 2560), else GU_ROWS.  The grid and the kernel must agree: a grid of 16-row
+// blocks for an 8-row kernel computed only the gate rows (Q8_0 with STRATA_KQ_SPLIT=1, IQ4_NL: 320 and 160 dots).
+int gu_rows_per_block(const NativeExpertLayout& L) {
+    switch (L.gu_type) {
+#define STRATA_GR(T) case T: return !g_old_kernels && !g_no_sub16_gu && kSplit<T> && !split_off<T>() && \
+                                    L.n_embd == 2560 && (L.n_embd / Fmt<T>::qk) * Fmt<T>::ipb == 80 ? 16 : GU_ROWS;
+        STRATA_GU_FMTS(STRATA_GR)
+#undef STRATA_GR
+        default: return GU_ROWS;
+    }
+}
 // STRATA_IQ_STAGE_GRID=0 disables staging 64-bit i-quant codebook tables into shared memory
 bool g_stage_grid = strata::settings().is_on("iq-stage-grid", true);
 // The single-matrix mmvq (128-thread blocks, one per 4 rows) pays the 2-8 KB staging per block: on the RTX 5070 its
@@ -4211,8 +4219,9 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
                float* gate, float* up) {
     // the sub-16 rows (row_dot_80_sub16) assume 80 dots per row: (n_embd / qk) * ipb == 80. The APR trellis types
-    // (qk 128, ipb 8: 160 dots at n_embd 2560) take the full-warp multi kernel, as before the sub-16 kernels.
-    const bool g_no_sub16_gu = ::strata::kernels::g_no_sub16_gu || (L.n_embd / Fmt<TG>::qk) * Fmt<TG>::ipb != 80;
+    // (qk 128, ipb 8: 160 dots at n_embd 2560) take the full-warp multi kernel, as before the sub-16 kernels; the
+    // caller sized the grid by the same test (gu_rows_per_block)
+    const bool g_no_sub16_gu = gu_rows_per_block(L) != 16;
     if constexpr (!kSplit<TG>) native_gu_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     else if (g_old_kernels || split_off<TG>()) native_gu_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     else if constexpr (kStageIqGrid<TG>) {
@@ -6342,8 +6351,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     }
     const bool v1 = g_grouped_v1;
     const int64_t gy = (v1 || grid_groups <= 0 || grid_groups > cap_groups) ? cap_groups : grid_groups;
-    const int gu_rows = (!g_old_kernels && !g_no_sub16_gu && L.n_embd == 2560 && gu_split(L.gu_type) &&
-                         gu_qk(L.gu_type) != 128 && L.gu_type != 12 && L.gu_type != 13) ? 16 : GU_ROWS;   // qk 128 (APR trellis): no sub-16 rows, see launch_gu
+    const int gu_rows = gu_rows_per_block(L);
     const dim3 ggu((unsigned) ((2 * L.n_ff + gu_rows - 1) / gu_rows), (unsigned) gy);
 #if STRATA_EXP_LAYOUTS
 #if defined(STRATA_HIP_GFX906)
@@ -6469,7 +6477,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     check("native_expert_grouped/swiglu");
     }
     if (g_exp_phase == 1) return;
-    const bool tq_sub8 = (L.d_type == 144 || L.d_type == 146) && !g_old_kernels && !g_no_sub16_gu && L.n_ff == 640 && (tq_stage_on() || tq_sub8_on());   // the trellis down rows as 8-lane rows
+    const bool tq_sub8 = (L.d_type == 144 || L.d_type == 145 || L.d_type == 146) && !g_old_kernels && !g_no_sub16_gu && L.n_ff == 640 && (tq_stage_on() || tq_sub8_on());   // the trellis down rows as 8-lane rows
     const int d_rows = (!g_old_kernels && !g_no_sub16_gu && L.n_ff == 640) ? (L.d_type == 20 || L.d_type == 40 || tq_sub8 ? 32 : (L.d_type == 42 ? 16 : 8)) : 8;
     const int tq_ch = tq_sub8 ? tq_row_chunks() : 1;   // the staged trellis down kernel takes this many 32-row chunks a block
     const dim3 gd((unsigned) (((L.n_embd + d_rows - 1) / d_rows + tq_ch - 1) / tq_ch), (unsigned) gy);
