@@ -113,6 +113,12 @@ export async function readModelArch(file: string): Promise<string> {
     return getModelArch(file, (await readGguf(file)).metadata);
 }
 
+/** Reads a model's name (`general.name`) from its GGUF file's header; undefined if it has none. */
+export async function readModelName(file: string): Promise<string | undefined> {
+    const name = (await readGguf(file)).metadata['general.name'];
+    return typeof name === 'string' ? name : undefined;
+}
+
 /** Gets a model's architecture from `metadata`, the header of its GGUF file `file`. */
 function getModelArch(file: string, metadata: Record<string, GgufValue>): string {
     const arch = metadata['general.architecture'];

@@ -64,7 +64,7 @@ taken from the build (`gpu-library-manifests.ts`):
 - **AMD**: the ROCm version comes from the SDK the build used (the `rocm_sdk_core-<version>.dist-info` folder beside a
   wheel SDK's `_rocm_sdk_devel` folder, or `.info/version` of a Linux ROCm), and the chips (`gfx1151`) from the
   build's `CMAKE_HIP_ARCHITECTURES`. AMD publishes ROCm as Python wheels, which are zip archives, so no Python is
-  needed. The version that `data/rocm-wheels.json` pins, which the release is built against, comes from the wheels
+  needed. The version that `rocm-wheels.json` pins, which the release is built against, comes from the wheels
   it lists (`https://stable.repo.amd.com/rocm/whl-next/`, a device wheel for each chip), the same ones
   `get-rocm-sdk.ts` builds with. Other versions are looked for among the released versions at
   `https://repo.amd.com/rocm/whl/<chip family>/` and `https://repo.amd.com/rocm/whl-multi-arch/`, and nightly builds at
@@ -150,7 +150,7 @@ new number is published, so publish the engines with the app.
    caches apart by tag. For a release that changes only the app, see
    [A release of app changes only](#a-release-of-app-changes-only).
 2. Build the Windows AMD package on a Windows PC with Visual Studio's C++ tools. It is built against the ROCm
-   version that `data/rocm-wheels.json` pins, whose libraries the app downloads to run it: `get-rocm-sdk.ts`
+   version that `rocm-wheels.json` pins, whose libraries the app downloads to run it: `get-rocm-sdk.ts`
    downloads AMD's files of that version (1.6 GB) and unpacks them into a new folder, without Python:
 
    ```bat

@@ -18,6 +18,28 @@ export async function readCatalog(file: string): Promise<DownloadableModels> {
     return JSON.parse(await readFile(file, 'utf8')) as DownloadableModels;
 }
 
+/** Finds the catalog's family of the model whose (first) file is `modelFile`, of architecture `arch`. Families can
+ *  share an architecture (Qwen3.8-Flash-Next and Qwen4-35B-A3B), so the first of these that fits wins:
+ *  1. the family with a file of that name;
+ *  2. the family whose id the model's own name (`modelName`, its header's `general.name`) holds;
+ *  3. the family whose id the file name holds;
+ *  4. the architecture's only family.
+ *  Where several ids fit, the longest wins (`Qwen4-35B-A3B` over `Qwen4`). Returns undefined if none fits. */
+export function findModelFamily(catalog: DownloadableModels, modelFile: string, arch: string, modelName?: string)
+    : DownloadFamily | undefined {
+    const families = catalog.families.filter(f => f.arch === arch);
+    const fileName = path.basename(modelFile);
+    return families.find(f => f.packs.some(p => p.files.some(file => path.posix.basename(file.path) === fileName)))
+        ?? findNamedFamily(modelName ?? '') ?? findNamedFamily(fileName)
+        ?? (families.length === 1 ? families[0] : undefined);
+
+    function findNamedFamily(name: string): DownloadFamily | undefined {
+        const simple = simplifyName(name);
+        return families.filter(f => simple.includes(simplifyName(f.id)))
+            .sort((a, b) => simplifyName(b.id).length - simplifyName(a.id).length)[0];
+    }
+}
+
 /** Gets the downloads that `request` asks for, `modelsFolder` being the server's models folder: the pack first,
  *  then each add-on as a download of its own. Throws a RangeError for a family, pack or add-on the catalog lacks. */
 export function planDownloads(catalog: DownloadableModels, request: DownloadRequest, modelsFolder: string)
@@ -70,4 +92,10 @@ function getItem(source: DownloadFile, folder: string): DownloadItem {
     return { file: path.join(folder, path.posix.basename(source.path)),
         link: { url: getHuggingFaceUrl(source.repo, source.revision, source.path), size: source.size,
             sha256: source.sha256 } };
+}
+
+/** Gets a model's name in lowercase letters and digits only, so that `Qwen3.8-Flash-Next GSQ-RCO` holds
+ *  `Qwen3.8-Flash-Next`'s. */
+function simplifyName(name: string): string {
+    return name.toLowerCase().replace(/[^a-z0-9]/g, '');
 }

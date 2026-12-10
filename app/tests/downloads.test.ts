@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { findRecommendedPack, getPackFit, type DownloadableModels } from '../src/base/downloads.ts';
 import { APP_CONTRACT, ENGINE_MANIFEST } from '../src/base/engines.ts';
-import { planDownloads, readCatalog } from '../src/downloads/catalog.ts';
+import { findModelFamily, planDownloads, readCatalog } from '../src/downloads/catalog.ts';
 import { DownloadQueue, unpackArchive } from '../src/downloads/queue.ts';
 import { findEnginePackage } from '../src/downloads/engine-releases.ts';
 import { planTensorFile } from '../src/downloads/tensor-file.ts';
@@ -402,6 +402,42 @@ describe('planDownloads', () => {
         const [pictures] = planDownloads(catalog, { family: 'Q', addons: ['pictures'], modelFile: model }, 'x');
         expect(pictures.items.map(i => i.file)).toEqual([path.resolve('mine', 'mmproj-Q.gguf')]);
         expect(() => planDownloads(catalog, { family: 'Q', addons: ['drafter'] }, 'x')).toThrow(RangeError);
+    });
+});
+
+describe('findModelFamily', () => {
+    /** Finds the id of the catalog's family of the model file `file`, of `arch`, named `name` in its header. */
+    async function findFamilyId(file: string, arch: string, name?: string) {
+        const catalog = await readCatalog(path.resolve(import.meta.dirname, '../../data/downloadable-models.json'));
+        return findModelFamily(catalog, path.resolve('models', file), arch, name)?.id;
+    }
+
+    it('tells Qwen3.8 from Qwen4, which share an architecture, by the catalog file or else by the model\'s name',
+        async () => {
+            expect(await findFamilyId('Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf', 'qwen4exp')).toBe('Qwen4-35B-A3B');
+            expect(await findFamilyId('Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf', 'qwen4exp'))
+                .toBe('Qwen3.8-Flash-Next');
+            // A renamed file: the name in its header
+            expect(await findFamilyId('mine.gguf', 'qwen4exp', 'Qwen4-35B-A3B')).toBe('Qwen4-35B-A3B');
+            expect(await findFamilyId('mine.gguf', 'qwen4exp', 'Qwen3.8-Flash-Next GSQ-RCO'))
+                .toBe('Qwen3.8-Flash-Next');
+            // A file of a pack the catalog lacks: its own name
+            expect(await findFamilyId('Qwen4-35B-A3B-Q8_0.gguf', 'qwen4exp')).toBe('Qwen4-35B-A3B');
+            expect(await findFamilyId('mine.gguf', 'qwen4exp', 'Other')).toBeUndefined();
+            // The header's name over the file's
+            expect(await findFamilyId('Qwen3.8-Flash-Next-custom.gguf', 'qwen4exp', 'Qwen4-35B-A3B'))
+                .toBe('Qwen4-35B-A3B');
+            // The one family of an architecture, whatever the model's name
+            expect(await findFamilyId('mine.gguf', 'deepseek41')).toBe('DeepSeek-V4.1-Flash');
+            expect(await findFamilyId('mine.gguf', 'llama')).toBeUndefined();
+        });
+
+    it('prefers the longest family id that a name holds, wherever the catalog lists it', async () => {
+        const catalog = await readCatalog(path.resolve(import.meta.dirname, '../../data/downloadable-models.json'));
+        const qwen4 = catalog.families.find(f => f.id === 'Qwen4-35B-A3B')!;
+        catalog.families.unshift({ ...qwen4, id: 'Qwen4', packs: [] });
+        expect(findModelFamily(catalog, 'mine.gguf', 'qwen4exp', 'Qwen4-35B-A3B')?.id).toBe('Qwen4-35B-A3B');
+        expect(findModelFamily(catalog, 'mine.gguf', 'qwen4exp', 'Qwen4-7B')?.id).toBe('Qwen4');
     });
 });
 
