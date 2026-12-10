@@ -3,7 +3,7 @@
 // (grouped entries), the prompt sets (gate/up and down), and the CPU lane on the same experts.  Random legal blocks: any
 // bit pattern with a sane F16 scale is one.  This is the H2 gate for a new type (IQ2_XS first): the kernel's integer sums
 // must equal ggml's weights times the same activations.
-//   iq_expert_test [--type 16,17,18,21,22,23,29] [--shape n_embd,n_ff] [--bench]
+//   iq_expert_test [--type 16,17,18,21,22,23,29] [--shape n_embd,n_ff] [--seed N] [--bench]
 //   iq_expert_test [--as T] --real <pack folder> <layer> <expert,expert,..> [x.f32]   a pack's experts (requantized
 //       to ggml type T) against a float reference
 #include "../../src/models/deepseekv41/ds4_gguf_cpu.hpp"
@@ -179,6 +179,7 @@ static void bench(int type) {
 
 // the experts' widths of the checks: a small shape by default; DeepSeek V4.1's is 5120,2304 (--shape)
 static int g_shape[2] = {512, 256};
+static unsigned long long g_seed = 11;
 
 // --dump F / --cmp F: every device output of a run as raw bits, to a file / against one (a kernel change that keeps the sums
 // exact and the float order must leave all of them identical)
@@ -666,6 +667,8 @@ int main(int argc, char** argv) {
                 std::printf("--shape takes n_embd,n_ff, multiples of 256\n");
                 return 2;
             }
+        } else if (std::string(argv[i]) == "--seed" && i + 1 < argc) {   // the random data's seed (default 11)
+            g_seed = std::strtoull(argv[++i], nullptr, 10);
         } else if (std::string(argv[i]) == "--type" && i + 1 < argc) {
             types.clear(); for (const char* p = argv[++i]; *p;) { types.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; }
         }
@@ -683,7 +686,7 @@ int main(int argc, char** argv) {
         }
         std::printf("---- device %d\n", devs[di]);
     }
-    std::mt19937_64 rng(11);
+    std::mt19937_64 rng(g_seed);
     std::normal_distribution<float> nd(0.f, 1.f);
     auto report = [&](const char* what, int type, double worst, double tol) {
         const bool ok = worst <= tol;
@@ -832,7 +835,7 @@ int main(int argc, char** argv) {
                 iq::SetArgs qs = q;
                 qs.h = sh; qs.ldx = E; qs.ldo = FF; qs.xh = nullptr; qs.y = nullptr;
                 if (!iq::set_gate_up(qs, 0)) { std::printf("scalar set_gate_up refused\n"); return 1; }
-                qs.xh = sh; qs.ldx = FF; qs.y = sy; qs.ldo = E;
+                qs.xh = mh; qs.ldx = FF; qs.y = sy; qs.ldo = E;   // (the matrix-core h: the down kernels alone differ)
                 if (!iq::set_down(qs, 0)) { std::printf("scalar set_down refused\n"); return 1; }
                 CK(hipDeviceSynchronize());
                 const long long scal = iq::hipk_launches() - n1;
@@ -861,6 +864,9 @@ int main(int argc, char** argv) {
                 report("wmma gate_up vs CPU", type, wg, type == 19 ? 1.5e-2 : 1e-2);
                 report("wmma down vs CPU", type, wd, 3e-3);
                 report("wmma vs scalar h", type, wx, type == 19 ? 1.5e-2 : 1e-2);
+                // (both down kernels read the same h: IQ4_XS measured 1.4e-4 .. 1.9e-4 at 512 x 256 and 5.1e-5 .. 6.9e-5 at
+                // 5120 x 2304 over 8 seeds on gfx1151, so 3e-3 keeps a 16x margin.  When each read its own run's h, an h
+                // that rounded to another fp16 value had made it 3.1e-2.)
                 report("wmma vs scalar y", type, wy, 3e-3);
             }
         }
