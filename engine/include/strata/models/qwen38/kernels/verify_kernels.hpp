@@ -17,6 +17,7 @@
 #include <cstdint>
 #include "strata/common/experts/expert_skips.hpp"
 #include "strata/common/kernels/window_ops.hpp"
+#include "strata/models/common/cpu_lane.hpp"
 
 namespace strata::kernels {
 
@@ -129,7 +130,14 @@ void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_
                    long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr,
                    bool partial = false, const unsigned long long* host = nullptr, const float* weights = nullptr,
                    const MissShare& miss = {});
-
+/// Single-token (T=1, 512 experts, top-10) fused native_router_top10 + resident_plan + lane_publish in one 256-thread
+/// launch. Bitwise identical to running the three launches back-to-back. When lane_slot.seq == nullptr, only the
+/// top-10 and all-resident plan are executed (ar_on path).
+void route_plan_publish_1(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer,
+                          const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
+                          long long capx, uint32_t* plan_err, bool partial, const unsigned long long* host,
+                          const MissShare& miss, const strata::models::LaneSlot& lane_slot, const float* x, int dim,
+                          int layer, int tag, uint32_t ring, void* stream);
 
 /// Rows of the S2/S4/S8 embedding for T token ids read from DEVICE memory; out (T, n).  Bitwise `embedding_gather`.
 void embedding_gather_dev(const uint8_t* codes, const float* scales, const float* offsets, const int32_t* tokens,

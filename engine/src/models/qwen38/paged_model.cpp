@@ -428,7 +428,7 @@ PagedCard& add_card(Model& m, Conversation& conv, PagedCards& cards, ModelCards&
 bool open_pages(Model& m, PagedCard& card, ModelCard& mc, const PagedSettings& s, int64_t max_experts,
                 std::string& err);
 bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err);
-bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
+bool open_ram(Model& m, PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
               strata::core::ExpertFiles& files, strata::core::RamExperts& ram, double& copy_back_gain,
               std::string& err);
 bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, SplitDrive& split,
@@ -1844,7 +1844,7 @@ bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err) {
 /// a GPU's pool evicts back to it is than an SSD read (`copy_back_gain`); it takes the profile's experts once the
 /// engine serves.  Its conversation layout has the whole model's regions, so that a paused conversation is one
 /// conversation in it wherever the layer cut is (PagedQwen::get_ram_span).
-bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
+bool open_ram(Model& m, PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
               strata::core::ExpertFiles& files, strata::core::RamExperts& ram, double& copy_back_gain,
               std::string& err) {
     std::vector<strata::core::ExpertKey> profile;
@@ -1856,7 +1856,7 @@ bool open_ram(Model& m, const PagedCards& cards, const ModelCards& model_cards, 
     for (size_t k = 0; k < model_cards.size(); ++k)
         prompt += get_prompt_bytes(m, model_cards[k], m.o.prefill_chunk, k + 1 < model_cards.size()).host;
     return get_card_layout(m, cards.back(), model_cards.back(), 0, m.g.n_layers, layout, err) &&
-           strata::serve::open_ram_pool(kProgram, s, files, m.o.resident_headroom, ring, layout, cards[0],
+           strata::serve::open_ram_pool(kProgram, s, files, m.o.resident_headroom, ring, layout, cards,
                                         get_blob_bytes(m, false), m.g.n_expert, profile, m.xcache.device_slot(0), prompt,
                                         ram, copy_back_gain, err);
 }

@@ -212,16 +212,24 @@ int main(int argc, char** argv) {
         // the engine reads a different layer's weights every time: rotate over `cold_sets` copies (13 MB each)
         std::vector<uint16_t*> cwd(cold_sets), cwu(cold_sets), cwi(cold_sets);
         const std::vector<uint8_t> qd = q8_0_of_bf16(wd, D), qu = q8_0_of_bf16(wu, LR);
-        std::vector<uint8_t*> cqd(cold_sets), cqu(cold_sets);
+        std::vector<uint8_t*> cqd(cold_sets), cqu(cold_sets), cpd(cold_sets), cpu(cold_sets);
         std::vector<float*> cwn(cold_sets);
+        const int64_t nbd = (int64_t) (wd.size() / 32), nbu = (int64_t) (wu.size() / 32);
         for (int c = 0; c < cold_sets; ++c) {
             cudaMalloc((void**) &cwd[c], wd.size() * 2); cudaMemcpy(cwd[c], wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
             cudaMalloc((void**) &cwu[c], wu.size() * 2); cudaMemcpy(cwu[c], wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
             cudaMalloc((void**) &cwi[c], wi.size() * 2); cudaMemcpy(cwi[c], wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
             cudaMalloc((void**) &cqd[c], qd.size()); cudaMemcpy(cqd[c], qd.data(), qd.size(), cudaMemcpyHostToDevice);
             cudaMalloc((void**) &cqu[c], qu.size()); cudaMemcpy(cqu[c], qu.data(), qu.size(), cudaMemcpyHostToDevice);
+            cudaMalloc((void**) &cpd[c], qd.size());
+            cudaMalloc((void**) &cpu[c], qu.size());
+            K::fused_gr_quantize_q8_0_planar(cwd[c], cpd[c], nbd, s);
+            K::fused_gr_quantize_q8_0_planar(cwu[c], cpu[c], nbu, s);
+            K::fused_gr_q8_planar_register(cpd[c], nbd);
+            K::fused_gr_q8_planar_register(cpu[c], nbu);
             cudaMalloc((void**) &cwn[c], wn.size() * 4); cudaMemcpy(cwn[c], wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
         }
+        cudaStreamSynchronize(s);
         uint8_t* dqm; unsigned* dcnt;   // the q8_1 image of mixed (STRATA_QFUSE_HC) as the engine asks for it
         cudaMalloc((void**) &dqm, (size_t) TM * (N / 32) * 36); cudaMalloc((void**) &dcnt, (N / 32) * 4);
         cudaMemset(dcnt, 0, (N / 32) * 4);
@@ -230,7 +238,7 @@ int main(int argc, char** argv) {
         cudaMalloc((void**) &dst, (size_t) iters * 4 * 8);
         std::vector<unsigned long long> hst((size_t) iters * 4);
         std::vector<K::FusedGrArgs> as((size_t) cold_sets * 8);
-        for (int T = t_lo; T <= t_hi; ++T) for (int f = 0; f < 3; ++f) {
+        for (int T = t_lo; T <= t_hi; ++T) for (int f = 0; f < 4; ++f) {
             K::fused_gr_set_fast(f == 1);
             for (int c = 0; c < cold_sets; ++c)
                 for (int t = 0; t < T; ++t) {
@@ -241,6 +249,7 @@ int main(int argc, char** argv) {
                     a.w_norm = cwn[c]; a.w_down = cwd[c]; a.w_up = cwu[c]; a.w_inject = cwi[c];
                     if (with_q) { a.q8_mixed = dqm + (size_t) t * (N / 32) * 36; a.q8_cnt = dcnt; }
                     if (f == 2) { a.q8_down = cqd[c]; a.q8_up = cqu[c]; }
+                    if (f == 3) { a.q8_down = cpd[c]; a.q8_up = cpu[c]; }
                     a.lo = dlo + (size_t) t * LR; a.rs = drs + (size_t) t * HC;
                     a.inject_out = dio + (size_t) t * HC; a.mixed = dmix + (size_t) t * N;
                 }

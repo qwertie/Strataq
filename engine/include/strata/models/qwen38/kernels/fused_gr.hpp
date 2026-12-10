@@ -63,6 +63,12 @@ void fused_gr_read(const FusedGrArgs& a, void* stream);
 /// The inverse for a path with no Q8 kernel: bf16 (round to nearest even) of d * q for `n_blocks` Q8_0 blocks.
 void fused_gr_dequant_q8_0(const uint8_t* q8, uint16_t* bf16, int64_t n_blocks, void* stream);
 void fused_gr_quantize_q8_0(const uint16_t* bf16, uint8_t* out, int64_t n_blocks, void* stream);
+/// Planar Q8_0 repack (exact same byte count: [qs: n_blocks * 32 int8 | d: n_blocks fp16]): lossless, 16-byte aligned
+/// payload for coalesced cached (__ldg) uint4 reads in fused_gr_read_multi.
+void fused_gr_pack_q8_0_host(const uint8_t* src, uint8_t* dst, int64_t n_blocks);
+void fused_gr_quantize_q8_0_planar(const uint16_t* bf16, uint8_t* out, int64_t n_blocks, void* stream);
+void fused_gr_q8_planar_register(const void* ptr, int64_t n_blocks);
+void fused_gr_q8_planar_unregister(const void* ptr);
 
 /// Plan v0.3 P6: the same read for up to 8 tokens that share the weights (a verify window): the weights are read
 /// once for all of them.  `a[t]` is token t's arguments (its own R, pending write, lo, rs, inject, mixed; the four

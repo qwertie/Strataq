@@ -348,6 +348,7 @@ struct Dev {
     int grp = 0, mi = 0;
     unsigned* xcnt = nullptr;
     unsigned* hccnt = nullptr;   // [kWin] hc_mix_split's per-token block counters (zeroed at allocation, left zero)
+    int64_t* d_pos = nullptr;    // [1] device copy of p0 for graph-captured T=1 decode
     // the head and the norms (the head's device: the last layer's)
     x3::Mat head;
     float *norm_w = nullptr, *d_norm = nullptr;
@@ -515,7 +516,8 @@ struct Layer {
           *hcf_fn = nullptr, *hcf_scale = nullptr, *hcf_base = nullptr, *gate_bias = nullptr, *eg_w = nullptr,
           *gate_bias_vl = nullptr;   // (the image tokens' routing bias, with the vision tower)
     uint16_t* i_wproj = nullptr;
-    float* gate_w = nullptr;   // the router's weights, F32 (DeepSeek's inference computes the gate in F32)
+    float* gate_w = nullptr;   // the router's weights, F32 (when not stored as BF16)
+    uint16_t* gate_w_bf16 = nullptr;   // the router's BF16 weights widened on the fly (bitwise identical, half bytes)
     uint8_t* win = nullptr;                     // [win] rows of kKvFp8 (kv_row_bytes)
     float *c_kv = nullptr, *c_score = nullptr;  // the compressor's partial group (ratio > 1)
     // a run of chunks' states on the way (feed_mark): the ring and the partial group as they were before a row, a set
@@ -883,6 +885,30 @@ struct Model::Impl {
     unsigned seq_issued = 0;
     std::atomic<bool> quit{false};
     bool sync_decode = strata::settings().is_on("ds4-sync", false);
+    bool decode_graph_on = strata::settings().is_on("ds4-graph", false);
+    int64_t* h_pos = nullptr;   // pinned host copy of p0 for graph-captured T=1 decode
+    struct DecodeGraphKey {
+        int n_logits = 0;
+        int idx_cap_r1 = 0, idx_cap_r2 = 0;
+        uint32_t prior_bits = 0;
+        uint32_t flags = 0;
+        uint64_t ptr_hash = 0;
+        bool operator==(const DecodeGraphKey& o) const {
+            return n_logits == o.n_logits && idx_cap_r1 == o.idx_cap_r1 && idx_cap_r2 == o.idx_cap_r2 &&
+                   prior_bits == o.prior_bits && flags == o.flags && ptr_hash == o.ptr_hash;
+        }
+    };
+    struct DecodeGraph {
+        bool valid = false;
+        bool warm = false;
+        bool disabled = false;
+        DecodeGraphKey key;
+        std::vector<cudaGraphExec_t> segs;
+        std::vector<int> seg_eg;   // eg_win index to finish before segs[i], or -1
+        int64_t experts_step = 0;
+    } decode_graph;
+    bool graph_capturing = false;
+    int graph_cap_r1 = 0, graph_cap_r2 = 0;
     // a window of one through moe_gate_up / moe_down (STRATA_DS4_MOE_TOKEN=0: win_experts, whose down rows run
     // before the wait for the CPU lane - the same bits, no faster)
     bool moe_token_path = strata::settings().is_on("ds4-moe-token", true);
@@ -1661,16 +1687,16 @@ struct Model::Impl {
                          const bool* tail) const;
 
     // a GGUF's matrices (BF16 / MXFP4) to its own kernels, EXL3 ones to x3's
-    static bool mv_any(const x3::MvJob* j, int n, cudaStream_t s) {
+    static bool mv_any(const x3::MvJob* j, int n, cudaStream_t s, bool save_xq = false) {
         bool g = false;
         for (int i = 0; i < n; ++i) g = g || j[i].m->fmt != 0;
-        return g ? gg::mv(j, n, s) : x3::mv(j, n, s);
+        return g ? gg::mv(j, n, s, save_xq) : x3::mv(j, n, s);
     }
-    bool mv(Dev& d, std::initializer_list<x3::MvJob> jobs, std::string& err) {
+    bool mv(Dev& d, std::initializer_list<x3::MvJob> jobs, std::string& err, bool save_xq = false) {
         x3::MvJob j[x3::kMaxMvJobs];
         int n = 0;
         for (const x3::MvJob& x : jobs) j[n++] = x;
-        if (!mv_any(j, n, d.st)) {
+        if (!mv_any(j, n, d.st, save_xq)) {
             err = "exl3 mv failed";
             return false;
         }
@@ -1929,6 +1955,9 @@ struct Model::Impl {
     // one thread: the layers device after device, the hand-offs through pinned memory and events
     void dbg_nf(const char* tag, int il, const float* dev, size_t n);   // DBG: non-finite count of a device buffer
     void dbg_h(const char* tag, Dev& d, int T);   // DBG: max |h| of the window's residual stream, after the queue drains
+    void clear_decode_graph();
+    bool can_use_decode_graph(int T, const WinPlan& wp) const;
+    bool run_decode_graph(int64_t p0, std::string& err);
     bool forward_serial(int64_t p0, int T, std::string& err);
 
     // threads: each device's thread enqueues its layers (a group's members each their share) at once, the

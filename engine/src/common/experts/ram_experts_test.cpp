@@ -387,6 +387,57 @@ int main() {
     const auto before_speed_test = traffic.get_counts();
     check(ram.time_ssd_reads(0) > 0 && traffic.get_counts() == before_speed_test,
           "the SSD speed probe leaves traffic counters unchanged");
+    {   // async keep_copies + use_blobs staging reuse wait through before_reuse
+        Ssd async_ssd;
+        RamExperts async_ram;
+        check(async_ram.open(async_ssd, 12 * kPage + 2 * 2 * kPage, 2, layout, config, kBlobs, kExperts, ranking, err),
+              err.c_str());
+        uint64_t ms = 0;
+        check(async_ram.refill(16, ms, err) == 9, "async test pool fills");
+        int waits = 0;
+        async_ram.set_before_reuse([&] { ++waits; });
+        std::vector<float> u(3 * kExperts, 1.0f);
+        u[0 * kExperts + 6] = 5.0f;
+        u[2 * kExperts + 0] = 0.1f;
+        std::vector<uint8_t> gpu6(kPage);
+        for (uint64_t j = 0; j < kPage; ++j)
+            gpu6[j] = get_byte(0, 6, j);
+        void* const fake_stream = (void*) (uintptr_t) 1;
+        check(async_ram.keep_copies({{{0, 6}, gpu6.data()}}, u, nullptr, fake_stream) == 1 && async_ram.holds(0, 6),
+              "async keep_copies admits the expert on the given stream");
+        const uint64_t ver_pending = async_ram.get_places_version();
+        check(async_ram.device_alias(0, 6) == nullptr, "device_alias hides an expert while its D2H copy is pending");
+        // Reading a different held expert does not wait; reading the pending one triggers before_reuse and clears it.
+        const int waits_after_keep = waits;
+        (void) async_ram.blob(0, 0);
+        check(waits == waits_after_keep, "reading a non-pending expert does not wait for D2H");
+        check(is_expert(async_ram.blob(0, 6), 0, 6) && waits == waits_after_keep + 1 &&
+                  async_ram.get_places_version() > ver_pending,
+              "reading a pending D2H expert waits via before_reuse and advances places_version");
+        // A second async keep_copies cleared explicitly by clear_pending_moves does not wait on subsequent reads.
+        u[0 * kExperts + 7] = 6.0f;
+        std::vector<uint8_t> gpu7(kPage);
+        for (uint64_t j = 0; j < kPage; ++j)
+            gpu7[j] = get_byte(0, 7, j);
+        check(async_ram.keep_copies({{{0, 7}, gpu7.data()}}, u, nullptr, fake_stream) == 1,
+              "second async keep_copies succeeds");
+        const uint64_t ver2 = async_ram.get_places_version();
+        const int waits2 = waits;
+        async_ram.clear_pending_moves();
+        check(async_ram.get_places_version() > ver2 && is_expert(async_ram.blob(0, 7), 0, 7) && waits == waits2,
+              "clear_pending_moves publishes pending D2H copies without waiting on read");
+        // use_blobs waits before reusing gpu_staging_ across consecutive SSD misses unless clear_pending_moves ran.
+        const ExpertKey miss1{0, 5};
+        const uint64_t b1 = kPage;
+        const int w_u0 = waits;
+        check(async_ram.use_blobs(&miss1, &b1, 1, [](const uint8_t* const*) { return true; }) && waits == w_u0,
+              "first SSD-miss use_blobs does not wait");
+        check(async_ram.use_blobs(&miss1, &b1, 1, [](const uint8_t* const*) { return true; }) && waits == w_u0 + 1,
+              "consecutive SSD-miss use_blobs waits before overwriting gpu_staging_");
+        async_ram.clear_pending_moves();
+        check(async_ram.use_blobs(&miss1, &b1, 1, [](const uint8_t* const*) { return true; }) && waits == w_u0 + 1,
+              "clear_pending_moves releases gpu_staging_ for reuse without waiting");
+    }
     std::printf("ram_experts_test: %d checks passed\n", checks);
     return 0;
 }

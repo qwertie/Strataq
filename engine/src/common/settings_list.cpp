@@ -1216,6 +1216,8 @@ constexpr SettingInfo kSettings[] = {
      "On by default: next expert reads go out as soon as ring slots free. 0 waits for the bounds first."},
     {"ds4-flow-stats", Switch, DSV41, Debug,
      "Prints timing statistics of each flow chunk pass to stderr. Off by default."},
+    {"ds4-graph", Switch, DSV41, OptIn,
+     "Captures single-GPU single-token DeepSeek decode into GPU graphs. Off by default; 1 turns it on."},
     {"ds4-head-per", Int, DSV41, Experimental,
      "Sets how many columns of the output head one step computes. Default comes from the engine's rule."},
     {"ds4-hipk", Int, DSV41, Default,

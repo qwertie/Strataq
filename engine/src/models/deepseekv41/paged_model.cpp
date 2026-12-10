@@ -640,7 +640,7 @@ int run_paged_engine(int argc, char** argv) {
     uint64_t prompt = 0;   // every card's prompt path's host buffers at the largest chunk
     for (const PagedCard& c : cards)
         prompt += model.get_prompt_buffers(c, model.get_prompt_ceiling(), model.get_prompt_ceiling()).host;
-    if (!strata::serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kCpuLaneExperts, layout, card, trunk,
+    if (!strata::serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kCpuLaneExperts, layout, cards, trunk,
                                       g.n_exp, get_ranking(m, 0, g.nl, false), card.experts.pool().page_address(0),
                                       prompt, ram, copy_back_gain, err)) {
         std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());

@@ -43,6 +43,9 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
     blob_bytes_ = blob_bytes;
     n_expert_ = n_expert;
     first_page_.assign(blob_bytes.size() * (size_t) n_expert, kNotResident);
+    d2h_pending_.assign(first_page_.size(), 0);
+    d2h_pending_list_.clear();
+    gpu_staging_busy_ = false;
     slot_bytes_ = (*std::max_element(blob_bytes.begin(), blob_bytes.end()) + 4095) / 4096 * 4096;
     ring_slots_ = (size_t) std::max(ring, 1);
     ring_owner_.assign(ring_slots_, -1);
@@ -69,10 +72,21 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
     hooks.load = [this](const ExpertKey* keys, const int32_t* firsts, size_t n, std::string& e) {
         if (!copy_from_.empty()) {   // (keep_copies' experts)
             bool ok = true;
-            for (size_t i = 0; i < n && ok; ++i)
+            for (size_t i = 0; i < n && ok; ++i) {
                 ok = gpu_copy_2d_async(get_page(firsts[i]), 0, copy_from_[i], 0,
-                                       (size_t) blob_bytes_[(size_t) keys[i].layer], 1, nullptr);
-            if (gpu_stream_synchronize(nullptr) && ok)
+                                       (size_t) blob_bytes_[(size_t) keys[i].layer], 1, copy_stream_);
+            }
+            if (copy_stream_ != nullptr && ok) {
+                for (size_t i = 0; i < n; ++i) {
+                    const size_t idx = index_of(keys[i].layer, keys[i].expert);
+                    if (!d2h_pending_[idx]) {
+                        d2h_pending_[idx] = 1;
+                        d2h_pending_list_.push_back(idx);
+                    }
+                }
+                return true;
+            }
+            if (gpu_stream_synchronize(copy_stream_) && ok)
                 return true;
             e = "copying " + std::to_string(n) + " experts in failed";
             return false;
@@ -89,6 +103,7 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
     hooks.before_reuse = [this] {
         if (before_reuse_)
             before_reuse_();
+        clear_pending_moves_locked();
     };
     pages_.set_hooks(std::move(hooks));
     ranking_ = ranking;
@@ -113,9 +128,18 @@ bool RamExperts::use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t 
                            const std::function<bool(const uint8_t* const*)>& use) {
     const std::unique_lock lock(mu_);
     uint64_t need = 0;
-    for (size_t i = 0; i < n; ++i)
-        if ((size_t) keys[i].layer >= blob_bytes_.size() || !holds(keys[i].layer, keys[i].expert))
+    for (size_t i = 0; i < n; ++i) {
+        if ((size_t) keys[i].layer >= blob_bytes_.size() || !holds(keys[i].layer, keys[i].expert)) {
             need += bytes[i];
+        } else {
+            wait_d2h_if_pending(index_of(keys[i].layer, keys[i].expert));
+        }
+    }
+    if (need > 0 && gpu_staging_busy_) {
+        if (before_reuse_)
+            before_reuse_();
+        clear_pending_moves_locked();
+    }
     if (need > gpu_staging_bytes_) {
         free(gpu_staging_);
         gpu_staging_ = alloc(need);
@@ -143,7 +167,10 @@ bool RamExperts::use_blobs(const ExpertKey* keys, const uint64_t* bytes, size_t 
             return false;
         count_ssd_read(pages_.traffic(), t0, need);
     }
-    return use(from.data());
+    const bool ok = use(from.data());
+    if (ok && need > 0)
+        gpu_staging_busy_ = true;
+    return ok;
 }
 
 bool RamExperts::keep_copy(ExpertKey key, const uint8_t* bytes, const std::vector<float>& usage) {
@@ -151,7 +178,7 @@ bool RamExperts::keep_copy(ExpertKey key, const uint8_t* bytes, const std::vecto
 }
 
 int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
-                            std::vector<bool>* copied) {
+                            std::vector<bool>* copied, void* copy_stream) {
     const std::unique_lock lock(mu_);
     const auto usage_at = [&](size_t i) { return i < usage.size() ? usage[i] : 0.0f; };
     const auto count = [&](ExpertKey k) { return usage_at(index_of(k.layer, k.expert)); };
@@ -204,8 +231,10 @@ int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vect
     }
     for (const size_t i : from)
         copy_from_.push_back(leaving[i].bytes);
+    copy_stream_ = copy_stream;
     std::string err;
     const int got = pages_.land(claims, err);
+    copy_stream_ = nullptr;
     copy_from_.clear();
     if (copied != nullptr) {
         copied->assign(leaving.size(), false);
@@ -213,6 +242,11 @@ int RamExperts::keep_copies(const std::vector<Leaving>& leaving, const std::vect
             (*copied)[from[j]] = true;
     }
     return std::max(got, 0);
+}
+
+void RamExperts::clear_pending_moves() {
+    const std::unique_lock lock(mu_);
+    clear_pending_moves_locked();
 }
 
 bool RamExperts::use_if_held(ExpertKey key) {
@@ -255,9 +289,11 @@ double RamExperts::time_copy_in(const uint8_t* bytes, uint64_t n) {
 const uint8_t* RamExperts::blob(int64_t layer, int64_t expert) {
     const std::unique_lock lock(mu_);
     if (holds(layer, expert)) {
+        const size_t idx = index_of(layer, expert);
+        wait_d2h_if_pending(idx);
         ++pages_.traffic().hits;
         return get_page((int32_t) pages_.pool().use_expert({(int32_t) layer, (int32_t) expert},
-                                                           first_page_[index_of(layer, expert)]));
+                                                           first_page_[idx]));
     }
     ++pages_.traffic().misses;
     if (const uint8_t* staged = find_staged(layer, expert))
@@ -268,8 +304,10 @@ const uint8_t* RamExperts::blob(int64_t layer, int64_t expert) {
 }
 
 const uint8_t* RamExperts::device_alias(int64_t layer, int64_t expert) const {
-    const int32_t first = first_page_[index_of(layer, expert)];
-    if (!page_locked_ || first == kNotResident)
+    const std::shared_lock lock(mu_);
+    const size_t idx = index_of(layer, expert);
+    const int32_t first = first_page_[idx];
+    if (!page_locked_ || first == kNotResident || (!d2h_pending_list_.empty() && d2h_pending_[idx]))
         return nullptr;
     const uint8_t* page = get_page(first);
     const auto chunk = std::prev(views_.upper_bound(page));
@@ -283,13 +321,39 @@ bool RamExperts::copy_blob(int64_t layer, int64_t expert, uint8_t* dst) {
 
 bool RamExperts::copy_blobs(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, size_t n) {
     Reads reads;
-    {
-        const std::shared_lock lock(mu_);
-        for (size_t i = 0; i < n; ++i)
-            if (const int32_t first = first_page_[index_of(layers[i], experts[i])]; first != kNotResident)
+    const auto copy_or_queue = [&] {
+        for (size_t i = 0; i < n; ++i) {
+            if (const int32_t first = first_page_[index_of(layers[i], experts[i])]; first != kNotResident) {
                 std::memcpy(dst[i], get_page(first), (size_t) blob_bytes_[(size_t) layers[i]]);
-            else
+            } else {
                 reads.add(layers[i], experts[i], dst[i]);
+            }
+        }
+    };
+    {
+        std::shared_lock lock(mu_);
+        bool need_wait = false;
+        if (!d2h_pending_list_.empty()) {
+            for (size_t i = 0; i < n; ++i) {
+                const size_t idx = index_of(layers[i], experts[i]);
+                if (first_page_[idx] != kNotResident && d2h_pending_[idx]) {
+                    need_wait = true;
+                    break;
+                }
+            }
+        }
+        if (need_wait) {
+            lock.unlock();
+            const std::unique_lock ulock(mu_);
+            if (!d2h_pending_list_.empty()) {
+                if (before_reuse_)
+                    before_reuse_();
+                clear_pending_moves_locked();
+            }
+            copy_or_queue();
+        } else {
+            copy_or_queue();
+        }
     }
     pages_.traffic().hits += n - reads.dst.size();
     pages_.traffic().misses += reads.dst.size();
@@ -299,9 +363,13 @@ bool RamExperts::copy_blobs(const int32_t* layers, const int32_t* experts, uint8
 void RamExperts::prefetch(int64_t layer, const int64_t* experts, int64_t n) {
     const std::unique_lock lock(mu_);
     Reads reads;
-    for (int64_t i = 0; i < n; ++i)
-        if (!holds(layer, experts[i]) && find_staged(layer, experts[i]) == nullptr)
+    for (int64_t i = 0; i < n; ++i) {
+        if (holds(layer, experts[i])) {
+            wait_d2h_if_pending(index_of(layer, experts[i]));
+        } else if (find_staged(layer, experts[i]) == nullptr) {
             reads.add(layer, experts[i], take_place(layer, experts[i]));
+        }
+    }
     (void) read_in(reads);   // blob() reads them again, and fails there
 }
 
@@ -409,7 +477,7 @@ int RamExperts::admit_staged() {
 
 void RamExperts::set_first_page(size_t index, int32_t first) {
     first_page_[index] = first;
-    ++places_version_;
+    places_version_.fetch_add(1, std::memory_order_release);
 }
 
 /// Gets the next buffer of the staging ring for an expert the pool does not hold; it keeps the expert's bytes until
@@ -425,6 +493,24 @@ uint8_t* RamExperts::take_slot(int64_t layer, int64_t expert) {
 const uint8_t* RamExperts::find_staged(int64_t layer, int64_t expert) const {
     const auto at = std::find(ring_owner_.begin(), ring_owner_.end(), (int64_t) index_of(layer, expert));
     return at == ring_owner_.end() ? nullptr : ring_ + (size_t) (at - ring_owner_.begin()) * slot_bytes_;
+}
+
+void RamExperts::wait_d2h_if_pending(size_t index) {
+    if (d2h_pending_list_.empty() || !d2h_pending_[index])
+        return;
+    if (before_reuse_)
+        before_reuse_();
+    clear_pending_moves_locked();
+}
+
+void RamExperts::clear_pending_moves_locked() {
+    gpu_staging_busy_ = false;
+    if (d2h_pending_list_.empty())
+        return;
+    for (const size_t idx : d2h_pending_list_)
+        d2h_pending_[idx] = 0;
+    d2h_pending_list_.clear();
+    places_version_.fetch_add(1, std::memory_order_release);
 }
 
 }  // namespace strata::core

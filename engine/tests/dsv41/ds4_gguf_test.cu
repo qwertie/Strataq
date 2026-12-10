@@ -862,8 +862,8 @@ void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
         a.n_embd = D;
         a.n_ff = F;
         a.limit = lim;
-        gg::moe_gate_up(a, dx + (size_t) t * D, dh, s);
-        gg::moe_down(a, dh, dsh + (size_t) t * D, dout, s);
+        gg::moe_gate_up(a, dx + (size_t) t * D, nullptr, s);
+        gg::moe_down(a, nullptr, dsh + (size_t) t * D, dout, s);
         CU(cudaStreamSynchronize(s));
         CU(cudaMemcpy(tok.data() + (size_t) t * D, dout, (size_t) D * 4, cudaMemcpyDeviceToHost));
     }
@@ -1275,6 +1275,45 @@ void bench(cudaStream_t s) {
             timed(what, (double) bytes, [&] { gg::mv(&j, 1, s); });
             cudaFree(dw), cudaFree(dx), cudaFree(dy);
         }
+    {   // Cold-DRAM (>80 MB rotating slab) Q5_K dense shapes matching DeepSeek V4.1-Flash decode
+        const std::pair<int, int> q5_shapes[] = {
+            {1280, 32768}, {8192, 5120}, {5120, 4608}, {2304, 5120}, {5120, 129280}
+        };
+        for (const auto& kn : q5_shapes) {
+            const int k = kn.first, n = kn.second;
+            const size_t rb = gg::type_row_bytes(gg::iq::kQ5_K, k);
+            const size_t bytes = rb * (size_t) n;
+            const int sets = std::max(1, (int) ((96ull << 20) / std::max<size_t>(bytes, 1)) + 1);
+            const size_t stride = (bytes + 255) & ~(size_t) 255;
+            uint8_t* dw = nullptr;
+            float *dx = nullptr, *dy = nullptr;
+            CU(cudaMalloc(&dw, stride * (size_t) sets));
+            CU(cudaMemset(dw, 0x55, stride * (size_t) sets));
+            CU(cudaMalloc(&dx, (size_t) k * 4));
+            CU(cudaMemset(dx, 0x3c, (size_t) k * 4));
+            CU(cudaMalloc(&dy, (size_t) n * 4));
+            std::vector<x3::Mat> ms(sets);
+            std::vector<x3::MvJob> js(sets);
+            for (int c = 0; c < sets; ++c) {
+                ms[c].fmt = gg::kFmtGG;
+                ms[c].K = gg::iq::kQ5_K;
+                ms[c].raw = dw + (size_t) c * stride;
+                ms[c].k = k;
+                ms[c].n = n;
+                js[c].m = &ms[c];
+                js[c].xf = dx;
+                js[c].y = dy;
+            }
+            int idx = 0;
+            char what[64];
+            std::snprintf(what, sizeof(what), "mv Q5_K COLD(%d) %dx%d", sets, n, k);
+            timed(what, (double) bytes, [&] {
+                gg::mv(&js[idx], 1, s);
+                idx = (idx + 1) % sets;
+            });
+            cudaFree(dw), cudaFree(dx), cudaFree(dy);
+        }
+    }
     {   // a token's 6 experts at full size
         const int D = 5120, F = 2304;
         Experts E = make_experts(D, F, 6);
@@ -1733,6 +1772,123 @@ int main(int argc, char** argv) {
     cudaStream_t s;
     CU(cudaStreamCreate(&s));
     if (!gg::prepare(s)) return 1;
+    if (argc >= 2 && std::strcmp(argv[1], "--bench-mv") == 0) {
+        bench(s);
+        // Also time COLD-DRAM (>128 MB rotating) 5-expert token decode + dense Q8_0 / hc_mix_split / gate_w
+        const std::pair<int, int> ds_pairs[] = {
+            {gg::iq::kIQ1_M, gg::iq::kIQ1_M}, {gg::iq::kIQ1_M, gg::iq::kIQ2_XXS},
+            {gg::iq::kIQ2_XXS, gg::iq::kIQ1_M}, {gg::iq::kIQ2_XS, gg::iq::kIQ2_XS}
+        };
+        cudaEvent_t ea, eb;
+        cudaEventCreate(&ea);
+        cudaEventCreate(&eb);
+        const int D = 5120, F = 2304;
+        for (const auto& pr : ds_pairs) {
+            constexpr int kSets = 4, kK = 5;
+            QExperts E = make_q(D, F, kSets * kK, pr.first, pr.second);
+            std::vector<unsigned long long*> dpps(kSets);
+            for (int c = 0; c < kSets; ++c) {
+                std::vector<unsigned long long> pp(8, 0ull);
+                for (int i = 0; i < kK; ++i) pp[i] = (unsigned long long) (E.dev + (size_t) (c * kK + i) * E.blob);
+                dpps[c] = dev(pp);
+            }
+            float* dpw = dev(std::vector<float>(8, 0.1f));
+            float* dx = dev(std::vector<float>(D, 0.01f));
+            float* dout = dev(std::vector<float>(D));
+            x3::MoeArgs ma;
+            ma.plan_w = dpw; ma.lay = E.lay; ma.k = kK; ma.n_embd = D; ma.n_ff = F; ma.limit = 10.0f;
+            const double gu = (double) kK * 2 * F * E.rb(0), dn = (double) kK * D * E.rb(2);
+            int cur = 0;
+            auto timed = [&](const char* what, double bytes, auto&& fn) {
+                fn();
+                CU(cudaStreamSynchronize(s));
+                cudaEventRecord(ea, s);
+                for (int i = 0; i < 40; ++i) fn();
+                cudaEventRecord(eb, s);
+                CU(cudaEventSynchronize(eb));
+                float ms = 0;
+                cudaEventElapsedTime(&ms, ea, eb);
+                std::printf("bench %-40s %8.1f us  %6.0f GB/s\n", what, ms * 1000 / 40, bytes / (ms / 40 * 1e-3) / 1e9);
+            };
+            char what[96];
+            std::snprintf(what, sizeof(what), "COLD 5 %s/%s (gu+dn fused)", tn(pr.first), tn(pr.second));
+            timed(what, gu + dn, [&] {
+                ma.plan_ptr = dpps[cur]; cur = (cur + 1) % kSets;
+                gg::moe_gate_up(ma, dx, nullptr, s); gg::moe_down(ma, nullptr, nullptr, dout, s);
+            });
+            timed("  COLD gate/up alone (fused hq)", gu, [&] {
+                ma.plan_ptr = dpps[cur]; cur = (cur + 1) % kSets;
+                gg::moe_gate_up(ma, dx, nullptr, s);
+            });
+            timed("  COLD down + combine alone", dn, [&] {
+                ma.plan_ptr = dpps[cur]; cur = (cur + 1) % kSets;
+                gg::moe_down(ma, nullptr, nullptr, dout, s);
+            });
+            for (auto* p : dpps) cudaFree(p);
+            cudaFree(E.dev), cudaFree(dpw), cudaFree(dx), cudaFree(dout);
+        }
+        {   // COLD Q8_0 (wq_a+wkv), hc_mix_split (24x20480 F32), gemv_bf16_f32 (384x5120 BF16)
+            constexpr int kS = 12;
+            const size_t q8_n1 = 1280, q8_n2 = 512, q8_k = 5120;
+            const size_t b1 = gg::q8_row_bytes(q8_k) * q8_n1, b2 = gg::q8_row_bytes(q8_k) * q8_n2;
+            const size_t st1 = (b1 + 255) & ~255ull, st2 = (b2 + 255) & ~255ull;
+            uint8_t *w1 = nullptr, *w2 = nullptr;
+            CU(cudaMalloc(&w1, st1 * kS)); CU(cudaMemset(w1, 0x33, st1 * kS));
+            CU(cudaMalloc(&w2, st2 * kS)); CU(cudaMemset(w2, 0x33, st2 * kS));
+            float *dx = dev(std::vector<float>(q8_k, 0.01f)), *y1 = dev(std::vector<float>(q8_n1)), *y2 = dev(std::vector<float>(q8_n2));
+            std::vector<x3::Mat> m1(kS), m2(kS);
+            for (int c = 0; c < kS; ++c) {
+                m1[c].fmt = gg::kFmtQ8_0; m1[c].raw = w1 + c * st1; m1[c].k = q8_k; m1[c].n = q8_n1;
+                m2[c].fmt = gg::kFmtQ8_0; m2[c].raw = w2 + c * st2; m2[c].k = q8_k; m2[c].n = q8_n2;
+            }
+            int idx = 0;
+            auto timed = [&](const char* what, double bytes, auto&& fn) {
+                fn(); CU(cudaStreamSynchronize(s));
+                cudaEventRecord(ea, s);
+                for (int i = 0; i < 48; ++i) fn();
+                cudaEventRecord(eb, s); CU(cudaEventSynchronize(eb));
+                float ms = 0; cudaEventElapsedTime(&ms, ea, eb);
+                std::printf("bench %-40s %8.1f us  %6.0f GB/s\n", what, ms * 1000 / 48, bytes / (ms / 48 * 1e-3) / 1e9);
+            };
+            timed("COLD Q8_0 wq_a+wkv (1280+512)x5120", (double) (b1 + b2), [&] {
+                x3::MvJob j[2];
+                j[0].m = &m1[idx]; j[0].xf = dx; j[0].y = y1; j[0].ncol = 1;
+                j[1].m = &m2[idx]; j[1].xf = dx; j[1].y = y2; j[1].ncol = 1;
+                idx = (idx + 1) % kS;
+                gg::mv(j, 2, s);
+            });
+            cudaFree(w1), cudaFree(w2), cudaFree(dx), cudaFree(y1), cudaFree(y2);
+            // hc_mix_split COLD (24 x 20480 F32 = 1.97 MB x 48 = 94 MB)
+            constexpr int kH = 48;
+            const size_t hbytes = 24ull * 20480 * 4;
+            float *fn_w = nullptr, *dh = dev(std::vector<float>(20480, 0.01f)), *dmix = dev(std::vector<float>(32));
+            float *dsc = dev(std::vector<float>(4, 0.1f)), *dbs = dev(std::vector<float>(32, 0.0f));
+            float *dpre = dev(std::vector<float>(8)), *dpost = dev(std::vector<float>(8)), *dcomb = dev(std::vector<float>(64));
+            unsigned* dcnt = dev(std::vector<unsigned>(1, 0u));
+            CU(cudaMalloc(&fn_w, hbytes * kH)); CU(cudaMemset(fn_w, 0x3c, hbytes * kH));
+            idx = 0;
+            timed("COLD hc_mix_split 24x20480 F32", (double) hbytes, [&] {
+                dk::hc_mix_split(dh, fn_w + (size_t) idx * 24 * 20480, 20480, 24, 1, 1e-6f, dmix, dcnt, dsc, dbs, 4, 20, 1e-6f, dpre, dpost, dcomb, s);
+                idx = (idx + 1) % kH;
+            });
+            cudaFree(fn_w), cudaFree(dh), cudaFree(dmix), cudaFree(dsc), cudaFree(dbs), cudaFree(dpre), cudaFree(dpost), cudaFree(dcomb), cudaFree(dcnt);
+            // gemv_bf16_f32 COLD (384 x 5120 BF16 = 3.93 MB x 24 = 94 MB)
+            constexpr int kG = 24;
+            const size_t gbytes = 384ull * 5120 * 2;
+            uint16_t* gw = nullptr;
+            CU(cudaMalloc(&gw, gbytes * kG)); CU(cudaMemset(gw, 0x3c, gbytes * kG));
+            float *gx = dev(std::vector<float>(5120, 0.01f)), *gy = dev(std::vector<float>(1024));
+            idx = 0;
+            timed("COLD gemv_bf16_f32 384x5120", (double) gbytes, [&] {
+                dk::gemv_bf16_f32(gw + (size_t) idx * 384 * 5120, gx, 384, 5120, 1, gy, 1024, s);
+                idx = (idx + 1) % kG;
+            });
+            cudaFree(gw), cudaFree(gx), cudaFree(gy);
+        }
+        cudaEventDestroy(ea);
+        cudaEventDestroy(eb);
+        return 0;
+    }
     if (argc >= 2 && std::strcmp(argv[1], "--bench") == 0) {
         bench(s);
         bench_q(s);

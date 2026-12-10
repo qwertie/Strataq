@@ -43,6 +43,8 @@ struct PagedCard {
     /// an earlier card (the test of a split on one GPU)
     std::string id;
     strata::core::LinkSpeed link;                 ///< its link to RAM, measured at start
+    /// this card's copy-back vs SSD speed ratio (open_ram_pool; < 0: unmeasured, fall back to engine-wide gain)
+    double copy_back_gain = -1.0;
     double layer_ms = 0;                          ///< the predicted ms of one layer of a decode window on it
     strata::core::ExpertPages experts;            ///< the page pool: its experts and the conversations' pages
     /// the most experts one refill puts into its pool (strata::core::get_refill_batch)

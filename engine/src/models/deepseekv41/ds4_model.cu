@@ -216,6 +216,7 @@ Model::Impl::~Impl() {
         }
     quit.store(true);
     lane.stop();
+    clear_decode_graph();
     for (size_t di = 0; di < prof_pool.size(); ++di) {
         if (cudaSetDevice((int) di) != cudaSuccess) continue;
         for (cudaEvent_t e : prof_pool[di]) (void) gpu::destroy_event(e);

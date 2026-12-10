@@ -1294,7 +1294,10 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     hc_split(c.mix, l.hcf_scale, l.hcf_base, H, g.sinkhorn, g.hc_eps, T, c.f_pre, c.f_post, c.f_comb, s);
     hc_pre_norm(c.h, c.a_pre, l.ffn_norm, D, H, T, g.eps, c.x, s);
     x3::rows_f16(c.x, D, nullptr, T, D, c.x16, s);
-    gemv_f32(l.gate_w, c.x, l.n_exp, D, T, c.glog, 1024, s);   // (F32 x: the token path's bits)
+    if (l.gate_w_bf16 != nullptr)
+        gemv_bf16_f32(l.gate_w_bf16, c.x, l.n_exp, D, T, c.glog, 1024, s);
+    else
+        gemv_f32(l.gate_w, c.x, l.n_exp, D, T, c.glog, 1024, s);   // (F32 x: the token path's bits)
     for (int r0 = 0; r0 < T; r0 += kVlRows) {   // (route()'s image bits cover kVlRows rows a call)
         const int nr = std::min(kVlRows, T - r0);
         VlBits vb;

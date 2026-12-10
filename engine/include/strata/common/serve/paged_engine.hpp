@@ -295,7 +295,7 @@ std::vector<strata::core::ExpertKey> get_ram_ranking(const std::vector<strata::c
 /// empty: the engine's start-up fill brings in the experts in get_ram_ranking's order as far as they fit.  Says on
 /// stderr after `program` what it took.
 bool open_ram_pool(const std::string& program, const PagedSettings& s, strata::core::ExpertFiles& files,
-                   uint64_t headroom, int ring, const strata::core::StateLayout& layout, const PagedCard& card,
+                   uint64_t headroom, int ring, const strata::core::StateLayout& layout, PagedCards& cards,
                    const std::vector<uint64_t>& blob_bytes, int64_t n_expert,
                    const std::vector<strata::core::ExpertKey>& profile, const uint8_t* gpu_bytes,
                    uint64_t prompt_bytes, strata::core::RamExperts& ram, double& copy_back_gain, std::string& err);
