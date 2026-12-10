@@ -1,21 +1,35 @@
 /** Checks whole-model answers by where the experts run, for the paged engines (strata-qwen4, strata-ds41): do the
  *  CPU's experts give essentially the GPU's answers, and did a change move the answers?
- *  (engine/tests/model_parity/README.md) node scripts/model-parity.ts run iq3_s --out ../results/parity/q38
- *  [--save] [--exact] [-- --gpu-mib 55800] node scripts/model-parity.ts compare NEW.json.gz [--snapshot
- *  OLD.json.gz] [--exact] `run` starts the engine of a model configuration (a name from the model configurations
- *  folder, --user-data, default: the checkout's `user-data`; or a path to a model configuration file), runs every
- *  setup on it (scripts/parity/setups.ts) and compares them with the pack's newest snapshot in
- *  engine/tests/model_parity, or with --snapshot FILE. It writes OUT.json.gz, and the engine's logs beside it.
- *  Arguments after `--` go to the engine last. Its other options: --exe FILE the engine program (default: the model
- *  configuration's) --tokens N the forced answer's tokens: a new answer's (default 128), or the first N of the
- *  snapshot's (a short check, compared with its first positions) --seed N chooses the mixed setups' experts
- *  (default 1) --no-snapshot compare with no snapshot, and generate a new answer --save keep the result as the
- *  pack's newest snapshot --exact pass only when every setup is bitwise the snapshot's --noise-env N=V start the
- *  engine again with this setting and run `gpu` there as `noise_env` --gpu-stream start the engine again with
- *  --gpu-experts-only and run `gpu_stream` there `compare` prints the same table for two saved results (default
- *  snapshot: the pack's newest other than NEW). Both exit with 1 on a FAIL. The route prior and expert skips are
- *  set to 0 during the run (they make routing depend on placement) and put back after. strata-qwen4 starts with
- *  --pcie-frac 0, so that its GPU computes no expert a setup places on the CPU. */
+ *  (engine/tests/model_parity/README.md)
+ *
+ *      node scripts/model-parity.ts run iq3_s --out ../results/parity/q38 [--save] [--exact] [-- --gpu-mib 55800]
+ *      node scripts/model-parity.ts compare NEW.json.gz [--snapshot OLD.json.gz] [--exact]
+ *
+ *  `run` starts the engine of a model configuration (a name from the model configurations folder, --user-data,
+ *  default: the checkout's `user-data`; or a path to a model configuration file), runs every setup on it
+ *  (scripts/parity/setups.ts) and compares them with the pack's newest snapshot in engine/tests/model_parity, or with
+ *  --snapshot FILE. It writes OUT.json.gz, and the engine's logs beside it. Arguments after `--` go to the engine
+ *  last. Its other options:
+ *
+ *      --exe FILE        the engine program (default: the model configuration's)
+ *      --tokens N        the forced answer's tokens: a new answer's (default 128), or the first N of the snapshot's
+ *                        (a short check, compared with its first positions)
+ *      --seed N          chooses the mixed setups' experts (default 1)
+ *      --no-snapshot     compare with no snapshot, and generate a new answer
+ *      --save            keep the result as the pack's newest snapshot
+ *      --exact           pass only when every setup is bitwise the snapshot's
+ *      --noise-env N=V   start the engine again with this setting and run `gpu` there as `noise_env`
+ *      --prompt-file F   ask this file's text instead of the short question: only the question runs on the prompt
+ *                        path (the answer is fed in decode steps), so a long one checks that path's settings;
+ *                        ignored when there is a snapshot
+ *      --gpu-stream      start the engine again with --gpu-experts-only and run `gpu_stream` there
+ *
+ *  `compare` prints the same table for two saved results (default snapshot: the pack's newest other than NEW). Both
+ *  exit with 1 on a FAIL.
+ *
+ *  The route prior and expert skips are set to 0 during the run (they make routing depend on placement) and put
+ *  back after. strata-qwen4 starts with --pcie-frac 0, so that its GPU computes no expert a setup places on the CPU.
+ */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -54,6 +68,7 @@ const OPTIONS = {
     save: { type: 'boolean' },
     exact: { type: 'boolean' },
     'noise-env': { type: 'string' },
+    'prompt-file': { type: 'string' },
     'gpu-stream': { type: 'boolean' },
 } as const;
 
@@ -111,10 +126,11 @@ async function run(o: Options, configName: string, engineArgs: string[]): Promis
     let result: ParityResult;
     try {
         const { prompt, forced, setups, experts } = await withEngine(getStart(''), async model => {
-            const conversation = fromOpenAI({ messages: [{ role: 'user', content: PROMPT }],
+            const question = o['prompt-file'] ? readFileSync(o['prompt-file'], 'utf8') : PROMPT;
+            const conversation = fromOpenAI({ messages: [{ role: 'user', content: question }],
                 chat_template_kwargs: { enable_thinking: false } }, model.family);
             const prompt = snapshot?.prompt
-                ?? { text: PROMPT, ids: model.tokenizer.encode(model.renderPrompt(conversation), true) };
+                ?? { text: question, ids: model.tokenizer.encode(model.renderPrompt(conversation), true) };
             const forced = snapshot ? snapshot.forced.slice(0, tokens)
                 : await generateAnswer(model.engine, prompt.ids, tokens ?? ANSWER_TOKENS);
             return { prompt, forced, ...await runSetups(model.engine, prompt.ids, forced, seed) };

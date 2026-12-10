@@ -45,6 +45,9 @@ struct Finish {
     // (last: Metal's FinishIn mirrors the fields above and ignores these; Metal never batches conversations)
     int n_rpos = 0;          // > 0: the positions from rpos, not pos and pos_step (several conversations' rows)
     int rpos[kWin] = {};
+    const int64_t* pos_ptr = nullptr;   // non-null: read p0 from device (*pos_ptr) for graph-captured decode
+    int pos_div = 0;                    // > 0: row = (*pos_ptr) / pos_div, pos = row * pos_step
+    int check_mod = 0;                  // > 0: skip kernel when (*pos_ptr + 1) % check_mod != 0
 };
 void finish(float* x, int n_vec, int len, long long stride, const Finish& f, cudaStream_t s);
 
@@ -63,8 +66,9 @@ void hc_split(const float* mixes, const float* scale, const float* base, int hc,
 void hc_pre_norm(const float* h, const float* mix, const float* w, int dim, int hc, int T, float eps, float* x,
                  cudaStream_t s);
 /// out[t][k][e] = post[t][k] y[t][e] + sum_j comb[t][j][k] res[t][j][e]  (out must not alias res).
+/// When pre_src and pre_dst are non-null, also copies the T * 8 floats of pre_src -> pre_dst in the same launch.
 void hc_post(const float* y, const float* res, const float* post, const float* comb, int dim, int hc, int T,
-             float* out, cudaStream_t s);
+             float* out, cudaStream_t s, const float* pre_src = nullptr, float* pre_dst = nullptr);
 /// hc_post with out = res (h), the same arithmetic: a chunk keeps one copy of its streams.
 void hc_post_inplace(const float* y, float* h, const float* post, const float* comb, int dim, int hc, int T,
                      cudaStream_t s);
@@ -82,6 +86,8 @@ void gemv_f16_rows(const uint16_t* W, const float* x, size_t ldx, int n, int k, 
 /// inference computes them (linear(x.float(), weight.float())) - a warp a row, the same summing order for any T, so
 /// the token, window and chunk paths get the same bits.
 void gemv_f32(const float* W, const float* x, int n, int k, int T, float* y, int ldy, cudaStream_t s);
+/// Same as gemv_f32 with BF16 weights widened on the fly (bitwise identical to gemv_f32 on BF16-origin weights, half the bytes).
+void gemv_bf16_f32(const uint16_t* W, const float* x, int n, int k, int T, float* y, int ldy, cudaStream_t s);
 
 /// The router, row t: scores = sqrt(softplus(logits[t])) (n experts, rows 1024 apart), the top `k` of scores + bias;
 /// weights from the unbiased scores, each pick's share of the top `k_model` picks' scores (+1e-20) times route_scale
@@ -108,7 +114,7 @@ void swiglu(const float* g, const float* u, int n, float lim, float* h, cudaStre
 /// completes a group writes the group's pooled latent (softmax over the slots, per value, then rmsnorm(w)) to the next
 /// row of latent.
 void compress_win(const float* kv, const float* score, float* kv_state, float* score_state, int ratio, int p0, int T,
-                  int d, const float* w, float eps, float* latent, cudaStream_t s);
+                  int d, const float* w, float eps, float* latent, cudaStream_t s, const int64_t* p0_ptr = nullptr);
 
 /// Per-query sizes, by value - or (gen > 0, a chunk of any length) made on the device from the query's position: query
 /// t at position p0 + t has nn = (p0 + t + 1) / R compressed positions and cb = min(ccap, ceil(nn / blk)) candidate
@@ -121,6 +127,7 @@ struct Rows {
     int k[kWin];
     int gen = 0, R = 1, kcap = 0, ccap = 0, blk = 1;
     long long p0 = 0;
+    const int64_t* p0_ptr = nullptr;   // non-null: read p0 from device (*p0_ptr) when gen > 0
 };
 
 /// The indexer's scores, row t: out[t][i] = sum_h relu(q[t][h] . k[p]) w[t][h] for i < n (the widest query's), p = i, or
@@ -137,7 +144,7 @@ void topk(const float* vals, long long stride, int T, const Rows& r, const int* 
 /// Level one of the candidate pre-filter, row t: block b's score = the max over its blk positions of the r.n[t] the
 /// query sees; the block of its newest position is pinned; the top r.k[t] blocks -> out[t] (bm: scratch rows bm_stride).
 void cand_blocks(const float* score, long long stride, int T, const Rows& r, int blk, float* bm, long long bm_stride,
-                 int* out, int out_stride, cudaStream_t s);
+                 int* out, int out_stride, cudaStream_t s, int nb_cap = 0);
 
 /// Sparse attention, query t: heads x d values of q[t] against win rows win0[t] .. win0[t] + nwin[t] - 1 of the window
 /// buffer (d BF16 each) and the nsel[t] compressed rows ckv.row(sel[t][i]) (format ckv_fmt: the cache's kKvFp4, or
@@ -157,6 +164,7 @@ struct AttnRows {
     // then the chunk's), selecting min(kcap, (its position + 1) / R) compressed rows when R > 0
     int gen = 0, t0 = 0, win = 0, R = 0, kcap = 0;
     long long p0 = 0;
+    const int64_t* p0_ptr = nullptr;   // non-null: read p0 from device (*p0_ptr) when gen > 0
 };
 void sparse_attn(const float* q, const uint16_t* win, const KvRows& ckv, const int* sel, int sel_stride,
                  const AttnRows& a, const float* sink, int heads, int d, int T, float scale, float* out, cudaStream_t s,
@@ -180,9 +188,10 @@ void sparse_attn_unpacked(const float* q, const uint16_t* win, const AttnRows& a
 /// ring[(p0 + t) % n] = ext[n + t] for t < T.  The ring's rows kKvFp8 (each group of 32 at the smallest power-of-two
 /// scale its BF16 values fit under: exact for values on the FP8 grid, the window's), the window buffer's BF16 (p0 = n:
 /// the ring's rows as they lie).
-void ring_to_ext(const uint8_t* ring, uint16_t* ext, int64_t p0, int n, int d, cudaStream_t s);
+void ring_to_ext(const uint8_t* ring, uint16_t* ext, int64_t p0, int n, int d, cudaStream_t s,
+                 const int64_t* p0_ptr = nullptr);
 void ext_to_ring(const uint16_t* ext, uint8_t* ring, int64_t p0, int n, int T, int d, cudaStream_t s,
-                 uint8_t* backup = nullptr);
+                 uint8_t* backup = nullptr, const int64_t* p0_ptr = nullptr);
 /// A speculative window's rollback: ring[(p0 + t) % n] = backup[t] for keep <= t < T (the rows ext_to_ring replaced).
 void ring_restore(uint8_t* ring, const uint8_t* backup, int64_t p0, int n, int keep, int T, int d, cudaStream_t s);
 /// The same for up to kMaxRingBatch layers' rings at once (one launch).

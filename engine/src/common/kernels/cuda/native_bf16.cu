@@ -48,6 +48,113 @@ __device__ __forceinline__ float mmvf_warp_sum(float value) {
     return value;
 }
 
+constexpr int kU4Warps = 8;
+constexpr int kU4Threads = kU4Warps * 32;
+
+__device__ __forceinline__ uint4 mmvf_nt_ld_u4(const uint4* p) {
+#if defined(__HIPCC__)
+    using u32x4 = uint32_t __attribute__((ext_vector_type(4)));
+    const u32x4 v = __builtin_nontemporal_load(reinterpret_cast<const u32x4*>(p));
+    return make_uint4(v[0], v[1], v[2], v[3]);
+#else
+    return __ldcs(p);
+#endif
+}
+
+inline bool mmvf_u4_ok(int64_t n_in, const uint16_t* w) {
+    return (n_in & 7) == 0 && (reinterpret_cast<uintptr_t>(w) & 15u) == 0;
+}
+
+// Multi-token BF16 GEMV using 16-byte non-temporal weight loads with kAhead prefetch (kU4Warps rows/block, 1 warp/row).
+// Reads activations as float2 pairs (8-byte aligned, even ldx) so every column k is bit-identical to NT=1.
+template <int NT, bool AUX>
+__global__ void __launch_bounds__(kU4Threads) bf16_f32_mmvf_u4_kernel(
+    const float* __restrict__ x, int64_t ldx, const uint16_t* __restrict__ w, float* __restrict__ y, int64_t ldy,
+    int n_in, int n_out, int n_tok, const uint16_t* __restrict__ w_aux, float* __restrict__ y_aux, int64_t ldy_aux) {
+    constexpr int kAhead = 5;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    int row = (int) blockIdx.x * kU4Warps + warp;
+    if constexpr (AUX) {
+        if (blockIdx.x == gridDim.x - 1) {
+            if (warp != 0)
+                return;
+            w = w_aux;
+            y = y_aux;
+            ldy = ldy_aux;
+            row = 0;
+            n_out = 1;
+        }
+    }
+    if (row >= n_out)
+        return;
+    const uint4* w4 = reinterpret_cast<const uint4*>(w + (size_t) row * n_in);
+    const int n8 = n_in >> 3;
+    float acc[NT];
+#pragma unroll
+    for (int k = 0; k < NT; ++k)
+        acc[k] = 0.0f;
+    const auto acc_u4 = [&](const uint4& wv, int idx) {
+        const float w0 = f32_from_bf16((uint16_t) wv.x);
+        const float w1 = f32_from_bf16((uint16_t) (wv.x >> 16));
+        const float w2 = f32_from_bf16((uint16_t) wv.y);
+        const float w3 = f32_from_bf16((uint16_t) (wv.y >> 16));
+        const float w4v = f32_from_bf16((uint16_t) wv.z);
+        const float w5 = f32_from_bf16((uint16_t) (wv.z >> 16));
+        const float w6 = f32_from_bf16((uint16_t) wv.w);
+        const float w7 = f32_from_bf16((uint16_t) (wv.w >> 16));
+#pragma unroll
+        for (int k = 0; k < NT; ++k) {
+            if (NT == 1 || k < n_tok) {
+                const float2* x2 = reinterpret_cast<const float2*>(x + (size_t) k * ldx) + 4 * idx;
+                const float2 a = x2[0], b = x2[1], c = x2[2], d = x2[3];
+                float s = acc[k];
+                s = __fmaf_rn(w0, a.x, s);
+                s = __fmaf_rn(w1, a.y, s);
+                s = __fmaf_rn(w2, b.x, s);
+                s = __fmaf_rn(w3, b.y, s);
+                s = __fmaf_rn(w4v, c.x, s);
+                s = __fmaf_rn(w5, c.y, s);
+                s = __fmaf_rn(w6, d.x, s);
+                acc[k] = __fmaf_rn(w7, d.y, s);
+            }
+        }
+    };
+    int i = lane;
+    for (; i + 32 * (kAhead - 1) < n8; i += 32 * kAhead) {
+        uint4 wv[kAhead];
+#pragma unroll
+        for (int u = 0; u < kAhead; ++u)
+            wv[u] = mmvf_nt_ld_u4(w4 + i + 32 * u);
+#pragma unroll
+        for (int u = 0; u < kAhead; ++u)
+            acc_u4(wv[u], i + 32 * u);
+    }
+    for (; i < n8; i += 32)
+        acc_u4(mmvf_nt_ld_u4(w4 + i), i);
+#pragma unroll
+    for (int k = 0; k < NT; ++k) {
+        if (NT == 1 || k < n_tok) {
+            const float sum = mmvf_warp_sum(acc[k]);
+            if (lane == 0)
+                y[(size_t) k * ldy + row] = sum;
+        }
+    }
+}
+
+template <bool AUX>
+void launch_u4(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy, int n_in, int n_out, int n_tok,
+               cudaStream_t st, const uint16_t* w_aux = nullptr, float* y_aux = nullptr, int64_t ldy_aux = 0) {
+    const unsigned grid = (unsigned) ((n_out + kU4Warps - 1) / kU4Warps + (AUX ? 1 : 0));
+    if (n_tok == 1)
+        bf16_f32_mmvf_u4_kernel<1, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, 1, w_aux, y_aux, ldy_aux);
+    else if (n_tok == 2)
+        bf16_f32_mmvf_u4_kernel<2, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, 2, w_aux, y_aux, ldy_aux);
+    else if (n_tok <= 4)
+        bf16_f32_mmvf_u4_kernel<4, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
+    else
+        bf16_f32_mmvf_u4_kernel<8, AUX><<<grid, kU4Threads, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
+}
+
 // STRATA_MMVF_CHECK=1 (diagnostic): the constant-trip fast path also runs the plain loop with volatile loads (so the loads happen again, later) and
 // compares each thread's accumulator bit for bit: g_mmvf_chk[0] checks, [1] differing accumulators, [2..4] block / thread / n_in of the first one.
 // A difference means the activations or weights changed between the early and the late loads (no arithmetic differs between the two loops).
@@ -232,20 +339,49 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
     if constexpr (AUX) {
         if (blockIdx.x == gridDim.x - 1) { w = w_aux; y = y_aux; ldy = ldy_aux; n_out = 1; o0 = 0; }
     }
-    __shared__ float partials[RPB][NT][32];
-    if constexpr (BLOCK_SIZE > 32) {
-        if (t < 32)
-#pragma unroll
-            for (int r = 0; r < RPB; ++r)
-#pragma unroll
-                for (int k = 0; k < NT; ++k) partials[r][k][t] = 0.0f;
-        __syncthreads();
-    }
+    __shared__ float partials[RPB][NT][BLOCK_SIZE > 32 ? BLOCK_SIZE / 32 : 1];
     float acc[RPB][NT];
 #pragma unroll
     for (int r = 0; r < RPB; ++r)
 #pragma unroll
         for (int k = 0; k < NT; ++k) acc[r][k] = 0.0f;
+    if constexpr (BLOCK_SIZE == 256 && NT == 1) {
+        if (n_in == 2560) {
+            float2 xin[5];
+#pragma unroll
+            for (int qq = 0; qq < 5; ++qq) {
+                xin[qq] = reinterpret_cast<const float2*>(x)[t + qq * BLOCK_SIZE];
+            }
+#pragma unroll
+            for (int qq = 0; qq < 5; ++qq) {
+                const int pair = t + qq * BLOCK_SIZE;
+#pragma unroll
+                for (int r = 0; r < RPB; ++r) {
+                    if (o0 + r >= n_out) break;
+                    const uint32_t weight = __ldg(
+                        reinterpret_cast<const uint32_t*>(w + (size_t) (o0 + r) * n_in) + pair);
+                    const float w0 = f32_from_bf16((uint16_t) weight);
+                    const float w1 = f32_from_bf16((uint16_t) (weight >> 16));
+                    acc[r][0] = __fmaf_rn(w0, xin[qq].x, acc[r][0]);
+                    acc[r][0] = __fmaf_rn(w1, xin[qq].y, acc[r][0]);
+                }
+            }
+        } else {
+            for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
+                const float2 in0 = reinterpret_cast<const float2*>(x)[pair];
+#pragma unroll
+                for (int r = 0; r < RPB; ++r) {
+                    if (o0 + r >= n_out) break;
+                    const uint32_t weight = __ldg(
+                        reinterpret_cast<const uint32_t*>(w + (size_t) (o0 + r) * n_in) + pair);
+                    const float w0 = f32_from_bf16((uint16_t) weight);
+                    const float w1 = f32_from_bf16((uint16_t) (weight >> 16));
+                    acc[r][0] = __fmaf_rn(w0, in0.x, acc[r][0]);
+                    acc[r][0] = __fmaf_rn(w1, in0.y, acc[r][0]);
+                }
+            }
+        }
+    } else {
     for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
         float2 in[NT];
 #pragma unroll
@@ -254,7 +390,8 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
 #pragma unroll
         for (int r = 0; r < RPB; ++r) {
             if (o0 + r >= n_out) break;
-            const uint32_t weight = reinterpret_cast<const uint32_t*>(w + (size_t) (o0 + r) * n_in)[pair];
+            const uint32_t weight = __ldg(
+                reinterpret_cast<const uint32_t*>(w + (size_t) (o0 + r) * n_in) + pair);
             const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
 #pragma unroll
             for (int k = 0; k < NT; ++k) {
@@ -264,6 +401,7 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
                 }
             }
         }
+    }
     }
     if constexpr (TS) {   // S26 STRATA_TSUM=1: the RPB x NT warp sums (both stages) as transposed butterflies, bitwise the same
         constexpr int V = RPB * NT, P = s26ts::pow2_ceil(V);
@@ -278,7 +416,8 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
             __syncthreads();
             if (t >= 32) return;
 #pragma unroll
-            for (int q = 0; q < P; ++q) v[q] = q < V ? partials[q / NT][q % NT][t] : 0.0f;
+            for (int q = 0; q < P; ++q)
+                v[q] = (q < V && t < BLOCK_SIZE / 32) ? partials[q / NT][q % NT][t] : 0.0f;
             sum = s26ts::tsum<P>(v, lane);
         }
         const int r = j / NT, k = j % NT;
@@ -300,7 +439,8 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
 #pragma unroll
             for (int r = 0; r < RPB; ++r)
 #pragma unroll
-                for (int k = 0; k < NT; ++k) acc[r][k] = mmvf_warp_sum(partials[r][k][t]);
+                for (int k = 0; k < NT; ++k)
+                    acc[r][k] = mmvf_warp_sum(t < BLOCK_SIZE / 32 ? partials[r][k][t] : 0.0f);
     }
     if (t == 0)
 #pragma unroll
@@ -319,18 +459,21 @@ void launch_rows(const float* x, int64_t ldx, const uint16_t* w, float* y, int64
     static const bool ts = strata::settings().is_on("tsum", false);
     if (w_aux != nullptr) {   // S26 STRATA_LFUSE: + one aux row block
 #define S26_AUX(TSV) \
-        if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB, TSV, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux); \
+        if (n_tok == 1) bf16_f32_mmvf_rows_kernel<B, 1, RPB, TSV, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux); \
+        else if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB, TSV, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux); \
         else bf16_f32_mmvf_rows_kernel<B, 8, RPB, TSV, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
         if (ts) { S26_AUX(true) } else { S26_AUX(false) }
 #undef S26_AUX
         return;
     }
     if (ts) {
-        if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB, true><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
+        if (n_tok == 1) bf16_f32_mmvf_rows_kernel<B, 1, RPB, true><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
+        else if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB, true><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
         else bf16_f32_mmvf_rows_kernel<B, 8, RPB, true><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
         return;
     }
-    if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
+    if (n_tok == 1) bf16_f32_mmvf_rows_kernel<B, 1, RPB><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
+    else if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
     else bf16_f32_mmvf_rows_kernel<B, 8, RPB><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
 }
 
@@ -389,10 +532,18 @@ bool bf16_gemv_fp32_mmvf_multi_aux(const float* x, int64_t ldx, const uint16_t* 
                                    int64_t ldy_aux, void* stream) {
     static const bool rows = strata::settings().is_on("mmvf-rows", false);
     // exactly the conditions under which both calls would take the rows / multi kernels at the same block size
-    if (!rows || n_out < 64 || n_tok < 2 || n_tok > 8 || n_in <= 0 || (n_in & 1) != 0 || (ldx & 1) != 0 || x == nullptr ||
+    if (!rows || n_out < 64 || n_tok < 1 || n_tok > 8 || n_in <= 0 || (n_in & 1) != 0 || (ldx & 1) != 0 || x == nullptr ||
         w == nullptr || y == nullptr || w_aux == nullptr || y_aux == nullptr || (reinterpret_cast<uintptr_t>(x) & 7u) != 0)
         return false;
     const cudaStream_t st = (cudaStream_t) stream;
+    if (mmvf_u4_ok(n_in, w) && mmvf_u4_ok(n_in, w_aux)) {
+        launch_u4<true>(x, ldx, w, y, ldy, (int) n_in, (int) n_out, n_tok, st, w_aux, y_aux, ldy_aux);
+        const cudaError_t result = cudaGetLastError();
+        if (result != cudaSuccess)
+            throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_multi_aux u4 launch: ") +
+                                     cudaGetErrorString(result));
+        return true;
+    }
     const int ni = (int) n_in, no = (int) n_out;
     switch (mmvf_block_size(n_in)) {
         case 32: launch_rows<32>(x, ldx, w, y, ldy, ni, no, n_tok, st, w_aux, y_aux, ldy_aux); break;
@@ -412,12 +563,26 @@ bool bf16_gemv_fp32_mmvf_multi_aux(const float* x, int64_t ldx, const uint16_t* 
 
 void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
                                int64_t n_in, int64_t n_out, int n_tok, void* stream) {
-    if (n_tok == 1 && ldy >= n_out) { bf16_gemv_fp32_mmvf(x, w, y, n_in, n_out, stream); return; }
     if (n_tok < 1 || n_tok > STRATA_VERIFY_MAX_T || n_in <= 0 || (n_in & 1) != 0 || n_out <= 0 || (ldx & 1) != 0 ||
         x == nullptr || w == nullptr || y == nullptr || (reinterpret_cast<uintptr_t>(x) & 7u) != 0)
         throw std::invalid_argument("bf16_gemv_fp32_mmvf_multi: 1..8 rows (16 in a wide build), even n_in/ldx, aligned pointers");
     const cudaStream_t st = (cudaStream_t) stream;
+    if (mmvf_u4_ok(n_in, w)) {
+        for (int t0 = 0; t0 < n_tok; t0 += 8) {
+            const int nt = n_tok - t0 < 8 ? n_tok - t0 : 8;
+            launch_u4<false>(x + (size_t) t0 * ldx, ldx, w, y + (size_t) t0 * ldy, ldy, (int) n_in, (int) n_out, nt, st);
+        }
+        const cudaError_t result = cudaGetLastError();
+        if (result != cudaSuccess)
+            throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_multi u4 launch: ") +
+                                     cudaGetErrorString(result));
+        return;
+    }
     static const bool rows = strata::settings().is_on("mmvf-rows", false);
+    if (n_tok == 1 && ldy >= n_out && !(rows && n_out >= 64)) {
+        bf16_gemv_fp32_mmvf(x, w, y, n_in, n_out, stream);
+        return;
+    }
     if (rows && n_out >= 64 && n_tok <= 8) {   // (the opt-in rows kernels hold 8 columns: a wider window takes the switch below)
         const int ni = (int) n_in, no = (int) n_out;
         switch (mmvf_block_size(n_in)) {
@@ -486,6 +651,13 @@ void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
         (reinterpret_cast<uintptr_t>(y) & 3u) != 0)
         throw std::invalid_argument("bf16_gemv_fp32_mmvf: null or misaligned pointer");
     const cudaStream_t st = (cudaStream_t) stream;
+    if (mmvf_u4_ok(n_in, w)) {
+        launch_u4<false>(x, n_in, w, y, n_out, (int) n_in, (int) n_out, 1, st);
+        const cudaError_t result = cudaGetLastError();
+        if (result != cudaSuccess)
+            throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf u4 launch: ") + cudaGetErrorString(result));
+        return;
+    }
 #define STRATA_MMVF_CASE(N) case N: \
     bf16_f32_mmvf_kernel<N><<<(unsigned) n_out, N, 0, st>>>(x, w, y, (int) n_in, mmvf_fast()); break
     switch (mmvf_block_size(n_in)) {

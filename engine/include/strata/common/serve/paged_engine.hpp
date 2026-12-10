@@ -181,10 +181,9 @@ struct PagedSettings {
 
 /// Runs the engine over `model`, whose start made `cards` (the GPUs' pools) and `ram` (the RAM's pool: experts and
 /// paused conversations, its conversation layout the whole model's regions): carves each conversation's state on each
-/// card, then answers the server's commands until QUIT or the end of stdin.  `copy_back_gain`: how many times faster
-/// copying an expert a GPU's pool evicts to `ram` is than reading it from the SSD (open_ram_pool), which decides
-/// whether the copy is made under --copy-back auto (get_copy_back_gain_for). Gets the exit status.
-int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram, double copy_back_gain,
+/// card, then answers the server's commands until QUIT or the end of stdin.  Each card's copy_back_gain decides
+/// whether an expert its pool evicts is copied to `ram` under --copy-back auto.  Gets the exit status.
+int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                       const PagedSettings& settings);
 
 // ---- a model's start (paged_start.cpp): what every model's start does before serve_paged_model
@@ -284,21 +283,20 @@ strata::core::PagePoolConfig get_ram_pool_config(const PagedCard& card);
 /// (ExpertPages::stop_wanting_if), so that RAM holds what the GPUs lack.
 std::vector<strata::core::ExpertKey> get_ram_ranking(const std::vector<strata::core::ExpertKey>& profile,
                                                      const std::vector<uint64_t>& blob_bytes, int64_t n_expert);
-/// Opens the RAM's page pool `ram` over `files` (the experts on the SSD) and gets how many times faster copying an
-/// expert a GPU's pool evicts back to it is than reading it from the SSD (`copy_back_gain`, get_copy_back_gain: by the
-/// speeds of copying from `gpu_bytes`, the start of `card`'s pool's first chunk, and of reading the SSD, measured
-/// here, whatever --copy-back says).  The pool takes --ram-mib, by default
+/// Opens the RAM's page pool `ram` over `files` (the experts on the SSD) and sets each card's copy_back_gain
+/// (get_copy_back_gain: by the speeds of copying from that card's `gpu_bytes`, the start of its pool's first chunk,
+/// and of reading the SSD, measured here, whatever --copy-back says).  The pool takes --ram-mib, by default
 /// get_ram_room(`headroom`) but no more than every expert and its staging ring of `ring` buffers take; its
-/// conversations are `layout`'s, its pages `card`'s (get_ram_pool_config), its chunks at least the `prompt_bytes`
+/// conversations are `layout`'s, its pages the first card's (get_ram_pool_config), its chunks at least the `prompt_bytes`
 /// the model's prompt paths borrow from it at most (PagedModel::get_prompt_buffers).  It opens with one chunk, and
 /// serve_paged_model grows it to the rest after the model's own memory is taken.  It opens
 /// empty: the engine's start-up fill brings in the experts in get_ram_ranking's order as far as they fit.  Says on
 /// stderr after `program` what it took.
 bool open_ram_pool(const std::string& program, const PagedSettings& s, strata::core::ExpertFiles& files,
-                   uint64_t headroom, int ring, const strata::core::StateLayout& layout, const PagedCard& card,
+                   uint64_t headroom, int ring, const strata::core::StateLayout& layout, PagedCards& cards,
                    const std::vector<uint64_t>& blob_bytes, int64_t n_expert,
-                   const std::vector<strata::core::ExpertKey>& profile, const uint8_t* gpu_bytes,
-                   uint64_t prompt_bytes, strata::core::RamExperts& ram, double& copy_back_gain, std::string& err);
+                   const std::vector<strata::core::ExpertKey>& profile, const std::vector<const uint8_t*>& gpu_bytes,
+                   uint64_t prompt_bytes, strata::core::RamExperts& ram, std::string& err);
 /// Gets the gain is_copy_back_worth weighs under --copy-back `mode`: huge for on, 0 for off, the `measured` one
 /// (open_ram_pool's) for auto.
 double get_copy_back_gain_for(const std::string& mode, double measured);

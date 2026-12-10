@@ -44,6 +44,16 @@ constexpr int kMaxEnt = 16;   // a group's entries in one pass (a window's token
 
 __device__ __forceinline__ float warp_sum(float v) { return wave_sum(v); }
 
+__device__ __forceinline__ uint4 nt_ld_u4(const uint4* p) {
+#if defined(STRATA_USE_HIP)
+    using u32x4 = uint32_t __attribute__((ext_vector_type(4)));
+    const u32x4 v = __builtin_nontemporal_load(reinterpret_cast<const u32x4*>(p));
+    return make_uint4(v[0], v[1], v[2], v[3]);
+#else
+    return __ldcs(p);
+#endif
+}
+
 // ---------------------------------------------------------------- BF16 matrices
 struct BfJob {
     const void* w;
@@ -75,7 +85,7 @@ __global__ void __launch_bounds__(kThreads) bf16_mv_kernel(const BfJobs J) {
     for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
     if (VEC) {
         for (int i = lane * 8; i < b.k; i += 256) {
-            const uint4 q = *(const uint4*) (w + i);
+            const uint4 q = nt_ld_u4((const uint4*) (w + i));
             const float wf[8] = {__uint_as_float(q.x << 16), __uint_as_float(q.x & 0xffff0000u),
                                  __uint_as_float(q.y << 16), __uint_as_float(q.y & 0xffff0000u),
                                  __uint_as_float(q.z << 16), __uint_as_float(q.z & 0xffff0000u),
@@ -182,25 +192,36 @@ __device__ __forceinline__ void q8_block(const uint8_t* __restrict__ p, float* w
 }
 
 // ---- int8 activations (llama.cpp's MMVQ: its q8_1 blocks' rounding)
-// rows of k F32 values (row r at x + r ldx; k % 32 == 0) -> q[r][k] int8 and d[r][k / 32] = max|x| / 127 per 32
+// rows of k F32 values (row r at x + r ldx; k % 32 == 0) -> q[r][k] int8, d[r][k / 32] = max|x| / 127 per 32, and
+// optional xs[r][k / 32] = (sum(q[0..15]), sum(q[16..31])) so MIN-having K-quants skip 8 dp4a(0x01010101) per row.
 __global__ void __launch_bounds__(kThreads) q8_quant_kernel(const float* __restrict__ x, size_t ldx, int k,
-                                                            int8_t* __restrict__ q, float* __restrict__ d) {
+                                                            int8_t* __restrict__ q, float* __restrict__ d,
+                                                            short2* __restrict__ xs) {
     const int r = blockIdx.y, b = blockIdx.x * kWarps + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (b * 32 >= k) return;
     const float v = x[(size_t) r * ldx + (size_t) b * 32 + lane];
     float am = fabsf(v);
     am = wave_max(am);
     const float sc = am / 127.0f;
-    q[(size_t) r * k + (size_t) b * 32 + lane] = (int8_t) (am > 0.0f ? __float2int_rn(v / sc) : 0);
+    const int qv = am > 0.0f ? __float2int_rn(v / sc) : 0;
+    q[(size_t) r * k + (size_t) b * 32 + lane] = (int8_t) qv;
+    if (xs != nullptr) {
+        const float sl = wave_sum<8>((float) qv);
+        const float sh = __shfl_xor_sync(0xffffffffu, sl, 16);
+        if (lane == 0) {
+            xs[(size_t) r * (k / 32) + b] = make_short2((short) (int) sl, (short) (int) sh);
+        }
+    }
     if (lane == 0) d[(size_t) r * (k / 32) + b] = sc;
 }
-void q8_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s) {
+void q8_quant(const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, cudaStream_t s,
+              short2* xs = nullptr) {
     const dim3 grid((unsigned) ((k / 32 + kWarps - 1) / kWarps), (unsigned) rows);
-    strata_ds4_launch(q8_quant_kernel, grid, kThreads, 0, s, x, ldx, k, q, d);
+    strata_ds4_launch(q8_quant_kernel, grid, kThreads, 0, s, x, ldx, k, q, d, xs);
 }
 
 // Several activations' rounding in one launch (a GEMV call's jobs: wo_a's eight groups, the shared expert's two, ...): item z is
-// q8_quant's (x, ldx, rows, k, q, d), the same per-element arithmetic, so the bytes are the single launches'.  Identical items
+// q8_quant's (x, ldx, rows, k, q, d, xs), the same per-element arithmetic, so the bytes are the single launches'.  Identical items
 // (the same x, stride, rows and k: two matrices reading one input) are rounded once and share the result.
 constexpr int kQuantItems = x3::kMaxMvJobs;
 struct QuantItems {
@@ -209,6 +230,7 @@ struct QuantItems {
     int k[kQuantItems], rows[kQuantItems];
     int8_t* q[kQuantItems];
     float* d[kQuantItems];
+    short2* s[kQuantItems];
     int n;
 };
 __global__ void __launch_bounds__(kThreads) q8_quant_multi_kernel(QuantItems it) {
@@ -221,14 +243,27 @@ __global__ void __launch_bounds__(kThreads) q8_quant_multi_kernel(QuantItems it)
     float am = fabsf(v);
     am = wave_max(am);
     const float sc = am / 127.0f;
-    it.q[z][(size_t) r * k + (size_t) b * 32 + lane] = (int8_t) (am > 0.0f ? __float2int_rn(v / sc) : 0);
+    const int qv = am > 0.0f ? __float2int_rn(v / sc) : 0;
+    it.q[z][(size_t) r * k + (size_t) b * 32 + lane] = (int8_t) qv;
+    if (it.s[z] != nullptr) {
+        const float sl = wave_sum<8>((float) qv);
+        const float sh = __shfl_xor_sync(0xffffffffu, sl, 16);
+        if (lane == 0) {
+            it.s[z][(size_t) r * (k / 32) + b] = make_short2((short) (int) sl, (short) (int) sh);
+        }
+    }
     if (lane == 0) it.d[z][(size_t) r * (k / 32) + b] = sc;
 }
-// adds an item unless an identical one is queued; returns the item whose result to read (its q and d)
-int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_t* q, float* d) {
+// adds an item unless an identical one is queued; returns the item whose result to read (its q, d and s)
+int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_t* q, float* d, short2* s) {
     static const bool nodedup = strata::settings().is_on("ds4-quant-nodedup", false);
     for (int i = 0; i < it.n && !nodedup; ++i)
-        if (it.x[i] == x && it.ldx[i] == ldx && it.rows[i] == rows && it.k[i] == k) return i;
+        if (it.x[i] == x && it.ldx[i] == ldx && it.rows[i] == rows && it.k[i] == k) {
+            if (it.s[i] == nullptr && s != nullptr) {
+                it.s[i] = s;
+            }
+            return i;
+        }
     const int i = it.n++;
     it.x[i] = x;
     it.ldx[i] = ldx;
@@ -236,13 +271,14 @@ int quant_add(QuantItems& it, const float* x, size_t ldx, int rows, int k, int8_
     it.k[i] = k;
     it.q[i] = q;
     it.d[i] = d;
+    it.s[i] = s;
     return i;
 }
 void quant_flush(const QuantItems& it, cudaStream_t s) {
     if (it.n <= 0) return;
     static const bool single = strata::settings().is_on("ds4-quant-single", false);
     if (single) {
-        for (int i = 0; i < it.n; ++i) q8_quant(it.x[i], it.ldx[i], it.rows[i], it.k[i], it.q[i], it.d[i], s);
+        for (int i = 0; i < it.n; ++i) q8_quant(it.x[i], it.ldx[i], it.rows[i], it.k[i], it.q[i], it.d[i], s, it.s[i]);
         return;
     }
     int kmax = 0, rmax = 0;
@@ -1015,6 +1051,7 @@ struct Scratch {
     float* part = nullptr;   // [8][kMaxEmbd]: a token's experts' down outputs
     int8_t *xq = nullptr, *hq = nullptr, *mq = nullptr;   // int8 rows: x [kMaxEnt], h [kMaxEnt * 8], the GEMVs'
     float *xd = nullptr, *hd = nullptr, *md = nullptr;     // [kMaxMvJobs * kMaxMvCols] inputs; their scales
+    short2* ms = nullptr;                                  // per-sub-block int16 sums (sl, sh) for K-quant GEMVs
 };
 std::mutex g_mu;
 std::unordered_map<cudaStream_t, Scratch> g_scratch;
@@ -1039,6 +1076,8 @@ Scratch* scratch(cudaStream_t s) {
         strata::core::allocate_device(&sc.mq, nm,
             {"other", "Device allocations", "ds4 gguf buffers"}) != cudaSuccess ||
                 strata::core::allocate_device(&sc.md, nm / 32 * 4, {"other", "Device allocations", "ds4 gguf buffers"})
+                    != cudaSuccess ||
+                strata::core::allocate_device(&sc.ms, nm / 32 * sizeof(short2), {"other", "Device allocations", "ds4 gguf buffers"})
                     != cudaSuccess) {
         fail("scratch: cudaMalloc failed");
         return nullptr;
@@ -1131,7 +1170,7 @@ x3::Mat view(const x3::Mat& m, int c0, int nc) {
     return v;
 }
 
-bool mv(const x3::MvJob* jobs, int n, cudaStream_t s) {
+bool mv(const x3::MvJob* jobs, int n, cudaStream_t s, bool save_xq) {
     if (n <= 0 || n > x3::kMaxMvJobs) return false;
     BfJobs J[3] = {};   // the BF16 jobs, the MXFP4 ones, the Q8_0 ones: a launch each
     int nj[3] = {0, 0, 0}, max_n[3] = {0, 0, 0}, max_c[3] = {1, 1, 1};
@@ -1153,7 +1192,10 @@ bool mv(const x3::MvJob* jobs, int n, cudaStream_t s) {
                 return false;
             }
             const size_t at = (size_t) i * x3::kMaxMvCols * kMaxQK;
-            const int qi = quant_add(QI, q.xf, q.ncol > 1 ? q.xf_cs : (size_t) m.k, q.ncol, m.k, sc->mq + at, sc->md + at / 32);
+            const bool to_xq = save_xq && QI.n == 0 && q.ncol <= kMaxEnt && m.k <= kMaxEmbd;
+            const int qi = quant_add(QI, q.xf, q.ncol > 1 ? q.xf_cs : (size_t) m.k, q.ncol, m.k,
+                                     to_xq ? sc->xq : sc->mq + at, to_xq ? sc->xd : sc->md + at / 32,
+                                     sc->ms + at / 32);
             iq::MvJob& b = IJ[nij++];
             b.w = (const uint8_t*) m.raw;
             b.ld = row_stride(m);
@@ -1163,6 +1205,7 @@ bool mv(const x3::MvJob* jobs, int n, cudaStream_t s) {
             b.ncol = q.ncol;
             b.xq = QI.q[qi];
             b.xd = QI.d[qi];
+            b.xs = QI.s[qi];
             b.y = q.y;
             b.ycs = q.y_cs;
             b.bias = q.bias;
@@ -1200,7 +1243,9 @@ bool mv(const x3::MvJob* jobs, int n, cudaStream_t s) {
                 return false;
             }
             const size_t at = (size_t) i * x3::kMaxMvCols * kMaxQK;
-            const int qi = quant_add(QI, q.xf, q.ncol > 1 ? q.xf_cs : (size_t) m.k, q.ncol, m.k, sc->mq + at, sc->md + at / 32);
+            const bool to_xq = save_xq && QI.n == 0 && q.ncol <= kMaxEnt && m.k <= kMaxEmbd;
+            const int qi = quant_add(QI, q.xf, q.ncol > 1 ? q.xf_cs : (size_t) m.k, q.ncol, m.k,
+                                     to_xq ? sc->xq : sc->mq + at, to_xq ? sc->xd : sc->md + at / 32, nullptr);
             b.xq = QI.q[qi];
             b.xd = QI.d[qi];
             vec[f] = vec[f] && b.ld % 4 == 0 && ((uintptr_t) b.w & 3u) == 0 && (m.k / 32) % 2 == 0;
@@ -1270,45 +1315,60 @@ MxArgs mx_args(const x3::ExpertLayout& lay, int n_embd, int n_ff, float limit) {
 }  // namespace
 
 void moe_gate_up(const x3::MoeArgs& a, const float* x, float* h, cudaStream_t s) {
-    if (!mx_geometry("moe_gate_up", a.k, a.n_embd, a.n_ff) || h == nullptr) return;
+    if (!mx_geometry("moe_gate_up", a.k, a.n_embd, a.n_ff)) return;
     Scratch* sc = scratch(s);
     if (sc == nullptr) return;
     if (!mx_experts(a.lay)) {   // low-bit experts: ds4_iq's kernels
         iq::Args ia;
         if (!iq_args(a.lay, a.n_embd, a.n_ff, a.limit, ia, "moe_gate_up")) return;
+        const bool fuse_hq = !iq::is_tq(ia.tg);
+        if (!fuse_hq && h == nullptr) return;
         ia.plan_ptr = a.plan_ptr;
         ia.h = h;
+        if (fuse_hq) {
+            ia.hq_out = sc->hq;
+            ia.hd_out = sc->hd;
+        }
         ia.xq = sc->xq;
         ia.xd = sc->xd;
-        q8_quant(x, (size_t) a.n_embd, 1, a.n_embd, sc->xq, sc->xd, s);
+        if (x != nullptr) {
+            q8_quant(x, (size_t) a.n_embd, 1, a.n_embd, sc->xq, sc->xd, s);
+        }
         iq::gate_up(ia, a.k, 1, s);
         check("moe_gate_up");
         return;
     }
+    if (h == nullptr) return;
     MxArgs m = mx_args(a.lay, a.n_embd, a.n_ff, a.limit);
     m.plan_ptr = a.plan_ptr;
     m.x = x;
     m.h = h;
     m.xq = sc->xq;
     m.xd = sc->xd;
-    q8_quant(x, (size_t) a.n_embd, 1, a.n_embd, sc->xq, sc->xd, s);
+    if (x != nullptr) {
+        q8_quant(x, (size_t) a.n_embd, 1, a.n_embd, sc->xq, sc->xd, s);
+    }
     launch_groups<GateUpK>(m, a.n_ff, a.k, 1, s);
     check("moe_gate_up");
 }
 
 void moe_down(const x3::MoeArgs& a, const float* h, const float* sh_out, float* out, cudaStream_t s,
               const std::function<void()>& before_combine) {
-    if (!mx_geometry("moe_down", a.k, a.n_embd, a.n_ff) || h == nullptr) return;
+    if (!mx_geometry("moe_down", a.k, a.n_embd, a.n_ff)) return;
     Scratch* sc = scratch(s);
     if (sc == nullptr) return;
+    const bool is_mx = mx_experts(a.lay);
+    if (is_mx && h == nullptr) return;
     MxArgs m = mx_args(a.lay, a.n_embd, a.n_ff, a.limit);
     m.plan_ptr = a.plan_ptr;
     m.h = const_cast<float*>(h);
     m.part = sc->part;
     m.hq = sc->hq;
     m.hd = sc->hd;
-    q8_quant(h, (size_t) a.n_ff, a.k, a.n_ff, sc->hq, sc->hd, s);
-    if (!mx_experts(a.lay)) {   // low-bit experts: ds4_iq's down, then the same combine
+    if (h != nullptr) {
+        q8_quant(h, (size_t) a.n_ff, a.k, a.n_ff, sc->hq, sc->hd, s);
+    }
+    if (!is_mx) {   // low-bit experts: ds4_iq's down, then the same combine
         iq::Args ia;
         if (!iq_args(a.lay, a.n_embd, a.n_ff, a.limit, ia, "moe_down")) return;
         ia.plan_ptr = a.plan_ptr;

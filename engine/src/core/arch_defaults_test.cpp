@@ -116,14 +116,15 @@ int main() {
         unset_env("qfuse");
         unset_env("tsum");
     }
-    // AMD-Q: the CPU prefill share is a default of a gfx12 card only (the caller adds single card / experts missing)
+    // the CPU prefill share is a default of every AMD card (the caller adds single card / experts missing)
     unset_env("gfx12-defaults");
-    CHECK(gfx12_prefill_share_default("gfx1201", false) && gfx12_prefill_share_default("gfx1200", false) &&
-          gfx12_prefill_share_default("gfx1201:sramecc-:xnack-", false));
-    CHECK(!gfx12_prefill_share_default("gfx1201", true));   // STRATA_DEFAULTS=026
-    for (const char* a : {"gfx1151", "gfx1150", "gfx1103", "gfx1100", "gfx1030", "gfx906", "gfx90a", ""}) CHECK(!gfx12_prefill_share_default(a, false));
-    set_env("gfx12-defaults", "0");
-    CHECK(!gfx12_prefill_share_default("gfx1201", false));
+    for (const char* a : {"gfx1201", "gfx1200", "gfx1201:sramecc-:xnack-", "gfx1151", "gfx1150", "gfx1103", "gfx1100",
+                          "gfx1030", "gfx90a", ""}) {
+        CHECK(amd_prefill_share_default(a, false));
+        CHECK(!amd_prefill_share_default(a, true));   // STRATA_DEFAULTS=026
+    }
+    set_env("gfx12-defaults", "0");   // gfx12's own switch, which leaves the others on
+    CHECK(!amd_prefill_share_default("gfx1201", false) && amd_prefill_share_default("gfx1151", false));
     unset_env("gfx12-defaults");
     // gfx12: the four prompt switches and seven bit-identical decode switches, no bit-changing one
     unset_env("gfx12-defaults");

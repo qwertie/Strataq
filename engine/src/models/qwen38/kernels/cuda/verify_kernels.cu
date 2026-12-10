@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -639,11 +640,15 @@ __global__ void copy_indexed_kernel(float* __restrict__ dst, const float* __rest
 
 __global__ void fetch_blobs_kernel(const unsigned long long* __restrict__ src, const int32_t* __restrict__ n,
                                    uint4* __restrict__ dst, long long per) {
-    const long long total = (long long) *n * per;
-    for (long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x; i < total;
-         i += (long long) gridDim.x * blockDim.x) {
-        const long long k = i / per, off = i - k * per;
-        dst[k * per + off] = ((const uint4*) src[k])[off];
+    const int count = *n;
+    const long long tid = (long long) blockIdx.x * blockDim.x + threadIdx.x;
+    const long long stride = (long long) gridDim.x * blockDim.x;
+    for (int k = 0; k < count; ++k) {
+        const uint4* s = (const uint4*) src[k];
+        uint4* d = dst + (long long) k * per;
+        for (long long off = tid; off < per; off += stride) {
+            d[off] = s[off];
+        }
     }
 }
 
@@ -735,7 +740,7 @@ __global__ void dense_steps_kernel(const int32_t* __restrict__ cells, int n, int
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream) {
     if (cap <= 0) return;
     if (blob_bytes % 16 != 0) { std::fprintf(stderr, "fetch_blobs: blob size must be a multiple of 16\n"); std::exit(1); }
-    fetch_blobs_kernel<<<48 * 8, 256, 0, (cudaStream_t) stream>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
+    fetch_blobs_kernel<<<32, 256, 0, (cudaStream_t) stream>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
     check("fetch_blobs");
 }
 
@@ -1654,6 +1659,292 @@ void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_
     check("resident_plan");
 }
 
+namespace {
+__global__ void __launch_bounds__(256) route_plan_publish_1_kernel(
+    const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
+    const int32_t* __restrict__ res, const uint8_t* cache_base, const unsigned long long* slot_off, long long blob,
+    int32_t* __restrict__ pl, long long capx, volatile uint32_t* plan_err, bool partial,
+    const unsigned long long* __restrict__ host, MissShare miss, strata::models::LaneSlot lane_slot,
+    const float* __restrict__ x, int dim, int layer, int tag, uint32_t ring) {
+    __shared__ int32_t s_ids[10];
+    __shared__ float s_w[10];
+    __shared__ int32_t s_excl[10], s_excl_h[10];
+    __shared__ bool s_flag[10];
+    __shared__ int s_bad, s_any_miss, s_cut;
+    const int tid = (int) threadIdx.x;
+    if (tid == 0) {
+        s_bad = 0;
+        s_any_miss = 0;
+        s_cut = -1;
+    }
+    if (tid < 32) {
+        // Phase 1: exact native_router.cu 512->10 softmax + top-10 on warp 0.
+        float values[16];
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            values[i] = logits[tid + i * 32];
+        }
+        float maximum = -INFINITY;
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            maximum = max(maximum, values[i]);
+        }
+#pragma unroll
+        for (int mask = 16; mask; mask >>= 1) {
+            maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffffu, maximum, mask, 32));
+        }
+        float sum = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            values[i] = expf(values[i] - maximum);
+            sum += values[i];
+        }
+#pragma unroll
+        for (int mask = 16; mask; mask >>= 1) {
+            sum += __shfl_xor_sync(0xffffffffu, sum, mask, 32);
+        }
+        const float reciprocal = 1.0f / sum;
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            values[i] *= reciprocal;
+            if (__isnanf(values[i])) {
+                values[i] = -FLT_MAX;
+            }
+        }
+        float selected = 0.0f, selected_sum = 0.0f;
+        for (int rank = 0; rank < 10; ++rank) {
+            float best = values[0];
+            int expert = tid;
+#pragma unroll
+            for (int i = 1; i < 16; ++i) {
+                if (values[i] > best) {
+                    best = values[i];
+                    expert = tid + i * 32;
+                }
+            }
+#pragma unroll
+            for (int mask = 16; mask; mask >>= 1) {
+                const float other = __shfl_xor_sync(0xffffffffu, best, mask, 32);
+                const int other_id = __shfl_xor_sync(0xffffffffu, expert, mask, 32);
+                if (other > best || (other == best && other_id < expert)) {
+                    best = other;
+                    expert = other_id;
+                }
+            }
+            if ((expert & 31) == tid) {
+                values[expert / 32] = -INFINITY;
+                ids[rank] = expert;
+                s_ids[rank] = expert;
+                selected_sum += best;
+            }
+            if (rank == tid) {
+                selected = best;
+            }
+        }
+#pragma unroll
+        for (int mask = 16; mask; mask >>= 1) {
+            selected_sum += __shfl_xor_sync(0xffffffffu, selected_sum, mask, 32);
+        }
+        selected_sum = max(selected_sum, 6.103515625e-5f);
+        const float inverse_selected_sum = 1.0f / selected_sum;
+        if (tid < 10) {
+            const float wv = selected * inverse_selected_sum;
+            weights[tid] = wv;
+            s_w[tid] = wv;
+        }
+        __syncwarp();
+
+        // Phase 2: exact resident_plan for n = 10, k = 10, n_expert = 512, all inside warp 0.
+        const int32_t eid = tid < 10 ? s_ids[tid] : -1;
+        const int32_t slot = (tid < 10 && eid >= 0 && eid < 512 && res != nullptr) ? res[eid] : -1;
+        const bool bad = __ballot_sync(0xffffffffu, tid < 10 && slot < 0 && eid != -1) != 0;
+        if (bad && !partial) {
+            if (tid == 0) {
+                pl[0] = 0;
+                pl[1] = 0;
+                pl[2] = 0;
+                if (plan_err != nullptr) {
+                    *plan_err = 1;
+                    __threadfence_system();
+                }
+                s_bad = 1;
+            }
+        } else {
+            int first_j = tid, rank_in_group = 0, count_same = 0;
+            if (tid < 10) {
+                for (int j = 0; j < 10; ++j) {
+                    if (s_ids[j] == eid) {
+                        if (j < first_j) {
+                            first_j = j;
+                        }
+                        if (j < tid) {
+                            ++rank_in_group;
+                        }
+                        ++count_same;
+                    }
+                }
+            }
+            const bool is_first = (tid < 10 && first_j == tid && slot >= 0);
+            const bool missing = (tid < 10 && slot < 0 && eid >= 0 && eid < 512);
+            unsigned long long at_host = 0;
+            if (host != nullptr && miss.share > 0) {
+                const float wsum = miss.skips.drop_pct > 0 && missing
+                                       ? strata::core::get_route_weight_sum(s_ids, s_w, 0, 10, 512)
+                                       : 0.0f;
+                const strata::core::PickSkip minor = strata::core::get_pick_skip(
+                    miss.skips, tid < 10 ? tid : 0, 10, missing ? s_w + tid : nullptr, wsum);
+                if (tid < 10) {
+                    s_flag[tid] = missing && (minor.anywhere || (minor.from_ssd && host[eid] == 0));
+                }
+                __syncwarp();
+                bool skipped = missing;
+                for (int j = 0; skipped && j < 10; ++j) {
+                    skipped = s_ids[j] != eid || s_flag[j];
+                }
+                const bool kept_miss = missing && first_j == tid && !skipped;
+                int pm = kept_miss ? 1 : 0;
+#pragma unroll
+                for (int d = 1; d < 16; d <<= 1) {
+                    const int up = __shfl_up_sync(0xffffffffu, pm, d);
+                    if (tid >= d) {
+                        pm += up;
+                    }
+                }
+                const int n_miss = __shfl_sync(0xffffffffu, pm, 9);
+                const int rank_miss = pm - (kept_miss ? 1 : 0);
+                if (tid < 10) {
+                    s_flag[tid] = kept_miss && rank_miss >= n_miss - ((n_miss * miss.share) >> 8) && host[eid] != 0;
+                }
+                __syncwarp();
+                at_host = missing && s_flag[first_j] ? host[eid] : 0;
+            }
+            const bool is_first_h = (tid < 10 && first_j == tid && at_host != 0);
+            const auto warp_scan10 = [&](bool first, int32_t* excl) {
+                const int mine = first ? ((count_same << 16) | 1) : 0;
+                int pref = mine;
+#pragma unroll
+                for (int d = 1; d < 16; d <<= 1) {
+                    const int up = __shfl_up_sync(0xffffffffu, pref, d);
+                    if (tid >= d) {
+                        pref += up;
+                    }
+                }
+                if (tid < 10) {
+                    excl[tid] = pref - mine;
+                }
+                return __shfl_sync(0xffffffffu, pref, 9);
+            };
+            const int packed = warp_scan10(is_first, s_excl);
+            int packed_h = host != nullptr ? warp_scan10(is_first_h, s_excl_h) : 0;
+            __syncwarp();
+
+            int32_t* counts = pl;
+            int32_t* start = pl + 4;
+            int32_t* dst = start + capx + 1;
+            int32_t* tok = dst + capx;
+            const long long ptr_off = ((4 + (capx + 1) + 2 * capx) + 1) & ~1ll;
+            unsigned long long* ptr = (unsigned long long*) (pl + ptr_off);
+            int32_t* start2 = pl + ptr_off + 4 * capx;
+            const int groups = packed & 0xffff, entries = packed >> 16;
+
+            bool on_gpu = false;
+            if (is_first) {
+                const int tot = s_excl[tid];
+                ptr[tot & 0xffff] = (unsigned long long) (cache_base + (slot_off ? (size_t) slot_off[slot]
+                                                                                 : (size_t) slot * (size_t) blob));
+                start[tot & 0xffff] = tot >> 16;
+            }
+            if (tid < 10 && slot >= 0) {
+                const int out_idx = (s_excl[first_j] >> 16) + rank_in_group;
+                dst[out_idx] = tid;
+                tok[out_idx] = 0;
+                on_gpu = true;
+            }
+            if (host != nullptr) {
+                unsigned long long* ptr2 = ptr + capx;
+                if (is_first_h) {
+                    const int tot = s_excl_h[tid];
+                    if (miss.most == 0 || (tot & 0xffff) < miss.most) {
+                        ptr2[tot & 0xffff] = at_host;
+                        start2[tot & 0xffff] = entries + (tot >> 16);
+                    } else if ((tot & 0xffff) == miss.most) {
+                        s_cut = tot;
+                    }
+                }
+                if (at_host != 0) {
+                    const int tot = s_excl_h[first_j];
+                    if (miss.most == 0 || (tot & 0xffff) < miss.most) {
+                        const int out_idx = entries + (tot >> 16) + rank_in_group;
+                        dst[out_idx] = tid;
+                        tok[out_idx] = 0;
+                        on_gpu = true;
+                    }
+                }
+                __syncwarp();
+                if (s_cut >= 0) {
+                    packed_h = s_cut;
+                }
+            }
+            if (lane_slot.seq != nullptr && tid < 10) {
+                lane_slot.ids[tid] = eid;
+                lane_slot.uids[tid] = eid;
+                lane_slot.w[tid] = s_w[tid];
+                lane_slot.gpu[tid] = on_gpu ? 1 : 0;
+            }
+            const bool any_miss = lane_slot.seq != nullptr &&
+                                  __ballot_sync(0xffffffffu, tid < 10 && !on_gpu) != 0;
+            if (tid == 0) {
+                start[groups] = entries;
+                start2[packed_h & 0xffff] = entries + (packed_h >> 16);
+                counts[0] = groups;
+                counts[1] = entries + (packed_h >> 16);
+                counts[2] = packed_h & 0xffff;
+                s_any_miss = any_miss ? 1 : 0;
+            }
+        }
+    }
+    __syncthreads();
+    if (s_bad || lane_slot.seq == nullptr) {
+        return;
+    }
+    if (s_any_miss) {
+        if ((dim & 3) == 0 && (((uintptr_t) x | (uintptr_t) lane_slot.x) & 15u) == 0) {
+            const float4* sx = (const float4*) x;
+            float4* dx = (float4*) lane_slot.x;
+            const int n4 = dim >> 2;
+            for (int c = tid; c < n4; c += 256) {
+                dx[c] = sx[c];
+            }
+        } else {
+            for (int c = tid; c < dim; c += 256) {
+                lane_slot.x[c] = x[c];
+            }
+        }
+    }
+    __threadfence_system();
+    __syncthreads();
+    if (tid == 0) {
+        lane_slot.head[0] = 1;
+        lane_slot.head[1] = 10;
+        lane_slot.head[2] = layer;
+        lane_slot.head[3] = tag;
+        __threadfence_system();
+        *(volatile uint32_t*) lane_slot.seq = ring;
+        __threadfence_system();
+    }
+}
+}  // namespace
+
+void route_plan_publish_1(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer,
+                          const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
+                          long long capx, uint32_t* plan_err, bool partial, const unsigned long long* host,
+                          const MissShare& miss, const strata::models::LaneSlot& lane_slot, const float* x, int dim,
+                          int layer, int tag, uint32_t ring, void* stream) {
+    route_plan_publish_1_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(
+        logits, ids, weights, res_layer, cache_base, slot_off, blob, plan, capx, plan_err, partial, host, miss,
+        lane_slot, x, dim, layer, tag, ring);
+    check("route_plan_publish_1");
+}
 
 namespace {
 __global__ void wait_copy_i32_kernel(const volatile uint32_t* flag, uint32_t value, int32_t* __restrict__ dst,

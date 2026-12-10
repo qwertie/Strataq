@@ -29,6 +29,20 @@ constexpr int64_t default_share_limit(bool raise = true) { return raise ? kShare
 constexpr int64_t kShareLimitGfx12Fused = 1536;
 constexpr int64_t gfx12_share_limit(bool fused_iq2s) { return fused_iq2s ? kShareLimitGfx12Fused : kShareLimitNew; }
 
+/// Most token rows the CPU share takes in one layer (x 2560 floats: 160 MiB pinned); the prompt path and
+/// Model::is_cpu_share_default_ok's RAM estimate use it.
+constexpr int64_t kShareRowsMax = 16384;
+
+// ---- which card layouts arm the default share (upstream 38e6a0506, BW-F) ----
+// A layer split of two CUDA cards gains from the share as one card does (RTX 3080 + RTX 3060 on PCIe 3.0 x4, IQ3_S,
+// 133-3,077-token prompts: +14% to +80%, docs/ENGINE_NOTES_RTX_3000.md; upstream: two RTX 5060 Ti); three and more
+// cards and HIP builds were not measured and stay off.
+/// Gets whether a card layout arms the default share.  `later_stages`: the cards of a layer split after the first (0:
+/// one card); `split_on`: STRATA_SPLIT_CPU_SHARE is not 0; `cuda`: a CUDA build.
+constexpr bool default_share_layout(int later_stages, bool split_on, bool cuda = true) {
+    return later_stages == 0 || (later_stages == 1 && cuda && split_on);
+}
+
 /// resident_slots: the expert cache's live slots; total_pairs: layers x routed experts per layer (<= 0: unknown, arm).
 constexpr bool default_share_has_work(int64_t resident_slots, int64_t total_pairs) {
     return total_pairs <= 0 || resident_slots < total_pairs;

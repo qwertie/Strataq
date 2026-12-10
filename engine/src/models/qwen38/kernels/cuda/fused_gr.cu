@@ -13,6 +13,7 @@
 #include "strata/core/bw_dense_defaults.hpp"
 #include "strata/models/qwen38/kernels/fused_gr.hpp"
 #include "strata/common/kernels/bf16_bits.hpp"
+#include "strata/common/kernels/dp4a.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/common/kernels/s26_tsum.cuh"
@@ -30,6 +31,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace strata::kernels {
@@ -2058,6 +2060,305 @@ __device__ __forceinline__ float4 q8_four(uint32_t q, float d) {
                        d * (float) (int8_t) ((q >> 16) & 255u), d * (float) (int8_t) (q >> 24));
 }
 
+__device__ __forceinline__ int gr_dp4a(int a, int b, int c) {
+    return STRATA_DP4A(a, b, c);
+}
+__device__ __forceinline__ int gr_dot16_i8(const uint4& q, const int4& x) {
+    int s = gr_dp4a((int) q.x, x.x, 0);
+    s = gr_dp4a((int) q.y, x.y, s);
+    s = gr_dp4a((int) q.z, x.z, s);
+    return gr_dp4a((int) q.w, x.w, s);
+}
+__device__ __forceinline__ void gr_quant32_warp(float xi, int lane, int8_t* dst_q, float* dst_d) {
+    float amax = fabsf(xi);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    const float d = amax / 127.0f;
+    const int qv = amax > 0.0f ? __float2int_rn(xi / d) : 0;
+    dst_q[lane] = (int8_t) qv;
+    if (lane == 0)
+        *dst_d = d;
+}
+
+std::mutex& gr_q8_planar_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+std::unordered_map<const void*, int64_t>& gr_q8_planar_map() {
+    static std::unordered_map<const void*, int64_t> m;
+    return m;
+}
+int64_t gr_q8_planar_blocks(const void* ptr) {
+    if (ptr == nullptr) return 0;
+    std::lock_guard<std::mutex> lk(gr_q8_planar_mutex());
+    const auto& m = gr_q8_planar_map();
+    const auto it = m.find(ptr);
+    return it != m.end() ? it->second : 0;
+}
+
+__device__ __forceinline__ uint4 gr_nt_ld_u4(const uint4* p) {
+#if defined(__HIPCC__)
+    using u32x4 = uint32_t __attribute__((ext_vector_type(4)));
+    const u32x4 v = __builtin_nontemporal_load(reinterpret_cast<const u32x4*>(p));
+    return make_uint4(v[0], v[1], v[2], v[3]);
+#else
+    return __ldcs(p);
+#endif
+}
+
+template <class Shape> struct Q8PlanarSizes : Q8Sizes<Shape> {
+    using G = Q8Sizes<Shape>;
+    // 512-column chunks (16 Q8_0 blocks/chunk = 20 chunks for Flash-Next), 4 rows/warp (220 blocks = 5.5 blocks/CU),
+    // with LDS Q8_1 quantization + dp4a (4 instructions per 16 weights vs 48 FP32 unpack+FMA instructions).
+    static constexpr int P_KC = 512;
+    static constexpr int P_NKC = G::D / P_KC;
+    static constexpr int P_CPS = G::N / P_KC;
+    static constexpr int P_RPW = Q8_RPW;
+    static constexpr int P_RG = G::LR / (WARPS * P_RPW);
+    static constexpr bool kSupported =
+        (G::N % 512 == 0) && ((G::D / 512) * (G::PR + 1) <= G::D) && (G::LR % 64 == 0) && ((G::N % Q32_COLS) == 0);
+};
+
+// Planar Q8_0 down projection: 512-column chunks quantized in LDS to int8 (32-val blocks) so each warp computes 4 rows
+// via non-temporal 16-byte uint4 loads + 4x dp4a per 16 weights (zero idle lanes, 12x fewer ALU ops than FP32 unpack).
+template <class Shape, int T, class Sz = Q8PlanarSizes<Shape>>
+__global__ void __launch_bounds__(THREADS) gr_down_q8_planar_kernel(GrMulti m, float* __restrict__ part,
+                                                                    float* __restrict__ ssg) {
+    constexpr int N = Sz::N, HC = Sz::HC, D = Sz::D, LR = Sz::LR, PR = Sz::PR, P_RG = Sz::P_RG,
+                  P_KC = Sz::P_KC, P_NKC = Sz::P_NKC, P_CPS = Sz::P_CPS, P_RPW = Sz::P_RPW;
+    __shared__ __align__(16) union {
+        int8_t xq[T][P_KC];
+        float xf_inj[T][P_KC];
+    } sbuf;
+    __shared__ float xd[T][P_KC / 32];
+    __shared__ float red[WARPS][T];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int rg = blockIdx.x, kc = blockIdx.y, c = kc / P_CPS;
+    const bool inj = rg == P_RG;
+    const bool inj_bf16 = inj && m.a[0].q8_inject == nullptr;
+    const int nrows = inj ? (((m.a[0].q8_inject != nullptr || m.a[0].w_inject != nullptr) && warp < HC) ? 1 : 0) : P_RPW;
+    const int row0 = inj ? warp : (rg * WARPS + warp) * P_RPW;
+    const uint8_t* wb = inj ? m.a[0].q8_inject : m.a[0].q8_down;
+    const int total_rows = inj ? HC : LR;
+    const int8_t* qs_base = reinterpret_cast<const int8_t*>(wb);
+    const uint16_t* d_base = wb != nullptr ? reinterpret_cast<const uint16_t*>(wb + (size_t) total_rows * D) : nullptr;
+    uint4 qv[P_RPW];
+    float dq[P_RPW];
+#pragma unroll
+    for (int r = 0; r < P_RPW; ++r) {
+        if (r >= nrows || inj_bf16)
+            break;
+        const size_t r_off = (size_t) (row0 + r) * D + (size_t) kc * P_KC;
+        const size_t d_off = r_off >> 5;
+        qv[r] = gr_nt_ld_u4(reinterpret_cast<const uint4*>(qs_base + r_off + lane * 16));
+        dq[r] = q8_half(__ldg(d_base + d_off + (lane >> 1)));
+    }
+    float ssp[T];
+#pragma unroll
+    for (int k = 0; k < T; ++k) {
+        ssp[k] = 0.0f;
+        const FusedGrArgs& a = m.a[k];
+        const float gw = a.apply ? 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC) : 0.0f;
+        // 512 cols = 16 blocks of 32: 8 warps each quantize 2 blocks directly into xq/xd without float staging in LDS.
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            const int blk = warp + b * WARPS;
+            const int local = blk * 32 + lane;
+            const int col = kc * P_KC + local;
+            float r = a.R[col];
+            if (a.apply)
+                r = fmaf(a.bo_prev[col - c * N], gw, r);
+            ssp[k] += r * r;
+            const float v = r * a.w_norm[col];
+            if (inj_bf16)
+                sbuf.xf_inj[k][local] = v;
+            else
+                gr_quant32_warp(v, lane, &sbuf.xq[k][blk * 32], &xd[k][blk]);
+        }
+    }
+    if (rg == 0) {
+#pragma unroll
+        for (int k = 0; k < T; ++k) {
+            const float v = warp_sum(ssp[k]);
+            if (lane == 0)
+                red[warp][k] = v;
+        }
+    }
+    __syncthreads();
+    if (rg == 0 && t < T) {
+        float s = 0.0f;
+        for (int w = 0; w < WARPS; ++w)
+            s += red[w][t];
+        ssg[t * P_NKC + kc] = s;
+    }
+    if (nrows == 0)
+        return;
+    if (inj_bf16) {
+        const int v = lane * 16;
+        const uint4* wp = reinterpret_cast<const uint4*>(m.a[0].w_inject + (size_t) row0 * D + (size_t) kc * P_KC + v);
+        const uint4 b0 = wp[0], b1 = wp[1];
+        const uint32_t bw[8] = {b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w};
+        const int prow = LR + warp;
+#pragma unroll
+        for (int k = 0; k < T; ++k) {
+            float acc = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float4 x = *reinterpret_cast<const float4*>(&sbuf.xf_inj[k][v + 4 * j]);
+                const uint32_t u0 = bw[2 * j], u1 = bw[2 * j + 1];
+                acc = fmaf(__uint_as_float(u0 << 16), x.x, acc);
+                acc = fmaf(__uint_as_float(u0 & 0xffff0000u), x.y, acc);
+                acc = fmaf(__uint_as_float(u1 << 16), x.z, acc);
+                acc = fmaf(__uint_as_float(u1 & 0xffff0000u), x.w, acc);
+            }
+            const float sum = warp_sum(acc);
+            if (lane == 0)
+                part[((size_t) k * P_NKC + kc) * PR + prow] = sum;
+        }
+        return;
+    }
+    const int blk = lane >> 1;
+#pragma unroll
+    for (int r = 0; r < P_RPW; ++r) {
+        if (r >= nrows)
+            break;
+        const int prow = inj ? LR + warp : row0 + r;
+#pragma unroll
+        for (int k = 0; k < T; ++k) {
+            const int4 x4 = *reinterpret_cast<const int4*>(&sbuf.xq[k][lane * 16]);
+            const float prod = (dq[r] * xd[k][blk]) * (float) gr_dot16_i8(qv[r], x4);
+            const float v = warp_sum(prod);
+            if (lane == 0)
+                part[((size_t) k * P_NKC + kc) * PR + prow] = v;
+        }
+    }
+}
+
+// Planar Q8_0 up projection (32 columns / 256 threads per block, 4 lanes per row x 8 rows per warp x 2 passes = 128
+// rows): quantizes lo[T][LR] in LDS to int8 blocks and computes dots via non-temporal uint4 + 4x dp4a per step.
+template <class Shape, int T, class Sz = Q8PlanarSizes<Shape>>
+__global__ void __launch_bounds__(THREADS) gr_up_q8_planar_q32_kernel(GrMulti m, const float* __restrict__ part,
+                                                                      const float* __restrict__ ssg) {
+    constexpr int N = Sz::N, HC = Sz::HC, D = Sz::D, LR = Sz::LR, PR = Sz::PR, P_NKC = Sz::P_NKC, P_CPS = Sz::P_CPS;
+    constexpr int kSteps = LR / 64;   // 5 for Flash-Next (LR=320), 8 for LR=512
+    constexpr int kLoBlocks = LR / 32;
+    constexpr int kTotalRows = HC * Q32_COLS;
+    constexpr int kPasses = (kTotalRows + WARPS * 8 - 1) / (WARPS * 8);
+    __shared__ __align__(16) float lo[T][LR];
+    __shared__ __align__(16) int8_t lo_q[T][LR];
+    __shared__ float lo_d[T][kLoBlocks];
+    __shared__ float rsS[T][HC];
+    __shared__ float g[T][HC][Q32_COLS];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int sub = lane >> 2, p = lane & 3;
+    const int d0 = blockIdx.x * Q32_COLS;
+    if (t < T * HC) {
+        const int k = t / HC, c = t - k * HC;
+        float ss = 0.0f;
+#pragma unroll
+        for (int j = 0; j < P_CPS; ++j)
+            ss += ssg[k * P_NKC + c * P_CPS + j];
+        const float r = rsqrtf(ss / (float) N + m.a[k].eps);
+        rsS[k][c] = r;
+        if (blockIdx.x == 0)
+            m.a[k].rs[c] = r;
+    }
+    __syncthreads();
+    for (int i = t; i < T * PR; i += THREADS) {
+        const int k = i / PR, r = i - k * PR;
+        if (r >= LR && (blockIdx.x != 0 || (m.a[k].w_inject == nullptr && m.a[k].q8_inject == nullptr)))
+            continue;
+        float sum = 0.0f;
+#pragma unroll
+        for (int c = 0; c < HC; ++c) {
+            float ps = 0.0f;
+#pragma unroll
+            for (int j = 0; j < P_CPS; ++j)
+                ps += part[((size_t) k * P_NKC + c * P_CPS + j) * PR + r];
+            sum = fmaf(rsS[k][c], ps, sum);
+        }
+        if (r < LR) {
+            const float x = sum / (float) HC;
+            lo[k][r] = x / (1.0f + __expf(-x));
+        } else {
+            m.a[k].inject_out[r - LR] = sum;
+        }
+    }
+    __syncthreads();
+    for (int wb = warp; wb < T * kLoBlocks; wb += WARPS) {
+        const int k = wb / kLoBlocks, b = wb - k * kLoBlocks;
+        gr_quant32_warp(lo[k][b * 32 + lane], lane, &lo_q[k][b * 32], &lo_d[k][b]);
+    }
+    __syncthreads();
+    const int8_t* up_qs = reinterpret_cast<const int8_t*>(m.a[0].q8_up);
+    const uint16_t* up_d = reinterpret_cast<const uint16_t*>(m.a[0].q8_up + (size_t) D * LR);
+#pragma unroll
+    for (int pass = 0; pass < kPasses; ++pass) {
+        const int r = (pass * WARPS + warp) * 8 + sub;
+        if (r >= kTotalRows)
+            break;
+        const int c = r / Q32_COLS, dd = r - c * Q32_COLS, row = c * N + d0 + dd;
+        const int8_t* qs_row = up_qs + (size_t) row * LR;
+        const uint16_t* d_row = up_d + (size_t) row * kLoBlocks;
+        uint4 q[kSteps];
+        float dq[kSteps];
+#pragma unroll
+        for (int s = 0; s < kSteps; ++s) {
+            const int col = s * 64 + p * 16;
+            q[s] = gr_nt_ld_u4(reinterpret_cast<const uint4*>(qs_row + col));
+            dq[s] = q8_half(__ldg(d_row + (col >> 5)));
+        }
+#pragma unroll
+        for (int k = 0; k < T; ++k) {
+            float acc = 0.0f;
+#pragma unroll
+            for (int s = 0; s < kSteps; ++s) {
+                const int col = s * 64 + p * 16;
+                const int4 x4 = *reinterpret_cast<const int4*>(&lo_q[k][col]);
+                acc = fmaf(dq[s] * lo_d[k][col >> 5], (float) gr_dot16_i8(q[s], x4), acc);
+            }
+            acc += __shfl_xor_sync(0xffffffffu, acc, 1);
+            acc += __shfl_xor_sync(0xffffffffu, acc, 2);
+            if (p == 0) {
+                const FusedGrArgs& a = m.a[k];
+                float rv = a.R[row];
+                if (a.apply) {
+                    rv = fmaf(a.bo_prev[d0 + dd], 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC), rv);
+                    a.R_out[row] = rv;
+                }
+                const float x = rv * a.w_norm[row] * rsS[k][c];
+                g[k][c][dd] = x * sigmoidf_(acc);
+            }
+        }
+    }
+    __syncthreads();
+    static_assert(Q32_COLS == 32, "one warp owns all Q32_COLS outputs of a token");
+    for (int k = warp; k < T; k += WARPS) {
+        float sum = 0.0f;
+#pragma unroll
+        for (int c = 0; c < HC; ++c)
+            sum += g[k][c][lane];
+        const float xi = sum / (float) HC;
+        m.a[k].mixed[d0 + lane] = xi;
+        if (m.a[0].q8_mixed != nullptr) {
+            float amax = fabsf(xi), qsum = xi;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1)
+                amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1)
+                qsum += __shfl_xor_sync(0xffffffffu, qsum, o);
+            const float d = q8_1_finite(q81_div(amax, 127.0f));
+            const int8_t qv = q8_1_quant(xi, d, amax);
+            GrQ81* y = reinterpret_cast<GrQ81*>(m.a[k].q8_mixed) + d0 / 32;
+            y->qs[lane] = qv;
+            if (lane == 0)
+                y->ds = q8_1_ds(d, qsum);
+        }
+    }
+}
+
 template <class Shape, int T, class Sz = Q8Sizes<Shape>>
 __global__ void __launch_bounds__(THREADS) gr_down_q8_kernel(GrMulti m, float* __restrict__ part, float* __restrict__ ssg) {
     constexpr int N = Sz::N, HC = Sz::HC, D = Sz::D, LR = Sz::LR, PR = Sz::PR, Q8_RG = Sz::Q8_RG, Q8_KC = Sz::Q8_KC,
@@ -2665,8 +2966,22 @@ __global__ void __launch_bounds__(THREADS) gr_up_q8_fast_kernel(GrMulti m, const
 
 template <class Shape, int T, class Sz = Q8Sizes<Shape>>
 void launch_q8_t(const GrMulti& m, float* part, float* ssg, cudaStream_t st, unsigned long long* stamp_buf,
-                 int stamp_i0) {
+                 int stamp_i0, bool planar) {
     constexpr int LR = Sz::LR, UPM_BLOCKS = Sz::UPM_BLOCKS, Q8_RG = Sz::Q8_RG, Q8_NKC = Sz::Q8_NKC;
+    if constexpr (Q8PlanarSizes<Shape>::kSupported) {
+        if (planar) {
+            constexpr int P_RG = Q8PlanarSizes<Shape>::P_RG;
+            constexpr int P_NKC = Q8PlanarSizes<Shape>::P_NKC;
+            constexpr int Q32_BLOCKS = Sz::Q32_BLOCKS;
+            if (stamp_buf)
+                gpu_stamp(stamp_buf, stamp_i0, (void*) st);
+            gr_down_q8_planar_kernel<Shape, T><<<dim3(P_RG + 1, P_NKC), THREADS, 0, st>>>(m, part, ssg);
+            if (stamp_buf)
+                gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
+            gr_up_q8_planar_q32_kernel<Shape, T><<<Q32_BLOCKS, THREADS, 0, st>>>(m, part, ssg);
+            return;
+        }
+    }
     static const bool ts = strata::settings().is_on("tsum", false);
     if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
     static const bool pfs = strata::settings().is_on("gr-q8-pfs", false);
@@ -2691,19 +3006,27 @@ void launch_q8_t(const GrMulti& m, float* part, float* ssg, cudaStream_t st, uns
     if (ts) gr_up_q8_fast_kernel<Shape, T, false><<<UPM_BLOCKS, THREADS, 0, st>>>(m, part, ssg);
     else gr_up_q8_kernel<Shape, T><<<UPM_BLOCKS, THREADS, 0, st>>>(m, part, ssg);
 }
+template <class Shape>
+bool is_q8_planar_ready(const FusedGrArgs& a) {
+    return Q8PlanarSizes<Shape>::kSupported && a.q8_down != nullptr && a.q8_up != nullptr &&
+           gr_q8_planar_blocks(a.q8_down) > 0 && gr_q8_planar_blocks(a.q8_up) > 0 &&
+           (a.q8_inject == nullptr || gr_q8_planar_blocks(a.q8_inject) > 0);
+}
 template <class Shape, int PR = Q8Sizes<Shape>::PR, int Q8_NKC = Q8Sizes<Shape>::Q8_NKC>
 void launch_q8(const GrMulti& m, float* scratch, cudaStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
+    const bool planar = is_q8_planar_ready<Shape>(m.a[0]);
+    const int nkc = planar ? Q8PlanarSizes<Shape>::P_NKC : Q8_NKC;
     float* part = scratch;
-    float* ssg = scratch + (size_t) m.T * Q8_NKC * PR;
+    float* ssg = scratch + (size_t) m.T * nkc * PR;
     switch (m.T) {
-        case 1: launch_q8_t<Shape, 1>(m, part, ssg, st, stamp_buf, stamp_i0); break;
-        case 2: launch_q8_t<Shape, 2>(m, part, ssg, st, stamp_buf, stamp_i0); break;
-        case 3: launch_q8_t<Shape, 3>(m, part, ssg, st, stamp_buf, stamp_i0); break;
-        case 4: launch_q8_t<Shape, 4>(m, part, ssg, st, stamp_buf, stamp_i0); break;
-        case 5: launch_q8_t<Shape, 5>(m, part, ssg, st, stamp_buf, stamp_i0); break;
-        case 6: launch_q8_t<Shape, 6>(m, part, ssg, st, stamp_buf, stamp_i0); break;
-        case 7: launch_q8_t<Shape, 7>(m, part, ssg, st, stamp_buf, stamp_i0); break;
-        default: launch_q8_t<Shape, 8>(m, part, ssg, st, stamp_buf, stamp_i0); break;
+        case 1: launch_q8_t<Shape, 1>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
+        case 2: launch_q8_t<Shape, 2>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
+        case 3: launch_q8_t<Shape, 3>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
+        case 4: launch_q8_t<Shape, 4>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
+        case 5: launch_q8_t<Shape, 5>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
+        case 6: launch_q8_t<Shape, 6>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
+        case 7: launch_q8_t<Shape, 7>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
+        default: launch_q8_t<Shape, 8>(m, part, ssg, st, stamp_buf, stamp_i0, planar); break;
     }
 }
 
@@ -2918,10 +3241,11 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
     }
     // S26 STRATA_QFUSE: every token needs its q8_1 destination; gr_up_q32_kernel / gr_up_q8_q32_kernel own whole 32-col
     // groups and need no atomic counter buffer (q8_cnt is only used when STRATA_QFUSE_HC_LOCAL=0 or STRATA_HC_REQ8)
+    const bool q8_planar_ready = is_q8_planar_ready<Shape>(a[0]);
 #if !STRATA_GR_FAST_BUILD
-    const bool q32_no_cnt = qfuse_hc_local() && a[0].s_down == nullptr;
+    const bool q32_no_cnt = (qfuse_hc_local() || q8_planar_ready) && a[0].s_down == nullptr;
 #else
-    const bool q32_no_cnt = false;
+    const bool q32_no_cnt = q8_planar_ready && a[0].s_down == nullptr;
 #endif
     bool q8 = a[0].q8_cnt != nullptr || q32_no_cnt;
     for (int t = 0; t < n_tok; ++t) q8 = q8 && a[t].q8_mixed != nullptr;
@@ -3158,12 +3482,69 @@ __global__ void __launch_bounds__(256) gr_dequant_q8_0_kernel(const uint8_t* __r
     out[b * 32 + lane] = bf16_from_f32(d * (float) (int8_t) p[2 + lane]);
 }
 
+__global__ void __launch_bounds__(256) gr_quantize_q8_0_planar_kernel(const uint16_t* __restrict__ w,
+                                                                      uint8_t* __restrict__ out, int64_t nb) {
+    const int64_t b = (int64_t) blockIdx.x * 8 + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & 31;
+    if (b >= nb) return;
+    const float v = __uint_as_float((uint32_t) w[b * 32 + lane] << 16);
+    float amax = fabsf(v);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
+    out[b * 32 + lane] = (uint8_t) (int8_t) lrintf(roundf(v * id));
+    if (lane == 0) {
+        reinterpret_cast<uint16_t*>(out + nb * 32)[b] = __half_as_ushort(__float2half_rn(d));
+    }
+}
+
+__global__ void __launch_bounds__(256) gr_dequant_q8_0_planar_kernel(const uint8_t* __restrict__ q8,
+                                                                     uint16_t* __restrict__ out, int64_t nb) {
+    const int64_t b = (int64_t) blockIdx.x * 8 + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & 31;
+    if (b >= nb) return;
+    const float d = __half2float(__ushort_as_half(reinterpret_cast<const uint16_t*>(q8 + nb * 32)[b]));
+    out[b * 32 + lane] = bf16_from_f32(d * (float) (int8_t) q8[b * 32 + lane]);
+}
+
 void fused_gr_dequant_q8_0(const uint8_t* q8, uint16_t* bf16, int64_t n_blocks, void* stream) {
-    gr_dequant_q8_0_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(q8, bf16, n_blocks);
+    if (gr_q8_planar_blocks(q8) == n_blocks) {
+        gr_dequant_q8_0_planar_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(
+            q8, bf16, n_blocks);
+    } else {
+        gr_dequant_q8_0_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(q8, bf16, n_blocks);
+    }
 }
 
 void fused_gr_quantize_q8_0(const uint16_t* bf16, uint8_t* out, int64_t n_blocks, void* stream) {
     gr_quantize_q8_0_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(bf16, out, n_blocks);
+}
+
+void fused_gr_pack_q8_0_host(const uint8_t* src, uint8_t* dst, int64_t n_blocks) {
+    uint8_t* qs = dst;
+    uint16_t* d = reinterpret_cast<uint16_t*>(dst + n_blocks * 32);
+    for (int64_t b = 0; b < n_blocks; ++b) {
+        const uint8_t* p = src + b * 34;
+        std::memcpy(d + b, p, 2);
+        std::memcpy(qs + b * 32, p + 2, 32);
+    }
+}
+
+void fused_gr_quantize_q8_0_planar(const uint16_t* bf16, uint8_t* out, int64_t n_blocks, void* stream) {
+    gr_quantize_q8_0_planar_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(
+        bf16, out, n_blocks);
+}
+
+void fused_gr_q8_planar_register(const void* ptr, int64_t n_blocks) {
+    if (ptr == nullptr || n_blocks <= 0) return;
+    std::lock_guard<std::mutex> lk(gr_q8_planar_mutex());
+    gr_q8_planar_map()[ptr] = n_blocks;
+}
+
+void fused_gr_q8_planar_unregister(const void* ptr) {
+    if (ptr == nullptr) return;
+    std::lock_guard<std::mutex> lk(gr_q8_planar_mutex());
+    gr_q8_planar_map().erase(ptr);
 }
 
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr) {

@@ -105,6 +105,31 @@ __device__ __forceinline__ int sgn4(uint32_t g, uint32_t b) {
     const uint32_t lo = (((b & 15u) * 0x10204080u) & 0x80808080u) >> 7;
     return (int) ((g ^ (lo * 255u)) + lo);
 }
+__device__ __forceinline__ int apply_sgn4(uint32_t g, uint32_t mask) {
+    return (int) ((g ^ mask) + (mask & 0x01010101u));
+}
+__device__ __forceinline__ void apply_ksign8(uint32_t g0, uint32_t g1, uint32_t idx7, const uint2* sgn, int& q0,
+                                             int& q1) {
+    if (sgn != nullptr) {
+        const uint2 m = sgn[idx7 & 127u];
+        q0 = apply_sgn4(g0, m.x);
+        q1 = apply_sgn4(g1, m.y);
+    } else {
+        const uint32_t sg = ksigns8(idx7);
+        q0 = sgn4(g0, sg);
+        q1 = sgn4(g1, sg >> 4);
+    }
+}
+template <int T>
+constexpr bool kUseSgnTab = (T == kIQ2_XXS || T == kIQ2_XS || T == kIQ3_XXS);
+__device__ __forceinline__ void load_sgn_tab(uint2* sgn) {
+    if (threadIdx.x < 128) {
+        const uint32_t sg = ksigns8((uint32_t) threadIdx.x);
+        const uint32_t lo0 = (((sg & 15u) * 0x10204080u) & 0x80808080u) >> 7;
+        const uint32_t lo1 = ((((sg >> 4) & 15u) * 0x10204080u) & 0x80808080u) >> 7;
+        sgn[threadIdx.x] = make_uint2(lo0 * 255u, lo1 * 255u);
+    }
+}
 __device__ __forceinline__ int2 tab16(uint32_t q4, const uint32_t* t) {   // vecdotq's get_int_from_table_16
     uint32_t tmp[2];
     const uint32_t sel = 0x32103210u | ((q4 & 0x88888888u) >> 1);
@@ -153,7 +178,8 @@ struct Sub {
 };
 // (b: the block's address, ib: the sub-block in it (0 for the 32-value types); the token kernels keep ib fixed a lane)
 template <int T>
-__device__ __forceinline__ void decode_b(const uint8_t* __restrict__ b, int ib, const uint32_t* tab, Sub& s) {
+__device__ __forceinline__ void decode_b(const uint8_t* __restrict__ b, int ib, const uint32_t* tab, Sub& s,
+                                         const uint2* sgn = nullptr) {
     if constexpr (T == kMXFP4) {   // codes: value j in byte j's low nibble, j + 16 in its high one (any alignment)
         const uint32_t t[4] = {0x03020100u, 0x0C080604u, 0xFDFEFF00u, 0xF4F8FAFCu};   // ggml's kvalues_mxfp4
 #pragma unroll
@@ -174,9 +200,7 @@ __device__ __forceinline__ void decode_b(const uint8_t* __restrict__ b, int ib, 
 #pragma unroll
         for (int l = 0; l < 4; ++l) {
             const uint2 g = ((const uint2*) tab)[(a0 >> (8 * l)) & 255u];
-            const uint32_t sg = ksigns8(a1 >> (7 * l));
-            s.q[2 * l] = sgn4(g.x, sg);
-            s.q[2 * l + 1] = sgn4(g.y, sg >> 4);
+            apply_ksign8(g.x, g.y, a1 >> (7 * l), sgn, s.q[2 * l], s.q[2 * l + 1]);
         }
         s.s0 = s.s1 = 2 * (int) (a1 >> 28) + 1;
         s.d = h2f(b) * 0.125f;
@@ -187,9 +211,7 @@ __device__ __forceinline__ void decode_b(const uint8_t* __restrict__ b, int ib, 
 #pragma unroll
         for (int l = 0; l < 4; ++l) {
             const uint2 g = ((const uint2*) tab)[v[l] & 511u];
-            const uint32_t sg = ksigns8(v[l] >> 9);
-            s.q[2 * l] = sgn4(g.x, sg);
-            s.q[2 * l + 1] = sgn4(g.y, sg >> 4);
+            apply_ksign8(g.x, g.y, v[l] >> 9, sgn, s.q[2 * l], s.q[2 * l + 1]);
         }
         const uint8_t sc = b[66 + ib];
         s.s0 = 2 * (int) (sc & 15) + 1;
@@ -214,9 +236,8 @@ __device__ __forceinline__ void decode_b(const uint8_t* __restrict__ b, int ib, 
 #pragma unroll
         for (int l = 0; l < 4; ++l) {
             const uint32_t w = l < 2 ? w0 : w1, sh = 16 * (l & 1);
-            const uint32_t sg = ksigns8(aux >> (7 * l));
-            s.q[2 * l] = sgn4(tab[(w >> sh) & 255u], sg);
-            s.q[2 * l + 1] = sgn4(tab[(w >> (sh + 8)) & 255u], sg >> 4);
+            apply_ksign8(tab[(w >> sh) & 255u], tab[(w >> (sh + 8)) & 255u], aux >> (7 * l), sgn, s.q[2 * l],
+                         s.q[2 * l + 1]);
         }
         s.s0 = s.s1 = 2 * (int) (aux >> 28) + 1;
         s.d = h2f(b) * 0.25f;
@@ -354,7 +375,7 @@ __device__ __forceinline__ void decode(const uint8_t* __restrict__ row, int kb, 
 // the sub-block against 32 int8 activations (xa: values 0..15, xb: 16..31), before their scale: an exact integer dot,
 // its scales in F32 (explicit roundings: every instantiation the same bits)
 template <int T>
-__device__ __forceinline__ float sub_dot(const Sub& s, const int4& xa, const int4& xb) {
+__device__ __forceinline__ float sub_dot_xs(const Sub& s, const int4& xa, const int4& xb, const short2* xs) {
     int lo = __dp4a(s.q[0], xa.x, 0);
     lo = __dp4a(s.q[1], xa.y, lo);
     lo = __dp4a(s.q[2], xa.z, lo);
@@ -365,17 +386,28 @@ __device__ __forceinline__ float sub_dot(const Sub& s, const int4& xa, const int
     hi = __dp4a(s.q[7], xb.w, hi);
     float v = __fmul_rn(s.d, (float) (s.s0 * lo + s.s1 * hi));
     if constexpr (Ty<T>::MIN) {
-        int sl = __dp4a(0x01010101, xa.x, 0);
-        sl = __dp4a(0x01010101, xa.y, sl);
-        sl = __dp4a(0x01010101, xa.z, sl);
-        sl = __dp4a(0x01010101, xa.w, sl);
-        int sh = __dp4a(0x01010101, xb.x, 0);
-        sh = __dp4a(0x01010101, xb.y, sh);
-        sh = __dp4a(0x01010101, xb.z, sh);
-        sh = __dp4a(0x01010101, xb.w, sh);
+        int sl, sh;
+        if (xs != nullptr) {
+            const short2 sm = *xs;
+            sl = (int) sm.x;
+            sh = (int) sm.y;
+        } else {
+            sl = __dp4a(0x01010101, xa.x, 0);
+            sl = __dp4a(0x01010101, xa.y, sl);
+            sl = __dp4a(0x01010101, xa.z, sl);
+            sl = __dp4a(0x01010101, xa.w, sl);
+            sh = __dp4a(0x01010101, xb.x, 0);
+            sh = __dp4a(0x01010101, xb.y, sh);
+            sh = __dp4a(0x01010101, xb.z, sh);
+            sh = __dp4a(0x01010101, xb.w, sh);
+        }
         v = __fsub_rn(v, __fadd_rn(__fmul_rn(s.m0, (float) sl), __fmul_rn(s.m1, (float) sh)));
     }
     return v;
+}
+template <int T>
+__device__ __forceinline__ float sub_dot(const Sub& s, const int4& xa, const int4& xb) {
+    return sub_dot_xs<T>(s, xa, xb, nullptr);
 }
 
 // values [8 p, 8 p + 8) of sub-block kb, as F32 (the prompt sets' tiles): ggml's dequantize_row_* values
@@ -501,50 +533,40 @@ __device__ __forceinline__ void deq8(const uint8_t* __restrict__ row, int kb, in
 }
 
 
-// ---------------------------------------------------------------- the token kernels' faster decode (CUDA only)
-// The token kernels (gate_up_kernel / down_kernel) are bound by instructions per weight, not by memory, so on CUDA a type may
-// decode through a larger shared-memory table that folds more of the work into one lookup.  The arithmetic is unchanged
+// ---------------------------------------------------------------- the token kernels' faster decode
+// The token kernels (gate_up_kernel / down_kernel) can be bound by instructions per weight, so a type may decode
+// through a larger shared-memory table that folds more of the work into one lookup.  The arithmetic is unchanged
 // (the same integer codes into the same dp4a sums, the same F32 scales in the same order), so the results are the same bits.
-#if !defined(STRATA_USE_HIP)
 template <int T> struct Fast { static constexpr int WORDS = 0; };   // 0: this type decodes as decode<T>
 // IQ1_M: the 12-bit (neg, 11-bit grid index) -> its 8 int8 codes (iq1_codes with the sub-block delta's sign), 2 words
 template <> struct Fast<kIQ1_M> { static constexpr int WORDS = 8192; };
 __device__ __align__(16) const uint2 kIq1mCodes[4096] = {
 #include "ds4_iq1m_codes.inc"
 };
-#else
-template <int T> struct Fast { static constexpr int WORDS = 0; };
-#endif
 // F: whether the fast form is wanted (the kernels of many rows a pass are bound by the dot products and their registers, and the
 // larger codebook's shared memory costs them occupancy: they keep decode<T>)
 template <int T, bool F = true> constexpr int kTabWords = F && Fast<T>::WORDS > 0 ? Fast<T>::WORDS : (Ty<T>::TAB > 0 ? Ty<T>::TAB : 1);
 
-// Persistent grids (blocks looping over work items) only for the types with a codebook worth keeping in the block (8 KiB and
+// Persistent grids (blocks looping over work items) for types with a codebook worth keeping in the block (8 KiB and
 // more); the others run a block (tile, group) as before - their blocks leave at once when the group is empty.
-#if defined(STRATA_USE_HIP)
-template <int T>
-constexpr bool kPersist = false;   // (HIP keeps the release grids)
-#else
 template <int T>
 constexpr bool kPersist = kTabWords<T> * 4 >= 8192;
-#endif
 
 template <int T, bool F = true>
 __device__ __forceinline__ void load_tab_fast(uint32_t* tab) {
     if constexpr (!F || Fast<T>::WORDS == 0) {
         load_tab<T>(tab);
-#if !defined(STRATA_USE_HIP)
     } else if constexpr (T == kIQ1_M) {   // a copy of the generated table (ds4_iq1m_codes.inc): 2048 x 16 bytes
         const uint4* src = (const uint4*) kIq1mCodes;
         uint4* dst = (uint4*) tab;
         for (int j = threadIdx.x; j < 2048; j += blockDim.x) dst[j] = src[j];
-#endif
     }
 }
 template <int T, bool F = true>
-__device__ __forceinline__ void decode_fast_b(const uint8_t* __restrict__ b, int ib, const uint32_t* tab, Sub& s) {
+__device__ __forceinline__ void decode_fast_b(const uint8_t* __restrict__ b, int ib, const uint32_t* tab, Sub& s,
+                                              const uint2* sgn = nullptr) {
     if constexpr (!F || Fast<T>::WORDS == 0) {
-        decode_b<T>(b, ib, tab, s);
+        decode_b<T>(b, ib, tab, s, kUseSgnTab<T> ? sgn : nullptr);
     } else if constexpr (T == kIQ1_M) {   // (56-byte blocks in 1120-byte rows at 256-aligned offsets: 8-byte aligned)
         const uint32_t qsw = *(const uint32_t*) (b + 4 * ib);
         const uint32_t qhw = *(const uint16_t*) (b + 32 + 2 * ib);
@@ -594,17 +616,19 @@ __device__ __forceinline__ bool group(const Args& a, int grp, const uint8_t*& bl
 // RW rows a warp, 32 / RW lanes a row (a lane a sub-block a step), their sums over those lanes
 template <int RW>
 __device__ __forceinline__ float lanes_sum(float v) { return wave_sum<16 / RW>(v); }
-constexpr int kGuRW = 1, kDnRW = 2;   // rows a warp: gate / up (n_embd 5120: 10 sub-blocks a lane), down (2304: 9)
+constexpr int kGuRW = 4, kDnRW = 4;   // rows a warp: 32 rows/block (1 Q8_0 block for fused h quant; 0 idle lanes on 5120 and 2304)
 
 // grid (n_ff / (8 RW), groups): RW rows of the gate and of the up a warp, NE of the group's entries a pass (each
-// sub-block decoded once for them) -> h = the clamped swiglu
+// sub-block decoded once for them) -> h = the clamped swiglu (and optional fused q8_quant for NE == 1, RW == 4)
 template <int T, int NE, int RW = kGuRW>
 __global__ void __launch_bounds__(kThreads) gate_up_kernel(const Args a, int groups) {
     constexpr int LPR = 32 / RW;
     constexpr int kBPS = kQK<T> == 32 ? 1 : 8, kStep = LPR / kBPS;   // sub-blocks a block; blocks a lane steps
     static_assert(LPR % kBPS == 0, "a lane keeps one sub-block position");
     __shared__ __align__(16) uint32_t tab[kTabWords<T>];
+    __shared__ __align__(8) uint2 sgn[kUseSgnTab<T> ? 128 : 1];
     __shared__ int es[NE], xr[NE];
+    __shared__ float sh_v[(NE == 1 && RW == 4) ? 32 : 1];
     bool loaded = false;   // (the codebook once a block, when its first live item comes: a block of empty groups leaves at once)
     const int lane32 = threadIdx.x & 31;
     const size_t rb = row_bytes_t<T>(a.n_embd);
@@ -615,7 +639,13 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const Args a, int gro
     const uint8_t* blob;
     int m0, m1;
     if (!group(a, grp, blob, m0, m1)) continue;   // (uniform)
-    if (!loaded) { load_tab_fast<T>(tab); loaded = true; }
+    if (!loaded) {
+        load_tab_fast<T>(tab);
+        if constexpr (kUseSgnTab<T>) {
+            load_sgn_tab(sgn);
+        }
+        loaded = true;
+    }
     for (int mm = m0; mm < m1; mm += NE) {
         const int ne = min(NE, m1 - mm);
         __syncthreads();
@@ -636,25 +666,62 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const Args a, int gro
             // a lane's sub-blocks: kb = lane + LPR j = 8 blk + ib with ib fixed (the 32-value types: blk = kb)
             for (int blk = blk0; blk < nblk; blk += kStep) {
                 const int kb = blk * kBPS + ib0;
-                Sub sg, su;
-                decode_fast_b<T>(g + (size_t) blk * Ty<T>::B, ib0, tab, sg);
-                decode_fast_b<T>(u + (size_t) blk * Ty<T>::B, ib0, tab, su);
+                const uint2* sgnp = kUseSgnTab<T> ? sgn : nullptr;
+                if constexpr (NE == 1) {
+                    const int4* xp = (const int4*) (a.xq + (size_t) xr[0] * a.n_embd + (size_t) kb * 32);
+                    const int4 xa = xp[0], xb = xp[1];
+                    const float dx = a.xd[(size_t) xr[0] * nsb + kb];
+                    Sub s;
+                    decode_fast_b<T>(g + (size_t) blk * Ty<T>::B, ib0, tab, s, sgnp);
+                    ag[0] = fmaf(dx, sub_dot<T>(s, xa, xb), ag[0]);
+                    decode_fast_b<T>(u + (size_t) blk * Ty<T>::B, ib0, tab, s, sgnp);
+                    au[0] = fmaf(dx, sub_dot<T>(s, xa, xb), au[0]);
+                } else {
+                    Sub sg, su;
+                    decode_fast_b<T>(g + (size_t) blk * Ty<T>::B, ib0, tab, sg, sgnp);
+                    decode_fast_b<T>(u + (size_t) blk * Ty<T>::B, ib0, tab, su, sgnp);
 #pragma unroll
-                for (int i = 0; i < NE; ++i)
-                    if (i < ne) {
-                        const int4* xp = (const int4*) (a.xq + (size_t) xr[i] * a.n_embd + (size_t) kb * 32);
-                        const int4 xa = xp[0], xb = xp[1];
-                        const float dx = a.xd[(size_t) xr[i] * nsb + kb];
-                        ag[i] = fmaf(dx, sub_dot<T>(sg, xa, xb), ag[i]);
-                        au[i] = fmaf(dx, sub_dot<T>(su, xa, xb), au[i]);
-                    }
+                    for (int i = 0; i < NE; ++i)
+                        if (i < ne) {
+                            const int4* xp = (const int4*) (a.xq + (size_t) xr[i] * a.n_embd + (size_t) kb * 32);
+                            const int4 xa = xp[0], xb = xp[1];
+                            const float dx = a.xd[(size_t) xr[i] * nsb + kb];
+                            ag[i] = fmaf(dx, sub_dot<T>(sg, xa, xb), ag[i]);
+                            au[i] = fmaf(dx, sub_dot<T>(su, xa, xb), au[i]);
+                        }
+                }
             }
 #pragma unroll
             for (int i = 0; i < NE; ++i)
                 if (i < ne) {
                     const float gv = lanes_sum<RW>(ag[i]), uv = lanes_sum<RW>(au[i]);
-                    if (lane == 0) a.h[(size_t) es[i] * a.n_ff + row] = swiglu(gv, uv, a.limit);
+                    if (lane == 0) {
+                        const float v = swiglu(gv, uv, a.limit);
+                        if (a.h != nullptr) {
+                            a.h[(size_t) es[i] * a.n_ff + row] = v;
+                        }
+                        if constexpr (NE == 1 && RW == 4) {
+                            if (a.hq_out != nullptr) {
+                                sh_v[(threadIdx.x >> 5) * RW + lane32 / LPR] = v;
+                            }
+                        }
+                    }
                 }
+            if constexpr (NE == 1 && RW == 4) {
+                if (a.hq_out != nullptr) {
+                    __syncthreads();
+                    if (threadIdx.x < 32) {
+                        const float v = sh_v[threadIdx.x];
+                        const float am = wave_max(fabsf(v));
+                        const float sc = am / 127.0f;
+                        const int qv = am > 0.0f ? __float2int_rn(v / sc) : 0;
+                        a.hq_out[(size_t) es[0] * a.n_ff + (size_t) tile * 32 + threadIdx.x] = (int8_t) qv;
+                        if (threadIdx.x == 0) {
+                            a.hd_out[(size_t) es[0] * (a.n_ff / 32) + tile] = sc;
+                        }
+                    }
+                }
+            }
         }
     }
     }
@@ -667,6 +734,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const Args a, int groups
     constexpr int kBPS = kQK<T> == 32 ? 1 : 8, kStep = LPR / kBPS;   // sub-blocks a block; blocks a lane steps
     static_assert(LPR % kBPS == 0, "a lane keeps one sub-block position");
     __shared__ __align__(16) uint32_t tab[kTabWords<T>];
+    __shared__ __align__(8) uint2 sgn[kUseSgnTab<T> ? 128 : 1];
     __shared__ int es[NE];
     bool loaded = false;
     const int lane32 = threadIdx.x & 31;
@@ -677,7 +745,13 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const Args a, int groups
     const uint8_t* blob;
     int m0, m1;
     if (!group(a, grp, blob, m0, m1)) continue;
-    if (!loaded) { load_tab_fast<T>(tab); loaded = true; }
+    if (!loaded) {
+        load_tab_fast<T>(tab);
+        if constexpr (kUseSgnTab<T>) {
+            load_sgn_tab(sgn);
+        }
+        loaded = true;
+    }
     for (int mm = m0; mm < m1; mm += NE) {
         const int ne = min(NE, m1 - mm);
         __syncthreads();
@@ -690,10 +764,11 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const Args a, int groups
             float ad[NE];
 #pragma unroll
             for (int i = 0; i < NE; ++i) ad[i] = 0.0f;
+            const uint2* sgnp = kUseSgnTab<T> ? sgn : nullptr;
             for (int blk = blk0; blk < nblk; blk += kStep) {
                 const int kb = blk * kBPS + ib0;
                 Sub sd;
-                decode_fast_b<T>(d + (size_t) blk * Ty<T>::B, ib0, tab, sd);
+                decode_fast_b<T>(d + (size_t) blk * Ty<T>::B, ib0, tab, sd, sgnp);
 #pragma unroll
                 for (int i = 0; i < NE; ++i)
                     if (i < ne) {
@@ -918,7 +993,8 @@ __global__ void __launch_bounds__(kThreads) mv_kernel(const Jobs J) {
         for (int c = 0; c < NC; ++c)
             if (c < b.ncol) {
                 const int4* xp = (const int4*) (b.xq + (size_t) c * b.k + (size_t) kb * 32);
-                acc[c] = fmaf(b.xd[(size_t) c * nsb + kb], sub_dot<T>(s, xp[0], xp[1]), acc[c]);
+                const short2* xsp = b.xs != nullptr ? &b.xs[(size_t) c * nsb + kb] : nullptr;
+                acc[c] = fmaf(b.xd[(size_t) c * nsb + kb], sub_dot_xs<T>(s, xp[0], xp[1], xsp), acc[c]);
             }
     }
 #pragma unroll
@@ -928,15 +1004,129 @@ __global__ void __launch_bounds__(kThreads) mv_kernel(const Jobs J) {
             if (lane == 0) b.y[c * b.ycs + row] = b.alpha * v + (b.bias != nullptr ? b.bias[row] : 0.0f);
         }
 }
+// Register-only, coalesced uint4 GEMV for 16-byte-multiple 256-value K-quants (Q5_K: 176 B = 11 uint4; Q4_K: 144 B =
+// 9 uint4).  Each 8-lane sub-warp reads 1 block via 3 (Q5_K) or 2 (Q4_K) uint4 loads with zero LDS and zero
+// __syncwarp(), then exchanges half-block integer sums across adjacent lanes (one XOR-1 shuffle) so the per-sub-block
+// arithmetic is bitwise identical to mv_kernel.
+// RW = 1: 1 row/warp (4 blocks/step, 32 lanes/row).
+// RW = 4: 4 rows/warp (1 block/step, 8 lanes/row, 100% lane utilization when nblk is not a multiple of 4, e.g. wq_b).
+template <int T, int NC, int RW>
+__global__ void __launch_bounds__(kThreads) mv_k_u4_kernel(const Jobs J) {
+    static_assert((T == kQ5_K || T == kQ4_K) && (RW == 1 || RW == 4), "Q5_K / Q4_K, 1 or 4 rows per warp");
+    constexpr int kU4 = Ty<T>::B / 16;   // 11 for Q5_K, 9 for Q4_K
+    constexpr int kQsOff = (T == kQ5_K) ? 3 : 1;
+    const MvJob& b = J.j[blockIdx.y];
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int sub = lane >> 3, p = lane & 7;
+    const int g = p >> 1, half = p & 1;
+    const int row = (RW == 4) ? ((blockIdx.x * kWarps + warp) * 4 + sub) : (blockIdx.x * kWarps + warp);
+    const bool live = row < b.n;
+    if constexpr (RW == 1) {
+        if (!live)
+            return;
+    }
+    const uint4* w4 = live ? (const uint4*) (b.w + (size_t) row * b.ld) : nullptr;
+    const int nsb = b.k / 32, nblk = b.k / 256;
+    const int blk_step = (RW == 4) ? 1 : 4;
+    float acc[NC];
+#pragma unroll
+    for (int c = 0; c < NC; ++c)
+        acc[c] = 0.0f;
+    for (int b0 = 0; b0 < nblk; b0 += blk_step) {
+        const int blk = (RW == 4) ? b0 : (b0 + sub);
+        const bool active = live && blk < nblk;
+        uint4 hdr = {}, qh4 = {}, qs4 = {};
+        if (active) {
+            const uint4* blk4 = w4 + (size_t) blk * kU4;
+            hdr = __ldg(blk4);
+            if constexpr (T == kQ5_K) {
+                qh4 = __ldg(blk4 + 1 + half);
+            }
+            qs4 = __ldg(blk4 + kQsOff + p);
+        }
+        const uint32_t qw[4] = {qs4.x, qs4.y, qs4.z, qs4.w};
+        const uint32_t hw[4] = {qh4.x, qh4.y, qh4.z, qh4.w};
+        int q0[4], q1[4];
+#pragma unroll
+        for (int t = 0; t < 4; ++t) {
+            if constexpr (T == kQ5_K) {
+                q0[t] = (int) ((qw[t] & 0x0f0f0f0fu) | (((hw[t] >> (2 * g)) & 0x01010101u) << 4));
+                q1[t] = (int) (((qw[t] >> 4) & 0x0f0f0f0fu) | (((hw[t] >> (2 * g + 1)) & 0x01010101u) << 4));
+            } else {
+                q0[t] = (int) (qw[t] & 0x0f0f0f0fu);
+                q1[t] = (int) ((qw[t] >> 4) & 0x0f0f0f0fu);
+            }
+        }
+        const uint32_t shift = (uint32_t) ((p & 3) * 8);
+        const uint32_t sb0 = (hdr.y >> shift) & 0xffu;
+        const uint32_t sb1 = (hdr.z >> shift) & 0xffu;
+        const uint32_t sb2 = (hdr.w >> shift) & 0xffu;
+        const int sc = (p < 4) ? (int) (sb0 & 63u) : (int) ((sb2 & 15u) | ((sb0 >> 6) << 4));
+        const int m = (p < 4) ? (int) (sb1 & 63u) : (int) ((sb2 >> 4) | ((sb1 >> 6) << 4));
+        const float df = __half2float(__ushort_as_half((uint16_t) (hdr.x & 0xffffu)));
+        const float mf = __half2float(__ushort_as_half((uint16_t) (hdr.x >> 16))) * (float) m;
+        const int kb0 = blk * 8 + 2 * g;
+        const int kb = blk * 8 + p;
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            if (c >= b.ncol)
+                break;
+            int d0 = 0, d1 = 0;
+            if (active) {
+                const int4 x0 = ((const int4*) (b.xq + (size_t) c * b.k + (size_t) kb0 * 32))[half];
+                const int4 x1 = ((const int4*) (b.xq + (size_t) c * b.k + (size_t) (kb0 + 1) * 32))[half];
+                d0 = __dp4a(q0[0], x0.x, 0);
+                d0 = __dp4a(q0[1], x0.y, d0);
+                d0 = __dp4a(q0[2], x0.z, d0);
+                d0 = __dp4a(q0[3], x0.w, d0);
+                d1 = __dp4a(q1[0], x1.x, 0);
+                d1 = __dp4a(q1[1], x1.y, d1);
+                d1 = __dp4a(q1[2], x1.z, d1);
+                d1 = __dp4a(q1[3], x1.w, d1);
+            }
+            const int other = __shfl_xor_sync(0xffffffffu, half ? d0 : d1, 1);
+            if (!active)
+                continue;
+            const int tot = half ? (other + d1) : (d0 + other);
+            int sl, sh;
+            if (b.xs != nullptr) {
+                const short2 sm = b.xs[(size_t) c * nsb + kb];
+                sl = (int) sm.x;
+                sh = (int) sm.y;
+            } else {
+                const int4* xp = (const int4*) (b.xq + (size_t) c * b.k + (size_t) kb * 32);
+                const int4 xa = xp[0], xb = xp[1];
+                sl = __dp4a(0x01010101, xa.x, 0);
+                sl = __dp4a(0x01010101, xa.y, sl);
+                sl = __dp4a(0x01010101, xa.z, sl);
+                sl = __dp4a(0x01010101, xa.w, sl);
+                sh = __dp4a(0x01010101, xb.x, 0);
+                sh = __dp4a(0x01010101, xb.y, sh);
+                sh = __dp4a(0x01010101, xb.z, sh);
+                sh = __dp4a(0x01010101, xb.w, sh);
+            }
+            float v = __fmul_rn(df, (float) (sc * tot));
+            v = __fsub_rn(v, __fadd_rn(__fmul_rn(mf, (float) sl), __fmul_rn(mf, (float) sh)));
+            acc[c] = fmaf(b.xd[(size_t) c * nsb + kb], v, acc[c]);
+        }
+    }
+#pragma unroll
+    for (int c = 0; c < NC; ++c) {
+        if (c >= b.ncol)
+            break;
+        const float v = (RW == 4) ? wave_sum<4>(acc[c]) : warp_sum(acc[c]);
+        if (live && (RW == 4 ? p : lane) == 0)
+            b.y[c * b.ycs + row] = b.alpha * v + (b.bias != nullptr ? b.bias[row] : 0.0f);
+    }
+}
 // mv_kernel for 2 to NC activation columns (mv_nc's), bit for bit: a block's warps (rows) read each run of 32
-// sub-blocks' int8 activations from shared memory, loaded there once for all of them.  On a Radeon 8060S, DeepSeek
-// V4.1's Q5_K matrices (40 layers) take 23.0 ms this way at 4 columns against mv_kernel's 26.4 (3: 22.1 against 24.3,
-// 2: 21.6 against 22.3); one column does not gain.
+// sub-blocks' int8 activations from shared memory, loaded there once for all of them.
 template <int T, int NC>
 __global__ void __launch_bounds__(kThreads) mv_shared_x_kernel(const Jobs J) {
     __shared__ uint32_t tab[Ty<T>::TAB > 0 ? Ty<T>::TAB : 1];
     __shared__ int4 xs[NC][64];   // a run's activations: sub-block i of column c in xs[c][2 i], xs[c][2 i + 1]
     __shared__ float xds[NC][32];   // their scales: sub-block i of column c in xds[c][i]
+    __shared__ short2 xss[NC][32];
     load_tab<T>(tab);
     const MvJob& b = J.j[blockIdx.y];
     if (blockIdx.x * kWarps >= b.n)
@@ -945,6 +1135,7 @@ __global__ void __launch_bounds__(kThreads) mv_shared_x_kernel(const Jobs J) {
     const bool live = row < b.n;
     const uint8_t* w = b.w + (size_t) (live ? row : 0) * b.ld;
     const int nsb = b.k / 32, ncol = min(NC, b.ncol);
+    const bool has_xs = b.xs != nullptr;
     float acc[NC];
 #pragma unroll
     for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
@@ -955,8 +1146,10 @@ __global__ void __launch_bounds__(kThreads) mv_shared_x_kernel(const Jobs J) {
             if ((i & 63) < 2 * nk)
                 xs[i >> 6][i & 63] = ((const int4*) (b.xq + (size_t) (i >> 6) * b.k + (size_t) kb0 * 32))[i & 63];
         for (int i = threadIdx.x; i < ncol * 32; i += kThreads)
-            if ((i & 31) < nk)
+            if ((i & 31) < nk) {
                 xds[i >> 5][i & 31] = b.xd[(size_t) (i >> 5) * nsb + kb0 + (i & 31)];
+                if (has_xs) xss[i >> 5][i & 31] = b.xs[(size_t) (i >> 5) * nsb + kb0 + (i & 31)];
+            }
         __syncthreads();
         if (!live || lane >= nk)
             continue;
@@ -965,7 +1158,7 @@ __global__ void __launch_bounds__(kThreads) mv_shared_x_kernel(const Jobs J) {
 #pragma unroll
         for (int c = 0; c < NC; ++c)
             if (c < ncol)
-                acc[c] = fmaf(xds[c][lane], sub_dot<T>(s, xs[c][2 * lane], xs[c][2 * lane + 1]), acc[c]);
+                acc[c] = fmaf(xds[c][lane], sub_dot_xs<T>(s, xs[c][2 * lane], xs[c][2 * lane + 1], has_xs ? &xss[c][lane] : nullptr), acc[c]);
     }
     if (!live)
         return;
@@ -1159,13 +1352,10 @@ bool tc_ok() {   // as ds4_gguf.cu's: sm_70 and later, STRATA_DS4_NO_TC=1 keeps 
         default: return false;       \
     }
 
-// CUDA: a persistent grid (the resident blocks of the device, split over the groups), each block looping over row tiles with
-// its codebook loaded once; HIP keeps the full grid (one tile a block)
+// Persistent grid (the resident blocks of the device, split over the groups), each block looping over row tiles with
+// its codebook loaded once.
 template <auto Kernel>
 int resident_ctas() {   // (a static a kernel: the occupancy differs by the codebook's shared memory)
-#if defined(STRATA_USE_HIP)
-    return 1 << 30;
-#else
     static std::atomic<int> cache[16];
     int dev = 0;
     cudaGetDevice(&dev);
@@ -1174,7 +1364,11 @@ int resident_ctas() {   // (a static a kernel: the occupancy differs by the code
     if (v == 0) {
         int sms = 0, per = 0;
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+#if defined(STRATA_USE_HIP)
+        hipOccupancyMaxActiveBlocksPerMultiprocessor(&per, Kernel, kThreads, 0);
+#else
         cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, Kernel, kThreads, 0);
+#endif
         // (STRATA_DS4_IQ_MAX_SMS, benchmarking: a smaller card)
         sms = std::min(sms, std::max(1, strata::settings().int_or("ds4-iq-max-sms", sms)));
         per = std::min(per, std::max(1, strata::settings().int_or("ds4-iq-cta-per-sm", per)));
@@ -1182,11 +1376,10 @@ int resident_ctas() {   // (a static a kernel: the occupancy differs by the code
         cache[dev].store(v, std::memory_order_relaxed);
     }
     return v;
-#endif
 }
-// The grid: CUDA takes the device's resident blocks (at most one a work item) and every block loops over the items (group, row
-// tile) round the grid (group by group, so that the blocks work on one expert's rows together): whichever groups are active,
-// they share all the blocks, and a block loads its codebook once.  HIP: a block an item (the full grid).
+// Persistent grid: takes the device's resident blocks (at most one a work item) and every block loops over the items
+// (group, row tile) round the grid (group by group, so blocks work on one expert's rows together) with its codebook
+// loaded once.
 template <int T>
 inline int items_grid(int items, int resident) { return std::max(1, std::min(items, resident)); }
 template <int T, int NE>
@@ -1315,6 +1508,33 @@ bool light_set(const SetArgs& a, bool gu, cudaStream_t s) {
 
 template <int T>
 void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s) {
+    if constexpr (T == kQ5_K || T == kQ4_K) {
+        bool aligned16 = true, short_rem = true;
+        for (int j = 0; j < nj; ++j) {
+            const MvJob& b = J.j[j];
+            const int nblk = b.k / 256;
+            if (((uintptr_t) b.w & 15u) != 0 || (b.ld & 15u) != 0) {
+                aligned16 = false;
+            }
+            if (nblk > 12 || (nblk & 3) == 0) {
+                short_rem = false;
+            }
+        }
+        if (aligned16) {
+            if (short_rem) {
+                const dim3 grid4((unsigned) ((max_n + kWarps * 4 - 1) / (kWarps * 4)), (unsigned) nj);
+                if (max_c <= 1) strata_ds4_launch(mv_k_u4_kernel<T, 1, 4>, grid4, kThreads, 0, s, J);
+                else if (max_c <= 4) strata_ds4_launch(mv_k_u4_kernel<T, 4, 4>, grid4, kThreads, 0, s, J);
+                else strata_ds4_launch(mv_k_u4_kernel<T, 16, 4>, grid4, kThreads, 0, s, J);
+            } else {
+                const dim3 grid1((unsigned) ((max_n + kWarps - 1) / kWarps), (unsigned) nj);
+                if (max_c <= 1) strata_ds4_launch(mv_k_u4_kernel<T, 1, 1>, grid1, kThreads, 0, s, J);
+                else if (max_c <= 4) strata_ds4_launch(mv_k_u4_kernel<T, 4, 1>, grid1, kThreads, 0, s, J);
+                else strata_ds4_launch(mv_k_u4_kernel<T, 16, 1>, grid1, kThreads, 0, s, J);
+            }
+            return;
+        }
+    }
     const dim3 grid((unsigned) ((max_n + kWarps - 1) / kWarps), (unsigned) nj);
 #if defined(STRATA_USE_HIP)
     // gfx12 (HIP), Q2_K: the 1-column and the 4/16-column instantiations of this GEMV round a column one ulp apart on some outputs
@@ -1331,6 +1551,7 @@ void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s) {
                 b.ncol = std::max(0, std::min(4, J.j[j].ncol - c0));
                 b.xq += (size_t) c0 * b.k;
                 b.xd += (size_t) c0 * nsb;
+                if (b.xs != nullptr) b.xs += (size_t) c0 * nsb;
                 b.y += (size_t) c0 * b.ycs;
             }
             strata_ds4_launch(mv_kernel<T, 4>, grid, kThreads, 0, s, K);

@@ -337,8 +337,10 @@ void NativeDense::release(int64_t lb, int64_t le, WeightTable& table) {
 void NativeDense::free_held(const Held& held) {
     for (const void* p : held.packed_keys)
         strata::kernels::native_q8_0_packed_unregister(p);
-    for (void* p : held.allocations)
+    for (void* p : held.allocations) {
+        strata::kernels::fused_gr_q8_planar_unregister(p);
         strata::core::release_device(p);
+    }
 }
 
 bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& table, std::string& err,
@@ -515,18 +517,21 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     if (tensor.shape[0] != (uint64_t) ref.ne0 || tensor.shape[1] != (uint64_t) ref.ne1 || ref.ne0 % 32 != 0) {
                         err = "native dense (STRATA_HC_Q8): incompatible matrix " + tensor.name; return false;
                     }
-                    const uint64_t bytes = (uint64_t) ref.ne0 / 32 * 34 * (uint64_t) ref.ne1;
+                    const uint64_t nb = (uint64_t) ref.ne0 / 32 * (uint64_t) ref.ne1;
+                    const uint64_t bytes = nb * 34;
                     void* p = nullptr;
-                    std::vector<uint8_t> q8;
+                    std::vector<uint8_t> q8, planar((size_t) bytes);
                     if (f32_inject) q8 = q8_0_of((const float*) gguf.tensor_data(tensor), (uint64_t) ref.ne0 * (uint64_t) ref.ne1);
+                    strata::kernels::fused_gr_pack_q8_0_host(
+                        f32_inject ? q8.data() : (const uint8_t*) gguf.tensor_data(tensor), planar.data(), (int64_t) nb);
                     if (strata::core::allocate_device(&p, bytes,
                         {"weights", "Dense projections", tensor.name}) != cudaSuccess ||
-                        gpu::copy(p, f32_inject ? (const void*) q8.data() : gguf.tensor_data(tensor), bytes,
-                                  cudaMemcpyHostToDevice) != cudaSuccess) {
+                        gpu::copy(p, planar.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
                         if (p != nullptr)
                             strata::core::release_device(p);
                         err = "native dense (STRATA_HC_Q8) upload " + tensor.name; return false;
                     }
+                    strata::kernels::fused_gr_q8_planar_register(p, (int64_t) nb);
                     ref.hc_q8 = p;
                     Held& held = held_[get_layer_of(tensor.name)];
                     held.allocations.push_back(p);
@@ -566,12 +571,16 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     std::vector<uint16_t> host;
                     if (!table.read_bf16_host(name, host, err)) return false;
                     const std::vector<uint8_t> q8 = q8_0_of_bf16(host.data(), (uint64_t) host.size());
-                    if (gpu::copy(p, q8.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+                    std::vector<uint8_t> planar((size_t) bytes);
+                    strata::kernels::fused_gr_pack_q8_0_host(q8.data(), planar.data(), (int64_t) nb);
+                    if (gpu::copy(p, planar.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
                         err = "native dense (STRATA_HC_Q8) upload " + name; return false;
                     }
                 } else {
-                    strata::kernels::fused_gr_quantize_q8_0((const uint16_t*) ref.data, (uint8_t*) p, (int64_t) nb, nullptr);
+                    strata::kernels::fused_gr_quantize_q8_0_planar((const uint16_t*) ref.data, (uint8_t*) p,
+                                                                   (int64_t) nb, nullptr);
                 }
+                strata::kernels::fused_gr_q8_planar_register(p, (int64_t) nb);
                 ref.hc_q8 = p;
                 hc_q8_bytes += bytes;
                 ++made;

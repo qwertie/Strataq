@@ -700,7 +700,7 @@ void ExpertPool::diag(std::FILE* f) const {
              done = done_.load();
     // CBA: this summed-slices branch is never run by a test (it needs a diag call mid-phase), it is a trivial sum, a mid-phase
     // diag test if it ever misreports
-    if (numa_n_ > 0 && mode_ >= 5) {   // a split native batch never writes head_/done_: the slices' sums instead
+    if (numa_phase()) {   // a split native batch never writes head_/done_: the slices' sums instead
         claimed = total = done = 0;
         for (int k = 0; k < numa_n_; ++k) {
             const uint64_t sh = nsync_[(size_t) k].head.load();
@@ -1196,6 +1196,8 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
             s2_expert_down_rows(z, jobs_[e].blob, split_[(size_t) e].a2, jobs_[e].out, r0, r1);
         } else if (mode_ == 7) {
             dep_task((int) i);
+        } else if (mode_ == 8) {
+            range_fn_(range_ctx_, (int) i);
         } else if (mode_ >= 5) {
             // plan v0.3 P6: native layers, 5 = gate/up rows, 6 = down rows (the layer's own n_ff / n_embd: Flash-Next's
             // FF / H, or another family's smaller expert)
@@ -1324,6 +1326,17 @@ void ExpertPool::dep_task(int i) {
             strata_cpu_pause();
     }
     native_rows(false, e, (int) ((int64_t) h * p / dep_k_dn_), (int) ((int64_t) h * (p + 1) / dep_k_dn_));
+}
+
+void ExpertPool::run_range(int n_tasks, void (*fn)(void*, int), void* ctx) {
+    if (n_ <= 0 || n_tasks <= 1) {
+        for (int i = 0; i < n_tasks; ++i)
+            fn(ctx, i);
+        return;
+    }
+    range_fn_ = fn;
+    range_ctx_ = ctx;
+    run_phase(8, n_tasks);
 }
 
 void ExpertPool::run_phase(int mode, int n_tasks) {

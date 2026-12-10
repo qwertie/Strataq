@@ -61,7 +61,9 @@ struct Args {
     const float* xd = nullptr;
     const int8_t* hq = nullptr;
     const float* hd = nullptr;
-    float* h = nullptr;      // [entries][n_ff]: the clamped swiglu
+    float* h = nullptr;      // [entries][n_ff]: the clamped swiglu (nullable when hq_out is set)
+    int8_t* hq_out = nullptr;   // optional fused q8_quant output [entries][n_ff] for single-entry gate_up
+    float* hd_out = nullptr;    // optional fused q8_quant scales [entries][n_ff / 32]
     float* part = nullptr;   // [entries][n_embd]: each entry's down output
     int tg = 0, td = 0;      // gate / up's type, down's
 };
@@ -137,6 +139,7 @@ struct MvJob {
     int type = 0, k = 0, n = 0, ncol = 1;
     const int8_t* xq = nullptr;
     const float* xd = nullptr;
+    const short2* xs = nullptr;   // optional per-sub-block int16 sums (sl, sh) from q8_quant
     float* y = nullptr;
     size_t ycs = 0;
     const float* bias = nullptr;

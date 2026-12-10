@@ -728,6 +728,7 @@ Verifier::~Verifier() {
     }
     if (cs_) gpu::synchronize_stream(cs_);
     if (sh_cs_) gpu::synchronize_stream(sh_cs_);
+    if (pcie_cs_) gpu::synchronize_stream(pcie_cs_);
     for (auto& row : exec_)
         for (auto& e : row)
             if (e) cudaGraphExecDestroy(e);
@@ -770,6 +771,7 @@ Verifier::~Verifier() {
         strata::core::release_device(slot_hist_d_);
     if (cs_ && cs_ != ext_stream_) gpu::destroy_stream(cs_);   // set_stream: the stage's stream, shared, not ours
     if (sh_cs_) gpu::destroy_stream(sh_cs_);
+    if (pcie_cs_) gpu::destroy_stream(pcie_cs_);
     if (copy_) { gpu::synchronize_stream(copy_); gpu::destroy_stream(copy_); }
     if (side_) gpu::destroy_stream(side_);
     if (side2_) gpu::destroy_stream(side2_);
@@ -782,6 +784,8 @@ Verifier::~Verifier() {
         strata::core::release_host(prof_pin_);
     if (ev_fork_) gpu::destroy_event(ev_fork_);
     if (ev_join_) gpu::destroy_event(ev_join_);
+    if (ev_pcie_fork_) gpu::destroy_event(ev_pcie_fork_);
+    if (ev_pcie_join_) gpu::destroy_event(ev_pcie_join_);
     for (cudaStream_t s : df_side_)
         if (s) gpu::destroy_stream(s);
     if (df_fork_) gpu::destroy_event(df_fork_);
@@ -1118,13 +1122,15 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     if (ext_stream_ != nullptr) cs_ = ext_stream_;   // set_stream (pipelined windows): the stage's shared stream
     else if (make_stream(&cs_, gp_mid) != cudaSuccess) cs_ = nullptr;
-    if (cs_ == nullptr || make_stream(&sh_cs_, gp_lo) != cudaSuccess) {
+    if (cs_ == nullptr || make_stream(&sh_cs_, gp_lo) != cudaSuccess || make_stream(&pcie_cs_, gp_hi) != cudaSuccess) {
         err = "verify: stream create failed";
         return false;
     }
     if (gpu::create_event_with_flags(&commit_done_, cudaEventDisableTiming) != cudaSuccess ||
         gpu::create_event_with_flags(&ev_fork_, cudaEventDisableTiming) != cudaSuccess ||
-        gpu::create_event_with_flags(&ev_join_, cudaEventDisableTiming) != cudaSuccess) {
+        gpu::create_event_with_flags(&ev_join_, cudaEventDisableTiming) != cudaSuccess ||
+        gpu::create_event_with_flags(&ev_pcie_fork_, cudaEventDisableTiming) != cudaSuccess ||
+        gpu::create_event_with_flags(&ev_pcie_join_, cudaEventDisableTiming) != cudaSuccess) {
         err = "verify: event create failed";
         return false;
     }
@@ -1262,7 +1268,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int tb_[2] = {0, (T + 1) / 2}, te_[2] = {G == 2 ? (T + 1) / 2 : T, T};
     // S26 STRATA_LFUSE=1: where the shared expert's gate / scale fusions apply (the paths they replace are the ones taken)
     auto lfuse_on = [&](int n) {
-        return g_lfuse() && ar_on() && native_moe_combine_enabled() && dec_batch && n > 1 && n <= 8 &&
+        return g_lfuse() && ar_on() && native_moe_combine_enabled() && dec_batch && n >= 1 && n <= 8 &&
                shared_expert_native_bf16_enabled();
     };
     bool sg_gated_[2] = {false, false};   // per group: the combine applies the shared gate
@@ -1306,6 +1312,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const bool keep_rows = batch_rec_ && can_self_commit(brow_, T);
     const bool sh_fork = sh_stream_on() && !prof_on_ && sh_cs_ != nullptr && ev_fork_ != nullptr &&
                          ev_join_ != nullptr && !(batch_rec_ && ar_on() && resident_shared_inline_);
+    const bool pcie_fork = sh_stream_on() && !prof_on_ && sink_.pcie_mode == 2 && pcie_cs_ != nullptr &&
+                           ev_pcie_fork_ != nullptr && ev_pcie_join_ != nullptr;
 
     if (batch_rec_ && gate_turns_ != nullptr)
         wait_turn(gate_turns_, m_gate_, m_gate_err_, kEarlyGateNs, cs);
@@ -2081,10 +2089,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // top-10) instead of 2 per token; every row's arithmetic is the single-token call's (STRATA_DEC_BATCH=0: old)
         const WeightRef* w_router = v.get("ffn_gate_inp.weight");
         // S26 STRATA_LFUSE=1: the shared expert's gate row rides in the router GEMV launch, its sigmoid + row scale
-        // move into the combine, gate + up share one launch (all bitwise; resident combine path, 2-8 rows only)
+        // move into the combine, gate + up share one launch (all bitwise; resident combine path, 1-8 rows)
         const WeightRef* w_sgi = lfuse_on(n) && g_lfuse_gate() ? v.get("ffn_gate_inp_shexp.weight") : nullptr;
+        const bool biased = are_picks_biased();
+        const bool fuse_rpp = dec_batch && n == 1 && w_router != nullptr && native_router_enabled() && NE == 512 &&
+                              K == 10 && !biased && route_resident_cfg().margin <= 0.0f && !may_drop_rows &&
+                              (ar_on() || (gpu_plan_ && !always_publish_ && hits_.d_res != nullptr));
         bool sg_ready = false;
-        if (dec_batch && n > 1 && w_router != nullptr && native_router_enabled() && NE == 512 && K == 10) {
+        if (dec_batch && n >= 1 && w_router != nullptr && native_router_enabled() && NE == 512 && K == 10) {
             try {
                 if (w_sgi != nullptr)
                     sg_ready = bf16_gemv_fp32_mmvf_multi_aux(mixed_ + tb * N, N, (const uint16_t*) w_router->data,
@@ -2093,7 +2105,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (!sg_ready)
                 bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N,
                                           NE, n, cs);
-                native_router_top10_multi(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n, cs);
+                if (!fuse_rpp)
+                    native_router_top10_multi(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n, cs);
             } catch (const std::exception& e) { err = "verify router: " + std::string(e.what()); return false; }
 #if defined(STRATA_HIP_GFX906)
         } else if (dec_batch) {
@@ -2110,60 +2123,90 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             mb.logits = logits_ + t * NE; mb.ids = ids_ + t * K; mb.weights = w_ + t * K;
             if (!moe_route(wt, g, l, K, mb, mixed_ + t * N, cs, err, nullptr)) return false;
         }
-        strata::dispatch::notef("router layer: batched native router=%ld, shared-expert gate in the router launch=%ld, route_prior=%ld", (long) (dec_batch && n > 1 && w_router != nullptr && native_router_enabled() && NE == 512 && K == 10), (long) sg_ready, (long) (get_route_prior() > 0.0f));
+        strata::dispatch::notef("router layer: batched native router=%ld, shared-expert gate in the router launch=%ld, route_prior=%ld", (long) (dec_batch && n >= 1 && w_router != nullptr && native_router_enabled() && NE == 512 && K == 10), (long) sg_ready, (long) (get_route_prior() > 0.0f));
         // STRATA_ROUTE_PRIOR=lambda (changes the output): the top-10 picked again with a logit bonus for the resident
         // experts; the weights stay the router's (route_prior.cu).  get_route_prior(): off unless asked for
         // (measured on an RTX 3060 12 GB at 2.0: story +37.6%, code +35.2%; on an RTX PRO 5000 72 GB -1.9% / -0.5%, on 2x RTX A4000
         // -4.2% / +11.0%, so it only helps a card that streams most experts).
-        const bool biased = are_picks_biased();
-        if (biased) {
-            try {
-                route_prior_top_k(logits_ + tb * NE, hits_.d_res + l * g.n_expert, get_route_prior(), ids_ + tb * K,
-                                  w_ + tb * K, n, (int) NE, (int) K, cs, uids_ + tb * K);
-            } catch (const std::exception& e) { err = "verify route prior: " + std::string(e.what()); return false; }
+        if (fuse_rpp) {
+            const int32_t* layer_res = hits_.d_res + l * g.n_expert;
+            const unsigned long long* layer_host = host_tab_ != nullptr ? host_tab_ + l * g.n_expert : nullptr;
+            const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
+            int32_t* pl = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16);
+            const strata::models::LaneSlot slot = ar_on() ? strata::models::LaneSlot{} : lane_box_.device(ring);
+            route_plan_publish_1(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, layer_res, hits_.cache_base,
+                                 slot_off_d_, (long long) hits_.blob, pl, (long long) max_t_ * K,
+                                 ar_on() ? m_plan_err_ : nullptr, !ar_on(), ar_on() ? nullptr : layer_host,
+                                 ar_on() ? MissShare{} : get_miss_share(G), slot, xm, (int) N, (int) l,
+                                 grp | tb << 8, ring, cs);
+        } else {
+            if (biased) {
+                try {
+                    route_prior_top_k(logits_ + tb * NE, hits_.d_res + l * g.n_expert, get_route_prior(),
+                                      ids_ + tb * K, w_ + tb * K, n, (int) NE, (int) K, cs, uids_ + tb * K);
+                } catch (const std::exception& e) { err = "verify route prior: " + std::string(e.what()); return false; }
+            }
+            if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
+                // STRATA_ROUTE_RESIDENT: after the router, before the plan/doorbell read ids_/w_ (opt-in, changes the output)
+                try {
+                    native_route_resident(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n,
+                                          route_resident_cfg().margin, route_resident_cfg().lo, route_resident_cfg().hi,
+                                          rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
+                } catch (const std::exception& e) { err = "verify route-resident: " + std::string(e.what()); return false; }
+            }
+            if (may_drop_rows)
+                drop_unused_routes(ids_ + tb * K, w_ + tb * K, biased ? uids_ + tb * K : nullptr, n, (int) K, live_ + tb, cs);
+            if (ar_on()) {
+                resident_plan(ids_ + tb * K, n * (int) K, (int) K, hits_.d_res + l * g.n_expert, (int) g.n_expert,
+                              hits_.cache_base, slot_off_d_, (long long) hits_.blob,
+                              plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, nullptr, 0, cs,
+                              m_plan_err_);
+            } else {
+                const int32_t* layer_res = hits_.d_res != nullptr ? (hits_.d_res + l * g.n_expert) : nullptr;
+                const unsigned long long* layer_host = host_tab_ != nullptr ? host_tab_ + l * g.n_expert : nullptr;
+                const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
+                int32_t* pl = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16);
+                if (gpu_plan_) {   // the group's resident experts and its share of the others planned here
+                    if (layer_res != nullptr)
+                        resident_plan(ids_ + tb * K, n * (int) K, (int) K, layer_res, (int) g.n_expert, hits_.cache_base,
+                                      slot_off_d_, (long long) hits_.blob, pl, (long long) max_t_ * K, nullptr, 0, cs, nullptr,
+                                      true, layer_host, w_ + tb * K, get_miss_share(G));
+                    else
+                        gpu::set_bytes_async(pl, 0, 8 * sizeof(int32_t), cs);   // (no VRAM tier: an empty plan)
+                }
+                // the lane's request: the rows' routing (with the router's own picks for the use counts) and the inputs
+                // of those with an expert the GPU does not compute (under the GPU's plan: the entries outside the plan's
+                // dst list, laid out as post() reads it); under the host's plan the helper GPUs (#578) and
+                // set_always_publish take every row's input
+                strata::models::lane_publish(lane_box_.device(ring), xm, (size_t) N, ids_ + tb * K,
+                                             biased ? uids_ + tb * K : nullptr, w_ + tb * K,
+                                             !always_publish_ ? layer_res : nullptr,
+                                             (int) g.n_expert, n, (int) K, (int) N, (int) l, grp | tb << 8, ring, cs,
+                                             gpu_plan_ ? pl + 5 + (int64_t) max_t_ * K : nullptr,
+                                             gpu_plan_ ? pl + 1 : nullptr);
+            }
         }
-        if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
-            // STRATA_ROUTE_RESIDENT: after the router, before the plan/doorbell read ids_/w_ (opt-in, changes the output)
-            try {
-                native_route_resident(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n,
-                                      route_resident_cfg().margin, route_resident_cfg().lo, route_resident_cfg().hi,
-                                      rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
-            } catch (const std::exception& e) { err = "verify route-resident: " + std::string(e.what()); return false; }
-        }
-        if (may_drop_rows)
-            drop_unused_routes(ids_ + tb * K, w_ + tb * K, biased ? uids_ + tb * K : nullptr, n, (int) K, live_ + tb, cs);
         strata::kernels::count_routing((biased ? uids_ : ids_) + tb * K, n, (int) K, (int) K, (int) l, cs);
         copy_route_log_rows(l, 1, tb, n, cs);
         copy_route_log_rows(l, 2, tb, n, cs);
         if (rs_on_ && G == 1 && n <= 16 && T <= 16)
-            strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
-        if (ar_on()) {
-            resident_plan(ids_ + tb * K, n * (int) K, (int) K, hits_.d_res + l * g.n_expert, (int) g.n_expert,
-                          hits_.cache_base, slot_off_d_, (long long) hits_.blob,
-                          plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, nullptr, 0, cs, m_plan_err_);
-        } else {
-            const int32_t* layer_res = hits_.d_res != nullptr ? (hits_.d_res + l * g.n_expert) : nullptr;
-            const unsigned long long* layer_host = host_tab_ != nullptr ? host_tab_ + l * g.n_expert : nullptr;
-            const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
+            strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K,
+                                                  rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
+        if (!ar_on()) {
             int32_t* pl = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16);
-            if (gpu_plan_) {   // the group's resident experts and its share of the others planned here
-                if (layer_res != nullptr)
-                    resident_plan(ids_ + tb * K, n * (int) K, (int) K, layer_res, (int) g.n_expert, hits_.cache_base,
-                                  slot_off_d_, (long long) hits_.blob, pl, (long long) max_t_ * K, nullptr, 0, cs, nullptr,
-                                  true, layer_host, w_ + tb * K, get_miss_share(G));
-                else
-                    gpu::set_bytes_async(pl, 0, 8 * sizeof(int32_t), cs);   // (no VRAM tier: an empty plan)
+            if (pcie_fork && gpu_plan_ && get_miss_share(G).share > 0) {
+                const int64_t capx = (int64_t) max_t_ * K;
+                const int64_t ptr_off = ((4 + (capx + 1) + 2 * capx) + 1) & ~1ll;
+                unsigned long long* p_ptr2 = (unsigned long long*) (pl + ptr_off) + capx;
+                const int64_t per = get_staging_room(G);
+                const auto& lay = strata::kernels::cpu::expert_layout();
+                uint8_t* stage = staging_ + (size_t) (grp * per) * lay.max_blob;
+                gpu::record_event(ev_pcie_fork_, cs);
+                gpu::queue_wait_for_event(pcie_cs_, ev_pcie_fork_, 0);
+                fetch_blobs(p_ptr2, pl + 2, stage, (int64_t) lay.blob_bytes(l), (int) per, pcie_cs_);
+                rebase_ptrs(p_ptr2, pl + 2, stage, (int64_t) lay.blob_bytes(l), pcie_cs_);
+                gpu::record_event(ev_pcie_join_, pcie_cs_);
             }
-            // the lane's request: the rows' routing (with the router's own picks for the use counts) and the inputs
-            // of those with an expert the GPU does not compute (under the GPU's plan: the entries outside the plan's
-            // dst list, laid out as post() reads it); under the host's plan the helper GPUs (#578) and
-            // set_always_publish take every row's input
-            strata::models::lane_publish(lane_box_.device(ring), xm, (size_t) N, ids_ + tb * K,
-                                         biased ? uids_ + tb * K : nullptr, w_ + tb * K,
-                                         !always_publish_ ? layer_res : nullptr,
-                                         (int) g.n_expert, n, (int) K, (int) N, (int) l, grp | tb << 8, ring, cs,
-                                         gpu_plan_ ? pl + 5 + (int64_t) max_t_ * K : nullptr,
-                                         gpu_plan_ ? pl + 1 : nullptr);
             if (sh_fork_late) {
                 note_prio_fork(cs);
                 gpu::record_event(ev_fork_, cs);
@@ -2184,10 +2227,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             nsw.up_type = wsu->native_type; nsw.up_data = wsu->native_data;
             nsw.down_type = wsd->native_type; nsw.down_data = wsd->native_data;
             nsw.q8_1 = sh_fork ? sh_xq_ : xq_;
-            // STRATA_VERIFY_QDEDUP=1 (not with the forked shared-expert stream, which quantizes into its own buffer): the
-            // experts' q8_1 image of xm is made first and the shared expert's gate/up read it (quantize_q8_1_rows and
-            // native_quantize_q8_1 write the same bytes)
-            qdedup = g_qdedup() && !sh_fork && strata::kernels::cpu::expert_layout().native;
+            // Reuse the q8_1 image of xm already written into nat_xq_ by STRATA_QFUSE (q8_ffn) or STRATA_VERIFY_QDEDUP
+            // (quantize_q8_1_rows and native_quantize_q8_1 write identical bytes).
+            const bool nat_ready = !sh_fork && strata::kernels::cpu::expert_layout().native;
+            qdedup = (g_qdedup() || q8_ffn) && nat_ready;
             if (qdedup && !q8_ffn) quantize_q8_1_rows(xm, n, N, nat_xq_ + (size_t) tb * (N / 32) * 36, cs);
             if (!shared_expert_native_bf16_enabled()) {
                 if (dec_batch) f32_to_bf16_bulk(mixed_ + tb * N, sh_bf16_ + tb * N, (int64_t) n * N, sh_stream);   // contiguous rows
@@ -2288,18 +2331,32 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     wait_flag_ge(m_flagA_, ring, cs);   // the pool published this group's GPU plan
                     copy_i32_from_mapped(pl, m_plan_ + (size_t) grp * (size_t) plan_i32_, plan_i32_, cs);
                 }
+                if (pcie_fork) {
+                    const int64_t per = get_staging_room(G);
+                    uint8_t* stage = staging_ + (size_t) (grp * per) * lay.max_blob;
+                    gpu::record_event(ev_pcie_fork_, cs);
+                    gpu::queue_wait_for_event(pcie_cs_, ev_pcie_fork_, 0);
+                    wait_flag_ge(m_flagB_, ring, pcie_cs_);
+                    fetch_blobs(p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), (int) per, pcie_cs_);
+                    rebase_ptrs((unsigned long long*) p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), pcie_cs_);
+                    gpu::record_event(ev_pcie_join_, pcie_cs_);
+                }
             }
             stamp(l, 19, grp);
             grouped(p_ptr, p_start, p_counts, 0, hit_out, true);
             stamp(l, 20, grp);
             if (!gpu_plan_ || get_miss_share(G).share > 0) {   // the PCIe share: the experts read from host memory
-                if (!gpu_plan_)
-                    wait_flag_ge(m_flagB_, ring, cs);   // the pool's share is in staging (DMA) or mapped
-                if (sink_.pcie_mode == 2) {                        // stage it with a copy kernel, then point at staging
-                    const int64_t per = get_staging_room(G);
-                    uint8_t* stage = staging_ + (size_t) (grp * per) * lay.max_blob;
-                    fetch_blobs(p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), (int) per, cs);
-                    rebase_ptrs((unsigned long long*) p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), cs);
+                if (pcie_fork) {
+                    gpu::queue_wait_for_event(cs, ev_pcie_join_, 0);
+                } else {
+                    if (!gpu_plan_)
+                        wait_flag_ge(m_flagB_, ring, cs);   // the pool's share is in staging (DMA) or mapped
+                    if (sink_.pcie_mode == 2) {                        // stage it with a copy kernel, then point at staging
+                        const int64_t per = get_staging_room(G);
+                        uint8_t* stage = staging_ + (size_t) (grp * per) * lay.max_blob;
+                        fetch_blobs(p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), (int) per, cs);
+                        rebase_ptrs((unsigned long long*) p_ptr2, p_counts + 2, stage, (int64_t) lay.blob_bytes(l), cs);
+                    }
                 }
                 stamp(l, 21, grp);
                 // the PCIe share is pcie_frac of the misses: a few groups when the cache is cold, usually none (always
@@ -2311,7 +2368,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             gpu::set_bytes_async(parts_out, 0, (size_t) n * K * N * sizeof(float), cs);
             stamp(l, 23, grp);
             // 143-amdk: the add of the GPU's hit rows is done by the combine that follows (one launch fewer)
-            hits_in_combine = fuse_hits_on() && !prof_on_ && !sg_gated_[grp] && dec_batch && n > 1 &&
+            hits_in_combine = fuse_hits_on() && !prof_on_ && !sg_gated_[grp] && dec_batch && n >= 1 &&
                               native_moe_combine_enabled() && n <= 8 &&
                               native_moe_combine_hits_supported(parts_ + (size_t) tb * K * N, shared_ + tb * N, bo_ + tb * N, N, K, n);
             strata::dispatch::notef("experts layer: hits in combine=%ld", (long) hits_in_combine);

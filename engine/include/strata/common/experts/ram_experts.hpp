@@ -7,6 +7,7 @@
 #include "strata/common/experts/expert_pages.hpp"
 #include "strata/core/expert_source.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -70,9 +71,15 @@ public:
         const uint8_t* bytes;
     };
     /// Does keep_copy's work for several experts at once, the most used first: one search for the experts they may
-    /// replace, and one wait for the copies.  Gets how many it copied in; `copied` (when not null) which.
+    /// replace, and one wait for the copies (or queued asynchronously on `copy_stream` when non-null, until
+    /// clear_pending_moves() or a reader needs a pending expert).  Gets how many it copied in; `copied` (when not
+    /// null) which.
     int keep_copies(const std::vector<Leaving>& leaving, const std::vector<float>& usage,
-                    std::vector<bool>* copied = nullptr);
+                    std::vector<bool>* copied = nullptr, void* copy_stream = nullptr);
+    /// Records that all asynchronous GPU moves (keep_copies D2H and use_blobs H2D) have completed on the GPU, clearing
+    /// pending flags and advancing get_places_version() when newly landed copies become visible to device_alias.  Does
+    /// not synchronize streams; the caller must have already synchronized them.
+    void clear_pending_moves();
     /// Counts a use of expert `key` when the pool holds it, which ends use_blobs' demotion of it; tells whether the
     /// pool holds it.  PagedEngine calls it when a GPU's pool evicts the expert, whose copy here is then the only one
     /// off the SSD.
@@ -100,7 +107,7 @@ public:
     void place(const std::vector<ExpertKey>* experts);
     /// Counts the changes of where the pool's experts are (one came in, left or moved), so that a caller that hands out
     /// their addresses (device_alias) can tell when to hand them out again.
-    uint64_t get_places_version() const { return places_version_; }
+    uint64_t get_places_version() const { return places_version_.load(std::memory_order_acquire); }
     /// While `on`, an expert a step reads from the SSD goes to the staging ring and takes no expert's pages, so that
     /// the pool's experts stay where they are during the step: the paged engine's gpu-experts-only mode, whose GPUs
     /// read them in place.  Pages still change between steps (refill, place, keep_copy, admit_staged, a paused
@@ -160,6 +167,8 @@ private:
     void set_first_page(size_t index, int32_t first);
     uint8_t* take_slot(int64_t layer, int64_t expert);
     const uint8_t* find_staged(int64_t layer, int64_t expert) const;
+    void wait_d2h_if_pending(size_t index);
+    void clear_pending_moves_locked();
 
     uint8_t* alloc(uint64_t bytes);
     void free(uint8_t* p);
@@ -167,9 +176,14 @@ private:
     /// Where use_blobs reads experts for the GPUs' pools: as large as its largest batch so far
     uint8_t* gpu_staging_ = nullptr;
     uint64_t gpu_staging_bytes_ = 0;
+    /// True after use_blobs wrote to gpu_staging_ and handed it to a consumer that may still read it asynchronously
+    bool gpu_staging_busy_ = false;
     /// While keep_copies runs, the bytes the `load` hook copies in instead of reading the SSD, one per expert of the
     /// batch; empty otherwise.
     std::vector<const uint8_t*> copy_from_;
+    void* copy_stream_ = nullptr;          ///< stream for keep_copies' D2H copies (null: default stream, synchronous)
+    std::vector<uint8_t> d2h_pending_;     ///< per expert: 1 while an async keep_copies D2H copy writes its RAM pages
+    std::vector<size_t> d2h_pending_list_; ///< indices currently marked in d2h_pending_
     std::function<void()> before_reuse_;   ///< set_before_reuse
     const std::vector<int32_t>* gpu_residency_ = nullptr;   ///< set_gpu_residency
     ExpertSource* files_ = nullptr;
@@ -182,7 +196,7 @@ private:
     int64_t n_expert_ = 0;
     std::vector<int32_t> first_page_;      ///< per expert, its first page in the pool, or kNotResident (set_first_page)
     std::vector<ExpertKey> ranking_;       ///< the ranking `open` was given, which place(nullptr) wants again
-    uint64_t places_version_ = 0;          ///< get_places_version
+    std::atomic<uint64_t> places_version_{0};  ///< get_places_version
     bool keep_places_ = false;             ///< keep_places
     uint8_t* ring_ = nullptr;
     uint64_t slot_bytes_ = 0;              ///< a staging buffer: the largest expert, rounded up to 4 KiB

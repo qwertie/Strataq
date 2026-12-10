@@ -182,7 +182,7 @@ struct PendingRequest {
 class PagedEngine {
 public:
     /// See serve_paged_model.
-    PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram, double copy_back_gain,
+    PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                 const PagedSettings& settings);
     /// Drains state writes and deletes the paused conversations' files.
     ~PagedEngine();
@@ -677,12 +677,14 @@ private:
     double copy_back_ms_ = 0;          ///< the time the copies back took (all evictions', failed copies too)
     /// Per card, the stream its moves' copies run on with adapt-overlap (move_experts; null until the first)
     std::vector<void*> move_streams_;
-    /// A move stream's queued copies may read the RAM's pool (copy_experts)
-    std::atomic<bool> moves_read_ram_{false};
+    /// Monotonic generation of async move-stream operations touching RAM (keep_copies D2H, copy_experts H2D) and the
+    /// highest generation known to have completed on all move streams.
+    std::atomic<uint64_t> ram_move_gen_{0};
+    std::atomic<uint64_t> ram_move_synced_{0};
+    std::mutex wait_ram_mu_;
     /// While move_experts claims pages with adapt-overlap: the experts leaving the pools then, whose copy back to RAM
     /// it makes as one batch (its card's index with each)
     std::optional<std::vector<std::pair<strata::core::RamExperts::Leaving, size_t>>> leaving_;
-    double copy_back_gain_;            ///< see serve_paged_model; the one --copy-back auto uses
     /// Per card: its pool's last growth stopped where the GPU's dedicated memory ended (resize_gpu), for the Memory
     /// panel to offer shared memory.
     std::vector<bool> dedicated_full_;
@@ -742,9 +744,9 @@ uint64_t round_to_chunks(const strata::core::PagePool& pool, uint64_t bytes) {
 
 }  // namespace
 
-int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram, double copy_back_gain,
+int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                       const PagedSettings& settings) {
-    PagedEngine engine(model, cards, ram, copy_back_gain, settings);
+    PagedEngine engine(model, cards, ram, settings);
     return engine.init() ? engine.serve() : 1;
 }
 
@@ -775,11 +777,10 @@ uint64_t get_ram_room(uint64_t headroom) {
 
 namespace {
 
-PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram, double copy_back_gain,
+PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                          const PagedSettings& settings)
     : model_(model), facts_(model.facts), cards_(cards), ram_(ram), settings_(settings),
-      step_(get_step_model(), model.facts.end_tokens),
-      copy_back_gain_(copy_back_gain) {
+      step_(get_step_model(), model.facts.end_tokens) {
     if (settings_.popularity_decay <= 0)
         settings_.popularity_decay = std::pow((double) facts_.adapt_decay, 0.25);
     if (settings_.tokens_max < 0)
@@ -841,7 +842,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
         };
         hooks.leaving = [this, &c = card](strata::core::ExpertKey key, const uint8_t* bytes) {
             if (ram_.use_if_held(key) || ram_placed_ ||
-                !strata::core::is_copy_back_worth(get_copy_back_gain_for(settings_.copy_back, copy_back_gain_),
+                !strata::core::is_copy_back_worth(get_copy_back_gain_for(settings_.copy_back, c.copy_back_gain),
                                                   lending_))
                 return;
             if (leaving_) {
@@ -2567,7 +2568,7 @@ int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps
         moved += card.experts.claim({s.layer, s.out}, {s.layer, s.in}, claims[card.index]) ? 1 : 0;
     }
     const Clock::time_point t0 = Clock::now();
-    for (const PagedCard& card : cards_) {   // the copies back read the pages the new experts' copies overwrite
+    for (const PagedCard& card : cards_) {   // the copies back run first on the card's move stream, before H2D overwrites
         std::vector<strata::core::RamExperts::Leaving> leaving;
         for (const auto& [l, at] : *leaving_)
             if (at == card.index)
@@ -2576,7 +2577,10 @@ int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps
             continue;
         const strata::core::OnDevice on(card.dev);
         std::vector<bool> copied;
-        copied_back_ += ram_.keep_copies(leaving, model_.get_usage(), &copied);
+        // Advance before queuing so a worker reading d2h_pending_ after keep_copies unlocks always syncs this copy.
+        ram_move_gen_.fetch_add(1, std::memory_order_acq_rel);
+        const int n_copied = ram_.keep_copies(leaving, model_.get_usage(), &copied, move_streams_[card.index]);
+        copied_back_ += n_copied;
         for (size_t i = 0; i < leaving.size(); ++i)
             if (copied[i])
                 strata::core::count_gpu_traffic(card.dev, 0, facts_.expert_bytes[(size_t) leaving[i].key.layer]);
@@ -2584,6 +2588,8 @@ int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps
     leaving_.reset();
     copy_back_ms_ += get_ms_since(t0);
     if (!publish_residency(err)) {   // (the experts that left, before anything overwrites them)
+        wait_ram_readers();
+        ram_.clear_pending_moves();
         print_error_or_exit(err);
         return -1;
     }
@@ -2592,11 +2598,13 @@ int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps
             continue;
         const strata::core::OnDevice on(card.dev);
         if (card.experts.land(claims[card.index], err, true) < 0) {
+            wait_ram_readers();
+            ram_.clear_pending_moves();
             print_error_or_exit(what + err);
             return -1;
         }
-        // Lands the copies that ended already (those copy_experts waited for).  Under WDDM, its stream query also
-        // submits the copies, which otherwise wait in the driver's buffer until a driver call.
+        // Lands the copies that ended already.  Under WDDM, its stream query also submits the copies, which otherwise
+        // wait in the driver's buffer until a driver call.
         if (!land_moves(card, false))
             return -1;
     }
@@ -2617,19 +2625,32 @@ bool PagedEngine::land_moves(PagedCard& card, bool wait) {
     if (done == 0)
         return true;
     card.experts.finish_landing();
-    if (std::none_of(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.experts.is_landing(); }))
-        moves_read_ram_ = false;
+    if (std::none_of(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.experts.is_landing(); })) {
+        {
+            const std::lock_guard<std::mutex> lock(wait_ram_mu_);
+            const uint64_t gen = ram_move_gen_.load(std::memory_order_acquire);
+            if (ram_move_synced_.load(std::memory_order_relaxed) < gen)
+                ram_move_synced_.store(gen, std::memory_order_release);
+        }
+        ram_.clear_pending_moves();
+    }
     return true;
 }
 
 void PagedEngine::wait_ram_readers() {
-    if (!moves_read_ram_.exchange(false))
+    const uint64_t need = ram_move_gen_.load(std::memory_order_acquire);
+    if (ram_move_synced_.load(std::memory_order_acquire) >= need)
+        return;
+    const std::lock_guard<std::mutex> lock(wait_ram_mu_);
+    const uint64_t target = ram_move_gen_.load(std::memory_order_acquire);
+    if (ram_move_synced_.load(std::memory_order_acquire) >= target)
         return;
     for (const PagedCard& card : cards_)
         if (void* const stream = move_streams_[card.index]) {
             const strata::core::OnDevice on(card.dev);
             (void) strata::core::gpu_stream_synchronize(stream);   // (a failure shows at land_moves)
         }
+    ram_move_synced_.store(target, std::memory_order_release);
 }
 
 bool PagedEngine::fill_experts() {
@@ -2746,7 +2767,7 @@ bool PagedEngine::copy_experts(const PagedCard& card, const strata::core::Expert
         bytes[i] = card.experts.get_expert_bytes(keys[i].layer);
     const bool loaded = ram_.use_blobs(keys, bytes.data(), n, [&](const uint8_t* const* from) {
         const strata::core::OnDevice on(card.dev);
-        bool ok = true, staged = stream == nullptr;
+        bool ok = true;
         for (size_t i = 0; i < n && ok; ++i) {
             ok = stream == nullptr
                 ? strata::core::gpu_copy(card.experts.get_slot_address(slots[i]), from[i], (size_t) bytes[i])
@@ -2757,15 +2778,12 @@ bool PagedEngine::copy_experts(const PagedCard& card, const strata::core::Expert
             else
                 err = "copying layer " + std::to_string(keys[i].layer) + " expert " +
                       std::to_string(keys[i].expert) + " to " + card.id + " failed";
-            staged = staged || !ram_.holds(keys[i].layer, keys[i].expert);
         }
-        // (`from`'s staging and, without `stream`, its pool pages hold only while this runs)
-        if (stream != nullptr && (staged || !ok) && !strata::core::gpu_stream_synchronize(stream) && ok) {
-            err = "copying " + std::to_string(n) + " experts to " + card.id + " failed";
-            ok = false;
-        }
-        if (ok && !staged)
-            moves_read_ram_ = true;
+        // Async copies keep RAM pool pages and gpu_staging_ live via ram_move_gen_ / RamExperts::before_reuse_.
+        if (stream != nullptr && !ok)
+            (void) strata::core::gpu_stream_synchronize(stream);
+        if (stream != nullptr && ok)
+            ram_move_gen_.fetch_add(1, std::memory_order_acq_rel);
         return ok;
     });
     if (!loaded && err.empty())

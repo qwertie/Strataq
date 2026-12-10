@@ -290,6 +290,11 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(split_rules_test PRIVATE include)
   add_test(NAME split_rules_test COMMAND split_rules_test)
 
+  # the prompt path's CPU share rule (which lacked experts the CPU takes): header-only, no GPU
+  add_executable(cpu_share_rule_test src/common/experts/cpu_share_rule_test.cpp)
+  target_include_directories(cpu_share_rule_test PRIVATE include)
+  add_test(NAME cpu_share_rule_test COMMAND cpu_share_rule_test)
+
   # the expert skips' rule, shared by Qwen3.8 and DeepSeek V4.1: header-only, no GPU
   add_executable(expert_skips_test src/common/experts/expert_skips_test.cpp)
   target_include_directories(expert_skips_test PRIVATE include)

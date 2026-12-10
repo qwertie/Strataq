@@ -8,6 +8,7 @@
 
 #include "strata/models/qwen38/options.hpp"
 #include "strata/common/experts/hit_hook.hpp"
+#include "strata/common/experts/layer_split.hpp"
 #include "strata/common/experts/nibble_cache.hpp"
 #include "strata/common/kernels/cpu/pool.hpp"
 #include "strata/common/kernels/rope_scaling.hpp"
@@ -39,10 +40,27 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace strata::qwen38 {
+/// What Qwen3.8's prompt path measured for the layer cut's prompt price (both of its planners, through
+/// get_prompt_price).  Expert share: the mean of four prompts on IQ3_S (48% of a layer's experts at 256 tokens, 66% at
+/// 1,024, 86% at 8,192; docs/ENGINE_NOTES_RTX_3000.md); tokens chosen independently would reach 97% by the profile's
+/// frequencies.  Token-layer ratio: an RTX 3080 (sm_86, IQ3_S, 7K-token chunks of a 14K prompt: STRATA_PREFILL_TIMING's
+/// GPU time less its wait for copies) took 9.1-9.4 us per token and layer against its decode layer_ms of 0.62; on an
+/// RTX 3060 that predicts 21.3 us, and 21-23 was measured.
+constexpr strata::core::PromptPrice kPromptPrice{0.66, 0.015};
+
+/// Gets the loaded model's prompt price for the layer cut (Model::load and PagedQwen::get_layer_sizes): kPromptPrice
+/// for Qwen3.8 (core::FlashNext), zero for a model that has not measured its own (Qwen4-35B-A3B).
+inline strata::core::PromptPrice get_prompt_price() {
+    return strata::core::with_kernel_shape([]<class Shape>() {
+        return std::is_same_v<Shape, strata::core::FlashNext> ? kPromptPrice : strata::core::PromptPrice{};
+    });
+}
+
 /// The pool's adapter plus the routing trace.
 struct Drive {
     strata::core::ExpertDispatch d;

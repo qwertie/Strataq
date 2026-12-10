@@ -62,7 +62,9 @@ bool prepare(cudaStream_t s);
 /// x3::mv's contract for GGUF matrices (F32 activations): each job's m->fmt kFmtBF16 (raw = BF16 [n][ld], ld values a
 /// row), kFmtMXFP4 (raw = MXFP4 [n][k / 32] blocks, ld bytes a row; 0: mx_row_bytes(k)) - an expert's matrix in VRAM -
 /// or kFmtQ8_0 (raw = Q8_0 [n][k / 32] blocks, ld bytes a row; 0: q8_row_bytes(k)).
-bool mv(const x3::MvJob* jobs, int n, cudaStream_t s);
+/// When save_xq is true, the first quantized input (ncol <= 16, k <= 8192) is written directly into the per-stream
+/// expert activation scratch so a subsequent moe_gate_up(a, nullptr, ...) reuses it without re-quantizing.
+bool mv(const x3::MvJob* jobs, int n, cudaStream_t s, bool save_xq = false);
 /// The columns [c0, c0 + nc) of such a matrix: its rows c0 .. c0 + nc - 1, a contiguous range.
 x3::Mat view(const x3::Mat& m, int c0, int nc);
 /// x3::reconstruct_rows' layout from a BF16 or Q8_0 matrix: dst[r][c] = W[c][r] (n rows of k values), F16 or BF16

@@ -543,6 +543,29 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             bool expect = false;
             pool_hold.held = g_cpu_pool_busy.compare_exchange_strong(expect, true, std::memory_order_acq_rel);
         }
+        // Tells whether this stage computes expert e of layer l without copying it in (it is in the cache)
+        auto holds = [&](int64_t l, int32_t e) {
+            return m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
+        };
+        // STRATA_PREFILL_ROUTE_USE (debug): per layer of the chunk, the experts it routes to, those of them the stage
+        // lacks, and all it lacks (what a stream of every expert copies); printed when the chunk ends
+        static const bool route_use = strata::settings().is_on("prefill-route-use", false);
+        std::vector<std::array<int64_t, 3>> use_of(route_use ? (size_t) (LE - LB) : 0);
+        auto note_route_use = [&](int64_t l, const int32_t* ids) {
+            if (!route_use)
+                return;
+            std::vector<char> hit((size_t) m.g->n_expert, 0);
+            for (int64_t i = 0; i < T * K; ++i)
+                if (ids[i] >= 0 && ids[i] < m.g->n_expert)
+                    hit[(size_t) ids[i]] = 1;
+            std::array<int64_t, 3>& u = use_of[(size_t) (l - LB)];
+            for (int32_t e = 0; e < m.g->n_expert; ++e) {
+                const bool lacks = !holds(l, e);
+                u[0] += hit[(size_t) e];
+                u[1] += hit[(size_t) e] && lacks;
+                u[2] += lacks;
+            }
+        };
         struct StreamEntry { int32_t l, e; const uint8_t* blob; int job; };
         std::vector<StreamEntry> seq;
         std::vector<size_t> seq_start;
@@ -562,7 +585,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 seq_start[(size_t) l] = seq.size();
                 if (kva_skips_layer(l)) continue;   // no transfer for a layer whose MoE half is skipped
                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
-                    if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
+                    if (holds(l, e))
+                        continue;
                     const bool pinned = !m.src->transient(l, e) && m.src->pinned(l, e);   // DMA'd in place
                     const uint8_t* b = pinned ? m.src->blob_stable(l, e) : nullptr;
                     const int job = pinned ? -1 : m.stage_job(js, l, e, (size_t) lay0.blob_bytes(l), false);
@@ -601,29 +625,37 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 strata::settings().int_or("prefill-copy-event-every", 1));
         }();
         static const bool copy_wait_dedupe = strata::settings().is_on("prefill-copy-wait-dedupe", false);
-        // STRATA_PREFILL_ROUTED_STREAM=1 (opt-in, routed_stream.hpp): the issuer keeps at most a few copies queued
-        // ahead of the link (STRATA_PREFILL_ROUTED_STREAM_DEPTH, default 16), each layer's routing is published once
-        // its router has run (host grouping below), and an entry not yet issued that no token of the chunk routes to
-        // is dropped.  Routed entries are copied as below, into the same slots: the same bits.  The threaded issuer
-        // only, and not with STRATA_PREFILL_COPY_EVENT_EVERY > 1 or
-        // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write (routed_stream::eligible);
-        // unset, nothing here runs and the loop below is the walk.  Declared
-        // before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
-        static const bool rs_env = strata::settings().is_on("prefill-routed-stream", false);
+        // STRATA_PREFILL_ROUTED_STREAM (routed_stream.hpp; =0 off, =1 on, unset on except on the fused ring): the
+        // issuer keeps at most a few copies queued ahead of the link (STRATA_PREFILL_ROUTED_STREAM_DEPTH, default 16),
+        // each layer's routing is published once its router has run (host grouping below), and an entry not yet issued
+        // that no token of the chunk routes to is dropped.  Routed entries are copied as below, into the same slots:
+        // the same bits.  The threaded issuer only, and not with STRATA_PREFILL_COPY_EVENT_EVERY > 1 or
+        // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write
+        // (routed_stream::eligible); off, nothing here runs and the loop below is the walk.  A layer on the fused
+        // kernels groups on the GPU, so publishing its routing costs a download of its ids.  The default leaves out
+        // the fused ring (fused_ring()), though not a fused layer outside it, except where it was measured
+        // (fused::skip_default).
+        // Declared before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
+        static const int rs_set = strata::settings().tri("prefill-routed-stream");
+        const bool rs_want = rs_set >= 0 ? rs_set != 0 : !fused_ring() || fused::skip_default(N, kFF);
         static const int rs_depth = routed_stream::clamp_depth(
             strata::settings().int_or("prefill-routed-stream-depth", routed_stream::kDefaultDepth));
-        const bool rs_on = rs_env && routed_stream::eligible(
+        const bool rs_on = rs_want && routed_stream::eligible(
             stream_all, issuer_on, copy_event_every, copy_wait_dedupe);
         routed_stream::RouteGate rs_gate;
         size_t rs_dropped = 0;
+        // per entry: the routed walk copied it (written before a_issued passes it); the fused layers wait on the last
+        // one copied of a batch
+        std::vector<char> rs_copied(rs_on ? seq.size() : 0, 0);
         if (rs_on) {
             rs_gate.reset(g.n_layers, (int32_t) m.g->n_expert);
             if (static bool said = false; !said) {
                 said = true;
-                std::fprintf(stderr, "strata: STRATA_PREFILL_ROUTED_STREAM=1: a streamed prompt chunk drops the experts no token "
-                                     "routes to before they are copied (at most %d copies queued ahead of the link)\n", rs_depth);
+                std::fprintf(stderr, "strata: a streamed prompt chunk skips the experts no token routes to (at most "
+                                     "%d copies queued ahead of the link; STRATA_PREFILL_ROUTED_STREAM=0 turns it "
+                                     "off)\n", rs_depth);
             }
-        } else if (rs_env && stream_all) {
+        } else if (rs_set == 1 && stream_all) {
             if (static bool said_off = false; !said_off) {
                 said_off = true;
                 std::fprintf(stderr, "strata: STRATA_PREFILL_ROUTED_STREAM=1 is not used: %s\n",
@@ -676,6 +708,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         [](const StreamEntry& en) { return en.job < 0; },
                         [&](size_t idx, int sl) {
                             const StreamEntry& en = seq[idx];
+                            rs_copied[idx] = 1;
                             const auto th = Clock::now();
                             if (m.upload_to_slot(sl, en.blob, en.job, (size_t) lay0.blob_bytes(en.l)))
                                 ++iss_dma;
@@ -1499,7 +1532,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     std::vector<char> on_cpu;
                     std::vector<const uint8_t*> cpu_blob;   // the CPU experts' blobs, taken on this thread (the source is not thread-safe)
                     double cpu_ms = 0;                    // the thread's time (the measured share)
+                    double cpu_start_ms = 0;              // of cpu_ms, the input's download and conversion
+                    core::cpu_share::Pick pick;           // the `cost` rule's pick, and the times it predicts
                     std::future<bool> cpu_fut;
+                    bool cpu_x_async = false;             // cpu_x is downloaded on cpu_x_stream (cpu_x_done)
                     int64_t rows_cpu = 0, n_cpu = 0, n_stream = 0, cpu_at = 0;   // cpu_at: the CPU's first row of Dm
                     bool cpu_arm = true;                  // auto: this layer may share (false: the arm without)
                     int cpu_set = -1;                     // auto: the wall events' set, -1 when not measured
@@ -1508,14 +1544,24 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     if (fused_l && nib_l.on) core::nibble::fatal(l, "the prompt path's fused experts", "they read GGUF blocks");
 #endif
                     if (fused_l) {
-                        // this path groups on the GPU, so on_routes costs a download of the ids it alone makes
-                        if (on_routes) {
+                        // this path groups on the GPU, so on_routes, route_use and the routed walk's skipping cost a
+                        // download of the ids that only they make
+                        if (on_routes || route_use || rs_on) {
                             if (m.up_ring.d2h_sync(m.ids_host.data(), m.ids, (size_t) T * K * 4, m.cs) !=
                                 cudaSuccess) {
                                 err = "prefill: the routed ids' download failed";
                                 return false;
                             }
-                            on_routes(l, m.ids_host.data(), T * K);
+                            if (on_routes)
+                                on_routes(l, m.ids_host.data(), T * K);
+                            note_route_use(l, m.ids_host.data());
+                            if (rs_on) {
+                                std::fill(m.cnt.begin(), m.cnt.end(), 0);
+                                for (int64_t i = 0; i < T * K; ++i)
+                                    if (m.ids_host[(size_t) i] >= 0 && m.ids_host[(size_t) i] < m.g->n_expert)
+                                        ++m.cnt[(size_t) m.ids_host[(size_t) i]];
+                                rs_gate.publish(l, m.cnt.data());
+                            }
                         }
                         if (static bool said = false; !said) {
                             said = true;
@@ -1564,10 +1610,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             }
                             b.e1 = e;
                             if (k > k0) {
-                                // one copy stream, in order: the batch's last blob covers the others
+                                // one copy stream, in order: the batch's last blob copied covers the others (the routed
+                                // walk drops some; no token reads their slots)
                                 pt.mark(kPfWaitCopy, cs);
                                 wait_issued(k - 1);
-                                wait_copied(k - 1, (k - 1) % (size_t) m.ring);
+                                size_t last = k;
+                                while (last > k0 && rs_on && !rs_copied[last - 1])
+                                    --last;
+                                if (last > k0)
+                                    wait_copied(last - 1, (last - 1) % (size_t) m.ring);
                             }
                             pt.mark(kPfGemmGU, cs);
                             if (fused_nat) {
@@ -1643,26 +1694,21 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             cpu_set = (int) (i & 1);
                             gpu::record_event(m.cpu_wall[2 * cpu_set], m.cs);
                         }
-                        if (cpu_maybe && cpu_arm) {
+                        if (cpu_maybe && (cpu_arm || share_by_cost())) {   // the cost rule's arm without shares too
                             const size_t want = (size_t) T * N;
-                            if (m.cpu_x_n < want) {
-                                cpu_cold = true;
-                                if (m.cpu_x)
-                                    strata::core::release_host(m.cpu_x);
-                                m.cpu_x = nullptr;
-                                m.cpu_x_n = 0;
-                                if (strata::core::allocate_host((void**) &m.cpu_x, want * sizeof(float),
-                                    cudaHostAllocDefault,
-                                    {"other", "Device allocations", "Prompt processing"}) != cudaSuccess) {
-                                    (void) cudaGetLastError();
-                                    m.cpu_x = nullptr;
-                                    cpu_share_off("the activation buffer");
-                                } else {
-                                    m.cpu_x_n = want;
-                                }
-                            }
+                            cpu_cold = cpu_cold || m.cpu_x_n < want;
+                            if (!Impl::pin_floats(m.cpu_x, m.cpu_x_n, want))
+                                cpu_share_off("the activation buffer");
                             if (cpu_maybe) {
-                                gpu::copy_async(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, m.cs);
+                                cpu_x_async = m.cpu_x_stream != nullptr;
+                                const cudaStream_t xs = cpu_x_async ? m.cpu_x_stream : m.cs;
+                                if (cpu_x_async) {
+                                    gpu::record_event(m.cpu_x_ready, m.cs);
+                                    gpu::queue_wait_for_event(xs, m.cpu_x_ready);
+                                }
+                                gpu::copy_async(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, xs);
+                                if (cpu_x_async)
+                                    gpu::record_event(m.cpu_x_done, xs);
                                 core::count_gpu_traffic(m.device, 0, want * sizeof(float));
                             }
                         }
@@ -1674,23 +1720,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         core::progress_at("reading the prompt (batched): layer", l, p0);
                         if (on_routes)
                             on_routes(l, ids_h, T * K);
-                        if (cpu_maybe) {   // the rows buffer, once, at its largest (an expert takes at most MAXT tokens' rows)
-                            const size_t cap = (size_t) std::min<int64_t>(T * K, (int64_t) strata::kernels::cpu::MAXT * m.g->n_expert) * N;
-                            if (m.cpu_rows_n < cap) {
-                                if (m.cpu_rows)
-                                    strata::core::release_host(m.cpu_rows);
-                                m.cpu_rows = nullptr;
-                                m.cpu_rows_n = 0;
-                                if (strata::core::allocate_host((void**) &m.cpu_rows, cap * sizeof(float),
-                                    cudaHostAllocDefault,
-                                    {"other", "Device allocations", "Prompt processing"}) != cudaSuccess) {
-                                    (void) cudaGetLastError();
-                                    m.cpu_rows = nullptr;
-                                    cpu_share_off("the rows buffer");
-                                } else {
-                                    m.cpu_rows_n = cap;
-                                }
-                            }
+                        note_route_use(l, ids_h);
+                        if (cpu_maybe) {   // the rows buffer, once, at its largest
+                            const size_t cap = (size_t) share_rows_cap(T, K, m.g->n_expert) * N;
+                            if (!Impl::pin_floats(m.cpu_rows, m.cpu_rows_n, cap))
+                                cpu_share_off("the rows buffer");
                         }
                         if (m.cpu_pend) {   // the measured share: the last CPU-sharing layer's GPU time is final now
                             m.cpu_pend = false;
@@ -1701,6 +1735,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 m.cpu_c_ms = m.cpu_c_ms > 0 ? m.cpu_c_ms + a * (c - m.cpu_c_ms) : c;
                                 m.cpu_g_ms = m.cpu_g_ms > 0 ? m.cpu_g_ms + a * (g - m.cpu_g_ms) : g;
                                 m.cpu_share_now = std::clamp(m.cpu_g_ms / (m.cpu_c_ms + m.cpu_g_ms), 0.05, 0.9);
+                                m.prices.add(m.pend_tokens, m.pend_n_cpu, m.pend_rows, m.pend_start_ms, m.pend_cpu_ms,
+                                             m.pend_n_gpu, m.pend_blob, g_ms, m.pend_pick);
+                                // debug: STRATA_DBG_CPU_SHARE=1 prints each reading
+                                if (static const bool dbg = strata::settings().is_on("dbg-cpu-share", false); dbg)
+                                    std::fprintf(stderr, "cpu share: %lld tokens, CPU %lld experts %lld rows %.2f ms "
+                                                 "(%.2f before the first), GPU %lld copied %.2f ms\n",
+                                                 (long long) m.pend_tokens, (long long) m.pend_n_cpu,
+                                                 (long long) m.pend_rows, m.pend_cpu_ms, m.pend_start_ms,
+                                                 (long long) m.pend_n_gpu, g_ms);
                             }
                         }
                         if (m.pend_wall) {   // the last eligible layer's wall, and its ratio to the one before it
@@ -1746,6 +1789,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (cpu_maybe) {
                             std::vector<std::pair<int32_t, int32_t>> cand;   // (tokens, expert)
                             int64_t nstream = 0;
+                            const bool by_cost = share_by_cost() && m.prices.is_known();
+                            const int nt = cpu_share_nt(by_cost);
                             for (int32_t e = 0; e < m.g->n_expert; ++e) {
                                 const int32_t c = m.cnt[(size_t) e];
                                 if (c == 0 || (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0))
@@ -1753,17 +1798,33 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 ++nstream;
                                 // a blob the CPU reads from RAM: page-locked, or any other that is not assembled into a
                                 // short-lived buffer (the arena's unpinned part, the mapped experts.bin's pages)
-                                if (c <= strata::kernels::cpu::MAXT && (m.src->pinned(l, e) || !m.src->transient(l, e)))
+                                if (c <= nt && (m.src->pinned(l, e) || !m.src->transient(l, e)))
                                     cand.emplace_back(c, e);
                             }
                             std::sort(cand.begin(), cand.end());
-                            const double share = cpu_share_env() >= 0.0 ? cpu_share_env() : cpu_arm ? m.cpu_share_now : 0.0;
-                            const size_t take = std::min(cand.size(), (size_t) std::llround(share * (double) nstream));
+                            const double share = cpu_share_env() >= 0.0 ? cpu_share_env()
+                                                 : cpu_arm || by_cost ? m.cpu_share_now : 0.0;
+                            // the count rule's candidates, for the gate's arm without the cost rule (share_by_cost)
+                            const int nt_count = cpu_share_nt(false);
+                            const size_t n_count = !by_cost ? cand.size() : (size_t) (std::partition_point(
+                                cand.begin(), cand.end(), [nt_count](const auto& c) { return c.first <= nt_count; }) -
+                                cand.begin());
+                            size_t take = std::min(n_count, (size_t) std::llround(share * (double) nstream));
+                            if (by_cost && cpu_arm) {
+                                std::vector<int32_t> tokens(cand.size());
+                                for (size_t i = 0; i < cand.size(); ++i)
+                                    tokens[i] = cand[i].first;
+                                pick = core::cpu_share::count_cpu_experts(tokens.data(), tokens.size(), nstream,
+                                                                          m.prices.get(T, (double) lay.blob_bytes(l)));
+                                take = pick.experts;
+                            }
                             n_stream = nstream;
                             // The CPU thread touches no ExpertSource (its blob() counts reads without a lock, and its
                             // calls race with this thread's own blob_stable()/pinned() ones): the pointers are taken
                             // here, and an expert without a stable blob stays on the GPU.
                             for (size_t i = 0; i < cand.size() && n_cpu < (int64_t) take; ++i) {
+                                if (rows_cpu + cand[i].first > kShareRowsMax)
+                                    break;
                                 const int32_t e = cand[i].second;
                                 const uint8_t* b = m.src->blob_stable(l, e);
                                 if (b == nullptr) continue;
@@ -1850,37 +1911,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         // unweighted rows land in Dm's row order, so the combine weights them as any other row
                         if (rows_cpu > 0) {
                             const size_t want = (size_t) rows_cpu * N;
-                            if (m.cpu_rows_n < want) {
-                                cpu_cold = true;
-                                if (m.cpu_rows)
-                                    strata::core::release_host(m.cpu_rows);
-                                m.cpu_rows = nullptr;
-                                m.cpu_rows_n = 0;
-                                const size_t cap_rows = (size_t) rows_cpu * 2;   // headroom: few reallocations
-                                if (strata::core::allocate_host((void**) &m.cpu_rows, cap_rows * N * sizeof(float),
-                                    cudaHostAllocDefault,
-                                    {"other", "Device allocations", "Prompt processing"}) != cudaSuccess) {
-                                    err = "prefill: cannot allocate the CPU experts' rows";
-                                    return false;
-                                }
-                                m.cpu_rows_n = cap_rows * N;
+                            cpu_cold = cpu_cold || m.cpu_rows_n < want;
+                            if (!Impl::pin_floats(m.cpu_rows, m.cpu_rows_n, m.cpu_rows_n >= want ? want : 2 * want)) {
+                                err = "prefill: cannot allocate the CPU experts' rows";
+                                return false;
                             }
-                            // this fork (NVFP4): row_sd 1 for the CPU's rows, which carry s_down already - sized on its
-                            // own, as the rows buffer is now taken once at its largest above (0.1.42)
-                            if (m.cpu_ones_n < (size_t) rows_cpu) {
-                                if (m.cpu_ones)
-                                    strata::core::release_host(m.cpu_ones);
-                                m.cpu_ones = nullptr;
-                                m.cpu_ones_n = 0;
-                                const size_t n1 = std::max<size_t>((size_t) rows_cpu * 2, m.cpu_rows_n / N);
-                                if (strata::core::allocate_host((void**) &m.cpu_ones, n1 * sizeof(float),
-                                    cudaHostAllocDefault,
-                                    {"other", "Device allocations", "Prompt processing"}) != cudaSuccess) {
-                                    err = "prefill: cannot allocate the CPU experts' row scales";
-                                    return false;
-                                }
-                                std::fill(m.cpu_ones, m.cpu_ones + n1, 1.0f);
-                                m.cpu_ones_n = n1;
+                            // this fork (NVFP4): row_sd 1 for the CPU's rows, which carry s_down already
+                            if (!m.pin_ones(std::max<size_t>((size_t) rows_cpu, m.cpu_rows_n / N))) {
+                                err = "prefill: cannot allocate the CPU experts' row scales";
+                                return false;
                             }
                             const int64_t r0c = cpu_at;
                             const strata::kernels::cpu::NativeFmt& cf = lay.fmt[(size_t) l];
@@ -1889,7 +1928,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 gpu::record_event(m.cpu_ev[0], m.cs);
                             }
                             cpu_fut = std::async(std::launch::async,
-                                [&m, &on_cpu, &cpu_blob, &cf, &cpu_ms, src_h, l, T, r0c, N, this]() -> bool {
+                                [&m, &on_cpu, &cpu_blob, &cf, &cpu_ms, &cpu_start_ms, src_h, l, T, r0c, N,
+                                 cpu_x_async, this]() -> bool {
                                 const auto t0 = std::chrono::steady_clock::now();
                                 constexpr size_t AB = strata::kernels::cpu::kNativeActBytes;
                                 // a Q2_0 layer (gate/up on the pool's Q2_0 kernels): ActQ activations, as decode's
@@ -1897,29 +1937,62 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 if (q2 && m.cpu_actq.size() < (size_t) T) m.cpu_actq.resize((size_t) T);
                                 if (!q2 && m.cpu_nact.size() < (size_t) T * AB) m.cpu_nact.resize((size_t) T * AB);
                                 std::vector<char> need((size_t) T, 0);
-                                for (int32_t e = 0; e < m.g->n_expert; ++e)   // the tokens the CPU's experts read
+                                std::vector<int32_t> need_toks;   // the tokens the CPU's experts read
+                                for (int32_t e = 0; e < m.g->n_expert; ++e)
                                     if (on_cpu[(size_t) e])
-                                        for (int32_t r = 0; r < m.cnt[(size_t) e]; ++r)
-                                            need[(size_t) src_h[(size_t) m.off[(size_t) e] + (size_t) r]] = 1;
-                                for (int64_t t = 0; t < T; ++t)
-                                    if (need[(size_t) t] && q2)
-                                        strata::kernels::cpu::act_quant_any(m.cpu_x + (size_t) t * N, (int) N, m.cpu_actq[(size_t) t]);
-                                    else if (need[(size_t) t])
-                                        strata::kernels::cpu::native_quant_act(cf, m.cpu_x + (size_t) t * N,
-                                                                               m.cpu_nact.data() + (size_t) t * AB);
+                                        for (int32_t r = 0; r < m.cnt[(size_t) e]; ++r) {
+                                            const int32_t t = src_h[(size_t) m.off[(size_t) e] + (size_t) r];
+                                            if (!need[(size_t) t]) {
+                                                need[(size_t) t] = 1;
+                                                need_toks.push_back(t);
+                                            }
+                                        }
+                                if (cpu_x_async) {
+                                    const core::OnDevice od(m.device);
+                                    gpu::synchronize_event(m.cpu_x_done);
+                                }
+                                // the tokens' activations in the pool's formats, in tasks of 32 tokens
+                                struct Quant {
+                                    const std::vector<int32_t>* toks;
+                                    Impl* m;
+                                    const strata::kernels::cpu::NativeFmt* cf;
+                                    bool q2;
+                                    int64_t n_embd;
+                                } quant{&need_toks, &m, &cf, q2, N};
+                                constexpr int kQuantTokens = 32;
+                                cpu_pool_->run_range((int) ((need_toks.size() + kQuantTokens - 1) / kQuantTokens),
+                                    [](void* vq, int task) {
+                                        const Quant& q = *static_cast<const Quant*>(vq);
+                                        const size_t i1 = std::min(q.toks->size(), (size_t) (task + 1) * kQuantTokens);
+                                        for (size_t i = (size_t) task * kQuantTokens; i < i1; ++i) {
+                                            const size_t t = (size_t) (*q.toks)[i];
+                                            const float* x = q.m->cpu_x + t * q.n_embd;
+                                            if (q.q2)
+                                                strata::kernels::cpu::act_quant_any(x, (int) q.n_embd,
+                                                                                    q.m->cpu_actq[t]);
+                                            else
+                                                strata::kernels::cpu::native_quant_act(*q.cf, x,
+                                                                                       q.m->cpu_nact.data() + t * AB);
+                                        }
+                                    }, &quant);
+                                cpu_start_ms = std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - t0).count();
                                 m.cpu_jobs.clear();
                                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
                                     if (!on_cpu[(size_t) e]) continue;
-                                    strata::kernels::cpu::ExpertJobMulti j;
-                                    j.blob = cpu_blob[(size_t) e];
-                                    j.nt = m.cnt[(size_t) e];
-                                    for (int r = 0; r < j.nt; ++r) {
-                                        const int64_t p = (int64_t) m.off[(size_t) e] + r;
-                                        if (q2) j.act[r] = &m.cpu_actq[(size_t) src_h[(size_t) p]];
-                                        else j.nact[r] = m.cpu_nact.data() + (size_t) src_h[(size_t) p] * AB;
-                                        j.out[r] = m.cpu_rows + (size_t) (p - r0c) * N;
+                                    // jobs of at most MAXT tokens (cpu_share_nt) that share the expert's blob
+                                    for (int r0 = 0; r0 < m.cnt[(size_t) e]; r0 += strata::kernels::cpu::MAXT) {
+                                        strata::kernels::cpu::ExpertJobMulti j;
+                                        j.blob = cpu_blob[(size_t) e];
+                                        j.nt = std::min<int>(strata::kernels::cpu::MAXT, m.cnt[(size_t) e] - r0);
+                                        for (int r = 0; r < j.nt; ++r) {
+                                            const int64_t p = (int64_t) m.off[(size_t) e] + r0 + r;
+                                            if (q2) j.act[r] = &m.cpu_actq[(size_t) src_h[(size_t) p]];
+                                            else j.nact[r] = m.cpu_nact.data() + (size_t) src_h[(size_t) p] * AB;
+                                            j.out[r] = m.cpu_rows + (size_t) (p - r0c) * N;
+                                        }
+                                        m.cpu_jobs.push_back(j);
                                     }
-                                    m.cpu_jobs.push_back(j);
                                 }
                                 cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
                                 cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -2505,6 +2578,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         }
                     }
                     pt.mark(kPfCombine, cs);
+                    // no CPU thread waited for cpu_x's download: `mixed` is rewritten by the next layer
+                    if (cpu_x_async && !cpu_fut.valid())
+                        gpu::queue_wait_for_event(m.cs, m.cpu_x_done);
                     if (cpu_fut.valid()) {   // set_cpu_pool: the CPU's rows into Dm's tail, row_sd 1 (s_down is in them)
                         if (cpu_share_env() < 0.0)   // after the GPU's expert work
                             gpu::record_event(m.cpu_ev[1], m.cs);
@@ -2514,6 +2590,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             m.pend_cpu_ms = cpu_ms;
                             m.pend_n_cpu = n_cpu;
                             m.pend_n_gpu = n_stream - n_cpu;
+                            m.pend_rows = rows_cpu;
+                            m.pend_tokens = T;
+                            m.pend_start_ms = cpu_start_ms;
+                            m.pend_blob = (double) lay.blob_bytes(l);
+                            // a pick that missing blobs or the rows cap cut short predicted another split: no miss
+                            m.pend_pick = n_cpu == (int64_t) pick.experts ? pick : core::cpu_share::Pick{};
                         }
                         stats_.cpu_share = cpu_share_env() >= 0.0 ? cpu_share_env() : m.cpu_share_now;
                         const int64_t r0c = cpu_at;
@@ -2600,6 +2682,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             if (copy_wait_dedupe && pt.on)
                 std::fprintf(stderr, "strata prefill copies: %lld slot waits, %lld skipped as the same release event\n",
                              (long long) iss_waits, (long long) iss_dedup);
+        }
+        if (route_use) {
+            std::string per_layer;
+            double routed_mib = 0, lacking_mib = 0;
+            for (int64_t l = LB; l < LE; ++l) {
+                const std::array<int64_t, 3>& u = use_of[(size_t) (l - LB)];
+                per_layer += " " + std::to_string(u[0]) + "/" + std::to_string(u[1]) + "/" + std::to_string(u[2]);
+                const double expert_mib = (double) lay0.blob_bytes(l) / (1 << 20);
+                routed_mib += (double) u[1] * expert_mib;
+                lacking_mib += (double) u[2] * expert_mib;
+            }
+            std::fprintf(stderr, "strata prefill route use: chunk from token %lld, %lld tokens, layers %lld-%lld, "
+                                 "%.0f MiB of lacked experts routed, %.0f MiB lacked in all; per layer "
+                                 "routed/lacked of them/lacked:%s\n",
+                         (long long) p0, (long long) T, (long long) LB, (long long) LE - 1, routed_mib, lacking_mib,
+                         per_layer.c_str());
         }
         stats_.tokens += T;
         core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);

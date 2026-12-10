@@ -985,9 +985,9 @@ int Model::find_skipped_tensors(LoadState& ls) {
             return 1;
         }
         if (native_pack) skip.insert("token_embd.weight");
-        // STRATA_HC_Q8=1 (single GPU): the layers' hyper-connection down / up projections live only as Q8_0 (NativeDense
+        // STRATA_HC_Q8=1: the layers' hyper-connection down / up projections live only as Q8_0 (NativeDense
         // quantizes them from the pack file), so their bf16 copy is not loaded
-        if (!o.native_dense_gguf.empty() && !multi_gpu && strata::core::NativeDense::hc_q8_requested())
+        if (!o.native_dense_gguf.empty() && strata::core::NativeDense::hc_q8_requested())
             strata::core::NativeDense::add_hc_skip(o.pack, skip);
     }
     // Layer split: every card holds the dense weights of its own layers only (load_card_layers), with the model-wide
@@ -2618,7 +2618,8 @@ bool Model::is_cpu_share_default_ok() {
         sm.avail_ram = hm.available;
         sm.avail_commit = hm.commit == ~uint64_t{0} ? strata::prefill::share_rules::kUnknown : hm.commit;
     }
-    sm.buffer_bytes = (uint64_t) (1024 + 8 * g.n_expert) * (uint64_t) g.n_embd * 4 + (256ull << 20);
+    sm.buffer_bytes = (uint64_t) (1024 + strata::prefill::share_rules::kShareRowsMax) * (uint64_t) g.n_embd * 4 +
+                      (256ull << 20);
     if (srcp == &src) {
         const auto& lay = strata::kernels::cpu::expert_layout();
         for (int64_t l = 0; l < g.n_layers; ++l)
@@ -2640,9 +2641,16 @@ bool Model::is_cpu_share_default_ok() {
 }
 
 void Model::arm_prompt_cpu_share() {
+#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+    constexpr bool cuda = false;
+#else
+    constexpr bool cuda = true;
+#endif
     // #1595: not by default when the cache holds every expert (nothing to take)
-    strata::prefill::Prefill::arm_cpu_share(!multi_gpu && !o.no_pool,
-        !multi_gpu && !o.no_pool &&
+    strata::prefill::Prefill::arm_cpu_share(!o.no_pool,
+        strata::prefill::share_rules::default_share_layout(multi_gpu ? (int) split_devs.size() : 0,
+                                                           strata::settings().is_on("split-cpu-share", true), cuda) &&
+        !o.no_pool &&
         strata::prefill::share_rules::default_share_has_work(xcache.resident(), (int64_t) (g.n_layers * g.n_expert)) &&
         is_cpu_share_default_ok());   // H11
 }

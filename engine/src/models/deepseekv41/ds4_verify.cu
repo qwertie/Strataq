@@ -274,12 +274,29 @@ bool Model::Impl::forward(const int* tk, int T, int logits_rows, std::string& er
     const int D = g.dim;
     for (int t = 0; t < T; ++t)   // (h_emb is written again by the next window, after this one's last sync)
         std::memcpy(h_emb + (size_t) t * D, emb_row(p0 + t, tk[t]), (size_t) D * 2);
+    const bool graph_pre = decode_graph_on && !decode_graph.disabled && T == 1 && !par && devs.size() == 1 &&
+                           head_dev == 0 && !sync_decode && moe_token_path && !spec_win && !select_row &&
+                           g.n_mtp == 0 && !prof_on && dump_h == nullptr && dump_l == nullptr && dump_s == nullptr &&
+                           g.nl > 0 && g.nl < kRing && strata::models::get_route_log() == nullptr;
+    if (graph_pre && decode_graph.warm && lane_box.ready()) {
+        while (!lane.answered(0, seq_issued))
+            std::this_thread::yield();
+        lane.restart(0);
+        seq_issued = 0;
+    }
     plan_window(p0, T, wplan);
     prof_window = prof_on && T == 1;
     n_logits = std::min(logits_rows, T);
     const double tl = now_ms();
     if (par) {
         if (!forward_par(p0, T, err)) return false;
+    } else if (can_use_decode_graph(T, wplan)) {
+        if (!decode_graph.warm) {
+            if (!forward_serial(p0, T, err)) return false;
+            decode_graph.warm = true;
+        } else if (!run_decode_graph(p0, err)) {
+            return false;
+        }
     } else if (!forward_serial(p0, T, err)) return false;
     st.layer_ms += now_ms() - tl;
     for (auto& b : eg_win)
@@ -542,6 +559,181 @@ void Model::Impl::dbg_h(const char* tag, Dev& d, int T) {
     std::fprintf(stderr, "DBG hmax %s T=%d max=%.4g nonfinite=%zu h0=%g\n", tag, T, mx, nf, hp[0]);
 }
 
+void Model::Impl::clear_decode_graph() {
+    if (!devs.empty())
+        cudaSetDevice(devs[0].id);
+    for (cudaGraphExec_t e : decode_graph.segs) {
+        if (e != nullptr)
+            (void) cudaGraphExecDestroy(e);
+    }
+    decode_graph.segs.clear();
+    decode_graph.seg_eg.clear();
+    decode_graph.valid = false;
+}
+
+bool Model::Impl::can_use_decode_graph(int T, const WinPlan& wp) const {
+    if (!decode_graph_on || decode_graph.disabled || T != 1 || par || devs.size() != 1 || head_dev != 0 ||
+        !wp.async || !moe_token_path || spec_win || select_row || wp.vl != 0 || g.n_mtp != 0 || prof_window ||
+        dump_h != nullptr || dump_l != nullptr || dump_s != nullptr || g.nl <= 0 || g.nl >= kRing ||
+        strata::models::get_route_log() != nullptr)
+        return false;
+    int ix_ratio = 0;
+    for (int il = 0; il < g.nl; ++il) {
+        const Layer& l = L[(size_t) il];
+        if (l.dev != 0 || l.nm != 1 || l.ratio < 0 || l.ratio > 2)
+            return false;
+        if (l.ratio > 0) {
+            if (l.ix_src)
+                ix_ratio = l.ratio;
+            if (ix_ratio != l.ratio)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool Model::Impl::run_decode_graph(int64_t p0, std::string& err) {
+    Dev& d = devs[0];
+    cudaSetDevice(d.id);
+    if ((!d.d_pos && !dalloc(d, d.d_pos, 1, err)) || (!h_pos && !halloc(h_pos, 1, err)))
+        return false;
+    const auto bucket_cap = [&](int n) {
+        int cap = 256;
+        while (cap < n && cap < (int) (o.max_context + 64))
+            cap <<= 1;
+        return std::min<int>(cap, (int) (o.max_context + 64));
+    };
+    const int n1 = (int) (p0 + 1);
+    const int n2 = (int) ((p0 + 1) / 2);
+    DecodeGraphKey key;
+    key.n_logits = n_logits;
+    key.idx_cap_r1 = bucket_cap(n1);
+    key.idx_cap_r2 = bucket_cap(n2);
+    const float prior = get_route_prior(L[0]);
+    std::memcpy(&key.prior_bits, &prior, sizeof(uint32_t));
+    const bool cand1 = g.cand_blk > 0 && (n1 + g.cand_blk - 1) / g.cand_blk > g.cand_topk;
+    const bool cand2 = g.cand_blk > 0 && (n2 + g.cand_blk - 1) / g.cand_blk > g.cand_topk;
+    key.flags = (n2 > 0 ? 1u : 0u) | (n1 > 0 ? 2u : 0u) | (cand1 ? 4u : 0u) | (cand2 ? 8u : 0u);
+    uint64_t h = 14695981039346656037ull;
+    const auto mix = [&](const void* p) {
+        h ^= (uint64_t) (uintptr_t) p;
+        h *= 1099511628211ull;
+    };
+    mix(d.h);
+    mix(d.h2);
+    mix(d.d_pos);
+    mix(h_pos);
+    mix(h_emb);
+    mix(h_eg);
+    mix(lane_box.device(1).seq);
+    for (int il = 0; il < g.nl; ++il) {
+        const Layer& l = L[(size_t) il];
+        mix(l.win);
+        mix(l.c_kv);
+        mix(l.c_score);
+        mix(l.vram_tab);
+    }
+    for (const Src& sr : srcs) {
+        mix(sr.ckv[0].base);
+        mix(sr.ckv[0].blocks);
+        mix(sr.ik[0].base);
+        mix(sr.ik[0].blocks);
+    }
+    key.ptr_hash = h;
+
+    if (!decode_graph.valid || !(decode_graph.key == key)) {
+        clear_decode_graph();
+        // Partition layers into graph segments starting at layer 0 and at each Engram layer so eg_finish()
+        // runs on host between segments while overlapping Engram reads with earlier segments.
+        std::vector<int> seg_starts;
+        std::vector<int> seg_egs;
+        seg_starts.push_back(0);
+        seg_egs.push_back(L[0].eg);
+        for (int il = 1; il < g.nl; ++il) {
+            if (L[(size_t) il].eg >= 0) {
+                seg_starts.push_back(il);
+                seg_egs.push_back(L[(size_t) il].eg);
+            }
+        }
+        float* const orig_h = d.h;
+        float* const orig_h2 = d.h2;
+        graph_capturing = true;
+        graph_cap_r1 = key.idx_cap_r1;
+        graph_cap_r2 = key.idx_cap_r2;
+        bool ok = true;
+        int64_t exp_step = 0;
+        for (size_t si = 0; si < seg_starts.size() && ok; ++si) {
+            const int il0 = seg_starts[si];
+            const int il1 = (si + 1 < seg_starts.size()) ? seg_starts[si + 1] : g.nl;
+            if (cudaStreamBeginCapture(d.st, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                (void) cudaGetLastError();
+                ok = false;
+                break;
+            }
+            bool rec_ok = true;
+            if (si == 0) {
+                const int D = g.dim, H = g.hc;
+                if (gpu::copy_async(d.d_pos, h_pos, sizeof(int64_t), cudaMemcpyHostToDevice, d.st) != cudaSuccess ||
+                    emb_upload(d.emb_rows, h_emb, (size_t) D * 2, d.st) != cudaSuccess) {
+                    rec_ok = false;
+                } else {
+                    embed(d.emb_rows, 1, d.h, D, H, d.st);
+                    init_pre(d.pre, 1, d.st);
+                }
+            }
+            for (int il = il0; il < il1 && rec_ok; ++il) {
+                exp_step += L[(size_t) il].k_exp;
+                if (!layer(L[(size_t) il], 0, p0, 1, wplan, err))
+                    rec_ok = false;
+            }
+            if (rec_ok && si + 1 == seg_starts.size()) {
+                if (!head_rows_dev(0, 1, err))
+                    rec_ok = false;
+            }
+            cudaGraph_t gr = nullptr;
+            const cudaError_t ce = cudaStreamEndCapture(d.st, &gr);
+            if (!rec_ok || ce != cudaSuccess || gr == nullptr) {
+                if (gr != nullptr)
+                    (void) cudaGraphDestroy(gr);
+                (void) cudaGetLastError();
+                ok = false;
+                break;
+            }
+            cudaGraphExec_t ex = nullptr;
+            const cudaError_t ie = cudaGraphInstantiate(&ex, gr, 0);
+            (void) cudaGraphDestroy(gr);
+            if (ie != cudaSuccess || ex == nullptr) {
+                (void) cudaGetLastError();
+                ok = false;
+                break;
+            }
+            decode_graph.segs.push_back(ex);
+            decode_graph.seg_eg.push_back(seg_egs[si]);
+        }
+        graph_capturing = false;
+        if (!ok) {
+            d.h = orig_h;
+            d.h2 = orig_h2;
+            clear_decode_graph();
+            decode_graph.disabled = true;
+            err.clear();
+            return forward_serial(p0, 1, err);
+        }
+        decode_graph.key = key;
+        decode_graph.experts_step = exp_step;
+        decode_graph.valid = true;
+    }
+
+    *h_pos = p0;
+    for (size_t si = 0; si < decode_graph.segs.size(); ++si) {
+        if (decode_graph.seg_eg[si] >= 0)
+            eg_finish(*eg_win[(size_t) decode_graph.seg_eg[si]]);
+        CK(cudaGraphLaunch(decode_graph.segs[si], d.st));
+    }
+    st.experts += decode_graph.experts_step;
+    return true;
+}
+
 bool Model::Impl::forward_serial(int64_t p0, int T, std::string& err) {
     const int D = g.dim, H = g.hc;
     int cur = L[0].dev;
@@ -799,7 +991,8 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
     if (l.eg >= 0) {
         const int cols = (pk.eg_ngram - 1) * pk.eg_heads, ehd = pk.eg_hd;
         const size_t per = (size_t) cols * (ehd + ehd / 32);
-        eg_finish(*eg_win[(size_t) l.eg]);   // (asked for when the window began)
+        if (!graph_capturing)
+            eg_finish(*eg_win[(size_t) l.eg]);   // (asked for when the window began)
         uint8_t* src = h_eg + (size_t) l.eg * eg_cap * per;
         for (int t = 0; t < T; ++t)   // [token][rows | scales] -> [all rows][all scales]
             CK(gpu::copy_async(d.eg_rows + (size_t) t * cols * ehd, src + (size_t) t * per, (size_t) cols * ehd,
@@ -968,7 +1161,8 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
     // the window rows: the ring's (positions p0 - win ..) then this window's, each query its own 128.  A DSpark
     // block's ring holds the trunk's main KV (positions <= p0 - 1, seeded); its block of drafts attends to all of
     // that ring and to the whole block, and leaves the ring as it was
-    ring_to_ext(l.win, d.ext, l.mtp ? (int64_t) g.win : p0, g.win, HD, s);   // (a block's ring: its rows as they lie)
+    ring_to_ext(l.win, d.ext, l.mtp ? (int64_t) g.win : p0, g.win, HD, s,
+                graph_capturing && !l.mtp ? d.d_pos : nullptr);   // (a block's ring: its rows as they lie)
     Finish fk;
     fk.w = l.kv_norm;
     fk.eps = g.eps;
@@ -978,8 +1172,12 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
     fk.quant = 1;
     fk.dst = d.ext + (size_t) g.win * HD;
     fk.dst_stride = HD;
+    if (graph_capturing)
+        fk.pos_ptr = d.d_pos;
     finish(d.kvr, T, HD, HD, fk, s);
-    if (!l.mtp) ext_to_ring(d.ext, l.win, p0, g.win, T, HD, s, spec_win ? l.ring_bak : nullptr);
+    if (!l.mtp)
+        ext_to_ring(d.ext, l.win, p0, g.win, T, HD, s, spec_win ? l.ring_bak : nullptr,
+                    graph_capturing ? d.d_pos : nullptr);
     dump_sub(d, "kv_win", l.il, p0, T, d.ext + (size_t) g.win * HD, (size_t) T * HD * 2);
     dump_sub(d, "ext", l.il, p0, T, d.ext, ((size_t) g.win + T) * HD * 2);   // (BF16 rows: the ring's, then this window's)
     AttnRows ar;
@@ -1019,7 +1217,8 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
                     CK(gpu::copy_async(l.c_rows, d.ckr, nr, cudaMemcpyDeviceToDevice, s));
                     CK(gpu::copy_async(l.c_rows + (size_t) kWin * HD, d.cgr, nr, cudaMemcpyDeviceToDevice, s));
                 }
-                compress_win(d.ckr, d.cgr, l.c_kv, l.c_score, R, (int) p0, T, HD, l.c_norm, g.eps, d.latent, s);
+                compress_win(d.ckr, d.cgr, l.c_kv, l.c_score, R, (int) p0, T, HD, l.c_norm, g.eps, d.latent, s,
+                             graph_capturing ? d.d_pos : nullptr);
                 dump_sub(d, "ckr", l.il, p0, T, d.ckr, (size_t) T * HD * 4);
                 dump_sub(d, "cgr", l.il, p0, T, d.cgr, (size_t) T * HD * 4);
             }
@@ -1033,8 +1232,9 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
         }
         if (l.ix_src) {
             Src& ks = srcs[(size_t) l.ik_src];
-            if (l.owns_k && ng > 0) {
-                if (!mv(d, {job(l.i_wk, d.latent, d.ikr, ng, HD, g.ix_hd)}, err)) return false;
+            if (l.owns_k && (graph_capturing || ng > 0)) {
+                const int n_ik = graph_capturing ? 1 : ng;
+                if (!mv(d, {job(l.i_wk, d.latent, d.ikr, n_ik, HD, g.ix_hd)}, err)) return false;
                 Finish fi;
                 fi.w = l.ik_norm;
                 fi.eps = g.eps;
@@ -1045,8 +1245,14 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
                 fi.quant = 3;
                 fi.pdst = ks.ik[(size_t) l.dev];
                 fi.pdst_row = g_first;
-                finish(d.ikr, ng, g.ix_hd, g.ix_hd, fi, s);
-                if (!wp.par && !replicate(ks.ik, ks.h_ik + (size_t) r * ik_rb(), ks.ev_ik, g_first, ng, l.dev, err))
+                if (graph_capturing) {
+                    fi.pos_ptr = d.d_pos;
+                    fi.pos_div = R;
+                    fi.check_mod = R;
+                }
+                finish(d.ikr, n_ik, g.ix_hd, g.ix_hd, fi, s);
+                if (!wp.par && !graph_capturing &&
+                    !replicate(ks.ik, ks.h_ik + (size_t) r * ik_rb(), ks.ev_ik, g_first, ng, l.dev, err))
                     return false;
             }
             if (clen_max > 0) {
@@ -1060,36 +1266,67 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
                 if (l.uses_cand && restrict_) {
                     Rows cl;   // the candidate positions of each query: its blocks x blk
                     int nmax = 0;
-                    for (int t = 0; t < T; ++t) {
-                        cl.n[t] = lim.n[t];
-                        cl.k[t] = wp.cand[l.il][r + t];
-                        nmax = std::max(nmax, wp.cand[l.il][r + t] * g.cand_blk);
+                    if (graph_capturing) {
+                        cl.gen = 2;
+                        cl.R = R;
+                        cl.kcap = g.ix_topk;
+                        cl.ccap = g.cand_topk;
+                        cl.blk = g.cand_blk;
+                        cl.p0_ptr = d.d_pos;
+                        nmax = g.cand_topk * g.cand_blk;
+                    } else {
+                        for (int t = 0; t < T; ++t) {
+                            cl.n[t] = lim.n[t];
+                            cl.k[t] = wp.cand[l.il][r + t];
+                            nmax = std::max(nmax, wp.cand[l.il][r + t] * g.cand_blk);
+                        }
                     }
                     index_score(d.iq, d.iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, T, nmax, d.cand,
                                 (int) cand_stride(), g.cand_blk, cl, d.scores, ss, s);
-                    Rows tr;
-                    for (int t = 0; t < T; ++t) {
-                        tr.n[t] = wp.cand[l.il][r + t] * g.cand_blk;
-                        tr.k[t] = lim.k[t];
+                    Rows tr = cl;
+                    if (graph_capturing) {
+                        tr.gen = 3;
+                    } else {
+                        for (int t = 0; t < T; ++t) {
+                            tr.n[t] = wp.cand[l.il][r + t] * g.cand_blk;
+                            tr.k[t] = lim.k[t];
+                        }
                     }
                     topk(d.scores, ss, T, tr, d.cand, (int) cand_stride(), g.cand_blk, d.topk, (int) topk_stride(), s);
                 } else {
-                    index_score(d.iq, d.iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, T, clen_max, nullptr, 0, 1,
-                                lim, d.scores, ss, s);
+                    Rows glim = lim;
+                    int score_n = clen_max;
+                    if (graph_capturing) {
+                        glim.gen = 1;
+                        glim.R = R;
+                        glim.kcap = g.ix_topk;
+                        glim.ccap = g.cand_topk;
+                        glim.blk = g.cand_blk;
+                        glim.p0_ptr = d.d_pos;
+                        score_n = (R == 2) ? graph_cap_r2 : graph_cap_r1;
+                    }
+                    index_score(d.iq, d.iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, T, score_n, nullptr, 0, 1,
+                                glim, d.scores, ss, s);
                     if (l.cand_src) {
                         Rows cr;
-                        for (int t = 0; t < T; ++t) {
-                            cr.n[t] = lim.n[t];
-                            cr.k[t] = g.cand_topk;
+                        if (graph_capturing) {
+                            cr = glim;
+                            cr.kcap = g.cand_topk;
+                        } else {
+                            for (int t = 0; t < T; ++t) {
+                                cr.n[t] = lim.n[t];
+                                cr.k[t] = g.cand_topk;
+                            }
                         }
                         cand_blocks(d.scores, ss, T, cr, g.cand_blk, d.bm, (long long) bm_stride(), d.cand,
-                                    (int) cand_stride(), s);
+                                    (int) cand_stride(), s, graph_capturing ? score_n : 0);
                     }
-                    topk(d.scores, ss, T, lim, nullptr, 0, 1, d.topk, (int) topk_stride(), s);
+                    topk(d.scores, ss, T, glim, nullptr, 0, 1, d.topk, (int) topk_stride(), s);
                 }
             }
         }
-        if (l.kv_src && ng > 0) {
+        if (l.kv_src && (graph_capturing || ng > 0)) {
+            const int n_kv = graph_capturing ? 1 : ng;
             Finish fc;
             fc.rd = g.rd;
             fc.pos = (int) (g_first * R);
@@ -1098,8 +1335,14 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
             fc.quant = 2;
             fc.pdst = sr.ckv[(size_t) l.dev];
             fc.pdst_row = g_first;
-            finish(d.latent, ng, HD, HD, fc, s);
-            if (!wp.par && !replicate(sr.ckv, sr.h_ckv + (size_t) r * ckv_rb(), sr.ev_ckv, g_first, ng, l.dev, err))
+            if (graph_capturing) {
+                fc.pos_ptr = d.d_pos;
+                fc.pos_div = R;
+                fc.check_mod = R;
+            }
+            finish(d.latent, n_kv, HD, HD, fc, s);
+            if (!wp.par && !graph_capturing &&
+                !replicate(sr.ckv, sr.h_ckv + (size_t) r * ckv_rb(), sr.ev_ckv, g_first, ng, l.dev, err))
                 return false;
             if (wp.par && mi == 0 && sr.remote)   // the new rows for the other groups' readers
                 put_new_rows(sr, l, g_first, ng, sr.x_stage, sr.x_flag, wp.win, d.xcnt, s);
@@ -1123,6 +1366,14 @@ bool Model::Impl::run_attention_state(Layer& L0, int mi, int64_t p0, int T, cons
             batch->nsel[r0 + t] = ar.nsel[t];
         }
     } else if (NHL > 0) {
+        if (graph_capturing && !l.mtp) {
+            ar.gen = 1;
+            ar.t0 = 0;
+            ar.win = g.win;
+            ar.R = l.ratio;
+            ar.kcap = g.ix_topk;
+            ar.p0_ptr = d.d_pos;
+        }
         sparse_attn(d.q, d.ext, ckv, d.topk, (int) topk_stride(), ar, l.sink, NHL, HD, T,
                     1.0f / std::sqrt((float) HD), d.o, s, ckv_fmt, 0, &d.attn_scr);
         dump_sub(d, "o", l.il, p0, T, d.o, (size_t) T * HQ * 4);
@@ -1159,6 +1410,8 @@ Finish Model::Impl::get_rope(const Layer& l, const Dev& d, int vpp, int64_t p0, 
     if (rpos != nullptr) {
         f.n_rpos = T;
         std::copy_n(rpos, T, f.rpos);
+    } else if (graph_capturing) {
+        f.pos_ptr = d.d_pos;
     }
     return f;
 }
@@ -1194,7 +1447,10 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
         // the routing goes to the service thread through the mailbox (a group's lead publishes it, the members
         // make the same plan) while the device runs the shared expert and the VRAM experts (from the plan the
         // router made), and waits for the answer only before the experts' sum
-        gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
+        if (l.gate_w_bf16 != nullptr)
+            gemv_bf16_f32(l.gate_w_bf16, d.x, l.n_exp, D, T, d.glog, 1024, s);
+        else
+            gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
         const unsigned sq = wp.seq[l.il];
         const bool lead = mi == 0;
         const strata::models::LaneSlot slot = lead ? lane_box.device(sq) : strata::models::LaneSlot{};
@@ -1207,7 +1463,9 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             strata::kernels::count_routing(own, T, l.k_exp, kPicks, l.il, s);
         if (lead)
             log_route_input(d, l, 1, wp, p0, T);
-        if (!mv(d, {job(l.s1, d.x, d.sg, T, D, FF), job(l.s3, d.x, d.su, T, D, FF)}, err)) return false;
+        const bool save_xq = T == 1 && moe_token_path && l.lay.fmt == gg::kFmtMXFP4 &&
+                             (l.s1.fmt == gg::kFmtGG || l.s1.fmt == gg::kFmtQ8_0) && D <= 8192;
+        if (!mv(d, {job(l.s1, d.x, d.sg, T, D, FF), job(l.s3, d.x, d.su, T, D, FF)}, err, save_xq)) return false;
         swiglu(d.sg, d.su, T * FF, g.lim, d.sh, s);
         if (!mv(d, {job(l.s2, d.sh, d.sh_out, T, FF, D)}, err)) return false;
         prof_mark(d, 2);
@@ -1224,6 +1482,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
             ma.n_ff = FF;
             ma.limit = g.lim;
             const bool mx = lay.fmt == gg::kFmtMXFP4;
+            const bool fuse_hq = mx && !gg::mx_experts(lay) && !gg::iq::is_tq(gg::expert_type(lay, 0));
             // ds4-tlog2: the expert stage's three host spans (gate/up issue, the CPU-lane wait, down issue)
             static const bool tlog2 = ds4_dbg("ds4-tlog2");
             static double t_moe_gu = 0, t_moe_wait = 0, t_moe_dn = 0; static long t_moe_n = 0; static bool t_moe_reg = false;
@@ -1237,7 +1496,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
                 });
             }
             const double m0 = tlog2 ? now_ms() : 0.0;
-            if (mx) gg::moe_gate_up(ma, d.x, d.xg, s);
+            if (mx) gg::moe_gate_up(ma, save_xq ? nullptr : d.x, fuse_hq ? nullptr : d.xg, s);
             else x3::moe_gate_up(ma, d.x, d.xg, s);
             const double m1 = tlog2 ? now_ms() : 0.0;
             double m2 = 0.0, down_before_wait_ms = 0.0;
@@ -1251,7 +1510,7 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
                 prof_mark(d, 4);
             };
             if (mx) {
-                gg::moe_down(ma, d.xg, d.sh_out, d.moe_out, s, wait_for_lane);
+                gg::moe_down(ma, fuse_hq ? nullptr : d.xg, d.sh_out, d.moe_out, s, wait_for_lane);
             } else {
                 wait_for_lane();
                 x3::moe_down(ma, d.xg, d.sh_out, d.moe_out, s);
@@ -1302,10 +1561,9 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
                 return false;
             }
         }
-        if (lead) st.experts += (int64_t) T * l.k_exp;
-        hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s);
+        if (lead && !graph_capturing) st.experts += (int64_t) T * l.k_exp;
+        hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s, d.f_pre, d.pre);
         std::swap(d.h, d.h2);
-        CK(gpu::copy_async(d.pre, d.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
         prof_mark(d, 5);
         return true;
     }
@@ -1313,7 +1571,10 @@ bool Model::Impl::run_moe(Layer& L0, int mi, int64_t p0, int T, const WinPlan& w
     static const bool phases = ds4_dbg("ds4-phases");   // debugging: where a decode layer's host time goes
     static double ph[8] = {0}, ph_prev = 0; static long ph_n = 0;
     const double ph0 = phases ? now_ms() : 0.0;
-    gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
+    if (l.gate_w_bf16 != nullptr)
+        gemv_bf16_f32(l.gate_w_bf16, d.x, l.n_exp, D, T, d.glog, 1024, s);
+    else
+        gemv_f32(l.gate_w, d.x, l.n_exp, D, T, d.glog, 1024, s);
     VlBits vb = {};
     vb.w[0] = l.mtp ? 0u : wp.vl;
     const float prior = get_route_prior(l);

@@ -19,6 +19,14 @@ int main() {
     CHECK(default_share_has_work(100000, 0));              // total unknown: keep today's behaviour
     static_assert(!default_share_has_work(10, 10), "constexpr");
 
+    // 38e6a0506: one card, or a layer split of two CUDA cards unless STRATA_SPLIT_CPU_SHARE=0
+    using strata::prefill::share_rules::default_share_layout;
+    CHECK(default_share_layout(0, false, false));
+    CHECK(default_share_layout(1, true, true));
+    CHECK(!default_share_layout(1, false, true));
+    CHECK(!default_share_layout(1, true, false));
+    CHECK(!default_share_layout(2, true, true));
+
     // BW-MEASURE E25: the default limit is 3,072 tokens, 1,024 for a class that keeps the old one
     CHECK(strata::prefill::share_rules::default_share_limit() == 3072);
     CHECK(strata::prefill::share_rules::default_share_limit(true) == strata::prefill::share_rules::kShareLimitNew);

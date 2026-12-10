@@ -1492,7 +1492,14 @@ bool Model::Impl::load_dense(int di, std::string& err, bool drafter_only, int la
                   f32(d, P + "hc_attn_base", l.hca_base, err, acct) && f32(d, P + "hc_ffn_fn", l.hcf_fn, err, acct) &&
                   f32(d, P + "hc_ffn_scale", l.hcf_scale, err, acct) &&
                   f32(d, P + "hc_ffn_base", l.hcf_base, err, acct) &&
-                  f32(d, P + "ffn.gate.weight", l.gate_w, err, acct, (size_t) l.n_exp * g.dim) &&
+                  [&] {
+                      const Tensor* gt = pk.get(P + "ffn.gate.weight");
+                      const size_t gn = (size_t) l.n_exp * (size_t) g.dim;
+                      if (gt != nullptr && gt->dtype == "BF16" && gt->bytes == gn * 2) {
+                          return dalloc(d, l.gate_w_bf16, gn, err, acct) && upload(d, *gt, l.gate_w_bf16, err);
+                      }
+                      return f32(d, P + "ffn.gate.weight", l.gate_w, err, acct, gn);
+                  }() &&
                   f32(d, P + "ffn.gate.bias", l.gate_bias, err, acct, (size_t) l.n_exp) &&
                   (l.mtp || img_tok < 0 || pk.get(P + "ffn.gate.bias_vl") == nullptr ||
                    f32(d, P + "ffn.gate.bias_vl", l.gate_bias_vl, err, acct, (size_t) l.n_exp)) &&
