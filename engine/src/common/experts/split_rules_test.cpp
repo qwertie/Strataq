@@ -1,4 +1,5 @@
 // The auto layer split's stage-size rule (#1616): no GPU, no model.
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -139,6 +140,16 @@ int main() {
         CHECK(share_floors({0, 0}, L)[0] == kMinStageLayers && share_floors({-5, 0}, L)[1] == kMinStageLayers);
         CHECK(!floors_exceed_minimum(share_floors({0, 0}, L)));
         CHECK(!below_floors({}, 48, {}));
+    }
+    {   // a stage's prompt chunk: its compute until the copies of what its pool lacks take longer
+        const double share = 0.66, ratio = 0.015;   // Qwen3.8's (qwen38::kPromptPrice)
+        const double compute = get_prompt_chunk_ms(10, 1.0, 3.0, 0, share, ratio);
+        CHECK(compute == 10 * ratio * (double) kPromptChunkTokens && compute > 0);
+        CHECK(get_prompt_chunk_ms(10, 1.0, 3.0, -5, share, ratio) == compute);
+        const int64_t lacked = (int64_t) (2 * compute / share * 3e6);   // twice the compute at 3 GB/s
+        CHECK(std::abs(get_prompt_chunk_ms(10, 1.0, 3.0, lacked, share, ratio) - 2 * compute) < 1e-6 * compute);
+        CHECK(get_prompt_chunk_ms(10, 1.0, 6.0, lacked, share, ratio) <
+              get_prompt_chunk_ms(10, 1.0, 3.0, lacked, share, ratio));
     }
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;

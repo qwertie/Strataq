@@ -87,6 +87,299 @@ every bit (parity `--exact`: `cpu`, `mix20`, `gpu_stream`).
   1% with the 3080 alone). That start drops the experts the GPU evicts (`--copy-back auto` chose it: copying back 3.3
   GB/s against the SSD's 3.5), so these are probably reads from the SSD (not confirmed).
 
+## Reading a prompt on that PC (7 December 2026)
+
+The same PC, Qwen3.8 IQ3_S, the benchmark's standard settings. "Split" is both cards with `--layer-split auto`, which
+put layers 33-47 on the 3060. Speeds are tok/s of one prompt read after a warm-up read, one engine start per value; the
+same setting differed by up to 10% between two starts. "Word list" is the benchmark's 14,336-token prompt, "prose"
+16,384 tokens of an English document.
+
+**The two cards now work at the same time.** The engine read a prompt in one call per chunk, and each call waited for
+both cards. So the 3080 began its second chunk only when the 3060 had finished the first. Now a split reads the whole
+prompt in one call when no other conversation is writing an answer, and the 3080 reads the second chunk while the 3060
+reads the first. Word list on the split: 864 before, 1,031 and 1,038 after. A stop in the middle of such a read now
+keeps every chunk that both cards have read: the 3080 saves its part of the conversation's state at the end of each
+chunk, and the stop keeps a restore point there. The word list's 17,261-token version, stopped 7, 9 and 10 seconds into
+its read and then sent again: before, 0 tokens were reused (13.4-14.1 s to read it again); now 8,192, 16,384 and 16,384
+(9.9, 3.3 and 3.7 s). With the CPU share off, the rows read after such a restore were the same bits as those of a read
+that was not stopped. The saves cost no measurable time (word list, A B B A, three reads each: 1,316-1,352 tok/s with
+them, 1,318-1,351 without).
+
+**How many experts a chunk uses.** `STRATA_PREFILL_ROUTE_USE=1` prints it for each chunk. Measured on four prompts
+(the word list, prose, 16,384 tokens of C++ and of TypeScript), with the chunk set by `--prefill-chunk`. The share of a
+layer's 512 experts that at least one token of the chunk uses:
+
+| Chunk (tokens) | Mean | Word list / prose / C++ / TypeScript | Layers, lowest to highest |
+| ---: | ---: | --- | --- |
+| 256 | 48% | 24 / 52 / 55 / 56 | 34-62 |
+| 512 | 57% | 29 / 62 / 66 / 67 | 43-68 |
+| 1,024 | 66% | 34 / 70 / 75 / 77 | 53-73 |
+| 2,048 | 73% | 39 / 78 / 83 / 85 | 62-80 |
+| 4,096 | 79% | 44 / 84 / 88 / 91 | 70-86 |
+| 8,192 | 86% | 52 / 89 / 93 / 95 | 79-92 |
+
+If tokens chose experts at random, a chunk of 256 tokens would already use 99% of them. So a chunk that copies only the
+experts it uses moves much less: per chunk, on the split's 3060 (its layers' missing experts), 4.7 instead of 8.7 GiB
+at 1,024 tokens, 7.2 instead of 9.8 GiB at 4,096 and 9.5 instead of 11.3 GiB at 8,192.
+
+**Copying only the experts a chunk uses.** From 1,024 tokens (3,072 on one card, where the CPU takes part of a shorter
+chunk) the engine copied every expert the card lacks, in a fixed order, while the layers run. The routed stream copies
+in the same order but skips an expert once the layer's routing shows no token uses it. It is now on by default
+(`STRATA_PREFILL_ROUTED_STREAM=0` turns it off). Word list / prose:
+
+| Chunk (tokens) | Split, all copied | Split, routed stream | 3080 alone, all copied | 3080 alone, routed stream |
+| ---: | --- | --- | --- | --- |
+| 1,024 | 309 / 305 | 790 / 491 | (CPU share) | (CPU share) |
+| 2,048 | 544 / 550 | 1,166 / 756 | (CPU share) | (CPU share) |
+| 4,096 | 782 / 878 | 1,350 / 1,042 | 1,022 / 1,023 | 1,205 / 1,057 |
+| 8,192 | 1,024 / 1,145 | 1,296 / 1,203 | 1,356 / 1,443 | 1,551 / 1,469 |
+
+The answers are the same bits: the prompt's final rows (`STRATA_PREFILL_DUMP_R`) were equal with the routed stream on
+and off, on the split at 2,048, 4,096 and 8,192 tokens and on the 3080 alone at 2,048 with the CPU share off. Q2_0 on
+the 3080 alone, 8,192-token chunks: 1,822 / 1,699 before, 2,113 / 1,788 after, the same bits. With 1,024 tokens on the
+split, the routed stream copied 49% (word list) and 58% (prose) of the experts the 3080's stage lacks, where the chunks
+used 39% and 51%: the rest were copied before their layer's routing was known.
+
+**The fused expert kernels skip too.** `STRATA_PF_FUSED=1` runs these packs' experts on the fused kernels, which
+group the tokens on the GPU, so the routed stream could not see which experts a chunk uses and copied them all. Now,
+with `STRATA_PREFILL_ROUTED_STREAM=1`, each layer's ids are downloaded once its router has run, and the experts no
+token uses are skipped as on the MMQ path; the answers are the same bits as without the skipping (prose prompt, final
+rows). Word list / prose, two reads after a warm-up, CPU share off, tok/s:
+
+| Setup | MMQ (2 starts) | Fused, every expert copied | Fused, skipping |
+| --- | --- | --- | --- |
+| Split | 1,292-1,255 / 1,123-1,176 | 1,077-1,085 / 1,109-1,182 | 1,365-1,402 / 1,166-1,245 |
+| 3080 alone | 1,512-1,587 / 1,363-1,492 | 1,393-1,407 / 1,346-1,481 | 1,518-1,667 / 1,370-1,538 |
+
+So the fused kernels with the skipping are now the default on cards of compute capability 8.6 (RTX 30 series) for
+these packs' formats; `STRATA_PF_FUSED=0` keeps MMQ. Defaults (CPU share on) against `STRATA_PF_FUSED=0`, A B B A,
+prose prompts and the word list, two reads each: split +15% at 517 tokens, +9% at 2,053, +2% at 4,102, 0 to +5% at
+8,197, word list +8%, 16K prose +4%; the 3080 alone +1% to +4% at every size, never slower. The answers change a
+little: the final rows of the 16K prose prompt differ from MMQ's by 5.6% (RMS), where the CPU share moves a 2K prompt's
+by 4.3%.
+
+**What the two defaults do to the answers** (8 December 2026). `npm run parity` feeds a short question and checks
+the answer, so only the question runs on the prompt path. Its new `--prompt-file` asks a long one instead: here prose
+of 1,144 and 4,453 tokens, with the same forced answer of 128 tokens in every run, scored in the `cpu` setup (every
+expert of the answer on the CPU, so the decode is the same and only the prompt path differs). Mean KL of the next-token
+distribution against the first run, top-1 agreement in brackets:
+
+| Change | 1,144 tokens | 4,453 tokens |
+| --- | --- | --- |
+| 3080 alone, CPU share off: `STRATA_PF_FUSED=0` against the default | 1.7e-3 (98.4%) | 1.5e-3 (98.4%) |
+| the same, the default again (noise) | 6.5e-4 (97.7%) | 6.2e-4 (99.2%) |
+| 3080 alone, defaults: `STRATA_PF_FUSED=0` | 1.2e-3 (99.2%) | 1.3e-3 (99.2%) |
+| the same, the default again (noise) | 1.3e-3 (97.7%) | 7.9e-4 (98.4%) |
+| Split (auto): `STRATA_SPLIT_CPU_SHARE=0` | 1.4e-3 (100%) | 6.3e-4 (99.2%) |
+| the same, the default again (noise) | 1.4e-3 (100%) | 8.0e-4 (100%) |
+
+Two starts of the same build do not give the same bits even with the CPU share off, so each change is compared with
+the noise of a second start. The fused kernels move the answers about 2.5 times as much as that noise, less than the
+mean KL of about 0.004 below 1,024 tokens accepted for the CPU share on one card; so they stay the default. The CPU
+share on a split moved them no more than the noise did.
+
+Below 1,024 tokens a chunk still waits for each layer's routing and then copies the experts it uses. The 2x gap
+noted here before (the 3080 alone at 512 tokens: 301 against 604 tok/s) was mostly the CPU share, which only that path
+has, and the routed stream being off. Like for like (CPU share off, 3080 alone, prose and C++, 512 tokens, three reads
+after a warm-up, one start each): waiting for the routing 218-236 tok/s, routed stream 172-199, every expert copied
+148-153; at 256 tokens all three about 140. With 510 tokens the routed stream copied 12,690 of the 18,355 experts the
+3080 lacks, where the chunk used about 54% of them (`STRATA_TRACE=1`, `STRATA_PREFILL_ROUTE_USE=1`): before a layer's
+routing is known it copies that layer's experts in id order, and a fifth of what it copies is never used. That is the
+extra 0.36 s of waiting for copies in its 2.5 s (`STRATA_PREFILL_TIMING`). Fewer copies queued ahead do not help:
+`STRATA_PREFILL_ROUTED_STREAM_DEPTH=4` copied as many and read 141-166 tok/s, `=1` 121-137. Copying the likeliest
+experts first would need the walk to take a layer's experts out of id order; that was not done.
+
+**Even chunks on a layer split.** `--prefill-pipe 1`, now the default on a layer split, reads a prompt in as many chunks
+as before but of equal size, so that neither card waits long for the other: the word list in two chunks of 7,168
+tokens instead of 8,192 and 6,144. With the routed stream on, two starts each in the order off, on, on, off, the word
+list's second read in each start: auto split 1,302 and 1,308 tok/s off, 1,324 and 1,332 on; the 3060 first with 8
+layers (`--layer-split 8`, the split the notes above found best) 1,562 and 1,564 off, 1,568 and 1,576 on. The prose
+prompt's last chunk is 10 tokens, so it is read as before. `--prefill-pipe 0` turns it off.
+
+**The CPU share on a layer split.** On one card the idle CPU computes some of the experts a short chunk lacks, so
+fewer are copied over PCIe. A layer split never gave its cards the CPU, so `STRATA_PREFILL_CPU_SHARE=auto` did nothing
+there. Now every card of a split has it, one card at a time. Auto split, prose prompts, tok/s of two reads after a
+warm-up, CPU share off (one start) and `auto` (two starts):
+
+| Prompt (tokens) | 37 | 133 | 517 | 1,029 | 2,053 | 3,077 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Off | 17-24 | 98-110 | 215-218 | 317-325 | 479-482 | 614-615 |
+| Auto | 17-24 | 147-182 | 377-406 | 504-571 | 653-666 | 688-719 |
+
+So the share is now on by default on a layer split of two cards (CUDA only), as on one card:
+`STRATA_SPLIT_CPU_SHARE=0` or `STRATA_PREFILL_CPU_SHARE=0` turns it off. Three or more cards were not measured and
+keep it off.
+
+Three parts of upstream's share (431a26db1) came across too: the CPU's copy of the layer's input goes over its own
+stream, so the GPU's wait for the routing no longer waits for it; the activations are converted on all pool threads;
+and the pinned buffers are taken when the prompt path starts, not in the first prompt. Two starts each, A B B A, the
+same prompts: on the split +3% to +6% at 517 to 3,077 tokens, on the 3080 alone +2% to +4%.
+
+`STRATA_PREFILL_CPU_SHARE_NT=N` (upstream 16c3fa0cd, off by default) lets the CPU take experts that up to N of a
+chunk's tokens use, not only up to 8. N=32 against the default, the same runs: on the split up to 10% faster but within
+the spread between starts, on the 3080 alone no change. It stays off.
+
+**Which experts the CPU takes** (8 December 2026). The share used to give the CPU only experts that at most 8 of a
+chunk's tokens use. On the 3060 alone that left the CPU idle most of the time: at 1,031 tokens it computed 4,700
+experts (about 3 tokens each) in 0.8 s while the GPU waited 7.5 s for 9,500 copies over its x4 link; at 264 tokens
+0.9 s against 3.0 s; on the 3080 alone 0.6 s against 1.5 s. Measured on this PC (IQ3_S, experts of about 2.2 MB, 5
+AVX2 workers; a least-squares fit over 466 layers, r² 0.99), the CPU takes 0.03-0.05 ms per expert plus 0.024 ms per
+token it computes, and the GPU 0.8 ms per expert it copies on the 3060 (2.8 GB/s) and 0.23-0.33 ms on the 3080.
+So an expert that 20 tokens use still costs the CPU less than the 3060's link. All on the CPU
+(`STRATA_PREFILL_CPU_SHARE=1`, `STRATA_PREFILL_CPU_SHARE_NT=256`, 3060 alone): 264 tokens in 3.5-3.8 s (the old share:
+4.4-5.0 s), 1,031 in 10.5-10.7 s (8.5 s).
+
+Now the CPU takes the experts with the fewest tokens first until its predicted time reaches the GPU's for the rest
+(`strata/common/experts/cpu_share_rule.hpp`). The prices are learned while the prompt is read, from the layers the CPU
+took part in: the CPU's time per expert and per token, its time to fetch and convert the layer's input, and the GPU's
+time beside its copies. A copy is priced at the link speed probed at start, and each token row the CPU sends back is
+priced the same way. A CPU that ends late holds the layer up, so the CPU stops short by how far its predictions
+missed so far. With nothing else changed the CPU then ended about 10 ms a layer after the 3080's GPU (at 14 GiB,
+3,072 tokens) and the on/off check flipped sharing off for most of some prompts, because on that link the CPU saves
+about what it costs. So under the new rule the check now weighs it against the old rule, not against none. At
+1,031 tokens on the 3060 the CPU now works 3.6 s and the GPU 4.2 s. The 8-token limit no longer applies
+(`STRATA_PREFILL_CPU_SHARE_NT` still sets one); the share still stops at 3,072-token chunks (not measured above).
+`STRATA_PREFILL_CPU_SHARE_RULE=count` brings back the old rule. A B B A, two reads each after a warm-up read of the
+word list and a 10-second pause after each read, prose, tok/s (the machine was busier during the 3060 and split runs
+than in earlier ones, so compare within a row pair):
+
+| Setup | Rule | 264 | 1,031 | 3,072 |
+| --- | --- | --- | --- | --- |
+| 3060 alone | old | 44.1-58.9 | 101.9-112.8 | 189.5-222.8 |
+| 3060 alone | new | 69.9-83.4 | 160.4-165.7 | 245.5-289.8 |
+| 3080 alone, `--gpu-mib 14336` | old | 154.5-167.1 | 382.2-386.0 | 712.1-741.3 |
+| 3080 alone, `--gpu-mib 14336` | new | 154.3-165.3 | 379.2-389.7 | 714.8-733.6 |
+| Split, auto | old | 219.4-270.0 | 579.1-659.3 | 884.2-977.6 |
+| Split, auto | new | 249.3-294.7 | 628.1-670.9 | 935.2-1,021.0 |
+
+8,192-token prompts do not use the share (an earlier build: the same speed both ways). Decode, the old app's standard
+benchmark, on the 3080 at 14 GiB in the order old, new, new, old: 45.0-54.9 against 47.5-52.4 tok/s; one start each
+on the 3060 alone, 18.8-18.9 against 18.7-19.4, and on the split, 66.2-71.4 against 66.0-70.6 (an earlier build of the
+rule; decode does not run it). Mean KL of the next token against the share off after a 1K prompt (128 forced tokens):
+on the 3060 alone 1.24e-3 against the old rule's 1.52e-3, on the 3080 at 14 GiB 1.01e-3 against 1.27e-3; two starts
+of one build differ by 0.93e-3 to 1.71e-3. Top-1 agreement was 99.2-100% throughout.
+
+**The share on a Strix Halo** (9 December 2026). Ryzen AI Max+ 395 (gfx1151), Windows, IQ3_S, `--gpu-mib 14336`
+and a 24 GiB RAM pool, so the GPU held about 5,000 of the 24,576 experts and the RAM about 12,300 (the rest read from
+the SSD). One engine start per column, A B C C B A, the second read after a warm-up read and a 30-second pause,
+seconds: A is the share off with `--prefill-stream-min 128` (which sent every chunk of 128 tokens or more down the
+stream of every expert, where the share does not run), B the old rule and C the new one, both at the default
+stream threshold.
+
+| Tokens | A, share off | B, old rule | C, new rule |
+| ---: | --- | --- | --- |
+| 264 | 8.2-9.7 | 3.7 | 3.2 |
+| 1,031 | 10.0 (one start 26.8, cause not found) | 7.3-7.6 | 7.1-8.0 |
+| 3,072 | 14.0-14.9 | 12.1-12.7 | 12.4 |
+| 8,192 | 23.7-24.7 | 24.7-25.1 | 24.8-26.4 |
+
+So the share is now on by default on every AMD card, as on NVIDIA's (`amd_prefill_share_default`; gfx12 keeps its
+own limit). Like everywhere, it arms only when the card lacks experts.
+
+**The automatic layer cut for prompts** (8 December 2026). With the 3060 first, `--layer-split auto` wants 2 layers
+on it for decode; a card with fewer than 3 is searched again (#1616), first with each card owning at least its share
+of the layers by its room for experts (#2644): 17 on the 3060. Prompts read faster with fewer. `--layer-split K` (K
+layers on the 3060), prose of 1,031 and 4,104 tokens and the word list, one read each after a warm-up read of the word
+list, two starts each, tok/s; decode is the median of three 256-token chats per start:
+
+| Layers on the 3060 | 1,031 | 4,104 | 14,334 | Decode |
+| ---: | --- | --- | --- | --- |
+| 4 | 227-233 | 891-926 | 1,428-1,500 | 44.7 |
+| 6 | 231-237 | 970-979 | 1,566-1,648 | 47.5 |
+| 8 | 278-279 | 986-996 | 1,606-1,629 | 50.5 |
+| 10 | 239 | 977 | 1,610 | 52.2 |
+| 12 | 230-239 | 961-968 | 1,616-1,617 | 52.1 |
+| 14 | 233-234 | 905-906 | 1,561-1,577 | 53.2 |
+| 17 (the old auto) | 223-224 | 787-788 | 1,332-1,333 | 47.4 |
+
+(The 1,031-token read came right after the warm-up read, while the experts that read's buffers evicted were being
+copied back; one start with 10 layers ended there with "verify batch: timed out at layer 0".) The retry now shares
+the layers by a prompt's cost instead (`split_rules::get_prompt_chunk_ms`, `find_prompt_stages`): per card, a chunk of
+1,024 tokens takes max(compute, copies) on its layers. Compute is the card's decode-layer time (its SMs x clock)
+times a factor measured on the 3080; copies are 66% (what such a chunk uses) of the bytes of its layers' experts that
+its pool cannot hold while the prompt path borrows its buffers, over the host link the engine probes at start. A chunk
+goes through the cards in turn, so the cut with the least sum wins; it is written for any number of cards, but only
+two were measured. The 66% and the factor are Qwen3.8's (`qwen38::kPromptPrice`); DeepSeek V4.1 has not measured
+them, so its automatic cut still shares the layers by room. On this PC a 3060 layer costs 22 ms while the card holds all its experts and 224 ms beyond (its x4
+link), a 3080 layer 47 ms (its copies), so the 3060 gets the 11 layers it can hold. Auto (11) against the old auto
+(17), A B B A, two reads each: 1,031 tokens 234-250 against 209-235 tok/s (+7%), 4,104 tokens 978-1,040 against
+786-818 (+26%), the word list 1,610-1,635 against 1,323-1,339 (+22%); decode 49.3-63.0 against 44.7-60.3 per chat.
+
+**Slow reads after a start.** One engine start, the word list read 4 times, 3 starts: the first read took 12.6 s each
+time, every later read 11.0-11.2 s; no read stood out. In other runs single chunks took 4 to 17 s longer, all of it
+"host staging" (`STRATA_PREFILL_TIMING`): the RAM's page pool takes experts only while the engine serves, so an expert
+neither it nor a card holds is read from the SSD. Reading the same 14K-token prompt 8 times in one start read about
+1 GB from the disks each time (`/proc/diskstats`; 1 MB in 10 s with the engine idle), and each read was a little slower
+than the one before (11.07 to 11.81 s). Why the pool does not keep those experts: below.
+
+**Why the experts are read from the SSD again** (8 December 2026). The RAM pool's counters (`EXPERT_TRAFFIC`'s
+`ssd_bytes`), printed after each request by a temporary line, IQ3_S, 32 GiB RAM pool, one start each:
+
+| Setup | Read | From the SSD a read |
+| --- | --- | --- |
+| 3060 alone | prose, 270 / 1,037 / 3,078 tokens | 3.6-5.1 / 4.7-5.2 / 12.5-13.2 GB |
+| 3060 first with 8 layers, then the 3080 | the word list, 4 times | 10.3-11.0 GB |
+
+Most of it comes from the OS's file cache (the disks read about 1 GB a read, as above); `ssd_bytes` counts what the
+engine asks the file for. Two things add up:
+
+- The prompt path borrows its buffers from the pools (5.69 GiB of VRAM for 8,192-token chunks on the split), and the
+  cards' experts that leave for them are not in RAM: the RAM pool leaves the GPUs' experts to them, and the copy back
+  to RAM moved none in these runs ("0 copied back to RAM" in the lend's line; why was not found). So the chunks read
+  them from the SSD, and afterwards the cards' refill reads them once more.
+- The RAM pool takes experts only between requests: `fill_round` runs when the engine is idle and after the GPUs'
+  own refill. Prompts read back to back leave it no time, so the experts it lacks stay missing (on the 3060 alone
+  4,730 after the first read, 5,841 after eight more), and an expert the prompt path reads from the SSD goes to a
+  staging buffer, not into the pool. On the 3060 alone the pool could not hold them all anyway (32.5 GiB for about
+  35 GiB of experts the card lacks).
+
+Keeping each expert the prompt path reads from the SSD in a free page of the RAM pool (`RamExperts::copy_blobs`, no
+expert giving way) was tried, A B B A: the 3060 alone read the same bytes and at the same speed (no free pages); the
+split read the word list 1-5% faster per start (1,655 against 1,601 tok/s on average, within the spread between
+starts) but still read 4-11 GB a read from the file, as the RAM pool's own lend then evicts what it kept. It was not
+kept. Copying the lent experts back into RAM, or letting the RAM pool hold the experts the cards lend out, would be
+the fix; it was not done.
+
+**Where a short prompt's time goes** (8 December 2026). Prose, two reads of each size after a warm-up read of the word
+list, defaults (CPU share on), `STRATA_PREFILL_TIMING=1`, seconds of the whole request and, in brackets, the prompt
+path's own wait for expert copies:
+
+| Tokens | 3080 alone | 3060 alone | 3060 alone, CPU share off | Split, auto (17 on the 3060) |
+| ---: | --- | --- | --- | --- |
+| 264 | 1.4-1.7 (0.23-0.30) | 5.2-6.7 (2.7-3.2) | 9.5-10.7 | 2.3-3.9 (0.02-0.08) |
+| 1,031 | 2.3 (0.69-0.70) | 9.0-9.1 (6.4) | 14.2 | 2.1 (0.09-0.29) |
+| 3,072 | 3.6-3.8 (1.8) | 15.8-15.9 (12.1) | 15.8 | 4.4-4.6 (0.65-1.39) |
+
+The 3060 alone waits for its link: 6.4 s at 1,031 tokens is 18 GB at 2.8 GB/s, about three quarters of the 66% of
+the ~37 GB of experts it lacks that such a chunk uses; the CPU computes the rest. The 3080 alone waits 0.7 s (9.4 GB
+at 13.4 GB/s), and below 3,072 tokens its GPU also stands idle while the host hands over each layer's copies
+(0.33-0.50 s of "gather"). So both cards are limited by the copies, as the bytes and the link speeds predict, and the
+expert maths is not the limit. Outside the prompt path a request spends about 0.12 s before the read (taking up the
+conversation) and 0.06-0.09 s on the turn's last 6 tokens, which are read through the decode windows
+(`--short-read`) after a restore point. The split's slow first short read comes after the long warm-up read: that
+read's buffers evicted about 2,500 experts, and their refill from the SSD runs during the next reads (one 264-token
+read took 12.8 s).
+
+The CPU share copied the whole of each layer's input to RAM, though its experts read only some of the tokens. The GPU
+now gathering only those tokens' rows into mapped RAM (after the routing) was measured A B B A at 264 to 3,072
+tokens: the 3060 alone and the 3080 alone within 0.5% and 1%, the split with 10 layers on the 3060 0-3% faster, within
+the spread between starts. The copy runs in the other direction of the link than the experts, so it was not in the
+way. It was not kept.
+
+**One path for the copies: a design** (not built). The routed stream copies a layer's experts in expert-id order before
+the layer's routing is known, and the walk computes them in the same order; at 512 tokens it copied 69% of what the card
+lacks where the chunk used 54%. Copying the likeliest experts first would copy fewer unused ones, but the walk's order
+of the products would change, and with it the bits. A way that keeps the bits: keep each expert's ring slot (its
+position in id order, `k % ring`) and the walk's order, and change only the order in which the issuer fills the slots,
+by the experts' routing frequency in the profile or in the previous chunk. The walk then waits for each slot's own copy
+event, as now; an expert copied late only delays its own turn. This needs a ring that holds one layer's lacked experts
+beyond the copies in flight (on the 3080 alone about 360 experts, 0.65 GB; `ring_slots` allows up to 512 within its byte
+budget), so that the issuer can fill any slot of the current layer. What it could save: the unused copies before the
+routing, at most the 15 points between 69% and 54% at 512 tokens, about 0.1 s of the 3080's 2.5 s at that size, less
+where chunks use more of their experts (79% at 4,096 tokens). Below 3,072 tokens on one card the CPU share's staged walk
+runs instead, which waits for the routing and copies only the used experts; so the gain is limited to a split's chunks
+of 1,024 to 3,072 tokens and one card's above that.
+
 ## The GPU's own plan on one card (7 December 2026)
 
 Since 2026-12-04 one card can plan for itself which missing experts it reads over PCIe, instead of waiting in each

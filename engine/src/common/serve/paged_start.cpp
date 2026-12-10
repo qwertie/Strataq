@@ -471,16 +471,15 @@ std::vector<strata::core::ExpertKey> get_ram_ranking(const std::vector<strata::c
 bool open_ram_pool(const std::string& program, const PagedSettings& s, strata::core::ExpertFiles& files,
                    uint64_t headroom, int ring, const strata::core::StateLayout& layout, PagedCards& cards,
                    const std::vector<uint64_t>& blob_bytes, int64_t n_expert,
-                   const std::vector<strata::core::ExpertKey>& profile, const uint8_t* gpu_bytes,
-                   uint64_t prompt_bytes, strata::core::RamExperts& ram, double& copy_back_gain, std::string& err) {
-    const PagedCard& card = cards[0];
+                   const std::vector<strata::core::ExpertKey>& profile, const std::vector<const uint8_t*>& gpu_bytes,
+                   uint64_t prompt_bytes, strata::core::RamExperts& ram, std::string& err) {
     uint64_t every = 0;
     for (const uint64_t b : blob_bytes)
         every += b * (uint64_t) n_expert;
     const uint64_t bytes = get_ram_pool_bytes(
         s, headroom, every + (uint64_t) ring * *std::max_element(blob_bytes.begin(), blob_bytes.end()));
     const auto open_t0 = std::chrono::steady_clock::now();
-    strata::core::PagePoolConfig config = get_ram_pool_config(card);
+    strata::core::PagePoolConfig config = get_ram_pool_config(cards.front());
     // (a lent run stays inside one chunk: the RAM's chunks are separate allocations)
     config.chunk_bytes = std::max(config.chunk_bytes, (prompt_bytes + config.page_bytes - 1) / config.page_bytes *
                                                           config.page_bytes);
@@ -488,55 +487,42 @@ bool open_ram_pool(const std::string& program, const PagedSettings& s, strata::c
                   get_ram_ranking(profile, blob_bytes, n_expert), err))
         return false;
     const double open_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - open_t0).count();
-    double ssd = 0;
     // the best of three: on the Strix Halo single copies measured 3.3 to 57 GB/s, single SSD reads 0.3 to 2.4 GB/s
-    for (int round = 0; round < 3; ++round)
+    double ssd = 0;
+    std::vector<double> back(cards.size(), 0.0);
+    for (int round = 0; round < 3; ++round) {
         ssd = std::max(ssd, ram.time_ssd_reads(round));
-    double back0 = 0;
-    std::vector<double> card_backs(cards.size(), 0.0);
-    for (size_t ci = 0; ci < cards.size(); ++ci) {
-        PagedCard& c = cards[ci];
-        const strata::core::OnDevice on(c.dev);
-        const uint8_t* src = (ci == 0 && gpu_bytes != nullptr) ? gpu_bytes
-                             : (c.experts.pool().report().total.pages > 0 ? c.experts.pool().page_address(0) : nullptr);
-        // (no more than the card's chunk holds: a small GPU pool's chunk is smaller than the staging ring)
-        const uint64_t timed = std::min(ram.ring_bytes(), c.experts.pool().chunk_bytes());
-        double back = 0;
-        if (src != nullptr && timed > 0) {
-            for (int round = 0; round < 3; ++round)
-                back = std::max(back, ram.time_copy_in(src, timed));
-        } else {
-            back = c.link.from_gbps;
+        // each card over its own link (an RTX 3060 on x4 copies at a quarter of a 3080's x16)
+        for (const PagedCard& card : cards) {
+            const strata::core::OnDevice on(card.dev);
+            // (no more than its first chunk holds: a small GPU pool's chunk is smaller than the staging ring)
+            const uint64_t timed = std::min(ram.ring_bytes(), card.experts.pool().chunk_bytes());
+            back[card.index] = std::max(back[card.index], ram.time_copy_in(gpu_bytes[card.index], timed));
         }
-        card_backs[ci] = back;
-        c.copy_back_gain = strata::core::get_copy_back_gain(back, ssd);
-        if (ci == 0)
-            back0 = back;
     }
-    copy_back_gain = cards[0].copy_back_gain;
-    const auto copy_back_text = [](double g) {
-        return strata::core::is_copy_back_worth(g, false) ? "copied back to RAM"
-               : strata::core::is_copy_back_worth(g, true)
-                     ? "copied back to RAM when a prompt's buffers evict it, else dropped"
-                     : "dropped";
-    };
-    const double gain = get_copy_back_gain_for(s.copy_back, copy_back_gain);
+    std::string evicted;   // what each card does with an expert its pool evicts, and why
+    for (PagedCard& card : cards) {
+        card.copy_back_gain = strata::core::get_copy_back_gain(back[card.index], ssd);
+        const double gain = get_copy_back_gain_for(s.copy_back, card.copy_back_gain);
+        char one[160];
+        std::snprintf(one, sizeof one, "%s%s: %s (copying it back: %.1f GB/s)", evicted.empty() ? "" : "; ",
+                      card.id.c_str(),
+                      strata::core::is_copy_back_worth(gain, false) ? "copied back to RAM"
+                      : strata::core::is_copy_back_worth(gain, true)
+                          ? "copied back to RAM when a prompt's buffers evict it, else dropped"
+                          : "dropped",
+                      back[card.index]);
+        evicted += one;
+    }
     std::fprintf(stderr, "%s: the RAM's page pool: %.2f GiB%s, opened in %.1f s, grows towards %.2f GiB when the "
                          "engine starts serving; it takes experts while the engine serves, and an expert it does not "
-                         "hold is read from the SSD %s.  An expert the GPU evicts is %s (copying it back: %.1f GB/s, "
-                         "reading the SSD: %.1f GB/s; --copy-back %s)\n",
+                         "hold is read from the SSD %s.  An expert a GPU evicts is, by card: %s (reading the SSD: "
+                         "%.1f GB/s; --copy-back %s)\n",
                  program.c_str(), (double) (ram.pages().pool().report().total.bytes) / 1073741824.0,
                  ram.is_page_locked() ? ", page-locked" : "", open_s, (double) bytes / 1073741824.0,
                  files.is_direct() ? "without the file cache"
                                    : "THROUGH the file cache (the files cannot be read unbuffered here)",
-                 copy_back_text(gain), back0, ssd, s.copy_back.c_str());
-    if (cards.size() > 1) {
-        for (size_t ci = 1; ci < cards.size(); ++ci) {
-            const double cg = get_copy_back_gain_for(s.copy_back, cards[ci].copy_back_gain);
-            std::fprintf(stderr, "%s: %s evicted experts are %s (copying back: %.1f GB/s, SSD: %.1f GB/s)\n",
-                         program.c_str(), cards[ci].id.c_str(), copy_back_text(cg), card_backs[ci], ssd);
-        }
-    }
+                 evicted.c_str(), ssd, s.copy_back.c_str());
     return true;
 }
 

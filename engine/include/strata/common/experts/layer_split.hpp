@@ -20,6 +20,18 @@ namespace strata::core {
 struct SplitCard {
     double layer_ms = 0;       ///< the predicted time one layer of a decode window takes on it
     double miss_scale = 1.0;   ///< the factor on the cost of its layers' missed experts (its link, split_rules)
+    double link_gbps = 0;      ///< its host link's probed speed (GB/s; <= 0: unprobed), which prices a prompt's copies
+};
+
+/// What a model measured of its prompt path, which prices a prompt chunk on a card (split_rules::get_prompt_chunk_ms).
+/// Zero for a model that has not measured it: the planner's share retry then shares the layers by room for experts.
+struct PromptPrice {
+    /// The share of a layer's experts a chunk of split_rules::kPromptChunkTokens routes to (nearby tokens pick alike)
+    double expert_share = 0;
+    /// One prompt token's compute time through a layer over the card's decode-layer time (split_rules::get_layer_ms)
+    double token_layer_ratio = 0;
+    /// Tells whether the model gave both numbers.
+    bool is_known() const { return expert_share > 0 && token_layer_ratio > 0; }
 };
 
 /// One card's part of a placement: its layers and what its pool holds of the profile.
@@ -41,6 +53,10 @@ struct SplitProblem {
     /// Gets the bytes card `card` has for experts when it runs layers [lb, le): its memory less what those layers
     /// need besides experts (their conversation state, and their dense weights where the card loads only its own)
     std::function<int64_t(int card, int64_t lb, int64_t le)> room;
+    /// Gets the bytes the prompt path's buffers take on card `card`, whose first layer is `lb`, for a chunk of
+    /// `tokens` tokens; its pool lends them, so they leave fewer experts for the prompt.  Null: none
+    std::function<int64_t(int card, int64_t lb, int64_t tokens)> prompt_bytes;
+    PromptPrice prompt_price;   ///< the model's prompt measurements (zero: unknown)
     /// Tells whether the engine can start on a placement (the old engine: its prompt path's buffers); null: always
     std::function<bool(const std::vector<SplitFill>&)> can_start;
     /// Tells whether a card can run layers [lb, le) at all (the paged engine: a GDN and a QSA layer each); a hard
@@ -74,8 +90,9 @@ struct SplitPlan {
 
 /// Gets the placement with the least predicted decode window that can start.  Ties go to the placement whose slowest
 /// card has the least work; a pick that leaves a card fewer than split_rules::kMinStageLayers layers is searched again
-/// (on two cards first with each card's share of the layers by its room).  Says the retries on stderr after
-/// `log_prefix` (for example "strata generate: layer split auto: ").
+/// (on two cards first with the stages that read a prompt chunk fastest, split_rules::get_prompt_chunk_ms, or by the
+/// cards' room when a link is unprobed).  Says the retries on stderr after `log_prefix` (for example "strata generate:
+/// layer split auto: ").
 SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix);
 
 /// Says `plan` on stderr after `log_prefix`: its cuts, time and held share, and its near tie.  `n_ranked`: the
@@ -92,6 +109,7 @@ struct LayerSizes {
     std::vector<uint64_t> expert;         ///< per layer: one expert's bytes in a card's pool
     std::vector<uint64_t> fixed_state;    ///< per layer: a conversation's fixed state (recurrent state) bytes
     std::vector<uint64_t> token_bytes;    ///< per layer: a conversation's bytes per token (K/V)
+    PromptPrice prompt;                   ///< what the model measured of its prompt path (zero: unknown)
 
     /// Gets what layers [lb, le) take on a card besides experts: their dense weights, and the state of
     /// `conversations` conversations of `tokens` tokens each.

@@ -56,6 +56,7 @@ void quantize_act_native(const float*, int64_t, int64_t, void*, void*) {}
 void experts_native(const Batch&, const NativeGeom&, int, int64_t, const void*, const void*, const int32_t*, void*,
                     float*, void*) {}
 bool native_wide(int64_t, int64_t) { return false; }
+bool skip_default(int64_t, int64_t) { return false; }
 void experts_native(const WideBatch&, const NativeGeom&, int, int64_t, const void*, const void*, const int32_t*, void*,
                     float*, void*) {}
 void want_dm_f16(bool) {}
@@ -137,44 +138,6 @@ int g_ring_override = 0;   // #340: set by a layer split (Prefill::set_ring_over
 // on one chunk the smaller ring only slowed it (RTX 5070, 4K prompts: Coder -15%, IQ3_S -5%, IQ3_XXS -2%).
 int g_ring_budget = 0;
 int64_t g_ring_small_max = 0;
-// #136: the fused experts (STRATA_PF_FUSED=1) launch on a batch of a layer's streamed experts at once, so the ring
-// should hold a whole layer's (~460 of 512 on Q2_0): with 384 slots a layer's last batch waits for slots its own
-// first batch frees.  Measured on the 5070, Q2_0, the 4K / 32K code-agent prompts (one run each): fused at 384 slots
-// +5% / +3% over MMQ, at 512 +19-22% / +11-12% (MMQ itself at 512: -2% / -1%).  P3: with the fused path's smaller
-// buffers (moe_bufs) 1024 slots - two layers' experts - fit too; 2 pairs each, prompt tok/s at 512 / 1024 slots: 4K
-// 1,512 / 1,605, 32K 2,485 / 2,660 (both chunk 8192), 128K with KV streaming 2,346 / 2,392 (the chunk falls from
-// 8192 to 6144, but more experts stay resident).  A native pack likewise when the native kernels (moe_fused_iq.hpp)
-// take any of its layers: IQ2_XS, 4K / 32K, their first version at 384 slots -3% / -6% against MMQ, at 512 +8% / 0%.
-inline bool fused_ring() {
-    if (strata::prefill::pf_fused_override().load(std::memory_order_relaxed) == 0) return false;   // the small-card prompt path decided on MMQ's layout
-    if (core::peer_portable()) return false;   // multi-GPU: --peer-device keeps the MMQ path and its buffer sizes
-    const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
-    // the Q2_0 pack: fused::enabled().  A native pack: native_supported() alone - it implies enabled() wherever the Q2_0
-    // kernels exist, and on gfx12 (the native kernels only) enabled() is false while the native layers do run fused.
-    if (!lay.native) return fused::enabled(lay.n_embd, lay.n_ff);
-    // EVERY layer: fused_layout() shrinks the MoE buffers to the fused path's needs, so a layer the native kernels do
-    // not cover (Unsloth UD-IQ4_XS's Q8_0 down projections) would run MMQ in them at the full chunk and overflow them
-    // (garbage, an illegal memory access or a hung prompt on gfx1151).  A pack with such a layer keeps MMQ's buffers;
-    // its covered layers still take the fused kernels.
-    // PER DEVICE: native_supported() asks the CURRENT device (the SM count and compute capability of moe_fused_iq.cu's
-    // dev_info()), so on a layer split over unlike cards the answer differs by stage: an 84-SM 5080 takes the fused
-    // kernels at 12.0, a 70-SM 5070 Ti beside it does not.  Cached as one global bool, the answer came from whichever
-    // card happened to be current at the first call: on a split whose first stage was the 5080 the MoE buffers were
-    // shrunk for every stage, and each 5070 Ti stage then failed every chunk >= stream_all_min() with "Prefill: the
-    // fused layout's MoE buffers are too small for layer 25's expert path at a chunk of 8192 tokens" (measured
-    // 2026-10-26, 2x 5080 + 2x 5070 Ti, --layer-split 12,25,37 - layer 25 opens the first 5070 Ti stage).  Atomic
-    // because the batch-slot threads read this too; a lost race recomputes the same per-device answer.
-    static std::atomic<int8_t> per_dev[32];   // 0 unknown, 1 every layer covered on this device, 2 not
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 32) { (void) cudaGetLastError(); dev = 0; }
-    const int8_t known = per_dev[dev].load(std::memory_order_relaxed);
-    if (known != 0) return known == 1;
-    bool all = !lay.fmt.empty();
-    for (const auto& f : lay.fmt)
-        if (!fused::native_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) { all = false; break; }
-    per_dev[dev].store(all ? 1 : 2, std::memory_order_relaxed);
-    return all;
-}
 // the largest ring: 512 slots; 1024 with the Q2_0 pack's fused experts (P3's smaller buffers, measured there) - the
 // native packs' fused layers were measured at 512
 inline int ring_cap() { return fused_ring() && !strata::kernels::cpu::expert_layout().native ? RING_MAX : 512; }
@@ -441,10 +404,16 @@ void Prefill::release() {
     impl_->steps_up.release();
     impl_->tok_up.release();
     impl_->up_ring.release();
+    if (impl_->cpu_x_stream) {   // before cpu_x, which its download may still be writing
+        gpu::synchronize_stream(impl_->cpu_x_stream);
+        gpu::destroy_stream(impl_->cpu_x_stream);
+    }
     for (float* p : {impl_->cpu_x, impl_->cpu_rows, impl_->cpu_ones})
         if (p)
             strata::core::release_host(p);
     for (cudaEvent_t e : impl_->cpu_ev)
+        if (e) gpu::destroy_event(e);
+    for (cudaEvent_t e : {impl_->cpu_x_ready, impl_->cpu_x_done})
         if (e) gpu::destroy_event(e);
     for (cudaEvent_t e : impl_->cpu_wall)
         if (e) gpu::destroy_event(e);
@@ -699,6 +668,23 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         m.hand_pieces = handoff_pipe_pieces();
     }
     if (gpu::create_stream_with_flags(&m.copy, cudaStreamNonBlocking) != cudaSuccess) { err = "prefill: copy stream"; return false; }
+    // the CPU share's pinned buffers at their largest now, not in the first prompt's layers (a 30-40 ms stall each);
+    // one that cannot be had is tried again there
+    if (cpu_pool_ != nullptr && cpu_share_on()) {
+        const int64_t ts = std::min<int64_t>(chunk, cpu_share_max());
+        const size_t rows = (size_t) share_rows_cap(ts, K, g.n_expert);
+        (void) Impl::pin_floats(m.cpu_x, m.cpu_x_n, (size_t) ts * N);
+        (void) Impl::pin_floats(m.cpu_rows, m.cpu_rows_n, rows * N);
+        (void) m.pin_ones(rows);
+        m.prices.set_link(host_link_gbps_, (double) N * sizeof(float));
+        if (!m.cpu_x_stream &&
+            (gpu::create_stream_with_flags(&m.cpu_x_stream, cudaStreamNonBlocking) != cudaSuccess ||
+             gpu::create_event_with_flags(&m.cpu_x_ready, cudaEventDisableTiming) != cudaSuccess ||
+             gpu::create_event_with_flags(&m.cpu_x_done, cudaEventDisableTiming) != cudaSuccess)) {
+            err = "prefill: the CPU share's download stream";
+            return false;
+        }
+    }
     const size_t T = (size_t) chunk;
     if (!reserve_chunk(T, err))
         return false;
@@ -1334,7 +1320,7 @@ void Prefill::set_ring_override(int slots) { g_ring_override = slots > 0 ? slots
 double Prefill::pinned_share() { return g_pinned_share; }
 int64_t Prefill::stream_all_min_tokens() { return stream_all_min(); }
 
-// --prefill-pipe (opt-in; STRATA_PREFILL_PIPE): a layer split reads a prompt as a pipeline - stage s reads chunk c while
+// --prefill-pipe (STRATA_PREFILL_PIPE): a layer split reads a prompt as a pipeline - stage s reads chunk c while
 // stage s+1 reads chunk c-1. A stage-chunk costs its layers x (b + a C): a fixed part per chunk (b: the pass over the
 // layer's experts - dequantized, or streamed over PCIe where they are not in VRAM) and a part per token (a). The prompt
 // then takes about sum_i (b + a C_i) + (S - 1) max_i (b + a C_i) for chunks C_i over S stages: few large or uneven
@@ -1351,10 +1337,14 @@ int64_t Prefill::stream_all_min_tokens() { return stream_all_min(); }
 // chunk has stream_all_min() tokens or more.  A chunk that size streams every expert its stage does not hold, a shorter
 // one only the experts it routes to: a tail of a few tokens is nearly free, and evening it out would add a full pass
 // (two RTX 4090, a prompt 25 tokens past 8192: 25% slower).  --calibrate tries it like the other values.
+// 1 is the default (0 turns the pipe off): on an RTX 3080 + RTX 3060 (IQ3_S, the routed stream on) it read a
+// 14,336-token prompt in two chunks of 7,168 instead of 8,192 and 6,144 tokens, 1.7-2.1% faster with --layer-split auto
+// and 0.4-0.8% with the 3060 first on 8 layers (docs/ENGINE_NOTES_RTX_3000.md); a prompt with a short last chunk is
+// read as before.
 namespace {
 double pipe_value() {
     static const double env = [] {
-        return std::max(0.0, strata::settings().double_or("prefill-pipe", 0.0));
+        return std::max(0.0, strata::settings().double_or("prefill-pipe", 1.0));
     }();
     return env;
 }
@@ -1498,6 +1488,7 @@ uint64_t Prefill::bytes_needed_no_ring(const core::ModelGeometry& g, const core:
 }
 
 void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
+void Prefill::set_host_link(double to_gbps) { host_link_gbps_ = to_gbps; }
 void Prefill::arm_cpu_share(bool applies, bool by_default) {
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (applies && by_default && cpu_share_explicit() == -2.0 && !g_share_default) {
@@ -1508,18 +1499,19 @@ void Prefill::arm_cpu_share(bool applies, bool by_default) {
                              "STRATA_PREFILL_CPU_SHARE_MAX=1024 keeps the old limit.\n", (long long) cpu_share_max());
     }
 #elif defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-    // AMD-Q (owner decision 10-31): the same default on a single gfx12 card (arch_defaults.hpp: gfx12_prefill_share_default); every other AMD family stays off
+    // the same default on a single AMD card (arch_defaults.hpp: amd_prefill_share_default), gfx12 with its own limit
     if (applies && by_default && cpu_share_explicit() == -2.0 && !g_share_default) {
         int dev = 0;
         cudaDeviceProp prop;
         if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
-            strata::core::gfx12_prefill_share_default(prop.gcnArchName)) {
+            strata::core::amd_prefill_share_default(prop.gcnArchName)) {
             g_share_default = true;
-            g_share_limit_arch = strata::prefill::share_rules::gfx12_share_limit(fused::gfx12_iq2s_default());
-            std::fprintf(stderr, "prefill: the CPU share is ON by default for prompt chunks up to %lld tokens on this gfx12 card (the idle CPU "
-                                 "takes some of the experts the GPU would stream; answers can differ slightly: first-token KL ~0.02 at 1K tokens, "
-                                 "prompts of 500-1,000 tokens +18..+31%%, 2K and up unchanged). STRATA_PREFILL_CPU_SHARE=0 or STRATA_GFX12_DEFAULTS=0 turns it off, "
-                                 "STRATA_PREFILL_CPU_SHARE_MAX=1024 keeps a 1,024 limit.\n", (long long) cpu_share_max());
+            if (strata::kernels::gfx_arch_is_gfx12(prop.gcnArchName))
+                g_share_limit_arch = strata::prefill::share_rules::gfx12_share_limit(fused::gfx12_iq2s_default());
+            std::fprintf(stderr, "prefill: the CPU share is ON by default for prompt chunks up to %lld tokens on this "
+                                 "AMD card (the idle CPU takes some of the experts the GPU would fetch; answers can "
+                                 "differ slightly). STRATA_PREFILL_CPU_SHARE=0 turns it off, STRATA_PREFILL_CPU_SHARE_MAX="
+                                 "1024 keeps a 1,024 limit.\n", (long long) cpu_share_max());
         }
     }
 #else

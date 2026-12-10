@@ -15,7 +15,7 @@ Read only the part you need.
 - [Qwen on strata-qwen4](ENGINE_NOTES_QWEN.md): Rows per step, benchmark budgets, short prompts, pictures, and Qwen4-35B-A3B speed and memory.
 - [the page-pool engines (shared by Qwen and DeepSeek)](ENGINE_NOTES_PAGE_POOL.md): How the page-pool engines work, their quantization coverage, and guessing a layer's experts early.
 - [DeepSeek on strata-ds41](ENGINE_NOTES_DEEPSEEK.md): DeepSeek paged stages, realistic GPU and RAM pools, the CPU lane during decode.
-- [RTX 3000 cards (3080 + 3060)](ENGINE_NOTES_RTX_3000.md): An RTX 3080 and an RTX 3060 on one PC, the GPU's own plan, and upstream's defaults on RTX 3000 cards.
+- [RTX 3000 cards (3080 + 3060)](ENGINE_NOTES_RTX_3000.md): An RTX 3080 and an RTX 3060 on one PC, reading a prompt on it, the GPU's own plan, and upstream's defaults on RTX 3000 cards.
 - [per-architecture GPU observations](gpu/README.md): One file per GPU architecture ([gfx1151](gpu/gfx1151.md), [sm_86](gpu/sm_86.md)) with standard hardware/transfer context, ceilings, measurements, and tried-and-dropped findings.
 
 | Section | File |
@@ -35,5 +35,6 @@ Read only the part you need.
 | Guessing a layer's experts early (7 December 2026) | [ENGINE_NOTES_PAGE_POOL.md](ENGINE_NOTES_PAGE_POOL.md#guessing-a-layers-experts-early-7-december-2026) |
 | Qwen4-35B-A3B on strata-qwen4: speed and memory (7 December 2026) | [ENGINE_NOTES_QWEN.md](ENGINE_NOTES_QWEN.md#qwen4-35b-a3b-on-strata-qwen4-speed-and-memory-7-december-2026) |
 | An RTX 3080 and an RTX 3060 on one PC (4 December 2026) | [ENGINE_NOTES_RTX_3000.md](ENGINE_NOTES_RTX_3000.md#an-rtx-3080-and-an-rtx-3060-on-one-pc-4-december-2026) |
+| Reading a prompt on that PC (7 December 2026) | [ENGINE_NOTES_RTX_3000.md](ENGINE_NOTES_RTX_3000.md#reading-a-prompt-on-that-pc-7-december-2026) |
 | The GPU's own plan on one card (7 December 2026) | [ENGINE_NOTES_RTX_3000.md](ENGINE_NOTES_RTX_3000.md#the-gpus-own-plan-on-one-card-7-december-2026) |
 | RTX 3000 cards against upstream's defaults (7 December 2026) | [ENGINE_NOTES_RTX_3000.md](ENGINE_NOTES_RTX_3000.md#rtx-3000-cards-against-upstreams-defaults-7-december-2026) |

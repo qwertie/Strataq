@@ -43,9 +43,10 @@ struct PagedCard {
     /// an earlier card (the test of a split on one GPU)
     std::string id;
     strata::core::LinkSpeed link;                 ///< its link to RAM, measured at start
-    /// this card's copy-back vs SSD speed ratio (open_ram_pool; < 0: unmeasured, fall back to engine-wide gain)
-    double copy_back_gain = -1.0;
     double layer_ms = 0;                          ///< the predicted ms of one layer of a decode window on it
+    /// how many times faster copying an expert its pool evicts back to RAM is than reading it from the SSD, by its own
+    /// link (open_ram_pool); --copy-back auto copies when that pays (get_copy_back_gain_for)
+    double copy_back_gain = 0;
     strata::core::ExpertPages experts;            ///< the page pool: its experts and the conversations' pages
     /// the most experts one refill puts into its pool (strata::core::get_refill_batch)
     int refill_batch = 0;
@@ -310,7 +311,8 @@ public:
 
     /// Gets the most tokens the engine reads at a time of a prompt read of `tokens` tokens, `alone` when no other
     /// conversation decodes meanwhile: a chunk, or more where the model reads faster in one run (Qwen3.8's
-    /// layer-major walk, DeepSeek V4.1's chunk pipeline), a stop in which goes back to a restore point.
+    /// layer-major walk and layer split, DeepSeek V4.1's chunk pipeline), a stop in which goes back to a restore
+    /// point.
     virtual int64_t get_prompt_chunk(int64_t tokens, bool alone) const = 0;
     /// Gets the largest chunk a prompt is read in (--prefill: a ceiling), or 0 when the prompt path keeps buffers of
     /// its own.  The engine reads each prompt in the largest chunk up to it whose buffers its pools can lend then.

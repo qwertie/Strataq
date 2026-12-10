@@ -182,7 +182,7 @@ struct PendingRequest {
 class PagedEngine {
 public:
     /// See serve_paged_model.
-    PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram, double copy_back_gain,
+    PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                 const PagedSettings& settings);
     /// Drains state writes and deletes the paused conversations' files.
     ~PagedEngine();
@@ -677,7 +677,6 @@ private:
     /// While move_experts claims pages with adapt-overlap: the experts leaving the pools then, whose copy back to RAM
     /// it makes as one batch (its card's index with each)
     std::optional<std::vector<std::pair<strata::core::RamExperts::Leaving, size_t>>> leaving_;
-    double copy_back_gain_;            ///< see serve_paged_model; the one --copy-back auto uses
     /// Per card: its pool's last growth stopped where the GPU's dedicated memory ended (resize_gpu), for the Memory
     /// panel to offer shared memory.
     std::vector<bool> dedicated_full_;
@@ -737,9 +736,9 @@ uint64_t round_to_chunks(const strata::core::PagePool& pool, uint64_t bytes) {
 
 }  // namespace
 
-int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram, double copy_back_gain,
+int serve_paged_model(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                       const PagedSettings& settings) {
-    PagedEngine engine(model, cards, ram, copy_back_gain, settings);
+    PagedEngine engine(model, cards, ram, settings);
     return engine.init() ? engine.serve() : 1;
 }
 
@@ -770,11 +769,10 @@ uint64_t get_ram_room(uint64_t headroom) {
 
 namespace {
 
-PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram, double copy_back_gain,
+PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::RamExperts& ram,
                          const PagedSettings& settings)
     : model_(model), facts_(model.facts), cards_(cards), ram_(ram), settings_(settings),
-      step_(get_step_model(), model.facts.end_tokens),
-      copy_back_gain_(copy_back_gain) {
+      step_(get_step_model(), model.facts.end_tokens) {
     if (settings_.popularity_decay <= 0)
         settings_.popularity_decay = std::pow((double) facts_.adapt_decay, 0.25);
     if (settings_.tokens_max < 0)
@@ -830,9 +828,8 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
             residency_changed_ = residency_changed_ || own;
         };
         hooks.leaving = [this, &c = card](strata::core::ExpertKey key, const uint8_t* bytes) {
-            const double card_gain = c.copy_back_gain >= 0.0 ? c.copy_back_gain : copy_back_gain_;
             if (ram_.use_if_held(key) || ram_placed_ ||
-                !strata::core::is_copy_back_worth(get_copy_back_gain_for(settings_.copy_back, card_gain),
+                !strata::core::is_copy_back_worth(get_copy_back_gain_for(settings_.copy_back, c.copy_back_gain),
                                                   lending_))
                 return;
             if (leaving_) {

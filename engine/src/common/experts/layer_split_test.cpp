@@ -22,9 +22,11 @@ constexpr uint64_t kGiB = 1ull << 30;
 double get_layer_ms(int sms, double ghz) { return strata::program::split_rules::get_layer_ms(sms * ghz); }
 
 /// Gets per-layer sizes shaped like Qwen3.8 IQ3_S: experts of 1,510,400 to 2,662,400 bytes, 56 MB of dense weights,
-/// a GDN layer's 3 MiB of state on three of four layers and K/V on the fourth.
+/// a GDN layer's 3 MiB of state on three of four layers and K/V on the fourth, and Qwen3.8's prompt price
+/// (qwen38::kPromptPrice).
 LayerSizes get_sizes() {
     LayerSizes s;
+    s.prompt = {0.66, 0.015};
     for (int64_t l = 0; l < kLayers; ++l) {
         s.expert.push_back(1510400 + (uint64_t) (l % 7) * 192000);
         s.dense.push_back(56ull << 20);
@@ -44,9 +46,10 @@ std::vector<int32_t> get_ranked_layers() {
 }
 
 /// Gets the problem of a 3060 (12 GB, x4 link) then a 3080 (20 GB, x16) whose engine takes `mem_3060` and `mem_3080`.
-SplitProblem get_3060_3080(uint64_t mem_3060, uint64_t mem_3080) {
+/// `links`: the links' probed GB/s (0: unprobed).
+SplitProblem get_3060_3080(uint64_t mem_3060, uint64_t mem_3080, const std::vector<double>& links = {3.2, 24.0}) {
     SplitProblem p = make_paged_split_problem(get_sizes(), {mem_3060, mem_3080},
-                                              {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, {3.2, 24.0}, 1, 8192);
+                                              {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, links, 1, 8192);
     p.ranked_layers = get_ranked_layers();
     return p;
 }
@@ -79,11 +82,11 @@ int main() {
         CHECK(!plan.start_unchecked);
         check_fills(plan, kLayers);
     }
-    {   // the 3060 + 3080 with everything they have: the faster, larger 3080 runs most layers, and neither card runs
-        // fewer than the three-layer floor
+    {   // the 3060 + 3080 with everything they have: the faster, larger 3080 runs most layers, and the 3060 the layers
+        // whose experts it holds through a short prompt (measured fastest there: 8 to 12 layers on the 3060)
         const SplitPlan plan = plan_layer_split(get_3060_3080(11 * kGiB, 19 * kGiB), log);
         CHECK(plan.cuts.size() == 1);
-        CHECK(plan.cuts[0] >= strata::program::split_rules::kMinStageLayers && plan.cuts[0] < 24);
+        CHECK(plan.cuts[0] >= 8 && plan.cuts[0] <= 12);
         check_fills(plan, kLayers);
         std::printf("3060 x4 (11 GiB) + 3080 x16 (19 GiB): K=%lld, %lld of %lld experts on the cards, %.1f ms\n",
                     (long long) plan.cuts[0], (long long) plan.held, (long long) (kLayers * kExperts), plan.ms);
@@ -98,6 +101,23 @@ int main() {
         const SplitPlan small = plan_layer_split(get_3060_3080(3 * kGiB, 19 * kGiB), log);
         CHECK(small.cuts.size() == 1 && small.cuts[0] <= plan.cuts[0]);
         check_fills(small, kLayers);
+        // a cut the 3060 cannot run: the prompt's next best, not the three-layer rule's K=3
+        SplitProblem p = get_3060_3080(11 * kGiB, 19 * kGiB);
+        p.can_run = [k = plan.cuts[0]](int64_t lb, int64_t le) { return lb > 0 || le != k; };
+        const SplitPlan next = plan_layer_split(p, log);
+        CHECK(next.cuts.size() == 1 && next.cuts[0] != plan.cuts[0] && next.cuts[0] >= 8 && next.cuts[0] <= 13);
+        check_fills(next, kLayers);
+    }
+    {   // A partial probe must use room shares for both cards, regardless of which link is unknown.
+        for (const std::vector<double>& links : {std::vector<double>{0, 24}, {3.2, 0}, {0, 0}}) {
+            const SplitPlan fallback = plan_layer_split(get_3060_3080(11 * kGiB, 19 * kGiB, links), log);
+            CHECK(fallback.cuts == std::vector<int64_t>{16});
+            check_fills(fallback, kLayers);
+        }
+        // and so must a model that measured no prompt price (DeepSeek V4.1)
+        SplitProblem unpriced = get_3060_3080(11 * kGiB, 19 * kGiB);
+        unpriced.prompt_price = {};
+        CHECK(plan_layer_split(unpriced, log).cuts == std::vector<int64_t>{16});
     }
     {   // a placement the engine cannot start is not chosen; with none startable, the fastest is (without the
         // three-layer retry, which looks only among startable placements), and it says so
@@ -106,6 +126,9 @@ int main() {
         p.can_start = [&](const std::vector<SplitFill>& f) { return f[1].lb != free_pick.cuts[0]; };
         const SplitPlan gated = plan_layer_split(p, log);
         CHECK(!gated.cuts.empty() && gated.cuts != free_pick.cuts && !gated.start_unchecked);
+        // (the prompt's one cut cannot start: the shares by room decide, as with an unprobed link, not the three-layer
+        // rule's K=3)
+        CHECK(gated.cuts == std::vector<int64_t>{16});
         p.can_start = [](const std::vector<SplitFill>&) { return false; };
         const SplitPlan none = plan_layer_split(p, log);
         CHECK(none.start_unchecked && none.cuts == std::vector<int64_t>{2});
@@ -117,7 +140,7 @@ int main() {
         const SplitPlan plan = plan_layer_split(p, log);
         CHECK(plan.cuts.size() == 1 && plan.cuts[0] >= strata::program::split_rules::kMinStageLayers);
     }
-    {   // A QSA minimum of four layers must not hide the tiny time-only pick from the share-of-room retry.
+    {   // A QSA minimum of four layers must not hide the tiny time-only pick from the share retry.
         SplitProblem p = get_3060_3080(11 * kGiB, 15 * kGiB);
         p.can_run = [](int64_t lb, int64_t le) {
             const int64_t qsa = le / 4 - lb / 4;
@@ -189,6 +212,7 @@ int main() {
                                                         {3.0, 1.0, 2.0}, {1.6, 24.0, 0}, 1, 8192);
         CHECK(p.cards.size() == 3);
         CHECK(p.cards[0].layer_ms == 3.0 && p.cards[1].layer_ms == 1.0 && p.cards[2].layer_ms == 2.0);
+        CHECK(p.cards[0].link_gbps == 1.6 && p.cards[2].link_gbps == 0);
         CHECK(p.cards[0].miss_scale > p.cards[1].miss_scale);
         CHECK(p.cards[1].miss_scale == 1.0 && p.cards[2].miss_scale == 1.0);
         CHECK(p.room(2, 0, 4) - p.room(0, 0, 4) == 2 * (int64_t) kGiB);
