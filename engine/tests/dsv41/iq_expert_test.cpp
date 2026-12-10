@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -38,9 +39,11 @@ template <typename T> static T* up(const std::vector<T>& v) {
 template <typename T> static std::vector<T> down_(const T* d, size_t n) {
     std::vector<T> v(n); CK(hipMemcpy(v.data(), d, n * sizeof(T), hipMemcpyDeviceToHost)); return v;
 }
-static float h2f(uint16_t h) {
+static float h2f(uint16_t h) {   // exact, subnormals, infinities and NaN included
     const int s = h >> 15, e = (h >> 10) & 31, m = h & 1023;
     float f = e == 0 ? std::ldexp((float) m, -24) : std::ldexp(1.0f + m / 1024.0f, e - 15);
+    if (e == 31)
+        f = m ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
     return s ? -f : f;
 }
 static uint16_t f2h(float f) {   // round to nearest even, normal range
@@ -99,7 +102,7 @@ static std::vector<float> act_values(int type, const void* act, int k) {
 struct Mat { std::vector<uint8_t> bytes; std::vector<float> w; int rows = 0, k = 0; };
 // Where a block keeps its F16 scales (ggml-common.h): d first for most types (and the min after it for Q4_K and Q5_K),
 // but Q2_K ends with d and dmin, and Q3_K and Q6_K end with d.  Random bytes there would make NaN or huge weights.
-static std::vector<int> f16_scale_offsets(int type, int bb) {
+static std::vector<int> get_f16_scale_offsets(int type, int bb) {
     switch (type) {
         case 10: return {bb - 4, bb - 2};   // Q2_K: scales[16], qs[64], d, dmin
         case 11: case 14: return {bb - 2};  // Q3_K: hmask, qs, scales[12], d; Q6_K: ql, qh, scales[16], d
@@ -109,8 +112,10 @@ static std::vector<int> f16_scale_offsets(int type, int bb) {
 }
 // worst = max(worst, v), but a NaN (in a result or the reference) stays: std::max would drop it, and a check pass
 static void keep_worst(double& worst, double v) {
-    if (std::isnan(worst)) return;
-    if (!(v <= worst)) worst = v;
+    if (std::isnan(worst))
+        return;
+    if (!(v <= worst))
+        worst = v;
 }
 // random legal blocks of `type` for a rows x k matrix, decoded by ggml itself
 static Mat make_mat(std::mt19937_64& rng, int type, int rows, int k) {
@@ -119,7 +124,7 @@ static Mat make_mat(std::mt19937_64& rng, int type, int rows, int k) {
     const size_t nblk = (size_t) rows * (k / bv);
     m.bytes.resize(nblk * (size_t) bb);
     for (auto& b : m.bytes) b = (uint8_t) rng();
-    for (size_t b = 0; b < nblk; ++b) {   // sane F16 scales where the type keeps them (f16_scale_offsets)
+    for (size_t b = 0; b < nblk; ++b) {   // sane F16 scales where the type keeps them (get_f16_scale_offsets)
         const uint16_t d = f2h(0.02f + 0.0002f * (float) (rng() % 600));
         uint8_t* p = &m.bytes[b * (size_t) bb];
         if (type == 29) {   // block_iq1_m has no d field: its F16 scale is the top nibbles of its four u16 scales
@@ -128,7 +133,7 @@ static Mat make_mat(std::mt19937_64& rng, int type, int rows, int k) {
             p[53] = (uint8_t) ((p[53] & 0x0f) | ((d & 0x0f00) >> 4));
             p[55] = (uint8_t) ((p[55] & 0x0f) | ((d & 0xf000) >> 8));
         } else {
-            for (const int at : f16_scale_offsets(type, bb)) {
+            for (const int at : get_f16_scale_offsets(type, bb)) {
                 const uint16_t v = at == 0 ? d : f2h(0.02f + 0.0002f * (float) (rng() % 600));
                 std::memcpy(p + at, &v, 2);
             }
@@ -663,8 +668,9 @@ int main(int argc, char** argv) {
         } else if (std::string(argv[i]) == "--cmp" && i + 1 < argc) {
             g_cmp = std::fopen(argv[++i], "rb"); if (!g_cmp) { std::printf("cannot read %s\n", argv[i]); return 2; }
         } else if (std::string(argv[i]) == "--shape" && i + 1 < argc) {   // n_embd,n_ff (default 512,256)
-            if (std::sscanf(argv[++i], "%d,%d", &g_shape[0], &g_shape[1]) != 2 || g_shape[0] % 256 || g_shape[1] % 256) {
-                std::printf("--shape takes n_embd,n_ff, multiples of 256\n");
+            if (std::sscanf(argv[++i], "%d,%d", &g_shape[0], &g_shape[1]) != 2 || g_shape[0] <= 0 || g_shape[1] <= 0 ||
+                g_shape[0] % 256 || g_shape[1] % 256) {
+                std::printf("--shape takes n_embd,n_ff, positive multiples of 256\n");
                 return 2;
             }
         } else if (std::string(argv[i]) == "--seed" && i + 1 < argc) {   // the random data's seed (default 11)
