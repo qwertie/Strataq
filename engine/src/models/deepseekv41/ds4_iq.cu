@@ -1632,6 +1632,16 @@ bool hipk_force(int mode) {
     return false;
 #endif
 }
+bool hipk_takes(int type) {
+#if defined(STRATA_USE_HIP)
+#define HT_(T) return hipk::kTypes<T>
+    DS4_IQ_SWITCH(type, HT_)
+#undef HT_
+#else
+    (void) type;
+    return false;
+#endif
+}
 long long hipk_launches() {
 #if defined(STRATA_USE_HIP)
     return hipk::launches().load(std::memory_order_relaxed);

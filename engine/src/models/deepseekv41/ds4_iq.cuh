@@ -112,6 +112,8 @@ __device__ __forceinline__ const uint8_t* get_set_blob(const Set& a, int i) {
 /// Test hooks for the matrix-core (HIP gfx11 / gfx12) prompt tiles: hipk_force(-1 default rules, 0 scalar tiles, 1 matrix-core tiles) and the
 /// count of matrix-core launches so far (both do nothing / return -1 where there are no such tiles; hipk_force returns whether this device has them)
 bool hipk_force(int mode);
+/// Whether the matrix-core prompt tiles take experts of this type (the i-quants; not the K-quants)
+bool hipk_takes(int type);
 long long hipk_launches();
 /// The busy experts' path (a prompt's experts of many rows): one expert's matrix - n rows of k values, row_bytes(k)
 /// apart - as FP16 rows (ldd apart), the values the tensor-core tiles multiply (their loader's, rounded to FP16 the same
