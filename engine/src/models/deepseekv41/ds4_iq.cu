@@ -1531,15 +1531,13 @@ bool dequant_rows(int type, const void* raw, size_t ld, int k, int n, uint16_t* 
 }
 
 bool supported(int t) {
-    // the types the kernels below are instantiated for (DS4_IQ_SWITCH + the trellis ones + the dense K-quants)
-    switch (t) {
-        case kIQ2_XXS: case kIQ2_XS: case kIQ2_S: case kIQ3_XXS: case kIQ3_S: case kIQ4_XS:
-        case kIQ1_S: case kIQ1_M: case kIQ4_NL:
-        case kQ4_K: case kQ5_K: case kQ6_K: case kQ2_K: case kQ3_K:
-            return true;
-        default:
-            return is_tq(t);
-    }
+    // the expert types the kernels below are instantiated for: DS4_IQ_SWITCH's and the trellis ones.  Not the dense
+    // matrices' Q5_K and Q6_K (mv only): a layer of Q5_K / Q6_K experts on the device would compute nothing, as
+    // gate_up and down refuse it, so it stays on the CPU lane (ds4_load.cu, gg::type_on_device)
+    if (is_tq(t)) return true;
+#define SUP_(T) return true
+    DS4_IQ_SWITCH(t, SUP_)
+#undef SUP_
 }
 
 bool known(int t) { return block_bytes(t) > 0; }

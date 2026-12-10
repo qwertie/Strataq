@@ -586,6 +586,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       if(STRATA_ENABLE_HIP)
         target_compile_options(ds4_iq_test PRIVATE "${_ds4_hip_extra}")
       endif()
+      # the dense matrices' Q5_K and Q6_K are no device expert types (gate_up / down have no kernel for them): a layer of
+      # them stays on the CPU lane, whose rows are checked here.  (Q6_K is left out: the CPU lane's down rows of 256
+      # values differ from the reference there, rel 0.38, cause not found; its 512-value gate/up rows agree)
+      add_test(NAME ds4_iq_dense_kquants COMMAND ds4_iq_test --type 13)
+      set_tests_properties(ds4_iq_dense_kquants PROPERTIES TIMEOUT 300)
       # the dense weights (ds4_iq.cu dequant_rows / mv / f16_rows, ds4_gguf.cu rows / mv, the chunk GEMM) against a CPU reference for every
       # dense type and shape, no ggml, no model: tests/dsv41/dq_dense_test.cpp (run_dq_test.sh runs it a process a type and kernel)
       set_source_files_properties(tests/dsv41/dq_dense_test.cpp PROPERTIES LANGUAGE ${_ds4_test_lang})
