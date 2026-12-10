@@ -8,9 +8,9 @@ import { t } from './translation.ts';
  *
  *  - strata-qwen4 and strata-q36 run their routed experts on the GPU kernels of
  *    engine/src/common/kernels/cuda/iq_kernels.cu, which CUDA and HIP builds compile alike: native_expert_supported()
- *    takes a layer whose gate and up type is in the macro list *_GU_FMTS and whose down type is in *_D_FMTS (as the
- *    release builds have them, with the Q6K_EXPERTS option on: engine/CMakeLists.txt), each row a whole number of
- *    blocks.
+ *    takes a layer whose gate and up type is in the macro list *_GU_FMTS and whose down type is in
+ *    *_D_FMTS (both *_EXPERT_FMTS now, as the release builds have it, with the Q6K_EXPERTS option on:
+ *    engine/CMakeLists.txt), each row a whole number of blocks.
  *    engine/src/models/qwen38/model.cpp (load_expert_layout) and engine/src/models/qwen36/q36_engine.cu check every
  *    layer with it. strata-qwen4's drafter (the MTP block after the trunk) is checked too, but one it cannot run is
  *    only switched off, so its table applies to the trunk; strata-q36 always loads its MTP block (q36_engine.cu).
@@ -23,14 +23,15 @@ import { t } from './translation.ts';
  *    lane (ds4_load.cu); its catalog packs are all of those types. (A DeepSeek model's files are not one split model
  *    that readGgufModel reads, which a check would need first.)
  */
+/** *_EXPERT_FMTS, with the values in a block of each type. */
+const EXPERT_TYPES: Readonly<Record<string, number>> = {
+    IQ2_XXS: 256, IQ2_XS: 256, IQ3_XXS: 256, IQ1_S: 256, IQ4_NL: 32, IQ3_S: 256, IQ2_S: 256, IQ4_XS: 256,
+    IQ1_M: 256, Q4_0: 32, Q4_1: 32, Q5_0: 32, Q5_1: 32, Q8_0: 32, MXFP4: 32, NVFP4: 64, Q2_0: 64, Q2_K: 256,
+    Q3_K: 256, Q4_K: 256, Q5_K: 256, Q6_K: 256, TQ2_T: 128, TQK6: 128, TQK7: 128, TQP5: 128, TQP6: 128, TQP7: 128,
+};
 const QWEN36_ENGINE_TYPES: EngineTypes = {
-    // *_GU_FMTS, with the values in a block of each type
-    expertGateUp: { IQ2_XXS: 256, IQ2_XS: 256, IQ3_XXS: 256, IQ3_S: 256, IQ2_S: 256, IQ4_XS: 256, IQ1_M: 256,
-        Q2_0: 64, Q4_K: 256, Q5_K: 256, Q6_K: 256, Q5_0: 32, Q4_0: 32, Q4_1: 32, Q8_0: 32, NVFP4: 64,
-        TQ2_T: 128, TQK6: 128, TQP5: 128, TQP6: 128, TQP7: 128 },
-    // *_D_FMTS
-    expertDown: { IQ4_NL: 32, IQ4_XS: 256, Q2_0: 64, Q5_1: 32, Q5_0: 32, Q4_0: 32, Q4_1: 32, Q8_0: 32, Q5_K: 256,
-        Q6_K: 256, NVFP4: 64, TQ2_T: 128, TQK7: 128, TQP5: 128, TQP6: 128, TQP7: 128 },
+    expertGateUp: EXPERT_TYPES, // *_GU_FMTS
+    expertDown: EXPERT_TYPES, // *_D_FMTS
     // native_mmvq_supported()
     dense: new Set(['Q4_0', 'Q5_0', 'Q5_1', 'Q8_0', 'Q3_K', 'Q4_K', 'Q5_K', 'Q6_K', 'IQ4_NL', 'IQ4_XS', 'Q2_0',
         'IQ2_XXS', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S', 'IQ2_S', 'IQ1_M']),

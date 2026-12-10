@@ -10,24 +10,26 @@ describe('findUnsupportedTypes', () => {
         { name: `blk.${layer}.ffn_down_exps.weight`, typeName: down, shape: [512, 2048, 256] },
     ];
 
-    it("names the expert types Unsloth's Qwen4 UD-IQ2_XXS has that the Qwen engines cannot run", () => {
-        const model = [...experts(0, 'IQ2_XXS', 'IQ2_XS'), ...experts(1, 'IQ2_XS', 'IQ2_S'),
-            ...experts(2, 'IQ2_S', 'IQ3_XXS'), ...experts(3, 'Q4_K', 'Q4_K')];
-        expect(findUnsupportedTypes('qwen4exp', model)).toEqual(['IQ2_XS', 'IQ2_S', 'IQ3_XXS', 'Q4_K']);
-        // layer 3 is the MTP block of a model of three trunk layers: its drafter is only switched off
-        expect(findUnsupportedTypes('qwen4exp', model, 3)).toEqual(['IQ2_XS', 'IQ2_S', 'IQ3_XXS']);
-        expect(findUnsupportedTypes('qwen35moe', experts(0, 'Q4_K', 'Q5_K'))).toEqual([]);
+    it("runs the expert types of Unsloth's Qwen4 UD packs, and names those the Qwen engines cannot run", () => {
+        const model = [...experts(0, 'IQ2_XXS', 'IQ2_XS'), ...experts(1, 'IQ1_S', 'IQ3_S'),
+            ...experts(2, 'Q2_K', 'Q3_K'), ...experts(3, 'MXFP4', 'Q4_K')];
+        expect(findUnsupportedTypes('qwen4exp', model)).toEqual([]);
+        const unsupported = [...model, ...experts(4, 'TQ1_0', 'IQ2_S'), ...experts(5, 'Q4_K', 'TQ2_0')];
+        expect(findUnsupportedTypes('qwen4exp', unsupported)).toEqual(['TQ1_0', 'TQ2_0']);
+        // layer 5 is the MTP block of a model of five trunk layers: its drafter is only switched off
+        expect(findUnsupportedTypes('qwen4exp', unsupported, 5)).toEqual(['TQ1_0']);
     });
 
     it('checks the MTP block of a Qwen3.6 model, which its engine always loads', () => {
-        const model = [...experts(0, 'Q4_K', 'Q5_K'), ...experts(1, 'IQ2_XXS', 'IQ2_XS')];
-        expect(findUnsupportedTypes('qwen35moe', model, 1)).toEqual(['IQ2_XS']);
+        const model = [...experts(0, 'Q4_K', 'Q5_K'), ...experts(1, 'IQ2_XXS', 'TQ2_0')];
+        expect(findUnsupportedTypes('qwen35moe', model, 1)).toEqual(['TQ2_0']);
     });
 
     it('refuses a down type whose block does not divide the expert width (Qwen3.8: 640)', () => {
         const flashNext = (down: string) =>
             [{ name: 'blk.0.ffn_down_exps.weight', typeName: down, shape: [640, 2560, 512] }];
         expect(findUnsupportedTypes('qwen4exp', flashNext('IQ4_XS'))).toEqual(['IQ4_XS']);
+        expect(findUnsupportedTypes('qwen4exp', flashNext('IQ2_XS'))).toEqual(['IQ2_XS']);
         expect(findUnsupportedTypes('qwen4exp', flashNext('IQ4_NL'))).toEqual([]);
     });
 

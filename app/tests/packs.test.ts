@@ -661,15 +661,15 @@ describe('buildQwen38Pack (a made-up model)', () => {
     it('refuses, before making a pack, a model whose engine cannot run the types of its experts', async () => {
         const folder = await mkdtemp(path.join(scratch, 'q36-types-'));
         const file = path.join(folder, 'm.gguf');
-        // Qwen3.6's engine takes Q8_0 gate/up but no IQ2_XS down (STRATA_D_FMTS); IQ2_XS blocks are 74 bytes
+        // Qwen3.6's engine takes Q8_0 gate/up but no MXFP8 down (STRATA_D_FMTS); MXFP8 blocks are 32 values in 33 bytes
         await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 1]], [
             q8Tensor('blk.0.ffn_gate_exps.weight', [256, 2, 2], 1),
             q8Tensor('blk.0.ffn_up_exps.weight', [256, 2, 2], 2),
-            { name: 'blk.0.ffn_down_exps.weight', type: GGML.IQ2_XS, shape: [256, 2, 2], data: Buffer.alloc(4 * 74) },
+            { name: 'blk.0.ffn_down_exps.weight', type: GGML.MXFP8, shape: [256, 2, 2], data: Buffer.alloc(4 * 8 * 33) },
         ]));
         const error = await preparePack(file, () => {}).catch((e: unknown) => e);
         expect(error).toBeInstanceOf(ProblemError);
-        expect(error).toMatchObject({ unsupportedTypes: ['IQ2_XS'], message: expect.stringContaining('as IQ2_XS,') });
+        expect(error).toMatchObject({ unsupportedTypes: ['MXFP8'], message: expect.stringContaining('as MXFP8,') });
         expect(existsSync(getPackFolder(file))).toBe(false);
     });
 
@@ -769,7 +769,7 @@ interface TestTensor {
 }
 
 /** The ggml type ids the tests use. */
-const GGML = { F32: 0, F16: 1, Q4_0: 2, Q8_0: 8, IQ2_XS: 17, IQ4_NL: 20 };
+const GGML = { F32: 0, F16: 1, Q4_0: 2, Q8_0: 8, IQ4_NL: 20, MXFP8: 43 };
 
 /** Makes an F32 tensor whose value `i` is `value(i)`. */
 function f32Tensor(name: string, shape: number[], value: (i: number) => number): TestTensor {
