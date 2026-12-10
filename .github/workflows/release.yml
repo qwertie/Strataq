@@ -9,8 +9,8 @@ name: Release
 #   the engine packages: the release page shows only the first 12 files until "Show all" is clicked.
 # The engines are built for any x86-64 processor with AVX2 (STRATAQ_PORTABLE) and for the card architectures below,
 # on runners without a graphics card. The AMD (HIP) engines are built against AMD's ROCm wheels that
-# data/rocm-wheels.json pins (tools/installation/get-rocm-sdk.ts), the libraries the app downloads to run them; the
-# Windows AMD package is built by hand on a Windows PC and attached with `gh release upload`, as
+# tools/installation/rocm-wheels.json pins (tools/installation/get-rocm-sdk.ts), the libraries the app downloads to
+# run them; the Windows AMD package is built by hand on a Windows PC and attached with `gh release upload`, as
 # tools/installation/README.md says.
 # The engine jobs compile through ccache (set by the CMAKE_<language>_COMPILER_LAUNCHER variables, which CMake reads
 # from the environment, for the engines and the picture reader) and keep its cache with actions/cache, so a run

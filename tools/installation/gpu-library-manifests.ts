@@ -30,7 +30,7 @@ export const NVIDIA_REDIST = 'https://developer.download.nvidia.com/compute/cuda
 const CUDA_COMPONENTS = ['cuda_cudart', 'libcublas'];
 
 /** AMD's indexes of ROCm wheels (Python package indexes, with a page for each package that links its wheels), in the
- *  order they are tried: the one of data/rocm-wheels.json, whose version the release's engines are built against
+ *  order they are tried: the one of rocm-wheels.json, whose version the release's engines are built against
  *  (get-rocm-sdk.ts), then other released versions, then nightly builds. Some have a folder of packages for each
  *  family of chips (`gfx110X-all/`), others a device package for each chip (`rocm-sdk-device-gfx1151`). */
 export const ROCM_SOURCES: readonly RocmSource[] = [

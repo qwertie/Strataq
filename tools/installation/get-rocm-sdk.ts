@@ -6,7 +6,7 @@
  *
  *  for example `node tools/installation/get-rocm-sdk.ts .rocm-sdk gfx1151`, then build with ROCM_PATH set to the
  *  folder's `_rocm_sdk_devel`, which it prints. It takes the version and the wheel files (zip files) that
- *  data/rocm-wheels.json pins, the ones the release's AMD engines are built against: the compiler and runtime (core),
+ *  rocm-wheels.json pins, the ones the release's AMD engines are built against: the compiler and runtime (core),
  *  the headers and tools (devel), the math libraries (libraries) and, for each chip named, the libraries' kernels for
  *  it (device-<chip>). Building needs no chip's kernels; running a program on this PC (the GPU tests, an A/B run) needs
  *  its card's. It checks each file's sha256 and lays the folder out as

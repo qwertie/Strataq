@@ -555,8 +555,8 @@ if(STRATA_BUILD_TESTS)
 endif()
 
 # The source rules (../tools/source-rules): lint-like checks that engine code makes GPU runtime calls through the
-# gpu:: stand-ins and reads only listed settings, through the settings reader.  Node.js 24 runs their TypeScript as it
-# is; without it the test is a stated skip.
+# gpu:: stand-ins and reads only listed settings, through the settings reader, and that every file in data/ is used.
+# Node.js 24 runs their TypeScript as it is; without it the test is a stated skip.
 if(STRATA_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../tools/source-rules)
   find_program(STRATA_NODE node)
   set(_strata_node_version "")

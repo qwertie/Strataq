@@ -219,7 +219,7 @@ describe('making the manifest', () => {
                 ['gfx1151']]]);
     });
 
-    it('takes the wheels of a version that data/rocm-wheels.json pins from it, not from the index\'s pages',
+    it('takes the wheels of a version that rocm-wheels.json pins from it, not from the index\'s pages',
         async () => {
             const index = `${base}/pinned/`;
             const pins: RocmWheels = { version: '7.13.0', index, wheels: {
