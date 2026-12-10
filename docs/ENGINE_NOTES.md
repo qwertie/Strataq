@@ -16,6 +16,7 @@ Read only the part you need.
 - [the page-pool engines (shared by Qwen and DeepSeek)](ENGINE_NOTES_PAGE_POOL.md): How the page-pool engines work, their quantization coverage, and guessing a layer's experts early.
 - [DeepSeek on strata-ds41](ENGINE_NOTES_DEEPSEEK.md): DeepSeek paged stages, realistic GPU and RAM pools, the CPU lane during decode.
 - [RTX 3000 cards (3080 + 3060)](ENGINE_NOTES_RTX_3000.md): An RTX 3080 and an RTX 3060 on one PC, the GPU's own plan, and upstream's defaults on RTX 3000 cards.
+- [per-architecture GPU observations](gpu/README.md): One file per GPU architecture ([gfx1151](gpu/gfx1151.md), [sm_86](gpu/sm_86.md)) with standard hardware/transfer context, ceilings, measurements, and tried-and-dropped findings.
 
 | Section | File |
 |---|---|
