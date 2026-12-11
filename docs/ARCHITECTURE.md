@@ -129,7 +129,7 @@ These replace practices that the old code has, and that new code must not copy:
 - **No import or include cycles,** and no reaching up a layer.
 - **Change the engine's settings, protocol or program names → bump the app contract number** (`APP_CONTRACT` in
   `app/src/base/engines.ts`), so that an app never takes engine packages that do not fit it
-  ([tools/installation/README.md](../tools/installation/README.md#the-app-contract-number)).
+  ([ci/installer-packaging/README.md](../ci/installer-packaging/README.md#the-app-contract-number)).
 
 ## Old folders
 

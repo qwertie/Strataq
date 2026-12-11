@@ -10,10 +10,11 @@ rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATA
 rem chip when it cannot be detected. "--tests" builds everything, the test programs included, for ctest
 rem (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a "Missing [tool] ..." line for each tool
 rem that is not there (tool: vs, cmake, gpu, cuda, hip, hip-arch or download), which the Models tab and
-rem Install-build-tools.cmd read. For release packages (tools/installation/README.md), built on PCs without the
+rem Install-build-tools.cmd read. For release packages (ci/installer-packaging/README.md), built on PCs without the
 rem card:
 rem STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
-rem default: this PC's card) and STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2.
+rem default: this PC's card), STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2, and STRATAQ_SKIP_VISION=ON
+rem skips building the picture reader (used by CI when restoring a cached reader).
 rem Delayed expansion requires checkout and SDK paths without exclamation marks.
 setlocal EnableExtensions EnableDelayedExpansion
 set "checkout=%~dp0"
@@ -129,11 +130,14 @@ if "%backend%"=="hip" (
     if not exist "%build%\tuning" mkdir "%build%\tuning"
     copy /y "%checkout%engine\tools\hip\*.txt" "%build%\tuning\" >nul
 )
-set "reader=the picture reader"
-call :build_readers || (
-    set "reader="
-    echo.
-    echo The picture reader was not built, so models will run without pictures. The messages above say why.
+set "reader="
+if /i not "%STRATAQ_SKIP_VISION%"=="ON" (
+    set "reader=the picture reader"
+    call :build_readers || (
+        set "reader="
+        echo.
+        echo The picture reader was not built, so models will run without pictures. The messages above say why.
+    )
 )
 echo.
 echo Done:%what% %reader% in "%build%". Strataq's Models tab finds them by itself.

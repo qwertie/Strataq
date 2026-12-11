@@ -1,0 +1,15 @@
+{
+  "defaultBranch": "main",
+  "cudaVersion": "13.0.2",
+  "cudaLinuxImage": "nvidia/cuda:13.0.2-devel-ubuntu24.04",
+  "cudaWindowsSubPackages": ["nvcc", "crt", "nvvm", "cudart", "cublas", "cublas_dev"],
+  "cudaArchs": "75-real;80-real;86-real;89-real;120",
+  "hipArchs": "gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201",
+  "ccacheMaxSize": "2G",
+  "ccacheSloppiness": "include_file_mtime,include_file_ctime,time_macros,pch_defines",
+  "ccacheWindows": {
+    "version": "4.14.3",
+    "url": "https://github.com/ccache/ccache/releases/download/v4.14.3/ccache-4.14.3-windows-x86_64.zip",
+    "sha256": "C845C3D65BE81954C75659145A522A793A27586BF940C5DCFE18AF33FA1A67DD"
+  }
+}

@@ -1,7 +1,7 @@
 /**
  *  Downloads the engines for this computer's graphics card, and the GPU libraries they need, into the app's data
  *  folder, where the app finds them later (engine-setup.ts); it prints how far it is. Windows' installer runs it with
- *  the Node.js it installs when the reader agrees (tools/installation/download-engines.nsh):
+ *  the Node.js it installs when the reader agrees (ci/installer-packaging/download-engines.nsh):
  *
  *      app\node\node.exe app\src\server\get-engines.ts
  *

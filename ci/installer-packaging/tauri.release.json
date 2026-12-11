@@ -9,26 +9,26 @@
     "license": "MIT",
     "category": "DeveloperTool",
     "resources": {
-      "../../tools/installation/out/installer/app/": "app/",
-      "../../tools/installation/out/installer/data/": "data/",
-      "../../tools/installation/out/installer/benchmarks/": "benchmarks/",
-      "../../tools/installation/out/installer/LICENSE": "LICENSE",
-      "../../tools/installation/out/installer/CREDITS.md": "CREDITS.md"
+      "../../ci/installer-packaging/out/installer/app/": "app/",
+      "../../ci/installer-packaging/out/installer/data/": "data/",
+      "../../ci/installer-packaging/out/installer/benchmarks/": "benchmarks/",
+      "../../ci/installer-packaging/out/installer/LICENSE": "LICENSE",
+      "../../ci/installer-packaging/out/installer/CREDITS.md": "CREDITS.md"
     },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
         "startMenuFolder": "Strataq",
-        "template": "../../tools/installation/out/installer.nsi",
-        "installerHooks": "../../tools/installation/installer-hooks.nsh"
+        "template": "../../ci/installer-packaging/out/installer.nsi",
+        "installerHooks": "../../ci/installer-packaging/installer-hooks.nsh"
       }
     },
     "linux": {
       "deb": {
         "section": "devel",
         "files": {
-          "/usr/bin/strataq-web": "../../tools/installation/strataq-web",
-          "/usr/share/applications/strataq-web.desktop": "../../tools/installation/strataq-web.desktop"
+          "/usr/bin/strataq-web": "../../ci/installer-packaging/strataq-web",
+          "/usr/share/applications/strataq-web.desktop": "../../ci/installer-packaging/strataq-web.desktop"
         }
       }
     }

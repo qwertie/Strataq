@@ -1,5 +1,5 @@
 /** Checks that every file in data/ is used: the installer copies all of data/ into every installed copy
- *  (tools/installation/gather-installer-files.ts), so a file that nothing names only takes room. A file counts as
+ *  (ci/installer-packaging/gather-installer-files.ts), so a file that nothing names only takes room. A file counts as
  *  named when its name appears in a file outside data/ (code joins the data folder and the name; docs and engine
  *  hints give its path, which holds the name). */
 import { readFileSync } from 'node:fs';

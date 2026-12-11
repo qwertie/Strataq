@@ -9,10 +9,11 @@
 # STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
 # programs included, for ctest (docs/DEVELOPING.md, "GPU tests"). "--check" builds nothing: it prints a
 # "Missing [tool] ..." line for each tool that is not there (tool: cmake, compiler, gpu, cuda, hip, hip-arch or
-# download), which the Models tab reads. For release packages (tools/installation/README.md), built on PCs without
+# download), which the Models tab reads. For release packages (ci/installer-packaging/README.md), built on PCs without
 # the card:
 # STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
-# default: this PC's card) and STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2.
+# default: this PC's card), STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2, and STRATAQ_SKIP_VISION=ON
+# skips building the picture reader (used by CI when restoring a cached reader).
 set -e
 portable=OFF
 [ "$STRATAQ_PORTABLE" != ON ] || portable=ON
@@ -106,7 +107,7 @@ if [ "$backend" = cuda ]; then
         "-DCMAKE_CUDA_ARCHITECTURES=${STRATAQ_CUDA_ARCH:-native}"
 elif [ "$backend" = hip ]; then
     rocm=${ROCM_PATH:-/opt/rocm}
-    # The compiler's folder: AMD's wheels (tools/installation/get-rocm-sdk.ts) keep it under lib
+    # The compiler's folder: AMD's wheels (ci/installer-packaging/get-rocm-sdk.ts) keep it under lib
     llvm=$rocm/llvm/bin
     [ -x "$llvm/clang++" ] || llvm=$rocm/lib/llvm/bin
     # The chips of the AMD cards, each once (amdgpu-arch lists one line per card), separated by ";"
@@ -194,10 +195,13 @@ build_readers() {
     fi
 }
 
-reader="the picture reader"
-if ! build_readers "$@"; then
-    reader=
-    printf '\n%s\n' "The picture reader was not built, so models will run without pictures. The messages above say why."
+reader=
+if [ "$STRATAQ_SKIP_VISION" != ON ]; then
+    reader="the picture reader"
+    if ! build_readers "$@"; then
+        reader=
+        printf '\n%s\n' "The picture reader was not built, so models will run without pictures. The messages above say why."
+    fi
 fi
 echo
 echo "Done:$what $reader in $build. Strataq's Models tab finds them by itself."

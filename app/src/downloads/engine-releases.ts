@@ -1,7 +1,7 @@
 /**
  *  Strataq's prebuilt engines: packages of the engine programs and the picture reader for one system and kind of
  *  graphics card, attached to the releases of Strataq's GitHub repository as
- *  `strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>` (tools/installation/README.md says how they
+ *  `strataq-engines-<release>-<windows|linux>-<cuda|hip>.<zip|tar.gz>` (ci/installer-packaging/README.md says how they
  *  are made). Each holds a manifest (ENGINE_MANIFEST) beside the programs, and a copy of it is attached beside
  *  the package as `<package name>.json`, which tells what else the package needs (the GPU maker's libraries)
  *  before it is downloaded, and whether it fits this app (APP_CONTRACT).

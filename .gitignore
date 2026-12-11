@@ -12,6 +12,8 @@ engine/bench/micro/*.txt
 *.done
 dist-hip/
 /.ccache/
+/.ccache-vision/
+/.vision-cache/
 /.rocm-win/
 /.rocm-sdk/
 
@@ -37,4 +39,4 @@ __pycache__/
 .cursor/
 
 node_modules/
-/tools/installation/out/
+/ci/installer-packaging/out/

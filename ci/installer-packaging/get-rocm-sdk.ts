@@ -2,9 +2,9 @@
  *  Downloads AMD's ROCm SDK from AMD's stable wheel index and unpacks it into one folder that Build-engine.cmd and
  *  Build-engine.sh build against, without Python or pip:
  *
- *      node tools/installation/get-rocm-sdk.ts <new folder> [<chip> ...]
+ *      node ci/installer-packaging/get-rocm-sdk.ts <new folder> [<chip> ...]
  *
- *  for example `node tools/installation/get-rocm-sdk.ts .rocm-sdk gfx1151`, then build with ROCM_PATH set to the
+ *  for example `node ci/installer-packaging/get-rocm-sdk.ts .rocm-sdk gfx1151`, then build with ROCM_PATH set to the
  *  folder's `_rocm_sdk_devel`, which it prints. It takes the version and the wheel files (zip files) that
  *  rocm-wheels.json pins, the ones the release's AMD engines are built against: the compiler and runtime (core),
  *  the headers and tools (devel), the math libraries (libraries) and, for each chip named, the libraries' kernels for
@@ -34,7 +34,7 @@ interface Link {
 
 const [folder, ...chips] = process.argv.slice(2);
 if (!folder) {
-    console.error('Usage: node tools/installation/get-rocm-sdk.ts <new folder> [<chip, e.g. gfx1151> ...]');
+    console.error('Usage: node ci/installer-packaging/get-rocm-sdk.ts <new folder> [<chip, e.g. gfx1151> ...]');
     process.exit(1);
 }
 const platform = process.platform === 'win32' ? 'win_amd64' : 'linux_x86_64';

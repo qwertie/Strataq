@@ -1,80 +1,108 @@
 name: Release
 
-# Builds what a release offers for download and attaches it to the GitHub release of the pushed tag
-# (tools/installation/README.md):
-#   the engine packages (strataq-engines-<tag>-<system>-<card>) and their manifests, which the app downloads (the GPU
-#   maker's libraries they need come from the maker's site), and
-#   the installers: Windows (NSIS, per-user), Linux (.deb and AppImage), renamed from Tauri's names to
-#   Strataq-<tag without the v>-windows-x64-setup.exe, -linux-amd64.deb and -linux-x86_64.AppImage, which sort before
-#   the engine packages: the release page shows only the first 12 files until "Show all" is clicked.
-# The engines are built for any x86-64 processor with AVX2 (STRATAQ_PORTABLE) and for the card architectures below,
-# on runners without a graphics card. The AMD (HIP) engines are built against AMD's ROCm wheels that
-# tools/installation/rocm-wheels.json pins (tools/installation/get-rocm-sdk.ts), the libraries the app downloads to
-# run them; the Windows AMD package is built by hand on a Windows PC and attached with `gh release upload`, as
-# tools/installation/README.md says.
-# The engine jobs compile through ccache (set by the CMAKE_<language>_COMPILER_LAUNCHER variables, which CMake reads
-# from the environment, for the engines and the picture reader) and keep its cache with actions/cache, so a run
-# compiles again only what changed. Each job saves its cache after the build, even a failed, cancelled or timed-out one,
-# and prints the cache's hits and misses ("Compiler cache statistics"). GitHub lets a run restore only the caches of its
-# own tag or branch and those of the default branch, and drops caches unused for 7 days: a re-run of a tag's jobs
-# starts from that run's cache, but the first run of a new tag finds none.
-# A run started by hand (workflow_dispatch) with `engines` off skips the engine jobs and builds only the installers
-# (5½ minutes in v0.2.60-rc2's run, whose engine jobs took 1.3 to 2.6 hours), for a release whose changes are all in
-# the app. A tag push always builds everything, so to release app changes alone, push the tag, cancel the run the push
-# started and start one by hand (tools/installation/README.md, "A release of app changes only"):
-#   gh workflow run release.yml --ref v0.2.60-rc3 -f tag=v0.2.60-rc3 -f engines=false
+# Builds Strataq's release downloads and attaches them to a draft GitHub release, OR warms the release compiler and
+# Rust/npm caches on main without making a release (mode=warm-cache). See ci/README.md and
+# ci/installer-packaging/README.md.
+#
+# Run via the interactive script (`node ci/release.ts`, or `ci\Release.cmd` / `./ci/release.sh`) or `gh workflow run`:
+#   Warm caches on main:   gh workflow run release.yml --ref main -f mode=warm-cache
+#   Full release:          gh workflow run release.yml --ref main -f mode=release -f tag=v0.3.0
+#   App-only release:      gh workflow run release.yml --ref main -f mode=release -f tag=v0.3.0 -f engines=false
+#
+# Dispatching on `--ref main` keeps the run in main's GitHub Actions cache scope (even while checking out `tag`), so
+# every release inherits and updates main's caches instead of starting cold on a new tag.
+#
+# All build settings live in ci/config.json and ci/scripts/; this file stays a thin GitHub Actions entrypoint.
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
+      mode:
+        description: release (build and attach to tag) or warm-cache (warm caches on main only)
+        type: choice
+        default: release
+        options:
+          - release
+          - warm-cache
       tag:
-        description: Release tag to build and attach to (it must exist)
-        required: true
+        description: Release tag to check out and attach to (required when mode is release)
+        type: string
+        default: ''
       engines:
-        description: Build the engine packages too (off builds only the installers)
+        description: Build engine packages / warm engine compiler caches
         type: boolean
         default: true
+      installers:
+        description: Build desktop installers / warm Rust and npm caches
+        type: boolean
+        default: true
+      targets:
+        description: Engine targets to build ("all" or comma-separated linux-cuda,linux-hip,windows-cuda)
+        type: string
+        default: all
 
 permissions:
   contents: write
-
-env:
-  TAG: ${{ inputs.tag || github.ref_name }}
-  # CMake's lists of the cards the engines are built for
-  CUDA_ARCHS: 75-real;80-real;86-real;89-real;120
-  HIP_ARCHS: gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
-  # The engine jobs' compiler cache. Its size is per job: three of them and backends.yml's caches (about 0.1 GB each)
-  # fit in the 10 GB GitHub keeps per repository. The compiler's content, not its date, is hashed: the ROCm and CUDA
-  # toolkits are unpacked or installed anew in each run.
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 2G
-  CCACHE_COMPILERCHECK: content
+  actions: write
 
 jobs:
-  release:
-    name: Create the release
+  setup:
+    name: Setup and release draft
     runs-on: ubuntu-24.04
+    outputs:
+      checkout_ref: ${{ steps.config.outputs.checkout_ref }}
+      cuda_version: ${{ steps.config.outputs.cuda_version }}
+      cuda_win_subpackages: ${{ steps.config.outputs.cuda_win_subpackages }}
+      cuda_archs: ${{ steps.config.outputs.cuda_archs }}
+      hip_archs: ${{ steps.config.outputs.hip_archs }}
+      ccache_maxsize: ${{ steps.config.outputs.ccache_maxsize }}
+      ccache_sloppiness: ${{ steps.config.outputs.ccache_sloppiness }}
+      ccache_win_version: ${{ steps.config.outputs.ccache_win_version }}
+      ccache_win_url: ${{ steps.config.outputs.ccache_win_url }}
+      ccache_win_sha256: ${{ steps.config.outputs.ccache_win_sha256 }}
+      linux_matrix: ${{ steps.config.outputs.linux_matrix }}
+      has_linux_engines: ${{ steps.config.outputs.has_linux_engines }}
+      has_windows_cuda: ${{ steps.config.outputs.has_windows_cuda }}
     steps:
-      - name: Create it if it does not exist
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Load CI config
+        id: config
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ENGINES: ${{ inputs.engines }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+        run: node ci/scripts/read-config.ts
+      - name: Create draft release if missing
+        if: inputs.mode == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.config.outputs.checkout_ref }}
         run: gh release view "$TAG" -R "$GITHUB_REPOSITORY" || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --title "$TAG" --notes ""
 
   engines-linux:
     name: Engines (Linux, ${{ matrix.backend }})
-    needs: release
-    if: github.event_name == 'push' || inputs.engines
+    needs: setup
+    if: needs.setup.outputs.has_linux_engines == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     container: ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { backend: cuda, image: 'nvidia/cuda:13.0.2-devel-ubuntu24.04' }
-          - { backend: hip, image: 'ubuntu:24.04' }
+        include: ${{ fromJson(needs.setup.outputs.linux_matrix) }}
+    env:
+      CUDA_ARCHS: ${{ needs.setup.outputs.cuda_archs }}
+      HIP_ARCHS: ${{ needs.setup.outputs.hip_archs }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: ${{ needs.setup.outputs.ccache_maxsize }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: ${{ needs.setup.outputs.ccache_sloppiness }}
     steps:
       - name: Tools
         run: |
@@ -82,7 +110,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ gh unzip ccache
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.setup.outputs.checkout_ref }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -90,113 +118,214 @@ jobs:
       - name: ROCm SDK
         if: matrix.backend == 'hip'
         run: |
-          node tools/installation/get-rocm-sdk.ts "$RUNNER_TEMP/rocm"
+          node ci/installer-packaging/get-rocm-sdk.ts "$RUNNER_TEMP/rocm"
           echo "ROCM_PATH=$RUNNER_TEMP/rocm/_rocm_sdk_devel" >> "$GITHUB_ENV"
-      - name: Restore the compiler cache
-        id: restore-cache
+      - name: Restore engine compiler cache
+        id: restore-engine-cache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-release-linux-${{ matrix.backend }}-${{ hashFiles('engine/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-release-linux-${{ matrix.backend }}-${{ hashFiles('engine/CMakeLists.txt', 'engine/cmake/**', 'engine/include/**', 'engine/src/**', 'engine/third_party/strata-ggml/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ccache-release-linux-${{ matrix.backend }}-
-      - name: Build
-        id: build
-        timeout-minutes: 220
-        env:
-          STRATAQ_BACKEND: ${{ matrix.backend }}
-          STRATAQ_PORTABLE: 'ON'
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
-          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
-          CMAKE_HIP_COMPILER_LAUNCHER: ccache
-        run: STRATAQ_CUDA_ARCH="$CUDA_ARCHS" STRATAQ_HIP_ARCH="$HIP_ARCHS" ./Build-engine.sh strata-qwen4 strata-ds41 strata-q36
-      - name: Compiler cache statistics
-        if: always() && steps.build.outcome != 'skipped'
+      - name: Restore picture reader binary cache
+        id: restore-vision-bin
+        uses: actions/cache/restore@v4
+        with:
+          path: .vision-cache
+          key: vision-bin-linux-${{ matrix.backend }}-${{ hashFiles('engine/third_party/llama.cpp.commit', 'engine/tools/vision/**', 'ci/config.json', 'ci/installer-packaging/rocm-wheels.json') }}
+      - name: Restore picture reader compiler cache
+        id: restore-vision-cache
+        if: steps.restore-vision-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache-vision
+          key: ccache-vision-linux-${{ matrix.backend }}-${{ hashFiles('engine/third_party/llama.cpp.commit', 'engine/tools/vision/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-vision-linux-${{ matrix.backend }}-
+      - name: Build engines
+        id: build-engines
+        timeout-minutes: 180
+        run: sh ci/scripts/build-engines-linux.sh engines "${{ matrix.backend }}"
+      - name: Engine compiler cache statistics
+        if: always() && steps.build-engines.outcome != 'skipped'
         run: ccache -s
-      - name: Save the compiler cache
-        if: always() && steps.build.outcome != 'skipped'
+      - name: Save engine compiler cache
+        if: always() && steps.build-engines.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: ${{ steps.restore-cache.outputs.cache-primary-key }}
-      - name: Pack and attach
+          key: ${{ steps.restore-engine-cache.outputs.cache-primary-key }}
+      - name: Build or restore picture reader
+        id: build-vision
+        timeout-minutes: 90
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache-vision
+          VISION_CACHE_HIT: ${{ steps.restore-vision-bin.outputs.cache-hit }}
+        run: sh ci/scripts/build-engines-linux.sh vision "${{ matrix.backend }}"
+      - name: Picture reader compiler cache statistics
+        if: always() && steps.restore-vision-bin.outputs.cache-hit != 'true' && steps.build-vision.outcome != 'skipped'
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache-vision
+        run: ccache -s
+      - name: Save picture reader compiler cache
+        if: always() && steps.restore-vision-bin.outputs.cache-hit != 'true' && steps.build-vision.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache-vision
+          key: ${{ steps.restore-vision-cache.outputs.cache-primary-key }}
+      - name: Save picture reader binary cache
+        if: steps.restore-vision-bin.outputs.cache-hit != 'true' && steps.build-vision.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .vision-cache
+          key: ${{ steps.restore-vision-bin.outputs.cache-primary-key }}
+      - name: Prune superseded caches
+        if: steps.build-engines.outcome == 'success'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          VISION_CACHE_HIT: ${{ steps.restore-vision-bin.outputs.cache-hit }}
+          VISION_OUTCOME: ${{ steps.build-vision.outcome }}
         run: |
-          node tools/installation/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
+          node ci/scripts/prune-caches.ts "ccache-release-linux-${{ matrix.backend }}-" --keep 1
+          if [ "$VISION_CACHE_HIT" != true ] && [ "$VISION_OUTCOME" = success ]; then
+            node ci/scripts/prune-caches.ts "ccache-vision-linux-${{ matrix.backend }}-" --keep 1
+          fi
+      - name: Pack and attach
+        if: inputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.setup.outputs.checkout_ref }}
+        run: |
+          node ci/installer-packaging/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
-            tools/installation/out/strataq-engines-*.tar.gz tools/installation/out/strataq-engines-*.json
+            ci/installer-packaging/out/strataq-engines-*.tar.gz ci/installer-packaging/out/strataq-engines-*.json
 
   engines-windows-cuda:
     name: Engines (Windows, cuda)
-    needs: release
-    if: github.event_name == 'push' || inputs.engines
+    needs: setup
+    if: needs.setup.outputs.has_windows_cuda == 'true'
     runs-on: windows-2022
     timeout-minutes: 270
+    env:
+      CUDA_ARCHS: ${{ needs.setup.outputs.cuda_archs }}
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_MAXSIZE: ${{ needs.setup.outputs.ccache_maxsize }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: ${{ needs.setup.outputs.ccache_sloppiness }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.setup.outputs.checkout_ref }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # (v0.2.24 knows CUDA versions up to 12.9.0 only)
       - uses: Jimver/cuda-toolkit@v0.2.36
         with:
-          cuda: '13.0.2'
+          cuda: ${{ needs.setup.outputs.cuda_version }}
           method: network
+          sub-packages: ${{ needs.setup.outputs.cuda_win_subpackages }}
       - name: ccache
         shell: pwsh
+        env:
+          CCACHE_WIN_VERSION: ${{ needs.setup.outputs.ccache_win_version }}
+          CCACHE_WIN_URL: ${{ needs.setup.outputs.ccache_win_url }}
+          CCACHE_WIN_SHA256: ${{ needs.setup.outputs.ccache_win_sha256 }}
         run: |
           $zip = "$env:RUNNER_TEMP\ccache.zip"
-          $url = 'https://github.com/ccache/ccache/releases/download/v4.14.3/ccache-4.14.3-windows-x86_64.zip'
-          Invoke-WebRequest $url -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'C845C3D65BE81954C75659145A522A793A27586BF940C5DCFE18AF33FA1A67DD') {
+          Invoke-WebRequest $env:CCACHE_WIN_URL -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:CCACHE_WIN_SHA256) {
               throw "ccache's download does not have the expected SHA-256"
           }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP\ccache-4.14.3-windows-x86_64" >> $env:GITHUB_PATH
-      - name: Restore the compiler cache
-        id: restore-cache
+          "$env:RUNNER_TEMP\ccache-$env:CCACHE_WIN_VERSION-windows-x86_64" >> $env:GITHUB_PATH
+      - name: Restore engine compiler cache
+        id: restore-engine-cache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-release-windows-cuda-${{ hashFiles('engine/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-release-windows-cuda-${{ hashFiles('engine/CMakeLists.txt', 'engine/cmake/**', 'engine/include/**', 'engine/src/**', 'engine/third_party/strata-ggml/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ccache-release-windows-cuda-
-      - name: Build
-        id: build
-        timeout-minutes: 240
-        shell: cmd
-        env:
-          STRATAQ_BACKEND: cuda
-          STRATAQ_PORTABLE: 'ON'
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
-          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
-        run: |
-          set "STRATAQ_CUDA_ARCH=%CUDA_ARCHS%"
-          call Build-engine.cmd strata-qwen4 strata-ds41 strata-q36
-      - name: Compiler cache statistics
-        if: always() && steps.build.outcome != 'skipped'
+      - name: Restore picture reader binary cache
+        id: restore-vision-bin
+        uses: actions/cache/restore@v4
+        with:
+          path: .vision-cache
+          key: vision-bin-windows-cuda-${{ hashFiles('engine/third_party/llama.cpp.commit', 'engine/tools/vision/**', 'ci/config.json') }}
+      - name: Restore picture reader compiler cache
+        id: restore-vision-cache
+        if: steps.restore-vision-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache-vision
+          key: ccache-vision-windows-cuda-${{ hashFiles('engine/third_party/llama.cpp.commit', 'engine/tools/vision/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-vision-windows-cuda-
+      - name: Build engines
+        id: build-engines
+        timeout-minutes: 180
+        shell: pwsh
+        run: pwsh -File ci/scripts/build-engines-windows.ps1 -Phase engines
+      - name: Engine compiler cache statistics
+        if: always() && steps.build-engines.outcome != 'skipped'
         run: ccache -s
-      - name: Save the compiler cache
-        if: always() && steps.build.outcome != 'skipped'
+      - name: Save engine compiler cache
+        if: always() && steps.build-engines.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: ${{ steps.restore-cache.outputs.cache-primary-key }}
+          key: ${{ steps.restore-engine-cache.outputs.cache-primary-key }}
+      - name: Build or restore picture reader
+        id: build-vision
+        timeout-minutes: 90
+        shell: pwsh
+        env:
+          CCACHE_DIR: ${{ github.workspace }}\.ccache-vision
+          VISION_CACHE_HIT: ${{ steps.restore-vision-bin.outputs.cache-hit }}
+        run: pwsh -File ci/scripts/build-engines-windows.ps1 -Phase vision
+      - name: Picture reader compiler cache statistics
+        if: always() && steps.restore-vision-bin.outputs.cache-hit != 'true' && steps.build-vision.outcome != 'skipped'
+        env:
+          CCACHE_DIR: ${{ github.workspace }}\.ccache-vision
+        run: ccache -s
+      - name: Save picture reader compiler cache
+        if: always() && steps.restore-vision-bin.outputs.cache-hit != 'true' && steps.build-vision.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache-vision
+          key: ${{ steps.restore-vision-cache.outputs.cache-primary-key }}
+      - name: Save picture reader binary cache
+        if: steps.restore-vision-bin.outputs.cache-hit != 'true' && steps.build-vision.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .vision-cache
+          key: ${{ steps.restore-vision-bin.outputs.cache-primary-key }}
+      - name: Prune superseded caches
+        if: steps.build-engines.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VISION_CACHE_HIT: ${{ steps.restore-vision-bin.outputs.cache-hit }}
+          VISION_OUTCOME: ${{ steps.build-vision.outcome }}
+        run: |
+          node ci/scripts/prune-caches.ts "ccache-release-windows-cuda-" --keep 1
+          if ($env:VISION_CACHE_HIT -ne 'true' -and $env:VISION_OUTCOME -eq 'success') {
+            node ci/scripts/prune-caches.ts "ccache-vision-windows-cuda-" --keep 1
+          }
       - name: Pack and attach
+        if: inputs.mode == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.setup.outputs.checkout_ref }}
         run: |
-          node tools/installation/package-engines.ts engine/build/cuda-release "$TAG"
-          gh release upload "$TAG" tools/installation/out/strataq-engines-*.{zip,json} -R "$GITHUB_REPOSITORY" --clobber
+          node ci/installer-packaging/package-engines.ts engine/build/cuda-release "$TAG"
+          gh release upload "$TAG" ci/installer-packaging/out/strataq-engines-*.{zip,json} -R "$GITHUB_REPOSITORY" --clobber
 
   installers:
     name: Installer (${{ matrix.os }})
-    needs: release
+    needs: setup
+    if: inputs.installers
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -206,12 +335,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.setup.outputs.checkout_ref }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/desktop -> target
       - name: Tauri's system libraries (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -219,25 +353,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - name: Gather the files and build the installer
         shell: bash
-        run: |
-          (cd app && npm ci)
-          node tools/installation/gather-installer-files.ts
-          cd app/desktop && ../node_modules/.bin/tauri build --config ../../tools/installation/tauri.release.json
+        run: bash ci/scripts/build-installer.sh
       - name: Attach
+        if: inputs.mode == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        # Under the names the top of this file gives, which sort before the engine packages
-        run: |
-          shopt -s nullglob
-          files=()
-          add_renamed() {
-            for bundle in app/desktop/target/release/bundle/$1; do
-              files+=("${bundle%/*}/Strataq-${TAG#v}-$2")
-              mv "$bundle" "${files[-1]}"
-            done
-          }
-          add_renamed 'nsis/*.exe' windows-x64-setup.exe
-          add_renamed 'deb/*.deb' linux-amd64.deb
-          add_renamed 'appimage/*.AppImage' linux-x86_64.AppImage
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "${files[@]}"
+          TAG: ${{ needs.setup.outputs.checkout_ref }}
+        run: bash ci/scripts/attach-installers.sh "$TAG"

@@ -142,27 +142,29 @@ new number is published, so publish the engines with the app.
 
 ## Steps
 
-1. Set the version in `app/desktop/Cargo.toml` (the installers' version) and `app/package.json`, commit, and push a
-   tag `v<version>`. The workflow `.github/workflows/release.yml` creates a **draft** release and attaches the Linux
-   engine packages, the Windows NVIDIA package, their manifests and the installers. If an engine job fails or runs
-   out of time, re-run it ("Re-run failed jobs"): it starts from the compiler cache (ccache) that the failed attempt
-   saved, so it compiles only what that attempt had not. A new tag's first run compiles everything, since GitHub keeps
-   caches apart by tag. For a release that changes only the app, see
+1. Run the interactive release script (`node ci/release.ts`, or `ci\Release.cmd` / `./ci/release.sh`; see
+   [ci/README.md](../README.md)). It checks the branch, updates `app/desktop/Cargo.toml` and `app/package.json`,
+   commits and tags `v<version>`, and triggers `.github/workflows/release.yml` on `main` (so the job reads and
+   refreshes `main`'s compiler caches, instead of starting cold on a tag). It creates a **draft** release and attaches
+   the Linux engine packages, the Windows NVIDIA package, their manifests and the installers. If an engine job fails or
+   runs out of time, re-run it ("Re-run failed jobs"): it starts from the compiler cache (ccache) that the failed
+   attempt saved. For a release that changes only the app, see
    [A release of app changes only](#a-release-of-app-changes-only).
-2. Build the Windows AMD package on a Windows PC with Visual Studio's C++ tools. It is built against the ROCm
-   version that `rocm-wheels.json` pins, whose libraries the app downloads to run it: `get-rocm-sdk.ts`
-   downloads AMD's files of that version (1.6 GB) and unpacks them into a new folder, without Python:
+2. Build the Windows AMD package on a Windows PC with Visual Studio's C++ tools (`ci/release.ts` can run these steps
+   for you). It is built against the ROCm version that `rocm-wheels.json` pins, whose libraries the app downloads to
+   run it: `get-rocm-sdk.ts` downloads AMD's files of that version (1.6 GB) and unpacks them into a new folder, without
+   Python:
 
    ```bat
-   node tools\installation\get-rocm-sdk.ts .rocm-sdk
+   node ci\installer-packaging\get-rocm-sdk.ts .rocm-sdk
    set ROCM_PATH=%CD%\.rocm-sdk\_rocm_sdk_devel
    set STRATAQ_BACKEND=hip
    set STRATAQ_PORTABLE=ON
    set STRATAQ_HIP_ARCH=gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
    Build-engine.cmd
-   node tools\installation\package-engines.ts engine\build\hip-release v<version>
-   gh release upload v<version> tools\installation\out\strataq-engines-v<version>-windows-hip.zip ^
-       tools\installation\out\strataq-engines-v<version>-windows-hip.json
+   node ci\installer-packaging\package-engines.ts engine\build\hip-release v<version>
+   gh release upload v<version> ci\installer-packaging\out\strataq-engines-v<version>-windows-hip.zip ^
+       ci\installer-packaging\out\strataq-engines-v<version>-windows-hip.json
    ```
 
    `package-engines.ts` fails if the build lacks a picture reader (`strata-vision`, and `strata-vision-hip` for AMD)
@@ -176,28 +178,16 @@ In v0.2.60-rc2's run, the engine jobs took 1.3 to 2.6 hours and the installers 5
 only the app (`app/`), build only its installers. The app takes its engines from the newest published release that
 has a package for its PC, so users of a release without engine packages get the engines of the release before it.
 
-A pushed tag always starts the full run, and GitHub cannot cancel one job of a run, only the whole run. So do the
-following, in a clone whose `gh repo set-default` is the repository that makes the release (or add
-`-R <owner>/Strataq` to the `gh` commands):
+`release.yml` runs on manual dispatch (`workflow_dispatch`) rather than on tag pushes, so `ci/release.ts` detects
+when `engine/` has not changed and defaults to installers only, or you can run it directly on `main`:
 
-1. Push the tag, then cancel the run that the push started (it appears in the list after a few seconds):
+```sh
+git tag v0.2.60-rc3 && git push origin v0.2.60-rc3
+gh workflow run release.yml --ref main -R <owner>/Strataq -f mode=release -f tag=v0.2.60-rc3 -f engines=false
+```
 
-   ```sh
-   git tag v0.2.60-rc3 && git push origin v0.2.60-rc3
-   gh run list -w release.yml -b v0.2.60-rc3 -e push
-   gh run cancel <its run ID>
-   ```
-
-2. Start a run of the installers only for that tag:
-
-   ```sh
-   gh workflow run release.yml --ref v0.2.60-rc3 -f tag=v0.2.60-rc3 -f engines=false
-   ```
-
-   `--ref` runs the tag's copy of the workflow, with its code; the default branch's copy may not have the `engines`
-   choice yet. The run creates the draft release if the cancelled run had not.
-
-To build the installers of a tag again, say after a failed installer job, run step 2 alone.
+Running on `--ref main` checks out `v0.2.60-rc3` while keeping `main`'s cache scope. To build the installers of a tag
+again, say after a failed installer job, run the `gh workflow run` command alone.
 
 ### Testing a draft release
 
@@ -219,11 +209,11 @@ The app ignores draft releases. To test one before publishing it, either:
   runtime (Windows AMD), and a manifest (`strataq-engine.json`) that says the release, the kind of card and the GPU
   libraries the programs need. `gpu-library-manifests.ts` finds those libraries.
 - `download-engines.nsh` defines `STRATAQ_OFFER_ENGINE_DOWNLOAD`, the question at the end of Windows' installation.
-- `gather-installer-files.ts` copies what the installer installs into `tools/installation/out/installer`, in the
+- `gather-installer-files.ts` copies what the installer installs into `ci/installer-packaging/out/installer`, in the
   layout of a source checkout (`app/src`, `app/dist`, `app/node_modules`, `app/node/node[.exe]`, `data`, `benchmarks`
   without `benchmarks/bespoke`, the one-off measurements that the benchmarks page does not show).
   The server is installed as TypeScript (`app/src`), not compiled: Node.js 24, which the installer installs, runs it
-  as it is. On Windows it also writes the Windows installer's script, `tools/installation/out/installer.nsi`
+  as it is. On Windows it also writes the Windows installer's script, `ci/installer-packaging/out/installer.nsi`
   (`installer-template.ts`), which `tauri.release.json` names as Tauri's NSIS `template`.
 - `installer-template.ts` makes that script. Tauri installs a per-user program in `%LOCALAPPDATA%\<name>`, which for
   Strataq is the app's data folder (see below), and has no setting for another folder. So the script is Tauri's own
@@ -235,7 +225,7 @@ The app ignores draft releases. To test one before publishing it, either:
 - `tauri.release.json` adds the installer settings to `app/desktop/tauri.conf.json` when the installer is built:
 
   ```sh
-  cd app/desktop && ../node_modules/.bin/tauri build --config ../../tools/installation/tauri.release.json
+  cd app/desktop && ../node_modules/.bin/tauri build --config ../../ci/installer-packaging/tauri.release.json
   ```
 
   They are kept out of `tauri.conf.json` because Tauri checks that the resource files exist whenever it builds the

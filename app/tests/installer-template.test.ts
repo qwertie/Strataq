@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { patchInstallFolder, writeInstallerTemplate } from '../../tools/installation/installer-template.ts';
+import { patchInstallFolder, writeInstallerTemplate } from '../../ci/installer-packaging/installer-template.ts';
 
 describe('patchInstallFolder', () => {
     const line = 'StrCpy $INSTDIR "$LOCALAPPDATA\\${PRODUCTNAME}"';

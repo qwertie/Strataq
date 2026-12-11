@@ -19,8 +19,8 @@ Strataq has two parts, which meet only at run time:
   API, the page (React), and the desktop window (`app/desktop`, Tauri), which shows the same page. The server starts an
   engine program and talks to it over its standard input and output (`docs/contracts/`).
 
-Other top-level folders: `data/` (data files that model configurations pass to the engine, such as expert profiles),
-`docs/` and `tools/`. Strata's Python programs (setup, downloads, the `strata` command, release packaging) were removed;
+Other top-level folders: `ci/` (CI helpers, the release script and installer/engine packaging), `data/` (data files
+that model configurations pass to the engine, such as expert profiles), `docs/` and `tools/`. Strata's Python programs (setup, downloads, the `strata` command, release packaging) were removed;
 take anything you need from them out of the history (the last commit that has them is the parent of the one that deleted
 `terminal/`).
 
@@ -28,7 +28,7 @@ take anything you need from them out of the history (the last commit that has th
 
 The user needs an engine program for their card and the model's GGUF files. The Models tab downloads the models in
 `data/downloadable-models.json` (pinned Hugging Face files, with their picture reader and drafter as add-ons) and
-the prebuilt engines of Strataq's GitHub releases (`tools/installation/README.md`). It finds engines among the
+the prebuilt engines of Strataq's GitHub releases (`ci/README.md`, `ci/installer-packaging/README.md`). It finds engines among the
 downloaded ones and, when started from a checkout (`--checkout`), among the checkout's builds, and offers to build a
 missing one
 with `Build-engine.cmd` or `Build-engine.sh` ([docs/DEVELOPING.md](docs/DEVELOPING.md#building-by-hand)).

@@ -32,7 +32,7 @@ export const ROCM_WHEELS: RocmWheels = JSON.parse(
 export function getPinnedWheel(pins: RocmWheels, name: string, platform: string): PinnedWheel {
     const wheel = pins.wheels[name]?.[platform];
     if (!wheel)
-        throw new Error(`tools/installation/rocm-wheels.json has no ${platform} wheel of ROCm ${pins.version}'s `
+        throw new Error(`ci/installer-packaging/rocm-wheels.json has no ${platform} wheel of ROCm ${pins.version}'s `
             + `${name}.`);
     const file = `rocm_sdk_${name.replaceAll('-', '_')}-${pins.version}-py3-none-${platform}.whl`;
     return { url: `${pins.index}rocm-sdk-${name}/${file}`, size: wheel.size, sha256: wheel.sha256 };

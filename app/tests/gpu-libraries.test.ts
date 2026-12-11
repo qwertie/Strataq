@@ -19,8 +19,8 @@ import { DownloadQueue } from '../src/downloads/queue.ts';
 import { getZipDataStart, inflateZipData, readZipEntries, readZipFile, type ReadBytes } from '../src/downloads/zip.ts';
 import { findChipFamily, findCudaRelease, findCudaVersion, getImportedLibraries, makeCudaLibraries,
     makeRocmLibraries }
-    from '../../tools/installation/gpu-library-manifests.ts';
-import { type RocmWheels } from '../../tools/installation/rocm-wheels.ts';
+    from '../../ci/installer-packaging/gpu-library-manifests.ts';
+import { type RocmWheels } from '../../ci/installer-packaging/rocm-wheels.ts';
 
 vi.mock('node:child_process', async importOriginal => ({
     ...await importOriginal<typeof import('node:child_process')>(),
@@ -193,7 +193,7 @@ describe('making the manifest', () => {
         await mkdir(build, { recursive: true });
         await writeFile(path.join(build, 'CMakeCache.txt'), 'STRATA_MMQ_KQUANTS:BOOL=ON\n');
         await expect(promisify(execFile)(process.execPath,
-            [path.resolve('../tools/installation/package-engines.ts'), build, 'test-missing-kq']))
+            [path.resolve('../ci/installer-packaging/package-engines.ts'), build, 'test-missing-kq']))
             .rejects.toThrow(/build the K-quant prompt kernels before packaging/);
     });
 

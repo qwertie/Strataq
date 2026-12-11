@@ -63,7 +63,7 @@ export interface EngineManifest {
 /** The version of the contract between the app and the engine programs that this app speaks: the engines' settings
  *  and options, the protocol of their standard input and output, and the names of the programs (`strataq-util`). It
  *  goes up by one whenever an older or newer engine package would not work with the app, and the app takes only engine
- *  packages whose manifest gives this number (tools/installation/README.md). Builds of a checkout have no manifest,
+ *  packages whose manifest gives this number (ci/installer-packaging/README.md). Builds of a checkout have no manifest,
  *  and are taken as they are. */
 export const APP_CONTRACT = 1;
 
@@ -73,7 +73,7 @@ export function isFittingPackage(manifest: EngineManifest | undefined): manifest
 }
 
 /** A GPU maker's libraries that the programs of an engine package load, which Strataq downloads from the maker's
- *  site unless the computer has them already (app/src/downloads/gpu-libraries.ts). tools/installation/
+ *  site unless the computer has them already (app/src/downloads/gpu-libraries.ts). ci/installer-packaging/
  *  package-engines.ts finds what the programs need when it makes the package. */
 export interface GpuLibraries {
     /** NVIDIA's CUDA libraries or AMD's ROCm. */

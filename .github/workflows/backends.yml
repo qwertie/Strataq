@@ -41,6 +41,7 @@ concurrency:
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 2G
+  CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime,time_macros,pch_defines
 
 jobs:
   cuda:
