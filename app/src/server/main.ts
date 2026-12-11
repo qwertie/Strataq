@@ -29,6 +29,7 @@ async function main() {
             mcp: { type: 'string' },
             load: { type: 'string' },
             open: { type: 'boolean', default: false },
+            'grant-agent-access': { type: 'boolean', default: false },
             help: { type: 'boolean', default: false },
         },
     });
@@ -41,6 +42,7 @@ async function main() {
     const app = new AppServer({
         host: o.host, port: Number(o.port), folders, apiKey: o['api-key'], mcpFile: o.mcp && path.resolve(o.mcp),
         webRoot: path.resolve(o.web), benchmarksFolder: path.join(STRATAQ_FOLDER, 'benchmarks'),
+        grantAgentAccess: o['grant-agent-access'],
     });
     const url = await listenOrOfferAnotherPort(app);
     console.log(`Strataq is at ${url}`);
@@ -115,7 +117,8 @@ const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the 
   --api-key KEY    key that clients on other computers must send (or $STRATAQ_API_KEY)
   --mcp FILE       the MCP servers whose tools the Chat tab can use, in Claude Desktop's format
                    (default: <user-data>/mcp.json)
-  --load NAME      load the model named by this configuration at start
-  --open           open the page in the browser`;
+  --load NAME            load the model named by this configuration at start
+  --open                 open the page in the browser
+  --grant-agent-access   allow the Chat tab's agent to run JS/TS scripts and access folders on this computer`;
 
 void main();

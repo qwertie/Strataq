@@ -37,7 +37,7 @@ export const App = observer(function App() {
                 <LanguagePicker/>
                 <Button className="icon-button" title={t('Light or dark theme')} onClick={toggleTheme}>◐</Button>
             </header>
-            <main className="app-body" style={tab === 'chat' ? { overflow: 'hidden' } : undefined}>
+            <main className="app-body" style={tab === 'chat' ? { overflow: 'hidden', padding: 0 } : undefined}>
                 {tab === 'models' && <ModelsTab/>}
                 {tab === 'chat' && <ChatTab/>}
                 {tab === 'monitor' && <MonitorTab/>}

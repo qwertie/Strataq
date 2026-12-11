@@ -1,170 +1,270 @@
 import { observer } from '@legendapp/state/react';
-import { useEffect, useRef, useState } from 'react';
+import {
+    AgentChat, autoTheme, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeMcpToolPluginSync, makeOpenAIProvider,
+    makeQuestionPlugin, makeRemoteWorkspacePlugin, setReactivityAdapter, setTranslator, type FileContextAction,
+    type MarkdownRenderers, type ProviderToolSpec, type ToolCallResult, type ToolDefinition, type ToolPlugin,
+} from 'agentic-react-chat';
+import 'agentic-react-chat/chat.css';
+import { legendReactivityAdapter } from 'agentic-react-chat/legend';
+import { makeBrowserWorkspacePlugin } from 'agentic-react-chat/web-sandbox';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { formatInt, formatSeconds } from '../../../base/format.ts';
-import { Button, NumberField, Select, TextArea } from '../../common/fields.tsx';
-import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
-import { Markdown } from '../../common/Markdown.tsx';
-import { getPictureFiles, readPictureFile } from '../../common/pictures.ts';
-import { server$ } from '../../data/server.ts';
+import { type ToolOutcome } from '../../../base/mcp-types.ts';
+import { isDesktopApp, pickPath } from '../../common/desktop.ts';
+import { Button } from '../../common/fields.tsx';
+import { callApi, getApiKey, server$ } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
-import { chat$, sendMessage, stopAnswer, type ChatTurn, type ToolRun } from './chat-store.ts';
-import { ToolServers } from './ToolServers.tsx';
+import { MarkdownTable } from './MarkdownTable.tsx';
+import { mcpOverview$, mcpServers$, ToolServers } from './ToolServers.tsx';
 
-/** Reasoning effort choices; empty means the model's default. */
-const EFFORTS = [['none', t('Off')], ['low', t('Low')], ['medium', t('Medium')], ['high', t('High')]] as const;
+// Wire Legend-State reactivity and Strataq's localization into agentic-react-chat once at startup
+setReactivityAdapter(legendReactivityAdapter);
+setTranslator((english, values, key) => (values ? t(english, values, key) : t(english, key)));
 
-/** The Chat tab: a conversation with the loaded model, kept in the browser. */
+const MARKDOWN_RENDERERS: MarkdownRenderers = {
+    table: parsed => <MarkdownTable table={parsed}/>,
+};
+
+/** The Chat tab: agentic chat interface powered by `agentic-react-chat`, supporting both Web mode (browser storage
+ *  + QuickJS sandbox) and App mode (`--grant-agent-access`: real working folders + Node.js execution). */
 export const ChatTab = observer(function ChatTab() {
-    const turns = chat$.turns.get(), busy = chat$.busy.get();
-    const model = server$.status.get()?.model;
-    const servers = chat$.settings.mcpServers.get();
-    const [draft, setDraft] = useState('');
-    /** Pictures to send with the next message, as data: URLs. */
-    const [pictures, setPictures] = useState<string[]>([]);
-    const [pictureError, setPictureError] = useState<string>();
-    const log = useRef<HTMLDivElement>(null);
-    const fileBox = useRef<HTMLInputElement>(null);
-    // Follow the answer as it streams in, unless the reader scrolled up
+    const status = server$.status.get();
+    const model = status?.model;
+    const agentAccess = !!status?.agentAccess;
+    const enabledServers = mcpServers$.get();
+    const mcpOverview = mcpOverview$.get();
+    // Stable ref backing a single dynamic MCP plugin so ChatController always sees live tools without remounting
+    const mcpToolsRef = useRef<readonly ToolDefinition[]>([]);
+    const [mcpOpen, setMcpOpen] = useState(false);
+    const theme = useStrataqTheme();
+
+    const mcpStateKey = useMemo(() => {
+        const enabledKey = enabledServers.join('\0');
+        const statusKey = (mcpOverview?.servers ?? [])
+            .filter(s => enabledServers.includes(s.name))
+            .map(s => `${s.name}:${s.state}:${s.tools.length}`)
+            .join('\0');
+        return `${enabledKey}|${statusKey}`;
+    }, [enabledServers, mcpOverview]);
+
     useEffect(() => {
-        const el = log.current;
-        if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 120)
-            el.scrollTop = el.scrollHeight;
-    });
-    const canSend = (draft.trim() || pictures.length) && !busy && model;
-    const send = () => {
-        if (canSend) {
-            void sendMessage(draft.trim(), pictures);
-            setDraft('');
-            setPictures([]);
+        if (!enabledServers.length) {
+            mcpToolsRef.current = [];
+            return;
         }
-    };
-    const attach = async (files: File[]) => {
-        setPictureError(undefined);
-        try {
-            const added = await Promise.all(files.map(readPictureFile));
-            setPictures(old => [...old, ...added]);
-        } catch {
-            setPictureError(t('The browser could not read that picture.'));
+        let cancelled = false;
+        void callApi<{ tools: ProviderToolSpec[] }>('POST', '/api/mcp/tools', { servers: enabledServers })
+            .then(r => {
+                if (!cancelled) {
+                    mcpToolsRef.current = makeMcpToolPluginSync('strataq-mcp', {
+                        listTools: async () => r.tools,
+                        callTool: callStrataqMcpTool,
+                    }, r.tools).tools;
+                }
+            }, () => {
+                if (!cancelled)
+                    mcpToolsRef.current = [];
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [mcpStateKey]);
+
+    const provider = useMemo(() => makeOpenAIProvider({
+        baseUrl: '/v1',
+        model: model?.modelName ?? 'strataq',
+        fetch: fetchWithApiKey,
+        capabilities: () => {
+            const m = server$.status.peek()?.model;
+            return {
+                modelName: m?.modelName,
+                maxContext: m?.maxContext,
+                supportsVision: m ? !m.picturesOff : false,
+                visionDisabledReason: m ? m.picturesOff : t('Load a model on the Models tab to attach pictures.'),
+                maxConcurrency: getEngineConcurrency(m?.info),
+            };
+        },
+    }), [model?.modelName]);
+
+    const plugins = useMemo<ToolPlugin[]>(() => {
+        const list: ToolPlugin[] = [];
+        if (agentAccess) {
+            list.push(makeRemoteWorkspacePlugin({
+                baseUrl: '/api/agent',
+                headers: makeAuthHeaders,
+                pickFolder: isDesktopApp() ? current => pickPath('folder', current, undefined) : undefined,
+                fileContextActions: makeDesktopFileActions(),
+            }));
+        } else {
+            list.push(makeBrowserWorkspacePlugin({
+                dbName: 'strataq-browser-workspace',
+                fetchProxy: proxyWebFetch,
+            }));
         }
-    };
-    const picturesOff = model?.picturesOff;
+        list.push(
+            makeQuestionPlugin(),
+            makeHtmlPreviewPlugin(),
+            {
+                id: 'strataq-mcp',
+                get tools() {
+                    return mcpToolsRef.current;
+                },
+            },
+        );
+        return list;
+    }, [agentAccess]);
 
     return (
-        <div className="chat" onDragOver={e => e.preventDefault()} onDrop={e => {
-            const files = getPictureFiles(e.dataTransfer.files);
-            if (files.length) {
-                e.preventDefault();
-                void attach(files);
-            }
-        }}>
-            <div className="chat-log" ref={log}>
-                {!turns.length && <div className="muted" style={{ margin: 'auto' }}>
-                    {model ? t('Ask {model} something.', { model: model.modelName })
-                        : t('Load a model on the Models tab to chat with it.')}
-                </div>}
-                {turns.map((t, i) => <Turn key={i} turn={t} streaming={busy && i === turns.length - 1}/>)}
+        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+            <div style={{
+                display: 'flex', alignItems: 'center', gap: 10, padding: '4px 12px',
+                borderBottom: '1px solid var(--border)', background: 'var(--panel)', fontSize: 12,
+            }}>
+                <span className="pill">
+                    {agentAccess ? t('App mode (local folder & Node.js)') : t('Web mode (browser sandbox)')}
+                </span>
+                {!model && (
+                    <span className="muted">{t('Load a model on the Models tab to chat with it.')}</span>
+                )}
+                <div style={{ flex: 1 }}/>
+                <Button onClick={() => setMcpOpen(v => !v)}>
+                    {t('MCP Tools')}{enabledServers.length ? ` (${enabledServers.length})` : ''}
+                </Button>
             </div>
-            <FlexColumn gap={6} className="composer">
-                {pictures.length > 0 && <div className="chat-pictures">
-                    {pictures.map((url, i) =>
-                        <span key={i} className="chat-picture">
-                            <img src={url} alt={t('Picture {n}', { n: i + 1 })}/>
-                            <button type="button" title={t('Remove this picture')}
-                                onClick={() => setPictures(old => old.filter((_, j) => j !== i))}>×</button>
-                        </span>)}
-                </div>}
-                {pictureError && <div className="error-box">{pictureError}</div>}
-                <textarea rows={3} value={draft}
-                    placeholder={t('Message (Enter sends, Shift+Enter starts a new line; paste or drop pictures here)')}
-                    onChange={e => setDraft(e.target.value)}
-                    onPaste={e => {
-                        const files = getPictureFiles(e.clipboardData.files);
-                        if (files.length) {
-                            e.preventDefault();
-                            void attach(files);
-                        }
-                    }}
-                    onKeyDown={e => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            send();
-                        }
-                    }}/>
-                <FlexRow align="flex-end" wrap>
-                    <Select label={t('Thinking')} value={chat$.settings.effort} choices={EFFORTS}
-                        emptyLabel={t('Default')} style={{ width: 120 }}/>
-                    <NumberField label={t('Temperature')} value={chat$.settings.temperature} min={0} max={2}
-                        placeholder={t('default')} style={{ width: 110 }}/>
-                    <NumberField label={t('Max tokens')} value={chat$.settings.maxTokens} min={1}
-                        placeholder={t('no limit')} style={{ width: 120 }}/>
-                    <div style={{ flex: 1 }}/>
-                    <input ref={fileBox} type="file" accept="image/*" multiple hidden onChange={e => {
-                        void attach(getPictureFiles(e.target.files));
-                        e.target.value = '';
-                    }}/>
-                    <Button disabled={!model || !!picturesOff}
-                        title={picturesOff ?? t('Send pictures with the message (you can also paste or drop them)')}
-                        onClick={() => fileBox.current?.click()}>{t('Add picture')}</Button>
-                    <Button disabled={busy || !turns.length} onClick={() => chat$.turns.set([])}>
-                        {t('New chat')}
-                    </Button>
-                    {busy ? <Button variant="danger" onClick={stopAnswer}>{t('Stop')}</Button>
-                        : <Button variant="primary" disabled={!canSend} onClick={send}>{t('Send')}</Button>}
-                </FlexRow>
-                <Expander title={t('System prompt')}>
-                    <TextArea value={chat$.settings.systemPrompt} rows={3}
-                        placeholder={t('Instructions the model reads before the conversation')}/>
-                </Expander>
-                <Expander title={t('Tools') + (servers?.length ? `: ${servers.join(', ')}` : '')}>
+            {mcpOpen && (
+                <div style={{
+                    padding: '10px 14px', borderBottom: '1px solid var(--border)', background: 'var(--panel)',
+                    maxHeight: 280, overflow: 'auto',
+                }}>
                     <ToolServers/>
-                </Expander>
-            </FlexColumn>
-        </div>);
+                </div>
+            )}
+            <div style={{ flex: 1, minHeight: 0 }}>
+                <AgentChat
+                    key={agentAccess ? 'app' : 'web'}
+                    provider={provider}
+                    plugins={plugins}
+                    theme={theme}
+                    markdownRenderers={MARKDOWN_RENDERERS}
+                    emptyState={model
+                        ? t('Ask {model} something.', { model: model.modelName })
+                        : t('Load a model on the Models tab to chat with it.')}
+                />
+            </div>
+        </div>
+    );
 });
 
-/** One message: the reader's, or the model's with its reasoning (collapsed once the answer starts). */
-function Turn(p: { turn: ChatTurn; streaming: boolean }) {
-    const turn = p.turn;
-    if (turn.role === 'user')
-        return (
-            <div className="bubble bubble-user">
-                {!!turn.pictures?.length && <div className="chat-pictures">
-                    {turn.pictures.map((url, i) => <img key={i} src={url} alt={t('Picture {n}', { n: i + 1 })}/>)}
-                </div>}
-                {turn.content}
-            </div>);
-    const thinkingNow = p.streaming && !turn.content;
-    return (
-        <div className="bubble bubble-assistant">
-            {turn.reasoning &&
-                <details open={thinkingNow}>
-                    <summary className="muted small">{thinkingNow ? t('Thinking…') : t('Thoughts')}</summary>
-                    <div className="thinking">{turn.reasoning}</div>
-                </details>}
-            <Markdown text={turn.content}/>
-            {turn.tools?.map(r => <ToolRunView key={r.id} run={r} streaming={p.streaming}/>)}
-            {turn.notice && <div className="muted small">{turn.notice}</div>}
-            {p.streaming && !turn.content && !turn.reasoning && !turn.tools && <span className="muted">…</span>}
-            {turn.error && <div className="error-box">{turn.error}</div>}
-            {turn.stats && <div className="muted small">{turn.stats}</div>}
-        </div>);
+/** Tracks Strataq's `data-theme` attribute on `<html>` so `<AgentChat>` switches light/dark live. */
+function useStrataqTheme() {
+    const readTheme = () => {
+        const attr = document.documentElement.dataset.theme;
+        return attr === 'dark' ? darkTheme : attr === 'light' ? lightTheme : autoTheme;
+    };
+    const [theme, setTheme] = useState(readTheme);
+    useEffect(() => {
+        const obs = new MutationObserver(() => setTheme(readTheme()));
+        obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+        return () => obs.disconnect();
+    }, []);
+    return theme;
 }
 
-/** A tool call of the model, collapsed to a line that names the tool and says what came of the call. */
-function ToolRunView(p: { run: ToolRun; streaming: boolean }) {
-    const r = p.run.result;
-    const outcome = !r ? (p.streaming ? t('running…') : t('not run'))
-        : (r.ok ? '' : t('failed') + ' · ') + t('{n} characters', { n: formatInt(r.chars) })
-            + (r.truncated ? ' ' + t('(cut for the model)') : '') + ' · ' + formatSeconds(r.ms / 1000);
-    return (
-        <details className="tool-run">
-            <summary className="muted small">🔧 {p.run.name} · {outcome}</summary>
-            <pre>{JSON.stringify(p.run.arguments, null, 1)}</pre>
-            {r && <pre className={r.ok ? undefined : 'error-box'}>{r.text}</pre>}
-            {!!r?.pictures?.length && <div className="chat-pictures">
-                {r.pictures.map((url, i) =>
-                    <img key={i} src={url} alt={t('Picture {n} from the tool', { n: i + 1 })}/>)}
-            </div>}
-        </details>);
+/** Extracts concurrent slot/batch capacity from `ServerStatus.model.info` for auto-title defaults. */
+function getEngineConcurrency(info?: Record<string, number | string>): number {
+    if (!info)
+        return 1;
+    const raw = info.slots ?? info.batch ?? info.max_batch ?? info.sessions;
+    const num = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : 1;
+}
+
+function makeAuthHeaders(): Record<string, string> {
+    const key = getApiKey();
+    return key ? { Authorization: `Bearer ${key}` } : {};
+}
+
+/** Attaches the current Strataq API key on every request so changes on the About tab take effect live. */
+function fetchWithApiKey(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const key = getApiKey();
+    if (!key)
+        return fetch(input, init);
+    const headers = new Headers(init?.headers);
+    if (!headers.has('Authorization'))
+        headers.set('Authorization', `Bearer ${key}`);
+    return fetch(input, { ...init, headers });
+}
+
+/** Routes Web-mode JS `fetch()` through Strataq's SSRF-guarded `/api/agent/fetch` CORS proxy. */
+async function proxyWebFetch(url: string, init?: RequestInit): Promise<Response> {
+    const headers: Record<string, string> = {};
+    if (init?.headers) {
+        new Headers(init.headers).forEach((v, k) => {
+            headers[k] = v;
+        });
+    }
+    return fetch('/api/agent/fetch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...makeAuthHeaders() },
+        body: JSON.stringify({
+            url,
+            method: init?.method ?? 'GET',
+            headers,
+            body: typeof init?.body === 'string' ? init.body : undefined,
+        }),
+        signal: init?.signal,
+    });
+}
+
+/** Host file context menu actions for App mode: Open in VS Code, Reveal in Explorer/Files, Copy full path. */
+function makeDesktopFileActions(): FileContextAction[] {
+    return [
+        {
+            id: 'open-vscode',
+            label: t('Open in VS Code'),
+            run: async (filePath, workingFolder) => {
+                await callApi('POST', '/api/agent/open-vscode', { path: filePath, workingFolder });
+            },
+        },
+        {
+            id: 'reveal-file',
+            label: t('Reveal in file manager'),
+            run: async (filePath, workingFolder) => {
+                await callApi('POST', '/api/agent/reveal-file', { path: filePath, workingFolder });
+            },
+        },
+        {
+            id: 'copy-full-path',
+            label: t('Copy full path'),
+            run: async (filePath, workingFolder) => {
+                let full = filePath;
+                if (workingFolder && !/^([a-z]:)?[\\/]/i.test(filePath)) {
+                    const sep = workingFolder.includes('\\') ? '\\' : '/';
+                    const rel = filePath.replace(/^[\\/]+/, '').replace(/[\\/]/g, sep);
+                    full = `${workingFolder.replace(/[\\/]+$/, '')}${sep}${rel}`;
+                }
+                await navigator.clipboard?.writeText(full);
+            },
+        },
+    ];
+}
+
+async function callStrataqMcpTool(name: string, args: Record<string, unknown>,
+    signal?: AbortSignal): Promise<ToolCallResult> {
+    const res = await fetch('/api/mcp/call', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...makeAuthHeaders() },
+        body: JSON.stringify({ name, arguments: args }),
+        signal,
+    });
+    const outcome = await res.json().catch(() => ({})) as Partial<ToolOutcome> & { error?: { message?: string } };
+    if (!res.ok)
+        return { ok: false, text: outcome.error?.message ?? `${res.status} ${res.statusText}` };
+    return {
+        ok: !!outcome.ok,
+        text: outcome.text ?? '',
+        ms: outcome.ms,
+        truncated: outcome.truncated,
+        pictures: outcome.pictures?.map(url => ({ url })),
+    };
 }

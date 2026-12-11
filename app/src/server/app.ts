@@ -21,6 +21,7 @@ import { HardwareMonitor } from '../engine/hardware-monitor.ts';
 import { addLibDirs, findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
 import { hasAddon } from '../packs/addons.ts';
+import { addAgentRoutes } from './agent-routes.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { findMissingBuildTools, openBuildWindow } from './build-window.ts';
@@ -49,6 +50,8 @@ export interface AppOptions {
     /** The tool server file: the MCP servers whose tools the Chat tab can use, in Claude Desktop's format. Default:
      *  `mcp.json` in the user data folder. */
     mcpFile?: string;
+    /** Enables server-side agent script execution and working-folder access (`--grant-agent-access`). */
+    grantAgentAccess?: boolean;
 }
 
 /** Number of `STATS` lines kept for the Monitor tab's charts (one a second). */
@@ -182,6 +185,7 @@ export class AppServer implements ChatHost {
             loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
             active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
+            agentAccess: !!this.options.grantAgentAccess,
         };
     }
 
@@ -245,6 +249,7 @@ export class AppServer implements ChatHost {
             requireLocalTools(req);
             return (model, conversation, options) => chatWithTools(model, conversation, options, this.mcp, servers);
         }));
+        addAgentRoutes(r, this.mcp, !!this.options.grantAgentAccess, requireLocalHost);
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
         r.add('GET', '/api/model-configs', async (_, res) => sendJson(res, 200, {
@@ -477,15 +482,23 @@ function requireLocal(req: IncomingMessage, message: string) {
 }
 
 /** Refuses foreign hosts even on a LAN listener, since DNS rebinding can reach it over a loopback socket. */
-function requireLocalTools(req: IncomingMessage) {
-    requireLocal(req, MCP_ONLY_LOCAL);
-    const host = new URL(`http://${req.headers.host}`).hostname.replace(/^\[|\]$/g, '');
+function requireLocalHost(req: IncomingMessage, message: string) {
+    requireLocal(req, message);
+    let host = '';
+    try {
+        host = new URL(`http://${req.headers.host ?? ''}`).hostname.replace(/^\[|\]$/g, '');
+    } catch { /* malformed Host header */ }
     if (!isLoopback(host))
-        throw new HttpError(403, MCP_ONLY_LOCAL);
+        throw new HttpError(403, message);
+}
+
+function requireLocalTools(req: IncomingMessage) {
+    requireLocalHost(req, MCP_ONLY_LOCAL);
 }
 
 function isLoopback(address = '') {
-    return /^(127\.|::1$|::ffff:127\.|localhost$)/.test(address);
+    const a = address.toLowerCase();
+    return a === 'localhost' || a === '::1' || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(a);
 }
 
 function getKey(req: IncomingMessage) {

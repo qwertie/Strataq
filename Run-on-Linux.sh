@@ -16,4 +16,4 @@ if [ "$1" = --shortcut ]; then
 fi
 cd "$checkout/app"
 sh scripts/prepare.sh --desktop
-exec desktop/target/release/strataq --checkout "$checkout"
+exec desktop/target/release/strataq --checkout "$checkout" --grant-agent-access

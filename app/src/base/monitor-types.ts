@@ -67,6 +67,8 @@ export interface ServerStatus {
     stats?: EngineStats;
     /** Base URL of the APIs, e.g. `http://127.0.0.1:8080/v1`. */
     apiBase: string;
+    /** True when the server was started with `--grant-agent-access` (App mode). */
+    agentAccess?: boolean;
 }
 
 /** A conversation the engine holds, with a preview of its text for the context viewer. */

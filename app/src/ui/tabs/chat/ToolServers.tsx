@@ -1,3 +1,4 @@
+import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
 import { useState } from 'react';
 
@@ -7,20 +8,36 @@ import { type Holder } from '../../common/holders.ts';
 import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { callApi, usePolling } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
-import { chat$ } from './chat-store.ts';
+
+const STORAGE_KEY = 'strataq.mcpServers';
+
+/** Tick-box selection of MCP server names enabled for the Chat tab, kept in browser storage. */
+export const mcpServers$ = observable<string[]>(loadSavedServers());
+mcpServers$.onChange(({ value }) => {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+    } catch { /* storage unavailable */ }
+});
+
+/** Latest MCP overview polled from `/api/mcp` so `ChatTab` can expose enabled servers' tools to the agent. */
+export const mcpOverview$ = observable<McpOverview | undefined>(undefined);
 
 /** The Chat tab's choice of MCP servers whose tools the model may use, with each server's state, and an editor of
  *  the tool server file. */
 export const ToolServers = observer(function ToolServers() {
-    const [overview, setOverview] = useState<McpOverview>();
+    const overview = mcpOverview$.get();
     const [error, setError] = useState<string>();
     /** The edited text of the tool server file, until it is saved. */
     const [draft, setDraft] = useState<string>();
     const show = (o: McpOverview) => {
-        setOverview(o);
+        mcpOverview$.set(o);
         setError(undefined);
-        const names = new Set(o.servers.map(s => s.name));
-        chat$.settings.mcpServers.set(list => list?.filter(n => names.has(n)));
+        if (!o.error) {
+            const names = new Set(o.servers.map(s => s.name));
+            const current = mcpServers$.peek();
+            if (current.some(n => !names.has(n)))
+                mcpServers$.set(current.filter(n => names.has(n)));
+        }
     };
     usePolling(() => callApi<McpOverview>('GET', '/api/mcp').then(show, (e: Error) => setError(e.message)), 3000, []);
     const save = () => callApi<McpOverview>('PUT', '/api/mcp', { text: draft ?? overview?.text ?? '' })
@@ -67,7 +84,6 @@ export const ToolServers = observer(function ToolServers() {
         </FlexColumn>);
 });
 
-/** An example tool server file, shown in the empty editor. */
 const EXAMPLE = `{
   "mcpServers": {
     "files": {
@@ -77,17 +93,26 @@ const EXAMPLE = `{
   }
 }`;
 
-/** Gets a holder of whether the chat uses the server called `name`. */
 function holdServer(name: string): Holder<boolean> {
     return {
-        get: () => !!chat$.settings.mcpServers.get()?.includes(name),
-        set: on => chat$.settings.mcpServers.set(list => (on ? [...list ?? [], name]
-            : list?.filter(n => n !== name))),
+        get: () => mcpServers$.get().includes(name),
+        set: on => mcpServers$.set(list => (on
+            ? (list.includes(name) ? list : [...list, name])
+            : list.filter(n => n !== name))),
     };
 }
 
-/** Gets a server's state in a few words, e.g. "Tools: 3" or "failed: ...". */
 function describeServer(s: McpServerStatus): string {
     return s.state === 'ready' ? t('Tools: {n}', { n: s.tools.length })
         : s.state === 'starting' ? t('starting…') : `${s.state}${s.error ? `: ${s.error}` : ''}`;
+}
+
+function loadSavedServers(): string[] {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const parsed: unknown = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+        return [];
+    }
 }

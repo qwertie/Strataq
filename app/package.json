@@ -21,14 +21,17 @@
     "sharp": "0.35.5"
   },
   "devDependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@legendapp/state": "3.0.0-beta.48",
     "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "agentic-react-chat": "file:D:/agentic-react-chat",
     "datatable-tree": "0.1.1",
     "jsdom": "^26.1.0",
+    "quickjs-emscripten-core": "^0.32.0",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "typescript": "^5.9.0",

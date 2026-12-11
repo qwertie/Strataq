@@ -13,4 +13,4 @@ if "%~1"=="--shortcut" powershell -NoProfile -Command ^
     "$s.IconLocation = Join-Path $s.WorkingDirectory 'app\desktop\icons\icon.ico';" ^
     "$s.WindowStyle = 7; $s.Save(); 'Strataq is in the Start menu now.'"
 call "%~dp0app\scripts\prepare.cmd" --desktop || (pause & exit /b 1)
-start "" "%~dp0app\desktop\target\release\strataq.exe" --checkout "%~dp0."
+start "" "%~dp0app\desktop\target\release\strataq.exe" --checkout "%~dp0." --grant-agent-access
