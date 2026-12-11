@@ -73,6 +73,11 @@ if(STRATA_VISION_HIP)
 endif()
 
 add_subdirectory(${LLAMA_DIR} llama EXCLUDE_FROM_ALL)
+if(STRATA_VISION_HIP)
+  # ggml-hip contains only GPU sources. On Windows ggml compiles them as CXX through hipcc, so a HIP-language
+  # guard would omit them. Keep compression on this target alone; HIP unpacks the bundles when loading them.
+  target_compile_options(ggml-hip PRIVATE --offload-compress)
+endif()
 
 # Backport llama.cpp #33626 for the shared pin. Compile a patched copy in the build folder so the downloaded
 # source stays intact and a newer checkout passed via LLAMA_DIR can use its own Qwen4 support.

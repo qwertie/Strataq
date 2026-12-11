@@ -1,5 +1,5 @@
 import { statfs } from 'node:fs/promises';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,36 +7,52 @@ import path from 'node:path';
 import { type EngineStats, type LiveValues, type MemoryReport } from '../base/engine-types.ts';
 import { type ChatTabRequest } from '../base/mcp-types.ts';
 import { type ServerStatus } from '../base/monitor-types.ts';
-import { ENGINES, type EngineBuildStart, type EngineCheck } from '../base/engines.ts';
-import { MCP_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
+import { getProblem, type Problem } from '../base/problems.ts';
+import { ENGINES, type EngineBuildStart, type EngineCheck, type EngineSetupCheck } from '../base/engines.ts';
+import {
+    getNewModelConfig, MCP_FILE_NAME, SERVER_SETTINGS_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry,
+    type ModelConfigList,
+} from '../base/model-configs.ts';
+import { isNetworkExposure, NETWORK_EXPOSURES, type NetworkChange, type NetworkInfo } from '../base/network.ts';
 import { findSetting, getNumber } from '../base/settings.ts';
 import { getEngineHelp, getEngineSettings } from '../engine/engine-help.ts';
 import { getAddonSize, type DownloadRequest, type DownloadsOverview, type ModelAddon } from '../base/downloads.ts';
-import { readCatalog, planDownloads } from '../downloads/catalog.ts';
-import { findCardKind, findEnginePackage } from '../downloads/engine-releases.ts';
+import { findModelFamily, readCatalog, planDownloads } from '../downloads/catalog.ts';
+import { getSetupDownloads, planEngineSetup, queueEngineSetup } from '../downloads/engine-setup.ts';
 import { DownloadQueue } from '../downloads/queue.ts';
 import { findEngineBuild, STRATAQ_FOLDER, type EngineFolders } from '../engine/builds.ts';
 import { type EngineCommand } from '../engine/engine.ts';
 import { HardwareMonitor } from '../engine/hardware-monitor.ts';
-import { addLibDirs, findModel, findPackArch, findPackGguf, getEngineCommand } from '../engine/launch.ts';
+import { findModel, findPackArch, findPackGguf, findUtilProgram, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
 import { hasAddon } from '../packs/addons.ts';
+import { readModelName } from '../packs/packs.ts';
 import { addAgentRoutes } from './agent-routes.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
 import { ApiMonitor } from './api-monitor.ts';
 import { findMissingBuildTools, openBuildWindow } from './build-window.ts';
 import { type ChatHost } from './chat-api.ts';
-import { findFile, HttpError, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic } from './http.ts';
+import { findGraphicsMemory } from './graphics-memory.ts';
+import {
+    findFile, HttpError, openFolder, readJson, Router, sendHttpError, sendJson, serveFile, serveStatic,
+} from './http.ts';
 import { LoadedModel } from './model.ts';
+import {
+    addApiKeyIfNeeded, decideAccess, findLanAddresses, getCorsHeaders, getRequiredKey, isAllAddresses,
+    isFromThisComputer, planListening, readServerSettings, saveServerSettings, type ListenPlan, type NetworkOptions,
+    type ServerSettings
+} from './network.ts';
 import { handleChatCompletions, handleModels } from './openai.ts';
 import { handleResponses } from './responses.ts';
 import { ModelConfigStore } from './model-config-store.ts';
+import { checkRemoteEdit } from './remote-edits.ts';
 import { chatWithTools } from './tool-loop.ts';
+import { findUnconfiguredModels } from './unconfigured-models.ts';
 import { getEngineFolders, type StrataqFolders } from './user-folders.ts';
 
-/** Where the server listens and where it keeps its files. */
-export interface AppOptions {
-    host: string;
+/** Where the server listens and where it keeps its files. NetworkOptions say who may use it, with the saved
+ *  ServerSettings. */
+export interface AppOptions extends NetworkOptions {
     port: number;
     /** Where the server finds and keeps its files: model configurations, logs, engines and models. */
     folders: StrataqFolders;
@@ -45,8 +61,6 @@ export interface AppOptions {
     /** Folder of the benchmark results (the checkout's `benchmarks`), served read-only at `/benchmarks/` for the
      *  benchmarks page; not served if absent. */
     benchmarksFolder?: string;
-    /** Key that clients on other computers must send; clients on this computer need none. */
-    apiKey?: string;
     /** The tool server file: the MCP servers whose tools the Chat tab can use, in Claude Desktop's format. Default:
      *  `mcp.json` in the user data folder. */
     mcpFile?: string;
@@ -67,9 +81,11 @@ const MODELS_ONLY_LOCAL = 'Models can be downloaded only on the computer that ru
 const CATALOG_FILE = path.join(STRATAQ_FOLDER, 'data', 'downloadable-models.json');
 
 /** Gets the add-ons that Strataq can download for the model whose (first) file is `modelFile`, of architecture
- *  `arch`, and whether it has each; undefined if the catalog has no family of that architecture. */
+ *  `arch`, and whether it has each; undefined if the catalog has no family of the model (findModelFamily). */
 async function getModelAddons(modelFile: string, arch: string): Promise<ModelAddon[] | undefined> {
-    const family = (await readCatalog(CATALOG_FILE).catch(() => undefined))?.families.find(f => f.arch === arch);
+    const catalog = await readCatalog(CATALOG_FILE).catch(() => undefined);
+    const family = catalog && findModelFamily(catalog, modelFile, arch,
+        await readModelName(modelFile).catch(() => undefined));
     return family && Promise.all(family.addons.map(async a => ({ family: family.id, kind: a.kind, title: a.title,
         about: a.about, size: getAddonSize(a), present: await hasAddon(modelFile, arch, a.kind) })));
 }
@@ -86,37 +102,83 @@ export class AppServer implements ChatHost {
     readonly engineFolders: EngineFolders;
     /** The models and add-ons being downloaded, and those downloaded before. */
     readonly downloads: DownloadQueue;
+    /** True once the reader declined the engine downloads that the page offers when it opens ("Not now"), so that
+     *  the page does not ask again until the server starts again. */
+    private isSetupDeclined = false;
     /** The GPUs', disks', processors' and RAM's readings for the Monitor tab. */
     readonly hardware = new HardwareMonitor(() => this.findHardwareCommand());
     model?: LoadedModel;
     private loading?: string;
     private loadingStep?: string;
-    private modelError?: string;
+    private modelError?: Problem;
+    /** ServerStatus.finishedDownloads. */
+    private finishedDownloads = 0;
     private readonly statsHistory: EngineStats[] = [];
     private readonly router = new Router();
     private url = '';
+    /** The server's own settings, read again whenever it decides where to listen. */
+    private settings: ServerSettings = {};
+    /** The HTTP server and why it listens where it does. */
+    private listener?: { server: Server; plan: ListenPlan };
 
     constructor(options: AppOptions) {
         this.options = options;
         this.configs = new ModelConfigStore(options.folders.userData);
         this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.userData, MCP_FILE_NAME));
         this.engineFolders = getEngineFolders(options.folders);
-        this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'));
+        this.downloads = new DownloadQueue(path.join(options.folders.appData, 'downloads.json'), () => {
+            this.finishedDownloads++;
+            // A download can supply a missing engine; unrelated load failures still need attention.
+            if (this.modelError?.message.includes('not on this computer yet'))
+                this.modelError = undefined;
+        });
         this.addRoutes();
     }
 
-    /** Starts listening on `requestedPort` (default: the options' port); returns the address of the web UI. */
+    /** Starts listening on `requestedPort` (default: the options' port), on this computer only or for other
+     *  computers too as the options and the saved settings say; returns the address of the web UI. */
     async listen(requestedPort = this.options.port): Promise<string> {
-        const server = createServer(
-            (req, res) => void this.handle(req, res).catch(error => sendHttpError(res, error)));
-        await new Promise<void>((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(requestedPort, this.options.host, resolve);
-        });
+        const plan = await this.readSettingsAndPlan();
+        await this.listenOn(requestedPort, plan);
         await this.mcp.reload();
-        const { port } = server.address() as AddressInfo;
-        const host = this.options.host === '0.0.0.0' || this.options.host === '::' ? '127.0.0.1' : this.options.host;
-        return (this.url = `http://${host.includes(':') ? `[${host}]` : host}:${port}`);
+        const host = isAllAddresses(plan.host) ? '127.0.0.1' : plan.host;
+        return (this.url = `http://${host.includes(':') ? `[${host}]` : host}:${this.getPort()}`);
+    }
+
+    /** Saves a change to the use from other computers and, if it changes where the server listens, listens there
+     *  instead, on the same port. Requests under way go on. */
+    async changeNetwork(change: NetworkChange): Promise<NetworkInfo> {
+        if (change.exposure !== undefined && !isNetworkExposure(change.exposure))
+            throw new RangeError(`exposure must be one of ${NETWORK_EXPOSURES.join(', ')}.`);
+        if (change.requireApiKey !== undefined && typeof change.requireApiKey !== 'boolean')
+            throw new RangeError('requireApiKey must be true or false.');
+        await this.saveSettings({ ...this.settings, ...change.exposure && { exposure: change.exposure },
+            ...change.requireApiKey !== undefined && { requireApiKey: change.requireApiKey } });
+        const plan = await this.readSettingsAndPlan(), old = this.listener!;
+        if (plan.host !== old.plan.host) {
+            const port = this.getPort();
+            old.server.close();
+            await this.listenOn(port, plan).catch(async (e: unknown) => {
+                await this.listenOn(port, old.plan);
+                throw e;
+            });
+        }
+        return this.getNetworkInfo(true);
+    }
+
+    /** Gets what the Connect section shows about use from other computers; the API key only for `forThisComputer`.
+     */
+    getNetworkInfo(forThisComputer: boolean): NetworkInfo {
+        const { plan } = this.listener!;
+        const requiredKey = getRequiredKey(this.options, this.settings);
+        const lanAddresses = !plan.exposed ? [] : isAllAddresses(plan.host) ? findLanAddresses() : [plan.host];
+        return {
+            exposure: this.settings.exposure ?? 'auto', fixedBy: plan.fixedBy, autoExpose: !!this.options.autoExpose,
+            exposed: plan.exposed, addresses: lanAddresses.map(a => `http://${a}:${this.getPort()}`),
+            requireApiKey: !!requiredKey, keyFromCommandLine: !!this.options.apiKey,
+            apiKey: forThisComputer ? this.options.apiKey ?? this.settings.apiKey : undefined,
+            canChange: forThisComputer,
+        };
     }
 
     requireModel(): LoadedModel {
@@ -142,13 +204,13 @@ export class AppServer implements ChatHost {
             const model = this.model = await LoadedModel.load(entry, this.options.folders.logs, this.engineFolders,
                 line => this.loadingStep = line);
             this.statsHistory.length = 0;
-            model.engine.once('exit', code => {
+            model.engine.once('exit', () => {
                 if (this.model !== model)
                     return;
                 this.model = undefined;
                 void model.unload().catch(error => console.error('[strataq] Could not close the model:', error));
-                this.modelError = `The engine stopped by itself (exit code ${code}). Its log is in `
-                    + `${this.options.folders.logs}.`;
+                const stop = model.engine.describeStop('The engine stopped by itself');
+                this.modelError = { ...stop, message: `${stop.message} Its log is in ${this.options.folders.logs}.` };
             });
             model.engine.on('stats', (s: EngineStats) => {
                 this.statsHistory.push(s);
@@ -156,7 +218,8 @@ export class AppServer implements ChatHost {
                     this.statsHistory.shift();
             });
         } catch (e) {
-            this.modelError = `The model could not be loaded: ${(e as Error).message}`;
+            const problem = getProblem(e);
+            this.modelError = { ...problem, message: `The model could not be loaded: ${problem.message}` };
             throw e;
         } finally {
             this.loading = this.loadingStep = undefined;
@@ -181,9 +244,10 @@ export class AppServer implements ChatHost {
             model: m && {
                 config: m.entry.name, modelName: m.modelName, family: m.family, maxContext: m.engine.maxContext,
                 info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
+                engineStatus: m.engine.status,
             },
             loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
-            active: this.monitor.getActive(),
+            finishedDownloads: this.finishedDownloads, active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
             agentAccess: !!this.options.grantAgentAccess,
         };
@@ -191,31 +255,23 @@ export class AppServer implements ChatHost {
 
     private async handle(req: IncomingMessage, res: ServerResponse) {
         const url = new URL(req.url ?? '/', 'http://x');
-        const local = isLoopback(req.socket.remoteAddress);
-        if (url.pathname.startsWith('/v1/')) {
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Access-Control-Allow-Headers', '*');
+        const { origin, host } = req.headers;
+        const access = decideAccess({ method: req.method ?? 'GET', path: url.pathname, origin, host,
+            fromThisComputer: isFromThisComputer(req.socket.remoteAddress), sentKey: getKey(req),
+            requiredKey: getRequiredKey(this.options, this.settings) });
+        res.setHeader('Vary', 'Origin');
+        if (access.crossOrigin) {
+            for (const [name, value] of Object.entries(getCorsHeaders(origin!,
+                req.headers['access-control-request-headers'])))
+                res.setHeader(name, value);
+        }
+        if (access.refusal) {
+            sendJson(res, access.refusal.status, { error: { message: access.refusal.message,
+                type: access.refusal.status === 401 ? 'authentication_error' : 'permission_error' } });
+            return;
         }
         if (req.method === 'OPTIONS') {
             res.writeHead(204).end();
-            return;
-        }
-        // A web page on another site must not drive this server through the visitor's browser: refuse names
-        // other than our own (DNS rebinding) and state changes from foreign origins
-        const hostName = (req.headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-        if (isLoopback(this.options.host) && !['localhost', '127.0.0.1', '::1'].includes(hostName)) {
-            sendJson(res, 403, { error: { message: 'Unexpected Host header.' } });
-            return;
-        }
-        if (url.pathname.startsWith('/api/') && req.method !== 'GET' && req.headers.origin
-            && new URL(req.headers.origin).host !== req.headers.host) {
-            sendJson(res, 403, { error: { message: 'Requests from other sites are refused.' } });
-            return;
-        }
-        if (this.options.apiKey && !local
-            && !url.pathname.match(/^\/(health|assets\/|index\.html|benchmarks\.html|benchmarks\/|$)/)
-            && getKey(req) !== this.options.apiKey) {
-            sendJson(res, 401, { error: { message: 'An API key is required.', type: 'authentication_error' } });
             return;
         }
         if (!await this.router.handle(req, res) && !(req.method === 'GET' && this.serveFile(req, res, url.pathname)))
@@ -246,17 +302,31 @@ export class AppServer implements ChatHost {
                 throw new RangeError('mcp_servers must be a list of server names.');
             if (!servers.length)
                 return undefined;
-            requireLocalTools(req);
+            requireLocal(req, MCP_ONLY_LOCAL);
             return (model, conversation, options) => chatWithTools(model, conversation, options, this.mcp, servers);
         }));
         addAgentRoutes(r, this.mcp, !!this.options.grantAgentAccess, requireLocalHost);
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
-        r.add('GET', '/api/model-configs', async (_, res) => sendJson(res, 200, {
-            folder: this.configs.folder, configs: await this.configs.list(), loaded: this.model?.entry.name,
-        }));
+        r.add('GET', '/api/network', (req, res) =>
+            sendJson(res, 200, this.getNetworkInfo(isFromThisComputer(req.socket.remoteAddress))));
+        r.add('PUT', '/api/network', async (req, res) => {
+            requireLocal(req, 'Who may use Strataq can be changed only on the computer that runs it.');
+            sendJson(res, 200, await this.changeNetwork(await readJson<NetworkChange>(req)));
+        });
+        r.add('GET', '/api/model-configs', async (req, res) => {
+            const configs = await this.configs.list();
+            sendJson(res, 200, { folder: this.configs.folder, configs, loaded: this.model?.entry.name,
+                unconfigured: await findUnconfiguredModels(this.options.folders.models, this.downloads.getStates(),
+                    configs),
+                fromOtherComputer: !isFromThisComputer(req.socket.remoteAddress) } satisfies ModelConfigList);
+        });
         r.add('PUT', '/api/model-configs/:name', async (req, res, p) => {
             const body = await readJson<{ config: ModelConfig; oldName?: string }>(req);
+            // Another computer could otherwise make Strataq run any program (remote-edits.ts)
+            if (!isFromThisComputer(req.socket.remoteAddress))
+                await checkRemoteEdit(body.oldName ? await this.configs.get(body.oldName)
+                    : this.getUnsavedEntry(getNewModelConfig()), body.config);
             sendJson(res, 200, await this.configs.save(p.name, body.config, body.oldName));
         });
         r.add('DELETE', '/api/model-configs/:name', async (_, res, p) => {
@@ -304,6 +374,19 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, start);
         });
 
+        r.add('GET', '/api/engines/setup', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            const plan = await planEngineSetup(this.engineFolders);
+            const downloads = getSetupDownloads(plan, this.engineFolders);
+            sendJson(res, 200, { ready: !downloads.length && !plan.problem, downloads, problem: plan.problem,
+                pathTooLong: plan.pathTooLong, cause: plan.cause, canBuild: !!this.options.folders.checkout,
+                declined: this.isSetupDeclined } satisfies EngineSetupCheck);
+        });
+        r.add('POST', '/api/engines/setup/decline', async (req, res) => {
+            requireLocal(req, MODELS_ONLY_LOCAL);
+            this.isSetupDeclined = true;
+            sendJson(res, 200, {});
+        });
         r.add('POST', '/api/engines/download', async (req, res) => {
             requireLocal(req, MODELS_ONLY_LOCAL);
             sendJson(res, 200, { title: await this.downloadEngines() });
@@ -327,6 +410,8 @@ export class AppServer implements ChatHost {
                 this.downloads.pause(p.id);
             else if (p.action === 'resume')
                 this.downloads.resume(p.id);
+            else if (p.action === 'open-folder')
+                openFolder(this.downloads.getStates().find(d => d.id === p.id)?.folder);
             else
                 throw new HttpError(404, `A download cannot "${p.action}".`);
             sendJson(res, 200, await this.getDownloadsOverview());
@@ -339,11 +424,11 @@ export class AppServer implements ChatHost {
 
         // MCP servers run programs with the user's rights, and the file may hold keys: for this computer only
         r.add('GET', '/api/mcp', (req, res) => {
-            requireLocalTools(req);
+            requireLocal(req, MCP_ONLY_LOCAL);
             sendJson(res, 200, this.mcp.getOverview());
         });
         r.add('PUT', '/api/mcp', async (req, res) => {
-            requireLocalTools(req);
+            requireLocal(req, MCP_ONLY_LOCAL);
             await this.mcp.save((await readJson<{ text: string }>(req)).text);
             sendJson(res, 200, this.mcp.getOverview());
         });
@@ -365,7 +450,11 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, await addSystemSizes(report));
         });
         r.add('GET', '/api/stats', (_, res) => sendJson(res, 200, this.statsHistory));
-        r.add('GET', '/api/hardware', (_, res) => sendJson(res, 200, this.hardware.getHistory()));
+        r.add('GET', '/api/hardware', (req, res) => {
+            // (the readings start strataq-util)
+            requireLocal(req, 'The hardware readings are shown only on the computer that runs Strataq.');
+            sendJson(res, 200, this.hardware.getHistory());
+        });
 
         r.add('GET', '/api/requests', (_, res) => sendJson(res, 200, this.monitor.list()));
         r.add('GET', '/api/requests/:id', (_, res, p) => {
@@ -386,28 +475,26 @@ export class AppServer implements ChatHost {
         });
     }
 
-    /** Queues the download of the newest prebuilt engine package for this computer's graphics card, which is unpacked
-     *  into a folder of its own among the downloaded engines. Returns the download's title. Throws an HttpError if
-     *  the computer has no card Strataq's engines run on or no release has a package for it. */
+    /** Queues the downloads that the computer lacks to run Strataq's engines on its graphics card (planEngineSetup):
+     *  the newest release's engine package and the GPU libraries it needs. Returns their titles. Throws an HttpError
+     *  if no downloads can be offered. */
     private async downloadEngines(): Promise<string> {
-        const backend = await findCardKind();
-        if (!backend)
-            throw new HttpError(409, 'No NVIDIA or AMD graphics card was found. Strataq\'s engines need one of them.');
-        const found = await findEnginePackage(backend);
-        if (!found)
-            throw new HttpError(404, `No release of Strataq has engines for ${process.platform === 'win32'
-                ? 'Windows' : 'Linux'} with ${backend === 'cuda' ? 'an NVIDIA' : 'an AMD'} card yet.`);
-        const folder = this.engineFolders.downloads;
-        const title = `Strataq's engines ${found.release} for ${backend === 'cuda' ? 'NVIDIA' : 'AMD'} cards`;
-        this.downloads.add({ title, folder, items: [{ file: path.join(folder, found.name), link: found }],
-            unpackTo: path.join(folder, found.name.replace(/\.(zip|tar\.gz)$/, '')) });
-        return title;
+        const plan = await planEngineSetup(this.engineFolders);
+        if (plan.problem)
+            throw new HttpError(409, plan.problem);
+        const titles = getSetupDownloads(plan, this.engineFolders).map(d => d.title);
+        if (!titles.length)
+            throw new HttpError(409, 'This computer has the engines for its card already.');
+        void queueEngineSetup(plan, this.engineFolders, this.downloads)
+            .catch(e => console.error('[strataq] Could not download the engines:', e));
+        return titles.join(' and ');
     }
 
-    /** Gets what the Models tab shows about downloads: the catalog, the downloads and where they go. */
+    /** Gets what the Download tab shows: the catalog, the downloads, where they go and the computer's memory. */
     private async getDownloadsOverview(): Promise<DownloadsOverview> {
         return { catalog: await readCatalog(CATALOG_FILE), downloads: this.downloads.getStates(),
-            modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9 };
+            modelsFolder: this.options.folders.models, ramGB: os.totalmem() / 1e9,
+            graphicsGB: await findGraphicsMemory() / 1e9 };
     }
 
     /** Gets the command that starts the engine of the model configuration a request sends, to run the engine for what
@@ -424,11 +511,11 @@ export class AppServer implements ChatHost {
         return { name: 'unsaved', file: path.join(this.configs.folder, 'unsaved.json'), config };
     }
 
-    /** Gets the command of the newest strataq-util among the engine builds, which reads the GPUs and disks, or
-     *  undefined when there is none. */
+    /** Gets the command of the newest strataq-util among the engine builds that can run, which reads the GPUs and
+     *  disks, or undefined when there is none. */
     private findHardwareCommand() {
-        const build = findEngineBuild('strataq-util', this.engineFolders);
-        return build && { exe: build.exe, args: ['--hardware-monitor'], env: addLibDirs(process.env, build.libDirs) };
+        const util = findUtilProgram(this.engineFolders);
+        return util && { ...util, args: ['--hardware-monitor'] };
     }
 
     /** Writes changed live settings into the loaded model configuration's engine arguments, as its new defaults.
@@ -446,6 +533,44 @@ export class AppServer implements ChatHost {
         }
         entry.config.args = args;
         await this.configs.save(entry.name, entry.config, entry.name);
+    }
+
+    /** Reads the saved settings and decides where to listen, making the API key the first time that other computers
+     *  can reach the server. */
+    private async readSettingsAndPlan(): Promise<ListenPlan> {
+        this.settings = await readServerSettings(this.settingsFile);
+        const plan = planListening(this.options, this.settings);
+        const settings = addApiKeyIfNeeded(plan, this.options, this.settings);
+        if (settings !== this.settings)
+            await this.saveSettings(settings);
+        return plan;
+    }
+
+    /** Starts a new HTTP server listening as `plan` says, which becomes the server's listener. Throws EADDRINUSE if
+     *  the port is taken. */
+    private async listenOn(port: number, plan: ListenPlan) {
+        // Windows lets a program listen on all addresses while another (another Strataq, say) listens on 127.0.0.1 at
+        // the same port and gets this computer's requests: count the port as taken then
+        if (isAllAddresses(plan.host) && port !== 0) {
+            const probe = await startListening(createServer(), port, '127.0.0.1');
+            await new Promise(done => probe.close(done));
+        }
+        const server = await startListening(createServer(
+            (req, res) => void this.handle(req, res).catch(error => sendHttpError(res, error))), port, plan.host);
+        this.listener = { server, plan };
+    }
+
+    private getPort() {
+        return (this.listener!.server.address() as AddressInfo).port;
+    }
+
+    private get settingsFile() {
+        return path.join(this.options.folders.userData, SERVER_SETTINGS_FILE_NAME);
+    }
+
+    private async saveSettings(settings: ServerSettings) {
+        await saveServerSettings(this.settingsFile, settings);
+        this.settings = settings;
     }
 }
 
@@ -475,9 +600,17 @@ async function addSystemSizes(report: MemoryReport): Promise<MemoryReport> {
     return report;
 }
 
+/** Starts `server` listening; resolves to it once it listens. */
+function startListening(server: Server, port: number, host: string): Promise<Server> {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => resolve(server));
+    });
+}
+
 /** Refuses a request from another computer with `message`. */
 function requireLocal(req: IncomingMessage, message: string) {
-    if (!isLoopback(req.socket.remoteAddress))
+    if (!isFromThisComputer(req.socket.remoteAddress))
         throw new HttpError(403, message);
 }
 
@@ -492,16 +625,14 @@ function requireLocalHost(req: IncomingMessage, message: string) {
         throw new HttpError(403, message);
 }
 
-function requireLocalTools(req: IncomingMessage) {
-    requireLocalHost(req, MCP_ONLY_LOCAL);
-}
-
 function isLoopback(address = '') {
     const a = address.toLowerCase();
     return a === 'localhost' || a === '::1' || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(a);
 }
 
-function getKey(req: IncomingMessage) {
-    return req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer\s+/i, '');
+/** Gets the API key a request sends, as `x-api-key` or `Authorization: Bearer`. */
+function getKey(req: IncomingMessage): string | undefined {
+    const key = req.headers['x-api-key'];
+    return (Array.isArray(key) ? key[0] : key) ?? req.headers.authorization?.replace(/^Bearer\s+/i, '');
 }
 

@@ -17,7 +17,7 @@ drafting helpers.
 Qwen3.8 has, or that are compiled for its shapes (`core/geometry.hpp`): QSA attention with its indexer, selection and
 K/V formats (`qsa*`, `kv_*`), the gated residual (`gr`, `fused_gr`), the GDN layer and the verify window (`gdn`,
 `native_gdn*`, `verify_kernels`), the per-layer embeddings (`ple`, `ngram`), the grouped GPU experts and the shared
-expert, the control vectors; and the prompt path (`prefill/prefill*.cpp`) with its
+expert; and the prompt path (`prefill/prefill*.cpp`) with its
 element-wise and recurrent kernels.
 
 See [docs/ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md) for the layers and

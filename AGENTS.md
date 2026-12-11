@@ -72,9 +72,9 @@ Facts you must not invent:
 - Tests: in `app/`, `npm test` (vitest; the tokenizer, template and engine tests use a model pack and the engine's
   `request_protocol_driver` where they find them, and are skipped otherwise), `npm run typecheck`. The engine's CPU
   checks: `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check` in `engine/`.
-  The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list), which
-  ctest also runs: `node --test "tools/source-rules/*.test.ts"` in the checkout (`npm run typecheck` checks their
-  types).
+  The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list) and of
+  `data/` (every file in it is named outside it), which ctest also runs: `node --test "tools/source-rules/*.test.ts"`
+  in the checkout (`npm run typecheck` checks their types).
   Engine speed A/B: `npm run ab -- <config> A:exe=... B:exe=...` in `app/`; it also measures prompt speed at
   several sizes and compares the arms' answers in the same starts. Use it rather than a script of your own. Whether
   a change moved the paged engines' answers: `npm run parity -- run <config> --out <dir> [--exact]` in `app/`

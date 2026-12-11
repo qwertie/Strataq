@@ -19,8 +19,7 @@ namespace strata::qwen38 {
 bool get_session_model_fingerprint(const Model& m, const strata::core::ExpertSource* experts, uint64_t& fingerprint,
                                    std::string& err, const std::function<void()>& next_file = {});
 /// Gets the fingerprint of `m`'s resolved settings that change what a saved conversation's bytes mean: its rope, the
-/// loaded control vectors, the K/V format and the arithmetic switches.  Sampling, seeds, draft tuning and the expert
-/// tier are not in it.
+/// K/V format and the arithmetic switches.  Sampling, seeds, draft tuning and the expert tier are not in it.
 uint64_t get_session_config_fingerprint(const Model& m);
 
 }  // namespace strata::qwen38

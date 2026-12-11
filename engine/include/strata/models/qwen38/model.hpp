@@ -221,8 +221,6 @@ public:
     strata::core::NativeDense native_dense;
     int32_t* d_mrope = nullptr;       ///< --vision: each cell's (t, h, w) for the rope kernels, on the device
     std::vector<int32_t> mrope_host;  ///< ... and its host copy
-    std::string cvec_summary = "0";   ///< the loaded control vectors as INFO reports them
-    uint64_t cvec_digest = 0;         ///< identifies the loaded control vectors, for session files (0: none)
     strata::core::SessionState ss;    ///< the engine's own session
     void* sbuf = nullptr;             ///< `ss`'s memory, sized to CUDA0's own layer range after the layer-split search
     cudaStream_t main_stream = nullptr;
@@ -317,7 +315,7 @@ private:
     /// layer split, of CUDA0's layers only).
     int load_dense_weights(LoadState& ls);
     /// Sets the layer kernels' switches and makes what the layers' graphs capture: the image-position table, the
-    /// control vectors, the main stream, the half dump and the doorbell.
+    /// main stream, the half dump and the doorbell.
     int configure_layers(LoadState& ls);
     /// Opens the per-layer embedding (PLE) table and wires it and its weights into the session, then allocates the CPU
     /// pool's expert outputs.

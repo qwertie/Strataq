@@ -50,7 +50,6 @@
 #include "strata/models/qwen38/kernels/qsa_prompt_attn.hpp"
 #include "strata/models/qwen38/kernels/fused_gr.hpp"
 #include "strata/models/qwen38/kernels/route_prior.hpp"
-#include "strata/models/qwen38/kernels/cvec.hpp"
 #include "strata/models/qwen38/kernels/gr.hpp"
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "strata/models/qwen38/kernels/kv_q8.hpp"
@@ -1393,9 +1392,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             wi[h] = need(v, (std::string(pfx[h]) + "inject.weight").c_str(), err);
             if (!wn[h] || !wd[h] || !wu[h] || !wi[h]) return false;
         }
-        // the previous layer's FFN write, folded into this layer's first read (a control vector after it has
-        // already applied it)
-        bool pending = l > 0 && !cvec().covers(l - 1);
+        bool pending = l > 0;   // the previous layer's FFN write, folded into this layer's first read
         if (l == 1 && ple_on) {
             if (grp == 0) {
                 wait_flag_ge(m_flag_, 1, cs);
@@ -2276,8 +2273,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     static const bool fuse_head_gr_env = [] {
         return strata::settings().is_on("fuse-head-gr", false);
     }();
-    const bool fuse_head_gr = fuse_head_gr_env && (le_ == g.n_layers) && (head_ != nullptr && head_->loaded()) &&
-                              !cvec().covers(g.n_layers - 1);
+    const bool fuse_head_gr = fuse_head_gr_env && (le_ == g.n_layers) && (head_ != nullptr && head_->loaded());
     auto post = [&](int64_t l, int grp) -> bool {
         const int tb = tb_[grp], te = te_[grp], n = te - tb;
         const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
@@ -2406,14 +2402,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (!ar_on())   // the lane's rows: the CPU's experts and the other GPUs'
             strata::models::lane_wait_add(lane_box_.device(ring), ring, bo_ + tb * N, (size_t) N, n, (int) N, cs);
         stamp(l, 24, grp);
-        if (l == g.n_layers - 1) {
-            if (!fuse_head_gr) {
-                if (dec_batch && !g_no_multi_gr) gr_write_multi(Rt(tb), bo_ + tb * N, inj2_ + tb * HC, gs, Rt(tb), n, cs);
-                else for (int t = tb; t < te; ++t) gr_write(Rt(t), bo_ + t * N, inj2_ + t * HC, gs, Rt(t), cs);
-                if (cvec().covers(l)) cvec_apply(Rt(tb), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs);
-            }
-        } else if (cvec().covers(l)) {
-            cvec_apply(Rt(tb), l, n, HC * N, bo_ + tb * N, N, inj2_ + tb * HC, HC, true, cs);
+        if (l == g.n_layers - 1 && !fuse_head_gr) {
+            if (dec_batch && !g_no_multi_gr) gr_write_multi(Rt(tb), bo_ + tb * N, inj2_ + tb * HC, gs, Rt(tb), n, cs);
+            else for (int t = tb; t < te; ++t) gr_write(Rt(t), bo_ + t * N, inj2_ + t * HC, gs, Rt(t), cs);
         }
         return true;
     };

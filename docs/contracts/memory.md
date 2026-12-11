@@ -6,7 +6,7 @@ The shared protocol is defined in
 
 Each `MEMORY` line identifies a GPU, RAM or SSD and its sizes and settings.
 The `SETTINGS` line names each setting that can change while the engine runs as the settings list does
-([settings.md](settings.md)): its flag without `--`, such as `rows=4`, `conversation-tokens=8192` or
+([settings.md](settings.md)): its flag without `--`, such as `rows=4`, `max-context-live=8192` or
 `draft-rule=exact`. Its value is in the form `CHANGE_SETTINGS` takes and the flag takes: words such as `on`, `off`
 and `auto` for the settings that take words, and `gpu-mib=18000,10000` with one size in MiB per card, in the order
 of the cards' `MEMORY` lines. `CHANGE_SETTINGS` takes the same names, or an alias the list registers for one (such
@@ -120,11 +120,12 @@ displayed conversation counts. Admission and decode growth both enforce the
 allowance, pausing idle caches first and then the lowest-priority running request
 when needed. Equal priorities keep older requests running first.
 
-`conversation-tokens` is the per-conversation token limit, and `context_capacity` is the
-capacity loaded into the model. The latter also advertises that `conversation-tokens` may
-change live. Both `conversation-tokens` and `tokens-max` may change in `CHANGE_SETTINGS`,
-but a proposed `conversation-tokens` above either `tokens-max` or `context_capacity` is
-rejected before settings change. `--max-context` still sets loaded capacity.
+`max-context-live` is the per-conversation token limit, and `context_capacity` is the
+capacity loaded into the model. The latter also advertises that `max-context-live` may
+change live. Both `max-context-live` and `tokens-max` may change in `CHANGE_SETTINGS`,
+but a proposed `max-context-live` above either `tokens-max` or `context_capacity` is
+rejected before settings change. At start, a larger `--max-context-live` acts as the smaller of the two, and the
+engine says so. `--max-context` still sets loaded capacity.
 The memory table shows each conversation's limit beside its token count and
 the shared GPU budget beside the combined count in its footer.
 

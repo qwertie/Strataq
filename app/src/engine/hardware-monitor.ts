@@ -61,7 +61,7 @@ export class HardwareMonitor {
     private start() {
         const command = this.findCommand();
         this.note = command ? undefined
-            : 'GPU readings need strataq-util, which is built and downloaded with the engines. None was found.';
+            : 'GPU readings need strataq-util and its GPU libraries, which are built or downloaded with the engines.';
         if (command)
             this.startChild(command);
         this.timer = setInterval(() => this.addReading(), this.intervalMs);

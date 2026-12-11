@@ -1,4 +1,5 @@
 import { type EngineStats, type HeldConversation } from './engine-types.ts';
+import { type Problem } from './problems.ts';
 
 /** Summary of one API request, as the API monitor lists it. Times are Unix milliseconds. */
 export interface RequestSummary {
@@ -55,13 +56,18 @@ export interface ServerStatus {
         caps: string[];
         /** Why the model cannot read pictures; absent if it can. */
         picturesOff?: string;
+        /** What the engine is still loading after it became ready (the experts, say); absent once it has finished. */
+        engineStatus?: string;
     };
     /** Name of the model configuration being loaded, while its engine starts. */
     loading?: string;
     /** What the load is doing now, while it prepares the model's pack (which takes a while the first time). */
     loadingStep?: string;
     /** Why no model is loaded: the last load failed or the model's engine stopped by itself. */
-    modelError?: string;
+    modelError?: Problem;
+    /** How many downloads have finished since the server started. The page looks again at what depends on downloaded
+     *  files (the engines, say) when it changes. */
+    finishedDownloads: number;
     /** Requests that have not finished. */
     active: RequestSummary[];
     stats?: EngineStats;

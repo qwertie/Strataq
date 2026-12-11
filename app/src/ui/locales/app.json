@@ -279,5 +279,213 @@
         "pt": "Podem piorar a qualidade das respostas. No Strata original não se chamavam truques, mas são.",
         "ru": "Они могут ухудшить качество ответов. В исходной Strata их не называли хаками, но это хаки.",
         "zh": "这些可能降低输出质量。原版 Strata 没有称它们为技巧，但它们确实是。"
+    },
+    "Settings": {
+        "de": "Einstellungen",
+        "es": "Ajustes",
+        "fr": "Réglages",
+        "ja": "設定",
+        "ko": "설정",
+        "pt": "Configurações",
+        "ru": "Настройки",
+        "zh": "设置"
+    },
+    "API key needed": {
+        "de": "API-Schlüssel nötig",
+        "es": "Se necesita la clave de API",
+        "fr": "Clé d'API requise",
+        "ja": "API キーが必要です",
+        "ko": "API 키가 필요합니다",
+        "pt": "Chave de API necessária",
+        "ru": "Нужен ключ API",
+        "zh": "需要 API 密钥"
+    },
+    "Use this key": {
+        "de": "Diesen Schlüssel verwenden",
+        "es": "Usar esta clave",
+        "fr": "Utiliser cette clé",
+        "ja": "このキーを使う",
+        "ko": "이 키 사용",
+        "pt": "Usar esta chave",
+        "ru": "Использовать этот ключ",
+        "zh": "使用此密钥"
+    },
+    "Strataq did not accept the API key this browser kept.": {
+        "de": "Strataq hat den API-Schlüssel, den dieser Browser gespeichert hatte, nicht angenommen.",
+        "es": "Strataq no aceptó la clave de API que guardaba este navegador.",
+        "fr": "Strataq n'a pas accepté la clé d'API que ce navigateur avait gardée.",
+        "ja": "このブラウザーが保存していた API キーを Strataq は受け付けませんでした。",
+        "ko": "Strataq가 이 브라우저에 저장된 API 키를 받아들이지 않았습니다.",
+        "pt": "O Strataq não aceitou a chave de API que este navegador guardou.",
+        "ru": "Strataq не принял ключ API, сохранённый в этом браузере.",
+        "zh": "Strataq 没有接受此浏览器保存的 API 密钥。"
+    },
+    "api-key.question": {
+        "en": "This page was opened from another computer, so Strataq asks for its API key. You find it on the computer that runs Strataq, in the Connect your apps section of the Models tab. This browser keeps it for next time.",
+        "de": "Diese Seite wurde von einem anderen Computer aus geöffnet, daher fragt Strataq nach seinem API-Schlüssel. Du findest ihn auf dem Computer, auf dem Strataq läuft, im Abschnitt „Deine Apps verbinden“ auf dem Tab „Modelle“. Dieser Browser merkt ihn sich für das nächste Mal.",
+        "es": "Esta página se abrió desde otro ordenador, así que Strataq pide su clave de API. La encontrarás en el ordenador que ejecuta Strataq, en la sección Conecta tus aplicaciones de la pestaña Modelos. Este navegador la guarda para la próxima vez.",
+        "fr": "Cette page a été ouverte depuis un autre ordinateur, donc Strataq demande sa clé d'API. Vous la trouverez sur l'ordinateur qui exécute Strataq, dans la section Connecter vos applications de l'onglet Modèles. Ce navigateur la garde pour la prochaine fois.",
+        "ja": "このページは別のコンピューターから開かれたため、Strataq は API キーを求めています。キーは Strataq を実行しているコンピューターの「モデル」タブの「アプリを接続」にあります。このブラウザーは次回のためにキーを保存します。",
+        "ko": "이 페이지는 다른 컴퓨터에서 열렸으므로 Strataq가 API 키를 묻습니다. 키는 Strataq를 실행하는 컴퓨터의 모델 탭에 있는 앱 연결 섹션에서 찾을 수 있습니다. 이 브라우저는 다음을 위해 키를 기억합니다.",
+        "pt": "Esta página foi aberta de outro computador, então o Strataq pede a chave de API dele. Você a encontra no computador que roda o Strataq, na seção Conecte os seus aplicativos da aba Modelos. Este navegador a guarda para a próxima vez.",
+        "ru": "Эта страница открыта с другого компьютера, поэтому Strataq просит его ключ API. Ключ можно найти на компьютере, где работает Strataq, в разделе «Подключение приложений» на вкладке «Модели». Этот браузер запомнит его на следующий раз.",
+        "zh": "此页面是从另一台电脑打开的，所以 Strataq 需要它的 API 密钥。你可以在运行 Strataq 的电脑上，在“模型”标签页的“连接你的应用”部分找到它。此浏览器会保存它，供下次使用。"
+    },
+    "Engines for your card": {
+        "de": "Engines für deine Grafikkarte",
+        "es": "Motores para tu tarjeta",
+        "fr": "Moteurs pour votre carte",
+        "ja": "お使いのカード用のエンジン",
+        "ko": "그래픽 카드용 엔진",
+        "pt": "Motores para a sua placa",
+        "ru": "Движки для вашей видеокарты",
+        "zh": "适用于你的显卡的引擎"
+    },
+    "Not now": {
+        "de": "Nicht jetzt",
+        "es": "Ahora no",
+        "fr": "Pas maintenant",
+        "ja": "今はしない",
+        "ko": "나중에",
+        "pt": "Agora não",
+        "ru": "Не сейчас",
+        "zh": "暂不"
+    },
+    "engine-setup.offer": {
+        "en": "You need to download the engines for your card (GPU) before you can use any AI model. Download now?",
+        "de": "Bevor du ein KI-Modell verwenden kannst, musst du die Engines für deine Grafikkarte (GPU) herunterladen. Jetzt herunterladen?",
+        "es": "Antes de poder usar cualquier modelo de IA, tienes que descargar los motores para tu tarjeta (GPU). ¿Descargarlos ahora?",
+        "fr": "Vous devez télécharger les moteurs pour votre carte (GPU) avant de pouvoir utiliser un modèle d'IA. Les télécharger maintenant ?",
+        "ja": "AI モデルを使う前に、お使いのカード (GPU) 用のエンジンをダウンロードする必要があります。今すぐダウンロードしますか?",
+        "ko": "AI 모델을 쓰려면 먼저 그래픽 카드(GPU)용 엔진을 내려받아야 합니다. 지금 내려받을까요?",
+        "pt": "Você precisa baixar os motores para a sua placa (GPU) antes de usar qualquer modelo de IA. Baixar agora?",
+        "ru": "Прежде чем пользоваться какой-либо моделью ИИ, нужно скачать движки для вашей видеокарты (GPU). Скачать сейчас?",
+        "zh": "在使用任何 AI 模型之前，你需要下载适用于你的显卡（GPU）的引擎。现在下载吗？"
+    },
+    "{name} ({size}, plus {chipSize} for your card's chip, from {source})": {
+        "de": "{name} ({size}, dazu {chipSize} für den Chip deiner Grafikkarte, von {source})",
+        "es": "{name} ({size}, más {chipSize} para el chip de tu tarjeta, de {source})",
+        "fr": "{name} ({size}, plus {chipSize} pour la puce de votre carte, depuis {source})",
+        "ja": "{name} ({size}、カードのチップ用に {chipSize} 追加、{source} から)",
+        "ko": "{name}({size}, 그래픽 카드 칩용 {chipSize} 추가, {source}에서)",
+        "pt": "{name} ({size}, mais {chipSize} para o chip da sua placa, de {source})",
+        "ru": "{name} ({size}, плюс {chipSize} для чипа вашей видеокарты, с {source})",
+        "zh": "{name}（{size}，另加适用于你的显卡芯片的 {chipSize}，来自 {source}）"
+    },
+    "{name} ({size}, from {source})": {
+        "de": "{name} ({size}, von {source})",
+        "es": "{name} ({size}, de {source})",
+        "fr": "{name} ({size}, depuis {source})",
+        "ja": "{name} ({size}、{source} から)",
+        "ko": "{name}({size}, {source}에서)",
+        "pt": "{name} ({size}, de {source})",
+        "ru": "{name} ({size}, с {source})",
+        "zh": "{name}（{size}，来自 {source}）"
+    },
+    " and ": {
+        "de": " und ",
+        "es": " y ",
+        "fr": " et ",
+        "ja": "、",
+        "ko": ", ",
+        "pt": " e ",
+        "ru": " и ",
+        "zh": "和"
+    },
+    "The engines could not be downloaded: {error}": {
+        "de": "Die Engines konnten nicht heruntergeladen werden: {error}",
+        "es": "No se pudieron descargar los motores: {error}",
+        "fr": "Les moteurs n'ont pas pu être téléchargés : {error}",
+        "ja": "エンジンをダウンロードできませんでした: {error}",
+        "ko": "엔진을 내려받지 못했습니다: {error}",
+        "pt": "Não foi possível baixar os motores: {error}",
+        "ru": "Не удалось скачать движки: {error}",
+        "zh": "无法下载引擎：{error}"
+    },
+    "Look again": {
+        "de": "Erneut suchen",
+        "es": "Buscar de nuevo",
+        "fr": "Chercher à nouveau",
+        "ja": "もう一度探す",
+        "ko": "다시 찾기",
+        "pt": "Procurar de novo",
+        "ru": "Поискать снова",
+        "zh": "重新查找"
+    },
+    "engine-setup.none": {
+        "en": "An engine is required to run AI models, but no engines were found to download online.",
+        "de": "Zum Ausführen von KI-Modellen ist eine Engine nötig, aber online wurden keine Engines zum Herunterladen gefunden.",
+        "es": "Se necesita un motor para ejecutar modelos de IA, pero no se encontró ningún motor para descargar en línea.",
+        "fr": "Un moteur est nécessaire pour exécuter des modèles d'IA, mais aucun moteur à télécharger n'a été trouvé en ligne.",
+        "ja": "AI モデルを実行するにはエンジンが必要ですが、オンラインでダウンロードできるエンジンが見つかりませんでした。",
+        "ko": "AI 모델을 실행하려면 엔진이 필요하지만, 온라인에서 내려받을 수 있는 엔진을 찾지 못했습니다.",
+        "pt": "É preciso um motor para rodar modelos de IA, mas nenhum motor para baixar foi encontrado online.",
+        "ru": "Для запуска моделей ИИ нужен движок, но движков для скачивания в сети не найдено.",
+        "zh": "运行 AI 模型需要引擎，但在网上没有找到可下载的引擎。"
+    },
+    "engine-setup.no-fitting-release": {
+        "en": "No release of Strataq has engines that fit this version of Strataq yet.",
+        "de": "Noch keine Version von Strataq hat Engines, die zu dieser Version von Strataq passen.",
+        "es": "Ninguna versión publicada de Strataq tiene todavía motores que encajen con esta versión de Strataq.",
+        "fr": "Aucune version publiée de Strataq n'a encore de moteurs adaptés à cette version de Strataq.",
+        "ja": "このバージョンの Strataq に合うエンジンを含む Strataq のリリースはまだありません。",
+        "ko": "아직 이 버전의 Strataq에 맞는 엔진이 있는 Strataq 릴리스가 없습니다.",
+        "pt": "Nenhuma versão publicada do Strataq tem ainda motores compatíveis com esta versão do Strataq.",
+        "ru": "Ни в одном выпуске Strataq пока нет движков, подходящих к этой версии Strataq.",
+        "zh": "Strataq 目前还没有任何发布版本带有适合此版本 Strataq 的引擎。"
+    },
+    "engine-setup.unknown-chip": {
+        "en": "Strataq could not find the chip of your AMD card, which decides which of AMD's libraries to download.",
+        "de": "Strataq konnte den Chip deiner AMD-Grafikkarte nicht ermitteln, der bestimmt, welche Bibliotheken von AMD heruntergeladen werden.",
+        "es": "Strataq no pudo averiguar el chip de tu tarjeta AMD, que decide qué bibliotecas de AMD hay que descargar.",
+        "fr": "Strataq n'a pas pu trouver la puce de votre carte AMD, qui détermine quelles bibliothèques d'AMD télécharger.",
+        "ja": "Strataq は AMD カードのチップを特定できませんでした。どの AMD ライブラリをダウンロードするかはチップで決まります。",
+        "ko": "Strataq가 AMD 그래픽 카드의 칩을 찾지 못했습니다. 어떤 AMD 라이브러리를 내려받을지는 칩에 따라 정해집니다.",
+        "pt": "O Strataq não conseguiu identificar o chip da sua placa AMD, que define quais bibliotecas da AMD baixar.",
+        "ru": "Strataq не смог определить чип вашей видеокарты AMD, от которого зависит, какие библиотеки AMD скачивать.",
+        "zh": "Strataq 无法确定你的 AMD 显卡的芯片，而要下载哪些 AMD 库取决于该芯片。"
+    },
+    "engine-setup.build": {
+        "en": "This Strataq runs from its source code, so you can build the engines instead: run Build-engine.cmd (Windows) or Build-engine.sh (Linux) in its folder, or click Build it beside the engine in a model configuration on the Models tab.",
+        "de": "Dieses Strataq läuft aus seinem Quellcode, also kannst du die Engines stattdessen bauen: Führe Build-engine.cmd (Windows) oder Build-engine.sh (Linux) in seinem Ordner aus, oder klicke in einer Modellkonfiguration auf dem Tab „Modelle“ neben der Engine auf „Bauen“.",
+        "es": "Este Strataq se ejecuta desde su código fuente, así que puedes compilar los motores: ejecuta Build-engine.cmd (Windows) o Build-engine.sh (Linux) en su carpeta, o haz clic en Compilarlo junto al motor en una configuración de modelo de la pestaña Modelos.",
+        "fr": "Ce Strataq tourne à partir de son code source, vous pouvez donc compiler les moteurs : lancez Build-engine.cmd (Windows) ou Build-engine.sh (Linux) dans son dossier, ou cliquez sur Le compiler à côté du moteur dans une configuration de modèle de l'onglet Modèles.",
+        "ja": "この Strataq はソースコードから動いているので、代わりにエンジンをビルドできます。フォルダー内の Build-engine.cmd (Windows) か Build-engine.sh (Linux) を実行するか、「モデル」タブのモデル構成でエンジンの横の「ビルドする」をクリックしてください。",
+        "ko": "이 Strataq는 소스 코드에서 실행되므로 대신 엔진을 빌드할 수 있습니다. 폴더에서 Build-engine.cmd(Windows)나 Build-engine.sh(Linux)를 실행하거나, 모델 탭의 모델 구성에서 엔진 옆의 빌드하기를 클릭하세요.",
+        "pt": "Este Strataq roda a partir do código-fonte, então você pode compilar os motores: execute Build-engine.cmd (Windows) ou Build-engine.sh (Linux) na pasta dele, ou clique em Compilar ao lado do motor em uma configuração de modelo na aba Modelos.",
+        "ru": "Этот Strataq запущен из исходного кода, поэтому движки можно собрать: запустите Build-engine.cmd (Windows) или Build-engine.sh (Linux) в его папке или нажмите «Собрать» рядом с движком в конфигурации модели на вкладке «Модели».",
+        "zh": "这个 Strataq 是从源码运行的，所以你可以改为构建引擎：在它的文件夹中运行 Build-engine.cmd（Windows）或 Build-engine.sh（Linux），或在“模型”标签页的模型配置中点击引擎旁边的“构建”。"
+    },
+    "engine-setup.path-too-long": {
+        "en": "The path of Strataq's data folder is too long for AMD's libraries.",
+        "de": "Der Pfad des Datenordners von Strataq ist für die Bibliotheken von AMD zu lang.",
+        "es": "La ruta de la carpeta de datos de Strataq es demasiado larga para las bibliotecas de AMD.",
+        "fr": "Le chemin du dossier de données de Strataq est trop long pour les bibliothèques d'AMD.",
+        "ja": "Strataq のデータフォルダーのパスが長すぎて、AMD のライブラリが使えません。",
+        "ko": "Strataq 데이터 폴더의 경로가 AMD 라이브러리에 비해 너무 깁니다.",
+        "pt": "O caminho da pasta de dados do Strataq é longo demais para as bibliotecas da AMD.",
+        "ru": "Путь к папке данных Strataq слишком длинный для библиотек AMD.",
+        "zh": "Strataq 数据文件夹的路径太长，AMD 的库无法使用。"
+    },
+    "engine-setup.path-too-long-detail": {
+        "en": "Their files would have paths of up to {length} characters in {folder}, and Windows allows {limit}. Start Strataq with a shorter data folder (--app-data) to download them.",
+        "de": "Ihre Dateien hätten in {folder} Pfade mit bis zu {length} Zeichen, und Windows erlaubt {limit}. Starten Sie Strataq mit einem kürzeren Datenordner (--app-data), um sie herunterzuladen.",
+        "es": "Sus archivos tendrían rutas de hasta {length} caracteres en {folder}, y Windows permite {limit}. Inicie Strataq con una carpeta de datos más corta (--app-data) para descargarlas.",
+        "fr": "Leurs fichiers auraient des chemins de {length} caractères au plus dans {folder}, et Windows en permet {limit}. Démarrez Strataq avec un dossier de données plus court (--app-data) pour les télécharger.",
+        "ja": "{folder} では、ファイルのパスが最大 {length} 文字になりますが、Windows で使えるのは {limit} 文字までです。ダウンロードするには、短いデータフォルダー (--app-data) を指定して Strataq を起動してください。",
+        "ko": "{folder}에서는 파일 경로가 최대 {length}자가 되지만, Windows는 {limit}자까지만 허용합니다. 내려받으려면 더 짧은 데이터 폴더(--app-data)로 Strataq를 시작하세요.",
+        "pt": "Os arquivos delas teriam caminhos de até {length} caracteres em {folder}, e o Windows permite {limit}. Inicie o Strataq com uma pasta de dados mais curta (--app-data) para baixá-las.",
+        "ru": "В {folder} пути к их файлам достигли бы {length} символов, а Windows допускает {limit}. Чтобы скачать их, запустите Strataq с более короткой папкой данных (--app-data).",
+        "zh": "在 {folder} 中，它们的文件路径最长会有 {length} 个字符，而 Windows 只允许 {limit} 个。要下载它们，请用更短的数据文件夹 (--app-data) 启动 Strataq。"
+    },
+    "Show the engine's log": {
+        "de": "Protokoll der Engine anzeigen",
+        "es": "Mostrar el registro del motor",
+        "fr": "Afficher le journal du moteur",
+        "ja": "エンジンのログを表示",
+        "ko": "엔진 로그 보기",
+        "pt": "Mostrar o log do motor",
+        "ru": "Показать журнал движка",
+        "zh": "显示引擎日志"
     }
 }

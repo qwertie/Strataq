@@ -1,6 +1,6 @@
 /**
  *  The models Strataq can download, as `data/downloadable-models.json` lists them, and the server's downloads as the
- *  Models tab sees them. Downloading a model is separate from model configurations: a download fills a folder of the
+ *  Download tab sees them. Downloading a model is separate from model configurations: a download fills a folder of the
  *  models folder, and a model configuration then names the model's file.
  */
 
@@ -28,14 +28,20 @@ export interface DownloadFamily {
 export interface DownloadPack {
     /** Name of the pack's folder in its family's folder, which also identifies it in its family (`IQ3_S`). */
     id: string;
-    /** Who made the files (`ISTA-DASLab`, `Unsloth`, `Gyro`); the Models tab recommends ISTA-DASLab first, then
-     *  Unsloth, then Gyro. */
+    /** Who made the files (`ISTA-DASLab`, `Unsloth`, `Gyro`); the Download tab recommends ISTA-DASLab first, then
+     *  Unsloth, then Gyro (MAKERS). */
     maker: string;
     /** One sentence about the pack for the reader, if there is something to say (`fastest`). */
     about?: string;
-    /** Memory the model's weights take, RAM and graphics memory together, in GB (10^9 bytes), where a document
-     *  states it; unknown if absent. */
-    memoryGB?: number;
+    /** True for a pack made for coding (with half of the experts), which is not recommended for other work. */
+    forCoding?: boolean;
+    /** True for a pack that has not been tried with Strataq yet, which is not recommended. */
+    untested?: boolean;
+    /** Memory the model's weights take when all of them are in RAM and graphics memory, in GB (10^9 bytes): every
+     *  tensor of the pack's GGUF files but the table the engine reads from the SSD (Qwen3.8's and Qwen4's per-layer
+     *  embedding table, DeepSeek's Engram). app/scripts/pin-downloads.ts reads it from the files' headers. With less memory,
+     *  the engine reads some experts from the SSD, which is slower. */
+    memoryGB: number;
     files: DownloadFile[];
 }
 
@@ -52,6 +58,9 @@ export interface DownloadAddon {
     files?: DownloadFile[];
     /** Tensors downloaded from a larger release's safetensors files by byte ranges, into one safetensors file. */
     tensors?: TensorDownload;
+    /** What a model's first load turns the add-on into, if it converts it (Qwen3.8's drafter, into a folder of each
+     *  pack): the bytes that takes, and how, for the reader. An add-on without it is used as downloaded. */
+    conversion?: { size: number; about: string };
 }
 
 /** A file of a Hugging Face repository at a fixed commit. */
@@ -142,6 +151,33 @@ export interface DownloadsOverview {
     downloads: DownloadState[];
     /** The server's models folder, where packs go unless the reader chooses another. */
     modelsFolder: string;
-    /** RAM of the server's computer, in GB (10^9 bytes). */
+    /** RAM of the server's computer that the system reports, in GB (10^9 bytes). */
     ramGB: number;
+    /** Memory of the computer's graphics cards in GB: a card's own, or the part of the RAM an APU's settings set aside
+     *  for it, which `ramGB` leaves out; 0 if none was found. */
+    graphicsGB: number;
+}
+
+/** How well a pack fits a computer's memory: with room to spare for the system, other programs and conversations
+ *  (`fits`), with little room (`tight`), or not at all (`too-big`: the engine reads some experts from the SSD). */
+export type PackFit = 'fits' | 'tight' | 'too-big';
+
+/** The makers whose packs are recommended, most preferred first; others come after them. */
+export const MAKERS: readonly string[] = ['ISTA-DASLab', 'Unsloth', 'Gyro'];
+
+/** Gets how well `pack` fits a computer with `memoryGB` of RAM and graphics memory together. Room to spare is 8 GB
+ *  plus a tenth of the memory, for the system, other programs and the engine's conversations. */
+export function getPackFit(pack: DownloadPack, memoryGB: number): PackFit {
+    return pack.memoryGB + 8 + memoryGB / 10 <= memoryGB ? 'fits' : pack.memoryGB <= memoryGB ? 'tight' : 'too-big';
+}
+
+/** Finds the pack of `family` to recommend for a computer with `memoryGB` of RAM and graphics memory together: of
+ *  the most preferred maker (MAKERS) with a pack that fits with room to spare, the largest such pack, since a maker's
+ *  larger packs keep more of the model's quality. Packs for coding and untested packs are left out. Returns undefined
+ *  if none fits. */
+export function findRecommendedPack(family: DownloadFamily, memoryGB: number): DownloadPack | undefined {
+    const fitting = family.packs.filter(x => !x.forCoding && !x.untested && getPackFit(x, memoryGB) === 'fits');
+    const rank = (maker: string) => MAKERS.includes(maker) ? MAKERS.indexOf(maker) : MAKERS.length;
+    const maker = fitting.map(x => x.maker).sort((a, b) => rank(a) - rank(b))[0];
+    return fitting.filter(x => x.maker === maker).sort((a, b) => b.memoryGB - a.memoryGB)[0];
 }

@@ -21,7 +21,7 @@ export function ModelAddons(p: { addons: ModelAddon[]; modelFile: string }) {
                     {a.present ? <span>✓ {a.title}</span>
                         : requested.includes(a.kind)
                             ? <span className="muted">
-                                {t('{name}: downloading (listed on the Models tab)', { name: a.title })}</span>
+                                {t('{name}: downloading (listed on the Download tab)', { name: a.title })}</span>
                             : <>
                                 <span className="muted">{t('{name} is not on this computer', { name: a.title })}</span>
                                 <InfoTip>{a.about}</InfoTip>

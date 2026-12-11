@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { chooseLanguage, mergeCatalogs, translate, type Catalog } from '../src/base/translation.ts';
+import { describePreparing, STARTING_ENGINE, translateLoadStep } from '../src/base/load-steps.ts';
+import { chooseLanguage, mergeCatalogs, setTranslations, translate, type Catalog } from '../src/base/translation.ts';
 import { checkCatalog, findKeyClashes, findTexts } from '../scripts/i18n/texts.ts';
 
 const CATALOG = mergeCatalogs([
@@ -22,6 +23,33 @@ describe('translate', () => {
     it("chooses the first of the reader's languages that the page has", () => {
         expect(chooseLanguage(['tlh', 'de-AT', 'fr'])).toBe('de');
         expect(chooseLanguage(['tlh'])).toBe('en');
+    });
+});
+
+describe('translateLoadStep', () => {
+    afterEach(() => setTranslations({}, 'en'));
+
+    it("translates the load steps the server writes, and keeps the pack maker's other lines", () => {
+        setTranslations({ [STARTING_ENGINE]: { de: 'Die Engine startet.' },
+            'Preparing the model for the engine (first load only).': { de: 'Vorbereiten.' },
+            'Preparing the model for the engine (first load only): {done} of {total} GB':
+                { de: 'Vorbereiten: {done} von {total} GB' } }, 'de');
+        expect(translateLoadStep(STARTING_ENGINE)).toBe('Die Engine startet.');
+        expect(translateLoadStep(describePreparing())).toBe('Vorbereiten.');
+        expect(translateLoadStep(describePreparing(3e8, 5e8))).toBe('Vorbereiten: 0.3 von 0.5 GB');
+        expect(translateLoadStep('experts.bin: 40 layers')).toBe('experts.bin: 40 layers');
+    });
+
+    it("translates the engine's STATUS texts, and keeps the ones it does not know", () => {
+        setTranslations({ "Reading the model's weights": { de: 'Gewichte lesen' },
+            'Setting up the memory pools': { de: 'Speicherpools einrichten' },
+            'Loading the experts in the background: {percent}%': { de: 'Experten laden: {percent} %' } }, 'de');
+        expect(translateLoadStep("Reading the model's weights")).toBe('Gewichte lesen');
+        expect(translateLoadStep('Setting up the memory pools')).toBe('Speicherpools einrichten');
+        expect(translateLoadStep('Loading the experts in the background: 42%')).toBe('Experten laden: 42 %');
+        expect(translateLoadStep('Loading the experts in the background: many')).toBe(
+            'Loading the experts in the background: many');
+        expect(translateLoadStep('Warming up')).toBe('Warming up');
     });
 });
 

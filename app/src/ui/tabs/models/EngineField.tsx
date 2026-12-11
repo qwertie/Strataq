@@ -1,6 +1,6 @@
 import { type Observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 
 import { getEngine, type EngineBuildStart, type EngineCheck } from '../../../base/engines.ts';
 import { type ModelConfig } from '../../../base/model-configs.ts';
@@ -26,6 +26,11 @@ export const EngineField = observer(function EngineField(p: {
     const build = p.check?.builds[engine.name];
     const [choosing, setChoosing] = useState(false);
     const [buildNote, setBuildNote] = useState<{ text: string; failed?: boolean }>();
+
+    useEffect(() => {
+        if (build && !build.missingLibraries)
+            setBuildNote(undefined);
+    }, [build]);
 
     if (config.exe || choosing)
         return (
@@ -53,6 +58,11 @@ export const EngineField = observer(function EngineField(p: {
                         <span className="issue-warning">{t('Strataq\'s engine source changed after this build (an '
                             + 'update, say), so it may lack those changes.', 'engine.stale')}</span>
                         <Button onClick={startBuild}>{t('Build it again')}</Button>
+                    </FlexRow>}
+                    {build.missingLibraries && <FlexRow align="center" wrap>
+                        <span className="issue-warning">{t('It needs {libraries}, which this computer lacks.',
+                            { libraries: build.missingLibraries })}</span>
+                        <Button variant="primary" onClick={startDownload}>{t('Download them')}</Button>
                     </FlexRow>}
                 </>
                 : <FlexRow align="center" wrap>
@@ -92,9 +102,8 @@ export const EngineField = observer(function EngineField(p: {
         try {
             setBuildNote({ text: t('Looking for the engines of the newest release…') });
             const { title } = await callApi<{ title: string }>('POST', '/api/engines/download');
-            setBuildNote({ text: t('Downloading {name}; the downloads list on the Models tab shows how far it is. '
-                + 'When it has finished, Strataq finds the program by itself.', { name: title },
-                'engine.downloading') });
+            setBuildNote({ text: t('Downloading {name}; the Download tab shows how far it is. When it has finished, '
+                + 'Strataq finds the program by itself.', { name: title }, 'engine.downloading') });
         } catch (e) {
             setBuildNote({ text: (e as Error).message, failed: true });
         }

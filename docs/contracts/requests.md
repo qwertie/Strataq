@@ -179,6 +179,28 @@ server reads from its log (`CUDA<n>`: the engine's device number, also on HIP):
 strata serve: layer split: layers 0-19 (CUDA0), 20-39 (CUDA1), one hand-off per window
 ```
 
+## Status
+
+The paged engines say what they are loading on untagged `STATUS` lines, for the page to show in place of a fixed
+sentence. The text is in plain words; a line with no text says the engine has finished.
+
+```text
+STATUS Reading the model's weights
+STATUS Setting up the memory pools
+READY 262144 stop conversations memory preempt settings requests
+STATUS Loading the experts in the background: 42%
+STATUS
+```
+
+Lines come before `READY` (the start) and after it (the experts, which fill the pools while the engine already
+serves). `READY` ends a status sent before it. Progress lines come at most four times a second. `strata-q36` sends
+none. An app that does not know `STATUS` lines writes them to the engine's log before `READY` and skips them after it,
+like any untagged line it does not know.
+
+The percentage estimates progress against the experts that fit when `READY` is sent; requests can change what
+fits while loading continues. It stays below 100 until the status clears. If loading fails or the engine stops,
+it may exit without a final `STATUS`; the app clears the status when the engine exits.
+
 The app refuses an engine that does not advertise `requests`.
 
 Build `request_protocol_driver` and `request_test` to exercise the shared C++

@@ -42,6 +42,8 @@ interface Question {
     title: string;
     message: ReactNode;
     confirmLabel: string;
+    /** The label of the button that declines; default "Cancel". */
+    cancelLabel?: string;
     danger?: boolean;
     answer(ok: boolean): void;
 }
@@ -62,7 +64,7 @@ export const DialogHost = observer(function DialogHost() {
     };
     return (
         <Dialog title={q.title} onClose={() => answer(false)} width={460} buttons={<>
-            <Button onClick={() => answer(false)}>{t('Cancel')}</Button>
+            <Button onClick={() => answer(false)}>{q.cancelLabel ?? t('Cancel')}</Button>
             <Button autoFocus variant={q.danger ? 'danger' : 'primary'} onClick={() => answer(true)}>
                 {q.confirmLabel}
             </Button>

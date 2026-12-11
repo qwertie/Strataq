@@ -44,14 +44,16 @@ export function parseHelp(text: string): Record<string, string> {
     return out;
 }
 
-/** Parses `--list-settings` output: per line, a setting's name, kind, status, live flag (1 or 0) and doc, separated
- *  by tabs. Lines of another shape are skipped. */
+/** Parses `--list-settings` output: per line, a setting's name, kind, status, live flag (1 or 0), doc and default
+ *  (which older engines leave out), separated by tabs. Lines of another shape are skipped. */
 export function parseSettingsListing(text: string): EngineSetting[] {
     return text.split(/\r?\n/).map(line => line.split('\t'))
-        .filter((f): f is [string, EngineSetting['kind'], EngineSetting['status'], string, string] => f.length === 5
+        .filter((f): f is [string, EngineSetting['kind'], EngineSetting['status'], string, string, ...string[]] =>
+            (f.length === 5 || f.length === 6)
             && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(f[0]) && (f[3] === '0' || f[3] === '1')
             && ENGINE_SETTING_KINDS.some(k => k === f[1]) && ENGINE_SETTING_STATUSES.some(s => s === f[2]))
-        .map(([name, kind, status, live, doc]) => ({ name, kind, status, live: live === '1', doc }));
+        .map(([name, kind, status, live, doc, value]) =>
+            ({ name, kind, status, live: live === '1', doc, ...(value ? { default: value } : {}) }));
 }
 
 /** Runs an engine program with the single argument `arg` once per build of the program, and gets what it printed. */

@@ -18,12 +18,18 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "startMenuFolder": "Strataq"
+        "startMenuFolder": "Strataq",
+        "template": "../../tools/installation/out/installer.nsi",
+        "installerHooks": "../../tools/installation/installer-hooks.nsh"
       }
     },
     "linux": {
       "deb": {
-        "section": "devel"
+        "section": "devel",
+        "files": {
+          "/usr/bin/strataq-web": "../../tools/installation/strataq-web",
+          "/usr/share/applications/strataq-web.desktop": "../../tools/installation/strataq-web.desktop"
+        }
       }
     }
   }

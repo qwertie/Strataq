@@ -52,6 +52,10 @@ namespace strata::kernels::cpu {
 namespace {
 
 inline float h2f(uint16_t h) { return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((int) h))); }
+// (the F16C vector forms: MSVC has no _cvtss_sh)
+inline uint16_t f2h(float f) {
+    return (uint16_t) _mm_extract_epi16(_mm_cvtps_ph(_mm_set_ss(f), _MM_FROUND_TO_NEAREST_INT), 0);
+}
 inline uint32_t u32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
 inline uint16_t u16(const uint8_t* p) { uint16_t v; std::memcpy(&v, p, 2); return v; }
 inline uint64_t u64(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
@@ -586,7 +590,7 @@ template <bool Q8_1> void q8f_quant_avx2_as(const float* x, int n, void* act) {
         h = _mm_max_ps(h, _mm_movehl_ps(h, h));
         const float am = _mm_cvtss_f32(_mm_max_ss(h, _mm_movehdup_ps(h)));
         const float sc = Q8_1 ? std::min(am / 127.0f, 65504.0f) : am / 127.0f;
-        d[b] = Q8_1 ? _cvtsh_ss(_cvtss_sh(sc, _MM_FROUND_TO_NEAREST_INT)) : sc;
+        d[b] = Q8_1 ? h2f(f2h(sc)) : sc;
         if (!(sc > 0.0f)) {
             std::memset(q + 32 * b, 0, 32);
             continue;

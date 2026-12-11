@@ -36,7 +36,7 @@ const VARIABLE = /(?:STRATA|DS4)_[A-Z0-9_]+(?![A-Z0-9_])/g;
 /** CMake cache entries used by the build launchers (the engines' and the picture reader's) and discovery code;
  *  these are not exported to engines. */
 const CMAKE_OPTIONS = new Set(['STRATA_BUILD_DSV41', 'STRATA_BUILD_TESTS', 'STRATA_ENABLE_CUDA', 'STRATA_ENABLE_HIP',
-    'STRATA_PORTABLE', 'STRATA_VISION_CUDA', 'STRATA_VISION_HIP', 'STRATA_VISION_HIP_ARCHS']);
+    'STRATA_MMQ_KQUANTS', 'STRATA_PORTABLE', 'STRATA_VISION_CUDA', 'STRATA_VISION_HIP', 'STRATA_VISION_HIP_ARCHS']);
 /** The suffixes of the code of the programs around the engines: the app, its launchers and the tools. */
 const OTHER_CODE_SUFFIXES = ['.mjs', '.js', '.cjs', '.ts', '.tsx', '.rs', '.sh', '.ps1', '.bat', '.cmd', '.py'];
 /** Matches tests and installed packages among that code, which start no engine of the user's. */

@@ -7,7 +7,8 @@
 macro(strata_gpu_engine)
 if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_core STATIC src/base/gpu/device.cu
-                               src/base/platform/memory.cpp src/base/platform/io_priority.cpp src/core/weights.cpp
+                               src/base/platform/memory.cpp src/base/platform/io_priority.cpp
+                               src/base/platform/library_paths.cpp src/core/weights.cpp
                                src/core/layout.cpp src/base/gpu/runtime.cu src/base/gpu/links.cu)
   target_include_directories(strata_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   if(STRATA_ENABLE_CUDA AND STRATA_EXPERIMENTAL_SM60)
@@ -67,7 +68,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/models/qwen38/kernels/cuda/kv_stream.cu
                           src/models/qwen38/kernels/cuda/kv_q4.cu
                           src/models/qwen38/kernels/cuda/fused_gr.cu
-                          src/models/qwen38/kernels/cuda/cvec.cu
                           src/models/qwen38/kernels/cuda/qsa_decode_attn.cu
                           src/models/qwen38/kernels/cuda/qsa_prompt_attn.cu
                           src/models/common/kernels/cuda/fused_gdn.cu
@@ -1290,10 +1290,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(batch_rows_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(batch_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME batch_rows_parity COMMAND batch_rows_parity)
-  add_executable(cvec_parity src/models/qwen38/kernels/cvec_parity.cpp)
-  target_include_directories(cvec_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(cvec_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME cvec_parity COMMAND cvec_parity)
 
   # The rewritten per-hit and grouped expert kernels vs the previous ones, bitwise (GPU, synthetic, no model).
   # `--bench` adds previous/new timings on engine-like shapes.

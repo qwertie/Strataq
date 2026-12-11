@@ -1,6 +1,6 @@
 [package]
 name = "strataq-desktop"
-version = "0.3.0"
+version = "0.2.60"
 description = "Strataq's desktop window: starts the Strataq server and shows its page"
 edition = "2021"
 license = "MIT"

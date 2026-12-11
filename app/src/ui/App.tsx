@@ -1,37 +1,48 @@
 import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
+import { useEffect, useState } from 'react';
 
 import { LANGUAGES, type Language } from '../base/translation.ts';
 import { DialogHost } from './common/Dialog.tsx';
 import { Button } from './common/fields.tsx';
 import { Tabs } from './common/Tabs.tsx';
-import { server$, useStatusPolling } from './data/server.ts';
+import { refreshModelConfigs, server$, useStatusPolling } from './data/server.ts';
 import { language, setLanguage, t } from './i18n.ts';
+import { ApiKeyDialog } from './parts/ApiKeyDialog.tsx';
+import { offerEngineDownloads } from './parts/offer-engine-downloads.tsx';
 import { AboutTab } from './tabs/about/AboutTab.tsx';
 import { ApiMonitorTab } from './tabs/api-monitor/ApiMonitorTab.tsx';
 import { ChatTab } from './tabs/chat/ChatTab.tsx';
+import { DownloadTab } from './tabs/download/DownloadTab.tsx';
 import { ModelsTab } from './tabs/models/ModelsTab.tsx';
 import { MonitorTab } from './tabs/monitor/MonitorTab.tsx';
+import { SettingsTab } from './tabs/settings/SettingsTab.tsx';
 
 /** The tabs of the page, by key (the URL's hash) and label. */
-const TABS = [['models', t('Models')], ['chat', t('Chat')], ['monitor', t('Monitor')], ['api', t('API Monitor')],
-    ['about', t('About')]] as const;
+const TABS = [['download', t('Download')], ['models', t('Models')], ['chat', t('Chat')],
+    ['monitor', t('Monitor')], ['settings', t('Settings')], ['api', t('API Monitor')], ['about', t('About')]] as const;
 type TabKey = typeof TABS[number][0];
 
-/** The selected tab, kept in the URL's hash so that a reload stays on it. */
-const tab$ = observable<TabKey>(getTabFromHash());
+/** The tab the reader chose, kept in the URL's hash so that a reload stays on it; undefined until they choose one. */
+const tab$ = observable<TabKey | undefined>(getTabFromHash());
 window.addEventListener('hashchange', () => tab$.set(getTabFromHash()));
-tab$.onChange(({ value }) => history.replaceState(null, '', `#${value}`));
+tab$.onChange(({ value }) => {
+    if (value)
+        history.replaceState(null, '', `#${value}`);
+});
 
 /** The whole page: a header with the tabs and the model's state, and the selected tab. */
 export const App = observer(function App() {
     useStatusPolling();
-    const tab = tab$.get();
+    useEffect(() => void offerEngineDownloads(() => tab$.set('download')), []);
+    const [defaultTab, setDefaultTab] = useState<TabKey>();
+    useEffect(() => void findDefaultTab().then(setDefaultTab), []);
+    const tab = tab$.get() ?? defaultTab;
     return (
         <div className="app">
             <header className="app-header">
                 <h1>Strataq</h1>
-                <Tabs selected={tab$} tabs={TABS}/>
+                <Tabs selected={{ get: () => tab, set: key => tab$.set(key) }} tabs={TABS}/>
                 <div style={{ flex: 1 }}/>
                 <StatusPill/>
                 <LanguagePicker/>
@@ -39,12 +50,15 @@ export const App = observer(function App() {
             </header>
             <main className="app-body" style={tab === 'chat' ? { overflow: 'hidden', padding: 0 } : undefined}>
                 {tab === 'models' && <ModelsTab/>}
+                {tab === 'download' && <DownloadTab/>}
                 {tab === 'chat' && <ChatTab/>}
                 {tab === 'monitor' && <MonitorTab/>}
+                {tab === 'settings' && <SettingsTab/>}
                 {tab === 'api' && <ApiMonitorTab/>}
                 {tab === 'about' && <AboutTab/>}
             </main>
             <DialogHost/>
+            <ApiKeyDialog/>
         </div>);
 });
 
@@ -71,6 +85,17 @@ const StatusPill = observer(function StatusPill() {
         </span>);
 });
 
+/** Finds the tab to show until the reader chooses one: Download while there is no model configuration and no
+ *  downloaded model, else Models (also when the list cannot be read). */
+async function findDefaultTab(): Promise<TabKey> {
+    try {
+        await refreshModelConfigs();
+    } catch {
+        return 'models';
+    }
+    return server$.configs.get().length || server$.unconfiguredModels.get().length ? 'models' : 'download';
+}
+
 /** Chooses the page's language. A globe and each language's own name, so that a reader who cannot read the page's
  *  language still finds it. */
 function LanguagePicker() {
@@ -83,9 +108,9 @@ function LanguagePicker() {
         </label>);
 }
 
-function getTabFromHash(): TabKey {
+function getTabFromHash(): TabKey | undefined {
     const key = window.location.hash.slice(1);
-    return TABS.some(([k]) => k === key) ? key as TabKey : 'models';
+    return TABS.find(([k]) => k === key)?.[0];
 }
 
 /** Switches between light and dark, remembering the choice. */

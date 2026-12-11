@@ -4,8 +4,9 @@ import path from 'node:path';
 
 import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type EngineCheck } from '../base/engines.ts';
 import { getArg, getFamily, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
+import { getUsableLibDir } from '../base/gpu-library-paths.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
-import { findModelFile, getModelArgs, preparePack, readModelArch } from '../packs/packs.ts';
+import { findModelFile, getModelArgs, preparePack, readModelArch, readUnsupportedTypes } from '../packs/packs.ts';
 import { findEngineBuild, type EngineFolders } from './builds.ts';
 import { type EngineCommand } from './engine.ts';
 import { type PictureReaderCommand } from './picture-reader.ts';
@@ -109,13 +110,17 @@ export function getTokenizerFolder(entry: ModelConfigEntry): string {
     return path.join(pack, 'tokenizer');
 }
 
-/** Finds the file and architecture of `entry.config.model`, or why they cannot be found; undefined if it is absent. */
+/** Finds the file and architecture of `entry.config.model`, and the types of its weights that its engine cannot run,
+ *  or why they cannot be found; undefined if it is absent. */
 export async function findModel(entry: ModelConfigEntry): Promise<EngineCheck['model']> {
     if (!entry.config.model)
         return undefined;
     try {
         const file = await findModelFile(path.resolve(getWorkingFolder(entry), entry.config.model));
-        return { file, arch: await readModelArch(file) };
+        const arch = await readModelArch(file);
+        // (a model with missing shards is said to be so when it loads)
+        const unsupportedTypes = await readUnsupportedTypes(file, arch).catch(() => []);
+        return { file, arch, ...unsupportedTypes.length && { unsupportedTypes } };
     } catch (e) {
         return { error: (e as Error).message };
     }
@@ -257,23 +262,33 @@ function findReaderPrograms(engineExe: string, hip: boolean, engines: EngineFold
         });
 }
 
-/** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux. */
+/** Gets an environment with `libDirs` first on the library search path: PATH on Windows, LD_LIBRARY_PATH on Linux.
+ *  On Windows a folder too deep for AMD's libraries goes on it by its short name (getUsableLibDir). */
 export function addLibDirs(env: NodeJS.ProcessEnv, libDirs: readonly string[]): NodeJS.ProcessEnv {
     if (!libDirs.length)
         return env;
     // On Windows the variable may be spelled "Path", and a copied environment is case-sensitive
     const name = process.platform === 'win32'
         ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH' : 'LD_LIBRARY_PATH';
-    return { ...env, [name]: [...libDirs, env[name]].filter(Boolean).join(path.delimiter) };
+    return { ...env, [name]: [...libDirs.map(getUsableLibDir), env[name]].filter(Boolean).join(path.delimiter) };
+}
+
+/** Finds the newest strataq-util among the engine builds that can run (the GPU libraries it needs are on the
+ *  computer), and the environment to run it in. It describes the GPUs (`--list-devices`) and reads them for the
+ *  Monitor tab (`--hardware-monitor`). */
+export function findUtilProgram(engines: EngineFolders): { exe: string; env: NodeJS.ProcessEnv } | undefined {
+    const util = findEngineBuild('strataq-util', engines, true);
+    return util ? { exe: util.exe, env: addLibDirs(process.env, util.libDirs) } : undefined;
 }
 
 /** Gets the newest build of the engine that runs a model configuration's model; throws if there is none. */
 function getEngineBuild(entry: ModelConfigEntry, engines: EngineFolders): EngineBuild {
     const engine = getEngine(entry.config);
     const build = findEngineBuild(engine.name, engines);
-    if (!build)
-        throw new Error(`The engine for ${engine.model} (${engine.name}) is not on this computer yet. Edit the `
-            + `model configuration "${entry.name}" on the Models tab, which offers to get it.`);
+    if (!build || build.missingLibraries)
+        throw new Error(`The engine for ${engine.model} (${engine.name}) `
+            + (build ? `needs ${build.missingLibraries}, which this computer lacks` : 'is not on this computer yet')
+            + `. Edit the model configuration "${entry.name}" on the Models tab, which offers to get them.`);
     return build;
 }
 

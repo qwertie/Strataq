@@ -20,25 +20,11 @@ const GROUPS: [EngineSetting['status'], string][] = [
 /** Shows, over the model configuration editor, every setting the model configuration's engine reads
  *  (`--list-settings`) that the editor's catalog does not, with the engine's own descriptions: a filter over names
  *  and descriptions, and a collapsed group per status (expanded while filtering). `field` draws one setting as the
- *  editor does. Used by ModelConfigEditor. */
-export function AdvancedSettings(p: { config: ModelConfig; field(s: SettingInfo): ReactNode; onClose(): void }) {
-    const [settings, setSettings] = useState<EngineSetting[]>();
-    const [error, setError] = useState('');
+ *  editor does; `engine` is the engine's list (useEngineSettings). Used by ModelConfigEditor. */
+export function AdvancedSettings(p: { config: ModelConfig; engine: EngineSettings; field(s: SettingInfo): ReactNode;
+    onClose(): void }) {
+    const { settings, error } = p.engine;
     const [filter, setFilter] = useState('');
-    useEffect(() => {
-        let current = true;
-        setSettings(undefined);
-        setError('');
-        callApi<EngineSetting[]>('POST', '/api/engine-settings', { config: p.config })
-            .then(result => {
-                if (current)
-                    setSettings(result);
-            }, e => {
-                if (current)
-                    setError((e as Error).message);
-            });
-        return () => { current = false; };
-    }, [p.config.exe, p.config.arch, p.config.backend, p.config.cwd, p.config.lib_dirs, p.config.env]);
     const family = getFamily(p.config);
     const catalogFlags = new Set(SETTINGS.filter(s => isForFamily(s, family)).map(s => s.flag));
     const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
@@ -70,4 +56,26 @@ export function AdvancedSettings(p: { config: ModelConfig; field(s: SettingInfo)
                     })}
             </FlexColumn>
         </Dialog>);
+}
+
+/** The settings the engine of a model configuration reads, with their defaults (`--list-settings`), or why they
+ *  could not be read; `settings` is undefined while the engine is asked. */
+export interface EngineSettings {
+    settings?: EngineSetting[];
+    error: string;
+}
+
+/** Asks the engine of model configuration `config` for its settings, again when the engine program or its
+ *  environment changes. */
+export function useEngineSettings(config: ModelConfig): EngineSettings {
+    const [engine, setEngine] = useState<EngineSettings>({ error: '' });
+    useEffect(() => {
+        let current = true;
+        setEngine({ error: '' });
+        callApi<EngineSetting[]>('POST', '/api/engine-settings', { config })
+            .then(settings => current && setEngine({ settings, error: '' }),
+                e => current && setEngine({ error: (e as Error).message }));
+        return () => { current = false; };
+    }, [config.exe, config.arch, config.backend, config.cwd, config.lib_dirs, config.env]);
+    return engine;
 }

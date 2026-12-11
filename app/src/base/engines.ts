@@ -1,5 +1,7 @@
 import { type ModelAddon } from './downloads.ts';
+import { formatBytes } from './format.ts';
 import { getFamily, type ModelConfig } from './model-configs.ts';
+import { t } from './translation.ts';
 
 /** One of Strataq's engine programs and the model it runs. */
 export interface EngineProgram {
@@ -32,19 +34,154 @@ export interface EngineBuild {
     builtAt: number;
     /** `hip` if it was built for AMD cards. */
     backend?: 'hip';
-    /** Folders of the libraries it needs that are not beside it (the ROCm folder of a HIP build). */
+    /** Folders of the libraries it needs that are not beside it: the ROCm folder of a HIP build, or the folder of
+     *  the GPU maker's libraries that an engine package needs (downloaded, or an installed SDK's). */
     libDirs: string[];
+    /** The GPU maker's libraries that an engine package needs and this computer lacks, for readers ("NVIDIA's CUDA
+     *  13.0.2 libraries"); absent if it has them. */
+    missingLibraries?: string;
     /** True if it was built in a source checkout whose engine source changed after the build (by an update, say),
      *  so that it may lack the changes. */
     isOlderThanSource?: boolean;
 }
 
-/** What `strataq-engine.json` (ENGINE_MANIFEST) beside the programs of a prebuilt engine package says about them. */
+/** What `strataq-engine.json` (ENGINE_MANIFEST) beside the programs of a prebuilt engine package says about them. A
+ *  copy is attached to the release beside the package, so that Strataq knows what the package needs before
+ *  downloading it. */
 export interface EngineManifest {
     /** The release the package belongs to (`v0.4.0`). */
     release: string;
     /** The kind of graphics card the programs are built for. */
     backend: 'cuda' | 'hip';
+    /** The version of the contract between the app and the engine programs that the programs speak (APP_CONTRACT);
+     *  absent in packages made before it existed, which no app since takes. */
+    appContract?: number;
+    /** The GPU maker's libraries that the programs load, which the package leaves out. */
+    gpuLibraries?: GpuLibraries[];
+}
+
+/** The version of the contract between the app and the engine programs that this app speaks: the engines' settings
+ *  and options, the protocol of their standard input and output, and the names of the programs (`strataq-util`). It
+ *  goes up by one whenever an older or newer engine package would not work with the app, and the app takes only engine
+ *  packages whose manifest gives this number (tools/installation/README.md). Builds of a checkout have no manifest,
+ *  and are taken as they are. */
+export const APP_CONTRACT = 1;
+
+/** Tells whether the engine package of `manifest` speaks this app's contract (APP_CONTRACT). */
+export function isFittingPackage(manifest: EngineManifest | undefined): manifest is EngineManifest {
+    return manifest?.appContract === APP_CONTRACT;
+}
+
+/** A GPU maker's libraries that the programs of an engine package load, which Strataq downloads from the maker's
+ *  site unless the computer has them already (app/src/downloads/gpu-libraries.ts). tools/installation/
+ *  package-engines.ts finds what the programs need when it makes the package. */
+export interface GpuLibraries {
+    /** NVIDIA's CUDA libraries or AMD's ROCm. */
+    vendor: 'cuda' | 'rocm';
+    /** The version of the maker's SDK that the programs were built with (`13.0.2`, `7.13.0`). */
+    version: string;
+    /** Names of the library files the programs load (`cublas64_13.dll`), by which an installed SDK's library folder
+     *  is recognized. */
+    names: string[];
+    /** The folder that holds `names` and goes on the library search path, relative to the folder the libraries are
+     *  downloaded into (`bin`, or empty for that folder itself). */
+    libDir: string;
+    /** Files of `names`' folder that must be beside the programs instead, as Windows looks there before it looks on
+     *  the library search path: the HIP runtime, an older copy of which AMD's display driver puts in System32. */
+    beside?: string[];
+    /** The AMD chips (`gfx1151`) the programs are built for, whose files `archives` hold. Absent for NVIDIA's
+     *  libraries, which are the same for every card. */
+    chips?: string[];
+    archives: LibraryArchive[];
+}
+
+/** An archive on the GPU maker's site that holds some of a set of GPU libraries: one to download whole and unpack
+ *  with the system's tar (NVIDIA's), or a zip archive (AMD's Python wheels) whose files are fetched one at a time. */
+export type LibraryArchive = { url: string } & (WholeArchive | { files: ZipFileRange[] });
+
+/** An archive to download whole and unpack with the system's tar (Windows' own reads zip archives too). */
+export interface WholeArchive {
+    size: number;
+    sha256: string;
+    /** Patterns (tar wildcards) of the archive's files to unpack. */
+    members: string[];
+    /** The number of folders removed from the start of their paths. */
+    strip: number;
+}
+
+/** A file of a zip archive that is downloaded by itself: where its bytes are in the archive and where it goes. */
+export interface ZipFileRange {
+    /** Where it goes, relative to the folder the libraries are downloaded into. */
+    path: string;
+    /** Where its bytes start in the archive. */
+    start: number;
+    /** Number of its bytes in the archive. */
+    length: number;
+    /** How they are stored: 0 as they are, 8 compressed with deflate. */
+    method: number;
+    /** SHA-256 of the file (once unpacked), in lowercase hex. */
+    sha256: string;
+    /** The AMD chips whose cards need it; absent if every card needs it. */
+    chips?: string[];
+}
+
+/** The server's answer to `GET /api/engines/setup`, which the page asks for when it opens: whether this computer can
+ *  run an engine on its graphics card, and if not, what to download. */
+export interface EngineSetupCheck {
+    /** True if an engine for the card can start. */
+    ready: boolean;
+    /** True if the reader declined the downloads ("Not now") since the server started, so that the page does not
+     *  ask again until the next start. */
+    declined?: boolean;
+    /** The downloads that would make it ready, each with the site it comes from. */
+    downloads: EngineDownload[];
+    /** Why no downloads can be offered although it is not ready (no NVIDIA or AMD card, no release has engines for
+     *  it, GitHub could not be asked, or the app's data folder is too deep for AMD's libraries). */
+    problem?: string;
+    /** Set, with `problem`, when the problem is that the folder AMD's libraries would go in is too deep for them. */
+    pathTooLong?: PathTooLong;
+    /** Set, with `problem`, when the problem is one that the page explains in the reader's language: releases have
+     *  engines for the card, but none that fit this app (APP_CONTRACT); or the chip of the AMD card, which picks
+     *  AMD's libraries, could not be found (`problem` says why). */
+    cause?: SetupProblemCause;
+    /** True if the server runs from a source checkout, whose Build-engine script can build the engines instead. */
+    canBuild: boolean;
+}
+
+/** EngineSetupCheck.cause. */
+export type SetupProblemCause = 'no-fitting-release' | 'unknown-chip';
+
+/** A folder of AMD's libraries in which some file's path would be too long for them (gpu-library-paths.ts'
+ *  MAX_AMD_PATH). */
+export interface PathTooLong {
+    folder: string;
+    /** The number of characters of the longest path in it. */
+    length: number;
+    /** The most characters a path may have. */
+    limit: number;
+}
+
+/** One download of EngineSetupCheck. */
+export interface EngineDownload {
+    title: string;
+    /** The site it comes from, for readers (`GitHub`, `NVIDIA`). */
+    source: string;
+    /** Its size in bytes: for AMD's libraries before the card's chip is known, of the files every card needs. */
+    size: number;
+    /** For AMD's libraries before the card's chip is known: the smallest and largest size of one chip's files, which
+     *  come on top of `size` once the chip is found. */
+    chipSizes?: { min: number; max: number };
+}
+
+/** Describes an EngineDownload for readers: "AMD's ROCm 10.2.0 libraries (58 MiB, plus 20 MiB–240 MiB for your
+ *  card's chip, from AMD)". */
+export function describeEngineDownload(d: EngineDownload): string {
+    const values = { name: d.title, size: formatBytes(d.size), source: d.source };
+    if (!d.chipSizes)
+        return t('{name} ({size}, from {source})', values);
+    const [min, max] = [formatBytes(d.chipSizes.min), formatBytes(d.chipSizes.max)];
+    return t('{name} ({size}, plus {chipSize} for your card\'s chip, from {source})',
+        { ...values, chipSize: min === max ? max : `${min}–${max}` });
 }
 
 /** The file of a prebuilt engine package that describes it. */
@@ -57,9 +194,9 @@ export type EngineBuildStart = { command: string } | { missing: string[]; instal
 
 /** The server's answer to the model configuration editor's `POST /api/engines/check`. */
 export interface EngineCheck {
-    /** The configured model's file (the first one of a split model) and `arch`, or why it cannot be read; absent
-     *  if no model is named. */
-    model?: { file: string; arch: string } | { error: string };
+    /** The configured model's file (the first one of a split model), `arch` and the types of its weights that its
+     *  engine cannot run (findUnsupportedTypes), or why it cannot be read; absent if no model is named. */
+    model?: { file: string; arch: string; unsupportedTypes?: string[] } | { error: string };
     /** The `arch` of the model in a Strata-era model configuration's pack folder; null if the folder does not look
      *  like a pack Strataq knows; absent if the model configuration names no pack. */
     packArch?: string | null;

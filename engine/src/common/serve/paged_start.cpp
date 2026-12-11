@@ -14,6 +14,7 @@
 #include "strata/common/experts/split_rules.hpp"
 #include "strata/common/serve/chunk_pieces.hpp"
 #include "strata/common/serve/request.hpp"
+#include "strata/common/serve/request_output.hpp"
 #include "strata/common/settings_list.hpp"
 
 #include <algorithm>
@@ -112,7 +113,7 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
 std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) {
     s.tokens_min = from.i64_or("tokens-min", s.tokens_min);
     s.tokens_max = from.i64_or("tokens-max", s.tokens_max);
-    s.conversation_context = from.i64_or("conversation-tokens", s.conversation_context);
+    s.conversation_context = from.i64_or("max-context-live", s.conversation_context);
     s.vram_conversations = from.i64_or("vram-conversations", s.vram_conversations);
     s.conversation_idle_seconds = from.i64_or("conversation-idle-seconds", s.conversation_idle_seconds);
     s.decode_share_percent = std::clamp<int64_t>(from.i64_or("decode-share-percent", s.decode_share_percent), 0,
@@ -220,6 +221,7 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
 
 PagedCard& add_paged_card(PagedCards& cards, int dev, int64_t lb, int64_t le, const std::string& program,
                           uint64_t expert_bytes) {
+    say_status("Setting up the memory pools");
     PagedCard& card = cards.emplace_back();
     card.index = cards.size() - 1;
     card.dev = dev;

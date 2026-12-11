@@ -1,26 +1,27 @@
 import { type Observable } from '@legendapp/state';
 import { observer, useObservable } from '@legendapp/state/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
+import { describeUnsupportedTypes } from '../../../base/engine-tensor-types.ts';
 import { ENGINES, type EngineCheck } from '../../../base/engines.ts';
-import { findSizedModel } from '../../../base/model-sizes.ts';
+import { findSizedModel, getConversationSizes } from '../../../base/model-sizes.ts';
 import {
-    formatArgLines, getArg, getFamily, getNewModelConfigName, NEW_MODEL_CONFIG, parseArgLines, setArg, splitArgs,
-    type ModelConfig, type ModelConfigEntry,
+    formatArgLines, getArg, getFamily, getNewModelConfig, getNewModelConfigName, isRemotelyEditable, parseArgLines,
+    setArg, splitArgs, type ModelConfig, type ModelConfigEntry,
 } from '../../../base/model-configs.ts';
-import { isForFamily, SETTINGS, type SettingInfo } from '../../../base/settings.ts';
+import { findSetting, isForFamily, isIntList, SETTINGS, type SettingInfo } from '../../../base/settings.ts';
 import { Dialog } from '../../common/Dialog.tsx';
 import { Button, NumberField, Select, TextArea, TextField } from '../../common/fields.tsx';
 import { type Holder } from '../../common/holders.ts';
 import { InfoTip } from '../../common/InfoTip.tsx';
 import { Expander, FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { ValidatedContext, ValidationIssues } from '../../common/validation.ts';
-import { callApi, refreshModelConfigs, server$, usePolling } from '../../data/server.ts';
+import { callApi, refreshModelConfigs, server$, useFinishedDownloads, usePolling } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
 import { PathField } from '../../parts/PathField.tsx';
 import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
-import { AdvancedSettings } from './AdvancedSettings.tsx';
+import { AdvancedSettings, useEngineSettings } from './AdvancedSettings.tsx';
 import { EngineField } from './EngineField.tsx';
 import { ModelAddons } from './ModelAddons.tsx';
 
@@ -56,18 +57,23 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
     const startFolder = server$.userDataFolder.get();
     const fits = (s: SettingInfo) => isForFamily(s, family);
     const shows = (s: SettingInfo) => fits(s) && !MODEL_FLAGS.includes(s.flag);
+    const engineSettings = useEngineSettings(editing.config);
+    const kv = getArg(editing.config.args, '--kv') ?? findSetting('--kv')?.default;
+    const sizes = model ? getConversationSizes(model).find(x => !x.kv || x.kv === kv) : undefined;
     const field = (s: SettingInfo) =>
         <SettingField key={s.flag} setting={s} value={holdArg(config$.args, s.flag)} startFolder={startFolder}
-            model={model}/>;
+            model={model} sizes={sizes} defaultText={findDefaultText(s)}/>;
+    const shownSettings = SETTINGS.filter(s => !s.basic && shows(s));
     const modelPath = editing.config.model, pack = getArg(editing.config.args, '--pack');
-    // Polled so that an engine built in the build window is found
+    // Polled so that an engine built in the build window is found, and checked again when a download finishes
+    const finishedDownloads = useFinishedDownloads();
     usePolling(async () => {
         const config = structuredClone(config$.peek());
         const result = await callApi<EngineCheck>('POST', '/api/engines/check', { config });
         const current = config$.peek();
         if (current.model === config.model && getArg(current.args, '--pack') === pack && current.cwd === config.cwd)
             setCheck(result);
-    }, 5000, [modelPath, pack, editing.config.cwd]);
+    }, 5000, [modelPath, pack, editing.config.cwd, finishedDownloads]);
     // A Strata-era model configuration names its pack; use the original model file instead when it can be found
     useEffect(() => {
         if (!check?.packGguf || config$.model.peek())
@@ -126,55 +132,37 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                         <TextField label={t('Model configuration name')} value={editing$.name}
                             placeholder={t('the model\'s name')}
                             info={t('Shown in the table and used in the file name: <name>.json.')}/>
-                        {/* (until the model is known, from its file or the family chosen, no engine can be named) */}
-                        {(editing.config.arch || editing.config.exe) &&
-                            <EngineField config$={config$} check={check} startFolder={startFolder}/>}
                         {foundArch !== undefined && !isKnownArch && familyField}
-                        {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
                     </div>
+                    <RemoteLock fields={['exe', 'args']}>
+                        <div className="form-grid">
+                            {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
+                            {/* (until the model is known, from its file or the family chosen, no engine can be
+                                named) */}
+                            {(editing.config.arch || editing.config.exe) &&
+                                <EngineField config$={config$} check={check} startFolder={startFolder}/>}
+                        </div>
+                    </RemoteLock>
                     {check?.addons && check.model && 'file' in check.model &&
                         <ModelAddons key={check.model.file} addons={check.addons} modelFile={check.model.file}/>}
                     <Expander title={t('More settings')}>
                         <FlexColumn gap={14}>
-                            <SettingGroups settings={SETTINGS.filter(s => !s.basic && shows(s))} field={field}/>
-                            <FlexRow align="center">
-                                <Button onClick={() => setShowAdvanced(true)}>{t('Advanced settings…')}</Button>
-                                <span className="muted small">
-                                    {t('Every other setting the engine reads, with the engine\'s own descriptions.')}
-                                </span>
-                            </FlexRow>
-                            <h3>{t('Files and environment')}</h3>
-                            <div className="form-grid">
-                                <TextField label={t('Model name for the APIs')} value={config$.model_name}
-                                    placeholder={editing.name || t('the model configuration name')}
-                                    info={t('The name clients send as `model`; any name is accepted while it is '
-                                        + 'loaded.')}/>
-                                <PathField label={t('Tokenizer folder')} kind="folder" value={config$.tokenizer}
-                                    startFolder={startFolder} placeholder={t('made from the model')}
-                                    info={t('Folder with vocab.json, merges.txt and chat_template.jinja.')}/>
-                                <PathField label={t('Working folder')} kind="folder" value={config$.cwd} placeholder="."
-                                    startFolder={startFolder}
-                                    info={t('Folder the engine runs in; relative paths start from it.')}/>
-                                <PathField label={t('Log file')} kind="file" value={config$.log}
-                                    startFolder={startFolder}
-                                    placeholder="logs/<name>.log"/>
-                                {(foundArch === undefined || isKnownArch) && familyField}
-                                <Select label={t('GPU type')} value={config$.backend} emptyLabel="NVIDIA (CUDA)"
-                                    choices={[['hip', 'AMD (HIP)']]}/>
-                                <TextField label="GPUs" value={holdText(config$.gpu)} placeholder={t('all')}
-                                    info={t('GPU numbers the engine may use, e.g. 0 or 0,1.')}/>
-                                <NumberField label={t('Loading time limit')} unit="s" value={config$.engine_ready_s}
-                                    placeholder="900" min={10}/>
-                            </div>
-                            <div className="form-grid">
-                                <TextArea label={t('Library folders (one per line)')} rows={3} commitOnBlur
-                                    value={holdLines(config$.lib_dirs)}
-                                    info={t('Added to PATH (Windows) or LD_LIBRARY_PATH (Linux), e.g. the ROCm '
-                                        + 'folder.')}/>
-                                <TextArea label={t('Environment variables (NAME=value per line)')} rows={3}
-                                    commitOnBlur
-                                    value={holdEnv(config$.env)}/>
-                            </div>
+                            <RemoteLock fields={['args']}>
+                                <SettingGroups settings={shownSettings.filter(s => !s.live)} field={field}
+                                    title={<>{t('Start-up settings')} <InfoTip>{t('These stay as they are while the '
+                                        + 'model runs. To change one, unload the model, change it here and load the '
+                                        + 'model again.', 'config.start-up-help')}</InfoTip></>}/>
+                                <SettingGroups settings={shownSettings.filter(s => s.live)} field={field}
+                                    title={<>{t('Live settings')} <InfoTip>{t('What these are when the model loads. '
+                                        + 'While it runs, they can also change on the Settings tab.',
+                                    'config.live-help')}</InfoTip></>}/>
+                                <FlexRow align="center">
+                                    <Button onClick={() => setShowAdvanced(true)}>{t('Advanced settings…')}</Button>
+                                    <span className="muted small">
+                                        {t('Every other setting the engine reads, with the engine\'s own descriptions.')}
+                                    </span>
+                                </FlexRow>
+                            </RemoteLock>
                             <h3>{t('Default sampling')}</h3>
                             <div className="form-grid">
                                 <NumberField label={t('Temperature')} value={config$.sampling.temperature} min={0}
@@ -184,12 +172,44 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                                 <NumberField label="Top-k" value={config$.sampling.top_k} min={1} max={64}
                                     placeholder={t('model card')}/>
                             </div>
-                            <OtherArguments args$={config$.args} config={editing.config}
-                                fields={SETTINGS.filter(fits)}/>
+                            <h3>{t('Files and environment')}</h3>
+                            <div className="form-grid">
+                                <TextField label={t('Model name for the APIs')} value={config$.model_name}
+                                    placeholder={editing.name || t('the model configuration name')}
+                                    info={t('The name clients send as `model`; any name is accepted while it is '
+                                        + 'loaded.')}/>
+                                <PathField label={t('Tokenizer folder')} kind="folder" value={config$.tokenizer}
+                                    startFolder={startFolder} placeholder={t('made from the model')}
+                                    info={t('Folder with vocab.json, merges.txt and chat_template.jinja.')}/>
+                                {(foundArch === undefined || isKnownArch) && familyField}
+                                <Select label={t('GPU type')} value={config$.backend} emptyLabel="NVIDIA (CUDA)"
+                                    choices={[['hip', 'AMD (HIP)']]}/>
+                                <TextField label="GPUs" value={holdText(config$.gpu)} placeholder={t('all')}
+                                    info={t('GPU numbers the engine may use, e.g. 0 or 0,1.')}/>
+                                <NumberField label={t('Loading time limit')} unit="s" value={config$.engine_ready_s}
+                                    placeholder="900" min={10}/>
+                            </div>
+                            <RemoteLock fields={['cwd', 'log', 'lib_dirs', 'env', 'args']}>
+                                <div className="form-grid">
+                                    <PathField label={t('Working folder')} kind="folder" value={config$.cwd}
+                                        placeholder="." startFolder={startFolder}
+                                        info={t('Folder the engine runs in; relative paths start from it.')}/>
+                                    <PathField label={t('Log file')} kind="file" value={config$.log}
+                                        startFolder={startFolder} placeholder="logs/<name>.log"/>
+                                    <TextArea label={t('Library folders (one per line)')} rows={3} commitOnBlur
+                                        value={holdLines(config$.lib_dirs)}
+                                        info={t('Added to PATH (Windows) or LD_LIBRARY_PATH (Linux), e.g. the ROCm '
+                                            + 'folder.')}/>
+                                    <TextArea label={t('Environment variables (NAME=value per line)')} rows={3}
+                                        commitOnBlur value={holdEnv(config$.env)}/>
+                                </div>
+                                <OtherArguments args$={config$.args} config={editing.config}
+                                    fields={SETTINGS.filter(fits)}/>
+                            </RemoteLock>
                         </FlexColumn>
                     </Expander>
                 </FlexColumn>
-                {showAdvanced && <AdvancedSettings config={editing.config} field={field}
+                {showAdvanced && <AdvancedSettings config={editing.config} engine={engineSettings} field={field}
                     onClose={() => setShowAdvanced(false)}/>}
             </ValidatedContext.Provider>
         </Dialog>);
@@ -207,6 +227,28 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
             setSaveError((e as Error).message);
         }
     }
+
+    /** Gets the default that setting `s` shows while empty: another setting's value it follows, or what the engine
+     *  says. */
+    function findDefaultText(s: SettingInfo): string | undefined {
+        const from = s.defaultFrom && getArg(editing.config.args, s.defaultFrom);
+        if (typeof from === 'string')
+            return from;
+        return engineSettings.settings?.find(e => `--${e.name}` === s.flag)?.default;
+    }
+});
+
+/** Holds the fields of the editor that edit the model configuration's `fields`. On a page opened from another
+ *  computer, whose changes to fields that are not REMOTELY_EDITABLE the server refuses, it disables every control
+ *  inside (a disabled fieldset) and says why, once. The server's refusal is what protects; this only explains. */
+const RemoteLock = observer(function RemoteLock(p: { fields: string[]; children: ReactNode }) {
+    if (!server$.fromOtherComputer.get() || p.fields.every(isRemotelyEditable))
+        return p.children;
+    return (
+        <fieldset disabled className="remote-lock">
+            <span className="muted small">{t('Only the computer that runs Strataq can change these.')}</span>
+            {p.children}
+        </fieldset>);
 });
 
 /** Edits the engine arguments that `fields` (the settings the editor shows fields for) do not cover, one flag per
@@ -284,13 +326,14 @@ function holdText(value$: Observable<ModelConfig['gpu']>): Holder<string | undef
 
 /** Gets a new model configuration of `model` (none if undefined) with the machine settings of `template` (another
  *  model configuration of the same machine) but no engine program, which comes from the model; its other settings
- *  are NEW_MODEL_CONFIG's. */
+ *  are NEW_MODEL_CONFIG's (getNewModelConfig). On a page opened from another computer, it takes only the settings
+ *  that such a page may set. */
 function newModelConfigFrom(template?: ModelConfig, model?: string): ModelConfig {
     const keep = ['cwd', 'lib_dirs', 'env', 'backend', 'gpu'] as const;
-    const config: ModelConfig = Object.fromEntries(
-        keep.filter(k => template?.[k] != null).map(k => [k, template![k]]));
-    return { ...config, ...(model && { model }), args: [...NEW_MODEL_CONFIG.args],
-        sampling: { ...NEW_MODEL_CONFIG.sampling } };
+    const config: ModelConfig = Object.fromEntries(keep
+        .filter(k => template?.[k] != null && (!server$.fromOtherComputer.peek() || isRemotelyEditable(k)))
+        .map(k => [k, template![k]]));
+    return { ...config, ...(model && { model }), ...getNewModelConfig() };
 }
 
 /** Checks a model configuration being edited; `check` is what the server found for it, and `originalName` the name it
@@ -310,11 +353,19 @@ function validate(editing: Editing, check: EngineCheck | undefined, originalName
         issues.add('config.model', found.error);
     else if (found && !ENGINES.some(e => e.arch === found.arch))
         issues.add('config.model', t('This is a "{arch}" model, which Strataq does not run.', { arch: found.arch }));
+    else if (found?.unsupportedTypes)
+        issues.add('config.model', describeUnsupportedTypes(found.unsupportedTypes));
     else if (!config.model && check?.packArch === null)
         issues.add('config.model', t('Choose the model file or folder so Strataq can find its model family.'),
             'warning');
     const context = Number(getArg(config.args, '--max-context'));
     if (!(context >= 256))
         issues.add('--max-context', t('Set the context size (256 tokens or more).'));
+    for (const s of SETTINGS.filter(s => s.kind === 'int-list')) {
+        const value = getArg(config.args, s.flag);
+        if (value !== undefined && !isIntList(value))
+            issues.add(s.flag, t('Give whole numbers, separated by commas.'));
+
+    }
     return issues;
 }

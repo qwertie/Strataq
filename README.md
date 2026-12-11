@@ -83,7 +83,7 @@ Because upstream didn't impress:
   with little RAM to one that holds every expert on the GPU, no specialized modes or code paths. Experts move
   between the GPU and RAM by how often they are used.
 - **Live settings.** Most settings (conversations at once, token budgets, the VRAM reserve, pool sizes, drafting,
-  prompt chunk size and more) change while the model runs, from the Monitor tab. Each setting has a
+  prompt chunk size and more) change while the model runs, from the Settings tab. Each setting has a
   tooltip that says what it is for and how to use it.
 - **Raw context windows.** The API monitor lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
@@ -125,10 +125,19 @@ Strataq is a C++ engine with a Node.js server and a page you use in a browser or
 ### Install it!
 
 **The easy way: install it.** Download the installer from the
-[releases page](https://github.com/qwertie/Strataq/releases): `Strataq_..._x64-setup.exe` on Windows (it installs for
-you alone, with no administrator rights, and adds Strataq to the Start menu), or the `.deb` or `.AppImage` on Linux.
-Start Strataq, and on the **Models** tab download a model and its engine (see step 4 below). The installers are not
-signed yet, so Windows asks you to confirm the first start (**More info**, then **Run anyway**).
+[releases page](https://github.com/qwertie/Strataq/releases): `Strataq-<version>-windows-x64-setup.exe` on Windows (it
+installs for you alone, with no administrator rights, and adds Strataq to the Start menu), or
+`Strataq-<version>-linux-amd64.deb` or `Strataq-<version>-linux-x86_64.AppImage` on Linux.
+Start Strataq: it offers to download the engines for your graphics card, and the **Download** tab downloads a model
+(see step 4 below). The installers are not signed yet, so Windows asks you to confirm the first start (**More
+info**, then **Run anyway**).
+
+The installers also add **Strataq in browser**, which opens Strataq's page in your web browser instead of its window
+(see [Use it from your browser](#use-it-from-your-browser-or-from-other-computers)):
+
+- Windows: **Strataq in browser** in the Start menu (or `Strataq-in-browser.cmd` in the Strataq folder).
+- `.deb`: **Strataq in browser** in your app menu, or `strataq-web` in a terminal.
+- `.AppImage`: start it with `--web` (`./Strataq-<version>-linux-x86_64.AppImage --web`).
 
 ### Or build it from source
 
@@ -163,14 +172,15 @@ To check that everything is there without building anything, run `Build-engine.c
 Double-click **Run-on-Windows.cmd** (Windows) or run **./Run-on-Linux.sh** (Linux) to open Strataq's desktop window.
 The first start installs the page's packages and builds the page and the desktop window, which takes a few minutes;
 after an update it builds them again. **Run-WebUI-on-Windows.cmd** or **./Run-WebUI-on-Linux.sh** opens the same page
-in your browser instead, without Rust.
+in your browser instead, without Rust, and lets other computers on your network use Strataq
+([more](#use-it-from-your-browser-or-from-other-computers)).
 
 `Run-on-Windows.cmd --shortcut` also adds Strataq to the Start menu, and `./Run-on-Linux.sh --shortcut` to your
 desktop's app menu, so you can start it from there afterwards.
 
 #### 4. Get a model and load it
 
-**Download a model** on the **Models** tab: choose the model and a pack (a version of its files; the tab says how
+**Download a model** on the **Download** tab: choose the model and a pack (a version of its files; the tab says how
 much memory each needs and recommends one that fits your PC), tick the add-ons you want (the picture reader, and the
 drafter that writes faster), check the folder, and click **Download**. Downloads are large (tens to hundreds of GB),
 go on by themselves after a lost connection or a restart, and can be paused. When a pack has finished, **Make a
@@ -212,8 +222,8 @@ configurations written by Strata's setup (`strata-<name>.json`) work there too o
 
 - **Chat** talks to the loaded model; **Add picture** (or pasting or dropping one) sends pictures with a message.
   **Monitor** shows the speeds, each memory (GPU, RAM, SSD) with a divider you can
-  drag to resize the engine's pool while it runs, and the live settings. **API Monitor** shows each request to the
-  APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
+  drag to resize the engine's pool while it runs. **Settings** changes the live settings. **API Monitor** shows each
+  request to the APIs with the prompt exactly as the model read it, and the raw contexts the engine holds.
 - **Tools on the Chat tab.** The model can use the tools of MCP servers (Model Context Protocol), for example to read
   your files or search the web. Open **Tools** under the message box, paste the servers in Claude Desktop's format
   (its `mcpServers` block) into **Edit the server list**, save, and tick the servers this chat may use. The list is
@@ -231,12 +241,43 @@ configurations written by Strata's setup (`strata-<name>.json`) work there too o
   It asks which of your model configurations to measure, then adds the results to the `benchmarks` folder. The
   benchmarks page (`benchmarks.html` at the server's address) shows them beside other people's results.
 
-The server listens on `127.0.0.1` only. `--host 0.0.0.0 --api-key KEY` makes it reachable from other computers, which
-must then send the key.
+### Use it from your browser or from other computers
+
+Strataq in your browser (**Strataq in browser**, or **Run-WebUI-on-Windows.cmd** and **./Run-WebUI-on-Linux.sh** in a
+checkout) opens a terminal window beside the page. It shows the page's address and Strataq's messages. Close it to
+stop Strataq.
+
+Other computers on your network can use Strataq too: open its page there, or point apps at it. Whether they may is
+the setting **Let other computers on my network use Strataq**, in **Connect your apps** on the Models tab:
+
+- **Auto** (the first choice): yes when Strataq runs in your browser, no in its desktop window.
+- **Yes** or **No**: always, or never.
+
+The setting is saved in the user data folder (`server-settings.json`), and a change applies at once. While other
+computers may use Strataq:
+
+- The Connect section and the terminal window show its addresses on your network, such as `http://192.168.1.20:8080`.
+- Other computers must send an **API key**, which Strataq makes the first time and shows there, with a button to copy
+  it. Apps send it as their API key. A page opened on another computer asks for it once, and that browser keeps it.
+  On a network whose computers you trust, such as your home's, you can turn the key off there.
+- A web page of another site, open in a browser on any computer (this one too), must also send the key to use the
+  APIs. A browser could otherwise let any site you visit use Strataq. Without a key (when only this computer may use
+  Strataq, or the key is turned off), such pages are refused; to use a chat page of another site, start Strataq with
+  `--api-key KEY` and give that page the key.
+- The first time, Windows Firewall asks whether Node.js may use the network. Allow it on private networks.
+- Other computers can chat, use the APIs and load models. Only the computer that runs Strataq can download models
+  and engines, build engines, change this setting and use the tools of MCP servers. Other computers can change only
+  some fields of a model configuration (the model, the GPUs and sampling, say), not the engine program, its
+  folders or its arguments, which could run any program; the model's files must be on the Strataq computer's own
+  drives.
+
+On the command line, `--network-exposed yes`, `no` or `auto` wins over the saved setting, and `--host ADDRESS`
+(where to listen) wins over both. `--api-key KEY` sets the key instead of the saved one; it is then always needed.
+`node app/src/server/main.ts --help` lists them.
 
 ## Models
 
-**Note:** Strataq's desktop app can download a model for you.
+**Note:** Strataq's Download tab can download a model for you.
 
 The sizes below are the model's weights in RAM plus graphics memory. Leave room for the system and other programs;
 on a PC whose graphics card shares the RAM (Strix Halo), count the memory once. If RAM is short, the engine reads
@@ -258,13 +299,13 @@ Gyro-M: the least memory, slower), Coder (IQ1_M, for coding, around 32 GB of RAM
 
 ### Qwen4-35B-A3B
 
-Tested with Unsloth `UD-Q4_K_S` (34.2 GB in two files). Other quantizations are untested (let me know if they work for you!)
+Tested with Unsloth `UD-Q4_K_S` (34.2 GB in two files). Other quantizations, which the Download tab also offers, are untested (let me know if they work for you!)
 
 ### Qwen3.6-35B-A3B
 
 Unsloth files: `UD-Q4_K_XL` (22.9 GB file; plan for 32 GB of RAM), `UD-Q6_K_XL` (32.6 GB, 44 GB) and `Q8_0` (37.8 GB, 52 GB).
 
-### DeepSeek V4.1-Flash
+### DeepSeek V4.1-Flash 1017
 
 Use an ISTA-DAS model: `IST-DAS-1.75bpw` (239 GB download), `IST-DAS-2.00bpw` (257 GB), `IST-DAS-2.25bpw` (274 GB) or `ISTA-DAS-Coder` (191 GB). Graphics card(s) with at least 36 GB VRAM are recommended (it'll be very slow on a 12 GB card; 32 GB is fine for the 1.75bpw quant). You also need at least 46 GB of RAM (64 GB is comfortable) and an NVMe SSD.
 

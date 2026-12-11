@@ -13,6 +13,7 @@ engine/bench/micro/*.txt
 dist-hip/
 /.ccache/
 /.rocm-win/
+/.rocm-sdk/
 
 # The user's files kept in the checkout: settings in user-data, engine logs and models
 /user-data/

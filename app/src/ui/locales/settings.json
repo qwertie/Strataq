@@ -63,16 +63,6 @@
         "ru": "Первый файл GGUF модели (с именем …-00001-of-0000N.gguf).",
         "zh": "模型的第一个 GGUF 文件（名为 …-00001-of-0000N.gguf 的那个）。"
     },
-    "Max context per conversation": {
-        "de": "Max. Kontext pro Unterhaltung",
-        "es": "Contexto máximo por conversación",
-        "fr": "Contexte max. par conversation",
-        "ja": "会話ごとの最大コンテキスト",
-        "ko": "대화당 최대 컨텍스트",
-        "pt": "Contexto máximo por conversa",
-        "ru": "Макс. контекст на беседу",
-        "zh": "每个对话的最大上下文"
-    },
     "tokens": {
         "de": "Token",
         "es": "tokens",
@@ -84,15 +74,15 @@
         "zh": "令牌"
     },
     "setting.max-context": {
-        "en": "The longest conversation allowed (in tokens, which are words or parts of words). This limit cannot be raised while the model is loaded because it requires a little fixed memory per token (see table). However, the vast majority of conversation memory is not reserved until it is needed, so you can use a larger number here than you could on other engines that preallocate memory for the maximum conversation size.",
-        "de": "Die längste erlaubte Unterhaltung (in Token, also Wörtern oder Wortteilen). Diese Grenze lässt sich nicht anheben, während das Modell geladen ist, weil sie pro Token etwas festen Speicher braucht (siehe Tabelle). Der allergrößte Teil des Gesprächsspeichers wird aber erst reserviert, wenn er gebraucht wird, daher kannst du hier eine größere Zahl verwenden als bei anderen Engines, die Speicher für die maximale Gesprächslänge vorab belegen.",
-        "es": "La conversación más larga permitida (en tokens, que son palabras o partes de palabras). Este límite no se puede subir con el modelo cargado porque requiere un poco de memoria fija por token (ver tabla). Sin embargo, la gran mayoría de la memoria de conversación no se reserva hasta que hace falta, así que aquí puedes usar un número mayor que en otros motores que reservan de antemano memoria para el tamaño máximo de conversación.",
-        "fr": "La plus longue conversation permise (en tokens, c'est-à-dire des mots ou des morceaux de mots). Cette limite ne peut pas être relevée pendant que le modèle est chargé, car elle demande un peu de mémoire fixe par token (voir le tableau). Cependant, l'immense majorité de la mémoire des conversations n'est réservée qu'au besoin : vous pouvez donc mettre ici un nombre plus grand que sur d'autres moteurs qui préallouent la mémoire pour la taille maximale de conversation.",
-        "ja": "許される最長の会話 (トークン単位。トークンは単語または単語の一部)。トークンごとに少し固定メモリが必要なため、モデルを読み込んだ状態ではこの上限を上げられません (表を参照)。ただし会話用メモリの大部分は必要になるまで確保されないので、最大会話長のメモリを先に確保する他のエンジンより大きな数を指定できます。",
-        "ko": "허용되는 가장 긴 대화(토큰 단위, 토큰은 단어나 단어의 일부). 토큰마다 약간의 고정 메모리가 필요하므로 모델을 불러온 동안에는 이 한도를 올릴 수 없습니다(표 참고). 하지만 대화 메모리의 대부분은 필요할 때까지 예약되지 않으므로, 최대 대화 크기만큼 메모리를 미리 잡는 다른 엔진보다 큰 숫자를 쓸 수 있습니다.",
-        "pt": "A conversa mais longa permitida (em tokens, que são palavras ou partes de palavras). Este limite não pode ser aumentado com o modelo carregado, porque exige um pouco de memória fixa por token (ver tabela). Porém, a grande maioria da memória de conversa só é reservada quando é necessária, então você pode usar aqui um número maior do que em outros motores que pré-alocam memória para o tamanho máximo de conversa.",
-        "ru": "Самая длинная допустимая беседа (в токенах — словах или частях слов). Этот предел нельзя поднять, пока модель загружена, потому что он требует немного фиксированной памяти на токен (см. таблицу). Однако основная часть памяти бесед не резервируется, пока не понадобится, поэтому здесь можно указать большее число, чем в других движках, которые заранее выделяют память под максимальный размер беседы.",
-        "zh": "允许的最长对话（以令牌计，令牌是词或词的一部分）。模型加载期间不能提高此上限，因为每个令牌需要少量固定内存（见表）。不过，绝大部分对话内存要到需要时才预留，所以这里可以用比其他按最大对话长度预先分配内存的引擎更大的数字。"
+        "en": "The longest conversation allowed (in tokens, which are words or parts of words). This limit cannot be raised while the model is loaded because it requires a little fixed memory per token (see table); \"Per-conversation token limit (live)\" can lower it while the model runs. However, the vast majority of conversation memory is not reserved until it is needed, so you can use a larger number here than you could on other engines that preallocate memory for the maximum conversation size.",
+        "de": "Die längste erlaubte Unterhaltung (in Token, also Wörtern oder Wortteilen). Diese Grenze lässt sich nicht erhöhen, während das Modell geladen ist, weil sie pro Token etwas festen Speicher braucht (siehe Tabelle); „Token-Grenze je Unterhaltung (live)“ kann sie senken, während das Modell läuft. Der weitaus größte Teil des Unterhaltungsspeichers wird aber erst reserviert, wenn er gebraucht wird, daher kannst du hier eine größere Zahl angeben als bei anderen Engines, die Speicher für die maximale Unterhaltungsgröße vorab belegen.",
+        "es": "La conversación más larga permitida (en tokens, que son palabras o partes de palabras). Este límite no se puede subir mientras el modelo está cargado porque requiere un poco de memoria fija por token (ver tabla); \"Límite de tokens por conversación (en vivo)\" puede bajarlo mientras el modelo funciona. Sin embargo, la gran mayoría de la memoria de las conversaciones no se reserva hasta que se necesita, así que puedes usar aquí un número mayor que en otros motores que reservan de antemano memoria para el tamaño máximo de conversación.",
+        "fr": "La conversation la plus longue permise (en tokens, c'est-à-dire des mots ou des parties de mots). Cette limite ne peut pas être augmentée pendant que le modèle est chargé, car elle demande un peu de mémoire fixe par token (voir le tableau) ; « Limite de tokens par conversation (en direct) » peut la baisser pendant que le modèle tourne. Cependant, la grande majorité de la mémoire des conversations n'est réservée qu'au moment où elle sert, donc vous pouvez mettre ici un nombre plus grand qu'avec d'autres moteurs qui réservent d'avance la mémoire pour la taille maximale de conversation.",
+        "ja": "許可される最長の会話 (トークン数。トークンは単語または単語の一部)。この上限はトークンごとに少しの固定メモリーを必要とするため (表を参照)、モデルの読み込み中は上げられません。「会話ごとのトークン上限 (ライブ)」でモデルの実行中に下げることはできます。ただし会話用メモリーの大部分は必要になるまで確保されないため、最大の会話サイズ分のメモリーを事前に確保する他のエンジンより大きな数をここに指定できます。",
+        "ko": "허용되는 가장 긴 대화(토큰 단위. 토큰은 단어나 단어의 일부). 이 한도는 토큰마다 약간의 고정 메모리가 필요하므로(표 참고) 모델을 불러온 동안에는 올릴 수 없습니다. \"대화별 토큰 한도(실시간)\"로 모델이 실행되는 동안 낮출 수는 있습니다. 하지만 대화 메모리의 대부분은 필요할 때까지 확보되지 않으므로, 최대 대화 크기만큼 메모리를 미리 확보하는 다른 엔진보다 더 큰 숫자를 여기에 쓸 수 있습니다.",
+        "pt": "A conversa mais longa permitida (em tokens, que são palavras ou partes de palavras). Este limite não pode ser aumentado com o modelo carregado porque exige um pouco de memória fixa por token (veja a tabela); \"Limite de tokens por conversa (ao vivo)\" pode baixá-lo enquanto o modelo roda. Mas a grande maioria da memória das conversas só é reservada quando é necessária, então você pode usar aqui um número maior do que em outros motores que pré-alocam memória para o tamanho máximo de conversa.",
+        "ru": "Самая длинная разрешённая беседа (в токенах — словах или частях слов). Этот предел нельзя поднять, пока модель загружена, потому что он требует немного фиксированной памяти на каждый токен (см. таблицу); «Лимит токенов на беседу (на ходу)» может снизить его, пока модель работает. Однако подавляющая часть памяти бесед не резервируется, пока не понадобится, поэтому здесь можно указать большее число, чем в других движках, которые заранее выделяют память под максимальный размер беседы.",
+        "zh": "允许的最长对话（以 token 计，token 是单词或单词的一部分）。由于每个 token 都需要少量固定内存（见表），模型加载期间不能提高此上限；“每个对话的 token 上限（实时）”可以在模型运行时降低它。不过，对话内存的绝大部分在需要时才会预留，所以这里可以填写比其他按最大对话大小预先分配内存的引擎更大的数字。"
     },
     "Context storage": {
         "de": "Kontextspeicher",
@@ -144,46 +134,6 @@
         "ru": "(выбора нет)",
         "zh": "（无可选项）"
     },
-    "Per-conversation token limit": {
-        "de": "Token-Grenze pro Unterhaltung",
-        "es": "Límite de tokens por conversación",
-        "fr": "Limite de tokens par conversation",
-        "ja": "会話ごとのトークン上限",
-        "ko": "대화당 토큰 한도",
-        "pt": "Limite de tokens por conversa",
-        "ru": "Предел токенов на беседу",
-        "zh": "每个对话的令牌上限"
-    },
-    "The longest a conversation may get, up to the loaded capacity ({n} tokens).": {
-        "de": "Wie lang eine Unterhaltung werden darf, bis zur geladenen Kapazität ({n} Token).",
-        "es": "Lo más larga que puede llegar a ser una conversación, hasta la capacidad cargada ({n} tokens).",
-        "fr": "La longueur maximale d'une conversation, jusqu'à la capacité chargée ({n} tokens).",
-        "ja": "会話が到達できる最大の長さ。読み込み時の容量 ({n} トークン) まで。",
-        "ko": "대화가 길어질 수 있는 최대치로, 불러온 용량({n}토큰)까지입니다.",
-        "pt": "O máximo que uma conversa pode crescer, até a capacidade carregada ({n} tokens).",
-        "ru": "Наибольшая длина беседы, не больше загруженной ёмкости ({n} токенов).",
-        "zh": "对话最长可达的长度，最多为已加载的容量（{n} 个令牌）。"
-    },
-    "The longest a conversation may get, up to the loaded capacity.": {
-        "de": "Wie lang eine Unterhaltung werden darf, bis zur geladenen Kapazität.",
-        "es": "Lo más larga que puede llegar a ser una conversación, hasta la capacidad cargada.",
-        "fr": "La longueur maximale d'une conversation, jusqu'à la capacité chargée.",
-        "ja": "会話が到達できる最大の長さ。読み込み時の容量まで。",
-        "ko": "대화가 길어질 수 있는 최대치로, 불러온 용량까지입니다.",
-        "pt": "O máximo que uma conversa pode crescer, até a capacidade carregada.",
-        "ru": "Наибольшая длина беседы, не больше загруженной ёмкости.",
-        "zh": "对话最长可达的长度，最多为已加载的容量。"
-    },
-    "To raise the capacity, change \"Max context per conversation\" and reload the model.": {
-        "de": "Um die Kapazität zu erhöhen, ändere „Max. Kontext pro Unterhaltung“ und lade das Modell neu.",
-        "es": "Para subir la capacidad, cambia «Contexto máximo por conversación» y vuelve a cargar el modelo.",
-        "fr": "Pour augmenter la capacité, modifiez « Contexte max. par conversation » et rechargez le modèle.",
-        "ja": "容量を増やすには「会話ごとの最大コンテキスト」を変えてモデルを読み込み直してください。",
-        "ko": "용량을 늘리려면 '대화당 최대 컨텍스트'를 바꾸고 모델을 다시 불러오세요.",
-        "pt": "Para aumentar a capacidade, altere \"Contexto máximo por conversa\" e recarregue o modelo.",
-        "ru": "Чтобы увеличить ёмкость, измените «Макс. контекст на беседу» и перезагрузите модель.",
-        "zh": "要提高容量，请修改“每个对话的最大上下文”并重新加载模型。"
-    },
     "PLE table file": {
         "de": "Datei der PLE-Tabelle",
         "es": "Archivo de la tabla PLE",
@@ -216,57 +166,37 @@
         "zh": "草稿模型（MTP）文件夹"
     },
     "setting.mtp": {
-        "en": "Folder of the multi-token-prediction layer, which guesses several tokens ahead to speed up answers.",
-        "de": "Ordner der Multi-Token-Prediction-Schicht, die mehrere Token vorausrät, um Antworten zu beschleunigen.",
-        "es": "Carpeta de la capa de predicción de varios tokens, que adivina varios tokens por adelantado para acelerar las respuestas.",
-        "fr": "Dossier de la couche de prédiction multi-tokens, qui devine plusieurs tokens à l'avance pour accélérer les réponses.",
-        "ja": "複数トークン予測層のフォルダー。数トークン先を推測して回答を速くします。",
-        "ko": "여러 토큰을 미리 추측해 답을 빠르게 하는 다중 토큰 예측 층의 폴더.",
-        "pt": "Pasta da camada de previsão de vários tokens, que adivinha vários tokens adiante para acelerar as respostas.",
-        "ru": "Папка слоя многотокенного предсказания, который угадывает несколько токенов наперёд, ускоряя ответы.",
-        "zh": "多令牌预测层的文件夹，它提前猜测多个令牌以加快回答。"
+        "en": "Folder of the multi-token-prediction layer, which guesses several tokens ahead to speed up answers. Normally left blank: Strataq then finds the drafter with the model (inside its GGUF file, or a drafter file in its folder or in a \"-shared\" folder beside it) and prepares it in the model's pack.",
+        "de": "Ordner der Multi-Token-Prediction-Schicht, die mehrere Token vorausrät, um Antworten zu beschleunigen. Normalerweise leer gelassen: Strataq findet den Drafter dann beim Modell (in seiner GGUF-Datei oder als Drafter-Datei in seinem Ordner oder in einem „-shared“-Ordner daneben) und bereitet ihn im Paket des Modells vor.",
+        "es": "Carpeta de la capa de predicción de varios tokens, que adivina varios tokens por adelantado para acelerar las respuestas. Normalmente se deja vacía: Strataq encuentra entonces el borrador junto al modelo (dentro de su archivo GGUF, o un archivo de borrador en su carpeta o en una carpeta \"-shared\" a su lado) y lo prepara en el paquete del modelo.",
+        "fr": "Dossier de la couche de prédiction multi-token, qui devine plusieurs tokens à l'avance pour accélérer les réponses. Normalement laissé vide : Strataq trouve alors le brouillon avec le modèle (dans son fichier GGUF, ou un fichier de brouillon dans son dossier ou dans un dossier « -shared » à côté) et le prépare dans le pack du modèle.",
+        "ja": "マルチトークン予測層のフォルダー。数トークン先を推測して回答を速くします。通常は空欄のままにします。その場合 Strataq はモデルと一緒にドラフター (GGUF ファイルの中、またはモデルのフォルダーかその横の「-shared」フォルダーにあるドラフターファイル) を見つけ、モデルのパックに準備します。",
+        "ko": "멀티 토큰 예측 층의 폴더. 여러 토큰을 미리 추측해 답변을 빠르게 합니다. 보통 비워 둡니다. 그러면 Strataq가 모델과 함께 드래프터(GGUF 파일 안, 또는 모델 폴더나 그 옆 \"-shared\" 폴더의 드래프터 파일)를 찾아 모델의 팩에 준비합니다.",
+        "pt": "Pasta da camada de previsão de vários tokens, que adivinha vários tokens à frente para acelerar as respostas. Normalmente fica em branco: o Strataq então encontra o rascunho junto com o modelo (dentro do arquivo GGUF dele, ou um arquivo de rascunho na pasta dele ou numa pasta \"-shared\" ao lado) e o prepara no pacote do modelo.",
+        "ru": "Папка слоя предсказания нескольких токенов, который угадывает несколько токенов вперёд, чтобы ускорить ответы. Обычно оставляют пустой: тогда Strataq находит черновик вместе с моделью (внутри её файла GGUF или файл черновика в её папке либо в папке «-shared» рядом) и готовит его в пакете модели.",
+        "zh": "多 token 预测层的文件夹，它会提前猜测几个 token 以加快回答。通常留空：这时 Strataq 会随模型找到草稿模型（在其 GGUF 文件内，或其文件夹中或旁边“-shared”文件夹中的草稿模型文件），并在模型的包中准备好它。"
     },
     "setting.kv": {
-        "en": "How the attention keys and values of each conversation are stored. int8 takes half the memory of fp16; q4_0 half of int8, slightly less precise; k8v4 keeps keys at int8 and values at 4 bits.",
-        "de": "Wie die Attention-Schlüssel und -Werte jeder Unterhaltung gespeichert werden. int8 braucht halb so viel Speicher wie fp16; q4_0 halb so viel wie int8, etwas ungenauer; k8v4 hält Schlüssel in int8 und Werte in 4 Bit.",
-        "es": "Cómo se guardan las claves y los valores de atención de cada conversación. int8 ocupa la mitad de memoria que fp16; q4_0, la mitad que int8, con algo menos de precisión; k8v4 guarda las claves en int8 y los valores en 4 bits.",
-        "fr": "Comment sont stockées les clés et valeurs d'attention de chaque conversation. int8 prend moitié moins de mémoire que fp16 ; q4_0 moitié moins qu'int8, un peu moins précis ; k8v4 garde les clés en int8 et les valeurs sur 4 bits.",
-        "ja": "各会話のアテンションのキーと値の保存形式。int8 は fp16 の半分のメモリ、q4_0 は int8 の半分でやや精度が下がります。k8v4 はキーを int8、値を 4 ビットで保持します。",
-        "ko": "각 대화의 어텐션 키와 값을 저장하는 방식. int8은 fp16의 절반 메모리, q4_0은 int8의 절반이며 정밀도가 약간 낮습니다. k8v4는 키를 int8, 값을 4비트로 저장합니다.",
-        "pt": "Como as chaves e os valores de atenção de cada conversa são guardados. int8 ocupa metade da memória de fp16; q4_0 metade de int8, um pouco menos preciso; k8v4 mantém as chaves em int8 e os valores em 4 bits.",
-        "ru": "Как хранятся ключи и значения внимания каждой беседы. int8 занимает вдвое меньше памяти, чем fp16; q4_0 — вдвое меньше, чем int8, немного менее точно; k8v4 хранит ключи в int8, а значения — в 4 битах.",
-        "zh": "每个对话的注意力键和值的存储方式。int8 占用 fp16 一半的内存；q4_0 是 int8 的一半，精度略低；k8v4 将键存为 int8，值存为 4 位。"
-    },
-    "GPU pool": {
-        "de": "GPU-Pool",
-        "es": "Bloque de la GPU",
-        "fr": "Pool GPU",
-        "ja": "GPU プール",
-        "ko": "GPU 풀",
-        "pt": "Pool da GPU",
-        "ru": "Пул GPU",
-        "zh": "GPU 池"
+        "en": "How the attention keys and values of each conversation are stored. int8 takes half the memory of fp16; k8v4 keeps keys at int8 and values at 4 bits; q4_0 takes half the memory of int8 (not recommended).",
+        "de": "Wie die Attention-Schlüssel und -Werte jeder Unterhaltung gespeichert werden. int8 braucht halb so viel Speicher wie fp16; k8v4 hält Schlüssel in int8 und Werte in 4 Bit; q4_0 braucht halb so viel Speicher wie int8 (nicht empfohlen).",
+        "es": "Cómo se guardan las claves y valores de atención de cada conversación. int8 ocupa la mitad de memoria que fp16; k8v4 guarda las claves en int8 y los valores en 4 bits; q4_0 ocupa la mitad de memoria que int8 (no recomendado).",
+        "fr": "Comment sont stockées les clés et valeurs d'attention de chaque conversation. int8 prend moitié moins de mémoire que fp16 ; k8v4 garde les clés en int8 et les valeurs sur 4 bits ; q4_0 prend moitié moins de mémoire que int8 (déconseillé).",
+        "ja": "各会話のアテンションのキーと値の保存方法。int8 は fp16 の半分のメモリーを使います。k8v4 はキーを int8、値を 4 ビットで保持します。q4_0 は int8 の半分のメモリーを使います (非推奨)。",
+        "ko": "각 대화의 어텐션 키와 값을 저장하는 방식. int8은 fp16의 절반 메모리를 씁니다. k8v4는 키를 int8, 값을 4비트로 저장합니다. q4_0은 int8의 절반 메모리를 씁니다(권장하지 않음).",
+        "pt": "Como as chaves e valores de atenção de cada conversa são armazenados. int8 ocupa metade da memória de fp16; k8v4 mantém as chaves em int8 e os valores em 4 bits; q4_0 ocupa metade da memória de int8 (não recomendado).",
+        "ru": "Как хранятся ключи и значения внимания каждой беседы. int8 занимает вдвое меньше памяти, чем fp16; k8v4 хранит ключи в int8, а значения в 4 битах; q4_0 занимает вдвое меньше памяти, чем int8 (не рекомендуется).",
+        "zh": "每个对话的注意力键和值的存储方式。int8 占用 fp16 一半的内存；k8v4 将键保存为 int8、值保存为 4 位；q4_0 占用 int8 一半的内存（不推荐）。"
     },
     "setting.gpu-mib": {
-        "en": "Graphics memory the engine's pool takes for experts and conversations, with the dense weights of the model's layers on the GPU. With the model split over several GPUs, give one size per GPU, separated by commas. Drag a GPU bar's divider on the Monitor tab to change it while the model runs.",
-        "de": "Grafikspeicher, den der Pool der Engine für Experten und Unterhaltungen belegt, samt den dichten Gewichten der Modellschichten auf der GPU. Ist das Modell auf mehrere GPUs verteilt, gib eine Größe pro GPU an, durch Kommas getrennt. Zieh auf dem Tab „Monitor“ den Trenner eines GPU-Balkens, um sie zu ändern, während das Modell läuft.",
-        "es": "Memoria gráfica que ocupa el bloque del motor para expertos y conversaciones, junto con los pesos densos de las capas del modelo en la GPU. Si el modelo está repartido entre varias GPU, indica un tamaño por GPU, separados por comas. Arrastra el divisor de una barra de GPU en la pestaña Monitor para cambiarlo mientras el modelo funciona.",
-        "fr": "Mémoire graphique que prend le pool du moteur pour les experts et les conversations, avec les poids denses des couches du modèle sur le GPU. Si le modèle est réparti sur plusieurs GPU, donnez une taille par GPU, séparées par des virgules. Faites glisser le séparateur d'une barre GPU dans l'onglet Moniteur pour la changer pendant que le modèle tourne.",
-        "ja": "エンジンのプールがエキスパートと会話のために使うグラフィックスメモリ (GPU 上にあるモデル層の密な重みを含む)。モデルを複数の GPU に分けている場合は、GPU ごとの大きさをカンマ区切りで指定します。モデルの実行中は「モニター」タブで GPU バーの区切りをドラッグして変更できます。",
-        "ko": "엔진 풀이 전문가와 대화에 쓰는 그래픽 메모리(GPU에 있는 모델 층의 밀집 가중치 포함). 모델을 여러 GPU에 나눈 경우 GPU마다 크기를 쉼표로 구분해 적으세요. 모델이 실행되는 동안 모니터 탭에서 GPU 막대의 구분선을 끌어 바꿀 수 있습니다.",
-        "pt": "Memória gráfica que o pool do motor ocupa para especialistas e conversas, junto com os pesos densos das camadas do modelo na GPU. Com o modelo dividido entre várias GPUs, dê um tamanho por GPU, separados por vírgulas. Arraste o divisor de uma barra de GPU na aba Monitor para mudá-lo enquanto o modelo roda.",
-        "ru": "Видеопамять, которую пул движка занимает под экспертов и беседы, вместе с плотными весами слоёв модели на GPU. Если модель разделена между несколькими GPU, укажите размер для каждого через запятую. Чтобы изменить его на ходу, перетащите разделитель полосы GPU на вкладке «Монитор».",
-        "zh": "引擎池为专家和对话占用的显存，包括 GPU 上模型各层的稠密权重。模型分布在多个 GPU 上时，为每个 GPU 指定一个大小，用逗号分隔。模型运行时，可在“监视器”标签页拖动 GPU 横条的分隔线来修改。"
-    },
-    "RAM pool": {
-        "de": "RAM-Pool",
-        "es": "Bloque de la RAM",
-        "fr": "Pool RAM",
-        "ja": "RAM プール",
-        "ko": "RAM 풀",
-        "pt": "Pool da RAM",
-        "ru": "Пул ОЗУ",
-        "zh": "内存池"
+        "en": "Size of the main graphics memory allocation. Used for dense weights, experts, conversations, prompt processing and the drafter. With the model split over several GPUs, give one size per GPU, separated by commas. Drag a GPU bar's divider on the Monitor tab to change it while the model runs.",
+        "de": "Größe der Hauptbelegung im Grafikspeicher. Sie dient den dichten Gewichten, Experten, Unterhaltungen, dem Lesen von Prompts und dem Drafter. Ist das Modell auf mehrere GPUs verteilt, gib eine Größe pro GPU an, durch Kommas getrennt. Zieh auf dem Tab „Monitor“ den Trenner eines GPU-Balkens, um sie zu ändern, während das Modell läuft.",
+        "es": "Tamaño de la reserva principal de memoria gráfica. Se usa para los pesos densos, los expertos, las conversaciones, el procesamiento de prompts y el borrador. Si el modelo está repartido entre varias GPU, indica un tamaño por GPU, separados por comas. Arrastra el divisor de una barra de GPU en la pestaña Monitor para cambiarlo mientras el modelo funciona.",
+        "fr": "Taille de la réservation principale de mémoire graphique. Elle sert aux poids denses, aux experts, aux conversations, au traitement des prompts et au brouillon. Si le modèle est réparti sur plusieurs GPU, donnez une taille par GPU, séparées par des virgules. Faites glisser le séparateur d'une barre GPU dans l'onglet Moniteur pour la changer pendant que le modèle tourne.",
+        "ja": "グラフィックスメモリーの主な確保量。密な重み、エキスパート、会話、プロンプト処理、ドラフターに使われます。モデルを複数の GPU に分けている場合は、GPU ごとの大きさをカンマ区切りで指定します。モデルの実行中は「モニター」タブで GPU バーの区切りをドラッグして変更できます。",
+        "ko": "주 그래픽 메모리 할당의 크기. 밀집 가중치, 전문가, 대화, 프롬프트 처리, 드래프터에 쓰입니다. 모델을 여러 GPU에 나눈 경우 GPU마다 크기를 쉼표로 구분해 적으세요. 모델이 실행되는 동안 모니터 탭에서 GPU 막대의 구분선을 끌어 바꿀 수 있습니다.",
+        "pt": "Tamanho da alocação principal de memória gráfica. Usada para os pesos densos, especialistas, conversas, processamento de prompts e o rascunho. Com o modelo dividido entre várias GPUs, dê um tamanho por GPU, separados por vírgulas. Arraste o divisor de uma barra de GPU na aba Monitor para mudá-lo enquanto o modelo roda.",
+        "ru": "Размер основного выделения видеопамяти. Используется для плотных весов, экспертов, бесед, обработки промптов и черновика. Если модель разделена между несколькими GPU, укажите размер для каждого через запятую. Чтобы изменить его на ходу, перетащите разделитель полосы GPU на вкладке «Монитор».",
+        "zh": "主显存分配的大小。用于稠密权重、专家、对话、提示词处理和草稿模型。模型分布在多个 GPU 上时，为每个 GPU 指定一个大小，用逗号分隔。模型运行时，可在“监视器”标签页拖动 GPU 横条的分隔线来修改。"
     },
     "setting.ram-mib": {
         "en": "System memory the engine's pool takes for experts that do not fit in the GPU and for paused conversations.",
@@ -290,15 +220,15 @@
         "zh": "预留空闲 VRAM"
     },
     "setting.vram-reserve-mib": {
-        "en": "Graphics memory left free on each GPU for other programs and for the engine's buffers outside the pools. Qwen3.8-Flash-Next's GPU picture reader needs about 1,536 MiB of it, so keep 2,048 MiB or more for pictures. A change applies when a pool next grows.",
-        "de": "Grafikspeicher, der auf jeder GPU frei bleibt, für andere Programme und für die Puffer der Engine außerhalb der Pools. Der GPU-Bildleser von Qwen3.8-Flash-Next braucht davon etwa 1.536 MiB, behalte für Bilder also 2.048 MiB oder mehr frei. Eine Änderung greift, wenn ein Pool das nächste Mal wächst.",
-        "es": "Memoria gráfica que se deja libre en cada GPU para otros programas y para los búferes del motor fuera de los bloques. El lector de imágenes en GPU de Qwen3.8-Flash-Next necesita unos 1536 MiB, así que deja 2048 MiB o más para las imágenes. Un cambio se aplica la próxima vez que crece un bloque.",
-        "fr": "Mémoire graphique laissée libre sur chaque GPU pour les autres programmes et pour les tampons du moteur hors des pools. Le lecteur d'images sur GPU de Qwen3.8-Flash-Next en demande environ 1 536 Mio : gardez-en 2 048 Mio ou plus pour les images. Une modification s'applique la prochaine fois qu'un pool grandit.",
-        "ja": "他のプログラムと、プール外のエンジンのバッファーのために各 GPU で空けておくグラフィックスメモリ。Qwen3.8-Flash-Next の GPU 画像リーダーはこのうち約 1,536 MiB を使うので、画像を使うなら 2,048 MiB 以上にしてください。変更はプールが次に大きくなるときに適用されます。",
-        "ko": "다른 프로그램과 풀 밖의 엔진 버퍼를 위해 GPU마다 비워 두는 그래픽 메모리. Qwen3.8-Flash-Next의 GPU 그림 판독기가 그중 약 1,536 MiB를 쓰므로, 그림을 쓰려면 2,048 MiB 이상을 남겨 두세요. 변경은 풀이 다음에 커질 때 적용됩니다.",
-        "pt": "Memória gráfica deixada livre em cada GPU para outros programas e para os buffers do motor fora dos pools. O leitor de imagens na GPU do Qwen3.8-Flash-Next precisa de cerca de 1.536 MiB dela, então mantenha 2.048 MiB ou mais para imagens. Uma mudança vale quando um pool crescer da próxima vez.",
-        "ru": "Видеопамять, оставляемая свободной на каждом GPU для других программ и для буферов движка вне пулов. Считыватель изображений Qwen3.8-Flash-Next на GPU берёт из неё около 1 536 МиБ, поэтому для изображений оставляйте 2 048 МиБ или больше. Изменение вступает в силу при следующем росте пула.",
-        "zh": "每个 GPU 上为其他程序和引擎在池外的缓冲区保留的空闲显存。Qwen3.8-Flash-Next 的 GPU 图片读取器约需其中 1,536 MiB，所以要处理图片请保留 2,048 MiB 或更多。修改会在池下次增长时生效。"
+        "en": "Graphics memory left free on each GPU for other programs and for the engine's buffers outside the pools. If the GPU pool size is too large to leave this reserve, you get a smaller pool than you asked for. A change applies when a pool next grows. A Qwen model's picture reader is a separate program that starts with the first picture and takes graphics memory outside the pool; if it cannot start on the GPU, it reads pictures on the CPU instead.",
+        "de": "Grafikspeicher, der auf jeder GPU frei bleibt, für andere Programme und für die Puffer der Engine außerhalb der Pools. Ist der GPU-Pool zu groß, um diese Reserve zu lassen, bekommst du einen kleineren Pool als angefordert. Eine Änderung gilt, wenn ein Pool das nächste Mal wächst. Der Bildleser eines Qwen-Modells ist ein eigenes Programm, das mit dem ersten Bild startet und Grafikspeicher außerhalb des Pools belegt; kann er nicht auf der GPU starten, liest er Bilder stattdessen auf der CPU.",
+        "es": "Memoria gráfica que queda libre en cada GPU para otros programas y para los búferes del motor fuera de los bloques. Si el tamaño del bloque de la GPU es demasiado grande para dejar esta reserva, obtienes un bloque más pequeño del que pediste. Un cambio se aplica la próxima vez que un bloque crece. El lector de imágenes de un modelo Qwen es un programa aparte que se inicia con la primera imagen y ocupa memoria gráfica fuera del bloque; si no puede iniciarse en la GPU, lee las imágenes en la CPU.",
+        "fr": "Mémoire graphique laissée libre sur chaque GPU pour d'autres programmes et pour les tampons du moteur hors des pools. Si la taille du pool GPU est trop grande pour laisser cette réserve, vous obtenez un pool plus petit que demandé. Un changement s'applique la prochaine fois qu'un pool grandit. Le lecteur d'images d'un modèle Qwen est un programme à part qui démarre avec la première image et prend de la mémoire graphique hors du pool ; s'il ne peut pas démarrer sur le GPU, il lit les images sur le CPU.",
+        "ja": "他のプログラムと、プール外のエンジンのバッファーのために各 GPU で空けておくグラフィックスメモリー。GPU プールが大きすぎてこの予備を残せない場合は、指定より小さいプールになります。変更はプールが次に大きくなるときに反映されます。Qwen モデルの画像リーダーは最初の画像で起動する別プログラムで、プール外のグラフィックスメモリーを使います。GPU で起動できない場合は代わりに CPU で画像を読みます。",
+        "ko": "다른 프로그램과 풀 밖의 엔진 버퍼를 위해 각 GPU에 비워 두는 그래픽 메모리. GPU 풀 크기가 너무 커서 이 여유분을 남길 수 없으면 요청보다 작은 풀을 받습니다. 변경은 다음에 풀이 커질 때 적용됩니다. Qwen 모델의 그림 판독기는 첫 그림과 함께 시작하는 별도 프로그램으로 풀 밖의 그래픽 메모리를 씁니다. GPU에서 시작할 수 없으면 대신 CPU에서 그림을 읽습니다.",
+        "pt": "Memória gráfica deixada livre em cada GPU para outros programas e para os buffers do motor fora dos pools. Se o tamanho do pool da GPU for grande demais para deixar esta reserva, você recebe um pool menor do que pediu. Uma mudança vale na próxima vez que um pool crescer. O leitor de imagens de um modelo Qwen é um programa à parte que inicia com a primeira imagem e ocupa memória gráfica fora do pool; se não puder iniciar na GPU, ele lê as imagens na CPU.",
+        "ru": "Видеопамять, оставляемая свободной на каждом GPU для других программ и для буферов движка вне пулов. Если пул GPU слишком велик, чтобы оставить этот запас, вы получите пул меньше запрошенного. Изменение применяется, когда пул в следующий раз растёт. Читатель изображений модели Qwen — отдельная программа, которая запускается с первым изображением и занимает видеопамять вне пула; если она не может запуститься на GPU, она читает изображения на CPU.",
+        "zh": "在每个 GPU 上为其他程序和引擎池外的缓冲区保留的空闲显存。如果 GPU 池大小过大、无法留出此预留，你得到的池会比要求的小。修改会在池下次增长时生效。Qwen 模型的图片读取器是一个单独的程序，在第一张图片时启动，占用池外的显存；如果无法在 GPU 上启动，它会改在 CPU 上读取图片。"
     },
     "Conversations at once": {
         "de": "Gleichzeitige Unterhaltungen",
@@ -713,16 +643,6 @@
         "ru": "После догадок черновика добавляет до стольких догадок из более раннего текста, которые их продолжают (0 — выключено).",
         "zh": "在草稿模型的猜测之后，从前文中补充最多这么多个延续它们的猜测（0：关闭）。"
     },
-    "SSD for paused conversations": {
-        "de": "SSD für pausierte Unterhaltungen",
-        "es": "SSD para conversaciones en pausa",
-        "fr": "SSD pour les conversations en pause",
-        "ja": "一時停止中の会話用の SSD",
-        "ko": "일시 중지된 대화용 SSD",
-        "pt": "SSD para conversas pausadas",
-        "ru": "SSD для приостановленных бесед",
-        "zh": "用于暂停对话的 SSD"
-    },
     "setting.ssd-pause-mib": {
         "en": "Disk space conversations may be paused to when VRAM and RAM are full.",
         "de": "Speicherplatz auf der Festplatte, in den Unterhaltungen pausiert werden dürfen, wenn VRAM und RAM voll sind.",
@@ -974,15 +894,15 @@
         "zh": "记录每一步的耗时"
     },
     "setting.step-profile": {
-        "en": "Writes the host times of each decode step to the model's log. The log grows quickly.",
-        "de": "Schreibt die Host-Zeiten jedes Generierungsschritts in das Log des Modells. Das Log wächst schnell.",
-        "es": "Escribe en el registro del modelo los tiempos del host de cada paso de generación. El registro crece rápido.",
-        "fr": "Écrit les temps côté hôte de chaque étape de génération dans le journal du modèle. Le journal grossit vite.",
-        "ja": "各生成ステップのホスト側の時間をモデルのログに書き込みます。ログはすぐに大きくなります。",
-        "ko": "생성 스텝마다 호스트 시간을 모델 로그에 기록합니다. 로그가 빨리 커집니다.",
-        "pt": "Grava no log do modelo os tempos do host de cada passo de geração. O log cresce rápido.",
-        "ru": "Записывает в журнал модели время хоста на каждом шаге генерации. Журнал быстро растёт.",
-        "zh": "把每个生成步骤的主机端耗时写入模型日志。日志增长很快。"
+        "en": "Writes the host times of each decode step to the model's log. The log grows quickly. The log is the model configuration's \"Log file\", or else <name>.log in Strataq's logs folder: the checkout's logs folder when Strataq runs from a checkout, otherwise the logs folder in its data folder.",
+        "de": "Schreibt die Host-Zeiten jedes Generierungsschritts in das Log des Modells. Das Log wächst schnell. Das Log ist die „Logdatei“ der Modellkonfiguration, sonst <name>.log im Log-Ordner von Strataq: dem Log-Ordner des Checkouts, wenn Strataq aus einem Checkout läuft, sonst dem Log-Ordner in seinem Datenordner.",
+        "es": "Escribe en el registro del modelo los tiempos del host de cada paso de generación. El registro crece deprisa. El registro es el \"Archivo de registro\" de la configuración de modelo o, si no, <name>.log en la carpeta de registros de Strataq: la carpeta de registros del checkout cuando Strataq se ejecuta desde un checkout, y si no, la carpeta de registros de su carpeta de datos.",
+        "fr": "Écrit dans le journal du modèle les temps côté hôte de chaque étape de génération. Le journal grossit vite. Le journal est le « Fichier journal » de la configuration de modèle, ou sinon <name>.log dans le dossier des journaux de Strataq : celui du checkout quand Strataq tourne depuis un checkout, sinon celui de son dossier de données.",
+        "ja": "各デコードステップのホスト側の時間をモデルのログに書き込みます。ログはすぐに大きくなります。ログはモデル構成の「ログファイル」、なければ Strataq のログフォルダーの <name>.log です。ログフォルダーは、Strataq をチェックアウトから動かしているときはチェックアウトのもの、それ以外はデータフォルダー内のものです。",
+        "ko": "각 디코드 단계의 호스트 시간을 모델 로그에 씁니다. 로그가 빨리 커집니다. 로그는 모델 구성의 \"로그 파일\"이고, 없으면 Strataq 로그 폴더의 <name>.log입니다. 로그 폴더는 Strataq를 체크아웃에서 실행하면 체크아웃의 로그 폴더, 아니면 데이터 폴더 안의 로그 폴더입니다.",
+        "pt": "Grava no log do modelo os tempos do host de cada etapa de geração. O log cresce depressa. O log é o \"Arquivo de log\" da configuração de modelo ou, senão, <name>.log na pasta de logs do Strataq: a pasta de logs do checkout quando o Strataq roda de um checkout, senão a pasta de logs na pasta de dados dele.",
+        "ru": "Записывает в журнал модели время хоста на каждом шаге генерации. Журнал быстро растёт. Журнал — это «Файл журнала» конфигурации модели, а если его нет, <name>.log в папке журналов Strataq: в папке журналов checkout, когда Strataq запущен из checkout, иначе в папке журналов внутри его папки данных.",
+        "zh": "把每个解码步骤的主机时间写入模型的日志。日志增长很快。日志是模型配置中的“日志文件”，否则是 Strataq 日志文件夹中的 <name>.log：Strataq 从源码检出运行时是检出的日志文件夹，否则是其数据文件夹中的日志文件夹。"
     },
     "Largest window on the async path": {
         "de": "Größtes Fenster auf dem asynchronen Pfad",
@@ -1015,48 +935,6 @@
         "ru": "Окна генерации не больше этого числа строк идут по асинхронному пути, более крупные — синхронно. По умолчанию 8. На Strix Halo (Ryzen AI Max+ 395, 128 ГБ) с пакетом 2,00 bpw значение 4 сгенерировало ответы-код по 256 токенов на 31% быстрее (20,1–21,3 против 15,9–16,3 ток/с, жадно); измерено движком 0.1.51 25.10.2026. Ответы те же, меняется только планирование.",
         "zh": "不超过这么多行的生成窗口走异步路径；更大的同步运行。默认 8。在 Strix Halo（Ryzen AI Max+ 395，128 GB）上使用 2.00 bpw 包，设为 4 时生成 256 令牌的代码回答快了 31%（20.1–21.3 对 15.9–16.3 令牌/秒，贪心），于 2026-10-25 用引擎 0.1.51 测得。回答相同，只改变调度。"
     },
-    "Low-RAM resident mode": {
-        "de": "Residenter Modus für wenig RAM",
-        "es": "Modo residente con poca RAM",
-        "fr": "Mode résident pour peu de RAM",
-        "ja": "低 RAM 常駐モード",
-        "ko": "저 RAM 상주 모드",
-        "pt": "Modo residente com pouca RAM",
-        "ru": "Резидентный режим при малой ОЗУ",
-        "zh": "低内存常驻模式"
-    },
-    "setting.resident-experts": {
-        "en": "For PCs with little RAM: the experts' file is mapped and the CPU's experts stay in RAM (page-locked when possible), leaving 4 GiB free. Gives the same answers.",
-        "de": "Für PCs mit wenig RAM: Die Expertendatei wird eingeblendet, und die Experten der CPU bleiben im RAM (wenn möglich seitengesperrt), wobei 4 GiB frei bleiben. Liefert dieselben Antworten.",
-        "es": "Para PC con poca RAM: el archivo de expertos se mapea en memoria y los expertos de la CPU se quedan en la RAM (bloqueados en memoria cuando es posible), dejando 4 GiB libres. Da las mismas respuestas.",
-        "fr": "Pour les PC avec peu de RAM : le fichier des experts est mappé et les experts du CPU restent en RAM (verrouillés en mémoire si possible), en laissant 4 Gio libres. Donne les mêmes réponses.",
-        "ja": "RAM が少ない PC 向け: エキスパートのファイルをメモリにマップし、CPU 用のエキスパートを RAM に置いたままにします (可能ならページロック)。4 GiB は空けておきます。回答は同じです。",
-        "ko": "RAM이 적은 PC용: 전문가 파일을 메모리에 매핑하고 CPU의 전문가를 RAM에 둡니다(가능하면 페이지 고정). 4 GiB는 비워 둡니다. 답은 같습니다.",
-        "pt": "Para PCs com pouca RAM: o arquivo dos especialistas é mapeado e os especialistas da CPU ficam na RAM (travados na memória quando possível), deixando 4 GiB livres. Dá as mesmas respostas.",
-        "ru": "Для ПК с малым объёмом ОЗУ: файл экспертов отображается в память, а эксперты CPU остаются в ОЗУ (по возможности закреплёнными), оставляя 4 ГиБ свободными. Ответы те же.",
-        "zh": "适用于内存较少的电脑：映射专家文件，让 CPU 的专家留在内存中（尽可能锁页），并保留 4 GiB 空闲。回答相同。"
-    },
-    "Drafter window": {
-        "de": "Fenster des Drafters",
-        "es": "Ventana del borrador",
-        "fr": "Fenêtre du brouillon",
-        "ja": "ドラフターのウィンドウ",
-        "ko": "드래프터 창",
-        "pt": "Janela do rascunho",
-        "ru": "Окно черновика",
-        "zh": "草稿窗口"
-    },
-    "setting.spec": {
-        "en": "How many tokens the MTP drafter proposes per check.",
-        "de": "Wie viele Token der MTP-Drafter pro Prüfung vorschlägt.",
-        "es": "Cuántos tokens propone el borrador MTP en cada comprobación.",
-        "fr": "Combien de tokens le brouillon MTP propose par vérification.",
-        "ja": "MTP ドラフターが 1 回の検証で提案するトークン数。",
-        "ko": "MTP 드래프터가 한 번 검증할 때 제안하는 토큰 수.",
-        "pt": "Quantos tokens o rascunho MTP propõe por verificação.",
-        "ru": "Сколько токенов черновик MTP предлагает за одну проверку.",
-        "zh": "MTP 草稿模型每次验证提出的令牌数。"
-    },
     "Expert profile file": {
         "de": "Datei mit Expertenprofil",
         "es": "Archivo de perfil de expertos",
@@ -1068,15 +946,15 @@
         "zh": "专家配置文件"
     },
     "setting.expert-profile": {
-        "en": "Fills the GPU with the experts this profile lists at start, instead of learning them from use.",
-        "de": "Füllt die GPU beim Start mit den Experten, die dieses Profil nennt, statt sie aus der Nutzung zu lernen.",
-        "es": "Llena la GPU al arrancar con los expertos que indica este perfil, en lugar de aprenderlos con el uso.",
-        "fr": "Remplit le GPU au démarrage avec les experts que liste ce profil, au lieu de les apprendre à l'usage.",
-        "ja": "使われ方から学ぶ代わりに、起動時にこのプロファイルに載っているエキスパートで GPU を満たします。",
-        "ko": "사용하면서 배우는 대신, 시작할 때 이 프로필에 나열된 전문가로 GPU를 채웁니다.",
-        "pt": "Preenche a GPU no início com os especialistas que este perfil lista, em vez de aprendê-los com o uso.",
-        "ru": "Заполняет GPU при запуске экспертами из этого профиля, вместо того чтобы выяснять их по ходу работы.",
-        "zh": "启动时用此配置文件列出的专家填充 GPU，而不是从使用中学习。"
+        "en": "Fills the GPU with the experts this profile lists at start, instead of learning them from use. Default: for a Qwen model, the profile its engine learned from your use and saved in the model's pack (strataq-packs/<model>/expert-profile.bin), or before the first save, the profile for Qwen3.8 in Strataq's data folder if it fits the model; for DeepSeek, the profile in its pack, which Strataq copies there from its data/dsv41 folder.",
+        "de": "Füllt die GPU beim Start mit den Experten, die dieses Profil auflistet, statt sie aus der Nutzung zu lernen. Standard: bei einem Qwen-Modell das Profil, das seine Engine aus deiner Nutzung gelernt und im Paket des Modells gespeichert hat (strataq-packs/<model>/expert-profile.bin), oder vor dem ersten Speichern das Profil für Qwen3.8 im Datenordner von Strataq, wenn es zum Modell passt; bei DeepSeek das Profil in seinem Paket, das Strataq aus seinem Ordner data/dsv41 dorthin kopiert.",
+        "es": "Llena la GPU al inicio con los expertos que lista este perfil, en lugar de aprenderlos del uso. Predeterminado: para un modelo Qwen, el perfil que su motor aprendió de tu uso y guardó en el paquete del modelo (strataq-packs/<model>/expert-profile.bin) o, antes de la primera vez que se guarda, el perfil de Qwen3.8 de la carpeta de datos de Strataq si encaja con el modelo; para DeepSeek, el perfil de su paquete, que Strataq copia allí desde su carpeta data/dsv41.",
+        "fr": "Remplit le GPU au démarrage avec les experts que liste ce profil, au lieu de les apprendre à l'usage. Par défaut : pour un modèle Qwen, le profil que son moteur a appris de votre usage et enregistré dans le pack du modèle (strataq-packs/<model>/expert-profile.bin) ou, avant le premier enregistrement, le profil pour Qwen3.8 du dossier de données de Strataq s'il convient au modèle ; pour DeepSeek, le profil de son pack, que Strataq y copie depuis son dossier data/dsv41.",
+        "ja": "起動時に、使い方から学ぶ代わりに、このプロファイルが挙げるエキスパートで GPU を満たします。既定: Qwen モデルでは、そのエンジンがあなたの使い方から学んでモデルのパックに保存したプロファイル (strataq-packs/<model>/expert-profile.bin)。最初に保存されるまでは、モデルに合えば Strataq のデータフォルダーにある Qwen3.8 用のプロファイル。DeepSeek では、パック内のプロファイル (Strataq が data/dsv41 フォルダーからそこへコピーします)。",
+        "ko": "시작할 때 사용에서 배우는 대신 이 프로필에 나열된 전문가로 GPU를 채웁니다. 기본값: Qwen 모델은 엔진이 사용 기록에서 배워 모델의 팩(strataq-packs/<model>/expert-profile.bin)에 저장한 프로필이며, 처음 저장하기 전에는 모델에 맞을 경우 Strataq 데이터 폴더의 Qwen3.8용 프로필입니다. DeepSeek는 팩 안의 프로필이며, Strataq가 data/dsv41 폴더에서 그곳으로 복사합니다.",
+        "pt": "Enche a GPU no início com os especialistas que este perfil lista, em vez de aprendê-los com o uso. Padrão: para um modelo Qwen, o perfil que o motor dele aprendeu com o seu uso e salvou no pacote do modelo (strataq-packs/<model>/expert-profile.bin) ou, antes do primeiro salvamento, o perfil do Qwen3.8 na pasta de dados do Strataq, se servir para o modelo; para o DeepSeek, o perfil no pacote dele, que o Strataq copia para lá da pasta data/dsv41.",
+        "ru": "Заполняет GPU при запуске экспертами из этого профиля, вместо того чтобы узнавать их по ходу работы. По умолчанию: для модели Qwen — профиль, который её движок узнал из вашей работы и сохранил в пакете модели (strataq-packs/<model>/expert-profile.bin), а до первого сохранения — профиль для Qwen3.8 из папки данных Strataq, если он подходит модели; для DeepSeek — профиль в его пакете, который Strataq копирует туда из своей папки data/dsv41.",
+        "zh": "启动时用此配置文件列出的专家填满 GPU，而不是从使用中学习。默认：对 Qwen 模型，是其引擎从你的使用中学到并保存在模型包中的配置文件（strataq-packs/<model>/expert-profile.bin），在第一次保存之前，如果适用于该模型，则是 Strataq 数据文件夹中 Qwen3.8 的配置文件；对 DeepSeek，是其包中的配置文件，由 Strataq 从其 data/dsv41 文件夹复制过去。"
     },
     "Read pictures": {
         "de": "Bilder lesen",
@@ -1098,5 +976,219 @@
         "pt": "Permite que o modelo leia imagens nas mensagens; ligado a menos que seja definido como off. Um modelo Qwen precisa do arquivo do seu leitor de imagens (mmproj-....gguf) ao lado do modelo ou na pasta acima, e do programa leitor de imagens (strata-vision) compilado. O DeepSeek lê as imagens sozinho, com o mesmo arquivo ao lado.",
         "ru": "Позволяет модели читать изображения в сообщениях; включено, если не задано off. Модели Qwen нужен файл её считывателя изображений (mmproj-....gguf) рядом с моделью или в папке выше, а также собранная программа считывания изображений (strata-vision). DeepSeek читает изображения сам, с тем же файлом рядом.",
         "zh": "让模型读取消息中的图片；除非设为 off，否则开启。Qwen 模型需要把其图片读取器文件（mmproj-....gguf）放在模型旁边或上一级文件夹中，并且已构建图片读取程序（strata-vision）。DeepSeek 自己读取图片，旁边放同一个文件即可。"
+    },
+    "default: {value}": {
+        "de": "Standard: {value}",
+        "es": "predeterminado: {value}",
+        "fr": "par défaut : {value}",
+        "ja": "既定: {value}",
+        "ko": "기본값: {value}",
+        "pt": "padrão: {value}",
+        "ru": "по умолчанию: {value}",
+        "zh": "默认：{value}"
+    },
+    "(default: {value})": {
+        "de": "(Standard: {value})",
+        "es": "(predeterminado: {value})",
+        "fr": "(par défaut : {value})",
+        "ja": "(既定: {value})",
+        "ko": "(기본값: {value})",
+        "pt": "(padrão: {value})",
+        "ru": "(по умолчанию: {value})",
+        "zh": "（默认：{value}）"
+    },
+    "Give whole numbers, separated by commas.": {
+        "de": "Gib ganze Zahlen an, durch Kommas getrennt.",
+        "es": "Indica números enteros, separados por comas.",
+        "fr": "Donnez des nombres entiers, séparés par des virgules.",
+        "ja": "整数をカンマ区切りで指定してください。",
+        "ko": "정수를 쉼표로 구분해 적으세요.",
+        "pt": "Dê números inteiros, separados por vírgulas.",
+        "ru": "Укажите целые числа через запятую.",
+        "zh": "请填写整数，用逗号分隔。"
+    },
+    "Per-conversation token limit (max)": {
+        "de": "Token-Grenze je Unterhaltung (Maximum)",
+        "es": "Límite de tokens por conversación (máximo)",
+        "fr": "Limite de tokens par conversation (maximum)",
+        "ja": "会話ごとのトークン上限 (最大)",
+        "ko": "대화별 토큰 한도(최대)",
+        "pt": "Limite de tokens por conversa (máximo)",
+        "ru": "Лимит токенов на беседу (максимум)",
+        "zh": "每个对话的 token 上限（最大）"
+    },
+    "Context storage quality": {
+        "de": "Qualität des Kontextspeichers",
+        "es": "Calidad del almacenamiento del contexto",
+        "fr": "Qualité du stockage du contexte",
+        "ja": "コンテキストの保存品質",
+        "ko": "컨텍스트 저장 품질",
+        "pt": "Qualidade do armazenamento do contexto",
+        "ru": "Качество хранения контекста",
+        "zh": "上下文存储质量"
+    },
+    "Per-conversation token limit (live)": {
+        "de": "Token-Grenze je Unterhaltung (live)",
+        "es": "Límite de tokens por conversación (en vivo)",
+        "fr": "Limite de tokens par conversation (en direct)",
+        "ja": "会話ごとのトークン上限 (ライブ)",
+        "ko": "대화별 토큰 한도(실시간)",
+        "pt": "Limite de tokens por conversa (ao vivo)",
+        "ru": "Лимит токенов на беседу (на ходу)",
+        "zh": "每个对话的 token 上限（实时）"
+    },
+    "setting.max-context-live": {
+        "en": "The longest a conversation may get. It can change while the model runs, up to \"Per-conversation token limit (max)\" ({n} tokens), which is also its default; a larger value acts as that.",
+        "de": "Die größte Länge, die eine Unterhaltung erreichen darf. Sie lässt sich ändern, während das Modell läuft, bis zu „Token-Grenze je Unterhaltung (Maximum)“ ({n} Token), was auch ihr Standard ist; ein größerer Wert wirkt wie dieser.",
+        "es": "Lo más larga que puede llegar a ser una conversación. Puede cambiar mientras el modelo funciona, hasta \"Límite de tokens por conversación (máximo)\" ({n} tokens), que también es su valor predeterminado; un valor mayor actúa como ese.",
+        "fr": "La longueur maximale d'une conversation. Elle peut changer pendant que le modèle tourne, jusqu'à « Limite de tokens par conversation (maximum) » ({n} tokens), qui est aussi sa valeur par défaut ; une valeur plus grande agit comme celle-ci.",
+        "ja": "会話が達してよい最大の長さ。モデルの実行中に変更でき、上限は「会話ごとのトークン上限 (最大)」({n} トークン) で、これが既定値でもあります。それより大きい値はこの値として扱われます。",
+        "ko": "대화가 길어질 수 있는 최대 길이. 모델이 실행되는 동안 바꿀 수 있으며, 최대는 \"대화별 토큰 한도(최대)\"({n}개 토큰)이고 이 값이 기본값이기도 합니다. 더 큰 값은 이 값처럼 동작합니다.",
+        "pt": "O máximo que uma conversa pode crescer. Pode mudar enquanto o modelo roda, até \"Limite de tokens por conversa (máximo)\" ({n} tokens), que também é o seu padrão; um valor maior age como esse.",
+        "ru": "Наибольшая длина беседы. Её можно менять на ходу, до «Лимита токенов на беседу (максимум)» ({n} токенов), который также служит значением по умолчанию; большее значение действует как он.",
+        "zh": "一个对话最长可达的长度。模型运行时可以修改，最大为“每个对话的 token 上限（最大）”（{n} 个 token），这也是它的默认值；更大的值按该值处理。"
+    },
+    "setting.max-context-live-unknown": {
+        "en": "The longest a conversation may get. It can change while the model runs, up to \"Per-conversation token limit (max)\", which is also its default; a larger value acts as that.",
+        "de": "Die größte Länge, die eine Unterhaltung erreichen darf. Sie lässt sich ändern, während das Modell läuft, bis zu „Token-Grenze je Unterhaltung (Maximum)“, was auch ihr Standard ist; ein größerer Wert wirkt wie dieser.",
+        "es": "Lo más larga que puede llegar a ser una conversación. Puede cambiar mientras el modelo funciona, hasta \"Límite de tokens por conversación (máximo)\", que también es su valor predeterminado; un valor mayor actúa como ese.",
+        "fr": "La longueur maximale d'une conversation. Elle peut changer pendant que le modèle tourne, jusqu'à « Limite de tokens par conversation (maximum) », qui est aussi sa valeur par défaut ; une valeur plus grande agit comme celle-ci.",
+        "ja": "会話が達してよい最大の長さ。モデルの実行中に変更でき、上限は「会話ごとのトークン上限 (最大)」で、これが既定値でもあります。それより大きい値はこの値として扱われます。",
+        "ko": "대화가 길어질 수 있는 최대 길이. 모델이 실행되는 동안 바꿀 수 있으며, 최대는 \"대화별 토큰 한도(최대)\"이고 이 값이 기본값이기도 합니다. 더 큰 값은 이 값처럼 동작합니다.",
+        "pt": "O máximo que uma conversa pode crescer. Pode mudar enquanto o modelo roda, até \"Limite de tokens por conversa (máximo)\", que também é o seu padrão; um valor maior age como esse.",
+        "ru": "Наибольшая длина беседы. Её можно менять на ходу, до «Лимита токенов на беседу (максимум)», который также служит значением по умолчанию; большее значение действует как он.",
+        "zh": "一个对话最长可达的长度。模型运行时可以修改，最大为“每个对话的 token 上限（最大）”，这也是它的默认值；更大的值按该值处理。"
+    },
+    "To go higher, raise the max and reload the model.": {
+        "de": "Für mehr erhöhe das Maximum und lade das Modell neu.",
+        "es": "Para ir más alto, sube el máximo y vuelve a cargar el modelo.",
+        "fr": "Pour aller plus haut, augmentez le maximum et rechargez le modèle.",
+        "ja": "さらに大きくするには、最大値を上げてモデルを読み込み直してください。",
+        "ko": "더 늘리려면 최대값을 올리고 모델을 다시 불러오세요.",
+        "pt": "Para ir além, aumente o máximo e recarregue o modelo.",
+        "ru": "Чтобы увеличить его, поднимите максимум и перезагрузите модель.",
+        "zh": "要设得更高，请提高最大值并重新加载模型。"
+    },
+    "found with the model": {
+        "de": "beim Modell gefunden",
+        "es": "se encuentra junto al modelo",
+        "fr": "trouvé avec le modèle",
+        "ja": "モデルと一緒に見つかったもの",
+        "ko": "모델과 함께 찾음",
+        "pt": "encontrado com o modelo",
+        "ru": "находится вместе с моделью",
+        "zh": "随模型找到"
+    },
+    "GPU pool size (MiB)": {
+        "de": "Größe des GPU-Pools (MiB)",
+        "es": "Tamaño del bloque de la GPU (MiB)",
+        "fr": "Taille du pool GPU (Mio)",
+        "ja": "GPU プールの大きさ (MiB)",
+        "ko": "GPU 풀 크기(MiB)",
+        "pt": "Tamanho do pool da GPU (MiB)",
+        "ru": "Размер пула GPU (МиБ)",
+        "zh": "GPU 池大小（MiB）"
+    },
+    "RAM pool size (MiB)": {
+        "de": "Größe des RAM-Pools (MiB)",
+        "es": "Tamaño del bloque de RAM (MiB)",
+        "fr": "Taille du pool RAM (Mio)",
+        "ja": "RAM プールの大きさ (MiB)",
+        "ko": "RAM 풀 크기(MiB)",
+        "pt": "Tamanho do pool de RAM (MiB)",
+        "ru": "Размер пула ОЗУ (МиБ)",
+        "zh": "内存池大小（MiB）"
+    },
+    "Max SSD space for paused conversations (MiB)": {
+        "de": "Max. SSD-Platz für pausierte Unterhaltungen (MiB)",
+        "es": "Espacio máximo en el SSD para conversaciones en pausa (MiB)",
+        "fr": "Espace SSD maximal pour les conversations en pause (Mio)",
+        "ja": "一時停止した会話用の SSD 容量の上限 (MiB)",
+        "ko": "일시 중지된 대화용 최대 SSD 공간(MiB)",
+        "pt": "Espaço máximo no SSD para conversas pausadas (MiB)",
+        "ru": "Макс. место на SSD для приостановленных бесед (МиБ)",
+        "zh": "暂停对话可用的最大 SSD 空间（MiB）"
+    },
+    "Example: {mib} MiB is enough to store {n} tokens (in one conversation).": {
+        "de": "Beispiel: {mib} MiB reichen für {n} Token (in einer Unterhaltung).",
+        "es": "Ejemplo: {mib} MiB bastan para guardar {n} tokens (en una conversación).",
+        "fr": "Exemple : {mib} Mio suffisent pour stocker {n} tokens (dans une conversation).",
+        "ja": "例: {mib} MiB あれば {n} トークン (1 つの会話で) を保存できます。",
+        "ko": "예: {mib} MiB면 (한 대화에서) 토큰 {n}개를 저장할 수 있습니다.",
+        "pt": "Exemplo: {mib} MiB bastam para guardar {n} tokens (em uma conversa).",
+        "ru": "Пример: {mib} МиБ хватит, чтобы сохранить {n} токенов (в одной беседе).",
+        "zh": "例如：{mib} MiB 足以存储 {n} 个 token（在一个对话中）。"
+    },
+    "chosen by Strataq": {
+        "de": "von Strataq gewählt",
+        "es": "lo elige Strataq",
+        "fr": "choisi par Strataq",
+        "ja": "Strataq が選択",
+        "ko": "Strataq가 선택",
+        "pt": "escolhido pelo Strataq",
+        "ru": "выбирает Strataq",
+        "zh": "由 Strataq 选择"
+    },
+    "settings.no-model": {
+        "en": "No model is loaded. The settings that can change while a model runs are shown here then.",
+        "de": "Es ist kein Modell geladen. Die Einstellungen, die sich ändern lassen, während ein Modell läuft, erscheinen dann hier.",
+        "es": "No hay ningún modelo cargado. Los ajustes que pueden cambiar mientras un modelo funciona se muestran aquí cuando lo haya.",
+        "fr": "Aucun modèle n'est chargé. Les réglages qui peuvent changer pendant qu'un modèle tourne s'afficheront alors ici.",
+        "ja": "モデルが読み込まれていません。モデルの実行中に変更できる設定は、そのときここに表示されます。",
+        "ko": "불러온 모델이 없습니다. 모델이 실행되는 동안 바꿀 수 있는 설정이 그때 여기에 표시됩니다.",
+        "pt": "Nenhum modelo está carregado. As configurações que podem mudar enquanto um modelo roda aparecem aqui quando houver um.",
+        "ru": "Модель не загружена. Настройки, которые можно менять на ходу, появятся здесь, когда модель будет работать.",
+        "zh": "没有加载模型。届时，模型运行时可以修改的设置会显示在这里。"
+    },
+    "Other settings": {
+        "de": "Weitere Einstellungen",
+        "es": "Otros ajustes",
+        "fr": "Autres réglages",
+        "ja": "その他の設定",
+        "ko": "기타 설정",
+        "pt": "Outras configurações",
+        "ru": "Прочие настройки",
+        "zh": "其他设置"
+    },
+    "settings.other": {
+        "en": "To change other settings: on the Models tab, click Unload model, then Edit, then More settings.",
+        "de": "Andere Einstellungen änderst du so: Klicke auf dem Tab „Modelle“ auf „Modell entladen“, dann auf „Bearbeiten“, dann auf „Weitere Einstellungen“.",
+        "es": "Para cambiar otros ajustes: en la pestaña Modelos, haz clic en Descargar el modelo de memoria, luego en Editar y luego en Más ajustes.",
+        "fr": "Pour changer d'autres réglages : dans l'onglet Modèles, cliquez sur Décharger le modèle, puis Modifier, puis Plus de réglages.",
+        "ja": "その他の設定を変更するには、「モデル」タブで「モデルを解放」、「編集」、「その他の設定」の順にクリックします。",
+        "ko": "다른 설정을 바꾸려면 모델 탭에서 모델 내리기, 편집, 추가 설정을 차례로 클릭하세요.",
+        "pt": "Para mudar outras configurações: na aba Modelos, clique em Descarregar o modelo, depois em Editar e depois em Mais configurações.",
+        "ru": "Чтобы изменить другие настройки, на вкладке «Модели» нажмите «Выгрузить модель», затем «Изменить», затем «Другие настройки».",
+        "zh": "要修改其他设置：在“模型”标签页点击“卸载模型”，然后点击“编辑”，再点击“更多设置”。"
+    },
+    "fp16 (exact)": {
+        "de": "fp16 (exakt)",
+        "es": "fp16 (exacto)",
+        "fr": "fp16 (exact)",
+        "ja": "fp16（正確）",
+        "ko": "fp16 (정확)",
+        "pt": "fp16 (exato)",
+        "ru": "fp16 (точно)",
+        "zh": "fp16（精确）"
+    },
+    "int8 (half the memory)": {
+        "de": "int8 (halber Speicherbedarf)",
+        "es": "int8 (la mitad de memoria)",
+        "fr": "int8 (moitié de la mémoire)",
+        "ja": "int8（メモリ使用量は半分）",
+        "ko": "int8 (메모리 절반)",
+        "pt": "int8 (metade da memória)",
+        "ru": "int8 (вдвое меньше памяти)",
+        "zh": "int8（内存减半）"
+    },
+    "q4_0 (not recommended)": {
+        "de": "q4_0 (nicht empfohlen)",
+        "es": "q4_0 (no recomendado)",
+        "fr": "q4_0 (déconseillé)",
+        "ja": "q4_0（非推奨）",
+        "ko": "q4_0 (권장하지 않음)",
+        "pt": "q4_0 (não recomendado)",
+        "ru": "q4_0 (не рекомендуется)",
+        "zh": "q4_0（不推荐）"
     }
 }

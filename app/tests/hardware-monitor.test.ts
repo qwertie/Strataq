@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type HardwareReading } from '../src/base/hardware-types.ts';
 import { HardwareMonitor } from '../src/engine/hardware-monitor.ts';
@@ -23,9 +23,33 @@ describe('HardwareMonitor', () => {
         expect(history.note).toBeUndefined();
     });
 
+    it('ends its child on stop and starts a new one on demand', async () => {
+        monitor = new HardwareMonitor(() => runNode(FAKE_UTIL.replace('device: 0', 'device: process.pid')), 30);
+        const first = await waitForReading(monitor, r => r.gpus.length > 0);
+        const pid = first.readings.at(-1)!.gpus[0].device;
+        monitor.stop();
+        await expect.poll(() => isProcessRunning(pid)).toBe(false);
+        const restarted = await waitForReading(monitor, r => r.gpus.length > 0 && r.gpus[0].device !== pid);
+        const nextPid = restarted.readings.at(-1)!.gpus[0].device;
+        monitor.stop();
+        await expect.poll(() => isProcessRunning(nextPid)).toBe(false);
+    });
+
+    it('ends its child after a minute without requests', async () => {
+        monitor = new HardwareMonitor(() => runNode(FAKE_UTIL.replace('device: 0', 'device: process.pid')), 30);
+        const history = await waitForReading(monitor, r => r.gpus.length > 0);
+        const pid = history.readings.at(-1)!.gpus[0].device;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+        try {
+            await expect.poll(() => isProcessRunning(pid)).toBe(false);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('says why there are no GPU readings', async () => {
         monitor = new HardwareMonitor(() => undefined, 30);
-        expect((await waitForReading(monitor, r => r.ram_size! > 0)).note).toMatch(/strataq-util.*None was found/);
+        expect((await waitForReading(monitor, r => r.ram_size! > 0)).note).toMatch(/strataq-util and its GPU libraries/);
         monitor.stop();
         monitor = new HardwareMonitor(() => runNode("console.error('no GPU runtime'); process.exit(3)"), 30);
         await waitForReading(monitor, () => true);
@@ -44,4 +68,14 @@ async function waitForReading(monitor: HardwareMonitor, test: (r: HardwareReadin
         return !!last && test(last);
     }, { timeout: 5000 }).toBe(true);
     return monitor.getHistory();
+}
+
+/** Tells whether a child identified by its test reading is still running. */
+function isProcessRunning(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
 }

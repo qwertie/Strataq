@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFile, link, mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,14 +8,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type DownloadableModels } from '../src/base/downloads.ts';
-import { ENGINE_MANIFEST } from '../src/base/engines.ts';
-import { planDownloads } from '../src/downloads/catalog.ts';
-import { DownloadQueue } from '../src/downloads/queue.ts';
-import { findEnginePackage, unpackEnginePackage } from '../src/downloads/engine-releases.ts';
+import { findRecommendedPack, getPackFit, type DownloadableModels } from '../src/base/downloads.ts';
+import { APP_CONTRACT, ENGINE_MANIFEST } from '../src/base/engines.ts';
+import { findModelFamily, planDownloads, readCatalog } from '../src/downloads/catalog.ts';
+import { DownloadQueue, unpackArchive } from '../src/downloads/queue.ts';
+import { findEnginePackage } from '../src/downloads/engine-releases.ts';
 import { planTensorFile } from '../src/downloads/tensor-file.ts';
 import { downloadRanges, fetchBytes, TransferError } from '../src/downloads/transfer.ts';
 import { findEngineBuild } from '../src/engine/builds.ts';
+import { findUnconfiguredModels } from '../src/server/unconfigured-models.ts';
 
 vi.mock('node:fs/promises', async importOriginal => {
     const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -37,7 +38,8 @@ let scratch: string;
 beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'strataq-downloads-'));
     server = createServer((req, res) => {
-        const file = FILES.get(req.url!.replace(/^\/m\/resolve\/abc\//, ''));
+        // (the first page of the list of releases is the file `releases`; later ones keep their query)
+        const file = FILES.get(req.url!.replace(/^\/m\/resolve\/abc\//, '').replace(/\?per_page=100&page=1$/, ''));
         const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
         if (!file) {
             res.writeHead(404).end();
@@ -229,6 +231,23 @@ describe('DownloadQueue', () => {
             await queue.close();
         }
     });
+
+    it('keeps a paused download\'s progress', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'pause-'));
+        FILES.set('/pause.bin', Buffer.alloc(1000));
+        heldFiles.add('/pause.bin');
+        const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+        try {
+            queue.add({ title: 'pause.bin', folder, items: [{ file: path.join(folder, 'pause.bin'),
+                link: { url: `${base}/pause.bin`, size: 1000 } }] });
+            await expect.poll(() => queue.getStates()[0].doneBytes).toBeGreaterThan(0);
+            queue.pause(queue.getStates()[0].id);
+            await queue.close();
+            expect(queue.getStates()[0]).toMatchObject({ status: 'paused', doneBytes: 500 });
+        } finally {
+            await queue.close();
+        }
+    });
 });
 
 describe('planTensorFile', () => {
@@ -270,49 +289,99 @@ describe('planTensorFile', () => {
 });
 
 describe('engine packages', () => {
-    it('finds the newest release\'s package for this system and card, unpacks it and runs its programs', async () => {
+    it('finds the newest release\'s package for this system and card that fits the app, unpacks it and runs its '
+        + 'programs', async () => {
         const system = process.platform === 'win32' ? 'windows' : 'linux';
         const exe = `strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
         const contents = path.join(scratch, 'package');
+        const manifest = { release: 'v2', backend: 'hip', appContract: APP_CONTRACT } as const;
         await mkdir(contents);
         await writeFile(path.join(contents, exe), 'program');
-        await writeFile(path.join(contents, ENGINE_MANIFEST), JSON.stringify({ release: 'v2', backend: 'hip' }));
-        const archive = path.join(scratch, 'package.tar.gz');
-        // (Windows' own tar: Git's, which may come first on the PATH, takes "C:" for another computer's name)
-        const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot!, 'System32', 'tar.exe') : 'tar';
-        await promisify(execFile)(tar, ['-czf', archive, '-C', contents, '.']);
+        await writeFile(path.join(contents, ENGINE_MANIFEST), JSON.stringify(manifest));
+        const archive = await makeArchive(contents);
         FILES.set('package.tar.gz', await readFile(archive));
-        const asset = (name: string) => ({ name, browser_download_url: `${base}/m/resolve/abc/package.tar.gz`,
-            size: 1, digest: `sha256:${'0'.repeat(64)}` });
+        FILES.set('manifest.json', Buffer.from(JSON.stringify(manifest)));
+        FILES.set('older-manifest.json', Buffer.from(JSON.stringify({ release: 'v2.8', backend: 'hip' })));
+        FILES.set('newer-manifest.json', Buffer.from(JSON.stringify({ ...manifest, appContract: APP_CONTRACT + 1 })));
+        const asset = (name: string, file = 'package.tar.gz') => ({ name, size: 1,
+            browser_download_url: `${base}/m/resolve/abc/${file}`, digest: `sha256:${'0'.repeat(64)}` });
+        const fitting = { tag_name: 'v2', draft: false, prerelease: false,
+            assets: [asset(`strataq-engines-v2-${system}-cuda.zip`), asset(`strataq-engines-v2-${system}-hip.tar.gz`),
+                asset(`strataq-engines-v2-${system}-hip.json`, 'manifest.json')] };
+        // Packages that do not fit: of another contract, of none, without the copy of the manifest, and whose copy
+        // is gone (404)
+        const unfit = [['v2.9', 'newer-manifest.json'], ['v2.8', 'older-manifest.json'], ['v2.7'],
+            ['v2.6', 'deleted-manifest.json']]
+            .map(([tag, manifestFile]) => ({ tag_name: tag, draft: false, prerelease: false,
+                assets: [asset(`strataq-engines-${tag}-${system}-hip.zip`),
+                    ...manifestFile ? [asset(`strataq-engines-${tag}-${system}-hip.json`, manifestFile)] : []] }));
         FILES.set('releases', Buffer.from(JSON.stringify([
             { tag_name: 'v3', draft: true, prerelease: false,
                 assets: [asset(`strataq-engines-v3-${system}-hip.zip`)] },
-            { tag_name: 'v2', draft: false, prerelease: false,
-                assets: [asset(`strataq-engines-v2-${system}-cuda.zip`),
-                    asset(`strataq-engines-v2-${system}-hip.tar.gz`)] },
+            ...unfit,
+            // A release of Strata's, whose packages are named otherwise
+            { tag_name: 'v2.5', draft: false, prerelease: false,
+                assets: [asset('strata-engine-0.1.59.1-windows-x86_64-hip-rdna3.tar.gz'),
+                    asset('strata-engine-0.1.59.1-linux-x86_64-cuda-cuda13.tar.gz')] },
+            fitting,
         ])));
         process.env.STRATAQ_RELEASES_URL = `${base}/m/resolve/abc/releases`;
         try {
             expect(await findEnginePackage('hip')).toEqual({ release: 'v2',
                 name: `strataq-engines-v2-${system}-hip.tar.gz`, url: `${base}/m/resolve/abc/package.tar.gz`, size: 1,
-                sha256: '0'.repeat(64) });
+                sha256: '0'.repeat(64), manifest });
+            // The fitting release on the second page of the list, after a full first page
+            const other = (n: number) => ({ tag_name: `v1.${n}`, draft: false, prerelease: false, assets: [] });
+            FILES.set('releases', Buffer.from(JSON.stringify([...unfit,
+                ...Array.from({ length: 100 - unfit.length }, (_, n) => other(n))])));
+            FILES.set('releases?per_page=100&page=2', Buffer.from(JSON.stringify([fitting])));
+            expect(await findEnginePackage('hip')).toMatchObject({ release: 'v2', manifest });
+            FILES.set('releases', Buffer.from(JSON.stringify(unfit)));
+            expect(await findEnginePackage('hip')).toBe('unfit');
         } finally {
             delete process.env.STRATAQ_RELEASES_URL;
         }
         const engines = path.join(scratch, 'engines');
         await mkdir(path.join(engines, 'v2'), { recursive: true });
-        await unpackEnginePackage(archive, path.join(engines, 'v2'));
-        expect(findEngineBuild('strata-qwen4', { downloads: engines }))
+        await unpackArchive(archive, path.join(engines, 'v2'));
+        expect(findEngineBuild('strata-qwen4', { downloads: engines,
+            gpuLibraries: path.join(scratch, 'gpu-libraries') }))
             .toMatchObject({ exe: path.join(engines, 'v2', exe), backend: 'hip', libDirs: [] });
     });
+});
+
+describe('unpackArchive', () => {
+    it('moves files into the folder only once all are unpacked, after removing what an interruption left', async () => {
+        const contents = path.join(scratch, 'unpack-contents'), folder = path.join(scratch, 'unpacked');
+        const big = randomBytes(2 ** 21);
+        await mkdir(path.join(contents, 'sub'), { recursive: true });
+        await writeFile(path.join(contents, 'a.dll'), 'a');
+        await writeFile(path.join(contents, 'sub', 'big.dll'), big);
+        const archive = await makeArchive(contents);
+        const cut = `${archive}.cut.tar.gz`;
+        await writeFile(cut, (await readFile(archive)).subarray(0, 2 ** 20));
+        await mkdir(folder);
+        await writeFile(path.join(folder, 'kept.dll'), 'kept');
+        await expect(unpackArchive(cut, folder)).rejects.toThrow();
+        expect(await readdir(folder)).toEqual(['kept.dll']);
+        await writeFile(path.join(folder, 'a.dll'), 'old');
+        await mkdir(path.join(folder, 'sub'));
+        await writeFile(path.join(folder, 'sub', 'big.dll'), 'old');
+        await writeFile(path.join(scratch, '.unpacked.unpacking', 'stale.dll'), 'stale');
+        await unpackArchive(archive, folder);
+        expect((await readdir(folder)).sort()).toEqual(['a.dll', 'kept.dll', 'sub']);
+        expect(await readFile(path.join(folder, 'a.dll'), 'utf8')).toBe('a');
+        expect(await readFile(path.join(folder, 'sub', 'big.dll'))).toEqual(big);
+        expect(await readdir(scratch)).not.toContain('.unpacked.unpacking');
+    }, 30_000);   // two runs of the system's tar, which took over 5 s on a busy Windows PC
 });
 
 describe('planDownloads', () => {
     const file = (name: string, shared?: boolean) =>
         ({ repo: 'r', revision: 'abc', path: `sub/${name}`, size: 1, sha256: '00', ...shared && { shared } });
     const catalog: DownloadableModels = { families: [{ id: 'Q', title: 'Q', arch: 'qwen4exp', about: '',
-        packs: [{ id: 'P', maker: 'M', files: [file('Q-P-00002-of-00002.gguf'), file('Q-P-00001-of-00002.gguf'),
-            file('engram.gguf', true)] }],
+        packs: [{ id: 'P', maker: 'M', memoryGB: 1,
+            files: [file('Q-P-00002-of-00002.gguf'), file('Q-P-00001-of-00002.gguf'), file('engram.gguf', true)] }],
         addons: [{ kind: 'pictures', title: 'Picture reader', about: '', files: [file('mmproj-Q.gguf')] }] }] };
 
     it('puts a pack in its family\'s folder and the shared files and add-ons beside it', () => {
@@ -335,3 +404,101 @@ describe('planDownloads', () => {
         expect(() => planDownloads(catalog, { family: 'Q', addons: ['drafter'] }, 'x')).toThrow(RangeError);
     });
 });
+
+describe('findModelFamily', () => {
+    /** Finds the id of the catalog's family of the model file `file`, of `arch`, named `name` in its header. */
+    async function findFamilyId(file: string, arch: string, name?: string) {
+        const catalog = await readCatalog(path.resolve(import.meta.dirname, '../../data/downloadable-models.json'));
+        return findModelFamily(catalog, path.resolve('models', file), arch, name)?.id;
+    }
+
+    it('tells Qwen3.8 from Qwen4, which share an architecture, by the catalog file or else by the model\'s name',
+        async () => {
+            expect(await findFamilyId('Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf', 'qwen4exp')).toBe('Qwen4-35B-A3B');
+            expect(await findFamilyId('Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf', 'qwen4exp'))
+                .toBe('Qwen3.8-Flash-Next');
+            // A renamed file: the name in its header
+            expect(await findFamilyId('mine.gguf', 'qwen4exp', 'Qwen4-35B-A3B')).toBe('Qwen4-35B-A3B');
+            expect(await findFamilyId('mine.gguf', 'qwen4exp', 'Qwen3.8-Flash-Next GSQ-RCO'))
+                .toBe('Qwen3.8-Flash-Next');
+            // A file of a pack the catalog lacks: its own name
+            expect(await findFamilyId('Qwen4-35B-A3B-Q8_0.gguf', 'qwen4exp')).toBe('Qwen4-35B-A3B');
+            expect(await findFamilyId('mine.gguf', 'qwen4exp', 'Other')).toBeUndefined();
+            // The header's name over the file's
+            expect(await findFamilyId('Qwen3.8-Flash-Next-custom.gguf', 'qwen4exp', 'Qwen4-35B-A3B'))
+                .toBe('Qwen4-35B-A3B');
+            // The one family of an architecture, whatever the model's name
+            expect(await findFamilyId('mine.gguf', 'deepseek41')).toBe('DeepSeek-V4.1-Flash');
+            expect(await findFamilyId('mine.gguf', 'llama')).toBeUndefined();
+        });
+
+    it('prefers the longest family id that a name holds, wherever the catalog lists it', async () => {
+        const catalog = await readCatalog(path.resolve(import.meta.dirname, '../../data/downloadable-models.json'));
+        const qwen4 = catalog.families.find(f => f.id === 'Qwen4-35B-A3B')!;
+        catalog.families.unshift({ ...qwen4, id: 'Qwen4', packs: [] });
+        expect(findModelFamily(catalog, 'mine.gguf', 'qwen4exp', 'Qwen4-35B-A3B')?.id).toBe('Qwen4-35B-A3B');
+        expect(findModelFamily(catalog, 'mine.gguf', 'qwen4exp', 'Qwen4-7B')?.id).toBe('Qwen4');
+    });
+});
+
+describe('findRecommendedPack', () => {
+    /** Finds the recommended pack of the catalog's family `family` for a computer with `memoryGB` of memory. */
+    async function recommend(family: string, memoryGB: number) {
+        const catalog = await readCatalog(path.resolve(import.meta.dirname, '../../data/downloadable-models.json'));
+        return findRecommendedPack(catalog.families.find(f => f.id === family)!, memoryGB)?.id;
+    }
+
+    it("picks the preferred maker's best pack that fits with room to spare, and no pack for coding or untested",
+        async () => {
+            // A Strix Halo PC with 128 GiB: 68.3 GB of RAM for Windows and 68.7 GB set aside for its graphics
+            expect(await recommend('Qwen3.8-Flash-Next', 68.3 + 68.7)).toBe('IQ3_S');
+            // 64 GB of RAM and a 24 GB card
+            expect(await recommend('Qwen3.8-Flash-Next', 64 + 24)).toBe('IQ3_S');
+            expect(await recommend('Qwen3.8-Flash-Next', 56)).toBe('IQ2_XS');
+            // ISTA-DASLab's smallest general pack does not fit: Gyro's smaller one does, but not the coding pack
+            expect(await recommend('Qwen3.8-Flash-Next', 48)).toBe('Gyro-S');
+            expect(await recommend('Qwen3.8-Flash-Next', 32)).toBeUndefined();
+            expect(await recommend('Qwen3.6-35B-A3B', 64)).toBe('Q8_0');
+            // Only Qwen4's tested pack, though larger ones fit
+            expect(await recommend('Qwen4-35B-A3B', 137)).toBe('UD-Q4_K_S');
+            expect(await recommend('DeepSeek-V4.1-Flash', 137)).toBeUndefined();
+            expect(await recommend('DeepSeek-V4.1-Flash', 256)).toBe('IST-DAS-2.25bpw');
+        });
+
+    it('tells whether a pack fits with room to spare, with little room or not at all', () => {
+        const pack = (memoryGB: number) => ({ id: 'P', maker: 'M', memoryGB, files: [] });
+        expect([100, 129, 137, 138].map(gb => getPackFit(pack(gb), 137)))
+            .toEqual(['fits', 'tight', 'tight', 'too-big']);
+    });
+});
+
+describe('findUnconfiguredModels', () => {
+    it('lists the complete models of the models folder and of finished downloads that no configuration names',
+        async () => {
+            const root = path.join(scratch, 'unconfigured'), models = path.join(root, 'models');
+            const files = ['Q/P/Q-P-00001-of-00002.gguf', 'Q/P/Q-P-00002-of-00002.gguf', 'Q/R/Q-R-00001-of-00002.gguf',
+                'Q/Q-shared/mmproj-Q.gguf', 'Q/P/strataq-packs/Q-P/inner.gguf', 'Q/S/S.gguf', 'deep/a/b/c/far.gguf']
+                .map(f => path.join(models, f));
+            const elsewhere = path.join(root, 'elsewhere', 'D.gguf');
+            for (const file of [...files, elsewhere]) {
+                await mkdir(path.dirname(file), { recursive: true });
+                await writeFile(file, '');
+            }
+            const download = (modelFile: string, status: 'done' | 'paused' = 'done') => ({ id: modelFile,
+                title: 'x', folder: path.dirname(modelFile), status, totalBytes: 0, doneBytes: 0, modelFile });
+            const entries = [{ name: 's', file: path.join(root, 'user-data', 's.json'),
+                config: { model: '../models/Q/S/S.gguf' } }];
+            expect(await findUnconfiguredModels(models, [download(elsewhere), download(path.join(root, 'gone.gguf')),
+                download(path.join(root, 'elsewhere', 'paused.gguf'), 'paused')], entries))
+                .toEqual([files[0], elsewhere]);
+        });
+});
+
+/** Packs the files in folder `contents` into a .tar.gz archive beside it, with the system's tar; returns its path. */
+async function makeArchive(contents: string): Promise<string> {
+    const archive = `${contents}.tar.gz`;
+    // (Windows' own tar: Git's, which may come first on the PATH, takes "C:" for another computer's name)
+    const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot!, 'System32', 'tar.exe') : 'tar';
+    await promisify(execFile)(tar, ['-czf', archive, '-C', contents, '.']);
+    return archive;
+}

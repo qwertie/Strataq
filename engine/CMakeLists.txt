@@ -18,9 +18,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/hip.cmake)         # AMD: gfx
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_gpu_engine.cmake)    # the GPU engine both of them build
 add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}")
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
-# be read back to the exact source line
+# be read back to the exact source line. /Z7 keeps the debug information in each object file, from which the linker
+# writes the PDB; /Zi's shared compile-time PDB would keep a compiler cache (ccache, sccache) from caching any file.
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Zi>)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Z7>)
   add_link_options(/DEBUG /OPT:REF /OPT:ICF)
 endif()
 
@@ -87,6 +88,11 @@ if(STRATA_HIP_GFX906)
   set(STRATA_ENABLE_CUDA ON CACHE BOOL "" FORCE)
 endif()
 option(STRATA_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
+# Compress GPU bundles for both AMD backends. Set this before targets and subdirectories inherit the options;
+# the language guard keeps host C++ and NVIDIA compilations unchanged. HIP unpacks the bundles when loading them.
+if(STRATA_ENABLE_HIP OR STRATA_HIP_GFX906)
+  add_compile_options("$<$<COMPILE_LANGUAGE:HIP>:--offload-compress>")
+endif()
 option(STRATA_PREFILL_MMQ "Build the optional GGML MMQ prefill path for HIP" OFF)
 # The community-made AMD changes (include/strata/core/amd_community.hpp): on by default.  This option is the build half of the one
 # switch STRATA_AMD_COMMUNITY_TUNING: OFF compiles the portable signed-byte dot for gfx1010 again (the SDWA sequence of #4855).
@@ -358,6 +364,10 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(io_priority_test PRIVATE include)
   add_test(NAME io_priority_test COMMAND io_priority_test)
   set_tests_properties(io_priority_test PROPERTIES SKIP_RETURN_CODE 77)
+  # AMD's BLAS libraries crash on kernel files whose paths pass Windows' limit; the check that finds them first
+  add_executable(library_paths_test tests/platform/library_paths_test.cpp src/base/platform/library_paths.cpp)
+  target_include_directories(library_paths_test PRIVATE include)
+  add_test(NAME library_paths_test COMMAND library_paths_test)
 endif()
 
 # ---- strata_plan ----------------------------------------------------------
@@ -550,8 +560,8 @@ if(STRATA_BUILD_TESTS)
 endif()
 
 # The source rules (../tools/source-rules): lint-like checks that engine code makes GPU runtime calls through the
-# gpu:: stand-ins and reads only listed settings, through the settings reader.  Node.js 24 runs their TypeScript as it
-# is; without it the test is a stated skip.
+# gpu:: stand-ins and reads only listed settings, through the settings reader, and that every file in data/ is used.
+# Node.js 24 runs their TypeScript as it is; without it the test is a stated skip.
 if(STRATA_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../tools/source-rules)
   find_program(STRATA_NODE node)
   set(_strata_node_version "")

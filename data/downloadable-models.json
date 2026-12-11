@@ -96,6 +96,7 @@
           "id": "UD-IQ4_XS",
           "maker": "Unsloth",
           "about": "about 4-bit (Unsloth Dynamic i-quant)",
+          "memoryGB": 64.9,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -124,6 +125,7 @@
           "id": "UD-Q4_K_XL",
           "maker": "Unsloth",
           "about": "4-bit (Unsloth Dynamic)",
+          "memoryGB": 82.5,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -159,6 +161,7 @@
           "id": "UD-Q5_K_XL",
           "maker": "Unsloth",
           "about": "5-bit (Unsloth Dynamic), close to Q8_0 in quality",
+          "memoryGB": 103.9,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -208,6 +211,7 @@
           "id": "UD-Q6_K_XL",
           "maker": "Unsloth",
           "about": "6-bit (Unsloth Dynamic)",
+          "memoryGB": 114.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -257,6 +261,7 @@
           "id": "Q8_0",
           "maker": "Unsloth",
           "about": "8-bit, the reference quality",
+          "memoryGB": 133.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -306,6 +311,7 @@
           "id": "Gyro-S",
           "maker": "Gyro",
           "about": "the least memory; lower quality than the 2- and 3-bit packs",
+          "memoryGB": 29.7,
           "files": [
             {
               "repo": "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF",
@@ -320,6 +326,7 @@
           "id": "Gyro-M",
           "maker": "Gyro",
           "about": "about IQ3_XXS's quality in less memory; slower than Q2_0",
+          "memoryGB": 37.6,
           "files": [
             {
               "repo": "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF",
@@ -334,7 +341,8 @@
           "id": "Coder-IQ1_M",
           "maker": "ISTA-DASLab",
           "about": "for coding: half the experts (the ones code, tools and pictures use), so it needs less memory; weaker outside coding",
-          "memoryGB": 32,
+          "forCoding": true,
+          "memoryGB": 29.6,
           "files": [
             {
               "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF",
@@ -378,13 +386,247 @@
             "prefix": "mtp.",
             "file": "Qwen3.8-Flash-Next-drafter.safetensors",
             "size": 5214301696
+          },
+          "conversion": {
+            "size": 824314919,
+            "about": "The download is the drafter's original weights, at 16 bits a number. A model's first load with it makes a smaller copy in the model's pack: its 512 experts at about 2 bits a number (Q2_0, as in the model's smallest packs), its large projections at about 8 bits (Q8_0), and the rest at 16 or 32 bits. The downloaded file stays in the model's shared folder, where every pack of the model finds it."
           }
         }
       ]
     },
     {
+      "id": "Qwen4-35B-A3B",
+      "title": "Qwen4-35B-A3B",
+      "arch": "qwen4exp",
+      "about": "A smaller mixture-of-experts model (35B, 3B active) whose files hold its own drafter (an MTP layer).",
+      "packs": [
+        {
+          "id": "UD-Q4_K_S",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic 4-bit; tested with Strataq",
+          "memoryGB": 22.6,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q4_K_S/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf",
+              "size": 22655508576,
+              "sha256": "2c7ff82385a3c49321cc38c45f9f69b637d896237ee9d8111c3dbe7b6c5e79df"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q4_K_S/Qwen4-35B-A3B-UD-Q4_K_S-00002-of-00002.gguf",
+              "size": 11520258240,
+              "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q4_K_M",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 23.7,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+              "size": 23664328800,
+              "sha256": "e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+              "size": 11520258240,
+              "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q4_K_XL",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 24.7,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+              "size": 24719106144,
+              "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+              "size": 11520258240,
+              "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q5_K_S",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 25.9,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q5_K_S/Qwen4-35B-A3B-UD-Q5_K_S-00001-of-00002.gguf",
+              "size": 25898205792,
+              "sha256": "391a4f7bd7ed026dd346092b8f7270d653ac6356c347c3179540bc75be68288f"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q5_K_S/Qwen4-35B-A3B-UD-Q5_K_S-00002-of-00002.gguf",
+              "size": 15360344256,
+              "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q5_K_M",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 27,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf",
+              "size": 27017822816,
+              "sha256": "413a0f1842e227860408ab126e40f484a9651b46710dc0d08f4383e8c5112d6e"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf",
+              "size": 15360344256,
+              "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q5_K_XL",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 27.8,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf",
+              "size": 27838636640,
+              "sha256": "763bd7a23d043d632ed6b98554fd29d9dfd9d2e89634c6bb805ddf1a3a4c954a"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf",
+              "size": 15360344256,
+              "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q6_K",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 29.2,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf",
+              "size": 29186981984,
+              "sha256": "51a62faf719e54096d462a20aa7cb8061213bc5a875c6ba59697461ad3cf52f4"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf",
+              "size": 21760487616,
+              "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q6_K_XL",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 30.4,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+              "size": 30450999392,
+              "sha256": "078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+              "size": 21760487616,
+              "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q8_K_XL",
+          "maker": "Unsloth",
+          "about": "Unsloth Dynamic; not tested with Strataq yet",
+          "untested": true,
+          "memoryGB": 40.5,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+              "size": 40530169952,
+              "sha256": "fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+              "size": 21760487616,
+              "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+            }
+          ]
+        }
+      ],
+      "addons": [
+        {
+          "kind": "pictures",
+          "title": "Picture reader",
+          "about": "Lets the model read pictures. Strataq has not tested picture reading with Qwen4 yet.",
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+              "path": "mmproj-F32.gguf",
+              "size": 1786304768,
+              "sha256": "15a5c0d161a770948e7abfc0388d77f9af93bb7b66b9507bbdc7fed592befd4a"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "DeepSeek-V4.1-Flash",
-      "title": "DeepSeek V4.1-Flash",
+      "title": "DeepSeek V4.1-Flash 1017",
       "arch": "deepseek41",
       "about": "Needs a 12 GB graphics card or larger, 46 GB of RAM or more (64 GB is comfortable) and an NVMe SSD.",
       "packs": [
@@ -392,6 +634,7 @@
           "id": "IST-DAS-1.75bpw",
           "maker": "ISTA-DASLab",
           "about": "the smallest; fine for code and agent work, noticeably weaker on plain prose",
+          "memoryGB": 120.7,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
@@ -441,6 +684,7 @@
         {
           "id": "IST-DAS-2.00bpw",
           "maker": "ISTA-DASLab",
+          "memoryGB": 138.2,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
@@ -491,6 +735,7 @@
           "id": "IST-DAS-2.25bpw",
           "maker": "ISTA-DASLab",
           "about": "better quality than 2.00 at about the same speed",
+          "memoryGB": 155.2,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
@@ -541,6 +786,8 @@
           "id": "ISTA-DAS-Coder",
           "maker": "ISTA-DASLab",
           "about": "for coding: half of the experts (192 of 384 a layer); weaker outside coding",
+          "forCoding": true,
+          "memoryGB": 72.1,
           "files": [
             {
               "repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",
@@ -629,7 +876,7 @@
           "id": "UD-Q4_K_XL",
           "maker": "Unsloth",
           "about": "4-bit (Unsloth Dynamic), the smallest",
-          "memoryGB": 32,
+          "memoryGB": 22.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
@@ -644,7 +891,7 @@
           "id": "UD-Q6_K_XL",
           "maker": "Unsloth",
           "about": "6-bit (Unsloth Dynamic), closer to the full model",
-          "memoryGB": 44,
+          "memoryGB": 32.6,
           "files": [
             {
               "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
@@ -659,7 +906,7 @@
           "id": "Q8_0",
           "maker": "Unsloth",
           "about": "8-bit, the closest to the full model",
-          "memoryGB": 52,
+          "memoryGB": 37.8,
           "files": [
             {
               "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",

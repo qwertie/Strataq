@@ -3567,7 +3567,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
         constexpr size_t down_smem = kDownDynXn ? (size_t) D * 4 : 0;
         if (kDownDynXn) {
             static bool done[64] = {};   // the attribute belongs to each device, not the process (a layer split runs this on several cards)
-            set_attr_once_per_device(done, [] {
+            set_attr_once_per_device(done, [&] {   // (MSVC, nvcc's host compiler on Windows, needs down_smem captured)
                 cudaFuncSetAttribute(gr_down_kernel<Shape, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) down_smem);
                 cudaFuncSetAttribute(gr_down_kernel<Shape, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) down_smem);
             });

@@ -42,6 +42,7 @@
 
 #if defined(__HIPCC__) && defined(STRATA_HIPBLASLT_AVAILABLE)
 #include "hipblaslt_tuning.hpp"
+#include "strata/base/platform/library_paths.hpp"
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -295,6 +296,14 @@ std::unique_ptr<HipLtState> create_hipblaslt_state(void* workspace, size_t works
         from_package = true;                                          // the file is found below, once the card and the version are known
     }
 
+    // hipBLASLt crashes, rather than failing, on a kernel file whose path is too long for Windows
+    if (const std::string problem = strata::platform::find_library_path_problem("libhipblaslt.dll", "hipblaslt\\library");
+        !problem.empty()) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true))
+            std::fprintf(stderr, "prefill gemm: %s; using hipBLASEx\n", problem.c_str());
+        return nullptr;
+    }
     auto state = std::make_unique<HipLtState>();
     state->workspace = workspace;
     state->workspace_bytes = workspace_bytes;
@@ -491,6 +500,7 @@ struct RocBlasState {
 std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
     const char* path = strata::settings().text("rocblas-tuning");
     if (!path) return nullptr;
+    strata::platform::exit_if_library_path_problem("rocblas.dll", "rocblas\\library");
     auto state = std::make_unique<RocBlasState>();
     if (rocblas_create_handle(&state->handle) != rocblas_status_success) {
         std::fprintf(stderr, "prefill gemm: rocBLAS handle creation failed; its default kernels run\n");

@@ -66,6 +66,33 @@ export const NEW_MODEL_CONFIG
     sampling: { temperature: 0.7 },
 };
 
+/** Gets a new copy of NEW_MODEL_CONFIG, to change or save. */
+export function getNewModelConfig(): ModelConfig {
+    return { args: [...NEW_MODEL_CONFIG.args], sampling: { ...NEW_MODEL_CONFIG.sampling } };
+}
+
+/**
+ *  The fields of a model configuration that a page on another computer may change, by path (`vision.mmproj` is the
+ *  `mmproj` key of the `vision` section). The others name programs, library folders, the environment or engine
+ *  arguments, through which a model configuration could run any program on this computer, so only this computer
+ *  changes them: the server refuses another computer's change to them (the server's remote-edits.ts) and the model
+ *  configuration editor locks them (its RemoteLock). The paths among them are REMOTE_PATHS.
+ */
+export const REMOTELY_EDITABLE: readonly string[] = ['model', 'tokenizer', 'model_name', 'arch', 'backend', 'gpu',
+    'layer_split', 'parallel', 'mtp', 'drafting', 'engine_ready_s', 'sampling', 'vision.mmproj', 'vision.model',
+    'vision.gpu', 'vision.max_tokens'];
+
+/** The fields of REMOTELY_EDITABLE that name a file or folder, and which it must be: another computer may set them
+ *  only to one on this computer's own drives. */
+export const REMOTE_PATHS: Readonly<Record<string, 'file' | 'folder' | 'file or folder'>> = {
+    model: 'file or folder', tokenizer: 'folder', 'vision.mmproj': 'file', 'vision.model': 'file',
+};
+
+/** Tells whether a page on another computer may change the field at `fieldPath` (REMOTELY_EDITABLE). */
+export function isRemotelyEditable(fieldPath: string): boolean {
+    return REMOTELY_EDITABLE.includes(fieldPath);
+}
+
 /** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
 export type ModelFamily = 'qwen' | 'deepseek41';
 
@@ -80,11 +107,22 @@ export interface ModelConfigEntry {
     error?: string;
 }
 
-/** Engine flags that take no value. Every other flag takes one (`--max-context 65536`); a few take two. */
+/** The server's answer to `GET /api/model-configs`. */
+export interface ModelConfigList {
+    /** The folder of the model configuration files. */
+    folder: string;
+    configs: ModelConfigEntry[];
+    /** The name of the loaded model configuration, if any. */
+    loaded?: string;
+    /** True if the page that asks is on another computer, which may change only the REMOTELY_EDITABLE fields. */
+    fromOtherComputer: boolean;
+    /** The downloaded models that no model configuration names: each one's single or first GGUF file. */
+    unconfigured: string[];
+}
+
+/** Engine flags that take no value. Every other flag takes one (`--max-context 65536`). */
 const SWITCH_FLAGS = new Set(['--resident-experts', '--greedy', '--no-ple', '--batch-mtp', '--prompt-cache-spread',
     '--no-capture', '--keep-canonical', '--stream-token', '--prefill-head-alias']);
-/** Engine flags that take two values. */
-const PAIR_FLAGS = new Set(['--control-vector-layer-range']);
 
 /** Splits engine arguments into flags with their values, in order. A value that is not preceded by a flag is
  *  kept under an empty flag name. Inline values (`--name=value`) are split from their flag. */
@@ -101,11 +139,8 @@ export function splitArgs(args: readonly string[]): [flag: string, values: strin
             out.push([flag.slice(0, equals), [flag.slice(equals + 1)]]);
             continue;
         }
-        const count = SWITCH_FLAGS.has(flag) ? 0 : PAIR_FLAGS.has(flag) ? 2 : 1;
         // A flag followed by another flag (or nothing) is a switch, whatever its name
-        let n = 0;
-        while (n < count && i + 1 + n < args.length && !args[i + 1 + n].startsWith('--'))
-            n++;
+        const n = !SWITCH_FLAGS.has(flag) && i + 1 < args.length && !args[i + 1].startsWith('--') ? 1 : 0;
         out.push([flag, args.slice(i + 1, i + 1 + n)]);
         i += n;
     }
@@ -118,14 +153,14 @@ export function formatArgLines(parts: readonly [string, string[]][]): string {
 }
 
 /** Parses arguments written one flag per line: the flag, then its value (the rest of the line, which may hold
- *  spaces) or, for a flag that takes two values, two words. */
+ *  spaces). */
 export function parseArgLines(text: string): string[] {
     return text.split('\n').map(line => line.trim()).filter(Boolean).flatMap(line => {
         const space = line.search(/\s/);
         if (space < 0)
             return [line];
         const flag = line.slice(0, space), rest = line.slice(space).trim();
-        return [flag, ...(PAIR_FLAGS.has(flag) ? rest.split(/\s+/) : [rest])];
+        return [flag, rest];
     });
 }
 
@@ -222,7 +257,7 @@ export function getNewModelConfigName(model: string, takenNames: readonly string
     const base = (model.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
         .replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'model';
     let name = base;
-    for (let n = 2; takenNames.includes(name) || isToolServerList(`${name}.json`); n++)
+    for (let n = 2; takenNames.includes(name) || isReservedFileName(`${name}.json`); n++)
         name = `${base}-${n}`;
     return name;
 }
@@ -230,19 +265,30 @@ export function getNewModelConfigName(model: string, takenNames: readonly string
 /** File name of the list of tool servers (src/mcp), kept in the user data folder beside model configurations. */
 export const MCP_FILE_NAME = 'mcp.json';
 
-/** Tells whether `file` is MCP_FILE_NAME, ignoring case as Windows does. */
-export function isToolServerList(file: string): boolean {
-    return file.toLowerCase() === MCP_FILE_NAME;
+/** File name of the server's own settings (src/server/network.ts), kept in the user data folder beside model
+ *  configurations. */
+export const SERVER_SETTINGS_FILE_NAME = 'server-settings.json';
+
+/** The user data folder's files that are not model configurations, with what each holds. */
+const RESERVED_FILES: Record<string, string> = {
+    [MCP_FILE_NAME]: 'lists the tool servers',
+    [SERVER_SETTINGS_FILE_NAME]: "holds the server's own settings",
+};
+
+/** Tells whether `file` is one of the user data folder's files that are not model configurations, ignoring case as
+ *  Windows does. */
+export function isReservedFileName(file: string): boolean {
+    return Object.hasOwn(RESERVED_FILES, file.toLowerCase());
 }
 
 /** Gets the file name of the model configuration called `name`, refusing names that could leave the model
- *  configuration folder or replace MCP_FILE_NAME. */
+ *  configuration folder or replace a file of RESERVED_FILES. */
 export function getModelConfigFileName(name: string): string {
     if (!/^[\w.-]+$/.test(name) || name.startsWith('.'))
         throw new RangeError('A model configuration name may contain only letters, digits, "-", "_" and ".".');
     const file = `${name}.json`;
-    if (isToolServerList(file))
-        throw new RangeError(`A model configuration cannot be called "${name}": ${MCP_FILE_NAME} lists the tool `
-            + 'servers.');
+    if (isReservedFileName(file))
+        throw new RangeError(`A model configuration cannot be called "${name}": ${file.toLowerCase()} `
+            + `${RESERVED_FILES[file.toLowerCase()]}.`);
     return file;
 }

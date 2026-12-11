@@ -27,10 +27,11 @@ export function Button(p: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 
 }
 
 /** A one-line text box. `after` (a button, say) goes on the box's right, level with it, above any validation
- *  message. */
+ *  message; `error` is a message about the text that replaces the validation message. */
 export const TextField = observer(function TextField(p: FieldProps<string | undefined> & {
     monospace?: boolean;
     after?: ReactNode;
+    error?: string;
 }) {
     const input = <input type="text" className={p.monospace ? 'mono' : undefined} value={p.value.get() ?? ''}
         disabled={p.disabled} placeholder={p.placeholder} style={p.after ? { flex: 1 } : undefined}

@@ -528,6 +528,11 @@ private:
     void update_room();
     /// Tells whether a pool can take more of the start-up fill's experts now (ExpertPages::is_refill_wanted).
     bool is_fill_wanted() const;
+    /// Gets about how many experts a fill would load now: those each pool lacks, at most as many as fit in it.
+    uint64_t count_fill_experts() const;
+    /// Says on a STATUS line how far the start-up fill has got (start_fill_loaded_ of start_fill_experts_), or that it
+    /// has finished.
+    void say_fill_status(bool is_progress);
     /// Uploads the cards' residency tables when experts came or left since the last upload; while the GPUs read
     /// experts from the RAM's pool (is_ram_read) also when experts came, left or moved there (host_at_), and keeps them
     /// in place during the steps (RamExperts::keep_places), bringing in the ones read from the SSD between them
@@ -651,6 +656,9 @@ private:
     /// resets it, and says on stderr how long the fill took.
     std::optional<Clock::time_point> filling_since_;
     bool refilling_ = false;
+    /// About how many experts the start-up fill loads (count_fill_experts), while STATUS lines report its progress
+    /// (0 once it has finished), and how many it has loaded.
+    uint64_t start_fill_experts_ = 0, start_fill_loaded_ = 0;
     /// the model's usage counts when adapt_experts last decayed them, or serve() seeded them: a count above its entry
     /// is a use since then
     std::vector<float> seen_;
@@ -795,8 +803,13 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
         settings_.draft_rule = facts_.draft_rule;
     settings_.prompt_chunk = model_.get_prompt_ceiling();
     apply_settings();
-    if (settings_.conversation_context < 0)
-        settings_.conversation_context = std::min(facts_.context, settings_.tokens_max);
+    // A live limit above what loads (max-context, tokens-max) acts as that limit instead of failing the start
+    const int64_t most_context = std::min(facts_.context, settings_.tokens_max);
+    if (settings_.conversation_context > most_context)
+        say("max-context-live %lld is above the most a conversation can hold here; using %lld\n",
+            (long long) settings_.conversation_context, (long long) most_context);
+    if (settings_.conversation_context < 0 || settings_.conversation_context > most_context)
+        settings_.conversation_context = most_context;
     (void) gpu_token_budget_.try_set_limit((uint64_t) settings_.tokens_max);
     std::error_code ec;   // a folder that cannot be found or made fails each pause's save, which says so
     const std::filesystem::path dir = settings.pause_dir.empty()
@@ -955,6 +968,8 @@ int PagedEngine::serve() {
     print_response(
         "READY %lld stop conversations memory preempt settings requests\n", (long long) settings_.conversation_context);
     live_stats_ = std::jthread([this](std::stop_token stop) { send_live_stats(stop); });
+    start_fill_experts_ = std::max<uint64_t>(count_fill_experts(), 1);
+    say_fill_status(false);
     strata::serve::EngineHooks hooks;
     hooks.before_line = [this](const std::string&) { return wait_model_state(); };
     hooks.is_busy = [this] { return !pending_.empty() || is_decoding() || filling_since_.has_value(); };
@@ -2740,6 +2755,8 @@ int PagedEngine::fill_round(uint64_t& wait_ms) {
         filling_since_.reset();
         refilling_ = false;
     }
+    start_fill_loaded_ += (uint64_t) std::max(loaded, 0);
+    say_fill_status(true);
     return loaded;
 }
 
@@ -2777,6 +2794,28 @@ bool PagedEngine::copy_experts(const PagedCard& card, const strata::core::Expert
 bool PagedEngine::is_fill_wanted() const {
     return ram_.pages().is_refill_wanted() ||
            std::any_of(cards_.begin(), cards_.end(), [](const auto& card) { return card.experts.is_refill_wanted(); });
+}
+
+uint64_t PagedEngine::count_fill_experts() const {
+    const auto count = [](const strata::core::ExpertPages& pages) {
+        return std::min<uint64_t>(pages.get_missing_count(), (uint64_t) pages.count_fitting(pages.get_ranking()));
+    };
+    uint64_t n = count(ram_.pages());
+    for (const PagedCard& card : cards_)
+        n += count(card.experts);
+    return n;
+}
+
+void PagedEngine::say_fill_status(bool is_progress) {
+    if (start_fill_experts_ == 0)
+        return;
+    if (!filling_since_) {
+        say_status("");
+        start_fill_experts_ = 0;
+        return;
+    }
+    const uint64_t percent = std::min<uint64_t>(start_fill_loaded_ * 100 / start_fill_experts_, 99);
+    say_status("Loading the experts in the background: " + std::to_string(percent) + "%", is_progress);
 }
 
 bool PagedEngine::publish_residency(std::string& err) {
@@ -2952,7 +2991,7 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
         grown += pool.pages_for(probe) * pool.page_bytes();
     }
     const auto on = [](bool b) { return std::string(b ? "on" : "off"); };
-    report.add_settings({{"conversation-tokens", settings_.conversation_context},
+    report.add_settings({{"max-context-live", settings_.conversation_context},
                          {"context_capacity", facts_.context},
                          {"concurrent", settings_.step.concurrent},
                          {"vram-conversations", settings_.vram_conversations},

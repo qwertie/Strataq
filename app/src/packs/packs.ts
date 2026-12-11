@@ -7,13 +7,16 @@
 import { copyFile, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { describeUnsupportedTypes, findUnsupportedTypes, hasTypeLimits } from '../base/engine-tensor-types.ts';
+import { describePreparing } from '../base/load-steps.ts';
 import { getArg } from '../base/model-configs.ts';
+import { ProblemError } from '../base/problems.ts';
 import { STRATAQ_FOLDER } from '../engine/builds.ts';
 import { findDrafterFile, getDrafterFolders } from './companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
-import { getShardPaths, readFileRange, readGguf, type GgufValue } from './gguf.ts';
+import { getShardPaths, readFileRange, readGguf, readGgufModel, type GgufModel, type GgufValue } from './gguf.ts';
 import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
 
@@ -44,6 +47,9 @@ const SOURCE_FILE = 'strataq-source.json';
  *  ranked for the next start. It is not part of the pack's outputs, and survives the pack being made again. */
 const LEARNED_PROFILE = 'expert-profile.bin';
 
+/** The folder beside a model's files that holds the packs Strataq makes for them. */
+const PACKS_FOLDER = 'strataq-packs';
+
 /** GGUF files that belong to a model without being one: picture readers, drafters and DeepSeek's Engram tables. */
 const COMPANION_FILE = /^(mmproj|dspark|mtp)|engram/i;
 
@@ -58,8 +64,7 @@ export async function findModelFile(fileOrFolder: string): Promise<string> {
         throw new RangeError(`There is no file or folder called ${fileOrFolder}.`);
     if (info.isFile())
         return fileOrFolder;
-    const candidates = (await readdir(fileOrFolder)).filter(n => /\.gguf$/i.test(n) && !COMPANION_FILE.test(n)
-        && (!/-\d{5}-of-\d{5}\.gguf$/i.test(n) || /-00001-of-\d{5}\.gguf$/i.test(n)));
+    const candidates = (await readdir(fileOrFolder)).filter(isModelFileName);
     const firsts = (await Promise.all(candidates.map(async name =>
         await readModelArch(path.join(fileOrFolder, name)).catch(() => undefined) === DRAFTER_ARCH
             ? undefined : name))).filter(name => name !== undefined);
@@ -70,9 +75,48 @@ export async function findModelFile(fileOrFolder: string): Promise<string> {
         : 'The folder holds no model (.gguf) file.');
 }
 
+/** Finds the models in `folder` and in its folders down to `depth` levels below it, by their file names: the single
+ *  or first GGUF file of each model whose files are all there. The packs Strataq makes are skipped. */
+export async function findModelFiles(folder: string, depth: number): Promise<string[]> {
+    const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+    const files = entries.filter(e => e.isFile() && isModelFileName(e.name)).map(e => path.join(folder, e.name));
+    const complete = await Promise.all(files.map(async file =>
+        (await Promise.all(getShardPaths(file).map(shard => stat(shard).then(() => true, () => false))))
+            .every(Boolean)));
+    const below = depth <= 0 ? [] : await Promise.all(entries.filter(e => e.isDirectory() && e.name !== PACKS_FOLDER)
+        .map(e => findModelFiles(path.join(folder, e.name), depth - 1)));
+    return [...files.filter((_, i) => complete[i]), ...below.flat()];
+}
+
+/** Tells whether `name` is that of a model's single or first GGUF file, rather than a companion's or a later
+ *  shard's. */
+function isModelFileName(name: string): boolean {
+    return /\.gguf$/i.test(name) && !COMPANION_FILE.test(name)
+        && (!/-\d{5}-of-\d{5}\.gguf$/i.test(name) || /-00001-of-\d{5}\.gguf$/i.test(name));
+}
+
+/** Reads the types of the weights of the model whose (first) file is `file`, of architecture `arch`, that its
+ *  engine cannot run (findUnsupportedTypes) from the headers of its files; none for an engine without type limits
+ *  (hasTypeLimits). */
+export async function readUnsupportedTypes(file: string, arch: string): Promise<string[]> {
+    return hasTypeLimits(arch) ? getUnsupportedTypes(await readGgufModel(file), arch) : [];
+}
+
+/** Gets the types of the weights of `model`, of architecture `arch`, that its engine cannot run
+ *  (findUnsupportedTypes), its MTP blocks apart. */
+export function getUnsupportedTypes(model: GgufModel, arch: string): string[] {
+    return findUnsupportedTypes(arch, model.tensors.values(), getTrunkLayerCount(model.files[0].metadata));
+}
+
 /** Reads a model's architecture from its GGUF file's header. */
 export async function readModelArch(file: string): Promise<string> {
     return getModelArch(file, (await readGguf(file)).metadata);
+}
+
+/** Reads a model's name (`general.name`) from its GGUF file's header; undefined if it has none. */
+export async function readModelName(file: string): Promise<string | undefined> {
+    const name = (await readGguf(file)).metadata['general.name'];
+    return typeof name === 'string' ? name : undefined;
 }
 
 /** Gets a model's architecture from `metadata`, the header of its GGUF file `file`. */
@@ -85,7 +129,7 @@ function getModelArch(file: string, metadata: Record<string, GgufValue>): string
 
 /** Gets the folder of the pack Strataq makes for the model whose (first) file is `file`. */
 export function getPackFolder(file: string): string {
-    return path.join(path.dirname(file), 'strataq-packs', getModelBaseName(file));
+    return path.join(path.dirname(file), PACKS_FOLDER, getModelBaseName(file));
 }
 
 /** Gets the engine arguments that name a prepared model's files, which go before a model configuration's own
@@ -134,6 +178,10 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     const version = PACK_VERSIONS[arch];
     if (!version)
         throw new RangeError(`${path.basename(file)} is a "${arch}" model, which Strataq does not run.`);
+    // Before the pack, which may be current already: the engine would refuse the model as it starts
+    const unsupportedTypes = await readUnsupportedTypes(file, arch);
+    if (unsupportedTypes.length)
+        throw new ProblemError({ message: describeUnsupportedTypes(unsupportedTypes), unsupportedTypes });
     const deepSeekFiles = arch === 'deepseek41' ? await findDeepSeekFiles(file) : undefined;
     const drafter = arch === 'qwen4exp' ? await findDrafterSource(file) : undefined;
     const sources = deepSeekFiles
@@ -147,7 +195,8 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         ...expertProfile && { expertProfile } };
     if (await isPackCurrent(pack, source))
         return prepared;
-    log('Preparing the model for its first start (this happens once).');
+    log(describePreparing());
+
     // The engine's record of the user's routings stays, even if making the pack fails
     const learned = arch === 'qwen4exp' ? path.join(pack, LEARNED_PROFILE) : undefined;
     await Promise.all((await readdir(pack).catch(() => [])).map(name => path.join(pack, name))

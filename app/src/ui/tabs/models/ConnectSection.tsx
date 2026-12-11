@@ -1,48 +1,137 @@
 import { observer } from '@legendapp/state/react';
-import { type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
-import { Button } from '../../common/fields.tsx';
+import { type NetworkChange, type NetworkExposure, type NetworkInfo } from '../../../base/network.ts';
+import { Button, Checkbox, Select } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
-import { server$ } from '../../data/server.ts';
+import { Tabs } from '../../common/Tabs.tsx';
+import { callApi, server$, usePolling } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
 
-/** Explains how to point apps and agent harnesses at the loaded model's OpenAI- and Anthropic-compatible APIs. */
+/** The tabs of the connection examples, by the API or app they are for. */
+const API_TABS = [['openai', t('OpenAI API')], ['anthropic', t('Anthropic API')], ['opencode', 'OpenCode']] as const;
+type ApiTab = typeof API_TABS[number][0];
+
+/** Explains how to point apps and agent harnesses at the loaded model's OpenAI- and Anthropic-compatible APIs, by
+ *  API, and lets the reader choose whether other computers on the network may use them. */
 export const ConnectSection = observer(function ConnectSection() {
     const status = server$.status.get();
     const origin = status?.apiBase.replace(/\/v1$/, '') || window.location.origin;
     const model = status?.model?.modelName ?? t('<model name>');
+    const [network, setNetwork] = useState<NetworkInfo>();
+    const [error, setError] = useState('');
+    const [tab, setTab] = useState<ApiTab>('openai');
+    usePolling(() => call('GET'), 10_000, []);
     return (
         <Section title={t('Connect your apps')} info={t('Strataq answers the OpenAI Chat Completions API '
             + '(/v1/chat/completions), the OpenAI Responses API (/v1/responses, which Codex uses) and the Anthropic '
             + 'Messages API (/v1/messages), with streaming, reasoning and tool calls. Apps on this computer need no '
-            + 'API key; type anything if an app insists on one. To allow other computers, start Strataq with '
-            + '--host 0.0.0.0 --api-key KEY.', 'connect.help')}>
+            + 'API key; type anything if an app insists on one. Apps on other computers send the API key shown '
+            + 'below.', 'connect.help')}>
             <FlexColumn gap={10}>
-                <Fact label={t('OpenAI base URL')} value={`${origin}/v1`}/>
-                <Fact label={t('Anthropic base URL')} value={origin}/>
                 <Fact label={t('Model name')} value={model}/>
-                <Example title="Claude Code">
-                    {`ANTHROPIC_BASE_URL=${origin} ANTHROPIC_AUTH_TOKEN=local claude --model ${model}`}
-                </Example>
-                <Example title={t('Codex: add to {file}', { file: '~/.codex/config.toml' })}>
-                    {`model = "${model}"
+                {network && <OtherComputers network={network} onChange={change => call('PUT', change)}/>}
+                {error && <div className="error-box">{error}</div>}
+                <Tabs selected={{ get: () => tab, set: key => key && setTab(key) }} tabs={API_TABS}/>
+                {tab === 'openai' && <>
+                    <Fact label={t('OpenAI base URL')} value={`${origin}/v1`}/>
+                    <Example title={t('Codex: add to {file} (T3 Code\'s Codex provider reads it too)',
+                        { file: '~/.codex/config.toml' })}>
+                        {`model = "${model}"
 model_provider = "strataq"
 
 [model_providers.strataq]
 name = "Strataq"
 base_url = "${origin}/v1"
 wire_api = "responses"`}
-                </Example>
-                <Example title={t('Any OpenAI-compatible app (opencode, Aider, Continue, OpenWebUI…)')}>
-                    {`base URL: ${origin}/v1    API key: local    model: ${model}`}
-                </Example>
-                <Example title={t('Test from a terminal')}>
-                    {`curl ${origin}/v1/chat/completions -H "Content-Type: application/json" `
-                        + `-d '{"model":"${model}","messages":[{"role":"user","content":"Hello"}]}'`}
-                </Example>
+                    </Example>
+                    <Example title={t('Any OpenAI-compatible app (Aider, Continue, OpenWebUI…)')}>
+                        {`base URL: ${origin}/v1    API key: local    model: ${model}`}
+                    </Example>
+                    <Example title={t('Test from a terminal')}>
+                        {`curl ${origin}/v1/chat/completions -H "Content-Type: application/json" `
+                            + `-d '{"model":"${model}","messages":[{"role":"user","content":"Hello"}]}'`}
+                    </Example>
+                </>}
+                {tab === 'anthropic' && <>
+                    <Fact label={t('Anthropic base URL')} value={origin}/>
+                    <Example title="Claude Code">
+                        {`ANTHROPIC_BASE_URL=${origin} ANTHROPIC_AUTH_TOKEN=local claude --model ${model}`}
+                    </Example>
+                    <Example title={t('T3 Code: in its settings, add a provider instance of the Claude kind, name it '
+                        + 'Strataq, and give it these environment variables. Add a custom model named {model} to it, '
+                        + 'then choose that model in a new thread.', { model }, 'connect.t3-code')}>
+                        {`ANTHROPIC_BASE_URL=${origin}
+ANTHROPIC_AUTH_TOKEN=local
+ANTHROPIC_MODEL=${model}
+ANTHROPIC_DEFAULT_OPUS_MODEL=${model}
+ANTHROPIC_DEFAULT_SONNET_MODEL=${model}
+ANTHROPIC_DEFAULT_HAIKU_MODEL=${model}
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`}
+                    </Example>
+                </>}
+                {tab === 'opencode' && <>
+                    <Example title={t('Add to OpenCode\'s {file}, then choose the model {model}. Its "output" limit '
+                        + 'is the longest answer OpenCode asks for; change it if you like.',
+                        { file: '~/.config/opencode/opencode.json', model: `strataq/${model}` }, 'connect.opencode')}>
+                        {JSON.stringify({
+                            $schema: 'https://opencode.ai/config.json',
+                            provider: { strataq: {
+                                npm: '@ai-sdk/openai-compatible', name: 'Strataq',
+                                options: { baseURL: `${origin}/v1`, apiKey: 'local' },
+                                models: { [model]: { name: `${model} (Strataq)`, tool_call: true, reasoning: true,
+                                    ...status?.model && { limit: { context: status.model.maxContext,
+                                        output: OPENCODE_OUTPUT_TOKENS } } } },
+                            } },
+                        }, undefined, 2)}
+                    </Example>
+                </>}
             </FlexColumn>
         </Section>);
+
+    /** Reads or changes the use from other computers; a failure is shown below it. */
+    async function call(method: string, change?: NetworkChange) {
+        try {
+            setNetwork(await callApi<NetworkInfo>(method, '/api/network', change));
+            setError('');
+        } catch (e) {
+            setError((e as Error).message);
+        }
+    }
 });
+
+/** The longest answer, in tokens, that the OpenCode example lets OpenCode ask for. */
+const OPENCODE_OUTPUT_TOKENS = 32768;
+
+/** Lets the reader choose whether other computers on the network may use Strataq, and shows what they need: the
+ *  addresses and the API key. */
+function OtherComputers(p: { network: NetworkInfo; onChange(change: NetworkChange): void }) {
+    const n = p.network;
+    const exposure = { get: () => n.exposure, set: (v?: NetworkExposure) => v && p.onChange({ exposure: v }) };
+    const requireKey = { get: () => n.requireApiKey, set: (v?: boolean) => p.onChange({ requireApiKey: !!v }) };
+    return (
+        <FlexColumn gap={8}>
+            <Select label={t('Let other computers on my network use Strataq')} value={exposure}
+                disabled={!n.canChange || !!n.fixedBy} choices={[
+                    ['auto', n.autoExpose
+                        ? t('Auto: no when starting the desktop app, yes when running in the browser only (now yes)')
+                        : t('Auto: no when starting the desktop app, yes when running in the browser only (now no)')],
+                    ['yes', t('Yes')], ['no', t('No')]]}
+                info={t('Other computers open the page or send API requests to one of the addresses below. The first '
+                    + 'time, Windows Firewall asks whether Node.js may use the network: allow it on private networks. '
+                    + 'Changing this setting remotely is not allowed.', 'connect.network-help')}/>
+            {n.fixedBy && <span className="muted small">
+                {t('Strataq was started with {option}, which decides this.', { option: n.fixedBy })}</span>}
+            {n.exposed && <>
+                {n.addresses.map(a => <Fact key={a} label={t('Address on the network')} value={a}/>)}
+                {n.apiKey && <Fact label={t('API key')} value={n.apiKey}/>}
+                <Checkbox label={t('Other computers must send the API key')} value={requireKey}
+                    disabled={!n.canChange || n.keyFromCommandLine}
+                    info={t('Turn this off only on a network whose computers you trust, such as your home\'s. A page '
+                        + 'opened from another computer asks for the key once and keeps it.', 'connect.key-help')}/>
+            </>}
+        </FlexColumn>);
+}
 
 function Fact(p: { label: string; value: string }) {
     return (
@@ -54,7 +143,7 @@ function Fact(p: { label: string; value: string }) {
         </FlexRow>);
 }
 
-function Example(p: { title: string; children: ReactNode }) {
+function Example(p: { title: ReactNode; children: ReactNode }) {
     return (
         <div>
             <div className="muted small">{p.title}</div>

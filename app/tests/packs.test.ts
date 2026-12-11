@@ -3,19 +3,25 @@ import { createReadStream, existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { getNewModelConfigName } from '../src/base/model-configs.ts';
+import { ProblemError } from '../src/base/problems.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
 import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
-import { decodeValues, readFileRange, readGguf, readGgufModel, writeGguf } from '../src/packs/gguf.ts';
+import {
+    decodeValues, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, roundToBf16, widenBf16, writeGguf,
+    type GgufFile,
+} from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
 import { findModelFile, getModelArgs, getPackFolder, preparePack } from '../src/packs/packs.ts';
-import { buildQwen38Pack } from '../src/packs/qwen38-pack.ts';
+import { PREPARING_MODEL } from '../src/base/load-steps.ts';
+import { buildQwen38Pack, checkTensorTypes } from '../src/packs/qwen38-pack.ts';
+
 import { writeTokenizer } from '../src/packs/tokenizer-export.ts';
 
 // The real path, as preparePack names a pack by its model's real folder and a temporary folder may be a short name
@@ -45,6 +51,90 @@ describe('decodeValues', () => {
         const values = decodeValues(block, 'Q5_K');
         expect(Array.from({ length: 8 }, (_, run) => values[run * 32 + 31]))
             .toEqual([33.5, 3.5, 1.5, 3.5, 2.5, 5.5, 2.5, 5.5]);
+    });
+
+    // The expected values are those of llama.cpp's gguf-py (gguf.quants.dequantize, a port of ggml's
+    // dequantize_row_*) for the same bytes
+    it.each([
+        ['Q4_K', 144, [0, 2], '2181fcd2cb937dfefb2f51c49fc273a980f6ea82533abf82f3675475b68e2967',
+            [7.4512939453125, -0.3468017578125, 5.9921875, 26.968017578125, 33.67919921875]],
+        ['Q5_K', 176, [0, 2], 'a4f29c6b24909d9890ad8ccd18b33e45b348aaee948f06bb62e68d74da049cef',
+            [109.217041015625, 26.437255859375, -5.6644287109375, 2.036865234375, 127.943359375]],
+        ['Q6_K', 210, [208], '8702d8017d896aa72b394cd12f2aaafcb024d4b82226f03969a26f0a31e0481d',
+            [-116.971435546875, 148.163818359375, -25.19384765625, 582.2578125, -48.38818359375]],
+        ['IQ4_NL', 18, [0], '24f8153478c605b0de890906fb13680c3be4a5a0a77c9187dbfa03dabdfe8a16',
+            [-4.8988037109375, -3.4991455078125, -1.99951171875, -4.39892578125, -12.996826171875]],
+    ] as const)('decodes %s as ggml does', (type, blockBytes, scaleOffsets, sha256, samples) => {
+        const values = decodeValues(makeQuantBlocks(blockBytes, scaleOffsets), type);
+        expect([0, 1, 37, values.length / 2 + 2, values.length - 1].map(i => values[i])).toEqual(samples);
+        expect(createHash('sha256').update(Buffer.from(values.buffer)).digest('hex')).toBe(sha256);
+    });
+
+    it('reads every F16 scale encoding in little-endian Q8_0 blocks', () => {
+        const raw = Buffer.alloc(65536 * 34);
+        for (let bits = 0; bits < 65536; bits++) {
+            raw.writeUInt16LE(bits, bits * 34);
+            raw.fill(1, bits * 34 + 2, (bits + 1) * 34);
+        }
+        const values = decodeValues(raw, 'Q8_0');
+        for (let bits = 0; bits < 65536; bits++) {
+            const sign = bits & 0x8000 ? -1 : 1, exponent = (bits >>> 10) & 31, fraction = bits & 1023;
+            const expected = exponent === 31 ? (fraction ? NaN : sign * Infinity)
+                : sign * (exponent ? (1024 + fraction) * 2 ** (exponent - 25) : fraction * 2 ** -24);
+            if (!Object.is(values[bits * 32], expected))
+                throw new Error(`F16 scale ${bits.toString(16)} decoded as ${values[bits * 32]}, expected ${expected}`);
+        }
+    });
+
+    /** Makes two blocks of `blockBytes` pseudo-random bytes (seeded with `blockBytes`), whose F16 scales at
+     *  `scaleOffsets` are set to numbers from 0.1 to 0.8, so that every value is finite. */
+    function makeQuantBlocks(blockBytes: number, scaleOffsets: readonly number[]) {
+        const raw = Buffer.alloc(2 * blockBytes);
+        for (let i = 0, x = blockBytes; i < raw.length; i++) {
+            x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+            raw[i] = x >>> 24;
+        }
+        for (let b = 0; b < 2; b++) {
+            scaleOffsets.forEach((at, k) => raw.writeUInt16LE(0x2E66 + 0x0400 * b + 0x0100 * k, b * blockBytes + at));
+        }
+        return raw;
+    }
+});
+
+describe('BF16 bulk conversions', () => {
+    it('widens every BF16 bit pattern exactly, including NaN payloads and signed zero', () => {
+        const storage = Uint16Array.from({ length: 65538 }, (_, i) => i - 1);
+        const halves = storage.subarray(1, -1);
+        const expected = Uint32Array.from(halves, h => h << 16);
+        expect(new Uint32Array(widenBf16(halves).buffer)).toEqual(expected);
+    });
+
+    it('keeps the previous rounding bits at ties, carry boundaries and nonfinite values', () => {
+        // Every high half, with low halves on either side of rounding and carry boundaries, also covers
+        // subnormals, signed zero, infinities and both signs of signaling and quiet NaNs.
+        const lows = [0, 1, 0x7FFE, 0x7FFF, 0x8000, 0x8001, 0xFFFE, 0xFFFF];
+        const bits = new Uint32Array(65536 * lows.length + 2);
+        for (let high = 0; high < 65536; high++) {
+            for (let j = 0; j < lows.length; j++)
+                bits[1 + high * lows.length + j] = (high << 16) | lows[j];
+        }
+        const view = bits.subarray(1, -1);
+        const expected = Uint16Array.from(view, b => (b + 0x7FFF + ((b >>> 16) & 1)) >>> 16);
+        expect(roundToBf16(new Float32Array(view.buffer, view.byteOffset, view.length))).toEqual(expected);
+    });
+});
+
+describe('getTensorBytesWithout', () => {
+    it("counts a pack's weights without the table the engine reads from the SSD, padding included", async () => {
+        const out = path.join(scratch, 'weights.gguf');
+        const tensor = (name: string, count: number) =>
+            ({ name, typeName: 'F32', shape: [count], getData: async () => Buffer.alloc(count * 4) });
+        await writeGguf(out, {}, [tensor('a', 3), tensor('per_layer_token_embd.weight', 16), tensor('b', 8)]);
+        const gguf = await readGguf(out);
+        // a: 12 bytes and 20 of padding; the table: 64; b: 32, up to the file's end
+        expect(getTensorBytesWithout(gguf, new Set(['per_layer_token_embd.weight']))).toBe(32 + 32);
+        expect(getTensorBytesWithout(gguf, new Set(['b']))).toBe(32 + 64);
+        expect(getTensorBytesWithout(gguf, new Set())).toBe(gguf.size - gguf.dataStart);
     });
 });
 
@@ -241,7 +331,8 @@ describe('model configurations', () => {
             const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'), config: {
                 exe: 'engine/strata-qwen4', args: ['--model', model], vision: { exe: 'engine/strata-vision-hip',
                     cpu_exe: 'engine/strata-vision', gpu: true } } };
-            const engines = { downloads: path.join(scratch, 'downloads') };
+            const engines = { downloads: path.join(scratch, 'downloads'),
+                gpuLibraries: path.join(scratch, 'gpu-libraries') };
             const engine = getEngineCommand(entry, scratch, engines);
             expect(await findPictureSetup(entry, engine, engines)).toEqual({ off: expect.stringMatching(/mmproj/) });
             await reader('mmproj-A-other.gguf', 32);
@@ -548,12 +639,62 @@ describe('buildQwen38Pack (a made-up model)', () => {
         await expect(readGgufModel(file)).rejects.toThrow(/cannot be split .* qwen4exp\.ssm\.time_step_rank/);
     });
 
+    it('converts a tensor the engine reads as a float from a quantized type that decodeValues decodes', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q38-'));
+        const out = path.join(folder, 'pack');
+        const steps: string[] = [];
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(5000);
+        try {
+            await buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, line => steps.push(line));
+        } finally {
+            clock.mockRestore();
+        }
+        const conversions = JSON.parse(await readFile(path.join(out, 'conversions.json'), 'utf8'));
+        expect(conversions.tensors.find((r: Record<string, unknown>) => r.name === 'blk.0.ssm_beta.weight'))
+            .toMatchObject({ src_type: 'IQ4_NL', dst_type: 'BF16' });
+        // At a fixed time only the first tensor and completion should produce progress.
+        expect(steps.filter(line => line.startsWith(PREPARING_MODEL))).toHaveLength(2);
+        expect(steps.filter(line => line.startsWith(PREPARING_MODEL)).at(-1))
+            .toBe('Preparing the model for the engine (first load only): 0.0 of 0.0 GB');
+    });
+
+    it('refuses, before making a pack, a model whose engine cannot run the types of its experts', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q36-types-'));
+        const file = path.join(folder, 'm.gguf');
+        // Qwen3.6's engine takes Q8_0 gate/up but no IQ2_XS down (STRATA_D_FMTS); IQ2_XS blocks are 74 bytes
+        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 1]], [
+            q8Tensor('blk.0.ffn_gate_exps.weight', [256, 2, 2], 1),
+            q8Tensor('blk.0.ffn_up_exps.weight', [256, 2, 2], 2),
+            { name: 'blk.0.ffn_down_exps.weight', type: GGML.IQ2_XS, shape: [256, 2, 2], data: Buffer.alloc(4 * 74) },
+        ]));
+        const error = await preparePack(file, () => {}).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ProblemError);
+        expect(error).toMatchObject({ unsupportedTypes: ['IQ2_XS'], message: expect.stringContaining('as IQ2_XS,') });
+        expect(existsSync(getPackFolder(file))).toBe(false);
+    });
+
     it('refuses, before writing, a tensor it would have to dequantize from another type', async () => {
         const folder = await mkdtemp(path.join(scratch, 'q38-'));
         const out = path.join(folder, 'pack');
-        await expect(buildQwen38Pack(await writeModel(folder, GGML.IQ4_NL), out, () => {}))
-            .rejects.toThrow(/blk\.0\.ssm_beta\.weight is IQ4_NL/);
+        await expect(buildQwen38Pack(await writeModel(folder, GGML.Q4_0), out, () => {}))
+            .rejects.toThrow(/\(blk\.\*\.ssm_beta\.weight\) is Q4_0; the engine reads it as BF16/);
         expect(existsSync(path.join(out, 'index.txt'))).toBe(false);
+    });
+
+    it('names the tensors it cannot convert by type and name pattern, and says what to do', () => {
+        const file: GgufFile = { path: 'm.gguf', size: 0, metadata: { 'general.architecture': 'qwen4exp' },
+            floatKeys: new Set(), tensors: [], dataStart: 0 };
+        const tensors = [...[0, 1].flatMap(layer => [`blk.${layer}.hc_attn_up.weight`, `blk.${layer}.hc_ffn_up.weight`]
+            .map(name => [name, 'Q4_0'])), ['blk.0.attn_q_norm.weight', 'IQ2_XXS'], ['blk.0.attn_q.weight', 'Q4_0']]
+            .map(([name, typeName]) => ({ name, typeName, typeId: 0, shape: [256], offset: 0, bytes: 0, file }));
+        expect(() => checkTensorTypes({ files: [file], tensors: new Map(tensors.map(t => [t.name, t])) }))
+            .toThrow('Strataq checked this model file and cannot prepare it for its engine: some of its tensors are '
+                + 'stored in a type that Strataq cannot convert to the form the engine reads them in.\n'
+                + '- 4 tensors (blk.*.hc_attn_up.weight, blk.*.hc_ffn_up.weight) are Q4_0; the engine reads them as '
+                + 'BF16.\n'
+                + '- 1 tensor (blk.*.attn_q_norm.weight) is IQ2_XXS; the engine reads it as F32.\n'
+                + 'Strataq converts F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL tensors. Choose another pack '
+                + '(quantization) of this model on the Download tab.');
     });
 });
 
@@ -628,7 +769,7 @@ interface TestTensor {
 }
 
 /** The ggml type ids the tests use. */
-const GGML = { F32: 0, F16: 1, Q8_0: 8, IQ4_NL: 20 };
+const GGML = { F32: 0, F16: 1, Q4_0: 2, Q8_0: 8, IQ2_XS: 17, IQ4_NL: 20 };
 
 /** Makes an F32 tensor whose value `i` is `value(i)`. */
 function f32Tensor(name: string, shape: number[], value: (i: number) => number): TestTensor {

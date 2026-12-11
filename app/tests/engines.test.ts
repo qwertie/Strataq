@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { findEngineOfProgram, getEngine, getPackArch, getRenamedProgram } from '../src/base/engines.ts';
+import { APP_CONTRACT, ENGINE_MANIFEST, findEngineOfProgram, getEngine, getPackArch, getRenamedProgram,
+    type EngineManifest } from '../src/base/engines.ts';
 import { type ModelConfig } from '../src/base/model-configs.ts';
 import { findEngineBuild, getBuildRuntime, type EngineFolders } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
-import { findPackArch, findPackGguf, getEngineCommand } from '../src/engine/launch.ts';
+import { findPackArch, findPackGguf, findUtilProgram, getEngineCommand } from '../src/engine/launch.ts';
 import { findMissingBuildTools } from '../src/server/build-window.ts';
 
 const checkResult = vi.hoisted(() => {
@@ -134,14 +135,45 @@ describe('with a temporary folder', () => {
         const local = path.join(folder, 'engine', 'build', 'cuda-release', exe);
         await makeFiles(folder, [path.relative(folder, downloaded), path.relative(folder, local),
             'engine/src/common/a.cpp']);
+        await writeManifest(path.dirname(downloaded), { release: 'v2', backend: 'cuda', appContract: APP_CONTRACT });
         await utimes(downloaded, new Date(2026, 1), new Date(2026, 1));
         await utimes(local, new Date(2026, 0), new Date(2026, 0));
-        expect(findEngineBuild('strata-qwen4', { downloads: path.join(folder, 'downloads') }))
+        expect(findEngineBuild('strata-qwen4', { downloads: path.join(folder, 'downloads'),
+            gpuLibraries: path.join(folder, 'gpu-libraries') }))
             .toEqual({ exe: downloaded, builtAt: new Date(2026, 1).getTime(), libDirs: [] });
         expect(findBuild('strata-qwen4')).toEqual({ exe: downloaded,
             builtAt: new Date(2026, 1).getTime(), libDirs: [] });
         await utimes(local, new Date(2099, 0), new Date(2099, 0));
         expect(findBuild('strata-qwen4')?.exe).toBe(local);
+    });
+
+    it('ignores a downloaded package that does not fit the app', async () => {
+        const exe = `strata-qwen4${process.platform === 'win32' ? '.exe' : ''}`;
+        await makeFiles(folder, [`downloads/package/${exe}`]);
+        for (const appContract of [undefined, APP_CONTRACT + 1]) {
+            await writeManifest(path.join(folder, 'downloads/package'),
+                { release: 'v2', backend: 'cuda', appContract });
+            expect(findBuild('strata-qwen4')).toBeUndefined();
+        }
+        await writeManifest(path.join(folder, 'downloads/package'),
+            { release: 'v2', backend: 'cuda', appContract: APP_CONTRACT });
+        expect(findBuild('strata-qwen4')?.exe).toBe(path.join(folder, 'downloads/package', exe));
+    });
+
+    it('uses an older utility when the newest package lacks GPU libraries', async () => {
+        const exe = `strataq-util${process.platform === 'win32' ? '.exe' : ''}`;
+        const older = `engine/build/cuda-release/${exe}`, newer = `downloads/package/${exe}`;
+        await makeFiles(folder, [older, newer]);
+        await writeManifest(path.join(folder, 'downloads/package'), {
+            release: 'test', backend: 'cuda', appContract: APP_CONTRACT, gpuLibraries: [{ vendor: 'cuda',
+                version: '99.0', names: ['strataq-test-missing-library'], libDir: '', archives: [] }],
+        });
+        await utimes(path.join(folder, older), new Date(2026, 0), new Date(2026, 0));
+        await utimes(path.join(folder, newer), new Date(2026, 1), new Date(2026, 1));
+        expect(findBuild('strataq-util')?.missingLibraries).toBeTruthy();
+        expect(findUtilProgram(getFolders())?.exe).toBe(path.join(folder, older));
+        await rm(path.join(folder, older));
+        expect(findUtilProgram(getFolders())).toBeUndefined();
     });
 
     it('says when the checkout\'s engine source changed after the build', async () => {
@@ -230,7 +262,8 @@ describe('with a temporary folder', () => {
 
     /** Gets the engine folders of a checkout in the temporary folder. */
     function getFolders(): EngineFolders {
-        return { checkout: folder, downloads: path.join(folder, 'downloads') };
+        return { checkout: folder, downloads: path.join(folder, 'downloads'),
+            gpuLibraries: path.join(folder, 'gpu-libraries') };
     }
 
     /** Finds the newest build of `program` in the temporary folder's checkout. */
@@ -253,17 +286,24 @@ async function makeFiles(root: string, files: string[]) {
     }
 }
 
+/** Writes the manifest of an engine package into its folder `folder`. */
+async function writeManifest(folder: string, manifest: EngineManifest) {
+    await writeFile(path.join(folder, ENGINE_MANIFEST), JSON.stringify(manifest));
+}
+
 describe('parseSettingsListing', () => {
     it('reads the engine\'s settings, one per tab-separated line, and skips other lines', () => {
-        const text = 'ds4-async-t\tint\tdefault\t0\tSets the largest window. Default 8.\r\n'
+        const text = 'ds4-async-t\tint\tdefault\t0\tSets the largest window. Default 8.\t8\r\n'
             + 'rows\tint\tdefault\t1\tSets the rows.\nstrata-ds41: a warning\n'
+            + 'pause-dir\ttext\tdefault\t0\tSets the folder.\t\n'
             + 'x\tcolour\tdefault\t0\tan unknown kind\n'
             + 'x\tint\tdefault\t2\tan invalid live flag\n'
             + '\tint\tdefault\t0\tan empty name\n';
         expect(parseSettingsListing(text)).toEqual([
             { name: 'ds4-async-t', kind: 'int', status: 'default', live: false,
-                doc: 'Sets the largest window. Default 8.' },
+                doc: 'Sets the largest window. Default 8.', default: '8' },
             { name: 'rows', kind: 'int', status: 'default', live: true, doc: 'Sets the rows.' },
+            { name: 'pause-dir', kind: 'text', status: 'default', live: false, doc: 'Sets the folder.' },
         ]);
     });
 });

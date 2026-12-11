@@ -61,15 +61,15 @@
         "zh": "API 密钥"
     },
     "about.api-key-help": {
-        "en": "Only needed when this page is opened from another computer and the server was started with --api-key. It is kept in this browser.",
-        "de": "Nur nötig, wenn diese Seite von einem anderen Computer aus geöffnet wird und der Server mit --api-key gestartet wurde. Er wird in diesem Browser gespeichert.",
-        "es": "Solo hace falta si esta página se abre desde otro ordenador y el servidor se inició con --api-key. Se guarda en este navegador.",
-        "fr": "Nécessaire seulement si cette page est ouverte depuis un autre ordinateur et que le serveur a été démarré avec --api-key. Elle est conservée dans ce navigateur.",
-        "ja": "このページを別のコンピューターから開き、サーバーが --api-key 付きで起動されている場合にだけ必要です。このブラウザーに保存されます。",
-        "ko": "다른 컴퓨터에서 이 페이지를 열고 서버를 --api-key로 시작한 경우에만 필요합니다. 이 브라우저에 저장됩니다.",
-        "pt": "Só é preciso quando esta página é aberta de outro computador e o servidor foi iniciado com --api-key. Fica guardada neste navegador.",
-        "ru": "Нужен, только если эта страница открыта с другого компьютера, а сервер запущен с --api-key. Хранится в этом браузере.",
-        "zh": "仅当从另一台电脑打开此页面且服务器以 --api-key 启动时才需要。它保存在此浏览器中。"
+        "en": "Only needed when this page is opened from another computer: the page asks for it then. It is kept in this browser. The computer that runs Strataq shows it on the Models tab.",
+        "de": "Nur nötig, wenn diese Seite von einem anderen Computer aus geöffnet wird: Die Seite fragt dann danach. Er wird in diesem Browser gespeichert. Der Computer, auf dem Strataq läuft, zeigt ihn auf dem Tab „Modelle“.",
+        "es": "Solo se necesita cuando esta página se abre desde otro ordenador: entonces la página la pide. Se guarda en este navegador. El ordenador que ejecuta Strataq la muestra en la pestaña Modelos.",
+        "fr": "Nécessaire seulement quand cette page est ouverte depuis un autre ordinateur : la page la demande alors. Elle est gardée dans ce navigateur. L'ordinateur qui exécute Strataq l'affiche dans l'onglet Modèles.",
+        "ja": "このページを別のコンピューターから開いたときだけ必要で、そのときページが尋ねます。キーはこのブラウザーに保存されます。Strataq を実行しているコンピューターでは「モデル」タブに表示されます。",
+        "ko": "이 페이지를 다른 컴퓨터에서 열었을 때만 필요하며, 그때 페이지가 묻습니다. 키는 이 브라우저에 저장됩니다. Strataq를 실행하는 컴퓨터는 모델 탭에 키를 보여 줍니다.",
+        "pt": "Só é necessária quando esta página é aberta de outro computador: a página a pede então. Ela fica guardada neste navegador. O computador que roda o Strataq a mostra na aba Modelos.",
+        "ru": "Нужен, только когда эта страница открыта с другого компьютера: тогда страница его спросит. Он хранится в этом браузере. Компьютер, на котором работает Strataq, показывает его на вкладке «Модели».",
+        "zh": "仅当从另一台电脑打开此页面时才需要：届时页面会询问。它保存在此浏览器中。运行 Strataq 的电脑会在“模型”标签页上显示它。"
     },
     "(none)": {
         "de": "(keiner)",

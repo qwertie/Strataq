@@ -106,19 +106,27 @@ if [ "$backend" = cuda ]; then
         "-DCMAKE_CUDA_ARCHITECTURES=${STRATAQ_CUDA_ARCH:-native}"
 elif [ "$backend" = hip ]; then
     rocm=${ROCM_PATH:-/opt/rocm}
+    # The compiler's folder: AMD's wheels (tools/installation/get-rocm-sdk.ts) keep it under lib
+    llvm=$rocm/llvm/bin
+    [ -x "$llvm/clang++" ] || llvm=$rocm/lib/llvm/bin
     # The chips of the AMD cards, each once (amdgpu-arch lists one line per card), separated by ";"
-    arch=${STRATAQ_HIP_ARCH:-$( ("$rocm/llvm/bin/amdgpu-arch" 2>/dev/null || rocminfo 2>/dev/null) \
+    arch=${STRATAQ_HIP_ARCH:-$( ("$llvm/amdgpu-arch" 2>/dev/null || rocminfo 2>/dev/null) \
         | grep -o 'gfx[0-9a-f]*' | grep -v '^gfx000$' | sort -u | paste -sd ';' -)}
-    if [ ! -x "$rocm/llvm/bin/clang++" ]; then
+    if [ ! -x "$llvm/clang++" ]; then
         missing hip "ROCm was not found in $rocm. Install it (https://rocm.docs.amd.com/projects/install-on-linux/)\
  or set ROCM_PATH to its folder."
     elif [ -z "$arch" ]; then
         missing hip-arch "The AMD graphics chip could not be detected. Set STRATAQ_HIP_ARCH to its name, for\
  example \"STRATAQ_HIP_ARCH=gfx1100 $0\" for a Radeon RX 7900."
     fi
+    # The compiler needs the SDK's folder and its device library too, which AMD's wheels keep under lib/llvm
+    hip_flags="--rocm-path=$rocm"
+    bitcode=$rocm/lib/llvm/amdgcn/bitcode
+    [ ! -d "$bitcode" ] || hip_flags="$hip_flags --rocm-device-lib-path=$bitcode"
     # CMake is told the SDK's folder: it would otherwise ask the first hipconfig on PATH, which may be another SDK's
     set -- "$@" -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF "-DCMAKE_HIP_ARCHITECTURES=$arch" \
-        "-DCMAKE_PREFIX_PATH=$rocm" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$rocm" "-DCMAKE_HIP_COMPILER=$rocm/llvm/bin/clang++"
+        "-DCMAKE_PREFIX_PATH=$rocm" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$rocm" "-DCMAKE_HIP_COMPILER=$llvm/clang++" \
+        "-DCMAKE_HIP_FLAGS=$hip_flags"
     export ROCM_PATH="$rocm" PATH="$rocm/bin:$PATH"
 fi
 [ "$problems" = 0 ] || fail "" "Install what is missing, then try again."
@@ -138,6 +146,7 @@ if [ -n "$engines" ]; then
     if [ "$tests" = ON ]; then
         cmake --build "$build" --parallel || fail
     else
+        # (strataq-util, which describes the cards, tells Strataq's app the chip of an AMD card)
         # shellcheck disable=SC2086
         cmake --build "$build" --parallel --target $engines strataq-util || fail
     fi

@@ -2,9 +2,11 @@
 #include "strata/common/serve/request.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include <map>
 #include <sstream>
@@ -132,6 +134,19 @@ int print_response(const char* format, ...) {
     return n;
 }
 
+void say_status(const std::string& text, bool is_progress) {
+    using Clock = std::chrono::steady_clock;
+    static std::mutex status_mutex;
+    static std::optional<Clock::time_point> last;
+    std::lock_guard<std::mutex> lock(status_mutex);
+    const Clock::time_point now = Clock::now();
+    if (is_progress && last && now - *last < std::chrono::milliseconds(250))
+        return;
+    last = now;
+    // Status is a complete line; leave any request fragments in this thread's buffer untouched.
+    emit_line(text.empty() ? "STATUS" : "STATUS " + text);
+}
+
 namespace {
 void finish_legacy(int place) {
     const auto found = legacy.running.find(place);
@@ -159,7 +174,8 @@ std::string merge_legacy_done(const std::string& stats, const std::string& compl
 
 void emit_line(const std::string& line) {
     std::string id = request_id, payload = line;
-    const bool telemetry = line.rfind("BSTAT", 0) == 0 || line.rfind("PSTAT", 0) == 0;
+    const bool telemetry =
+        line.rfind("BSTAT", 0) == 0 || line.rfind("PSTAT", 0) == 0 || line.rfind("STATUS", 0) == 0;
     if (legacy.capacity >= 0) {
         std::istringstream input(line);
         std::string kind;

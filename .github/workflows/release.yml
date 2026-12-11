@@ -2,11 +2,27 @@ name: Release
 
 # Builds what a release offers for download and attaches it to the GitHub release of the pushed tag
 # (tools/installation/README.md):
-#   the engine packages (strataq-engines-<tag>-<system>-<card>), which the app downloads, and
-#   the installers: Windows (NSIS, per-user), Linux (.deb and AppImage).
+#   the engine packages (strataq-engines-<tag>-<system>-<card>) and their manifests, which the app downloads (the GPU
+#   maker's libraries they need come from the maker's site), and
+#   the installers: Windows (NSIS, per-user), Linux (.deb and AppImage), renamed from Tauri's names to
+#   Strataq-<tag without the v>-windows-x64-setup.exe, -linux-amd64.deb and -linux-x86_64.AppImage, which sort before
+#   the engine packages: the release page shows only the first 12 files until "Show all" is clicked.
 # The engines are built for any x86-64 processor with AVX2 (STRATAQ_PORTABLE) and for the card architectures below,
-# on runners without a graphics card. The Windows AMD (HIP) package is built by hand on a Windows PC with the HIP SDK
-# and attached with `gh release upload`, as tools/installation/README.md says.
+# on runners without a graphics card. The AMD (HIP) engines are built against AMD's ROCm wheels that
+# tools/installation/rocm-wheels.json pins (tools/installation/get-rocm-sdk.ts), the libraries the app downloads to
+# run them; the Windows AMD package is built by hand on a Windows PC and attached with `gh release upload`, as
+# tools/installation/README.md says.
+# The engine jobs compile through ccache (set by the CMAKE_<language>_COMPILER_LAUNCHER variables, which CMake reads
+# from the environment, for the engines and the picture reader) and keep its cache with actions/cache, so a run
+# compiles again only what changed. Each job saves its cache after the build, even a failed, cancelled or timed-out one,
+# and prints the cache's hits and misses ("Compiler cache statistics"). GitHub lets a run restore only the caches of its
+# own tag or branch and those of the default branch, and drops caches unused for 7 days: a re-run of a tag's jobs
+# starts from that run's cache, but the first run of a new tag finds none.
+# A run started by hand (workflow_dispatch) with `engines` off skips the engine jobs and builds only the installers
+# (5½ minutes in v0.2.60-rc2's run, whose engine jobs took 1.3 to 2.6 hours), for a release whose changes are all in
+# the app. A tag push always builds everything, so to release app changes alone, push the tag, cancel the run the push
+# started and start one by hand (tools/installation/README.md, "A release of app changes only"):
+#   gh workflow run release.yml --ref v0.2.60-rc3 -f tag=v0.2.60-rc3 -f engines=false
 
 on:
   push:
@@ -16,6 +32,10 @@ on:
       tag:
         description: Release tag to build and attach to (it must exist)
         required: true
+      engines:
+        description: Build the engine packages too (off builds only the installers)
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -25,6 +45,12 @@ env:
   # CMake's lists of the cards the engines are built for
   CUDA_ARCHS: 75-real;80-real;86-real;89-real;120
   HIP_ARCHS: gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
+  # The engine jobs' compiler cache. Its size is per job: three of them and backends.yml's caches (about 0.1 GB each)
+  # fit in the 10 GB GitHub keeps per repository. The compiler's content, not its date, is hashed: the ROCm and CUDA
+  # toolkits are unpacked or installed anew in each run.
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   release:
@@ -39,6 +65,7 @@ jobs:
   engines-linux:
     name: Engines (Linux, ${{ matrix.backend }})
     needs: release
+    if: github.event_name == 'push' || inputs.engines
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     container: ${{ matrix.image }}
@@ -47,61 +74,125 @@ jobs:
       matrix:
         include:
           - { backend: cuda, image: 'nvidia/cuda:13.0.2-devel-ubuntu24.04' }
-          - { backend: hip, image: 'rocm/dev-ubuntu-24.04:7.2.4-complete' }
+          - { backend: hip, image: 'ubuntu:24.04' }
     steps:
       - name: Tools
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ gh
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl cmake ninja-build g++ gh unzip ccache
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: ROCm SDK
+        if: matrix.backend == 'hip'
+        run: |
+          node tools/installation/get-rocm-sdk.ts "$RUNNER_TEMP/rocm"
+          echo "ROCM_PATH=$RUNNER_TEMP/rocm/_rocm_sdk_devel" >> "$GITHUB_ENV"
+      - name: Restore the compiler cache
+        id: restore-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-release-linux-${{ matrix.backend }}-${{ hashFiles('engine/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-release-linux-${{ matrix.backend }}-
       - name: Build
+        id: build
+        timeout-minutes: 220
         env:
           STRATAQ_BACKEND: ${{ matrix.backend }}
           STRATAQ_PORTABLE: 'ON'
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
+          CMAKE_HIP_COMPILER_LAUNCHER: ccache
         run: STRATAQ_CUDA_ARCH="$CUDA_ARCHS" STRATAQ_HIP_ARCH="$HIP_ARCHS" ./Build-engine.sh strata-qwen4 strata-ds41 strata-q36
+      - name: Compiler cache statistics
+        if: always() && steps.build.outcome != 'skipped'
+        run: ccache -s
+      - name: Save the compiler cache
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.restore-cache.outputs.cache-primary-key }}
       - name: Pack and attach
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node tools/installation/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
-          gh release upload "$TAG" tools/installation/out/strataq-engines-*.tar.gz -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            tools/installation/out/strataq-engines-*.tar.gz tools/installation/out/strataq-engines-*.json
 
   engines-windows-cuda:
     name: Engines (Windows, cuda)
     needs: release
+    if: github.event_name == 'push' || inputs.engines
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 270
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: Jimver/cuda-toolkit@v0.2.24
+      # (v0.2.24 knows CUDA versions up to 12.9.0 only)
+      - uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: '13.0.2'
           method: network
+      - name: ccache
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\ccache.zip"
+          $url = 'https://github.com/ccache/ccache/releases/download/v4.14.3/ccache-4.14.3-windows-x86_64.zip'
+          Invoke-WebRequest $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'C845C3D65BE81954C75659145A522A793A27586BF940C5DCFE18AF33FA1A67DD') {
+              throw "ccache's download does not have the expected SHA-256"
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\ccache-4.14.3-windows-x86_64" >> $env:GITHUB_PATH
+      - name: Restore the compiler cache
+        id: restore-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-release-windows-cuda-${{ hashFiles('engine/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-release-windows-cuda-
       - name: Build
+        id: build
+        timeout-minutes: 240
         shell: cmd
         env:
           STRATAQ_BACKEND: cuda
           STRATAQ_PORTABLE: 'ON'
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
         run: |
           set "STRATAQ_CUDA_ARCH=%CUDA_ARCHS%"
           call Build-engine.cmd strata-qwen4 strata-ds41 strata-q36
+      - name: Compiler cache statistics
+        if: always() && steps.build.outcome != 'skipped'
+        run: ccache -s
+      - name: Save the compiler cache
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.restore-cache.outputs.cache-primary-key }}
       - name: Pack and attach
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node tools/installation/package-engines.ts engine/build/cuda-release "$TAG"
-          gh release upload "$TAG" tools/installation/out/strataq-engines-*.zip -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" tools/installation/out/strataq-engines-*.{zip,json} -R "$GITHUB_REPOSITORY" --clobber
 
   installers:
     name: Installer (${{ matrix.os }})
@@ -115,6 +206,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -135,7 +227,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        # Under the names the top of this file gives, which sort before the engine packages
         run: |
           shopt -s nullglob
-          files=(app/desktop/target/release/bundle/{nsis/*.exe,deb/*.deb,appimage/*.AppImage})
+          files=()
+          add_renamed() {
+            for bundle in app/desktop/target/release/bundle/$1; do
+              files+=("${bundle%/*}/Strataq-${TAG#v}-$2")
+              mv "$bundle" "${files[-1]}"
+            done
+          }
+          add_renamed 'nsis/*.exe' windows-x64-setup.exe
+          add_renamed 'deb/*.deb' linux-amd64.deb
+          add_renamed 'appimage/*.AppImage' linux-x86_64.AppImage
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "${files[@]}"

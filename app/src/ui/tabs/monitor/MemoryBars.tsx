@@ -7,6 +7,7 @@ import { askToConfirm } from '../../common/Dialog.tsx';
 import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { LiveTip } from '../../common/LiveTip.tsx';
 import { t } from '../../i18n.ts';
+import { ErrorBox } from '../../parts/ErrorBox.tsx';
 
 /** The engine's memory categories and the parts the panel adds (`borrowed`, `others`): their color, name and what
  *  they are. Other categories are drawn in grey under their own name. */
@@ -214,7 +215,7 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; report: MemoryReport
                         {getLabel(m, x.category)} {formatBytes(x.bytes)}
                     </LiveTip>)}
             </FlexRow>
-            {error && <div className="error-box">{error}</div>}
+            <ErrorBox error={error}/>
         </FlexColumn>);
 
     /** Gets where on the bar (0 to 1) a pool of `mib` MiB ends. */

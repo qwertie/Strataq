@@ -41,7 +41,6 @@
 #include "strata/common/kernels/cpu/hadamard.hpp"
 #include "strata/models/qwen38/kernels/qsa.hpp"
 #include "strata/models/qwen38/kernels/kv_stream.hpp"
-#include "strata/models/qwen38/kernels/cvec.hpp"
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/models/qwen38/native_dense.hpp"

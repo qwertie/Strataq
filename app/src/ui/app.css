@@ -99,10 +99,12 @@ textarea { resize: vertical; }
 .checkbox { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .issue { font-size: 12px; }
 .issue-error { color: var(--danger); } .issue-warning { color: var(--warn); }
-/* The icon is 55% larger than the 13px text around it; a zero line height keeps it from making the line taller,
-   so it grows up and down around the middle of the text */
+/* The icon is 46% larger than the 13px text around it; a zero line height keeps it from making the line taller,
+   so it grows up and down around the middle of the text. Lifting it half a pixel keeps its top where it was at
+   20px, so that only its bottom moves. */
 .infotip {
-    color: var(--muted); cursor: help; font-size: 20px; line-height: 0; vertical-align: middle; user-select: none;
+    color: var(--muted); cursor: help; font-size: 19px; line-height: 0; vertical-align: middle; user-select: none;
+    position: relative; top: -0.5px;
 }
 .infotip:hover, .infotip:focus { color: var(--accent); outline: none; }
 .infotip-popup {
@@ -111,9 +113,16 @@ textarea { resize: vertical; }
     font-weight: normal; white-space: normal; max-height: 60vh; overflow: auto;
 }
 .error-box { color: var(--danger); white-space: pre-wrap; }
+/* An error's details below it (ErrorBox): the engine's log, folded, in the page's normal colour */
+.error-details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.error-details pre {
+    color: var(--text); white-space: pre-wrap; font-size: 12px; max-height: 40vh; overflow: auto; margin: 4px 0 0;
+}
 
 /* Forms */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px 14px; }
+/* The model configuration editor's fields that a page on another computer cannot change (RemoteLock) */
+.remote-lock { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 /* Six to a row at the Monitor tab's width */
 .form-grid-narrow { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 

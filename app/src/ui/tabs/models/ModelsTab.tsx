@@ -1,45 +1,68 @@
-import { observer, useObservable } from '@legendapp/state/react';
+import { observable } from '@legendapp/state';
+import { observer } from '@legendapp/state/react';
 import { useWatched, WatchableSet, type DataTableColumn } from 'datatable-tree';
 import { useEffect, useState } from 'react';
 
 import { getEngine } from '../../../base/engines.ts';
 import { formatInt } from '../../../base/format.ts';
+import { translateLoadStep } from '../../../base/load-steps.ts';
 import { findSizedModel, MODEL_NAMES } from '../../../base/model-sizes.ts';
-import { getArg, type ModelConfigEntry } from '../../../base/model-configs.ts';
+import { getArg, type ModelConfig, type ModelConfigEntry } from '../../../base/model-configs.ts';
 import { askToConfirm } from '../../common/Dialog.tsx';
 import { Button } from '../../common/fields.tsx';
 import { FlexColumn, FlexRow, Section } from '../../common/layout.tsx';
 import { Table } from '../../common/Table.tsx';
-import { callApi, refreshModelConfigs, server$ } from '../../data/server.ts';
+import { callApi, refreshModelConfigs, server$, useFinishedDownloads } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
+import { ErrorBox } from '../../parts/ErrorBox.tsx';
 import { ConnectSection } from './ConnectSection.tsx';
-import { DownloadsSection } from './DownloadsSection.tsx';
 import { ModelConfigEditor } from './ModelConfigEditor.tsx';
 
 /** The editor dialog's state: which model configuration it edits, or a template for a new one and the model file it
  *  names. */
-type EditorState = { original?: ModelConfigEntry; template?: ModelConfigEntry['config']; model?: string };
+type EditorState = { original?: ModelConfigEntry; template?: ModelConfig; model?: string };
 
-/** The Models tab: the model configurations (model and settings files), buttons to add, edit, delete and load them,
- *  the models Strataq can download, and how to connect apps to the loaded model. */
+/** A row of the models table: a model configuration, or a downloaded model that none names (`unconfigured`), whose
+ *  row has only its model file. */
+type ModelRow = ModelConfigEntry & { unconfigured?: boolean };
+
+/** The editor dialog's state while it is open, which the Download tab sets too (startModelConfig). */
+const editor$ = observable<EditorState | undefined>(undefined);
+
+/** Opens the Models tab with the editor of a new model configuration of the model file `model`, if given, whose
+ *  settings start as those of `template` (default: the first model configuration's). */
+export function startModelConfig(model?: string,
+    template: ModelConfig | undefined = server$.configs.peek()[0]?.config) {
+    editor$.set({ template, model });
+    window.location.hash = 'models';
+}
+
+/** The Models tab: the model configurations (model and settings files) and the downloaded models that none names,
+ *  buttons to add, edit, delete and load them, and how to connect apps to the loaded model. */
 export const ModelsTab = observer(function ModelsTab() {
     const configs = server$.configs.get();
+    const rows: ModelRow[] = [...configs, ...server$.unconfiguredModels.get().map(file =>
+        ({ name: '', file, config: { model: file }, unconfigured: true }))];
     const status = server$.status.get();
     const [selection] = useState(() => new WatchableSet<string>());
     useWatched(selection);
-    const editor$ = useObservable<EditorState | undefined>(undefined);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+    const [error, setError] = useState<Error>();
+    useEffect(() => () => editor$.set(undefined), []);
+    const finishedDownloads = useFinishedDownloads();
     useEffect(() => {
-        refreshModelConfigs().catch(e => setError((e as Error).message));
-    }, []);
+        setError(undefined);
+        refreshModelConfigs().catch(e => setError(e as Error));
+    }, [finishedDownloads]);
     // Select the loaded model configuration when the tab opens
     useEffect(() => {
         if (!selection.size && status?.model)
             selection.add(status.model.config);
     }, [status?.model?.config]);
 
-    const selected = configs.find(e => selection.has(e.name));
+    const selectedRow = rows.find(e => selection.has(getRowKey(e)));
+    const selected = selectedRow?.unconfigured ? undefined : selectedRow;
+    const unconfiguredFile = selectedRow?.unconfigured ? selectedRow.file : undefined;
     const loaded = status?.model?.config, loading = status?.loading;
     const isSelectedLoaded = !!selected && selected.name === loaded;
     const editor = editor$.get();
@@ -47,23 +70,28 @@ export const ModelsTab = observer(function ModelsTab() {
     return (
         <FlexColumn gap={14} style={{ maxWidth: 1100, margin: '0 auto' }}>
             <Section title={t('Models')} info={t('Each row is a model configuration: a file (<name>.json in {folder}) '
-                + 'that names a model and the settings to run it with. Select one and click Load model.',
-            { folder: server$.userDataFolder.get() }, 'models.help')}>
+                + 'that names a model and the settings to run it with. Select one and click Load model. A row with '
+                + 'only a model is a downloaded model that no model configuration names yet: select it and click New '
+                + 'model configuration.', { folder: server$.userDataFolder.get() }, 'models.help')}>
                 <FlexColumn>
-                    <Table<ModelConfigEntry, string> list={configs} columns={COLUMNS} selection={selection}
-                        selMode="single" getSelKey={e => e.name} getKey={e => e.name} maxHeight="45vh"
+                    <Table<ModelRow, string> list={rows} columns={COLUMNS} selection={selection}
+                        selMode="single" getSelKey={getRowKey} getKey={getRowKey} maxHeight="45vh"
                         empty={<>{t('No models set up. Click New model configuration to choose a model.')}</>}
-                        itemProps={node => ({ onDoubleClick: () => edit(node.item) })}/>
+                        itemProps={node => ({ onDoubleClick: () => node.item.unconfigured
+                            ? startModelConfig(node.item.file) : edit(node.item) })}/>
                     <FlexRow align="center" wrap>
-                        <Button onClick={() => startModelConfig()}>
+                        <Button onClick={() => startModelConfig(unconfiguredFile, (selected ?? configs[0])?.config)}>
                             {t('New model configuration')}
                         </Button>
                         <Button disabled={!selected} onClick={() => selected && edit(selected)}>{t('Edit')}</Button>
                         <Button variant="danger" disabled={!selected || isSelectedLoaded}
                             onClick={() => selected && remove(selected)}>{t('Delete')}</Button>
                         <div style={{ flex: 1 }}/>
-                        {loading && <span className="muted">{t('Loading {name}…', { name: loading })}
-                            {' '}{status?.loadingStep ?? t('(this can take minutes)')}</span>}
+                        {loading ? <span className="muted">{t('Loading {name}…', { name: loading })}
+                            {' '}{status?.loadingStep ? translateLoadStep(status.loadingStep)
+                                : t('(this can take minutes)')}</span>
+                            : status?.model?.engineStatus
+                                && <span className="muted">{translateLoadStep(status.model.engineStatus)}</span>}
                         <Button variant="primary" disabled={!selected || busy || !!loading}
                             onClick={() => run(isSelectedLoaded ? () => callApi('POST', '/api/unload')
                                 : () => callApi('POST',
@@ -71,19 +99,13 @@ export const ModelsTab = observer(function ModelsTab() {
                             {isSelectedLoaded ? t('Unload model') : t('Load model')}
                         </Button>
                     </FlexRow>
-                    {(error || status?.modelError) &&
-                        <div className="error-box">{error || status?.modelError}</div>}
+                    <ErrorBox error={error || status?.modelError}/>
                 </FlexColumn>
             </Section>
-            <DownloadsSection onMakeModelConfig={startModelConfig}/>
             <ConnectSection/>
             {editor && <ModelConfigEditor original={editor.original} template={editor.template} model={editor.model}
                 onClose={() => editor$.set(undefined)}/>}
         </FlexColumn>);
-
-    function startModelConfig(model?: string) {
-        editor$.set({ template: (selected ?? configs[0])?.config, model });
-    }
 
     function edit(entry: ModelConfigEntry) {
         editor$.set({ original: entry });
@@ -99,11 +121,11 @@ export const ModelsTab = observer(function ModelsTab() {
 
     async function run(action: () => Promise<unknown>) {
         setBusy(true);
-        setError('');
+        setError(undefined);
         try {
             await action();
         } catch (e) {
-            setError((e as Error).message);
+            setError(e as Error);
         } finally {
             setBusy(false);
             await refreshModelConfigs().catch(() => {});
@@ -111,8 +133,8 @@ export const ModelsTab = observer(function ModelsTab() {
     }
 });
 
-/** Columns of the model configurations table. */
-const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
+/** Columns of the models table; a downloaded model's row that no model configuration names shows only its model. */
+const COLUMNS: DataTableColumn<ModelRow>[] = [
     { name: 'name', heading: t('Name'), width: 180 },
     {
         name: 'model', heading: t('Model'), width: 330,
@@ -123,6 +145,8 @@ const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
     {
         name: 'family', heading: t('Family'), width: 110,
         getValue: e => {
+            if (e.unconfigured)
+                return '';
             const model = findSizedModel(e.config);
             return model ? MODEL_NAMES[model] : getEngine(e.config).model;
         },
@@ -130,7 +154,7 @@ const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
     {
         name: 'context', heading: t('Max context'), width: 110,
         getValue: e => Number(getArg(e.config.args, '--max-context')) || undefined,
-        renderCell: (_, props) => formatInt(props.value as number | undefined),
+        renderCell: (node, props) => (node.item.unconfigured ? '' : formatInt(props.value as number | undefined)),
     },
     {
         name: 'state', heading: t('State'), width: 110, noSort: true,
@@ -141,6 +165,11 @@ const COLUMNS: DataTableColumn<ModelConfigEntry>[] = [
         },
     },
 ];
+
+/** Gets what identifies a row of the models table: a model configuration's name, or a downloaded model's file. */
+function getRowKey(row: ModelRow) {
+    return row.unconfigured ? row.file : row.name;
+}
 
 function getFileName(path: string | true | undefined) {
     return typeof path === 'string' ? path.split(/[\\/]/).filter(Boolean).at(-1) ?? path : '–';
