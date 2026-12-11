@@ -28,7 +28,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
-    "agentic-react-chat": "file:D:/agentic-react-chat",
+    "agentic-react-chat": "^0.1.0",
     "datatable-tree": "0.1.1",
     "jsdom": "^26.1.0",
     "quickjs-emscripten-core": "^0.32.0",

@@ -11,13 +11,7 @@ const BENCHMARKS_FOLDER = fileURLToPath(new URL('../benchmarks', import.meta.url
 export default defineConfig({
     plugins: [react(), serveBenchmarks()],
     resolve: {
-        // Ensure linked local packages (e.g. file:D:/agentic-react-chat) share one React and Legend-State instance
         dedupe: ['react', 'react-dom', '@legendapp/state'],
-        alias: {
-            react: fileURLToPath(new URL('node_modules/react', import.meta.url)),
-            'react-dom': fileURLToPath(new URL('node_modules/react-dom', import.meta.url)),
-            '@legendapp/state': fileURLToPath(new URL('node_modules/@legendapp/state', import.meta.url)),
-        },
     },
     // Relative asset paths let the built benchmarks page work from any folder of a static host, e.g. GitHub Pages
     base: './',
