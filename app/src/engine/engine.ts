@@ -84,6 +84,10 @@ export class Engine extends EventEmitter {
     private readonly requests = new Map<string, AsyncQueue<string>>();
     private readonly commands = new Map<string, AsyncQueue<string>>();
     private readonly log?: WriteStream;
+    /** Opening lines of the engine's log (up to `STARTUP_HEAD_LINES`), kept for startup errors. */
+    private readonly logHead: string[] = [];
+    /** Total lines recorded from the engine's log, including any dropped from `logTail`. */
+    private logLineCount = 0;
     private nextId = 1;
     /** Limits generations in flight on engines that cannot queue requests themselves (`strata-q36`). */
     private readonly slots = new Semaphore(Infinity);
@@ -93,7 +97,7 @@ export class Engine extends EventEmitter {
         if (command.logFile) {
             mkdirSync(path.dirname(command.logFile), { recursive: true });
             this.log = createWriteStream(command.logFile, { flags: 'a' });
-            this.log.on('error', e => this.logTail.push(`(cannot write the log file: ${e.message})`));
+            this.log.on('error', e => this.recordLogLine(`(cannot write the log file: ${e.message})`));
         }
         this.log?.write(`[strataq] ${new Date().toISOString()} engine started: ${command.exe} --serve `
             + `${command.args.join(' ')}\n`);
@@ -103,19 +107,17 @@ export class Engine extends EventEmitter {
         this.child.stdin.on('error', () => {}); // a write after exit is reported through 'exit' instead
         createInterface({ input: this.child.stderr, crlfDelay: Infinity }).on('line', line => {
             this.log?.write(line + '\n');
-            this.logTail.push(line);
-            if (this.logTail.length > LOG_TAIL_LINES)
-                this.logTail.shift();
+            this.recordLogLine(line);
         });
         this.child.on('exit', code => this.onExit(code));
         this.child.on('error', error => {
-            this.logTail.push(error.message);
+            this.recordLogLine(error.message);
             this.onExit(null);
         });
     }
 
-    /** Starts an engine and waits until it is ready. Throws with the end of its log if it exits first or does
-     *  not get ready within `readyTimeoutS` seconds. */
+    /** Starts an engine and waits until it is ready. Throws if it exits first (with its startup log) or if it
+     *  does not get ready within `readyTimeoutS` seconds. */
     static async start(command: EngineCommand, readyTimeoutS = 900): Promise<Engine> {
         const engine = new Engine(command);
         const lines = createInterface({ input: engine.child.stdout, crlfDelay: Infinity });
@@ -127,7 +129,7 @@ export class Engine extends EventEmitter {
             const onEarlyExit = () => {
                 clearTimeout(timer);
                 reject(new Error(`The engine stopped while starting (exit code ${engine.exitCode}).\n`
-                    + engine.logTail.slice(-12).join('\n')));
+                    + engine.getStartupLog()));
             };
             engine.once('exit', onEarlyExit);
             const onLine = (line: string) => {
@@ -382,6 +384,30 @@ export class Engine extends EventEmitter {
             this.child.stdin.write(line + '\n');
     }
 
+    /** Stores a log line in memory for error messages (does not write to the log file). */
+    private recordLogLine(line: string) {
+        this.logLineCount++;
+        if (this.logHead.length < STARTUP_HEAD_LINES)
+            this.logHead.push(line);
+        this.logTail.push(line);
+        if (this.logTail.length > LOG_TAIL_LINES)
+            this.logTail.shift();
+    }
+
+    /** Gets the startup log text for an early-exit error, keeping opening and closing lines with a middle
+     *  ellipsis if the log is longer. */
+    private getStartupLog(): string {
+        const omitted = this.logLineCount - STARTUP_HEAD_LINES - STARTUP_TAIL_LINES;
+        // Don't spend a line on an ellipsis to hide a single line; logTail holds every line up to that point
+        if (omitted <= 1)
+            return this.logTail.join('\n');
+        return [
+            ...this.logHead,
+            `… (${omitted} lines omitted)`,
+            ...this.logTail.slice(-STARTUP_TAIL_LINES),
+        ].join('\n');
+    }
+
     private onExit(code: number | null) {
         if (!this.isRunning)
             return;
@@ -400,8 +426,13 @@ export class EngineRefusal extends Error {}
 /** Statistics of one leg of a generation, whose `finish` may be `preempted`. */
 type LegStats = Omit<DoneStats, 'finish'> & { finish: string };
 
-/** Lines of the engine's log kept for error messages. */
+/** Lines of the engine's log kept for error messages; must be at least
+ *  `STARTUP_HEAD_LINES + STARTUP_TAIL_LINES + 1` so un-elided startup logs fit intact. */
 const LOG_TAIL_LINES = 40;
+/** Opening lines shown on startup failure (keeps CLI errors printed before usage text). */
+const STARTUP_HEAD_LINES = 6;
+/** Closing lines shown on startup failure. */
+const STARTUP_TAIL_LINES = 6;
 
 /** Parses the rest of a `DONE` line: `<produced> <prompt_tokens> <prompt_ms> <decode_ms> <finish>
  *  [drafts_accepted drafts_offered reused ...] [key=value ...]`. */

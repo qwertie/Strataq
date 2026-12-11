@@ -31,6 +31,24 @@ describe('Engine lifecycle', () => {
         await expect(starting).rejects.toThrow('ENOENT: missing executable');
     });
 
+    it('keeps all startup stderr lines when 13 or fewer are written', async () => {
+        const lines = Array.from({ length: 13 }, (_, i) => `line ${i + 1}`);
+        await expectEarlyExitLog(child, lines, lines.join('\n'));
+    });
+
+    it('uses a middle ellipsis once at least two startup lines would be omitted', async () => {
+        const lines = Array.from({ length: 14 }, (_, i) => `line ${i + 1}`);
+        const expected = [...lines.slice(0, 6), '… (2 lines omitted)', ...lines.slice(-6)].join('\n');
+        await expectEarlyExitLog(child, lines, expected);
+    });
+
+    it('uses a middle ellipsis when startup stderr exceeds the tail buffer', async () => {
+        const lines = ['unknown argument: --max-context-live',
+            ...Array.from({ length: 99 }, (_, i) => `usage line ${i + 1}`)];
+        const expected = [...lines.slice(0, 6), '… (88 lines omitted)', ...lines.slice(-6)].join('\n');
+        await expectEarlyExitLog(child, lines, expected);
+    });
+
     it('stops an engine that has no request protocol', async () => {
         const starting = start();
         child.stdin.on('data', data => {
@@ -72,4 +90,15 @@ describe('Engine lifecycle', () => {
 /** Starts the mock process used by these lifecycle checks. */
 function start() {
     return Engine.start({ exe: 'mock-engine', args: [], cwd: '.', env: {} }, 1);
+}
+
+/** Runs startup with `stderrLines`, exits with code 2, and asserts the exact error message. */
+async function expectEarlyExitLog(child: FakeChild, stderrLines: string[], expectedLog: string) {
+    const starting = start();
+    if (stderrLines.length)
+        child.stderr.write(stderrLines.join('\n') + '\n');
+    child.emit('exit', 2);
+    await expect(starting).rejects.toMatchObject({
+        message: `The engine stopped while starting (exit code 2).\n${expectedLog}`,
+    });
 }
