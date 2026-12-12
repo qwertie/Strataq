@@ -396,6 +396,206 @@
           ]
         }
       ]
+    },
+    {
+      "model": "Qwen4-35B-A3B",
+      "quant": "UD-Q4_K_S",
+      "bitsPerWeight": 5.047,
+      "modelSpec": "20872 MiB (2440 MiB dense), 8 experts per token, 256 experts per layer",
+      "commit": "8514535c",
+      "engineSha256": "c6b07e3dc8cf44c5e1da0ac718dba2f0cdb44b99a8485900986bbaa0725a46c9",
+      "hardware": {
+        "os": "Windows",
+        "arch": "x64",
+        "cpu": "AMD Ryzen 5 3600X 6-Core Processor",
+        "ramTotalGiB": 63.930511474609375,
+        "ramAlloc": 19.8037109375,
+        "gpus": [
+          {
+            "name": "NVIDIA GeForce GTX 1660 SUPER",
+            "vramGiB": 5.99957275390625,
+            "alloc": 3.6328125
+          }
+        ]
+      },
+      "settings": {
+        "standard": true,
+        "sampling": {
+          "temperature": 0.7,
+          "top_p": 0.8,
+          "top_k": 20,
+          "penalty_present": 1.5,
+          "penalty_last_n": 64
+        },
+        "prompts": "sp",
+        "longPromptTokens": 14336,
+        "args": [
+          "--vram-reserve-mib 2",
+          "--max-context 240000",
+          "--draft-rule typical",
+          "--drafter auto",
+          "--expert-skip-hack 0",
+          "--expert-drop-pct-hack 0",
+          "--disk-skip-hack 0",
+          "--route-prior-pct 0",
+          "--save-expert-profile 0"
+        ]
+      },
+      "engineReported": {
+        "drafter": "auto",
+        "draftRule": "typical",
+        "prefillChunk": 8192
+      },
+      "loads": [
+        {
+          "date": "2026-12-12T12:29:54.576Z",
+          "engine": "strata-qwen4.exe",
+          "transfer": {
+            "ssd": 0.5,
+            "pcie": 13.2,
+            "ram": 27.2,
+            "vram": [
+              311.5
+            ]
+          },
+          "prompt": [
+            {
+              "tokens": 2880,
+              "seconds": 30.093,
+              "drafter": false
+            },
+            {
+              "tokens": 2880,
+              "seconds": 30.148,
+              "drafter": false
+            }
+          ],
+          "answers": [
+            {
+              "start": "# How the Seasons Work on Earth\n\n## The Role of Axial Tilt\n\nThe fundamental driver of Earth's seasons is not its distanc",
+              "hash": "c1ae7529eda7"
+            },
+            {
+              "start": "```html\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<title>Pac-Man</title>\n<style>\n* { margin: 0; pad",
+              "hash": "6c533a61266c"
+            },
+            {
+              "start": "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"480\" height=\"160\">\n\n  <!-- ======================== -->\n  <!-- PAC",
+              "hash": "ef3431544829"
+            },
+            {
+              "start": "```cpp\n#include <iostream>\n#include <string>\n#include <stdexcept>\n#include <cctype>\n#include <cmath>\n#include <limits>\n#",
+              "hash": "38ada2c92ac2"
+            }
+          ]
+        }
+      ],
+      "tests": [
+        {
+          "concurrency": 1,
+          "rows": 1,
+          "runs": [
+            {
+              "date": "2026-12-12T12:29:54.576Z",
+              "vramPct": 16.6,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 29.183
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 29.404
+                }
+              ],
+              "experts": [
+                1.00384521484375
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 2,
+          "rows": 2,
+          "runs": [
+            {
+              "date": "2026-12-12T12:29:54.576Z",
+              "vramPct": 16.6,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 24.654
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 27.455
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 27.076
+                }
+              ],
+              "experts": [
+                1.00384521484375
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 3,
+          "rows": 3,
+          "runs": [
+            {
+              "date": "2026-12-12T12:29:54.576Z",
+              "vramPct": 16.6,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 25.197
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 25.481
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 25.407
+                }
+              ],
+              "experts": [
+                1.00384521484375
+              ]
+            }
+          ]
+        },
+        {
+          "concurrency": 4,
+          "rows": 4,
+          "runs": [
+            {
+              "date": "2026-12-12T12:29:54.576Z",
+              "vramPct": 16.5,
+              "trials": [
+                {
+                  "tokens": 1000,
+                  "seconds": 25.996
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 25.49
+                },
+                {
+                  "tokens": 1000,
+                  "seconds": 25.403
+                }
+              ],
+              "experts": [
+                0.99005126953125
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }
