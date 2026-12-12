@@ -56,11 +56,15 @@ const MIB = 2 ** 20;
 const FULL_BAR = 32 * 2 ** 30;
 /** The SSD's uses that its paused budget (`ssd-pause-mib`) limits. */
 const SSD_BUDGET_USES = ['paused', 'paused_unusable'];
+/** Pool categories used by older engines without an explicit pool interval. */
+const POOL_USES = ['experts', 'redundant_experts', 'conversations', 'paused', 'paused_unusable',
+    'prompt_buffers', 'pool_free'];
 
 /** A part of a memory's bar: its category, its bytes and the bytes it is drawn as (see BarLayout's `scale`). */
-interface Segment { category: string; bytes: number; drawn: number }
+interface Segment { category: string; bytes: number; drawn: number; pool?: boolean }
 /** How a memory's bar is drawn. `span`: the bytes its width stands for; `scale`: drawn bytes per byte the engine
- *  named; `poolStart`: the drawn bytes before its pool; `free`: free bytes in what the bar spans. */
+ *  named; `poolStart`: drawn offset added to the size setting to locate the pool's end; `free`: free bytes in
+ *  what the bar spans. */
 interface BarLayout { segments: Segment[]; span: number; scale: number; poolStart: number; free?: number }
 
 /** Draws a bar per memory showing what the engine holds in it. A memory with a resizable pool has a divider
@@ -107,11 +111,12 @@ function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
         uses.other = (uses.other ?? 0) + inShare - named;
     const used = sumBytes(Object.values(uses));
     const scale = inShare != null && used ? Math.min(1, inShare / used) : 1;
-    const segments: Segment[] = Object.entries(uses).filter(([, b]) => b > 0)
-        .map(([category, bytes]) => ({ category, bytes, drawn: bytes * scale }));
-    if (ssd)   // the budget's uses last, so that the divider ends them
-        segments.sort((a, b) => Number(SSD_BUDGET_USES.includes(a.category))
-            - Number(SSD_BUDGET_USES.includes(b.category)));
+    const segments = splitPoolSegments(m, uses, scale);
+    // Fixed allocations first, then the contiguous pool with its unused pages nearest the divider.
+    segments.sort((a, b) => getOrder(a) - getOrder(b));
+    // GPU settings include dense weights as well as the pool, but those weights are drawn before the pool.
+    const poolStart = sumBytes(segments.filter(x => !x.pool).map(x => x.drawn))
+        - (ssd ? 0 : (m.settingWeights ?? 0) * scale);
     if (m.id === 'ram' && gpuBorrowed)
         segments.push({ category: 'borrowed', bytes: gpuBorrowed, drawn: gpuBorrowed });
     const drawn = sumBytes(segments.map(x => x.drawn));
@@ -121,9 +126,11 @@ function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
     const others = !ssd && free != null ? Math.max(0, span - free - drawn) : 0;
     if (others)
         segments.push({ category: 'others', bytes: others, drawn: others });
-    // The setting counts the card's dense weights, which the bar draws before the pool's start
-    const poolStart = ssd ? drawn - budgeted : ((m.poolOffset ?? 0) - (m.settingWeights ?? 0)) * scale;
     return { segments, span, scale, poolStart, free };
+
+    function getOrder(x: Segment) {
+        return x.pool ? x.category === 'pool_free' ? 2 : 1 : 0;
+    }
 }
 
 /** Draws a memory's bar as `bar` lays it out; `report` is the memory report it is part of. `onChange` resizes its
@@ -164,8 +171,8 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; report: MemoryReport
             </FlexRow>
             <div className="memory-bar" ref={bar} style={{ width: `${100 * Math.min(1, span / FULL_BAR)}%` }}>
                 <div className="memory-segments">
-                    {segments.map(x =>
-                        <LiveTip key={x.category} className="memory-segment" tip={describe(x)}
+                    {segments.map((x, i) =>
+                        <LiveTip key={`${x.category}-${i}`} className="memory-segment" tip={describe(x)}
                             style={{ width: `${100 * x.drawn / span}%`, background: getColor(x.category) }}/>)}
                 </div>
                 {dragMiB != null && fromMiB != null &&
@@ -209,7 +216,7 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; report: MemoryReport
                     + 'cancels', { from: formatBytes(fixed + fromMiB * MIB), to: formatBytes(fixed + dragMiB * MIB),
                     fixed: formatBytes(fixed) }, 'memory.drag-preview')}</div>}
             <FlexRow wrap gap={12} className="small muted">
-                {segments.map(x =>
+                {getLegendSegments(segments).map(x =>
                     <LiveTip key={x.category} tip={describe(x)}>
                         <span className="legend-swatch" style={{ background: getColor(x.category) }}/>
                         {getLabel(m, x.category)} {formatBytes(x.bytes)}
@@ -239,6 +246,35 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; report: MemoryReport
             setDragMiB(undefined);
         }
     }
+}
+
+/** Preserves the engine's pool interval when categories are reordered, splitting categories at its boundaries.
+ *  Older engines use category names instead; the SSD's adjustable interval is its pause budget. */
+function splitPoolSegments(m: MemoryInfo, uses: Record<string, number>, scale: number): Segment[] {
+    const start = m.poolOffset, end = (start ?? 0) + (m.setting ?? 0) - (m.settingWeights ?? 0);
+    let at = 0;
+    return Object.entries(uses).flatMap(([category, bytes]) => {
+        const before = at;
+        at += bytes;
+        if (bytes <= 0)
+            return [];
+        const poolBytes = m.id === 'ssd' ? (SSD_BUDGET_USES.includes(category) ? bytes : 0)
+            : start == null ? (POOL_USES.includes(category) ? bytes : 0)
+            : Math.max(0, Math.min(at, end) - Math.max(before, start));
+        return [{ category, bytes: bytes - poolBytes, drawn: (bytes - poolBytes) * scale, pool: false },
+            { category, bytes: poolBytes, drawn: poolBytes * scale, pool: true }].filter(x => x.bytes > 0);
+    });
+}
+
+/** Combines split categories so each still has one legend entry with its full byte count. */
+function getLegendSegments(segments: Segment[]): Segment[] {
+    const legend = new Map<string, Segment>();
+    for (const x of segments) {
+        const previous = legend.get(x.category);
+        legend.set(x.category, { ...x, bytes: (previous?.bytes ?? 0) + x.bytes,
+            drawn: (previous?.drawn ?? 0) + x.drawn });
+    }
+    return [...legend.values()];
 }
 
 /** Asks whether GPU memory `m`, whose pool stopped growing where its dedicated memory ended, may take the rest of

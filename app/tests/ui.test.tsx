@@ -463,8 +463,9 @@ describe('App', () => {
         await act(async () => mounted.render(<MemoryBars report={apu} onChange={async () => apu}/>));
         expect(root.textContent).toContain('64.0 GiB + 44.0 GiB shared · 20.0 GiB free');
         // The engine's 40 GiB drawn as the 36 GiB it holds in the dedicated memory, then 8 GiB of others
-        const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
-        expect(widths.slice(0, 3).reduce((a, b) => a + b, 0)).toBeCloseTo(100 * 44 / 64);
+        const widths = [...root.querySelector('.memory-bar')!.querySelectorAll<HTMLElement>('.memory-segment')]
+            .map(e => parseFloat(e.style.width));
+        expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(100 * 44 / 64);
         // The 6 GiB borrowed less the RAM's 2 GiB page-locked pool, which the RAM counts as the engine's
         expect(root.textContent).toContain('Borrowed by the GPU 4.0 GiB');
         expect(root.textContent).toContain('RAM');
@@ -477,6 +478,50 @@ describe('App', () => {
         await act(async () => mounted.render(<MemoryBars report={withoutCounters} onChange={async () => apu}/>));
         expect(root.textContent).not.toContain('30.0 GiB free');
         expect(root.querySelector<HTMLElement>('.memory-divider')!.style.left).toBe('81.25%');
+        await act(async () => mounted.unmount());
+    });
+
+    it.each(['gpu0', 'ram', 'apu', 'legacy'])('draws fixed allocations before the %s pool', async id => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        const MiB = 2 ** 20, scaled = id === 'apu', gpu = id === 'gpu0' || scaled;
+        const report: MemoryReport = { ...MEMORY, memories: [{
+            id: gpu ? 'gpu0' : 'ram', total: 2048 * MiB, free: 512 * MiB, unified: scaled,
+            setting: (gpu ? 768 : 512) * MiB, settingWeights: gpu ? 256 * MiB : undefined,
+            poolOffset: id === 'legacy' ? undefined : 0,
+            uses: { experts: 256 * MiB, pool_free: 128 * MiB,
+                [id === 'legacy' ? 'prompt_buffers' : 'custom_pool']: 128 * MiB,
+                weights: 256 * MiB, other: 128 * MiB, Checkpoints: 128 * MiB }, blocks: [],
+            extra: scaled ? { in_share: 768 * MiB, share_free: 512 * MiB } : {},
+        }] };
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<MemoryBars report={report} onChange={async () => report}/>));
+        const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
+        const scale = scaled ? 0.75 : 1;
+        expect(widths.slice(0, 6)).toEqual([12.5, 6.25, 6.25, 12.5, 6.25, 6.25].map(x => x * scale));
+        expect(root.textContent).toMatch(new RegExp('Weights.*Other.*Checkpoints.*Experts.*'
+            + '(?:custom_pool|Prompt buffers).*Free in the pool'));
+        const divider = root.querySelector<HTMLElement>('.memory-divider')!;
+        expect(parseFloat(divider.style.left)).toBe(widths.slice(0, 6).reduce((a, b) => a + b, 0));
+        await act(async () => mounted.unmount());
+    });
+
+    it('keeps a category spanning the pool boundary in separate segments and one legend entry', async () => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        const MiB = 2 ** 20;
+        const report: MemoryReport = { ...MEMORY, memories: [{
+            id: 'ram', total: 2048 * MiB, free: 512 * MiB, unified: false,
+            poolOffset: 128 * MiB, setting: 512 * MiB,
+            uses: { other: 128 * MiB, experts: 640 * MiB, weights: 256 * MiB }, blocks: [], extra: {},
+        }] };
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<MemoryBars report={report} onChange={async () => report}/>));
+        const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
+        expect(widths).toEqual([6.25, 6.25, 12.5, 25, 25]);
+        expect(root.querySelector<HTMLElement>('.memory-divider')!.style.left).toBe('50%');
+        expect(root.textContent?.match(/Experts 640 MiB/g)).toHaveLength(1);
+        expect(errors).toEqual([]);
         await act(async () => mounted.unmount());
     });
 
