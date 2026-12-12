@@ -1,7 +1,8 @@
 import { observer } from '@legendapp/state/react';
 import {
-    AgentChat, autoTheme, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeMcpToolPluginSync, makeOpenAIProvider,
-    makeQuestionPlugin, makeRemoteWorkspacePlugin, setReactivityAdapter, setTranslator, type FileContextAction,
+    AgentChat, autoTheme, ChatController, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeMcpToolPluginSync,
+    makeOpenAIProvider, makeQuestionPlugin, makeRemoteWorkspacePlugin, setReactivityAdapter, setTranslator,
+    type FileContextAction,
     type MarkdownRenderers, type ProviderToolSpec, type ToolCallResult, type ToolDefinition, type ToolPlugin,
 } from 'agentic-react-chat';
 import 'agentic-react-chat/chat.css';
@@ -21,6 +22,9 @@ import { mcpOverview$, mcpServers$, ToolServers } from './ToolServers.tsx';
 setReactivityAdapter(legendReactivityAdapter);
 setTranslator((english, values, key) => (values ? t(english, values, key) : t(english, key)));
 
+/** The localStorage key of App mode's working folders, the last one used first. */
+const FOLDERS_KEY = 'strataq.chat.folders';
+
 const MARKDOWN_RENDERERS: MarkdownRenderers = {
     table: parsed => <MarkdownTable table={parsed}/>,
 };
@@ -31,6 +35,7 @@ export const ChatTab = observer(function ChatTab() {
     const status = server$.status.get();
     const model = status?.model;
     const agentAccess = !!status?.agentAccess;
+    const workFolder = status?.workFolder;
     const enabledServers = mcpServers$.get();
     const mcpOverview = mcpOverview$.get();
     // Stable ref backing a single dynamic MCP plugin so ChatController always sees live tools without remounting
@@ -114,6 +119,17 @@ export const ChatTab = observer(function ChatTab() {
         return list;
     }, [agentAccess]);
 
+    const controller = useMemo(() => new ChatController({ provider, plugins, ...getStartingFolders(workFolder) }),
+        [provider, plugins, workFolder]);
+    useEffect(() => {
+        void controller.init();
+        const stopRemembering = workFolder ? rememberFolders(controller) : undefined;
+        return () => {
+            stopRemembering?.();
+            void controller.dispose();
+        };
+    }, [controller]);
+
     return (
         <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
             <div style={{
@@ -142,8 +158,7 @@ export const ChatTab = observer(function ChatTab() {
             <div style={{ flex: 1, minHeight: 0 }}>
                 <AgentChat
                     key={agentAccess ? 'app' : 'web'}
-                    provider={provider}
-                    plugins={plugins}
+                    controller={controller}
                     theme={theme}
                     markdownRenderers={MARKDOWN_RENDERERS}
                     emptyState={model
@@ -154,6 +169,35 @@ export const ChatTab = observer(function ChatTab() {
         </div>
     );
 });
+
+/** Gets App mode's starting folder and recent folders for ChatController: the folder used last, else the server's
+ *  `workFolder` (`~/Strataq/work` by default). Web mode, which has no `workFolder`, gets neither. */
+function getStartingFolders(workFolder: string | undefined) {
+    if (!workFolder)
+        return {};
+    let recent: string[] = [];
+    try {
+        const saved: unknown = JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? '[]');
+        if (Array.isArray(saved))
+            recent = saved.filter(f => typeof f === 'string');
+    } catch { /* not kept */ }
+    return { initialWorkingFolder: recent[0] ?? workFolder, recentFolders: [...recent, workFolder] };
+}
+
+/** Saves `controller`'s working folder and recent folders whenever they change, for getStartingFolders. */
+function rememberFolders(controller: ChatController): () => void {
+    let saved = '';
+    return controller.subscribe(() => {
+        // recentFolders starts with the working folder whenever one is set
+        const text = JSON.stringify(controller.recentFolders);
+        if (text === saved)
+            return;
+        saved = text;
+        try {
+            localStorage.setItem(FOLDERS_KEY, text);
+        } catch { /* not kept */ }
+    });
+}
 
 /** Tracks Strataq's `data-theme` attribute on `<html>` so `<AgentChat>` switches light/dark live. */
 function useStrataqTheme() {

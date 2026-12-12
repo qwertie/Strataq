@@ -243,8 +243,9 @@ The app ignores draft releases. To test one before publishing it, either:
 
 An installed Strataq keeps the reader's files where the system's conventions say: model configurations and `mcp.json` in
 `%APPDATA%\Strataq` (Linux: `~/.config/strataq`), downloaded engines and GPU libraries, logs and the downloads' state
-in `%LOCALAPPDATA%\Strataq` (`~/.local/share/strataq`), and models in `~/Strataq/models` unless the reader chooses
-another folder. Uninstalling leaves them.
+in `%LOCALAPPDATA%\Strataq` (`~/.local/share/strataq`), models in `~/Strataq/models` unless the reader chooses
+another folder, and the Chat tab's files in `~/Strataq/work` until the reader picks another folder there. Uninstalling
+leaves them.
 
 Installers built before the installation folder moved (up to v0.2.60-rc2) installed Strataq in `%LOCALAPPDATA%\Strataq`,
 beside the app's data. Tauri's installer remembers the folder of an installation (in the registry key

@@ -1,4 +1,4 @@
-import { statfs } from 'node:fs/promises';
+import { mkdir, statfs } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -139,6 +139,8 @@ export class AppServer implements ChatHost {
      *  computers too as the options and the saved settings say; returns the address of the web UI. */
     async listen(requestedPort = this.options.port): Promise<string> {
         const plan = await this.readSettingsAndPlan();
+        if (this.options.grantAgentAccess)
+            await mkdir(this.options.folders.work, { recursive: true });
         await this.listenOn(requestedPort, plan);
         await this.mcp.reload();
         const host = isAllAddresses(plan.host) ? '127.0.0.1' : plan.host;
@@ -250,6 +252,7 @@ export class AppServer implements ChatHost {
             finishedDownloads: this.finishedDownloads, active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
             agentAccess: !!this.options.grantAgentAccess,
+            workFolder: this.options.grantAgentAccess ? this.options.folders.work : undefined,
         };
     }
 
@@ -305,7 +308,7 @@ export class AppServer implements ChatHost {
             requireLocal(req, MCP_ONLY_LOCAL);
             return (model, conversation, options) => chatWithTools(model, conversation, options, this.mcp, servers);
         }));
-        addAgentRoutes(r, this.mcp, !!this.options.grantAgentAccess, requireLocalHost);
+        addAgentRoutes(r, this.mcp, !!this.options.grantAgentAccess, requireLocalHost, this.options.folders.work);
 
         r.add('GET', '/api/status', (_, res) => sendJson(res, 200, this.getStatus()));
         r.add('GET', '/api/network', (req, res) =>

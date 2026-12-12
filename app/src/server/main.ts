@@ -27,6 +27,7 @@ async function main() {
             logs: { type: 'string' },
             'app-data': { type: 'string' },
             models: { type: 'string' },
+            work: { type: 'string' },
             web: { type: 'string', default: path.join(appFolder, 'dist') },
             'api-key': { type: 'string', default: process.env.STRATAQ_API_KEY },
             mcp: { type: 'string' },
@@ -46,7 +47,7 @@ async function main() {
         process.exit(1);
     }
     const folders = getFolders({ checkout: o.checkout, userData: o['user-data'], logs: o.logs, appData: o['app-data'],
-        models: o.models });
+        models: o.models, work: o.work });
     const app = new AppServer({
         host: o.host, exposure, autoExpose: o['auto-expose'], port: Number(o.port), folders, apiKey: o['api-key'],
         mcpFile: o.mcp && path.resolve(o.mcp), webRoot: path.resolve(o.web),
@@ -133,6 +134,7 @@ const HELP = `Strataq server: the OpenAI- and Anthropic-compatible APIs and the 
   --app-data DIR   folder for downloaded engines and the downloads' state (default: %LOCALAPPDATA%\\Strataq on
                    Windows, ~/.local/share/strataq on Linux)
   --models DIR     where downloaded models go unless you choose another folder (default: ~/Strataq/models)
+  --work DIR       the Chat tab's starting working folder, with --grant-agent-access (default: ~/Strataq/work)
   --api-key KEY    key that clients on other computers, and web pages of other sites on any computer, must send
                    (or $STRATAQ_API_KEY). Without it, Strataq makes a key when other computers may first use it,
                    saves it in the user-data folder and shows it on the Connect section, where requiring it can be

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -167,6 +167,20 @@ describe('agent-routes', () => {
         expect(runJson.stdout!.length).toBeLessThan(2 * 1024 * 1024 + 128);
     });
 
+    it('runs scripts sent without a working folder in the server\'s work folder', async () => {
+        tmpDir = await mkdtemp(path.join(os.tmpdir(), 'strataq-agent-test-'));
+        const base = await startTestServer(true);
+
+        const runRes = await fetch(`${base}/api/agent/run-script`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ language: 'js', code: 'console.log(process.cwd())' }),
+        });
+        const runJson = await runRes.json() as { ok: boolean; stdout?: string };
+        expect(runJson.ok).toBe(true);
+        expect(await realpath(runJson.stdout!.trim())).toBe(await realpath(tmpDir));
+    });
+
     it('rejects quotes and control characters in external launcher paths and serves MCP routes', async () => {
         tmpDir = await mkdtemp(path.join(os.tmpdir(), 'strataq-agent-test-'));
         const base = await startTestServer(true);
@@ -205,7 +219,7 @@ async function startTestServer(
         getTools: async () => [{ name: 'demo__ping', description: 'Ping', parameters: { type: 'object' } }],
         call: async (name: string) => ({ ok: true, text: `called ${name}`, chars: 10, ms: 1, truncated: false }),
     };
-    addAgentRoutes(router, fakeMcp, grantAgentAccess, requireLocalHost);
+    addAgentRoutes(router, fakeMcp, grantAgentAccess, requireLocalHost, tmpDir ?? os.tmpdir());
     server = createServer((req, res) => {
         void router.handle(req, res).catch(e => sendHttpError(res, e));
     });

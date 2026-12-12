@@ -15,7 +15,7 @@ describe('getFolders', () => {
         const checkout = path.resolve('strataq');
         const user = getUserFolders();
         expect(getFolders({ checkout })).toEqual({ checkout, userData: path.join(checkout, 'user-data'),
-            logs: path.join(checkout, 'logs'), appData: user.appData, models: user.models });
+            logs: path.join(checkout, 'logs'), appData: user.appData, models: user.models, work: user.work });
         expect(getEngineFolders(getFolders({ checkout, appData: path.join(tmpdir(), 'strataq-unused-folders') })))
             .toEqual({ checkout, downloads: path.join(tmpdir(), 'strataq-unused-folders', 'engines'),
                 gpuLibraries: path.join(tmpdir(), 'strataq-unused-folders', 'gpu') });
@@ -24,7 +24,7 @@ describe('getFolders', () => {
     it('uses the user\'s folders without a checkout, and the folders it is given', () => {
         const user = getUserFolders();
         expect(getFolders({})).toEqual({ checkout: undefined, userData: user.userData, appData: user.appData,
-            logs: path.join(user.appData, 'logs'), models: user.models });
+            logs: path.join(user.appData, 'logs'), models: user.models, work: user.work });
         const data = path.resolve('data');
         expect(getFolders({ userData: 'p', appData: data, models: 'm' })).toMatchObject({ userData: path.resolve('p'),
             logs: path.join(data, 'logs'), models: path.resolve('m') });

@@ -20,11 +20,15 @@ export interface StrataqFolders {
     appData: string;
     /** Where downloaded models go unless the reader chooses another folder. */
     models: string;
+    /** The Chat tab's starting working folder, where the model reads and writes files until the reader picks
+     *  another. */
+    work: string;
 }
 
 /** Gets the folders in which Strataq keeps the user's files, by the system's conventions: settings in `%APPDATA%`
  *  (Windows) or `~/.config` (Linux, or `$XDG_CONFIG_HOME`), its own data in `%LOCALAPPDATA%` or `~/.local/share`
- *  (`$XDG_DATA_HOME`), and models in a `Strataq/models` folder of the home folder, where people can find them. */
+ *  (`$XDG_DATA_HOME`), and models and the Chat tab's files in the `Strataq/models` and `Strataq/work` folders of the
+ *  home folder, where people can find them. */
 export function getUserFolders(): Omit<StrataqFolders, 'checkout' | 'logs'> {
     const home = os.homedir();
     const windows = process.platform === 'win32';
@@ -35,6 +39,7 @@ export function getUserFolders(): Omit<StrataqFolders, 'checkout' | 'logs'> {
         appData: windows ? path.join(env('LOCALAPPDATA', path.join(home, 'AppData', 'Local')), 'Strataq')
             : path.join(env('XDG_DATA_HOME', path.join(home, '.local', 'share')), 'strataq'),
         models: path.join(home, 'Strataq', 'models'),
+        work: path.join(home, 'Strataq', 'work'),
     };
 }
 
@@ -50,6 +55,7 @@ export function getFolders(choices: Partial<StrataqFolders>): StrataqFolders {
         userData: path.resolve(choices.userData ?? (checkout ? path.join(checkout, 'user-data') : user.userData)),
         logs: path.resolve(choices.logs ?? path.join(checkout ?? appData, 'logs')),
         models: path.resolve(choices.models ?? user.models),
+        work: path.resolve(choices.work ?? user.work),
     };
 }
 

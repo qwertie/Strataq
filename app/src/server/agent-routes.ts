@@ -27,9 +27,10 @@ const MAX_PROXY_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_PROXY_REDIRECTS = 5;
 const MAX_SCRIPT_OUTPUT_BYTES = 2 * 1024 * 1024;
 
-/** Registers `/api/agent/*` and `/api/mcp/*` routes for `agentic-react-chat`'s Web and App modes. */
+/** Registers `/api/agent/*` and `/api/mcp/*` routes for `agentic-react-chat`'s Web and App modes. Scripts sent
+ *  without a working folder run in `workFolder`. */
 export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAccess: boolean,
-    requireLocalHost: (req: IncomingMessage, message: string) => void) {
+    requireLocalHost: (req: IncomingMessage, message: string) => void, workFolder: string) {
     const requireAgent = (req: IncomingMessage) => {
         requireLocalHost(req, AGENT_ACCESS_DENIED);
         if (!grantAgentAccess)
@@ -142,7 +143,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
             timeoutMs?: number }>(req);
         if (typeof body.code !== 'string' || !body.code.trim())
             throw new RangeError('code must be a non-empty string.');
-        const cwd = body.workingFolder ? path.resolve(body.workingFolder) : process.cwd();
+        const cwd = path.resolve(body.workingFolder || workFolder);
         const timeoutMs = Math.min(Math.max(1000, body.timeoutMs ?? 30_000), 300_000);
         const signal = getDisconnectSignal(res);
         const result = await runNodeScript(body.code, body.language === 'ts' ? 'mts' : 'mjs', cwd, timeoutMs, signal);
