@@ -1958,8 +1958,10 @@ bool open_ram(Model& m, PagedCards& cards, const ModelCards& model_cards, const 
 /// Gets why strata-qwen4 cannot run the loaded model `m` (empty: it can).
 std::string get_unsupported_reason(const Model& m) {
     if (m.o.native_preset.empty()) return "it needs --model SHARD1 for the dense projections and output head";
-    if (m.thits.d_res == nullptr || m.o.expert_cache <= 0)
-        return "it needs the device residency table (--expert-profile and --expert-cache, without --no-capture)";
+    if (m.o.expert_cache <= 0)
+        return "the GPU expert cache has no slots; use --expert-cache auto and leave room for it in GPU memory";
+    if (m.thits.d_res == nullptr)
+        return "it needs the device residency table (enable the expert pool and graph capture)";
     return {};
 }
 

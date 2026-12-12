@@ -18,6 +18,11 @@ namespace strata::program::stage_reserve {
 constexpr int64_t kWindowMib = 96;       ///< the verify windows on a later stage; 75 MiB measured, rounded up
 constexpr int64_t kDrafterMib = 1000;    ///< the MTP drafter (839 MiB) + the head, on the last stage only
 
+/// Estimates the prompt buffers kept outside the cache. Paged prompts borrow their buffers from its pages.
+inline int64_t get_prompt_buffer_reserve_mib(int64_t tokens, bool borrowed) {
+    return !borrowed && tokens > 0 ? 160 + tokens * 680 / 1024 : 0;
+}
+
 struct Inputs {
     int64_t base_reserve_mib = 0;   ///< --vram-reserve-later-mib on a later stage when given, else --vram-reserve-mib
     int64_t prompt_buffers_mib = 0; ///< the prompt path's own buffers (0 when they are borrowed from the cache)

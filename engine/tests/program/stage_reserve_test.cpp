@@ -2,6 +2,7 @@
 // reserve_mib / room_bytes must equal generate.cpp's `stage_room` expression as it was written there. (The unused
 // window-term proposal and its checks are in research/stage-reserve-proposal/.)
 #include "strata/models/qwen38/stage_reserve.hpp"
+#include "strata/common/experts/auto_cache.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -30,6 +31,16 @@ int64_t legacy_room(int64_t fb, int64_t vram_reserve_mib, int64_t vram_reserve_l
 }  // namespace
 
 int main() {
+    // A small card must still open its paged cache when the prompt ceiling exceeds its free VRAM.
+    // Rounded startup-log inputs: 2027 MiB free, 256 MiB reserve, 178 MiB draft head, 2 MiB expert slots.
+    for (const int64_t tokens : {512, 8192, 32768}) {
+        const int64_t prompt = get_prompt_buffer_reserve_mib(tokens, true);
+        const auto cache = strata::core::auto_cache_slots(2027ll << 20, (256 + 178 + prompt) << 20, 2ll << 20, 1);
+        check(prompt == 0, "borrowed prompt buffers need no separate reserve");
+        check(cache.slots == 668, "the paged cache stays available regardless of the prompt ceiling");
+    }
+    check(get_prompt_buffer_reserve_mib(8192, false) == 5600, "owned prompt buffers keep their estimate");
+    check(get_prompt_buffer_reserve_mib(0, false) == 0, "disabled prompt buffers need no reserve");
     // the same numbers as the old expression over a grid of settings
     long cases = 0;
     for (int64_t fb : {int64_t(0), int64_t(500) << 20, int64_t(3000) << 20, int64_t(15) << 30})
