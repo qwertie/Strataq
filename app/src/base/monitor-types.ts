@@ -75,7 +75,7 @@ export interface ServerStatus {
     apiBase: string;
     /** True when the server was started with `--grant-agent-access` (App mode). */
     agentAccess?: boolean;
-    /** The Chat tab's starting working folder (`--work`), when `agentAccess` is true. */
+    /** The Chat tab's starting working folder (`--default-chat-work-folder`), when `agentAccess` is true. */
     workFolder?: string;
 }
 
