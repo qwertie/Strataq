@@ -38,6 +38,11 @@ export const App = observer(function App() {
     const [defaultTab, setDefaultTab] = useState<TabKey>();
     useEffect(() => void findDefaultTab().then(setDefaultTab), []);
     const tab = tab$.get() ?? defaultTab;
+    const [hasOpenedChat, setHasOpenedChat] = useState(false);
+    useEffect(() => {
+        if (tab === 'chat')
+            setHasOpenedChat(true);
+    }, [tab]);
     return (
         <div className="app">
             <header className="app-header">
@@ -51,7 +56,9 @@ export const App = observer(function App() {
             <main className="app-body" style={tab === 'chat' ? { overflow: 'hidden', padding: 0 } : undefined}>
                 {tab === 'models' && <ModelsTab/>}
                 {tab === 'download' && <DownloadTab/>}
-                {tab === 'chat' && <ChatTab/>}
+                {/* Leaving Chat must not dispose its controller and cancel an answer or tool call. */}
+                {(tab === 'chat' || hasOpenedChat) &&
+                    <div hidden={tab !== 'chat'} style={{ height: '100%' }}><ChatTab/></div>}
                 {tab === 'monitor' && <MonitorTab/>}
                 {tab === 'settings' && <SettingsTab/>}
                 {tab === 'api' && <ApiMonitorTab/>}

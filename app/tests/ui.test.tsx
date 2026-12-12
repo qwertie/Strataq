@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { ChatController } from 'agentic-react-chat';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -109,6 +110,57 @@ describe('App', () => {
             expect(root.textContent).not.toContain(text);
         } finally {
             ANSWERS['/api/status'] = STATUS;
+        }
+    });
+
+    it('keeps a chat request alive through status polls and tab changes', async () => {
+        window.location.hash = 'models';
+        const init = vi.spyOn(ChatController.prototype, 'init');
+        const originalFetch = globalThis.fetch;
+        let onStarted!: (signal: AbortSignal) => void;
+        const started = new Promise<AbortSignal>(resolve => { onStarted = resolve; });
+        let stream!: ReadableStreamDefaultController<Uint8Array>;
+        const encoder = new TextEncoder();
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+            if (new URL(String(url), 'http://x').pathname !== '/v1/chat/completions')
+                return originalFetch(url, options);
+            onStarted(options!.signal!);
+            return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }));
+        });
+        let generation: Promise<void> | undefined;
+        try {
+            const root = await showApp();
+            expect(init).not.toHaveBeenCalled();
+            await act(async () => findButton('Chat').click());
+            const controller = init.mock.instances.at(-1) as ChatController;
+            const initializations = init.mock.calls.length;
+            await act(async () => {
+                generation = controller.send('Tell me about turtles.');
+                await started;
+            });
+            const signal = await started;
+            await runPolls();
+            expect(signal.aborted).toBe(false);
+            await act(async () => findButton('API Monitor').click());
+            expect(getSelectedTab(root)).toBe('API Monitor');
+            expect(root.querySelector('[hidden] .arc-shell')).not.toBeNull();
+            expect(signal.aborted).toBe(false);
+            await act(async () => {
+                stream.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"Turtles have shells."}}]}\n\n'
+                    + 'data: [DONE]\n\n'));
+                stream.close();
+                await generation;
+            });
+            await act(async () => findButton('Chat').click());
+            expect(root.textContent).toContain('Turtles have shells.');
+            expect(init).toHaveBeenCalledTimes(initializations);
+        } finally {
+            if (stream) {
+                try { stream.close(); } catch { /* already closed */ }
+            }
+            await act(async () => { await generation; });
+            fetch.mockRestore();
+            init.mockRestore();
         }
     });
 
