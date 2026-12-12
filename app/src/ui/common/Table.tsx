@@ -17,8 +17,9 @@ export function Table<T, K = T>(p: DataTableProps<T, K> & {
 }) {
     const { maxHeight, empty, ...rest } = p;
     return (
-        <div className="data-table-wrap" style={{ maxHeight }}>
-            <DataTable<T, K> {...rest} placeholder={empty &&
+        <div className="data-table-wrap">
+            {/* The height limit goes on the table's own scrolling box, the one its sticky headings stick to */}
+            <DataTable<T, K> {...rest} style={{ maxHeight, ...rest.style }} placeholder={empty &&
                 <tr><td colSpan={p.columns.length} className="muted" style={{ padding: 10 }}>{empty}</td></tr>}/>
         </div>);
 }

@@ -139,7 +139,7 @@ textarea { resize: vertical; }
 
 /* Tables (datatable-tree reads the --dtbl-* variables) */
 .data-table-wrap {
-    border: 1px solid var(--border); border-radius: 6px; overflow: auto; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--panel);
     --dtbl-row-bg: var(--panel); --dtbl-header-bg: var(--panel-2); --dtbl-text: var(--text);
     --dtbl-row-border: 1px solid var(--border);
     --dtbl-selected-bg: color-mix(in srgb, var(--accent) 22%, var(--panel));

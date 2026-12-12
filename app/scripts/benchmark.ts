@@ -67,7 +67,7 @@ import { findSizedModel } from '../src/base/model-sizes.ts';
 import { findSetting, getNumber } from '../src/base/settings.ts';
 import { EngineRefusal } from '../src/engine/engine.ts';
 import { getEngineSettings } from '../src/engine/engine-help.ts';
-import { getEngineCommand } from '../src/engine/launch.ts';
+import { findModel, getEngineCommand } from '../src/engine/launch.ts';
 import { getModelBaseName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
@@ -388,7 +388,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         const engineExe = getEngineCommand(entry, logs, getCheckoutEngineFolders()).exe;
         return {
             inputs: {
-                model: getModelName(entry.config), quant: getQuant(entry.config),
+                model: getModelName(entry.config), quant: await findQuant(entry),
                 modelSpec: formatModelSpec({ totalMiB: getNumber(s.weights_mib) ?? 0,
                     expertMiB: getNumber(s.expert_weights_mib) ?? 0,
                     expertsPerToken: getNumber(s.experts_per_token) ?? 0,
@@ -616,11 +616,13 @@ function getModelName(config: ModelConfig): string {
         : findSizedModel(config) === 'qwen4' ? 'Qwen4-35B-A3B' : 'Qwen3.8-Flash-Next';
 }
 
-/** Gets the quant from the model's file name (or a Strata-era model configuration's pack folder name), without the
- *  model's name; GGUF quant names in capitals. */
-function getQuant(config: ModelConfig): string {
-    const pack = getArg(config.args, '--pack');
-    const source = config.model ?? (typeof pack === 'string' ? pack : undefined);
+/** Finds the quant from the model's file name (or a Strata-era model configuration's pack folder name), without the
+ *  model's name; GGUF quant names in capitals. A model configuration that names a folder gets its model file's name. */
+async function findQuant(entry: ModelConfigEntry): Promise<string> {
+    const pack = getArg(entry.config.args, '--pack');
+    const model = await findModel(entry);
+    const source = (model && 'file' in model ? model.file : entry.config.model)
+        ?? (typeof pack === 'string' ? pack : undefined);
     const name = source ? getModelBaseName(source).replace(/^.*?(?=(?:UD-)?I?Q\d|BF16|F16)/i, '') : '?';
     const quant = name.replace(/^(qwen3\.[68](?:-flash-next|-35b-a3b)?|deepseek-v4\.1-flash)-/i, '');
     return /^(i?q\d|bf16|f16)/i.test(quant) ? quant.toUpperCase() : quant;

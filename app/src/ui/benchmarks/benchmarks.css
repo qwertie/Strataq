@@ -4,6 +4,8 @@
     /* The color of the bars behind figures */
     --bench-bar: color-mix(in srgb, var(--accent) 18%, transparent);
 }
+/* Compact rows */
+.bench-page .data-table-wrap { --dtbl-cell-padding: 2px 6px; line-height: 1.25; }
 .bench-page h1 { font-size: 20px; }
 .bench-page p { margin: 0; }
 .bench-group { font-weight: 600; }
