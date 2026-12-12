@@ -139,8 +139,18 @@ if /i not "%STRATAQ_SKIP_VISION%"=="ON" (
         echo The picture reader was not built, so models will run without pictures. The messages above say why.
     )
 )
+rem What was built, as a list with commas (the picture reader is copied beside the engines)
+set "built="
+if "%tests%"=="ON" (
+    set "built=,%what%"
+) else (
+    for %%t in (%engines%) do (
+        set "built=!built!, %%t"
+    )
+)
+if defined reader set "built=!built!, %reader%"
 echo.
-echo Done:%what% %reader% in "%build%". Strataq's Models tab finds them by itself.
+echo Done in "%build%": !built:~2!. Strataq's Models tab finds them by itself.
 if "%tests%"=="ON" echo Run the tests with: ctest --test-dir "%build%" --output-on-failure
 if "%~1"=="" pause
 exit /b 0

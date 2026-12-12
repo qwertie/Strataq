@@ -203,6 +203,16 @@ if [ "$STRATAQ_SKIP_VISION" != ON ]; then
         printf '\n%s\n' "The picture reader was not built, so models will run without pictures. The messages above say why."
     fi
 fi
+# What was built, as a list with commas (the picture reader is copied beside the engines)
+built=
+if [ "$tests" = ON ]; then
+    built=",$what"
+else
+    for t in $engines; do
+        built="$built, $t"
+    done
+fi
+[ -z "$reader" ] || built="$built, $reader"
 echo
-echo "Done:$what $reader in $build. Strataq's Models tab finds them by itself."
+echo "Done in $build: ${built#, }. Strataq's Models tab finds them by itself."
 [ "$tests" = OFF ] || echo "Run the tests with: ctest --test-dir \"$build\" --output-on-failure"
