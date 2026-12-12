@@ -17,6 +17,17 @@ int main() {
     using strata::spec::StepRow;
     using std::chrono::milliseconds;
     const StepTelemetry::Clock::time_point t0{};
+    {
+        const int64_t saved = 100;
+        strata::serve::PromptProgress progress{saved, t0};
+        check(!progress.is_due(t0 + milliseconds(499)), "a fast layer needs no report");
+        check(progress.is_due(t0 + milliseconds(500)), "report at the first layer boundary after half a second");
+        check(progress.advance(850, t0 + milliseconds(500)) == 750, "exclude the reused prefix");
+        check(!progress.is_due(t0 + milliseconds(999)), "restart the interval after reporting");
+        check(progress.advance(600, t0 + milliseconds(1000)) == 0 && progress.position == 850,
+              "the first completed sub-chunk can trail the layer estimate");
+        check(progress.advance(1100, t0 + milliseconds(1100)) == 250, "count only the remainder at chunk end");
+    }
     // two conversations: three rows of session 0 (a token and two guesses), one of session 1
     const std::vector<StepRow> rows{{0, 1, 10}, {0, 2, 11}, {0, 3, 12}, {1, 4, 20}};
     {

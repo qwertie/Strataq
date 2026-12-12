@@ -768,6 +768,10 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
         ++lm_supers;
         lm_mid_ = true;
         for (int64_t l = LB; l <= LE; ++l) {
+            if (on_layer && l < LE && last_seg0 >= 0) {
+                const LmSub& last = subs[(size_t) last_seg0];
+                on_layer(pos0 + subs.front().c0 + (last.t0 + last.T) * l / LE);
+            }
             const auto ta = Clock::now();
             if (l < LE && !lm_prefetch(l)) return false;
             // host mode: sub-chunk c's rows go up on the copy stream into buffer c % 2 (issued one sub-chunk ahead)

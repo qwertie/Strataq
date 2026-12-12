@@ -344,6 +344,8 @@ public:
         std::function<bool()> should_yield;
         std::function<bool()> should_stop;       ///< True abandons the run (a STOP): the read fails with "cancelled".
         std::function<void(int64_t)> progress;   ///< Gets the position a run reached between on_chunk calls.
+        /// Estimated position at a layer boundary where it is safe to inspect memory.
+        std::function<void(int64_t)> on_layer;
     };
     /// Reads `ids[from, from + n)` into the conversation of `parts`, asking `control` on the way; the drafter reads it
     /// too when `drafting`.  `took` gets the tokens read: fewer than `n` after a yield, when the engine runs other

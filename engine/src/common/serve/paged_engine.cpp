@@ -1615,7 +1615,7 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
     reading_ = &h;
     h.live.assign(ids.begin(), ids.begin() + from);
     double decode_ms = 0;                       // the turns given to decoding conversations since t0
-    Clock::time_point counted = Clock::now();   // where totals_.prompt_us stops
+    PromptProgress progress{from, Clock::now()};
     PagedModel::PromptControl control;
     control.progress = [&](int64_t pos) {
         const double ms = get_ms_since(t0), reading_ms = ms - decode_ms;
@@ -1623,16 +1623,23 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
                        reading_ms > 0 ? 1000.0 * (double) (pos - from) / reading_ms : 0.0);
         strata::core::progress_beat();
     };
+    const auto report = [&](int64_t pos, Clock::time_point now) {
+        totals_.prompt_us += std::chrono::duration_cast<std::chrono::microseconds>(now - progress.counted).count();
+        totals_.prompt_tokens += progress.advance(pos, now);
+        control.progress(progress.position);
+        if (command_loop_)
+            command_loop_->poll_inspections();
+    };
+    control.on_layer = [&](int64_t pos) {
+        const auto now = Clock::now();
+        if (progress.is_due(now))
+            report(pos, now);
+    };
     control.on_chunk = [&](int64_t pos0, int64_t T, std::string& e) -> bool {
-        totals_.prompt_tokens += pos0 + T - read_to;
-        totals_.prompt_us += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - counted).count();
-        counted = Clock::now();
         read_to = pos0 + T;
         h.live.insert(h.live.end(), ids.begin() + h.live.size(), ids.begin() + read_to);
         h.last_tokens_at = (uint64_t) std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-        control.progress(read_to);
-        if (command_loop_)
-            command_loop_->poll_inspections();
+        report(read_to, Clock::now());
         if (input_.is_stop_requested() || input_.is_cancel_requested(h.request_id))
             e = "cancelled";
         else if (input_.has_pending_settings())
@@ -1696,7 +1703,7 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
             ok = !fatal;
         }
         decode_ms += get_ms_since(td);
-        turn = counted = Clock::now();
+        turn = progress.counted = Clock::now();
     }
     if (ok && measure_tail)
         tail_cost_.measure_tail(facts_.name.c_str(), read_ms[0], (size_t) (tail - from), read_ms[1],

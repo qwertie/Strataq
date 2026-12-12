@@ -99,8 +99,11 @@ The paged command loop runs between decode steps, so settings can change while
 one or several requests are generating. Commands still wait for a model
 operation that is in progress. During prefill, the paged engine services
 `LIST_CONVERSATIONS`, `GET_CONTEXT_WINDOWS` and `GET_MEMORY_USE` between prompt
-chunks, without admitting queued generation or settings changes. A reading
-conversation exposes the prompt tokens processed so far. Context reads allow
+chunks, without admitting queued generation or settings changes. Single-GPU
+Qwen4 and Qwen3.8 also check for these queries between layers when at least
+500 ms have passed since the last report. During a chunk, their `PP` and
+`STATS` token counts estimate progress from the fraction of layers processed.
+Context queries show only completed chunks. Context reads allow
 up to five minutes for a reply, since an individual GPU chunk can exceed the
 ordinary query deadline. Command identities keep late replies isolated if an
 operation still outlasts its caller's timeout.

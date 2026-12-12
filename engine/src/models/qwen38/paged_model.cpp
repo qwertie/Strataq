@@ -1500,9 +1500,12 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
                     d.pop_front();
             return true;
         };
+    if (cards_.size() == 1)
+        last.on_layer = control.on_layer;
     // Single-chunk reads keep their completed chunk on STOP, through on_chunk alone.
     conv_.sp.should_stop = n > conv_.sp.chunk() ? control.should_stop : std::function<bool()>{};
     const bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
+    last.on_layer = nullptr;
     conv_.sp.should_stop = nullptr;
     last.on_chunk = nullptr;
     for (ModelCard& card : cards_)

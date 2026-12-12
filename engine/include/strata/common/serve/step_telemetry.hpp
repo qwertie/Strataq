@@ -12,6 +12,26 @@
 
 namespace strata::serve {
 
+/// Monitor only. A layer estimate can be ahead of the completed chunks of a layer-major read.
+struct PromptProgress {
+    using Clock = std::chrono::steady_clock;
+    int64_t position;
+    Clock::time_point counted;   ///< Time through which prompt_us has been counted.
+
+    bool is_due(Clock::time_point now) const {
+        return now - counted >= std::chrono::milliseconds(500);
+    }
+
+    int64_t advance(int64_t pos, Clock::time_point now) {
+        counted = now;
+        if (pos <= position)
+            return 0;
+        const int64_t added = pos - position;
+        position = pos;
+        return added;
+    }
+};
+
 /// The decode windows of one BSTAT line.
 struct WindowSample {
     int64_t windows = 0;
