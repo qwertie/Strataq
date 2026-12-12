@@ -134,17 +134,11 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                             info={t('Shown in the table and used in the file name: <name>.json.')}/>
                         {foundArch !== undefined && !isKnownArch && familyField}
                     </div>
-                    <RemoteLock fields={['exe', 'args']}>
+                    <RemoteLock fields={['args']}>
                         <div className="form-grid">
                             {SETTINGS.filter(s => s.basic && shows(s)).map(field)}
-                            {/* (until the model is known, from its file or the family chosen, no engine can be
-                                named) */}
-                            {(editing.config.arch || editing.config.exe) &&
-                                <EngineField config$={config$} check={check} startFolder={startFolder}/>}
                         </div>
                     </RemoteLock>
-                    {check?.addons && check.model && 'file' in check.model &&
-                        <ModelAddons key={check.model.file} addons={check.addons} modelFile={check.model.file}/>}
                     <Expander title={t('More settings')}>
                         <FlexColumn gap={14}>
                             <RemoteLock fields={['args']}>
@@ -208,6 +202,12 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                             </RemoteLock>
                         </FlexColumn>
                     </Expander>
+                    {check?.addons && check.model && 'file' in check.model &&
+                        <ModelAddons key={check.model.file} addons={check.addons} modelFile={check.model.file}/>}
+                    {(editing.config.arch || editing.config.exe) &&
+                        <RemoteLock fields={['exe']}>
+                            <EngineField config$={config$} check={check} startFolder={startFolder}/>
+                        </RemoteLock>}
                 </FlexColumn>
                 {showAdvanced && <AdvancedSettings config={editing.config} engine={engineSettings} field={field}
                     onClose={() => setShowAdvanced(false)}/>}

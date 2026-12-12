@@ -1,6 +1,6 @@
 import { type Observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 
 import { getEngine, type EngineBuildStart, type EngineCheck } from '../../../base/engines.ts';
 import { type ModelConfig } from '../../../base/model-configs.ts';
@@ -10,9 +10,6 @@ import { FlexColumn, FlexRow } from '../../common/layout.tsx';
 import { callApi } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
 import { PathField } from '../../parts/PathField.tsx';
-
-/** Makes a field of the model configuration editor's grid take a whole row. */
-const WHOLE_ROW: CSSProperties = { gridColumn: '1 / -1' };
 
 /** The model configuration editor's engine program: the newest build of the model's engine that the server found
  *  (`check`), or a program the reader chose instead. A checkout can build missing engines in a terminal window. */
@@ -34,14 +31,14 @@ export const EngineField = observer(function EngineField(p: {
 
     if (config.exe || choosing)
         return (
-            <FlexRow align="flex-end" style={WHOLE_ROW}>
+            <FlexRow align="flex-end">
                 <PathField label={t('Engine program')} kind="file" value={p.config$.exe}
                     startFolder={p.startFolder} style={{ flex: 1 }} placeholder={build?.exe}
                     info={t('Leave it empty to use the newest {engine} Strataq finds.', { engine: engine.name })}/>
                 {build && <Button onClick={chooseFound}>{t('Use the one Strataq found')}</Button>}
             </FlexRow>);
     return (
-        <FlexColumn gap={4} className="field" style={WHOLE_ROW}>
+        <FlexColumn gap={4} className="field">
             <span className="field-label">{t('Engine program')} <InfoTip>{t('The program that runs the model on the '
                 + 'graphics card. Strataq uses the newest {engine} it finds among downloaded engines and this '
                 + 'checkout\'s builds, if started from a checkout.', { engine: engine.name }, 'engine.help')}</InfoTip>
