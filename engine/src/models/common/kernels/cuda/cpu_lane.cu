@@ -13,7 +13,7 @@ namespace {
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -101,7 +101,7 @@ void lane_publish(const LaneSlot& slot, const float* x, size_t ldx, const int32_
                   const float* w, const int32_t* res, int n_expert, int T, int k, int dim, int layer, int tag,
                   uint32_t seq, void* stream, const int32_t* planned, const int32_t* n_planned) {
     if (T > 64 || (planned != nullptr && T * k > kMaxPlannedEntries)) {
-        std::fprintf(stderr, "lane_publish: at most 64 tokens and %d entries a request\n", kMaxPlannedEntries);
+        std::fprintf(stderr, "error: lane_publish: at most 64 tokens and %d entries a request\n", kMaxPlannedEntries);
         std::exit(1);
     }
     lane_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(slot, x, ldx, ids, uids, w, res, planned, n_planned,

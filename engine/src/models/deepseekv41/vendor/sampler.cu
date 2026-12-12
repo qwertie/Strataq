@@ -352,7 +352,7 @@ __host__ __device__ int verify_row(const SamplerParams& p, int t, const int* ids
 // (the draft's chain has no history: penalties only where the caller hands rows over - sample_verify)
 void spec_check(const char* who, int n_tokens, int n_vocab, const SamplerParams& p, bool history = false) {
     if (p.greedy || p.temperature <= 0.0f || (p.penalty_last_n > 0 && !history) || n_vocab <= 0) {
-        std::fprintf(stderr, "%s: a sampled request without penalties only (greedy %d, temperature %g, penalty_last_n "
+        std::fprintf(stderr, "error: %s: a sampled request without penalties only (greedy %d, temperature %g, penalty_last_n "
                              "%d, n_vocab %d)\n", who, (int) p.greedy, p.temperature, p.penalty_last_n, n_vocab);
         std::exit(1);
     }
@@ -361,7 +361,7 @@ void spec_check(const char* who, int n_tokens, int n_vocab, const SamplerParams&
 void spec_launched(const char* who, void* stream) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s launch: %s\n", who, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: %s launch: %s\n", who, cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();

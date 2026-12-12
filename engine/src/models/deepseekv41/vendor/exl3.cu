@@ -74,7 +74,7 @@ thread_local const int* g_skip = nullptr;   // set_skip: the calling thread's fl
 void launch_check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "exl3 %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: exl3 %s: %s\n", what, cudaGetErrorString(e));
         g_launch_errors.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -1417,7 +1417,7 @@ bool mv(const MvJob* jobs, int n, cudaStream_t s) {
         const Mat& m = *jobs[j].m;
         if (!supported(m) || jobs[j].y == nullptr || (jobs[j].xf == nullptr && jobs[j].xq == nullptr) ||
             jobs[j].ncol < 1 || jobs[j].ncol > kMaxMvCols) {
-            std::fprintf(stderr, "exl3 mv: job %d unsupported (k %d n %d K %d cb %d, %d activations)\n", j, m.k, m.n,
+            std::fprintf(stderr, "error: exl3 mv: job %d unsupported (k %d n %d K %d cb %d, %d activations)\n", j, m.k, m.n,
                          m.K, m.cb, jobs[j].ncol);
             return false;
         }
@@ -1453,7 +1453,7 @@ bool mv(const MvJob* jobs, int n, cudaStream_t s) {
             const size_t need = S > 1 ? (size_t) S * m.n * nc : 0;
             if (S > 1 && (part_at + need > kPartFloats || cnt_at + (size_t) groups > kCounters)) {
                 if (nb > 0) continue;   // the next launch
-                std::fprintf(stderr, "exl3 mv: scratch too small for k %d n %d (%d activations)\n", m.k, m.n, nc);
+                std::fprintf(stderr, "error: exl3 mv: scratch too small for k %d n %d (%d activations)\n", m.k, m.n, nc);
                 return false;
             }
             done[u] = true;
@@ -1496,7 +1496,7 @@ static bool moe_args(const MoeArgs& a, KMoe& m, cudaStream_t s) {
     if (a.k < 1 || a.k > 8 || a.n_embd % kCols != 0 || a.n_ff % kCols != 0 || a.n_embd > kMaxMoeK ||
         a.n_ff > kMaxMoeK || (size_t) a.k * a.n_ff > kHFloats || (size_t) a.k * a.n_embd > kPartFloats ||
         (size_t) (a.n_embd / kCols) > kCntGU || kCntGU + (size_t) a.k * (a.n_ff / kCols) > kCounters) {
-        std::fprintf(stderr, "exl3 moe: geometry not covered (k %d n_embd %d n_ff %d)\n", a.k, a.n_embd, a.n_ff);
+        std::fprintf(stderr, "error: exl3 moe: geometry not covered (k %d n_embd %d n_ff %d)\n", a.k, a.n_embd, a.n_ff);
         return false;
     }
     m = KMoe{};
@@ -1551,7 +1551,7 @@ bool win_experts(const WinArgs& a, cudaStream_t s) {
     EXL3_LEGACY(win_experts(a, s));
     if (a.T < 1 || a.k < 1 || a.k > 8 || a.n_embd % kCols != 0 || a.n_ff % kCols != 0 || a.n_embd > kMaxMoeK ||
         a.n_ff > kMaxMoeK || a.lay.K[0] != a.lay.K[1] || a.h == nullptr || a.part == nullptr || a.out == nullptr) {
-        std::fprintf(stderr, "exl3 win_experts: not covered (T %d k %d n_embd %d n_ff %d, gate K %d up K %d)\n", a.T,
+        std::fprintf(stderr, "error: exl3 win_experts: not covered (T %d k %d n_embd %d n_ff %d, gate K %d up K %d)\n", a.T,
                      a.k, a.n_embd, a.n_ff, a.lay.K[0], a.lay.K[1]);
         return false;
     }
@@ -1559,7 +1559,7 @@ bool win_experts(const WinArgs& a, cudaStream_t s) {
     if (sc == nullptr) return false;
     const int groups = a.T * a.k;   // at most (the blocks past the real count return at once)
     if ((size_t) a.T * 8 * a.n_ff > kUFloats || kCntGU + (size_t) groups * (a.n_ff / kCols) > kCounters) {
-        std::fprintf(stderr, "exl3 win_experts: %d tokens are more than the scratch takes\n", a.T);
+        std::fprintf(stderr, "error: exl3 win_experts: %d tokens are more than the scratch takes\n", a.T);
         return false;
     }
     KWin w{};
@@ -1691,7 +1691,7 @@ void gemm_rows(const Mat& m, const uint16_t* x16, int ldx, int rows, float* y, i
     a.beta = beta;
     const dim3 grid((unsigned) ((rows + tc::BM - 1) / tc::BM), (unsigned) (m.n / kCols), 1);
     if (!supported(m) || !dispatch<RunGemm>(m.K, m.cb, a, grid, s)) {
-        std::fprintf(stderr, "exl3 gemm_rows: unsupported matrix\n");
+        std::fprintf(stderr, "error: exl3 gemm_rows: unsupported matrix\n");
         g_launch_errors.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -1703,7 +1703,7 @@ void gemm_rows(const Mat& m, const uint16_t* x16, int ldx, int rows, float* y, i
 
 void reconstruct_rows(const Mat& m, uint16_t* dst, bool bf16, cudaStream_t s) {
     if (!supported(m) || !dispatch<RunRows>(m.K, m.cb, m, dst, bf16, s)) {
-        std::fprintf(stderr, "exl3 reconstruct_rows: unsupported matrix\n");
+        std::fprintf(stderr, "error: exl3 reconstruct_rows: unsupported matrix\n");
         g_launch_errors.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -1712,7 +1712,7 @@ void reconstruct_rows(const Mat& m, uint16_t* dst, bool bf16, cudaStream_t s) {
 
 void reconstruct_inner_rows(const Mat& m, uint16_t* dst, cudaStream_t s) {
     if (!supported(m) || !dispatch<RunInnerRows>(m.K, m.cb, m, dst, s)) {
-        std::fprintf(stderr, "exl3 reconstruct_inner_rows: unsupported matrix\n");
+        std::fprintf(stderr, "error: exl3 reconstruct_inner_rows: unsupported matrix\n");
         g_launch_errors.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -1744,7 +1744,7 @@ void rows_f16(const float* x, int ldx, const int* idx, int nrows, int ncols, uin
 
 void reconstruct_inner(const Mat& m, uint16_t* dst, cudaStream_t s) {
     if (!supported(m) || !dispatch<RunInner>(m.K, m.cb, m, dst, s)) {
-        std::fprintf(stderr, "exl3 reconstruct_inner: unsupported matrix\n");
+        std::fprintf(stderr, "error: exl3 reconstruct_inner: unsupported matrix\n");
         g_launch_errors.fetch_add(1, std::memory_order_relaxed);
         return;
     }

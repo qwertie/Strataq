@@ -89,7 +89,7 @@ namespace {
 // STRATA_EXPERT_NIBBLE: a write into a sealed cache (see ExpertCache::seal).  Says which call and stops: the slots hold
 // 4-bit codes the GGUF bytes would overwrite, or a GGUF expert where a 4-bit one is expected - a wrong reply, not an error.
 [[noreturn]] void sealed_write(const char* call, int32_t slot) {
-    std::fprintf(stderr, "strata: STRATA_EXPERT_NIBBLE: ExpertCache::%s(slot %d) after the cache was sealed - a GGUF "
+    std::fprintf(stderr, "error: strata: STRATA_EXPERT_NIBBLE: ExpertCache::%s(slot %d) after the cache was sealed - a GGUF "
                          "blob would be written into the 4-bit expert slots: stopping\n", call, (int) slot);
     std::fflush(stderr);
     std::abort();

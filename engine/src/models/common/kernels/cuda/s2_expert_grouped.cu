@@ -538,7 +538,7 @@ constexpr int THREADS = 256;
 void check(const char* who, void* stream) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s launch: %s\n", who, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: %s launch: %s\n", who, cudaGetErrorString(e));
         std::exit(1);
     }
     // Deliberately NOT synchronising for a non-null stream: this is called once per layer from a captured
@@ -751,7 +751,7 @@ __global__ void add_hits_kernel(float* __restrict__ parts, const float* __restri
 
 void moe_hit_select(const int32_t* ids, const int32_t* res_row, int k, int n_expert, int32_t* slot, int32_t* dst,
                     int32_t* count, void* stream) {
-    if (k < 1 || k > 32) { std::fprintf(stderr, "moe_hit_select: k must be 1..32\n"); std::exit(1); }
+    if (k < 1 || k > 32) { std::fprintf(stderr, "error: moe_hit_select: k must be 1..32\n"); std::exit(1); }
     hit_select_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(ids, res_row, k, n_expert, slot, dst, count);
     check("moe_hit_select", stream);
 }
@@ -785,7 +785,7 @@ void moe_hit_grouped_s2_dev(const uint8_t* blob_base, const int32_t* slot_index,
 
 void moe_hit_select_multi(const int32_t* ids, const int32_t* res_row, int n, int n_expert, int32_t* slot, int32_t* dst,
                           int32_t* count, void* stream) {
-    if (n < 1 || n > 128) { std::fprintf(stderr, "moe_hit_select_multi: n must be 1..128\n"); std::exit(1); }
+    if (n < 1 || n > 128) { std::fprintf(stderr, "error: moe_hit_select_multi: n must be 1..128\n"); std::exit(1); }
     hit_select_multi_kernel<<<1, 128, 0, (cudaStream_t) stream>>>(ids, res_row, n, n_expert, slot, dst, count);
     check("moe_hit_select_multi", stream);
 }
@@ -1291,7 +1291,7 @@ __global__ void group_resident_kernel(const int32_t* __restrict__ ids, int n, in
 void moe_group_resident(const int32_t* ids, int n, int k_per_tok, const uint8_t* base, int64_t blob,
                         unsigned long long* grp_ptr, int32_t* grp_start, int32_t* counts, int32_t* ent_dst,
                         int32_t* ent_tok, void* stream, const PoolGroupArgs* pool) {
-    if (n < 1 || n > 128) { std::fprintf(stderr, "moe_group_resident: n must be 1..128\n"); std::exit(1); }
+    if (n < 1 || n > 128) { std::fprintf(stderr, "error: moe_group_resident: n must be 1..128\n"); std::exit(1); }
     group_resident_kernel<<<1, 128, 0, (cudaStream_t) stream>>>(ids, n, k_per_tok, base, (long long) blob, grp_ptr,
                                                                grp_start, counts, ent_dst, ent_tok,
                                                                pool != nullptr ? *pool : PoolGroupArgs{},
@@ -1306,7 +1306,7 @@ static void grouped_s2_impl(const unsigned long long* grp_ptr, const int32_t* gr
                             int max_group) {
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (max_group < 1 || max_group > kGroupPasses * GMAX) {
-        std::fprintf(stderr, "moe_grouped_s2: a group of %d entries, at most %d\n", max_group, kGroupPasses * GMAX);
+        std::fprintf(stderr, "error: moe_grouped_s2: a group of %d entries, at most %d\n", max_group, kGroupPasses * GMAX);
         std::exit(1);
     }
     // a group of more than GMAX entries (a window of 9..16 rows, wide builds only): the entries from the GMAX-th on, too
@@ -1433,7 +1433,7 @@ void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_
     core::with_expert_widths("moe_hit_grouped_s2_cpu_order", n_embd, n_ff, [&]<int H, int FF>() {
         if (n_hits <= 0) return;
         if (x_scales == nullptr) {
-            std::fprintf(stderr, "moe_hit_grouped_s2_cpu_order requires fp32 activation scales\n");
+            std::fprintf(stderr, "error: moe_hit_grouped_s2_cpu_order requires fp32 activation scales\n");
             std::exit(1);
         }
         cudaStream_t cs = (cudaStream_t) stream;
@@ -1456,7 +1456,7 @@ void moe_hit_grouped_s2_cpu_order(const uint8_t* blob_base, const int32_t* slot_
         if (gate_up_trace != nullptr &&
             gpu::copy_async(gate_up_trace, gu, (size_t) n_hits * 2 * FF * sizeof(float),
                             cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
-            std::fprintf(stderr, "cpu_order/gate_up_trace copy failed\n");
+            std::fprintf(stderr, "error: cpu_order/gate_up_trace copy failed\n");
             std::exit(1);
         }
         cpu_order_swiglu_kernel<<<(unsigned) ((n_hits * FF + THREADS - 1) / THREADS), THREADS, 0, cs>>>(

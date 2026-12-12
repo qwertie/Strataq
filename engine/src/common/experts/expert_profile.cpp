@@ -212,7 +212,7 @@ std::string save_learned_profile(const std::string& path, int64_t n_layers, int6
                " an expert";
     if (!write_expert_profile(path, n_layers, n_expert, rank_learned_profile(n_layers, n_expert, share, prior), err,
                               use))
-        return err;
+        return "error: " + err;
     return "saved " + path + ": " + said;
 }
 

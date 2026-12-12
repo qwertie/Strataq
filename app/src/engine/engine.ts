@@ -81,6 +81,8 @@ export class Engine extends EventEmitter {
     /** Gets the text of the engine's latest `STATUS` line, which says what it is loading (the experts after `READY`,
      *  say); undefined once it says it has finished, when it becomes ready, and after it exits. */
     status?: string;
+    /** The latest error: or fatal diagnostic, shown even if the engine keeps running. */
+    problem?: Problem;
     /** Gets the last lines of the engine's log, for error messages. */
     readonly logTail: string[] = [];
     exitCode?: number | null;
@@ -95,6 +97,8 @@ export class Engine extends EventEmitter {
     private readonly logHead: string[] = [];
     /** Total lines recorded from the engine's log, including any dropped from `logTail`. */
     private logLineCount = 0;
+    /** Marked diagnostics kept apart from progress, with their original positions for startup excerpts. */
+    private readonly logErrors: { index: number; line: string }[] = [];
     private nextId = 1;
     /** Limits generations in flight on engines that cannot queue requests themselves (`strata-q36`). */
     private readonly slots = new Semaphore(Infinity);
@@ -187,7 +191,9 @@ export class Engine extends EventEmitter {
      *  be started, the error it printed last (findEngineError), or else its exit code; with the end of its log as the
      *  details. */
     describeStop(what: string): Problem {
-        const error = this.spawnError ?? findEngineError(this.logTail, this.exitCode);
+        const retained = this.logErrors.filter(entry => !this.maxContext || /\bfatal\b/i.test(entry.line));
+        const log = [...retained.map(entry => entry.line), ...this.logTail];
+        const error = this.spawnError ?? findEngineError(log, this.exitCode);
         return { message: error ? `${what}: ${error}` : `${what} (exit code ${this.exitCode}).`,
             log: this.logTail.slice(-LOG_SHOWN_LINES) };
     }
@@ -431,6 +437,13 @@ export class Engine extends EventEmitter {
         this.logTail.push(line);
         if (this.logTail.length > LOG_TAIL_LINES)
             this.logTail.shift();
+        const message = findMarkedEngineError(line);
+        if (message !== undefined) {
+            this.logErrors.push({ index: this.logLineCount - 1, line });
+            if (this.logErrors.length > LOG_TAIL_LINES)
+                this.logErrors.shift();
+            this.problem = { message, log: this.logTail.slice(-LOG_SHOWN_LINES) };
+        }
     }
 
     /** Gets the startup log text for an early-exit error, keeping opening and closing lines with a middle
@@ -440,11 +453,20 @@ export class Engine extends EventEmitter {
         // Don't spend a line on an ellipsis to hide a single line; logTail holds every line up to that point
         if (omitted <= 1)
             return this.logTail.join('\n');
-        return [
-            ...this.logHead,
-            `… (${omitted} lines omitted)`,
-            ...this.logTail.slice(-STARTUP_TAIL_LINES),
-        ].join('\n');
+        const kept = new Map(this.logHead.map((line, index) => [index, line]));
+        for (const { index, line } of this.logErrors)
+            kept.set(index, line);
+        this.logTail.slice(-STARTUP_TAIL_LINES).forEach((line, index) =>
+            kept.set(this.logLineCount - STARTUP_TAIL_LINES + index, line));
+        const lines: string[] = [];
+        let previous = -1;
+        for (const [index, line] of [...kept].sort(([a], [b]) => a - b)) {
+            if (index > previous + 1)
+                lines.push(`… (${index - previous - 1} lines omitted)`);
+            lines.push(line);
+            previous = index;
+        }
+        return lines.join('\n');
     }
 
     private onExit(code: number | null) {
@@ -478,17 +500,35 @@ const LOG_SHOWN_LINES = 20;
 
 /**
  *  Finds the error that made an engine stop in the last lines of its log, `logTail`, without the name of the program
- *  that printed it, or undefined if it cannot tell. The engines have no separate error channel: an engine that
- *  refuses to go on prints why to its log as `<program>[ <command>]: <message>`, the way it prints everything else,
- *  and exits with code 1 or 2. So the error is the last line of an engine that exited so, apart from warnings; after
- *  a crash (another `exitCode`, or none for a signal) the last line is whatever came before it.
+ *  that printed it, or undefined if it cannot tell. Prefer explicit error: or fatal diagnostics, whatever the exit
+ *  code. Older engines left failures unmarked: for their exit codes 1 and 2, fall back to the last non-warning line.
  */
 export function findEngineError(logTail: readonly string[], exitCode: number | null | undefined)
     : string | undefined {
+    if (exitCode === 0)
+        return undefined;
+    const lines = exitCode === 1 || exitCode === 2 ? logTail
+        : logTail.filter(line => !/^error:\s+S?ERR\b/i.test(line));
+    const marked = lines.map(findMarkedEngineError).findLast(message => message !== undefined);
+    if (marked !== undefined)
+        return marked;
     if (exitCode !== 1 && exitCode !== 2)
         return undefined;
-    const line = logTail.findLast(l => l.trim() && !/\b(warning|note):/i.test(l));
-    return line?.trim().replace(/^(?:strata|ds4)[\w-]*(?: [\w-]+){0,2}: /, '');
+    const line = lines.findLast(l => l.trim() && !/\b(warning|note):/i.test(l));
+    return line === undefined ? undefined : stripEnginePrefix(line);
+}
+
+/** Recognizes explicit severity, without treating a warning that mentions an error as a new failure. */
+function findMarkedEngineError(line: string): string | undefined {
+    const marker = /\b(error:|fatal\b|warning:|note:)/i.exec(line);
+    if (!marker || /^(warning|note):/i.test(marker[0]))
+        return undefined;
+    return stripEnginePrefix(stripEnginePrefix(line).replace(/^error:\s*/i, ''));
+}
+
+/** Removes an engine's name while preserving severity and the reason. */
+function stripEnginePrefix(line: string): string {
+    return line.trim().replace(/^(?:strata|ds4)[\w-]*(?: [\w-]+){0,2}: /, '');
 }
 
 /** Parses the rest of a `DONE` line: `<produced> <prompt_tokens> <prompt_ms> <decode_ms> <finish>

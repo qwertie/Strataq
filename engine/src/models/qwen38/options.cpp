@@ -248,7 +248,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = strata::get_primary_option(argv[i]);
         auto next = [&](const char* what) -> const char* {
-            if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", what); std::exit(2); }
+            if (i + 1 >= argc) { std::fprintf(stderr, "error: %s needs a value\n", what); std::exit(2); }
             return argv[++i];
         };
         bool parsed = true;
@@ -256,20 +256,20 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--gpu") { (void) next("--gpu"); }   // applied at startup, before any CUDA call
         else if (a == "--pack") o.pack = next("--pack");
         else if (a == "--tokens") {
-            if (have_tokens) { std::fprintf(stderr, "supply one token input only\n"); return 2; }
+            if (have_tokens) { std::fprintf(stderr, "error: supply one token input only\n"); return 2; }
             std::string e;
-            if (!parse_i64_list(next("--tokens"), o.tokens, e)) { std::fprintf(stderr, "%s\n", e.c_str()); return 2; }
+            if (!parse_i64_list(next("--tokens"), o.tokens, e)) { std::fprintf(stderr, "error: %s\n", e.c_str()); return 2; }
             have_tokens = true;
         }
         else if (a == "--tokens-file") {
-            if (have_tokens) { std::fprintf(stderr, "supply one token input only\n"); return 2; }
+            if (have_tokens) { std::fprintf(stderr, "error: supply one token input only\n"); return 2; }
             std::ifstream input(next("--tokens-file"));
-            if (!input) { std::fprintf(stderr, "cannot open token file\n"); return 2; }
+            if (!input) { std::fprintf(stderr, "error: cannot open token file\n"); return 2; }
             std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-            if (input.bad()) { std::fprintf(stderr, "cannot read token file\n"); return 2; }
+            if (input.bad()) { std::fprintf(stderr, "error: cannot read token file\n"); return 2; }
             std::string error;
             if (text.find('\0') != std::string::npos || !parse_i64_list(text.c_str(), o.tokens, error)) {
-                std::fprintf(stderr, "malformed token file: %s\n", error.c_str()); return 2;
+                std::fprintf(stderr, "error: malformed token file: %s\n", error.c_str()); return 2;
             }
             have_tokens = true;
         }
@@ -291,9 +291,9 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--temperature") o.temperature = (float) std::atof(next("--temperature"));
         else if (a == "--dump-logits") o.dump_logits = next("--dump-logits");
         else if (a == "--logits-stride") {
-            if (have_logits_stride) { std::fprintf(stderr, "--logits-stride must be supplied only once\n"); return 2; }
+            if (have_logits_stride) { std::fprintf(stderr, "error: --logits-stride must be supplied only once\n"); return 2; }
             if (!strata::qwen38::logits_selection::parse_stride(next("--logits-stride"), o.logits_stride)) {
-                std::fprintf(stderr, "--logits-stride requires a positive decimal int64\n"); return 2;
+                std::fprintf(stderr, "error: --logits-stride requires a positive decimal int64\n"); return 2;
             }
             have_logits_stride = true;
         }
@@ -339,7 +339,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
             char* end = nullptr;
             const long tasks = std::strtol(v, &end, 10);
             if (end == v || *end != '\0' || tasks < 0 || tasks > strata::kernels::cpu::ExpertPool::kMaxTasks) {
-                std::fprintf(stderr, "strata generate: --pool-tasks expects an integer in 0..4096 (0 = automatic)\n");
+                std::fprintf(stderr, "error: strata generate: --pool-tasks expects an integer in 0..4096 (0 = automatic)\n");
                 return 2;
             }
             o.pool_tasks = (int) tasks;
@@ -351,7 +351,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
             else if (v == "all") o.pool_affinity = strata::kernels::cpu::PoolAffinity::All;
             else if (v == "measure") o.pool_measure = true;
             else {
-                std::fprintf(stderr, "strata generate: unknown --pool-affinity value '%s' (expected auto, p-cores, all or measure)\n", v.c_str());
+                std::fprintf(stderr, "error: strata generate: unknown --pool-affinity value '%s' (expected auto, p-cores, all or measure)\n", v.c_str());
                 return 2;
             }
         }
@@ -427,7 +427,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--mtp-hnorm") {
             const std::string v = next("--mtp-hnorm");
             if (v != "pooled" && v != "stream") {
-                std::fprintf(stderr, "strata generate: --mtp-hnorm takes pooled or stream\n");
+                std::fprintf(stderr, "error: strata generate: --mtp-hnorm takes pooled or stream\n");
                 return 2;
             }
             o.mtp_hnorm_stream = v == "stream";
@@ -435,7 +435,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--mtp-q4") {
             o.mtp_q4 = next("--mtp-q4");
             if (o.mtp_q4 != "all" && o.mtp_q4 != "proj" && o.mtp_q4 != "head") {
-                std::fprintf(stderr, "strata generate: --mtp-q4 takes all, proj or head\n");
+                std::fprintf(stderr, "error: strata generate: --mtp-q4 takes all, proj or head\n");
                 return 2;
             }
         }
@@ -443,7 +443,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--no-spec-split") o.spec_split = false;
         else if (a == "--eos-ids") {
             std::string e;
-            if (!parse_i64_list(next("--eos-ids"), o.eos_ids, e)) { std::fprintf(stderr, "--eos-ids: %s\n", e.c_str()); return 2; }
+            if (!parse_i64_list(next("--eos-ids"), o.eos_ids, e)) { std::fprintf(stderr, "error: --eos-ids: %s\n", e.c_str()); return 2; }
         }
         else if (a == "--adapt-swaps") o.adapt_swaps = std::atoi(next("--adapt-swaps"));
         else if (a == "--expert-cache-cpu-order") o.expert_cache_cpu_order = true;
@@ -458,7 +458,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else if (a == "--resident-experts") o.resident_headroom = get_resident_headroom();
         else if (a == "--resident-budget-gib") {
             const double gib = std::atof(next("--resident-budget-gib"));
-            if (!(gib > 0.0)) { std::fprintf(stderr, "strata generate: --resident-budget-gib needs N > 0\n"); return 2; }
+            if (!(gib > 0.0)) { std::fprintf(stderr, "error: strata generate: --resident-budget-gib needs N > 0\n"); return 2; }
             o.resident_budget = (uint64_t) (gib * 1073741824.0);
             o.resident_headroom = get_resident_headroom();
         }
@@ -473,7 +473,7 @@ int parse_options(int argc, char** argv, Options& o, bool& have_tokens) {
         else {
             // An unknown flag is an ERROR and not a warning: a typo'd `--max-neww` that silently generated 16
             // tokens would look like a working run.
-            std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
+            std::fprintf(stderr, "error: unknown argument: %s\n", a.c_str());
             print_usage();
             return 2;
         }
@@ -557,7 +557,7 @@ int apply_device_defaults(Options& o) {
             for (int d = 0; d < n_dev; ++d) {
                 cudaDeviceProp wp{};
                 if (cudaGetDeviceProperties(&wp, d) == cudaSuccess && wp.warpSize != 64) {
-                    std::fprintf(stderr, "strata generate: this engine was built for gfx906 (wave64, STRATA_HIP_GFX906), but GPU %d "
+                    std::fprintf(stderr, "error: strata generate: this engine was built for gfx906 (wave64, STRATA_HIP_GFX906), but GPU %d "
                                          "(%s) has %d-lane waves: use the ready-made engine for that card, or hide it "
                                          "(HIP_VISIBLE_DEVICES)\n", d, wp.name, wp.warpSize);
                     return 2;

@@ -39,6 +39,52 @@ describe('Engine lifecycle', () => {
         await expect(starting).rejects.toThrow('ENOENT: missing executable');
     });
 
+    it('retains an error followed by enough help text to leave both startup excerpts', async () => {
+        const starting = start();
+        const rejected = expect(starting).rejects.toMatchObject({
+            message: 'The engine stopped while starting: unknown argument: --wrong',
+            log: expect.arrayContaining(['error: strata-qwen4: unknown argument: --wrong']),
+        });
+        child.stderr.write([...Array.from({ length: 10 }, () => 'progress'),
+            'error: strata-qwen4: unknown argument: --wrong',
+            ...Array.from({ length: 99 }, () => 'usage line')].join('\n') + '\n');
+        child.emit('exit', 2);
+        await rejected;
+    });
+
+    it.each(['error: strata-qwen4: expert upload failed', 'strata-qwen4: fatal: expert upload failed'])(
+        'exposes runtime diagnostic %s while leaving warnings and progress alone', async diagnostic => {
+        const starting = start();
+        child.stdout.write('READY 8192 requests\n');
+        const engine = await starting;
+        child.stderr.write('strata: warning: recovery from an error: succeeded\nstrata: reading weights\n');
+        expect(engine.problem).toBeUndefined();
+        child.stderr.write(diagnostic + '\n');
+        const message = diagnostic.includes('fatal') ? 'fatal: expert upload failed' : 'expert upload failed';
+        expect(engine.problem).toMatchObject({ message });
+        child.emit('exit', 3);
+        expect(engine.describeStop('The engine stopped').message).toBe(`The engine stopped: ${message}`);
+    });
+
+    it('keeps an old error visible without attributing a later crash to it', async () => {
+        const starting = start();
+        child.stdout.write('READY 8192 requests\n');
+        const engine = await starting;
+        child.stderr.write('error: an earlier operation failed\n' + 'progress\n'.repeat(80));
+        child.emit('exit', 3);
+        expect(engine.problem).toBeDefined();
+        expect(engine.describeStop('The engine stopped').message).toBe('The engine stopped (exit code 3).');
+    });
+
+    it('retains a fatal diagnostic after long cleanup output', async () => {
+        const starting = start();
+        child.stdout.write('READY 8192 requests\n');
+        const engine = await starting;
+        child.stderr.write('strata-qwen4: FATAL GPU failure\n' + 'cleanup\n'.repeat(80));
+        child.emit('exit', 3);
+        expect(engine.describeStop('The engine stopped').message).toBe('The engine stopped: FATAL GPU failure');
+    });
+
     it('keeps all startup stderr lines when 13 or fewer are written', async () => {
         const lines = Array.from({ length: 13 }, (_, i) => `line ${i + 1}`);
         await expectEarlyExitLog(child, lines, lines.join('\n'));

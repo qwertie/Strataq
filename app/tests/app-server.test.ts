@@ -95,6 +95,16 @@ describe('AppServer', () => {
         expect(status.finishedDownloads).toBe(1);
     });
 
+    it('shows a running engine error in the Models tab status', async () => {
+        await server.configs.save('m', {});
+        const engine = Object.assign(new EventEmitter(), { isRunning: true, maxContext: 8192, info: {}, caps: [],
+            problem: { message: 'expert upload failed', log: ['error: expert upload failed'] } });
+        vi.spyOn(LoadedModel, 'load').mockImplementation(async entry =>
+            Object.assign(Object.create(LoadedModel.prototype), { entry, engine, family: 'qwen' }));
+        await server.load('m');
+        expect(server.getStatus().modelError).toBe(engine.problem);
+    });
+
     it('keeps unrelated load failures visible when downloads finish', async () => {
         await server.configs.save('m', {});
         vi.spyOn(LoadedModel, 'load').mockImplementation(async (_entry, _logs, _engines, log) => {

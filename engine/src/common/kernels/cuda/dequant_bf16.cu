@@ -350,7 +350,7 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
             int64_t ld = 0) {
     int be = 0, bb = 0;
     if (!geometry(type, be, bb) || cols % be != 0 || rows <= 0) {
-        std::fprintf(stderr, "dequant: unsupported type %d or shape %lld x %lld\n", type, (long long) rows,
+        std::fprintf(stderr, "error: dequant: unsupported type %d or shape %lld x %lld\n", type, (long long) rows,
                      (long long) cols);
         std::exit(1);
     }
@@ -363,7 +363,7 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
         (reinterpret_cast<uintptr_t>(out) & 15) == 0) {   // contiguous rows only (the kernel writes out + g * 32)
         dequant_q8_0_kernel<T><<<(unsigned) ((4 * total + 255) / 256), 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out);
         const cudaError_t e = cudaGetLastError();
-        if (e != cudaSuccess) { std::fprintf(stderr, "dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
+        if (e != cudaSuccess) { std::fprintf(stderr, "error: dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
     // the wide kernels: even block addresses, 16-byte stores at every row (contiguous or a stride of whole stores)
@@ -379,7 +379,7 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
         }
 #undef STRATA_DQW
         const cudaError_t e = cudaGetLastError();
-        if (e != cudaSuccess) { std::fprintf(stderr, "dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
+        if (e != cudaSuccess) { std::fprintf(stderr, "error: dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
     // sm_75 (and only cc 7.5) takes the vectorised-store form when every group's 32 outputs start on 16 bytes (an
@@ -410,7 +410,7 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
     }
 #undef STRATA_DQ
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
 
 }  // namespace

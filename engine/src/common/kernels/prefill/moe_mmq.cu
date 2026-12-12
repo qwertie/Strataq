@@ -56,7 +56,7 @@ bool kq_ok() {
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "prefill mmq: %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: prefill mmq: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -298,7 +298,7 @@ bool tab_has_type(int t) {
 }
 #else
 bool run_tab(ggml_backend_cuda_context*, const mmq_args*, const void*, cudaStream_t) {
-    std::fprintf(stderr, "prefill mmq: this build has no pointer-table MMQ (STRATA_MMQ_TAB)\n");
+    std::fprintf(stderr, "error: prefill mmq: this build has no pointer-table MMQ (STRATA_MMQ_TAB)\n");
     std::exit(1);
 }
 bool tab_has_type(int) { return false; }
@@ -322,7 +322,7 @@ Nvfp4Mode nvfp4_mode() {
         if (e == nullptr || std::strcmp(e, "w4a8") == 0) return Nvfp4Mode::W4A8;
         if (std::strcmp(e, "w4a4") == 0) return Nvfp4Mode::W4A4;
         if (std::strcmp(e, "fp16") == 0) return Nvfp4Mode::FP16;
-        std::fprintf(stderr, "STRATA_PREFILL_NVFP4=%s: expected w4a8, w4a4 or fp16\n", e);
+        std::fprintf(stderr, "error: STRATA_PREFILL_NVFP4=%s: expected w4a8, w4a4 or fp16\n", e);
         std::exit(1);
     }();
     return m;
@@ -423,7 +423,7 @@ bool fp4_activations(int t) {
     if (t != GGML_TYPE_NVFP4 || nvfp4_mode() != Nvfp4Mode::W4A4) return false;
     static const bool on = [] {
         const bool ok = w4a4_available();
-        if (!ok) std::fprintf(stderr, "prefill mmq: STRATA_PREFILL_NVFP4=w4a4 needs an sm_12x card in a 12x build; W4A8\n");
+        if (!ok) std::fprintf(stderr, "warning: prefill mmq: STRATA_PREFILL_NVFP4=w4a4 needs an sm_12x card in a 12x build; W4A8\n");
         return ok;
     }();
     return on;
@@ -448,7 +448,7 @@ void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols,
     if (rows <= 0) return;
 #if !defined(GGML_USE_HIP)
     if (fp4_activations(t)) {
-        if (yscale == nullptr) { std::fprintf(stderr, "prefill mmq: NVFP4 activations need a scale buffer\n"); std::exit(1); }
+        if (yscale == nullptr) { std::fprintf(stderr, "error: prefill mmq: NVFP4 activations need a scale buffer\n"); std::exit(1); }
         const bool aligned = ((uintptr_t) x % 32 == 0) && ((size_t) ld * sizeof(float)) % 32 == 0;
         quantize_nvfp4_w4a4(x, ids, xq, yscale, aligned, cols, ld, rows, pad512(cols), (cudaStream_t) stream);
         ck(cudaGetLastError(), "quantize");
@@ -505,14 +505,14 @@ void Context::run(const Product& p, void* stream) {
     const cudaStream_t s = (cudaStream_t) stream;
     if (p.tab) {
         if (p.n > kGatherGroupMax) {
-            std::fprintf(stderr, "prefill mmq: a pointer table holds at most %d experts (got %d)\n", kGatherGroupMax, p.n);
+            std::fprintf(stderr, "error: prefill mmq: a pointer table holds at most %d experts (got %d)\n", kGatherGroupMax, p.n);
             std::exit(1);
         }
 #if defined(STRATA_MMQ_TAB) && !defined(__HIPCC__)
         mmq_x_tab tab{};
         for (int z = 0; z < p.n; ++z) tab.p[z] = (const char*) p.tab->p[z];
         if (!run_tab(&ctx, &a, &tab, s)) {
-            std::fprintf(stderr, "prefill mmq: no pointer-table MMQ for %s with %lld rows\n", type_label((int) t),
+            std::fprintf(stderr, "error: prefill mmq: no pointer-table MMQ for %s with %lld rows\n", type_label((int) t),
                          (long long) p.w_rows);
             std::exit(1);
         }
@@ -549,7 +549,7 @@ void Context::run(const Product& p, void* stream) {
         case GGML_TYPE_Q4_K: case GGML_TYPE_Q5_K: case GGML_TYPE_Q6_K: case GGML_TYPE_Q5_1: {
             const int e = kq::run((int) t, &a, s);
             if (e != 0) {
-                std::fprintf(stderr, "prefill mmq: the K-quant library failed on type %d (error %d)\n", (int) t, e);
+                std::fprintf(stderr, "error: prefill mmq: the K-quant library failed on type %d (error %d)\n", (int) t, e);
                 std::exit(1);
             }
             break;
@@ -567,7 +567,7 @@ void Context::run(const Product& p, void* stream) {
             break;
 #endif
         default:
-            std::fprintf(stderr, "prefill mmq: type %d is not covered\n", (int) t);
+            std::fprintf(stderr, "error: prefill mmq: type %d is not covered\n", (int) t);
             std::exit(1);
     }
     ck(cudaGetLastError(), "mul_mat_q");
@@ -687,7 +687,7 @@ void prep_group(const GuardTab& g, size_t guard_bytes, void* tail_gu, void* tail
 #if !defined(STRATA_MMQ_TAB) || defined(__HIPCC__)
     // never reached: only a direct group calls it, and direct_mode() is 0 without the pointer-table MMQ
     (void) g; (void) guard_bytes; (void) tail_gu; (void) tail_d; (void) tail_bytes; (void) stream;
-    std::fprintf(stderr, "prefill mmq: this build has no pointer-table MMQ (STRATA_MMQ_TAB)\n");
+    std::fprintf(stderr, "error: prefill mmq: this build has no pointer-table MMQ (STRATA_MMQ_TAB)\n");
     std::exit(1);
 #else
     const int n = g.n > 0 ? std::min(g.n, kGatherGroupMax) : 0;

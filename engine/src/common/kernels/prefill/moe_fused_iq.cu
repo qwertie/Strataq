@@ -53,7 +53,7 @@ namespace {
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "prefill fused experts (native): %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: prefill fused experts (native): %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -2123,7 +2123,7 @@ static void experts_native_core(const Batch& b, const NativeGeom& g, int n_exper
     if (b.e1 <= b.e0 || n <= 0) return;
     const DevInfo& d = dev_info_core<H, FF>();
     if (!d.ok || !gu_covered(g.gu_type, H, FF) || !d_covered_on(g.d_type, d)) {
-        std::fprintf(stderr, "prefill fused experts (native): types %d / %d are not covered here\n", g.gu_type, g.d_type);
+        std::fprintf(stderr, "error: prefill fused experts (native): types %d / %d are not covered here\n", g.gu_type, g.d_type);
         std::exit(1);
     }
     const cudaStream_t s = (cudaStream_t) stream;
@@ -2144,7 +2144,7 @@ static void experts_native_core(const Batch& b, const NativeGeom& g, int n_exper
         const bool occ_d = g.d_type == T_Q2_0 || g.d_type == T_Q8_0 || g.d_type == T_IQ4_NL;
 #endif
         if (d.w12 && (reinterpret_cast<uintptr_t>(dm) & 15) != 0) {   // gfx12's down store: two float4 per lane
-            std::fprintf(stderr, "prefill fused experts (native): the down rows (%p) must be 16-byte aligned\n", (void*) dm);
+            std::fprintf(stderr, "error: prefill fused experts (native): the down rows (%p) must be 16-byte aligned\n", (void*) dm);
             std::exit(1);
         }
         const unsigned g_gu = (unsigned) std::min<int64_t>(tiles * (GU_ROWS_N / NW_ROWS),
@@ -2260,7 +2260,7 @@ static void experts_native_core(const WideBatch& b, const NativeGeom& g, int n_e
     if (b.e1 <= b.e0 || n <= 0) return;
     const DevInfo& d = dev_info_core<H, FF>();
     if ((d.occ_nt <= 0 && !d.ws) || !gu_covered(g.gu_type, H, FF) || !d_covered_on(g.d_type, d)) {
-        std::fprintf(stderr, "prefill fused experts (native, NT = 256): types %d / %d are not covered here\n", g.gu_type,
+        std::fprintf(stderr, "error: prefill fused experts (native, NT = 256): types %d / %d are not covered here\n", g.gu_type,
                      g.d_type);
         std::exit(1);
     }

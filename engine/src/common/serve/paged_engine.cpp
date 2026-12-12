@@ -820,7 +820,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
     try {
         adopt_pause_files(dir.string());
     } catch (const std::exception& e) {
-        say("pause adoption skipped: %s\n", e.what());
+        say("warning: pause adoption skipped: %s\n", e.what());
     }
     for (PagedCard& card : cards_) {
         strata::core::ExpertPages::Hooks hooks;
@@ -880,12 +880,12 @@ PagedEngine::~PagedEngine() {
 
 bool PagedEngine::init() {
     if (const std::string why = get_conversation_count_error(settings_); !why.empty()) {
-        say("%s\n", why.c_str());
+        say("error: %s\n", why.c_str());
         return false;
     }
     if (const std::string why = strata::serve::get_token_limits_error(settings_.conversation_context, facts_.context,
             settings_.tokens_min, settings_.tokens_max); !why.empty()) {
-        say("%s\n", why.c_str());
+        say("error: %s\n", why.c_str());
         return false;
     }
     grow_ram();
@@ -896,7 +896,7 @@ bool PagedEngine::init() {
         devices.push_back(card.dev);
     if (const std::string why = strata::core::get_hop_refusal(devices); !why.empty()) {
         if (settings_.remote_experts == "on") {
-            say("--remote-experts on: %s; use --remote-experts auto or off\n", why.c_str());
+            say("error: --remote-experts on: %s; use --remote-experts auto or off\n", why.c_str());
             return false;
         }
         return true;
@@ -906,7 +906,8 @@ bool PagedEngine::init() {
     for (PagedCard& card : cards_) {
         card.lent.assign((size_t) (facts_.n_layers * facts_.n_expert), strata::core::kNotResident);
         if (std::string err; !model_.attach_hop(card, err)) {
-            say("%s cannot compute other cards' experts: %s\n", card.id.c_str(), err.c_str());
+            say("%s%s cannot compute other cards' experts: %s\n",
+                settings_.remote_experts == "on" ? "error: " : "warning: ", card.id.c_str(), err.c_str());
             for (PagedCard& c : cards_)
                 c.lent.clear();
             return settings_.remote_experts != "on";   // (auto: the cards lend no pages)
@@ -938,7 +939,7 @@ int PagedEngine::serve() {
     }
     residency_changed_ = true;   // no expert has moved yet, but the devices need their first, empty tables
     if (std::string err; !publish_residency(err)) {
-        say("publishing the initial expert addresses: %s\n", err.c_str());
+        say("error: publishing the initial expert addresses: %s\n", err.c_str());
         return 1;
     }
     if (cards_.size() > 1) {   // The server's stage-plan parser requires this spelling, including CUDA on HIP.
@@ -1213,7 +1214,7 @@ void PagedEngine::adopt_pause_files(const std::string& dir) {
     const size_t first = paused_.size();
     for (const std::string& path : stale) {
         const auto skip = [&](const std::string& why) {
-            say("pause file %s not adopted: %s\n", path.c_str(), why.c_str());
+            say("warning: pause file %s not adopted: %s\n", path.c_str(), why.c_str());
             std::error_code size_ec, time_ec;
             UnusablePauseFile f{path, std::filesystem::file_size(path, size_ec),
                                 std::filesystem::last_write_time(path, time_ec)};
@@ -1223,7 +1224,7 @@ void PagedEngine::adopt_pause_files(const std::string& dir) {
         try {
             std::string err;
             if (!find_identity(err)) {
-                say("pause adoption skipped: %s\n", err.c_str());
+                say("warning: pause adoption skipped: %s\n", err.c_str());
                 break;
             }
             Paused p;
@@ -1303,7 +1304,7 @@ void PagedEngine::save_conversations_for_restart() {
 
 void PagedEngine::refuse_session(const char* action, const std::string& path, strata::core::SessionError kind,
                                  std::string why) const {
-    say("session %s %s: %s\n", action, path.c_str(), why.c_str());
+    say("error: session %s %s: %s\n", action, path.c_str(), why.c_str());
     std::replace_if(why.begin(), why.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
     print_response("SERR %s 0 %s\n", strata::core::session_error_name(kind), why.c_str());
     std::fflush(stdout);
@@ -1832,7 +1833,7 @@ bool PagedEngine::decode_step() {
         }
         model_.report_hops();
         if (std::strcmp(d.finish, "nonfinite") == 0) {   // #879: its state may carry the poison: start over next time
-            say("non-finite logits (#879) at position %lld: the conversation's next request reads its prompt from "
+            say("error: non-finite logits (#879) at position %lld: the conversation's next request reads its prompt from "
                 "token 0\n", (long long) d.pos);
             h->forget();
         }
@@ -1972,7 +1973,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
     if (back == paused_.end() && most > 0 && most < (int64_t) h.live.size() &&
         model_.keeps_rewind_branch(h.parts, most)) {
         if (!pause(h, err)) {
-            say("pausing a conversation failed, so it goes back in place and is not kept whole: %s\n", err.c_str());
+            say("warning: pausing a conversation failed, so it goes back in place and is not kept whole: %s\n", err.c_str());
         } else {
             back = std::find_if(paused_.begin(), paused_.end(), [&](const Paused& x) { return x.serial == serial_; });
             if (back == paused_.end())   // trim_ssd forgot it at once
@@ -1998,7 +1999,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
             trim_ssd();
         }
         if (!ok) {
-            say("resuming a paused conversation failed, so its prompt is read again: %s\n", err.c_str());
+            say("warning: resuming a paused conversation failed, so its prompt is read again: %s\n", err.c_str());
             h.forget();
             return 0;
         }
@@ -2006,7 +2007,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
     if (whole)
         return most;
     if (!model_.rewind(h.parts, most, err)) {
-        say("going back to token %lld of a conversation failed, so its prompt is read again: %s\n", (long long) most,
+        say("warning: going back to token %lld of a conversation failed, so its prompt is read again: %s\n", (long long) most,
             err.c_str());
         h.forget();
         return 0;
@@ -2169,11 +2170,11 @@ void PagedEngine::give_back_prompt_buffers() {
     prompt_lent_ = false;
     // (the drafter may still read the prompt path's rows on its own stream)
     if (std::string err; !model_.wait_state(err))
-        say("before the prompt's buffers go back: %s\n", err.c_str());
+        say("error: before the prompt's buffers go back: %s\n", err.c_str());
     for (PagedCard& card : cards_) {
         const strata::core::OnDevice on(card.dev);
         if (std::string err; !model_.lay_out_prompt(card, 0, nullptr, nullptr, err))
-            say("the prompt path of %s: %s\n", card.id.c_str(), err.c_str());
+            say("error: the prompt path of %s: %s\n", card.id.c_str(), err.c_str());
         card.experts.give_back();
     }
     ram_.give_back();
@@ -2215,7 +2216,7 @@ void PagedEngine::pause_or_forget(Held& h) {
     if (!h.live.empty() && pause(h, err))
         return;
     if (!err.empty())
-        say("pausing a conversation failed, so it is forgotten: %s\n", err.c_str());
+        say("warning: pausing a conversation failed, so it is forgotten: %s\n", err.c_str());
     h.release();
 }
 
@@ -2375,7 +2376,7 @@ bool PagedEngine::move_to_ssd(std::vector<Paused>::iterator p) {
         trim_ssd();
         return true;
     }
-    say("moving a paused conversation to the SSD failed, so it is forgotten: %s\n", err.c_str());
+    say("warning: moving a paused conversation to the SSD failed, so it is forgotten: %s\n", err.c_str());
     paused_.erase(p);
     return false;
 }
@@ -2746,7 +2747,7 @@ int PagedEngine::fill_round(uint64_t& wait_ms) {
             wait_ms = ram_wait_ms;
     }
     if (loaded < 0 || !publish_residency(err)) {
-        say("filling the expert pools: %s\n", err.c_str());
+        say("error: filling the expert pools: %s\n", err.c_str());
         return -1;
     }
     if (!is_fill_wanted()) {
@@ -3263,7 +3264,7 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     if (std::any_of(gpu_bytes.begin(), gpu_bytes.end(), [](const auto& b) { return b.has_value(); }))
         strata::settings().set("gpu-mib", get_gpu_mib().c_str());
     if (!shortfall.empty())
-        say("CHANGE_SETTINGS changed less than asked: %s\n", shortfall.c_str());
+        say("warning: CHANGE_SETTINGS changed less than asked: %s\n", shortfall.c_str());
     return {};
 }
 
@@ -3433,7 +3434,7 @@ bool PagedEngine::move_cut(const std::vector<int64_t>& cut, std::string& err) {
             drop_pages(p);
             if (ok)
                 continue;
-            say("a conversation could not come back after the layer cut moved, so it is forgotten: %s\n",
+            say("warning: a conversation could not come back after the layer cut moved, so it is forgotten: %s\n",
                 why.c_str());
             h->forget();
             if (h->decoding)
@@ -3560,7 +3561,7 @@ bool PagedEngine::set_layers(const std::vector<int64_t>& cut, std::string& err, 
                     err = card.id + "'s pool could not be restored: " + why;
                     return false;
                 }
-                say("the pool of %s after the layer cut moved: %s\n", card.id.c_str(), why.c_str());
+                say("warning: the pool of %s after the layer cut moved: %s\n", card.id.c_str(), why.c_str());
             }
     }
     return true;
@@ -3742,7 +3743,7 @@ bool PagedEngine::switch_drafter(bool on, std::string& err) {
         for (PagedCard& card : cards_)
             if (const std::string why = targets[card.index] == card.experts.pool().report().total.bytes
                     ? std::string{} : resize_gpu(card, targets[card.index]); !why.empty())
-                say("the freed drafter memory could not all join the pool: %s\n", why.c_str());
+                say("warning: the freed drafter memory could not all join the pool: %s\n", why.c_str());
         settings_.drafter = false;
         say("the drafter is off, its memory given back\n");
         return true;
@@ -3782,7 +3783,7 @@ bool PagedEngine::steer_drafter(int64_t tokens) {
     std::string err;
     const bool switched = switch_drafter(!settings_.drafter, err);
     if (!switched)
-        say("--drafter auto: %s\n", err.c_str());
+        say("warning: --drafter auto: %s\n", err.c_str());
     else
         apply_settings();
     drafter_switch_at_ = switched ? kAutoDrafterDebounceTokens : kAutoDrafterRetryTokens;
@@ -3908,7 +3909,7 @@ strata::spec::StepModel PagedEngine::get_step_model() {
         if (time_step_if(settings_.step_profile, pages_ms_,
                          [&] { return make_room(*held_[(size_t) session], tokens, err); }))
             return true;
-        say("%s\n", err.c_str());
+        say("error: %s\n", err.c_str());
         return false;
     };
     model.run = [this](const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
@@ -3997,7 +3998,7 @@ strata::spec::StepModel PagedEngine::get_step_model() {
                 [&] { return model_.propose(*h.parts.back(), session, token, pos, n, out, err, draft); });
             if (got >= 0)
                 return got;
-            say("the drafter: %s\n", err.c_str());
+            say("warning: the drafter: %s\n", err.c_str());
             return 0;
         };
     if (facts_.has_drafter && model_.has_batched_drafter())
@@ -4015,7 +4016,7 @@ strata::spec::StepModel PagedEngine::get_step_model() {
                               [&] { return model_.propose_batch(requests, err); })) {
                 for (auto& request : requests)
                     request.count = 0;
-                say("the drafter: %s\n", err.c_str());
+                say("warning: the drafter: %s\n", err.c_str());
             }
         };
     return model;

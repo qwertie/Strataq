@@ -125,7 +125,7 @@ __device__ float block_sum(float v, float* sh) {
 }
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "prefill %s: %s\n", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: prefill %s: %s\n", what, cudaGetErrorString(e)); std::exit(1); }
 }
 unsigned blocks_for(int64_t n, int t = 256) { return (unsigned) ((n + t - 1) / t); }
 
@@ -2838,7 +2838,7 @@ void set_act_f16(bool on) {
 #else
     const int v = on ? 1 : 0;
     if (gpu::copy_to_symbol(g_act_f16, &v, sizeof v) != cudaSuccess) {
-        std::fprintf(stderr, "prefill: setting the FP16 activation image failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+        std::fprintf(stderr, "error: prefill: setting the FP16 activation image failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
     }
 #endif
@@ -2847,7 +2847,7 @@ void set_f16_range(bool on) {
 #if defined(__HIPCC__)
     const int v = on ? 1 : 0;
     if (gpu::copy_to_symbol(g_f16_range_on, &v, sizeof v) != cudaSuccess) {
-        std::fprintf(stderr, "prefill: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+        std::fprintf(stderr, "error: prefill: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
     }
 #else
@@ -3383,7 +3383,7 @@ void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t p
     // The engine validates the resolved config at startup with the same rule (generate.cpp), so this only
     // fires for a caller that bypassed it; the prompt path has no error return here, so it stops the process.
     if (const char* why = strata::kernels::rope_scaling_invalid(scaling)) {
-        std::fprintf(stderr, "prefill rope: invalid rope scaling: %s\n", why);
+        std::fprintf(stderr, "error: prefill rope: invalid rope scaling: %s\n", why);
         std::exit(1);
     }
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / 64.0f);
@@ -3404,11 +3404,11 @@ void rms_rope_rows(const float* in, int64_t in_ts, int64_t in_hs, float* out, in
                    void* stream) {
     if (T <= 0) return;
     if (dim < 64 || dim > 256) {
-        std::fprintf(stderr, "prefill rms_rope_rows: dim %lld is outside 64..256\n", (long long) dim);
+        std::fprintf(stderr, "error: prefill rms_rope_rows: dim %lld is outside 64..256\n", (long long) dim);
         std::exit(1);
     }
     if (const char* why = strata::kernels::rope_scaling_invalid(scaling)) {
-        std::fprintf(stderr, "prefill rope: invalid rope scaling: %s\n", why);
+        std::fprintf(stderr, "error: prefill rope: invalid rope scaling: %s\n", why);
         std::exit(1);
     }
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / 64.0f);

@@ -3224,7 +3224,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
                                       unsigned long long* stamp_buf, int stamp_i0) {
     constexpr int N = Sz::N, HC = Sz::HC, LR = Sz::LR, PR = Sz::PR, UPM_BLOCKS = Sz::UPM_BLOCKS;
     if (n_tok < 1 || n_tok > kFusedGrMaxT || xn_scratch == nullptr) {
-        std::fprintf(stderr, "fused_gr_read_multi: invalid arguments\n");
+        std::fprintf(stderr, "error: fused_gr_read_multi: invalid arguments\n");
         std::exit(1);
     }
     GrMulti m;
@@ -3235,7 +3235,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
             (x.apply && (!x.bo_prev || !x.inj_prev || !x.R_out)) || x.w_down != a[0].w_down || x.w_up != a[0].w_up ||
             x.w_inject != a[0].w_inject || x.w_norm != a[0].w_norm || x.q8_down != a[0].q8_down ||
             x.q8_up != a[0].q8_up || x.q8_inject != a[0].q8_inject) {
-            std::fprintf(stderr, "fused_gr_read_multi: invalid arguments for token %d\n", t);
+            std::fprintf(stderr, "error: fused_gr_read_multi: invalid arguments for token %d\n", t);
             std::exit(1);
         }
     }
@@ -3258,7 +3258,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
         launch_q8<Shape>(m, xn_scratch, st, stamp_buf, stamp_i0);   // S23 experiment: STRATA_HC_Q8=1
         const cudaError_t eq = cudaGetLastError();
         if (eq != cudaSuccess) {
-            std::fprintf(stderr, "fused_gr_read_multi q8: %s\n", cudaGetErrorString(eq));
+            std::fprintf(stderr, "error: fused_gr_read_multi q8: %s\n", cudaGetErrorString(eq));
             std::exit(1);
         }
         return q8;
@@ -3304,7 +3304,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
             } else if (need2 <= limit)
                 // #375 (kenh0u): the S = 2 split (a 64 KB opt-in card: Turing) disagrees with itself in gr_parity
                 // (graph replay vs direct call) - such a card keeps the default read until that split is fixed
-                std::fprintf(stderr, "strata: STRATA_GR_V3=1 needs the two-half split on this card, which fails its "
+                std::fprintf(stderr, "warning: strata: STRATA_GR_V3=1 needs the two-half split on this card, which fails its "
                                      "checks (#375): the default read is used\n");
             cudaGetLastError();   // drop any error the attempts left behind
             split3[dev3] = split;
@@ -3353,7 +3353,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
         else gr_up_v3_kernel<Shape, 1, kFusedGrMaxT, false><<<UPM_BLOCKS, THREADS, 0, st>>>(m, part, ssg);
         const cudaError_t e3 = cudaGetLastError();
         if (e3 != cudaSuccess) {
-            std::fprintf(stderr, "fused_gr_read_multi v3: %s\n", cudaGetErrorString(e3));
+            std::fprintf(stderr, "error: fused_gr_read_multi v3: %s\n", cudaGetErrorString(e3));
             std::exit(1);
         }
         return false;   // the v3 read: no q8_1 (the caller quantizes)
@@ -3378,7 +3378,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
         else gr_up_multi_kernel<Shape><<<UPM_BLOCKS, THREADS, 0, st>>>(m);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "fused_gr_read_multi: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: fused_gr_read_multi: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
         return false;   // the gfx906 STRATA_GR_SPLIT read: no q8_1 (the caller quantizes), like the v3 path above
@@ -3388,7 +3388,7 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
     launch_multi<Shape>(m, fused_gr_variant(), st, stamp_buf, stamp_i0);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "fused_gr_read_multi: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: fused_gr_read_multi: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     return q8;
@@ -3438,7 +3438,7 @@ bool fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, voi
         if (n_tok <= kFusedGrMaxT)
             return fused_gr_read_multi_slice<Shape>(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0);
         if (n_tok > kFusedGrWideT || a == nullptr || xn_scratch == nullptr) {
-            std::fprintf(stderr, "fused_gr_read_multi: invalid arguments (%d tokens)\n", n_tok);
+            std::fprintf(stderr, "error: fused_gr_read_multi: invalid arguments (%d tokens)\n", n_tok);
             std::exit(1);
         }
         bool q8 = false;
@@ -3557,7 +3557,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
     if (!a.R || !a.w_norm || !a.w_down || !a.w_up || !a.lo || !a.rs || !a.mixed ||
         (a.w_inject && !a.inject_out) || (a.apply && (!a.bo_prev || !a.inj_prev || !a.R_out)) ||
         (a.apply && a.inj_prev == a.inject_out)) {
-        std::fprintf(stderr, "fused_gr_read: invalid arguments\n");
+        std::fprintf(stderr, "error: fused_gr_read: invalid arguments\n");
         std::exit(1);
     }
     core::with_kernel_shape([&]<class Shape, class Sz = GrSizes<Shape>>() {
@@ -3582,7 +3582,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
     });
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "fused_gr_read: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: fused_gr_read: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -3760,11 +3760,11 @@ void fused_gr_check() {
     else if (okv[kHcSplit]) use = kHcSplit;
     g_variant[dev].store(use);
     if (!ran)
-        std::fprintf(stderr, "strata hc: CUDA%d: the check of split/staged could not run (%s)\n", dev, why[0].c_str());
+        std::fprintf(stderr, "warning: strata hc: CUDA%d: the check of split/staged could not run (%s)\n", dev, why[0].c_str());
     static const char* const name[4] = {"", "plain", "split", "staged"};
     for (int v = kHcStaged; v >= kHcSplit; --v)
         if (v <= want && !okv[v] && ran)
-            std::fprintf(stderr, "strata hc: CUDA%d: the %s read differs from the plain read on this card - not used: "
+            std::fprintf(stderr, "warning: strata hc: CUDA%d: the %s read differs from the plain read on this card - not used: "
                                  "%s\n", dev, name[v], why[v].c_str());
     static const char* const what[4] = {
         "", "the plain read (the norm per token, the down projection on 41 blocks)",
@@ -4178,7 +4178,7 @@ template <class Shape> static void init_persist() {
               gpu::set_bytes(st.bar, 0, 64 * sizeof(unsigned)) == cudaSuccess;
     if (!ok) {
         cudaGetLastError();
-        std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: workspace allocation failed\n", dev);
+        std::fprintf(stderr, "warning: strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: workspace allocation failed\n", dev);
         return;
     }
     // the check: random weights and inputs with the pending write and the inject rows, against the default read; the
@@ -4288,7 +4288,7 @@ template <class Shape> static void init_persist() {
     gpu::synchronize_device();
     cudaGetLastError();
     if (!ok) {
-        std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: the check failed at %d tokens "
+        std::fprintf(stderr, "warning: strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: the check failed at %d tokens "
                              "(max relative difference %.3g)\n", dev, bad_t, worst);
         return;
     }

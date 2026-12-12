@@ -5,6 +5,13 @@ protocol for every generation, including when only one request is running.
 There is no solo request, client-selected execution slot, admission handoff,
 or promotion between generation modes.
 
+Engine failure diagnostics printed to standard error contain `error:`. Progress and help text do not.
+Recoverable fallbacks use `warning:`. Request and command refusals keep their `ERR` or `SERR` protocol replies
+and also print an `error:` line to standard error. The app recognizes `error:` and the word `fatal`, ignoring case.
+It retains startup errors and fatal diagnostics when later output would hide them. It also shows marked errors on
+the Models tab while the engine keeps running. For older engines without markers, it can still use the last log
+line after exit code 1 or 2.
+
 ```text
 RUN <request-id> <max-new> [key=value ...] <token,token,...>
 RUNI <request-id> <max-new> [key=value ...] <picture-file> <token,token,...>

@@ -174,7 +174,7 @@ int Model::apply_options(LoadState& ls) {
         const char* ac = strata::settings().text("aux-cpus");
         std::string aerr;
         if (!strata::aux_cpus::configure(ac != nullptr ? ac : "", aerr)) {
-            std::fprintf(stderr, "strata generate: aux-cpus: %s\n", aerr.c_str());
+            std::fprintf(stderr, "error: strata generate: aux-cpus: %s\n", aerr.c_str());
             return 2;
         }
     }
@@ -182,7 +182,7 @@ int Model::apply_options(LoadState& ls) {
     {   // the RAM guard (parking, session save/restore): memory-limit-mib, else none
         const int64_t mib = strata::settings().i64_or("memory-limit-mib", 0);
         if (mib < 0 || mib > INT64_MAX / (1024 * 1024)) {
-            std::fprintf(stderr, "memory-limit-mib needs a nonnegative integer within range (got %lld)\n",
+            std::fprintf(stderr, "error: memory-limit-mib needs a nonnegative integer within range (got %lld)\n",
                          (long long) mib);
             return 2;
         }
@@ -191,7 +191,7 @@ int Model::apply_options(LoadState& ls) {
             constexpr double GiB = 1073741824.0;
             const auto mem = strata::core::sample_host_memory();
             if (!mem) {
-                std::fprintf(stderr, "strata generate: memory guard: the available RAM cannot be read; parking and session "
+                std::fprintf(stderr, "warning: strata generate: memory guard: the available RAM cannot be read; parking and session "
                                      "save/restore are refused\n");
             } else {
                 std::fprintf(stderr, "strata generate: memory guard: limit %.1f GiB (source: %s), current %.1f GiB, "
@@ -277,7 +277,7 @@ int Model::apply_options(LoadState& ls) {
                 ok = split_devs[i] < n_dev;
         }
         if (!ok) {
-            std::fprintf(stderr, "strata generate: --layer-split K[,K2..]|auto needs rising K from 2, and one "
+            std::fprintf(stderr, "error: strata generate: --layer-split K[,K2..]|auto needs rising K from 2, and one "
                                  "visible device per K in --split-device (0..%d; devices may repeat). K is the "
                                  "FIRST LAYER of each later GPU, not a count of layers per card: \"24,36,42\" for 4 "
                                  "GPUs, not \"24,12,6,6\" (got \"%s\")\n", n_dev - 1, o.layer_split.c_str());
@@ -289,12 +289,12 @@ int Model::apply_options(LoadState& ls) {
     // primary is device 0 - refuse the combination rather than mis-place a stage.  The peer tier takes the
     // primary into account (peer_experts.cpp).
     if (primary_device != 0 && !o.layer_split.empty()) {
-        std::fprintf(stderr, "strata generate: STRATA_PRIMARY_DEVICE %d is not supported with a layer split yet\n",
+        std::fprintf(stderr, "error: strata generate: STRATA_PRIMARY_DEVICE %d is not supported with a layer split yet\n",
                      primary_device);
         return 2;
     }
     if (!o.shared_expert_arena.empty()) {
-        std::fprintf(stderr, "strata generate: --shared-expert-arena backs an expert arena, which this engine does not "
+        std::fprintf(stderr, "error: strata generate: --shared-expert-arena backs an expert arena, which this engine does not "
                              "have (its experts are read from the model's files)\n");
         return 2;
     }
@@ -319,7 +319,7 @@ int Model::apply_options(LoadState& ls) {
     }
     if (multi_gpu) {
         if (o.expert_profile.empty()) {
-            std::fprintf(stderr, "strata generate: a layer split across GPUs needs --expert-profile\n");
+            std::fprintf(stderr, "error: strata generate: a layer split across GPUs needs --expert-profile\n");
             return 2;
         }
         int n_vis = 1;
@@ -331,7 +331,7 @@ int Model::apply_options(LoadState& ls) {
             while (next_free < n_vis &&
                    std::find(split_devs.begin(), split_devs.end(), next_free) != split_devs.end()) ++next_free;
             if (next_free >= n_vis) {
-                std::fprintf(stderr, "strata generate: --expert-cache-remote with a layer split needs a GPU that runs no "
+                std::fprintf(stderr, "error: strata generate: --expert-cache-remote with a layer split needs a GPU that runs no "
                                      "stage (%d visible, %zu used by the split)\n", n_vis, split_devs.size() + 1);
                 return 2;
             }
@@ -352,7 +352,7 @@ int Model::apply_options(LoadState& ls) {
             if (o.expert_cache_remote[(size_t) r] > 0) used.push_back(remote_dev[r]);
         for (const int d : used) {
             if (const std::string why = strata::core::gpu_arch_problem(d); !why.empty()) {
-                std::fprintf(stderr, "strata generate: %s\n", why.c_str());
+                std::fprintf(stderr, "error: strata generate: %s\n", why.c_str());
                 return 1;
             }
         }
@@ -360,12 +360,12 @@ int Model::apply_options(LoadState& ls) {
 #endif
     if ((o.ple_io != "direct" && o.ple_io != "mmap" && o.ple_io != "ram") || o.ple_row_cache < 0 || o.ple_inflight < 1 ||
         o.ple_inflight > 1024 || !(o.ple_delay_us >= 0)) {
-        std::fprintf(stderr, "strata generate: invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us\n");
+        std::fprintf(stderr, "error: strata generate: invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us\n");
         return 2;
     }
     if (o.kv == "q4") o.kv = "q4_0";
     if (o.kv != "fp16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "k8v4") {
-        std::fprintf(stderr, "strata generate: --kv must be fp16, int8, q4_0 or k8v4\n");
+        std::fprintf(stderr, "error: strata generate: --kv must be fp16, int8, q4_0 or k8v4\n");
         return 2;
     }
     strata::core::qsa_set_kv_int8(o.kv == "int8");
@@ -378,7 +378,7 @@ int Model::apply_options(LoadState& ls) {
         std::fprintf(stderr, "strata generate: STRATA_KV_ROT=1: INT8 K/V through the Hadamard rotation (opt-in)\n");
     strata::core::qsa_set_kv_hybrid(o.kv == "k8v4");   // K8V4: INT8 K + rotated Q4_0 V, 816 B/cell
     if (o.kv_resident < 0) {
-        std::fprintf(stderr, "strata generate: --kv-resident must be >= 0\n");
+        std::fprintf(stderr, "error: strata generate: --kv-resident must be >= 0\n");
         return 2;
     }
     strata::core::qsa_set_kv_resident(o.kv_resident);
@@ -397,7 +397,7 @@ int Model::apply_options(LoadState& ls) {
                 const strata::GgufFile meta(o.native_shards.front());
                 const std::string why = strata::model_family_not_supported(strata::model_family(meta));
                 if (strata::model_family(meta) != strata::ModelFamily::Unknown && !why.empty()) {
-                    std::fprintf(stderr, "strata generate: --model %s: %s\n", o.native_preset.c_str(), why.c_str());
+                    std::fprintf(stderr, "error: strata generate: --model %s: %s\n", o.native_preset.c_str(), why.c_str());
                     return 2;
                 }
             }
@@ -409,11 +409,11 @@ int Model::apply_options(LoadState& ls) {
                 if (model.find("per_layer_token_embd.weight", &at) != nullptr) o.ple_gguf = o.native_shards[at];
             }
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata generate: --model %s: %s\n", o.native_preset.c_str(), e.what());
+            std::fprintf(stderr, "error: strata generate: --model %s: %s\n", o.native_preset.c_str(), e.what());
             return 2;
         }
         if (o.no_ple || o.ple_gguf.empty()) {
-            std::fprintf(stderr, "strata generate: --model requires --ple-gguf (the PLE key is native too), and no "
+            std::fprintf(stderr, "error: strata generate: --model requires --ple-gguf (the PLE key is native too), and no "
                                  "shard of the model holds per_layer_token_embd.weight\n");
             return 2;
         }
@@ -444,29 +444,29 @@ int Model::apply_options(LoadState& ls) {
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
     }
     if (o.logits_stride > 1 && (o.max_new != 1 || o.dump_logits.empty())) {
-        std::fprintf(stderr, "strata generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
+        std::fprintf(stderr, "error: strata generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
         return 2;
     }
     if (o.no_ple && !o.ple_gguf.empty()) {
-        std::fprintf(stderr, "strata generate: --no-ple and --ple-gguf are mutually exclusive\n");
+        std::fprintf(stderr, "error: strata generate: --no-ple and --ple-gguf are mutually exclusive\n");
         return 2;
     }
     if (o.native_ple_postops && o.no_ple) {
-        std::fprintf(stderr, "strata generate: --native-ple-postops requires PLE enabled\n");
+        std::fprintf(stderr, "error: strata generate: --native-ple-postops requires PLE enabled\n");
         return 2;
     }
     if (!o.no_ple && o.ple_gguf.empty()) {
-        std::fprintf(stderr, "strata generate: --ple-gguf is required; --no-ple explicitly enables a diagnostic ablation\n");
+        std::fprintf(stderr, "error: strata generate: --ple-gguf is required; --no-ple explicitly enables a diagnostic ablation\n");
         return 2;
     }
     // P7 audit: positions, cells and pooled-block indices are cast to int32 on the device path.
     if (o.max_context > 2147483647LL - 8) {
-        std::fprintf(stderr, "strata generate: --max-context must be below 2^31\n");
+        std::fprintf(stderr, "error: strata generate: --max-context must be below 2^31\n");
         return 2;
     }
     if (o.max_new <= 0 || o.max_context <= 0 || o.max_new > o.max_context ||
         o.tokens.size() > (size_t) (o.max_context - o.max_new)) {
-        std::fprintf(stderr, "strata generate: positive --max-new and --max-context must fit the prompt and generation\n");
+        std::fprintf(stderr, "error: strata generate: positive --max-new and --max-context must fit the prompt and generation\n");
         return 2;
     }
     // THE ROPE KNOBS (rope_scaling.hpp).  Anything invalid dies here, at second zero, rather than becoming a
@@ -480,7 +480,7 @@ int Model::apply_options(LoadState& ls) {
         else if (o.rope_scaling == "linear") rope_cfg.type = RST::Linear;
         else if (o.rope_scaling == "yarn") rope_cfg.type = RST::YaRN;
         else if (!o.rope_scaling.empty()) {
-            std::fprintf(stderr, "strata generate: --rope-scaling must be none, linear or yarn (got '%s')\n",
+            std::fprintf(stderr, "error: strata generate: --rope-scaling must be none, linear or yarn (got '%s')\n",
                          o.rope_scaling.c_str());
             return 2;
         }
@@ -488,22 +488,22 @@ int Model::apply_options(LoadState& ls) {
         for (const double v : {o.rope_scale, o.rope_freq_base, o.rope_freq_scale, o.yarn_orig_ctx, o.yarn_ext_factor,
                                o.yarn_attn_factor, o.yarn_beta_fast, o.yarn_beta_slow})
             if (!std::isfinite(v)) {
-                std::fprintf(stderr, "strata generate: a rope scaling knob is not a finite number (%g)\n", v);
+                std::fprintf(stderr, "error: strata generate: a rope scaling knob is not a finite number (%g)\n", v);
                 return 2;
             }
         // 0 is the absent default; an explicit factor must extend, not shrink
         if (o.rope_scale != 0 && o.rope_scale < 1.0) {
-            std::fprintf(stderr, "strata generate: --rope-scale %g must be >= 1 (it extends the context, not shrinks it)\n",
+            std::fprintf(stderr, "error: strata generate: --rope-scale %g must be >= 1 (it extends the context, not shrinks it)\n",
                          o.rope_scale);
             return 2;
         }
         if (o.rope_freq_base != 0 && o.rope_freq_base <= 1.0) {
-            std::fprintf(stderr, "strata generate: --rope-freq-base must be a base above 1 (0 = the model's)\n");
+            std::fprintf(stderr, "error: strata generate: --rope-freq-base must be a base above 1 (0 = the model's)\n");
             return 2;
         }
         if (o.rope_freq_scale < 0 || o.yarn_orig_ctx < 0 || o.yarn_ext_factor < -1.0 || o.yarn_attn_factor <= 0 ||
             o.yarn_beta_fast <= 0 || o.yarn_beta_slow <= 0) {
-            std::fprintf(stderr, "strata generate: invalid rope scaling knob (see usage: --yarn-ext-factor <0 = auto, "
+            std::fprintf(stderr, "error: strata generate: invalid rope scaling knob (see usage: --yarn-ext-factor <0 = auto, "
                                  "--yarn-orig-ctx 0 = default, the rest positive)\n");
             return 2;
         }
@@ -514,35 +514,35 @@ int Model::apply_options(LoadState& ls) {
                                            [](int slots) { return slots < 0; }) ||
         (o.expert_cache_remote[1] > 0 && o.expert_cache_remote[0] == 0) ||
         (o.expert_cache_remote[2] > 0 && o.expert_cache_remote[1] == 0)) {
-        std::fprintf(stderr, "strata generate: invalid sampling or resource parameter\n");
+        std::fprintf(stderr, "error: strata generate: invalid sampling or resource parameter\n");
         return 2;
     }
     if (o.expert_cache_remote_placement != "stripe" && o.expert_cache_remote_placement != "layer") {
-        std::fprintf(stderr, "strata generate: --expert-cache-remote-placement must be stripe or layer\n");
+        std::fprintf(stderr, "error: strata generate: --expert-cache-remote-placement must be stripe or layer\n");
         return 2;
     }
     // the peer tier is the second card's only user: a layer split or a remote expert cache would put a second engine
     // part (and a second copy of the same experts) on it
     if (o.peer_device >= 1 && (!o.layer_split.empty() || o.expert_cache_remote[0] > 0)) {
-        std::fprintf(stderr, "strata generate: --peer-device cannot be combined with %s\n",
+        std::fprintf(stderr, "error: strata generate: --peer-device cannot be combined with %s\n",
                      !o.layer_split.empty() ? "--layer-split (use one or the other)"
                                             : "--expert-cache-device1..3 (the peer tier already caches experts there)");
         return 2;
     }
 
     if (o.native_flash_attn_short && o.max_context > 256) {
-        std::fprintf(stderr, "strata generate: --native-flash-attn-short requires --max-context <=256\n");
+        std::fprintf(stderr, "error: strata generate: --native-flash-attn-short requires --max-context <=256\n");
         return 2;
     }
     if (o.native_flash_attn_short && (o.gpu_only_full || o.graph_only || o.gpu_stages)) {
-        std::fprintf(stderr, "strata generate: --native-flash-attn-short requires the normal decode loop for status validation\n");
+        std::fprintf(stderr, "error: strata generate: --native-flash-attn-short requires the normal decode loop for status validation\n");
         return 2;
     }
     // The whole-model graph measurements replay every layer through CUDA0's session, which a layer split carves to
     // CUDA0's own range - the answer would read another stage's state.  Refused here rather than at the call, so
     // the reason is visible before 55 GB is loaded.
     if (multi_gpu && (o.gpu_only_full || o.gpu_stages)) {
-        std::fprintf(stderr, "strata generate: --gpu-only-full and --gpu-stages replay the whole model through one "
+        std::fprintf(stderr, "error: strata generate: --gpu-only-full and --gpu-stages replay the whole model through one "
                              "session, which a layer split does not have; run them without --layer-split\n");
         return 2;
     }
@@ -551,16 +551,16 @@ int Model::apply_options(LoadState& ls) {
             o.native_head_shards = o.native_head_gguf == o.native_preset ? o.native_shards
                                                                          : strata::gguf_split_paths(o.native_head_gguf);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata generate: --native-head-gguf %s: %s\n", o.native_head_gguf.c_str(), e.what());
+            std::fprintf(stderr, "error: strata generate: --native-head-gguf %s: %s\n", o.native_head_gguf.c_str(), e.what());
             return 2;
         }
     }
     if (o.native_ple_key && (o.native_dense_gguf.empty() || o.no_ple)) {
-        std::fprintf(stderr, "strata generate: --native-ple-key requires PLE and --native-dense-gguf\n");
+        std::fprintf(stderr, "error: strata generate: --native-ple-key requires PLE and --native-dense-gguf\n");
         return 2;
     }
     if (o.cpu_oracle_q8_0 && (o.expert_cache != 0 || !o.expert_profile.empty())) {
-        std::fprintf(stderr, "strata generate: --cpu-oracle-q8-0 cannot be combined with --expert-cache or --expert-profile until the GPU expert contract matches\n");
+        std::fprintf(stderr, "error: strata generate: --cpu-oracle-q8-0 cannot be combined with --expert-cache or --expert-profile until the GPU expert contract matches\n");
         return 2;
     }
 
@@ -576,7 +576,7 @@ int Model::apply_options(LoadState& ls) {
     // for that floor, so a native pack's experts run there on ggml-cpu (every AVX2 kernel is behind cpu_avx2_ok).
     const char* isa_floor = strata::kernels::cpu::isa_floor_build();
     if (!strata::kernels::cpu::cpu_avx2_ok() && isa_floor[0] == '\0') {
-        std::fprintf(stderr, "strata generate: this CPU (%s) does not support AVX2 with FMA and F16C, which this engine's "
+        std::fprintf(stderr, "error: strata generate: this CPU (%s) does not support AVX2 with FMA and F16C, which this engine's "
                              "CPU expert kernels need; Strata runs on Intel Haswell (2013), AMD Zen (2017) or newer. "
                              "Older CPUs are EXPERIMENTAL and slow: setup compiles an engine for them on this PC "
                              "(STRATA_ISA_FLOOR)\n",
@@ -586,7 +586,7 @@ int Model::apply_options(LoadState& ls) {
     if (isa_floor[0] != '\0') {
         const bool avx_floor = std::strcmp(isa_floor, "avx") == 0;
         if (avx_floor ? !strata::kernels::cpu::cpu_avx1_ok() : !strata::kernels::cpu::cpu_sse42_ok()) {
-            std::fprintf(stderr, "strata generate: this engine is the older-CPU build for %s, which this CPU (%s) does "
+            std::fprintf(stderr, "error: strata generate: this engine is the older-CPU build for %s, which this CPU (%s) does "
                                  "not have%s\n", avx_floor ? "AVX" : "SSE4.2 with POPCNT",
                          strata::kernels::cpu::cpu_name().c_str(),
                          avx_floor ? "; compile it with STRATA_ISA_FLOOR=none" : "");
@@ -601,14 +601,14 @@ int Model::apply_options(LoadState& ls) {
     }
 #else
     if (o.cpu_oracle_q8_0) {
-        std::fprintf(stderr, "strata generate: --cpu-oracle-q8-0 is the x86 Q8_0 activation contract; this CPU uses the "
+        std::fprintf(stderr, "error: strata generate: --cpu-oracle-q8-0 is the x86 Q8_0 activation contract; this CPU uses the "
                              "scalar quantizer\n");
         return 2;
     }
 #endif
 
     if (!o.native_head_gguf.empty() && !o.stream_token) {
-        std::fprintf(stderr, "--native-head-gguf requires --stream-token\n");
+        std::fprintf(stderr, "error: --native-head-gguf requires --stream-token\n");
         return 2;
     }
     return 0;
@@ -628,13 +628,13 @@ int Model::read_geometry(LoadState& ls) {
             strata::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
             std::string gerr;
             if (!strata::core::geometry_from_gguf(model_gguf, g, K, gerr)) {
-                std::fprintf(stderr, "strata generate: %s\n", gerr.c_str());
+                std::fprintf(stderr, "error: strata generate: %s\n", gerr.c_str());
                 return 1;
             }
             std::string mismatch;
             const int shape = strata::core::find_kernel_shape(g, mismatch);
             if (shape < 0) {
-                std::fprintf(stderr, "strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
+                std::fprintf(stderr, "error: strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
                 return 1;
             }
             strata::core::set_kernel_shape(shape);
@@ -659,14 +659,14 @@ int Model::read_geometry(LoadState& ls) {
                     std::string perr;
                     if (!(a1 && a2 && a3) ||
                         !strata::kernels::ple_consts_from_arrays(pm, pv, po, 0, ls.ple_consts_run, perr)) {
-                        std::fprintf(stderr, "strata generate: %s: the PLE hash constants in the model file are not usable: %s\n",
+                        std::fprintf(stderr, "error: strata generate: %s: the PLE hash constants in the model file are not usable: %s\n",
                                      o.native_preset.c_str(), (a1 && a2 && a3) ? perr.c_str() : "one of the three arrays is missing");
                         return 1;
                     }
                 }
             }
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata generate: reading the model's geometry from %s: %s\n",
+            std::fprintf(stderr, "error: strata generate: reading the model's geometry from %s: %s\n",
                          o.native_preset.c_str(), e.what());
             return 1;
         }
@@ -694,7 +694,7 @@ int Model::resolve_rope(LoadState& ls) {
         if (gguf_rope_type == "linear") rope_cfg.type = RST::Linear;
         else if (gguf_rope_type == "yarn") rope_cfg.type = RST::YaRN;
         else if (gguf_rope_type != "none") {
-            std::fprintf(stderr, "strata generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
+            std::fprintf(stderr, "error: strata generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
                          o.native_preset.c_str(), gguf_rope_type.c_str());
             return 2;
         }
@@ -728,7 +728,7 @@ int Model::resolve_rope(LoadState& ls) {
     // (rope_scaling.hpp): the CLI ranges above cannot see a model-file value, nor a combination such as a
     // --rope-freq-scale that turns the resolved factor non-finite.
     if (const char* why = strata::kernels::rope_scaling_invalid(rope_cfg)) {
-        std::fprintf(stderr, "strata generate: invalid rope scaling configuration: %s (type %s, factor %g, "
+        std::fprintf(stderr, "error: strata generate: invalid rope scaling configuration: %s (type %s, factor %g, "
                              "freq_scale %g, base %g, original context %g)\n",
                      why, rope_cfg.type == RST::YaRN ? "yarn" : rope_cfg.type == RST::Linear ? "linear" : "none",
                      rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.orig_ctx);
@@ -763,7 +763,7 @@ int Model::load_expert_layout(LoadState& ls) {
     // every quantized tensor in its GGUF form, so it needs --native (the dense projections, head and embedding
     // come from the model file) and runs its experts in verify windows only (--spec).
     if (!strata::kernels::cpu::expert_layout_load(o.pack, g.n_layers, g.n_expert, g.n_embd, g.n_ff, err)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
         return 1;
     }
     // Every layer's formats must have GPU expert kernels and a prompt-path dequantizer, checked here, before
@@ -773,7 +773,7 @@ int Model::load_expert_layout(LoadState& ls) {
     for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
         const auto& f = lay.fmt[(size_t) l];
         if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
-            std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
+            std::fprintf(stderr, "error: strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
                                  "engine has no GPU kernels for\n", (long long) l,
                          strata::ggml_type_name((uint32_t) f.gu_type), strata::ggml_type_name((uint32_t) f.d_type),
                          f.gu_type, f.d_type);
@@ -822,12 +822,12 @@ int Model::select_devices(LoadState& ls) {
         int n_vis = 0;
         if (cudaGetDeviceCount(&n_vis) != cudaSuccess || primary_device >= n_vis) {
             cudaGetLastError();
-            std::fprintf(stderr, "strata generate: STRATA_PRIMARY_DEVICE=%d: no such visible device (%d visible)\n",
+            std::fprintf(stderr, "error: strata generate: STRATA_PRIMARY_DEVICE=%d: no such visible device (%d visible)\n",
                          primary_device, n_vis);
             return 2;
         }
         if (cudaSetDevice(primary_device) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: STRATA_PRIMARY_DEVICE=%d: cudaSetDevice failed: %s\n",
+            std::fprintf(stderr, "error: strata generate: STRATA_PRIMARY_DEVICE=%d: cudaSetDevice failed: %s\n",
                          primary_device, cudaGetErrorString(cudaGetLastError()));
             return 1;
         }
@@ -901,7 +901,7 @@ int Model::select_devices(LoadState& ls) {
             o.pcie_probe_gbps = bw;
         } else {
             o.pcie_frac = base;
-            std::fprintf(stderr, "strata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
+            std::fprintf(stderr, "warning: strata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
         }
         if (!spill_discrete_gpu()) {
             o.pcie_frac = strata::kPcieShareIntegrated;
@@ -922,7 +922,7 @@ int Model::load_embedding(LoadState&) {
         if (!strata::kernels::cpu::cpu_features().usable()) {
             std::error_code ec;
             const std::filesystem::path pk(o.pack);
-            std::fprintf(stderr, "strata generate: %s has no native_experts.txt, so it is read as the canonical Q2_0 "
+            std::fprintf(stderr, "error: strata generate: %s has no native_experts.txt, so it is read as the canonical Q2_0 "
                                  "pack, whose CPU kernel needs AVX-512.\n"
                                  "        An NVFP4, i-quant or Unsloth pack has that file in the folder given as --pack "
                                  "and runs on an AVX2 CPU as well;\n",
@@ -944,14 +944,14 @@ int Model::load_embedding(LoadState&) {
     if (native_pack) {
         if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||
             (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
-            std::fprintf(stderr, "strata generate: %s is a native (IQ) pack: it needs --model SHARD1, --spec T (T >= 2) "
+            std::fprintf(stderr, "error: strata generate: %s is a native (IQ) pack: it needs --model SHARD1, --spec T (T >= 2) "
                                  "and --prefill CHUNK\n", o.pack.c_str());
             return 2;
         }
         const auto embed_t0 = std::chrono::steady_clock::now();
         if (!native_embed.load(o.embd_gguf.empty() ? o.native_shards : std::vector<std::string>{o.embd_gguf}, g.n_embd,
                                g.n_vocab, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         strata::core::set_native_embed(&native_embed);
@@ -973,7 +973,7 @@ int Model::find_skipped_tensors(LoadState& ls) {
     if (!o.keep_canonical) {
         if (!o.native_dense_gguf.empty() &&
             !strata::core::NativeDense::served_names(o.native_dense_gguf, o.native_ple_key, skip, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         if (!o.native_head_gguf.empty()) skip.insert("output.weight");
@@ -981,7 +981,7 @@ int Model::find_skipped_tensors(LoadState& ls) {
         if (!native_pack) skip.erase("blk.1.ple_key.weight");
         // #326: a --compat-bf16 pack (OrcaRouter IQ3_XXS) keeps its BF16 key in the arena
         if (native_pack && !strata::core::NativeDense::keep_unquantized_ple_key(o.pack, skip, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         if (native_pack) skip.insert("token_embd.weight");
@@ -1017,7 +1017,7 @@ int Model::load_dense_weights(LoadState& ls) {
     const bool hc_q8 = hc_req8_env && !multi_gpu;
     if (hc_q8) strata::core::WeightTable::hc_q8_names(g.n_layers, skip);
     if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
         return 1;
     }
     if (const cudaError_t ce = strata::core::allocate_device(&arena, pool_bytes,
@@ -1033,7 +1033,7 @@ int Model::load_dense_weights(LoadState& ls) {
             if ((cudaGetDeviceCount(&n_hip) != cudaSuccess || n_hip < 1) && ::access("/dev/kfd", F_OK) == 0 &&
                 ::access("/dev/kfd", R_OK | W_OK) != 0) {
                 cudaGetLastError();
-                std::fprintf(stderr, "strata generate: no GPU is visible (%s) and this user cannot open /dev/kfd "
+                std::fprintf(stderr, "error: strata generate: no GPU is visible (%s) and this user cannot open /dev/kfd "
                                      "(permission denied): it is not another program holding the GPU. Add your user to "
                                      "the render and video groups - sudo usermod -aG render,video $USER - then log out "
                                      "and in again\n", cudaGetErrorString(ce));
@@ -1043,7 +1043,7 @@ int Model::load_dense_weights(LoadState& ls) {
 #endif
         size_t free_b = 0, total_b = 0;
         cudaMemGetInfo(&free_b, &total_b);
-        std::fprintf(stderr, "strata generate: cudaMalloc(%llu) for the weight arena failed (%s): %llu MiB of %llu "
+        std::fprintf(stderr, "error: strata generate: cudaMalloc(%llu) for the weight arena failed (%s): %llu MiB of %llu "
                              "MiB VRAM free on this GPU. The arena is allocated first, before the KV and expert "
                              "caches: another program (or an engine that is still exiting) holds the rest - "
                              "nvidia-smi / rocm-smi lists them\n",
@@ -1067,12 +1067,12 @@ int Model::load_dense_weights(LoadState& ls) {
         return s;
     };
     if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
         return 1;
     }
     if (hc_q8) {
         uint64_t qb = 0;
-        if (!wt.load_hc_q8(o.pack, qb, err)) { std::fprintf(stderr, "strata generate: %s\n", err.c_str()); return 1; }
+        if (!wt.load_hc_q8(o.pack, qb, err)) { std::fprintf(stderr, "error: strata generate: %s\n", err.c_str()); return 1; }
         std::fprintf(stderr, "strata generate: STRATA_HC_REQ8: hyper-connection projections as int8 + fp32/32 scales, "
                              "%llu MiB\n", (unsigned long long) (qb >> 20));
     }
@@ -1083,14 +1083,14 @@ int Model::load_dense_weights(LoadState& ls) {
 
     if (!o.native_dense_gguf.empty()) {
         if (!native_dense.load(o.native_dense_gguf, wt, err, o.native_ple_key, 0, multi_gpu ? 0 : -1)) {
-            std::fprintf(stderr, "strata generate: native dense projections: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: native dense projections: %s\n", err.c_str());
             return 1;
         }
         std::fprintf(stderr, "strata generate: %zu native projection matrices, %.2f MiB of weights, in %.1f s\n",
                      native_dense.tensor_count(), (double) native_dense.weight_bytes() / (1024.0 * 1024.0), load_s());
     }
     if (multi_gpu && !ls.late_weights && !load_card_layers(wt, native_dense, layer_arenas, 0, split_at[0], err)) {
-        std::fprintf(stderr, "strata generate: layer split, CUDA0 weights: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata generate: layer split, CUDA0 weights: %s\n", err.c_str());
         return 1;
     }
     return 0;
@@ -1128,14 +1128,14 @@ int Model::configure_layers(LoadState&) {
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
             gpu::copy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
                 cudaSuccess) {
-            std::fprintf(stderr, "strata generate: cannot allocate the image position table\n");
+            std::fprintf(stderr, "error: strata generate: cannot allocate the image position table\n");
             return 1;
         }
         strata::kernels::mrope_table_set(d_mrope);
     }
     strata::kernels::ple_set_native_postops(o.native_ple_postops);
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
-        std::fprintf(stderr, "strata generate: --max-context %lld cannot hold %zu prompt + %lld new tokens\n",
+        std::fprintf(stderr, "error: strata generate: --max-context %lld cannot hold %zu prompt + %lld new tokens\n",
                      (long long) o.max_context, o.tokens.size(), (long long) o.max_new);
         return 2;
     }
@@ -1148,7 +1148,7 @@ int Model::configure_layers(LoadState&) {
     // `bench/micro/graph_node_cost.cu` measures the same kernels on a real stream at 3.63 us ungrapped and
     // 0.805 us inside a graph.  **That is an ~8x penalty on every launch in the engine.**
     if (gpu::create_stream_with_flags(&main_stream, cudaStreamNonBlocking) != cudaSuccess) {
-        std::fprintf(stderr, "strata generate: cannot create the main stream\n");
+        std::fprintf(stderr, "error: strata generate: cannot create the main stream\n");
         return 1;
     }
     main_cs = (void*) main_stream;
@@ -1164,20 +1164,20 @@ int Model::configure_layers(LoadState&) {
     if (!o.dump_halves.empty()) {
         half_dump = std::fopen(o.dump_halves.c_str(), "wb");
         if (half_dump == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_halves.c_str());
+            std::fprintf(stderr, "error: strata generate: cannot write %s\n", o.dump_halves.c_str());
             return 1;
         }
         const size_t n = (size_t) g.n_layers * (size_t) half_stride;
         if (strata::core::allocate_host((void**) &half_stage, n * sizeof(float), cudaHostAllocDefault,
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: cannot pin the half-dump staging buffer\n");
+            std::fprintf(stderr, "error: strata generate: cannot pin the half-dump staging buffer\n");
             return 1;
         }
         ss.block.dump = half_stage;
     }
 
     if (strata::core::doorbell_init(g, K, db) == 0) {
-        std::fprintf(stderr, "strata generate: doorbell_init failed\n");
+        std::fprintf(stderr, "error: strata generate: doorbell_init failed\n");
         return 1;
     }
     ss.db = &db;
@@ -1213,7 +1213,7 @@ int Model::load_ple(LoadState& ls) {
             if (pio.mode != strata::kernels::PleIo::Direct || !pio.io_thread) pio.keepalive_ms = 0;
         }
         if (!ple_table.open(o.ple_gguf, err, pio)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         // 0.2.7 (R9700 measurement): keep the table resident in RAM when the PC can afford it.  The rows of a
@@ -1257,11 +1257,11 @@ int Model::load_ple(LoadState& ls) {
                                  (double) *available / (1ull << 30));
                 } else {
                     // Back to what was asked for; a table that cannot be mapped must not stop the engine.
-                    std::fprintf(stderr, "strata generate: resident PLE table failed (%s); keeping direct reads\n",
+                    std::fprintf(stderr, "warning: strata generate: resident PLE table failed (%s); keeping direct reads\n",
                                  ram_err.c_str());
                     pio = direct_pio;
                     if (!ple_table.open(o.ple_gguf, err, pio)) {
-                        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
                         return 1;
                     }
                 }
@@ -1290,7 +1290,7 @@ int Model::load_ple(LoadState& ls) {
                     pio.mode = strata::kernels::PleIo::Mmap;
                     pio.keepalive_ms = 0;
                     if (!ple_table.open(o.ple_gguf, err, pio)) {
-                        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
                         return 1;
                     }
                 } else {
@@ -1332,7 +1332,7 @@ int Model::load_ple(LoadState& ls) {
         const strata::core::WeightRef* wnc = wt.find("blk.1.ple_norm_conv.weight");
         const strata::core::WeightRef* wc = wt.find("blk.1.ple_conv1d.weight");
         if (!wk || !wv || !wnk || !wnq || !wnc || !wc) {
-            std::fprintf(stderr, "strata generate: the pack has no blk.1.ple_* tensors, so the PLE cannot be "
+            std::fprintf(stderr, "error: strata generate: the pack has no blk.1.ple_* tensors, so the PLE cannot be "
                                  "wired - and running without it is a DIFFERENT MODEL (LEDGER L123)\n");
             return 1;
         }
@@ -1348,7 +1348,7 @@ int Model::load_ple(LoadState& ls) {
         if (o.native_ple_key && wk->quantized()) {
             if (!wk->native_data || (wk->native_type != 42 && wk->native_type != 18 && wk->native_type != 23 &&
                                      wk->native_type != 8) || !wk->native_q8_1) {
-                std::fprintf(stderr, "strata generate: native PLE key is absent or incompatible\n");
+                std::fprintf(stderr, "error: strata generate: native PLE key is absent or incompatible\n");
                 return 1;
             }
             ss.ple.w.key_native_data = wk->native_data;
@@ -1367,7 +1367,7 @@ int Model::load_ple(LoadState& ls) {
         const bool f16 = wc->kind == strata::core::WeightKind::F16InF32 ||
                          (wc->kind == strata::core::WeightKind::Verbatim && wc->code_bits == 0);
         if (!f16 || wc->bytes != (uint64_t) wc->elements * 2) {
-            std::fprintf(stderr, "strata generate: blk.1.ple_conv1d.weight is not stored as F16 (pack index kind %d, "
+            std::fprintf(stderr, "error: strata generate: blk.1.ple_conv1d.weight is not stored as F16 (pack index kind %d, "
                                  "%llu B for %lld values); the PLE conv1d kernel reads F16 - repack with "
                                  "tools/iq_pack.py\n",
                          (int) wc->kind, (unsigned long long) wc->bytes, (long long) wc->elements);
@@ -1377,7 +1377,7 @@ int Model::load_ple(LoadState& ls) {
         ss.ple.consts = ls.ple_consts_run;
         for (int h = 0; h < strata::kernels::PLE_N_HEADS; ++h) {   // the hash may only reach rows the table has
             if (ls.ple_consts_run.offset[h] + ls.ple_consts_run.vocab[h] > ple_table.rows()) {
-                std::fprintf(stderr, "strata generate: PLE head %d reaches row %llu but the table has %llu rows (the model file's hash constants do not fit its PLE table)\n",
+                std::fprintf(stderr, "error: strata generate: PLE head %d reaches row %llu but the table has %llu rows (the model file's hash constants do not fit its PLE table)\n",
                              h, (unsigned long long) (ls.ple_consts_run.offset[h] + ls.ple_consts_run.vocab[h]),
                              (unsigned long long) ple_table.rows());
                 return 1;
@@ -1394,7 +1394,7 @@ int Model::load_ple(LoadState& ls) {
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
             strata::core::allocate_device((void**) &ple_scratch, strata::core::ple_run_scratch_bytes(),
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: the PLE buffers failed\n");
+            std::fprintf(stderr, "error: strata generate: the PLE buffers failed\n");
             return 1;
         }
         ss.ple.emb_dev = ple_emb_dev;
@@ -1408,7 +1408,7 @@ int Model::load_ple(LoadState& ls) {
     if (strata::core::allocate_device(&d_parts, (size_t) K * g.n_embd * 4,
         {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
         gpu::set_bytes(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {
-        std::fprintf(stderr, "strata generate: the parts buffer failed\n");
+        std::fprintf(stderr, "error: strata generate: the parts buffer failed\n");
         return 1;
     }
     return 0;
@@ -1418,7 +1418,7 @@ int Model::load_expert_profile(LoadState&) {
     if (!o.expert_profile.empty()) {
         int64_t pslots = 0;
         if (!strata::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, profile, pslots, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         // An explicit number truncates the ranked list ("what would 2,000 slots give" without rebuilding the
@@ -1473,11 +1473,11 @@ int Model::create_sessions(LoadState&) {
         const int64_t hi0 = multi_gpu ? split_at[0] : -1;
         if (strata::core::allocate_device(&sbuf, strata::core::session_bytes(g, o.max_context, K),
             {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: session state allocation failed\n");
+            std::fprintf(stderr, "error: strata generate: session state allocation failed\n");
             return 1;
         }
         if (strata::core::session_init(g, o.max_context, K, sbuf, ss) == 0) {
-            std::fprintf(stderr, "strata generate: session_init failed\n");
+            std::fprintf(stderr, "error: strata generate: session_init failed\n");
             return 1;
         }
         strata::core::session_set_layers(ss, g, 0, hi0);
@@ -1491,12 +1491,12 @@ int Model::create_sessions(LoadState&) {
         // (#167) nothing else zeroes this state before the prompt path or the verifier reads it
         strata::core::session_zero(ss, g, nullptr, main_cs);
         if (gpu::synchronize_device() != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: zeroing the session state failed\n");
+            std::fprintf(stderr, "error: strata generate: zeroing the session state failed\n");
             return 1;
         }
         if (!o.ple_gguf.empty()) {
             if (!ss.ple.ready()) {
-                std::fprintf(stderr, "strata generate: the PLE run is not ready after construction\n");
+                std::fprintf(stderr, "error: strata generate: the PLE run is not ready after construction\n");
                 return 1;
             }
             std::fprintf(stderr, "strata generate: PLE on, table %llu rows of %s\n",
@@ -1512,7 +1512,7 @@ int Model::create_sessions(LoadState&) {
             {"other", "Device allocations", "Model working buffers"}) !=
                 cudaSuccess ||
             strata::core::session_init(g, o.max_context, K, sbuf_s, st.ss) == 0) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: the session state failed\n", st.dev);
+            std::fprintf(stderr, "error: strata generate: layer split, CUDA%d: the session state failed\n", st.dev);
             return 1;
         }
         strata::core::session_set_layers(st.ss, g, st.lb, st.le);
@@ -1520,7 +1520,7 @@ int Model::create_sessions(LoadState&) {
         const strata::core::WeightRef* wo_s = st.wt.find("output.weight");
         if (wo_s == nullptr ||
             (last && !o.native_head_gguf.empty() && !st.head.load(o.native_head_shards, g.n_embd, wo_s->ne1, err))) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d head: %s%s\n", st.dev,
+            std::fprintf(stderr, "error: strata generate: layer split, CUDA%d head: %s%s\n", st.dev,
                          wo_s == nullptr ? "output.weight is missing" : err.c_str(),
                          wo_s == nullptr ? "" : vram_free_note().c_str());
             return 1;
@@ -1577,12 +1577,12 @@ int Model::load_drafter_and_head(LoadState& ls) {
     // arena registers tens of GiB of host pages, like the drafter above - WDDM then refused the head's cudaMalloc on
     // a 16 GB card with the desktop on the iGPU ("native head upload: out of memory" with GiBs free).
     wo = wt.find("output.weight");
-    if (wo == nullptr) { std::fprintf(stderr, "strata generate: output.weight is missing\n"); return 1; }
+    if (wo == nullptr) { std::fprintf(stderr, "error: strata generate: output.weight is missing\n"); return 1; }
     n_vocab = wo->ne1;
     if (!o.native_head_gguf.empty() && !multi_gpu) {   // a layer split's head is on its last stage
         const auto head_t0 = std::chrono::steady_clock::now();
         if (!native_head.load(o.native_head_shards, g.n_embd, n_vocab, err)) {
-            std::fprintf(stderr, "strata generate: %s%s\n", err.c_str(), vram_free_note().c_str());
+            std::fprintf(stderr, "error: strata generate: %s%s\n", err.c_str(), vram_free_note().c_str());
             return 1;
         }
         std::fprintf(stderr, "strata generate: experimental native %s head, %llu bytes, in %.1f s\n",
@@ -1595,7 +1595,7 @@ int Model::load_drafter_and_head(LoadState& ls) {
     if (strata::core::allocate_device(&d_logits, (size_t) n_vocab * 4,
         {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
         (void) cudaGetLastError();
-        std::fprintf(stderr, "strata generate: the logits buffer failed%s\n", vram_free_note().c_str());
+        std::fprintf(stderr, "error: strata generate: the logits buffer failed%s\n", vram_free_note().c_str());
         return 1;
     }
     // Create the additional contexts after MTP has secured CUDA0 memory.
@@ -1677,7 +1677,7 @@ int Model::open_expert_source(LoadState&) {
 #endif
         const std::string e = strata::core::device_code_error();
         if (!e.empty()) {
-            std::fprintf(stderr, "strata generate: this engine has no code for %s (sm_%d%d): %s - rebuild it for this "
+            std::fprintf(stderr, "error: strata generate: this engine has no code for %s (sm_%d%d): %s - rebuild it for this "
                                  "card (setup does: START-HERE.bat --setup)\n", name, p.major, p.minor, e.c_str());
             return 1;
         }
@@ -1689,7 +1689,7 @@ int Model::open_expert_source(LoadState&) {
         // checked against the files first) - no 30-77 GB copy of the experts on the disk
         src.set_gguf(o.native_preset);
         if (!src.open(o.pack, g.n_layers, g.n_expert, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         std::fprintf(stderr, "strata generate: experts via mmap (%s)\n",
@@ -1740,7 +1740,7 @@ int Model::open_expert_source(LoadState&) {
         if (cudaLaunchHostFunc(nullptr, [](void*) {}, nullptr) != cudaSuccess ||
             gpu::synchronize_stream(nullptr) != cudaSuccess) {
             (void) cudaGetLastError();
-            std::fprintf(stderr, "strata generate: could not warm up the GPU host-callback thread (continuing)\n");
+            std::fprintf(stderr, "warning: strata generate: could not warm up the GPU host-callback thread (continuing)\n");
         } else {
             std::fprintf(stderr, "strata generate: GPU host-callback thread started before host-core pinning\n");
         }
@@ -1989,7 +1989,7 @@ int Model::size_expert_cache(LoadState&) {
                     ? ", a smaller --vram-reserve-mib (" + std::to_string(o.vram_reserve_mib) + " now; " +
                           std::to_string(kSmallReserveMib) + " is enough on a small card)"
                     : std::string();
-            std::fprintf(stderr, "strata generate: no VRAM is left for the expert cache: it needs at least %lld slots "
+            std::fprintf(stderr, "error: strata generate: no VRAM is left for the expert cache: it needs at least %lld slots "
                                  "(%lld MiB), about %lld MiB more than this card has free. To make room: a smaller "
                                  "--max-context (the session, mostly its KV cache, takes %lld MiB at %lld tokens), "
                                  "--kv q4_0, the English draft subset (setup --draft-vocab en; the draft head takes "
@@ -2090,7 +2090,7 @@ int Model::open_expert_cache(LoadState& ls) {
     }
     if (o.expert_cache > 0) {
         if (!open_expert_pages(o.expert_cache, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         std::fprintf(stderr, "strata generate: expert cache %lld slots, %.2f GiB of VRAM; policy is\n",
@@ -2142,7 +2142,7 @@ int Model::check_nibble_residency(LoadState&) {
                     ++missing;
                 }
             if (missing > 0) {
-                std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE refuses the start: layer %lld has %lld of its %lld "
+                std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE refuses the start: layer %lld has %lld of its %lld "
                                      "experts out of CUDA%d's VRAM (expert %lld the first) - every expert must be resident "
                                      "(a profile that ranks every pair and room on the card; STRATA_EXPERT_NIBBLE_SKIP="
                                      "<layers> keeps some layers' smaller GGUF slots)\n", (long long) l, (long long) missing,
@@ -2163,7 +2163,7 @@ int Model::open_remote_experts(LoadState& ls) {
     const bool multi_remote = o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
     if (o.expert_cache_remote[0] > 0) {
         if (o.expert_cache <= 0 || profile.empty() || o.no_pool) {
-            std::fprintf(stderr, "strata generate: remote experts need --expert-profile, "
+            std::fprintf(stderr, "error: strata generate: remote experts need --expert-profile, "
                                  "a CUDA0 expert cache and the expert pool\n");
             return 2;
         }
@@ -2235,7 +2235,7 @@ int Model::open_remote_experts(LoadState& ls) {
             if (!remote_experts[(size_t) r].open(ls.remote_dev[r], o.expert_cache_remote[(size_t) r],
                      g.n_layers, g.n_expert, by_device[(size_t) r], xcache, *srcp, claimed, err,
                      o.expert_cache_remote_auto[(size_t) r])) {
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
                 return 1;
             }
             std::fprintf(stderr, "strata generate: CUDA%d: %lld additional experts, %.2f GiB; "
@@ -2247,13 +2247,13 @@ int Model::open_remote_experts(LoadState& ls) {
     // ---- Multi-GPU: the second GPU's expert tier, filled with the ranked pairs the primary does not hold
     if (o.peer_device >= 1) {
         if (profile.empty() || srcp == nullptr || o.expert_cache <= 0) {
-            std::fprintf(stderr, "strata generate: --peer-device needs --expert-profile and the expert cache\n");
+            std::fprintf(stderr, "error: strata generate: --peer-device needs --expert-profile and the expert cache\n");
             return 1;
         }
         const auto tp0 = Clock::now();
         if (!peer.open(o.peer_device, profile, xcache, *srcp, g.n_layers, g.n_expert, o.peer_reserve_mib, o.peer_slots,
                        err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         std::fprintf(stderr, "strata generate: peer GPU %d: %lld experts, %.2f GiB (filled in %.1f s); with the primary's "
@@ -2301,7 +2301,7 @@ int Model::wire_expert_paths(LoadState&) {
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
             strata::core::allocate_device((void**) &d_hit_out, (size_t) K * g.n_embd * 4,
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: the R4 hit path could not allocate its device buffers\n");
+            std::fprintf(stderr, "error: strata generate: the R4 hit path could not allocate its device buffers\n");
             return 1;
         }
         drive.d.cache = &xcache;
@@ -2321,7 +2321,7 @@ int Model::wire_expert_paths(LoadState&) {
         drive.d.h_slot.resize((size_t) K);
         cudaEvent_t hit_done = nullptr;
         if (gpu::create_event(&hit_done) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: the hit path could not create its probe event\n");
+            std::fprintf(stderr, "error: strata generate: the hit path could not create its probe event\n");
             return 1;
         }
         drive.d.hit_done = (void*) hit_done;
@@ -2338,13 +2338,13 @@ int Model::wire_expert_paths(LoadState&) {
     // "every stage is free".  Refusing is the fix.
     if (o.stage_timing) {
         if (!o.no_capture) {
-            std::fprintf(stderr, "strata generate: --stage-timing records CUDA events inside the layer path, "
+            std::fprintf(stderr, "error: strata generate: --stage-timing records CUDA events inside the layer path, "
                                  "and an event record inside a stream capture is silently dropped. Pass "
                                  "--no-capture as well.\n");
             return 2;
         }
         if (!strata::core::stage_timing_enable()) {
-            std::fprintf(stderr, "strata generate: stage_timing_enable failed\n");
+            std::fprintf(stderr, "error: strata generate: stage_timing_enable failed\n");
             return 1;
         }
         strata::core::stage_timing_name(0, "gr_read (attn)");
@@ -2368,13 +2368,13 @@ int Model::wire_expert_paths(LoadState&) {
     }
     if (!o.dump_routing.empty()) {
         if (o.no_pool) {
-            std::fprintf(stderr, "strata generate: --dump-routing needs the expert pool; the routed ids reach "
+            std::fprintf(stderr, "error: strata generate: --dump-routing needs the expert pool; the routed ids reach "
                                  "the host through the doorbell the pool reads. Drop --no-pool.\n");
             return 2;
         }
         routing = std::fopen(o.dump_routing.c_str(), "wb");
         if (routing == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_routing.c_str());
+            std::fprintf(stderr, "error: strata generate: cannot write %s\n", o.dump_routing.c_str());
             return 1;
         }
         drive.routing = routing;
@@ -2412,7 +2412,7 @@ int Model::capture_graphs(LoadState&) {
         // stage's state - a split runs its layers on the stages' verifiers (serve) or prefill stage chain
         if (!strata::core::session_capture(wt, g, ss, d_parts, gr, err, /*split=*/o.gpu_stages, 0,
                                            multi_gpu ? split_at[0] : -1)) {
-            std::fprintf(stderr, "strata generate: session_capture: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: session_capture: %s\n", err.c_str());
             return 1;
         }
     }
@@ -2428,7 +2428,7 @@ int Model::capture_graphs(LoadState&) {
     // Refusing is the fix.  `--no-pool` is the explicit way to say "I want the GPU-only floor".
     if (o.no_capture && !o.no_pool) {
         std::fprintf(stderr,
-                     "strata generate: --no-capture runs `session_token`, which has NO CPU expert pool hook, so "
+                     "error: strata generate: --no-capture runs `session_token`, which has NO CPU expert pool hook, so "
                      "the routed experts would silently contribute nothing. Pass --no-pool as well if the "
                      "GPU-only floor is what you want.\n");
         return 2;
@@ -2438,13 +2438,13 @@ int Model::capture_graphs(LoadState&) {
     // than as a mistake.  `--no-capture` without `--no-pool` is already refused above, so this catches the pair.
     if (o.no_capture && !o.dump_layers.empty()) {
         std::fprintf(stderr,
-                     "strata generate: --dump-layers is written by `session_loop`; `--no-capture` runs "
+                     "error: strata generate: --dump-layers is written by `session_loop`; `--no-capture` runs "
                      "`session_token` instead, which never fills the staging buffer. Drop one of the two.\n");
         return 2;
     }
     if (o.no_capture && !o.dump_halves.empty()) {
         std::fprintf(stderr,
-                     "strata generate: --dump-halves is CAPTURED into the layer graphs, so it needs the "
+                     "error: strata generate: --dump-halves is CAPTURED into the layer graphs, so it needs the "
                      "captured path; `--no-capture` never records it. Drop one of the two.\n");
         return 2;
     }
@@ -2457,7 +2457,7 @@ int Model::capture_graphs(LoadState&) {
 bool Model::ready_remote_context(int dev) {
     double free_gib = 0;
     if (!strata::core::RemoteExperts::preflight(dev, free_gib, err)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
         return false;
     }
     std::fprintf(stderr, "strata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
@@ -2476,7 +2476,7 @@ int Model::build_hit_tables(bool dumping_layers) {
     // passing a default-constructed one is an error rather than a fallback.  (It was, and the guard caught it -
     // which is the point of the guard.)  One allocation at setup either way.
     if (!loop_scratch.init((size_t) K * g.n_embd * 4, err)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
         return 1;
     }
     // Plan v0.3 P4: with a PROFILE-filled cache the residency is static, so the hit decision moves onto the
@@ -2499,7 +2499,7 @@ int Model::build_hit_tables(bool dumping_layers) {
             strata::core::allocate_device((void**) &d_hit_count, sizeof(int32_t),
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
             put_residency(d_res) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: the device residency table could not be staged\n");
+            std::fprintf(stderr, "error: strata generate: the device residency table could not be staged\n");
             return 1;
         }
         thits.d_res = d_res;
@@ -2509,7 +2509,7 @@ int Model::build_hit_tables(bool dumping_layers) {
             if (strata::core::allocate_device((void**) &st->d_res, host_res.size() * sizeof(int32_t),
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
                 put_residency(st->d_res) != cudaSuccess) {
-                std::fprintf(stderr, "strata generate: layer split: CUDA%d residency table failed\n", st->dev);
+                std::fprintf(stderr, "error: strata generate: layer split: CUDA%d residency table failed\n", st->dev);
                 return 1;
             }
         }
@@ -2638,7 +2638,7 @@ bool Model::is_cpu_share_default_ok() {
         std::fprintf(stderr, "strata: the CPU prefill share is not armed by default: %s. STRATA_PREFILL_CPU_SHARE=auto "
                              "turns it on anyway\n", v.why.c_str());
     else if (std::strcmp(ev, "0") != 0)
-        std::fprintf(stderr, "strata: WARNING STRATA_PREFILL_CPU_SHARE=%s is set and kept, but %s: the share can slow "
+        std::fprintf(stderr, "warning: strata: STRATA_PREFILL_CPU_SHARE=%s is set and kept, but %s: the share can slow "
                              "prompts or fail on a machine this short of memory (STRATA_PREFILL_CPU_SHARE=0 turns it off)\n",
                      ev, v.why.c_str());
     return false;
@@ -3189,7 +3189,7 @@ strata::kernels::cpu::PoolAffinity measure_pool_affinity(strata::core::ExpertSou
             blobs[(size_t) l * kExperts + (size_t) j] = b;
         }
     if (!have) {
-        std::fprintf(stderr, "strata generate: --pool-affinity measure needs a native pack with its experts in RAM; "
+        std::fprintf(stderr, "warning: strata generate: --pool-affinity measure needs a native pack with its experts in RAM; "
                              "the layout stays all\n");
         return cpu::PoolAffinity::All;
     }

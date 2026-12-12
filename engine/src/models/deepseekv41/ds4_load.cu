@@ -1180,7 +1180,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
             // crashed in eg_issue - so refuse the pack once, with the type's name, before any token is read.
             int fmt;
             if (tw == nullptr) {
-                std::fprintf(stderr, "ds4: Engram layer %s: engram.embed.weight is missing from the pack\n", id.c_str());
+                std::fprintf(stderr, "error: ds4: Engram layer %s: engram.embed.weight is missing from the pack\n", id.c_str());
                 std::exit(2);
             } else if (tw->dtype == "MXFP8") {
                 fmt = 0;
@@ -1192,7 +1192,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
                 fmt = 3;   // (an old pack: FP8 codes in one tensor, their E8M0 scales in another)
             } else {
                 std::fprintf(stderr,
-                             "ds4: Engram layer %s: engram.embed.weight type %s is not one the Engram reader handles "
+                             "error: ds4: Engram layer %s: engram.embed.weight type %s is not one the Engram reader handles "
                              "(MXFP8, Q6_K, IQ4_NL)\n",
                              id.c_str(), tw->dtype.c_str());
                 std::exit(2);

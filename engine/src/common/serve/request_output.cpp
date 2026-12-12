@@ -217,6 +217,9 @@ void emit_line(const std::string& line) {
     if (telemetry)   // the server reads them apart from any request (a step may run inside a prompt read's scope)
         id.clear();
     std::lock_guard<std::mutex> lock(output_mutex);
+    // Keep protocol failures visible in stderr too; stdout framing stays unchanged for clients.
+    if (payload.starts_with("ERR ") || payload.starts_with("SERR "))
+        std::fprintf(stderr, "error: %s\n", payload.c_str());
     if (!id.empty())
         std::printf("R %s ", id.c_str());
     else if (!telemetry && !command_id.empty())

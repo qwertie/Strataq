@@ -104,7 +104,7 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
     s.gpu_experts_only = strata::settings().is_on("gpu-experts-only", false);
     s.step.lookahead = s.step.concurrent = s.step.model_lookahead = -1;   // chosen after reading unless given
     if (const std::string why = read_paged_settings(strata::settings(), s); !why.empty()) {
-        std::fprintf(stderr, "%s: %s\n", program.c_str(), why.c_str());
+        std::fprintf(stderr, "error: %s: %s\n", program.c_str(), why.c_str());
         return 2;
     }
     return -1;

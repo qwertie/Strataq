@@ -1454,7 +1454,7 @@ LightBuf* light_buf(cudaStream_t s, int k) {
         if (strata::core::allocate_device(&b.q, need,
             {"other", "Device allocations", "ds4 iq buffers"}) != cudaSuccess || strata::core::allocate_device(&b.d,
                 need / 32 * sizeof(float), {"other", "Device allocations", "ds4 iq buffers"}) != cudaSuccess) {
-            std::fprintf(stderr, "ds4 iq: the light sets' scratch (%zu MB) failed\n", need >> 20);
+            std::fprintf(stderr, "error: ds4 iq: the light sets' scratch (%zu MB) failed\n", need >> 20);
             return nullptr;
         }
         b.cap = need;

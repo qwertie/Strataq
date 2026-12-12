@@ -487,7 +487,7 @@ int run_paged_engine(int argc, char** argv) {
     }
     const std::string hop_refusal = get_split_hop_refusal(o);
     if (settings.remote_experts == "on" && !hop_refusal.empty()) {
-        std::fprintf(stderr, "%s: --remote-experts on: %s; use --remote-experts auto or off\n", kProgram.c_str(),
+        std::fprintf(stderr, "error: %s: --remote-experts on: %s; use --remote-experts auto or off\n", kProgram.c_str(),
                      hop_refusal.c_str());
         return 2;
     }
@@ -509,13 +509,13 @@ int run_paged_engine(int argc, char** argv) {
         settings.step.model_lookahead = window_rows.model - 1;
     if (const std::string why = strata::serve::get_step_settings_problem(settings.step, strata::kernels::kVerifyMaxT);
         !why.empty()) {
-        std::fprintf(stderr, "strata-qwen4: %s\n", why.c_str());
+        std::fprintf(stderr, "error: strata-qwen4: %s\n", why.c_str());
         return 2;
     }
     bool drafting = settings.step.lookahead > 0 && !o.mtp.empty();
     settings.drafter = settings.drafter && drafting;
     if (settings.step.lookahead > 0 && o.mtp.empty() && settings.suffix_draft == 0 && settings.lookup_chain == 0) {
-        std::fprintf(stderr, "strata-qwen4: --lookahead needs --mtp or --suffix-draft above 0\n");
+        std::fprintf(stderr, "error: strata-qwen4: --lookahead needs --mtp or --suffix-draft above 0\n");
         return 2;
     }
     // The paged engine owns the reserve, including its default. This also bypasses model.cpp's automatic
@@ -536,7 +536,7 @@ int run_paged_engine(int argc, char** argv) {
     if (o.resident_budget > 0 && settings.ram_mib < 0)
         settings.ram_mib = (int64_t) (o.resident_budget >> 20);
     if (o.expert_cache_per_layer) {
-        std::fprintf(stderr, "strata-qwen4: --expert-cache-per-layer: its experts share the page pool\n");
+        std::fprintf(stderr, "error: strata-qwen4: --expert-cache-per-layer: its experts share the page pool\n");
         return 2;
     }
     strata::core::session_set_pool_state(true);
@@ -583,13 +583,13 @@ int run_paged_engine(int argc, char** argv) {
         mc.d_host = static_cast<unsigned long long*>(
             strata::core::gpu_alloc_zeroed((size_t) (m.g.n_layers * m.g.n_expert) * sizeof(unsigned long long)));
         if (mc.d_host == nullptr) {
-            std::fprintf(stderr, "strata-qwen4: no room for the host expert table\n");
+            std::fprintf(stderr, "error: strata-qwen4: no room for the host expert table\n");
             return 1;
         }
         mc.ver->set_host_experts(mc.d_host);
     }
     if (const std::string why = get_unsupported_reason(m); !why.empty()) {
-        std::fprintf(stderr, "strata-qwen4: %s\n", why.c_str());
+        std::fprintf(stderr, "error: strata-qwen4: %s\n", why.c_str());
         return 2;
     }
     if (o.adapt_every > 0 && o.adapt_swaps > 0)   // the routings the engine's adaptive tier counts (the drafter's last)
@@ -598,7 +598,7 @@ int run_paged_engine(int argc, char** argv) {
     strata::core::ExpertFiles files;
     strata::core::RamExperts ram;
     if (!open_files(m, files, err) || !open_ram(m, cards, model_cards, settings, files, ram, err)) {
-        std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata-qwen4: %s\n", err.c_str());
         return 1;
     }
     m.use_expert_source(ram);
@@ -622,7 +622,7 @@ int run_paged_engine(int argc, char** argv) {
     // Live grouping needs up to kVerifyMaxT groups, each starting at group * kVerifyMaxT in the hand-offs.
     const int handoff_rows = strata::kernels::kVerifyMaxT * strata::kernels::kVerifyMaxT;
     if (!init_card_paths(m, conv, cards, model_cards, split, handoff_rows, err)) {
-        std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata-qwen4: %s\n", err.c_str());
         return 1;
     }
     if (drafting && !drafter.init(m, slots, err)) {   // (optional: the engine serves without it, as when it is off)
@@ -638,7 +638,7 @@ int run_paged_engine(int argc, char** argv) {
     model.facts.layer_split = layer_split;
     // (loaded for the pool's layout of the drafter's K/V, and its experts ranked; may be switched on later)
     if (drafting && !settings.drafter && !model.switch_drafter(false, err)) {
-        std::fprintf(stderr, "strata-qwen4: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata-qwen4: %s\n", err.c_str());
         return 1;
     }
     const int status = strata::serve::serve_paged_model(model, cards, ram, settings);
@@ -1024,7 +1024,7 @@ strata::core::LayerSizes PagedQwen::get_layer_sizes(uint64_t page) const {
     sizes.prompt = get_prompt_price();
     std::string err;
     if (layer_dense_.empty() && !m_.get_layer_bytes(strata::core::WeightTable(), layer_dense_, err)) {
-        std::fprintf(stderr, "%s: the layers' dense weights could not be priced, so the layer cut stays: %s\n",
+        std::fprintf(stderr, "warning: %s: the layers' dense weights could not be priced, so the layer cut stays: %s\n",
                      kProgram.c_str(), err.c_str());
         layer_dense_ok_ = false;
         layer_dense_.assign((size_t) g.n_layers, 0);
@@ -1523,7 +1523,7 @@ void PagedQwen::keep_read_by_all(const PagedParts& parts, const std::vector<int6
         saved[k] = &ahead[k].front();
     }
     if (std::string err; !keep_restore_point_from(parts, ids, tokens, false, &saved, err))
-        std::fprintf(stderr, "strata: the stopped prompt's restore point at token %lld was not kept: %s\n",
+        std::fprintf(stderr, "warning: strata: the stopped prompt's restore point at token %lld was not kept: %s\n",
                      (long long) tokens, err.c_str());
 }
 

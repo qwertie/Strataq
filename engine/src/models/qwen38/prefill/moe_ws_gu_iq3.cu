@@ -29,7 +29,7 @@ constexpr int GU_ROWS = 1280, GU_K = 2560, NB = GU_K / QK_K, NSTEP = 2 * NB, NT 
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "prefill ws: %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: prefill ws: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }

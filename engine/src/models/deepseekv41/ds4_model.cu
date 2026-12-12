@@ -71,13 +71,13 @@ void Model::Impl::prof_mark(const Dev& d, int stage) {
     std::lock_guard<std::mutex> lk(prof_mu);
     if (prof_failed) return;
     if (d.id < 0 || (size_t) d.id >= prof_pool.size()) {
-        std::fprintf(stderr, "ds4: profiling disabled: CUDA device %d is outside the event pool\n", d.id);
+        std::fprintf(stderr, "warning: ds4: profiling disabled: CUDA device %d is outside the event pool\n", d.id);
         prof_failed = true;
         return;
     }
     cudaError_t ce = cudaSetDevice(d.id);
     if (ce != cudaSuccess) {
-        std::fprintf(stderr, "ds4: profiling disabled: cudaSetDevice(%d): %s\n", d.id, cudaGetErrorString(ce));
+        std::fprintf(stderr, "warning: ds4: profiling disabled: cudaSetDevice(%d): %s\n", d.id, cudaGetErrorString(ce));
         prof_failed = true;
         return;
     }
@@ -86,7 +86,7 @@ void Model::Impl::prof_mark(const Dev& d, int stage) {
     if (pool.empty()) {
         ce = gpu::create_event(&e);
         if (ce != cudaSuccess) {
-            std::fprintf(stderr, "ds4: profiling disabled: cudaEventCreate on CUDA%d: %s\n", d.id,
+            std::fprintf(stderr, "warning: ds4: profiling disabled: cudaEventCreate on CUDA%d: %s\n", d.id,
                          cudaGetErrorString(ce));
             prof_failed = true;
             return;
@@ -97,7 +97,7 @@ void Model::Impl::prof_mark(const Dev& d, int stage) {
     }
     ce = gpu::record_event(e, d.st);
     if (ce != cudaSuccess) {
-        std::fprintf(stderr, "ds4: profiling disabled: cudaEventRecord on CUDA%d: %s\n", d.id,
+        std::fprintf(stderr, "warning: ds4: profiling disabled: cudaEventRecord on CUDA%d: %s\n", d.id,
                      cudaGetErrorString(ce));
         (void) gpu::destroy_event(e);
         prof_failed = true;
@@ -123,14 +123,14 @@ void Model::Impl::prof_collect() {
     if (sample_ok) {
         for (const ProfMark& m : prof_marks) {
             if (m.dev < 0 || (size_t) m.dev >= prof_pool.size()) {
-                std::fprintf(stderr, "ds4: profiling disabled: CUDA device %d is outside the event pool\n", m.dev);
+                std::fprintf(stderr, "warning: ds4: profiling disabled: CUDA device %d is outside the event pool\n", m.dev);
                 sample_ok = false;
                 break;
             }
             if (current_dev != m.dev) {
                 const cudaError_t ce = cudaSetDevice(m.dev);
                 if (ce != cudaSuccess) {
-                    std::fprintf(stderr, "ds4: profiling disabled: cudaSetDevice(%d): %s\n", m.dev,
+                    std::fprintf(stderr, "warning: ds4: profiling disabled: cudaSetDevice(%d): %s\n", m.dev,
                                  cudaGetErrorString(ce));
                     sample_ok = false;
                     break;
@@ -142,7 +142,7 @@ void Model::Impl::prof_collect() {
                 float ms = 0.0f;
                 const cudaError_t ce = gpu::get_elapsed_time(&ms, it->second, m.ev);
                 if (ce != cudaSuccess) {
-                    std::fprintf(stderr, "ds4: profiling disabled: cudaEventElapsedTime on CUDA%d: %s\n", m.dev,
+                    std::fprintf(stderr, "warning: ds4: profiling disabled: cudaEventElapsedTime on CUDA%d: %s\n", m.dev,
                                  cudaGetErrorString(ce));
                     sample_ok = false;
                     break;
@@ -278,7 +278,7 @@ bool Model::Impl::read_tokens(Dev& d, int slot, int n, int* out) {
     static long calls = 0;
     calls += n;
     if (fail_at > 0 && calls >= fail_at && calls - n < fail_at) {
-        std::fprintf(stderr, "ds4 sample: injected failure (STRATA_DS4_TEST_SAMPLE_FAIL=%ld)\n", fail_at);
+        std::fprintf(stderr, "error: ds4 sample: injected failure (STRATA_DS4_TEST_SAMPLE_FAIL=%ld)\n", fail_at);
         gpu::synchronize_stream(d.st);
         return false;
     }
@@ -287,7 +287,7 @@ bool Model::Impl::read_tokens(Dev& d, int slot, int n, int* out) {
     const cudaError_t waited = gpu::synchronize_stream(d.st);
     if (e == cudaSuccess) e = waited;
     if (e == cudaSuccess) return true;
-    std::fprintf(stderr, "ds4 sample: %s\n", cudaGetErrorString(e));
+    std::fprintf(stderr, "error: ds4 sample: %s\n", cudaGetErrorString(e));
     return false;
 }
 
@@ -387,7 +387,7 @@ void Model::Impl::save_profile() const {
     if (o.profile.empty() || o.profile_readonly) return;   // (--profile-readonly: a test keeps the file it read)
     std::string err;
     if (!strata::core::write_expert_counts(o.profile, (int64_t) prof.size() / g.n_exp, g.n_exp, prof, err))
-        std::fprintf(stderr, "ds4: %s\n", err.c_str());
+        std::fprintf(stderr, "error: ds4: %s\n", err.c_str());
 }
 
 std::vector<std::string> Model::Impl::info_lines() const {

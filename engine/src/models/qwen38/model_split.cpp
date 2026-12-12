@@ -138,7 +138,7 @@ int Model::skip_split_if_fits(LoadState& ls) {
         std::string perr;
         std::vector<uint64_t> layer_bytes;
         if (!get_layer_bytes(wt, layer_bytes, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         if (remote_caches || o.expert_profile.empty() ||
@@ -198,7 +198,7 @@ int Model::create_stages(LoadState& ls) {
         st.dev = split_devs[i];
         double free_gib = 0;   // A stage may use CUDA0; the preflight otherwise treats it as a helper GPU.
         if (st.dev != primary_device && !strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         const strata::core::OnDevice on(st.dev);
@@ -212,7 +212,7 @@ int Model::create_stages(LoadState& ls) {
         if (gpu::create_stream_with_flags(&st.stream, cudaStreamNonBlocking) != cudaSuccess ||
             gpu::create_stream_with_flags(&st.adapt_stream, cudaStreamNonBlocking) != cudaSuccess ||
             gpu::create_event_with_flags(&st.adapt_ev, cudaEventDisableTiming) != cudaSuccess) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: its streams failed\n", st.dev);
+            std::fprintf(stderr, "error: strata generate: layer split, CUDA%d: its streams failed\n", st.dev);
             return 1;
         }
         // --vision: this device's image-position table (the identity until a picture request), read by every rope
@@ -222,7 +222,7 @@ int Model::create_stages(LoadState& ls) {
                 {"other", "Device allocations", "Model working buffers"}) != cudaSuccess ||
                 gpu::copy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t), cudaMemcpyHostToDevice) !=
                     cudaSuccess) {
-                std::fprintf(stderr, "strata generate: layer split, CUDA%d: the image position table failed\n", st.dev);
+                std::fprintf(stderr, "error: strata generate: layer split, CUDA%d: the image position table failed\n", st.dev);
                 return 1;
             }
             strata::kernels::mrope_table_set(st.mrope);
@@ -305,7 +305,7 @@ int Model::place_layer_split(LoadState& ls) {
             !strata::core::WeightTable::pool_bytes(o.pack, ls.stage_wide_bytes, err, &ls.wide_skip) ||
             (!o.native_dense_gguf.empty() && !strata::core::NativeDense::weight_bytes_for(
                  o.native_dense_gguf, wt, o.native_ple_key, 0, 0, native_wide, err))) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
             return 1;
         }
         ls.stage_wide_bytes = strata::core::NativeDense::get_device_bytes(ls.stage_wide_bytes) + native_wide;
@@ -535,7 +535,7 @@ int Model::place_layer_split(LoadState& ls) {
         }
         if (plan.start_unchecked && !plan.cuts.empty()) split_diagnosis(plan.cuts);
         if (plan.cuts.empty()) {
-            std::fprintf(stderr, "strata generate: --layer-split auto: no valid split for %d GPUs (this model has %lld layers)\n",
+            std::fprintf(stderr, "error: strata generate: --layer-split auto: no valid split for %d GPUs (this model has %lld layers)\n",
                          ns, (long long) g.n_layers);
             return 2;
         }
@@ -544,7 +544,7 @@ int Model::place_layer_split(LoadState& ls) {
     }
     for (size_t i = 0; i < split_at.size(); ++i)
         if (split_at[i] >= g.n_layers) {
-            std::fprintf(stderr, "strata generate: --layer-split: layer %lld is past the last (%lld)\n",
+            std::fprintf(stderr, "error: strata generate: --layer-split: layer %lld is past the last (%lld)\n",
                          (long long) split_at[i], (long long) (g.n_layers - 1));
             return 2;
         }
@@ -581,7 +581,7 @@ int Model::load_late_weights(LoadState& ls) {
             cudaMemGetInfo(&before, &total_b);
             if (st != nullptr ? !load_stage_weights(*st, lb, le, ls.wide_skip)
                               : !load_card_layers(wt, native_dense, layer_arenas, lb, le, err)) {
-                if (st == nullptr) std::fprintf(stderr, "strata generate: layer split, CUDA0 weights: %s\n", err.c_str());
+                if (st == nullptr) std::fprintf(stderr, "error: strata generate: layer split, CUDA0 weights: %s\n", err.c_str());
                 return 1;
             }
             size_t fb = 0, tb = 0;
@@ -666,7 +666,7 @@ int Model::open_stage_caches(LoadState& ls) {
             sized.resize(keep);
         }
         if (!stage_open) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
+            std::fprintf(stderr, "error: strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
                          sized.empty() && !open_stage_pages ? "no room" : err.c_str());
             return 1;
         }
@@ -677,7 +677,7 @@ int Model::open_stage_caches(LoadState& ls) {
                 int64_t conv = 0;
                 for (const auto& pr : st.profile) conv += nib::layer(pr.first).on ? 1 : 0;
                 if (conv > 0 && !nib_c.begin(st.cache, conv, err)) {
-                    std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
+                    std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
                     return 1;
                 }
             }
@@ -689,14 +689,14 @@ int Model::open_stage_caches(LoadState& ls) {
                 const bool nib_pair = nib_c.active() && nib::layer(pr.first).on;   // STRATA_EXPERT_NIBBLE
                 if (b == nullptr || !(nib_pair ? nib_c.add(pr.first, pr.second, slot, b, err)
                                                : st.cache.fill_slot_blocking(slot, b, err, (int64_t) lay.blob_bytes(pr.first)))) {
-                    std::fprintf(stderr, "strata generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
+                    std::fprintf(stderr, "error: strata generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
                                  st.dev, (long long) filled, err.c_str());
                     return 1;
                 }
                 ++filled;
             }
             if (nib_c.active() && !nib_c.finish(err)) {
-                std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
+                std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
                 return 1;
             }
             // (STRATA_EXPERT_NIBBLE: a converted slot holds 4-bit codes, not the blob's bytes - the 4-bit check below is its check)
@@ -704,7 +704,7 @@ int Model::open_stage_caches(LoadState& ls) {
                                 !st.cache.verify_slot(st.cache.slot_of(st.profile[0].first, st.profile[0].second),
                                                       srcp->blob_stable(st.profile[0].first, st.profile[0].second), err,
                                                       (int64_t) lay.blob_bytes(st.profile[0].first)))) {
-                std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
+                std::fprintf(stderr, "error: strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
                              filled == 0 ? "nothing filled" : err.c_str());
                 return 1;
             }
@@ -713,7 +713,7 @@ int Model::open_stage_caches(LoadState& ls) {
                 while (c < st.profile.size() && !nib::layer(st.profile[c].first).on) ++c;
                 const auto& pc = st.profile[c];
                 if (!nib_c.check(pc.first, pc.second, srcp->blob_stable(pc.first, pc.second), err)) {
-                    std::fprintf(stderr, "strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
+                    std::fprintf(stderr, "error: strata generate: STRATA_EXPERT_NIBBLE: CUDA%d: %s\n", st.dev, err.c_str());
                     return 1;
                 }
                 std::set<int32_t> ls;
@@ -771,7 +771,7 @@ int Model::probe_split_start(LoadState&) {
         if (probe_ok) {
             std::fprintf(stderr, "strata generate: layer split auto: L2 probe: the split is startable on the live free figures\n");
         } else {
-            std::fprintf(stderr, "strata generate: layer split auto: L2 probe: CUDA%d cannot start the prompt path: "
+            std::fprintf(stderr, "warning: strata generate: layer split auto: L2 probe: CUDA%d cannot start the prompt path: "
                                  "a 512-token chunk needs %lld MiB of its own buffers (+512 MiB headroom) with %lld MiB "
                                  "free, and its %lld-slot cache cannot lend it (needs %lld slots)\n",
                          probe_dev, (long long) (probe_need >> 20), (long long) (probe_fb >> 20),
@@ -787,7 +787,7 @@ bool Model::load_stage_weights(GpuStage& st, int64_t lb, int64_t le, const std::
     uint64_t pool_s = 0;
     void* arena_s = nullptr;
     if (!strata::core::WeightTable::pool_bytes(o.pack, pool_s, err, &wide_skip)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata generate: %s\n", err.c_str());
         return false;
     }
     if (strata::core::allocate_device(&arena_s, pool_s,
@@ -818,7 +818,7 @@ int64_t Model::get_stage_room(int dev, bool later, bool drafter, bool search) co
     const strata::core::OnDevice on(dev);
     size_t fb = 0, tb = 0;
     if (const cudaError_t e = cudaMemGetInfo(&fb, &tb); e != cudaSuccess)
-        std::fprintf(stderr, "strata generate: layer split: CUDA%d free memory: %s\n", dev < 0 ? 0 : dev,
+        std::fprintf(stderr, "error: strata generate: layer split: CUDA%d free memory: %s\n", dev < 0 ? 0 : dev,
                      cudaGetErrorString(e));
     // strata-qwen4 lends each prompt its buffers from the card's page pool (paged_model.cpp), so its cards keep no
     // reserve for them

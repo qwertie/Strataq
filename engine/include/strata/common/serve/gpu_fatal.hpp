@@ -19,7 +19,7 @@ namespace strata::serve {
 
 /// Prints the fatal GPU error line for `reason` and ends the process with exit code 3, skipping destructors.
 [[noreturn]] inline void exit_gpu_fatal(const std::string& reason) {
-    std::fprintf(stderr, "strata serve: fatal GPU error (%s): the engine ends so that the server can start it again\n",
+    std::fprintf(stderr, "error: strata serve: fatal GPU error (%s): the engine ends so that the server can start it again\n",
                  reason.c_str());
     std::fflush(stderr);
     print_response("ERR fatal GPU error: %s\n", reason.c_str());

@@ -130,7 +130,7 @@ bool gate_up(const Layer& L, void* stream) {
         case GGML_TYPE_IQ3_XXS: detail::gu_iq3_xxs(L, u, s); break;
         case GGML_TYPE_IQ3_S: detail::gu_iq3_s(L, u, s); break;
         default:
-            std::fprintf(stderr, "prefill ws: gate/up type %d has no kernel\n", L.gu_type);
+            std::fprintf(stderr, "error: prefill ws: gate/up type %d has no kernel\n", L.gu_type);
             std::exit(1);
     }
     return true;
@@ -156,7 +156,7 @@ void down(const Layer& L, void* stream) {
             break;
         }
         default:
-            std::fprintf(stderr, "prefill ws: down type %d has no kernel\n", L.d_type);
+            std::fprintf(stderr, "error: prefill ws: down type %d has no kernel\n", L.d_type);
             std::exit(1);
     }
 }

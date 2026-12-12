@@ -44,7 +44,7 @@ void dequant_s2(const uint8_t* codes, const float* scales, float* out, int64_t n
     dequant_s2_kernel<<<(unsigned) blocks, threads>>>(codes, scales, out, n_blocks);
     const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "dequant_s2: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: dequant_s2: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
 }

@@ -437,13 +437,13 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
             launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, 1);
             const cudaError_t e = cudaGetLastError();
             if (e != cudaSuccess) {
-                std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
+                std::fprintf(stderr, "error: router_top10 launch: %s\n", cudaGetErrorString(e));
                 std::exit(1);
             }
             if (stream == nullptr) {
                 const cudaError_t s = gpu::synchronize_device();
                 if (s != cudaSuccess) {
-                    std::fprintf(stderr, "router_top10: %s\n", cudaGetErrorString(s));
+                    std::fprintf(stderr, "error: router_top10: %s\n", cudaGetErrorString(s));
                     std::exit(1);
                 }
             }
@@ -453,11 +453,11 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
 #endif
     if (n_tokens <= 0 || n_expert <= 0 || k <= 0) return;
     if (k > 64) {
-        std::fprintf(stderr, "router_top10: k %d exceeds the kernel's 64\n", k);
+        std::fprintf(stderr, "error: router_top10: k %d exceeds the kernel's 64\n", k);
         std::exit(1);
     }
     if (n_expert > RT_MAX_THREADS * 64) {
-        std::fprintf(stderr, "router_top10: n_expert %d is past the kernel's %d\n", n_expert,
+        std::fprintf(stderr, "error: router_top10: n_expert %d is past the kernel's %d\n", n_expert,
                      RT_MAX_THREADS * 64);
         std::exit(1);
     }
@@ -467,7 +467,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
                                                                                        ids, weights);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: router_top10 launch: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
         if (stream == nullptr && gpu::synchronize_device() != cudaSuccess) std::exit(1);
@@ -485,13 +485,13 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
         logits, n_tokens, n_expert, k, ids, weights);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: router_top10 launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) {
         const cudaError_t s = gpu::synchronize_device();
         if (s != cudaSuccess) {
-            std::fprintf(stderr, "router_top10: %s\n", cudaGetErrorString(s));
+            std::fprintf(stderr, "error: router_top10: %s\n", cudaGetErrorString(s));
             std::exit(1);
         }
     }

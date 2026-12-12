@@ -586,7 +586,7 @@ bool FileExpertSource::claim_stage(int64_t key, size_t& v, bool& fill) {
             std::fprintf(stderr, "FileExpertSource: the stage buffers are pinned (cudaHostAlloc)\n");
         } else if (!pinned && want_pin && !stage_pin_failed_said_) {
             stage_pin_failed_said_ = true;
-            std::fprintf(stderr, "FileExpertSource: cudaHostAlloc failed for a stage buffer (%s) - pageable it is\n",
+            std::fprintf(stderr, "warning: FileExpertSource: cudaHostAlloc failed for a stage buffer (%s) - pageable it is\n",
                          cudaGetErrorString(pin_err));
         }
         stage_key_.push_back(-1);

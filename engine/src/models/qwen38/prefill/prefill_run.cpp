@@ -658,7 +658,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         } else if (rs_set == 1 && stream_all) {
             if (static bool said_off = false; !said_off) {
                 said_off = true;
-                std::fprintf(stderr, "strata: STRATA_PREFILL_ROUTED_STREAM=1 is not used: %s\n",
+                std::fprintf(stderr, "warning: strata: STRATA_PREFILL_ROUTED_STREAM=1 is not used: %s\n",
                              routed_stream::held_off(issuer_on, copy_event_every, copy_wait_dedupe));
             }
         }
@@ -1672,7 +1672,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         auto cpu_share_off = [&](const char* what) {
                             m.cpu_dead = true;
                             cpu_maybe = false;
-                            std::fprintf(stderr, "prefill: the CPU share is off for this run: the host could not give %s "
+                            std::fprintf(stderr, "warning: prefill: the CPU share is off for this run: the host could not give %s "
                                                  "(RAM is short); the GPU streams every expert\n", what);
                         };
                         // auto shares only while the layers that share cost less per non-resident expert than their
@@ -3003,7 +3003,7 @@ bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& e
         static std::string said;   // once per reason (a short prompt is the common one; not worth a line when nobody asked for the walk)
         if (why != said && !(by_default && why == "a short prompt")) {
             said = why;
-            std::fprintf(stderr, "strata prefill: layer-major off for this prompt: %s\n", why.c_str());
+            std::fprintf(stderr, "warning: strata prefill: layer-major off for this prompt: %s\n", why.c_str());
         }
     }
     const bool body_ok = run_impl(tokens, n, pos0, err);

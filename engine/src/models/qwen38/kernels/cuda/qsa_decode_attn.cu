@@ -1050,7 +1050,7 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         if (n_q <= 0) return;
         if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
             !(pools.page_table || pools.units) || n_q > 65535) {
-            std::fprintf(stderr, "qsa_decode_attn_batch: unsupported geometry or missing buffers\n");
+            std::fprintf(stderr, "error: qsa_decode_attn_batch: unsupported geometry or missing buffers\n");
             std::exit(1);
         }
         cudaStream_t st = (cudaStream_t) stream;
@@ -1058,7 +1058,7 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         launch_merge_batch<Shape>(steps, cap, s, scratch, attn, n_q, attn_merge_v2(), st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "qsa_decode_attn_batch: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: qsa_decode_attn_batch: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
     });
@@ -1070,13 +1070,13 @@ bool qsa_decode_attn_slots(const float* q, const QsaAttnSlotPools& pools, const 
         if (n_q <= 0) return true;
         if (n_q > kQsaAttnMaxSlots) return false;
         if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps) {
-            std::fprintf(stderr, "qsa_decode_attn_slots: unsupported geometry or missing buffers\n");
+            std::fprintf(stderr, "error: qsa_decode_attn_slots: unsupported geometry or missing buffers\n");
             std::exit(1);
         }
         const int kv_mode = attn_kv_mode(pools.p[0]);
         for (int64_t z = 0; z < n_q; ++z) {
             if (!(pools.p[z].page_table || pools.p[z].units)) {
-                std::fprintf(stderr, "qsa_decode_attn_slots: missing page table\n");
+                std::fprintf(stderr, "error: qsa_decode_attn_slots: missing page table\n");
                 std::exit(1);
             }
             if (attn_kv_mode(pools.p[z]) != kv_mode) return false;
@@ -1115,7 +1115,7 @@ bool qsa_decode_attn_slots(const float* q, const QsaAttnSlotPools& pools, const 
                             (unsigned) s.n_head, (unsigned) n_q, st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "qsa_decode_attn_slots: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: qsa_decode_attn_slots: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
         return true;
@@ -1129,7 +1129,7 @@ void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
         const QsaAttnPools& pools = rows.p[0];
         if (rows.n != n_q || n_q > kAttnRowsMax || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv ||
             cap <= 0 || !scratch || !ids || !steps) {
-            std::fprintf(stderr, "qsa_decode_attn_batch_rows: unsupported geometry or missing buffers\n");
+            std::fprintf(stderr, "error: qsa_decode_attn_batch_rows: unsupported geometry or missing buffers\n");
             std::exit(1);
         }
         const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
@@ -1170,7 +1170,7 @@ void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
                             (unsigned) s.n_head, (unsigned) n_q, st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "qsa_decode_attn_batch_rows: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: qsa_decode_attn_batch_rows: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
     });
@@ -1186,7 +1186,7 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
         if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !step ||
             !(pools.page_table || pools.units)) {
-            std::fprintf(stderr, "qsa_decode_attn: unsupported geometry or missing buffers\n");
+            std::fprintf(stderr, "error: qsa_decode_attn: unsupported geometry or missing buffers\n");
             std::exit(1);
         }
         const int kv_mode = pools.k_q4 != nullptr ? 2 : (pools.k_q != nullptr && pools.v_q4 != nullptr ? 3
@@ -1195,7 +1195,7 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
                          : (kv_mode == 2 ? (!pools.v_q4)
                                          : (kv_mode == 1 ? (!pools.v_q || !pools.k_scale || !pools.v_scale)
                                                          : (!pools.k_pool || !pools.v_pool)))) {
-            std::fprintf(stderr, "qsa_decode_attn: incomplete KV pools\n");
+            std::fprintf(stderr, "error: qsa_decode_attn: incomplete KV pools\n");
             std::exit(1);
         }
         const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
@@ -1228,7 +1228,7 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
                             st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "qsa_decode_attn: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: qsa_decode_attn: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
     });
@@ -1244,13 +1244,13 @@ void qsa_decode_attn_chunks_only(const float* q, const QsaAttnPools& pools, cons
         if (n_q <= 0 || n_q > 65535 || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 ||
             !scratch || !q || !ids || !steps || !(pools.page_table || pools.units) ||
             (daily_chunk != 0 && daily_chunk != 1)) {
-            std::fprintf(stderr, "qsa_decode_attn_chunks_only: unsupported geometry or missing buffers\n");
+            std::fprintf(stderr, "error: qsa_decode_attn_chunks_only: unsupported geometry or missing buffers\n");
             std::exit(1);
         }
         launch_chunks_batch<Shape>(q, pools, ids, steps, cap, s, scratch, n_q, (cudaStream_t) stream, daily_chunk);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "qsa_decode_attn_chunks_only: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: qsa_decode_attn_chunks_only: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
     });
@@ -1261,13 +1261,13 @@ void qsa_decode_attn_merge_only(const int32_t* steps, int64_t cap, const QsaShap
     core::with_kernel_shape([&]<class Shape, int G = Sizes<Shape>::G>() {
         if (n_q <= 0 || n_q > 65535 || s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 ||
             !scratch || (v2 != 0 && v2 != 1) || !steps || !attn) {
-            std::fprintf(stderr, "qsa_decode_attn_merge_only: unsupported geometry or missing buffers\n");
+            std::fprintf(stderr, "error: qsa_decode_attn_merge_only: unsupported geometry or missing buffers\n");
             std::exit(1);
         }
         launch_merge_batch<Shape>(steps, cap, s, scratch, attn, n_q, v2, (cudaStream_t) stream);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
-            std::fprintf(stderr, "qsa_decode_attn_merge_only: %s\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "error: qsa_decode_attn_merge_only: %s\n", cudaGetErrorString(e));
             std::exit(1);
         }
     });

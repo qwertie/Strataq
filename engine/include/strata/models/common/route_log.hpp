@@ -20,7 +20,7 @@ inline std::FILE* get_route_log() {
             return (std::FILE*) nullptr;
         std::FILE* const opened = std::fopen(path, "wb");
         if (opened == nullptr)
-            std::perror("route-log: cannot open output");
+            std::perror("error: route-log: cannot open output");
         return opened;
     }();
     return file;
@@ -44,7 +44,7 @@ inline void write_route_record(const char (&kind)[5], std::initializer_list<int3
              std::fwrite(head.begin(), sizeof(int32_t), head.size(), file) != head.size() ||
              std::fwrite(data, 1, bytes, file) != bytes || std::fflush(file) != 0;
     if (failed)
-        std::perror("route-log: cannot write output");
+        std::perror("error: route-log: cannot write output");
 }
 
 }  // namespace strata::models

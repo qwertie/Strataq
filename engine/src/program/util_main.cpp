@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
             errno = 0;
             const long ordinal = std::strtol(value, &end, 10);
             if (errno || end == value || *end || ordinal < 0 || ordinal > std::numeric_limits<int>::max()) {
-                std::fprintf(stderr, "strataq-util: invalid GPU number: %s\n", value);
+                std::fprintf(stderr, "error: strataq-util: invalid GPU number: %s\n", value);
                 return 2;
             }
             gpu = (int) ordinal;
@@ -78,13 +78,13 @@ int main(int argc, char** argv) {
             std::printf("%s", USAGE);
             return 0;
         } else {
-            std::fprintf(stderr, "unknown argument: %s\n%s", argv[i], USAGE);
+            std::fprintf(stderr, "error: unknown argument: %s\n%s", argv[i], USAGE);
             return 2;
         }
     }
     const int count = strata::core::device_count();
     if (gpu >= count) {
-        std::fprintf(stderr, "strataq-util: there is no GPU %d; the runtime sees %d\n", gpu, count);
+        std::fprintf(stderr, "error: strataq-util: there is no GPU %d; the runtime sees %d\n", gpu, count);
         return 2;
     }
     std::vector<int> devices;
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
             describe_device(d, plan);
         return 0;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "strataq-util: %s\n", e.what());
+        std::fprintf(stderr, "error: strataq-util: %s\n", e.what());
         return 1;
     }
 }
@@ -178,14 +178,14 @@ int run_selftest(int ordinal) {
     void* a = arena.alloc(1 << 20, 256);
     void* b = arena.alloc(1 << 20, 4096);
     if (((uintptr_t) a % 256) || ((uintptr_t) b % 4096)) {
-        std::fprintf(stderr, "selftest: alignment not honoured\n");
+        std::fprintf(stderr, "error: selftest: alignment not honoured\n");
         return 1;
     }
     std::printf("selftest: arena %s, used %s after two 1 MiB allocations\n", human(arena.capacity()).c_str(),
                 human(arena.used()).c_str());
     try {
         arena.alloc(bytes * 2);
-        std::fprintf(stderr, "selftest: over-allocation did NOT throw\n");
+        std::fprintf(stderr, "error: selftest: over-allocation did NOT throw\n");
         return 1;
     } catch (const strata::core::CudaError&) {
         std::printf("selftest: over-allocation refused as required\n");

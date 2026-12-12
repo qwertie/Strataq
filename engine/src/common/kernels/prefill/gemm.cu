@@ -126,7 +126,7 @@ void gemm_set_f16_range(bool on) {
 #if defined(__HIPCC__)
     const int v = on ? 1 : 0;
     if (gpu::copy_to_symbol(g_f16_range_on_g, &v, sizeof v) != cudaSuccess) {
-        std::fprintf(stderr, "prefill gemm: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+        std::fprintf(stderr, "error: prefill gemm: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
     }
 #else
@@ -154,7 +154,7 @@ namespace {
 
 void ck(cublasStatus_t s, const char* what) {
     if (s != CUBLAS_STATUS_SUCCESS) {
-        std::fprintf(stderr, "prefill gemm: %s: cuBLAS status %d\n", what, (int) s);
+        std::fprintf(stderr, "error: prefill gemm: %s: cuBLAS status %d\n", what, (int) s);
         std::exit(1);
     }
 }
@@ -168,7 +168,7 @@ void ck(cublasStatus_t s, const char* what) {
 void absorb_hipblas_sticky(const char* what) {
     const hipError_t sticky = hipGetLastError();
     if (sticky == hipSuccess || sticky == hipErrorInvalidValue) return;
-    std::fprintf(stderr, "prefill gemm: %s left %s\n", what, hipGetErrorString(sticky));
+    std::fprintf(stderr, "error: prefill gemm: %s left %s\n", what, hipGetErrorString(sticky));
     std::exit(1);
 }
 #define STRATA_ABSORB_HIPBLAS_STICKY(what) absorb_hipblas_sticky(what)
@@ -301,26 +301,26 @@ std::unique_ptr<HipLtState> create_hipblaslt_state(void* workspace, size_t works
         !problem.empty()) {
         static std::atomic<bool> said{false};
         if (!said.exchange(true))
-            std::fprintf(stderr, "prefill gemm: %s; using hipBLASEx\n", problem.c_str());
+            std::fprintf(stderr, "warning: prefill gemm: %s; using hipBLASEx\n", problem.c_str());
         return nullptr;
     }
     auto state = std::make_unique<HipLtState>();
     state->workspace = workspace;
     state->workspace_bytes = workspace_bytes;
     if (hipblasLtCreate(&state->handle) != HIPBLAS_STATUS_SUCCESS) {
-        std::fprintf(stderr, "prefill gemm: hipBLASLt handle creation failed; using hipBLASEx\n");
+        std::fprintf(stderr, "warning: prefill gemm: hipBLASLt handle creation failed; using hipBLASEx\n");
         return nullptr;
     }
 
     int version = 0;
     if (hipblasLtGetVersion(state->handle, &version) != HIPBLAS_STATUS_SUCCESS) {
-        std::fprintf(stderr, "prefill gemm: hipBLASLt version query failed; using hipBLASEx\n");
+        std::fprintf(stderr, "warning: prefill gemm: hipBLASLt version query failed; using hipBLASEx\n");
         return nullptr;
     }
     int device = 0;
     hipDeviceProp_t properties{};
     if (hipGetDevice(&device) != hipSuccess || hipGetDeviceProperties(&properties, device) != hipSuccess) {
-        std::fprintf(stderr, "prefill gemm: HIP device query failed; using hipBLASEx\n");
+        std::fprintf(stderr, "warning: prefill gemm: HIP device query failed; using hipBLASEx\n");
         return nullptr;
     }
     std::string arch(properties.gcnArchName);
@@ -342,7 +342,7 @@ std::unique_ptr<HipLtState> create_hipblaslt_state(void* workspace, size_t works
     }
     std::string error;
     if (!state->table.load(path, arch, version, error)) {
-        std::fprintf(stderr, "prefill gemm: %s; using hipBLASEx\n", error.c_str());
+        std::fprintf(stderr, "warning: prefill gemm: %s; using hipBLASEx\n", error.c_str());
         return nullptr;
     }
     std::fprintf(stderr, "prefill gemm: hipBLASLt tuning enabled (%zu rows, %s, version %d)\n",
@@ -382,7 +382,7 @@ HipLtCachedAlgo resolve_hipblaslt_algo(HipLtState& state, strata::prefill::hipbl
         candidates.empty() || candidates.front().state != HIPBLAS_STATUS_SUCCESS ||
         hipblaslt_ext::getIndexFromAlgo(candidates.front().algo) != row->solution_id) {
         if (verbose) {
-            std::fprintf(stderr, "prefill gemm: Lt fallback; solution %d unavailable for T=%d N=%d K=%d ldy=%d\n",
+            std::fprintf(stderr, "warning: prefill gemm: Lt fallback; solution %d unavailable for T=%d N=%d K=%d ldy=%d\n",
                          row->solution_id, t, n, k, ldy);
         }
         return state.cache.emplace(key, resolved).first->second;
@@ -394,7 +394,7 @@ HipLtCachedAlgo resolve_hipblaslt_algo(HipLtState& state, strata::prefill::hipbl
     if (hipblaslt_ext::matmulIsAlgoSupported(state.handle, desc.op, &alpha, desc.a, desc.b, &beta, desc.c, desc.c,
                                              algo, required_workspace) != HIPBLAS_STATUS_SUCCESS) {
         if (verbose) {
-            std::fprintf(stderr, "prefill gemm: Lt fallback; solution %d rejects actual T=%d N=%d K=%d ldy=%d beta=%.9g\n",
+            std::fprintf(stderr, "warning: prefill gemm: Lt fallback; solution %d rejects actual T=%d N=%d K=%d ldy=%d beta=%.9g\n",
                          row->solution_id, t, n, k, ldy, beta);
         }
         return state.cache.emplace(key, resolved).first->second;
@@ -441,7 +441,7 @@ bool try_hipblaslt(void* opaque_state, strata::prefill::hipblaslt::InputType typ
         ++state->fallbacks;
         state->fallback_shapes.emplace(type, (int) t, (int) n, (int) k, (int) ldy);
         if (strata::settings().is_on("hipblaslt-verbose", false)) {
-            std::fprintf(stderr, "prefill gemm: Lt fallback; solution needs %zu workspace bytes, have %zu\n",
+            std::fprintf(stderr, "warning: prefill gemm: Lt fallback; solution needs %zu workspace bytes, have %zu\n",
                          resolved.workspace_bytes, state->workspace_bytes);
         }
         return false;
@@ -459,9 +459,9 @@ bool try_hipblaslt(void* opaque_state, strata::prefill::hipblaslt::InputType typ
         return true;
     }
 
-    std::fprintf(stderr, "prefill gemm: hipBLASLt launch failed with status %d\n", (int) status);
+    std::fprintf(stderr, "warning: prefill gemm: hipBLASLt launch failed with status %d\n", (int) status);
     if (beta != 0.0f) {
-        std::fprintf(stderr, "prefill gemm: refusing a fallback after hipBLASLt failed with nonzero beta\n");
+        std::fprintf(stderr, "error: prefill gemm: refusing a fallback after hipBLASLt failed with nonzero beta\n");
         std::exit(1);
     }
     auto* mutable_state = static_cast<HipLtState*>(opaque_state);
@@ -503,19 +503,19 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
     strata::platform::exit_if_library_path_problem("rocblas.dll", "rocblas\\library");
     auto state = std::make_unique<RocBlasState>();
     if (rocblas_create_handle(&state->handle) != rocblas_status_success) {
-        std::fprintf(stderr, "prefill gemm: rocBLAS handle creation failed; its default kernels run\n");
+        std::fprintf(stderr, "warning: prefill gemm: rocBLAS handle creation failed; its default kernels run\n");
         return nullptr;
     }
     rocblas_set_stream(state->handle, (hipStream_t) stream);
     char version[128] = {0};
     if (rocblas_get_version_string(version, sizeof version) != rocblas_status_success) {
-        std::fprintf(stderr, "prefill gemm: rocBLAS version query failed; its default kernels run\n");
+        std::fprintf(stderr, "warning: prefill gemm: rocBLAS version query failed; its default kernels run\n");
         return nullptr;
     }
     int device = 0;
     hipDeviceProp_t properties{};
     if (hipGetDevice(&device) != hipSuccess || hipGetDeviceProperties(&properties, device) != hipSuccess) {
-        std::fprintf(stderr, "prefill gemm: HIP device query failed; rocBLAS's default kernels run\n");
+        std::fprintf(stderr, "warning: prefill gemm: HIP device query failed; rocBLAS's default kernels run\n");
         return nullptr;
     }
     std::string arch(properties.gcnArchName);
@@ -530,13 +530,13 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
     }
     // The community-made tables (strata/core/amd_community.hpp) load only with STRATA_AMD_COMMUNITY_TUNING on (the default).
     if (!strata::amd_community::rocblas_table_allowed(arch, version)) {
-        std::fprintf(stderr, "prefill gemm: the rocBLAS table for %s / %s is community-made and STRATA_AMD_COMMUNITY_TUNING=0; "
+        std::fprintf(stderr, "warning: prefill gemm: the rocBLAS table for %s / %s is community-made and STRATA_AMD_COMMUNITY_TUNING=0; "
                              "rocBLAS's default kernels run\n", arch.c_str(), version);
         return nullptr;
     }
     std::string error;
     if (!state->table.load(file.string(), arch, version, error)) {
-        std::fprintf(stderr, "prefill gemm: %s (%s); rocBLAS's default kernels run\n", error.c_str(),
+        std::fprintf(stderr, "warning: prefill gemm: %s (%s); rocBLAS's default kernels run\n", error.c_str(),
                      file.string().c_str());
         return nullptr;
     }
@@ -601,12 +601,12 @@ bool try_rocblas_f16o(void* opaque_state, const uint16_t* X, const uint16_t* W, 
     // dropped for this shape.
     ++state->fallbacks;
     if (++it->second.refusals >= 3) {
-        std::fprintf(stderr, "prefill gemm: rocBLAS solution %d refused (status %d) for T=%lld N=%lld K=%lld ldy=%lld "
+        std::fprintf(stderr, "warning: prefill gemm: rocBLAS solution %d refused (status %d) for T=%lld N=%lld K=%lld ldy=%lld "
                              "three times; the default kernel runs for this shape\n", it->second.solution, (int) status,
                      (long long) T, (long long) N, (long long) K, (long long) ldy);
         it->second.tuned = false;
     } else if (strata::settings().is_on("rocblas-verbose", false)) {
-        std::fprintf(stderr, "prefill gemm: rocBLAS solution %d refused (status %d) for T=%lld N=%lld K=%lld ldy=%lld; "
+        std::fprintf(stderr, "warning: prefill gemm: rocBLAS solution %d refused (status %d) for T=%lld N=%lld K=%lld ldy=%lld; "
                              "the default kernel this time\n", it->second.solution, (int) status, (long long) T,
                      (long long) N, (long long) K, (long long) ldy);
     }
@@ -979,7 +979,7 @@ bool Gemm::bf16_hcd_exact(const uint16_t* X, int64_t ldx, const uint16_t* W, flo
     static std::atomic<bool> told{false};
     if (!hipblaslt_state_ || N != 320 || K != 10240 || T < 1) {
         if (N == 320 && K == 10240 && !told.exchange(true))
-            std::fprintf(stderr, "strata: STRATA_HCD_EXACT: no hipBLASLt tuning table is loaded, so the exact kernel has nothing to match: "
+            std::fprintf(stderr, "warning: strata: STRATA_HCD_EXACT: no hipBLASLt tuning table is loaded, so the exact kernel has nothing to match: "
                                  "the hyper-connection down projection stays on hipBLAS\n");
         return false;
     }
@@ -988,7 +988,7 @@ bool Gemm::bf16_hcd_exact(const uint16_t* X, int64_t ldx, const uint16_t* W, flo
     const int id = hipblaslt_solution_for(hipblaslt_state_, strata::prefill::hipblaslt::InputType::bf16, T, N, K, N, 0.0f);
     if (id != 1176 && id != 1177) {
         if (T >= 4096 && !told.exchange(true))   // (a short chunk may legitimately get another solution: not worth a line)
-            std::fprintf(stderr, "strata: STRATA_HCD_EXACT: the tuning table gives the hyper-connection down projection (N 320, K 10240) "
+            std::fprintf(stderr, "warning: strata: STRATA_HCD_EXACT: the tuning table gives the hyper-connection down projection (N 320, K 10240) "
                                  "solution %d at T %lld, not 1176 / 1177: hipBLASLt runs it (a changed table or library; "
                                  "tools/hip/gfx1151-hipblaslt-100401.txt is the one measured)\n",
                          id, (long long) T);
@@ -1124,9 +1124,9 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
 #if defined(__HIPCC__)
     if (f16_io_) {   // X is the FP16 image (set_act_f16); W goes through the dequantization scratch as FP16
         // the only accumulating BF16 product is the BF16X2 low part, which bf16x2_mode() turns off with this path
-        if (beta != 0.0f) { std::fprintf(stderr, "prefill gemm: an accumulating BF16 GEMM on the FP16 prompt path\n"); std::exit(1); }
+        if (beta != 0.0f) { std::fprintf(stderr, "error: prefill gemm: an accumulating BF16 GEMM on the FP16 prompt path\n"); std::exit(1); }
         const int64_t rows = std::min<int64_t>(N, scratch_elems_ / K);
-        if (rows <= 0) { std::fprintf(stderr, "prefill gemm: scratch too small for K=%lld\n", (long long) K); std::exit(1); }
+        if (rows <= 0) { std::fprintf(stderr, "error: prefill gemm: scratch too small for K=%lld\n", (long long) K); std::exit(1); }
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = std::min(rows, N - r0);
             bf16_to_f16_rows<<<1024, 256, 0, (cudaStream_t) stream_>>>(W + r0 * K, (__half*) scratch_, n * K);
@@ -1171,7 +1171,7 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
             x_rows = std::max<int64_t>(std::min<int64_t>(x_rows, 64), x_rows / 2);
         }
         if (!fit && path == 2) {   // Pascal has no BF16 cuBLAS call to fall back to; Volta keeps its raw one below
-            std::fprintf(stderr, "prefill gemm: no GPU memory left for the %s conversion buffers of a %lld x %lld BF16 weight "
+            std::fprintf(stderr, "error: prefill gemm: no GPU memory left for the %s conversion buffers of a %lld x %lld BF16 weight "
                                  "(Pascal cards run the BF16 products through them); free VRAM on this card: raise "
                                  "--vram-reserve-mib, lower --max-context or --kv-resident, or give it fewer layers\n",
                          "FP32", (long long) N, (long long) K);
@@ -1214,7 +1214,7 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
     if (x_f16) {   // not the tensor-core path after all (one output row, or no room): X back to BF16, a slice at a time
         const int64_t x_rows = std::max<int64_t>(1, std::min<int64_t>(T, kXSliceElems / K));
         if (!grow(tc_x_, tc_x_elems_, x_rows * K)) {
-            std::fprintf(stderr, "prefill gemm: no GPU memory for converting an FP16 image back to BF16\n");
+            std::fprintf(stderr, "error: prefill gemm: no GPU memory for converting an FP16 image back to BF16\n");
             std::exit(1);
         }
         for (int64_t t0 = 0; t0 < T; t0 += x_rows) {
@@ -1459,7 +1459,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
             native(Xu, ggml_type, W_blocks, Y, T, N, K, ldy, beta, 0);
             return;
         }
-        std::fprintf(stderr, "prefill gemm: a padded X (ldx %lld, K %lld) has no path on this card and could not be "
+        std::fprintf(stderr, "error: prefill gemm: a padded X (ldx %lld, K %lld) has no path on this card and could not be "
                              "copied unpadded (no device memory)\n", (long long) ldx, (long long) K);
         std::exit(1);
     }
@@ -1527,7 +1527,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     if (N * K > scratch_elems_) {
         // Too large for the scratch at once: in row slices.
         const int64_t rows = scratch_elems_ / K;
-        if (rows <= 0) { std::fprintf(stderr, "prefill gemm: scratch too small for K=%lld\n", (long long) K); std::exit(1); }
+        if (rows <= 0) { std::fprintf(stderr, "error: prefill gemm: scratch too small for K=%lld\n", (long long) K); std::exit(1); }
         if (ldy <= 0) ldy = N;
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = (N - r0 < rows) ? N - r0 : rows;

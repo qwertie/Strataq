@@ -611,7 +611,7 @@ static bool block_scores_simt(const float* pooled, const float* dead, const floa
                                                                           reach, scores);
     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, stream>>>(dead, q_idx, steps, max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (simt): %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores (simt): %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
 
@@ -1972,7 +1972,7 @@ bool qsa_block_scores_slots(const float* const* pooled, const float* const* dead
                             void* stream, const int64_t* const* units) {
     if (nq <= 0) return true;
     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R) {
-        std::fprintf(stderr, "qsa_block_scores_slots: unsupported indexer geometry\n");
+        std::fprintf(stderr, "error: qsa_block_scores_slots: unsupported indexer geometry\n");
         std::exit(1);
     }
     if (nq > MQ || !scores_multi_on()) return false;   // the single-query call would not run the multi kernel
@@ -1985,7 +1985,7 @@ bool qsa_block_scores_slots(const float* const* pooled, const float* const* dead
     block_scores_slots_kernel<<<dim3(256, (unsigned) nq), SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(
         keys, q_idx, steps, max_blocks, scores, scores_early_exit());
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_slots: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores_slots: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
 
@@ -2125,7 +2125,7 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
                       const int64_t* units) {
     if (nq <= 0) return;
     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > 65535) {
-        std::fprintf(stderr, "qsa_block_scores: unsupported indexer geometry\n");
+        std::fprintf(stderr, "error: qsa_block_scores: unsupported indexer geometry\n");
         std::exit(1);
     }
     // a block past a query's n_bid returns at once: the grid need only reach the batch's largest n_bid (C-1)
@@ -2163,14 +2163,14 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
                                                                                     rest, max_blocks, sc2);
             }
             const cudaError_t e = cudaGetLastError();
-            if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores halve: %s\n", cudaGetErrorString(e)); std::exit(1); }
+            if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores halve: %s\n", cudaGetErrorString(e)); std::exit(1); }
             return;
         }
         block_scores_multi_kernel<<<256, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, units, dead, q_idx,
                                                                                      steps, (int) nq, max_blocks,
                                                                                      scores, scores_early_exit());
         const cudaError_t e = cudaGetLastError();
-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores multi: %s\n", cudaGetErrorString(e)); std::exit(1); }
+        if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores multi: %s\n", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
@@ -2194,7 +2194,7 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
                                                                             max_blocks, scores);
         const cudaError_t error = cudaGetLastError();
         if (error != cudaSuccess) {
-            std::fprintf(stderr, "qsa exact thread: %s\n", cudaGetErrorString(error));
+            std::fprintf(stderr, "error: qsa exact thread: %s\n", cudaGetErrorString(error));
             std::exit(1);
         }
         return;
@@ -2208,7 +2208,7 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
                                                                              max_blocks, reach, scores);
         block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
         const cudaError_t e = cudaGetLastError();
-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores thread: %s\n", cudaGetErrorString(e)); std::exit(1); }
+        if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores thread: %s\n", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
 #endif
@@ -2216,7 +2216,7 @@ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx
     block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, units, dead, q_idx, steps,
                                                                               max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
 
 bool qsa_block_scores_rows(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
@@ -2238,7 +2238,7 @@ bool qsa_block_scores_rows(const float* pooled, const float* dead, const float* 
         block_scores_rows_kernel<4><<<256, SCORE_WARPS * 32, 0, st>>>(pooled, units, dead, q_idx, steps, n,
                                                                       max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores rows: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores rows: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
 
@@ -2246,7 +2246,7 @@ void qsa_block_scores_rows(const QsaScoreRows& rows, const float* q_idx, const i
                            int64_t max_blocks, const QsaShapes& s, float* scores, void* stream) {
     if (nq <= 0) return;
     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > MQ || rows.n != nq) {
-        std::fprintf(stderr, "qsa_block_scores_rows: unsupported geometry\n");
+        std::fprintf(stderr, "error: qsa_block_scores_rows: unsupported geometry\n");
         std::exit(1);
     }
     static const bool early = strata::settings().is_on("qsa-early-exit", true);
@@ -2254,7 +2254,7 @@ void qsa_block_scores_rows(const QsaScoreRows& rows, const float* q_idx, const i
                                                                                  steps, (int) nq, max_blocks, scores,
                                                                                  early, rows);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_rows: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores_rows: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
 
 bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
@@ -2305,7 +2305,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
             block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks,
                                                                                     scores);
             const cudaError_t e = cudaGetLastError();
-            if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (simt2): %s\n", cudaGetErrorString(e)); std::exit(1); }
+            if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores (simt2): %s\n", cudaGetErrorString(e)); std::exit(1); }
             return true;
         }
         return block_scores_simt(pooled, dead, q_idx, steps, nq, max_blocks, reach, scores, (cudaStream_t) stream,
@@ -2320,7 +2320,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
                                                                            reach, scores);
         block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
         const cudaError_t e = cudaGetLastError();
-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_tc: %s\n", cudaGetErrorString(e)); std::exit(1); }
+        if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores_tc: %s\n", cudaGetErrorString(e)); std::exit(1); }
         return true;
     }
 #else
@@ -2368,7 +2368,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
                 block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks,
                                                                                         scores);
                 const cudaError_t e = cudaGetLastError();
-                if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (simt): %s\n", cudaGetErrorString(e)); std::exit(1); }
+                if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores (simt): %s\n", cudaGetErrorString(e)); std::exit(1); }
                 return true;
             }
             return block_scores_simt(pooled, dead, q_idx, steps, nq, max_blocks, reach, scores, (cudaStream_t) stream,
@@ -2394,7 +2394,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
                                                                          reach, scores);
     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_tc: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores_tc: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 #endif
 }
@@ -2403,12 +2403,12 @@ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, i
                         const QsaShapes& s, int32_t* ids, void* stream) {
     if (nq <= 0) return;
     if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s)) {
-        std::fprintf(stderr, "qsa_block_topk: unsupported geometry or cap\n");
+        std::fprintf(stderr, "error: qsa_block_topk: unsupported geometry or cap\n");
         std::exit(1);
     }
     block_topk_kernel<<<(unsigned) nq, TOPK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
 
 #if !defined(__HIPCC__)
@@ -2490,7 +2490,7 @@ bool qsa_block_topk_cluster(const float* scores, const int32_t* steps, int64_t n
     cfg.attrs = at;
     cfg.numAttrs = 1;
     const cudaError_t e = cudaLaunchKernelEx(&cfg, block_topk_cluster_kernel, scores, steps, max_blocks, cap, ids);
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk cluster: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_topk cluster: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 #endif
 }
@@ -2979,7 +2979,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         cap >= qsa_selection_width(kTopkMaxCells, s) && topk_split_device() &&
         qsa_block_topk_split(scores, steps, nq, max_blocks, cap, ids, (cudaStream_t) stream)) {
         const cudaError_t e = cudaGetLastError();
-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk (split): %s\n", cudaGetErrorString(e)); std::exit(1); }
+        if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_topk (split): %s\n", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
 #endif
@@ -3019,7 +3019,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         return;
     }
     if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s)) {
-        std::fprintf(stderr, "qsa_block_topk: unsupported geometry or cap\n");
+        std::fprintf(stderr, "error: qsa_block_topk: unsupported geometry or cap\n");
         std::exit(1);
     }
     // Turing prefill (the `counted` bound) above ~90K cells (22,528 blocks): the wide kernel, which reads the keys
@@ -3042,7 +3042,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     else
         block_topk_reg_kernel<TK_PER_MAX><<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
 
 #if !defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)
@@ -3102,7 +3102,7 @@ static bool qsa_block_scores_dx(const float* pooled, const float* dead, const fl
     }
     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, st>>>(dead, q_idx, steps, max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (dx): %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_scores (dx): %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
 #endif
@@ -3143,7 +3143,7 @@ static bool qsa_block_topk_multi(const float* scores, const int32_t* steps, int6
     block_topk_multi_count_kernel<<<grid, MT_T, 0, st>>>(scores, steps, max_blocks, scratch);
     block_topk_multi_emit_kernel<<<grid, MT_T, 0, st>>>(scores, steps, max_blocks, cap, ids, scratch);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk multi: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa_block_topk multi: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
 #endif
@@ -3861,7 +3861,7 @@ bool qsa_two_pass_keys(const float* pooled, int64_t n_blocks, int64_t nq_cap, in
     float2* kn = reinterpret_cast<float2*>(static_cast<uint8_t*>(scratch) + L.kn);
     tp_keys_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(pooled, n_blocks, kn);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa two-pass keys: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa two-pass keys: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
 
@@ -3903,7 +3903,7 @@ bool qsa_block_scores_two_pass(const float* pooled, const float* dead, const flo
                                                                                              max_blocks, reach, tiles,
                                                                                              scores);
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa two-pass scores: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa two-pass scores: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;
 }
 
@@ -3925,7 +3925,7 @@ void qsa_two_pass_check(const float* scores, const int32_t* ids, const float* re
         reinterpret_cast<const int*>(base + L.cnt), reinterpret_cast<const int*>(base + L.ids),
         reinterpret_cast<const int*>(base + L.tiles));
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa two-pass check: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: qsa two-pass check: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
 
 bool qsa_two_pass_stats(unsigned long long* out, bool reset, void* stream) {

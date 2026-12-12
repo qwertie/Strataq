@@ -131,7 +131,7 @@ void Model::Impl::cpu_experts_iq(const Layer& l, const float* x, const std::vect
         fm.act_bytes > (size_t) E * 4 || fm.h_bytes > (size_t) E * 4) {
         // (a layer that cannot be computed here and has no GPU kernel is refused at load: if one gets here anyway,
         // stop rather than answer zeros; Project Maya #620)
-        std::fprintf(stderr, "ds4: layer %d's CPU-lane experts: %s (cannot compute them; aborting)\n", l.il,
+        std::fprintf(stderr, "error: ds4: layer %d's CPU-lane experts: %s (cannot compute them; aborting)\n", l.il,
                      ferr.empty() ? "activation rows too large" : ferr.c_str());
         std::fflush(stderr);
         std::abort();
@@ -288,7 +288,7 @@ int64_t Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std
     std::vector<Ent> local = ents;
     std::string why;
     if (!run_expert_hop(l, x, ldx, local, why)) {
-        std::fprintf(stderr, "strata-ds41: expert hop failed, computing on CPU: %s\n", why.c_str());
+        std::fprintf(stderr, "warning: strata-ds41: expert hop failed, computing on CPU: %s\n", why.c_str());
         local = ents;
     }
     // an expert with more tokens than an entry holds takes adjacent entries (ent_cap)
@@ -329,7 +329,7 @@ int64_t Model::Impl::cpu_experts_paged(const Layer& l, const float* x, const std
         for (const Ent& en : lost) {
             static std::atomic<bool> said{false};
             if (!said.exchange(true))
-                std::fprintf(stderr, "ds4: layer %d expert %d could not be read: its rows are left out\n", l.il,
+                std::fprintf(stderr, "error: ds4: layer %d expert %d could not be read: its rows are left out\n", l.il,
                              en.e);
             std::memset(c_yd.data() + (size_t) en.slot0 * g.dim, 0, (size_t) en.n * g.dim * 4);
         }

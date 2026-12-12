@@ -18,7 +18,7 @@ namespace {
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }

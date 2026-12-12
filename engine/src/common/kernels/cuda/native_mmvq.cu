@@ -2880,7 +2880,7 @@ bool q8_sm60_pack_impl(const void* weights, int n_in, int n_out, const char* wha
     void* packed = nullptr;
     if (strata::core::allocate_device(&packed, bytes, {"other", "Packed output heads", what}) != cudaSuccess) {
         cudaGetLastError();
-        std::fprintf(stderr, "strata q8 sm60: no VRAM for the packed %s (%.0f MiB); it keeps the GGUF layout\n", what,
+        std::fprintf(stderr, "warning: strata q8 sm60: no VRAM for the packed %s (%.0f MiB); it keeps the GGUF layout\n", what,
                      double(bytes) / 1048576.0);
         return false;
     }
@@ -2890,7 +2890,7 @@ bool q8_sm60_pack_impl(const void* weights, int n_in, int n_out, const char* wha
     if (gpu::synchronize_device() != cudaSuccess) {
         cudaGetLastError();
         strata::core::release_device(packed);
-        std::fprintf(stderr, "strata q8 sm60: packing the %s failed; it keeps the GGUF layout\n", what);
+        std::fprintf(stderr, "warning: strata q8 sm60: packing the %s failed; it keeps the GGUF layout\n", what);
         return false;
     }
     q8_packed_registry()[weights] = Q8Packed{qs, d, n_in, n_out};
@@ -2949,7 +2949,7 @@ bool native_q8_0_sm60_pack_in_place(void* weights, int n_in, int n_out, const ch
     std::vector<uint8_t> blocks(bytes), planes(bytes);
     if (gpu::copy(blocks.data(), weights, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
         cudaGetLastError();
-        std::fprintf(stderr, "strata q8 sm60: reading the %s failed; it keeps the GGUF layout\n", what);
+        std::fprintf(stderr, "warning: strata q8 sm60: reading the %s failed; it keeps the GGUF layout\n", what);
         return false;
     }
     native_q8_0_pack_host(blocks.data(), planes.data(), n_in, n_out);
@@ -2958,7 +2958,8 @@ bool native_q8_0_sm60_pack_in_place(void* weights, int n_in, int n_out, const ch
         // a partial write leaves neither layout: put the blocks back
         const bool restored = gpu::copy(weights, blocks.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
         cudaGetLastError();
-        std::fprintf(stderr, "strata q8 sm60: writing the packed %s failed; %s\n", what,
+        std::fprintf(stderr, "%sstrata q8 sm60: writing the packed %s failed; %s\n",
+                     restored ? "warning: " : "error: ", what,
                      restored ? "it keeps the GGUF layout" : "its GGUF blocks could not be restored either");
         return false;
     }
@@ -3085,7 +3086,7 @@ bool native_q6_k_pack(void* weights, int n_in, int n_out, const char* what) {
         // a partial write leaves neither layout: put the blocks back
         const bool restored = gpu::copy(weights, host.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
         cudaGetLastError();
-        std::fprintf(stderr, "strata: writing the packed %s failed; %s\n", what,
+        std::fprintf(stderr, "%sstrata: writing the packed %s failed; %s\n", restored ? "warning: " : "error: ", what,
                      restored ? "it keeps the GGUF layout" : "its GGUF blocks could not be restored either");
         return false;
     }
@@ -3878,9 +3879,9 @@ const std::vector<IlEnvRow>& il_env_rows() {
                 bool ok = true;
                 for (int i = 0; i < 5; ++i) { ok = ok && (r[i] == 0 || r[i] == 1 || r[i] == 2 || r[i] == 4); x.r[i] = (uint8_t) r[i]; }
                 if (ok) out.push_back(x);
-                else std::fprintf(stderr, "strata: STRATA_MMVQ_IL_ROWS: rows must be 0/1/2/4 - entry ignored\n");
+                else std::fprintf(stderr, "warning: strata: STRATA_MMVQ_IL_ROWS: rows must be 0/1/2/4 - entry ignored\n");
             } else {
-                std::fprintf(stderr, "strata: STRATA_MMVQ_IL_ROWS: cannot read '%s' (type:ncols:r0,r1,r2,r3,r4) - ignored\n",
+                std::fprintf(stderr, "warning: strata: STRATA_MMVQ_IL_ROWS: cannot read '%s' (type:ncols:r0,r1,r2,r3,r4) - ignored\n",
                              str.substr(pos, end - pos).c_str());
             }
             pos = end + 1;

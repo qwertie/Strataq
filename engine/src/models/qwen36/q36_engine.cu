@@ -76,7 +76,7 @@ namespace MMQ = strata::prefill::mmq;
     do {                                                                                                               \
         cudaError_t e_ = (x);                                                                                          \
         if (e_ != cudaSuccess) {                                                                                       \
-            std::fprintf(stderr, "strata-q36: %s failed: %s (%s:%d)\n", #x, cudaGetErrorString(e_), __FILE__, __LINE__); \
+            std::fprintf(stderr, "error: strata-q36: %s failed: %s (%s:%d)\n", #x, cudaGetErrorString(e_), __FILE__, __LINE__); \
             std::exit(1);                                                                                              \
         }                                                                                                              \
     } while (0)
@@ -85,7 +85,7 @@ namespace MMQ = strata::prefill::mmq;
 void exit_unless(bool ok, const char* what) {
     if (ok)
         return;
-    std::fprintf(stderr, "strata-q36: %s failed: %s\n", what, cudaGetErrorString(cudaGetLastError()));
+    std::fprintf(stderr, "error: strata-q36: %s failed: %s\n", what, cudaGetErrorString(cudaGetLastError()));
     std::exit(1);
 }
 
@@ -965,7 +965,7 @@ float* upload_f32(const strata::TensorInfo& t, const uint8_t* src) {
             for (int j = 0; j < 32; ++j) h[b * 32 + j] = d * (float) (int8_t) q[2 + j];
         }
     } else {
-        std::fprintf(stderr, "strata-q36: %s is %s, expected F32, BF16, F16 or Q8_0\n", t.name.c_str(), t.type_name());
+        std::fprintf(stderr, "error: strata-q36: %s is %s, expected F32, BF16, F16 or Q8_0\n", t.name.c_str(), t.type_name());
         std::exit(1);
     }
     float* d = nullptr;
@@ -998,7 +998,7 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
     auto find = [&](const std::string& name, size_t& s) -> const strata::TensorInfo* {
         const strata::TensorInfo* t = gm.find(name, &s);
         if (!t) {
-            std::fprintf(stderr, "strata-q36: missing %s\n", name.c_str());
+            std::fprintf(stderr, "error: strata-q36: missing %s\n", name.c_str());
             std::exit(1);
         }
         return t;
@@ -1017,7 +1017,7 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
         w.n_in = (int) t->shape[0];
         w.n_out = (int) t->shape[1];
         if (!K::native_mmvq_supported(w.type)) {
-            std::fprintf(stderr, "strata-q36: %s is %s, which the native MMVQ does not take\n", name.c_str(), t->type_name());
+            std::fprintf(stderr, "error: strata-q36: %s is %s, which the native MMVQ does not take\n", name.c_str(), t->type_name());
             std::exit(1);
         }
         const uint64_t nb = strata::tensor_payload_bytes(*t);
@@ -1393,7 +1393,7 @@ struct Engine {
         CK(cudaMalloc(&xq, K::native_q8_1_bytes((int) N, 1) * T));
         x16 = dalloc_t<__half>(T * (size_t) max_in);
         if (cublasCreate(&blas) != CUBLAS_STATUS_SUCCESS || cublasSetStream(blas, st) != CUBLAS_STATUS_SUCCESS) {
-            std::fprintf(stderr, "strata-q36: cuBLAS handle failed\n");
+            std::fprintf(stderr, "error: strata-q36: cuBLAS handle failed\n");
             std::exit(1);
         }
         att_s = dalloc(kAttScoreFloats);
@@ -1439,7 +1439,7 @@ struct Engine {
                 big = std::max<int64_t>(big, (int64_t) m->eh_proj.n_in * m->eh_proj.n_out);
             }
             if (!gemm.init(st, big, gerr)) {
-                std::fprintf(stderr, "strata-q36: prompt GEMM: %s\n", gerr.c_str());
+                std::fprintf(stderr, "error: strata-q36: prompt GEMM: %s\n", gerr.c_str());
                 std::exit(1);
             }
         }
@@ -1490,7 +1490,7 @@ struct Engine {
                              "all), %.2f GiB free before them\n", n_sess, (double) per / (1 << 30), ctx,
                              (double) per * n_sess / (1 << 30), (double) fr0 / (1 << 30));
             if (n_sess > 1 && per * (size_t) n_sess + ((size_t) 1 << 30) > fr0) {
-                std::fprintf(stderr, "strata-q36: not enough VRAM for %d slots at a context of %d (%.2f GiB each, %.2f GiB "
+                std::fprintf(stderr, "error: strata-q36: not enough VRAM for %d slots at a context of %d (%.2f GiB each, %.2f GiB "
                              "free): use fewer slots (\"parallel\" / --batch) or a shorter --max-context\n", n_sess, ctx,
                              (double) per / (1 << 30), (double) fr0 / (1 << 30));
                 std::exit(1);
@@ -1578,7 +1578,7 @@ struct Engine {
         const float one = 1.0f, zero = 0.0f;
         if (cublasSgemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, n_out, T, n_in, &one, W, n_in, xin, n_in, &zero, out, n_out) !=
             CUBLAS_STATUS_SUCCESS) {
-            std::fprintf(stderr, "strata-q36: cublasSgemm failed\n");
+            std::fprintf(stderr, "error: strata-q36: cublasSgemm failed\n");
             std::exit(1);
         }
     }
@@ -1986,7 +1986,7 @@ struct Engine {
                                                        0, Qh, CUDA_R_16F, H * HD, HD, &zero, Sh, CUDA_R_32F, ldp,
                                                        (long long) nt * ldp, G, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) !=
                             CUBLAS_STATUS_SUCCESS) {
-                            std::fprintf(stderr, "strata-q36: attention scores GEMM failed\n");
+                            std::fprintf(stderr, "error: strata-q36: attention scores GEMM failed\n");
                             std::exit(1);
                         }
                     }
@@ -2000,7 +2000,7 @@ struct Engine {
                                                        0, Sh, CUDA_R_16F, ldp, (long long) nt * ldp, &zero, Oh, CUDA_R_32F,
                                                        H * HD, HD, G, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) !=
                             CUBLAS_STATUS_SUCCESS) {
-                            std::fprintf(stderr, "strata-q36: attention values GEMM failed\n");
+                            std::fprintf(stderr, "error: strata-q36: attention values GEMM failed\n");
                             std::exit(1);
                         }
                     }
@@ -2231,7 +2231,7 @@ struct Engine {
     }
     const uint8_t* stream_take(int li) {
         if (stream_pos >= (int) stream_seq.size() || stream_seq[(size_t) stream_pos] != li) {
-            std::fprintf(stderr, "strata-q36: the expert stream is out of step (layer %d)\n", li);
+            std::fprintf(stderr, "error: strata-q36: the expert stream is out of step (layer %d)\n", li);
             std::exit(1);
         }
         const int b = stream_pos % 2;
@@ -2385,7 +2385,7 @@ struct Engine {
         if (!use_graph) { body(); return; }
         std::string err;
         if (!graphs.run({sess_id, kind}, st, body, err)) {
-            std::fprintf(stderr, "strata-q36: %s\n", err.c_str());
+            std::fprintf(stderr, "error: strata-q36: %s\n", err.c_str());
             std::exit(1);
         }
     }
@@ -3660,7 +3660,7 @@ int strata::qwen35::run(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = strata::get_primary_option(argv[i]);
         auto next = [&]() -> std::string {
-            if (i + 1 >= argc) { std::fprintf(stderr, "strata-q36: %s needs a value\n", a.c_str()); std::exit(2); }
+            if (i + 1 >= argc) { std::fprintf(stderr, "error: strata-q36: %s needs a value\n", a.c_str()); std::exit(2); }
             return argv[++i];
         };
         // strata's names where they mean the same thing (the family switch passes strata's command line on)
@@ -3706,6 +3706,7 @@ int strata::qwen35::run(int argc, char** argv) {
                          val ? " " : "", val ? argv[i + 1] : "");
             if (val) ++i;
         } else {
+            std::fprintf(stderr, "error: strata-q36: unknown argument: %s\n", a.c_str());
             std::fprintf(stderr,
                          "usage: strata-q36 --model GGUF [--max-context 32768] [--prefill-chunk 512] [--no-graph]\n"
                          "       --prefill and --chunk are aliases for --prefill-chunk\n"
@@ -3714,21 +3715,21 @@ int strata::qwen35::run(int argc, char** argv) {
             return 2;
         }
     }
-    if (model.empty()) { std::fprintf(stderr, "strata-q36: --model is required\n"); return 2; }
+    if (model.empty()) { std::fprintf(stderr, "error: strata-q36: --model is required\n"); return 2; }
     strata::report_unknown_settings("strata-q36");
     // Every kernel loaded with the context, not in the first prompt.
     strata::settings().set_default("CUDA_MODULE_LOADING", "EAGER");
     strata::settings().set_default("q8-packed", "1");
     // The K-quant MMQ prompt kernels (every expert of this family is a K-quant).
     strata::settings().set_default("mmq-kq", "1");
-    if (mtp_d < 0 || mtp_d > 7) { std::fprintf(stderr, "strata-q36: --mtp takes 0 .. 7 drafts\n"); return 2; }
-    if (chunk < 0 || chunk > 4096 || ctx < 256) { std::fprintf(stderr, "strata-q36: bad --prefill / --max-context\n"); return 2; }
+    if (mtp_d < 0 || mtp_d > 7) { std::fprintf(stderr, "error: strata-q36: --mtp takes 0 .. 7 drafts\n"); return 2; }
+    if (chunk < 0 || chunk > 4096 || ctx < 256) { std::fprintf(stderr, "error: strata-q36: bad --prefill / --max-context\n"); return 2; }
     Model m;
     std::string err;
     try {
-        if (!load(model, m, err, mtp_d > 0)) { std::fprintf(stderr, "strata-q36: %s\n", err.c_str()); return 1; }
+        if (!load(model, m, err, mtp_d > 0)) { std::fprintf(stderr, "error: strata-q36: %s\n", err.c_str()); return 1; }
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "strata-q36: %s\n", e.what());
+        std::fprintf(stderr, "error: strata-q36: %s\n", e.what());
         return 1;
     }
     Engine E;
@@ -3780,7 +3781,7 @@ int strata::qwen35::run(int argc, char** argv) {
     }
     E.init(m, ctx, chunk, batch, vision);
     if (!place_experts(m, E, expert_vram, cpu_threads, hybrid_rows, expert_slots, err)) {
-        std::fprintf(stderr, "strata-q36: %s\n", err.c_str());
+        std::fprintf(stderr, "error: strata-q36: %s\n", err.c_str());
         return 1;
     }
     struct Report {
@@ -3803,7 +3804,7 @@ int strata::qwen35::run(int argc, char** argv) {
     E.draft_n = std::max(0, draft_vocab);
     const bool batch_mtp = strata::settings().is_on("batch-mtp", false);
     E.bmtp = batch_mtp && E.n_sess > 1 && E.mtp_d > 0;
-    if (batch_mtp && !E.bmtp) std::fprintf(stderr, "strata-q36: --batch-mtp needs --batch N (2 or more) and --mtp N: ignored\n");
+    if (batch_mtp && !E.bmtp) std::fprintf(stderr, "warning: strata-q36: --batch-mtp needs --batch N (2 or more) and --mtp N: ignored\n");
     if (warm) E.warmup();
     if (serve_mode) return Serve(E).run();
     if (bench_pp > 0 || bench_tg > 0) {
@@ -3833,16 +3834,16 @@ int strata::qwen35::run(int argc, char** argv) {
         return 0;
     }
     const std::vector<int32_t> prompt = parse_ids(tokens.c_str()), forced = parse_ids(force.c_str());
-    if (prompt.empty()) { std::fprintf(stderr, "strata-q36: --tokens, --serve or --bench-pp is required\n"); return 2; }
+    if (prompt.empty()) { std::fprintf(stderr, "error: strata-q36: --tokens, --serve or --bench-pp is required\n"); return 2; }
     if (!forced.empty()) n_gen = (int) forced.size() + 1;
     FILE* ff = dump_full.empty() ? nullptr : std::fopen(dump_full.c_str(), "wb");
     std::vector<float> lg;
     std::vector<int32_t> gen;
     if (!emb_file.empty()) {
-        if (!vision) { std::fprintf(stderr, "strata-q36: --emb needs --vision\n"); return 2; }
+        if (!vision) { std::fprintf(stderr, "error: strata-q36: --emb needs --vision\n"); return 2; }
         ImgReq ir;
         const std::string ve = build_images(emb_file, prompt, m.g.n_embd, {}, ir);
-        if (!ve.empty()) { std::fprintf(stderr, "strata-q36: %s\n", ve.c_str()); return 2; }
+        if (!ve.empty()) { std::fprintf(stderr, "error: strata-q36: %s\n", ve.c_str()); return 2; }
         E.set_images(ir.rows, ir.cell_row, ir.mrope, (int64_t) prompt.size(), ir.delta);
         std::fprintf(stderr, "strata-q36: %zu picture(s), %zu rows, text after them at cell + %d\n", ir.imgs.size(),
                      ir.rows.size() / (size_t) m.g.n_embd, (int) ir.delta);

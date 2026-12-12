@@ -127,7 +127,7 @@ bool s_gemv_pair_silu(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& 
     pair_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(g, u, out, n_in, n_out, swilu_kind, threads_per_row);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "s_gemv_pair_silu launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: s_gemv_pair_silu launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     return true;

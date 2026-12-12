@@ -307,7 +307,7 @@ struct PleTable::Impl {
         std::fprintf(stderr, "strata ple check: %s: row %u (file offset %llu, page offset %llu): value %d of 160 decodes to %g", where,
                      row, (unsigned long long) at, (unsigned long long) (at % 4096), bad, (double) out160[bad]);
         if (!read) {
-            std::fprintf(stderr, "; the file could not be re-read\n");
+            std::fprintf(stderr, "warning: ; the file could not be re-read\n");
             return;
         }
         uint32_t first = rb;
@@ -456,7 +456,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         } else {
             // a partial lock is not a lock: the unlocked rest would fault on the token path, so give it back
             if (lr.locked_bytes > 0) strata::platform::unlock_resident((void*) impl_->data, lr.locked_bytes);
-            std::fprintf(stderr, "strata: PLE table lock failed (%s): touching its pages instead\n",
+            std::fprintf(stderr, "warning: strata: PLE table lock failed (%s): touching its pages instead\n",
                          lr.note.c_str());
             volatile uint8_t sink = 0;
             for (uint64_t off = 0; off < need; off += 4096) sink = sink + impl_->data[off];
@@ -510,7 +510,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
                                      "up to 6%% faster in decode (#4671). In a systemd service set LimitMEMLOCK=infinity, elsewhere run `ulimit -l unlimited`\n",
                              (double) (a1 - a0) / (1ull << 30), (double) now.rlim_cur / (1ull << 30));
             else
-                std::fprintf(stderr, "strata: PLE table mlock failed (%s; raise `ulimit -l`): its pages stay faulted in "
+                std::fprintf(stderr, "warning: strata: PLE table mlock failed (%s; raise `ulimit -l`): its pages stay faulted in "
                                      "but may be reclaimed\n", std::strerror(why));
         }
 #endif
@@ -789,7 +789,7 @@ void PleTable::gather(const uint32_t* rows16, float* out2560) const {
         PleTable* self = const_cast<PleTable*>(this);
         std::string err;
         if (!self->issue(rows16) || !self->collect(out2560, err)) {
-            std::fprintf(stderr, "PleTable::gather: %s\n", err.empty() ? "a token is already in flight" : err.c_str());
+            std::fprintf(stderr, "error: PleTable::gather: %s\n", err.empty() ? "a token is already in flight" : err.c_str());
             std::memset(out2560, 0, (size_t) core::get_kernel_geometry().n_embd * sizeof(float));
         }
         return;

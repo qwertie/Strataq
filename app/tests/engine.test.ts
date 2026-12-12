@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { getProblem, ProblemError } from '../src/base/problems.ts';
 import { Engine, EngineRefusal, findEngineError, type GenerationEvent } from '../src/engine/engine.ts';
@@ -62,6 +62,18 @@ describe.skipIf(!driver)('Engine (protocol driver)', () => {
         await expect(engine.changeSettings({ concurrent: 1 })).rejects.toBeInstanceOf(EngineRefusal);
         await engine.stop();
     });
+
+    it('also labels protocol refusals in the engine log', async () => {
+        const engine = await start();
+        try {
+            await expect(engine.changeSettings({ concurrent: 1 })).rejects.toBeInstanceOf(EngineRefusal);
+            await expect(engine.generate([7], { maxNew: 0 }).next()).rejects.toThrow('max_new must be positive');
+            await vi.waitFor(() => expect(engine.logTail).toContain('error: ERR max_new must be positive'));
+            expect(engine.problem).toBeDefined();
+        } finally {
+            await engine.stop();
+        }
+    });
 });
 
 // Validation must run before any engine I/O; no process is needed for these refusals.
@@ -94,6 +106,20 @@ describe('findEngineError', () => {
     const log = ['strata generate: rope scaling none', 'strataq: loading',
         "strata generate: layer 0's experts are IQ2_XXS/IQ2_XS (ggml types 16/17), which this engine has no GPU "
             + 'kernels for', ''];
+
+    it('prefers marked errors to later usage text, progress and shutdown output', () => {
+        expect(findEngineError(['error: strata-qwen4: unknown argument: --wrong', 'usage: strata-qwen4 [options]',
+            'strata-qwen4: stopped'], 2)).toBe('unknown argument: --wrong');
+        expect(findEngineError(['strata-q36: ERROR: GPU launch failed', 'strata-q36: cleaning up'], 3))
+            .toBe('GPU launch failed');
+        expect(findEngineError(['strata: FATAL GPU launch failure', 'strata: cleaning up'], 3))
+            .toBe('FATAL GPU launch failure');
+        expect(findEngineError(['strata: warning: optional error: recovery succeeded'], 2)).toBeUndefined();
+        expect(findEngineError(['error: ERR bad request'], 3)).toBeUndefined();
+        expect(findEngineError(['error: ERR filling experts: read failed'], 1))
+            .toBe('ERR filling experts: read failed');
+        expect(findEngineError(['error: a prior request failed'], 0)).toBeUndefined();
+    });
 
     it("finds the last line of an engine that refused to go on, without the program's name", () => {
         expect(findEngineError(log, 1)).toBe("layer 0's experts are IQ2_XXS/IQ2_XS (ggml types 16/17), which this "

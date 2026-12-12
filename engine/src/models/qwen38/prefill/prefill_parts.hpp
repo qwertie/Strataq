@@ -376,7 +376,7 @@ inline bool pf_pad() {
         // card nothing takes a padded X (it used to end the engine: "a padded X ... needs STRATA_PF_PAD's path", #1237):
         // do not pad, and say so once.
         if (!strata_pf_padded_gemm_available()) {
-            std::fprintf(stderr, "prefill gemm: STRATA_PF_PAD needs the padded gfx11 product, which this card does not run; "
+            std::fprintf(stderr, "warning: prefill gemm: STRATA_PF_PAD needs the padded gfx11 product, which this card does not run; "
                                  "not padding\n");
             return false;
         }

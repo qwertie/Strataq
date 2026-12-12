@@ -774,7 +774,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         if ((h = kv_host_alloc(bytes)) == nullptr ||
             cudaHostGetDevicePointer((void**) &d, h, 0) != cudaSuccess) {
             // both cudaHostRegister and cudaHostAlloc were refused (kv_host_alloc): usually not enough free RAM
-            if (p.mode == 1) std::fprintf(stderr, "strata: KV streaming: cannot pin %.2f GiB of RAM for a layer's KV copy "
+            if (p.mode == 1) std::fprintf(stderr, "error: strata: KV streaming: cannot pin %.2f GiB of RAM for a layer's KV copy "
                                  "(%.2f GiB pinned so far): RAM or the driver refused to pin it - lower the context, "
                                  "or run without --kv-resident\n", (double) bytes / 1073741824.0,
                                  (double) g_kv_host_bytes / 1073741824.0);
@@ -1199,9 +1199,9 @@ uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.
 auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (strata::core::allocate_host(h, n,
     cudaHostAllocMapped,
     {"other", "Device allocations", "Layer working buffers"}) != cudaSuccess) {            std::fprintf(stderr,
-        "doorbell_init: cudaHostAlloc(%s) failed\n", what);            return false;        }        if
+        "error: doorbell_init: cudaHostAlloc(%s) failed\n", what);            return false;        }        if
             (cudaHostGetDevicePointer(d, *h, 0) != cudaSuccess) {            std::fprintf(stderr,
-                "doorbell_init: cudaHostGetDevicePointer(%s) failed\n", what);            return false;        }
+                "error: doorbell_init: cudaHostGetDevicePointer(%s) failed\n", what);            return false;        }
                     std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd
                         * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4,
                             (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4,

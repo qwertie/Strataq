@@ -17,7 +17,7 @@ namespace {
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "kv_q4: %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: kv_q4: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -180,7 +180,7 @@ __global__ void kv_gather_q4_kernel(const uint8_t* __restrict__ k_q4, const uint
 
 void need_256(const QsaShapes& s, const char* what) {
     if (s.head_dim != 256) {
-        std::fprintf(stderr, "%s: head_dim must be 256 (the Hadamard transform's size)\n", what);
+        std::fprintf(stderr, "error: %s: head_dim must be 256 (the Hadamard transform's size)\n", what);
         std::exit(1);
     }
 }

@@ -39,7 +39,7 @@ constexpr int RPG = S / RG;
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e)); std::exit(1); }
+    if (e != cudaSuccess) { std::fprintf(stderr, "error: %s: %s\n", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
 // `commit` (one token): the history then keeps it - [hist1, hist2, x_0], each thread its channel's, after reading them
@@ -739,7 +739,7 @@ __global__ void dense_steps_kernel(const int32_t* __restrict__ cells, int n, int
 
 void fetch_blobs(const unsigned long long* src, const int32_t* n, uint8_t* dst, int64_t blob_bytes, int cap, void* stream) {
     if (cap <= 0) return;
-    if (blob_bytes % 16 != 0) { std::fprintf(stderr, "fetch_blobs: blob size must be a multiple of 16\n"); std::exit(1); }
+    if (blob_bytes % 16 != 0) { std::fprintf(stderr, "error: fetch_blobs: blob size must be a multiple of 16\n"); std::exit(1); }
     fetch_blobs_kernel<<<32, 256, 0, (cudaStream_t) stream>>>(src, n, (uint4*) dst, (long long) (blob_bytes / 16));
     check("fetch_blobs");
 }
@@ -756,7 +756,7 @@ void add_streams_broadcast(const float* h, const float* e, float* R, int64_t n_e
 }
 
 void ident_hits(const int32_t* ids, int n, int32_t* slot, int32_t* dst, int32_t* count, void* stream) {
-    if (n < 1 || n > 1024) { std::fprintf(stderr, "ident_hits: n out of range\n"); std::exit(1); }
+    if (n < 1 || n > 1024) { std::fprintf(stderr, "error: ident_hits: n out of range\n"); std::exit(1); }
     ident_hits_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(ids, n, slot, dst, count);
     check("ident_hits");
 }
@@ -952,7 +952,7 @@ void row_top_prob_split(const float* logits, int n_rows, int n_vocab, const int3
 #else
 uint64_t argmax_rows_scratch_bytes(int) { return 0; }
 void argmax_rows(const float*, int, int, void*, int32_t*, void*) {
-    std::fprintf(stderr, "argmax_rows: not built for this backend\n");
+    std::fprintf(stderr, "error: argmax_rows: not built for this backend\n");
     std::exit(1);
 }
 uint64_t row_top_prob_scratch_bytes(int) { return 0; }
@@ -1089,7 +1089,7 @@ void gdn_conv_l2_multi(const float* history, const float* qkv, const float* conv
                        int qk_heads, float eps, int n_tok, void* stream, int t_begin, bool commit) {
     if (!history || !qkv || !conv_w || !h || channels % S != 0 || n_tok < 1 || n_tok > kVerifyMaxT ||
         (commit && (n_tok != 1 || t_begin != 0))) {
-        std::fprintf(stderr, "gdn_conv_l2_multi: invalid arguments\n");
+        std::fprintf(stderr, "error: gdn_conv_l2_multi: invalid arguments\n");
         std::exit(1);
     }
     gdn_conv_l2_multi_kernel<<<dim3((unsigned) (channels / S), (unsigned) n_tok), S, 0, (cudaStream_t) stream>>>(
@@ -1103,7 +1103,7 @@ void gdn_conv_ab_multi(const float* history, const float* qkv, const float* conv
                        int h_v, void* stream) {
     if (!history || !qkv || !conv_w || !h || channels % S != 0 || n_tok < 1 || n_tok > kVerifyMaxT || n_embd % 8 != 0 ||
         (commit && (n_tok != 1 || t_begin != 0))) {
-        std::fprintf(stderr, "gdn_conv_ab_multi: invalid arguments\n");
+        std::fprintf(stderr, "error: gdn_conv_ab_multi: invalid arguments\n");
         std::exit(1);
     }
     const int conv_blocks = channels / S, ab_blocks = (2 * h_v + 1) / 2;
@@ -1174,7 +1174,7 @@ static int gdn_ab_fast() {
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream) {
     if (n_embd % 8 != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
-        std::fprintf(stderr, "gdn_ab_multi: invalid arguments\n");
+        std::fprintf(stderr, "error: gdn_ab_multi: invalid arguments\n");
         std::exit(1);
     }
     const unsigned blocks = (unsigned) ((2 * h_v + 1) / 2);
@@ -1196,12 +1196,12 @@ void gdn_step_norm_groups(const GdnGroups& groups, const float* h, int conv_chan
                           const float* z, const float* gamma, float eps, float* y, int h_k, int h_v, bool commit,
                           void* stream) {
     if (groups.n < 1 || groups.n > 8 || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k) {
-        std::fprintf(stderr, "gdn_step_norm_groups: invalid arguments\n");
+        std::fprintf(stderr, "error: gdn_step_norm_groups: invalid arguments\n");
         std::exit(1);
     }
     for (int i = 0; i < groups.n; ++i)
         if (!groups.state[i] || groups.ntok[i] < 1 || groups.ntok[i] > kVerifyMaxT || (commit && !groups.keep[i])) {
-            std::fprintf(stderr, "gdn_step_norm_groups: invalid group %d\n", i);
+            std::fprintf(stderr, "error: gdn_step_norm_groups: invalid group %d\n", i);
             std::exit(1);
         }
     const dim3 g1((unsigned) h_v, (unsigned) groups.n), b1(S, RG);
@@ -1224,7 +1224,7 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
     static const bool split = strata::settings().is_on("gdn-split", false);
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
         n_tok > kVerifyMaxT) {
-        std::fprintf(stderr, "gdn_step_norm_multi: invalid arguments\n");
+        std::fprintf(stderr, "error: gdn_step_norm_multi: invalid arguments\n");
         std::exit(1);
     }
     // S26: the split runs where it is faster (gfx1151 harness, h_v 48: the commit 8-19% per call; a window of 2+ rows
@@ -1381,7 +1381,7 @@ void handoff_publish(float* dst, const float* a, int64_t na, const float* b, int
                      uint32_t* counter, uint32_t* flag, void* stream, const uint32_t* drop) {
     const int64_t n = na + nb + nc;
     if (n <= 0 || dst == nullptr || counter == nullptr || flag == nullptr) {
-        std::fprintf(stderr, "handoff_publish: invalid arguments\n");
+        std::fprintf(stderr, "error: handoff_publish: invalid arguments\n");
         std::exit(1);
     }
     const int64_t nb256 = (n + 255) / 256;
@@ -1648,7 +1648,7 @@ void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_
                                                               blob, plan, capx, skip, ring, plan_err, partial, host,
                                                               weights, miss);
         else {
-            std::fprintf(stderr, "resident_plan: %d entries, at most %d\n", n_entries, kResidentPlanMax);
+            std::fprintf(stderr, "error: resident_plan: %d entries, at most %d\n", n_entries, kResidentPlanMax);
             std::exit(1);
         }
     } else {
@@ -2008,7 +2008,7 @@ __global__ void copy_rows_strided_kernel(float4* __restrict__ dst, const float4*
 void copy_rows_strided(float* dst, const float* src, int64_t rows, int64_t w, int64_t src_w, void* stream) {
     if (rows <= 0 || w <= 0) return;
     if ((w & 3) || (src_w & 3) || src_w < w || ((uintptr_t) dst & 15) || ((uintptr_t) src & 15)) {
-        std::fprintf(stderr, "copy_rows_strided: widths must be multiples of 4 floats (src_w >= w), pointers 16-byte "
+        std::fprintf(stderr, "error: copy_rows_strided: widths must be multiples of 4 floats (src_w >= w), pointers 16-byte "
                              "aligned\n");
         std::exit(1);
     }

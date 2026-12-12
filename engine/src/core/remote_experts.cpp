@@ -499,7 +499,7 @@ bool RemotePrefillSource::copy_blobs(const int32_t* layers, const int32_t* exper
 
 void RemotePrefillSource::warn(const std::string& err) {
     if (err.empty() || warned_.exchange(true)) return;
-    std::fprintf(stderr, "prefill: a helper cache read failed (%s); the file source fills that blob instead\n",
+    std::fprintf(stderr, "warning: prefill: a helper cache read failed (%s); the file source fills that blob instead\n",
                  err.c_str());
 }
 } // namespace strata::core

@@ -47,7 +47,7 @@ constexpr int WMMA_SMEM = (2 * CH * S + S * NS) * (int) sizeof(__half) + S * NS 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "gdn_chunk %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: gdn_chunk %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -487,7 +487,7 @@ struct Ws {
             cudaGetDevice(&dev);
             size_t fb = 0, tb = 0;
             cudaMemGetInfo(&fb, &tb);
-            std::fprintf(stderr, "gdn_chunk: workspace alloc failed (%zu chunks, device %d, %.1f of %.1f MiB free): %s\n",
+            std::fprintf(stderr, "error: gdn_chunk: workspace alloc failed (%zu chunks, device %d, %.1f of %.1f MiB free): %s\n",
                          chunks, dev, (double) fb / 1048576.0, (double) tb / 1048576.0,
                          cudaGetErrorString(cudaGetLastError()));
             std::exit(1);
@@ -555,7 +555,7 @@ void gdn_chunk_recurrence(float* state, const float* h, const float* gate, const
                           int64_t T, void* stream) {
 #if defined(__HIPCC__)
     (void) state; (void) h; (void) gate; (void) beta; (void) oc; (void) T; (void) stream;
-    std::fprintf(stderr, "gdn_chunk_recurrence: not built for HIP\n");
+    std::fprintf(stderr, "error: gdn_chunk_recurrence: not built for HIP\n");
     std::exit(1);
 #else
     core::with_kernel_shape([&]<class Shape, int HV = Shape::g.ssm_v_heads, int C = Shape::g.ssm_conv_channels>() {

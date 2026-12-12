@@ -68,7 +68,7 @@ bool iq4nl_reference_ok() {
             iq4nl_reference_rows(w.data(), rb, n, hp, 1, op, 0, rows);
             for (int r = 0; r < rows; ++r) tr->vec_dot(n, &want[(size_t) r], 0, w.data() + (size_t) r * rb, 0, act.data(), 0, 1);
             if (std::memcmp(got.data(), want.data(), got.size() * sizeof(float)) != 0) {
-                std::fprintf(stderr, "strata: the window-invariant IQ4_NL rows differ from this ggml-cpu's dot (n=%d): its dot runs per token instead\n", n);
+                std::fprintf(stderr, "warning: strata: the window-invariant IQ4_NL rows differ from this ggml-cpu's dot (n=%d): its dot runs per token instead\n", n);
                 return false;
             }
         }
@@ -108,7 +108,7 @@ bool q50_512_ok() {
             for (int r = 0; r < rows; ++r)
                 for (int t = 0; t < nt; ++t) tr->vec_dot(n, &want[(size_t) t * rows + r], 0, w.data() + (size_t) r * rb, 0, hp[t], 0, 1);
             if (std::memcmp(got.data(), want.data(), got.size() * sizeof(float)) != 0) {
-                std::fprintf(stderr, "strata: the 512-bit Q5_0 down rows differ from this ggml-cpu's dot: not used\n");
+                std::fprintf(stderr, "warning: strata: the 512-bit Q5_0 down rows differ from this ggml-cpu's dot: not used\n");
                 return false;
             }
         }

@@ -51,7 +51,7 @@ void moe_win_group(const MoeWin& w, cudaStream_t s) {
     strata_ds4_launch(moe_win_group_kernel, 1, 32, 0, s, w);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "dsv41: moe_win_group: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: dsv41: moe_win_group: %s\n", cudaGetErrorString(e));
         std::abort();
     }
 }

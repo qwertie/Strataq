@@ -1938,7 +1938,7 @@ void take_alias_variables(const std::string& program, std::span<const SettingAli
         if (settings().text(a.primary) == nullptr)
             settings().set(a.primary, get_primary_value(a, value).c_str());
         else
-            std::fprintf(stderr, "%s: %s and %s are both set; using %s\n", program.c_str(),
+            std::fprintf(stderr, "warning: %s: %s and %s are both set; using %s\n", program.c_str(),
                          get_variable_name(a.name).c_str(), get_variable_name(a.primary).c_str(),
                          get_variable_name(a.primary).c_str());
     }
@@ -2022,11 +2022,11 @@ bool take_setting_args(int& argc, char** argv, const std::string& program, std::
         else if (i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--"))
             value = argv[++i];
         else {
-            std::fprintf(stderr, "%s: --%s needs a value\n", program.c_str(), spelled.c_str());
+            std::fprintf(stderr, "error: %s: --%s needs a value\n", program.c_str(), spelled.c_str());
             return false;
         }
         if (const auto [it, first] = given.emplace(name, spelled); !first && it->second != spelled)
-            std::fprintf(stderr, "%s: --%s and --%s are both given; using --%s\n", program.c_str(),
+            std::fprintf(stderr, "warning: %s: --%s and --%s are both given; using --%s\n", program.c_str(),
                          it->second.c_str(), spelled.c_str(), spelled.c_str());
         settings().set(name.c_str(), (alias != nullptr ? get_primary_value(*alias, value) : value).c_str());
     }
@@ -2054,7 +2054,7 @@ void report_unknown_settings(const std::string& program) {
         }
     }
     if (!unknown.empty())
-        std::fprintf(stderr, "%s: no Strata program reads these settings (misspelt, retired, or from another "
+        std::fprintf(stderr, "warning: %s: no Strata program reads these settings (misspelt, retired, or from another "
                              "version): %s\n", program.c_str(), unknown.c_str());
 }
 

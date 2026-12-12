@@ -233,7 +233,7 @@ void swilu_quantize_q8_0_launch(const float* gate, const float* up, float* gate_
             gate, up, gate_out, blocks, nullptr, nb);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "swilu_quantize_q8_0 launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: swilu_quantize_q8_0 launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();
@@ -268,7 +268,7 @@ void swilu_quantize_q8_0(const float* gate, const float* up, float* gate_out, in
                          uint8_t* blocks, void* stream) {
     if (n <= 0) return;
     if (n % QK8_0 != 0) {
-        std::fprintf(stderr, "swilu_quantize_q8_0: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
+        std::fprintf(stderr, "error: swilu_quantize_q8_0: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
         std::exit(1);
     }
     switch (swilu_kind) {
@@ -282,11 +282,11 @@ void swilu_quantize_q8_0_scaled(const float* gate, const float* up, float* gate_
                                 uint8_t* blocks, float* scales, void* stream) {
     if (n <= 0) return;
     if (n % QK8_0 != 0) {
-        std::fprintf(stderr, "swilu_quantize_q8_0_scaled: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
+        std::fprintf(stderr, "error: swilu_quantize_q8_0_scaled: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
         std::exit(1);
     }
     if (scales == nullptr) {
-        std::fprintf(stderr, "swilu_quantize_q8_0_scaled: scales is null\n");
+        std::fprintf(stderr, "error: swilu_quantize_q8_0_scaled: scales is null\n");
         std::exit(1);
     }
     switch (swilu_kind) {
@@ -300,7 +300,7 @@ void swilu_quantize_q8_K(const float* gate, const float* up, float* gate_out, in
                          uint8_t* blocks, void* stream) {
     if (n <= 0) return;
     if (n % QK_K != 0) {
-        std::fprintf(stderr, "swilu_quantize_q8_K: n %lld is not a multiple of %d\n", (long long) n, QK_K);
+        std::fprintf(stderr, "error: swilu_quantize_q8_K: n %lld is not a multiple of %d\n", (long long) n, QK_K);
         std::exit(1);
     }
     const long long nb = n / QK_K;
@@ -313,7 +313,7 @@ void swilu_quantize_q8_K(const float* gate, const float* up, float* gate_out, in
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "swilu_quantize_q8_K launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: swilu_quantize_q8_K launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();
@@ -322,7 +322,7 @@ void swilu_quantize_q8_K(const float* gate, const float* up, float* gate_out, in
 void quantize_q8_0(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     if (n <= 0) return;
     if (n % QK8_0 != 0) {
-        std::fprintf(stderr, "quantize_q8_0: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
+        std::fprintf(stderr, "error: quantize_q8_0: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
         std::exit(1);
     }
     const long long nb = n / QK8_0;
@@ -331,7 +331,7 @@ void quantize_q8_0(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     quantize_q8_0_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(x, blocks, nb);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "quantize_q8_0 launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: quantize_q8_0 launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();
@@ -343,11 +343,11 @@ void quantize_q8_0(const float* x, uint8_t* blocks, int64_t n, void* stream) {
 void quantize_q8_0_scaled(const float* x, uint8_t* blocks, float* scales, int64_t n, void* stream) {
     if (n <= 0) return;
     if (n % QK8_0 != 0) {
-        std::fprintf(stderr, "quantize_q8_0_scaled: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
+        std::fprintf(stderr, "error: quantize_q8_0_scaled: n %lld is not a multiple of %d\n", (long long) n, QK8_0);
         std::exit(1);
     }
     if (scales == nullptr) {
-        std::fprintf(stderr, "quantize_q8_0_scaled: scales is null\n");
+        std::fprintf(stderr, "error: quantize_q8_0_scaled: scales is null\n");
         std::exit(1);
     }
     const long long nb = n / QK8_0;
@@ -362,7 +362,7 @@ void quantize_q8_0_scaled(const float* x, uint8_t* blocks, float* scales, int64_
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "quantize_q8_0_scaled launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: quantize_q8_0_scaled launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();
@@ -376,7 +376,7 @@ void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
     dequant_q8_0_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(blocks, x, nb);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "dequant_q8_0 launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: dequant_q8_0 launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();
@@ -385,7 +385,7 @@ void dequant_q8_0(const uint8_t* blocks, float* x, int64_t n, void* stream) {
 void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     if (n <= 0) return;
     if (n % QK_K != 0) {
-        std::fprintf(stderr, "quantize_q8_K: n %lld is not a multiple of %d\n", (long long) n, QK_K);
+        std::fprintf(stderr, "error: quantize_q8_K: n %lld is not a multiple of %d\n", (long long) n, QK_K);
         std::exit(1);
     }
     const long long nb = n / QK_K;
@@ -394,7 +394,7 @@ void quantize_q8_K(const float* x, uint8_t* blocks, int64_t n, void* stream) {
     quantize_q8_K_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(x, blocks, nb);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "quantize_q8_K launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: quantize_q8_K launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();
@@ -408,7 +408,7 @@ void dequant_q8_K(const uint8_t* blocks, float* x, int64_t n, void* stream) {
     dequant_q8_K_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(blocks, x, nb);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "dequant_q8_K launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: dequant_q8_K launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();
@@ -419,7 +419,7 @@ void quantize_act_images(const float* x, int64_t n, uint8_t* q8_0_blocks, uint8_
     if (n <= 0) return;
     if (q8_0_blocks == nullptr && q8_K_blocks == nullptr && bf16 == nullptr) return;
     if (n % Q8_0_BLOCK != 0 || (q8_K_blocks != nullptr && n % QK_K != 0)) {
-        std::fprintf(stderr, "quantize_act_images: n %lld must be a multiple of %d (and %d for Q8_K)\n",
+        std::fprintf(stderr, "error: quantize_act_images: n %lld must be a multiple of %d (and %d for Q8_K)\n",
                      (long long) n, Q8_0_BLOCK, QK_K);
         std::exit(1);
     }
@@ -429,7 +429,7 @@ void quantize_act_images(const float* x, int64_t n, uint8_t* q8_0_blocks, uint8_
     quantize_images_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(x, q8_0_blocks, q8_K_blocks, bf16, n);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "quantize_act_images launch: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: quantize_act_images launch: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
     if (stream == nullptr) gpu::synchronize_device();

@@ -78,7 +78,7 @@ void s2_gemv_quads(const uint16_t* x, const uint8_t* codes, const float* scales,
                    int64_t n_out, int threads_per_row) {
     if (n_in <= 0 || n_out <= 0) return;
     if (n_in % 4 != 0) {
-        std::fprintf(stderr, "s2_gemv_quads: n_in %lld is not a multiple of 4\n", (long long) n_in);
+        std::fprintf(stderr, "error: s2_gemv_quads: n_in %lld is not a multiple of 4\n", (long long) n_in);
         std::exit(1);
     }
     const size_t smem = (size_t) threads_per_row * sizeof(float);
@@ -86,7 +86,7 @@ void s2_gemv_quads(const uint16_t* x, const uint8_t* codes, const float* scales,
                                                                      threads_per_row);
     const cudaError_t e = gpu::synchronize_device();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "s2_gemv_quads: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: s2_gemv_quads: %s\n", cudaGetErrorString(e));
         std::exit(1);
     }
 }

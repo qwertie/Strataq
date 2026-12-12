@@ -763,7 +763,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         // an optional optimization: the raw rows go up on the compute stream as with STRATA_PLE_COMPACT alone
         if (m.ple_copy) { (void) gpu::destroy_stream(m.ple_copy); m.ple_copy = nullptr; }
         (void) cudaGetLastError();
-        std::fprintf(stderr, "prefill: STRATA_PLE_COPY_STREAM=1: the upload stream could not be created, the PLE rows go up on the compute stream\n");
+        std::fprintf(stderr, "warning: prefill: STRATA_PLE_COPY_STREAM=1: the upload stream could not be created, the PLE rows go up on the compute stream\n");
     }
     if (ss.qsa_states[ss.qsa_primary()].kv_mode == 1) {   // KV streaming: the staging pool's identity page table
         const int64_t pages = ss.qsa_states[ss.qsa_primary()].n_pages;

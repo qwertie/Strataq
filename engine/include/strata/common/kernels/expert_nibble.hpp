@@ -377,7 +377,7 @@ inline uint64_t slot_bytes(int64_t l) {
 /// A converted layer reached a path that would compute or copy it as GGUF blocks: say where and stop.  Never a
 /// silent wrong answer.
 [[noreturn]] inline void fatal(int64_t l, const char* where, const char* why) {
-    std::fprintf(stderr, "strata: STRATA_EXPERT_NIBBLE: layer %lld (%s, 4-bit slots) reached %s: %s - stopping\n",
+    std::fprintf(stderr, "error: strata: STRATA_EXPERT_NIBBLE: layer %lld (%s, 4-bit slots) reached %s: %s - stopping\n",
                  (long long) l, fmt_name(layer(l).gu_type), where != nullptr ? where : "?", why != nullptr ? why : "");
     std::fflush(stderr);
     std::abort();

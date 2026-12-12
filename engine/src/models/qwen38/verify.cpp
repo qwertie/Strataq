@@ -130,7 +130,7 @@ struct RouteResidentCfg {
                 if (p != nullptr)
                     strata::core::release_device(p);
                 p = nullptr;
-                std::fprintf(stderr, "route-resident: the counters could not be allocated on GPU %d; it runs without them\n", dev);
+                std::fprintf(stderr, "warning: route-resident: the counters could not be allocated on GPU %d; it runs without them\n", dev);
             }
         }
         if (blocks.empty()) {
@@ -184,7 +184,7 @@ inline bool select_long_on() {
     static const bool on = [] {
         if (!strata::settings().is_on("select-long", false)) return false;
         if (strata::kernels::qsa_topk_multi_scratch_ints(1) <= 0) {   // a build without the multi-CTA kernels: no second graphs
-            std::fprintf(stderr, "strata verify: STRATA_SELECT_LONG=1 needs the CUDA build with STRATA_EXPERIMENTAL_SM60; "
+            std::fprintf(stderr, "warning: strata verify: STRATA_SELECT_LONG=1 needs the CUDA build with STRATA_EXPERIMENTAL_SM60; "
                                  "ignored\n");
             return false;
         }
@@ -3373,7 +3373,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
                 static bool said = false;
                 if (!said) {
                     said = true;
-                    std::fprintf(stderr, "strata verify: STRATA_LOGITS_DUMP copy failed: %s\n", cudaGetErrorString(le));
+                    std::fprintf(stderr, "warning: strata verify: STRATA_LOGITS_DUMP copy failed: %s\n", cudaGetErrorString(le));
                     (void) cudaGetLastError();
                 }
             }
@@ -3429,7 +3429,7 @@ void Verifier::raise_flag_b_ordered(uint32_t want) {
     const cudaError_t e = strata::core::raise_flag_b_ordered(copy_used_, copy_, &fs, h_flagB_, want);
     if (e != cudaSuccess) {
         // The flag was not raised: the consumers must not be released to staging that is still being written.
-        std::fprintf(stderr, "strata DMA: ordered flag B completion failed: %s\n", cudaGetErrorString(e));
+        std::fprintf(stderr, "error: strata DMA: ordered flag B completion failed: %s\n", cudaGetErrorString(e));
         std::fflush(stderr);
         release_gpu_waits(5000);
         std::abort();
@@ -3455,7 +3455,7 @@ void Verifier::fetch_dma(void* ctx, const uint8_t* const* src, int n, size_t byt
     } else {
         const auto copied = strata::core::copy_expert_blobs(stage, src, n, bytes, v->copy_, batch_mode);
         if (copied != cudaSuccess) {
-            std::fprintf(stderr, "strata DMA: expert upload failed: %s\n", cudaGetErrorString(copied));
+            std::fprintf(stderr, "error: strata DMA: expert upload failed: %s\n", cudaGetErrorString(copied));
             std::fflush(stderr);
             v->release_gpu_waits(5000);
             std::abort();

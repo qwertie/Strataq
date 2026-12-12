@@ -38,7 +38,7 @@ int pattn_mode() {
         const int x = strata::settings().int_or("pattn-sm60", 0);
         if (x == 0) return 0;
 #if STRATA_PATTN_BUILT
-        std::fprintf(stderr, "strata pattn: STRATA_PATTN_SM60=%d: the prompt path's QSA attention on the sm_6x score / "
+        std::fprintf(stderr, "error: strata pattn: STRATA_PATTN_SM60=%d: the prompt path's QSA attention on the sm_6x score / "
                              "value kernels (bit for bit qsa_decode_attn_batch; int8 K/V)\n", x);
         return 1;
 #else
@@ -440,7 +440,7 @@ bool qsa_pattn_batch_any_arch(const float* q, const QsaAttnPools& pools, const i
         static bool warned = false;
         if (!warned) {
             warned = true;
-            std::fprintf(stderr, "strata pattn: launch failed (%s); the usual attention runs instead\n", cudaGetErrorString(e));
+            std::fprintf(stderr, "warning: strata pattn: launch failed (%s); the usual attention runs instead\n", cudaGetErrorString(e));
         }
         return false;
     }

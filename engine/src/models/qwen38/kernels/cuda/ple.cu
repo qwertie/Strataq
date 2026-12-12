@@ -193,7 +193,7 @@ __global__ void to_bf16_kernel(const float* __restrict__ x, uint16_t* __restrict
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "ple_block: %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: ple_block: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
@@ -265,7 +265,7 @@ void ple_block(const float* emb, const float* hidden, const float* hist_rows, co
     // "a caller-owned workspace carved once at startup"; this is that.
     const size_t q8_bytes = (size_t) (n_embd / 32) * 34;
     if (scratch == nullptr) {
-        std::fprintf(stderr, "ple_block: scratch is null; the caller owns it (see ple_block_scratch_bytes)\n");
+        std::fprintf(stderr, "error: ple_block: scratch is null; the caller owns it (see ple_block_scratch_bytes)\n");
         std::exit(1);
     }
     const struct Export { const float* pointer; size_t count; const char* name; } exports[] = {

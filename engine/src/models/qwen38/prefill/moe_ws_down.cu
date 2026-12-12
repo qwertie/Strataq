@@ -22,7 +22,7 @@ constexpr int DN_ROWS = 2560, DN_K = 640;
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "prefill ws: %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: prefill ws: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }

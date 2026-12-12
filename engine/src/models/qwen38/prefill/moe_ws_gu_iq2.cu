@@ -36,7 +36,7 @@ constexpr uint32_t PX = 0x002B1908u, PY = 0x00D5E7F8u;   // codes 0-2: +8 +25 +4
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "prefill ws: %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: prefill ws: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }

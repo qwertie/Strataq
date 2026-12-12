@@ -180,10 +180,11 @@ static hipError_t first_mem_get_info(size_t* free_bytes, size_t* total_bytes) {
     hipError_t e = hipMemGetInfo(free_bytes, total_bytes);
     if (e == hipErrorInvalidValue && !retried.exchange(true)) {
         (void) hipGetLastError();
-        std::fprintf(stderr, "strata: hipMemGetInfo failed (%s); retrying once after 250 ms\n", hipGetErrorString(e));
+        std::fprintf(stderr, "warning: strata: hipMemGetInfo failed (%s); retrying once after 250 ms\n", hipGetErrorString(e));
         Sleep(250);
         e = hipMemGetInfo(free_bytes, total_bytes);
-        std::fprintf(stderr, "strata: hipMemGetInfo retry: %s\n", e == hipSuccess ? "ok" : hipGetErrorString(e));
+        std::fprintf(stderr, "%sstrata: hipMemGetInfo retry: %s\n", e == hipSuccess ? "" : "error: ",
+                     e == hipSuccess ? "ok" : hipGetErrorString(e));
     }
     return e;
 }

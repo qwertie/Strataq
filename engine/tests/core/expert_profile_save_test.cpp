@@ -118,6 +118,8 @@ int main() {
     check(strata::core::save_learned_profile(saved, L, E, {}, start).starts_with("not saved: no routing"),
           "no counts save nothing");
     routed.assign(12, 12.0f);
+    check(strata::core::save_learned_profile((dir / "missing" / "profile.bin").string(), L, E, routed, start)
+              .starts_with("error:"), "a failed profile write identifies itself as an error");
     routed[9] = 20.0f;   // (2, 1)
     routed[3] = 0.0f;    // (0, 3): never routed, first in the start's ranking
     check(strata::core::save_learned_profile(saved, L, E, routed, start).starts_with("saved"), "enough are saved");

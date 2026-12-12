@@ -51,7 +51,7 @@ std::atomic<int> g_launch_errors{0};
 void launch_check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "exl3 %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: exl3 %s: %s\n", what, cudaGetErrorString(e));
         g_launch_errors.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -812,7 +812,7 @@ bool mv(const MvJob* jobs, int n, cudaStream_t s) {
         const Mat& m = *jobs[j].m;
         if (!supported(m) || jobs[j].y == nullptr || (jobs[j].xf == nullptr && jobs[j].xq == nullptr) ||
             jobs[j].ncol < 1 || jobs[j].ncol > kMaxMvCols) {
-            std::fprintf(stderr, "exl3 mv: job %d unsupported (k %d n %d K %d cb %d, %d activations)\n", j, m.k, m.n,
+            std::fprintf(stderr, "error: exl3 mv: job %d unsupported (k %d n %d K %d cb %d, %d activations)\n", j, m.k, m.n,
                          m.K, m.cb, jobs[j].ncol);
             return false;
         }
@@ -838,7 +838,7 @@ bool mv(const MvJob* jobs, int n, cudaStream_t s) {
             const size_t need = S > 1 ? (size_t) S * m.n * nc : 0;
             if (S > 1 && (part_at + need > kPartFloats || cnt_at + (size_t) groups > kCounters)) {
                 if (nb > 0) continue;   // the next launch
-                std::fprintf(stderr, "exl3 mv: scratch too small for k %d n %d (%d activations)\n", m.k, m.n, nc);
+                std::fprintf(stderr, "error: exl3 mv: scratch too small for k %d n %d (%d activations)\n", m.k, m.n, nc);
                 return false;
             }
             done[u] = true;
@@ -881,7 +881,7 @@ static bool moe_args(const MoeArgs& a, KMoe& m, cudaStream_t s) {
     if (a.k < 1 || a.k > 8 || a.n_embd % kCols != 0 || a.n_ff % kCols != 0 || a.n_embd > kMaxKR ||
         a.n_ff > kMaxKR || (size_t) a.k * a.n_ff > kHFloats || (size_t) a.k * a.n_embd > kPartFloats ||
         (size_t) (a.n_embd / kCols) > kCounters) {
-        std::fprintf(stderr, "exl3 moe: geometry not covered (k %d n_embd %d n_ff %d)\n", a.k, a.n_embd, a.n_ff);
+        std::fprintf(stderr, "error: exl3 moe: geometry not covered (k %d n_embd %d n_ff %d)\n", a.k, a.n_embd, a.n_ff);
         return false;
     }
     m = KMoe{};
@@ -930,7 +930,7 @@ void moe_down(const MoeArgs& a, const float* h, const float* sh_out, float* out,
 bool win_experts(const WinArgs& a, cudaStream_t s) {
     if (a.T < 1 || a.k < 1 || a.k > 8 || a.n_embd % kCols != 0 || a.n_ff % kCols != 0 || a.n_embd > kMaxKR ||
         a.n_ff > kMaxKR || a.lay.K[0] != a.lay.K[1] || a.h == nullptr || a.part == nullptr || a.out == nullptr) {
-        std::fprintf(stderr, "exl3 win_experts: not covered (T %d k %d n_embd %d n_ff %d, gate K %d up K %d)\n", a.T,
+        std::fprintf(stderr, "error: exl3 win_experts: not covered (T %d k %d n_embd %d n_ff %d, gate K %d up K %d)\n", a.T,
                      a.k, a.n_embd, a.n_ff, a.lay.K[0], a.lay.K[1]);
         return false;
     }

@@ -15,14 +15,14 @@ namespace {
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
-        std::fprintf(stderr, "kv_q8: %s: %s\n", what, cudaGetErrorString(e));
+        std::fprintf(stderr, "error: kv_q8: %s: %s\n", what, cudaGetErrorString(e));
         std::exit(1);
     }
 }
 
 void validate(const QsaShapes& s, const char* what) {
     if (s.head_dim % KV_Q8_GROUP != 0 || s.n_head_kv <= 0 || s.page_size <= 0) {
-        std::fprintf(stderr, "kv_q8: %s: head_dim %lld must be a multiple of %d\n", what, (long long) s.head_dim,
+        std::fprintf(stderr, "error: kv_q8: %s: head_dim %lld must be a multiple of %d\n", what, (long long) s.head_dim,
                      KV_Q8_GROUP);
         std::exit(1);
     }

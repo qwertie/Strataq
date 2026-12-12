@@ -509,7 +509,7 @@ int run_paged_engine(int argc, char** argv) {
     if (!x.layer_split.empty()) {
         std::vector<int64_t> cuts;
         if (x.layer_split != "auto" && !strata::serve::parse_i64_list(x.layer_split.c_str(), cuts, err)) {
-            std::fprintf(stderr, "%s: --layer-split: %s\n", kProgram.c_str(), err.c_str());
+            std::fprintf(stderr, "error: %s: --layer-split: %s\n", kProgram.c_str(), err.c_str());
             return 2;
         }
         if (!x.split_device.empty()) {
@@ -524,7 +524,7 @@ int run_paged_engine(int argc, char** argv) {
         if (stage_devices.size() >= 2) {
             const std::string refusal = strata::core::get_hop_refusal(stage_devices);
             if (settings.remote_experts == "on" && !refusal.empty()) {
-                std::fprintf(stderr, "%s: --remote-experts on: %s\n", kProgram.c_str(), refusal.c_str());
+                std::fprintf(stderr, "error: %s: --remote-experts on: %s\n", kProgram.c_str(), refusal.c_str());
                 return 2;
             }
         } else {
@@ -536,7 +536,7 @@ int run_paged_engine(int argc, char** argv) {
         }
         strata::serve::set_paged_runtime_env(settings, strata::core::get_hop_refusal(stage_devices).empty());
         if (stage_devices.size() < 2 || (!cuts.empty() && cuts.size() + 1 != stage_devices.size())) {
-            std::fprintf(stderr, "%s: the layer split needs one more stage than cuts\n", kProgram.c_str());
+            std::fprintf(stderr, "error: %s: the layer split needs one more stage than cuts\n", kProgram.c_str());
             return 2;
         }
         o.gpus = stage_devices;
@@ -583,7 +583,7 @@ int run_paged_engine(int argc, char** argv) {
     Model m;
     strata::serve::say_status("Reading the model's weights");
     if (!m.load(o, err)) {
-        std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
+        std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
         return 1;
     }
     const std::vector<int> devices = m.get_devices();
@@ -595,12 +595,12 @@ int run_paged_engine(int argc, char** argv) {
         settings.step.lookahead = !has_drafter ? ((settings.suffix_draft > 0 || settings.lookup_chain > 0) ? 3 : 0) :
                                   o.dspark_block > 0 ? o.dspark_block : m.draft_block();
     if (settings.step.lookahead > 0 && !has_drafter && settings.suffix_draft == 0 && settings.lookup_chain == 0) {
-        std::fprintf(stderr, "%s: --lookahead %d needs the DSpark drafter (--dspark on)\n", kProgram.c_str(),
+        std::fprintf(stderr, "error: %s: --lookahead %d needs the DSpark drafter (--dspark on)\n", kProgram.c_str(),
                      settings.step.lookahead);
         return 2;
     }
     if (const std::string why = strata::serve::get_step_settings_problem(settings.step, kWindowRows); !why.empty()) {
-        std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), why.c_str());
+        std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), why.c_str());
         return 2;
     }
     settings.drafter = settings.drafter && x.drafting && has_drafter;
@@ -612,14 +612,14 @@ int run_paged_engine(int argc, char** argv) {
     ConversationRegions at;
     if (!describe_conversation(g, 0, g.nl, has_drafter, layout, at, err) || !m.place_experts(err) ||
         !files.open(m.get_file_paths(), m.get_expert_files(), err)) {
-        std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
+        std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
         return 1;
     }
     for (size_t i = 0; i < devices.size(); ++i)
         strata::serve::add_paged_card(cards, devices[i], i == 0 ? 0 : cuts[i - 1], i == cuts.size() ? g.nl : cuts[i],
                                       kProgram, *std::max_element(blobs.begin(), blobs.end()));
     if (has_drafter && !settings.drafter && !m.switch_drafter_weights(false, err)) {
-        std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
+        std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
         return 1;
     }
     PagedDeepSeek model(m, o, x, settings.drafter, parse_ids(eos), cards);
@@ -629,7 +629,7 @@ int run_paged_engine(int argc, char** argv) {
         const auto ranking = model.get_card_ranking(card.lb, card.le, most);
         if (!model.get_card_layout(card, card.lb, card.le, stage_layout, err) ||
             !open_card_pool(m, settings, stage_layout, most, ranking, card, err)) {
-            std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
+            std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
             return 1;
         }
     }
@@ -644,7 +644,7 @@ int run_paged_engine(int argc, char** argv) {
     }
     if (!strata::serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kCpuLaneExperts, layout, cards, trunk,
                                       g.n_exp, get_ranking(m, 0, g.nl, false), pages, prompt, ram, err)) {
-        std::fprintf(stderr, "%s: %s\n", kProgram.c_str(), err.c_str());
+        std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
         return 1;
     }
     const int status = strata::serve::serve_paged_model(model, cards, ram, settings);
@@ -1261,7 +1261,7 @@ int read_model_options(int argc, char** argv, Options& o, ProgramOptions& x, std
         const std::string a = strata::get_primary_option(argv[i]);
         const auto val = [&](const char* what) -> std::string {
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "%s: %s needs a value\n", kProgram.c_str(), what);
+                std::fprintf(stderr, "error: %s: %s needs a value\n", kProgram.c_str(), what);
                 std::exit(2);
             }
             return argv[++i];
@@ -1291,12 +1291,12 @@ int read_model_options(int argc, char** argv, Options& o, ProgramOptions& x, std
             // accepted for older run configs: every split now moves its layers' weights with the cut
         }
         else if (a != "--serve") {
-            std::fprintf(stderr, "%s: unknown option %s\n", kProgram.c_str(), a.c_str());
+            std::fprintf(stderr, "error: %s: unknown option %s\n", kProgram.c_str(), a.c_str());
             return 2;
         }
     }
     if (o.pack.empty()) {
-        std::fprintf(stderr, "%s: --pack <model>/maya-ds4 is needed\n", kProgram.c_str());
+        std::fprintf(stderr, "error: %s: --pack <model>/maya-ds4 is needed\n", kProgram.c_str());
         return 2;
     }
     if (o.profile.empty())

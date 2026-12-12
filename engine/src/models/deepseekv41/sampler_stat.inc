@@ -29,7 +29,7 @@ inline int run(int argc, char** argv) {
     {
         std::FILE* f = std::fopen(argv[1], "rb");
         if (f == nullptr || std::fread(rows.data(), 4, rows.size(), f) != rows.size()) {
-            std::fprintf(stderr, "cannot read %s\n", argv[1]);
+            std::fprintf(stderr, "error: cannot read %s\n", argv[1]);
             return 2;
         }
         std::fclose(f);

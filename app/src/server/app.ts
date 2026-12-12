@@ -246,7 +246,7 @@ export class AppServer implements ChatHost {
                 info: m.engine.info, caps: [...m.engine.caps], picturesOff: m.picturesOff,
                 engineStatus: m.engine.status,
             },
-            loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError,
+            loading: this.loading, loadingStep: this.loadingStep, modelError: this.modelError ?? m?.engine.problem,
             finishedDownloads: this.finishedDownloads, active: this.monitor.getActive(),
             stats: m?.engine.stats, apiBase: `${this.url}/v1`,
             agentAccess: !!this.options.grantAgentAccess,

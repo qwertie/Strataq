@@ -264,7 +264,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
                       cudaGetErrorString(host_err) + ", nor place it in VRAM";
                 return false;
             }
-            std::fprintf(stderr, "strata: native embedding: cannot pin %llu MiB, kept in VRAM instead\n",
+            std::fprintf(stderr, "warning: strata: native embedding: cannot pin %llu MiB, kept in VRAM instead\n",
                          (unsigned long long) (bytes_ >> 20));
             dev_ = d;
         } else {
