@@ -7,7 +7,7 @@ import { SortDirection } from 'datatable-tree';
 
 import {
     BENCHMARK_FORMAT, BENCHMARK_VERSION, formatSet, formatTest, getHighlightKey, getRunAllocs, getTemperature,
-    HACKS_OFF, isSlow, median, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex,
+    HACKS_OFF, isSlow, median, parseModelSpec, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex,
     type BenchmarkSummary, type BenchmarkTest, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
 import { NEW_MODEL_CONFIG, splitArgs } from '../../base/model-configs.ts';
@@ -19,9 +19,9 @@ export interface TestFacts {
     summary: BenchmarkSummary;
 }
 
-/** Describes a column of the table. `aggregate` is set on columns of numbers, which sort by their cells' `value`:
- *  whether a group row shows the best (largest) figure of its tests or their median. Other columns sort by their
- *  cells' text. */
+/** Describes a column of the table. `aggregate` is set on columns of numbers, which sort by their cells' `value`
+ *  and draw it as a bar: it tells whether a group row shows the best (largest) figure of its tests or their median.
+ *  Other columns sort by their cells' text, unless `sortByValue` is set. */
 export interface ColumnInfo<Name extends string = string> {
     name: Name;
     heading: string;
@@ -30,13 +30,18 @@ export interface ColumnInfo<Name extends string = string> {
     /** Explains the heading in a tooltip. */
     tip?: string;
     aggregate?: 'best' | 'median';
+    /** Sorts by the cells' `value`, without a bar. Group rows have none, so they keep their order. */
+    sortByValue?: boolean;
     /** Makes the column's cell in the row of a test. */
     getCell(facts: TestFacts): Cell;
 }
 
 const COLUMN_LIST = [
-    { name: 'model', heading: 'Model, Quant', width: 200,
-        getCell: ({ entry }) => ({ text: entry.quant, sub: entry.model, tip: entry.modelSpec }) },
+    { name: 'model', heading: 'Model, Quant', width: 200, sortByValue: true,
+        tip: 'Sorting uses the size of the model\'s weights.',
+        getCell: ({ entry: e }) => ({ above: e.model, text: e.quant, value: parseModelSpec(e.modelSpec)?.totalMiB,
+            tip: [e.bitsPerWeight && `${e.bitsPerWeight.toFixed(2)} bits per weight`, e.modelSpec].filter(Boolean)
+                .join('\n') }) },
     { name: 'memory', heading: 'RAM+VRAM', width: 100, aggregate: 'median',
         tip: 'Memory given to Strataq in GiB: RAM + each GPU. Bars and sorting use the total. Hover over a figure to '
             + 'see the total memory and the experts in each GPU.',
@@ -99,6 +104,8 @@ export type GroupKey = keyof typeof GROUP_KEYS;
 /** What one cell shows. `value` is the number behind a figure, which sizes the bar behind it and sorts the
  *  column; it is absent in columns of text and when the figure is unknown. */
 export interface Cell {
+    /** A smaller line above the text. */
+    above?: string;
     text: string;
     /** A second, smaller line under the text. */
     sub?: string;
@@ -202,11 +209,16 @@ export function getBarPercent(cell: Cell, max: number | undefined): number | und
     return cell.value !== undefined && max ? Math.min(100, Math.max(0, 100 * cell.value / max)) : undefined;
 }
 
-/** Gets what a row sorts by in a column: the figure in columns of numbers (unknown ones sort as the smallest),
- *  else the text. */
+/** Gets what a row sorts by in a column: the figure in columns that sort by it (isSortedByValue; unknown ones sort
+ *  as the smallest), else the text. */
 export function getSortValue(row: BenchRow, column: ColumnInfo<ColumnName>): number | string {
     const cell = row.cells[column.name];
-    return column.aggregate ? cell.value ?? -Infinity : cell.text;
+    return isSortedByValue(column) ? cell.value ?? -Infinity : cell.text;
+}
+
+/** Tells whether a column sorts by its cells' `value` rather than their text. */
+export function isSortedByValue(column: ColumnInfo<ColumnName>): boolean {
+    return column.aggregate !== undefined || column.sortByValue === true;
 }
 
 /** Converts a View into the text of the page's URL fragment, e.g. `group=month,quant&sort=gen-desc`. */
@@ -286,7 +298,8 @@ function getAggregateCell(column: ColumnInfo<ColumnName>, rows: readonly BenchRo
 /** Gets the cell that all of `rows` have in a column of text, or an empty one if they differ. */
 function getSharedCell(name: ColumnName, rows: readonly BenchRow[]): Cell {
     const first = rows[0].cells[name];
-    return rows.every(r => r.cells[name].text === first.text && r.cells[name].sub === first.sub) ? first
+    return rows.every(r => r.cells[name].text === first.text && r.cells[name].sub === first.sub
+        && r.cells[name].above === first.above) ? first
         : { text: '' };
 }
 

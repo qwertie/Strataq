@@ -7,8 +7,8 @@ import { FlexColumn, FlexRow } from '../common/layout.tsx';
 import { Table } from '../common/Table.tsx';
 import {
     COLUMNS, DEFAULT_VIEW, formatView, getBarPercent, getColumnMaxima, getGroupRowKeys, getSortValue, GROUP_KEYS,
-    groupRows, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type Cell, type ColumnName, type GroupKey,
-    type LoadedBenchmarks, type View,
+    groupRows, isSortedByValue, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type Cell, type ColumnName,
+    type GroupKey, type LoadedBenchmarks, type View,
 } from './benchmark-table.ts';
 
 /** The localStorage key of the reader's last View. */
@@ -142,7 +142,7 @@ function getColumns(maxima: Partial<Record<ColumnName, number>>, newRuns: Readon
         name: c.name, width: c.width, isTreeCol: i === 0,
         heading: c.tip ? <span title={c.tip}>{c.heading}</span> : c.heading,
         getSortableValue: node => getSortValue(node.item, c),
-        compare: c.aggregate ? undefined : (a: string, b: string) => a.localeCompare(b),
+        compare: isSortedByValue(c) ? undefined : (a: string, b: string) => a.localeCompare(b),
         cellProps: node => ({
             className: node.item.children ? 'bench-group'
                 : node.item.runKeys?.some(k => newRuns.has(k)) ? 'bench-new' : undefined,
@@ -155,6 +155,7 @@ function getColumns(maxima: Partial<Record<ColumnName, number>>, newRuns: Readon
 function CellView(p: { cell: Cell }) {
     return (
         <div title={p.cell.tip}>
+            {p.cell.above && <div className="muted small">{p.cell.above}</div>}
             <div className="bench-text">{p.cell.text}</div>
             {p.cell.sub && <div className="muted small">{p.cell.sub}</div>}
         </div>);

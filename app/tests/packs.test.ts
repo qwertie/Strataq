@@ -14,7 +14,8 @@ import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, hasInFileDrafter } from '../src/packs/drafter-pack.ts';
 import {
-    decodeValues, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, roundToBf16, widenBf16, writeGguf,
+    decodeValues, getBitsPerWeight, getTensorBytesWithout, readFileRange, readGguf, readGgufModel, roundToBf16,
+    widenBf16, writeGguf,
     type GgufFile,
 } from '../src/packs/gguf.ts';
 import { formatPythonFloat, formatPythonJson } from '../src/packs/python-format.ts';
@@ -135,6 +136,20 @@ describe('getTensorBytesWithout', () => {
         expect(getTensorBytesWithout(gguf, new Set(['per_layer_token_embd.weight']))).toBe(32 + 32);
         expect(getTensorBytesWithout(gguf, new Set(['b']))).toBe(32 + 64);
         expect(getTensorBytesWithout(gguf, new Set())).toBe(gguf.size - gguf.dataStart);
+    });
+});
+
+describe('getBitsPerWeight', () => {
+    it('averages over the weights of every file, without lookup tables and metadata tensors', async () => {
+        const tensor = (name: string, count: number, typeName = 'F32') => ({ name, typeName, shape: [count],
+            getData: async () => Buffer.alloc(count * (typeName === 'F32' ? 4 : 1)) });
+        const [first, second] = ['bits-1.gguf', 'bits-2.gguf'].map(name => path.join(scratch, name));
+        await writeGguf(first, {}, [tensor('a', 8), tensor('per_layer_token_embd.weight', 64),
+            tensor('blk.0.engram_kv.weight', 64), tensor('map', 32, 'I8')]);
+        await writeGguf(second, {}, [tensor('b', 24)]);
+        // a: 32 bytes; b: 96 bytes; 32 weights of 4 bytes each
+        expect(getBitsPerWeight(await Promise.all([first, second].map(readGguf)))).toBe(32);
+        expect(getBitsPerWeight([await readGguf(second)].map(f => ({ ...f, tensors: [] })))).toBeUndefined();
     });
 });
 

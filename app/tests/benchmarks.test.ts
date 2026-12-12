@@ -45,6 +45,16 @@ describe('addLoad', () => {
         expect(file.entries).toHaveLength(2);
     });
 
+    it('adds bits per weight to an entry recorded without them, as they are not an input', () => {
+        const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
+        const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);
+        addLoad(file, INPUTS, load, results);
+        addLoad(file, { ...INPUTS, bitsPerWeight: 4.85 }, load, results);
+        addLoad(file, { ...INPUTS, bitsPerWeight: 5 }, load, results);
+        expect(file.entries).toHaveLength(1);
+        expect(file.entries[0].bitsPerWeight).toBe(4.85);
+    });
+
     it('keeps optional answer fingerprints and puts the latest in the page summary', () => {
         const file: BenchmarkFile = { format: BENCHMARK_FORMAT, version: BENCHMARK_VERSION, entries: [] };
         const { load, results } = makeLoad('2026-12-01T00:00:00Z', [10], [500]);

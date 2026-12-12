@@ -20,7 +20,8 @@ import path from 'node:path';
 
 import { findCompanion, getCompanionFolders, PICTURE_READER_FILE } from './companions.ts';
 import {
-    BLOCK_GEOMETRY, getShardPaths, readFileRange, readGguf, type GgufFile, type GgufTensor, type GgufValue,
+    BLOCK_GEOMETRY, getShardPaths, INTEGER_TYPES, readFileRange, readGguf, type GgufFile, type GgufTensor,
+    type GgufValue,
 } from './gguf.ts';
 import { formatPythonFloat } from './python-format.ts';
 import { writeTokenizer } from './tokenizer-export.ts';
@@ -263,8 +264,6 @@ class Metadata {
 const PACK_TYPES = new Set(['F32', 'F16', 'Q8_0', 'BF16', 'MXFP4', 'MXFP8', 'Q2_K', 'Q3_K', 'Q4_K', 'Q5_K', 'Q6_K',
     'IQ2_XXS', 'IQ2_XS', 'IQ3_XXS', 'IQ4_NL', 'IQ3_S', 'IQ2_S', 'IQ4_XS', 'IQ1_S', 'IQ1_M', 'TQK6', 'TQK7', 'TQK5X',
     'TQK4X', 'TQK5T', 'TQK4T']);
-/** The types of metadata carried as tensors, such as the ISTA-DAS sets' engram_token_map, which are not weights. */
-const INTEGER_TYPES = new Set(['I8', 'I16', 'I32', 'I64', 'F64']);
 /** The Engram tables' file of ISTA-DASLab's sets. */
 const ISTA_ENGRAM = 'DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf';
 /** Unsloth's file whose metadata holds the Engram's hash parameters that the older ISTA-DAS layout leaves out. */

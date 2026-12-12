@@ -262,6 +262,32 @@ export function getShardPaths(first: string): string[] {
         `${first.slice(0, m.index)}-${String(i + 1).padStart(5, '0')}-of-${m[2]}.gguf`);
 }
 
+/** The types of metadata carried as tensors, such as the ISTA-DAS sets' engram_token_map, which are not weights. */
+export const INTEGER_TYPES: ReadonlySet<string> = new Set(['I8', 'I16', 'I32', 'I64', 'F64']);
+
+/** The names of the tensors of lookup tables, of which a token reads only a row: Qwen's per-layer embedding table
+ *  (20 billion of Qwen4-35B-A3B's 56 billion weights) and DeepSeek's Engram (`per_layer_token_embd.*` in llama.cpp's
+ *  files, `blk.N.engram_*` in ISTA-DASLab's). */
+const LOOKUP_TABLE_TENSORS = /^per_layer_token_embd\.|^blk\.\d+\.engram_/;
+
+/** Gets the average bits per weight of a model's tensors, leaving out metadata carried as tensors (INTEGER_TYPES)
+ *  and lookup tables (LOOKUP_TABLE_TENSORS); undefined if no tensor is left. Tensor sizes include their alignment
+ *  padding (getTensorBytesWithout), and tensors of types this reader has no block size for count. */
+export function getBitsPerWeight(files: readonly GgufFile[]): number | undefined {
+    let bytes = 0, weights = 0;
+    for (const file of files) {
+        const skipped = new Set<string>();
+        for (const t of file.tensors) {
+            if (INTEGER_TYPES.has(t.typeName) || LOOKUP_TABLE_TENSORS.test(t.name))
+                skipped.add(t.name);
+            else
+                weights += t.shape.reduce((a, b) => a * b, 1);
+        }
+        bytes += getTensorBytesWithout(file, skipped);
+    }
+    return weights ? 8 * bytes / weights : undefined;
+}
+
 /** Gets the bytes of the tensors of a GGUF file (its header and size) but those named in `except`. A tensor's bytes
  *  run to the next tensor's start or the file's end: they include its alignment padding, and a tensor of a type this
  *  reader has no block size for (Gyro's TQ1_0) counts too. */

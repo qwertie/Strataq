@@ -39,8 +39,10 @@ function getRow(entry: BenchmarkEntry, key = 'k'): BenchRow {
 describe('benchmarks page rows', () => {
     it('formats the cells of an entry', () => {
         const c = getRow(makeEntry(), 'k').cells;
-        expect(c.model).toEqual({ text: 'Q-TEST', sub: 'Test-Model',
+        expect(c.model).toEqual({ above: 'Test-Model', text: 'Q-TEST', value: 20000,
             tip: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer' });
+        expect(getRow({ ...makeEntry(), bitsPerWeight: 4.8476 }).cells.model.tip).toBe('4.85 bits per weight\n'
+            + '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer');
         expect(c.memory.text).toBe('21.4+14.4');
         expect(c.memory.tip).toBe('Total: 64+24 GiB\n'
             + 'Experts in VRAM when generation measurement started: 12.3 GiB');
@@ -151,6 +153,11 @@ describe('benchmarks page rows', () => {
         expect(getSortValue(rows[1], gen)).toBe(200);
         expect(getSortValue(rows[1], gpu)).toBe('Test GPU');
         expect(getSortValue({ ...rows[1], cells: { ...rows[1].cells, gen: { text: '?' } } }, gen)).toBe(-Infinity);
+        // The model column sorts by the model's size, without a bar; groups keep their order
+        const model = COLUMNS[0];
+        expect(getSortValue(rows[1], model)).toBe(20000);
+        expect(getBarPercent(rows[1].cells.model, maxima.model)).toBeUndefined();
+        expect(getSortValue(groupRows(rows, ['gpu'])[0], model)).toBe(-Infinity);
     });
 });
 

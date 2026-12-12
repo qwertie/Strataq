@@ -39,6 +39,10 @@ export interface BenchmarkEntry {
     /** The sizes of the model's weights as the engine reported them (formatModelSpec), e.g. `51681 MiB (3719 MiB
      *  dense), 10 experts per token, 512 experts per layer`. */
     modelSpec: string;
+    /** The average bits per weight of the model's files (getBitsPerWeight), which tells the quant's size whatever
+     *  its files are named. Not part of the entry's inputs (getInputsKey), as the model's files decide it; absent
+     *  from older results. */
+    bitsPerWeight?: number;
     /** The git commit of the checkout that ran the benchmark (8 hex digits), with `-dirty` if its engine sources
      *  had uncommitted changes. */
     commit: string;
@@ -267,11 +271,11 @@ export const HACKS_OFF: readonly string[] = ['--expert-skip-hack', '0', '--exper
 export const ALLOC_TOLERANCE = 0.05;
 
 /** Gets the key that tells whether two entries, or two tests, have the same inputs: every field but their
- *  measurements (`loads`, `tests` and `runs`) and the memory given to the engine, which addLoad compares within
- *  ALLOC_TOLERANCE. */
+ *  measurements (`loads`, `tests` and `runs`), `bitsPerWeight` and the memory given to the engine, which addLoad
+ *  compares within ALLOC_TOLERANCE. */
 export function getInputsKey(item: EntryInputs | TestSettings): string {
-    const { loads: _, tests: __, runs: ___, ...inputs } = { loads: undefined, tests: undefined, runs: undefined,
-        ...item };
+    const { loads: _, tests: __, runs: ___, bitsPerWeight: ____, ...inputs } = { loads: undefined, tests: undefined,
+        runs: undefined, bitsPerWeight: undefined, ...item };
     // (JSON leaves out the memory figures, made undefined)
     const hardware = 'hardware' in inputs ? { ...inputs.hardware, ramAlloc: undefined,
         gpus: inputs.hardware.gpus.map(g => ({ ...g, alloc: undefined })) } : undefined;
@@ -288,6 +292,7 @@ export function addLoad(file: BenchmarkFile, inputs: EntryInputs, load: EngineLo
         .every((gb, i) => Math.abs(gb - allocs[i]) <= ALLOC_TOLERANCE * Math.max(gb, allocs[i])));
     if (!entry)
         file.entries.push(entry = { ...inputs, loads: [], tests: [] });
+    entry.bitsPerWeight ??= inputs.bitsPerWeight;
     entry.loads.push(load);
     for (const { test, run } of results) {
         const testKey = getInputsKey(test), recorded = omitEntryAllocs(run, entry.hardware);
