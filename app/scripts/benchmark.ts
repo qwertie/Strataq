@@ -4,7 +4,7 @@
  *  (Linux) in the checkout to be asked which model configurations to use and with which settings, or give them here:
  *
  *      node scripts/benchmark.ts [CONFIG ...] [--standard | --own-settings] [--user-data DIR]
- *          [--tests LIST | --tests-file FILE] [--unload-between]
+ *          [--tests LIST | --tests-file FILE] [--unload-between] [--trials N] [--cool-seconds N]
  *
  *  A CONFIG is the name of a model configuration in the user data folder (--user-data, default: the checkout's
  *  `user-data`) or the path of a model configuration file. --standard uses its model, engine and memory with the
@@ -14,8 +14,13 @@
  *  Each model configuration's engine starts once (see --unload-between) and measures a battery of tests: the speed of
  *  generation with a number of conversations at once, each answering one of the standard prompts after a warm-up,
  *  and of reading a long prompt, with the drafter and without. Each measurement runs twice, or three times when the
- *  first two differ by more than 1%. The tests without draft rows run first, so that the drafter loads only once.
- *  The battery needs the paged engines' live row and drafter controls; Qwen3.6's engine does not expose them.
+ *  first two differ by more than 1%; --trials 1 or 2 runs that many instead, which is faster but noisier. The tests
+ *  without draft rows run first, so that the drafter loads only once. The battery needs the paged engines' live row
+ *  and drafter controls; Qwen3.6's engine does not expose them.
+ *
+ *  A GPU that grows hot runs slower, so a long battery can make later tests look worse than earlier ones.
+ *  --cool-seconds N waits N seconds before each test but the first, to give the fans time to cool it down. Run
+ *  without a CONFIG, it asks for the trials and the wait.
  *
  *  A test is C conversations at once and D draft rows (rows for the drafter's guesses), and may change settings.
  *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the model
@@ -78,6 +83,9 @@ import {
     checkTests, getStandardTests, getStartValues, parseTestList, routeSettings,
 } from './benchmark/battery.ts';
 import {
+    makeCoolDown, MOST_COOL_SECONDS, MOST_TRIALS, needsTrial, readPace, tryReadWholeNumber, type Pace,
+} from './benchmark/pace.ts';
+import {
     generateAnswer, getAnswerPrint, getGreedyKeys, getLongPromptOfTokens, getPromptTokens, getRoom,
     readLatestStartLog,
 } from './common/engine-runs.ts';
@@ -92,8 +100,6 @@ const MEASURE = { seconds: 20, tokens: 1000 };
 /** The time after which prompt reading stops at the end of its current chunk, so that a slow PC does not spend
  *  minutes reading the whole long prompt; the speed then counts the chunks read. */
 const PROMPT_SECONDS = 30;
-/** The difference between the first two trials' speeds above which a third trial runs. */
-const AGREEMENT = 0.01;
 /** The flags of the model's files, which a benchmark records as its quant instead. */
 const MODEL_FILE_FLAGS = ['--pack', '--native', '--ple-gguf', '--mtp'];
 /** The flags the standard settings keep from the model configuration: the model's files and the machine's memory and
@@ -130,6 +136,8 @@ interface Options {
     'tests'?: string;
     'tests-file'?: string;
     'unload-between'?: boolean;
+    'trials'?: string;
+    'cool-seconds'?: string;
     'logs': string;
 }
 
@@ -151,6 +159,8 @@ async function main() {
             'tests': { type: 'string' },
             'tests-file': { type: 'string' },
             'unload-between': { type: 'boolean' },
+            'trials': { type: 'string' },
+            'cool-seconds': { type: 'string' },
             'no-browser': { type: 'boolean' },
             'help': { type: 'boolean' },
         },
@@ -161,6 +171,13 @@ async function main() {
             .replace(/^\/\*\*\n|^ \*(?: {1,2})?/gm, ''));
         process.exit(o.help ? 0 : 1);
     }
+    let pace: Pace;
+    try {
+        pace = readPace(o.trials, o['cool-seconds']);
+    } catch (e) {
+        console.log((e as Error).message);
+        process.exit(1);
+    }
     const store = new ModelConfigStore(o['user-data']);
     const input = createInterface({ input: process.stdin, output: process.stdout });
     try {
@@ -169,6 +186,8 @@ async function main() {
         const raiseVramLimit = positionals.length > 0 || await askChoice(input, 'Tests run up to 4 conversations '
             + 'at once, which may be more than fit in graphics memory by default. (1) Raise that limit so that every '
             + 'test runs, or (2) keep it and skip the tests that do not fit? Type 1 or 2: ') === 1;
+        if (!positionals.length)
+            pace = await askPace(input, o, pace);
         const plans = await planBenchmarks(configs, o, input, raiseVramLimit).catch((e: Error) => {
             console.log(e.message);
             process.exit(1);
@@ -177,7 +196,7 @@ async function main() {
         for (const plan of plans) {
             const name = plan.entry.name;
             console.log(`\n${name}: ${plan.standard ? 'standard' : 'its own'} settings`);
-            for await (const { inputs, load, results } of runBenchmark(plan, o.logs, !!o['unload-between'])) {
+            for await (const { inputs, load, results } of runBenchmark(plan, o.logs, !!o['unload-between'], pace)) {
                 const file = await saveLoad(inputs, load, results);
                 newLoads.push(load.date);
                 console.log(`${name}: saved in ${path.relative(CHECKOUT, file)}`);
@@ -261,6 +280,34 @@ async function chooseSettings(entry: ModelConfigEntry, o: Options, input: Return
         + 'settings? Type 1 or 2: ') === 2;
 }
 
+/** Asks about whichever of --trials and --cool-seconds the command line left out: how many trials each measurement
+ *  runs, and how long to wait between tests for the GPU to cool down. */
+async function askPace(input: ReturnType<typeof createInterface>, o: Options, pace: Pace): Promise<Pace> {
+    let { trials, coolSeconds } = pace;
+    if (o.trials === undefined) {
+        const choice = await askChoice(input, 'Each measurement runs twice, or three times when the two differ. '
+            + '(1) Run it once instead, which is faster but noisier, or (2) keep the two or three? Type 1 or 2: ');
+        trials = choice === 1 ? 1 : MOST_TRIALS;
+    }
+    if (o['cool-seconds'] === undefined)
+        coolSeconds = await askSeconds(input, 'A GPU runs slower as it grows hot, which makes later tests look '
+            + 'worse. How many seconds should it wait between tests, so that the fans cool it down? Type a number '
+            + 'of seconds, or 0 for none: ');
+    return { trials, coolSeconds };
+}
+
+/** Asks `question` until the answer is a whole number of seconds from 0 to MOST_COOL_SECONDS (an empty answer
+ *  being 0), and gets it. */
+async function askSeconds(input: ReturnType<typeof createInterface>, question: string): Promise<number> {
+    for (;;) {
+        const answer = (await ask(input, question)).trim();
+        const seconds = tryReadWholeNumber(answer === '' ? '0' : answer, 0, MOST_COOL_SECONDS);
+        if (seconds !== undefined)
+            return seconds;
+        console.log(`Please type a whole number of seconds from 0 to ${MOST_COOL_SECONDS}.`);
+    }
+}
+
 /** Asks `question` until the answer is 1 or 2, and gets it. */
 async function askChoice(input: ReturnType<typeof createInterface>, question: string): Promise<1 | 2> {
     for (;;) {
@@ -300,13 +347,15 @@ function getBenchmarkModelConfig(entry: ModelConfigEntry, standard: boolean): Mo
 /**
  *  Measures the tests of `plan`, or the standard battery (getStandardTests) if it has none: in one start of the
  *  engine, or with `restart` in a start of its own for each test, which gets the settings of the test that cannot
- *  change while the engine runs as arguments. Yields each start's measurements.
+ *  change while the engine runs as arguments. The wait for the GPU to cool (pace.coolSeconds) spans the starts, so
+ *  that every test but this battery's first waits. Yields each start's measurements.
  */
-async function* runBenchmark(plan: Plan, logs: string, restart: boolean): AsyncGenerator<Measurement> {
+async function* runBenchmark(plan: Plan, logs: string, restart: boolean, pace: Pace): AsyncGenerator<Measurement> {
     let battery = plan.tests;
+    const coolDown = makeCoolDown(pace);
     for (let i = 0; i < (restart ? battery?.length ?? 1 : 1); i++) {
         const args = restart && battery ? routeSettings(battery[i].set, plan.engineSettings).restart : {};
-        const measured = await measureInEngine(plan, args, logs, (start, temperature) => {
+        const measured = await measureInEngine(plan, args, logs, pace, coolDown, (start, temperature) => {
             battery ??= getStandardTests(start, temperature);
             return restart ? [battery[i]] : battery;
         });
@@ -320,10 +369,12 @@ async function* runBenchmark(plan: Plan, logs: string, restart: boolean): AsyncG
  *  `chooseTests` chooses for it and stops it. `chooseTests` gets the engine's report at start and the temperature
  *  of its requests. A test that leaves rows free for the drafter's guesses runs only if the drafter loads (as its
  *  setting and the GPUs' memory decide); prompt reading is measured before the first test without such rows and
- *  before the first with them. Gets the entry's inputs, the engine start's measurements and the tests', or
- *  undefined if no test could run.
+ *  before the first with them. `pace` says how many trials a measurement runs, and `coolDown` waits for the GPU to
+ *  cool before each test. Gets the entry's inputs, the engine start's measurements and the tests', or undefined if
+ *  no test could run.
  */
-async function measureInEngine(plan: Plan, args: Record<string, string | number>, logs: string,
+async function measureInEngine(plan: Plan, args: Record<string, string | number>, logs: string, pace: Pace,
+    coolDown: () => Promise<void>,
     chooseTests: (start: MemoryReport, temperature: number) => TestSettings[]): Promise<Measurement | undefined> {
     const { entry, standard } = plan;
     const date = new Date().toISOString();
@@ -368,16 +419,17 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
                     + `${changed.settings.rows} rows`);
                 continue;
             }
+            await coolDown();
             if (!promptMeasured.has(drafts)) {
                 if (drafts && !await isDrafterLoadedAfterAnswer(model, keys)) {
                     console.log('  the drafter did not load, so the tests with drafts are skipped');
                     drafterTests = false;
                     continue;
                 }
-                prompt.push(...await measurePrompt(model, longPrompt, keys));
+                prompt.push(...await measurePrompt(model, longPrompt, keys, pace));
                 promptMeasured.add(drafts);
             }
-            const { run, report } = await measureTest(model, label, keys, date);
+            const { run, report } = await measureTest(model, label, keys, date, pace);
             firstReport ??= report;
             results.push({ test, run });
         }
@@ -437,14 +489,13 @@ async function getGreedyAnswers(model: LoadedModel): Promise<AnswerPrint[]> {
     return answers;
 }
 
-/** Measures the reading of `prompt` after a warm-up: two trials, or three when the first two disagree
- *  (needsTrial). */
-async function measurePrompt(model: LoadedModel, prompt: string, keys: Record<string, string | number>)
+/** Measures the reading of `prompt` after a warm-up: as many trials as `pace` asks for (needsTrial). */
+async function measurePrompt(model: LoadedModel, prompt: string, keys: Record<string, string | number>, pace: Pace)
     : Promise<PromptTrial[]> {
     const drafter = !!(await model.engine.getMemory()).settings.drafter_loaded;
     await readPrompt(model, prompt, keys, 'warm-up');
     const trials: PromptTrial[] = [];
-    while (needsTrial(trials)) {
+    while (needsTrial(trials, pace)) {
         const { tokens, seconds } = await readPrompt(model, prompt, keys, `trial ${trials.length + 1}`);
         trials.push({ tokens, seconds: roundToMs(seconds), drafter });
         console.log(`  prompt reading${drafter ? ' with the drafter' : ''}, trial ${trials.length}: `
@@ -453,13 +504,13 @@ async function measurePrompt(model: LoadedModel, prompt: string, keys: Record<st
     return trials;
 }
 
-/** Measures generation in the engine's current settings: two trials, or three when the first two disagree
- *  (needsTrial). Gets the test's run and the engine's report from the start of its first measurement. */
-async function measureTest(model: LoadedModel, label: string, keys: Record<string, string | number>, date: string)
-    : Promise<{ run: TestRun; report: MemoryReport }> {
+/** Measures generation in the engine's current settings: as many trials as `pace` asks for (needsTrial). Gets the
+ *  test's run and the engine's report from the start of its first measurement. */
+async function measureTest(model: LoadedModel, label: string, keys: Record<string, string | number>, date: string,
+    pace: Pace): Promise<{ run: TestRun; report: MemoryReport }> {
     const trials: GenTrial[] = [];
     let report: MemoryReport | undefined;
-    while (needsTrial(trials)) {
+    while (needsTrial(trials, pace)) {
         const trial = await measureGeneration(model, keys, async () => {
             report ??= await model.engine.getMemory();
         });
@@ -474,15 +525,6 @@ async function measureTest(model: LoadedModel, label: string, keys: Record<strin
             ramAlloc: hardware.ramAlloc, gpuAlloc: hardware.gpus.map(g => g.alloc) },
         report: report!,
     };
-}
-
-/** Tells whether a measurement needs another trial: until there are two, and a third when the first two speeds
- *  differ by more than AGREEMENT. */
-function needsTrial(trials: readonly { tokens: number; seconds: number }[]): boolean {
-    if (trials.length < 2)
-        return true;
-    const [a, b] = trials.map(t => t.tokens / t.seconds);
-    return trials.length < 3 && Math.abs(a - b) > AGREEMENT * Math.max(a, b);
 }
 
 /** Reads `prompt` once, with a marker of its own so that no cached conversation is reused, and gets the engine's
