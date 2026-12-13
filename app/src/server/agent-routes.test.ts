@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -179,6 +179,23 @@ describe('agent-routes', () => {
         const runJson = await runRes.json() as { ok: boolean; stdout?: string };
         expect(runJson.ok).toBe(true);
         expect(await realpath(runJson.stdout!.trim())).toBe(await realpath(tmpDir));
+    });
+
+    it('saves and previews files sent without a working folder in the server\'s work folder', async () => {
+        tmpDir = await mkdtemp(path.join(os.tmpdir(), 'strataq-agent-test-'));
+        const base = await startTestServer(true);
+
+        const writeRes = await fetch(`${base}/api/agent/write-files`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ files: [{ path: 'page.html', content: '<h1>Saved</h1>' }] }),
+        });
+        expect(await writeRes.json()).toEqual({ 'page.html': { ok: true } });
+        expect(await readFile(path.join(tmpDir, 'page.html'), 'utf8')).toBe('<h1>Saved</h1>');
+
+        const fileRes = await fetch(`${base}/api/agent/file?path=page.html`);
+        expect(fileRes.status).toBe(200);
+        expect(await fileRes.text()).toContain('<h1>Saved</h1>');
     });
 
     it('rejects quotes and control characters in external launcher paths and serves MCP routes', async () => {

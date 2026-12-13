@@ -27,8 +27,8 @@ const MAX_PROXY_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_PROXY_REDIRECTS = 5;
 const MAX_SCRIPT_OUTPUT_BYTES = 2 * 1024 * 1024;
 
-/** Registers `/api/agent/*` and `/api/mcp/*` routes for `agentic-react-chat`'s Web and App modes. Scripts sent
- *  without a working folder run in `workFolder`. */
+/** Registers `/api/agent/*` and `/api/mcp/*` routes for `agentic-react-chat`'s Web and App modes. File and script
+ *  requests sent without a working folder use `workFolder`. */
 export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAccess: boolean,
     requireLocalHost: (req: IncomingMessage, message: string) => void, workFolder: string) {
     const requireAgent = (req: IncomingMessage) => {
@@ -58,7 +58,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
     router.add('POST', '/api/agent/list-files', async (req, res) => {
         requireAgent(req);
         const body = await readJson<{ workingFolder?: string; prefix?: string }>(req);
-        const root = requireFolder(body.workingFolder);
+        const root = getFolder(body.workingFolder);
         let files: { path: string; size: number; updatedAt: number }[];
         if (body.prefix) {
             const rawPrefix = body.prefix.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -81,10 +81,9 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
         const body = await readJson<{ workingFolder?: string; paths?: string[] }>(req);
         if (!Array.isArray(body.paths) || !body.paths.every(p => typeof p === 'string'))
             throw new RangeError('paths must be an array of strings.');
-        const root = body.workingFolder ? path.resolve(body.workingFolder) : undefined;
         const files: Record<string, { content: string; encoding?: 'utf8' | 'base64'; error?: string }> = {};
         for (const p of body.paths) {
-            const full = resolvePath(root, p);
+            const full = resolvePath(body.workingFolder, p);
             try {
                 const info = await stat(full);
                 if (!info.isFile())
@@ -109,12 +108,11 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
             files?: { path: string; content: string; encoding?: 'utf8' | 'base64' }[] }>(req);
         if (!Array.isArray(body.files))
             throw new RangeError('files must be an array.');
-        const root = body.workingFolder ? path.resolve(body.workingFolder) : undefined;
         const results: Record<string, { ok: boolean; error?: string }> = {};
         for (const f of body.files) {
             if (!f || typeof f.path !== 'string' || typeof f.content !== 'string')
                 throw new RangeError('Each file entry must have string path and content.');
-            const full = resolvePath(root, f.path);
+            const full = resolvePath(body.workingFolder, f.path);
             try {
                 await mkdir(path.dirname(full), { recursive: true });
                 const data = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : f.content;
@@ -132,7 +130,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
         const body = await readJson<{ workingFolder?: string; path?: string }>(req);
         if (!body.path || typeof body.path !== 'string')
             throw new RangeError('path is required.');
-        const full = resolvePath(body.workingFolder ? path.resolve(body.workingFolder) : undefined, body.path);
+        const full = resolvePath(body.workingFolder, body.path);
         await unlink(full);
         sendJson(res, 200, { ok: true });
     });
@@ -143,7 +141,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
             timeoutMs?: number }>(req);
         if (typeof body.code !== 'string' || !body.code.trim())
             throw new RangeError('code must be a non-empty string.');
-        const cwd = path.resolve(body.workingFolder || workFolder);
+        const cwd = getFolder(body.workingFolder);
         const timeoutMs = Math.min(Math.max(1000, body.timeoutMs ?? 30_000), 300_000);
         const signal = getDisconnectSignal(res);
         const result = await runNodeScript(body.code, body.language === 'ts' ? 'mts' : 'mjs', cwd, timeoutMs, signal);
@@ -153,7 +151,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
     router.add('POST', '/api/agent/search', async (req, res) => {
         requireAgent(req);
         const body = await readJson<{ workingFolder?: string; query?: string }>(req);
-        const root = requireFolder(body.workingFolder);
+        const root = getFolder(body.workingFolder);
         const query = (body.query ?? '').trim();
         const hits = query ? await searchFolder(root, query) : [];
         sendJson(res, 200, hits);
@@ -166,7 +164,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
         const filePath = url.searchParams.get('path') ?? '';
         if (!filePath)
             throw new RangeError('path query parameter is required.');
-        const full = resolvePath(folder ? path.resolve(folder) : undefined, filePath);
+        const full = resolvePath(folder, filePath);
         const info = await stat(full).catch(() => undefined);
         if (!info?.isFile() || !serveFile(res, full))
             throw new HttpError(404, `File not found: ${filePath}`);
@@ -178,7 +176,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
         if (!body.path || typeof body.path !== 'string')
             throw new RangeError('path is required.');
         const full = validateExternalPath(
-            resolvePath(body.workingFolder ? path.resolve(body.workingFolder) : undefined, body.path),
+            resolvePath(body.workingFolder, body.path),
         );
         const line = typeof body.line === 'number' && Number.isInteger(body.line) && body.line > 0
             ? body.line : undefined;
@@ -194,7 +192,7 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
         if (!body.path || typeof body.path !== 'string')
             throw new RangeError('path is required.');
         const full = validateExternalPath(
-            resolvePath(body.workingFolder ? path.resolve(body.workingFolder) : undefined, body.path),
+            resolvePath(body.workingFolder, body.path),
         );
         if (process.platform === 'win32')
             // explorer.exe parses `/select,"<path>"` directly; shell stays off so metacharacters cannot execute
@@ -223,6 +221,16 @@ export function addAgentRoutes(router: Router, mcp: AgentMcpHost, grantAgentAcce
         const outcome = await mcp.call(body.name, body.arguments ?? {}, getDisconnectSignal(res));
         sendJson(res, 200, outcome);
     });
+
+    // Every route finds its folder the same way, so a file the model saves is where a preview looks for it
+    function getFolder(folder: string | undefined): string {
+        return path.resolve(folder?.trim() ? folder : workFolder);
+    }
+
+    /** Resolves a relative `target` in `folder` (or `workFolder`); an absolute `target` stays as it is. */
+    function resolvePath(folder: string | undefined, target: string): string {
+        return path.resolve(getFolder(folder), target);
+    }
 }
 
 /** Validates a URL for the Web-mode fetch proxy, allowing only public http/https URLs. */
@@ -384,20 +392,6 @@ async function readCappedBody(res: Response, limitBytes: number): Promise<Buffer
         chunks.push(Buffer.from(value));
     }
     return Buffer.concat(chunks);
-}
-
-function requireFolder(folder?: string): string {
-    if (!folder || !folder.trim())
-        throw new RangeError('A workingFolder is required.');
-    return path.resolve(folder);
-}
-
-function resolvePath(root: string | undefined, target: string): string {
-    if (path.isAbsolute(target))
-        return path.normalize(target);
-    if (!root)
-        throw new RangeError('A workingFolder is required for relative paths.');
-    return path.resolve(root, target);
 }
 
 function validateExternalPath(full: string): string {

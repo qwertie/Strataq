@@ -7,7 +7,7 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221. I
 | Qwen4-35B-A3B       | 35B (3B active) + 20B engrams + 2B MTP = 57 billion | 8 GB @ 4-bit quantization |
 | Qwen3.8-Flash-Next  | 125B (6B active) + 51B engrams + 4B MTP = 180 billion | 12 GB @ 3-bit quantization |
 | DeepSeek-V4.1-Flash | 552B (16B active) + 196B engrams + 14B drafter + 1B vision = 763 billion | 36 GB @ 2-bit quantization |
-| Qwen3.6-35B-A3B     | Still works but it's an old engine. Not recommended. | 8 GB @ 4-bit quantization |
+| Qwen3.6-35B-A3B     | Still works but it's an old engine. Not recommended. | 6 GB @ 4-bit quantization |
 
 Beyond graphics memory, you should have a fast SSD and roughly as much system RAM as your graphics card doesn't have. For example, if the model's non-engram part is Qwen3.8 IQ3_S, that's 54.8 GiB, so if you have 12 GiB of graphics memory, you should have over 42.8 GiB of system RAM ― 48 GB will work fine, but 32 GB will be starved for resources. Low-RAM machines can still run a model as long as you have enough VRAM for the model's dense weights (8 GB for a 4-bit quant of Qwen4-35B), but it slows down quickly as the amount of available memory drops.
 
