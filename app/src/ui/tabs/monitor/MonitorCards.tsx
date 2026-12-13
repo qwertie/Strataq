@@ -5,7 +5,8 @@ import { type RequestSummary } from '../../../base/monitor-types.ts';
 import { LiveTip } from '../../common/LiveTip.tsx';
 import { Sparkline } from '../../common/Sparkline.tsx';
 import { t } from '../../i18n.ts';
-import { describeDecode, describePrefill, sumSpeeds, type SideLine } from './speed-figures.ts';
+import { describeDecode, describePrefill, getGenerationSpeed, getPrefillSpeed, getShownSpeed, sumSpeeds,
+    type SideLine } from './speed-figures.ts';
 
 const GIB = 2 ** 30;
 
@@ -29,13 +30,11 @@ export function MonitorCards(p: { history: readonly EngineStats[]; active: reado
     return (
         <div className="cards">
             <SpeedCard label={t('Generation')} running={generating} digits={1}
-                now={sums.generation.ratio('tokens', 'seconds', false)}
-                recent={sums.generation.ratio('tokens', 'seconds', true)}
+                speed={slow => getGenerationSpeed(sums, slow)}
                 side={describeDecode(sums.decode, !generating, p.rowsSetting)}
                 series={getRates(p.history, (a, b) => produced(b) - produced(a))}/>
             <SpeedCard label={t('Prompt reading')} running={reading} digits={0}
-                now={sums.prefill.ratio('tokens', 'ms', false, 1000)}
-                recent={sums.prefill.ratio('tokens', 'ms', true, 1000)}
+                speed={slow => getPrefillSpeed(sums, slow)}
                 side={describePrefill(p.active, sums.prefill, reading)}
                 series={getRates(p.history, (a, b) => (b.prefill?.tokens ?? 0) - (a.prefill?.tokens ?? 0))}/>
             <MetricCard label="GPU" value={average(gpus.map(g => g.load))} unit="%" max={100}
@@ -67,13 +66,13 @@ export function MonitorCards(p: { history: readonly EngineStats[]; active: reado
         </div>);
 }
 
-/** A speed card: the recent average while its work runs (`running`), with the live speed (`now`) below it, or the
- *  recent average in grey while it does not. */
-function SpeedCard(p: { label: string; running: boolean; now?: number; recent?: number; digits: number;
-    side: SideLine[]; series: (number | undefined)[] }) {
-    const [value, sub] = p.running
-        ? [p.recent ?? p.now, p.now == null ? '' : t('Now: {n} tokens/sec', { n: formatNumber(p.now, p.digits) })]
-        : [p.recent, p.recent == null ? '' : t('Recent average')];
+/** A speed card: the recent average while its work runs (`running`), with the live speed below it, or the recent
+ *  average in grey while it does not. `speed` gets the recent average (`slow`) or the live speed. */
+function SpeedCard(p: { label: string; running: boolean; speed: (slow: boolean) => number | undefined;
+    digits: number; side: SideLine[]; series: (number | undefined)[] }) {
+    const now = p.speed(false), value = getShownSpeed(p.speed, p.running);
+    const sub = p.running ? now == null ? '' : t('Now: {n} tokens/sec', { n: formatNumber(now, p.digits) })
+        : value == null ? '' : t('Recent average');
     return <MetricCard label={p.label} value={value} digits={p.digits} unit="t/s" sub={sub} idle={!p.running}
         side={p.side} series={p.series}/>;
 }

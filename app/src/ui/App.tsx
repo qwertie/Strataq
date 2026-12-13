@@ -2,11 +2,12 @@ import { observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
 import { useEffect, useState } from 'react';
 
+import { formatNumber } from '../base/format.ts';
 import { LANGUAGES, type Language } from '../base/translation.ts';
 import { DialogHost } from './common/Dialog.tsx';
 import { Button } from './common/fields.tsx';
 import { Tabs } from './common/Tabs.tsx';
-import { refreshModelConfigs, server$, useStatusPolling } from './data/server.ts';
+import { refreshModelConfigs, server$, useStatsPolling, useStatusPolling } from './data/server.ts';
 import { language, setLanguage, t } from './i18n.ts';
 import { ApiKeyDialog } from './parts/ApiKeyDialog.tsx';
 import { offerEngineDownloads } from './parts/offer-engine-downloads.tsx';
@@ -16,6 +17,7 @@ import { ChatTab } from './tabs/chat/ChatTab.tsx';
 import { DownloadTab } from './tabs/download/DownloadTab.tsx';
 import { ModelsTab } from './tabs/models/ModelsTab.tsx';
 import { MonitorTab } from './tabs/monitor/MonitorTab.tsx';
+import { getGenerationSpeed, getPrefillSpeed, getShownSpeed, sumSpeeds } from './tabs/monitor/speed-figures.ts';
 import { SettingsTab } from './tabs/settings/SettingsTab.tsx';
 
 /** The tabs of the page, by key (the URL's hash) and label. */
@@ -34,6 +36,7 @@ tab$.onChange(({ value }) => {
 /** The whole page: a header with the tabs and the model's state, and the selected tab. */
 export const App = observer(function App() {
     useStatusPolling();
+    useStatsPolling();
     useEffect(() => void offerEngineDownloads(() => tab$.set('download')), []);
     const [defaultTab, setDefaultTab] = useState<TabKey>();
     useEffect(() => void findDefaultTab().then(setDefaultTab), []);
@@ -69,7 +72,9 @@ export const App = observer(function App() {
         </div>);
 });
 
-/** Shows what the server is doing: unreachable, loading, idle, reading a prompt or generating. */
+/** Shows what the server is doing: unreachable, loading, idle, or busy with the model's speed as the Monitor tab
+ *  shows it: the Generation speed, or the Prompt reading speed (in italics) while a prompt is read. The speed's
+ *  tooltip says what the model is doing, which the pill shows instead until there is a speed. */
 const StatusPill = observer(function StatusPill() {
     const s = server$.status.get();
     if (!server$.connected.get())
@@ -86,9 +91,14 @@ const StatusPill = observer(function StatusPill() {
         ? t('Reading prompt · {n}%', { n: Math.round(100 * (reading.read ?? 0) / (reading.promptTokens || 1)) })
         : generating.length ? t('Generating') + (generating.length > 1 ? ` ×${generating.length}` : '')
         : t('Idle');
+    const sums = sumSpeeds(server$.stats.get());
+    const speed = reading ? getShownSpeed(slow => getPrefillSpeed(sums, slow), true)
+        : generating.length ? getShownSpeed(slow => getGenerationSpeed(sums, slow), true) : undefined;
     return (
         <span className={`pill ${reading || generating.length ? 'pill-busy' : 'pill-ok'}`}>
-            {s.model.modelName} · {label}
+            {s.model.modelName} · {speed == null ? label
+                : <span title={label} style={reading ? { fontStyle: 'italic' } : undefined}>
+                    {formatNumber(speed, reading ? 0 : 1)} t/s</span>}
         </span>);
 });
 

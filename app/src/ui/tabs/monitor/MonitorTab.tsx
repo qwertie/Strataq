@@ -1,7 +1,6 @@
 import { observer } from '@legendapp/state/react';
 import { useEffect, useState } from 'react';
 
-import { type EngineStats } from '../../../base/engine-types.ts';
 import { formatInt, formatTime } from '../../../base/format.ts';
 import { type HardwareHistory } from '../../../base/hardware-types.ts';
 import { translateLoadStep } from '../../../base/load-steps.ts';
@@ -21,23 +20,17 @@ import { MonitorCards } from './MonitorCards.tsx';
  *  requests. */
 export const MonitorTab = observer(function MonitorTab() {
     const status = server$.status.get();
-    const [history, setHistory] = useState<EngineStats[]>([]);
     const { memory, error: memoryError, setError: setMemoryError, changeSettings } = useMemoryReport();
     const [hardware, setHardware] = useState<HardwareHistory>();
     // Pool sizes changed on the memory bars since they were last saved as the model configuration's defaults.
     // This reminder lasts only while the tab is mounted; switching tabs discards it.
     const [unsavedSizes, setUnsavedSizes] = useState<string[]>([]);
-    const loaded = !!status?.model;
-    useEffect(() => {
-        setUnsavedSizes([]);
-        setHistory([]);
-    }, [status?.model?.config, status?.loading]);
-    usePolling(async () => loaded && setHistory(await callApi<EngineStats[]>('GET', '/api/stats')), 2000, [loaded]);
+    useEffect(() => setUnsavedSizes([]), [status?.model?.config, status?.loading]);
     // (a page opened from another computer gets no readings, and shows why)
     usePolling(async () => setHardware(await callApi<HardwareHistory>('GET', '/api/hardware')
         .catch((e: Error) => ({ readings: [], note: e.message }))), 1000, []);
 
-    const cards = <MonitorCards history={history} active={status?.active ?? []} hardware={hardware}
+    const cards = <MonitorCards history={server$.stats.get()} active={status?.active ?? []} hardware={hardware}
         rowsSetting={typeof memory?.settings.rows === 'number' ? memory.settings.rows : undefined}/>;
     if (!status?.model)
         return (

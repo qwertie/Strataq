@@ -2,13 +2,17 @@ import { observable } from '@legendapp/state';
 import { useSelector } from '@legendapp/state/react';
 import { useEffect } from 'react';
 
+import { type EngineStats } from '../../base/engine-types.ts';
 import { type ServerStatus } from '../../base/monitor-types.ts';
 import { type ModelConfigEntry, type ModelConfigList } from '../../base/model-configs.ts';
 import { getProblem, ProblemError } from '../../base/problems.ts';
 
-/** What the UI knows about the server: its status (polled every second) and the model configuration files. */
+/** What the UI knows about the server: its status (polled every second), the engine's STATS lines and the model
+ *  configuration files. */
 export const server$ = observable({
     status: undefined as ServerStatus | undefined,
+    /** The loaded engine's STATS lines, oldest first (GET /api/stats, polled every 2 seconds). */
+    stats: [] as EngineStats[],
     /** False while the server cannot be reached. */
     connected: true,
     configs: [] as ModelConfigEntry[],
@@ -74,18 +78,33 @@ export function useStatusPolling() {
     }, 1000, []);
 }
 
+/** Keeps `server$.stats` current while a model is loaded, and empties it when another model loads. */
+export function useStatsPolling() {
+    const config = useSelector(() => server$.status.model.config.get());
+    const loading = useSelector(() => server$.status.loading.get());
+    useEffect(() => server$.stats.set([]), [config, loading]);
+    usePolling(async isCurrent => {
+        if (!config)
+            return;
+        const stats = await callApi<EngineStats[]>('GET', '/api/stats');
+        if (isCurrent())
+            server$.stats.set(stats);
+    }, 2000, [config, loading]);
+}
+
 /** Gets how many downloads the server has finished (ServerStatus.finishedDownloads), for the effects that look again
  *  at what depends on downloaded files (the engines, say) when a download finishes. */
 export function useFinishedDownloads(): number | undefined {
     return useSelector(() => server$.status.finishedDownloads.get());
 }
 
-/** Calls `poll` now and then every `intervalMs` while the calling component is shown (and `deps` unchanged). */
-export function usePolling(poll: () => Promise<unknown>, intervalMs: number, deps: unknown[]) {
+/** Calls `poll` now and then every `intervalMs` while the calling component is shown (and `deps` unchanged).
+ *  `isCurrent` lets a poll discard an answer that arrives after its component unmounts or its dependencies change. */
+export function usePolling(poll: (isCurrent: () => boolean) => Promise<unknown>, intervalMs: number, deps: unknown[]) {
     useEffect(() => {
         let stopped = false, timer: number | undefined;
         const run = async () => {
-            await poll().catch(() => {});
+            await poll(() => !stopped).catch(() => {});
             if (!stopped)
                 timer = window.setTimeout(run, intervalMs);
         };

@@ -68,6 +68,24 @@ export function sumSpeeds(history: readonly EngineStats[]): SpeedSums {
     return sums;
 }
 
+/** Gets the speed the Generation card shows, in tokens per second: from the recent averages (`slow`) or the live
+ *  ones. */
+export function getGenerationSpeed(sums: SpeedSums, slow: boolean) {
+    return sums.generation.ratio('tokens', 'seconds', slow);
+}
+
+/** Gets the speed the Prompt reading card shows, in tokens per second: from the recent averages (`slow`) or the live
+ *  ones. */
+export function getPrefillSpeed(sums: SpeedSums, slow: boolean) {
+    return sums.prefill.ratio('tokens', 'ms', slow, 1000);
+}
+
+/** Gets a speed card's main figure from its `speed`: the recent average, or while its work runs (`running`) the live
+ *  speed until there is an average. */
+export function getShownSpeed(speed: (slow: boolean) => number | undefined, running: boolean) {
+    return running ? speed(true) ?? speed(false) : speed(true);
+}
+
 /** Gets the Generation card's right-hand figures from the decode steps' moving averages (`sums`, or their recent
  *  averages with `slow`): rows and conversations per step, experts per token, the CPU's experts and how much the rows'
  *  shared experts saved, and the share of guesses kept. `rowsSetting`: the live setting of rows per step. None for an
