@@ -1,13 +1,15 @@
 import { observer } from '@legendapp/state/react';
 import {
     AgentChat, autoTheme, ChatController, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeMcpToolPluginSync,
-    makeOpenAIProvider, makeQuestionPlugin, makeRemoteWorkspacePlugin, setReactivityAdapter, setTranslator,
+    makeOpenAIProvider, makeQuestionPlugin, makeRemoteWorkspacePlugin, MarkdownTable, setReactivityAdapter,
+    setTranslator,
     type FileContextAction,
     type MarkdownRenderers, type ProviderToolSpec, type ToolCallResult, type ToolDefinition, type ToolPlugin,
 } from 'agentic-react-chat';
 import 'agentic-react-chat/chat.css';
 import { legendReactivityAdapter } from 'agentic-react-chat/legend';
 import { makeBrowserWorkspacePlugin } from 'agentic-react-chat/web-sandbox';
+import 'datatable-tree/datatable.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { type ToolOutcome } from '../../../base/mcp-types.ts';
@@ -15,7 +17,6 @@ import { isDesktopApp, pickPath } from '../../common/desktop.ts';
 import { Button } from '../../common/fields.tsx';
 import { callApi, getApiKey, server$ } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
-import { MarkdownTable } from './MarkdownTable.tsx';
 import { mcpOverview$, mcpServers$, ToolServers } from './ToolServers.tsx';
 
 // Wire Legend-State reactivity and Strataq's localization into agentic-react-chat once at startup
