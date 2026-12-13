@@ -91,7 +91,9 @@ input[type="text"], textarea, select {
     font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 5px;
     padding: 4px 7px; min-width: 0;
 }
-input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+/* :where() gives this rule no weight, so a component's own class (such as the chat box, whose outer frame shows
+   the focus instead) can replace it */
+:where(input:focus, textarea:focus, select:focus) { outline: 1px solid var(--accent); outline-offset: -1px; }
 textarea { resize: vertical; }
 .number-field { display: flex; align-items: center; gap: 6px; }
 .number-field input { width: 100%; }

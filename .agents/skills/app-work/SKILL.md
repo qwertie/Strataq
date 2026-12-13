@@ -31,7 +31,7 @@ In `app/`:
 The Chat tab is built on agentic-react-chat, a library with its own repository
 (https://github.com/qwertie/agentic-react-chat). Strataq holds a copy of it as a git subrepo: ordinary files in
 `app/agentic-react-chat`, plus `.gitrepo`, which records the library commit the copy matches. Fix the library in place;
-the page sees the change at once.
+the page sees the change at once. Change the library only for something any app using it would want: a bug fix, or a feature or look that is not Strataq's alone. Make a change only Strataq needs in Strataq's code, such as a CSS rule in `app/src/ui/`.
 
 - The page imports the library's source as it is, with no build: `app/tsconfig.json`'s `paths` name its entry points,
   and `app/vite.config.ts` reads them. A new entry point the app imports goes in `paths`.

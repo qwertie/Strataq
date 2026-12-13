@@ -28,6 +28,9 @@ Stay brief and focused:
 
 Also,
 
+- When the user's prompt lists the changes to make, start from the user's own wording (nearly verbatim, recast as
+  changes made, e.g. "should live inside" -> "now lives inside"), and add at least one internal symbol or file to each
+  bullet to show what was edited. Write the subject line yourself.
 - Prefix bug fix descriptions with "Bug fix" and when it's appropriate to describe the old behavior, use past tense: "Bug fix in [file]: changed Entity Name wasn't saved"
 - Like comments, commit messages should communicate clearly. For example, be specific, avoid mannered prose, don't bury the lede (say the most important thing first), and make logical sense (brevity is good but not when it kills clarity)
 ## Structure
