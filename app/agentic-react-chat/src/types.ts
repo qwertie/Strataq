@@ -83,9 +83,13 @@ export interface TurnMetrics {
 }
 
 /** Position of streamed text or a generated item within an assistant turn. */
-export type TurnPart =
+export type TurnPart = (
     | { kind: 'content' | 'reasoning'; start: number; end: number }
-    | { kind: 'toolCalls' | 'questions' | 'htmlLinks' | 'inlineHtml'; index: number };
+    | { kind: 'toolCalls' | 'questions' | 'htmlLinks' | 'inlineHtml'; index: number }
+) & {
+    /** Unix ms when the part began. */
+    at?: number;
+};
 
 /** One turn in a conversation (a user prompt or an assistant response). */
 export interface ChatTurn {
@@ -131,6 +135,8 @@ export interface BlockAnnotation {
     size?: TextSizeLevel;
     /** Highlight color key or CSS color string. */
     highlight?: string;
+    /** Wraps long lines of preformatted text (offered for tool calls). */
+    wordWrap?: boolean;
 }
 
 /** User note-to-self placed in the right margin of a paragraph/block. */

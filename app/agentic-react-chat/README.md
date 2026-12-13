@@ -27,8 +27,10 @@ workspaces (real folders + real Node.js execution).
   both customizable.
 - **Fast streaming Markdown AST (`marked`):** Sealed paragraphs render once inside `React.memo`;
   only the trailing streaming block updates (throttled to <=4 Hz by default). Pluggable renderers for
-  parsed Markdown tables (e.g. `datatable-tree`), headings, code, clickable file/symbol links, and
-  built-in callouts (`> [!TIP]`, `> [!WARNING]`, `<details>`).
+  parsed Markdown tables, headings, code, clickable file/symbol links, and built-in callouts
+  (`> [!TIP]`, `> [!WARNING]`, `<details>`). For sortable, resizable tables, pass
+  `markdownRenderers={{ table: t => <MarkdownTable table={t} /> }}` and also import
+  `'datatable-tree/datatable.css'`.
 - **Adornments & post-processing:** 55 px left margin with wrapping hidden-context token bars and
   translucent hover controls (collapse to single ellipsis line, shrink/normal/large text, highlight
   swatches), right-margin notes-to-self (`⛛` -> `✓`), and whole-thread repeated-phrase detection.

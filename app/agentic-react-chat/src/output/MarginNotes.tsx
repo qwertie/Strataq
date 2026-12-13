@@ -14,8 +14,8 @@ export interface MarginNotesProps extends PartStyle {
     onCopyToChat?: (noteId: string) => void;
 }
 
-/** Renders right-margin user notes-to-self for a single block, with inline editing, deletion,
- *  and a `⛛` copy-to-chat button that transitions to `✓` once copied. */
+/** Renders user notes-to-self for a single block (which `BlockGutter` floats at its right), with
+ *  inline editing, deletion, and a `⛛` copy-to-chat button that transitions to `✓` once copied. */
 export const MarginNotes = reactive(function MarginNotes(p: MarginNotesProps) {
     const config = useChatConfig();
 

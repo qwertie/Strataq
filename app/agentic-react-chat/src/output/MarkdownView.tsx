@@ -244,6 +244,7 @@ function MarkdownBlock(p: MarkdownBlockProps) {
             annotation={p.annotation}
             hiddenTokens={hiddenTokens}
             collapsedPreview={collapsedPreview}
+            originalText={p.raw.trimEnd()}
             onChangeAnnotation={p.onSetAnnotation
                 ? patch => p.onSetAnnotation?.(p.blockKey, patch)
                 : undefined}
@@ -344,7 +345,8 @@ function sameAnnotation(a?: BlockAnnotation, b?: BlockAnnotation): boolean {
     }
     return Boolean(a?.collapsed) === Boolean(b?.collapsed)
         && a?.size === b?.size
-        && a?.highlight === b?.highlight;
+        && a?.highlight === b?.highlight
+        && Boolean(a?.wordWrap) === Boolean(b?.wordWrap);
 }
 
 function sameNotes(a?: readonly MarginNote[], b?: readonly MarginNote[]): boolean {

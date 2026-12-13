@@ -6,11 +6,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatConfig } from '../config.js';
 import { BlockGutter, computeTokenBars, estimateTokens } from '../output/BlockGutter.js';
 import { MarginNotes } from '../output/MarginNotes.js';
+import { getMarkdownTableColumnWidths, MarkdownTable } from '../output/MarkdownTable.js';
 import { MarkdownView } from '../output/MarkdownView.js';
 import { QuestionCard } from '../output/QuestionCard.js';
 import { makeRepeatDetector } from '../output/repeat-detector.js';
 import { ToolCallCard } from '../output/ToolCallCard.js';
-import type { MarginNote, ParsedMarkdownTable, QuestionRecord, ToolCallRecord } from '../types.js';
+import { findWorkGroups, formatWorkDuration } from '../output/work-groups.js';
+import type {
+    ChatTurn, MarginNote, ParsedMarkdownTable, QuestionRecord, ToolCallRecord, TurnPart,
+} from '../types.js';
 
 afterEach(() => {
     cleanup();
@@ -97,23 +101,28 @@ describe('computeTokenBars & estimateTokens', () => {
         expect(computeTokenBars(-50)).toEqual([]);
 
         expect(computeTokenBars(5)).toEqual([
-            { widthPx: 2, heightPx: 22, gapTopPx: 0 },
+            { widthPx: 2, heightPx: 4, gapTopPx: 0 },
         ]);
         expect(computeTokenBars(100)).toEqual([
-            { widthPx: 10, heightPx: 22, gapTopPx: 0 },
+            { widthPx: 10, heightPx: 4, gapTopPx: 0 },
         ]);
         expect(computeTokenBars(490)).toEqual([
-            { widthPx: 49, heightPx: 22, gapTopPx: 0 },
+            { widthPx: 49, heightPx: 4, gapTopPx: 0 },
         ]);
         expect(computeTokenBars(500)).toEqual([
-            { widthPx: 49, heightPx: 22, gapTopPx: 0 },
-            { widthPx: 1, heightPx: 12, gapTopPx: 2 },
+            { widthPx: 49, heightPx: 4, gapTopPx: 0 },
+            { widthPx: 1, heightPx: 4, gapTopPx: 1 },
         ]);
         expect(computeTokenBars(1200)).toEqual([
-            { widthPx: 49, heightPx: 22, gapTopPx: 0 },
-            { widthPx: 49, heightPx: 12, gapTopPx: 2 },
-            { widthPx: 22, heightPx: 12, gapTopPx: 2 },
+            { widthPx: 49, heightPx: 4, gapTopPx: 0 },
+            { widthPx: 49, heightPx: 4, gapTopPx: 1 },
+            { widthPx: 22, heightPx: 4, gapTopPx: 1 },
         ]);
+    });
+
+    it('shrinks bars to 3px when there are more than 4 rows', () => {
+        expect(computeTokenBars(1960).map(row => row.heightPx)).toEqual([4, 4, 4, 4]);
+        expect(computeTokenBars(2000).map(row => row.heightPx)).toEqual([3, 3, 3, 3, 3]);
     });
 });
 
@@ -355,6 +364,54 @@ describe('MarkdownView', () => {
     });
 });
 
+describe('MarkdownTable', () => {
+    it('sizes columns by their visible text, not just their headings', () => {
+        const [num, description, link, word] = getMarkdownTableColumnWidths(makeTable(
+            ['#', 'Description', 'Link', 'W'],
+            [
+                ['1', 'A fairly long description of the first item in this table', '[docs](https://example.com/a/b/c)', 'a'],
+                ['2', 'Short', '[x](https://example.com)', 'supercalifragilistic'],
+            ],
+        ));
+        expect(num).toBe(32);
+        expect(link).toBe(54);
+        expect(description).toBe(384);
+        expect(word).toBe(174);
+    });
+
+    it('ignores the longest tenth of cells and caps long text and long words', () => {
+        const widthWithOneLongCell = (long: string) => getMarkdownTableColumnWidths(
+            makeTable(['A'], Array.from({ length: 10 }, (_, i) => [i ? 'tiny' : long])))[0];
+        expect(widthWithOneLongCell('x '.repeat(30))).toBe(54);
+        expect(widthWithOneLongCell('x'.repeat(30))).toBe(204);
+        expect(getMarkdownTableColumnWidths(makeTable(['A'], [['word '.repeat(20)]]))).toEqual([384]);
+    });
+
+    it('Regression_2026_12_7 widens columns as a streaming table grows and renders Markdown headings', () => {
+        const heading = { raw: '**Name**', content: <strong>Name</strong> };
+        const table = (cell: string) => ({ ...makeTable(['Name'], [[cell]]), headers: [heading] });
+        const { container, rerender } = render(<MarkdownTable table={table('a')} />);
+        expect(container.querySelector('th strong')).toHaveTextContent('Name');
+        rerender(<MarkdownTable table={table('word '.repeat(20))} />);
+        expect(container.querySelector('th')).toHaveStyle({ width: '384px' });
+    });
+
+    it('sorts by a clicked heading until Reset sort', () => {
+        const { container } = render(<MarkdownTable table={makeTable(['Name', 'Size'], [['b', '10'], ['a', '9']])} />);
+        const names = () => [...container.querySelectorAll('tbody tr')].map(row => row.textContent);
+        expect(names()).toEqual(['b10', 'a9']);
+        fireEvent.click(screen.getByText('Size'));
+        expect(names()).toEqual(['a9', 'b10']);
+        fireEvent.click(screen.getByRole('button', { name: 'Reset sort' }));
+        expect(names()).toEqual(['b10', 'a9']);
+    });
+
+    function makeTable(headers: string[], rows: string[][]): ParsedMarkdownTable {
+        const cell = (raw: string) => ({ raw, content: raw });
+        return { headers: headers.map(cell), align: headers.map(() => null), rows: rows.map(row => row.map(cell)) };
+    }
+});
+
 describe('BlockGutter', () => {
     it('collapses to a single truncated preview line and reveals token bars when hiddenTokens > 0', () => {
         const { container, rerender } = render(
@@ -368,6 +425,8 @@ describe('BlockGutter', () => {
             </BlockGutter>,
         );
 
+        expect(screen.queryByRole('button', { name: 'Collapse block' })).toBeNull();
+        hoverBlock(container);
         const toggleBtn = screen.getByRole('button', { name: 'Collapse block' });
         expect(toggleBtn).toHaveTextContent('▾');
         expect(container.querySelector('.arc-collapsed-line')).toBeNull();
@@ -393,27 +452,58 @@ describe('BlockGutter', () => {
 
         const bars = container.querySelectorAll('.arc-token-bar');
         expect(bars).toHaveLength(2);
-        expect(bars[0]).toHaveStyle({ width: '41px', height: '22px' });
-        expect(bars[1]).toHaveStyle({ width: '19px', height: '12px' });
+        expect(bars[0]).toHaveStyle({ width: '41px', height: '4px' });
+        expect(bars[1]).toHaveStyle({ width: '19px', height: '4px', marginTop: '1px' });
 
         fireEvent.click(expandBtn);
         expect(onToggle).toHaveBeenCalledWith(false);
+
+        fireEvent.mouseLeave(container.querySelector('.arc-block')!);
+        expect(container.querySelector('.arc-gutter-controls')).toBeNull();
     });
 
-    it('opens the style menu for text size, highlight swatch, and Add note', () => {
-        const onChangeAnnotation = vi.fn();
-        const onAddNote = vi.fn();
+    it('collapses when its header is clicked and expands when its preview is clicked', () => {
+        const { container } = render(
+            <BlockGutter header="Reasoning" collapsedPreview="Reasoning">
+                <p>Deep thoughts</p>
+            </BlockGutter>,
+        );
+        fireEvent.click(container.querySelector('.arc-block-header')!);
+        expect(screen.queryByText('Deep thoughts')).toBeNull();
+        fireEvent.click(container.querySelector('.arc-collapsed-line')!);
+        expect(screen.getByText('Deep thoughts')).toBeInTheDocument();
+    });
 
+    it('offers its buttons and header toggle to the keyboard', () => {
         render(
+            <BlockGutter header="Reasoning" collapsedPreview="Reasoning">
+                <p>Deep thoughts</p>
+            </BlockGutter>,
+        );
+        const header = screen.getByRole('button', { name: 'Reasoning' });
+        fireEvent.focus(header);
+        expect(screen.getByRole('button', { name: 'Collapse block' })).toBeInTheDocument();
+        fireEvent.keyDown(header, { key: 'Enter' });
+        expect(screen.queryByText('Deep thoughts')).toBeNull();
+    });
+
+    it('opens the style menu for text size, highlight swatch, and Copy original text', () => {
+        const onChangeAnnotation = vi.fn();
+        const writeText = vi.fn(async () => {});
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+        const { container } = render(
             <BlockGutter
                 annotation={{ size: 'md' }}
                 onChangeAnnotation={onChangeAnnotation}
-                onAddNote={onAddNote}
+                onAddNote={vi.fn()}
+                originalText="Styled **block** body"
             >
                 <p>Styled block body</p>
             </BlockGutter>,
         );
 
+        hoverBlock(container);
         const styleBtn = screen.getByRole('button', { name: 'Block style' });
         fireEvent.click(styleBtn);
         fireEvent.click(screen.getByRole('menuitemradio', { name: 'Shrunk' }));
@@ -428,8 +518,9 @@ describe('BlockGutter', () => {
         expect(onChangeAnnotation).toHaveBeenCalledWith({ highlight: 'yellow' });
 
         fireEvent.click(styleBtn);
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Add note' }));
-        expect(onAddNote).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole('menuitem', { name: 'Add note' })).toBeNull();
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Copy original text' }));
+        expect(writeText).toHaveBeenCalledWith('Styled **block** body');
     });
 });
 
@@ -504,13 +595,40 @@ describe('ToolCallCard', () => {
         expect(container.querySelector('.arc-collapsed-line')).toHaveTextContent('read_file');
         expect(container.querySelector('.arc-collapsed-line')).toHaveTextContent('42ms');
         const bar = container.querySelector('.arc-token-bar');
-        expect(bar).toHaveStyle({ width: '25px', height: '22px' });
+        expect(bar).toHaveStyle({ width: '25px', height: '4px' });
 
+        hoverBlock(container);
         fireEvent.click(screen.getByRole('button', { name: 'Expand block' }));
         expect(container.querySelector('.arc-token-bar')).toBeNull();
         expect(screen.getByText(/src\/index\.ts/)).toBeInTheDocument();
         expect(screen.getByText('export const version = 1;')).toBeInTheDocument();
         expect(screen.getByAltText('chart.png')).toBeInTheDocument();
+        expect(screen.getByText('Result')).toBeInTheDocument();
+        expect(screen.queryByText('Arguments')).toBeNull();
+
+        fireEvent.click(container.querySelector('.arc-block-header')!);
+        expect(screen.queryByText('export const version = 1;')).toBeNull();
+    });
+
+    it('offers Word wrap in its menu, which wraps the arguments and result', () => {
+        const record: ToolCallRecord = {
+            id: 'tc3', name: 'run', arguments: { code: 'x' }, result: { ok: true, text: 'y' },
+        };
+        const onChangeAnnotation = vi.fn();
+        const { container, rerender } = render(<ToolCallCard record={record} defaultCollapsed={false}
+            onChangeAnnotation={onChangeAnnotation} />);
+        expect(container.querySelector('.arc-block-wrap')).toBeNull();
+
+        hoverBlock(container);
+        fireEvent.click(screen.getByRole('button', { name: 'Block style' }));
+        const item = screen.getByRole('menuitemcheckbox', { name: 'Word wrap' });
+        expect(item).toHaveAttribute('aria-checked', 'false');
+        fireEvent.click(item);
+        expect(onChangeAnnotation).toHaveBeenCalledWith({ wordWrap: true });
+
+        rerender(<ToolCallCard record={record} defaultCollapsed={false} annotation={{ wordWrap: true }}
+            onChangeAnnotation={onChangeAnnotation} />);
+        expect(container.querySelector('.arc-block-wrap pre.arc-tool-result')).toBeInTheDocument();
     });
 
     it('renders custom renderCard output when expanded', () => {
@@ -531,6 +649,57 @@ describe('ToolCallCard', () => {
 
         expect(screen.getByTestId('custom-tool-body')).toHaveTextContent('Custom: custom_tool');
     });
+});
+
+describe('findWorkGroups', () => {
+    it('groups reasoning and tool calls with a short paragraph between them, timed by the parts', () => {
+        expect(findGroups(['r', 't', 'Checking the logs.', 't', 'Final\nanswer'])).toEqual([
+            { start: 0, end: 4, ms: 4000 },
+        ]);
+        expect(findGroups(['Intro.\n\nMore.', 'r', 't', 'Done.'])).toEqual([{ start: 1, end: 3, ms: 2000 }]);
+    });
+
+    it('needs two reasoning blocks or tool calls, and a paragraph that is short and on one line', () => {
+        expect(findGroups(['t', 'Answer'])).toEqual([]);
+        expect(findGroups(['r', 'x'.repeat(255), 't'])).toEqual([]);
+        expect(findGroups(['r', 'two\nlines', 't'])).toEqual([]);
+        expect(findGroups(['r', 'x'.repeat(254), 't'], { completedAt: 9000 })).toEqual([
+            { start: 0, end: 3, ms: 9000 },
+        ]);
+    });
+
+    it('waits while streaming until something that cannot join the group follows it', () => {
+        const streaming = { streaming: true };
+        expect(findGroups(['r', 't'], streaming)).toEqual([]);
+        expect(findGroups(['r', 't', 'Still short'], streaming)).toEqual([]);
+        expect(findGroups(['r', 't', 'Two\nlines'], streaming)).toEqual([{ start: 0, end: 2, ms: 2000 }]);
+        expect(findGroups(['r', 't', 'Short', 'q'], streaming)).toEqual([{ start: 0, end: 2, ms: 2000 }]);
+    });
+
+    it('formats durations', () => {
+        expect(formatWorkDuration(10)).toBe('1s');
+        expect(formatWorkDuration(45_000)).toBe('45s');
+        expect(formatWorkDuration(1_387_000)).toBe('23m 7s');
+        expect(formatWorkDuration(3_720_000)).toBe('1h 2m');
+    });
+
+    /** Finds the work groups of a turn whose part `i` starts at `i` seconds and is reasoning (`r`),
+     *  a tool call (`t`), a question (`q`) or the given text. */
+    function findGroups(pieces: string[], opt: { streaming?: boolean; completedAt?: number } = {}) {
+        const turn: ChatTurn = { id: 't1', role: 'assistant', content: '', createdAt: 0, completedAt: opt.completedAt };
+        const parts = pieces.map((piece, i): TurnPart => {
+            const at = i * 1000;
+            if (piece === 'r') {
+                return { kind: 'reasoning', start: 0, end: 0, at };
+            }
+            if (piece === 't' || piece === 'q') {
+                return { kind: piece === 't' ? 'toolCalls' : 'questions', index: i, at };
+            }
+            turn.content += piece;
+            return { kind: 'content', start: turn.content.length - piece.length, end: turn.content.length, at };
+        });
+        return findWorkGroups(turn, parts, Boolean(opt.streaming));
+    }
 });
 
 describe('QuestionCard', () => {
@@ -597,3 +766,8 @@ describe('QuestionCard', () => {
         expect(screen.getByText('Cancelled')).toBeInTheDocument();
     });
 });
+
+/** Moves the mouse over the first block in `container`, which reveals its buttons. */
+function hoverBlock(container: HTMLElement) {
+    fireEvent.mouseEnter(container.querySelector('.arc-block')!);
+}

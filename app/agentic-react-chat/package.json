@@ -68,6 +68,7 @@
     "legend-state"
   ],
   "dependencies": {
+    "datatable-tree": "^0.1.1",
     "holders": "^5.0.0",
     "marked": "^15.0.0"
   },

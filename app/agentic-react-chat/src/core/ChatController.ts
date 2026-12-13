@@ -27,6 +27,7 @@ import type {
     ToolExecutionContext,
     ToolPlugin,
     TurnMetrics,
+    TurnPart,
     WorkspaceAdapter,
 } from '../types.js';
 import { buildSystemPrompt } from './system-prompt.js';
@@ -47,6 +48,8 @@ export interface ChatControllerOptions {
     systemPrompt?: SystemPromptConfig;
     /** `'auto'` enables auto-title when `provider.getCapabilities().maxConcurrency > 1`. */
     autoTitle?: 'auto' | boolean;
+    /** Initial value of `groupByFolder`. */
+    groupByFolder?: boolean;
     windowSize?: number;
     maxToolRounds?: number;
     initialWorkingFolder?: string;
@@ -123,6 +126,8 @@ export class ChatController extends WatchableBase {
     private _searchHits: ThreadSearchHit[] = [];
     private _showArchived = false;
     private _autoTitleEnabled: boolean;
+    private _groupByFolder: boolean;
+    private _settingsOpen = false;
 
     private selectSeq = 0;
     private readonly turnWireMessages = new Map<string, ProviderMessage[]>();
@@ -148,6 +153,7 @@ export class ChatController extends WatchableBase {
         this._workingFolder = this.initialFolder;
         this._recentFolders = buildRecentFolders(options.initialWorkingFolder, options.recentFolders);
         this._autoTitleEnabled = resolveInitialAutoTitle(options.autoTitle, options.provider);
+        this._groupByFolder = options.groupByFolder ?? false;
         this._contextUsage = { usedTokens: 0, maxTokens: this.getMaxContext() };
         this.loadPersistedDrafts();
         const initialNew = this.drafts.get(NEW_CONVERSATION_KEY);
@@ -265,6 +271,17 @@ export class ChatController extends WatchableBase {
         return this._autoTitleEnabled;
     }
 
+    /** Whether `ThreadList` groups conversations under their working folders. */
+    get groupByFolder(): boolean {
+        return this._groupByFolder;
+    }
+
+    /** Whether the settings replace the conversation (which then counts as unselected) until a
+     *  conversation is chosen. */
+    get settingsOpen(): boolean {
+        return this._settingsOpen;
+    }
+
     get workspace(): WorkspaceAdapter | undefined {
         return this._workspace;
     }
@@ -299,6 +316,7 @@ export class ChatController extends WatchableBase {
 
     /** Switches to the unsent "new conversation" state, preserving any existing draft text/pictures. */
     startNewConversation(): void {
+        this._settingsOpen = false;
         this.resetActiveThreadState();
         this.loadDraftIntoComposer(NEW_CONVERSATION_KEY);
         this.persistDrafts(NEW_CONVERSATION_KEY);
@@ -323,6 +341,7 @@ export class ChatController extends WatchableBase {
     }
 
     private async makeThread(run?: AbortController): Promise<ThreadMeta> {
+        this._settingsOpen = false;
         const seq = ++this.selectSeq;
         const now = Date.now();
         const meta: ThreadMeta = {
@@ -362,6 +381,7 @@ export class ChatController extends WatchableBase {
 
     /** Selects an existing thread and loads its trailing turn window and annotations. */
     async selectThread(id: string): Promise<void> {
+        this._settingsOpen = false;
         const seq = ++this.selectSeq;
         const meta = await this.store.getThreadMeta(id);
         if (!meta || seq !== this.selectSeq) {
@@ -643,6 +663,18 @@ export class ChatController extends WatchableBase {
         this.notify();
     }
 
+    /** Sets whether `ThreadList` groups conversations under their working folders. */
+    setGroupByFolder(enabled: boolean): void {
+        this._groupByFolder = enabled;
+        this.notify();
+    }
+
+    /** Shows the settings in place of the conversation until a conversation is chosen. */
+    openSettings(): void {
+        this._settingsOpen = true;
+        this.notify();
+    }
+
     /** Searches stored threads and updates `searchHits`. */
     async setSearchQuery(q: string): Promise<void> {
         this._searchQuery = q;
@@ -761,7 +793,7 @@ export class ChatController extends WatchableBase {
         const key = `${turnId}:${blockKey}`;
         const merged: BlockAnnotation = { ...this._annotations.blocks[key], ...patch };
         const nextBlocks = { ...this._annotations.blocks };
-        if (merged.collapsed === undefined && !merged.size && !merged.highlight) {
+        if (merged.collapsed === undefined && !merged.size && !merged.highlight && !merged.wordWrap) {
             delete nextBlocks[key];
         } else {
             nextBlocks[key] = merged;
@@ -1059,7 +1091,7 @@ export class ChatController extends WatchableBase {
                         this.syncTurnInWindow(threadId, assistantTurn);
                         this.notify();
                     } else if (event.kind === 'tool_call') {
-                        assistantTurn.parts?.push({
+                        pushPart(assistantTurn, {
                             kind: 'toolCalls',
                             index: (assistantTurn.toolCalls?.length ?? 0) + roundToolCalls.length,
                         });
@@ -1202,7 +1234,7 @@ export class ChatController extends WatchableBase {
             emitHtmlLink: link => {
                 const full: HtmlFileLink = { ...link, id: makeId('html') };
                 assistantTurn.htmlLinks = [...(assistantTurn.htmlLinks ?? []), full];
-                assistantTurn.parts?.push({ kind: 'htmlLinks', index: assistantTurn.htmlLinks.length - 1 });
+                pushPart(assistantTurn, { kind: 'htmlLinks', index: assistantTurn.htmlLinks.length - 1 });
                 this.syncTurnInWindow(threadId, assistantTurn);
                 this.notify();
                 return full;
@@ -1210,7 +1242,7 @@ export class ChatController extends WatchableBase {
             emitInlineHtml: (html, title) => {
                 const block: InlineHtmlBlock = { id: makeId('ihtml'), html, title };
                 assistantTurn.inlineHtml = [...(assistantTurn.inlineHtml ?? []), block];
-                assistantTurn.parts?.push({ kind: 'inlineHtml', index: assistantTurn.inlineHtml.length - 1 });
+                pushPart(assistantTurn, { kind: 'inlineHtml', index: assistantTurn.inlineHtml.length - 1 });
                 this.syncTurnInWindow(threadId, assistantTurn);
                 this.notify();
                 return block;
@@ -1233,7 +1265,7 @@ export class ChatController extends WatchableBase {
             status: 'pending',
         };
         assistantTurn.questions = [...(assistantTurn.questions ?? []), record];
-        assistantTurn.parts?.push({ kind: 'questions', index: assistantTurn.questions.length - 1 });
+        pushPart(assistantTurn, { kind: 'questions', index: assistantTurn.questions.length - 1 });
         this.syncTurnInWindow(threadId, assistantTurn);
         this.notify();
         void this.store.saveTurns(threadId, [assistantTurn]).catch(() => undefined);
@@ -1621,8 +1653,12 @@ function recordTextPart(turn: ChatTurn, kind: 'content' | 'reasoning', length: n
     if (last?.kind === kind) {
         last.end = end;
     } else {
-        turn.parts?.push({ kind, start: end - length, end });
+        pushPart(turn, { kind, start: end - length, end });
     }
+}
+
+function pushPart(turn: ChatTurn, part: TurnPart): void {
+    turn.parts?.push({ ...part, at: Date.now() });
 }
 
 async function executeToolCall(

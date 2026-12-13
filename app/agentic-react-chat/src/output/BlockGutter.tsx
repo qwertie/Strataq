@@ -38,17 +38,23 @@ export interface BlockGutterProps extends PartStyle {
     collapsed?: boolean;
     /** Hidden token count rendered as wrapping bars in the 47px left gutter when > 0. */
     hiddenTokens?: number;
-    /** Single-line preview shown when collapsed. */
+    /** Single-line preview shown when collapsed; clicking it expands the block. */
     collapsedPreview?: ReactNode;
+    /** Single line shown above `children` when expanded; clicking it collapses the block. */
+    header?: ReactNode;
+    /** Source text offered by the style menu's "Copy original text" command. */
+    originalText?: string;
     /** Whether to render the style menu button (default: true). */
     showStyleMenu?: boolean;
+    /** Whether the style menu offers "Word wrap" for preformatted text. */
+    canWordWrap?: boolean;
     /** Called when the user toggles collapse/expand. */
     onToggleCollapse?: (collapsed: boolean) => void;
     /** Called when the user edits block annotation settings (collapse, size, highlight). */
     onChangeAnnotation?: (patch: Partial<BlockAnnotation>) => void;
-    /** Called when the user adds a note from the right gutter or the style menu. */
+    /** Called when the user clicks the add-note button in the right margin. */
     onAddNote?: () => void;
-    /** Optional right-margin notes rendered alongside the block. */
+    /** Optional notes floated at the right of the block body, which its text wraps around. */
     marginNotes?: ReactNode;
     /** Block content shown when expanded. */
     children: ReactNode;
@@ -76,23 +82,20 @@ export function estimateTokens(text: string): number {
 
 /** Computes wrapping horizontal context-bar rows for `tokens` hidden tokens.
  *  Scale is 1px per 10 tokens (min 2px when `tokens > 0`), wrapping at `maxBarPx` (default 49px).
- *  First row is 22px tall (extending above and below the 18px hover buttons); subsequent rows are
- *  12px tall with a 2px vertical gap. */
+ *  Rows are 4px tall with a 1px vertical gap, or 3px tall when there are more than 4 rows. */
 export function computeTokenBars(tokens: number, maxBarPx = 49): TokenBarRow[] {
     if (tokens <= 0 || maxBarPx <= 0) {
         return [];
     }
-    let remaining = Math.max(2, Math.round(tokens / 10));
+    const totalPx = Math.max(2, Math.round(tokens / 10));
+    const count = Math.ceil(totalPx / maxBarPx);
     const rows: TokenBarRow[] = [];
-    while (remaining > 0) {
-        const widthPx = Math.min(remaining, maxBarPx);
-        const isFirst = rows.length === 0;
+    for (let i = 0; i < count; i++) {
         rows.push({
-            widthPx,
-            heightPx: isFirst ? 22 : 12,
-            gapTopPx: isFirst ? 0 : 2,
+            widthPx: Math.min(totalPx - i * maxBarPx, maxBarPx),
+            heightPx: count > 4 ? 3 : 4,
+            gapTopPx: i ? 1 : 0,
         });
-        remaining -= widthPx;
     }
     return rows;
 }
@@ -107,12 +110,16 @@ export function resolveHighlightColor(highlight?: string): string | undefined {
 }
 
 /** Wraps a transcript block with the 47px left gutter (wrapping hidden-token bars + translucent
- *  18px hover buttons for collapse and style/highlight/note actions) and optional right-margin
- *  notes. */
+ *  18px buttons for collapse and the style menu), an add-note button in the right margin, and
+ *  optional notes floated beside the block's text. The buttons exist only while the mouse is over
+ *  the block, focus is in it, or its menu is open, so they stay out of saved pages and copied
+ *  text. */
 export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
     const config = useChatConfig();
     const [localAnnotation, setLocalAnnotation] = useState<BlockAnnotation>({});
     const [menuOpen, setMenuOpen] = useState(false);
+    const [hovered, setHovered] = useState(false);
+    const [focused, setFocused] = useState(false);
     const gutterRef = useRef<HTMLDivElement>(null);
     const styleBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -122,8 +129,9 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
         ? p.collapsed
         : (isControlledCollapsed ? Boolean(p.annotation?.collapsed) : Boolean(localAnnotation.collapsed));
 
-    const activeSize: TextSizeLevel = p.annotation?.size ?? localAnnotation.size ?? 'md';
-    const activeHighlight = p.annotation !== undefined ? p.annotation.highlight : localAnnotation.highlight;
+    const annotation = p.onChangeAnnotation ? p.annotation ?? {} : { ...p.annotation, ...localAnnotation };
+    const activeSize: TextSizeLevel = annotation.size ?? 'md';
+    const activeHighlight = annotation.highlight;
     const highlightBg = resolveHighlightColor(activeHighlight);
 
     const hiddenTokens = p.hiddenTokens ?? 0;
@@ -167,6 +175,8 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
     };
 
     const previewTitle = typeof p.collapsedPreview === 'string' ? p.collapsedPreview : undefined;
+    const headLine = isCollapsed ? p.collapsedPreview ?? p.children : p.header;
+    const showControls = hovered || focused || menuOpen;
 
     return (
         <div
@@ -177,11 +187,16 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                     isCollapsed && 'arc-block-collapsed',
                     activeSize !== 'md' && `arc-block-size-${activeSize}`,
                     activeHighlight && 'arc-block-highlighted',
+                    annotation.wordWrap && 'arc-block-wrap',
                 ),
                 { display: 'flex', alignItems: 'flex-start', position: 'relative' },
             )}
             data-size={activeSize}
             data-highlight={activeHighlight ?? undefined}
+            onMouseEnter={() => setHovered(true)}
+            onMouseLeave={() => setHovered(false)}
+            onFocus={() => setFocused(true)}
+            onBlur={e => setFocused(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))}
         >
             <div
                 ref={gutterRef}
@@ -201,7 +216,7 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                         className="arc-token-bars"
                         data-hidden-tokens={hiddenTokens}
                         title={t('~{n} hidden tokens', { n: hiddenTokens })}
-                        style={{ display: 'flex', flexDirection: 'column' }}
+                        style={{ position: 'absolute', top: 2, left: 2, display: 'flex', flexDirection: 'column' }}
                     >
                         {bars.map((bar, idx) => (
                             <div
@@ -212,14 +227,14 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                                     height: bar.heightPx,
                                     marginTop: bar.gapTopPx,
                                     backgroundColor: 'var(--arc-context-bar-bg, rgba(100, 116, 139, 0.22))',
-                                    borderRadius: 2,
+                                    borderRadius: 1,
                                 }}
                             />
                         ))}
                     </div>
                 )}
 
-                <div
+                {showControls && <div
                     className={cx('arc-gutter-controls', menuOpen && 'arc-gutter-controls-open')}
                     style={{
                         position: 'absolute',
@@ -258,7 +273,7 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                     >
                         {isCollapsed ? '▸' : '▾'}
                     </button>
-                </div>
+                </div>}
 
                 {menuOpen && (
                     <div
@@ -318,16 +333,29 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                             ))}
                         </div>
 
-                        {p.onAddNote && (
+                        {p.canWordWrap && (
+                            <div className="arc-style-section">
+                                <button
+                                    type="button"
+                                    role="menuitemcheckbox"
+                                    aria-checked={Boolean(annotation.wordWrap)}
+                                    className="arc-style-menu-item"
+                                    onClick={handleToggleWordWrap}
+                                >
+                                    {annotation.wordWrap ? '✓ ' : ''}{t('Word wrap')}
+                                </button>
+                            </div>
+                        )}
+
+                        {p.originalText !== undefined && (
                             <div className="arc-style-section">
                                 <button
                                     type="button"
                                     role="menuitem"
-                                    className="arc-style-add-note"
-                                    onClick={handleAddNote}
+                                    className="arc-style-menu-item"
+                                    onClick={handleCopyOriginalText}
                                 >
-                                    {config.icons.note}
-                                    <span>{t('Add note')}</span>
+                                    {t('Copy original text')}
                                 </button>
                             </div>
                         )}
@@ -336,11 +364,21 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
             </div>
 
             <div className="arc-block-body" style={bodyStyle}>
-                {isCollapsed ? (
+                {p.marginNotes && <NoteFloat>{p.marginNotes}</NoteFloat>}
+                {headLine !== undefined && (
                     <div
-                        className="arc-collapsed-line"
-                        title={previewTitle}
+                        className={isCollapsed ? 'arc-collapsed-line' : 'arc-block-header'}
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={!isCollapsed}
+                        title={isCollapsed ? previewTitle : undefined}
                         onClick={handleToggleCollapse}
+                        onKeyDown={e => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleToggleCollapse();
+                            }
+                        }}
                         style={{
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
@@ -349,13 +387,21 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                             cursor: 'pointer',
                         }}
                     >
-                        {p.collapsedPreview ?? p.children}
+                        {headLine}
                     </div>
-                ) : p.children}
+                )}
+                {!isCollapsed && p.children}
             </div>
 
-            {(p.onAddNote || p.marginNotes) && (
-                <NoteGutter onAddNote={p.onAddNote} notes={p.marginNotes} />
+            {p.onAddNote && (
+                <div className="arc-note-gutter">
+                    {showControls && (
+                        <button type="button" className="arc-icon-btn arc-add-margin-note"
+                            title={t('Add note')} aria-label={t('Add note')} onClick={p.onAddNote}>
+                            {config.icons.note}
+                        </button>
+                    )}
+                </div>
             )}
         </div>
     );
@@ -387,66 +433,60 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
         setMenuOpen(false);
     }
 
-    function handleAddNote() {
+    function handleToggleWordWrap() {
+        updateAnnotation({ wordWrap: !annotation.wordWrap });
         setMenuOpen(false);
-        p.onAddNote?.();
+    }
+
+    function handleCopyOriginalText() {
+        setMenuOpen(false);
+        void navigator.clipboard?.writeText(p.originalText ?? '');
     }
 });
 
-function NoteGutter(p: { onAddNote?: () => void; notes?: ReactNode }) {
-    const { icons } = useChatConfig();
-    const gutter = useRef<HTMLDivElement>(null);
+/** Floats margin notes at the right of a block body, so its text wraps around them only where
+ *  they are, with a draggable left border that sets their width. */
+function NoteFloat(p: { children: ReactNode }) {
+    const box = useRef<HTMLDivElement>(null);
     const [width, setWidth] = useState<number>();
     const [measured, setMeasured] = useState<{ width: number; max: number }>();
-    const hasNotes = Boolean(p.notes);
 
     useEffect(() => {
-        const el = gutter.current;
-        const block = el?.parentElement;
-        if (!hasNotes || !el || !block || typeof ResizeObserver === 'undefined') {
+        const el = box.current;
+        const body = el?.parentElement;
+        if (!el || !body || typeof ResizeObserver === 'undefined') {
             return;
         }
         const observer = new ResizeObserver(() => {
-            setMeasured({ width: el.offsetWidth, max: Math.round(block.clientWidth * 0.6) });
+            setMeasured({ width: el.offsetWidth, max: Math.round(body.clientWidth * 0.6) });
         });
         observer.observe(el);
-        observer.observe(block);
+        observer.observe(body);
         return () => observer.disconnect();
-    }, [hasNotes]);
+    }, []);
 
     const current = measured?.width || width || 200;
     const min = Math.min(100, measured?.max ?? 100);
 
     return (
-        <div ref={gutter} className={cx('arc-note-gutter', hasNotes && 'arc-note-gutter-open')}
-            style={p.notes && width ? { width } : undefined}>
-            {p.onAddNote && (
-                <button type="button" className="arc-icon-btn arc-add-margin-note"
-                    title={t('Add note')} aria-label={t('Add note')} onClick={p.onAddNote}>
-                    {icons.note}
-                </button>
-            )}
-            {p.notes && (
-                <>
-                    <Draggable className="arc-note-divider" role="separator" tabIndex={0}
-                        aria-orientation="vertical" aria-label={t('Resize margin note')}
-                        aria-valuemin={min} aria-valuemax={measured?.max} aria-valuenow={current}
-                        aria-valuetext={t('{n} pixels', { n: current })}
-                        xValue={{ get: getWidth, set: resize }} xPerPixel={-1}
-                        onKeyDown={event => {
-                            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                                event.preventDefault();
-                                resize(getWidth() + (event.key === 'ArrowLeft' ? 16 : -16));
-                            }
-                        }} />
-                    {p.notes}
-                </>
-            )}
+        <div ref={box} className="arc-note-float" style={width ? { width } : undefined}>
+            <Draggable className="arc-note-divider" role="separator" tabIndex={0}
+                aria-orientation="vertical" aria-label={t('Resize margin note')}
+                aria-valuemin={min} aria-valuemax={measured?.max} aria-valuenow={current}
+                aria-valuetext={t('{n} pixels', { n: current })}
+                xValue={{ get: getWidth, set: resize }} xPerPixel={-1}
+                onKeyDown={event => {
+                    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                        event.preventDefault();
+                        resize(getWidth() + (event.key === 'ArrowLeft' ? 16 : -16));
+                    }
+                }} />
+            {p.children}
         </div>
     );
 
     function getWidth() {
-        return gutter.current?.offsetWidth || current;
+        return box.current?.offsetWidth || current;
     }
 
     function resize(value: number) {

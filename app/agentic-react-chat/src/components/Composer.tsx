@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 import { useChatConfig } from '../config.js';
 import type { ChatController } from '../core/ChatController.js';
@@ -42,22 +42,8 @@ const REMOVE_BTN_STYLE: React.CSSProperties = {
 export const Composer = reactive(function Composer(p: ComposerProps) {
     const controller = useWatched(p.controller);
     const { icons } = useChatConfig();
-    const composerRef = useRef<HTMLDivElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [dragOver, setDragOver] = useState(false);
-
-    useLayoutEffect(() => {
-        const composer = composerRef.current;
-        const column = composer?.closest<HTMLElement>('.arc-chat-column');
-        if (!composer || !column || typeof ResizeObserver === 'undefined') {
-            return;
-        }
-        const observer = new ResizeObserver(() => {
-            column.style.setProperty('--arc-composer-height', `${composer.offsetHeight}px`);
-        });
-        observer.observe(composer);
-        return () => observer.disconnect();
-    }, []);
 
     const caps = controller.provider.getCapabilities?.();
     const visionDisabled = caps?.supportsVision === false;
@@ -72,7 +58,6 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
     return (
         <div
             {...makePartProps(p, cx('arc-composer', dragOver && 'arc-composer-drag-over'))}
-            ref={composerRef}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
@@ -145,20 +130,6 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
                     </button>
                 )}
 
-                <select
-                    className="arc-select"
-                    value={controller.effort ?? ''}
-                    aria-label={t('Effort')}
-                    title={t('Reasoning effort')}
-                    onChange={e => controller.setEffort(parseEffortLevel(e.target.value))}
-                >
-                    <option value="">{t('Default')}</option>
-                    <option value="none">{t('Off')}</option>
-                    <option value="low">{t('Low')}</option>
-                    <option value="medium">{t('Medium')}</option>
-                    <option value="high">{t('High')}</option>
-                </select>
-
                 <div className="arc-toolbar-spacer" />
 
                 <ContextMeter usage={controller.contextUsage} />
@@ -173,6 +144,20 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
                 >
                     {icons.picture}
                 </button>
+
+                <select
+                    className="arc-select"
+                    value={controller.effort ?? ''}
+                    aria-label={t('Effort')}
+                    title={t('Reasoning effort')}
+                    onChange={e => controller.setEffort(parseEffortLevel(e.target.value))}
+                >
+                    <option value="">{t('Default')}</option>
+                    <option value="none">{t('Off')}</option>
+                    <option value="low">{t('Low')}</option>
+                    <option value="medium">{t('Medium')}</option>
+                    <option value="high">{t('High')}</option>
+                </select>
 
                 {controller.busy ? (
                     <button

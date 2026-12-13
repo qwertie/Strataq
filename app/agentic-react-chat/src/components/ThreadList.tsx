@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { TreeList, type TreeItemProps } from 'datatable-tree';
+import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useChatConfig } from '../config.js';
 import type { ChatController } from '../core/ChatController.js';
@@ -12,17 +13,29 @@ export interface ThreadListProps {
     controller: ChatController;
     className?: string;
     style?: React.CSSProperties;
-    showAutoTitleToggle?: boolean;
+    /** Builds the footer tray from its built-in items (default: just those, i.e. the Settings
+     *  button). */
+    renderFooter?: (defaultItems: ReactNode) => ReactNode;
 }
 
+/** A row of a thread tree: the unsent draft, a working folder (when grouping) or a thread. */
+type ThreadNode =
+    | { kind: 'draft' }
+    | { kind: 'folder'; path: string; settled: boolean; threads: ThreadMeta[] }
+    | { kind: 'thread'; thread: ThreadMeta };
+
+const DRAFT_KEY = '__new__';
+
 interface ContextMenuState {
-    threadId: string | '__new__';
+    threadId: string;
     x: number;
     y: number;
 }
 
-/** Sidebar listing threads with full-conversation search, active/settled split, inline rename,
- *  and right-click context menu (Archive, Rename, Settle, Delete). */
+/** Sidebar listing threads with full-conversation search, inline rename, a right-click context
+ *  menu (Archive, Rename, Settle, Delete) and a Settings button. Active and settled threads go in
+ *  two `TreeList`s, which group them under working folders if `controller.groupByFolder`, and
+ *  which share one selection: the active thread (none while settings are open). */
 export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     const controller = useWatched(p.controller);
     const { icons } = useChatConfig();
@@ -30,6 +43,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
     const [menu, setMenu] = useState<ContextMenuState | undefined>(undefined);
     const [renamingId, setRenamingId] = useState<string | undefined>(undefined);
     const [renameDraft, setRenameDraft] = useState('');
+    const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(new Set());
     const menuRef = useRef<HTMLDivElement>(null);
     const renameInputRef = useRef<HTMLInputElement>(null);
     const renameCancelledRef = useRef(false);
@@ -59,6 +73,26 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         () => visibleThreads.filter(thread => Boolean(thread.settled)),
         [visibleThreads],
     );
+
+    const activeNodes = useMemo(
+        () => makeThreadNodes(activeThreads, controller.groupByFolder, false),
+        [activeThreads, controller.groupByFolder],
+    );
+    const settledNodes = useMemo(
+        () => makeThreadNodes(settledThreads, controller.groupByFolder, true),
+        [settledThreads, controller.groupByFolder],
+    );
+    // One set for the TreeLists' lifetime, since a new one would remount all their rows
+    const [expandedFolders] = useState(() => new Set<string>());
+    expandedFolders.clear();
+    for (const node of [...activeNodes, ...settledNodes]) {
+        if (!collapsedFolders.has(getNodeKey(node))) {
+            expandedFolders.add(getNodeKey(node));
+        }
+    }
+
+    const selectedKey = controller.settingsOpen ? undefined : controller.activeThreadId ?? DRAFT_KEY;
+    const selection = useMemo(() => new Set(selectedKey ? [selectedKey] : []), [selectedKey]);
 
     useEffect(() => {
         if (!menu) {
@@ -95,7 +129,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         }
     }, [renamingId]);
 
-    const isDraftMenu = menu?.threadId === '__new__';
+    const isDraftMenu = menu?.threadId === DRAFT_KEY;
     const menuThread = menu && !isDraftMenu
         ? controller.threads.find(thread => thread.id === menu.threadId)
         : undefined;
@@ -103,6 +137,18 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         menuThread && controller.isThreadBusy(menuThread.id),
     );
     const showDraftRow = controller.hasNewConversationDraft;
+    const settingsButton = (
+        <button
+            type="button"
+            className="arc-icon-btn"
+            title={t('Settings')}
+            aria-label={t('Settings')}
+            aria-pressed={controller.settingsOpen}
+            onClick={() => controller.openSettings()}
+        >
+            {icons.settings}
+        </button>
+    );
 
     return (
         <aside {...makePartProps(p, 'arc-thread-list')} aria-label={t('Conversations')}>
@@ -127,45 +173,17 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
             </div>
 
             <div className="arc-thread-items" role="list">
-                {showDraftRow && (
-                    <div
-                        role="listitem"
-                        tabIndex={0}
-                        aria-current={controller.activeThreadId === undefined ? 'true' : undefined}
-                        className={cx(
-                            'arc-thread-item arc-thread-draft',
-                            controller.activeThreadId === undefined && 'arc-active',
-                        )}
-                        data-thread-id="__new__"
-                        onClick={() => controller.startNewConversation()}
-                        onKeyDown={e => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                controller.startNewConversation();
-                            }
-                        }}
-                        onContextMenu={e => {
-                            e.preventDefault();
-                            setMenu({ threadId: '__new__', x: e.clientX, y: e.clientY });
-                        }}
-                    >
-                        <div className="arc-thread-title">{t('New conversation')}</div>
-                        <div className="arc-thread-meta">
-                            <span>{controller.newConversationDraftPreview || t('Unsent draft')}</span>
-                        </div>
-                    </div>
-                )}
                 {visibleThreads.length === 0 && !showDraftRow ? (
                     <div className="arc-thread-meta" style={{ padding: '12px 8px' }}>
                         {hasSearch ? t('No matching chats') : t('No chats yet')}
                     </div>
                 ) : (
                     <>
-                        {activeThreads.map(renderThreadRow)}
-                        {settledThreads.length > 0 && (
+                        {renderTree(showDraftRow ? [{ kind: 'draft' }, ...activeNodes] : activeNodes)}
+                        {settledNodes.length > 0 && (
                             <>
                                 <div className="arc-thread-divider">{t('Settled')}</div>
-                                {settledThreads.map(renderThreadRow)}
+                                {renderTree(settledNodes)}
                             </>
                         )}
                     </>
@@ -173,27 +191,7 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
             </div>
 
             <div className="arc-thread-list-foot">
-                <label className="arc-thread-toggle">
-                    <input
-                        type="checkbox"
-                        checked={controller.showArchived}
-                        onChange={e => void controller.setShowArchived(e.target.checked)}
-                    />
-                    {' '}
-                    <span>{t('Show archived')}</span>
-                </label>
-
-                {p.showAutoTitleToggle !== false && (
-                    <label className="arc-thread-toggle">
-                        <input
-                            type="checkbox"
-                            checked={controller.autoTitleEnabled}
-                            onChange={e => controller.setAutoTitle(e.target.checked)}
-                        />
-                        {' '}
-                        <span>{t('Auto-title')}</span>
-                    </label>
-                )}
+                {p.renderFooter ? p.renderFooter(settingsButton) : settingsButton}
             </div>
 
             {menu && isDraftMenu && (
@@ -266,8 +264,82 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         </aside>
     );
 
-    function renderThreadRow(thread: ThreadMeta) {
-        const isActive = thread.id === controller.activeThreadId;
+    function renderTree(nodes: ThreadNode[]) {
+        return (
+            <TreeList<ThreadNode, string>
+                className="arc-thread-tree"
+                style={{ overflow: 'visible' }}
+                list={nodes}
+                getChildren={getChildNodes}
+                getKey={getNodeKey}
+                getSelKey={getNodeKey}
+                selection={selection}
+                selMode="noSelect"
+                expandedParents={expandedFolders}
+                renderTreeIndent={renderIndent}
+                onClickItem={node => handleClickNode(node.item)}
+                renderItem={(node, props) => renderNode(node.item, Boolean(props.isSelected))}
+            />
+        );
+    }
+
+    function renderNode(node: ThreadNode, isSelected: boolean) {
+        if (node.kind === 'thread') {
+            return renderThreadRow(node.thread, isSelected);
+        }
+        if (node.kind === 'folder') {
+            const isExpanded = expandedFolders.has(getNodeKey(node));
+            return (
+                <button type="button" className="arc-thread-folder" title={node.path || undefined}
+                    aria-expanded={isExpanded}>
+                    <span className="arc-thread-folder-arrow">{isExpanded ? '▾' : '▸'}</span>
+                    <span className="arc-thread-title">{getBaseName(node.path) || t('No folder')}</span>
+                    <span className="arc-thread-meta">{node.threads.length}</span>
+                </button>
+            );
+        }
+        return (
+            <div
+                role="listitem"
+                tabIndex={0}
+                aria-current={isSelected ? 'true' : undefined}
+                className={cx('arc-thread-item arc-thread-draft', isSelected && 'arc-active')}
+                data-thread-id={DRAFT_KEY}
+                onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        controller.startNewConversation();
+                    }
+                }}
+                onContextMenu={e => {
+                    e.preventDefault();
+                    setMenu({ threadId: DRAFT_KEY, x: e.clientX, y: e.clientY });
+                }}
+            >
+                <div className="arc-thread-title">{t('New conversation')}</div>
+                <div className="arc-thread-meta">
+                    <span>{controller.newConversationDraftPreview || t('Unsent draft')}</span>
+                </div>
+            </div>
+        );
+    }
+
+    function handleClickNode(node: ThreadNode) {
+        if (node.kind === 'draft') {
+            controller.startNewConversation();
+        } else if (node.kind === 'folder') {
+            const key = getNodeKey(node);
+            const next = new Set(collapsedFolders);
+            if (!next.delete(key)) {
+                next.add(key);
+            }
+            setCollapsedFolders(next);
+        } else if (renamingId !== node.thread.id) {
+            void controller.selectThread(node.thread.id);
+        }
+    }
+
+    function renderThreadRow(thread: ThreadMeta, isActive: boolean) {
         const isRenaming = renamingId === thread.id;
         const hit = hasSearch ? hitByThreadId.get(thread.id) : undefined;
         const previewText = getThreadSubtitle(thread, hit);
@@ -284,11 +356,6 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
                     isActive && 'arc-active',
                     thread.settled && 'arc-settled',
                 )}
-                onClick={() => {
-                    if (!isRenaming) {
-                        void controller.selectThread(thread.id);
-                    }
-                }}
                 onKeyDown={e => {
                     if (!isRenaming && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                         e.preventDefault();
@@ -369,6 +436,45 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
         }
     }
 });
+
+/** Lists `threads` as thread nodes, or under folder nodes in order of first appearance. */
+function makeThreadNodes(threads: readonly ThreadMeta[], groupByFolder: boolean, settled: boolean): ThreadNode[] {
+    if (!groupByFolder) {
+        return threads.map(thread => ({ kind: 'thread', thread }));
+    }
+    const folders = new Map<string, ThreadMeta[]>();
+    for (const thread of threads) {
+        const path = thread.workingFolder ?? '';
+        const list = folders.get(path);
+        if (list) {
+            list.push(thread);
+        } else {
+            folders.set(path, [thread]);
+        }
+    }
+    return [...folders].map(([path, list]) => ({ kind: 'folder', path, settled, threads: list }));
+}
+
+function getChildNodes(node: ThreadNode): ThreadNode[] | undefined {
+    return node.kind === 'folder' ? node.threads.map(thread => ({ kind: 'thread', thread })) : undefined;
+}
+
+function getNodeKey(node: ThreadNode): string {
+    if (node.kind === 'folder') {
+        return `${node.settled ? 'settled' : 'active'}-folder:${node.path}`;
+    }
+    return node.kind === 'thread' ? node.thread.id : DRAFT_KEY;
+}
+
+/** Indents threads inside folders, without leaving room for expander buttons (folder rows show
+ *  their own arrows). */
+function renderIndent(this: TreeItemProps<ThreadNode, string>) {
+    return this.item.depth > 0 ? <span className="arc-thread-indent" /> : null;
+}
+
+function getBaseName(path: string): string {
+    return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+}
 
 function getThreadSubtitle(thread: ThreadMeta, hit: ThreadSearchHit | undefined): string | undefined {
     if (hit?.snippet) {

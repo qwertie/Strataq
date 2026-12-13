@@ -8,7 +8,8 @@ import { MarginNotes } from '../output/MarginNotes.js';
 import { MarkdownView } from '../output/MarkdownView.js';
 import { QuestionCard } from '../output/QuestionCard.js';
 import { makeRepeatDetector } from '../output/repeat-detector.js';
-import { ToolCallCard } from '../output/ToolCallCard.js';
+import { estimateToolTokens, ToolCallCard } from '../output/ToolCallCard.js';
+import { findWorkGroups, formatWorkDuration, type WorkGroup } from '../output/work-groups.js';
 import { reactive, useWatched } from '../reactivity.js';
 import { makePartProps } from '../styles.js';
 import type {
@@ -34,6 +35,9 @@ export interface MessageListProps {
     enableRepeatDetector?: boolean;
     onClickPath?(path: string, line?: number): void;
     onClickSymbol?(symbol: string): void;
+    /** Content pinned to the bottom of the scroll area (e.g. the `Composer`), sharing the
+     *  transcript's margins so a scrollbar never overlaps it. */
+    footer?: ReactNode;
     className?: string;
     style?: React.CSSProperties;
 }
@@ -218,6 +222,8 @@ export const MessageList = reactive(function MessageList(p: MessageListProps) {
                     );
                 })
             )}
+
+            {p.footer}
         </div>
     );
 
@@ -377,12 +383,11 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
         : undefined;
 
     const parts = turn.parts ?? getLegacyParts(turn);
+    const workGroups = findWorkGroups(turn, parts, p.isStreaming);
 
     return (
         <div className="arc-turn arc-turn-assistant" data-turn-id={turn.id}>
-            {parts.map((part, index) => (
-                <React.Fragment key={index}>{renderPart(part, index)}</React.Fragment>
-            ))}
+            {renderParts()}
 
             {p.outputPlugins.map(plugin => {
                 if (!plugin.renderTurnExtras) {
@@ -421,11 +426,86 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
         </div>
     );
 
+    function renderParts(): ReactNode[] {
+        const out: ReactNode[] = [];
+        for (let index = 0; index < parts.length; index++) {
+            const group = workGroups.find(g => g.start === index);
+            if (group) {
+                out.push(<React.Fragment key={`work${index}`}>{renderWorkGroup(group)}</React.Fragment>);
+                index = group.end - 1;
+            } else {
+                out.push(<React.Fragment key={index}>{renderPart(parts[index], index)}</React.Fragment>);
+            }
+        }
+        return out;
+    }
+
+    /** Renders a "Worked for..." line that hides the group, which starts out collapsed unless the
+     *  user expanded one of its members. */
+    function renderWorkGroup(group: WorkGroup) {
+        const blockKey = `work:${group.start}`;
+        const indexes = Array.from({ length: group.end - group.start }, (_, i) => group.start + i);
+        const isMemberExpanded = indexes.some(i => getAnnotation(getBlockKey(parts[i], i))?.collapsed === false);
+        const collapsed = getAnnotation(blockKey)?.collapsed ?? !isMemberExpanded;
+        const label = group.ms === undefined
+            ? t('Worked')
+            : t('Worked for {time}', { time: formatWorkDuration(group.ms) });
+        let hiddenTokens = 0;
+        if (collapsed) {
+            for (const i of indexes) {
+                hiddenTokens += getPartTokens(parts[i]);
+            }
+        }
+        return (
+            <div className="arc-work-group">
+                <BlockGutter
+                    className="arc-work-group-head"
+                    showStyleMenu={false}
+                    collapsed={collapsed}
+                    collapsedPreview={label}
+                    header={label}
+                    hiddenTokens={hiddenTokens}
+                    onToggleCollapse={next => handleSetAnnotation(blockKey, { collapsed: next })}
+                >
+                    {null}
+                </BlockGutter>
+                {!collapsed && indexes.map(i => <React.Fragment key={i}>{renderPart(parts[i], i)}</React.Fragment>)}
+            </div>
+        );
+    }
+
+    function getAnnotation(blockKey: string | undefined): BlockAnnotation | undefined {
+        return blockKey === undefined ? undefined : controller.annotations.blocks[`${turn.id}:${blockKey}`];
+    }
+
+    function getBlockKey(part: TurnPart, index: number): string | undefined {
+        if (part.kind === 'reasoning') {
+            return `reasoning:${index}`;
+        }
+        if (part.kind === 'content') {
+            return `${getContentKeyPrefix(index)}b0`;
+        }
+        const tc = part.kind === 'toolCalls' ? turn.toolCalls?.[part.index] : undefined;
+        return tc && `tool:${tc.id}`;
+    }
+
+    function getContentKeyPrefix(index: number): string {
+        return turn.parts && index ? `s${index}:` : '';
+    }
+
+    function getPartTokens(part: TurnPart): number {
+        if (part.kind === 'reasoning' || part.kind === 'content') {
+            return estimateTokens(turn[part.kind]?.slice(part.start, part.end) ?? '');
+        }
+        const tc = part.kind === 'toolCalls' ? turn.toolCalls?.[part.index] : undefined;
+        return tc ? estimateToolTokens(tc) : 0;
+    }
+
     function renderPart(part: TurnPart, index: number) {
         if (part.kind === 'reasoning') {
             const reasoning = turn.reasoning?.slice(part.start, part.end) ?? '';
-            const blockKey = `reasoning:${index}`;
-            const annotation = controller.annotations.blocks[`${turn.id}:${blockKey}`];
+            const blockKey = getBlockKey(part, index)!;
+            const annotation = getAnnotation(blockKey);
             const thinking = isActivelyThinking && index === parts.length - 1;
             const collapsed = annotation?.collapsed ?? !thinking;
             const notes = findNotesForBlock(controller.annotations.notes, turn.id, blockKey);
@@ -434,16 +514,14 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
                     annotation={annotation}
                     collapsed={collapsed}
                     collapsedPreview={t('Reasoning')}
+                    header={thinking ? t('Thinking...') : t('Reasoning')}
                     hiddenTokens={collapsed ? estimateTokens(reasoning) : 0}
                     onChangeAnnotation={patch => handleSetAnnotation(blockKey, patch)}
                     onAddNote={() => handleAddNote(blockKey)}
                     marginNotes={notes.length > 0 && <MarginNotes notes={notes} onUpdateNote={handleUpdateNote}
                         onDeleteNote={handleDeleteNote} onCopyToChat={handleCopyNoteToChat} />}
                 >
-                    <div className="arc-reasoning">
-                        {thinking ? t('Thinking...') : t('Reasoning')}
-                        <div className="arc-reasoning-body">{reasoning}</div>
-                    </div>
+                    <div className="arc-reasoning">{reasoning}</div>
                 </BlockGutter>
             );
         }
@@ -451,7 +529,7 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
             return (
                 <MarkdownView
                     text={turn.content.slice(part.start, part.end)}
-                    blockKeyPrefix={turn.parts && index ? `s${index}:` : ''}
+                    blockKeyPrefix={getContentKeyPrefix(index)}
                     streaming={p.isStreaming && index === parts.length - 1}
                     turnId={turn.id}
                     turnIndex={p.turnIndex}
@@ -476,7 +554,7 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
                 return null;
             }
             const blockKey = `tool:${tc.id}`;
-            const annotation = controller.annotations.blocks[`${turn.id}:${blockKey}`];
+            const annotation = getAnnotation(blockKey);
             const toolNotes = findNotesForBlock(controller.annotations.notes, turn.id, blockKey);
             const marginNotes = toolNotes.length > 0 ? (
                 <MarginNotes

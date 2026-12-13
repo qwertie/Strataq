@@ -1,5 +1,6 @@
 import React, { useMemo, useState, type ReactNode } from 'react';
 
+import { useChatConfig } from '../config.js';
 import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
 import { cx, makePartProps } from '../styles.js';
@@ -13,11 +14,11 @@ export interface ToolCallCardProps extends PartStyle {
     defaultCollapsed?: boolean;
     /** Controlled collapsed override. */
     collapsed?: boolean;
-    /** Called when the user toggles collapse/expand. */
+    /** Called when the user toggles collapse/expand (default: `onChangeAnnotation`, if any). */
     onToggleCollapse?: (collapsed: boolean) => void;
     /** Optional custom renderer for expanded tool content (e.g. `ToolDefinition.renderCard`). */
     renderCard?: (record: ToolCallRecord) => ReactNode;
-    /** Optional block annotation (size, highlight). */
+    /** Optional block annotation (collapsed, size, highlight, word wrap). */
     annotation?: BlockAnnotation;
     onChangeAnnotation?: (patch: Partial<BlockAnnotation>) => void;
     /** Right-margin notes attached to this tool call. */
@@ -25,28 +26,34 @@ export interface ToolCallCardProps extends PartStyle {
     onAddNote?: () => void;
 }
 
-/** Displays a single tool call inside `BlockGutter`, collapsed by default with a left-gutter
- *  horizontal context bar reflecting how many tokens are hidden inside the call. */
+/** Displays a single tool call inside `BlockGutter` (unframed, marked by a tool icon), collapsed
+ *  by default with a left-gutter horizontal context bar reflecting how many tokens are hidden
+ *  inside the call. */
 export const ToolCallCard = reactive(function ToolCallCard(p: ToolCallCardProps) {
+    const { icons } = useChatConfig();
     const [localCollapsed, setLocalCollapsed] = useState(p.defaultCollapsed ?? true);
-    const isCollapsed = p.collapsed !== undefined ? p.collapsed : localCollapsed;
+    const isCollapsed = p.collapsed ?? p.annotation?.collapsed ?? localCollapsed;
 
-    const totalTokens = useMemo(() => {
-        if (p.record.result?.estimatedTokens !== undefined) {
-            return p.record.result.estimatedTokens;
-        }
-        return estimateTokens(JSON.stringify(p.record.arguments) + (p.record.result?.text ?? ''));
-    }, [p.record.arguments, p.record.result?.estimatedTokens, p.record.result?.text]);
+    const totalTokens = useMemo(
+        () => estimateToolTokens(p.record),
+        [p.record.arguments, p.record.result?.estimatedTokens, p.record.result?.text],
+    );
 
     const status = getToolStatus(p.record);
     const durationText = p.record.result?.ms !== undefined ? formatDuration(p.record.result.ms) : undefined;
     const summaryText = buildToolSummary(p.record);
 
-    const collapsedPreview = (
-        <span className="arc-tool-summary">
+    const title = (
+        <>
+            {icons.toolCall}
             <span className="arc-tool-name">{p.record.name}</span>
             <span className={cx('arc-tool-status', `arc-tool-status-${status.kind}`)}>{status.label}</span>
             {durationText && <span className="arc-tool-duration">{durationText}</span>}
+        </>
+    );
+    const collapsedPreview = (
+        <span className="arc-tool-summary">
+            {title}
             {summaryText && <span className="arc-tool-snippet">{summaryText}</span>}
         </span>
     );
@@ -57,24 +64,20 @@ export const ToolCallCard = reactive(function ToolCallCard(p: ToolCallCardProps)
             collapsed={isCollapsed}
             hiddenTokens={isCollapsed ? totalTokens : 0}
             collapsedPreview={collapsedPreview}
+            header={(
+                <span className="arc-tool-summary">
+                    {title}
+                    {p.record.result?.truncated && <span className="arc-tool-truncated">{t('Truncated')}</span>}
+                </span>
+            )}
             annotation={p.annotation}
             onToggleCollapse={handleToggleCollapse}
             onChangeAnnotation={p.onChangeAnnotation}
             marginNotes={p.marginNotes}
             onAddNote={p.onAddNote}
+            canWordWrap
         >
             <div className="arc-tool-expanded">
-                <div className="arc-tool-header">
-                    <span className="arc-tool-name">{p.record.name}</span>
-                    <span className={cx('arc-tool-status', `arc-tool-status-${status.kind}`)}>
-                        {status.label}
-                    </span>
-                    {durationText && <span className="arc-tool-duration">{durationText}</span>}
-                    {p.record.result?.truncated && (
-                        <span className="arc-tool-truncated">{t('Truncated')}</span>
-                    )}
-                </div>
-
                 {p.renderCard ? p.renderCard(p.record) : renderDefaultToolBody(p.record)}
             </div>
         </BlockGutter>
@@ -83,21 +86,27 @@ export const ToolCallCard = reactive(function ToolCallCard(p: ToolCallCardProps)
     function handleToggleCollapse(next: boolean) {
         if (p.onToggleCollapse) {
             p.onToggleCollapse(next);
+        } else if (p.onChangeAnnotation) {
+            p.onChangeAnnotation({ collapsed: next });
         } else {
             setLocalCollapsed(next);
         }
     }
 });
 
+/** Estimates the tokens in a tool call's arguments and result, preferring the result's own
+ *  `estimatedTokens`. */
+export function estimateToolTokens(record: ToolCallRecord): number {
+    return record.result?.estimatedTokens
+        ?? estimateTokens(JSON.stringify(record.arguments) + (record.result?.text ?? ''));
+}
+
 function renderDefaultToolBody(record: ToolCallRecord): ReactNode {
     const formattedArgs = formatArguments(record.arguments);
     return (
         <div className="arc-tool-body">
             {formattedArgs && (
-                <div className="arc-tool-section">
-                    <div className="arc-tool-section-label">{t('Arguments')}</div>
-                    <pre className="arc-tool-args"><code>{formattedArgs}</code></pre>
-                </div>
+                <pre className="arc-tool-args"><code>{formattedArgs}</code></pre>
             )}
 
             {record.running && (

@@ -27,8 +27,10 @@ export * from './output/repeat-detector.js';
 export * from './output/BlockGutter.js';
 export * from './output/MarginNotes.js';
 export * from './output/MarkdownView.js';
+export * from './output/MarkdownTable.js';
 export * from './output/ToolCallCard.js';
 export * from './output/QuestionCard.js';
+export * from './output/work-groups.js';
 
 export * from './plugins/question-plugin.js';
 export * from './plugins/html-preview-plugin.js';
@@ -36,6 +38,7 @@ export * from './plugins/remote-workspace.js';
 export * from './plugins/mcp-plugin.js';
 
 export * from './components/ThreadList.js';
+export * from './components/SettingsView.js';
 export * from './components/ContextMeter.js';
 export * from './components/Composer.js';
 export * from './components/MessageList.js';

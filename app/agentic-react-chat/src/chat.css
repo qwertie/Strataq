@@ -23,8 +23,8 @@
     --arc-tip: #047857;
     --arc-tip-bg: rgba(16, 185, 129, 0.11);
     --arc-ok: #15803d;
-    --arc-context-bar-bg: rgba(100, 116, 139, 0.22);
-    --arc-repeat-bg: rgba(245, 158, 11, 0.18);
+    --arc-context-bar-bg: #e2e8f0;
+    --arc-repeat-bg: rgba(245, 158, 11, 0.08);
     --arc-draft-bg: #fef9c3;
     --arc-draft-border: #eab308;
     --arc-overhang-shadow: -6px 0 24px rgba(15, 23, 42, 0.14);
@@ -334,6 +334,55 @@
     text-overflow: ellipsis;
 }
 
+/* The thread trees are datatable-tree TreeLists whose rows are styled here instead */
+.arc-thread-items > .arc-thread-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    --dtbl-row-bg: transparent;
+    --dtbl-text: inherit;
+    --dtbl-selected-bg: transparent;
+    --dtbl-parent-selected-bg: transparent;
+    --dtbl-hover-selected-bg: transparent;
+    --dtbl-hover-unselected-bg: transparent;
+    --dtbl-item-padding: 0;
+}
+
+.arc-thread-tree .arc-thread-item,
+.arc-thread-folder {
+    flex: 1;
+    min-width: 0;
+}
+
+.arc-thread-indent {
+    flex: none;
+    width: 14px;
+}
+
+.arc-thread-folder {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border: 0;
+    border-radius: var(--arc-radius-sm);
+    background: transparent;
+    color: var(--arc-text-muted);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    user-select: none;
+}
+
+.arc-thread-folder:hover {
+    background: var(--arc-surface-subtle);
+}
+
+.arc-thread-folder > .arc-thread-title {
+    flex: 1;
+    min-width: 0;
+}
+
 .arc-thread-divider {
     margin: 6px 4px 4px;
     font-size: 10.5px;
@@ -346,11 +395,38 @@
 .arc-thread-list-foot {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: 6px;
     padding: 6px 10px;
     border-top: 1px solid var(--arc-border);
     font-size: 12px;
     color: var(--arc-text-muted);
+}
+
+/* Settings, shown in place of the conversation */
+.arc-settings {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px var(--arc-right-gutter-width, 40px) 16px calc(8px + var(--arc-gutter-width));
+}
+
+.arc-chat-column.arc-sidebar-closed .arc-settings {
+    padding-top: 40px;
+}
+
+.arc-settings-title {
+    margin: 0 0 4px;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.arc-setting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
 }
 
 /* Context Menu */
@@ -399,21 +475,11 @@
 
 /* Chat Main Column */
 .arc-chat-column {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     height: 100%;
     min-width: 0;
     min-height: 0;
-    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
-}
-
-.arc-chat-column > .arc-message-list {
-    grid-area: 1 / 1 / 3 / 2;
-    padding-bottom: calc(var(--arc-composer-height, 126px) + 28px);
-}
-
-.arc-chat-column > .arc-composer {
-    grid-area: 2 / 1;
-    z-index: 1;
 }
 
 .arc-chat-column.arc-sidebar-closed .arc-message-list {
@@ -424,11 +490,20 @@
 .arc-message-list {
     flex: 1;
     overflow-y: auto;
-    padding: 16px var(--arc-right-gutter-width, 40px) 16px 8px;
+    padding: 16px var(--arc-right-gutter-width, 40px) 12px 8px;
     display: flex;
     flex-direction: column;
     gap: var(--arc-message-gap);
     min-height: 0;
+}
+
+/* Pinned inside the scroll area so it lines up with the assistant's text */
+.arc-message-list > .arc-composer {
+    position: sticky;
+    bottom: 12px;
+    z-index: 1;
+    flex-shrink: 0;
+    margin: auto 0 0 var(--arc-gutter-width);
 }
 
 .arc-load-earlier {
@@ -496,7 +571,15 @@
     color: var(--arc-text-muted);
 }
 
+/* A "Worked for..." line and the reasoning and tool calls it hides */
+.arc-work-group {
+    display: flex;
+    flex-direction: column;
+    gap: inherit;
+}
+
 .arc-reasoning {
+    white-space: pre-wrap;
     padding: 6px 10px;
     border-left: 2px solid var(--arc-border-strong);
     background: var(--arc-surface-subtle);
@@ -505,15 +588,6 @@
     color: var(--arc-text-muted);
 }
 
-.arc-reasoning summary {
-    cursor: pointer;
-    font-weight: 500;
-}
-
-.arc-reasoning-body {
-    margin-top: 6px;
-    white-space: pre-wrap;
-}
 
 /* Transcript blocks and their margin controls */
 .arc-block {
@@ -533,23 +607,18 @@
     user-select: none;
 }
 
+/* Absolute, so that many rows bleed into the gutters below instead of stretching the block */
 .arc-token-bars {
+    position: absolute;
+    top: 2px;
+    left: 2px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
 }
 
 .arc-token-bar {
     background: var(--arc-context-bar-bg);
-    border-radius: 3px;
-}
-
-.arc-token-bar-first {
-    height: 22px;
-}
-
-.arc-token-bar-cont {
-    height: 12px;
+    border-radius: 1px;
 }
 
 .arc-gutter-controls {
@@ -560,14 +629,6 @@
     align-items: center;
     gap: 2px;
     height: 18px;
-    opacity: 0;
-    transition: opacity 0.12s;
-}
-
-.arc-block:hover > .arc-gutter > .arc-gutter-controls,
-.arc-gutter-controls.arc-gutter-controls-open,
-.arc-gutter-controls:focus-within {
-    opacity: 1;
 }
 
 .arc-gutter-btn {
@@ -628,7 +689,7 @@
     outline-offset: 1px;
 }
 
-.arc-style-size-btn, .arc-style-add-note {
+.arc-style-size-btn, .arc-style-menu-item {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -653,44 +714,37 @@
 }
 
 .arc-note-gutter {
-    position: relative;
     flex: none;
     width: var(--arc-right-gutter-width, 40px);
     min-height: 26px;
     padding: 0 4px;
-    text-align: right;
 }
 
 .arc-message-list .arc-note-gutter {
     margin-right: calc(-1 * var(--arc-right-gutter-width, 40px));
 }
 
-.arc-note-gutter-open {
-    width: var(--arc-note-margin-width, 200px);
-    max-width: 60%;
-}
-
 .arc-add-margin-note {
     width: 24px;
     height: 24px;
-    opacity: 0;
 }
 
-.arc-block:hover > .arc-note-gutter > .arc-add-margin-note,
-.arc-note-gutter:focus-within > .arc-add-margin-note {
-    opacity: 1;
+/* Text of the block wraps around its notes only where they are */
+.arc-note-float {
+    position: relative;
+    float: right;
+    clear: right;
+    width: var(--arc-note-margin-width, 200px);
+    max-width: 60%;
+    margin: 0 0 4px 10px;
 }
 
-@media (hover: none) {
-    .arc-add-margin-note, .arc-gutter-controls {
-        opacity: 1;
-    }
-}
-
+/* Overlaps the left border of the notes */
 .arc-note-divider {
     position: absolute;
-    inset: 0 auto 0 0;
-    width: 6px;
+    inset: 0 auto 0 -2px;
+    z-index: 1;
+    width: 7px;
     cursor: ew-resize;
     touch-action: none;
 }
@@ -701,6 +755,7 @@
 }
 
 .arc-block-body {
+    display: flow-root;
     flex: 1;
     min-width: 0;
     border-radius: var(--arc-radius-sm);
@@ -717,7 +772,8 @@
     line-height: 1.5;
 }
 
-.arc-collapsed-line {
+.arc-collapsed-line,
+.arc-block-header {
     font-size: 0.85em;
     color: var(--arc-text-muted);
     white-space: nowrap;
@@ -751,12 +807,14 @@
 .arc-margin-note textarea {
     min-width: 0;
     width: 100%;
-    min-height: 40px;
+    min-height: 1.5em;
+    padding: 0;
     border: none;
     background: transparent;
     color: var(--arc-text);
     font: inherit;
-    resize: vertical;
+    field-sizing: content;
+    resize: none;
     outline: none;
 }
 
@@ -828,6 +886,43 @@
     font-weight: 600;
 }
 
+/* MarkdownTable, which also needs 'datatable-tree/datatable.css' */
+.arc-md-datatable {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    margin: 4px 0;
+    font-size: 13px;
+    --dtbl-row-bg: var(--arc-surface);
+    --dtbl-header-bg: var(--arc-surface-subtle);
+    --dtbl-text: var(--arc-text);
+    --dtbl-row-border: 1px solid var(--arc-border);
+    --dtbl-hover-unselected-bg: var(--arc-surface-subtle);
+    --dtbl-selected-bg: var(--arc-accent-soft);
+    --dtbl-hover-selected-bg: var(--arc-accent-soft);
+}
+
+.arc-md-datatable > .dtbl-outer {
+    align-self: stretch;
+    border: 1px solid var(--arc-border);
+    border-radius: var(--arc-radius-sm);
+}
+
+.arc-md-datatable th {
+    color: var(--arc-text-muted);
+    font-size: 12px;
+}
+
+.arc-md-datatable td {
+    overflow-wrap: anywhere;
+}
+
+.arc-md-datatable-reset {
+    padding: 2px 8px;
+    font-size: 11.5px;
+}
+
 .arc-callout {
     border-radius: var(--arc-radius-sm);
     padding: 8px 12px;
@@ -861,17 +956,59 @@
 
 .arc-repeat {
     background: var(--arc-repeat-bg);
-    border-bottom: 1px dashed var(--arc-warning);
+    border-bottom: 1px dotted color-mix(in srgb, var(--arc-warning) 60%, transparent);
     border-radius: 3px;
     padding: 0 2px;
 }
 
-/* Tool Call Card, Question Card, HTML Links & Inline HTML */
-.arc-tool-card {
-    border: 1px solid var(--arc-border);
-    border-radius: var(--arc-radius-sm);
-    background: var(--arc-surface);
-    padding: 6px 10px;
+/* Tool Call Card, Question Card, HTML Links & Inline HTML.
+ * Tool calls are unframed. To frame one, style `.arc-tool-card > .arc-block-body`, which holds only
+ * the text, not the margins with their token bars and buttons. */
+.arc-tool-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    line-height: 22px;
+}
+
+.arc-tool-summary > .arc-icon {
+    flex: none;
+    color: var(--arc-accent);
+}
+
+.arc-tool-name {
+    font-family: var(--arc-mono);
+    font-weight: 600;
+    color: var(--arc-text);
+}
+
+.arc-tool-status-ok {
+    color: var(--arc-ok);
+}
+
+.arc-tool-status-error {
+    color: var(--arc-danger);
+}
+
+.arc-tool-status-running,
+.arc-tool-status-pending,
+.arc-tool-duration,
+.arc-tool-truncated {
+    color: var(--arc-text-muted);
+}
+
+.arc-tool-snippet {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--arc-mono);
+}
+
+.arc-tool-section-label {
+    margin-top: 6px;
+    font-style: italic;
+    color: var(--arc-text-muted);
 }
 
 .arc-tool-card pre {
@@ -883,6 +1020,11 @@
     font-size: 12px;
     overflow: auto;
     max-height: 280px;
+}
+
+.arc-block-wrap pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .arc-question-card {

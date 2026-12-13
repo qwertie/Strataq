@@ -47,6 +47,7 @@ describe('AgentChat end-to-end UI', () => {
 
         const { container } = render(<AgentChat controller={controller} />);
         const textarea = screen.getByRole('textbox', { name: /message/i });
+        expect(textarea.closest('.arc-message-list')).toBeTruthy();
         fireEvent.change(textarea, { target: { value: 'Hi agent' } });
         fireEvent.keyDown(textarea, { key: 'Enter' });
 
@@ -152,9 +153,11 @@ describe('AgentChat end-to-end UI', () => {
         render(<AgentChat controller={controller} />);
         const first = screen.getByText('First paragraph.', { selector: '.arc-md-p' }).closest<HTMLElement>('.arc-block')!;
         const second = screen.getByText('Second paragraph.', { selector: '.arc-md-p' }).closest<HTMLElement>('.arc-block')!;
+        expect(within(second).queryByRole('button', { name: 'Add note' })).toBeNull();
+        fireEvent.mouseEnter(second);
         fireEvent.click(within(second).getByRole('button', { name: 'Add note' }));
         const note = await screen.findByRole('textbox', { name: 'Margin note' });
-        expect(second).toContainElement(note);
+        expect(second.querySelector('.arc-block-body > .arc-note-float')).toContainElement(note);
         expect(first).not.toContainElement(note);
         const divider = screen.getByRole('separator', { name: 'Resize margin note' });
         fireEvent.keyDown(divider, { key: 'ArrowLeft' });
@@ -202,9 +205,111 @@ describe('AgentChat end-to-end UI', () => {
         const { container } = render(<AgentChat controller={reader} />);
         expect(container.querySelector('.arc-turn-assistant')?.textContent).toMatch(/Before.*example.*After/s);
         for (const paragraph of ['Before', 'After']) {
-            const block = screen.getByText(paragraph, { selector: '.arc-md-p' }).closest('.arc-block');
-            expect(block?.querySelector('.arc-gutter-controls button')).toHaveAccessibleName('Block style');
+            const block = screen.getByText(paragraph, { selector: '.arc-md-p' }).closest('.arc-block')!;
+            fireEvent.mouseEnter(block);
+            expect(block.querySelector('.arc-gutter-controls button')).toHaveAccessibleName('Block style');
         }
+    });
+
+    it('wraps finished work in a "Worked for" group, collapsed unless a member was expanded', async () => {
+        let round = 0;
+        const provider: InferenceProvider = {
+            id: 'worker',
+            async *streamChat() {
+                if (round++ === 0) {
+                    yield { kind: 'reasoning', text: 'Let me look.' };
+                    yield { kind: 'tool_call', id: 'c1', name: 'example', arguments: {} };
+                    yield { kind: 'content', text: 'Checking more.' };
+                    yield { kind: 'tool_call', id: 'c2', name: 'example', arguments: {} };
+                } else {
+                    yield { kind: 'content', text: 'Here is the answer.\n\nIn two paragraphs.' };
+                }
+            },
+        };
+        const controller = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        await controller.send('test');
+        const { container } = render(<AgentChat controller={controller} />);
+        expect(container.querySelector('.arc-work-group .arc-collapsed-line')).toHaveTextContent(/^Worked for \d+s$/);
+        expect(screen.queryByText('Checking more.')).toBeNull();
+        expect(screen.getByText('Here is the answer.')).toBeInTheDocument();
+
+        await controller.setBlockAnnotation(controller.turns[1].id, 'tool:c1', { collapsed: false });
+        expect(await screen.findByText('Checking more.')).toBeInTheDocument();
+
+        fireEvent.click(container.querySelector('.arc-work-group .arc-block-header')!);
+        await waitFor(() => expect(screen.queryByText('Checking more.')).toBeNull());
+    });
+
+    it('replaces Auto-title with a Settings button that shows settings in place of the conversation', async () => {
+        const controller = new ChatController({
+            provider: makeMockProvider(), store: makeMemoryStore(), autoTitle: false,
+        });
+        await controller.send('One');
+        const { container } = render(<AgentChat controller={controller}
+            renderSettings={items => <>{items}<span>Custom setting</span></>} />);
+        expect(screen.queryByText('Auto-title')).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+        expect(screen.getByRole('region', { name: 'Settings' })).toHaveTextContent('Custom setting');
+        expect(container.querySelector('.arc-message-list')).toBeNull();
+        expect(container.querySelector('.arc-active')).toBeNull();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-title' }));
+        expect(controller.autoTitleEnabled).toBe(true);
+
+        fireEvent.click(container.querySelector('.arc-thread-item')!);
+        await waitFor(() => expect(container.querySelector('.arc-message-list')).toBeTruthy());
+        expect(container.querySelector('.arc-thread-item')).toHaveClass('arc-active');
+    });
+
+    it('groups threads by working folder in active and settled trees that share one selection', async () => {
+        const controller = new ChatController({
+            provider: makeMockProvider(), store: makeMemoryStore(), autoTitle: false,
+        });
+        controller.setWorkingFolder('/repo/alpha');
+        await controller.send('A');
+        const alphaId = controller.activeThreadId!;
+        await controller.setSettled(alphaId, true);
+        controller.startNewConversation();
+        controller.setWorkingFolder('/repo/beta');
+        await controller.send('B');
+        const { container } = render(<AgentChat controller={controller} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Group by working folder' }));
+
+        const folders = [...container.querySelectorAll('.arc-thread-folder')].map(el => el.textContent);
+        expect(folders).toEqual(['▾beta1', '▾alpha1']);
+        const alphaRow = () => container.querySelector(`[data-thread-id="${alphaId}"]`)!;
+        fireEvent.click(alphaRow());
+        await waitFor(() => expect(alphaRow()).toHaveClass('arc-active'));
+        expect(container.querySelectorAll('.arc-active')).toHaveLength(1);
+
+        const alphaFolder = screen.getByRole('button', { name: /alpha/ });
+        fireEvent.click(alphaFolder);
+        expect(alphaFolder).toHaveAttribute('aria-expanded', 'false');
+        expect(container.querySelector(`[data-thread-id="${alphaId}"]`)).toBeNull();
+    });
+
+    it('Regression_2026_12_8 keeps a rename box while other threads change', async () => {
+        const controller = new ChatController({ provider: makeMockProvider(), store: makeMemoryStore() });
+        await controller.send('A');
+        const otherId = controller.activeThreadId!;
+        controller.startNewConversation();
+        await controller.send('B');
+        const { container } = render(<AgentChat controller={controller} />);
+        fireEvent.contextMenu(container.querySelector(`[data-thread-id="${controller.activeThreadId}"]`)!);
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+        const input = screen.getByRole('textbox', { name: 'Rename chat' });
+        await controller.renameThread(otherId, 'Renamed elsewhere');
+        await screen.findByText('Renamed elsewhere');
+        expect(screen.getByRole('textbox', { name: 'Rename chat' })).toBe(input);
+    });
+
+    it('Regression_2026_12_9 keeps settings open when they open during thread creation', async () => {
+        const controller = new ChatController({ provider: makeMockProvider(), store: makeMemoryStore() });
+        const pending = controller.newThread();
+        controller.openSettings();
+        await pending;
+        expect(controller.settingsOpen).toBe(true);
     });
 
     it('supports pluggable renderPanelTabs', async () => {

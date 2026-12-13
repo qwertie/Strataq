@@ -24,6 +24,7 @@ import type {
 import { Composer } from './Composer.js';
 import { MessageList } from './MessageList.js';
 import { RightPanel } from './RightPanel.js';
+import { SettingsView } from './SettingsView.js';
 import { ThreadList } from './ThreadList.js';
 
 /** Props for `AgentChat`. */
@@ -50,6 +51,10 @@ export interface AgentChatProps {
     renderPanelTabs?: (props: PanelTabBarProps) => React.ReactNode;
     renderFileEditor?: (props: FileEditorRenderProps) => React.ReactNode;
     fileContextActions?: readonly FileContextAction[];
+    /** Builds the settings (shown in place of the conversation) from the built-in ones. */
+    renderSettings?: (defaultItems: React.ReactNode) => React.ReactNode;
+    /** Builds the thread list's footer tray from its built-in items (the Settings button). */
+    renderThreadListFooter?: (defaultItems: React.ReactNode) => React.ReactNode;
     className?: string;
     style?: React.CSSProperties;
 }
@@ -91,7 +96,9 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
 
     const chatColumn = (
         <div className={cx('arc-chat-column', !sidebarOpen && 'arc-sidebar-closed')}>
-            <MessageList
+            {controller.settingsOpen ? (
+                <SettingsView controller={controller} renderSettings={p.renderSettings} />
+            ) : <MessageList
                 controller={controller}
                 emptyState={p.emptyState}
                 markdownRenderers={p.markdownRenderers}
@@ -100,12 +107,14 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
                 enableRepeatDetector={p.enableRepeatDetector}
                 onClickPath={handleClickPath}
                 onClickSymbol={handleClickSymbol}
-            />
-            <Composer
-                controller={controller}
-                placeholder={p.placeholder}
-                onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
-            />
+                footer={(
+                    <Composer
+                        controller={controller}
+                        placeholder={p.placeholder}
+                        onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
+                    />
+                )}
+            />}
         </div>
     );
 
@@ -145,7 +154,7 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
 
             {sidebarOpen ? (
                 <SplitPane primary="left" size={p.leftWidth ?? 240} minSize={170} maxSize={420}>
-                    <ThreadList controller={controller} />
+                    <ThreadList controller={controller} renderFooter={p.renderThreadListFooter} />
                     {mainPane}
                 </SplitPane>
             ) : (
