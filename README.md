@@ -328,7 +328,8 @@ Drafters enable MTP (multi-token prediction) which makes your model generate tex
 ## Working on the code
 
 How the code is organized and where new code goes: [ARCHITECTURE.md](docs/ARCHITECTURE.md). The rules for agents and
-contributors, and how to run the tests: [AGENTS.md](AGENTS.md). Engine settings and measurements:
+contributors: [AGENTS.md](AGENTS.md). How to run the tests: the [engine-work](.agents/skills/engine-work/SKILL.md)
+and [app-work](.agents/skills/app-work/SKILL.md) skills. Engine settings and measurements:
 [ENGINE_NOTES.md](docs/ENGINE_NOTES.md).
 
 ## License and credits

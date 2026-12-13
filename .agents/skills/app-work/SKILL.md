@@ -1,0 +1,71 @@
+---
+name: app-work
+description: >-
+  Read before changing the TypeScript server, React page, Tauri desktop window or chat library in `app/`.
+---
+
+# Working on the app
+
+The app is the server (TypeScript that Node.js 24 runs straight from its `.ts` files), the page (React, built by Vite)
+and the desktop window (`app/desktop`, Tauri and a little Rust), which shows the server's page. Where new code goes:
+[ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), "The app's layers".
+
+## Before you change code
+
+- The server talks to the engine over its standard input and output (`docs/contracts/`). A change to that protocol,
+  or to the engine settings the app passes, reaches the engine too: read the [engine-work](../engine-work/SKILL.md)
+  skill as well. When a server and its engine end, and how that is tested: [CLOSING.md](../../../docs/CLOSING.md).
+
+## Check a change
+
+In `app/`:
+
+- `npm test` (vitest). The tokenizer, template and engine tests use a model pack and the engine's
+  `request_protocol_driver` where they find them, and are skipped otherwise.
+- `npm run typecheck`. It also checks the types of the source rules in `tools/source-rules/`.
+- `npm run build` builds the page. `npm run dev` serves it with live reload and sends API calls to a server started
+  with `npm start`.
+
+## The chat library: `app/agentic-react-chat`
+
+The Chat tab is built on agentic-react-chat, a library with its own repository
+(https://github.com/qwertie/agentic-react-chat). Strataq holds a copy of it as a git subrepo: ordinary files in
+`app/agentic-react-chat`, plus `.gitrepo`, which records the library commit the copy matches. Fix the library in place;
+the page sees the change at once.
+
+- The page imports the library's source as it is, with no build: `app/tsconfig.json`'s `paths` name its entry points,
+  and `app/vite.config.ts` reads them. A new entry point the app imports goes in `paths`.
+- The library's packages come from `app/node_modules`. When its `package.json` gains or changes a dependency, make
+  the same change to `app/package.json`'s `devDependencies`.
+- The library has its own rules: read `app/agentic-react-chat/AGENTS.md` before changing it. Its tests run in its
+  folder (`npm ci`, then `npm test`); the app's `npm test` leaves them out.
+
+### Committing and pushing a library change
+
+Run the git commands from Strataq's checkout root. `git subrepo` needs a clean index and working tree.
+
+1. Commit the changes inside `app/agentic-react-chat` on their own: such a commit touches nothing outside that folder.
+   It becomes a commit of the library, so write its message for the library's readers, in the library's style.
+2. Commit the Strataq side (the code that uses the change, `app/package.json`) in a separate commit.
+3. Push the library commits to the library's checkout beside Strataq's main checkout (`../agentic-react-chat` from
+   it), if that folder exists on this machine:
+
+   ```sh
+   git subrepo push app/agentic-react-chat
+   ```
+
+   `.gitrepo` names `../agentic-react-chat` as the remote. From a worktree that is not beside it, add
+   `--remote="<absolute path of the library's checkout>"`. Leave out `--update` so `.gitrepo` keeps its relative path.
+   A push with new library commits adds a commit to Strataq that updates `.gitrepo`.
+   - Refused because the library has commits Strataq lacks: take them first with `git subrepo pull
+     app/agentic-react-chat` (same `--remote`), check the app again, then push.
+   - Refused because the library's checkout has uncommitted changes: stop and tell the user.
+   - Refused as "refusing to update checked out branch": in the receiving library checkout, set
+     `git config receive.denyCurrentBranch updateInstead`, then retry. This updates its files when a push arrives
+     and refuses the push if its tracked files or index have uncommitted changes.
+   - No library checkout on this machine: leave the commits in Strataq and tell the user they are not pushed. Push to
+     GitHub only when the user asks.
+
+`git subrepo` is a separate tool (https://github.com/ingydotnet/git-subrepo). If `git subrepo --version` fails, ask
+the user to install it. Keep the history containing subrepo clone, push and pull commits when merging branches;
+do not rebase or squash it. `.gitrepo` names earlier Strataq commits by hash.

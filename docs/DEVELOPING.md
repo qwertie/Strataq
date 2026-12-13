@@ -1,7 +1,8 @@
 # Building, testing and measuring
 
 How to build the engines by hand, check a change, measure it and report what you did. It is written for agents and
-contributors; the README covers everyday use. The app's tests are in [AGENTS.md](../AGENTS.md#working-on-the-code).
+contributors; the README covers everyday use. The app's tests are in the
+[app-work](../.agents/skills/app-work/SKILL.md) skill.
 
 ## Building by hand
 
@@ -154,8 +155,9 @@ ctest --test-dir engine/build/hip-release --output-on-failure --timeout 60 -E '^
 
 `ple_parity` needs a model fixture from outside the checkout; `platform_memory_test` needs a higher memlock limit than
 a shell has by default. `-R <names>` runs only the tests a change touches. On Windows, put the HIP SDK's `bin` folder
-on `PATH` first (AGENTS.md), and run an engine or a GPU test from a folder that holds the engine's DLLs:
-[REFACTOR_PLAN.md](REFACTOR_PLAN.md#running-engines-and-gpu-tests-on-this-pc) says why.
+(pip SDK: `_rocm_sdk_devel\bin`) on `PATH` first: without its `rocblas.dll` and `libhipblaslt.dll`, each test that
+needs them opens a "System Error" window and waits for its timeout. Run an engine or a GPU test from a folder that
+holds the engine's DLLs: [REFACTOR_PLAN.md](REFACTOR_PLAN.md#running-engines-and-gpu-tests-on-this-pc) says why.
 
 ## Measuring
 

@@ -138,7 +138,7 @@ in a message), when the owner is not the code that reads it, when engine code na
 when an engine parses an option of a setting's name itself, when an alias is unsound, and when code outside the engine
 names a `STRATA_*` or `DS4_*` variable that is not a live setting (the engines would call it unknown). A setting's
 default stays in the code where it is read.
-AGENTS.md points at the list.
+The engine-work skill (`.agents/skills/engine-work/`) points at the list.
 
 **Unknown settings.** Each engine prints one line at start (`report_unknown_settings`, from `take_paged_options` and
 strata-q36's start) listing the `STRATA_*` and `DS4_*` variables that no Strata program reads.

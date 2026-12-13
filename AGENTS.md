@@ -61,33 +61,14 @@ Facts you must not invent:
 
 ## Working on the code
 
+- Before you change code, read the skill for the side you work on, and both when a change crosses them:
+  - [engine-work](.agents/skills/engine-work/SKILL.md): the engine in `engine/` (C++, CUDA, HIP) and its tools:
+    building, tests, GPU tests, measuring speed.
+  - [app-work](.agents/skills/app-work/SKILL.md): the server, the page and the desktop window in `app/`, including the
+    chat library `app/agentic-react-chat` (a git subrepo, whose changes go in commits of their own).
 - This fork is being reorganized into layers so that code is shared instead of copied. Read
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before adding code: it says where new code goes and which old
-  practices not to copy. The steps are in [docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md); how to carry an upstream
-  change over is in [docs/UPSTREAM_PORTING.md](docs/UPSTREAM_PORTING.md). The memory manager's design and
-  measurements: [docs/MEMORY_MANAGER_PLAN.md](docs/MEMORY_MANAGER_PLAN.md).
-- The paged engines' settings, monitor and measurements: [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md). Every engine
-  setting, with its status and what it does, is listed in `engine/src/common/settings_list.cpp`; how settings are
-  named and read: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#rules-for-new-code).
-- Tests: in `app/`, `npm test` (vitest; the tokenizer, template and engine tests use a model pack and the engine's
-  `request_protocol_driver` where they find them, and are skipped otherwise), `npm run typecheck`. The engine's CPU
-  checks: `cmake --preset cpu-check && cmake --build --preset cpu-check && ctest --preset cpu-check` in `engine/`.
-  The source rules, lint-like checks of the engine's code (`gpu::` stand-ins, settings reader, settings list) and of
-  `data/` (every file in it is named outside it), which ctest also runs: `node --test "tools/source-rules/*.test.ts"`
-  in the checkout (`npm run typecheck` checks their types).
-  Engine speed A/B: `npm run ab -- <config> A:exe=... B:exe=...` in `app/`; it also measures prompt speed at
-  several sizes and compares the arms' answers in the same starts. Use it rather than a script of your own. Whether
-  a change moved the paged engines' answers: `npm run parity -- run <config> --out <dir> [--exact]` in `app/`
-  ([engine/tests/model_parity/README.md](engine/tests/model_parity/README.md)).
-  The standard benchmark, whose results `benchmarks.html` shows: `Run-benchmark.cmd <config> --standard` (or
-  `./Run-benchmark.sh`) in the checkout. It starts the engine, so run it while nothing else uses the GPU.
-  On Windows with HIP, put the SDK's `bin` folder (pip SDK: `_rocm_sdk_devel\bin`) on `PATH` before `ctest`.
-  Without its `rocblas.dll` and `libhipblaslt.dll`, each test that needs them opens a "System Error" window and waits
-  for its timeout.
-- Building by hand, AMD tuning tables, GPU tests, how to measure speed and how to report what you checked:
-  [docs/DEVELOPING.md](docs/DEVELOPING.md). The Qwen3.8 prompt path's GDN contract, which its harness checks:
-  [docs/GDN_CONTRACT.md](docs/GDN_CONTRACT.md). When a server and its engine end, and how that is tested:
-  [docs/CLOSING.md](docs/CLOSING.md).
+  practices not to copy.
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
 
@@ -141,7 +122,6 @@ helps.
 
 - Lead a pull request with the problem and the result, then the approach, then the validation (passed, failed and
   not run, kept apart) and the limits. One problem per pull request.
-- Build every backend a file touches (CUDA, HIP) before asking for review.
 - Change a default only where you measured it faster, and show the numbers with what they were measured on.
 - Never submit measurements, logs or reproduction steps you did not produce. Mark a finding from reading code as
   unconfirmed static analysis.
