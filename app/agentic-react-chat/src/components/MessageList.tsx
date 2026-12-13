@@ -1,0 +1,646 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+
+import { useChatConfig } from '../config.js';
+import type { ChatController } from '../core/ChatController.js';
+import { t } from '../i18n.js';
+import { BlockGutter, estimateTokens } from '../output/BlockGutter.js';
+import { MarginNotes } from '../output/MarginNotes.js';
+import { MarkdownView } from '../output/MarkdownView.js';
+import { QuestionCard } from '../output/QuestionCard.js';
+import { makeRepeatDetector } from '../output/repeat-detector.js';
+import { ToolCallCard } from '../output/ToolCallCard.js';
+import { reactive, useWatched } from '../reactivity.js';
+import { makePartProps } from '../styles.js';
+import type {
+    BlockAnnotation,
+    ChatTurn,
+    HtmlFileLink,
+    MarginNote,
+    MarkdownRenderers,
+    OutputPlugin,
+    TextPostProcessor,
+    ToolCallRecord,
+    ToolPlugin,
+    TurnPart,
+} from '../types.js';
+
+/** Props for `MessageList`. */
+export interface MessageListProps {
+    controller: ChatController;
+    emptyState?: React.ReactNode;
+    markdownRenderers?: MarkdownRenderers;
+    outputPlugins?: readonly OutputPlugin[];
+    postProcessors?: readonly TextPostProcessor[];
+    enableRepeatDetector?: boolean;
+    onClickPath?(path: string, line?: number): void;
+    onClickSymbol?(symbol: string): void;
+    className?: string;
+    style?: React.CSSProperties;
+}
+
+type PriorTurnEntry = { id: string; index: number; content: string };
+type ToolCardRenderer = (record: ToolCallRecord) => ReactNode;
+
+const NEAR_BOTTOM_PX = 64;
+const NEAR_TOP_PX = 32;
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+/** Scrollable conversation transcript with windowed history loading, auto-scroll while streaming,
+ *  rewindable user turns, and rich assistant turns (reasoning, Markdown, tools, questions,
+ *  and HTML previews). */
+export const MessageList = reactive(function MessageList(p: MessageListProps) {
+    const controller = useWatched(p.controller);
+    const config = useChatConfig();
+
+    const listRef = useRef<HTMLDivElement>(null);
+    const stickToBottomRef = useRef(true);
+    const loadingEarlierRef = useRef(false);
+    const pendingScrollAdjustRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | undefined>(undefined);
+    const priorCacheRef = useRef<Map<string, readonly PriorTurnEntry[]>>(new Map());
+
+    const defaultRepeatDetector = useMemo(() => makeRepeatDetector(), []);
+
+    const effectivePostProcessors = useMemo<readonly TextPostProcessor[] | undefined>(() => {
+        if (p.enableRepeatDetector === false) {
+            return p.postProcessors;
+        }
+        return p.postProcessors && p.postProcessors.length > 0
+            ? [defaultRepeatDetector, ...p.postProcessors]
+            : [defaultRepeatDetector];
+    }, [defaultRepeatDetector, p.enableRepeatDetector, p.postProcessors]);
+
+    const mergedOutputPlugins = useMemo<readonly OutputPlugin[]>(() => {
+        const fromConfig = config.outputPlugins ?? [];
+        const fromProps = p.outputPlugins ?? [];
+        if (fromConfig.length === 0) {
+            return fromProps;
+        }
+        if (fromProps.length === 0) {
+            return fromConfig;
+        }
+        return [...fromConfig, ...fromProps];
+    }, [config.outputPlugins, p.outputPlugins]);
+
+    const toolRenderMap = useMemo(
+        () => buildToolRenderMap(controller.plugins),
+        [controller.plugins],
+    );
+
+    const priorTurnsByTurnId = useMemo(
+        () => buildStablePriorTurns(controller.turns, priorCacheRef.current),
+        [controller.turns],
+    );
+
+    const handleClickPath = useMemo(() => {
+        const cb = p.onClickPath;
+        if (!cb) {
+            return undefined;
+        }
+        return (rawPath: string) => {
+            const parsed = parsePathWithLine(rawPath);
+            cb(parsed.path, parsed.line);
+        };
+    }, [p.onClickPath]);
+
+    const handleOpenHtmlLink = useCallback(
+        (link: HtmlFileLink) => {
+            controller.openPanelTab({
+                id: `html:${link.path}`,
+                kind: 'html',
+                title: link.title ?? link.path,
+                path: link.path,
+                workingFolder: link.workingFolder,
+                data: { linkId: link.id, workspaceMode: link.workspaceMode },
+            });
+        },
+        [controller],
+    );
+
+    const handleAnswerQuestion = useCallback(
+        (questionId: string, answer: string, selectedOptions?: string[]) => {
+            void controller.answerQuestion(questionId, answer, selectedOptions);
+        },
+        [controller],
+    );
+
+    const turns = controller.turns;
+    const lastTurn = turns[turns.length - 1];
+    const isActiveThreadBusy = controller.busy
+        && controller.busyThreadId === controller.activeThreadId;
+
+    useEffect(() => {
+        pendingScrollAdjustRef.current = undefined;
+        stickToBottomRef.current = true;
+        const el = listRef.current;
+        if (el) {
+            el.scrollTop = el.scrollHeight;
+        }
+    }, [controller.activeThreadId]);
+
+    useIsoLayoutEffect(() => {
+        const pending = pendingScrollAdjustRef.current;
+        const el = listRef.current;
+        if (pending && el) {
+            pendingScrollAdjustRef.current = undefined;
+            const delta = el.scrollHeight - pending.prevScrollHeight;
+            if (delta > 0) {
+                el.scrollTop = pending.prevScrollTop + delta;
+            }
+        }
+    }, [turns.length, turns[0]?.id]);
+
+    useEffect(() => {
+        const el = listRef.current;
+        if (el && stickToBottomRef.current) {
+            el.scrollTop = el.scrollHeight;
+        }
+    }, [
+        turns.length,
+        lastTurn?.id,
+        lastTurn?.content.length,
+        lastTurn?.reasoning?.length,
+        lastTurn?.toolCalls?.length,
+        lastTurn?.questions?.length,
+        isActiveThreadBusy,
+    ]);
+
+    return (
+        <div
+            ref={listRef}
+            {...makePartProps(p, 'arc-message-list')}
+            onScroll={handleScroll}
+        >
+            {controller.hasEarlierTurns && (
+                <button
+                    type="button"
+                    className="arc-btn arc-load-earlier"
+                    onClick={() => void handleLoadEarlier()}
+                >
+                    {t('Load earlier turns')}
+                </button>
+            )}
+
+            {turns.length === 0 ? (
+                <div className="arc-empty-state">
+                    {p.emptyState ?? t('Start a conversation')}
+                </div>
+            ) : (
+                turns.map((turn, idx) => {
+                    if (turn.role === 'user') {
+                        return (
+                            <UserTurnView
+                                key={turn.id}
+                                turn={turn}
+                                busy={controller.busy}
+                                rewindIcon={config.icons.rewind}
+                                onRewind={turnId => void controller.rewindTo(turnId)}
+                            />
+                        );
+                    }
+                    const isStreamingLast = isActiveThreadBusy && idx === turns.length - 1;
+                    return (
+                        <AssistantTurnView
+                            key={turn.id}
+                            turn={turn}
+                            turnIndex={idx}
+                            isStreaming={isStreamingLast}
+                            controller={controller}
+                            priorAssistantTurns={priorTurnsByTurnId.get(turn.id) ?? EMPTY_PRIOR}
+                            markdownRenderers={p.markdownRenderers}
+                            postProcessors={effectivePostProcessors}
+                            outputPlugins={mergedOutputPlugins}
+                            toolRenderMap={toolRenderMap}
+                            onOpenHtmlLink={handleOpenHtmlLink}
+                            onAnswerQuestion={handleAnswerQuestion}
+                            onClickPath={handleClickPath}
+                            onClickSymbol={p.onClickSymbol}
+                        />
+                    );
+                })
+            )}
+        </div>
+    );
+
+    function handleScroll() {
+        const el = listRef.current;
+        if (!el) {
+            return;
+        }
+        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        stickToBottomRef.current = distanceFromBottom <= NEAR_BOTTOM_PX;
+        if (controller.hasEarlierTurns && !loadingEarlierRef.current && el.scrollTop <= NEAR_TOP_PX) {
+            void handleLoadEarlier();
+        }
+    }
+
+    async function handleLoadEarlier() {
+        if (!controller.hasEarlierTurns || loadingEarlierRef.current) {
+            return;
+        }
+        loadingEarlierRef.current = true;
+        stickToBottomRef.current = false;
+        const el = listRef.current;
+        const prevFirstId = controller.turns[0]?.id;
+        if (el) {
+            pendingScrollAdjustRef.current = {
+                prevScrollHeight: el.scrollHeight,
+                prevScrollTop: el.scrollTop,
+            };
+        }
+        try {
+            await controller.loadEarlierTurns();
+            if (controller.turns[0]?.id === prevFirstId) {
+                pendingScrollAdjustRef.current = undefined;
+            }
+        } catch {
+            pendingScrollAdjustRef.current = undefined;
+        } finally {
+            loadingEarlierRef.current = false;
+        }
+    }
+});
+
+interface UserTurnViewProps {
+    turn: ChatTurn;
+    busy: boolean;
+    rewindIcon: ReactNode;
+    onRewind(turnId: string): void;
+}
+
+function UserTurnView(p: UserTurnViewProps) {
+    const { turn } = p;
+    return (
+        <div className="arc-turn arc-turn-user" data-turn-id={turn.id}>
+            {turn.pictures && turn.pictures.length > 0 && (
+                <div className="arc-pictures-row">
+                    {turn.pictures.map((pic, idx) => (
+                        <div
+                            key={pic.name ? `${pic.name}-${idx}` : idx}
+                            className="arc-picture-thumb"
+                        >
+                            <img
+                                src={pic.url}
+                                alt={pic.name ?? t('Attached picture {n}', { n: idx + 1 })}
+                            />
+                        </div>
+                    ))}
+                </div>
+            )}
+
+            {turn.content && (
+                <div className="arc-user-bubble">{turn.content}</div>
+            )}
+
+            <div className="arc-user-actions">
+                <span>{formatTurnTimestamp(turn.createdAt)}</span>
+                <button
+                    type="button"
+                    className="arc-icon-btn"
+                    title={t('Rewind to here')}
+                    aria-label={t('Rewind to here')}
+                    disabled={p.busy}
+                    onClick={() => p.onRewind(turn.id)}
+                >
+                    {p.rewindIcon}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+interface AssistantTurnViewProps {
+    turn: ChatTurn;
+    turnIndex: number;
+    isStreaming: boolean;
+    controller: ChatController;
+    priorAssistantTurns: readonly PriorTurnEntry[];
+    markdownRenderers?: MarkdownRenderers;
+    postProcessors?: readonly TextPostProcessor[];
+    outputPlugins: readonly OutputPlugin[];
+    toolRenderMap: ReadonlyMap<string, ToolCardRenderer>;
+    onOpenHtmlLink(link: HtmlFileLink): void;
+    onAnswerQuestion(questionId: string, answer: string, selectedOptions?: string[]): void;
+    onClickPath?: (path: string) => void;
+    onClickSymbol?: (symbol: string) => void;
+}
+
+function AssistantTurnView(p: AssistantTurnViewProps) {
+    const { turn, controller } = p;
+    const isActivelyThinking = p.isStreaming && turn.content.length === 0;
+
+    const handleSetAnnotation = useCallback(
+        (blockKey: string, patch: Partial<BlockAnnotation>) => {
+            void controller.setBlockAnnotation(turn.id, blockKey, patch);
+        },
+        [controller, turn.id],
+    );
+
+    const handleAddNote = useCallback(
+        (blockKey: string) => {
+            void controller.addMarginNote(turn.id, blockKey, '');
+        },
+        [controller, turn.id],
+    );
+
+    const handleUpdateNote = useCallback(
+        (noteId: string, text: string) => {
+            void controller.updateMarginNote(noteId, text);
+        },
+        [controller],
+    );
+
+    const handleDeleteNote = useCallback(
+        (noteId: string) => {
+            void controller.deleteMarginNote(noteId);
+        },
+        [controller],
+    );
+
+    const handleCopyNoteToChat = useCallback(
+        (noteId: string) => {
+            void controller.copyNoteToComposer(noteId);
+        },
+        [controller],
+    );
+
+    const pluginCtx = useMemo(
+        () => ({
+            openHtmlLink: p.onOpenHtmlLink,
+            onAnswerQuestion: p.onAnswerQuestion,
+        }),
+        [p.onOpenHtmlLink, p.onAnswerQuestion],
+    );
+
+    const measuredTokens = getMeasuredTokens(turn);
+    const speedText = turn.metrics?.tokensPerSecond !== undefined
+        ? t('{s} tok/s', { s: turn.metrics.tokensPerSecond.toFixed(1) })
+        : undefined;
+
+    const parts = turn.parts ?? getLegacyParts(turn);
+
+    return (
+        <div className="arc-turn arc-turn-assistant" data-turn-id={turn.id}>
+            {parts.map((part, index) => (
+                <React.Fragment key={index}>{renderPart(part, index)}</React.Fragment>
+            ))}
+
+            {p.outputPlugins.map(plugin => {
+                if (!plugin.renderTurnExtras) {
+                    return null;
+                }
+                const rendered = plugin.renderTurnExtras(turn, pluginCtx);
+                if (!rendered) {
+                    return null;
+                }
+                return <React.Fragment key={plugin.id}>{rendered}</React.Fragment>;
+            })}
+
+            {turn.notice && (
+                <div
+                    className="arc-callout arc-callout-warning"
+                    role="status"
+                    style={{ marginLeft: 'var(--arc-gutter-width)' }}
+                >
+                    {turn.notice}
+                </div>
+            )}
+
+            {turn.error && (
+                <div className="arc-error" role="alert">
+                    {turn.error}
+                </div>
+            )}
+
+            <div className="arc-turn-footer">
+                <span>{formatTurnTimestamp(turn.completedAt ?? turn.createdAt)}</span>
+                {measuredTokens !== undefined && (
+                    <span>{t('{n} tokens', { n: measuredTokens })}</span>
+                )}
+                {speedText && <span>{speedText}</span>}
+            </div>
+        </div>
+    );
+
+    function renderPart(part: TurnPart, index: number) {
+        if (part.kind === 'reasoning') {
+            const reasoning = turn.reasoning?.slice(part.start, part.end) ?? '';
+            const blockKey = `reasoning:${index}`;
+            const annotation = controller.annotations.blocks[`${turn.id}:${blockKey}`];
+            const thinking = isActivelyThinking && index === parts.length - 1;
+            const collapsed = annotation?.collapsed ?? !thinking;
+            const notes = findNotesForBlock(controller.annotations.notes, turn.id, blockKey);
+            return (
+                <BlockGutter
+                    annotation={annotation}
+                    collapsed={collapsed}
+                    collapsedPreview={t('Reasoning')}
+                    hiddenTokens={collapsed ? estimateTokens(reasoning) : 0}
+                    onChangeAnnotation={patch => handleSetAnnotation(blockKey, patch)}
+                    onAddNote={() => handleAddNote(blockKey)}
+                    marginNotes={notes.length > 0 && <MarginNotes notes={notes} onUpdateNote={handleUpdateNote}
+                        onDeleteNote={handleDeleteNote} onCopyToChat={handleCopyNoteToChat} />}
+                >
+                    <div className="arc-reasoning">
+                        {thinking ? t('Thinking...') : t('Reasoning')}
+                        <div className="arc-reasoning-body">{reasoning}</div>
+                    </div>
+                </BlockGutter>
+            );
+        }
+        if (part.kind === 'content') {
+            return (
+                <MarkdownView
+                    text={turn.content.slice(part.start, part.end)}
+                    blockKeyPrefix={turn.parts && index ? `s${index}:` : ''}
+                    streaming={p.isStreaming && index === parts.length - 1}
+                    turnId={turn.id}
+                    turnIndex={p.turnIndex}
+                    priorAssistantTurns={p.priorAssistantTurns}
+                    renderers={p.markdownRenderers}
+                    postProcessors={p.postProcessors}
+                    annotations={controller.annotations.blocks}
+                    notes={controller.annotations.notes}
+                    onSetAnnotation={handleSetAnnotation}
+                    onAddNote={handleAddNote}
+                    onUpdateNote={handleUpdateNote}
+                    onDeleteNote={handleDeleteNote}
+                    onCopyNoteToChat={handleCopyNoteToChat}
+                    onClickPath={p.onClickPath}
+                    onClickSymbol={p.onClickSymbol}
+                />
+            );
+        }
+        if (part.kind === 'toolCalls') {
+            const tc = turn.toolCalls?.[part.index];
+            if (!tc) {
+                return null;
+            }
+            const blockKey = `tool:${tc.id}`;
+            const annotation = controller.annotations.blocks[`${turn.id}:${blockKey}`];
+            const toolNotes = findNotesForBlock(controller.annotations.notes, turn.id, blockKey);
+            const marginNotes = toolNotes.length > 0 ? (
+                <MarginNotes
+                    notes={toolNotes}
+                    onUpdateNote={handleUpdateNote}
+                    onDeleteNote={handleDeleteNote}
+                    onCopyToChat={handleCopyNoteToChat}
+                />
+            ) : undefined;
+            return (
+                <ToolCallCard
+                    key={tc.id}
+                    record={tc}
+                    renderCard={p.toolRenderMap.get(tc.name)}
+                    annotation={annotation}
+                    onChangeAnnotation={patch => handleSetAnnotation(blockKey, patch)}
+                    onAddNote={() => handleAddNote(blockKey)}
+                    marginNotes={marginNotes}
+                />
+            );
+        }
+        if (part.kind === 'questions') {
+            const question = turn.questions?.[part.index];
+            return question && (
+                <QuestionCard
+                    key={question.id}
+                    record={question}
+                    onAnswer={p.onAnswerQuestion}
+                />
+            );
+        }
+        if (part.kind === 'htmlLinks') {
+            const link = turn.htmlLinks?.[part.index];
+            return link && (
+                <button
+                    key={link.id}
+                    type="button"
+                    className="arc-html-link"
+                    onClick={() => p.onOpenHtmlLink(link)}
+                >
+                    <span>{link.title ?? link.path}</span>
+                </button>
+            );
+        }
+        if (part.kind === 'inlineHtml') {
+            const block = turn.inlineHtml?.[part.index];
+            return block && (
+                <div className="arc-inline-html-resizer">
+                    <iframe
+                        className="arc-inline-html-frame"
+                        sandbox="allow-scripts"
+                        title={block.title ?? t('Inline HTML preview')}
+                        srcDoc={block.html}
+                    />
+                </div>
+            );
+        }
+    }
+}
+
+function getLegacyParts(turn: ChatTurn): TurnPart[] {
+    const parts: TurnPart[] = [];
+    if (turn.reasoning) {
+        parts.push({ kind: 'reasoning', start: 0, end: turn.reasoning.length });
+    }
+    for (const kind of ['toolCalls', 'questions', 'htmlLinks', 'inlineHtml'] as const) {
+        turn[kind]?.forEach((_, index) => parts.push({ kind, index }));
+    }
+    if (turn.content) {
+        parts.push({ kind: 'content', start: 0, end: turn.content.length });
+    }
+    return parts;
+}
+
+const EMPTY_PRIOR: readonly PriorTurnEntry[] = [];
+const PATH_LINE_RE = /^(.*?):(\d+)(?::\d+)?$/;
+
+function parsePathWithLine(rawPath: string): { path: string; line?: number } {
+    const match = PATH_LINE_RE.exec(rawPath);
+    if (!match || !match[1]) {
+        return { path: rawPath };
+    }
+    const line = Number.parseInt(match[2], 10);
+    return Number.isFinite(line) ? { path: match[1], line } : { path: rawPath };
+}
+
+function buildToolRenderMap(plugins: readonly ToolPlugin[]): Map<string, ToolCardRenderer> {
+    const map = new Map<string, ToolCardRenderer>();
+    for (const plugin of plugins) {
+        for (const tool of plugin.tools) {
+            if (tool.renderCard) {
+                map.set(tool.name, tool.renderCard);
+            }
+        }
+    }
+    return map;
+}
+
+function buildStablePriorTurns(
+    turns: readonly ChatTurn[],
+    cache: Map<string, readonly PriorTurnEntry[]>,
+): Map<string, readonly PriorTurnEntry[]> {
+    const nextCache = new Map<string, readonly PriorTurnEntry[]>();
+    const accumulated: PriorTurnEntry[] = [];
+
+    for (let i = 0; i < turns.length; i++) {
+        const turn = turns[i];
+        if (turn.role !== 'assistant') {
+            continue;
+        }
+        const prev = cache.get(turn.id);
+        const stable = prev && isSamePriorList(prev, accumulated)
+            ? prev
+            : [...accumulated];
+        nextCache.set(turn.id, stable);
+        accumulated.push({ id: turn.id, index: i, content: turn.content });
+    }
+
+    cache.clear();
+    for (const [key, value] of nextCache) {
+        cache.set(key, value);
+    }
+    return nextCache;
+}
+
+function isSamePriorList(
+    a: readonly PriorTurnEntry[],
+    b: readonly PriorTurnEntry[],
+): boolean {
+    if (a.length !== b.length) {
+        return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+        if (a[i].id !== b[i].id || a[i].index !== b[i].index || a[i].content !== b[i].content) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function findNotesForBlock(
+    notes: readonly MarginNote[],
+    turnId: string,
+    blockKey: string,
+): MarginNote[] {
+    const out: MarginNote[] = [];
+    for (const note of notes) {
+        if (note.turnId === turnId && note.blockKey === blockKey) {
+            out.push(note);
+        }
+    }
+    return out;
+}
+
+function formatTurnTimestamp(ms: number): string {
+    return new Date(ms).toLocaleTimeString();
+}
+
+function getMeasuredTokens(turn: ChatTurn): number | undefined {
+    if (!turn.metrics) {
+        return undefined;
+    }
+    if (turn.metrics.outputTokens !== undefined) {
+        return turn.metrics.outputTokens;
+    }
+    return turn.metrics.promptTokens;
+}

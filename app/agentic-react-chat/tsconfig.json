@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "esnext",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "strictPropertyInitialization": false,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "agentic-react-chat": ["src/index.ts"],
+      "agentic-react-chat/web-sandbox": ["src/plugins/browser-workspace.ts"],
+      "agentic-react-chat/legend": ["src/adapters/legend-adapter.ts"],
+      "agentic-react-chat/mobx": ["src/adapters/mobx-adapter.ts"]
+    }
+  },
+  "include": ["src"]
+}

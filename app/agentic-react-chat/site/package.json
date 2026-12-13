@@ -1,0 +1,19 @@
+{
+  "name": "agentic-react-chat-site",
+  "private": true,
+  "type": "module",
+  "description": "Homepage and live demo for agentic-react-chat (deployed to GitHub Pages)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "@webgpu/types": "^0.1.74",
+    "vite": "^8.4.2"
+  }
+}

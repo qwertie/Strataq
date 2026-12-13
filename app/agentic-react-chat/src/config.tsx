@@ -1,0 +1,127 @@
+import React, { createContext, useContext, useMemo, type ReactNode } from 'react';
+
+import type { TranslatorFn } from './i18n.js';
+import type { ChatTheme } from './theme.js';
+import type {
+    FileContextAction, MarkdownRenderers, OutputPlugin, PanelTabBarProps, TextPostProcessor,
+} from './types.js';
+
+/** Customizable SVG icons used throughout the chat UI. */
+export interface ChatIcons {
+    sidebarToggle?: ReactNode;
+    newChat?: ReactNode;
+    picture?: ReactNode;
+    folder?: ReactNode;
+    send?: ReactNode;
+    stop?: ReactNode;
+    collapse?: ReactNode;
+    expand?: ReactNode;
+    styleMenu?: ReactNode;
+    note?: ReactNode;
+    rewind?: ReactNode;
+    search?: ReactNode;
+    close?: ReactNode;
+    copyToChat?: ReactNode;
+    copied?: ReactNode;
+}
+
+/** Props passed to a custom file editor plugged into `FileEditorTab`. */
+export interface FileEditorRenderProps {
+    path: string;
+    content: string;
+    readOnly?: boolean;
+    line?: number;
+    onChange(next: string): void;
+    onSave(): void;
+}
+
+/** App-wide or subtree defaults provided via `<ChatConfig>`. */
+export interface ChatConfigValue {
+    theme?: ChatTheme | string;
+    icons?: ChatIcons;
+    translator?: TranslatorFn;
+    markdownRenderers?: MarkdownRenderers;
+    outputPlugins?: readonly OutputPlugin[];
+    postProcessors?: readonly TextPostProcessor[];
+    renderPanelTabs?: (props: PanelTabBarProps) => ReactNode;
+    renderFileEditor?: (props: FileEditorRenderProps) => ReactNode;
+    fileContextActions?: readonly FileContextAction[];
+    /** Max streaming Markdown re-render interval in ms (default 250 = 4 Hz). */
+    streamRenderIntervalMs?: number;
+}
+
+export const ChatConfigContext = createContext<ChatConfigValue>({});
+
+/** Provides defaults (theme, icons, translator, custom renderers, plugins) to a subtree.
+ *  Nesting is supported: inner providers override only the fields they specify. */
+export function ChatConfig(p: ChatConfigValue & { children: ReactNode }) {
+    const outer = useContext(ChatConfigContext);
+    const merged = useMemo<ChatConfigValue>(() => ({
+        ...outer,
+        ...(p.theme !== undefined && { theme: p.theme }),
+        ...(p.translator !== undefined && { translator: p.translator }),
+        ...(p.renderPanelTabs !== undefined && { renderPanelTabs: p.renderPanelTabs }),
+        ...(p.renderFileEditor !== undefined && { renderFileEditor: p.renderFileEditor }),
+        ...(p.outputPlugins !== undefined && { outputPlugins: p.outputPlugins }),
+        ...(p.postProcessors !== undefined && { postProcessors: p.postProcessors }),
+        ...(p.fileContextActions !== undefined && { fileContextActions: p.fileContextActions }),
+        ...(p.streamRenderIntervalMs !== undefined && { streamRenderIntervalMs: p.streamRenderIntervalMs }),
+        ...((p.icons || outer.icons) && { icons: { ...outer.icons, ...p.icons } }),
+        ...((p.markdownRenderers || outer.markdownRenderers) && {
+            markdownRenderers: { ...outer.markdownRenderers, ...p.markdownRenderers },
+        }),
+    }), [
+        outer, p.theme, p.icons, p.translator, p.markdownRenderers, p.outputPlugins,
+        p.postProcessors, p.renderPanelTabs, p.renderFileEditor, p.fileContextActions,
+        p.streamRenderIntervalMs,
+    ]);
+    return <ChatConfigContext.Provider value={merged}>{p.children}</ChatConfigContext.Provider>;
+}
+
+/** Gets the ambient `ChatConfig` merged with built-in inline SVG default icons. */
+export function useChatConfig(): Omit<ChatConfigValue, 'icons'> & { icons: Required<ChatIcons> } {
+    const config = useContext(ChatConfigContext);
+    return {
+        ...config,
+        icons: { ...defaultIcons, ...config.icons },
+    };
+}
+
+function svgIcon(paths: ReactNode, size = 16) {
+    return (
+        <svg className="arc-icon" viewBox="0 0 24 24" width={size} height={size}
+            aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" strokeLinejoin="round">
+            {paths}
+        </svg>
+    );
+}
+
+const defaultIcons: Required<ChatIcons> = {
+    sidebarToggle: svgIcon(<><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></>),
+    newChat: svgIcon(<><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></>),
+    picture: svgIcon(<>
+        <rect x="3" y="5" width="18" height="14" rx="2"/>
+        <circle cx="8.5" cy="10" r="1.5"/>
+        <path d="M21 15l-5-5-6 6-3-3-4 4"/>
+    </>),
+    folder: svgIcon(<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>),
+    send: svgIcon(<><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></>),
+    stop: svgIcon(<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>),
+    collapse: svgIcon(<polyline points="6 9 12 15 18 9"/>, 12),
+    expand: svgIcon(<polyline points="9 6 15 12 9 18"/>, 12),
+    styleMenu: svgIcon(<>
+        <circle cx="6" cy="12" r="1.5" fill="currentColor"/>
+        <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+        <circle cx="18" cy="12" r="1.5" fill="currentColor"/>
+    </>, 12),
+    note: svgIcon(<>
+        <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
+        <polyline points="14 3 14 9 20 9"/>
+    </>, 13),
+    rewind: svgIcon(<><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></>, 14),
+    search: svgIcon(<><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></>, 14),
+    close: svgIcon(<><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></>, 13),
+    copyToChat: <span>&#x26DB;</span>,
+    copied: <span>&#x2713;</span>,
+};

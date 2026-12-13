@@ -1,0 +1,149 @@
+{
+  "name": "agentic-react-chat",
+  "version": "0.2.0",
+  "description": "Modular, stylable, reactive React components and plugin stack for agentic chat interfaces (in-browser sandbox and server/desktop modes)",
+  "license": "MIT",
+  "author": "David Piepgrass",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qwertie/agentic-react-chat.git"
+  },
+  "homepage": "https://github.com/qwertie/agentic-react-chat",
+  "bugs": "https://github.com/qwertie/agentic-react-chat/issues",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./chat.css": "./dist/chat.css",
+    "./web-sandbox": {
+      "types": "./dist/plugins/browser-workspace.d.ts",
+      "default": "./dist/plugins/browser-workspace.js"
+    },
+    "./legend": {
+      "types": "./dist/adapters/legend-adapter.d.ts",
+      "default": "./dist/adapters/legend-adapter.js"
+    },
+    "./mobx": {
+      "types": "./dist/adapters/mobx-adapter.d.ts",
+      "default": "./dist/adapters/mobx-adapter.js"
+    },
+    "./*.js": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/tests"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node -e \"require('fs').copyFileSync('src/chat.css', 'dist/chat.css')\"",
+    "prepack": "npm run build",
+    "test": "vitest --reporter=dot --watch=false",
+    "test:watch": "vitest",
+    "testpack": "testpack \"src/tests/**\" \"scripts/**\" tsconfig.json tsconfig.testpack.json vitest.config.ts",
+    "safePublish": "npm run testpack && npm publish",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "react",
+    "chat",
+    "agent",
+    "llm",
+    "ai",
+    "markdown",
+    "openai",
+    "anthropic",
+    "quickjs",
+    "mobx",
+    "legend-state"
+  ],
+  "dependencies": {
+    "holders": "^5.0.0",
+    "marked": "^15.0.0"
+  },
+  "peerDependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": ">=0.31.0",
+    "@legendapp/state": ">=3.0.0-beta.1",
+    "mobx": ">=6",
+    "mobx-react": ">=7",
+    "quickjs-emscripten-core": ">=0.31.0",
+    "react": ">=18",
+    "react-dom": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "@jitl/quickjs-wasmfile-release-sync": {
+      "optional": true
+    },
+    "@legendapp/state": {
+      "optional": true
+    },
+    "mobx": {
+      "optional": true
+    },
+    "mobx-react": {
+      "optional": true
+    },
+    "quickjs-emscripten-core": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
+    "@legendapp/state": "3.0.0-beta.48",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/jest-dom": "^6.4.0",
+    "@testing-library/react": "^16.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "fake-indexeddb": "^6.0.0",
+    "jsdom": "^26.0.0",
+    "mobx": "^6.13.0",
+    "mobx-react": "^7.6.0",
+    "quickjs-emscripten-core": "^0.32.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "testpack-cli": "^1.1.4",
+    "typescript": "^5.8.0",
+    "vitest": "^4.0.0"
+  },
+  "testpack": {
+    "keep": [
+      "@testing-library/*",
+      "@types/react",
+      "@types/react-dom",
+      "@jitl/quickjs-wasmfile-release-sync",
+      "@legendapp/state",
+      "fake-indexeddb",
+      "jsdom",
+      "mobx",
+      "mobx-react",
+      "quickjs-emscripten-core",
+      "react",
+      "react-dom",
+      "typescript",
+      "vitest"
+    ],
+    "packagejson": {
+      "scripts": {
+        "test": "node scripts/check-package-deps.mjs && node scripts/check-node-loadable.mjs && tsc -p tsconfig.testpack.json && vitest --reporter=dot --watch=false"
+      }
+    },
+    "replace-import": [
+      "|\\.\\./adapters/mobx-adapter\\.js|$P/mobx|",
+      "|\\.\\./adapters/legend-adapter\\.js|$P/legend|",
+      "|\\.\\./plugins/browser-workspace\\.js|$P/web-sandbox|",
+      "|\\.\\.[/\\\\].*|$P|"
+    ],
+    "verbose": true
+  }
+}

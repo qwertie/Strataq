@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.tsbuildinfo
+docs-built/
+agentic-react-chat-testpack/
