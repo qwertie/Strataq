@@ -58,6 +58,8 @@ fn main() {
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Strataq")
                 .inner_size(1280.0, 860.0)
+                // Let the page receive dropped files (e.g. pictures dropped on the chat composer)
+                .disable_drag_drop_handler()
                 .build()?;
             let handle = app.handle().clone();
             // Starting the server takes a moment; the window shows "Starting Strataq…" meanwhile
