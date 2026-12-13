@@ -88,6 +88,9 @@ The one difference: the window lets that page open the system's file dialogs (Ta
 `http://127.0.0.1` and `localhost` pages in `app/desktop/capabilities/`), which `app/src/ui/common/desktop.ts`
 calls, so path boxes have a **Browse…** button only in the window.
 
+`app/agentic-react-chat/` is the Chat tab's library, which has its own repository. Strataq holds a copy of it (a git
+subrepo), and the page imports its source files as they are. The app's code uses it; it never uses the app.
+
 ## Language-neutral
 
 `docs/contracts/` holds what the engine and the app must agree on: the engine protocol and the memory reports. It

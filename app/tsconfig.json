@@ -11,7 +11,13 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "types": ["node", "vite/client"]
+    "types": ["node", "vite/client"],
+    "paths": {
+      "agentic-react-chat": ["./agentic-react-chat/src/index.ts"],
+      "agentic-react-chat/chat.css": ["./agentic-react-chat/src/chat.css"],
+      "agentic-react-chat/legend": ["./agentic-react-chat/src/adapters/legend-adapter.ts"],
+      "agentic-react-chat/web-sandbox": ["./agentic-react-chat/src/plugins/browser-workspace.ts"]
+    }
   },
   "include": ["src", "scripts", "tests", "vite.config.ts", "../ci/**/*.ts"]
 }
