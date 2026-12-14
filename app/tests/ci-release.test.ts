@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     buildWorkflowDispatchArgs,
+    findEngineFiles,
     findMissingAssets,
     formatDuration,
     formatTag,
@@ -11,7 +12,6 @@ import {
     parseGithubRepo,
     parseVersion,
     planExistingTag,
-    shouldBuildEngines,
     suggestNextVersions,
     updateVersionFiles,
 } from '../../ci/release-lib.ts';
@@ -105,16 +105,17 @@ describe('updateVersionFiles', () => {
     });
 });
 
-describe('shouldBuildEngines', () => {
-    it('returns false when only app or docs changed', () => {
-        expect(shouldBuildEngines(['app/src/ui/App.tsx', 'README.md', 'ci/release.ts'])).toBe(false);
+describe('findEngineFiles', () => {
+    it('finds none when only app or docs changed', () => {
+        expect(findEngineFiles(['app/src/ui/App.tsx', 'README.md', 'ci/release.ts'])).toEqual([]);
     });
 
-    it('returns true when engine sources, build scripts, or GPU packaging config changed', () => {
-        expect(shouldBuildEngines(['app/src/ui/App.tsx', 'engine/src/common/serve/paged_engine.cpp'])).toBe(true);
-        expect(shouldBuildEngines(['Build-engine.cmd'])).toBe(true);
-        expect(shouldBuildEngines(['ci/installer-packaging/rocm-wheels.json'])).toBe(true);
-        expect(shouldBuildEngines(['ci/config.json'])).toBe(true);
+    it('finds engine sources, build scripts and GPU packaging config', () => {
+        expect(findEngineFiles(['app/src/ui/App.tsx', 'engine/src/common/serve/paged_engine.cpp', 'Build-engine.cmd',
+            'ci/installer-packaging/rocm-wheels.json', 'ci/config.json'])).toEqual([
+            'engine/src/common/serve/paged_engine.cpp', 'Build-engine.cmd', 'ci/installer-packaging/rocm-wheels.json',
+            'ci/config.json',
+        ]);
     });
 });
 

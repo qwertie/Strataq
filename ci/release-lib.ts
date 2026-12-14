@@ -122,9 +122,9 @@ export function updateVersionFiles(
     return { packageJson, cargoToml, baseVersion: parsed.base };
 }
 
-/** Returns true if any changed repository-relative path affects the built engine packages. */
-export function shouldBuildEngines(changedFiles: readonly string[]): boolean {
-    return changedFiles.some(rawPath => {
+/** Returns the changed repository-relative paths that affect the built engine packages. */
+export function findEngineFiles(changedFiles: readonly string[]): string[] {
+    return changedFiles.filter(rawPath => {
         const file = rawPath.replaceAll('\\', '/').replace(/^\.\//, '');
         return file.startsWith('engine/') || ENGINE_TRIGGER_FILES.has(file);
     });

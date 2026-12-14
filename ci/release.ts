@@ -14,6 +14,7 @@ import { createInterface, type Interface } from 'node:readline/promises';
 
 import {
     buildWorkflowDispatchArgs,
+    findEngineFiles,
     findMissingAssets,
     formatDuration,
     formatTag,
@@ -23,7 +24,6 @@ import {
     parseGithubRepo,
     parseVersion,
     planExistingTag,
-    shouldBuildEngines,
     suggestNextVersions,
     updateVersionFiles,
 } from './release-lib.ts';
@@ -172,28 +172,49 @@ async function runReleaseFlow(rl: Interface, repo: string, config: CiConfig): Pr
     const chosen = await chooseReleaseTag(rl, repo);
     if (!chosen)
         return;
-    const { tag, release, moveTag } = chosen;
+    const { tag, release, oldTagCommit, moveTag } = chosen;
 
     // Detect whether engine sources changed since the engines were last built: from the commits the draft's own engines
-    // were built from when their manifests say, otherwise since the latest published release that shipped engines.
-    const builtFrom = release?.isDraft ? findEngineBuildCommits(repo, release) : null;
+    // were built from (as their manifests say, or else where the tag was), otherwise since the latest published release
+    // that shipped engines.
+    const builtFrom = release?.isDraft ? findEngineBuildCommits(repo, release, oldTagCommit) : null;
     let defaultBuildEngines = true;
     if (builtFrom) {
-        defaultBuildEngines = builtFrom.some(commit => {
+        if (builtFrom.assumed) {
+            console.log(`\nThe draft's engine files don't say which commit they were built from; assuming ${
+                oldTagCommit!.slice(0, 9)}, where the tag was.`);
+        }
+        const engineFiles = new Set<string>();
+        let unknown = false;
+        for (const commit of builtFrom.commits) {
             const files = listChangedFiles(commit, tag);
-            return files === null || shouldBuildEngines(files);
-        });
-        const since = [...new Set(builtFrom.map(commit => commit.slice(0, 9)))].join(', ');
-        console.log(defaultBuildEngines
-            ? `\nSince ${since}, engine or packaging files changed => rebuilding the engines is recommended.`
-            : `\nSince ${since}, no engine files changed, and the draft already has all 8\n`
+            unknown ||= files === null;
+            findEngineFiles(files ?? []).forEach(file => engineFiles.add(file));
+        }
+        defaultBuildEngines = unknown || engineFiles.size > 0;
+        const since = [...new Set(builtFrom.commits.map(commit => commit.slice(0, 9)))].join(', ');
+        if (!defaultBuildEngines) {
+            console.log(`\nSince ${since}, no engine files changed, and the draft already has all 8\n`
                 + 'engine files => rebuilding installers (no engine package rebuild) probably suffices');
+        } else if (unknown) {
+            console.log(`\nCan't compare ${since} with ${tag} (not in this clone) => rebuilding the engines is `
+                + 'recommended.');
+        } else {
+            console.log(`\nSince ${since}, ${engineFiles.size} engine or packaging file(s) changed => rebuilding the `
+                + 'engines is recommended:');
+            const shown = [...engineFiles];
+            for (const file of shown.slice(0, 8))
+                console.log(`  ${file}`);
+            if (shown.length > 8)
+                console.log(`  ... and ${shown.length - 8} more`);
+        }
     } else {
         const lastEngineTag = findLastReleaseWithEngines(repo, tag);
         const changedFiles = lastEngineTag ? listChangedFiles(lastEngineTag, tag) : null;
-        defaultBuildEngines = changedFiles ? shouldBuildEngines(changedFiles) : true;
+        defaultBuildEngines = changedFiles ? findEngineFiles(changedFiles).length > 0 : true;
         if (lastEngineTag && changedFiles) {
-            console.log(`\nChanges since ${lastEngineTag} (last release with engines): ${changedFiles.length} file(s).`);
+            console.log(`\nChanges since ${lastEngineTag} (last release with engines): `
+                + `${changedFiles.length} file(s).`);
             console.log(defaultBuildEngines
                 ? 'Engine or packaging files changed -> recommending a FULL release (engines + installers).'
                 : 'Only app/docs files changed -> recommending an APP-ONLY release (installers only).');
@@ -269,6 +290,8 @@ async function runReleaseFlow(rl: Interface, repo: string, config: CiConfig): Pr
 async function chooseReleaseTag(rl: Interface, repo: string): Promise<{
     tag: string,
     release: GhRelease | null,
+    /** Where the tag was before this run, if it existed. */
+    oldTagCommit: string | null,
     moveTag: boolean,
 } | null> {
     const pkgText = readFileSync(PACKAGE_JSON, 'utf8');
@@ -287,12 +310,12 @@ async function chooseReleaseTag(rl: Interface, repo: string): Promise<{
         if (!tagCommit) {
             if (!await createTagAtHead(rl, tag, pkgText, cargoText))
                 return null;
-            return { tag, release, moveTag: false };
+            return { tag, release, oldTagCommit: null, moveTag: false };
         }
 
         const head = git(['rev-parse', 'HEAD']);
         const [short, headShort] = [tagCommit.slice(0, 9), head.slice(0, 9)];
-        const keepOldTag = { tag, release, moveTag: false };
+        const keepOldTag = { tag, release, oldTagCommit: tagCommit, moveTag: false };
         const plan = planExistingTag({
             atHead: tagCommit === head,
             isAncestorOfHead: tryGit(['merge-base', '--is-ancestor', tagCommit, head]) !== null,
@@ -682,21 +705,25 @@ function parseCliArgs(
     return { action, repoOverride };
 }
 
-/** Returns the commits the release's engine packages were built from, or null unless all 8 files are attached and
- *  every manifest records its commit. */
-function findEngineBuildCommits(repo: string, release: GhRelease): string[] | null {
+/** Returns the commits the release's engine packages were built from, taking `assumedCommit` for a manifest that
+ *  records none, or null unless all 8 files are attached and every package has a commit. */
+function findEngineBuildCommits(repo: string, release: GhRelease, assumedCommit: string | null):
+    { commits: string[], assumed: boolean } | null {
     const assets = (release.assets ?? []).map(a => a.name);
     if (!hasAllEngineAssets(release.tagName, assets))
         return null;
     const commits = [];
+    let assumed = false;
     for (const name of assets.filter(n => n.startsWith('strataq-engines-') && n.endsWith('.json'))) {
         const raw = tryGh(['release', 'download', release.tagName, '-R', repo, '-p', name, '-O', '-']);
-        const commit = raw ? (JSON.parse(raw) as EngineManifest).commit : undefined;
+        const recorded = raw ? (JSON.parse(raw) as EngineManifest).commit : undefined;
+        const commit = recorded ?? assumedCommit;
         if (!commit)
             return null;
+        assumed ||= !recorded;
         commits.push(commit);
     }
-    return commits;
+    return { commits, assumed };
 }
 
 /** Returns the release, or null if GitHub has none for `tag`; throws if GitHub can't be asked, so that a failed lookup
