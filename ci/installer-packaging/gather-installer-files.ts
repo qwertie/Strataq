@@ -27,7 +27,8 @@ const outApp = path.join(out, 'app');
 execSync('npm run build', { cwd: app, stdio: 'inherit' });
 rmSync(out, { recursive: true, force: true });
 mkdirSync(outApp, { recursive: true });
-for (const item of ['src', 'dist', 'package.json', 'package-lock.json'])
+// (.npmrc carries legacy-peer-deps, without which `npm ci` refuses holders' old React peer)
+for (const item of ['src', 'dist', 'package.json', 'package-lock.json', '.npmrc'])
     cpSync(path.join(app, item), path.join(outApp, item), { recursive: true });
 // (benchmarks/bespoke holds the results of one-off measurement runs, which the benchmarks page does not show)
 const bespoke = path.join(checkout, 'benchmarks', 'bespoke');
