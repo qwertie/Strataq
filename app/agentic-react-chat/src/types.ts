@@ -257,6 +257,8 @@ export interface InferenceRequest {
 export type InferenceEvent =
     | { kind: 'content'; text: string }
     | { kind: 'reasoning'; text: string }
+    /** Ends a stretch of reasoning (a finished thought), when the provider can tell. */
+    | { kind: 'reasoning_end' }
     | { kind: 'tool_call'; id: string; name: string; arguments: Record<string, unknown> }
     | { kind: 'done'; metrics: TurnMetrics; finish: 'stop' | 'length' | 'tool_calls' | 'cancel' };
 

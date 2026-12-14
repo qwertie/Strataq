@@ -9,6 +9,7 @@ import type {
     EffortLevel,
     HtmlFileLink,
     ImageAttachment,
+    InferenceEvent,
     InferenceProvider,
     InlineHtmlBlock,
     MarginNote,
@@ -37,6 +38,10 @@ const DEFAULT_MAX_TOOL_ROUNDS = 20;
 const MAX_RECENT_FOLDERS = 20;
 const NEW_CONVERSATION_KEY = '__new__';
 const DEFAULT_DRAFT_STORAGE_KEY = 'arc.drafts';
+const DEFAULT_FOLLOWUP_DELAY_MS = 10_000;
+const NO_FOLLOWUPS: readonly FollowupEntry[] = [];
+/** Abort reason that ends a response early to deliver Send soon / Interrupt follow-ups. */
+const FOLLOWUP_INTERRUPT = new Error('Interrupted to deliver a follow-up message');
 const AUTO_TITLE_SYSTEM_PROMPT =
     'Generate a concise 3-6 word title for this conversation. Output only the title without quotes.';
 
@@ -58,6 +63,37 @@ export interface ChatControllerOptions {
     maxTokens?: number;
     /** `localStorage` key for persisting unsent drafts across tab/page reloads (`false` disables). */
     draftStorageKey?: string | false;
+    /** Initial value of `followupMode` (default `'queue'`). */
+    followupMode?: FollowupMode;
+    /** Age in ms a response must reach before a Send soon message may cut it short (default
+     *  10000). */
+    followupDelayMs?: number;
+    /** Decides whether a Send soon message may cut the streaming response short after `ctx.event`
+     *  (default `isDefaultFollowupPoint`). Messages always go after the tool results of a round. */
+    isFollowupPoint?(ctx: FollowupPointContext): boolean;
+}
+
+/** How a message sent while the agent works is delivered: when the agent stops (`'queue'`),
+ *  at the next safe point (`'soon'`), or at once, interrupting tool calls (`'now'`). */
+export type FollowupMode = 'queue' | 'soon' | 'now';
+
+/** A message sent while the agent was working, waiting to be delivered. */
+export interface QueuedFollowup {
+    id: string;
+    text: string;
+    pictures?: ImageAttachment[];
+    /** Delivered at the next safe point instead of when the agent stops. */
+    soon: boolean;
+}
+
+/** What `isFollowupPoint` sees while a response streams and a Send soon message waits. */
+export interface FollowupPointContext {
+    /** The event just received. */
+    event: InferenceEvent;
+    /** Milliseconds since the response was requested. */
+    elapsedMs: number;
+    /** `ChatControllerOptions.followupDelayMs`. */
+    delayMs: number;
 }
 
 /** Optional per-prompt overrides accepted by `ChatController.send`. */
@@ -80,6 +116,13 @@ interface PendingQuestionEntry {
     cleanupAbort?: () => void;
 }
 
+type UserInput = Pick<QueuedFollowup, 'text' | 'pictures'>;
+/** A queued follow-up with the settings captured when it was sent. */
+interface FollowupEntry extends QueuedFollowup {
+    captured: CapturedRunSettings;
+}
+type AgentTurnOutcome = 'done' | 'failed' | 'stopped' | 'interrupted';
+
 interface CapturedRunSettings {
     effort?: EffortLevel;
     workingFolder?: string;
@@ -97,6 +140,8 @@ export class ChatController extends WatchableBase {
     private readonly defaultTemperature: number | undefined;
     private readonly defaultMaxTokens: number | undefined;
     private readonly draftStorageKey: string | false;
+    private readonly followupDelayMs: number;
+    private readonly isFollowupPoint: (ctx: FollowupPointContext) => boolean;
 
     private readonly _provider: InferenceProvider;
     private readonly _plugins: readonly ToolPlugin[];
@@ -128,11 +173,13 @@ export class ChatController extends WatchableBase {
     private _autoTitleEnabled: boolean;
     private _groupByFolder: boolean;
     private _settingsOpen = false;
+    private _followupMode: FollowupMode;
 
     private selectSeq = 0;
     private readonly turnWireMessages = new Map<string, ProviderMessage[]>();
     private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
     private readonly queuedAsyncAnswers = new Map<string, string[]>();
+    private readonly followupQueues = new Map<string, readonly FollowupEntry[]>();
     private readonly drafts = new Map<string, { text: string; pictures: ImageAttachment[] }>();
     private preferNewOnInit = false;
 
@@ -148,6 +195,9 @@ export class ChatController extends WatchableBase {
         this.defaultTemperature = options.temperature;
         this.defaultMaxTokens = options.maxTokens;
         this.draftStorageKey = options.draftStorageKey ?? DEFAULT_DRAFT_STORAGE_KEY;
+        this.followupDelayMs = options.followupDelayMs ?? DEFAULT_FOLLOWUP_DELAY_MS;
+        this.isFollowupPoint = options.isFollowupPoint ?? isDefaultFollowupPoint;
+        this._followupMode = options.followupMode ?? 'queue';
         this.initialFolder = options.initialWorkingFolder;
         this.suggestedFolders = options.recentFolders ?? [];
         this._workingFolder = this.initialFolder;
@@ -282,6 +332,16 @@ export class ChatController extends WatchableBase {
         return this._settingsOpen;
     }
 
+    /** How `send` delivers messages while the agent works in the selected conversation. */
+    get followupMode(): FollowupMode {
+        return this._followupMode;
+    }
+
+    /** Messages sent while the agent worked in the selected conversation, awaiting delivery. */
+    get followups(): readonly QueuedFollowup[] {
+        return this.getFollowups(this.currentDraftKey());
+    }
+
     get workspace(): WorkspaceAdapter | undefined {
         return this._workspace;
     }
@@ -357,11 +417,8 @@ export class ChatController extends WatchableBase {
         await this.refreshThreads();
         if (run) {
             this.runs.set(meta.id, run);
-            const pending = this.panels.get(NEW_CONVERSATION_KEY);
-            if (pending) {
-                this.panels.set(meta.id, pending);
-                this.panels.delete(NEW_CONVERSATION_KEY);
-            }
+            moveEntry(this.panels, NEW_CONVERSATION_KEY, meta.id);
+            moveEntry(this.followupQueues, NEW_CONVERSATION_KEY, meta.id);
         }
         if (seq !== this.selectSeq) {
             return meta;
@@ -438,23 +495,22 @@ export class ChatController extends WatchableBase {
         this.notify();
     }
 
-    /** Sends a user prompt and runs the append-only agentic streaming + tool loop. */
+    /** Sends a user prompt and runs the append-only agentic streaming + tool loop. While the agent
+     *  works, queues the prompt as a follow-up delivered according to `followupMode`. */
     async send(
         text: string,
         pictures?: readonly ImageAttachment[],
         overrides?: SendOverrides,
     ): Promise<void> {
         const pics = pictures && pictures.length > 0 ? [...pictures] : undefined;
-        if (this.busy || (!text.trim() && !pics)) {
+        if (!text.trim() && !pics) {
             return;
         }
-
-        const captured: CapturedRunSettings = {
-            effort: overrides?.effort ?? this._effort,
-            workingFolder: overrides?.workingFolder ?? this._workingFolder,
-            temperature: overrides?.temperature ?? this.defaultTemperature,
-            maxTokens: overrides?.maxTokens ?? this.defaultMaxTokens,
-        };
+        const captured = this.captureRunSettings(overrides);
+        if (this.busy) {
+            this.queueFollowup(text, pics, captured);
+            return;
+        }
 
         const key = this.currentDraftKey();
         const run = new AbortController();
@@ -467,11 +523,9 @@ export class ChatController extends WatchableBase {
             }
             this.drafts.delete(key);
             if (threadId === this._activeThreadId) {
-                this._composerDraft = '';
-                this._composerPictures = [];
-                this.saveCurrentDraftToMap();
+                this.clearComposer();
             }
-            await this.sendOnThread(threadId, text, pics, captured, run);
+            await this.sendOnThread(threadId, [{ text, pictures: pics }], captured, run);
         } finally {
             if (this.runs.get(key) === run) {
                 this.runs.delete(key);
@@ -480,9 +534,81 @@ export class ChatController extends WatchableBase {
         }
     }
 
-    /** Aborts generation in the selected conversation. */
+    /** Aborts generation in the selected conversation, leaving queued follow-ups unsent. */
     stop(): void {
         this.runs.get(this.currentDraftKey())?.abort();
+    }
+
+    /** Sets how `send` delivers messages while the agent works. */
+    setFollowupMode(mode: FollowupMode): void {
+        this._followupMode = mode;
+        this.notify();
+    }
+
+    /** Marks a queued follow-up for delivery at the next safe point (at once if the agent is
+     *  idle), or back to waiting until the agent stops. */
+    setFollowupSoon(id: string, soon: boolean): void {
+        const key = this.currentDraftKey();
+        this.setFollowups(key, this.getFollowups(key).map(f => (f.id === id ? { ...f, soon } : f)));
+        const threadId = this._activeThreadId;
+        if (soon && threadId && !this.isThreadBusy(threadId)) {
+            const due = this.takeFollowups(threadId, true);
+            void this.sendOnThread(threadId, due, due[due.length - 1].captured);
+        }
+    }
+
+    /** Delivers a queued follow-up at once, cutting short the response or tool calls in progress. */
+    interruptWithFollowup(id: string): void {
+        const key = this.currentDraftKey();
+        if (this.getFollowups(key).some(f => f.id === id)) {
+            this.runs.get(key)?.abort(FOLLOWUP_INTERRUPT);
+            this.setFollowupSoon(id, true);
+        }
+    }
+
+    /** Removes a queued follow-up and puts it back in the composer, before any text there. */
+    editFollowup(id: string): void {
+        const key = this.currentDraftKey();
+        const queue = this.getFollowups(key);
+        const followup = queue.find(f => f.id === id);
+        if (!followup) {
+            return;
+        }
+        this.setFollowups(key, queue.filter(f => f !== followup));
+        this._composerDraft = this._composerDraft.trim().length > 0
+            ? `${followup.text}\n\n${this._composerDraft}`
+            : followup.text;
+        this._composerPictures = [...(followup.pictures ?? []), ...this._composerPictures];
+        this.saveCurrentDraftToMap();
+        this.notify();
+    }
+
+    /** Runs the agent again after `turnId`, the failed last turn of the active thread. Replaces the
+     *  turn if it produced nothing; otherwise keeps its partial output and continues after it. */
+    async retry(turnId: string): Promise<void> {
+        const threadId = this._activeThreadId;
+        const failed = this._turns[this._turns.length - 1];
+        if (threadId && !this.isThreadBusy(threadId) && failed?.id === turnId && failed.error) {
+            const captured = this.captureRunSettings();
+            const run = new AbortController();
+            this.runs.set(threadId, run);
+            this.notify();
+            try {
+                if (!failed.content && !failed.reasoning && !failed.toolCalls?.length) {
+                    await this.store.truncateFrom(threadId, turnId);
+                    this.turnWireMessages.delete(turnId);
+                    if (this._activeThreadId === threadId) {
+                        this._turns = this._turns.filter(turn => turn.id !== turnId);
+                    }
+                }
+                await this.sendOnThread(threadId, [], captured, run);
+            } finally {
+                if (this.runs.get(threadId) === run) {
+                    this.runs.delete(threadId);
+                    this.notify();
+                }
+            }
+        }
     }
 
     /**
@@ -597,6 +723,7 @@ export class ChatController extends WatchableBase {
         this.cancelQuestionsForTurns(turnIds);
         this.panels.delete(id);
         this.queuedAsyncAnswers.delete(id);
+        this.followupQueues.delete(id);
         this.drafts.delete(id);
         this.persistDrafts();
 
@@ -877,6 +1004,61 @@ export class ChatController extends WatchableBase {
         return this._activeThreadId ?? NEW_CONVERSATION_KEY;
     }
 
+    private captureRunSettings(overrides?: SendOverrides): CapturedRunSettings {
+        return {
+            effort: overrides?.effort ?? this._effort,
+            workingFolder: overrides?.workingFolder ?? this._workingFolder,
+            temperature: overrides?.temperature ?? this.defaultTemperature,
+            maxTokens: overrides?.maxTokens ?? this.defaultMaxTokens,
+        };
+    }
+
+    private clearComposer(): void {
+        this._composerDraft = '';
+        this._composerPictures = [];
+        this.saveCurrentDraftToMap();
+    }
+
+    private queueFollowup(
+        text: string,
+        pictures: ImageAttachment[] | undefined,
+        captured: CapturedRunSettings,
+    ): void {
+        const key = this.currentDraftKey();
+        const soon = this._followupMode !== 'queue';
+        const followup: FollowupEntry = { id: makeId('followup'), text, pictures, soon, captured };
+        this.setFollowups(key, [...this.getFollowups(key), followup]);
+        this.clearComposer();
+        if (this._followupMode === 'now') {
+            this.interruptWithFollowup(followup.id);
+        }
+    }
+
+    private getFollowups(key: string): readonly FollowupEntry[] {
+        return this.followupQueues.get(key) ?? NO_FOLLOWUPS;
+    }
+
+    private setFollowups(key: string, queue: readonly FollowupEntry[]): void {
+        if (queue.length > 0) {
+            this.followupQueues.set(key, queue);
+        } else {
+            this.followupQueues.delete(key);
+        }
+        this.notify();
+    }
+
+    /** Removes and returns the queued follow-ups due for delivery. */
+    private takeFollowups(key: string, soonOnly: boolean): FollowupEntry[] {
+        const queue = this.getFollowups(key);
+        const taken = queue.filter(f => f.soon || !soonOnly);
+        this.setFollowups(key, queue.filter(f => !taken.includes(f)));
+        return taken;
+    }
+
+    private hasSoonFollowups(key: string): boolean {
+        return this.getFollowups(key).some(f => f.soon);
+    }
+
     private loadDraftIntoComposer(key: string): void {
         const entry = this.drafts.get(key);
         this._composerDraft = entry?.text ?? '';
@@ -974,43 +1156,31 @@ export class ChatController extends WatchableBase {
         }
     }
 
+    /** Appends `inputs` as user turns and runs agent turns until no follow-up is due. */
     private async sendOnThread(
         threadId: string,
-        text: string,
-        pictures: ImageAttachment[] | undefined,
+        inputs: readonly UserInput[],
         captured: CapturedRunSettings,
         run = new AbortController(),
     ): Promise<void> {
         this.runs.set(threadId, run);
         this.notify();
-        let allTurns: ChatTurn[];
         try {
-            const existingTurns = await this.store.loadAllTurns(threadId);
-            const isFirstUserPrompt = !existingTurns.some(turn => turn.role === 'user');
-            const userTurn: ChatTurn = {
-                id: makeId('turn'),
-                role: 'user',
-                content: text,
-                pictures,
-                effort: captured.effort,
-                workingFolder: captured.workingFolder,
-                createdAt: Date.now(),
-            };
-            allTurns = [...existingTurns, userTurn];
-            await this.store.saveTurns(threadId, [userTurn]);
-            await this.updateThreadMetaAfterTurns(threadId, allTurns, captured.workingFolder);
-
-            if (this._activeThreadId === threadId) {
-                this.syncTurnInWindow(threadId, userTurn);
-                this._totalTurns = allTurns.length;
-            }
-            await this.refreshThreads();
-            this.notify();
-
-            if (isFirstUserPrompt && this._autoTitleEnabled && text.trim().length > 0) {
-                void this.runAutoTitle(threadId, text);
-            }
-            await this.runAgentTurn(threadId, allTurns, captured, run);
+            do {
+                const allTurns = inputs.length > 0
+                    ? await this.appendUserTurns(threadId, inputs, captured)
+                    : await this.store.loadAllTurns(threadId);
+                const outcome = await this.runAgentTurn(threadId, allTurns, captured, run);
+                if (outcome === 'interrupted') {
+                    run = new AbortController();
+                    this.runs.set(threadId, run);
+                }
+                const due = outcome === 'done' || outcome === 'interrupted'
+                    ? this.takeFollowups(threadId, outcome === 'interrupted')
+                    : [];
+                inputs = due;
+                captured = due[due.length - 1]?.captured ?? captured;
+            } while (inputs.length > 0);
         } finally {
             this.runs.delete(threadId);
             this.liveTurns.delete(threadId);
@@ -1019,8 +1189,45 @@ export class ChatController extends WatchableBase {
         const queued = this.queuedAsyncAnswers.get(threadId);
         this.queuedAsyncAnswers.delete(threadId);
         if (!run.signal.aborted && queued?.length) {
-            await this.sendOnThread(threadId, queued.join('\n\n'), undefined, captured);
+            await this.sendOnThread(threadId, [{ text: queued.join('\n\n') }], captured);
         }
+    }
+
+    /** Saves `inputs` as user turns and returns all turns of the thread. */
+    private async appendUserTurns(
+        threadId: string,
+        inputs: readonly UserInput[],
+        captured: CapturedRunSettings,
+    ): Promise<ChatTurn[]> {
+        const existingTurns = await this.store.loadAllTurns(threadId);
+        const isFirstUserPrompt = !existingTurns.some(turn => turn.role === 'user');
+        const userTurns = inputs.map((input): ChatTurn => ({
+            id: makeId('turn'),
+            role: 'user',
+            content: input.text,
+            pictures: input.pictures,
+            effort: captured.effort,
+            workingFolder: captured.workingFolder,
+            createdAt: Date.now(),
+        }));
+        const allTurns = [...existingTurns, ...userTurns];
+        await this.store.saveTurns(threadId, userTurns);
+        await this.updateThreadMetaAfterTurns(threadId, allTurns, captured.workingFolder);
+
+        if (this._activeThreadId === threadId) {
+            for (const turn of userTurns) {
+                this.syncTurnInWindow(threadId, turn);
+            }
+            this._totalTurns = allTurns.length;
+        }
+        await this.refreshThreads();
+        this.notify();
+
+        const text = inputs[0].text;
+        if (isFirstUserPrompt && this._autoTitleEnabled && text.trim().length > 0) {
+            void this.runAutoTitle(threadId, text);
+        }
+        return allTurns;
     }
 
     private async runAgentTurn(
@@ -1028,7 +1235,7 @@ export class ChatController extends WatchableBase {
         priorTurns: readonly ChatTurn[],
         captured: CapturedRunSettings,
         abortController: AbortController,
-    ): Promise<void> {
+    ): Promise<AgentTurnOutcome> {
         const assistantTurn: ChatTurn = {
             id: makeId('turn'),
             role: 'assistant',
@@ -1057,6 +1264,10 @@ export class ChatController extends WatchableBase {
 
         try {
             for (let round = 0; round < this.maxToolRounds; round += 1) {
+                if (round > 0 && this.hasSoonFollowups(threadId)) {
+                    abortController.abort(FOLLOWUP_INTERRUPT);
+                    break;
+                }
                 this.drainQueuedAnswersInto(threadId, messages, recordedForTurn);
 
                 let roundContent = '';
@@ -1065,6 +1276,7 @@ export class ChatController extends WatchableBase {
                 let finish: 'stop' | 'length' | 'tool_calls' | 'cancel' = 'stop';
                 let lastMetrics: TurnMetrics | undefined;
 
+                const requestedAt = performance.now();
                 const stream = this._provider.streamChat({
                     messages: [...messages],
                     tools: toolSpecs.length > 0 ? toolSpecs : undefined,
@@ -1074,54 +1286,69 @@ export class ChatController extends WatchableBase {
                     signal: abortController.signal,
                 });
 
-                for await (const event of stream) {
-                    if (event.kind === 'content') {
-                        if (roundContent.length === 0 && assistantTurn.content.length > 0) {
-                            assistantTurn.content += '\n\n';
+                let failure: { error: unknown } | undefined;
+                try {
+                    for await (const event of stream) {
+                        if (event.kind === 'content') {
+                            if (roundContent.length === 0 && assistantTurn.content.length > 0) {
+                                assistantTurn.content += '\n\n';
+                            }
+                            roundContent += event.text;
+                            assistantTurn.content += event.text;
+                            recordTextPart(assistantTurn, 'content', event.text.length);
+                            this.syncTurnInWindow(threadId, assistantTurn);
+                            this.notify();
+                        } else if (event.kind === 'reasoning') {
+                            roundReasoning += event.text;
+                            assistantTurn.reasoning = (assistantTurn.reasoning ?? '') + event.text;
+                            recordTextPart(assistantTurn, 'reasoning', event.text.length);
+                            this.syncTurnInWindow(threadId, assistantTurn);
+                            this.notify();
+                        } else if (event.kind === 'tool_call') {
+                            pushPart(assistantTurn, {
+                                kind: 'toolCalls',
+                                index: (assistantTurn.toolCalls?.length ?? 0) + roundToolCalls.length,
+                            });
+                            roundToolCalls.push({
+                                id: event.id,
+                                name: event.name,
+                                arguments: event.arguments,
+                            });
+                        } else if (event.kind === 'done') {
+                            finish = event.finish;
+                            lastMetrics = event.metrics;
+                            assistantTurn.metrics = event.metrics;
+                            if (this._activeThreadId === threadId) {
+                                this._contextUsage = deriveContextUsageFromMetrics(
+                                    event.metrics,
+                                    this.getMaxContext(),
+                                    this._contextUsage.usedTokens,
+                                );
+                            }
+                            this.syncTurnInWindow(threadId, assistantTurn);
+                            this.notify();
                         }
-                        roundContent += event.text;
-                        assistantTurn.content += event.text;
-                        recordTextPart(assistantTurn, 'content', event.text.length);
-                        this.syncTurnInWindow(threadId, assistantTurn);
-                        this.notify();
-                    } else if (event.kind === 'reasoning') {
-                        roundReasoning += event.text;
-                        assistantTurn.reasoning = (assistantTurn.reasoning ?? '') + event.text;
-                        recordTextPart(assistantTurn, 'reasoning', event.text.length);
-                        this.syncTurnInWindow(threadId, assistantTurn);
-                        this.notify();
-                    } else if (event.kind === 'tool_call') {
-                        pushPart(assistantTurn, {
-                            kind: 'toolCalls',
-                            index: (assistantTurn.toolCalls?.length ?? 0) + roundToolCalls.length,
-                        });
-                        roundToolCalls.push({
-                            id: event.id,
-                            name: event.name,
-                            arguments: event.arguments,
-                        });
-                    } else if (event.kind === 'done') {
-                        finish = event.finish;
-                        lastMetrics = event.metrics;
-                        assistantTurn.metrics = event.metrics;
-                        if (this._activeThreadId === threadId) {
-                            this._contextUsage = deriveContextUsageFromMetrics(
-                                event.metrics,
-                                this.getMaxContext(),
-                                this._contextUsage.usedTokens,
-                            );
+                        if (this.isFollowupDue(threadId, event, requestedAt)) {
+                            abortController.abort(FOLLOWUP_INTERRUPT);
+                            break;
                         }
-                        this.syncTurnInWindow(threadId, assistantTurn);
-                        this.notify();
+                    }
+                } catch (error) {
+                    // Providers may throw on abort; the partial response is recorded below either way
+                    if (!abortController.signal.aborted) {
+                        failure = { error };
                     }
                 }
 
-                if (abortController.signal.aborted || finish === 'cancel') {
+                if (failure || abortController.signal.aborted || finish === 'cancel') {
                     // Omit unexecuted tool calls so wire history never has dangling tool_call IDs.
                     if (roundContent || roundReasoning) {
                         const partialMsg = makeAssistantWireMessage(roundContent, roundReasoning, []);
                         messages.push(partialMsg);
                         recordedForTurn.push(partialMsg);
+                    }
+                    if (failure) {
+                        throw failure.error;
                     }
                     break;
                 }
@@ -1216,6 +1443,18 @@ export class ChatController extends WatchableBase {
 
             this.notify();
         }
+        if (abortController.signal.aborted) {
+            return abortController.signal.reason === FOLLOWUP_INTERRUPT ? 'interrupted' : 'stopped';
+        }
+        return assistantTurn.error ? 'failed' : 'done';
+    }
+
+    private isFollowupDue(threadId: string, event: InferenceEvent, requestedAt: number): boolean {
+        return this.hasSoonFollowups(threadId) && this.isFollowupPoint({
+            event,
+            elapsedMs: performance.now() - requestedAt,
+            delayMs: this.followupDelayMs,
+        });
     }
 
     private makeToolExecutionContext(
@@ -1358,13 +1597,8 @@ export class ChatController extends WatchableBase {
             return;
         }
 
-        const captured: CapturedRunSettings = {
-            effort: this._effort,
-            workingFolder: meta.workingFolder,
-            temperature: this.defaultTemperature,
-            maxTokens: this.defaultMaxTokens,
-        };
-        await this.sendOnThread(threadId, deliveryText, undefined, captured);
+        const captured = { ...this.captureRunSettings(), workingFolder: meta.workingFolder };
+        await this.sendOnThread(threadId, [{ text: deliveryText }], captured);
     }
 
     private async persistQuestionUpdate(
@@ -1644,6 +1878,22 @@ export class ChatController extends WatchableBase {
             entry.record.status = 'cancelled';
             entry.resolve?.({ ...entry.record });
         }
+    }
+}
+
+/** Default `isFollowupPoint`: once the response is `delayMs` old, a finished thought or a newline
+ *  in the reply. */
+export function isDefaultFollowupPoint(ctx: FollowupPointContext): boolean {
+    const { event } = ctx;
+    return ctx.elapsedMs >= ctx.delayMs
+        && (event.kind === 'reasoning_end' || (event.kind === 'content' && event.text.includes('\n')));
+}
+
+function moveEntry<T>(map: Map<string, T>, from: string, to: string): void {
+    const entry = map.get(from);
+    if (entry !== undefined) {
+        map.set(to, entry);
+        map.delete(from);
     }
 }
 

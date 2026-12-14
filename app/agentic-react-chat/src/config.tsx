@@ -49,8 +49,12 @@ export interface ChatConfigValue {
     renderPanelTabs?: (props: PanelTabBarProps) => ReactNode;
     renderFileEditor?: (props: FileEditorRenderProps) => ReactNode;
     fileContextActions?: readonly FileContextAction[];
-    /** Max streaming Markdown re-render interval in ms (default 250 = 4 Hz). */
+    /** How often streamed text is re-rendered as Markdown, besides right after each newline
+     *  (default: 500 ms). */
     streamRenderIntervalMs?: number;
+    /** How often text that arrived since the last Markdown render appears, as fading-in plain
+     *  text (default: 100 ms). */
+    streamSpanIntervalMs?: number;
 }
 
 export const ChatConfigContext = createContext<ChatConfigValue>({});
@@ -69,6 +73,7 @@ export function ChatConfig(p: ChatConfigValue & { children: ReactNode }) {
         ...(p.postProcessors !== undefined && { postProcessors: p.postProcessors }),
         ...(p.fileContextActions !== undefined && { fileContextActions: p.fileContextActions }),
         ...(p.streamRenderIntervalMs !== undefined && { streamRenderIntervalMs: p.streamRenderIntervalMs }),
+        ...(p.streamSpanIntervalMs !== undefined && { streamSpanIntervalMs: p.streamSpanIntervalMs }),
         ...((p.icons || outer.icons) && { icons: { ...outer.icons, ...p.icons } }),
         ...((p.markdownRenderers || outer.markdownRenderers) && {
             markdownRenderers: { ...outer.markdownRenderers, ...p.markdownRenderers },
@@ -76,7 +81,7 @@ export function ChatConfig(p: ChatConfigValue & { children: ReactNode }) {
     }), [
         outer, p.theme, p.icons, p.translator, p.markdownRenderers, p.outputPlugins,
         p.postProcessors, p.renderPanelTabs, p.renderFileEditor, p.fileContextActions,
-        p.streamRenderIntervalMs,
+        p.streamRenderIntervalMs, p.streamSpanIntervalMs,
     ]);
     return <ChatConfigContext.Provider value={merged}>{p.children}</ChatConfigContext.Provider>;
 }

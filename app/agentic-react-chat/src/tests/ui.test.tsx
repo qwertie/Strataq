@@ -72,7 +72,36 @@ describe('AgentChat end-to-end UI', () => {
         expect((screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement).value).toBe('Hi agent');
     });
 
-    it('shows Archive first in thread right-click menu and moves settled threads to bottom', async () => {
+    it('retries a failed response from its error box', async () => {
+        let failNext = true;
+        const provider = makeMockProvider('Recovered');
+        const controller = new ChatController({
+            provider: {
+                ...provider,
+                streamChat(request) {
+                    if (failNext) {
+                        failNext = false;
+                        throw new Error('No model is loaded');
+                    }
+                    return provider.streamChat(request);
+                },
+            },
+            store: makeMemoryStore(),
+            autoTitle: false,
+        });
+        render(<AgentChat controller={controller} />);
+        await controller.send('Hi');
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('No model is loaded');
+        fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+        await waitFor(() => {
+            expect(screen.getByText('Recovered', { selector: '.arc-md-p' })).toBeInTheDocument();
+        });
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('shows Settle first in thread right-click menu and moves settled threads to bottom', async () => {
         const store = makeMemoryStore();
         const controller = new ChatController({
             provider: makeMockProvider('ok'),
@@ -92,9 +121,9 @@ describe('AgentChat end-to-end UI', () => {
         fireEvent.contextMenu(items[0]);
 
         const menuButtons = Array.from(document.querySelectorAll('.arc-context-menu-item')).map(b => b.textContent);
-        expect(menuButtons[0]).toMatch(/Archive/i);
+        expect(menuButtons[0]).toMatch(/Settle/i);
         expect(menuButtons[1]).toMatch(/Rename/i);
-        expect(menuButtons[2]).toMatch(/Settle/i);
+        expect(menuButtons[2]).toMatch(/Archive/i);
         expect(menuButtons[3]).toMatch(/Delete/i);
 
         fireEvent.click(screen.getByText(/^Settle$/i));
@@ -207,26 +236,14 @@ describe('AgentChat end-to-end UI', () => {
         for (const paragraph of ['Before', 'After']) {
             const block = screen.getByText(paragraph, { selector: '.arc-md-p' }).closest('.arc-block')!;
             fireEvent.mouseEnter(block);
-            expect(block.querySelector('.arc-gutter-controls button')).toHaveAccessibleName('Block style');
+            expect(block.querySelector('.arc-gutter-controls .arc-gutter-style')).toHaveAccessibleName('Block style');
         }
     });
 
     it('wraps finished work in a "Worked for" group, collapsed unless a member was expanded', async () => {
-        let round = 0;
-        const provider: InferenceProvider = {
-            id: 'worker',
-            async *streamChat() {
-                if (round++ === 0) {
-                    yield { kind: 'reasoning', text: 'Let me look.' };
-                    yield { kind: 'tool_call', id: 'c1', name: 'example', arguments: {} };
-                    yield { kind: 'content', text: 'Checking more.' };
-                    yield { kind: 'tool_call', id: 'c2', name: 'example', arguments: {} };
-                } else {
-                    yield { kind: 'content', text: 'Here is the answer.\n\nIn two paragraphs.' };
-                }
-            },
-        };
-        const controller = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        const controller = new ChatController({
+            provider: makeWorkerProvider(), store: makeMemoryStore(), autoTitle: false,
+        });
         await controller.send('test');
         const { container } = render(<AgentChat controller={controller} />);
         expect(container.querySelector('.arc-work-group .arc-collapsed-line')).toHaveTextContent(/^Worked for \d+s$/);
@@ -238,6 +255,18 @@ describe('AgentChat end-to-end UI', () => {
 
         fireEvent.click(container.querySelector('.arc-work-group .arc-block-header')!);
         await waitFor(() => expect(screen.queryByText('Checking more.')).toBeNull());
+    });
+
+    it('labels work from turns recorded without part timestamps "Worked for awhile"', async () => {
+        const controller = new ChatController({
+            provider: makeWorkerProvider(), store: makeMemoryStore(), autoTitle: false,
+        });
+        await controller.send('test');
+        for (const part of controller.turns[1].parts!) {
+            delete part.at;
+        }
+        const { container } = render(<AgentChat controller={controller} />);
+        expect(container.querySelector('.arc-work-group .arc-collapsed-line')).toHaveTextContent(/^Worked for awhile$/);
     });
 
     it('replaces Auto-title with a Settings button that shows settings in place of the conversation', async () => {
@@ -255,10 +284,70 @@ describe('AgentChat end-to-end UI', () => {
         expect(container.querySelector('.arc-active')).toBeNull();
         fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-title' }));
         expect(controller.autoTitleEnabled).toBe(true);
+        const followupBehavior = screen.getByRole('combobox', { name: 'Followup behavior' });
+        expect([...followupBehavior.querySelectorAll('option')].map(option => option.textContent)).toEqual([
+            'Queue message (send when agent stops)',
+            'Send soon (let thinking finish)',
+            'Send immediately (interrupt tool calls)',
+        ]);
+        expect(followupBehavior).toHaveValue('queue');
+        fireEvent.change(followupBehavior, { target: { value: 'soon' } });
+        expect(controller.followupMode).toBe('soon');
 
         fireEvent.click(container.querySelector('.arc-thread-item')!);
         await waitFor(() => expect(container.querySelector('.arc-message-list')).toBeTruthy());
         expect(container.querySelector('.arc-thread-item')).toHaveClass('arc-active');
+    });
+
+    it('pins messages sent while busy above the composer, each with Edit, Send soon and Interrupt', async () => {
+        let calls = 0;
+        const provider: InferenceProvider = {
+            id: 'busy',
+            async *streamChat({ signal }) {
+                calls += 1;
+                if (calls === 1) {
+                    yield { kind: 'content', text: 'Working' };
+                    await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+                    return;
+                }
+                yield { kind: 'content', text: 'Redirected' };
+                yield { kind: 'done', finish: 'stop', metrics: {} };
+            },
+        };
+        const controller = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        const { container } = render(<AgentChat controller={controller} />);
+        const textarea = screen.getByRole('textbox', { name: /message/i });
+        for (const text of ['first', 'second', 'third']) {
+            fireEvent.change(textarea, { target: { value: text } });
+            fireEvent.keyDown(textarea, { key: 'Enter' });
+            await waitFor(() => expect(controller.busy).toBe(true));
+        }
+        expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
+
+        const queued = [...container.querySelectorAll<HTMLElement>('.arc-followup')];
+        expect(queued.map(item => item.querySelector('.arc-user-bubble')?.textContent)).toEqual(['second', 'third']);
+        expect(queued[0].closest('.arc-composer-dock')).toContainElement(textarea);
+
+        const soon = within(queued[0]).getByRole('button', { name: 'Send soon' });
+        const check = soon.querySelector('.arc-followup-check')!;
+        expect(check).toHaveTextContent('');
+        fireEvent.click(soon);
+        expect(soon).toHaveAttribute('aria-pressed', 'true');
+        expect(soon.querySelector('.arc-followup-check')).toHaveTextContent('✓');
+        fireEvent.click(soon);
+        expect(soon).toHaveAttribute('aria-pressed', 'false');
+
+        fireEvent.click(within(queued[1]).getByRole('button', { name: 'Edit' }));
+        expect(textarea).toHaveValue('third');
+        expect(container.querySelectorAll('.arc-followup')).toHaveLength(1);
+
+        fireEvent.click(within(queued[0]).getByRole('button', { name: 'Interrupt' }));
+        await waitFor(() => {
+            expect(screen.getByText('Redirected', { selector: '.arc-md-p' })).toBeInTheDocument();
+        });
+        expect(container.querySelector('.arc-followup')).toBeNull();
+        expect(screen.getByText('second', { selector: '.arc-turn-user .arc-user-bubble' })).toBeInTheDocument();
     });
 
     it('groups threads by working folder in active and settled trees that share one selection', async () => {
@@ -273,8 +362,11 @@ describe('AgentChat end-to-end UI', () => {
         controller.setWorkingFolder('/repo/beta');
         await controller.send('B');
         const { container } = render(<AgentChat controller={controller} />);
+        const folderName = () => container.querySelector(`[data-thread-id="${alphaId}"] .arc-thread-folder-name`);
+        expect(folderName()).toHaveTextContent(/^alpha$/);
         fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
         fireEvent.click(screen.getByRole('checkbox', { name: 'Group by working folder' }));
+        expect(folderName()).toBeNull();
 
         const folders = [...container.querySelectorAll('.arc-thread-folder')].map(el => el.textContent);
         expect(folders).toEqual(['▾beta1', '▾alpha1']);
@@ -379,3 +471,22 @@ describe('AgentChat end-to-end UI', () => {
         expect(controller2.composerDraft).toBe('Unsent prompt I do not want to lose');
     });
 });
+
+/** Makes a provider whose first reply works (reasoning, two tool calls and a line between them)
+ *  and whose later replies answer in two paragraphs. */
+function makeWorkerProvider(): InferenceProvider {
+    let round = 0;
+    return {
+        id: 'worker',
+        async *streamChat() {
+            if (round++ === 0) {
+                yield { kind: 'reasoning', text: 'Let me look.' };
+                yield { kind: 'tool_call', id: 'c1', name: 'example', arguments: {} };
+                yield { kind: 'content', text: 'Checking more.' };
+                yield { kind: 'tool_call', id: 'c2', name: 'example', arguments: {} };
+            } else {
+                yield { kind: 'content', text: 'Here is the answer.\n\nIn two paragraphs.' };
+            }
+        },
+    };
+}

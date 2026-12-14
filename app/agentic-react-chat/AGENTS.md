@@ -92,6 +92,10 @@ Use a subagent to review each completed series of changes with minimal initial c
 - Subject line <= 79 chars: `<area>: <action-phrase summary>`.
 - Wrap commit body lines at <= 79 characters.
 - Describe *the goal* and *the reasons why*, using action phrases.
+- When the user's prompt lists the changes to make, start the body from the user's own wording
+  (nearly verbatim, recast as changes made, e.g. "should live inside" -> "now lives inside"), and
+  add at least one internal symbol or file to each bullet to show what was edited. Write the
+  subject line yourself.
 - Release commits are the exception: subject `⬤ Version X.Y.Z`, body summarizing what's new.
 
 ## Releasing

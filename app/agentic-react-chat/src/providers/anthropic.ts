@@ -58,6 +58,7 @@ export function makeAnthropicProvider(options: AnthropicProviderOptions): Infere
             const pendingTools = new Map<number, PendingToolUse>();
             let emittedToolCalls = 0;
             let stopReason: string | undefined;
+            let thinkingIndex: number | undefined;
 
             try {
                 const res = await fetchFn(url, {
@@ -108,6 +109,7 @@ export function makeAnthropicProvider(options: AnthropicProviderOptions): Infere
                         ) {
                             firstTokenTime ??= performance.now();
                             streamedChunks += 1;
+                            thinkingIndex = payload.index;
                             yield { kind: 'reasoning', text: delta.thinking };
                         } else if (
                             delta.type === 'input_json_delta'
@@ -123,7 +125,10 @@ export function makeAnthropicProvider(options: AnthropicProviderOptions): Infere
                         }
                     } else if (eventType === 'content_block_stop' && typeof payload.index === 'number') {
                         const pending = pendingTools.get(payload.index);
-                        if (pending) {
+                        if (payload.index === thinkingIndex) {
+                            thinkingIndex = undefined;
+                            yield { kind: 'reasoning_end' };
+                        } else if (pending) {
                             pendingTools.delete(payload.index);
                             emittedToolCalls += 1;
                             yield {
@@ -291,10 +296,10 @@ function convertMessagesToAnthropic(
                     });
                 }
             }
-            if (blocks.length === 0) {
-                blocks.push({ type: 'text', text: '' });
+            // Reasoning isn't replayed, so a response cut off after thinking leaves nothing to send
+            if (blocks.length > 0) {
+                pushMergedMessage(out, 'assistant', blocks);
             }
-            pushMergedMessage(out, 'assistant', blocks);
         }
     }
 

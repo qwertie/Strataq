@@ -41,6 +41,7 @@ export * from './components/ThreadList.js';
 export * from './components/SettingsView.js';
 export * from './components/ContextMeter.js';
 export * from './components/Composer.js';
+export * from './components/FollowupQueue.js';
 export * from './components/MessageList.js';
 export * from './components/HtmlSidebar.js';
 export * from './components/FileEditorTab.js';

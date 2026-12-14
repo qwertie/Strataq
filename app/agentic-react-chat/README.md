@@ -7,9 +7,9 @@ workspaces (real folders + real Node.js execution).
 ## Features
 
 - **Pit-of-success `<AgentChat>` shell** composed from standalone, reusable widgets:
-  `ThreadList`, `MessageList`, `MarkdownView`, `Composer`, `ContextMeter`, `QuestionCard`,
-  `ToolCallCard`, `RightPanel`, `HtmlSidebar`, `FileEditorTab`, `SearchTab`, `WorkspaceFilesPanel`,
-  `SplitPane`, `OverhangSplitPane`, and `Draggable`.
+  `ThreadList`, `MessageList`, `MarkdownView`, `Composer`, `FollowupQueue`, `ContextMeter`,
+  `QuestionCard`, `ToolCallCard`, `RightPanel`, `HtmlSidebar`, `FileEditorTab`, `SearchTab`,
+  `WorkspaceFilesPanel`, `SplitPane`, `OverhangSplitPane`, and `Draggable`.
 - **Pluggable inference providers** with **OpenAI** (`makeOpenAIProvider`) and **Anthropic**
   (`makeAnthropicProvider`) built in, preserving strict append-only multi-turn conversation history
   for local KV-cache prefix reuse.
@@ -23,10 +23,17 @@ workspaces (real folders + real Node.js execution).
     `async: true` mode so the agent can keep working while awaiting an answer.
   - **HTML preview & MCP bridge:** `makeHtmlPreviewPlugin` (`display_html` + `display_inline_html`)
     and `makeMcpToolPlugin`.
+- **Follow-ups while the agent works:** messages sent mid-run wait in a `FollowupQueue` pinned
+  above the composer, each with Edit, Send soon and Interrupt. Queued ones go together when the
+  agent stops; Send soon ones go after the current tool results, or mid-response at a finished
+  thought or newline once the response is 10 s old (`followupDelayMs`, `isFollowupPoint`); the
+  Followup behavior setting (`followupMode`) picks what Send does while the agent works.
 - **Two-part system prompt:** Library native tool/callout guidance + user prompt (blank by default),
   both customizable.
 - **Fast streaming Markdown AST (`marked`):** Sealed paragraphs render once inside `React.memo`;
-  only the trailing streaming block updates (throttled to <=4 Hz by default). Pluggable renderers for
+  only the trailing block is re-lexed and re-rendered as Markdown, every 500 ms by default and
+  right after each newline, while newer text fades in as plain text every 100 ms
+  (`streamRenderIntervalMs`, `streamSpanIntervalMs`). Pluggable renderers for
   parsed Markdown tables, headings, code, clickable file/symbol links, and built-in callouts
   (`> [!TIP]`, `> [!WARNING]`, `<details>`). For sortable, resizable tables, pass
   `markdownRenderers={{ table: t => <MarkdownTable table={t} /> }}` and also import

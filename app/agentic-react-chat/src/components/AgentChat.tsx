@@ -22,6 +22,7 @@ import type {
     ToolPlugin,
 } from '../types.js';
 import { Composer } from './Composer.js';
+import { FollowupQueue } from './FollowupQueue.js';
 import { MessageList } from './MessageList.js';
 import { RightPanel } from './RightPanel.js';
 import { SettingsView } from './SettingsView.js';
@@ -55,6 +56,9 @@ export interface AgentChatProps {
     renderSettings?: (defaultItems: React.ReactNode) => React.ReactNode;
     /** Builds the thread list's footer tray from its built-in items (the Settings button). */
     renderThreadListFooter?: (defaultItems: React.ReactNode) => React.ReactNode;
+    /** Builds what is pinned above the composer from the built-in `FollowupQueue`, e.g. to
+     *  replace it with a custom view of `controller.followups`. */
+    renderFollowups?: (defaultView: React.ReactNode) => React.ReactNode;
     className?: string;
     style?: React.CSSProperties;
 }
@@ -92,6 +96,7 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
         };
     }, [ownedController]);
 
+    const followupQueue = <FollowupQueue controller={controller} />;
     const shellProps = themeProps(p.theme ?? config.theme, cx('arc-shell', p.className), p.style);
 
     const chatColumn = (
@@ -108,11 +113,14 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
                 onClickPath={handleClickPath}
                 onClickSymbol={handleClickSymbol}
                 footer={(
-                    <Composer
-                        controller={controller}
-                        placeholder={p.placeholder}
-                        onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
-                    />
+                    <div className="arc-composer-dock">
+                        {p.renderFollowups ? p.renderFollowups(followupQueue) : followupQueue}
+                        <Composer
+                            controller={controller}
+                            placeholder={p.placeholder}
+                            onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
+                        />
+                    </div>
                 )}
             />}
         </div>

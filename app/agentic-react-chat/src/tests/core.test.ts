@@ -18,6 +18,7 @@ import type {
     QuestionRecord,
     ThreadMeta,
     ThreadStore,
+    ToolDefinition,
     ToolPlugin,
     WorkspaceAdapter,
 } from '../types.js';
@@ -187,6 +188,7 @@ describe('makeOpenAIProvider', () => {
         expect(events).toEqual([
             { kind: 'reasoning', text: 'Think ' },
             { kind: 'reasoning', text: 'more.' },
+            { kind: 'reasoning_end' },
             { kind: 'content', text: 'Checking file.' },
             { kind: 'tool_call', id: 'call_1', name: 'read_file', arguments: { path: 'a.txt' } },
             {
@@ -250,6 +252,8 @@ describe('makeAnthropicProvider', () => {
                     index: 0,
                     delta: { type: 'thinking_delta', thinking: 'Reasoning step.' },
                 })}\n\n`,
+            'event: content_block_stop\n'
+                + `data: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}\n\n`,
             'event: content_block_delta\n'
                 + `data: ${JSON.stringify({
                     type: 'content_block_delta',
@@ -314,6 +318,8 @@ describe('makeAnthropicProvider', () => {
                 },
                 { role: 'tool', toolCallId: 't1', content: 'res1' },
                 { role: 'tool', toolCallId: 't2', content: 'res2' },
+                { role: 'assistant', content: '', reasoning: 'Cut off by a follow-up' },
+                { role: 'user', content: 'Follow-up' },
             ],
             tools: [{
                 name: 'lookup',
@@ -348,16 +354,18 @@ describe('makeAnthropicProvider', () => {
                 content: [
                     { type: 'tool_result', tool_use_id: 't1', content: 'res1' },
                     { type: 'tool_result', tool_use_id: 't2', content: 'res2' },
+                    { type: 'text', text: 'Follow-up' },
                 ],
             },
         ]);
 
-        expect(events.slice(0, 3)).toEqual([
+        expect(events.slice(0, 4)).toEqual([
             { kind: 'reasoning', text: 'Reasoning step.' },
+            { kind: 'reasoning_end' },
             { kind: 'content', text: 'Answer text.' },
             { kind: 'tool_call', id: 'toolu_1', name: 'lookup', arguments: { q: 'cats' } },
         ]);
-        const done = events[3];
+        const done = events[4];
         expect(done.kind).toBe('done');
         if (done.kind === 'done') {
             expect(done.finish).toBe('tool_calls');
@@ -770,6 +778,57 @@ describe('ChatController', () => {
 
         await ctrl.deleteMarginNote(note1.id);
         expect(ctrl.annotations.notes).toHaveLength(0);
+    });
+
+    it('retries a failed request by replacing its empty turn', async () => {
+        const { ctrl, calls } = await sendAndFail([async function* () {
+            throw new Error('No model is loaded');
+        }]);
+        expect(ctrl.turns[1].error).toBe('No model is loaded');
+
+        await ctrl.retry(ctrl.turns[1].id);
+        expect(summarizeTurns(ctrl.turns)).toEqual(['go', 'A:Retried']);
+        expect(calls[1].messages).toEqual(calls[0].messages);
+    });
+
+    it('retries a response that failed midway by continuing after its partial output', async () => {
+        const { ctrl, calls } = await sendAndFail([async function* () {
+            yield { kind: 'content', text: 'Partial' };
+            throw new Error('Connection reset');
+        }]);
+
+        await ctrl.retry(ctrl.turns[1].id);
+        expect(summarizeTurns(ctrl.turns)).toEqual(['go', 'A:Partial', 'A:Retried']);
+        expect(ctrl.turns[1].error).toBe('Connection reset');
+        expect(calls[1].messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Partial' });
+    });
+
+    it('keeps text that failed after a tool round in the history it retries with', async () => {
+        const { ctrl, calls } = await sendAndFail([
+            async function* () {
+                yield { kind: 'tool_call', id: 'c1', name: 'probe', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+            },
+            async function* () {
+                yield { kind: 'content', text: 'Partial after tool' };
+                throw new Error('Connection reset');
+            },
+        ], [makeToolPlugin('probe', async () => ({ ok: true, text: 'probed' }))]);
+
+        await ctrl.retry(ctrl.turns[1].id);
+        expect(calls[2].messages.slice(-3)).toMatchObject([
+            { role: 'assistant', toolCalls: [{ id: 'c1' }] },
+            { role: 'tool', content: 'probed' },
+            { role: 'assistant', content: 'Partial after tool' },
+        ]);
+    });
+
+    it('retries only the failed last turn', async () => {
+        const { ctrl, calls } = await sendAndFail([async function* () {
+            throw new Error('Down');
+        }]);
+        await ctrl.retry(ctrl.turns[0].id);
+        expect(calls).toHaveLength(1);
     });
 
     it('supports blocking timed ask_user questions (answer and timeout)', async () => {
@@ -1274,3 +1333,301 @@ describe('conversation isolation', () => {
         await a;
     });
 });
+
+describe('follow-ups sent while the agent works', () => {
+    it('queues them and sends the whole queue together when the agent stops', async () => {
+        const gate = makeGate();
+        const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+            if (call === 1) {
+                yield { kind: 'content', text: 'Working' };
+                await gate.promise;
+            }
+            yield* reply(`Reply ${call}`);
+        });
+        const ctrl = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        const run = ctrl.send('one');
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        ctrl.setComposerDraft('two');
+        await ctrl.send('two');
+        await ctrl.send('three');
+        expect(ctrl.followups.map(f => [f.text, f.soon])).toEqual([['two', false], ['three', false]]);
+        expect(ctrl.composerDraft).toBe('');
+
+        gate.open();
+        await run;
+        expect(ctrl.followups).toEqual([]);
+        expect(summarizeTurns(ctrl.turns)).toEqual(['one', 'A:WorkingReply 1', 'two', 'three', 'A:Reply 2']);
+        expect(calls[1].messages.slice(-2)).toEqual([
+            { role: 'user', content: 'two', pictures: undefined },
+            { role: 'user', content: 'three', pictures: undefined },
+        ]);
+    });
+
+    it('delivers Send soon messages right after the running tool calls finish', async () => {
+        const toolGate = makeGate();
+        const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+            if (call === 1) {
+                yield { kind: 'tool_call', id: 'c1', name: 'wait', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+                return;
+            }
+            yield* reply('Steered');
+        });
+        const ctrl = new ChatController({
+            provider, store: makeMemoryStore(), autoTitle: false,
+            plugins: [makeToolPlugin('wait', async () => {
+                await toolGate.promise;
+                return { ok: true, text: 'waited' };
+            })],
+        });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.turns.at(-1)?.toolCalls?.[0]?.running).toBe(true));
+        await ctrl.send('steer');
+        ctrl.setFollowupSoon(ctrl.followups[0].id, true);
+        expect(ctrl.followups[0].soon).toBe(true);
+
+        toolGate.open();
+        await run;
+        expect(calls).toHaveLength(2);
+        expect(calls[1].messages.slice(-3)).toMatchObject([
+            { role: 'assistant', toolCalls: [{ id: 'c1' }] },
+            { role: 'tool', toolCallId: 'c1', content: 'waited' },
+            { role: 'user', content: 'steer' },
+        ]);
+        expect(summarizeTurns(ctrl.turns)).toEqual(['go', 'A:', 'steer', 'A:Steered']);
+    });
+
+    it.each([
+        {
+            name: 'a finished thought',
+            events: [
+                { kind: 'reasoning', text: ' more' },
+                { kind: 'reasoning_end' },
+                { kind: 'content', text: 'never sent' },
+            ] satisfies InferenceEvent[],
+            cutOff: { content: '', reasoning: 'Thinking more' },
+        },
+        {
+            name: 'a newline',
+            events: [
+                { kind: 'content', text: 'Line one' },
+                { kind: 'content', text: ' ends\nnext' },
+                { kind: 'content', text: 'never sent' },
+            ] satisfies InferenceEvent[],
+            cutOff: { content: 'Line one ends\nnext', reasoning: 'Thinking' },
+        },
+    ])('delivers Send soon messages mid-response at $name once the delay has passed', async ({ events, cutOff }) => {
+        const { ctrl, calls } = await runSendSoonMidResponse(events, 0);
+        expect(calls[1].messages.slice(-2)).toEqual([
+            { role: 'assistant', ...cutOff },
+            { role: 'user', content: 'steer', pictures: undefined },
+        ]);
+        expect(summarizeTurns(ctrl.turns)).toEqual(['go', `A:${cutOff.content}`, 'steer', 'A:Steered']);
+    });
+
+    it('lets a response younger than the delay continue past newlines and finished thoughts', async () => {
+        const { calls } = await runSendSoonMidResponse([
+            { kind: 'reasoning_end' },
+            { kind: 'content', text: 'All\n' },
+            { kind: 'content', text: 'done' },
+        ], 60_000);
+        expect(calls[1].messages.slice(-2)).toEqual([
+            { role: 'assistant', content: 'All\ndone', reasoning: 'Thinking' },
+            { role: 'user', content: 'steer', pictures: undefined },
+        ]);
+    });
+
+    it('interrupts running tool calls when the follow-up behavior is "now"', async () => {
+        const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+            if (call === 1) {
+                yield { kind: 'tool_call', id: 'c1', name: 'wait', arguments: {} };
+                yield { kind: 'tool_call', id: 'c2', name: 'wait', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+                return;
+            }
+            yield* reply('Redirected');
+        });
+        const ctrl = new ChatController({
+            provider, store: makeMemoryStore(), autoTitle: false, followupMode: 'now',
+            plugins: [makeToolPlugin('wait', async (_args, ctx) => {
+                await new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }));
+                return { ok: false, text: 'aborted' };
+            })],
+        });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.turns.at(-1)?.toolCalls?.[0]?.running).toBe(true));
+        await ctrl.send('do this instead');
+        await run;
+
+        expect(ctrl.followups).toEqual([]);
+        expect(calls[1].messages.slice(-4)).toMatchObject([
+            { role: 'assistant', toolCalls: [{ id: 'c1' }, { id: 'c2' }] },
+            { role: 'tool', toolCallId: 'c1', content: 'aborted' },
+            { role: 'tool', toolCallId: 'c2', content: 'Cancelled by user.' },
+            { role: 'user', content: 'do this instead' },
+        ]);
+        expect(summarizeTurns(ctrl.turns)).toEqual(['go', 'A:', 'do this instead', 'A:Redirected']);
+        expect(ctrl.busy).toBe(false);
+    });
+
+    it('keeps the queue after Stop; Edit prepends to the composer and Send soon then sends at once', async () => {
+        const { provider, calls } = makeScriptedProvider(async function* ({ signal }, call) {
+            if (call === 1) {
+                yield { kind: 'content', text: 'waiting' };
+                await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+                return;
+            }
+            yield* reply('Reply');
+        });
+        const ctrl = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        const run = ctrl.send('one');
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        await ctrl.send('two', [{ url: 'data:image/png;base64,AAAA' }]);
+        await ctrl.send('three');
+        ctrl.stop();
+        await run;
+        expect(ctrl.followups.map(f => f.text)).toEqual(['two', 'three']);
+
+        ctrl.setComposerDraft('draft');
+        ctrl.setComposerPictures([{ url: 'data:image/png;base64,BBBB' }]);
+        ctrl.editFollowup(ctrl.followups[0].id);
+        expect(ctrl.composerDraft).toBe('two\n\ndraft');
+        expect(ctrl.composerPictures.map(pic => pic.url)).toEqual([
+            'data:image/png;base64,AAAA', 'data:image/png;base64,BBBB',
+        ]);
+        expect(ctrl.followups.map(f => f.text)).toEqual(['three']);
+
+        ctrl.setFollowupSoon(ctrl.followups[0].id, true);
+        await vi.waitFor(() => expect(summarizeTurns(ctrl.turns).at(-1)).toBe('A:Reply'));
+        expect(summarizeTurns(ctrl.turns).slice(-2)).toEqual(['three', 'A:Reply']);
+        expect(ctrl.followups).toEqual([]);
+    });
+
+    it('keeps the partial response in history when an interrupted provider throws', async () => {
+        const { provider, calls } = makeScriptedProvider(async function* ({ signal }, call) {
+            if (call === 1) {
+                yield { kind: 'tool_call', id: 'c1', name: 'noop', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+                return;
+            }
+            if (call === 2) {
+                yield { kind: 'content', text: 'Partial' };
+                await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+                throw new Error('aborted');
+            }
+            yield* reply('Redirected');
+        });
+        const ctrl = new ChatController({
+            provider, store: makeMemoryStore(), autoTitle: false, followupMode: 'now',
+            plugins: [makeToolPlugin('noop', async () => ({ ok: true, text: 'ok' }))],
+        });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.turns.at(-1)?.content).toBe('Partial'));
+        await ctrl.send('steer');
+        await run;
+        expect(calls[2].messages.slice(-2)).toEqual([
+            { role: 'assistant', content: 'Partial' },
+            { role: 'user', content: 'steer', pictures: undefined },
+        ]);
+    });
+
+    it('applies the SendOverrides of a queued message when delivering it', async () => {
+        const gate = makeGate();
+        const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+            if (call === 1) {
+                await gate.promise;
+            }
+            yield* reply(`Reply ${call}`);
+        });
+        const ctrl = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        const run = ctrl.send('one', undefined, { effort: 'low' });
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        await ctrl.send('two', undefined, { effort: 'high', temperature: 0.8 });
+        gate.open();
+        await run;
+        expect(calls[1]).toMatchObject({ effort: 'high', temperature: 0.8 });
+        expect(ctrl.turns[2]).toMatchObject({ content: 'two', effort: 'high' });
+    });
+
+    it('ignores Interrupt for a follow-up that is no longer queued', async () => {
+        const { provider, calls } = makeScriptedProvider(async function* ({ signal }) {
+            yield { kind: 'content', text: 'waiting' };
+            await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+        });
+        const ctrl = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        ctrl.interruptWithFollowup('stale');
+        expect(calls[0].signal!.aborted).toBe(false);
+        ctrl.stop();
+        await run;
+    });
+});
+
+async function runSendSoonMidResponse(events: readonly InferenceEvent[], followupDelayMs: number) {
+    const gate = makeGate();
+    const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+        if (call === 1) {
+            yield { kind: 'reasoning', text: 'Thinking' };
+            await gate.promise;
+            yield* events;
+            yield { kind: 'done', metrics: {}, finish: 'stop' };
+            return;
+        }
+        yield* reply('Steered');
+    });
+    const ctrl = new ChatController({
+        provider, store: makeMemoryStore(), autoTitle: false, followupMode: 'soon', followupDelayMs,
+    });
+    const run = ctrl.send('go');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await ctrl.send('steer');
+    expect(ctrl.followups[0].soon).toBe(true);
+    gate.open();
+    await run;
+    expect(calls).toHaveLength(2);
+    return { ctrl, calls };
+}
+
+/** Sends 'go' to a provider that runs `scripts` on its first calls and replies 'Retried' after. */
+async function sendAndFail(scripts: Array<() => AsyncGenerator<InferenceEvent>>, plugins: ToolPlugin[] = []) {
+    const { provider, calls } = makeScriptedProvider((_request, call) => scripts[call - 1]?.() ?? reply('Retried'));
+    const ctrl = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false, plugins });
+    await ctrl.send('go');
+    return { ctrl, calls };
+}
+
+function makeScriptedProvider(
+    script: (request: InferenceRequest, call: number) => AsyncGenerator<InferenceEvent>,
+): { provider: InferenceProvider; calls: InferenceRequest[] } {
+    const calls: InferenceRequest[] = [];
+    const provider: InferenceProvider = {
+        id: 'scripted',
+        streamChat(request) {
+            calls.push({ ...request, messages: structuredClone(request.messages) });
+            return script(request, calls.length);
+        },
+    };
+    return { provider, calls };
+}
+
+async function* reply(text: string): AsyncGenerator<InferenceEvent> {
+    yield { kind: 'content', text };
+    yield { kind: 'done', metrics: {}, finish: 'stop' };
+}
+
+function makeToolPlugin(name: string, execute: ToolDefinition['execute']): ToolPlugin {
+    return { id: name, tools: [{ name, description: name, parameters: { type: 'object' }, execute }] };
+}
+
+function makeGate(): { promise: Promise<void>; open(): void } {
+    let open!: () => void;
+    const promise = new Promise<void>(resolve => {
+        open = resolve;
+    });
+    return { promise, open };
+}
+
+function summarizeTurns(turns: readonly ChatTurn[]): string[] {
+    return turns.map(turn => (turn.role === 'user' ? turn.content : `A:${turn.content}`));
+}

@@ -6,7 +6,7 @@
 [subrepo]
 	remote = ../agentic-react-chat
 	branch = main
-	commit = 8f9837bd0f01c8e48a73a1c31d8cf2e6c5079796
-	parent = 57c7a6cd6bce273220c8a316e2d326be0a06aee8
+	commit = 2d27e06dc340861d4208c2506e88957c956386b1
+	parent = 49d6f8951fc1ecb18cf9334e66f3da8cb766d6d4
 	method = merge
 	cmdver = 0.4.9

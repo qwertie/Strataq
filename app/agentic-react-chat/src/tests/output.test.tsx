@@ -1,16 +1,17 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { marked } from 'marked';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatConfig } from '../config.js';
-import { BlockGutter, computeTokenBars, estimateTokens } from '../output/BlockGutter.js';
+import { BlockGutter, computeHiddenBars, sumHiddenSizes } from '../output/BlockGutter.js';
 import { MarginNotes } from '../output/MarginNotes.js';
 import { getMarkdownTableColumnWidths, MarkdownTable } from '../output/MarkdownTable.js';
 import { MarkdownView } from '../output/MarkdownView.js';
 import { QuestionCard } from '../output/QuestionCard.js';
 import { makeRepeatDetector } from '../output/repeat-detector.js';
-import { ToolCallCard } from '../output/ToolCallCard.js';
+import { measureToolSize, ToolCallCard } from '../output/ToolCallCard.js';
 import { findWorkGroups, formatWorkDuration } from '../output/work-groups.js';
 import type {
     ChatTurn, MarginNote, ParsedMarkdownTable, QuestionRecord, ToolCallRecord, TurnPart,
@@ -88,32 +89,25 @@ describe('makeRepeatDetector', () => {
     });
 });
 
-describe('computeTokenBars & estimateTokens', () => {
-    it('estimates tokens as ceil(chars / 4)', () => {
-        expect(estimateTokens('')).toBe(0);
-        expect(estimateTokens('a')).toBe(1);
-        expect(estimateTokens('abcd')).toBe(1);
-        expect(estimateTokens('abcde')).toBe(2);
-    });
-
+describe('computeHiddenBars', () => {
     it('computes exact bar widths, heights, gaps, and wrapping at 49px', () => {
-        expect(computeTokenBars(0)).toEqual([]);
-        expect(computeTokenBars(-50)).toEqual([]);
+        expect(computeHiddenBars(0)).toEqual([]);
+        expect(computeHiddenBars(-50)).toEqual([]);
 
-        expect(computeTokenBars(5)).toEqual([
+        expect(computeHiddenBars(5)).toEqual([
             { widthPx: 2, heightPx: 4, gapTopPx: 0 },
         ]);
-        expect(computeTokenBars(100)).toEqual([
+        expect(computeHiddenBars(400)).toEqual([
             { widthPx: 10, heightPx: 4, gapTopPx: 0 },
         ]);
-        expect(computeTokenBars(490)).toEqual([
+        expect(computeHiddenBars(1960)).toEqual([
             { widthPx: 49, heightPx: 4, gapTopPx: 0 },
         ]);
-        expect(computeTokenBars(500)).toEqual([
+        expect(computeHiddenBars(2000)).toEqual([
             { widthPx: 49, heightPx: 4, gapTopPx: 0 },
             { widthPx: 1, heightPx: 4, gapTopPx: 1 },
         ]);
-        expect(computeTokenBars(1200)).toEqual([
+        expect(computeHiddenBars(4800)).toEqual([
             { widthPx: 49, heightPx: 4, gapTopPx: 0 },
             { widthPx: 49, heightPx: 4, gapTopPx: 1 },
             { widthPx: 22, heightPx: 4, gapTopPx: 1 },
@@ -121,8 +115,8 @@ describe('computeTokenBars & estimateTokens', () => {
     });
 
     it('shrinks bars to 3px when there are more than 4 rows', () => {
-        expect(computeTokenBars(1960).map(row => row.heightPx)).toEqual([4, 4, 4, 4]);
-        expect(computeTokenBars(2000).map(row => row.heightPx)).toEqual([3, 3, 3, 3, 3]);
+        expect(computeHiddenBars(7840).map(row => row.heightPx)).toEqual([4, 4, 4, 4]);
+        expect(computeHiddenBars(8000).map(row => row.heightPx)).toEqual([3, 3, 3, 3, 3]);
     });
 });
 
@@ -174,38 +168,111 @@ describe('MarkdownView', () => {
         expect(codespanSpy.mock.calls.filter(([arg]) => arg.text === 'gamma')).toHaveLength(1);
     });
 
-    it('throttles streaming renders to <= 4 Hz (250ms) and flushes immediately when streaming ends', () => {
+    it('fades in streamed text every 100ms and renders it as Markdown every 500ms or after a newline', () => {
         vi.useFakeTimers();
-        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-
-        const { rerender } = render(
-            <MarkdownView text="Chunk 0" streaming turnId="t1" turnIndex={0} />,
+        vi.setSystemTime(0);
+        const view = (text: string, streaming = true) => (
+            <MarkdownView text={text} streaming={streaming} turnId="t1" turnIndex={0} />
         );
-        expect(screen.getByText('Chunk 0')).toBeInTheDocument();
-
-        act(() => {
-            vi.advanceTimersByTime(50);
+        const { container, rerender } = render(view('Hello'));
+        const paragraphs = () => [...container.querySelectorAll('.arc-md-p')];
+        const fresh = () => [...container.querySelectorAll('.arc-md-fresh')].map(el => el.textContent);
+        const advance = (ms: number) => act(() => {
+            vi.advanceTimersByTime(ms);
         });
-        rerender(<MarkdownView text="Chunk 1" streaming turnId="t1" turnIndex={0} />);
-        expect(screen.getByText('Chunk 0')).toBeInTheDocument();
-        expect(screen.queryByText('Chunk 1')).not.toBeInTheDocument();
 
+        advance(50);
+        rerender(view('Hello **wor'));
+        expect(fresh()).toEqual([]);
+        advance(50);
+        expect(fresh()).toEqual([' **wor']);
+        advance(50);
+        rerender(view('Hello **world**'));
+        advance(50);
+        expect(fresh()).toEqual([' **wor', 'ld**']);
+        expect(paragraphs()[0]).toContainElement(container.querySelector('.arc-md-fresh'));
+
+        advance(300);
+        expect(fresh()).toEqual([]);
+        expect(paragraphs()[0].querySelector('strong')).toHaveTextContent('world');
+
+        rerender(view('Hello **world**\n\nNext'));
+        expect(paragraphs()).toHaveLength(2);
+        rerender(view('Hello **world**\n\nNext part.\n\n'));
+        rerender(view('Hello **world**\n\nNext part.\n\nThird'));
+        expect(fresh()).toEqual(['Third']);
+        expect(paragraphs()).toHaveLength(3);
+        expect(paragraphs()[2]).toHaveTextContent('Third');
+
+        rerender(view('Hello **world**\n\nNext part.\n\nThird *one*', false));
+        expect(fresh()).toEqual([]);
+        expect(paragraphs()[2].querySelector('em')).toHaveTextContent('one');
+    });
+
+    it('re-lexes only the last block and renders only the new rows of a streaming table', () => {
+        const lexer = vi.spyOn(marked, 'lexer');
+        const codespan = vi.fn((_: { text: string }, fallback: () => React.ReactNode) => fallback());
+        const renderers = { codespan };
+        const view = (text: string) => (
+            <MarkdownView text={text} streaming streamRenderIntervalMs={0} turnId="t1" turnIndex={0}
+                renderers={renderers} />
+        );
+        const table = 'Intro.\n\n| A |\n|---|\n| `one` |\n';
+        const { rerender } = render(view(table));
+        rerender(view(`${table}| \`two\` |\n`));
+        expect(lexer).toHaveBeenLastCalledWith('| A |\n|---|\n| `one` |\n| `two` |\n');
+        expect(codespan.mock.calls.map(([arg]) => arg.text)).toEqual(['one', 'two']);
+        lexer.mockRestore();
+    });
+
+    it('Regression_2026_12_10 parses appended text like a fresh parse', () => {
+        expectLikeFreshParse(Array(6).fill('a').join('\r\n\r\n'), Array(6).fill('a').join('\r\n\r\n') + 'b');
+        expectLikeFreshParse('hello\n***', 'hello\n***world***');
+        expectLikeFreshParse('> [ref]: /url\n\n[ref]', '> [ref]: /url\n\n[ref] more');
+
+        function expectLikeFreshParse(before: string, after: string) {
+            const view = (text: string, streaming: boolean) => (
+                <MarkdownView text={text} streaming={streaming} streamRenderIntervalMs={0} turnId="t1" turnIndex={0} />
+            );
+            const { container, rerender } = render(view(before, true));
+            rerender(view(after, false));
+            expect(container.innerHTML).toBe(render(view(after, false)).container.innerHTML);
+            cleanup();
+        }
+    });
+
+    it('Regression_2026_12_11 drops retracted spans and keeps spans out of open code fences', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        const view = (text: string) => <MarkdownView text={text} streaming turnId="t1" turnIndex={0} />;
+        const { container, rerender } = render(view('Hello'));
+        const fresh = () => container.querySelector('.arc-md-fresh');
+        rerender(view('Hello world'));
         act(() => {
             vi.advanceTimersByTime(100);
         });
-        rerender(<MarkdownView text="Chunk 2" streaming turnId="t1" turnIndex={0} />);
-        expect(screen.getByText('Chunk 0')).toBeInTheDocument();
+        expect(fresh()).toHaveTextContent('world');
+        rerender(view('Hello'));
+        expect(fresh()).toBeNull();
 
+        rerender(view('```\n\n'));
+        rerender(view('```\n\nhello'));
         act(() => {
             vi.advanceTimersByTime(100);
         });
-        expect(screen.getByText('Chunk 2')).toBeInTheDocument();
+        expect(fresh()).toBeNull();
+    });
 
-        act(() => {
-            vi.advanceTimersByTime(30);
-        });
-        rerender(<MarkdownView text="Chunk 3 final" streaming={false} turnId="t1" turnIndex={0} />);
-        expect(screen.getByText('Chunk 3 final')).toBeInTheDocument();
+    it('Regression_2026_12_12 gives cached table rows the current callbacks', () => {
+        const view = (onClickSymbol: (symbol: string) => void) => (
+            <MarkdownView text={'| A |\n|---|\n| `symbol` |\n'} streaming turnId="t1" turnIndex={0}
+                onClickSymbol={onClickSymbol} />
+        );
+        const second = vi.fn();
+        const { rerender } = render(view(vi.fn()));
+        rerender(view(second));
+        fireEvent.click(screen.getByText('symbol'));
+        expect(second).toHaveBeenCalledWith('symbol');
     });
 
     it('passes ParsedMarkdownTable to custom renderers.table (including via ChatConfig)', () => {
@@ -369,7 +436,10 @@ describe('MarkdownTable', () => {
         const [num, description, link, word] = getMarkdownTableColumnWidths(makeTable(
             ['#', 'Description', 'Link', 'W'],
             [
-                ['1', 'A fairly long description of the first item in this table', '[docs](https://example.com/a/b/c)', 'a'],
+                [
+                    '1', 'A fairly long description of the first item in this table',
+                    '[docs](https://example.com/a/b/c)', 'a',
+                ],
                 ['2', 'Short', '[x](https://example.com)', 'supercalifragilistic'],
             ],
         ));
@@ -413,11 +483,43 @@ describe('MarkdownTable', () => {
 });
 
 describe('BlockGutter', () => {
-    it('collapses to a single truncated preview line and reveals token bars when hiddenTokens > 0', () => {
+    it('sizes hidden bars from barChars and titles them with characters', () => {
+        const { container } = render(
+            <BlockGutter
+                collapsed
+                hiddenSize={{ chars: 1000, barChars: 2400 }}
+                collapsedPreview="Preview"
+                onToggleCollapse={vi.fn()}
+            >
+                <p>Preview</p>
+            </BlockGutter>,
+        );
+
+        const bars = container.querySelectorAll('.arc-token-bar');
+        expect(bars).toHaveLength(2);
+        expect(container.querySelector('.arc-token-bars')).toHaveAttribute('title', '1000 hidden characters');
+    });
+
+    it('titles hidden bars with the reported tokens when every hidden part has a count', () => {
+        const { container } = render(
+            <BlockGutter
+                collapsed
+                hiddenSize={{ chars: 48, barChars: 1000, tokens: 250 }}
+                collapsedPreview="Preview"
+                onToggleCollapse={vi.fn()}
+            >
+                <p>Preview</p>
+            </BlockGutter>,
+        );
+
+        expect(container.querySelector('.arc-token-bars')).toHaveAttribute('title', '250 hidden tokens');
+    });
+
+    it('collapses to a single truncated preview line and reveals hidden bars when barChars > 0', () => {
         const { container, rerender } = render(
             <BlockGutter
                 collapsed={false}
-                hiddenTokens={0}
+                hiddenSize={{ chars: 0, barChars: 0 }}
                 collapsedPreview="Important summary text that truncates on one line"
                 onToggleCollapse={vi.fn()}
             >
@@ -436,7 +538,7 @@ describe('BlockGutter', () => {
         rerender(
             <BlockGutter
                 collapsed
-                hiddenTokens={600}
+                hiddenSize={{ chars: 2400, barChars: 2400 }}
                 collapsedPreview="Important summary text that truncates on one line"
                 onToggleCollapse={onToggle}
             >
@@ -444,6 +546,7 @@ describe('BlockGutter', () => {
             </BlockGutter>,
         );
 
+        expect(container.querySelector('.arc-token-bars')).toHaveAttribute('title', '2400 hidden characters');
         const expandBtn = screen.getByRole('button', { name: 'Expand block' });
         expect(expandBtn).toHaveTextContent('▸');
         const preview = container.querySelector('.arc-collapsed-line');
@@ -576,7 +679,7 @@ describe('MarginNotes', () => {
 });
 
 describe('ToolCallCard', () => {
-    it('is collapsed by default with a hidden token bar and expands to show args, result, and pictures', () => {
+    it('is collapsed by default with a hidden character bar and expands to show args, result, and pictures', () => {
         const record: ToolCallRecord = {
             id: 'tc1',
             name: 'read_file',
@@ -596,6 +699,7 @@ describe('ToolCallCard', () => {
         expect(container.querySelector('.arc-collapsed-line')).toHaveTextContent('42ms');
         const bar = container.querySelector('.arc-token-bar');
         expect(bar).toHaveStyle({ width: '25px', height: '4px' });
+        expect(container.querySelector('.arc-token-bars')).toHaveAttribute('title', '250 hidden tokens');
 
         hoverBlock(container);
         fireEvent.click(screen.getByRole('button', { name: 'Expand block' }));
@@ -648,6 +752,41 @@ describe('ToolCallCard', () => {
         );
 
         expect(screen.getByTestId('custom-tool-body')).toHaveTextContent('Custom: custom_tool');
+    });
+});
+
+describe('measureToolSize & sumHiddenSizes', () => {
+    it('counts the characters and sizes bars from four characters per reported token', () => {
+        const record: ToolCallRecord = {
+            id: 'tc1',
+            name: 'read_file',
+            arguments: { path: 'a' },
+            result: { ok: true, text: 'abc', estimatedTokens: 250 },
+        };
+
+        expect(measureToolSize(record)).toEqual({ chars: 15, barChars: 1000, tokens: 250 });
+    });
+
+    it('sizes bars from the characters of the JSON arguments and result text otherwise', () => {
+        const record: ToolCallRecord = {
+            id: 'tc1',
+            name: 'read_file',
+            arguments: { path: 'a' },
+            result: { ok: true, text: 'abc' },
+        };
+
+        expect(measureToolSize(record)).toEqual({ chars: 15, barChars: 15 });
+        expect(measureToolSize({ ...record, result: undefined })).toEqual({ chars: 12, barChars: 12 });
+    });
+
+    it('adds characters and bar characters, and tokens only when every part has them', () => {
+        expect(sumHiddenSizes([{ chars: 4, barChars: 4 }, { chars: 8, barChars: 1000 }]))
+            .toEqual({ chars: 12, barChars: 1004 });
+        expect(sumHiddenSizes([{ chars: 15, barChars: 1000, tokens: 250 }, { chars: 15, barChars: 1000, tokens: 250 }]))
+            .toEqual({ chars: 30, barChars: 2000, tokens: 500 });
+        expect(sumHiddenSizes([{ chars: 15, barChars: 1000, tokens: 250 }, { chars: 8, barChars: 8 }]))
+            .toEqual({ chars: 23, barChars: 1008 });
+        expect(sumHiddenSizes([])).toEqual({ chars: 0, barChars: 0 });
     });
 });
 

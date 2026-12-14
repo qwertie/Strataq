@@ -33,7 +33,7 @@ interface ContextMenuState {
 }
 
 /** Sidebar listing threads with full-conversation search, inline rename, a right-click context
- *  menu (Archive, Rename, Settle, Delete) and a Settings button. Active and settled threads go in
+ *  menu (Settle, Rename, Archive, Delete) and a Settings button. Active and settled threads go in
  *  two `TreeList`s, which group them under working folders if `controller.groupByFolder`, and
  *  which share one selection: the active thread (none while settings are open). */
 export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
@@ -228,9 +228,9 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
                         role="menuitem"
                         className="arc-context-menu-item"
                         disabled={isMenuThreadBusy}
-                        onClick={() => handleArchive(menuThread)}
+                        onClick={() => handleToggleSettled(menuThread)}
                     >
-                        {menuThread.archived ? t('Unarchive') : t('Archive')}
+                        {menuThread.settled ? t('Unsettle') : t('Settle')}
                     </button>
                     <button
                         type="button"
@@ -246,9 +246,9 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
                         role="menuitem"
                         className="arc-context-menu-item"
                         disabled={isMenuThreadBusy}
-                        onClick={() => handleToggleSettled(menuThread)}
+                        onClick={() => handleArchive(menuThread)}
                     >
-                        {menuThread.settled ? t('Unsettle') : t('Settle')}
+                        {menuThread.archived ? t('Unarchive') : t('Archive')}
                     </button>
                     <button
                         type="button"
@@ -389,7 +389,14 @@ export const ThreadList = reactive(function ThreadList(p: ThreadListProps) {
                         }}
                     />
                 ) : (
-                    <div className="arc-thread-title">{thread.title}</div>
+                    <div className="arc-thread-title">
+                        {!controller.groupByFolder && thread.workingFolder && (
+                            <span className="arc-thread-folder-name" title={thread.workingFolder}>
+                                {getBaseName(thread.workingFolder)}
+                            </span>
+                        )}
+                        {thread.title}
+                    </div>
                 )}
 
                 {(previewText || thread.archived) && (

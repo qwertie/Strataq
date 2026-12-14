@@ -9,15 +9,19 @@ import type {
     BlockAnnotation, CalloutKind, MarginNote, MarkdownRenderers, ParsedMarkdownTable, PartStyle,
     PostProcessSpan, TextPostProcessor,
 } from '../types.js';
-import { BlockGutter, estimateTokens } from './BlockGutter.js';
+import { BlockGutter, measureTextSize } from './BlockGutter.js';
 import { MarginNotes } from './MarginNotes.js';
 
 /** Props for `MarkdownView`. */
 export interface MarkdownViewProps extends PartStyle {
     text: string;
     streaming?: boolean;
-    /** Max streaming re-render interval in ms (default: 250 = max 4 Hz). */
+    /** How often streamed text is re-rendered as Markdown, besides right after each newline
+     *  (default: 500). */
     streamRenderIntervalMs?: number;
+    /** How often text that arrived since the last Markdown render appears, as fading-in plain
+     *  text at the end of the last paragraph (default: 100). */
+    streamSpanIntervalMs?: number;
     turnId: string;
     turnIndex: number;
     priorAssistantTurns?: readonly { id: string; index: number; content: string }[];
@@ -40,18 +44,33 @@ export interface MarkdownViewProps extends PartStyle {
 
 type PriorTurns = readonly { id: string; index: number; content: string }[];
 
+/** A top-level block; `start` is the offset of `raw` in the text. */
 type AstBlock =
-    | { kind: 'token'; raw: string; token: MarkedToken }
+    | { kind: 'token'; raw: string; start: number; token: MarkedToken }
     | {
         kind: 'callout';
         raw: string;
+        start: number;
         calloutKind: CalloutKind;
         title?: string;
         defaultOpen: boolean;
         tokens: Token[];
     };
 
+type ParsedRow = ParsedMarkdownTable['rows'][number];
+
+/** Streamed text split into Markdown to render and the text after it, in the chunks that
+ *  arrived between renders (shown with a fade-in). */
+interface StreamedText {
+    markdown: string;
+    spans: readonly { start: number; text: string }[];
+}
+
 interface RenderContext {
+    /** Plain text appended to a top-level paragraph. */
+    pending?: ReactNode;
+    /** Table rows rendered last time and this time, so a streaming table renders only new rows. */
+    tableRows?: { prev: Map<string, ParsedRow>; next: Map<string, ParsedRow> };
     turnId: string;
     turnIndex: number;
     blockKey: string;
@@ -65,6 +84,7 @@ interface RenderContext {
 
 interface MarkdownBlockProps {
     block: AstBlock;
+    pending?: ReactNode;
     raw: string;
     blockKey: string;
     sealed: boolean;
@@ -86,6 +106,11 @@ interface MarkdownBlockProps {
 }
 
 const EMPTY_PRIOR_TURNS: PriorTurns = [];
+const EMPTY_SPANS: StreamedText['spans'] = [];
+/** Stands in for the paragraph that streamed text is starting after a blank line. */
+const EMPTY_PARAGRAPH: AstBlock = {
+    kind: 'token', raw: '', start: 0, token: { type: 'paragraph', raw: '', text: '', tokens: [] },
+};
 const EMPTY_POST_PROCESSORS: readonly TextPostProcessor[] = [];
 
 const KNOWN_TOKEN_TYPES = new Set([
@@ -101,6 +126,7 @@ const DETAILS_SINGLE_RE = /^\s*<details(\b[^>]*)>([\s\S]*?)<\/details>\s*$/i;
 const DETAILS_OPEN_RE = /^\s*<details(\b[^>]*)>([\s\S]*)$/i;
 const DETAILS_CLOSE_RE = /<\/details>/i;
 const SUMMARY_RE = /<summary[^>]*>([\s\S]*?)<\/summary>/i;
+const REFERENCE_DEF_RE = /^[ \t>]*\[[^\]\n]+\]:/m;
 const OPEN_ATTR_RE = /(?:^|\s)open(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=\s|$)/i;
 
 const PATH_LIKE_RE = new RegExp(
@@ -118,13 +144,18 @@ const PLAIN_PATH_RE = new RegExp(
 );
 
 /** Renders Markdown via `marked.lexer` into a safe React AST (never using `dangerouslySetInnerHTML`
- *  for standard Markdown), with throttled streaming updates, sealed-block `React.memo` caching,
+ *  for standard Markdown), with streaming updates (throttled Markdown renders that re-lex only the
+ *  last block, plus fading-in plain text between them), sealed-block `React.memo` caching,
  *  pluggable renderers, quasi-markdown callouts, clickable paths/symbols, post-processors,
  *  left-gutter controls, and right-margin notes. */
 export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps) {
     const config = useChatConfig();
-    const intervalMs = p.streamRenderIntervalMs ?? config.streamRenderIntervalMs ?? 250;
-    const effectiveText = useThrottledText(p.text, Boolean(p.streaming), intervalMs);
+    const { markdown, spans } = useStreamedText(
+        p.text,
+        Boolean(p.streaming),
+        p.streamRenderIntervalMs ?? config.streamRenderIntervalMs ?? 500,
+        p.streamSpanIntervalMs ?? config.streamSpanIntervalMs ?? 100,
+    );
 
     const mergedRenderers = useMemo<MarkdownRenderers>(() => {
         if (!config.markdownRenderers && !p.renderers) {
@@ -145,7 +176,19 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
         return [...fromConfig, ...fromProps];
     }, [config.postProcessors, p.postProcessors]);
 
-    const blocks = useMemo(() => parseTopLevelBlocks(effectiveText), [effectiveText]);
+    const blocks = useBlocks(markdown);
+    const last = blocks.at(-1);
+    const startsBlock = !last || (/\n[ \t]*\n\s*$/.test(markdown) && !isUnclosed(last));
+    const continuesParagraph = !startsBlock && last?.kind === 'token' && last.token.type === 'paragraph';
+    const pending = useMemo(() => spans.length > 0 && (
+        <>
+            {continuesParagraph && /\s$/.test(markdown) && ' '}
+            {spans.map(span => (
+                <span key={span.start} className="arc-md-fresh">{span.text}</span>
+            ))}
+        </>
+    ), [spans, markdown]);
+    const shownBlocks = pending && startsBlock ? [...blocks, EMPTY_PARAGRAPH] : blocks;
 
     const notesByBlock = useMemo(() => {
         const map = new Map<string, MarginNote[]>();
@@ -171,9 +214,10 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
 
     return (
         <div {...makePartProps(p, cx('arc-markdown', p.streaming && 'arc-markdown-streaming'))}>
-            {blocks.map((block, index) => {
+            {shownBlocks.map((block, index) => {
                 const blockKey = `${p.blockKeyPrefix ?? ''}b${index}`;
-                const sealed = !p.streaming || index < blocks.length - 1;
+                const isLast = index === shownBlocks.length - 1;
+                const sealed = !p.streaming || !isLast;
                 const annotation = p.annotations?.[blockKey]
                     ?? p.annotations?.[`${p.turnId}:${blockKey}`];
                 const blockNotes = notesByBlock.get(blockKey);
@@ -181,6 +225,7 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
                     <MemoMarkdownBlock
                         key={blockKey}
                         block={block}
+                        pending={isLast && (startsBlock || continuesParagraph) ? pending || undefined : undefined}
                         raw={block.raw}
                         blockKey={blockKey}
                         sealed={sealed}
@@ -209,7 +254,15 @@ export const MarkdownView = reactive(function MarkdownView(p: MarkdownViewProps)
 const MemoMarkdownBlock = React.memo(MarkdownBlock, areBlockPropsEqual);
 
 function MarkdownBlock(p: MarkdownBlockProps) {
+    // Rendered rows depend on the renderers and callbacks too, so they are kept only while those stay
+    const tableRows = useRef<{ deps: readonly unknown[]; rows: Map<string, ParsedRow> }>(undefined);
+    const rowDeps = [p.renderers, p.onClickPath, p.onClickSymbol];
+    const prevRows = tableRows.current && sameArray(tableRows.current.deps, rowDeps)
+        ? tableRows.current.rows
+        : new Map<string, ParsedRow>();
     const ctx: RenderContext = {
+        pending: p.pending,
+        tableRows: p.sealed ? undefined : { prev: prevRows, next: new Map() },
         turnId: p.turnId,
         turnIndex: p.turnIndex,
         blockKey: p.blockKey,
@@ -222,12 +275,13 @@ function MarkdownBlock(p: MarkdownBlockProps) {
     };
 
     const content = renderAstBlock(p.block, ctx);
+    tableRows.current = ctx.tableRows && { deps: rowDeps, rows: ctx.tableRows.next };
     if (!p.enableBlockControls) {
         return <div className="arc-md-block" data-block-key={p.blockKey}>{content}</div>;
     }
 
     const isCollapsed = Boolean(p.annotation?.collapsed);
-    const hiddenTokens = isCollapsed ? estimateTokens(p.raw) : 0;
+    const hiddenSize = isCollapsed ? measureTextSize(p.raw) : undefined;
     const collapsedPreview = extractBlockPreview(p.block);
     const marginNotesNode = p.notes && p.notes.length > 0 ? (
         <MarginNotes
@@ -242,7 +296,7 @@ function MarkdownBlock(p: MarkdownBlockProps) {
         <BlockGutter
             className="arc-md-block"
             annotation={p.annotation}
-            hiddenTokens={hiddenTokens}
+            hiddenSize={hiddenSize}
             collapsedPreview={collapsedPreview}
             originalText={p.raw.trimEnd()}
             onChangeAnnotation={p.onSetAnnotation
@@ -256,59 +310,93 @@ function MarkdownBlock(p: MarkdownBlockProps) {
     );
 }
 
-function useThrottledText(text: string, streaming: boolean, intervalMs: number): string {
-    const [throttled, setThrottled] = useState(text);
-    const lastEmitRef = useRef(Date.now());
-    const latestTextRef = useRef(text);
-    const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    latestTextRef.current = text;
+/** Splits streaming `text` into Markdown to render, updated every `renderMs` and right after
+ *  each newline, and the text after it, revealed in spans every `spanMs`. */
+function useStreamedText(text: string, streaming: boolean, renderMs: number, spanMs: number): StreamedText {
+    const [shown, setShown] = useState<StreamedText>({ markdown: text, spans: EMPTY_SPANS });
+    const shownRef = useRef(shown);
+    const latestText = useRef(text);
+    const lastRender = useRef({ markdown: Date.now(), span: 0 });
+    const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    latestText.current = text;
 
     useEffect(() => {
-        if (!streaming) {
-            if (timerRef.current !== undefined) {
-                clearTimeout(timerRef.current);
-                timerRef.current = undefined;
-            }
-            lastEmitRef.current = Date.now();
-            setThrottled(text);
+        if (streaming) {
+            update();
+        } else {
+            show({ markdown: text, spans: EMPTY_SPANS });
+        }
+    }, [text, streaming, renderMs, spanMs]);
+
+    useEffect(() => () => clearTimeout(timer.current), []);
+
+    return streaming ? shown : { markdown: text, spans: EMPTY_SPANS };
+
+    function update() {
+        clearTimeout(timer.current);
+        const text = latestText.current;
+        const { markdown, spans } = shownRef.current;
+        const now = Date.now();
+        const times = lastRender.current;
+        const lastSpan = spans.at(-1);
+        let shownEnd = lastSpan ? lastSpan.start + lastSpan.text.length : markdown.length;
+        if (text === markdown || !text.startsWith(markdown) || text.length < shownEnd
+            || text.includes('\n', markdown.length) || now - times.markdown >= renderMs) {
+            times.markdown = now;
+            show({ markdown: text, spans: EMPTY_SPANS });
             return;
         }
-        if (text === throttled) {
-            return;
+        if (text.length > shownEnd && now - times.span >= spanMs) {
+            times.span = now;
+            show({ markdown, spans: [...spans, { start: shownEnd, text: text.slice(shownEnd) }] });
+            shownEnd = text.length;
         }
-        const elapsed = Date.now() - lastEmitRef.current;
-        if (elapsed >= intervalMs) {
-            if (timerRef.current !== undefined) {
-                clearTimeout(timerRef.current);
-                timerRef.current = undefined;
-            }
-            lastEmitRef.current = Date.now();
-            setThrottled(text);
-        } else if (timerRef.current === undefined) {
-            timerRef.current = setTimeout(() => {
-                timerRef.current = undefined;
-                lastEmitRef.current = Date.now();
-                setThrottled(latestTextRef.current);
-            }, Math.max(0, intervalMs - elapsed));
+        const nextRender = times.markdown + renderMs;
+        const wakeAt = text.length > shownEnd ? Math.min(times.span + spanMs, nextRender) : nextRender;
+        timer.current = setTimeout(update, Math.max(0, wakeAt - now));
+    }
+
+    function show(next: StreamedText) {
+        clearTimeout(timer.current);
+        const prev = shownRef.current;
+        if (next.markdown !== prev.markdown || next.spans !== prev.spans) {
+            shownRef.current = next;
+            setShown(next);
         }
-    }, [text, streaming, intervalMs, throttled]);
+    }
+}
 
-    useEffect(() => {
-        return () => {
-            if (timerRef.current !== undefined) {
-                clearTimeout(timerRef.current);
-                timerRef.current = undefined;
+/** Parses `text` into top-level blocks. When `text` extends the text parsed last time, it keeps
+ *  the blocks before the last blank line that starts a block (appended text can merge a block
+ *  only into the block right before it) and re-lexes from there, unless reference definitions
+ *  in the kept text could apply to links after it. */
+function useBlocks(text: string): AstBlock[] {
+    const parsed = useRef<{ text: string; blocks: AstBlock[] }>(undefined);
+    return useMemo(() => {
+        const source = text.replace(/\r\n?/g, '\n'); // like marked, so offsets match
+        const prev = parsed.current;
+        let blocks: AstBlock[] | undefined;
+        if (prev && source.startsWith(prev.text)) {
+            let i = prev.blocks.length - 1;
+            while (i > 0 && !followsBlankLine(source, prev.blocks[i].start)) {
+                i--;
             }
-        };
-    }, []);
-
-    return streaming ? throttled : text;
+            const cut = prev.blocks[i];
+            if (cut && source.startsWith(cut.raw, cut.start) && !REFERENCE_DEF_RE.test(source.slice(0, cut.start))) {
+                blocks = [...prev.blocks.slice(0, i), ...parseTopLevelBlocks(source.slice(cut.start), cut.start)];
+            }
+        }
+        blocks ??= parseTopLevelBlocks(source, 0);
+        parsed.current = { text: source, blocks };
+        return blocks;
+    }, [text]);
 }
 
 function areBlockPropsEqual(prev: MarkdownBlockProps, next: MarkdownBlockProps): boolean {
     if (
         prev.blockKey !== next.blockKey
         || prev.raw !== next.raw
+        || prev.pending !== next.pending
         || prev.sealed !== next.sealed
         || prev.turnId !== next.turnId
         || prev.turnIndex !== next.turnIndex
@@ -396,13 +484,21 @@ function sameArray<T>(a: readonly T[], b: readonly T[]): boolean {
     return true;
 }
 
-function parseTopLevelBlocks(text: string): AstBlock[] {
+/** Parses `text`, which starts at offset `base` of the whole text, into top-level blocks. */
+function parseTopLevelBlocks(text: string, base: number): AstBlock[] {
     if (!text) {
         return [];
     }
     const blocks: AstBlock[] = [];
     const lines = text.split('\n');
+    const lineStarts: number[] = [];
+    let offset = base;
+    for (const line of lines) {
+        lineStarts.push(offset);
+        offset += line.length + 1;
+    }
     const mdBuffer: string[] = [];
+    let mdStart = base;
     let codeFenceChar = '';
     let codeFenceLen = 0;
 
@@ -419,7 +515,7 @@ function parseTopLevelBlocks(text: string): AstBlock[] {
                 codeFenceChar = '';
                 codeFenceLen = 0;
             }
-            mdBuffer.push(line);
+            bufferLine(i);
             i++;
             continue;
         }
@@ -428,6 +524,7 @@ function parseTopLevelBlocks(text: string): AstBlock[] {
             const openMatch = DIRECTIVE_OPEN_RE.exec(line.trimEnd());
             if (openMatch) {
                 flushMarkdown();
+                const start = lineStarts[i];
                 const calloutKind = openMatch[1].toLowerCase() as CalloutKind;
                 const title = openMatch[2]?.trim() || undefined;
                 const rawLines: string[] = [line];
@@ -460,6 +557,7 @@ function parseTopLevelBlocks(text: string): AstBlock[] {
                 blocks.push({
                     kind: 'callout',
                     raw: rawLines.join('\n'),
+                    start,
                     calloutKind,
                     title,
                     defaultOpen: calloutKind !== 'details',
@@ -469,12 +567,19 @@ function parseTopLevelBlocks(text: string): AstBlock[] {
             }
         }
 
-        mdBuffer.push(line);
+        bufferLine(i);
         i++;
     }
 
     flushMarkdown();
     return blocks;
+
+    function bufferLine(index: number) {
+        if (mdBuffer.length === 0) {
+            mdStart = lineStarts[index];
+        }
+        mdBuffer.push(lines[index]);
+    }
 
     function flushMarkdown() {
         if (mdBuffer.length === 0) {
@@ -483,13 +588,19 @@ function parseTopLevelBlocks(text: string): AstBlock[] {
         const chunk = mdBuffer.join('\n');
         mdBuffer.length = 0;
         if (chunk.trim().length > 0) {
-            blocks.push(...lexMarkdownBlocks(chunk));
+            blocks.push(...lexMarkdownBlocks(chunk, mdStart));
         }
     }
 }
 
-function lexMarkdownBlocks(markdown: string): AstBlock[] {
+function lexMarkdownBlocks(markdown: string, base: number): AstBlock[] {
     const tokens = marked.lexer(markdown);
+    const tokenStarts: number[] = [];
+    let offset = base;
+    for (const token of tokens) {
+        tokenStarts.push(offset);
+        offset += token.raw.length;
+    }
     const out: AstBlock[] = [];
     let i = 0;
 
@@ -504,7 +615,7 @@ function lexMarkdownBlocks(markdown: string): AstBlock[] {
             continue;
         }
         if (token.type === 'html') {
-            const detailsResult = tryConsumeDetailsBlock(tokens, i);
+            const detailsResult = tryConsumeDetailsBlock(tokens, i, tokenStarts[i]);
             if (detailsResult) {
                 out.push(detailsResult.block);
                 i = detailsResult.nextIndex;
@@ -512,14 +623,14 @@ function lexMarkdownBlocks(markdown: string): AstBlock[] {
             }
         }
         if (token.type === 'blockquote') {
-            const alert = tryParseGithubAlert(token);
+            const alert = tryParseGithubAlert(token, tokenStarts[i]);
             if (alert) {
                 out.push(alert);
                 i++;
                 continue;
             }
         }
-        out.push({ kind: 'token', raw: token.raw, token });
+        out.push({ kind: 'token', raw: token.raw, start: tokenStarts[i], token });
         i++;
     }
     return out;
@@ -528,6 +639,7 @@ function lexMarkdownBlocks(markdown: string): AstBlock[] {
 function tryConsumeDetailsBlock(
     tokens: readonly Token[],
     startIndex: number,
+    start: number,
 ): { block: AstBlock; nextIndex: number } | undefined {
     const first = tokens[startIndex];
     if (!isMarkedToken(first) || first.type !== 'html') {
@@ -543,6 +655,7 @@ function tryConsumeDetailsBlock(
             block: {
                 kind: 'callout',
                 raw: first.raw,
+                start,
                 calloutKind: 'details',
                 title,
                 defaultOpen: OPEN_ATTR_RE.test(attrs),
@@ -609,6 +722,7 @@ function tryConsumeDetailsBlock(
         block: {
             kind: 'callout',
             raw: rawParts.join(''),
+            start,
             calloutKind: 'details',
             title,
             defaultOpen: OPEN_ATTR_RE.test(attrs),
@@ -628,7 +742,7 @@ function extractSummary(html: string): { title?: string; rest: string } {
     return { title, rest };
 }
 
-function tryParseGithubAlert(token: Tokens.Blockquote): AstBlock | undefined {
+function tryParseGithubAlert(token: Tokens.Blockquote, start: number): AstBlock | undefined {
     const first = token.tokens[0];
     if (!first || !isMarkedToken(first) || first.type !== 'paragraph') {
         return undefined;
@@ -662,6 +776,7 @@ function tryParseGithubAlert(token: Tokens.Blockquote): AstBlock | undefined {
     return {
         kind: 'callout',
         raw: token.raw,
+        start,
         calloutKind,
         title,
         defaultOpen: true,
@@ -746,7 +861,12 @@ function renderBlockTokenList(
 function renderBlockToken(token: MarkedToken, ctx: RenderContext, keyPrefix: string): ReactNode {
     switch (token.type) {
         case 'paragraph':
-            return <p className="arc-md-p">{renderInlineTokens(token.tokens, ctx, keyPrefix)}</p>;
+            return (
+                <p className="arc-md-p">
+                    {renderInlineTokens(token.tokens, ctx, keyPrefix)}
+                    {keyPrefix === 'root' && ctx.pending}
+                </p>
+            );
 
         case 'heading': {
             const depth = Math.min(6, Math.max(1, token.depth));
@@ -836,12 +956,15 @@ function renderTableToken(token: Tokens.Table, ctx: RenderContext, keyPrefix: st
             content: renderInlineTokens(cell.tokens, ctx, `${keyPrefix}-th-${colIdx}`),
         })),
         align: token.align,
-        rows: token.rows.map((row, rowIdx) =>
-            row.map((cell, colIdx) => ({
+        rows: token.rows.map((row, rowIdx) => {
+            const key = [keyPrefix, rowIdx, ...row.map(cell => cell.text)].join('\0');
+            const parsed = ctx.tableRows?.prev.get(key) ?? row.map((cell, colIdx) => ({
                 raw: cell.text,
                 content: renderInlineTokens(cell.tokens, ctx, `${keyPrefix}-td-${rowIdx}-${colIdx}`),
-            })),
-        ),
+            }));
+            ctx.tableRows?.next.set(key, parsed);
+            return parsed;
+        }),
     };
 
     const fallback = () => (
@@ -1143,6 +1266,21 @@ function renderHeadingElement(depth: number, children: ReactNode): ReactNode {
         default:
             return <h6 className="arc-md-h6">{children}</h6>;
     }
+}
+
+function followsBlankLine(text: string, offset: number): boolean {
+    return /\n[ \t]*\n[ \t]*$/.test(text.slice(Math.max(0, offset - 80), offset));
+}
+
+/** Whether `block` is a code fence or `:::` directive that hasn't closed yet. */
+function isUnclosed(block: AstBlock): boolean {
+    const lines = block.raw.trimEnd().split('\n');
+    const close = lines.length > 1 ? lines[lines.length - 1].trim() : '';
+    const fence = CODE_FENCE_RE.exec(lines[0])?.[2];
+    if (fence) {
+        return !(close.startsWith(fence) && /^([`~])\1*$/.test(close));
+    }
+    return DIRECTIVE_OPEN_RE.test(lines[0].trimEnd()) && !DIRECTIVE_CLOSE_RE.test(close);
 }
 
 function extractBlockPreview(block: AstBlock): string {

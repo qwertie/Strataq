@@ -52,6 +52,7 @@ export function makeOpenAIProvider(options: OpenAIProviderOptions): InferencePro
             const metrics: TurnMetrics = {};
             const pendingTools = new Map<number, PendingToolCall>();
             let finishReason: string | undefined;
+            let reasoning = false;
 
             try {
                 const res = await fetchFn(url, {
@@ -100,7 +101,11 @@ export function makeOpenAIProvider(options: OpenAIProviderOptions): InferencePro
                     if (typeof reasoningText === 'string' && reasoningText.length > 0) {
                         firstTokenTime ??= performance.now();
                         streamedChunks += 1;
+                        reasoning = true;
                         yield { kind: 'reasoning', text: reasoningText };
+                    } else if (reasoning && (delta.content || delta.tool_calls?.length)) {
+                        reasoning = false;
+                        yield { kind: 'reasoning_end' };
                     }
                     if (typeof delta.content === 'string' && delta.content.length > 0) {
                         firstTokenTime ??= performance.now();

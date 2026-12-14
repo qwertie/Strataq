@@ -3,12 +3,12 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useChatConfig } from '../config.js';
 import type { ChatController } from '../core/ChatController.js';
 import { t } from '../i18n.js';
-import { BlockGutter, estimateTokens } from '../output/BlockGutter.js';
+import { BlockGutter, type HiddenSize, measureTextSize, sumHiddenSizes } from '../output/BlockGutter.js';
 import { MarginNotes } from '../output/MarginNotes.js';
 import { MarkdownView } from '../output/MarkdownView.js';
 import { QuestionCard } from '../output/QuestionCard.js';
 import { makeRepeatDetector } from '../output/repeat-detector.js';
-import { estimateToolTokens, ToolCallCard } from '../output/ToolCallCard.js';
+import { measureToolSize, ToolCallCard } from '../output/ToolCallCard.js';
 import { findWorkGroups, formatWorkDuration, type WorkGroup } from '../output/work-groups.js';
 import { reactive, useWatched } from '../reactivity.js';
 import { makePartProps } from '../styles.js';
@@ -16,6 +16,7 @@ import type {
     BlockAnnotation,
     ChatTurn,
     HtmlFileLink,
+    ImageAttachment,
     MarginNote,
     MarkdownRenderers,
     OutputPlugin,
@@ -201,13 +202,14 @@ export const MessageList = reactive(function MessageList(p: MessageListProps) {
                             />
                         );
                     }
-                    const isStreamingLast = isActiveThreadBusy && idx === turns.length - 1;
+                    const isLast = idx === turns.length - 1;
                     return (
                         <AssistantTurnView
                             key={turn.id}
                             turn={turn}
                             turnIndex={idx}
-                            isStreaming={isStreamingLast}
+                            isStreaming={isActiveThreadBusy && isLast}
+                            canRetry={!isActiveThreadBusy && isLast}
                             controller={controller}
                             priorAssistantTurns={priorTurnsByTurnId.get(turn.id) ?? EMPTY_PRIOR}
                             markdownRenderers={p.markdownRenderers}
@@ -277,25 +279,7 @@ function UserTurnView(p: UserTurnViewProps) {
     const { turn } = p;
     return (
         <div className="arc-turn arc-turn-user" data-turn-id={turn.id}>
-            {turn.pictures && turn.pictures.length > 0 && (
-                <div className="arc-pictures-row">
-                    {turn.pictures.map((pic, idx) => (
-                        <div
-                            key={pic.name ? `${pic.name}-${idx}` : idx}
-                            className="arc-picture-thumb"
-                        >
-                            <img
-                                src={pic.url}
-                                alt={pic.name ?? t('Attached picture {n}', { n: idx + 1 })}
-                            />
-                        </div>
-                    ))}
-                </div>
-            )}
-
-            {turn.content && (
-                <div className="arc-user-bubble">{turn.content}</div>
-            )}
+            <UserMessageContent text={turn.content} pictures={turn.pictures} />
 
             <div className="arc-user-actions">
                 <span>{formatTurnTimestamp(turn.createdAt)}</span>
@@ -314,10 +298,39 @@ function UserTurnView(p: UserTurnViewProps) {
     );
 }
 
+/** A user message's pictures and text bubble, as shown in the transcript. */
+export function UserMessageContent(p: { text: string; pictures?: readonly ImageAttachment[] }) {
+    return (
+        <>
+            {p.pictures && p.pictures.length > 0 && (
+                <div className="arc-pictures-row">
+                    {p.pictures.map((pic, idx) => (
+                        <div
+                            key={pic.name ? `${pic.name}-${idx}` : idx}
+                            className="arc-picture-thumb"
+                        >
+                            <img
+                                src={pic.url}
+                                alt={pic.name ?? t('Attached picture {n}', { n: idx + 1 })}
+                            />
+                        </div>
+                    ))}
+                </div>
+            )}
+
+            {p.text && (
+                <div className="arc-user-bubble">{p.text}</div>
+            )}
+        </>
+    );
+}
+
 interface AssistantTurnViewProps {
     turn: ChatTurn;
     turnIndex: number;
     isStreaming: boolean;
+    /** Whether a failed turn offers to retry, which only the idle thread's last turn does. */
+    canRetry: boolean;
     controller: ChatController;
     priorAssistantTurns: readonly PriorTurnEntry[];
     markdownRenderers?: MarkdownRenderers;
@@ -411,8 +424,13 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
             )}
 
             {turn.error && (
-                <div className="arc-error" role="alert">
-                    {turn.error}
+                <div className="arc-error arc-turn-error" role="alert">
+                    <span>{turn.error}</span>
+                    {p.canRetry && (
+                        <button type="button" className="arc-btn" onClick={() => void controller.retry(turn.id)}>
+                            {t('Retry')}
+                        </button>
+                    )}
                 </div>
             )}
 
@@ -448,14 +466,9 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
         const isMemberExpanded = indexes.some(i => getAnnotation(getBlockKey(parts[i], i))?.collapsed === false);
         const collapsed = getAnnotation(blockKey)?.collapsed ?? !isMemberExpanded;
         const label = group.ms === undefined
-            ? t('Worked')
+            ? t('Worked for awhile')
             : t('Worked for {time}', { time: formatWorkDuration(group.ms) });
-        let hiddenTokens = 0;
-        if (collapsed) {
-            for (const i of indexes) {
-                hiddenTokens += getPartTokens(parts[i]);
-            }
-        }
+        const hiddenSize = collapsed ? sumHiddenSizes(indexes.map(i => getPartSize(parts[i]))) : undefined;
         return (
             <div className="arc-work-group">
                 <BlockGutter
@@ -464,7 +477,7 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
                     collapsed={collapsed}
                     collapsedPreview={label}
                     header={label}
-                    hiddenTokens={hiddenTokens}
+                    hiddenSize={hiddenSize}
                     onToggleCollapse={next => handleSetAnnotation(blockKey, { collapsed: next })}
                 >
                     {null}
@@ -493,12 +506,12 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
         return turn.parts && index ? `s${index}:` : '';
     }
 
-    function getPartTokens(part: TurnPart): number {
+    function getPartSize(part: TurnPart): HiddenSize {
         if (part.kind === 'reasoning' || part.kind === 'content') {
-            return estimateTokens(turn[part.kind]?.slice(part.start, part.end) ?? '');
+            return measureTextSize(turn[part.kind]?.slice(part.start, part.end) ?? '');
         }
         const tc = part.kind === 'toolCalls' ? turn.toolCalls?.[part.index] : undefined;
-        return tc ? estimateToolTokens(tc) : 0;
+        return tc ? measureToolSize(tc) : { chars: 0, barChars: 0 };
     }
 
     function renderPart(part: TurnPart, index: number) {
@@ -515,7 +528,7 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
                     collapsed={collapsed}
                     collapsedPreview={t('Reasoning')}
                     header={thinking ? t('Thinking...') : t('Reasoning')}
-                    hiddenTokens={collapsed ? estimateTokens(reasoning) : 0}
+                    hiddenSize={collapsed ? measureTextSize(reasoning) : undefined}
                     onChangeAnnotation={patch => handleSetAnnotation(blockKey, patch)}
                     onAddNote={() => handleAddNote(blockKey)}
                     marginNotes={notes.length > 0 && <MarginNotes notes={notes} onUpdateNote={handleUpdateNote}

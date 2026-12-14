@@ -7,11 +7,21 @@ import { reactive } from '../reactivity.js';
 import { cx, makePartProps } from '../styles.js';
 import type { BlockAnnotation, PartStyle, TextSizeLevel } from '../types.js';
 
-/** Dimensions of one horizontal token-bar row inside the left gutter. */
-export interface TokenBarRow {
+/** Dimensions of one horizontal hidden-size bar row inside the left gutter. */
+export interface HiddenBarRow {
     widthPx: number;
     heightPx: number;
     gapTopPx: number;
+}
+
+/** Size of the content a collapsed block hides. */
+export interface HiddenSize {
+    /** Characters of the hidden content, always counted exactly. */
+    chars: number;
+    /** Characters the bars are sized from: `chars`, or four per token when a tool gave a count. */
+    barChars: number;
+    /** Tokens of the hidden content, when every hidden part reported a count. */
+    tokens?: number;
 }
 
 /** Named soft highlight swatches shown in the block style popover. */
@@ -36,8 +46,8 @@ export interface BlockGutterProps extends PartStyle {
     annotation?: BlockAnnotation;
     /** Controlled collapsed override; defaults to `annotation?.collapsed ?? false`. */
     collapsed?: boolean;
-    /** Hidden token count rendered as wrapping bars in the 47px left gutter when > 0. */
-    hiddenTokens?: number;
+    /** Hidden content, drawn as wrapping bars in the 47px left gutter when `barChars` > 0. */
+    hiddenSize?: HiddenSize;
     /** Single-line preview shown when collapsed; clicking it expands the block. */
     collapsedPreview?: ReactNode;
     /** Single line shown above `children` when expanded; clicking it collapses the block. */
@@ -72,24 +82,17 @@ const SIZE_FONT_MAP: Record<TextSizeLevel, string | undefined> = {
     lg: '1.18em',
 };
 
-/** Rough token count estimate (~4 characters per token). */
-export function estimateTokens(text: string): number {
-    if (!text) {
-        return 0;
-    }
-    return Math.ceil(text.length / 4);
-}
-
-/** Computes wrapping horizontal context-bar rows for `tokens` hidden tokens.
- *  Scale is 1px per 10 tokens (min 2px when `tokens > 0`), wrapping at `maxBarPx` (default 49px).
- *  Rows are 4px tall with a 1px vertical gap, or 3px tall when there are more than 4 rows. */
-export function computeTokenBars(tokens: number, maxBarPx = 49): TokenBarRow[] {
-    if (tokens <= 0 || maxBarPx <= 0) {
+/** Computes wrapping horizontal context-bar rows for `barChars` characters of hidden content.
+ *  Scale is 1px per 40 characters (min 2px when `barChars > 0`), wrapping at `maxBarPx`
+ *  (default 49px). Rows are 4px tall with a 1px vertical gap, or 3px tall when there are more
+ *  than 4 rows. */
+export function computeHiddenBars(barChars: number, maxBarPx = 49): HiddenBarRow[] {
+    if (barChars <= 0 || maxBarPx <= 0) {
         return [];
     }
-    const totalPx = Math.max(2, Math.round(tokens / 10));
+    const totalPx = Math.max(2, Math.round(barChars / 40));
     const count = Math.ceil(totalPx / maxBarPx);
-    const rows: TokenBarRow[] = [];
+    const rows: HiddenBarRow[] = [];
     for (let i = 0; i < count; i++) {
         rows.push({
             widthPx: Math.min(totalPx - i * maxBarPx, maxBarPx),
@@ -98,6 +101,21 @@ export function computeTokenBars(tokens: number, maxBarPx = 49): TokenBarRow[] {
         });
     }
     return rows;
+}
+
+/** Measures text as hidden content, sizing its bars from its characters. */
+export function measureTextSize(text: string): HiddenSize {
+    return { chars: text.length, barChars: text.length };
+}
+
+/** Adds up the sizes of several hidden parts, keeping tokens only when every part has them. */
+export function sumHiddenSizes(sizes: readonly HiddenSize[]): HiddenSize {
+    const total = sizes.reduce(
+        (sum, size) => ({ chars: sum.chars + size.chars, barChars: sum.barChars + size.barChars }),
+        { chars: 0, barChars: 0 },
+    );
+    const hasTokens = sizes.length > 0 && sizes.every(size => size.tokens !== undefined);
+    return hasTokens ? { ...total, tokens: sizes.reduce((sum, size) => sum + (size.tokens ?? 0), 0) } : total;
 }
 
 /** Resolves a named highlight swatch key or raw CSS color string to a CSS background value. */
@@ -134,8 +152,8 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
     const activeHighlight = annotation.highlight;
     const highlightBg = resolveHighlightColor(activeHighlight);
 
-    const hiddenTokens = p.hiddenTokens ?? 0;
-    const bars = computeTokenBars(hiddenTokens, 41);
+    const hiddenSize = p.hiddenSize ?? { chars: 0, barChars: 0 };
+    const bars = computeHiddenBars(hiddenSize.barChars, 41);
     const showStyleMenu = p.showStyleMenu !== false;
 
     useEffect(() => {
@@ -214,8 +232,8 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                 {bars.length > 0 && (
                     <div
                         className="arc-token-bars"
-                        data-hidden-tokens={hiddenTokens}
-                        title={t('~{n} hidden tokens', { n: hiddenTokens })}
+                        data-hidden-chars={hiddenSize.chars}
+                        title={describeHiddenSize(hiddenSize)}
                         style={{ position: 'absolute', top: 2, left: 2, display: 'flex', flexDirection: 'column' }}
                     >
                         {bars.map((bar, idx) => (
@@ -239,13 +257,26 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                     style={{
                         position: 'absolute',
                         top: 2,
-                        left: 2,
+                        left: 22,
                         display: 'flex',
+                        flexDirection: 'column',
                         alignItems: 'center',
                         gap: 2,
                         zIndex: 1,
                     }}
                 >
+                    <button
+                        type="button"
+                        className="arc-gutter-btn arc-gutter-collapse"
+                        aria-label={isCollapsed ? t('Expand block') : t('Collapse block')}
+                        aria-expanded={!isCollapsed}
+                        title={isCollapsed ? t('Expand block') : t('Collapse block')}
+                        onClick={handleToggleCollapse}
+                        style={{ height: 18, lineHeight: '16px' }}
+                    >
+                        {isCollapsed ? '▸' : '▾'}
+                    </button>
+
                     {showStyleMenu && (
                         <button
                             ref={styleBtnRef}
@@ -261,18 +292,6 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                             {config.icons.styleMenu}
                         </button>
                     )}
-
-                    <button
-                        type="button"
-                        className="arc-gutter-btn arc-gutter-collapse"
-                        aria-label={isCollapsed ? t('Expand block') : t('Collapse block')}
-                        aria-expanded={!isCollapsed}
-                        title={isCollapsed ? t('Expand block') : t('Collapse block')}
-                        onClick={handleToggleCollapse}
-                        style={{ height: 18, lineHeight: '16px' }}
-                    >
-                        {isCollapsed ? '▸' : '▾'}
-                    </button>
                 </div>}
 
                 {menuOpen && (
@@ -280,7 +299,7 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
                         className="arc-style-popover"
                         role="menu"
                         aria-label={t('Block style options')}
-                        style={{ position: 'absolute', top: 22, left: 2, zIndex: 20 }}
+                        style={{ position: 'absolute', top: 42, left: 22, zIndex: 20 }}
                     >
                         <div className="arc-style-section arc-style-sizes">
                             {SIZE_LEVELS.map(level => (
@@ -443,6 +462,13 @@ export const BlockGutter = reactive(function BlockGutter(p: BlockGutterProps) {
         void navigator.clipboard?.writeText(p.originalText ?? '');
     }
 });
+
+/** Titles hidden bars with the reported token count when there is one, else the characters. */
+function describeHiddenSize(size: HiddenSize): string {
+    return size.tokens === undefined
+        ? t('{n} hidden characters', { n: size.chars })
+        : t('{n} hidden tokens', { n: size.tokens });
+}
 
 /** Floats margin notes at the right of a block body, so its text wraps around them only where
  *  they are, with a draggable left border that sets their width. */

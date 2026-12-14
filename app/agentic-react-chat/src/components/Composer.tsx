@@ -51,8 +51,7 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
         ? (caps?.visionDisabledReason ?? t('Pictures are not available for this model'))
         : t('Attach picture');
 
-    const canSend = !controller.busy
-        && (controller.composerDraft.trim().length > 0 || controller.composerPictures.length > 0);
+    const canSend = controller.composerDraft.trim().length > 0 || controller.composerPictures.length > 0;
     const workspace = controller.workspace;
 
     return (
@@ -159,7 +158,7 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
                     <option value="high">{t('High')}</option>
                 </select>
 
-                {controller.busy ? (
+                {controller.busy && (
                     <button
                         type="button"
                         className="arc-btn arc-btn-danger"
@@ -168,17 +167,16 @@ export const Composer = reactive(function Composer(p: ComposerProps) {
                         {icons.stop}
                         <span>{t('Stop')}</span>
                     </button>
-                ) : (
-                    <button
-                        type="button"
-                        className="arc-btn arc-btn-primary"
-                        disabled={!canSend}
-                        onClick={submitMessage}
-                    >
-                        {icons.send}
-                        <span>{t('Send')}</span>
-                    </button>
                 )}
+                <button
+                    type="button"
+                    className="arc-btn arc-btn-primary"
+                    disabled={!canSend}
+                    onClick={submitMessage}
+                >
+                    {icons.send}
+                    <span>{t('Send')}</span>
+                </button>
             </div>
         </div>
     );
