@@ -126,7 +126,8 @@ export function updateVersionFiles(
 export function findEngineFiles(changedFiles: readonly string[]): string[] {
     return changedFiles.filter(rawPath => {
         const file = rawPath.replaceAll('\\', '/').replace(/^\.\//, '');
-        return file.startsWith('engine/') || ENGINE_TRIGGER_FILES.has(file);
+        // (the engines' tests are not packaged)
+        return file.startsWith('engine/') && !file.startsWith('engine/tests/') || ENGINE_TRIGGER_FILES.has(file);
     });
 }
 

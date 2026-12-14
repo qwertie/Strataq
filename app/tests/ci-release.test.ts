@@ -110,6 +110,10 @@ describe('findEngineFiles', () => {
         expect(findEngineFiles(['app/src/ui/App.tsx', 'README.md', 'ci/release.ts'])).toEqual([]);
     });
 
+    it('skips engine tests, which the packages leave out', () => {
+        expect(findEngineFiles(['engine/tests/platform/library_paths_test.cpp'])).toEqual([]);
+    });
+
     it('finds engine sources, build scripts and GPU packaging config', () => {
         expect(findEngineFiles(['app/src/ui/App.tsx', 'engine/src/common/serve/paged_engine.cpp', 'Build-engine.cmd',
             'ci/installer-packaging/rocm-wheels.json', 'ci/config.json'])).toEqual([
