@@ -33,9 +33,14 @@ int main() {
     expect(strata::platform::find_library_path_problem("strata-no-such-library.dll", "library").empty(),
            "a library that is not loaded is no problem");
 
-    expect(strata::platform::check_library_folder(fs::relative(folder), longest - 1).find(
+    // Relative to its parent, not by fs::relative: that expands 8.3 names (GitHub's temp folder is under
+    // C:\Users\RUNNER~1), and gives "" for a folder on another drive, on which MSVC's fs::absolute crashes
+    const fs::path original_folder = fs::current_path();
+    fs::current_path(folder.parent_path());
+    expect(strata::platform::check_library_folder(folder.filename(), longest - 1).find(
                std::to_string(longest) + " characters") != std::string::npos,
            "relative folders are measured by their absolute paths");
+    fs::current_path(original_folder);
 #if defined(_WIN32)
     const fs::path unicode = folder / L"\u00e9\U0001f600";
     fs::create_directories(unicode);
