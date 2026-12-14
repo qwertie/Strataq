@@ -586,6 +586,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       if(STRATA_ENABLE_HIP)
         target_compile_options(ds4_iq_test PRIVATE "${_ds4_hip_extra}")
       endif()
+      # the K-quants: Q2_K, Q3_K and Q4_K on the device and the CPU lane; the dense matrices' Q5_K and Q6_K are no device
+      # expert types (gate_up / down have no kernel for them), so a layer of them stays on the CPU lane, checked here
+      add_test(NAME ds4_iq_kquants COMMAND ds4_iq_test --type 10,11,12,13,14)
+      # every type at DeepSeek V4.1's expert widths (n_embd 5120, n_ff 2304: nine 256-value blocks a down row)
+      add_test(NAME ds4_iq_ds41_shape COMMAND ds4_iq_test --type 16,17,22,18,21,23,29,10,11,12,13,14 --shape 5120,2304)
+      set_tests_properties(ds4_iq_kquants ds4_iq_ds41_shape PROPERTIES TIMEOUT 600)
       # the dense weights (ds4_iq.cu dequant_rows / mv / f16_rows, ds4_gguf.cu rows / mv, the chunk GEMM) against a CPU reference for every
       # dense type and shape, no ggml, no model: tests/dsv41/dq_dense_test.cpp (run_dq_test.sh runs it a process a type and kernel)
       set_source_files_properties(tests/dsv41/dq_dense_test.cpp PROPERTIES LANGUAGE ${_ds4_test_lang})

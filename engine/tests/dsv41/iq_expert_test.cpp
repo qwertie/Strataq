@@ -3,7 +3,7 @@
 // (grouped entries), the prompt sets (gate/up and down), and the CPU lane on the same experts.  Random legal blocks: any
 // bit pattern with a sane F16 scale is one.  This is the H2 gate for a new type (IQ2_XS first): the kernel's integer sums
 // must equal ggml's weights times the same activations.
-//   iq_expert_test [--type 16,17,18,21,22,23,29] [--bench]
+//   iq_expert_test [--type 16,17,18,21,22,23,29] [--shape n_embd,n_ff] [--seed N] [--bench]
 //   iq_expert_test [--as T] --real <pack folder> <layer> <expert,expert,..> [x.f32]   a pack's experts (requantized
 //       to ggml type T) against a float reference
 #include "../../src/models/deepseekv41/ds4_gguf_cpu.hpp"
@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -38,9 +39,11 @@ template <typename T> static T* up(const std::vector<T>& v) {
 template <typename T> static std::vector<T> down_(const T* d, size_t n) {
     std::vector<T> v(n); CK(hipMemcpy(v.data(), d, n * sizeof(T), hipMemcpyDeviceToHost)); return v;
 }
-static float h2f(uint16_t h) {
+static float h2f(uint16_t h) {   // exact, subnormals, infinities and NaN included
     const int s = h >> 15, e = (h >> 10) & 31, m = h & 1023;
     float f = e == 0 ? std::ldexp((float) m, -24) : std::ldexp(1.0f + m / 1024.0f, e - 15);
+    if (e == 31)
+        f = m ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
     return s ? -f : f;
 }
 static uint16_t f2h(float f) {   // round to nearest even, normal range
@@ -97,6 +100,23 @@ static std::vector<float> act_values(int type, const void* act, int k) {
 }
 
 struct Mat { std::vector<uint8_t> bytes; std::vector<float> w; int rows = 0, k = 0; };
+// Where a block keeps its F16 scales (ggml-common.h): d first for most types (and the min after it for Q4_K and Q5_K),
+// but Q2_K ends with d and dmin, and Q3_K and Q6_K end with d.  Random bytes there would make NaN or huge weights.
+static std::vector<int> get_f16_scale_offsets(int type, int bb) {
+    switch (type) {
+        case 10: return {bb - 4, bb - 2};   // Q2_K: scales[16], qs[64], d, dmin
+        case 11: case 14: return {bb - 2};  // Q3_K: hmask, qs, scales[12], d; Q6_K: ql, qh, scales[16], d
+        case 12: case 13: return {0, 2};    // Q4_K, Q5_K: d, dmin, ...
+        default: return {0};
+    }
+}
+// worst = max(worst, v), but a NaN (in a result or the reference) stays: std::max would drop it, and a check pass
+static void keep_worst(double& worst, double v) {
+    if (std::isnan(worst))
+        return;
+    if (!(v <= worst))
+        worst = v;
+}
 // random legal blocks of `type` for a rows x k matrix, decoded by ggml itself
 static Mat make_mat(std::mt19937_64& rng, int type, int rows, int k) {
     Mat m; m.rows = rows; m.k = k;
@@ -104,7 +124,7 @@ static Mat make_mat(std::mt19937_64& rng, int type, int rows, int k) {
     const size_t nblk = (size_t) rows * (k / bv);
     m.bytes.resize(nblk * (size_t) bb);
     for (auto& b : m.bytes) b = (uint8_t) rng();
-    for (size_t b = 0; b < nblk; ++b) {   // a sane F16 scale: at offset 0 (every type here but IQ1_M has d there)
+    for (size_t b = 0; b < nblk; ++b) {   // sane F16 scales where the type keeps them (get_f16_scale_offsets)
         const uint16_t d = f2h(0.02f + 0.0002f * (float) (rng() % 600));
         uint8_t* p = &m.bytes[b * (size_t) bb];
         if (type == 29) {   // block_iq1_m has no d field: its F16 scale is the top nibbles of its four u16 scales
@@ -113,7 +133,10 @@ static Mat make_mat(std::mt19937_64& rng, int type, int rows, int k) {
             p[53] = (uint8_t) ((p[53] & 0x0f) | ((d & 0x0f00) >> 4));
             p[55] = (uint8_t) ((p[55] & 0x0f) | ((d & 0xf000) >> 8));
         } else {
-            std::memcpy(p, &d, 2);
+            for (const int at : get_f16_scale_offsets(type, bb)) {
+                const uint16_t v = at == 0 ? d : f2h(0.02f + 0.0002f * (float) (rng() % 600));
+                std::memcpy(p + at, &v, 2);
+            }
         }
     }
     m.w.resize((size_t) rows * k);
@@ -158,6 +181,10 @@ static void bench(int type) {
                 (double) NE * 3 * FF * E / ((ms_gu + ms_dn) * 1e-3) / 1e12, 40.0 * (ms_gu + ms_dn));
 }
 
+
+// the experts' widths of the checks: a small shape by default; DeepSeek V4.1's is 5120,2304 (--shape)
+static int g_shape[2] = {512, 256};
+static unsigned long long g_seed = 11;
 
 // --dump F / --cmp F: every device output of a run as raw bits, to a file / against one (a kernel change that keeps the sums
 // exact and the float order must leave all of them identical)
@@ -640,6 +667,14 @@ int main(int argc, char** argv) {
             g_dump = std::fopen(argv[++i], "wb"); if (!g_dump) { std::printf("cannot write %s\n", argv[i]); return 2; }
         } else if (std::string(argv[i]) == "--cmp" && i + 1 < argc) {
             g_cmp = std::fopen(argv[++i], "rb"); if (!g_cmp) { std::printf("cannot read %s\n", argv[i]); return 2; }
+        } else if (std::string(argv[i]) == "--shape" && i + 1 < argc) {   // n_embd,n_ff (default 512,256)
+            if (std::sscanf(argv[++i], "%d,%d", &g_shape[0], &g_shape[1]) != 2 || g_shape[0] <= 0 || g_shape[1] <= 0 ||
+                g_shape[0] % 256 || g_shape[1] % 256) {
+                std::printf("--shape takes n_embd,n_ff, positive multiples of 256\n");
+                return 2;
+            }
+        } else if (std::string(argv[i]) == "--seed" && i + 1 < argc) {   // the random data's seed (default 11)
+            g_seed = std::strtoull(argv[++i], nullptr, 10);
         } else if (std::string(argv[i]) == "--type" && i + 1 < argc) {
             types.clear(); for (const char* p = argv[++i]; *p;) { types.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p) ++p; }
         }
@@ -657,7 +692,7 @@ int main(int argc, char** argv) {
         }
         std::printf("---- device %d\n", devs[di]);
     }
-    std::mt19937_64 rng(11);
+    std::mt19937_64 rng(g_seed);
     std::normal_distribution<float> nd(0.f, 1.f);
     auto report = [&](const char* what, int type, double worst, double tol) {
         const bool ok = worst <= tol;
@@ -667,7 +702,7 @@ int main(int argc, char** argv) {
     for (int type : types) {
         if (!iq::supported(type) && !iq::known(type)) { std::printf("%-7s not a type this engine knows\n", iq::name(type)); ++fails; continue; }
         const bool dev = iq::supported(type);   // (IQ1_S / IQ1_M / IQ4_NL: a known layout, no device kernel - CPU lane only)
-        const int E = 512, FF = 256, NEXP = 3, T = 4;
+        const int E = g_shape[0], FF = g_shape[1], NEXP = 3, T = 4;
         const float lim = 7.0f;
         const size_t rb_g = iq::row_bytes(type, E), rb_d = iq::row_bytes(type, FF);
         auto al = [](size_t n) { return (n + 255) / 256 * 256; };
@@ -723,7 +758,7 @@ int main(int argc, char** argv) {
                 for (int r = 0; r < FF; ++r) {
                     double sc;
                     const double ref = refh(e, r, qx[0].xhat.data(), sc);
-                    worst = std::max(worst, std::fabs(h[(size_t) e * FF + r] - ref) / sc);
+                    keep_worst(worst, std::fabs(h[(size_t) e * FF + r] - ref) / sc);
                 }
             report("token gate_up", type, worst, 1e-5);
             std::vector<int8_t> hq((size_t) NEXP * FF); std::vector<float> hd((size_t) NEXP * FF / 32);
@@ -739,7 +774,7 @@ int main(int argc, char** argv) {
             for (int e = 0; e < NEXP; ++e)
                 for (int r = 0; r < E; ++r) {
                     double sa; const double ref = dotd(&D[e].w[(size_t) r * FF], qh[e].xhat.data(), FF, &sa);
-                    worst = std::max(worst, std::fabs(part[(size_t) e * E + r] - ref) / (sa + 1e-30));
+                    keep_worst(worst, std::fabs(part[(size_t) e * E + r] - ref) / (sa + 1e-30));
                 }
             report("token down", type, worst, 1e-6);
 
@@ -762,7 +797,7 @@ int main(int argc, char** argv) {
                     for (int r = 0; r < FF; ++r) {
                         double sc;
                         const double ref = refh(e, r, &x[(size_t) idx[lr] * E], sc);
-                        w2 = std::max(w2, std::fabs((double) h2f(h16[(size_t) lr * FF + r]) - ref) / sc);
+                        keep_worst(w2, std::fabs((double) h2f(h16[(size_t) lr * FF + r]) - ref) / sc);
                     }
             // (the prompt sets quantise the activations, so this worst case is data dependent: IQ1_S measured 7.1e-3 .. 1.08e-2 over
             // different random-data orders, the same on the older build, with every other check far inside; IQ1_S gets 1.5e-2)
@@ -781,7 +816,7 @@ int main(int argc, char** argv) {
                     for (int c = 0; c < FF; ++c) hf[c] = h2f(h16[(size_t) lr * FF + c]);
                     for (int r = 0; r < E; ++r) {
                         double sa; const double ref = dotd(&D[e].w[(size_t) r * FF], hf.data(), FF, &sa);
-                        w2 = std::max(w2, std::fabs(y[(size_t) lr * E + r] - ref) / (sa + 1e-30));
+                        keep_worst(w2, std::fabs(y[(size_t) lr * E + r] - ref) / (sa + 1e-30));
                     }
                 }
             // (the prompt sets' tiles take F16 operands for the i-quants: the tile's own rounding, not the token path's)
@@ -789,8 +824,8 @@ int main(int argc, char** argv) {
 
             // ---- the matrix-core tiles (HIP gfx11 / gfx12) forced on, against the scalar tiles forced on the same inputs: each within the
             // tolerances above of the CPU reference, the two within the same tolerance of each other, and the forced-on run must really
-            // have launched them (STRATA_DS4_HIPK is not needed)
-            if (iq::hipk_force(1)) {
+            // have launched them (STRATA_DS4_HIPK is not needed).  The types they do not take (the K-quants) skip this.
+            if (iq::hipk_takes(type) && iq::hipk_force(1)) {
                 const long long n0 = iq::hipk_launches();
                 iq::SetArgs qm = q;
                 uint16_t* mh; CK(hipMalloc(&mh, (size_t) NR * FF * 2)); float* my; CK(hipMalloc(&my, (size_t) NR * E * 4));
@@ -806,7 +841,7 @@ int main(int argc, char** argv) {
                 iq::SetArgs qs = q;
                 qs.h = sh; qs.ldx = E; qs.ldo = FF; qs.xh = nullptr; qs.y = nullptr;
                 if (!iq::set_gate_up(qs, 0)) { std::printf("scalar set_gate_up refused\n"); return 1; }
-                qs.xh = sh; qs.ldx = FF; qs.y = sy; qs.ldo = E;
+                qs.xh = mh; qs.ldx = FF; qs.y = sy; qs.ldo = E;   // (the matrix-core h: the down kernels alone differ)
                 if (!iq::set_down(qs, 0)) { std::printf("scalar set_down refused\n"); return 1; }
                 CK(hipDeviceSynchronize());
                 const long long scal = iq::hipk_launches() - n1;
@@ -821,13 +856,13 @@ int main(int argc, char** argv) {
                         for (int r = 0; r < FF; ++r) {
                             double sc;
                             const double ref = refh(e, r, &x[(size_t) idx[lr] * E], sc);
-                            wg = std::max(wg, std::fabs((double) h2f(hm[(size_t) lr * FF + r]) - ref) / sc);
-                            wx = std::max(wx, std::fabs((double) h2f(hm[(size_t) lr * FF + r]) - (double) h2f(hs[(size_t) lr * FF + r])) / sc);
+                            keep_worst(wg, std::fabs((double) h2f(hm[(size_t) lr * FF + r]) - ref) / sc);
+                            keep_worst(wx, std::fabs((double) h2f(hm[(size_t) lr * FF + r]) - (double) h2f(hs[(size_t) lr * FF + r])) / sc);
                         }
                         for (int r = 0; r < E; ++r) {
                             double sa; const double ref = dotd(&D[e].w[(size_t) r * FF], hf.data(), FF, &sa);
-                            wd = std::max(wd, std::fabs(ym[(size_t) lr * E + r] - ref) / (sa + 1e-30));
-                            wy = std::max(wy, std::fabs((double) ym[(size_t) lr * E + r] - (double) ys[(size_t) lr * E + r]) / (sa + 1e-30));
+                            keep_worst(wd, std::fabs(ym[(size_t) lr * E + r] - ref) / (sa + 1e-30));
+                            keep_worst(wy, std::fabs((double) ym[(size_t) lr * E + r] - (double) ys[(size_t) lr * E + r]) / (sa + 1e-30));
                         }
                     }
                 std::printf("%-7s matrix-core tiles taken %lld (scalar run: %lld)\n", iq::name(type), taken, scal);
@@ -835,6 +870,9 @@ int main(int argc, char** argv) {
                 report("wmma gate_up vs CPU", type, wg, type == 19 ? 1.5e-2 : 1e-2);
                 report("wmma down vs CPU", type, wd, 3e-3);
                 report("wmma vs scalar h", type, wx, type == 19 ? 1.5e-2 : 1e-2);
+                // (both down kernels read the same h: IQ4_XS measured 1.4e-4 .. 1.9e-4 at 512 x 256 and 5.1e-5 .. 6.9e-5 at
+                // 5120 x 2304 over 8 seeds on gfx1151, so 3e-3 keeps a 16x margin.  When each read its own run's h, an h
+                // that rounded to another fp16 value had made it 3.1e-2.)
                 report("wmma vs scalar y", type, wy, 3e-3);
             }
         }
@@ -860,9 +898,9 @@ int main(int argc, char** argv) {
                         double sg, su;
                         const double g = dotd(&G[e].w[(size_t) r * E], xhat.data(), E, &sg);
                         const double u = dotd(&U[e].w[(size_t) r * E], xhat.data(), E, &su);
-                        wg = std::max(wg, std::fabs(hc[r] - swiglu(g, u, lim)) / (sg + su + 1e-30));
+                        keep_worst(wg, std::fabs(hc[r] - swiglu(g, u, lim)) / (sg + su + 1e-30));
                         if (vs_dev)
-                            xg = std::max(xg, std::fabs(hc[r] - dev_h[(size_t) e * FF + r]) / (sg + su + 1e-30));
+                            keep_worst(xg, std::fabs(hc[r] - dev_h[(size_t) e * FF + r]) / (sg + su + 1e-30));
                     }
                     gg::iq_cpu_quant(fm.d_act, &href[(size_t) e * FF], FF, hact.data());
                     const std::vector<float> hhat = act_values(fm.d_act, hact.data(), FF);
@@ -871,9 +909,9 @@ int main(int argc, char** argv) {
                     for (int r = 0; r < E; ++r) {
                         double sa;
                         const double ref = dotd(&D[e].w[(size_t) r * FF], hhat.data(), FF, &sa);
-                        wd = std::max(wd, std::fabs(yc[r] - ref) / (sa + 1e-30));
+                        keep_worst(wd, std::fabs(yc[r] - ref) / (sa + 1e-30));
                         if (vs_dev)
-                            xd = std::max(xd, std::fabs(yc[r] - dev_part[(size_t) e * E + r]) / (sa + 1e-30));
+                            keep_worst(xd, std::fabs(yc[r] - dev_part[(size_t) e * E + r]) / (sa + 1e-30));
                     }
                 }
                 report("cpu gate_up vs ref", type, wg, 1e-5);
