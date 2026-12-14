@@ -115,9 +115,11 @@ if "%tests%"=="ON" (
 )
 if not "%engines%"=="" (
     echo Building%what% for %backend% in "%build%"
+    del "%build%\strataq-commit.txt" 2>nul
     cmake -S "%checkout%engine" -B "%build%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON ^
         -DSTRATA_BUILD_TESTS=%tests% -DSTRATA_PORTABLE=%portable% %gpu_options% || goto :failed
     cmake --build "%build%" %build_targets% || goto :failed
+    call :record_commit
 )
 if not exist "%build%" mkdir "%build%"
 if "%backend%"=="hip" (
@@ -163,6 +165,15 @@ echo The build did not finish. The messages above say why.
 rem (double-clicked: keep the window open)
 if "%~1"=="" pause
 exit /b 1
+
+rem Records the commit the engines were built from, which the release manifest reports (package-engines.ts); nothing
+rem when the engine sources have changes Git has not committed, or Git cannot say.
+:record_commit
+set "dirty="
+for /f %%f in ('git -C "%checkout%." status --porcelain -- engine 2^>nul') do set "dirty=1"
+if defined dirty exit /b 0
+git -C "%checkout%." rev-parse HEAD >"%build%\strataq-commit.txt" 2>nul || del "%build%\strataq-commit.txt" 2>nul
+exit /b 0
 
 rem Reports a missing tool: %1 is its tag, %2 to %4 the parts of what to do about it.
 :missing

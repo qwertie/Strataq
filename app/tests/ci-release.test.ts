@@ -6,9 +6,11 @@ import {
     formatDuration,
     formatTag,
     getExpectedAssets,
+    hasAllEngineAssets,
     parseCcacheSummary,
     parseGithubRepo,
     parseVersion,
+    planExistingTag,
     shouldBuildEngines,
     suggestNextVersions,
     updateVersionFiles,
@@ -141,6 +143,38 @@ describe('expected release assets', () => {
         expect(findMissingAssets('v0.3.0', false, present)).toEqual([
             'Strataq-0.3.0-linux-x86_64.AppImage',
         ]);
+    });
+});
+
+describe('planExistingTag', () => {
+    it('reuses a tag that is already at HEAD, even on a published release', () => {
+        expect(planExistingTag({ atHead: true, isAncestorOfHead: true, isPublished: true })).toBe('reuse');
+    });
+
+    it('offers to move an older tag whose release is still a draft or missing', () => {
+        expect(planExistingTag({ atHead: false, isAncestorOfHead: true, isPublished: false })).toBe('offer-move');
+    });
+
+    it('refuses to move the tag of a published release', () => {
+        expect(planExistingTag({ atHead: false, isAncestorOfHead: true, isPublished: true })).toBe('published');
+    });
+
+    it('reports a tag that HEAD does not descend from', () => {
+        expect(planExistingTag({ atHead: false, isAncestorOfHead: false, isPublished: false })).toBe('diverged');
+    });
+});
+
+describe('hasAllEngineAssets', () => {
+    const engineFiles = getExpectedAssets('v0.3.0-rc1', true).filter(name => name.startsWith('strataq-engines-'));
+
+    it('is true when all 8 engine files are attached, with or without installers', () => {
+        expect(engineFiles).toHaveLength(8);
+        expect(hasAllEngineAssets('v0.3.0-rc1', engineFiles)).toBe(true);
+    });
+
+    it('is false when any engine file is missing', () => {
+        expect(hasAllEngineAssets('v0.3.0-rc1', engineFiles.slice(1))).toBe(false);
+        expect(hasAllEngineAssets('v0.3.0-rc1', getExpectedAssets('v0.3.0-rc1', false))).toBe(false);
     });
 });
 

@@ -58,6 +58,9 @@ export interface EngineManifest {
     appContract?: number;
     /** The GPU maker's libraries that the programs load, which the package leaves out. */
     gpuLibraries?: GpuLibraries[];
+    /** The commit the programs were built from, which tells ci/release.ts whether a draft's engines are out of date;
+     *  absent in packages made before it was recorded, or built from engine sources with uncommitted changes. */
+    commit?: string;
 }
 
 /** The version of the contract between the app and the engine programs that this app speaks: the engines' settings

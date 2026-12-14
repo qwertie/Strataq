@@ -74,7 +74,7 @@ const gpuLibraries = [rocm ? await makeRocmLibraries(rocm.version, rocm.chips, i
 if (windows && rocm)
     copyMsvcRuntime(contents);
 const manifest = JSON.stringify(
-    { release, backend, appContract: APP_CONTRACT, gpuLibraries } satisfies EngineManifest);
+    { release, backend, appContract: APP_CONTRACT, gpuLibraries, commit: readBuildCommit() } satisfies EngineManifest);
 writeFileSync(path.join(contents, ENGINE_MANIFEST), manifest);
 writeFileSync(path.join(out, `${name}.json`), manifest);
 
@@ -109,4 +109,10 @@ function findFolders(parent: string, levels: readonly RegExp[]): string[] {
     const names = existsSync(parent) ? readdirSync(parent, { withFileTypes: true })
         .filter(e => e.isDirectory() && levels[0].test(e.name)).map(e => e.name) : [];
     return names.flatMap(n => findFolders(path.join(parent, n), levels.slice(1)));
+}
+
+/** The commit Build-engine recorded when it built the engines, if the engine sources were committed. */
+function readBuildCommit(): string | undefined {
+    const file = path.join(buildFolder, 'strataq-commit.txt');
+    return existsSync(file) ? readFileSync(file, 'utf8').trim() || undefined : undefined;
 }

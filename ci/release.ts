@@ -18,13 +18,16 @@ import {
     formatDuration,
     formatTag,
     getExpectedAssets,
+    hasAllEngineAssets,
     parseCcacheSummary,
     parseGithubRepo,
     parseVersion,
+    planExistingTag,
     shouldBuildEngines,
     suggestNextVersions,
     updateVersionFiles,
 } from './release-lib.ts';
+import type { EngineManifest } from '../app/src/base/engines.ts';
 import { ALL_CI_ENGINE_TARGETS, type CiConfig, loadCiConfig, selectEngineTargets } from './scripts/read-config.ts';
 
 interface GhRelease {
@@ -166,54 +169,35 @@ async function runReleaseFlow(rl: Interface, repo: string, config: CiConfig): Pr
             return;
     }
 
-    const pkgText = readFileSync(PACKAGE_JSON, 'utf8');
-    const cargoText = readFileSync(CARGO_TOML, 'utf8');
-    const currentPkgVersion = (JSON.parse(pkgText) as { version: string }).version;
-    const latestTag = getLatestTag();
-    const suggestions = suggestNextVersions(currentPkgVersion, latestTag ?? undefined);
+    const chosen = await chooseReleaseTag(rl, repo);
+    if (!chosen)
+        return;
+    const { tag, release, moveTag } = chosen;
 
-    console.log(`\nCurrent app version: ${currentPkgVersion} (latest git tag: ${latestTag ?? 'none'})`);
-    const version = await askVersion(rl, suggestions);
-    const tag = formatTag(version);
-    const parsed = parseVersion(version)!;
-
-    const existingTag = tryGit(['rev-parse', '-q', '--verify', `refs/tags/${tag}`]);
-    if (existingTag) {
-        console.log(`Tag ${tag} already exists locally at ${existingTag.slice(0, 9)}.`);
-        if (!await askYesNo(rl, `Reuse existing tag ${tag} instead of creating a new one?`, false))
-            return;
-    } else {
-        const updated = updateVersionFiles(pkgText, cargoText, version);
-        const filesChanged = updated.packageJson !== pkgText || updated.cargoToml !== cargoText;
-        if (filesChanged) {
-            console.log(`\nWill update app/package.json and app/desktop/Cargo.toml to version ${parsed.base}.`);
-            if (!await askYesNo(rl, `Update version files, commit, and tag ${tag}?`, true))
-                return;
-            writeFileSync(PACKAGE_JSON, updated.packageJson);
-            writeFileSync(CARGO_TOML, updated.cargoToml);
-            git(['add', 'app/package.json', 'app/desktop/Cargo.toml']);
-            git([
-                'commit', '-m', `Bump version to ${parsed.base} for ${tag}`,
-                '--', 'app/package.json', 'app/desktop/Cargo.toml',
-            ]);
-        } else {
-            const prompt = `Version files are already ${parsed.base}. Create tag ${tag} at HEAD?`;
-            if (!await askYesNo(rl, prompt, true))
-                return;
-        }
-        git(['tag', tag]);
-    }
-
-    // Detect whether engine sources changed since the latest published release that shipped engines.
-    const lastEngineTag = findLastReleaseWithEngines(repo, tag);
-    const changedFiles = lastEngineTag ? listChangedFiles(lastEngineTag, tag) : null;
-    const defaultBuildEngines = changedFiles ? shouldBuildEngines(changedFiles) : true;
-
-    if (lastEngineTag && changedFiles) {
-        console.log(`\nChanges since ${lastEngineTag} (last release with engines): ${changedFiles.length} file(s).`);
+    // Detect whether engine sources changed since the engines were last built: from the commits the draft's own engines
+    // were built from when their manifests say, otherwise since the latest published release that shipped engines.
+    const builtFrom = release?.isDraft ? findEngineBuildCommits(repo, release) : null;
+    let defaultBuildEngines = true;
+    if (builtFrom) {
+        defaultBuildEngines = builtFrom.some(commit => {
+            const files = listChangedFiles(commit, tag);
+            return files === null || shouldBuildEngines(files);
+        });
+        const since = [...new Set(builtFrom.map(commit => commit.slice(0, 9)))].join(', ');
         console.log(defaultBuildEngines
-            ? 'Engine or packaging files changed -> recommending a FULL release (engines + installers).'
-            : 'Only app/docs files changed -> recommending an APP-ONLY release (installers only).');
+            ? `\nSince ${since}, engine or packaging files changed => rebuilding the engines is recommended.`
+            : `\nSince ${since}, no engine files changed, and the draft already has all 8\n`
+                + 'engine files => rebuilding installers (no engine package rebuild) probably suffices');
+    } else {
+        const lastEngineTag = findLastReleaseWithEngines(repo, tag);
+        const changedFiles = lastEngineTag ? listChangedFiles(lastEngineTag, tag) : null;
+        defaultBuildEngines = changedFiles ? shouldBuildEngines(changedFiles) : true;
+        if (lastEngineTag && changedFiles) {
+            console.log(`\nChanges since ${lastEngineTag} (last release with engines): ${changedFiles.length} file(s).`);
+            console.log(defaultBuildEngines
+                ? 'Engine or packaging files changed -> recommending a FULL release (engines + installers).'
+                : 'Only app/docs files changed -> recommending an APP-ONLY release (installers only).');
+        }
     }
 
     const engines = await askYesNo(rl, 'Build engine packages?', defaultBuildEngines);
@@ -221,7 +205,14 @@ async function runReleaseFlow(rl: Interface, repo: string, config: CiConfig): Pr
     if (engines)
         targets = await askTargets(rl);
     const installers = await askYesNo(rl, 'Build desktop installers (Windows + Linux)?', true);
-    const buildLocalWinHip = engines && process.platform === 'win32'
+    // The local build compiles this checkout, so it must be at the tag that CI builds
+    const canBuildHipHere = engines && process.platform === 'win32';
+    const tagAtHead = git(['rev-parse', `${tag}^{commit}`]) === git(['rev-parse', 'HEAD']);
+    if (canBuildHipHere && !tagAtHead) {
+        console.log(`\nNot offering the Windows AMD (hip) build on this PC: this checkout is not at ${tag}. To add it`
+            + ` later, check out ${tag} and choose "Check or publish an existing draft release".`);
+    }
+    const buildLocalWinHip = canBuildHipHere && tagAtHead
         ? await askYesNo(rl, 'Also build and upload the Windows AMD (hip) package on this PC?', true)
         : false;
 
@@ -247,7 +238,7 @@ async function runReleaseFlow(rl: Interface, repo: string, config: CiConfig): Pr
     } else {
         console.log(`\nPushing tag ${tag} to origin...`);
     }
-    runInherit('git', ['push', 'origin', tag]);
+    runInherit('git', moveTag ? ['push', '--force', 'origin', tag] : ['push', 'origin', tag]);
 
     if (buildLocalWinHip)
         ensureDraftRelease(repo, tag);
@@ -269,6 +260,91 @@ async function runReleaseFlow(rl: Interface, repo: string, config: CiConfig): Pr
         await watchWorkflowRun(repo, runId);
 
     await reviewAndMaybePublishRelease(rl, repo, tag, engines);
+}
+
+/**
+ *  Asks for the release version and settles its tag: creates it at HEAD, or, when it exists, reuses it, offers to move
+ *  it to HEAD, or explains why it cannot. Returns null if the user cancels.
+ */
+async function chooseReleaseTag(rl: Interface, repo: string): Promise<{
+    tag: string,
+    release: GhRelease | null,
+    moveTag: boolean,
+} | null> {
+    const pkgText = readFileSync(PACKAGE_JSON, 'utf8');
+    const cargoText = readFileSync(CARGO_TOML, 'utf8');
+    const currentPkgVersion = (JSON.parse(pkgText) as { version: string }).version;
+    const latestTag = getLatestTag();
+    let suggestions = suggestNextVersions(currentPkgVersion, latestTag ?? undefined);
+    console.log(`\nCurrent app version: ${currentPkgVersion} (latest git tag: ${latestTag ?? 'none'})`);
+
+    for (;;) {
+        const version = await askVersion(rl, suggestions);
+        const tag = formatTag(version);
+        syncTagFromOrigin(tag);
+        const release = viewRelease(repo, tag);
+        const tagCommit = tryGit(['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
+        if (!tagCommit) {
+            if (!await createTagAtHead(rl, tag, pkgText, cargoText))
+                return null;
+            return { tag, release, moveTag: false };
+        }
+
+        const head = git(['rev-parse', 'HEAD']);
+        const [short, headShort] = [tagCommit.slice(0, 9), head.slice(0, 9)];
+        const keepOldTag = { tag, release, moveTag: false };
+        const plan = planExistingTag({
+            atHead: tagCommit === head,
+            isAncestorOfHead: tryGit(['merge-base', '--is-ancestor', tagCommit, head]) !== null,
+            isPublished: release !== null && !release.isDraft,
+        });
+        if (plan === 'published') {
+            console.log(`Release ${tag} is already published, so its tag stays at ${short}. Choose a new version.`);
+            suggestions = suggestNextVersions(currentPkgVersion, tag);
+            continue;
+        }
+        if (plan === 'reuse') {
+            console.log(`Tag ${tag} already exists at HEAD (${short}).`);
+            return await askYesNo(rl, `Reuse tag ${tag}?`, true) ? keepOldTag : null;
+        }
+        if (plan === 'diverged') {
+            console.log(`\nThat's odd: tag ${tag} is at ${short}, but HEAD (${headShort}) does not descend from it.`);
+            console.log('Was the tag made on another branch, or is this checkout on the wrong branch?');
+            return await askYesNo(rl, `Build the old commit ${short} as it is?`, false) ? keepOldTag : null;
+        }
+
+        const newer = git(['rev-list', '--count', `${tagCommit}..${head}`]);
+        console.log(`\nTag ${tag} is at ${short}; HEAD is ${headShort} (${newer} commit(s) newer).`);
+        console.log(`Its release ${release ? 'is still a draft' : 'does not exist yet'}, so the tag can be moved.`);
+        console.log(`  1) Move ${tag} to HEAD and build it (default)`);
+        console.log(`  2) Build the old commit ${short} as it is`);
+        console.log('  3) Cancel');
+        const choice = await askChoiceIndex(rl, 'Choose', 3, 1);
+        if (choice === 2)
+            return null;
+        if (choice === 0)
+            git(['tag', '--force', tag, head]);
+        return { ...keepOldTag, moveTag: choice === 0 };
+    }
+}
+
+/** Updates version files if needed (committing them) and tags HEAD. Returns false if the user declines. */
+async function createTagAtHead(rl: Interface, tag: string, pkgText: string, cargoText: string): Promise<boolean> {
+    const base = parseVersion(tag)!.base;
+    const updated = updateVersionFiles(pkgText, cargoText, tag.slice(1));
+    if (updated.packageJson !== pkgText || updated.cargoToml !== cargoText) {
+        console.log(`\nWill update app/package.json and app/desktop/Cargo.toml to version ${base}.`);
+        if (!await askYesNo(rl, `Update version files, commit, and tag ${tag}?`, true))
+            return false;
+        writeFileSync(PACKAGE_JSON, updated.packageJson);
+        writeFileSync(CARGO_TOML, updated.cargoToml);
+        git(['add', 'app/package.json', 'app/desktop/Cargo.toml']);
+        git(['commit', '-m', `Bump version to ${base} for ${tag}`, '--', 'app/package.json', 'app/desktop/Cargo.toml']);
+    } else if (!await askYesNo(rl, `Version files are already ${base}. Create tag ${tag} at HEAD?`, true)) {
+        return false;
+    }
+    git(['tag', tag]);
+    return true;
 }
 
 async function runReleaseStatusFlow(rl: Interface, repo: string, config: CiConfig): Promise<void> {
@@ -474,12 +550,11 @@ function printRunSummary(repo: string, runId: number): void {
 }
 
 function printAssetReport(repo: string, tag: string, includeEngines: boolean): AssetReport {
-    const raw = tryGh(['release', 'view', tag, '-R', repo, '--json', 'tagName,isDraft,isPrerelease,assets,url']);
-    if (!raw) {
+    const rel = viewRelease(repo, tag);
+    if (!rel) {
         console.log(`\nRelease ${tag} does not exist yet on ${repo}.`);
         return { exists: false, isDraft: false, missing: getExpectedAssets(tag, includeEngines) };
     }
-    const rel = JSON.parse(raw) as GhRelease;
     const present = (rel.assets ?? []).map(a => a.name);
     const expected = getExpectedAssets(tag, includeEngines);
     const missing = findMissingAssets(tag, includeEngines, present);
@@ -605,6 +680,44 @@ function parseCliArgs(
         }
     }
     return { action, repoOverride };
+}
+
+/** Returns the commits the release's engine packages were built from, or null unless all 8 files are attached and
+ *  every manifest records its commit. */
+function findEngineBuildCommits(repo: string, release: GhRelease): string[] | null {
+    const assets = (release.assets ?? []).map(a => a.name);
+    if (!hasAllEngineAssets(release.tagName, assets))
+        return null;
+    const commits = [];
+    for (const name of assets.filter(n => n.startsWith('strataq-engines-') && n.endsWith('.json'))) {
+        const raw = tryGh(['release', 'download', release.tagName, '-R', repo, '-p', name, '-O', '-']);
+        const commit = raw ? (JSON.parse(raw) as EngineManifest).commit : undefined;
+        if (!commit)
+            return null;
+        commits.push(commit);
+    }
+    return commits;
+}
+
+/** Returns the release, or null if GitHub has none for `tag`; throws if GitHub can't be asked, so that a failed lookup
+ *  is never taken for a missing release (which would let the tag of a published release be moved). */
+function viewRelease(repo: string, tag: string): GhRelease | null {
+    const args = ['release', 'view', tag, '-R', repo, '--json', 'tagName,isDraft,isPrerelease,assets,url'];
+    const res = spawnSync('gh', args, { cwd: ROOT, encoding: 'utf8' });
+    if (res.status === 0)
+        return JSON.parse(res.stdout) as GhRelease;
+    if (/release not found/i.test(res.stderr ?? ''))
+        return null;
+    throw new Error(`Could not look up release ${tag} on ${repo}: ${(res.stderr || res.error?.message || '').trim()}`);
+}
+
+/** Makes the local tag match origin's, so a tag moved or made elsewhere is not judged by a stale copy. */
+function syncTagFromOrigin(tag: string): void {
+    const before = tryGit(['rev-parse', '-q', '--verify', `refs/tags/${tag}`]);
+    tryGit(['fetch', '-q', 'origin', `+refs/tags/${tag}:refs/tags/${tag}`]);
+    const after = tryGit(['rev-parse', '-q', '--verify', `refs/tags/${tag}`]);
+    if (before && after && before !== after)
+        console.log(`Local tag ${tag} was at ${before.slice(0, 9)}; updated it to origin's ${after.slice(0, 9)}.`);
 }
 
 function ensureDraftRelease(repo: string, tag: string): void {

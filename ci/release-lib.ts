@@ -139,19 +139,26 @@ export function getExpectedAssets(tagOrVersion: string, includeEngines: boolean)
         `Strataq-${bare}-linux-amd64.deb`,
         `Strataq-${bare}-linux-x86_64.AppImage`,
     ];
-    if (!includeEngines)
-        return installers;
-    const engines = [
-        `strataq-engines-${tag}-windows-cuda.zip`,
-        `strataq-engines-${tag}-windows-cuda.json`,
-        `strataq-engines-${tag}-windows-hip.zip`,
-        `strataq-engines-${tag}-windows-hip.json`,
-        `strataq-engines-${tag}-linux-cuda.tar.gz`,
-        `strataq-engines-${tag}-linux-cuda.json`,
-        `strataq-engines-${tag}-linux-hip.tar.gz`,
-        `strataq-engines-${tag}-linux-hip.json`,
-    ];
-    return [...installers, ...engines];
+    return includeEngines ? [...installers, ...getEngineAssets(tag)] : installers;
+}
+
+/** Returns true if `presentAssets` holds all 8 engine files of `tag`. */
+export function hasAllEngineAssets(tagOrVersion: string, presentAssets: readonly string[]): boolean {
+    const have = new Set(presentAssets);
+    return getEngineAssets(formatTag(tagOrVersion)).every(name => have.has(name));
+}
+
+/**
+ *  Decides what to offer when the release tag already exists: reuse it when it is at HEAD; otherwise offer to move it
+ *  to HEAD, unless its release is published (people may have downloaded it) or HEAD does not descend from it.
+ */
+export function planExistingTag(tag: { atHead: boolean, isAncestorOfHead: boolean, isPublished: boolean }):
+    'reuse' | 'offer-move' | 'published' | 'diverged' {
+    if (tag.atHead)
+        return 'reuse';
+    if (tag.isPublished)
+        return 'published';
+    return tag.isAncestorOfHead ? 'offer-move' : 'diverged';
 }
 
 /** Returns which expected assets for `tag` are not yet attached in `presentAssets`. */
@@ -210,6 +217,19 @@ export function parseCcacheSummary(logText: string): string | null {
 
 function compareBaseVersions(a: ParsedVersion, b: ParsedVersion): number {
     return (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch);
+}
+
+function getEngineAssets(tag: string): string[] {
+    return [
+        `strataq-engines-${tag}-windows-cuda.zip`,
+        `strataq-engines-${tag}-windows-cuda.json`,
+        `strataq-engines-${tag}-windows-hip.zip`,
+        `strataq-engines-${tag}-windows-hip.json`,
+        `strataq-engines-${tag}-linux-cuda.tar.gz`,
+        `strataq-engines-${tag}-linux-cuda.json`,
+        `strataq-engines-${tag}-linux-hip.tar.gz`,
+        `strataq-engines-${tag}-linux-hip.json`,
+    ];
 }
 
 function bumpPrerelease(version: ParsedVersion): string {

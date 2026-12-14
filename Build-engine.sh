@@ -141,6 +141,7 @@ what=$engines
 [ "$tests" = OFF ] || what=" the engines and their tests"
 if [ -n "$engines" ]; then
     echo "Building$what for $backend in $build"
+    rm -f "$build/strataq-commit.txt"
     # shellcheck disable=SC2086 # the generator is two words; one target per word
     cmake -S "$checkout/engine" -B "$build" $generator -DCMAKE_BUILD_TYPE=Release -DSTRATA_BUILD_DSV41=ON \
         "-DSTRATA_BUILD_TESTS=$tests" "-DSTRATA_PORTABLE=$portable" "$@" || fail
@@ -150,6 +151,11 @@ if [ -n "$engines" ]; then
         # (strataq-util, which describes the cards, tells Strataq's app the chip of an AMD card)
         # shellcheck disable=SC2086
         cmake --build "$build" --parallel --target $engines strataq-util || fail
+    fi
+    # Records the commit the engines were built from, which the release manifest reports (package-engines.ts);
+    # nothing when the engine sources have changes Git has not committed, or Git cannot say
+    if [ -z "$(git -C "$checkout" status --porcelain -- engine 2>/dev/null)" ]; then
+        git -C "$checkout" rev-parse HEAD >"$build/strataq-commit.txt" 2>/dev/null || rm -f "$build/strataq-commit.txt"
     fi
 fi
 mkdir -p "$build"
