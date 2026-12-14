@@ -145,7 +145,8 @@ function getColumns(maxima: Partial<Record<ColumnName, number>>, newRuns: Readon
         compare: isSortedByValue(c) ? undefined : (a: string, b: string) => a.localeCompare(b),
         cellProps: node => ({
             className: node.item.children ? 'bench-group'
-                : node.item.runKeys?.some(k => newRuns.has(k)) ? 'bench-new' : undefined,
+                : node.item.runKeys?.some(k => newRuns.has(k)) ? (i === 0 ? 'bench-new bench-name' : 'bench-new')
+                : undefined,
             style: getBarStyle(node.item.cells[c.name], maxima[c.name]),
         }),
         renderCell: node => <CellView cell={node.item.cells[c.name]}/>,
