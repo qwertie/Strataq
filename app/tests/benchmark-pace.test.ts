@@ -35,7 +35,7 @@ describe('the pace of a benchmark', () => {
         expect(countTrials(pace(3), 100, 50, 100)).toBe(3);
     });
 
-    it('waits between tests, but not before the first one and not when the wait is zero', async () => {
+    it('waits between trials, but not before the first one and not when the wait is zero', async () => {
         const waited: number[] = [];
         const sleep = async (ms: number) => {
             waited.push(ms);

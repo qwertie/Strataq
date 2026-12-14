@@ -19,8 +19,8 @@
  *  and drafter controls; Qwen3.6's engine does not expose them.
  *
  *  A GPU that grows hot runs slower, so a long battery can make later tests look worse than earlier ones.
- *  --cool-seconds N waits N seconds before each test but the first, to give the fans time to cool it down. Run
- *  without a CONFIG, it asks for the trials and the wait.
+ *  --cool-seconds N waits N seconds before each trial but the battery's first, prompt reading's trials included, to
+ *  give the fans time to cool it down. Run without a CONFIG, it asks for the trials and the wait.
  *
  *  A test is C conversations at once and D draft rows (rows for the drafter's guesses), and may change settings.
  *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the model
@@ -83,7 +83,7 @@ import {
     checkTests, getStandardTests, getStartValues, parseTestList, routeSettings,
 } from './benchmark/battery.ts';
 import {
-    makeCoolDown, MOST_COOL_SECONDS, MOST_TRIALS, needsTrial, readPace, tryReadWholeNumber, type Pace,
+    makeCoolDown, MOST_COOL_SECONDS, MOST_TRIALS, needsTrial, readPace, tryReadWholeNumber, type CoolDown, type Pace,
 } from './benchmark/pace.ts';
 import {
     generateAnswer, getAnswerPrint, getGreedyKeys, getLongPromptOfTokens, getPromptTokens, getRoom,
@@ -281,7 +281,7 @@ async function chooseSettings(entry: ModelConfigEntry, o: Options, input: Return
 }
 
 /** Asks about whichever of --trials and --cool-seconds the command line left out: how many trials each measurement
- *  runs, and how long to wait between tests for the GPU to cool down. */
+ *  runs, and how long to wait between trials for the GPU to cool down. */
 async function askPace(input: ReturnType<typeof createInterface>, o: Options, pace: Pace): Promise<Pace> {
     let { trials, coolSeconds } = pace;
     if (o.trials === undefined) {
@@ -291,8 +291,8 @@ async function askPace(input: ReturnType<typeof createInterface>, o: Options, pa
     }
     if (o['cool-seconds'] === undefined)
         coolSeconds = await askSeconds(input, 'A GPU runs slower as it grows hot, which makes later tests look '
-            + 'worse. How many seconds should it wait between tests, so that the fans cool it down? Type a number '
-            + 'of seconds, or 0 for none: ');
+            + 'worse. How many seconds should it wait before each trial, so that the fans cool it down? Type a '
+            + 'number of seconds, or 0 for none: ');
     return { trials, coolSeconds };
 }
 
@@ -348,7 +348,7 @@ function getBenchmarkModelConfig(entry: ModelConfigEntry, standard: boolean): Mo
  *  Measures the tests of `plan`, or the standard battery (getStandardTests) if it has none: in one start of the
  *  engine, or with `restart` in a start of its own for each test, which gets the settings of the test that cannot
  *  change while the engine runs as arguments. The wait for the GPU to cool (pace.coolSeconds) spans the starts, so
- *  that every test but this battery's first waits. Yields each start's measurements.
+ *  that every trial but this battery's first waits. Yields each start's measurements.
  */
 async function* runBenchmark(plan: Plan, logs: string, restart: boolean, pace: Pace): AsyncGenerator<Measurement> {
     let battery = plan.tests;
@@ -370,11 +370,11 @@ async function* runBenchmark(plan: Plan, logs: string, restart: boolean, pace: P
  *  of its requests. A test that leaves rows free for the drafter's guesses runs only if the drafter loads (as its
  *  setting and the GPUs' memory decide); prompt reading is measured before the first test without such rows and
  *  before the first with them. `pace` says how many trials a measurement runs, and `coolDown` waits for the GPU to
- *  cool before each test. Gets the entry's inputs, the engine start's measurements and the tests', or undefined if
+ *  cool before each trial. Gets the entry's inputs, the engine start's measurements and the tests', or undefined if
  *  no test could run.
  */
 async function measureInEngine(plan: Plan, args: Record<string, string | number>, logs: string, pace: Pace,
-    coolDown: () => Promise<void>,
+    coolDown: CoolDown,
     chooseTests: (start: MemoryReport, temperature: number) => TestSettings[]): Promise<Measurement | undefined> {
     const { entry, standard } = plan;
     const date = new Date().toISOString();
@@ -419,17 +419,16 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
                     + `${changed.settings.rows} rows`);
                 continue;
             }
-            await coolDown();
             if (!promptMeasured.has(drafts)) {
                 if (drafts && !await isDrafterLoadedAfterAnswer(model, keys)) {
                     console.log('  the drafter did not load, so the tests with drafts are skipped');
                     drafterTests = false;
                     continue;
                 }
-                prompt.push(...await measurePrompt(model, longPrompt, keys, pace));
+                prompt.push(...await measurePrompt(model, longPrompt, keys, pace, coolDown));
                 promptMeasured.add(drafts);
             }
-            const { run, report } = await measureTest(model, label, keys, date, pace);
+            const { run, report } = await measureTest(model, label, keys, date, pace, coolDown);
             firstReport ??= report;
             results.push({ test, run });
         }
@@ -489,13 +488,15 @@ async function getGreedyAnswers(model: LoadedModel): Promise<AnswerPrint[]> {
     return answers;
 }
 
-/** Measures the reading of `prompt` after a warm-up: as many trials as `pace` asks for (needsTrial). */
-async function measurePrompt(model: LoadedModel, prompt: string, keys: Record<string, string | number>, pace: Pace)
-    : Promise<PromptTrial[]> {
+/** Measures the reading of `prompt`, as many trials as `pace` asks for (needsTrial): an unmeasured warm-up read
+ *  first, then each trial after a wait for the GPU to cool (coolDown). */
+async function measurePrompt(model: LoadedModel, prompt: string, keys: Record<string, string | number>, pace: Pace,
+    coolDown: CoolDown): Promise<PromptTrial[]> {
     const drafter = !!(await model.engine.getMemory()).settings.drafter_loaded;
     await readPrompt(model, prompt, keys, 'warm-up');
     const trials: PromptTrial[] = [];
     while (needsTrial(trials, pace)) {
+        await coolDown();
         const { tokens, seconds } = await readPrompt(model, prompt, keys, `trial ${trials.length + 1}`);
         trials.push({ tokens, seconds: roundToMs(seconds), drafter });
         console.log(`  prompt reading${drafter ? ' with the drafter' : ''}, trial ${trials.length}: `
@@ -504,13 +505,15 @@ async function measurePrompt(model: LoadedModel, prompt: string, keys: Record<st
     return trials;
 }
 
-/** Measures generation in the engine's current settings: as many trials as `pace` asks for (needsTrial). Gets the
- *  test's run and the engine's report from the start of its first measurement. */
+/** Measures generation in the engine's current settings: as many trials as `pace` asks for (needsTrial), each after
+ *  a wait for the GPU to cool (coolDown). Gets the test's run and the engine's report from the start of its first
+ *  measurement. */
 async function measureTest(model: LoadedModel, label: string, keys: Record<string, string | number>, date: string,
-    pace: Pace): Promise<{ run: TestRun; report: MemoryReport }> {
+    pace: Pace, coolDown: CoolDown): Promise<{ run: TestRun; report: MemoryReport }> {
     const trials: GenTrial[] = [];
     let report: MemoryReport | undefined;
     while (needsTrial(trials, pace)) {
+        await coolDown();
         const trial = await measureGeneration(model, keys, async () => {
             report ??= await model.engine.getMemory();
         });

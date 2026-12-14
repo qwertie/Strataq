@@ -1,12 +1,12 @@
 /**
  *  How the benchmark script (../benchmark.ts) paces its measurements: how many trials each one runs, and how long it
- *  waits between tests so that the GPU's fans can bring its temperature back down (a hot GPU runs slower, which
- *  makes later tests look worse than earlier ones).
+ *  waits before each trial so that the GPU's fans can bring its temperature back down (a hot GPU runs slower,
+ *  which makes later tests look worse than earlier ones).
  */
 
 /** The most trials one measurement runs. */
 export const MOST_TRIALS = 3;
-/** The longest wait between tests, in seconds. */
+/** The longest wait before a trial, in seconds. */
 export const MOST_COOL_SECONDS = 3600;
 /** The difference between the first two trials' speeds above which a third trial runs. */
 const AGREEMENT = 0.01;
@@ -15,7 +15,7 @@ const AGREEMENT = 0.01;
 export interface Pace {
     /** How many trials each measurement runs: 1, 2, or 3; 3 means two trials and a third when the two disagree. */
     trials: number;
-    /** The seconds to wait before each test but the first, for the GPU to cool. */
+    /** The seconds to wait before each trial but the first, for the GPU to cool. */
     coolSeconds: number;
 }
 
@@ -39,10 +39,14 @@ export function needsTrial(trials: readonly { tokens: number; seconds: number }[
     return Math.abs(a - b) > AGREEMENT * Math.max(a, b);
 }
 
-/** Gets the function that waits for the GPU to cool before a test. It waits `pace.coolSeconds`, but does nothing
- *  the first time it is called, because the wait belongs between tests. Make one per battery, not per engine start,
- *  so that the waits survive --unload-between. Tests pass their own `sleep`. */
-export function makeCoolDown(pace: Pace, sleep = sleepMs): () => Promise<void> {
+/** Waits for the GPU to cool before a trial (makeCoolDown). */
+export type CoolDown = () => Promise<void>;
+
+/** Gets the function that waits for the GPU to cool before a trial. It waits `pace.coolSeconds`, but does nothing
+ *  the first time it is called, because the wait belongs between trials. Make one per battery and pass it down to
+ *  every measurement, so that only the battery's first trial skips the wait, even when --unload-between starts the
+ *  engine anew. Tests pass their own `sleep`. */
+export function makeCoolDown(pace: Pace, sleep = sleepMs): CoolDown {
     let first = true;
     return async () => {
         const waits = !first && pace.coolSeconds > 0;
