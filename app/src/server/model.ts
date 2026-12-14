@@ -66,7 +66,7 @@ export class LoadedModel {
         this.syntax = this.family === 'deepseek41' ? 'dsml' : getToolSyntax(template.source);
         const endTexts = this.family === 'deepseek41'
             ? ['<｜end▁of▁sentence｜>']
-            : ['<|im_end|>', '<|endoftext|>'];
+            : ['<|im_end|>', this.family === 'onnx' ? '<|end_of_text|>' : '<|endoftext|>'];
         this.stopIds = new Set(endTexts.map(t => tokenizer.findId(t)).filter(id => id !== undefined));
     }
 
@@ -77,8 +77,8 @@ export class LoadedModel {
         log?: (line: string) => void): Promise<LoadedModel> {
         const prepared = await prepareModel(entry, log);
         const folder = getTokenizerFolder(prepared);
-        const tokenizer = await Tokenizer.load(folder);
         const family = getFamily(prepared.config);
+        const tokenizer = await (family === 'onnx' ? Tokenizer.loadFalcon(folder) : Tokenizer.load(folder));
         const template = ChatTemplate.load(folder, family);
         const command = getEngineCommand(prepared, logsFolder, engines);
         const setup = await findPictureSetup(prepared, command, engines);
@@ -234,6 +234,8 @@ export class LoadedModel {
 
     /** Gets the sampling the model card recommends, overridden by the model configuration's `sampling`. */
     getDefaultSampling(thinking: boolean): SamplingRequest {
+        if (this.family === 'onnx')
+            return { temperature: 0, ...this.entry.config.sampling };
         const card = this.family === 'deepseek41' ? { temperature: 1.0, top_p: 1.0 }
             : thinking ? { temperature: 1.0, top_p: 0.95, top_k: 20 }
             : { temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 };

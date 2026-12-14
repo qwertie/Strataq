@@ -11,6 +11,9 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221. I
 
 Beyond graphics memory, you should have a fast SSD and roughly as much system RAM as your graphics card doesn't have. For example, if the model's non-engram part is Qwen3.8 IQ3_S, that's 54.8 GiB, so if you have 12 GiB of graphics memory, you should have over 42.8 GiB of system RAM ― 48 GB will work fine, but 32 GB will be starved for resources. Low-RAM machines can still run a model as long as you have enough VRAM for the model's dense weights (8 GB for a 4-bit quant of Qwen4-35B), but it slows down quickly as the amount of available memory drops.
 
+For a small text model on the CPU, a source checkout can also run
+[Falcon-H1 Tiny with the experimental ONNX engine](docs/ONNX.md).
+
 ## Why use this fork?
 
 ### Tweak it live

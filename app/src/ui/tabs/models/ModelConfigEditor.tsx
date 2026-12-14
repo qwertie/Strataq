@@ -95,6 +95,22 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
             config$.arch.set(undefined);
         lastArch.current = isKnownArch ? foundArch : undefined;
     }, [foundArch]);
+    // Match the defaults the server allows for new configurations. Preserve edits made before choosing the file.
+    const isOnnx = family === 'onnx';
+    useEffect(() => {
+        if (p.original)
+            return;
+        const from = getNewModelConfig(isOnnx ? undefined : 'onnx'), to = getNewModelConfig(family);
+        let args = config$.args.peek();
+        const defaults = [...from.args ?? [], ...to.args ?? []];
+        for (const flag of new Set(splitArgs(defaults).map(([flag]) => flag))) {
+            if (getArg(args, flag) === getArg(from.args, flag))
+                args = setArg(args, flag, getArg(to.args, flag));
+        }
+        config$.args.set(args);
+        if (config$.sampling.temperature.peek() === from.sampling?.temperature)
+            config$.sampling.temperature.set(to.sampling?.temperature);
+    }, [isOnnx]);
     // A new model configuration is named after its model until the reader types another name
     const modelName = useRef('');
     useEffect(() => {
@@ -124,8 +140,9 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                 <FlexColumn gap={12}>
                     <div className="form-grid">
                         <PathField label={t('Model')} kind="file" value={config$.model} startFolder={startFolder}
-                            placeholder={t('the model\'s .gguf file, or its folder')}
-                            info={t('The model\'s GGUF file (for a model in several files, the first one: '
+                            placeholder={t('a .gguf file, its folder or Falcon-H1 Tiny’s .onnx file')}
+                            info={isOnnx ? t('Choose Falcon-H1 Tiny’s model_q4.onnx. See docs/ONNX.md for the files.')
+                                : t('The model\'s GGUF file (for a model in several files, the first one: '
                                 + '…-00001-of-0000N.gguf), or the folder that holds it. The first time the model '
                                 + 'loads, Strataq prepares the files its engine needs beside the model.',
                             'config.model-help')}/>
@@ -141,7 +158,7 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                     </RemoteLock>
                     <Expander title={t('More settings')}>
                         <FlexColumn gap={14}>
-                            <RemoteLock fields={['args']}>
+                            {!isOnnx && <RemoteLock fields={['args']}>
                                 <SettingGroups settings={shownSettings.filter(s => !s.live)} field={field}
                                     title={<>{t('Start-up settings')} <InfoTip>{t('These stay as they are while the '
                                         + 'model runs. To change one, unload the model, change it here and load the '
@@ -156,7 +173,7 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                                         {t('Every other setting the engine reads, with the engine\'s own descriptions.')}
                                     </span>
                                 </FlexRow>
-                            </RemoteLock>
+                            </RemoteLock>}
                             <h3>{t('Default sampling')}</h3>
                             <div className="form-grid">
                                 <NumberField label={t('Temperature')} value={config$.sampling.temperature} min={0}
@@ -173,13 +190,17 @@ export const ModelConfigEditor = observer(function ModelConfigEditor(p: {
                                     info={t('The name clients send as `model`; any name is accepted while it is '
                                         + 'loaded.')}/>
                                 <PathField label={t('Tokenizer folder')} kind="folder" value={config$.tokenizer}
-                                    startFolder={startFolder} placeholder={t('made from the model')}
-                                    info={t('Folder with vocab.json, merges.txt and chat_template.jinja.')}/>
+                                    startFolder={startFolder}
+                                    placeholder={isOnnx ? t('Falcon model folder') : t('made from the model')}
+                                    info={isOnnx ? t('Folder with tokenizer.json and chat_template.jinja.')
+                                        : t('Folder with vocab.json, merges.txt and chat_template.jinja.')}/>
                                 {(foundArch === undefined || isKnownArch) && familyField}
-                                <Select label={t('GPU type')} value={config$.backend} emptyLabel="NVIDIA (CUDA)"
-                                    choices={[['hip', 'AMD (HIP)']]}/>
-                                <TextField label="GPUs" value={holdText(config$.gpu)} placeholder={t('all')}
-                                    info={t('GPU numbers the engine may use, e.g. 0 or 0,1.')}/>
+                                {isOnnx ? <span>ONNX Runtime (CPU)</span> : <>
+                                    <Select label={t('GPU type')} value={config$.backend} emptyLabel="NVIDIA (CUDA)"
+                                        choices={[['hip', 'AMD (HIP)']]}/>
+                                    <TextField label="GPUs" value={holdText(config$.gpu)} placeholder={t('all')}
+                                        info={t('GPU numbers the engine may use, e.g. 0 or 0,1.')}/>
+                                </>}
                                 <NumberField label={t('Loading time limit')} unit="s" value={config$.engine_ready_s}
                                     placeholder="900" min={10}/>
                             </div>

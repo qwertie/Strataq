@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -38,7 +39,7 @@ export class Tokenizer {
 
     /** @param pre the pre-tokenizer: `qwen35` (or empty), `qwen4` or a name starting with `deepseek`. */
     constructor(tokens: string[], merges: string[], tokenTypes: number[] = [], pre = 'qwen35',
-        roleIds: Record<string, number> = {}) {
+        roleIds: Record<string, number> = {}, split?: (text: string) => string[]) {
         this.tokens = tokens;
         this.tokenTypes = tokenTypes;
         this.roleIds = roleIds;
@@ -49,7 +50,9 @@ export class Tokenizer {
         });
         const kind = getPreTokenizerKind(pre);
         this.ignoreMerges = pre === 'qwen4';
-        if (kind === 'deepseek3') {
+        if (split) {
+            this.split = split;
+        } else if (kind === 'deepseek3') {
             const patterns = DEEPSEEK3_PATTERNS.map(p => new RegExp(p, 'gu'));
             this.split = text => splitInSequence(patterns, text);
         } else if (kind === 'qwen35') {
@@ -83,6 +86,30 @@ export class Tokenizer {
         // Packs written on Windows have CRLF line ends
         return new Tokenizer(tokens, merges.split(/\r?\n/), JSON.parse(typesJson), settings.pre || 'qwen35',
             settings.special_ids);
+    }
+
+    /** Falcon-H1 Tiny uses byte BPE too. Only accept the known tokenizer before using its split expression
+     *  and the decoder's fixed end-of-turn IDs. See docs/ONNX.md for the export. */
+    static async loadFalcon(folder: string): Promise<Tokenizer> {
+        const json = await readFile(path.join(folder, 'tokenizer.json'), 'utf8');
+        const digest = createHash('sha256').update(json).digest('hex');
+        if (digest !== '074bdd04a3492e078e7317dd9035fcbba46a541729fae1dd7700de5ab9b74fdf')
+            throw new Error('Expected the Falcon-H1 Tiny 90M tokenizer from docs/ONNX.md.');
+        const data: {
+            model: { vocab: Record<string, number>; merges: string[][] };
+            added_tokens: { id: number; special: boolean }[];
+            pre_tokenizer: { pretokenizers: { pattern: { Regex: string } }[] };
+        } = JSON.parse(json);
+        const tokens: string[] = [], types: number[] = [];
+        for (const [token, id] of Object.entries(data.model.vocab))
+            tokens[id] = token;
+        for (const { id, special } of data.added_tokens)
+            types[id] = special ? 3 : 4;
+        // Contiguous punctuation, then the model's word pattern. It already isolates each digit.
+        const words = new RegExp(data.pre_tokenizer.pretokenizers[1].pattern.Regex, 'gu');
+        const patterns = [/[!-/:-@\[-`{-~\p{P}]+/gu, words];
+        return new Tokenizer(tokens, data.model.merges.map(pair => pair.join(' ')), types, 'falcon_h1', {},
+            text => splitInSequence(patterns, text));
     }
 
     /** Tokenizes `text`. Type-4 special tokens such as `<think>` are always matched as single tokens; type-3

@@ -16,21 +16,32 @@ rem STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the N
 rem default: this PC's card), STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2, and STRATAQ_SKIP_VISION=ON
 rem skips building the picture reader (used by CI when restoring a cached reader).
 rem Delayed expansion requires checkout and SDK paths without exclamation marks.
+rem "Build-engine.cmd strata-onnx" builds only the optional CPU text engine (docs/ONNX.md).
 setlocal EnableExtensions EnableDelayedExpansion
 set "checkout=%~dp0"
 set "tests=OFF"
 set "check="
 set "targets="
+set "onnx="
 for %%a in (%*) do (
     if "%%a"=="--tests" (
         set "tests=ON"
     ) else if "%%a"=="--check" (
         set "check=1"
+    ) else if "%%a"=="strata-onnx" (
+        set "onnx=1"
     ) else if "%%a"=="strata-q38" (
         set "targets=!targets! strata-qwen4"
     ) else (
         set "targets=!targets! %%a"
     )
+)
+if defined onnx (
+    if defined targets (
+        echo Build strata-onnx separately.
+        goto :failed
+    )
+    goto :tools
 )
 if not defined targets set "targets=strata-qwen4 strata-ds41 strata-q36"
 rem The engines among the targets; the picture reader is built in any case
@@ -44,6 +55,7 @@ for %%t in (%targets%) do (
     )
 )
 
+:tools
 rem The tools: each one that is missing is reported, so that one try lists everything to install
 set "problems=0"
 rem Visual Studio's C++ tools, which also bring CMake and Ninja
@@ -63,6 +75,15 @@ if not defined vs (
 ) else (
     where cmake >nul 2>nul && where ninja >nul 2>nul || call :missing cmake "CMake or Ninja was not found. In the" ^
         "Visual Studio Installer, modify your Build Tools and add C++ CMake tools for Windows."
+)
+
+if defined onnx (
+    if not "%problems%"=="0" goto :failed
+    if defined check exit /b 0
+    cmake -S "%checkout%engine" -B "%checkout%engine\build\onnx-cpu" -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+        -DSTRATA_BUILD_ONNX=ON -DSTRATA_NATIVE_EXPERTS=OFF -DSTRATA_BUILD_TESTS=OFF || goto :failed
+    cmake --build "%checkout%engine\build\onnx-cpu" --target strata-onnx || goto :failed
+    exit /b 0
 )
 
 rem The graphics card: an NVIDIA card wins over an AMD one, which may be the processor's own

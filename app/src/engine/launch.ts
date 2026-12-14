@@ -20,10 +20,19 @@ export async function prepareModel(entry: ModelConfigEntry, log: (line: string) 
     if (!p.model)
         return entry;
     const file = await findModelFile(path.resolve(getWorkingFolder(entry), p.model));
-    const prepared = await preparePack(file, log);
     let args = p.args ?? [];
     for (const flag of ['--pack', '--model', '--native', '--ple-gguf'])
         args = setArg(args, flag, undefined);
+    if (/\.onnx$/i.test(file)) {
+        if (p.arch && p.arch !== 'onnx')
+            throw new Error('Select the ONNX family for an .onnx model.');
+        const dir = path.dirname(file);
+        const tokenizer = p.tokenizer ?? (path.basename(dir) === 'onnx' ? path.dirname(dir) : dir);
+        return { ...entry, config: { ...p, arch: 'onnx', tokenizer, args: ['--model', file, ...args] } };
+    }
+    if (p.arch === 'onnx')
+        throw new Error('Choose the .onnx file of the model.');
+    const prepared = await preparePack(file, log);
     return { ...entry, config: { ...p, arch: p.arch ?? prepared.arch,
         tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
         args: [...getModelArgs(file, prepared, args), ...args] } };
@@ -69,6 +78,8 @@ export type PictureSetup = { readers: PictureReaderCommand[] } | { pack: string 
 export async function findPictureSetup(entry: ModelConfigEntry, engine: EngineCommand, engines: EngineFolders)
     : Promise<PictureSetup> {
     const p = entry.config;
+    if (getFamily(p) === 'onnx')
+        return { off: 'The ONNX engine currently accepts text only.' };
     if (getArg(p.args, '--vision') === 'off')
         return { off: 'The model configuration turns pictures off (--vision off).' };
     if (getFamily(p) === 'deepseek41') {
@@ -117,6 +128,8 @@ export async function findModel(entry: ModelConfigEntry): Promise<EngineCheck['m
         return undefined;
     try {
         const file = await findModelFile(path.resolve(getWorkingFolder(entry), entry.config.model));
+        if (/\.onnx$/i.test(file))
+            return { file, arch: 'onnx' };
         const arch = await readModelArch(file);
         // (a model with missing shards is said to be so when it loads)
         const unsupportedTypes = await readUnsupportedTypes(file, arch).catch(() => []);
@@ -162,6 +175,9 @@ export async function findPackGguf(entry: ModelConfigEntry): Promise<string | un
  *  `layer_split` and `parallel` keys stand for, with its `mtp` and `drafting` keys applied. A model configuration
  *  keeps `--vision` as a switch, as the Qwen engines take it; DeepSeek's engine reads a value after it. */
 function getEngineArgs(p: ModelConfig): string[] {
+    // A new configuration may inherit several GPUs. The CPU engine has no layer split, batching or drafter.
+    if (getFamily(p) === 'onnx')
+        return p.args ?? [];
     const args = getArgsWithoutDrafterIfOff(p, [...p.args ?? [], ...getLayerSplitArgs(p), ...getParallelArgs(p)]);
     if (getFamily(p) !== 'deepseek41')
         return args;

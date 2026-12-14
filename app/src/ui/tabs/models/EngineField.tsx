@@ -39,7 +39,9 @@ export const EngineField = observer(function EngineField(p: {
             </FlexRow>);
     return (
         <FlexColumn gap={4} className="field">
-            <span className="field-label">{t('Engine program')} <InfoTip>{t('The program that runs the model on the '
+            <span className="field-label">{t('Engine program')} <InfoTip>{engine.arch === 'onnx'
+                ? t('The ONNX engine runs Falcon-H1 Tiny on the CPU. Build it from a Strataq checkout.')
+                : t('The program that runs the model on the '
                 + 'graphics card. Strataq uses the newest {engine} it finds among downloaded engines and this '
                 + 'checkout\'s builds, if started from a checkout.', { engine: engine.name }, 'engine.help')}</InfoTip>
             </span>
@@ -65,8 +67,9 @@ export const EngineField = observer(function EngineField(p: {
                 : <FlexRow align="center" wrap>
                     <span className="issue-warning">{t('{engine}, the engine for {model}, is not on this computer '
                         + 'yet.', { engine: engine.name, model: engine.model })}</span>
-                    <Button variant={p.check.canBuild ? undefined : 'primary'} onClick={startDownload}>
-                        {t('Download it')}</Button>
+                    {engine.arch !== 'onnx' &&
+                        <Button variant={p.check.canBuild ? undefined : 'primary'} onClick={startDownload}>
+                            {t('Download it')}</Button>}
                     {p.check.canBuild && <Button variant="primary" onClick={startBuild}>{t('Build it')}</Button>}
                     <Button onClick={() => setChoosing(true)}>{t('Choose a program…')}</Button>
                 </FlexRow>}

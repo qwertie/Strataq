@@ -9,12 +9,13 @@ const LINUX_TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--']
 
 /** Asks the Build-engine script of the source checkout `checkout` (`--check`) which of the tools that building an
  *  engine needs are missing on the server's computer. Returns undefined if none is. */
-export async function findMissingBuildTools(checkout: string)
+export async function findMissingBuildTools(checkout: string, program?: string)
     : Promise<Extract<EngineBuildStart, { missing: string[] }> | undefined> {
     const windows = process.platform === 'win32';
+    const target = program === 'strata-onnx' ? ['strata-onnx'] : [];
     const [exe, args] = windows
-        ? ['cmd.exe', ['/d', '/v:off', '/s', '/c', '""%STRATAQ_BUILD_SCRIPT%" --check"']]
-        : ['sh', [path.join(checkout, 'Build-engine.sh'), '--check']];
+        ? ['cmd.exe', ['/d', '/v:off', '/s', '/c', `""%STRATAQ_BUILD_SCRIPT%" --check ${target.join(' ')}"`]]
+        : ['sh', [path.join(checkout, 'Build-engine.sh'), '--check', ...target]];
     const { error, stdout, stderr } = await new Promise<{
         error: Error | null; stdout: string; stderr: string;
     }>(resolve => execFile(exe, args, {

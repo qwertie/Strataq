@@ -24,6 +24,7 @@ export const ENGINES: readonly EngineProgram[] = [
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
     // Qwen3.6 takes a GGUF through --model, so a pack folder cannot identify it.
     { name: 'strata-q36', arch: 'qwen35moe', model: 'Qwen3.6', packFiles: [] },
+    { name: 'strata-onnx', arch: 'onnx', model: 'ONNX (Falcon-H1 Tiny)', packFiles: [] },
 ];
 
 /** A built engine program that the server found on its computer. */

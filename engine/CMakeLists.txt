@@ -383,6 +383,11 @@ strata_gpu_engine()
 
 strata_cpu_kernels()
 
+option(STRATA_BUILD_ONNX "Build the experimental ONNX text engine" OFF)
+if(STRATA_BUILD_ONNX)
+  include(cmake/strata_onnx.cmake)
+endif()
+
 # ---- plan v0.3 P6: the i-quant models' CPU experts (IQ2_XS / IQ3_XXS files) ----
 #
 # The CPU computes a native expert with ggml-cpu's own dot products (`ggml_get_type_traits_cpu`), so an IQ

@@ -7,20 +7,20 @@ export interface ModelConfig {
     /** Engine program: a path, relative to `cwd`; if absent, the newest build of the model's engine (see
      *  `getEngine`) in the checkout's build folders. */
     exe?: string;
-    /** The model: its GGUF file (the first one of a split model) or a folder holding one model, relative to `cwd`.
-     *  Strataq makes the engine's pack for it (src/packs). Strata-era model configurations name a pack in `args`
+    /** The model: its ONNX file, GGUF file (the first one of a split) or folder holding one GGUF, relative to `cwd`.
+     *  Strataq makes the engine's pack for GGUFs (src/packs). Strata-era model configurations name a pack in `args`
      *  instead. */
     model?: string;
     /** Engine arguments (without `--serve`), e.g. `["--max-context", "65536"]`. */
     args?: string[];
     /** Folder the engine runs in and that relative paths start from; relative to this file's folder. */
     cwd?: string;
-    /** Folder with the model's tokenizer and chat template; default: the pack's `tokenizer` folder. */
+    /** Folder with the tokenizer and chat template. Defaults to the pack's `tokenizer` or Falcon's model folder. */
     tokenizer?: string;
     /** Model name the APIs answer to; default: the model configuration's name. */
     model_name?: string;
     /** The model's architecture: an `arch` of ENGINES (`qwen4exp` for Qwen3.8 and Qwen4, `deepseek41` for DeepSeek
-     *  V4.1, `qwen35moe` for Qwen3.6); if absent, guessed from the engine program's name. */
+     *  V4.1, `qwen35moe` for Qwen3.6, `onnx` for Falcon-H1 Tiny). */
     arch?: string;
     /** File the engine's log is appended to. */
     log?: string;
@@ -66,8 +66,10 @@ export const NEW_MODEL_CONFIG
     sampling: { temperature: 0.7 },
 };
 
-/** Gets a new copy of NEW_MODEL_CONFIG, to change or save. */
-export function getNewModelConfig(): ModelConfig {
+/** Gets a new configuration's defaults. Falcon uses greedy decoding and has no drafter. */
+export function getNewModelConfig(family?: ModelFamily): ModelConfig {
+    if (family === 'onnx')
+        return { args: ['--max-context', '8192'], sampling: { temperature: 0 } };
     return { args: [...NEW_MODEL_CONFIG.args], sampling: { ...NEW_MODEL_CONFIG.sampling } };
 }
 
@@ -94,7 +96,7 @@ export function isRemotelyEditable(fieldPath: string): boolean {
 }
 
 /** The model families Strataq serves; each has its own chat template, tool-call syntax and effort words. */
-export type ModelFamily = 'qwen' | 'deepseek41';
+export type ModelFamily = 'qwen' | 'deepseek41' | 'onnx';
 
 /** A model configuration file as the server lists it. */
 export interface ModelConfigEntry {
@@ -244,8 +246,10 @@ function isSpellingOf(f: string, flag: string): boolean {
 
 /** Gets the model family a model configuration runs: from `arch` (which the model configuration editor sets from the
  *  model, and ModelConfigStore fills in from a Strata-era model configuration's pack folder), else guessed from its
- *  engine program's name. */
+ *  model's extension or engine program's name. */
 export function getFamily(config: ModelConfig): ModelFamily {
+    if (config.arch === 'onnx' || (!config.arch && /\.onnx$/i.test(config.model ?? '')))
+        return 'onnx';
     if (config.arch === 'deepseek41' || /ds41|dsv41|deepseek/i.test(config.exe ?? ''))
         return 'deepseek41';
     return 'qwen';
@@ -254,7 +258,7 @@ export function getFamily(config: ModelConfig): ModelFamily {
 /** Gets a name for a new model configuration of the model in `model` (a file or folder): its name without the shard
  *  number and extension, with invalid characters replaced and a number added for taken or reserved names. */
 export function getNewModelConfigName(model: string, takenNames: readonly string[]): string {
-    const base = (model.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
+    const base = (model.split(/[\\/]/).filter(Boolean).at(-1) ?? '').replace(/(-\d{5}-of-\d{5})?\.(gguf|onnx)$/i, '')
         .replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'model';
     let name = base;
     for (let n = 2; takenNames.includes(name) || isReservedFileName(`${name}.json`); n++)

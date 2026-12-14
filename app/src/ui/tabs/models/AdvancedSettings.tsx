@@ -72,6 +72,8 @@ export function useEngineSettings(config: ModelConfig): EngineSettings {
     useEffect(() => {
         let current = true;
         setEngine({ error: '' });
+        if (getFamily(config) === 'onnx')
+            return;
         callApi<EngineSetting[]>('POST', '/api/engine-settings', { config })
             .then(settings => current && setEngine({ settings, error: '' }),
                 e => current && setEngine({ error: (e as Error).message }));

@@ -10,8 +10,8 @@ import { type ServerStatus } from '../base/monitor-types.ts';
 import { getProblem, type Problem } from '../base/problems.ts';
 import { ENGINES, type EngineBuildStart, type EngineCheck, type EngineSetupCheck } from '../base/engines.ts';
 import {
-    getNewModelConfig, MCP_FILE_NAME, SERVER_SETTINGS_FILE_NAME, setArg, type ModelConfig, type ModelConfigEntry,
-    type ModelConfigList,
+    getFamily, getNewModelConfig, MCP_FILE_NAME, SERVER_SETTINGS_FILE_NAME, setArg, type ModelConfig,
+    type ModelConfigEntry, type ModelConfigList,
 } from '../base/model-configs.ts';
 import { isNetworkExposure, NETWORK_EXPOSURES, type NetworkChange, type NetworkInfo } from '../base/network.ts';
 import { findSetting, getNumber } from '../base/settings.ts';
@@ -83,6 +83,8 @@ const CATALOG_FILE = path.join(STRATAQ_FOLDER, 'data', 'downloadable-models.json
 /** Gets the add-ons that Strataq can download for the model whose (first) file is `modelFile`, of architecture
  *  `arch`, and whether it has each; undefined if the catalog has no family of the model (findModelFamily). */
 async function getModelAddons(modelFile: string, arch: string): Promise<ModelAddon[] | undefined> {
+    if (arch === 'onnx')
+        return undefined;
     const catalog = await readCatalog(CATALOG_FILE).catch(() => undefined);
     const family = catalog && findModelFamily(catalog, modelFile, arch,
         await readModelName(modelFile).catch(() => undefined));
@@ -329,7 +331,7 @@ export class AppServer implements ChatHost {
             // Another computer could otherwise make Strataq run any program (remote-edits.ts)
             if (!isFromThisComputer(req.socket.remoteAddress))
                 await checkRemoteEdit(body.oldName ? await this.configs.get(body.oldName)
-                    : this.getUnsavedEntry(getNewModelConfig()), body.config);
+                    : this.getUnsavedEntry(getNewModelConfig(getFamily(body.config))), body.config);
             sendJson(res, 200, await this.configs.save(p.name, body.config, body.oldName));
         });
         r.add('DELETE', '/api/model-configs/:name', async (_, res, p) => {
@@ -372,7 +374,7 @@ export class AppServer implements ChatHost {
             if (!checkout)
                 throw new HttpError(409, 'This Strataq was installed rather than built from its source, so it cannot '
                     + 'build engines.');
-            const start: EngineBuildStart = await findMissingBuildTools(checkout)
+            const start: EngineBuildStart = await findMissingBuildTools(checkout, p.name)
                 ?? { command: await openBuildWindow(p.name, checkout) };
             sendJson(res, 200, start);
         });

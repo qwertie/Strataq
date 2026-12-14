@@ -40,6 +40,8 @@ export interface EngineSetupPlan {
 export async function planEngineSetup(folders: EngineFolders): Promise<EngineSetupPlan> {
     const backend = await findCardKind();
     const builds = ENGINES.flatMap(engine => {
+        if (engine.arch === 'onnx') // Optional checkout build, independent of the CUDA and HIP packages.
+            return [];
         const build = findEngineBuild(engine.name, folders);
         return build && (!backend || (build.backend ?? 'cuda') === backend) ? [build] : [];
     });

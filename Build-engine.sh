@@ -14,6 +14,7 @@
 # STRATAQ_BACKEND (cuda or hip) sets the kind of card, STRATAQ_CUDA_ARCH the NVIDIA architectures (CMake's list;
 # default: this PC's card), STRATAQ_PORTABLE=ON builds for any x86-64 processor with AVX2, and STRATAQ_SKIP_VISION=ON
 # skips building the picture reader (used by CI when restoring a cached reader).
+# "./Build-engine.sh strata-onnx" builds only the optional CPU text engine (docs/ONNX.md).
 set -e
 portable=OFF
 [ "$STRATAQ_PORTABLE" != ON ] || portable=ON
@@ -21,18 +22,20 @@ checkout=$(cd "$(dirname "$0")" && pwd)
 tests=OFF
 check=
 targets=
+onnx=
 for a in "$@"; do
     if [ "$a" = --tests ]; then
         tests=ON
     elif [ "$a" = --check ]; then
         check=1
+    elif [ "$a" = strata-onnx ]; then
+        onnx=1
     elif [ "$a" = strata-q38 ]; then
         targets="$targets strata-qwen4"
     else
         targets="$targets $a"
     fi
 done
-targets=${targets:-strata-qwen4 strata-ds41 strata-q36}
 
 fail() {
     printf '%s\n' "$@"
@@ -62,7 +65,12 @@ else
     build_packages="CMake, Ninja and a C++ compiler"
 fi
 
-# The engines among the targets; the picture reader is built in any case
+if [ -n "$onnx" ]; then
+    [ -z "$targets" ] || fail "Build strata-onnx separately."
+else
+    targets=${targets:-strata-qwen4 strata-ds41 strata-q36}
+fi
+# GPU builds include the picture reader.
 engines=
 for t in $targets; do
     case $t in
@@ -75,8 +83,22 @@ done
 # The tools: each one that is missing is reported, so that one try lists everything to install
 command -v cmake >/dev/null || missing cmake "CMake was not found. Install it with $install $build_packages"
 command -v c++ >/dev/null || missing compiler "No C++ compiler was found. Install one with $install $build_packages"
-command -v ninja >/dev/null || command -v make >/dev/null || missing cmake \
-    "Ninja or Make is needed. Install it with $install $build_packages"
+generator=
+if command -v ninja >/dev/null; then
+    generator="-G Ninja"
+elif ! command -v make >/dev/null; then
+    missing cmake "Ninja or Make is needed. Install it with $install $build_packages"
+fi
+if [ -n "$onnx" ]; then
+    [ "$problems" = 0 ] || fail "Install the missing tools and try again."
+    [ -z "$check" ] || exit 0
+    build="$checkout/engine/build/onnx-cpu"
+    # shellcheck disable=SC2086 # the generator is two words
+    cmake -S "$checkout/engine" -B "$build" $generator -DCMAKE_BUILD_TYPE=Release \
+        -DSTRATA_BUILD_ONNX=ON -DSTRATA_NATIVE_EXPERTS=OFF -DSTRATA_BUILD_TESTS=OFF
+    cmake --build "$build" --target strata-onnx
+    exit 0
+fi
 command -v curl >/dev/null && command -v tar >/dev/null || missing download \
     "curl or tar, which download the picture reader's source, was not found. Install them with $install curl tar"
 
@@ -93,10 +115,6 @@ else
 fi
 # The positional parameters hold the card's compiler options, which the picture reader's GPU build takes too
 set --
-generator=
-if command -v ninja >/dev/null; then
-    generator="-G Ninja"
-fi
 if [ "$backend" = cuda ]; then
     if ! command -v nvcc >/dev/null && [ -x /usr/local/cuda/bin/nvcc ]; then
         PATH="/usr/local/cuda/bin:$PATH"

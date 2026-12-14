@@ -374,6 +374,8 @@ export function getEngineSettingInfo(e: EngineSetting): SettingInfo {
 
 /** Tells whether the engine of model family `family` takes setting `s`. */
 export function isForFamily(s: SettingInfo, family: ModelFamily): boolean {
+    if (family === 'onnx')
+        return s.flag === '--max-context';
     return !s.families || s.families.includes(family);
 }
 

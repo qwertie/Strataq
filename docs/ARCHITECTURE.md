@@ -42,7 +42,7 @@ Inside `engine/src/common/`, the subfolders may use each other as long as they d
 
 ### The command loops
 
-An engine program is a command loop plus a model. Both loops speak the server's line protocol (`docs/contracts/`), so the
+An engine program is a command loop plus a model. All loops speak the server's line protocol (`docs/contracts/`), so the
 server does not have to know which one it started.
 
 - **The paged engine** — `engine/src/common/serve/paged_engine.cpp`, with its start in `paged_start.cpp`. Conversations live
@@ -56,7 +56,10 @@ server does not have to know which one it started.
   loop. Each conversation holds a session allocated for the whole context, so conversations at once counts sessions
   (`--batch`); the paged engine counts rows instead, and its `slots` is that capacity, not an allocation.
 
-Both expose the same [request-ID protocol](contracts/requests.md). The paged engine owns placement and creates
+- **The optional ONNX engine** (`engine/src/models/onnx/engine.cpp`) uses the shared loop for one request at a time.
+  ONNX Runtime owns the model and the request holds the state returned at each step. See [ONNX.md](ONNX.md).
+
+All expose the same [request-ID protocol](contracts/requests.md). The paged engine owns placement and creates
 conversation state when it is needed. Qwen3.6's loop keeps its execution structures behind a shared adapter.
 The app's engine client does not choose an execution slot.
 

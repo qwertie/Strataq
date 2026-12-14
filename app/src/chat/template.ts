@@ -20,11 +20,11 @@ export class ChatTemplate {
     }
 
     /** Loads the template of a pack's tokenizer folder, or the bundled one for the model family when the pack
-     *  has none. DeepSeek V4.1 always uses the bundled template: some packs spell tool calls differently from
+     *  has none. Falcon requires its own template. DeepSeek V4.1 uses the bundled one as some packs differ from
      *  what the parser reads. */
     static load(tokenizerFolder: string, family: ModelFamily): ChatTemplate {
         const own = path.join(tokenizerFolder, 'chat_template.jinja');
-        const file = family === 'qwen' && existsSync(own) ? own
+        const file = family === 'onnx' || family === 'qwen' && existsSync(own) ? own
             : new URL(`./templates/${family === 'qwen' ? 'qwen' : 'deepseek41'}.jinja`, import.meta.url);
         return new ChatTemplate(readFileSync(file, 'utf8'));
     }

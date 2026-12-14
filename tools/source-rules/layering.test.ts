@@ -11,7 +11,7 @@ import { expectNone, readCppFiles, stripComments } from './cpp-sources.ts';
  *  subfolders, may include each other; folders in one layer may not, except as SAME_LAYER_USES allows. A new model
  *  family is added here. */
 const LAYERS = new Map([['base', 0], ['base/gpu', 0], ['base/platform', 0], ['common', 1], ['models/common', 2],
-    ['models/deepseekv41', 3], ['models/qwen36', 3], ['models/qwen38', 3], ['program', 4]]);
+    ['models/deepseekv41', 3], ['models/onnx', 3], ['models/qwen36', 3], ['models/qwen38', 3], ['program', 4]]);
 /** The folders of one layer that a folder of that layer may include, by the including folder. */
 const SAME_LAYER_USES = new Map([['base/gpu', ['base', 'base/platform']], ['base/platform', ['base']]]);
 /** Folders that the refactor empties and deletes (docs/ARCHITECTURE.md, "Old folders"). */
