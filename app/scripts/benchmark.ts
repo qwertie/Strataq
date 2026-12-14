@@ -5,6 +5,7 @@
  *
  *      node scripts/benchmark.ts [CONFIG ...] [--standard | --own-settings] [--user-data DIR]
  *          [--tests LIST | --tests-file FILE] [--unload-between] [--trials N] [--cool-seconds N]
+ *          [--no-stay-awake]
  *
  *  A CONFIG is the name of a model configuration in the user data folder (--user-data, default: the checkout's
  *  `user-data`) or the path of a model configuration file. --standard uses its model, engine and memory with the
@@ -21,6 +22,10 @@
  *  A GPU that grows hot runs slower, so a long battery can make later tests look worse than earlier ones.
  *  --cool-seconds N waits N seconds before each trial but the battery's first, prompt reading's trials included, to
  *  give the fans time to cool it down. Run without a CONFIG, it asks for the trials and the wait.
+ *
+ *  It keeps the computer awake while it runs (--stay-awake, the default), so that a long battery is not cut short
+ *  by the computer's idle timer; --no-stay-awake leaves the timer alone. Closing a laptop's lid still puts it to
+ *  sleep.
  *
  *  A test is C conversations at once and D draft rows (rows for the drafter's guesses), and may change settings.
  *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the model
@@ -89,6 +94,7 @@ import {
     generateAnswer, getAnswerPrint, getGreedyKeys, getLongPromptOfTokens, getPromptTokens, getRoom,
     readLatestStartLog,
 } from './common/engine-runs.ts';
+import { startStayingAwake, type LetSleep } from './common/stay-awake.ts';
 
 /** The checkout's folder, where `benchmarks/` is. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
@@ -161,6 +167,9 @@ async function main() {
             'unload-between': { type: 'boolean' },
             'trials': { type: 'string' },
             'cool-seconds': { type: 'string' },
+            'stay-awake': { type: 'boolean' },      // (accepted and ignored: it is the default, and --no-stay-awake
+                                                    //  is what turns it off)
+            'no-stay-awake': { type: 'boolean' },
             'no-browser': { type: 'boolean' },
             'help': { type: 'boolean' },
         },
@@ -180,12 +189,13 @@ async function main() {
     }
     const store = new ModelConfigStore(o['user-data']);
     const input = createInterface({ input: process.stdin, output: process.stdout });
+    const letSleep = o['no-stay-awake'] ? () => undefined : startBenchmarkStayingAwake();
     try {
         const configs = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
             : await askConfigs(store, input);
         const raiseVramLimit = positionals.length > 0 || await askChoice(input, 'Tests run up to 4 conversations '
             + 'at once, which may be more than fit in graphics memory by default. (1) Raise that limit so that every '
-            + 'test runs, or (2) keep it and skip the tests that do not fit? Type 1 or 2: ') === 1;
+            + 'test runs, or (2) keep it and skip the tests that do not fit?') === 1;
         if (!positionals.length)
             pace = await askPace(input, o, pace);
         const plans = await planBenchmarks(configs, o, input, raiseVramLimit).catch((e: Error) => {
@@ -209,6 +219,7 @@ async function main() {
                 + '(http://127.0.0.1:8080/benchmarks.html by default).');
     } finally {
         input.close();
+        letSleep();
     }
 }
 
@@ -226,6 +237,13 @@ async function planBenchmarks(configs: readonly ModelConfigEntry[], o: Options,
             tests: battery === undefined ? undefined : checkTests(battery, engineSettings, !!o['unload-between']) });
     }
     return plans;
+}
+
+/** Keeps the computer awake until the returned function is called, and says so, because a benchmark that waits
+ *  for the GPU to cool can leave the computer untouched for an hour. */
+function startBenchmarkStayingAwake(): LetSleep {
+    console.log('Keeping the computer awake until the benchmark ends; --no-stay-awake turns that off.');
+    return startStayingAwake('Strataq is measuring the speed of a model');
 }
 
 /** Reads the battery that --tests or --tests-file gives, in the form of a battery file; undefined for the standard
@@ -276,8 +294,7 @@ async function chooseSettings(entry: ModelConfigEntry, o: Options, input: Return
     };
     if (describe(true) === describe(false))
         return true;
-    return await askChoice(input, `${entry.name}: use (1) its own settings or (2) the standard `
-        + 'settings? Type 1 or 2: ') === 2;
+    return await askChoice(input, `${entry.name}: use (1) the standard settings or (2) its own?`) === 1;
 }
 
 /** Asks about whichever of --trials and --cool-seconds the command line left out: how many trials each measurement
@@ -286,13 +303,13 @@ async function askPace(input: ReturnType<typeof createInterface>, o: Options, pa
     let { trials, coolSeconds } = pace;
     if (o.trials === undefined) {
         const choice = await askChoice(input, 'Each measurement runs twice, or three times when the two differ. '
-            + '(1) Run it once instead, which is faster but noisier, or (2) keep the two or three? Type 1 or 2: ');
-        trials = choice === 1 ? 1 : MOST_TRIALS;
+            + '(1) Keep the two or three, or (2) run it once instead, which is faster but noisier?');
+        trials = choice === 2 ? 1 : MOST_TRIALS;
     }
     if (o['cool-seconds'] === undefined)
         coolSeconds = await askSeconds(input, 'A GPU runs slower as it grows hot, which makes later tests look '
             + 'worse. How many seconds should it wait before each trial, so that the fans cool it down? Type a '
-            + 'number of seconds, or 0 for none: ');
+            + 'number of seconds (0 by default, for no wait): ');
     return { trials, coolSeconds };
 }
 
@@ -308,12 +325,16 @@ async function askSeconds(input: ReturnType<typeof createInterface>, question: s
     }
 }
 
-/** Asks `question` until the answer is 1 or 2, and gets it. */
+/** Asks `question`, which must offer a choice written as "(1) ... or (2) ...", and gets the number chosen; it
+ *  adds the request to type one of them, and keeps asking until it gets one. Pressing Enter chooses 1, so the
+ *  first choice of every such question should be the one most runs want. */
 async function askChoice(input: ReturnType<typeof createInterface>, question: string): Promise<1 | 2> {
     for (;;) {
-        const answer = (await ask(input, question)).trim();
-        if (answer === '1' || answer === '2')
-            return answer === '1' ? 1 : 2;
+        const answer = (await ask(input, `${question} Type 1 or 2 (1 by default): `)).trim();
+        if (answer === '' || answer === '1')
+            return 1;
+        if (answer === '2')
+            return 2;
     }
 }
 
