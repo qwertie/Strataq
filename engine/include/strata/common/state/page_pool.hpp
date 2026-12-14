@@ -122,10 +122,21 @@ struct PoolGrowth {
     uint64_t spare = 0;
 };
 
+/// Why PagePool::lend refuses, so that a caller can tell the refusal that freeing memory answers (no_room) from
+/// the ones it cannot.
+enum class LendRefusal : uint8_t {
+    none,           ///< the pool may lend
+    lent_already,   ///< a run is lent already, and the pool lends one at a time
+    no_pages,       ///< no pages were asked for
+    top_short,      ///< the joined chunks at the pool's top hold fewer pages than were asked for
+    no_room,        ///< what sits in the run's way, the conversations' blocks, has no room elsewhere
+};
+
 /// Outcome of PagePool::lend.
 struct PoolLend {
     PageId first = no_page;   ///< the lent run's first page; no_page when it lent nothing
     std::string refusal;      ///< why it lent nothing; empty when it lent
+    LendRefusal kind = LendRefusal::none;   ///< which refusal `refusal` puts in words
     /// Conversations whose blocks it copied elsewhere (read their conversation_blocks again)
     std::vector<ConversationId> moved;
     uint32_t experts_moved = 0, experts_evicted = 0;   ///< the experts it copied elsewhere, and those it evicted
@@ -191,6 +202,10 @@ public:
     /// Tells whether `lend(pages, ...)` may succeed: the joined chunks at the top hold them and the conversations'
     /// blocks there fit elsewhere (a fixed region may still find no run long enough).
     bool can_lend(uint32_t pages) const;
+    /// Gets why `lend(pages, ...)` would refuse now, in the same words as PoolLend::refusal, or an empty string when
+    /// it may succeed (can_lend); `kind`, when given, gets which refusal it is.  The engine prints this when a
+    /// prompt's buffers find no room.
+    std::string why_not_lend(uint32_t pages, LendRefusal* kind = nullptr) const;
     /// Frees the lent run; experts may take its pages at once.
     void give_back();
     /// Gets the pages of the lent run (0: none).

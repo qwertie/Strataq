@@ -101,9 +101,9 @@ uint8_t* ExpertPages::lend(uint64_t bytes, PoolLend& lend) {
     return lend.first == no_page ? nullptr : pool_->page_address(lend.first);
 }
 
-bool ExpertPages::can_lend(uint64_t bytes) const {
+std::string ExpertPages::why_not_lend(uint64_t bytes, LendRefusal* kind) const {
     const uint64_t page = pool_->page_bytes();
-    return pool_->can_lend((uint32_t) ((bytes + page - 1) / page));
+    return pool_->why_not_lend((uint32_t) ((bytes + page - 1) / page), kind);
 }
 
 int32_t ExpertPages::get_slot(PageId page) const {

@@ -651,12 +651,25 @@ void test_lend() {
         check(!f.pool.can_lend(5) && f.pool.lend(5, 0).refusal.find("in one piece") != std::string::npos &&
                   f.pool.lend(4, 0).first == 8,
               "a lent run stays inside the top chunk when the chunks are not joined");
+        LendRefusal kind{};
+        check(f.pool.why_not_lend(1, &kind) == "a run is lent already" && kind == LendRefusal::lent_already &&
+                  f.pool.why_not_lend(1) == f.pool.lend(1, 0).refusal &&
+                  f.pool.lend(1, 0).kind == LendRefusal::lent_already,
+              "why_not_lend tells beforehand what lend would say, and which refusal it is");
         f.pool.give_back();
+        check(f.pool.why_not_lend(5, &kind).find("in one piece") != std::string::npos &&
+                  kind == LendRefusal::top_short,
+              "a run that no chunk at the top holds is a refusal that freeing memory would not answer");
+        check(f.pool.why_not_lend(4, &kind).empty() && kind == LendRefusal::none && f.pool.can_lend(4),
+              "and nothing when the pool can lend");
         Fixture g(get_joined_config(), get_layout(), 2);
         check(g.pool.grow_conversation(1, 24).empty() && g.pool.report().free.pages == 0, "a conversation fills it");
         check(!g.pool.can_lend(3) && !g.pool.lend(3, 0).refusal.empty() && g.pool.lent_pages() == 0 &&
                   g.pool.report().free.pages == 0,
               "a run whose blocks have nowhere to go is refused, changing nothing");
+        check(g.pool.why_not_lend(3, &kind).find("have no room elsewhere") != std::string::npos &&
+                  g.pool.why_not_lend(3).find("0.00 GiB") != std::string::npos && kind == LendRefusal::no_room,
+              "which names the blocks in the way and the room left for them, and asks for room");
     }
 }
 

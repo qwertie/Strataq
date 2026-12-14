@@ -408,9 +408,22 @@ void PagePool::set_conversation_label(ConversationId id, std::string label) {
 }
 
 bool PagePool::can_lend(uint32_t pages) const {
-    const PageId end = get_lend_end();
-    if (lent_pages_ > 0 || pages == 0 || pages > end - get_top_stretch())
-        return false;
+    return why_not_lend(pages).empty();
+}
+
+std::string PagePool::why_not_lend(uint32_t pages, LendRefusal* kind) const {
+    const auto refuse = [kind](LendRefusal which, std::string why) {
+        if (kind != nullptr)
+            *kind = which;
+        return why;
+    };
+    if (lent_pages_ > 0)
+        return refuse(LendRefusal::lent_already, "a run is lent already");
+    if (pages == 0)
+        return refuse(LendRefusal::no_pages, "no pages are asked for");
+    const PageId end = get_lend_end(), top = get_top_stretch();
+    if (pages > end - top)
+        return refuse(LendRefusal::top_short, "the pool's top holds " + gib(end - top) + " in one piece");
     uint64_t blocks = 0, room = free_pages_ + expert_pages_;   // the pages the blocks there may go to
     for (auto it = std::prev(runs_.upper_bound(end - pages)); it != runs_.end() && it->first < end; ++it) {
         const Run& r = it->second;
@@ -421,19 +434,18 @@ bool PagePool::can_lend(uint32_t pages) const {
         else
             blocks += get_block_pages(r);
     }
-    return blocks <= room;
+    if (blocks > room)
+        return refuse(LendRefusal::no_room, "the conversations' blocks there (" + gib(blocks) +
+                                                ") have no room elsewhere (" + gib(room) + ")");
+    return refuse(LendRefusal::none, {});
 }
 
 PoolLend PagePool::lend(uint32_t pages, uint64_t keep_free) {
     open_due();
     PoolLend out;
-    if (!can_lend(pages)) {
-        out.refusal = lent_pages_ > 0 ? "a run is lent already"
-                      : pages > get_lend_end() - get_top_stretch()
-                          ? "the pool's top holds " + gib(get_lend_end() - get_top_stretch()) + " in one piece"
-                          : "the conversations' blocks there have no room elsewhere";
+    out.refusal = why_not_lend(pages, &out.kind);
+    if (!out.refusal.empty())
         return out;
-    }
     const PageId end = get_lend_end(), from = end - pages;
     lending_from_ = from;
     claim_free(from, end);
@@ -475,6 +487,7 @@ PoolLend PagePool::lend(uint32_t pages, uint64_t keep_free) {
                     release_lent(from, end);
                     lending_from_ = no_page;
                     out.refusal = "a conversation's block there has no room elsewhere";
+                    out.kind = LendRefusal::no_room;
                     return out;
                 }
                 release_block(block, block_pages_[r], 0);
@@ -490,6 +503,7 @@ PoolLend PagePool::lend(uint32_t pages, uint64_t keep_free) {
         if (it->second.use != RunUse::lent) {
             release_lent(from, end);
             out.refusal = "the run could not be cleared";
+            out.kind = LendRefusal::no_room;
             return out;
         }
     for (auto it = runs_.lower_bound(from); it != runs_.end() && it->first < end;)

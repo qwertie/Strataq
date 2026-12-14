@@ -104,8 +104,9 @@ public:
     /// `moved` hook), one it evicts leaves it (`leaving` and `moved`) until `refill` brings it back.  Gets the run's
     /// address, or null (`lend.refusal` says why).
     uint8_t* lend(uint64_t bytes, PoolLend& lend);
-    /// Tells whether `lend(bytes, ...)` may succeed now (PagePool::can_lend).
-    bool can_lend(uint64_t bytes) const;
+    /// Gets why `lend(bytes, ...)` would refuse now, or an empty string when it may succeed
+    /// (PagePool::why_not_lend); `kind`, when given, gets which refusal it is.
+    std::string why_not_lend(uint64_t bytes, LendRefusal* kind = nullptr) const;
     /// Gives back the run `lend` lent.
     void give_back() { pool_->give_back(); }
     /// Tells whether the pool's chunks are back to back in one virtual range (ChunkMemory::contiguous).

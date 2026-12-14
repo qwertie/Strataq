@@ -142,7 +142,18 @@ block of a conversation's tokens, or is free.
   range, so a run may cross their bounds; without it each chunk is an allocation of its own and a run stays inside
   one. Neither needs the old engine's `VRAM` command.
 - A prompt borrows its buffers from the top of the pool for the length of its read (step M10); the engines keep no
-  prompt buffers of their own.
+  prompt buffers of their own. A pool that will not lend them says why (`PagePool::why_not_lend`), and when the
+  reason is that what sits in the way has no room elsewhere, the engine frees room and tries the same chunk again:
+  a card's pool gives up a conversation that was neither being read nor generating, and the RAM's pool moves a
+  paused conversation to the SSD. The prompt's chunk only gets smaller once there is nothing left to give up, or
+  when room is not what the pool lacks.
+- The conversations paused in RAM may not take the RAM pool's top chunk, because that is the chunk the prompt's
+  host buffers are borrowed from (the RAM's chunks are separate allocations, so a lent run stays inside one, and
+  `open_ram_pool` makes a chunk large enough to hold those buffers). Without that cap the budget was one
+  `--tokens-max` conversation, which on a small PC is larger than the whole pool, so nothing ever moved down to the
+  SSD and the paused conversations crowded the prompt out: measured on an RTX A2000 8GB laptop with a 2.11 GiB RAM
+  pool, where a benchmark's 14,336-token prompts filled it and the engine stopped with "the pools cannot lend the
+  prompt's buffers now".
 - Conversations and experts trade pages without a setting, up to the conversation maximum. Experts take pages back
   only after a conversation ends or is paused, and only after a short wait, so that the two do not thrash.
 - On the SSD, an expert is read with its sector-aligned surroundings into a staging buffer, because reads without the

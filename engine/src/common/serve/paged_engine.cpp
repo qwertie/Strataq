@@ -399,16 +399,40 @@ private:
     /// Without `reuse`, the conversation in place `target` starts over (a forced request reads its whole prompt).
     int64_t take_conversation(size_t target, const std::vector<int64_t>& ids, const ImageKeys& images,
                               int64_t priority, bool reuse = true);
+    /// Why a pool would not lend a prompt's buffers: the pool, by name, and what PagePool::lend said.
+    struct PromptRefusal {
+        std::string pool;           ///< a card's name, or "the RAM" (empty: no pool refused)
+        std::string why;
+        strata::core::LendRefusal kind = strata::core::LendRefusal::none;
+        bool is_ram = false;        ///< the refusing pool is the RAM's, not a card's
+        bool empty() const { return pool.empty(); }
+        /// Tells whether freeing memory in that pool could answer this refusal.
+        bool wants_room() const { return kind == strata::core::LendRefusal::no_room; }
+        static PromptRefusal of_card(std::string card, std::string why, strata::core::LendRefusal kind) {
+            return {std::move(card), std::move(why), kind};
+        }
+        static PromptRefusal of_ram(std::string why, strata::core::LendRefusal kind) {
+            return {"the RAM", std::move(why), kind, true};
+        }
+    };
     /// Lends the model's prompt path its buffers for reading `tokens` prompt tokens: from the top of each card's pool
     /// and of the RAM's (PagePool::lend), for the largest chunk up to the model's ceiling that they can lend now.  The
-    /// prompt's conversation holds its pages already (make_room), so the lend leaves no free pages for it.  True when
-    /// lent or when the read borrows nothing; false (and `err`) when not even the smallest chunk's buffers can be lent,
-    /// or the model failed.  give_back_prompt_buffers gives them back.
-    bool lend_prompt_buffers(int64_t tokens, std::string& err);
+    /// prompt's conversation holds its pages already (make_room), so the lend leaves no free pages for it.  When a
+    /// pool refuses for want of room, a conversation that was neither being read nor generating when the prompt
+    /// arrived leaves it (make_prompt_room); the chunk gets smaller only once none is left, or at once when the
+    /// refusal is one that room would not answer.  `keep` is the prompt's own conversation, which stays.
+    /// True when lent or when the read borrows nothing; false (and `err`) when not even the smallest chunk's buffers
+    /// can be lent, or the model failed.  give_back_prompt_buffers gives them back.
+    bool lend_prompt_buffers(int64_t tokens, const Held* keep, std::string& err);
     /// Lends the buffers `need` (per card) and `host` (all cards' together, from RAM) for chunks of `chunk` tokens,
-    /// and lays the prompt path out in them.  False with `err` empty when a pool could not lend them (all given back),
-    /// with `err` when the model failed.
-    bool try_lend_prompt(int64_t chunk, const std::vector<PromptBuffers>& need, uint64_t host, std::string& err);
+    /// and lays the prompt path out in them.  False with `err` empty when a pool could not lend them (all given back,
+    /// `refusal` saying which pool and why), with `err` when the model failed.
+    bool try_lend_prompt(int64_t chunk, const std::vector<PromptBuffers>& need, uint64_t host,
+                         PromptRefusal& refusal, std::string& err);
+    /// Frees memory in the pool that refused a prompt's buffers for want of room, so that the same chunk can be
+    /// tried again: a conversation that is neither being read nor generating is paused out of a card's pool (keeping
+    /// `keep`), and a paused conversation moves to the SSD out of the RAM's.  Gets whether a conversation left.
+    bool make_prompt_room(const PromptRefusal& refusal, const Held* keep);
     /// Gives back the buffers lend_prompt_buffers lent, once the prompt path no longer reads them.
     void give_back_prompt_buffers();
     /// Gives back a prompt's buffers when it goes out of scope (serve_request's read ends).
@@ -461,8 +485,10 @@ private:
     uint64_t get_paused_bytes(bool in_ram) const;
     /// Gets the bytes --ssd-pause-mib limits: the paused conversations' files and the unusable pause files.
     uint64_t get_ssd_pause_bytes() const;
-    /// Gets the bytes the conversations paused in RAM may take: one conversation of --tokens-max tokens, or none while
-    /// an EXPERT_PLACE ram= list holds the RAM's pool (a pause would push its experts out).
+    /// Gets the bytes the conversations paused in RAM may take: one conversation of --tokens-max tokens, and never
+    /// more than the pool holds below its top chunk, which the prompt path borrows its host buffers from (so the
+    /// budget is 0 while the pool is one chunk); or none while an EXPERT_PLACE ram= list holds the RAM's pool (a
+    /// pause would push its experts out).
     uint64_t get_ram_pause_budget() const;
     /// Gets the pause file of the conversation of Paused::serial `serial`.
     std::string get_pause_file(uint64_t serial) const;
@@ -1471,7 +1497,7 @@ bool PagedEngine::serve_request(const std::string& line, bool admit) {
         return true;
     }
     const PromptLoan loan{*this};
-    if (n - 1 > resume && !lend_prompt_buffers(n - 1 - resume, err)) {   // refused: the engine stays up
+    if (n - 1 > resume && !lend_prompt_buffers(n - 1 - resume, &h, err)) {   // refused: the engine stays up
         print_error_or_exit(err);
         return true;
     }
@@ -2077,45 +2103,77 @@ bool PagedEngine::make_room(Held& h, int64_t tokens, std::string& err, std::opti
     return true;
 }
 
-bool PagedEngine::lend_prompt_buffers(int64_t tokens, std::string& err) {
+bool PagedEngine::lend_prompt_buffers(int64_t tokens, const Held* keep, std::string& err) {
     const int64_t ceiling = settings_.prompt_chunk;
     if (ceiling <= 0)
         return true;
     if (!model_.wait_state(err))   // (a lend copies pages that the model's writes in flight may still change)
         return false;
     const int64_t step = kPromptChunkStep, smallest = std::min(ceiling, step);
-    for (int64_t chunk = std::min(ceiling, (tokens + step - 1) / step * step); chunk > 0;
-         chunk = (chunk - 1) / step * step) {
+    PromptRefusal refusal;
+    for (int64_t chunk = std::min(ceiling, (tokens + step - 1) / step * step); chunk > 0;) {
         std::vector<PromptBuffers> need;
         uint64_t host = 0;
-        bool any = false, fits = true;
+        bool any = false;
+        refusal = {};
         for (const PagedCard& card : cards_) {
             const PromptBuffers& b = need.emplace_back(model_.get_prompt_buffers(card, chunk, tokens));
             host += b.host;
             any = any || b.device > 0 || b.host > 0;
-            fits = fits && (b.device == 0 || card.experts.can_lend(b.device));
+            if (refusal.empty() && b.device > 0) {
+                strata::core::LendRefusal kind{};
+                std::string why = card.experts.why_not_lend(b.device, &kind);
+                if (!why.empty())
+                    refusal = PromptRefusal::of_card(card.id, std::move(why), kind);
+            }
         }
         if (!any)
             return true;
-        if (fits && (host == 0 || ram_.pages().can_lend(host)) && try_lend_prompt(chunk, need, host, err))
+        if (refusal.empty() && host > 0) {
+            strata::core::LendRefusal kind{};
+            std::string why = ram_.pages().why_not_lend(host, &kind);
+            if (!why.empty())
+                refusal = PromptRefusal::of_ram(std::move(why), kind);
+        }
+        if (refusal.empty() && try_lend_prompt(chunk, need, host, refusal, err))
             return true;
         if (!err.empty())
             return false;
+        if (refusal.wants_room() && make_prompt_room(refusal, keep))
+            continue;   // a conversation left that pool: the same chunk may fit now
+        chunk = (chunk - 1) / step * step;   // nothing more to free, or room is not what the pool lacks
     }
     const PromptBuffers least = model_.get_prompt_buffers(cards_.front(), smallest, tokens);
     const auto gib = [](uint64_t bytes) { return (double) bytes / 1073741824.0; };
-    char text[320];
+    char text[480];
     std::snprintf(text, sizeof text, "the pools cannot lend the prompt's buffers now, not even for chunks of %lld "
-                  "tokens (%.2f GiB of %s's pool of %.2f GiB, %.2f GiB of the RAM's of %.2f GiB)",
+                  "tokens (%.2f GiB of %s's pool of %.2f GiB, %.2f GiB of the RAM's of %.2f GiB): %s: %s",
                   (long long) smallest, gib(least.device), cards_.front().id.c_str(),
                   gib(cards_.front().experts.pool().report().total.bytes), gib(least.host),
-                  gib(ram_.pages().pool().report().total.bytes));
+                  gib(ram_.pages().pool().report().total.bytes),
+                  refusal.empty() ? "the lend" : refusal.pool.c_str(),
+                  refusal.why.empty() ? "it was refused without a reason" : refusal.why.c_str());
     err = text;
     return false;
 }
 
+bool PagedEngine::make_prompt_room(const PromptRefusal& refusal, const Held* keep) {
+    const auto say_room = [&](const char* what) {
+        say("%s so that %s's pool can lend the prompt's buffers (%s)\n", what, refusal.pool.c_str(),
+            refusal.why.c_str());
+        return true;
+    };
+    if (refusal.is_ram)   // the conversation's pages of the RAM's pool go free once its state is in a file
+        return move_down() && say_room("a paused conversation moved to the SSD");
+    Held* idle = find_idle(keep);
+    if (idle == nullptr)
+        return false;
+    pause_or_forget(*idle);
+    return say_room("a conversation gave up its pages");
+}
+
 bool PagedEngine::try_lend_prompt(int64_t chunk, const std::vector<PromptBuffers>& need, uint64_t host,
-                                  std::string& err) {
+                                  PromptRefusal& refusal, std::string& err) {
     const Clock::time_point t0 = Clock::now();
     std::vector<uint8_t*> device(cards_.size(), nullptr);
     uint8_t* ram = nullptr;
@@ -2131,6 +2189,8 @@ bool PagedEngine::try_lend_prompt(int64_t chunk, const std::vector<PromptBuffers
     if (host > 0) {
         strata::core::PoolLend lend;
         refused = (ram = ram_.lend(host, lend)) == nullptr;
+        if (refused)
+            refusal = PromptRefusal::of_ram(lend.refusal, lend.kind);
         count(lend);
     }
     const int64_t copied_before = copied_back_;
@@ -2151,6 +2211,8 @@ bool PagedEngine::try_lend_prompt(int64_t chunk, const std::vector<PromptBuffers
                 !part.refresh(err))
                 return false;
         refused = device[card.index] == nullptr;
+        if (refused)
+            refusal = PromptRefusal::of_card(card.id, lend.refusal, lend.kind);
     }
     if (refused)
         give_back_prompt_buffers();
@@ -2438,7 +2500,12 @@ uint64_t PagedEngine::get_ssd_pause_bytes() const {
 
 uint64_t PagedEngine::get_ram_pause_budget() const {
     const strata::core::PagePool& ram = ram_.pages().pool();
-    return ram_placed_ ? 0 : ram.pages_for(settings_.tokens_max) * ram.page_bytes();
+    if (ram_placed_)
+        return 0;
+    // the prompt path borrows its host buffers from the pool's top, and open_ram_pool makes every chunk large
+    // enough to hold them, so the paused conversations may have everything below the top chunk
+    const uint64_t total = ram.report().total.bytes, below_top = total - std::min(total, ram.chunk_bytes());
+    return std::min(ram.pages_for(settings_.tokens_max) * ram.page_bytes(), below_top);
 }
 
 std::string PagedEngine::get_pause_file(uint64_t serial) const {
