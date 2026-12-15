@@ -25,7 +25,11 @@
  *
  *  It keeps the computer awake while it runs (--stay-awake, the default), so that a long battery is not cut short
  *  by the computer's idle timer; --no-stay-awake leaves the timer alone. Closing a laptop's lid still puts it to
- *  sleep.
+ *  sleep. Ctrl+C stops the benchmark and its engine.
+ *
+ *  Right after each start of the engine, it warns loudly if the engine got so little memory that the run is hobbled
+ *  (findHobbles): most often another program holds the memory. The run goes on, and the benchmarks page marks its
+ *  results with ⚠ and hides them by default.
  *
  *  A test is C conversations at once and D draft rows (rows for the drafter's guesses), and may change settings.
  *  The standard battery is 1+0, 1+2, 1+7, 2+0, 2+6, 2+6 at another temperature (0, or 0.7 if the model
@@ -59,16 +63,16 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 
 import {
-    addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, formatTest, getHighlightKey,
+    addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, findHobbles, formatModelSpec, formatTest, getHighlightKey,
     HACKS_OFF, LONG_PROMPT_TOKENS, STANDARD_PROMPTS,
     type AnswerPrint, type BenchmarkFile, type BenchmarkIndex, type BenchmarkSettings, type EngineLoad,
     type EntryInputs,
-    type GenTrial, type Hardware, type PromptTrial, type TestResult, type TestRun, type TestSettings,
-    type TransferSpeeds,
+    type GenTrial, type Hardware, type ModelWeights, type PromptTrial, type TestResult, type TestRun,
+    type TestSettings, type TransferSpeeds,
 } from '../src/base/benchmarks.ts';
 import { type SamplingRequest } from '../src/base/dialects.ts';
 import {
-    type EngineSetting, type EngineStats, type MemoryInfo, type MemoryReport,
+    type EngineSetting, type EngineStats, type LiveValues, type MemoryInfo, type MemoryReport,
 } from '../src/base/engine-types.ts';
 import {
     getArg, getFamily, NEW_MODEL_CONFIG, setArg, splitArgs, type ModelConfig, type ModelConfigEntry,
@@ -190,6 +194,7 @@ async function main() {
     const store = new ModelConfigStore(o['user-data']);
     const input = createInterface({ input: process.stdin, output: process.stdout });
     const letSleep = o['no-stay-awake'] ? () => undefined : startBenchmarkStayingAwake();
+    stopOnCtrlC(input, letSleep);
     try {
         const configs = positionals.length ? await Promise.all(positionals.map(p => store.getByNameOrFile(p)))
             : await askConfigs(store, input);
@@ -220,6 +225,35 @@ async function main() {
     } finally {
         input.close();
         letSleep();
+    }
+}
+
+/** The model the benchmark is loading or has loaded, which Ctrl+C unloads (stopOnCtrlC). */
+let loadedModel: Promise<LoadedModel> | undefined;
+
+/**
+ *  Makes Ctrl+C stop the benchmark: it unloads the engine (after the engine has started, if it is starting, as a
+ *  start cannot be cancelled), lets the computer sleep again and exits; a second Ctrl+C exits at once, leaving the
+ *  engine to end when it sees the end of its input. The question reader `input` keeps a terminal in raw mode, where Ctrl+C reaches it as a key rather
+ *  than as a signal to the program and its engine: without this, the key would only close the reader, and the run
+ *  would go on.
+ */
+function stopOnCtrlC(input: ReturnType<typeof createInterface>, letSleep: LetSleep) {
+    let stopping = false;
+    input.on('SIGINT', stop);
+    process.on('SIGINT', stop);   // (when the input is not a terminal)
+
+    async function stop() {
+        if (stopping) {
+            console.log('Stopped without waiting for the engine, which may go on running for a while.');
+            process.exit(130);
+        }
+        stopping = true;
+        console.log(`\nStopping the benchmark${loadedModel ? ' and its engine, after it has started' : ''}... `
+            + '(Ctrl+C again to stop at once)');
+        await loadedModel?.then(model => model.unload()).catch(() => undefined);
+        letSleep();
+        process.exit(130);
     }
 }
 
@@ -401,8 +435,10 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
     const date = new Date().toISOString();
     const argText = Object.entries(args).map(([name, value]) => `--${name} ${value}`).join(' ');
     console.log(`  starting the engine${argText && ` with ${argText}`} and waiting for its experts to load`);
-    const model = await LoadedModel.load(getModelConfigWithArgs(entry, args), logs, getCheckoutEngineFolders());
+    const model = await (loadedModel = LoadedModel.load(getModelConfigWithArgs(entry, args), logs,
+        getCheckoutEngineFolders()));
     try {
+        warnIfHobbled(await model.engine.getMemory());
         const sampling = getSamplingKeys(getSampling(model));
         await model.engine.waitForExperts();
         const start = await model.engine.getMemory();
@@ -413,7 +449,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         const longPrompt = getLongPromptOfTokens(model, LONG_PROMPT_TOKENS,   // (after readPrompt's marker)
             `[benchmark trial 1 ${Date.now().toString(36)}] `);
         const prompt: PromptTrial[] = [];
-        const results: TestResult[] = [];
+        const results: TestResult[] = [], warnings: string[] = [];
         // Prompt trials are shared by drafter state. Settings that affect prefill need --unload-between
         // for separate prompt measurements.
         const promptMeasured = new Set<boolean>();
@@ -435,6 +471,10 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
             });
             if (!changed)
                 continue;
+            if (changed.shortfall) {
+                warnings.push(`${label}: ${changed.shortfall}`);
+                warnLoudly([`WARNING: ${warnings.at(-1)}`]);
+            }
             if (changed.settings.concurrent !== test.concurrency || changed.settings.rows !== test.rows) {
                 console.log(`  ${label}: skipped; the engine took ${changed.settings.concurrent} conversations and `
                     + `${changed.settings.rows} rows`);
@@ -462,10 +502,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         return {
             inputs: {
                 model: getModelName(entry.config), ...await findQuant(entry),
-                modelSpec: formatModelSpec({ totalMiB: getNumber(s.weights_mib) ?? 0,
-                    expertMiB: getNumber(s.expert_weights_mib) ?? 0,
-                    expertsPerToken: getNumber(s.experts_per_token) ?? 0,
-                    expertsPerLayer: getNumber(s.experts_per_layer) ?? 0 }),
+                modelSpec: formatModelSpec(getModelWeights(s)),
                 commit: getCommit(),
                 engineSha256: createHash('sha256').update(await readFile(engineExe)).digest('hex'),
                 hardware: getHardware(firstReport), settings: getSettings(entry.config, standard, sampling),
@@ -473,12 +510,41 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
                     prefillChunk: getNumber(s['prefill-chunk']) },
             },
             load: { date, engine: path.basename(engineExe),
-                transfer: await readTransferSpeeds(entry, logs), prompt, answers },
+                transfer: await readTransferSpeeds(entry, logs), prompt, answers,
+                ...warnings.length ? { warnings } : {} },
             results,
         };
     } finally {
         await model.unload();
+        loadedModel = undefined;
     }
+}
+
+/** Warns loudly when the engine that just started got so little memory that its run is hobbled (findHobbles). */
+function warnIfHobbled(report: MemoryReport) {
+    const hobbles = findHobbles(getHardware(report), undefined, getModelWeights(report.settings));
+    if (!hobbles.length)
+        return;
+    warnLoudly(['WARNING: the engine got too little memory, so this run will be slower than this computer can be:',
+        ...hobbles.map(h => `  - ${h}`),
+        'Unless the model configuration sets --gpu-mib or --ram-mib, the engine takes the memory that is free when it',
+        'starts, so another program probably holds the rest: another engine, Strataq with a model loaded, or a game.',
+        'nvidia-smi lists the programs that use an NVIDIA card\'s memory; on Windows, Task Manager\'s Details tab',
+        'does too (its "Dedicated GPU memory" column).',
+        'Press Ctrl+C to stop, close those programs, and run the benchmark again. If you let it go on, the benchmarks',
+        'page marks its results with ⚠ and hides them until "Show hobbled runs" is ticked.']);
+}
+
+/** Prints `lines` so that they stand out among the run's other lines: framed and, in a terminal, in yellow. */
+function warnLoudly(lines: readonly string[]) {
+    const bar = '!'.repeat(112), text = ['', bar, ...lines.map(line => `!! ${line}`), bar, ''].join('\n');
+    console.log(process.stdout.isTTY ? `\x1b[1;33m${text}\x1b[0m` : text);
+}
+
+/** Gets the sizes of the model's weights from the settings of the engine's report. */
+function getModelWeights(s: LiveValues): ModelWeights {
+    return { totalMiB: getNumber(s.weights_mib) ?? 0, expertMiB: getNumber(s.expert_weights_mib) ?? 0,
+        expertsPerToken: getNumber(s.experts_per_token) ?? 0, expertsPerLayer: getNumber(s.experts_per_layer) ?? 0 };
 }
 
 /** Gets `entry` with the engine arguments `args` (by setting name) set. */

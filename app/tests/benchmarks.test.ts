@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-    addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, formatModelSpec, formatTest, getGenBound, getPromptBound,
+    addLoad, BENCHMARK_FORMAT, BENCHMARK_VERSION, findHobbles, formatModelSpec, formatTest, getGenBound, getPromptBound,
     getRunAllocs, parseModelSpec, summarize, type BenchmarkFile, type EngineLoad, type EntryInputs, type ModelWeights,
     type TestResult,
 } from '../src/base/benchmarks.ts';
@@ -158,6 +158,50 @@ describe('the model spec', () => {
         expect(INPUTS.modelSpec).toBe('10000 MiB (1000 MiB dense), 8 experts per token, 128 experts per layer');
         expect(parseModelSpec(INPUTS.modelSpec)).toEqual(WEIGHTS);
         expect(parseModelSpec('10000 MiB')).toBeUndefined();
+    });
+});
+
+describe('findHobbles', () => {
+    /** A model larger than these tests' GPU allocations (made-up sizes). */
+    const BIG: ModelWeights = { ...WEIGHTS, totalMiB: 51681, expertMiB: 48000 };
+    const makeHardware = (ram: number, gpus: number[], shared?: number): EntryInputs['hardware'] => ({
+        ...INPUTS.hardware, ramTotalGiB: 46.9, ramAlloc: ram,
+        gpus: [{ name: 'Card A', vramGiB: 19.6, alloc: gpus[0], sharedGiB: shared },
+            { name: 'Card B', vramGiB: 11.6, alloc: gpus[1] }] });
+
+    it('names each GPU that got under 75% of its memory while the model did not fit', () => {
+        expect(findHobbles(makeHardware(31.6, [10.1, 1]), undefined, BIG))
+            .toEqual(['Card A got 10.1 of 19.6 GiB', 'Card B got 1.0 of 11.6 GiB']);
+        expect(findHobbles(makeHardware(31.6, [18.1, 10]), undefined, BIG)).toEqual([]);
+    });
+
+    it('accepts any memory when the GPUs hold the dense weights and half of the experts', () => {
+        // BIG's dense weights and half its experts are 3681 + 24000 MiB, or 27.03 GiB
+        expect(findHobbles(makeHardware(31.6, [19.6, 7.5]), undefined, BIG)).toEqual([]);
+        expect(findHobbles(makeHardware(31.6, [19.6, 7.4]), undefined, BIG)).toEqual(['Card B got 7.4 of 11.6 GiB']);
+    });
+
+    it('accepts any memory when the model fits in the GPUs, and leaves unknown model sizes unclassified', () => {
+        expect(findHobbles(makeHardware(31.6, [10.1, 1]), undefined, WEIGHTS)).toEqual([]);
+        expect(findHobbles(makeHardware(31.6, [10.1, 1]), undefined, undefined)).toEqual([]);
+        expect(findHobbles(makeHardware(31.6, [10.1, 1]), undefined, { ...WEIGHTS, totalMiB: 0 })).toEqual([]);
+    });
+
+    it('judges the RAM at half its size, unless a GPU shares it', () => {
+        expect(findHobbles(makeHardware(20, [15, 9]), undefined, BIG)).toEqual(['the RAM got 20.0 of 46.9 GiB']);
+        expect(findHobbles(makeHardware(20, [15, 9], 30), undefined, BIG)).toEqual([]);
+        expect(findHobbles(makeHardware(24, [15, 9]), undefined, BIG)).toEqual([]);
+    });
+
+    it('accepts allocations exactly at the limits, and a model that exactly fits', () => {
+        expect(findHobbles(makeHardware(46.9 / 2, [19.6 * 0.75, 11.6 * 0.75]), undefined, BIG)).toEqual([]);
+        expect(findHobbles(makeHardware(0, [8, 2]), undefined, { ...WEIGHTS, totalMiB: 10 * 1024 })).toEqual([]);
+        expect(findHobbles(makeHardware(20, [18, 10]), undefined, { ...BIG, totalMiB: 48 * 1024 })).toEqual([]);
+    });
+
+    it('judges the memory of the run when it has its own', () => {
+        const run = { date: '', vramPct: 0, trials: [], ramAlloc: 31.6, gpuAlloc: [18.1, 1] };
+        expect(findHobbles(makeHardware(31.6, [18.1, 10]), run, BIG)).toEqual(['Card B got 1.0 of 11.6 GiB']);
     });
 });
 

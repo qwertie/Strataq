@@ -8,7 +8,7 @@ import { findFile } from '../src/server/http.ts';
 import { BENCHMARK_FORMAT, BENCHMARK_VERSION, getHighlightKey, type BenchmarkEntry } from '../src/base/benchmarks.ts';
 import {
     COLUMNS, DEFAULT_VIEW, formatFigure, formatView, getBarPercent, getColumnMaxima, getGroupRowKeys, getSortValue,
-    getTestRows, groupRows, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type View,
+    getShownRows, getTestRows, groupRows, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type View,
 } from '../src/ui/benchmarks/benchmark-table.ts';
 
 /** Makes an obviously fake entry with one test, 2 + 2: a "Test GPU" and made-up figures, for checking the page's
@@ -20,7 +20,7 @@ function makeEntry(over: { quant?: string; gpu?: string; date?: string; gen?: nu
         model: 'Test-Model', quant: over.quant ?? 'Q-TEST',
         modelSpec: '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer', commit: 'abcd1234',
         hardware: { os: 'Windows', arch: 'x64', cpu: 'Test CPU', ramTotalGiB: 64, ramAlloc: 21.4,
-            gpus: [{ name: over.gpu ?? 'Test GPU', vramGiB: 24, alloc: 14.4 }] },
+            gpus: [{ name: over.gpu ?? 'Test GPU', vramGiB: 16, alloc: 14.4 }] },
         settings: { standard: true, sampling: { temperature: over.temperature ?? 0.7 }, prompts: 'sp',
             longPromptTokens: 14336, args: ['--kv', 'int8'] },
         engineReported: { drafter: 'auto', draftRule: 'typical' },
@@ -44,7 +44,7 @@ describe('benchmarks page rows', () => {
         expect(getRow({ ...makeEntry(), bitsPerWeight: 4.8476 }).cells.model.tip).toBe('4.85 bits per weight\n'
             + '20000 MiB (2000 MiB dense), 8 experts per token, 128 experts per layer');
         expect(c.memory.text).toBe('21.4+14.4');
-        expect(c.memory.tip).toBe('Total: 64+24 GiB\n'
+        expect(c.memory.tip).toBe('Total: 64+16 GiB\n'
             + 'Experts in VRAM when generation measurement started: 12.3 GiB');
         expect(c.memory.value).toBeCloseTo(35.8);
         expect(c.transfer.text).toBe('0.5*, 12.1, 48, 730');
@@ -64,6 +64,20 @@ describe('benchmarks page rows', () => {
         const entry = makeEntry();
         entry.tests[0].runs.push({ ...entry.tests[0].runs[0], ramAlloc: 21.4, gpuAlloc: [14.9] });
         expect(getRow(entry).cells.memory.text).toBe('21.4+14.9');
+    });
+
+    it('marks and hides a hobbled run, and shows the warnings of its engine starts', () => {
+        const entry = makeEntry();
+        entry.tests[0].runs.push({ ...entry.tests[0].runs[0], ramAlloc: 21.4, gpuAlloc: [4] });
+        entry.loads[0].warnings = ['4 + 4: got 3 conversations'];
+        const row = getRow(entry);
+        expect(row.hobbles).toEqual(['Test GPU got 4.0 of 16.0 GiB']);
+        expect(row.cells.memory.text).toBe('⚠ 21.4+4.0');
+        expect(row.cells.memory.tip).toMatch(/^Hobbled: Test GPU got 4.0 of 16.0 GiB\nTotal: /);
+        expect(row.cells.settings.text).toMatch(/, ⚠ 4 \+ 4: got 3 conversations$/);
+        const fine = getRow(makeEntry(), 'fine');
+        expect(getShownRows([row, fine], false)).toEqual([fine]);
+        expect(getShownRows([row, fine], true)).toEqual([row, fine]);
     });
 
     it('shortens the usual CPU and GPU names', () => {
@@ -94,7 +108,7 @@ describe('benchmarks page rows', () => {
         expect(plain.cells.settings.text).toMatch(/^T=0, standard, /);
         entry.tests[0].set = { 'draft-rule': 'exact', lookahead: 3 };
         expect(getTestRows(entry, 'k')[0].cells.settings.text).toMatch(/^T=.7-e, draft-rule=exact, lookahead=3, /);
-        expect(plain.cells.memory.tip).toBe('Total: 64+24 (+43.6 shared) GiB');
+        expect(plain.cells.memory.tip).toBe('Total: 64+16 (+43.6 shared) GiB');
     });
 
     it('leaves the usual engine arguments out of the settings', () => {

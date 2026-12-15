@@ -135,6 +135,9 @@ export interface EngineLoad {
      *  STANDARD_PROMPTS, of up to 64 tokens each: a change of code or settings that changes them shows the model's
      *  output changed. Absent from results recorded before 8 December 2026. */
     answers?: AnswerPrint[];
+    /** What went wrong in this start that its figures do not show, in the benchmark script's words, e.g. the
+     *  engine's note that it got fewer conversations than a test asked for. Absent when nothing did. */
+    warnings?: string[];
 }
 
 /** A short fingerprint of a model's answer, by which two runs can tell whether they answered the same. */
@@ -256,6 +259,14 @@ export const LONG_PROMPT_TOKENS = 14336;
 
 /** Limits under which a figure counts as bad or slow, marked with `*` (isSlow). */
 export const SLOW_LIMITS = { vramPct: 20, ssd: 1, pcie: 5, ram: 25, vram: 200 } as const;
+
+/**
+ *  The limits by which findHobbles judges a run. `experts`: the share of the experts that, with the dense weights,
+ *  the GPUs must hold for any memory to be enough. `gpu` and `ram`: the shares of a memory's size under which the
+ *  memory the engine got counts as low; the RAM's is lower, as the system and other programs take more of it. Like
+ *  isSlow's limits, these are applied when the results are shown, not stored, so they can change.
+ */
+export const HOBBLE_LIMITS = { experts: 0.5, gpu: 0.75, ram: 0.5 } as const;
 
 /** The engine arguments that turn off the settings trading answer quality for speed: the benchmark script adds them
  *  to the standard settings so that every result is of the same answers. */
@@ -412,6 +423,28 @@ export function isSlow(kind: keyof typeof SLOW_LIMITS, value: number | undefined
     return value !== undefined && value < SLOW_LIMITS[kind];
 }
 
+/**
+ *  Finds unusually low memory allocations for the benchmark script and page, using HOBBLE_LIMITS. None counts when
+ *  the GPUs hold the dense weights and HOBBLE_LIMITS.experts of the experts; RAM counts only when the weights do not
+ *  fit in the GPUs and RAM together. Unknown or zero weight sizes are left unclassified. The allocations are those of `run`
+ *  (getRunAllocs), or `hardware` without one. On a GPU that shares RAM, RAM is not judged separately.
+ *  Gets one text per low allocation, e.g. `NVIDIA GeForce RTX 3060 got 1.0 of 11.6 GiB`; none if no limit applies.
+ */
+export function findHobbles(hardware: Hardware, run: TestRun | undefined, weights: ModelWeights | undefined)
+    : string[] {
+    if (!weights || !(weights.totalMiB > 0))
+        return [];
+    const [ram, ...gpus] = getRunAllocs(hardware, run), modelGiB = weights.totalMiB / 1024;
+    const gpuGiB = sum(gpus), shared = hardware.gpus.some(g => g.sharedGiB !== undefined);
+    if (gpuGiB >= (weights.totalMiB - (1 - HOBBLE_LIMITS.experts) * weights.expertMiB) / 1024)
+        return [];
+    const low = hardware.gpus.flatMap((g, i) => gpus[i] < HOBBLE_LIMITS.gpu * g.vramGiB
+        ? [formatHobble(g.name, gpus[i], g.vramGiB)] : []);
+    if (!shared && gpuGiB + ram < modelGiB && ram < HOBBLE_LIMITS.ram * hardware.ramTotalGiB)
+        low.push(formatHobble('the RAM', ram, hardware.ramTotalGiB));
+    return low;
+}
+
 /** Gets the key by which the benchmarks page's URL (`#new=<key>,<key>`) asks it to highlight the tests measured in
  *  the engine start of `loadDate` (EngineLoad.date): its digits, which need no escaping in a URL or a command line. */
 export function getHighlightKey(loadDate: string): string {
@@ -444,6 +477,10 @@ function getAllocs(hardware: Hardware): number[] {
 function omitEntryAllocs(run: TestRun, hardware: Hardware): TestRun {
     const { ramAlloc: _, gpuAlloc: __, ...rest } = run, entryAllocs = getAllocs(hardware);
     return getRunAllocs(hardware, run).every((gb, i) => gb === entryAllocs[i]) ? rest : run;
+}
+
+function formatHobble(memory: string, gib: number, size: number): string {
+    return `${memory} got ${gib.toFixed(1)} of ${size.toFixed(1)} GiB`;
 }
 
 function sum(values: readonly number[]): number {

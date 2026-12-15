@@ -6,17 +6,20 @@
 import { SortDirection } from 'datatable-tree';
 
 import {
-    BENCHMARK_FORMAT, BENCHMARK_VERSION, formatSet, formatTest, getHighlightKey, getRunAllocs, getTemperature,
+    BENCHMARK_FORMAT, BENCHMARK_VERSION, findHobbles, formatSet, formatTest, getHighlightKey, getRunAllocs,
+    getTemperature,
     HACKS_OFF, isSlow, median, parseModelSpec, summarize, type BenchmarkEntry, type BenchmarkFile, type BenchmarkIndex,
     type BenchmarkSummary, type BenchmarkTest, type SLOW_LIMITS,
 } from '../../base/benchmarks.ts';
 import { NEW_MODEL_CONFIG, splitArgs } from '../../base/model-configs.ts';
 
-/** What a row of one test is made of: its entry, the test and the test's figures. */
+/** What a row of one test is made of: its entry, the test, the test's figures and what hobbled its latest run
+ *  (findHobbles). */
 export interface TestFacts {
     entry: BenchmarkEntry;
     test: BenchmarkTest;
     summary: BenchmarkSummary;
+    hobbles: string[];
 }
 
 /** Describes a column of the table. `aggregate` is set on columns of numbers, which sort by their cells' `value`
@@ -124,6 +127,8 @@ export interface BenchRow {
     children?: BenchRow[];
     /** The highlight keys of a test's runs (getHighlightKey; absent on group rows). */
     runKeys?: string[];
+    /** What hobbled a test's latest run (findHobbles; absent on group rows). */
+    hobbles?: string[];
 }
 
 /** The rows the page shows, and what went wrong with files it skipped. */
@@ -161,10 +166,13 @@ export async function loadBenchmarks(getJson: (path: string) => Promise<unknown>
 /** Converts each test of a benchmark entry into a row; `key` must be unique among the page's entries. */
 export function getTestRows(entry: BenchmarkEntry, key: string): BenchRow[] {
     return entry.tests.map((test, i) => {
-        const facts = { entry, test, summary: summarize(entry, test) }, hw = entry.hardware;
+        const hw = entry.hardware;
+        const facts = { entry, test, summary: summarize(entry, test),
+            hobbles: findHobbles(hw, test.runs.at(-1), parseModelSpec(entry.modelSpec)) };
         return {
             key: `${key}/${i}`,
             runKeys: test.runs.map(r => getHighlightKey(r.date)),
+            hobbles: facts.hobbles,
             groups: { model: entry.model, month: facts.summary.date.slice(0, 7), quant: entry.quant,
                 gpu: getGpuNames(hw), os: getOsName(hw), test: formatTest(test) },
             cells: Object.fromEntries(COLUMNS.map(c => [c.name, c.getCell(facts)])) as Record<ColumnName, Cell>,
@@ -190,6 +198,11 @@ export function groupRows(rows: BenchRow[], groupBy: readonly GroupKey[], parent
         const key = `${parentKey}/${by}=${label}`;
         return { key, cells: getGroupCells(label, members), children: groupRows(members, rest, key) };
     });
+}
+
+/** Gets the test rows that were not hobbled (BenchRow.hobbles), or all of them with `showHobbled`. */
+export function getShownRows(rows: readonly BenchRow[], showHobbled: boolean): BenchRow[] {
+    return rows.filter(r => showHobbled || !r.hobbles?.length);
 }
 
 /** Gets the keys of the group rows in a tree, e.g. to show every group expanded. */
@@ -314,16 +327,18 @@ function formatWithBound(speed: number, bound: number | undefined): string {
 }
 
 /** Gets the cell of the memory the engine was given and the experts in each GPU when the test's latest run started
- *  measuring, with the memories' sizes. */
-function getMemoryCell({ entry: { hardware: hw }, test }: TestFacts): Cell {
+ *  measuring, with the memories' sizes; marked with ⚠ when that run was hobbled. */
+function getMemoryCell({ entry: { hardware: hw }, test, hobbles }: TestFacts): Cell {
     const run = test.runs.at(-1), memory = getRunAllocs(hw, run), experts = run?.experts;
     const formatSize = (size: number) => formatFigure(size, 1);
     const sizes = [formatSize(hw.ramTotalGiB), ...hw.gpus.map(g => g.sharedGiB
         ? `${formatSize(g.vramGiB)} (+${formatSize(g.sharedGiB)} shared)` : formatSize(g.vramGiB))];
     return {
-        text: memory.map(size => size.toFixed(1)).join('+'), value: memory.reduce((a, b) => a + b, 0),
-        tip: [`Total: ${sizes.join('+')} GiB`, ...experts ? [`Experts in VRAM when generation measurement `
-            + `started: ${experts.map(size => size.toFixed(1)).join('+')} GiB`] : []].join('\n'),
+        text: `${hobbles.length ? '⚠ ' : ''}${memory.map(size => size.toFixed(1)).join('+')}`,
+        value: memory.reduce((a, b) => a + b, 0),
+        tip: [...hobbles.length ? [`Hobbled: ${hobbles.join(', ')}`] : [], `Total: ${sizes.join('+')} GiB`,
+            ...experts ? [`Experts in VRAM when generation measurement started: `
+                + `${experts.map(size => size.toFixed(1)).join('+')} GiB`] : []].join('\n'),
     };
 }
 
@@ -337,8 +352,9 @@ function getGpuNames(hw: BenchmarkEntry['hardware']): string {
     return hw.gpus.map(g => shortenHardwareName(g.name)).join(' + ') || '?';
 }
 
-/** Summarizes a test's settings compactly, leaving out USUAL_ARGS: `T=.7-t, lookahead=3, standard, drafter on,
- *  --kv int8`, where `-t` is the draft rule's initial. */
+/** Summarizes a test's settings compactly, leaving out USUAL_ARGS, and adds the warnings of the engine starts it
+ *  ran in: `T=.7-t, lookahead=3, standard, drafter on, --kv int8, ⚠ 4 + 4: ...`, where `-t` is the draft rule's
+ *  initial. */
 function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
     const s = entry.settings, reported = entry.engineReported, t = getTemperature(entry, test);
     const temperature = String(t).replace(/^0\./, '.'), rule = String(test.set?.['draft-rule'] ?? reported.draftRule);
@@ -352,6 +368,8 @@ function getSettingsText(entry: BenchmarkEntry, test: BenchmarkTest): string {
         ...reported.drafter === 'auto' ? [] : [`drafter ${reported.drafter}`],
         ...noProfile ? ['no expert profile'] : [],
         ...args.length ? [args.join(' ')] : [],
+        ...entry.loads.filter(l => test.runs.some(r => r.date === l.date)).flatMap(l => l.warnings ?? [])
+            .map(warning => `⚠ ${warning}`),
     ].join(', ');
 }
 

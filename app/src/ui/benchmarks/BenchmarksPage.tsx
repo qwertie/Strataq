@@ -1,14 +1,14 @@
 import { WatchableArray, WatchableSet, type DataTableColumn, type SortDirection } from 'datatable-tree';
 import { useEffect, useMemo, useState } from 'react';
 
-import { LONG_PROMPT_TOKENS, SLOW_LIMITS, STANDARD_PROMPTS } from '../../base/benchmarks.ts';
+import { HOBBLE_LIMITS, LONG_PROMPT_TOKENS, SLOW_LIMITS, STANDARD_PROMPTS } from '../../base/benchmarks.ts';
 import { Button } from '../common/fields.tsx';
 import { FlexColumn, FlexRow } from '../common/layout.tsx';
 import { Table } from '../common/Table.tsx';
 import {
-    COLUMNS, DEFAULT_VIEW, formatView, getBarPercent, getColumnMaxima, getGroupRowKeys, getSortValue, GROUP_KEYS,
-    groupRows, isSortedByValue, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type Cell, type ColumnName,
-    type GroupKey, type LoadedBenchmarks, type View,
+    COLUMNS, DEFAULT_VIEW, formatView, getBarPercent, getColumnMaxima, getGroupRowKeys, getShownRows, getSortValue,
+    GROUP_KEYS, groupRows, isSortedByValue, loadBenchmarks, parseNewRuns, parseView, type BenchRow, type Cell,
+    type ColumnName, type GroupKey, type LoadedBenchmarks, type View,
 } from './benchmark-table.ts';
 
 /** The localStorage key of the reader's last View. */
@@ -42,15 +42,21 @@ export function BenchmarksPage() {
         </FlexColumn>);
 }
 
-/** The results with the reader's grouping and sorting, which it remembers. */
+/** The results with the reader's grouping and sorting, which it remembers. Hobbled results are hidden unless the
+ *  reader shows them, or the benchmark script has just added one. */
 function ResultsTable(p: { data: LoadedBenchmarks }) {
     const [view, setView] = useState(loadView);
+    const newRuns = useMemo(() => parseNewRuns(location.hash), []);
+    const [showHobbled, setShowHobbled] = useState(() => p.data.rows.some(r => r.hobbles?.length
+        && r.runKeys?.some(k => newRuns.has(k))));
+    const rows = useMemo(() => getShownRows(p.data.rows, showHobbled), [p.data, showHobbled]);
+    const hobbled = p.data.rows.filter(r => r.hobbles?.length).length;
     const [sortBy] = useState(() => {
         const array = new WatchableArray<[ColumnName, SortDirection]>();
         array.push(view.sort);
         return array;
     });
-    const tree = useMemo(() => groupRows(p.data.rows, view.groupBy), [p.data, view.groupBy]);
+    const tree = useMemo(() => groupRows(rows, view.groupBy), [rows, view.groupBy]);
     const expanded = useMemo(() => {
         // Filled after construction: WatchableSet's constructor cannot take items, as its `add` needs its fields
         const set = new WatchableSet<string>();
@@ -58,14 +64,17 @@ function ResultsTable(p: { data: LoadedBenchmarks }) {
             set.add(key);
         return set;
     }, [tree]);
-    const newRuns = useMemo(() => parseNewRuns(location.hash), []);
-    const columns = useMemo(() => getColumns(getColumnMaxima(p.data.rows), newRuns), [p.data, newRuns]);
+    const columns = useMemo(() => getColumns(getColumnMaxima(rows), newRuns), [rows, newRuns]);
     useEffect(() => saveView(view, newRuns), [view, newRuns]);
     useEffect(() => document.querySelector('.bench-new')?.scrollIntoView({ block: 'center' }), []);
 
     return (
         <FlexColumn gap={10}>
             <GroupChooser groupBy={view.groupBy} onChange={groupBy => setView({ ...view, groupBy })}/>
+            {hobbled > 0 && <label className="checkbox">
+                <input type="checkbox" checked={showHobbled} onChange={e => setShowHobbled(e.target.checked)}/>
+                Show hobbled runs ({hobbled}): ones that got too little memory, marked ⚠
+            </label>}
             <Table<BenchRow, string> list={tree} getChildren={r => r.children} columns={columns}
                 columnsToSortBy={sortBy} expandedParents={expanded} getKey={r => r.key} getSelKey={r => r.key}
                 selMode="noSelect" maxHeight="80vh" theadProps={{ onClick: rememberSort }}/>
@@ -127,6 +136,12 @@ function Glossary() {
             <dd>Standard prompts: {STANDARD_PROMPTS.map(prompt => `"${truncate(prompt, 90)}"`).join(', ')}.</dd>
             <dt>T</dt>
             <dd>Temperature and MTP acceptance mode (t=typical, s=speculative, e=exact).</dd>
+            <dt>⚠</dt>
+            <dd>Hobbled: a GPU got under {HOBBLE_LIMITS.gpu * 100}% of its memory, or the RAM under
+                {' '}{HOBBLE_LIMITS.ram * 100}% of its own, while the GPUs could not hold the dense weights and
+                {' '}{HOBBLE_LIMITS.experts * 100}% of the experts.
+                This usually means another program held the memory, so the speeds are lower than the PC can do.
+                In the Settings &amp; Notes column, ⚠ marks other problems the benchmark script noticed.</dd>
             <dt>*</dt>
             <dd>Bad/slow: under {limits.vramPct}% of model weights fit, under {limits.ssd} GB/s SSD,
                 under {limits.pcie} GB/s bus connection, under {limits.ram} GB/s RAM, under {limits.vram} GB/s
