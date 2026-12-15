@@ -7,16 +7,21 @@ import { findPictureReaderWeights } from './companions.ts';
 import { findDeepSeekFiles } from './deepseek-pack.ts';
 import { findDrafterSource } from './packs.ts';
 
-/** Tells whether the model whose (first) file is `modelFile`, of architecture `arch`, has the add-on of this kind
- *  where the server looks for it. A model whose files cannot be read has none. */
-export async function hasAddon(modelFile: string, arch: string, kind: DownloadAddon['kind']): Promise<boolean> {
+/** Finds the add-on of this kind of the model whose (first) file is `modelFile`, of architecture `arch`, where the
+ *  server looks for it: its file, or `modelFile` for a drafter inside the model's file. Undefined if there is none; a
+ *  model whose files cannot be read has none. */
+export async function findAddon(modelFile: string, arch: string, kind: DownloadAddon['kind'])
+    : Promise<string | undefined> {
     try {
         if (arch === 'deepseek41') {
             const files = await findDeepSeekFiles(modelFile);
-            return !!(kind === 'pictures' ? files.mmproj : files.dspark);
+            return kind === 'pictures' ? files.mmproj : files.dspark;
         }
-        return !!await (kind === 'pictures' ? findPictureReaderWeights(modelFile) : findDrafterSource(modelFile));
+        if (kind === 'pictures')
+            return await findPictureReaderWeights(modelFile);
+        const drafter = await findDrafterSource(modelFile);
+        return drafter && (drafter.files[0] ?? modelFile);
     } catch {
-        return false;
+        return undefined;
     }
 }

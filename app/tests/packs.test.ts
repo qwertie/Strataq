@@ -9,6 +9,7 @@ import { getNewModelConfigName } from '../src/base/model-configs.ts';
 import { ProblemError } from '../src/base/problems.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
 import { findPackGguf, findPictureSetup, getEngineCommand, prepareModel } from '../src/engine/launch.ts';
+import { findAddon } from '../src/packs/addons.ts';
 import { findDrafterFile, findPictureReaderWeights } from '../src/packs/companions.ts';
 import { buildDeepSeekPack, findDeepSeekFiles } from '../src/packs/deepseek-pack.ts';
 import { findDrafterTensors, makeDrafterGguf } from '../src/packs/drafter-gguf.ts';
@@ -234,6 +235,12 @@ describe('model configurations', () => {
             makeGguf([['general.architecture', 'qwen4exp-mtp']], []));
         expect(await findDrafterFile(path.join(folder, 'M-00001-of-00002.gguf')))
             .toBe(path.join(folder, 'my-drafter.gguf'));
+        // The model configuration editor's add-ons say where they were found
+        const single = path.join(folder, 'Single.gguf');
+        await writeFile(single, makeGguf([['general.architecture', 'qwen4exp']], []));
+        expect(await findAddon(single, 'qwen4exp', 'drafter')).toBe(path.join(folder, 'my-drafter.gguf'));
+        expect(await findAddon(single, 'qwen4exp', 'pictures')).toBeUndefined();
+        await rm(single);
         await rm(path.join(folder, 'notes.gguf'));
         expect(await findModelFile(folder)).toBe(path.join(folder, 'M-00001-of-00002.gguf'));
     });

@@ -18,7 +18,7 @@ export function ModelAddons(p: { addons: ModelAddon[]; modelFile: string }) {
             <span className="field-label">{t('Add-ons')}</span>
             <FlexRow align="center" wrap gap={16}>
                 {p.addons.map(a => <FlexRow key={a.kind} align="center" gap={6}>
-                    {a.present ? <span>✓ {a.title}</span>
+                    {a.foundAt ? <span title={a.foundAt}>{t('✓ {name} found', { name: a.title })}</span>
                         : requested.includes(a.kind)
                             ? <span className="muted">
                                 {t('{name}: downloading (listed on the Download tab)', { name: a.title })}</span>

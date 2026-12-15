@@ -1711,5 +1711,15 @@
         "pt": "Este arquivo de modelo guarda alguns dos seus pesos como {types}, que o motor do Strataq ainda não consegue executar. Escolha outro pacote (quantização) deste modelo na aba Baixar.",
         "ru": "Этот файл модели хранит часть весов в формате {types}, который движок Strataq пока не умеет выполнять. Выберите другой пакет (квантование) этой модели на вкладке «Скачать».",
         "zh": "此模型文件的部分权重以 {types} 存储，Strataq 的引擎目前还无法运行。请在“下载”标签页选择此模型的另一个包（量化版本）。"
+    },
+    "✓ {name} found": {
+        "de": "✓ {name} gefunden",
+        "es": "✓ {name} encontrado",
+        "fr": "✓ {name} trouvé",
+        "ja": "✓ {name} あり",
+        "ko": "✓ {name} 찾음",
+        "pt": "✓ {name} encontrado",
+        "ru": "✓ {name}: найдено",
+        "zh": "✓ 已找到{name}"
     }
 }

@@ -25,7 +25,7 @@ import { type EngineCommand } from '../engine/engine.ts';
 import { HardwareMonitor } from '../engine/hardware-monitor.ts';
 import { findModel, findPackArch, findPackGguf, findUtilProgram, getEngineCommand } from '../engine/launch.ts';
 import { McpHub } from '../mcp/hub.ts';
-import { hasAddon } from '../packs/addons.ts';
+import { findAddon } from '../packs/addons.ts';
 import { readModelName } from '../packs/packs.ts';
 import { addAgentRoutes } from './agent-routes.ts';
 import { handleCountTokens, handleMessages } from './anthropic.ts';
@@ -87,7 +87,7 @@ async function getModelAddons(modelFile: string, arch: string): Promise<ModelAdd
     const family = catalog && findModelFamily(catalog, modelFile, arch,
         await readModelName(modelFile).catch(() => undefined));
     return family && Promise.all(family.addons.map(async a => ({ family: family.id, kind: a.kind, title: a.title,
-        about: a.about, size: getAddonSize(a), present: await hasAddon(modelFile, arch, a.kind) })));
+        about: a.about, size: getAddonSize(a), foundAt: await findAddon(modelFile, arch, a.kind) })));
 }
 
 /** The Strataq server: the OpenAI- and Anthropic-compatible APIs, the web UI and the API the UI uses to manage

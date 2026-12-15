@@ -136,8 +136,9 @@ export interface ModelAddon {
     about: string;
     /** Bytes to download. */
     size: number;
-    /** True if the server finds the add-on where it looks for the model's. */
-    present: boolean;
+    /** Where the server found the add-on (it looks beside the model, in the folder above and in the `*-shared`
+     *  folders beside it): its file, or the model's for a drafter inside it. Undefined if it did not. */
+    foundAt?: string;
 }
 
 /** Gets the bytes that downloading an add-on takes. */
