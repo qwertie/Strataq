@@ -15,6 +15,15 @@ and the desktop window (`app/desktop`, Tauri and a little Rust), which shows the
 - The server talks to the engine over its standard input and output (`docs/contracts/`). A change to that protocol,
   or to the engine settings the app passes, reaches the engine too: read the [engine-work](../engine-work/SKILL.md)
   skill as well. When a server and its engine end, and how that is tested: [CLOSING.md](../../../docs/CLOSING.md).
+  An app that needs a new engine feature raises the app contract number (`APP_CONTRACT` in `app/src/base/engines.ts`),
+  so that it never takes engine packages that lack the feature (ARCHITECTURE.md, "Rules for new code").
+- Text on the page goes through `t('English text')` (`app/src/base/translation.ts` says how), and its translations
+  are in `app/src/ui/locales/*.json`. `npm run i18n` in `app/` lists the texts that lack a translation, and fails when
+  a `t()` call cannot be translated. Translate the texts you add or change: `npm run i18n -- --todo de` gives German's
+  missing entries as JSON to fill in, and so on for each language.
+- The Models tab's downloads (the models with their add-ons, at pinned Hugging Face files) are listed in
+  `data/downloadable-models.json`.
+- Releases, installers and the engine packages the app downloads: [ci/README.md](../../../ci/README.md).
 
 ## Check a change
 
@@ -25,13 +34,17 @@ In `app/`:
 - `npm run typecheck`. It also checks the types of the source rules in `tools/source-rules/`.
 - `npm run build` builds the page. `npm run dev` serves it with live reload and sends API calls to a server started
   with `npm start`.
+- `npm run desktop` builds the desktop window with Rust's `cargo`. The checkout's launchers build the page and the
+  window when their sources are newer than the last build (`app/scripts/build-if-stale.ts`).
 
 ## The chat library: `app/agentic-react-chat`
 
 The Chat tab is built on agentic-react-chat, a library with its own repository
 (https://github.com/qwertie/agentic-react-chat). Strataq holds a copy of it as a git subrepo: ordinary files in
 `app/agentic-react-chat`, plus `.gitrepo`, which records the library commit the copy matches. Fix the library in place;
-the page sees the change at once. Change the library only for something any app using it would want: a bug fix, or a feature or look that is not Strataq's alone. Make a change only Strataq needs in Strataq's code, such as a CSS rule in `app/src/ui/`.
+the page sees the change at once. Change the library only for something any app using it would want: a bug fix, or a
+feature or look that is not Strataq's alone. Make a change only Strataq needs in Strataq's code, such as a CSS rule in
+`app/src/ui/`.
 
 - The page imports the library's source as it is, with no build: `app/tsconfig.json`'s `paths` name its entry points,
   and `app/vite.config.ts` reads them. A new entry point the app imports goes in `paths`.

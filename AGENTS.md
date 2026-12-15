@@ -122,7 +122,8 @@ helps.
 
 - Lead a pull request with the problem and the result, then the approach, then the validation (passed, failed and
   not run, kept apart) and the limits. One problem per pull request.
-- Change a default only where you measured it faster, and show the numbers with what they were measured on.
+- Base a changed default on measurements, and show the numbers with what they were measured on. For cards nobody
+  measured, see the engine-work skill, "Choosing a setting's default".
 - Never submit measurements, logs or reproduction steps you did not produce. Mark a finding from reading code as
   unconfirmed static analysis.
 - Check an agent's claims (yours included) against the source, real command output or a primary reference before you
