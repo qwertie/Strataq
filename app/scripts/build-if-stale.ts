@@ -14,8 +14,9 @@ import { build } from 'vite';
 
 /** The app folder, which holds the page's sources and dist/. */
 const APP = path.resolve(import.meta.dirname, '..');
-/** The files and folders the page is built from, and the pages a build makes. */
-const PAGE = { sources: ['src', 'index.html', 'benchmarks.html', 'vite.config.ts', 'package-lock.json'],
+/** The files and folders the page is built from (with the chat library's source), and the pages a build makes. */
+const PAGE = { sources: ['src', 'agentic-react-chat/src', 'index.html', 'benchmarks.html', 'vite.config.ts',
+    'tsconfig.json', 'package-lock.json'],
     outputs: ['dist/index.html', 'dist/benchmarks.html'] };
 /** The same for the desktop app (app/desktop, built with cargo). */
 const DESKTOP = { sources: ['src', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'tauri.conf.json', 'capabilities', 'icons',
