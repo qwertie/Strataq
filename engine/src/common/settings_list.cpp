@@ -496,7 +496,8 @@ constexpr SettingInfo kSettings[] = {
     {"tokens-min", Int, Shared, Default,
      "Sets the conversation tokens whose pages experts leave free. Default 8192.", true},
     {"vram-conversations", Int, Shared, Default,
-     "Sets how many conversations the GPUs hold at once. Default: as many as fit.", true},
+     "Sets how many conversations the GPUs hold at once. Default: one more than concurrent (at least 3 on a card "
+     "with enough memory), up to as many as fit.", true},
     {"vram-reserve-mib", Int, Shared, Default,
      "Sets the memory each GPU's pool leaves free for other programs and the engine's own buffers. Default 256.",
      true},
