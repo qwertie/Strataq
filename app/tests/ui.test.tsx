@@ -124,7 +124,9 @@ describe('App', () => {
         const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
             if (new URL(String(url), 'http://x').pathname !== '/v1/chat/completions')
                 return originalFetch(url, options);
-            onStarted(options!.signal!);
+            if (!options?.signal) // the title request, which can't be cancelled
+                return new Response('data: [DONE]\n\n');
+            onStarted(options.signal);
             return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }));
         });
         let generation: Promise<void> | undefined;

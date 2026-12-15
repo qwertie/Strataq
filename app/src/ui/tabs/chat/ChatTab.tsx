@@ -24,7 +24,9 @@ setReactivityAdapter(legendReactivityAdapter);
 setTranslator((english, values, key) => (values ? t(english, values, key) : t(english, key)));
 
 /** The localStorage key of App mode's working folders, the last one used first. */
-const FOLDERS_KEY = 'strataq.chat.folders';
+const FOLDER_KEY = 'strataq.chat.folder';
+/** Held a recent-folders list, which kept even mistyped folders in the folder dropdown. */
+const OLD_FOLDERS_KEY = 'strataq.chat.folders';
 
 const MARKDOWN_RENDERERS: MarkdownRenderers = {
     table: parsed => <MarkdownTable table={parsed}/>,
@@ -120,11 +122,11 @@ export const ChatTab = observer(function ChatTab() {
         return list;
     }, [agentAccess]);
 
-    const controller = useMemo(() => new ChatController({ provider, plugins, ...getStartingFolders(workFolder) }),
+    const controller = useMemo(() => new ChatController({ provider, plugins, ...getStartingFolder(workFolder) }),
         [provider, plugins, workFolder]);
     useEffect(() => {
         void controller.init();
-        const stopRemembering = workFolder ? rememberFolders(controller) : undefined;
+        const stopRemembering = workFolder ? rememberFolder(controller) : undefined;
         return () => {
             stopRemembering?.();
             void controller.dispose();
@@ -171,31 +173,32 @@ export const ChatTab = observer(function ChatTab() {
     );
 });
 
-/** Gets App mode's starting folder and recent folders for ChatController: the folder used last, else the server's
- *  `workFolder` (`~/Strataq/work` by default). Web mode, which has no `workFolder`, gets neither. */
-function getStartingFolders(workFolder: string | undefined) {
+/** Gets App mode's starting folder for ChatController: the folder used last, else the server's `workFolder`
+ *  (`~/Strataq/work` by default). Web mode, which has no `workFolder`, gets none. */
+function getStartingFolder(workFolder: string | undefined) {
     if (!workFolder)
         return {};
-    let recent: string[] = [];
+    let saved: string | null = null;
     try {
-        const saved: unknown = JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? '[]');
-        if (Array.isArray(saved))
-            recent = saved.filter(f => typeof f === 'string');
+        localStorage.removeItem(OLD_FOLDERS_KEY);
+        saved = localStorage.getItem(FOLDER_KEY);
     } catch { /* not kept */ }
-    return { initialWorkingFolder: recent[0] ?? workFolder, recentFolders: [...recent, workFolder] };
+    return { initialWorkingFolder: saved || workFolder };
 }
 
-/** Saves `controller`'s working folder and recent folders whenever they change, for getStartingFolders. */
-function rememberFolders(controller: ChatController): () => void {
-    let saved = '';
+/** Saves `controller`'s working folder whenever it changes, for getStartingFolder. */
+function rememberFolder(controller: ChatController): () => void {
+    let saved = controller.workingFolder;
     return controller.subscribe(() => {
-        // recentFolders starts with the working folder whenever one is set
-        const text = JSON.stringify(controller.recentFolders);
-        if (text === saved)
+        const folder = controller.workingFolder;
+        if (folder === saved)
             return;
-        saved = text;
+        saved = folder;
         try {
-            localStorage.setItem(FOLDERS_KEY, text);
+            if (folder)
+                localStorage.setItem(FOLDER_KEY, folder);
+            else
+                localStorage.removeItem(FOLDER_KEY);
         } catch { /* not kept */ }
     });
 }
