@@ -4,15 +4,17 @@ Part of [ENGINE_NOTES.md](ENGINE_NOTES.md), which lists all the parts.
 
 ## Rows per step, lookahead and conversations at once (strata-qwen4)
 
-strata-qwen4 decodes each step as one pass of up to 8 rows, 16 in a HIP build ("rows per step"). Each conversation
-that decodes gets a row for its next token; the rows left over go to the drafter's guesses, shared evenly, at most
-"lookahead" per conversation ([MEMORY_MANAGER_PLAN.md](MEMORY_MANAGER_PLAN.md#how-rows-are-shared-the-owners-rule)).
+strata-qwen4 decodes each step as one pass of up to 8 rows in a default CUDA build, 16 in HIP ("rows per step";
+`kVerifyMaxT`). `STRATA_WINDOW_MAX_T` can set the build's limit to 8, 12 or 16. Each conversation that decodes gets a
+row for its next token; the rows left over go to the drafter's
+guesses, shared evenly, at most "lookahead" per conversation ([MEMORY_MANAGER_PLAN.md](MEMORY_MANAGER_PLAN.md#how-rows-are-shared-the-owners-rule)).
 Both, and the conversations at once, change while the engine runs (the Memory panel, `CHANGE_SETTINGS`).
 
 Measured on the Strix Halo (Radeon 8060S) on Windows 11, Qwen3.8 IQ3_S, 204,800 context, int8 K/V, the MTP drafter
 (`--spec-min-p 0.5`), temperature 0, 160 tokens per conversation, 2026-11-01. Three prompts: a story, a Python module
 and a travel question ("chat"). One engine start per memory case, the settings changed live between runs, three rounds
-with the order reversed every other round, medians (`terminal/tools/measure_rows.py`). The memory cases: **GPU**, a 48 GiB GPU
+with the order reversed every other round, medians (measured with the old Python tool `terminal/tools/measure_rows.py`;
+`npm run ab` replaces it). The memory cases: **GPU**, a 48 GiB GPU
 pool, every expert on the GPU; **RAM**, a 16 GiB GPU pool and a 32 GiB RAM pool, two thirds of the experts read by the
 GPU from RAM; **SSD**, a 16 GiB GPU pool and a 4 GiB RAM pool, about 26 GiB of experts read from the SSD.
 
@@ -100,78 +102,52 @@ values.
 - With `typical`, 8-16 more guesses in a hundred are kept than greedy keeps, and one conversation with guesses was
   6-21% faster. The runs also differed without guesses (1 x 1): the sampled run was 6-10% faster there.
 
-The defaults chosen from this: rows per step 8; lookahead 3 when the engine has the drafter (`--mtp`; before, it was 0
-unless `--lookahead` was given, so no guesses), which gives one conversation the 4 rows that measured best and several
-conversations the 8; conversations at once, initially `--batch` (or 1 without it; 3 since 2026-12-14, chosen so that
-a second and a third conversation do not wait for the first, not from a measurement).
-For `strata-qwen4` and `strata-ds41`, `--concurrent` overrides that initial value. The server's `--parallel` sets
-the initial `--batch` value too. The live memory panel can raise it without restarting, up to the rows per step
-(at most 8) and the model's own limit. These engines report that
-capacity as `slots`; the server can admit that many requests, and the live setting decides how many decode in a step.
+The defaults chosen from this: rows per step 8; lookahead 3 when the engine has the drafter, which gives one
+conversation the 4 rows that measured best and several conversations the 8; conversations at once, initially
+`--batch` (or 3 without it, since 2026-12-14, chosen so that a second and a third conversation do not wait for the
+first, not from a measurement). `--concurrent` overrides that initial value; a model configuration's `parallel` sets
+`--batch` (`app/src/engine/launch.ts`). The live memory panel can raise it without restarting, up to the rows per
+step and the model's own limit. The engines report that capacity as `slots`; the server can admit that many
+requests, and the live setting decides how many decode in a step.
 
-Two more defaults were checked and kept: the
-conversation token minimum (8,192 tokens, about 0.24 GiB of the pool) made no measurable difference to a new 4,000-token
-prompt with three idle conversations in a 16 GiB GPU pool (prompt 8.5 s against 8.7 s without it and 8.7 s with 32,768,
-four alternating runs, medians); and copying an evicted expert back to RAM (`--copy-back auto`, which copies here: the
-copy measured 35-41 GB/s against 2.4-2.5 GB/s for an SSD read) took at most 40 ms in the three
-rounds of any configuration above, as the RAM pool seldom had room for a colder expert. The same measurement is still
-needed on an NVIDIA PC.
+Two more defaults were checked and kept. The conversation token minimum (`--tokens-min`, 8,192 tokens, about
+0.24 GiB of the pool) made no measurable difference to a new 4,000-token prompt with three idle conversations in a
+16 GiB GPU pool (prompt 8.5 s against 8.7 s without it and 8.7 s with 32,768, four alternating runs, medians).
+Copying an evicted expert back to RAM (`--copy-back auto`, which copies here: 35-41 GB/s against 2.4-2.5 GB/s for an
+SSD read) took at most 40 ms in the three rounds of any configuration above, as the RAM pool seldom had room for a
+colder expert. The same measurement is still needed on an NVIDIA PC.
 
-DeepSeek's page-pool engine against the engine it replaced, 2026-11-26:
-[report](../benchmarks/bespoke/2026-11-26-ds41-old-vs-new/README.md).
-
-* on Windows (users have seen Strix Halo much faster on Linux)
+\* on Windows (users have seen Strix Halo much faster on Linux)
 
 ---
 
 ## Qwen page-pool benchmark budgets
 
-The Qwen timings attached to `4c047a0f` (suffix drafting), `dce39bcf` (pictures) and `0b8b86ab`
-(batch groups) used restricted memory. They do not measure performance at the owner's normal settings and do
-not establish that the replacement engine matches or beats the original engine at those settings.
+The Qwen timings attached to `4c047a0f` (suffix drafting), `dce39bcf` (pictures) and `0b8b86ab` (batch groups) used
+restricted memory (for example a 14 GiB GPU pool at 8,192 context). They do not describe the owner's normal settings.
+A page-pool GPU budget must cover conversation pages too, so it cannot be set to the old expert cache's size alone.
+Unified memory must be counted once.
 
-The saved source-setup config inspected on 3 November 2026, `strata-iq3_s.json`, selects Windows HIP,
-native IQ3_S from `Strata-data`, `--expert-cache auto --resident-experts --prefill auto --spec 4
---spec-min-p 0.5 --mtp ../Strata-data/mtp/rt --max-context 204800 --kv int8 --vision
---vram-reserve-mib 700`, with server `parallel: 2`. Its existing `strata-iq3_s.log` records 24,576 GPU
-expert slots using 46.84 GiB, 2.69 GiB of resident RAM experts and no file blob reads in the reported requests.
-These are historical configuration and residency records, not a new throughput measurement or proof of stable
-residency for a different workload. The page-pool GPU budget must also cover conversation pages; it cannot be
-set to the old expert-cache size alone. Unified memory must be counted once.
+Historical suffix check from `%TEMP%/suffix-drafter/planner/warm/REPORT.md`: Windows HIP, Strix Halo, IQ3_S,
+8,192 context, greedy, `STRATA_SPEC_COST=1`, two warm-up and two measured rounds of 64 tokens, excluding prefill.
+The paged engine used `--gpu-mib 14336 --ram-mib 2048 --lookahead 5 --remote-experts off`; the old engine used
+`--mmap-experts --resident-budget-gib 2 --spec 6`. Both requested 6,000 GPU experts, adaptation off and
+`--mtp-max-t 4`, but actual residency differed; the report does not establish convergence. Decode tok/s:
 
-For comparison, the suffix report at `%TEMP%/suffix-drafter/planner/warm/REPORT.md` used Strix Halo,
-Windows HIP, IQ3_S, 8,192 context, greedy decoding and `STRATA_SPEC_COST=1`. The new engine used
-`--gpu-mib 14336 --ram-mib 2048 --lookahead 5 --remote-experts off`; the original used
-`--mmap-experts --resident-budget-gib 2 --spec 6`. Both requested 6,000 GPU experts, disabled adaptive swaps
-and capped MTP with `--mtp-max-t 4`. Actual GPU residency differed. Two fixed warm-up rounds preceded two
-measured rounds of 64 tokens per answer; the report does not establish a residency-stability stopping condition.
-Rates below pool the two measured decode times and exclude prefill. They are retained only as restricted-memory
-results from that report; they were not rerun during this inspection.
-
-| Prompt | MTP | Original suffix off / on, tok/s | Page-pool suffix off / on, tok/s |
+| Prompt | MTP | Old suffix off / on | Paged suffix off / on |
 |---|---|---:|---:|
 | Repetitive list | Off | 3.22 / 4.46 | 4.46 / 4.94 |
 | Seasons | Off | 3.93 / 4.03 | 6.91 / 6.68 |
 | Repetitive list | On | 4.95 / 4.86 | 5.50 / 5.50 |
 | Seasons | On | 5.71 / 5.25 | 8.81 / 9.02 |
 
-A full-residency rerun completed on 3 November 2026, on the same Windows HIP Strix Halo and native IQ3_S,
-with the saved 204,800 context, int8 K/V and vision settings. The original engine used
-`--expert-cache auto --resident-experts --resident-budget-gib 4 --vram-reserve-mib 700`.
-The replacement requested `--gpu-mib 61440 --ram-mib 512 --expert-cache 24576 --vram-reserve-mib 4300`,
-with `STRATA_COMMIT_RESERVE_MIB=3072`. Its actual GPU pools were 52.50-53.75 GiB after automatic caps;
-**both engines held all 24,576 experts, 46.84 GiB, on the GPU**. The old RAM complement used 2.69 GiB.
-The owner explicitly allowed a 3 GiB commit floor for this task; the physical floor stayed at 4 GiB.
-Both were checked before every start and every 250 ms by a PID-scoped watchdog. The main matrix had no trip.
-No Docker VM, browser rendering or encoding ran with inference. Tests used private engine pipes, with no
-listener or use of the owner's server. Exploratory watchdog stops, including an old mapped-startup physical
-floor trip, are recorded separately in the report.
-
-GPU residency stayed unchanged through idle checks and two complete warm-up rounds before timing.
-Each standalone case pools two measured 256-token answers. Three-conversation rates pool two measured
-rounds after a separate batch warm-up, counting only tokens after the last admission and excluding prefill.
-Normal is a detailed seasons explanation; repeat is the five-word repeated list from the historical table.
-The concurrent workload adds a lighthouse story. These are decode tokens/s:
+The realistic comparison, 3 November 2026: Windows HIP, Strix Halo, native IQ3_S, 204,800 context, int8 K/V, vision
+on. The old per-session engine used `--expert-cache auto --resident-experts --resident-budget-gib 4
+--vram-reserve-mib 700`; the paged engine `--gpu-mib 61440 --ram-mib 512 --expert-cache 24576
+--vram-reserve-mib 4300` (its GPU pools got 52.50-53.75 GiB). **Both held all 24,576 experts, 46.84 GiB, on the
+GPU.** Each standalone case pools two measured 256-token answers after two warm-up rounds; the three-conversation
+rate counts only tokens after the last admission and excludes prefill. Normal is a seasons explanation, repeat a
+five-word repeated list; the three conversations add a lighthouse story. Decode tokens/s:
 
 | MTP | Suffix | Old normal | New normal | Old repeat | New repeat | New three, aggregate |
 |---|---|---:|---:|---:|---:|---:|
@@ -180,113 +156,61 @@ The concurrent workload adds a lighthouse story. These are decode tokens/s:
 | On | Off | 43.21 | 37.08 | 60.97 | 58.00 | 54.48 |
 | On | On | 39.47 | 37.10 | 60.29 | 67.37 | 56.05 |
 
-These realistic numbers replace the restricted-memory table as evidence of this setup's throughput.
-They do not establish a win in every case. Normal MTP accepts 158/239 drafts in the old engine against
-144/243 in the new one, requiring 97 against 111 decode windows. Old/new greedy answers differ on normal
-and story prompts; the repeated list matches. Concurrent/standalone identity also fails on normal and story.
-The old engine's own MTP-on/off answers differ too. These failures are separate from the measured rates;
-their cause is not established by the timing data. An owned-prefill control did not remove the old/new mismatch.
-
-In these runs, shared startup filled GPU expert pools before `READY`, instead of relying on later idle refill. (The
-engines now fill them after `READY`: [The memory panel](ENGINE_NOTES_SETTINGS.md#the-memory-panel).)
-Full-residency startup took old 39.41-40.28 s and new 39.29-45.65 s, including 16.55-19.42 s of final pool fill.
-The saved old resident mode maps files, stages one expert at a time into the GPU cache, then trims mapped
-working-set pages and pins the RAM complement. Its RAM peak is not a full private committed expert arena.
-The replacement also stages host data into GPU pages. Once both are fully resident, neither reads expert
-files during decode, so startup placement cannot explain the remaining steady-state gap.
-
-The final matrix's minimum free commit was 3.538 GiB; minimum free physical RAM was 18.356 GiB.
-Observed system commit increases were 56.657-62.471 GiB for the original and 63.204-64.854 GiB for the
-replacement. These include background application changes; they are not an exact per-process attribution.
-The commit limit stayed at 127.295 GiB. Do not add GPU use to system charge on unified memory.
-[The full report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md) gives exact flags, round times,
-per-case memory floors, load-path source locations, profiling, identity failures and validation limits.
-The initial pass stopped at a preflight with 64.479 GiB free commit
-against a revised 68 GiB requirement, despite 23.879 GiB free physical RAM. The retained exploratory logs
-include a 0.004 GiB commit minimum and a 3.960 GiB physical minimum in separate killed attempts; they are
-not successful runs. The main matrix remains separate. No engine is left running. The system-managed
-page file was 65,174 MiB and did not grow in the logs. The report includes every retained run's minimums.
+Normal MTP accepted 158/239 drafts in the old engine against 144/243 in the new one. Old/new greedy answers differed
+on the normal and story prompts (the next section found why); the repeated list matched. Once both are fully
+resident, neither reads expert files during decode, so start-up placement cannot explain the gap. Full-residency
+start-up took old 39.41-40.28 s and new 39.29-45.65 s. The lowest free commit in the runs was 3.538 GiB and the
+lowest free physical RAM 18.356 GiB; the commit limit stayed at 127.295 GiB. Do not add GPU use to the system's
+commit charge on unified memory. Exact flags, round times, memory floors and identity failures:
+[the full report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md).
 
 ## Short prompts in the full-residency follow-up
 
-The story's old/new token-2 difference was caused by different prompt paths. The old server's default
-`--short-read 64` reads short segments through verify windows, with a split at the final chat-turn
-boundary. The paged adapter always used batched prefill, whose FP16/BF16 projection inputs round
-differently from the verifier's Q8_1 inputs. Owned prompt scratch did not change that choice.
-At story position 34, the old engine preferred ` storm` over ` wind`; the new engine reversed them.
-Their maximum logit difference was 0.8460803. This was a missing prompt-selection policy in the adapter.
-No position, expert-layout, K/V-format or HC-weight change was needed.
+The story's old/new difference at token 2 came from different prompt paths. The old engine's `--short-read 64` reads
+short segments through the decode (verify) windows, split at the last chat-turn boundary. The paged engine used the
+batched prompt path, whose FP16/BF16 projection inputs round differently from the verifier's Q8_1 inputs. At story
+position 34 the old engine preferred ` storm` over ` wind`; the new one reversed them (largest logit difference
+0.846).
 
-The adapter now honors short reads with the original window width and final turn boundary, and feeds
-the drafter from verified residuals using its own prefill pass. All 41 captured story prompt/decode rows
-then matched exactly across 47 completed-layer HC means and all 248,320 logits per row. The verifier's
-existing layer-tap exporter also supports batch rows and their actual positions. Raw dumps and their
-hashes are retained in the [full report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md).
+`strata-qwen4` now honours `--short-read` (default 64, 0 off) with the same window width and turn boundary, and feeds
+the drafter from verified residuals. All 41 captured story rows then matched exactly, across 47 completed-layer
+means and all 248,320 logits a row. This does not promise identical answers across different row layouts of
+concurrent conversations.
 
-Single-conversation batch windows reuse the ordinary QSA attention, grouped K/V and indexer appends,
-and combined GDN convolution/gate kernels. Per-slot recurrence writes quantized outputs directly.
-Both commit paths share the existing
-all-layer QSA indexer helper, including the conversation's rotary table, with the existing per-layer
-fallbacks and overrides. These changes do not promise identical answers across concurrent row layouts.
+Two later changes, same setup. Keeping the shared projections on the main stream for the single-gfx1151 IQ3_S tier
+raised two warm 256-token seasons runs from 24.83 to 32.62 tok/s without MTP and from 44.34 to 52.04 with it, with
+identical answers. The setting is `sh-stream`; the settings list now says the gfx1151 defaults turn the shared
+expert's own stream on, which this page has not re-checked. And on one GPU the next MTP draft overlaps the verified
+state commit; `commit-sync` turns the wait back on.
 
-The fully resident paged path also keeps shared projections on the main stream for the measured
-single-gfx1151 GGUF IQ3_S tier. Two warm and two measured 256-token seasons controls improved to
-32.62 tok/s without MTP and 52.04 with it; answers stayed identical. The preceding default-path pair
-was 24.83 and 44.34. The model metadata selects the tier. Explicit `STRATA_SH_STREAM` settings win;
-other devices, tiers, partial-residency graphs, split runs and legacy callers retain their policy.
-These controls and the final comparison are retained in the linked report.
-
-On one GPU, the next MTP draft can overlap the verified state commit. Commands, actual page growth,
-interleaved prompt chunks, request completion and engine cleanup drain pending state first. Advancing
-within already published physical units needs no device-table write. Verifier row coordinates have
-their own buffer, so the drafter keeps its full cell table between steps. Short prompt reads preserve any
-pending drafter residuals from other conversations. Snapshot and coordinate copies run on the draft
-stream; prompt admission waits before reusing the source scratch. A guarded text/image control keeps
-both 256-token outputs identical after live memory changes and cancellation of three requests.
-Legacy batch callers stay synchronous; `STRATA_COMMIT_SYNC=1` keeps the explicit wait available.
-
-The final 4 November 2026 two-round Windows HIP comparison on Strix Halo, all 24,576 experts
-resident, measured seasons at 26.50/31.85 tok/s old/new without drafts and
-44.34/51.14 with MTP. Story was 27.04/31.15 without drafts and
-36.46/42.37 with MTP. New was faster in all 12 standalone prompt/mode comparisons, by 11.3% to 40.2%.
-New three-conversation aggregate rates were 60.09 without drafts and
-65.65 with MTP. The full suffix matrix, exact answers, memory floors and
-passed/failed/not-run checks are in the [paired report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md).
-Suffix-history and concurrent-layout differences remain; these measurements do not promise universal identity.
+The final two-round comparison (4 November 2026, all experts resident): seasons 26.50 / 31.85 tok/s old/new without
+drafts and 44.34 / 51.14 with MTP; story 27.04 / 31.15 and 36.46 / 42.37. New was faster in all 12 standalone
+prompt/mode comparisons, by 11.3% to 40.2%. New three-conversation aggregates: 60.09 without drafts, 65.65 with MTP.
+Details: the [paired report](../benchmarks/bespoke/2026-11-03-q38-realistic/README.md).
 
 ## Pictures in the page-pool engines
 
-`strata-qwen4` reads the same `GENI` embedding files as `strata`, using the same prompt row and M-RoPE builder.
-The server keeps the configured CPU or GPU encoder. Picture and text conversations decode together in one step.
-Each row uses its conversation's rotary coordinates; pooled indexer keys keep a separate table per conversation.
-`strata-ds41` uses DeepSeek's existing RGB reader, span cache and built-in vision tower. A model without a tower
-refuses pictures. Existing vision settings still apply; there are no new picture settings.
+`strata-qwen4` reads `RUNI` requests with the embedding files the picture reader (`strata-vision`,
+`app/src/engine/picture-reader.ts`) writes. Picture and text conversations decode together in one step; each row
+uses its conversation's rotary coordinates. `strata-ds41` uses DeepSeek's built-in vision tower; a model without a
+tower refuses pictures. The tower's memory is counted as scratch; the external picture reader counts as another
+program (the panel's Other).
 
-Measured on 3 November 2026, Windows HIP, Strix Halo (gfx1151), Qwen3.8 IQ3_S, 8K context, vision on,
-4,096 MiB GPU and 2,048 MiB RAM pools, 400 GPU experts, adaptation off, no drafting, temperature zero:
-one conversation gave 2.55 before / 2.65 after tokens/s; three gave 2.01 / 2.15 aggregate tokens/s.
-These restricted-memory checks do not describe the owner's normal setup (see the budget correction above).
-This is one round of 64-token answers: a picture with counting, then Python and story prompts alongside it.
-Timing starts after the last admission and excludes prefill and earlier tokens (one: 63 tokens in each run;
-three: 187 before, 183 after). Small pools on this setup do not make three conversations faster than one.
-The before binary is 4c047a0f. All three answers match standalone and that binary exactly.
+Both engines reuse a kept conversation only up to the first picture that differs, in its place or its content; from
+there the prompt is read again from the latest checkpoint before that picture, as for changed text. Pauses and saved
+sessions keep each picture's place and hash; Qwen also keeps rotary coordinates.
 
-At realistic budgets on the same Windows HIP Strix Halo and native IQ3_S, the 204,800-context,
-full-residency setup above gave **25.06 old / 24.76 new tok/s** for a picture followed by counting,
-and **49.91 aggregate tok/s** for the new engine with that picture, seasons and repetition together.
-Both draft sources were off. Two measured 256-token rounds followed warm-up; the mixed batch also had
-its own warm-up and counts 762 tokens after the last admission per measured round. This uses an existing
-16-row embedding file, excluding image encoding time. The picture matches old/new and concurrent/standalone
-in both rounds; the mixed seasons answer differs from standalone at token 56 and repetition matches.
-All 24,576 experts were on the GPU. Minimum free commit/physical RAM was old 8.068/23.723 GiB and
-new 5.785/26.262 GiB. These are realistic-budget picture checks; the earlier 4 GiB-pool numbers above
-remain historical restricted-memory evidence, not this setup's speed.
+Historical picture check (3 November 2026, Windows HIP, Strix Halo, Qwen3.8 IQ3_S, 8K context, 4 GiB GPU / 2 GiB
+RAM pools, 400 GPU experts, adaptation and drafting off, greedy): one round of 64-token answers gave 2.55 / 2.65
+before/after tok/s for one conversation, 2.01 / 2.15 aggregate for three (picture/counting, Python, story).
+Timing began after the last admission (63 tokens for one; 187 before / 183 after for three); all answers matched
+standalone and the before build `4c047a0f`. These restricted pools do not describe the owner's normal setup.
 
-Both engines reuse a kept conversation only up to the first picture that differs, in its place or its content;
-from there the prompt is read again from the latest checkpoint before that picture, as for changed text. Pauses and
-saved sessions keep each picture's place and hash; Qwen also keeps rotary coordinates.
-The DeepSeek tower's allocated memory is counted as scratch. An external encoder is included in system use
-(the panel's Other), rather than the language engine's weights.
+Measured on 3 November 2026 at the realistic budget above (Windows HIP, Strix Halo, IQ3_S, all experts on the GPU,
+both draft sources off, two measured 256-token rounds after warm-up, a 16-row embedding file, encoding time
+excluded): **25.06 old / 24.76 new tok/s** for a picture followed by counting, and **49.91 aggregate tok/s** for the
+new engine with that picture, seasons and repetition together. The picture's answer matched old/new and
+concurrent/standalone; the mixed seasons answer differed from standalone at token 56.
 
 ## Qwen4-35B-A3B on strata-qwen4: speed and memory (7 December 2026)
 
@@ -330,10 +254,10 @@ Prompt by prompt, on was 1.02 to 1.60 times off; 28-61% of the drafts were accep
 (23:40-23:44) agreed but for one slow block with the drafter on (45.77 against 59-63) and slower blocks without it in
 its first start (43.1 and 44.7).
 
-**Standard benchmarks.** `node scripts/benchmark.ts <preset> --standard` (this branch's tool: temperature 0.7,
-`--max-context 240000`, `--drafter auto`, hacks off), with `STRATA_VRAM_CONVERSATIONS=4` in the preset's env: without
-it the engine held 3 conversations in graphics memory and refused the tests with 4 (this branch's tool does not raise
-that limit). Each trial's speed, lowest to highest:
+**Standard benchmarks.** `node scripts/benchmark.ts <preset> --standard` as it was then (temperature 0.7,
+`--max-context 240000`, `--drafter auto`, hacks off), with `STRATA_VRAM_CONVERSATIONS=4` in the preset's env, since
+that version did not raise the engine's limit of 3 conversations in graphics memory for the tests with 4 (the tool
+now does). Each trial's speed, lowest to highest:
 
 | Test | Qwen4-35B-A3B UD-Q4_K_S | Flash-Next IQ3_S |
 | --- | --- | --- |
@@ -351,9 +275,7 @@ that limit). Each trial's speed, lowest to highest:
 | 4 + 4 | 115.61-115.99 | 75.05-81.25 |
 
 With 7 draft rows, one Qwen4 conversation was slower than with none. The results are in `benchmarks/2026-12/`. Their
-commit reads `55811f9d-dirty` because the tree had uncommitted engine changes made after B was built. The tool named
-Qwen4 "Qwen3.8-Flash-Next" (its `getModelName` knows no Qwen4), so its entry was moved by hand into its own file
-with the name corrected.
+commit reads `55811f9d-dirty` because the tree had uncommitted engine changes made after B was built.
 
 **Conversation memory** (`CONVERSATION_SIZES` in `app/src/base/model-sizes.ts`). 8 starts of B without a request,
 with the drafter loaded and no `--gpu-mib`, at `--max-context` 32768 and 131072 for each `--kv`:

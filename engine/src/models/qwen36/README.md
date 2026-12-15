@@ -1,8 +1,7 @@
 # src/models/qwen36/
 
-The Qwen3.6-35B-A3B engine. Headers: `engine/include/strata/models/qwen36/`.
+The Qwen3.6-35B-A3B engine (`strata-q36`). It runs the older per-session command loop, not the paged engine
+([ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md#the-command-loops)).
 
-Its namespace and build targets keep the name of the GGUF architecture, `qwen35moe` (`strata::qwen35`, `strata_qwen35`).
-
-See [docs/ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md) for the layers and
-[docs/REFACTOR_PLAN.md](../../../../docs/REFACTOR_PLAN.md) for the steps.
+Its namespace and build target keep the name of the GGUF architecture, `qwen35moe`: `strata::qwen35`,
+`strata_qwen35`.

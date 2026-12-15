@@ -1,11 +1,9 @@
 # src/common/sample/
 
-The sampler chain on the host side, logit bias (`logit_bias.hpp`, from `engine/src/core/`), and the seed of each sampled
-row (`row_runs.hpp`: position counters independent of earlier draws and batch layout). Headers:
+Host-side sampling helpers: logit bias, and how a step's sampled rows are seeded (`row_runs.hpp`: a row's random
+counter depends only on its position, not on earlier draws or how the batch is laid out). Headers:
 `engine/include/strata/common/sample/`.
 
-The rest is filled when the engines' sampling code is merged: DeepSeek has its own sampler kernels
-(`engine/include/strata/models/deepseekv41/sampler.hpp`, merged in **B2**).
-
-See [docs/ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md) for the layers and
-[docs/REFACTOR_PLAN.md](../../../../docs/REFACTOR_PLAN.md) for the steps.
+The sampler kernels are in `engine/src/common/kernels/cuda/sampler.cu`. DeepSeek's plain draw uses them; its
+speculative sampling of drafts stays its own (`engine/src/models/deepseekv41/vendor/sampler.cu`; see the open issues
+in [REFACTOR_PLAN.md](../../../../docs/REFACTOR_PLAN.md#open-issues)).

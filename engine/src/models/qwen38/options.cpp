@@ -622,7 +622,8 @@ namespace {
 /// Gets the runtime's device-selection variable for prepare_process and count_listed_gpus.
 const char* get_visible_devices_var() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
-    return "HIP_VISIBLE_DEVICES";   // the AMD runtime ignores CUDA_VISIBLE_DEVICES (strata_server/server.py sets this one)
+    // The AMD runtime ignores CUDA_VISIBLE_DEVICES; app/src/engine/launch.ts sets this one
+    return "HIP_VISIBLE_DEVICES";
 #else
     return "CUDA_VISIBLE_DEVICES";
 #endif

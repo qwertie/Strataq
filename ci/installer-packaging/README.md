@@ -27,9 +27,7 @@ lacks the libraries of its package), the page asks once:
 
 with a second line that says what it downloads, from where, and how much (`app/src/ui/parts/offer-engine-downloads.tsx`,
 `GET /api/engines/setup`). Nothing is downloaded unless the reader says yes. A "Not now" lasts until Strataq starts
-again: the server keeps it in memory, so reloading the page does not ask again, but the next start does. (Release
-candidates of 0.2.60 kept it in the file `engine-downloads-declined` of the app's data folder, which is now ignored.)
-Meanwhile the Models tab still offers the download (**Download it** beside a missing engine, **Download them**
+again: the server keeps it in memory, so reloading the page does not ask again, but the next start does. Meanwhile the Models tab still offers the download (**Download it** beside a missing engine, **Download them**
 beside an engine that lacks its libraries).
 
 When the PC needs an engine but none can be downloaded, the page does not ask. Instead the Download tab says that an
@@ -265,7 +263,8 @@ against ROCm 10.2.0 (from `https://stable.repo.amd.com/rocm/whl-next/`) was pack
 zip; it was not a portable build), served as a fake release through `STRATAQ_RELEASES_URL`, and downloaded by the
 server into an empty app data folder after `POST /api/engines/download`: the package, then 61 MB of ROCm files that
 every chip needs, then, once `strata-device` (now `strataq-util`) had found gfx1151, 20 MB of gfx1151's files
-(229 MB once unpacked). With no ROCm SDK on `PATH`, the server then loaded a Qwen3.8 model on that engine and answered a chat request.
+(229 MB once unpacked). With no ROCm SDK on `PATH`, the server then loaded a Qwen3.8 model on that engine and
+answered a chat request.
 `get-engines.ts` was run the same way against an older package. With the app data folder at a ~145-character path,
 the engine crashed in rocBLAS while it loaded its kernels (paths of ~280 characters); at the default folder's length
 it ran.

@@ -1,4 +1,4 @@
-// --serve's LIST_CONVERSATIONS and GET_CONTEXT_WINDOWS (token_listing.hpp): the lines strata_server/server.py reads.
+// --serve's LIST_CONVERSATIONS and GET_CONTEXT_WINDOWS (token_listing.hpp): the lines app/src/engine/engine.ts reads.
 #include "strata/common/state/token_listing.hpp"
 
 #include <cstdio>

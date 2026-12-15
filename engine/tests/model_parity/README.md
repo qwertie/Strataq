@@ -20,15 +20,11 @@ npm run parity -- run deepseek-v4.1-flash-ist-das-2.00bpw --out ../results/parit
 npm run parity -- compare ../results/parity/q38.json.gz     # again, against the newest snapshot
 ```
 
-The first word after `run` is a model configuration: the name of a `<name>.json` in the model configurations folder
-(`--user-data`, by default the checkout's `user-data`), or the path of a model configuration file. A snapshot's `meta`
-holds the engine arguments and environment it was made with. `--exe` runs another engine program, and arguments after a
-second `--` go to the engine last. Each of `--noise-env` and `--gpu-stream` adds an engine start. Without
-`--gpu-stream`, a run took about 2.5 minutes for Qwen3.8 and 5 minutes for DeepSeek with `--noise-env` on the Strix Halo
-(with the Python tool this one replaced), and ends with a table and PASS or FAIL against the pack's newest snapshot. Add
+The first word after `run` is a model configuration's name or path. The options are listed at the top of
+`app/scripts/model-parity.ts`. A run ends with a table and PASS or FAIL against the pack's newest snapshot. Add
 `--exact` when the change should change nothing: then only bitwise equal numbers pass. Compare runs made with the same
-engine arguments: the rows a step runs, for example, change the order of the sums. `--save` keeps the run as the pack's
-newest snapshot. `npm run parity` alone lists every option.
+engine arguments (a snapshot's `meta` holds them): the rows a step runs, for example, change the order of the sums.
+`--save` keeps the run as the pack's newest snapshot. Each of `--noise-env` and `--gpu-stream` adds an engine start.
 
 ## How it works
 
@@ -39,7 +35,7 @@ the forced token's log probability and a hash of all the logits. So every setup 
 one different expert sum cannot make the rest of the answer go elsewhere.
 
 First a probe at the engine's own placement records which experts the answer reaches (`EXPERT_RECORD`). Then each
-setup places them (`EXPERT_PLACE`; [contracts/requests.md](../../docs/contracts/requests.md)) and runs again:
+setup places them (`EXPERT_PLACE`; [contracts/requests.md](../../../docs/contracts/requests.md)) and runs again:
 
 | Setup | Experts the answer reaches |
 |---|---|
@@ -52,7 +48,7 @@ setup places them (`EXPERT_PLACE`; [contracts/requests.md](../../docs/contracts/
 | `noise_env` | with `--noise-env`: `gpu` in a second start with a setting that changes only the order of the sums |
 | `gpu_stream` | with `--gpu-stream`: normal GPU placement, RAM copies for missing experts; all computed on the GPU |
 
-The route prior and the tail skip are off during the check, since they make the routing depend on where the experts
+The route prior and the expert skips are off during the check, since they make the routing depend on where the experts
 are. The table gives, for each setup, how many layers had all their experts on one side, so you can see whether the
 edge cases (a layer with no CPU expert, a layer with no GPU expert) were run.
 

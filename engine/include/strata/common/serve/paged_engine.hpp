@@ -81,7 +81,7 @@ constexpr double kRefillBudgetMs = 10.0;
 constexpr uint64_t kChunkBytes = 256ull << 20;
 /// The GPU memory in MiB the pools leave unallocated on each GPU for other programs when --vram-reserve-mib is
 /// absent. Prompt buffers come from the pools; PagedModel::get_gpu_keep covers model buffers outside them.
-/// One pool chunk; measured only on the Strix Halo (docs/ENGINE_NOTES.md).
+/// One pool chunk; measured only on the Strix Halo (docs/ENGINE_NOTES_SETTINGS.md, "The VRAM reserve").
 constexpr int64_t kDefaultVramReserveMib = 256;
 /// The conversations that decode together when neither --concurrent nor --batch is given: a few, so that a second
 /// and a third conversation do not wait for the first (get_default_concurrent).

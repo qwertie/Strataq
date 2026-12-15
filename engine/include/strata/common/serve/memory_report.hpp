@@ -1,5 +1,5 @@
 // strata/common/serve/memory_report.hpp - --serve's GET_MEMORY_USE: what the engine holds in each memory (each GPU,
-// the RAM, the SSD), for the server's GET /v1/memory and the web page's Memory panel (docs/MEMORY_MANAGER_PLAN.md,
+// the RAM, the SSD), for the server's GET /api/memory and the web page's Memory panel (docs/MEMORY_MANAGER_PLAN.md,
 // step M0); and CHANGE_SETTINGS, which changes the settings it reports while the engine runs (step M6).
 //
 //   GET_MEMORY_USE

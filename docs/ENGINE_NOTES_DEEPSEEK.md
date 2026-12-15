@@ -26,16 +26,15 @@ lending. Separate GPUs are required. Same-GPU forced hops remain refused because
 kernel and hop kernels can stall the GPU and reset its driver. There is no safe same-GPU test override.
 Cross-card token identity and speed still need a check on an NVIDIA PC with two cards; no speed gain is claimed.
 
-Local check (2026-11-04, Radeon 8060S, Windows HIP, two stages on one GPU): with 240 fixed GPU
-experts, drafting and adaptive placement off, 2 GiB per GPU pool, 1 GiB requested RAM pool and
-`DS4_COMMIT_CAP_GB=24`, a 96-token story at cut 10 moved to cut 20 after token 24 when the first
-pool halved. Restoring the pool after token 48 succeeded. All 96 tokens matched the fixed-cut-20
-run and a one-stage reference with a 4 GiB GPU pool. A separate cut-20 run with the pool halved but no cut change also matched all 96 tokens.
-A stress run shrinking that pool to a quarter moved 20 -> 11 -> 20, but its answer diverged at
-output token 71. During the moved cut it held about 69 MB fewer GPU expert bytes; a change of
-CPU/GPU arithmetic is a possible cause, not a confirmed diagnosis. Separate-card migration,
-hop correctness and speed remain unmeasured here. A check on two NVIDIA cards should start at cut 10
-and halve the pool to exercise a move without that expert shortfall.
+Local check (2026-11-04, Radeon 8060S, Windows HIP, two stages on one GPU): with 240 fixed GPU experts, drafting
+and adaptive placement off, 2 GiB per GPU pool, 1 GiB requested RAM pool and `DS4_COMMIT_CAP_GB=24` (a setting since
+removed), a 96-token story at cut 10 moved to cut 20 after token 24 when the first pool halved. Restoring the pool
+after token 48 succeeded. All 96 tokens matched the fixed-cut-20 run and a one-stage reference with a 4 GiB GPU pool.
+A cut-20 run with the pool halved but no cut change also matched all 96 tokens. A stress run shrinking that pool to a
+quarter moved 20 -> 11 -> 20, but its answer diverged at output token 71. During the moved cut it held about 69 MB
+fewer GPU expert bytes; a change of CPU/GPU arithmetic is a possible cause, not a confirmed diagnosis. Separate-card
+migration, hop correctness and speed remain unmeasured. A check on two NVIDIA cards should start at cut 10 and halve
+the pool to exercise a move without that expert shortfall.
 
 
 ## DeepSeek realistic GPU and RAM pools, 4 November 2026
@@ -60,16 +59,14 @@ were filled before READY and stable through warm-up. Old cache budgets match the
 
 Rates pool at least two measured rounds; concurrent timing starts after the final admission.
 GPU counts exclude the separate drafter count shown; RAM counts use each engine's own cache representation.
-The owner reports 96–99 °C under load, quiet fan; clocks were not logged per timed round. Thermal variation
-and different greedy answers limit comparisons. Some seasons/story answers also change within each engine.
-No production optimization was applied. A restarted new-off segment preserves completed samples.
-Exact flags, misses, reads, memory minimums, identity checks and validation are in the
-[full report](../benchmarks/bespoke/2026-11-04-ds41-realistic/README.md). Port 8080 and the user's server were
-untouched.
+"Old" is the replaced `strata-dsv41`, "New" `strata-ds41`. The owner reports 96–99 °C under load, quiet fan;
+clocks were not logged per timed round. Thermal variation and different greedy answers limit comparisons; some
+seasons/story answers also change within each engine. Exact flags, misses, reads, memory minimums and identity
+checks are in the [full report](../benchmarks/bespoke/2026-11-04-ds41-realistic/README.md).
 
 ## DeepSeek's CPU lane during decode (6 December 2026)
 
-`STRATA_DS4_LANE_PROF=1` adds the CPU lane's time a token by part to the request-end "decode counters" line: waiting
+`ds4-lane-prof` adds the CPU lane's time a token by part to the request-end "decode counters" line: waiting
 for the experts' bytes (fetch), quantizing their inputs, the gate/up and the down jobs, and the rate those jobs read
 the weights at. On the Ryzen AI Max+ 395 (Windows, HIP), IST-DAS 2.00 bpw, `--gpu-mib 57000 --ram-mib 36864` (the RAM
 pool got 29.5 GiB), greedy 128-token answers at 13-16 tok/s: 24-51 experts a token ran on the CPU; fetch took 9-29 ms

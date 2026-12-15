@@ -233,7 +233,7 @@ The paged engine creates conversation state on admission and reports occupied
 `conversation<N>` addresses. Execution placement and request identity are separate;
 there is no reserved `main` conversation.
 
-The Memory form stages edits until Apply settings, or Apply and save as default.
+The Memory form stages edits until Apply, or Apply and save as default.
 Memory dividers still apply when released. Context fill counts GPU-resident tokens
 across conversations against `tokens-max`, including idle contexts still held.
 The API monitor's Context in VRAM table selects the context to inspect.
