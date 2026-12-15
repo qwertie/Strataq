@@ -11,18 +11,15 @@ import { SettingField } from '../../parts/SettingField.tsx';
 import { SettingGroups } from '../../parts/SettingGroups.tsx';
 
 /** The engine's settings that can change while the model runs. Edits are staged until "Apply"; "Apply and save
- *  as default" also writes them, and those applied earlier without it, into the model configuration, as engine
- *  flags, for the next start. `onApply` changes the settings of `set`; with `save`, it also saves them and the current
- *  values of `saveAlso`. */
+ *  as default" also writes them, and those applied earlier without it (`unsaved`), into the model configuration, as
+ *  engine flags, for the next start (`onApply` with `save`). */
 export const LiveSettings = observer(function LiveSettings(p: {
     report: MemoryReport;
-    onApply(set: Record<string, string>, save: boolean, saveAlso: string[]): Promise<unknown>;
+    unsaved: readonly string[];
+    onApply(set: Record<string, string>, save: boolean): Promise<unknown>;
 }) {
     const staged$ = useObservable<Record<string, string | undefined>>({});
     const [error, setError] = useState('');
-    // Settings applied since they were last saved as the model configuration's defaults. Like the Monitor tab's
-    // unsaved pool sizes, this lasts only while the tab is mounted; switching tabs discards it.
-    const [unsaved, setUnsaved] = useState<string[]>([]);
     const staged = staged$.get();
     const live = { ...p.report.settings, ...getMemorySizes(p.report) };
     const shown = SETTINGS.filter(s => s.live && live[getSettingName(s)] !== undefined
@@ -47,7 +44,7 @@ export const LiveSettings = observer(function LiveSettings(p: {
                 <FlexRow align="center" wrap>
                     <Button variant="primary" disabled={!Object.keys(changes).length} onClick={() => apply(false)}>
                         {t('Apply')}</Button>
-                    <Button disabled={!Object.keys(changes).length && !unsaved.length} onClick={() => apply(true)}
+                    <Button disabled={!Object.keys(changes).length && !p.unsaved.length} onClick={() => apply(true)}
                         title={t('Also write these settings into the model configuration, for the next time it loads')}>
                         {t('Apply and save as default')}</Button>
                     <Button disabled={!Object.keys(staged).length} onClick={() => staged$.set({})}>
@@ -64,8 +61,7 @@ export const LiveSettings = observer(function LiveSettings(p: {
                 { settings: risky.map(s => s.label).join(', ') }) }))
             return;
         try {
-            await p.onApply(changes, save, save ? unsaved : []);
-            setUnsaved(names => save ? [] : [...new Set([...names, ...Object.keys(changes)])]);
+            await p.onApply(changes, save);
             staged$.set({});
             setError('');
         } catch (e) {

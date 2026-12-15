@@ -9,11 +9,11 @@ import { LiveSettings } from './LiveSettings.tsx';
 /** The Settings tab: the loaded engine's live settings, and where the other settings are. */
 export const SettingsTab = observer(function SettingsTab() {
     const isLoaded = !!server$.status.get()?.model;
-    const { memory, error, changeSettings } = useMemoryReport();
+    const { memory, error, unsaved, changeSettings } = useMemoryReport();
     return (
         <FlexColumn gap={14} style={{ maxWidth: 1400, margin: '0 auto' }}>
             {error && <div className="error-box">{error}</div>}
-            {memory ? <LiveSettings report={memory} onApply={changeSettings}/>
+            {memory ? <LiveSettings report={memory} unsaved={unsaved} onApply={changeSettings}/>
                 : <Section title={t('Live settings')}>
                     <span className="muted">{isLoaded ? t('Asking the engine for its settings…')
                         : t('No model is loaded. The settings that can change while a model runs are shown here then.',

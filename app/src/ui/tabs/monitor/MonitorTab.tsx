@@ -1,5 +1,5 @@
 import { observer } from '@legendapp/state/react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { formatInt, formatTime } from '../../../base/format.ts';
 import { type HardwareHistory } from '../../../base/hardware-types.ts';
@@ -20,12 +20,8 @@ import { MonitorCards } from './MonitorCards.tsx';
  *  requests. */
 export const MonitorTab = observer(function MonitorTab() {
     const status = server$.status.get();
-    const { memory, error: memoryError, setError: setMemoryError, changeSettings } = useMemoryReport();
+    const { memory, error: memoryError, setError: setMemoryError, unsaved, changeSettings } = useMemoryReport();
     const [hardware, setHardware] = useState<HardwareHistory>();
-    // Pool sizes changed on the memory bars since they were last saved as the model configuration's defaults.
-    // This reminder lasts only while the tab is mounted; switching tabs discards it.
-    const [unsavedSizes, setUnsavedSizes] = useState<string[]>([]);
-    useEffect(() => setUnsavedSizes([]), [status?.model?.config, status?.loading]);
     // (a page opened from another computer gets no readings, and shows why)
     usePolling(async () => setHardware(await callApi<HardwareHistory>('GET', '/api/hardware')
         .catch((e: Error) => ({ readings: [], note: e.message }))), 1000, []);
@@ -60,27 +56,20 @@ export const MonitorTab = observer(function MonitorTab() {
             <Section title={t('Memory')} info={t('Each bar is a memory: the GPU(s), RAM and the SSD. Drag a bar\'s '
                 + 'divider to resize the engine\'s pool in it while the model runs (Escape while dragging cancels).',
             'monitor.memory-help')}
-                actions={unsavedSizes.length > 0 && <Button onClick={saveSizes}
-                    title={t('Write the pools\' sizes into the model configuration, for the next time it loads')}>
-                    {t('Save sizes as default')}</Button>}>
+                actions={unsaved.length > 0 && <Button onClick={saveChanges}
+                    title={t('Write the live settings changed since the last save, such as the pools\' sizes, into '
+                        + 'the model configuration, for the next time it loads', 'monitor.save-changes-help')}>
+                    {t('Save changes as default')}</Button>}>
                 <ErrorBox error={memoryError}/>
-                {memory && <MemoryBars report={memory} onChange={resizePools}/>}
+                {memory && <MemoryBars report={memory} onChange={set => changeSettings(set)}/>}
             </Section>
         </FlexColumn>);
 
 
-    /** Tracks the pool sizes changed through the memory bars for the model configuration's save button. */
-    async function resizePools(set: Record<string, number | string>) {
-        const report = await changeSettings(set);
-        setUnsavedSizes(keys => [...new Set([...keys, ...Object.keys(set).filter(k => k !== 'shared_memory')])]);
-        return report;
-    }
-
-    /** Writes the resized pools' current sizes into the loaded model configuration. */
-    async function saveSizes() {
+    /** Writes the live settings changed since the last save into the loaded model configuration. */
+    async function saveChanges() {
         try {
-            await changeSettings({}, true, unsavedSizes);
-            setUnsavedSizes([]);
+            await changeSettings({}, true);
             setMemoryError('');
         } catch (e) {
             setMemoryError((e as Error).message);

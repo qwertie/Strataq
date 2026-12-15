@@ -530,29 +530,37 @@ describe('App', () => {
         await act(async () => mounted.unmount());
     });
 
-    it('offers to save live settings as the defaults after they were applied', async () => {
-        const { LiveSettings } = await import('../src/ui/tabs/settings/LiveSettings.tsx');
-        const root = document.createElement('div');
-        const onApply = vi.fn(async () => MEMORY);
-        const mounted = createRoot(root);
-        await act(async () => mounted.render(<LiveSettings report={MEMORY} onApply={onApply}/>));
-        const input = [...root.querySelectorAll('label')].find(l => l.textContent?.startsWith('Conversations at once'))!
-            .querySelector('input')!;
-        await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '3');
-            input.dispatchEvent(new Event('input', { bubbles: true }));
+    it('keeps live settings applied without saving for either tab\'s save button', async () => {
+        const fetchAnswer = fetch, sent: unknown[] = [];
+        vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+            if (typeof init?.body === 'string')
+                sent.push(JSON.parse(init.body));
+            return fetchAnswer(url, init);
         });
-        const button = (text: string) => [...root.querySelectorAll('button')].find(b => b.textContent === text)!;
-        await act(async () => button('Apply').click());
-        expect(onApply).toHaveBeenLastCalledWith({ concurrent: '3' }, false, []);
-        // The engine's report after the change
-        await act(async () => mounted.render(<LiveSettings report={{ ...MEMORY,
-            settings: { ...MEMORY.settings, concurrent: 3 } }} onApply={onApply}/>));
-        expect(button('Apply').disabled).toBe(true);
-        await act(async () => button('Apply and save as default').click());
-        expect(onApply).toHaveBeenLastCalledWith({}, true, ['concurrent']);
-        expect(button('Apply and save as default').disabled).toBe(true);
-        await act(async () => mounted.unmount());
+        try {
+            window.location.hash = 'settings';
+            const root = await showApp();
+            const button = (text: string) => [...root.querySelectorAll('button')].find(b => b.textContent === text);
+            const input = [...root.querySelectorAll('label')]
+                .find(l => l.textContent?.startsWith('Conversations at once'))!.querySelector('input')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '3');
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await act(async () => button('Apply')!.click());
+            expect(sent.at(-1)).toEqual({ set: { concurrent: '3' }, save: false, saveAlso: [] });
+            expect(button('Apply and save as default')!.disabled).toBe(false);
+            // Leaving the tab keeps them: the Monitor tab offers to save them
+            await act(async () => {
+                window.location.hash = 'monitor';
+                window.dispatchEvent(new HashChangeEvent('hashchange'));
+            });
+            await act(async () => button('Save changes as default')!.click());
+            expect(sent.at(-1)).toEqual({ set: {}, save: true, saveAlso: ['concurrent'] });
+            expect(button('Save changes as default')).toBeUndefined();
+        } finally {
+            vi.stubGlobal('fetch', fetchAnswer);
+        }
     });
 
     it('shows the pools\' sizes as set, bounded by the memories\' sizes, with what the engine got', async () => {
@@ -564,7 +572,8 @@ describe('App', () => {
             gpu_mib_actual: '50000', 'ram-mib': 8192, ram_mib_actual: 8192 }, memories: [...MEMORY.memories,
             { id: 'ram', total: 32 * GiB, unified: false, uses: {}, blocks: [], extra: {} }] };
         const mounted = createRoot(root);
-        await act(async () => mounted.render(<LiveSettings report={report} onApply={async () => report}/>));
+        await act(async () => mounted.render(<LiveSettings report={report} unsaved={[]}
+            onApply={async () => report}/>));
         const field = (label: string) => [...root.querySelectorAll('label')]
             .find(l => l.textContent?.startsWith(label))!;
         // The GPU's 64 GiB bound the setting the configuration gave, which the engine got less of

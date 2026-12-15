@@ -840,26 +840,6 @@
         "ru": "Каждая полоса — это память: GPU, ОЗУ и SSD. Перетащите разделитель полосы, чтобы изменить размер пула движка в ней, пока модель работает (Esc во время перетаскивания отменяет).",
         "zh": "每条横条代表一种内存：GPU、内存和 SSD。模型运行时拖动横条的分隔线可调整其中引擎池的大小（拖动时按 Esc 取消）。"
     },
-    "Write the pools' sizes into the model configuration, for the next time it loads": {
-        "de": "Die Größen der Pools in die Modellkonfiguration schreiben, für das nächste Laden",
-        "es": "Escribir el tamaño de los bloques en la configuración de modelo, para la próxima vez que se cargue",
-        "fr": "Écrire la taille des pools dans la configuration de modèle, pour le prochain chargement",
-        "ja": "次回の読み込みのために、プールの大きさをモデル構成に書き込みます",
-        "ko": "다음에 불러올 때를 위해 풀 크기를 모델 구성에 기록합니다",
-        "pt": "Gravar os tamanhos dos pools na configuração de modelo, para a próxima vez que for carregada",
-        "ru": "Записать размеры пулов в конфигурацию модели, для следующей загрузки",
-        "zh": "把各池的大小写入模型配置，供下次加载使用"
-    },
-    "Save sizes as default": {
-        "de": "Größen als Standard speichern",
-        "es": "Guardar tamaños como predeterminados",
-        "fr": "Enregistrer les tailles par défaut",
-        "ja": "大きさを既定値として保存",
-        "ko": "크기를 기본값으로 저장",
-        "pt": "Salvar tamanhos como padrão",
-        "ru": "Сохранить размеры по умолчанию",
-        "zh": "将大小保存为默认值"
-    },
     "Started": {
         "de": "Gestartet",
         "es": "Iniciada",
@@ -1107,5 +1087,26 @@
         "pt": "Não está em uso por nada.",
         "ru": "Ничем не занято.",
         "zh": "未被任何东西使用。"
+    },
+    "Save changes as default": {
+        "de": "Änderungen als Standard speichern",
+        "es": "Guardar los cambios como predeterminados",
+        "fr": "Enregistrer les changements par défaut",
+        "ja": "変更を既定として保存",
+        "ko": "변경 사항을 기본값으로 저장",
+        "pt": "Salvar as alterações como padrão",
+        "ru": "Сохранить изменения по умолчанию",
+        "zh": "将更改保存为默认值"
+    },
+    "monitor.save-changes-help": {
+        "en": "Write the live settings changed since the last save, such as the pools' sizes, into the model configuration, for the next time it loads",
+        "de": "Die seit dem letzten Speichern geänderten Live-Einstellungen, etwa die Größen der Pools, in die Modellkonfiguration schreiben, für das nächste Laden",
+        "es": "Escribir en la configuración del modelo los ajustes en vivo cambiados desde el último guardado, como el tamaño de los pools, para la próxima vez que se cargue",
+        "fr": "Écrire dans la configuration du modèle les réglages en direct changés depuis le dernier enregistrement, comme la taille des pools, pour le prochain chargement",
+        "ja": "前回の保存以降に変えたライブ設定 (プールのサイズなど) をモデル構成に書き込み、次の読み込みで使います",
+        "ko": "마지막 저장 이후 바꾼 실시간 설정(풀 크기 등)을 모델 구성에 기록해 다음 로드 때 씁니다",
+        "pt": "Gravar na configuração do modelo as configurações ao vivo alteradas desde o último salvamento, como o tamanho dos pools, para a próxima vez que ele for carregado",
+        "ru": "Записать в конфигурацию модели живые настройки, изменённые после последнего сохранения (например, размеры пулов), для следующей загрузки",
+        "zh": "将上次保存后更改的实时设置（如池的大小）写入模型配置，供下次加载时使用"
     }
 }
