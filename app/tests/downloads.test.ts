@@ -412,7 +412,7 @@ describe('findModelFamily', () => {
         return findModelFamily(catalog, path.resolve('models', file), arch, name)?.id;
     }
 
-    it('tells Qwen3.8 from Qwen4, which share an architecture, by the catalog file or else by the model\'s name',
+    it('tells families with a shared architecture apart by the catalog file or else by the model\'s name',
         async () => {
             expect(await findFamilyId('Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf', 'qwen4exp')).toBe('Qwen4-35B-A3B');
             expect(await findFamilyId('Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf', 'qwen4exp'))
@@ -427,8 +427,18 @@ describe('findModelFamily', () => {
             // The header's name over the file's
             expect(await findFamilyId('Qwen3.8-Flash-Next-custom.gguf', 'qwen4exp', 'Qwen4-35B-A3B'))
                 .toBe('Qwen4-35B-A3B');
+            // DeepSeek's 1017 and 1214 models share an architecture; the longer id identifies 1214
+            expect(await findFamilyId('DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00001-of-00005.gguf', 'deepseek41'))
+                .toBe('DeepSeek-V4.1-Flash-1214');
+            expect(await findFamilyId('DeepSeek-V4.1-Flash-1214-custom.gguf', 'deepseek41'))
+                .toBe('DeepSeek-V4.1-Flash-1214');
+            expect(await findFamilyId('mine.gguf', 'deepseek41', 'DeepSeek V4.1 Flash 1214'))
+                .toBe('DeepSeek-V4.1-Flash-1214');
+            expect(await findFamilyId('DeepSeek-V4.1-Flash-1017-custom.gguf', 'deepseek41'))
+                .toBe('DeepSeek-V4.1-Flash');
+            expect(await findFamilyId('mine.gguf', 'deepseek41')).toBeUndefined();
             // The one family of an architecture, whatever the model's name
-            expect(await findFamilyId('mine.gguf', 'deepseek41')).toBe('DeepSeek-V4.1-Flash');
+            expect(await findFamilyId('mine.gguf', 'qwen35moe')).toBe('Qwen3.6-35B-A3B');
             expect(await findFamilyId('mine.gguf', 'llama')).toBeUndefined();
         });
 
