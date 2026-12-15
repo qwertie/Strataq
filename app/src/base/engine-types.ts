@@ -61,6 +61,10 @@ export interface MemoryBlock {
     pool: string;
     label: string;
     bytes: number;
+    /** Identifies the content shared across memories, e.g. `expert/experts/3` for layer 3's experts. */
+    group?: string;
+    /** Members held in this block (expert numbers), each taking an equal share of `bytes`. */
+    ids?: number[];
 }
 
 /** A conversation the engine holds, in a memory report or conversation listing. */

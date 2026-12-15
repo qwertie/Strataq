@@ -9,8 +9,9 @@ import { LiveTip } from '../../common/LiveTip.tsx';
 import { t } from '../../i18n.ts';
 import { ErrorBox } from '../../parts/ErrorBox.tsx';
 
-/** The engine's memory categories and the parts the panel adds (`borrowed`, `others`): their color, name and what
- *  they are. Other categories are drawn in grey under their own name. */
+/** The engine's memory categories and the parts the panel adds (`redundant_experts`, `borrowed`, `others`,
+ *  `free`): their color, name and what they are. Other categories are drawn in grey under their own name. Free
+ *  room is grey, as nothing holds it. */
 const CATEGORIES: Record<string, { color: string; label: string; help: string }> = {
     weights: { color: '#6b7fd7', label: t('Weights'), help: t('The parts of the model that must always be loaded '
         + 'here (attention, the shared layers, the output head), unlike experts, which are loaded as they are needed.',
@@ -23,8 +24,8 @@ const CATEGORIES: Record<string, { color: string; label: string; help: string }>
         + 'evicted.', 'memory.redundant-experts') },
     conversations: { color: '#d08a2e', label: t('Conversations'), help: t('What the model remembers of the '
         + 'conversations it is working on (their context).') },
-    pool_free: { color: '#9fd8cf', label: t('Free in the pool'), help: t('Room the engine has set aside here that '
-        + 'nothing uses yet; experts or conversations take it as needed.') },
+    pool_free: { color: 'var(--memory-pool-free)', label: t('Free in the pool'), help: t('Room the engine has set '
+        + 'aside here that nothing uses yet; experts or conversations take it as needed.') },
     prompt_buffers: { color: '#5fa8d3', label: t('Prompt buffers'), help: t('Working space lent from the pool while '
         + 'a prompt is read; experts and conversations get it back when the prompt has been read.',
     'memory.prompt-buffers') },
@@ -45,8 +46,9 @@ const CATEGORIES: Record<string, { color: string; label: string; help: string }>
         + 'pools.') },
     borrowed: { color: '#c0607a', label: t('Borrowed by the GPU'), help: t('Memory the graphics chip borrows from the '
         + 'system RAM beyond its own share.') },
-    others: { color: '#c7ccd4', label: t('Used by others'), help: t('Memory used outside Strataq, including other '
+    others: { color: '#6f7785', label: t('Used by others'), help: t('Memory used outside Strataq, including other '
         + 'programs and the system.') },
+    free: { color: 'var(--memory-free)', label: t('Free'), help: t('Not in use by anything.') },
 };
 /** The most memory buckets a part's tooltip lists. */
 const TIP_BLOCKS = 30;
@@ -70,13 +72,13 @@ interface BarLayout { segments: Segment[]; span: number; scale: number; poolStar
 /** Draws a bar per memory showing what the engine holds in it. A memory with a resizable pool has a divider
  *  at the pool's end, which can be dragged (or moved with the arrow keys) to resize the pool. */
 export function MemoryBars(p: { report: MemoryReport; onChange: ChangeSettings }) {
-    const ram = p.report.memories.find(m => m.id === 'ram');
+    const memories = markRedundantExperts(p.report.memories);
+    const ram = memories.find(m => m.id === 'ram');
     // The RAM's page-locked pool is in the APUs' borrowed bytes too, and is drawn as the engine's on the RAM's bar
-    const gpuBorrowed = Math.max(0, sumBytes(p.report.memories.map(m => m.extra.borrowed ?? 0))
-        - (ram?.extra.mapped ?? 0));
+    const gpuBorrowed = Math.max(0, sumBytes(memories.map(m => m.extra.borrowed ?? 0)) - (ram?.extra.mapped ?? 0));
     return (
         <FlexColumn gap={14}>
-            {p.report.memories.map(m => [m, layOutBar(m, gpuBorrowed)] as const).filter(([, bar]) => bar.span > 0)
+            {memories.map(m => [m, layOutBar(m, gpuBorrowed)] as const).filter(([, bar]) => bar.span > 0)
                 .map(([m, bar]) => <MemoryBar key={m.id} memory={m} bar={bar} report={p.report}
                     onChange={(mib, also) => p.onChange({ ...getPoolChange(p.report, m, mib), ...also })}/>)}
             {p.report.shortfall && <div className="issue-warning">{p.report.shortfall}</div>}
@@ -126,6 +128,8 @@ function layOutBar(m: MemoryInfo, gpuBorrowed: number): BarLayout {
     const others = !ssd && free != null ? Math.max(0, span - free - drawn) : 0;
     if (others)
         segments.push({ category: 'others', bytes: others, drawn: others });
+    if (!ssd && free)
+        segments.push({ category: 'free', bytes: free, drawn: Math.max(0, Math.min(free, span - drawn - others)) });
     return { segments, span, scale, poolStart, free };
 
     function getOrder(x: Segment) {
@@ -245,6 +249,35 @@ function MemoryBar(p: { memory: MemoryInfo; bar: BarLayout; report: MemoryReport
         } finally {
             setDragMiB(undefined);
         }
+    }
+}
+
+/** Moves the RAM's experts that a GPU holds too (the same member of the same group in a GPU's blocks) from
+ *  `experts` to `redundant_experts`, in its blocks and uses. The engine reports both as allocated RAM. */
+function markRedundantExperts(memories: MemoryInfo[]): MemoryInfo[] {
+    const onGpus = new Map<string, Set<number>>();
+    for (const b of memories.filter(m => m.id.startsWith('gpu')).flatMap(m => m.blocks)) {
+        if (!b.group || !b.ids)
+            continue;
+        onGpus.set(b.group, new Set([...onGpus.get(b.group) ?? [], ...b.ids]));
+    }
+    return memories.map(m => m.id === 'ram' && onGpus.size ? splitRedundantExperts(m) : m);
+
+    function splitRedundantExperts(m: MemoryInfo): MemoryInfo {
+        let redundant = 0;
+        const blocks = m.blocks.flatMap(b => {
+            const onGpu = b.group ? onGpus.get(b.group) : undefined;
+            if (b.category !== 'experts' || !b.ids?.length || !onGpu)
+                return [b];
+            const bytes = b.bytes * b.ids.filter(id => onGpu.has(id)).length / b.ids.length;
+            redundant += bytes;
+            return [{ ...b, bytes: b.bytes - bytes }, { ...b, category: 'redundant_experts', bytes }]
+                .filter(x => x.bytes > 0);
+        });
+        // (next to the experts, so that the pool's interval still splits the uses where it did)
+        const uses = Object.fromEntries(Object.entries(m.uses).flatMap(([category, bytes]) => category === 'experts'
+            ? [[category, bytes - redundant], ['redundant_experts', redundant]] : [[category, bytes]]));
+        return redundant ? { ...m, blocks, uses } : m;
     }
 }
 

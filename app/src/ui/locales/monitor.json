@@ -1087,5 +1087,25 @@
         "pt": "Solicitações aguardando a vez",
         "ru": "Запросы, ждущие своей очереди",
         "zh": "等待轮到的请求"
+    },
+    "Free": {
+        "de": "Frei",
+        "es": "Libre",
+        "fr": "Libre",
+        "ja": "空き",
+        "ko": "여유",
+        "pt": "Livre",
+        "ru": "Свободно",
+        "zh": "空闲"
+    },
+    "Not in use by anything.": {
+        "de": "Von nichts belegt.",
+        "es": "Nada lo está usando.",
+        "fr": "Utilisée par rien.",
+        "ja": "何にも使われていません。",
+        "ko": "아무것도 쓰지 않는 공간입니다.",
+        "pt": "Não está em uso por nada.",
+        "ru": "Ничем не занято.",
+        "zh": "未被任何东西使用。"
     }
 }

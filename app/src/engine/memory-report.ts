@@ -23,7 +23,8 @@ export function parseMemoryReport(lines: readonly string[]): MemoryReport {
                 memory.uses = {};
             }
             memory.uses[category] = (memory.uses[category] ?? 0) + bytes;
-            memory.blocks.push({ category, pool, label, bytes });
+            memory.blocks.push({ category, pool, label, bytes,
+                ...f[7] ? { group: decodeField(f[6]), ids: f[7].split(',').map(Number) } : {} });
             break;
         }
         case 'SETTINGS':

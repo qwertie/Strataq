@@ -9,7 +9,7 @@ describe('parseMemoryReport', () => {
             + 'kept_free=10 in_share=400 share_free=20 borrowed=30 name=AMD Radeon 8060S',
             'MEMORY_BLOCK gpu0 300 experts Expert%20pool Layer%201',
             'MEMORY_BLOCK gpu0 100 weights ~ Dense',
-            'MEMORY_BLOCK gpu0 50 experts Expert%20pool Layer%202',
+            'MEMORY_BLOCK gpu0 50 experts Expert%20pool Layer%202 expert%2F2 7,8',
             'MEMORY ram pool_pages=10 weights=70',
             'SETTINGS concurrent=2 drafter=auto gpu-mib=600,500 ram-mib=900 context_capacity=8192',
             'MEMORY_DETAIL drafter_label Use%20MTP%20drafter',
@@ -22,6 +22,8 @@ describe('parseMemoryReport', () => {
             setting: 600, settingWeights: 50, uses: { experts: 350, weights: 100 },
             extra: { kept_free: 10, in_share: 400, share_free: 20, borrowed: 30 } });
         expect(gpu.blocks[0]).toEqual({ category: 'experts', pool: 'Expert pool', label: 'Layer 1', bytes: 300 });
+        // (the experts a block holds, by their group and numbers)
+        expect(gpu.blocks[2]).toMatchObject({ group: 'expert/2', ids: [7, 8] });
         // An older engine's category totals on the MEMORY line are its uses
         expect(ram.uses).toEqual({ weights: 70 });
         expect(report.settings).toEqual({ concurrent: 2, drafter: 'auto', 'gpu-mib': '600,500', 'ram-mib': 900,

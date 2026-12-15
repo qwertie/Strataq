@@ -464,10 +464,13 @@ describe('App', () => {
         const mounted = createRoot(root);
         await act(async () => mounted.render(<MemoryBars report={apu} onChange={async () => apu}/>));
         expect(root.textContent).toContain('64.0 GiB + 44.0 GiB shared · 20.0 GiB free');
-        // The engine's 40 GiB drawn as the 36 GiB it holds in the dedicated memory, then 8 GiB of others
+        // The engine's 40 GiB drawn as the 36 GiB it holds in the dedicated memory, then 8 GiB of others and the 20
+        // GiB free
         const widths = [...root.querySelector('.memory-bar')!.querySelectorAll<HTMLElement>('.memory-segment')]
             .map(e => parseFloat(e.style.width));
-        expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(100 * 44 / 64);
+        expect(widths.slice(-2)).toEqual([100 * 8 / 64, 100 * 20 / 64]);
+        expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(100);
+        expect(root.textContent).toContain('Free 20.0 GiB');
         // The 6 GiB borrowed less the RAM's 2 GiB page-locked pool, which the RAM counts as the engine's
         expect(root.textContent).toContain('Borrowed by the GPU 4.0 GiB');
         expect(root.textContent).toContain('RAM');
@@ -520,10 +523,27 @@ describe('App', () => {
         const mounted = createRoot(root);
         await act(async () => mounted.render(<MemoryBars report={report} onChange={async () => report}/>));
         const widths = [...root.querySelectorAll<HTMLElement>('.memory-segment')].map(e => parseFloat(e.style.width));
-        expect(widths).toEqual([6.25, 6.25, 12.5, 25, 25]);
+        expect(widths).toEqual([6.25, 6.25, 12.5, 25, 25, 25]);
         expect(root.querySelector<HTMLElement>('.memory-divider')!.style.left).toBe('50%');
         expect(root.textContent?.match(/Experts 640 MiB/g)).toHaveLength(1);
         expect(errors).toEqual([]);
+        await act(async () => mounted.unmount());
+    });
+
+    it("shows the RAM's experts that a GPU holds too as copies", async () => {
+        const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
+        const root = document.createElement('div');
+        const MiB = 2 ** 20;
+        const block = (bytes: number, ids: number[]) =>
+            ({ category: 'experts', pool: 'Pool', label: 'Layer 2', bytes, group: 'expert/2', ids });
+        const report: MemoryReport = { ...MEMORY, memories: [
+            { id: 'gpu0', total: 2048 * MiB, unified: false, uses: { experts: 200 * MiB }, extra: {},
+                blocks: [block(200 * MiB, [7, 9])] },
+            { id: 'ram', total: 2048 * MiB, unified: false, uses: { experts: 300 * MiB }, extra: {},
+                blocks: [block(300 * MiB, [7, 8, 9])] }] };
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<MemoryBars report={report} onChange={async () => report}/>));
+        expect(root.textContent).toContain('Experts 100 MiBExperts also in VRAM 200 MiB');
         await act(async () => mounted.unmount());
     });
 

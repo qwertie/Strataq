@@ -98,11 +98,12 @@ identical allocated sizes (`bytes / member count`). A group and member ID
 identify the same logical content across memories, independently of display
 labels. Page pools use expert category and layer as the group, and the expert
 index as the member ID. Readers that do not need residency can ignore these
-optional fields. The app currently ignores them.
+optional fields.
 
-The app does not yet shade copies shared between RAM and GPUs. Those copies
-still count as allocated RAM. SSD experts mean experts held in neither
-VRAM nor RAM, rather than the size of the complete model files on disk.
+The app's Memory panel uses them to show the RAM's experts that a GPU also holds
+as "Experts also in VRAM". Those copies still count as allocated RAM. SSD experts
+mean experts held in neither VRAM nor RAM, rather than the size of the complete
+model files on disk.
 
 `CONVERSATION` lines can append `last_tokens_at=<Unix seconds>` before the
 optional token preview. This is the last time prompt or generated tokens

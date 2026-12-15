@@ -12,6 +12,8 @@
     --warn: #b7791f;
     --ok: #2f855a;
     --code-bg: #eef0f4;
+    /* The Memory panel's free room: in the engine's pool, and in nobody's */
+    --memory-pool-free: #c3c9d2; --memory-free: #dfe3e9;
     --mono: ui-monospace, 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace;
     color-scheme: light;
 }
@@ -19,14 +21,14 @@
     :root:not([data-theme="light"]) {
         --bg: #14161a; --panel: #1c1f25; --panel-2: #252931; --text: #e4e7ec; --muted: #9aa3b2;
         --border: #343a45; --accent: #5b8cff; --accent-text: #0b0d10; --danger: #f56565; --warn: #f6ad55;
-        --ok: #68d391; --code-bg: #252931;
+        --ok: #68d391; --code-bg: #252931; --memory-pool-free: #5b6372; --memory-free: #3a404b;
         color-scheme: dark;
     }
 }
 :root[data-theme="dark"] {
     --bg: #14161a; --panel: #1c1f25; --panel-2: #252931; --text: #e4e7ec; --muted: #9aa3b2;
     --border: #343a45; --accent: #5b8cff; --accent-text: #0b0d10; --danger: #f56565; --warn: #f6ad55;
-    --ok: #68d391; --code-bg: #252931;
+    --ok: #68d391; --code-bg: #252931; --memory-pool-free: #5b6372; --memory-free: #3a404b;
     color-scheme: dark;
 }
 
@@ -168,7 +170,8 @@ textarea { resize: vertical; }
     pointer-events: none; }
 .progress-bar { flex: 1; height: 8px; border-radius: 4px; overflow: hidden; background: var(--panel-2); }
 .progress-fill { height: 100%; background: var(--accent); }
-.legend-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
+.legend-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15); }
 
 /* Cards on the Monitor tab */
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
@@ -181,7 +184,8 @@ textarea { resize: vertical; }
 .metric-side { font-size: 12px; color: var(--muted); text-align: right; white-space: nowrap; }
 .metric-side.is-idle { opacity: 0.55; }
 .live-tip {
-    position: fixed; z-index: 1000; max-width: 340px; padding: 6px 8px; white-space: pre-line; pointer-events: none;
+    position: fixed; z-index: 1000; max-width: min(640px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
+    overflow: hidden; padding: 6px 8px; white-space: pre-line; pointer-events: none;
     background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); font-size: 12px;
 }
