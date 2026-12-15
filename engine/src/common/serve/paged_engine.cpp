@@ -581,11 +581,12 @@ private:
     std::vector<strata::core::HeldConversation> list_conversations() const;
     /// Describes the memories for GET_MEMORY_USE, and the start-up fill (EXPERT_FILL): loaded once it has ended.
     strata::serve::MemoryReport describe_memory() const;
-    /// Gets each card's get_card_mib, comma-separated in the cards' order: gpu-mib's value now.
-    std::string get_gpu_mib() const;
-    /// Gets the MiB of `card`'s pool and the dense weights it holds besides: its entry of gpu-mib now.
+    /// Gets each card's get_card_mib, comma-separated in the cards' order; with `asked`, a card's --gpu-mib instead
+    /// where it was given (at the start or by a change): gpu-mib's value.
+    std::string get_gpu_mib(bool asked) const;
+    /// Gets the MiB of `card`'s pool and the dense weights it holds besides now: its entry of gpu_mib_actual.
     int64_t get_card_mib(const PagedCard& card) const;
-    /// Gets the RAM's pool and the ring buffer it holds besides in MiB: ram-mib's value now.
+    /// Gets the RAM's pool and the ring buffer it holds besides in MiB now: ram_mib_actual.
     int64_t get_ram_mib() const;
     /// Writes a STATS line (contracts/requests.md) once a second until `stop` is requested.  Runs on its own thread,
     /// so that a long prompt chunk does not hold the lines up: it reads only what is safe beside the step loop.
@@ -3008,15 +3009,18 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
                          {"prompt-turn-ms", settings_.prompt_turn_ms},
                          {"slots", get_most_concurrent()},
                          {"rows", settings_.step.rows},
+                         {"rows_capacity", facts_.max_rows},
                          {"lookahead", settings_.step.lookahead},
                          {"tokens-min", settings_.tokens_min},
                          {"tokens-max", settings_.tokens_max},
                          {"ssd-pause-mib", settings_.ssd_pause_mib},
                          {"vram-reserve-mib", settings_.vram_reserve_mib},
-                         {"ram-mib", get_ram_mib()},
+                         {"ram-mib", settings_.ram_mib >= 0 ? settings_.ram_mib : get_ram_mib()},
+                         {"ram_mib_actual", get_ram_mib()},
                          {"token_bytes", (int64_t) ((grown - fixed) / probe)},
                          {"conversation_bytes", (int64_t) fixed}});
-    report.settings.emplace_back("gpu-mib", get_gpu_mib());
+    report.settings.emplace_back("gpu-mib", get_gpu_mib(true));
+    report.settings.emplace_back("gpu_mib_actual", get_gpu_mib(false));
     if (cards_.size() > 1)
         report.add_settings({{"batch-groups", settings_.batch_groups},
                              {"batch_groups_now", step_.settings.groups},
@@ -3074,10 +3078,12 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
     return report;
 }
 
-std::string PagedEngine::get_gpu_mib() const {
+std::string PagedEngine::get_gpu_mib(bool asked) const {
     std::string mib;
-    for (const PagedCard& card : cards_)
-        mib += (mib.empty() ? "" : ",") + std::to_string(get_card_mib(card));
+    for (const PagedCard& card : cards_) {
+        const int64_t given = asked ? settings_.get_gpu_mib(card.index) : -1;
+        mib += (mib.empty() ? "" : ",") + std::to_string(given >= 0 ? given : get_card_mib(card));
+    }
     return mib;
 }
 
@@ -3122,8 +3128,10 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
                                                          ram_.ring_bytes()) + ram_.ring_bytes();
     if (change.text("gpu-mib") != nullptr)
         for (const PagedCard& card : cards_)
-            // (a card given its size now keeps its pool: a change of one card's lists the others' as they are)
-            if (const int64_t mib = s.get_gpu_mib(card.index); mib != get_card_mib(card))
+            // (a card given its size now, or the size asked for before, keeps its pool: a change of one card's lists
+            // the others' as the report gives them; only a change that allows shared memory asks again)
+            if (const int64_t mib = s.get_gpu_mib(card.index);
+                mib != get_card_mib(card) && (mib != settings_.get_gpu_mib(card.index) || shared_ok))
                 gpu_bytes[card.index] = (uint64_t) mib << 20;
     // every check first, so that a refusal changes nothing
     const auto gib = [](uint64_t b) {
@@ -3173,9 +3181,8 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
             return "the biggest active conversation, the token minimum and the dense weights need " + gib(smallest) +
                    " of " + card.id + ", not " + gib(asked);
     }
-    if (ram_bytes && (*ram_bytes < get_smallest_ram() || *ram_bytes > get_largest_ram()))
-        return "the resizable RAM pool may be " + gib(get_smallest_ram()) + " to " + gib(get_largest_ram()) +
-               "; cannot allocate " + gib(*ram_bytes);
+    if (ram_bytes && *ram_bytes < get_smallest_ram())
+        return "the resizable RAM pool needs at least " + gib(get_smallest_ram()) + ", not " + gib(*ram_bytes);
     // then the changes: those that free memory first, so that those taking memory find it; a higher token minimum
     // waits for the GPU's pool to grow, as the pool may not hold it before
     const int64_t min_first = std::min(s.tokens_min, settings_.tokens_min);
@@ -3191,6 +3198,15 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
             gpu_bytes[card.index] = largest;
         }
     }
+    // (a pool size is a setting: one larger than the memory has room for now gets that room, and stays asked for)
+    if (const uint64_t largest = get_largest_ram(); ram_bytes && *ram_bytes > largest) {
+        note("the RAM: ", "it has room for a pool of " + gib(largest) + ", not " + gib(*ram_bytes));
+        ram_bytes = largest;
+    }
+    if (change.text("gpu-mib") != nullptr)
+        settings_.gpu_mib = s.gpu_mib;
+    if (change.text("ram-mib") != nullptr)
+        settings_.ram_mib = s.ram_mib;
     (void) trim_gpu_conversations((int) s.vram_conversations);
     settings_.vram_conversations = s.vram_conversations;
     settings_.conversation_idle_seconds = s.conversation_idle_seconds;
@@ -3256,8 +3272,8 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     if (s.tokens_min != min_first)
         note("", set_token_limits(s.tokens_min, s.tokens_max, s.conversation_context));
     apply_settings();
-    // the reader holds every setting's value now: the change as given (expert-skip-hack keeps its -R), but the two
-    // values the engine may not take as given, and the pools' sizes as they came out
+    // the reader holds every setting's value now: the change as given (expert-skip-hack keeps its -R, a pool's size
+    // what was asked for), but the two values the engine may not take as given
     for (const std::string& variable : change.variable_names()) {
         const std::string name = strata::get_setting_name(variable);
         const std::string value = name == "lookup-chain" ? std::to_string(settings_.lookup_chain)   // (0 to 7)
@@ -3266,10 +3282,6 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
                                                          : change.text(name.c_str());
         strata::settings().set(name.c_str(), value.c_str());
     }
-    if (ram_bytes)
-        strata::settings().set("ram-mib", std::to_string(get_ram_mib()).c_str());
-    if (std::any_of(gpu_bytes.begin(), gpu_bytes.end(), [](const auto& b) { return b.has_value(); }))
-        strata::settings().set("gpu-mib", get_gpu_mib().c_str());
     if (!shortfall.empty())
         say("warning: CHANGE_SETTINGS changed less than asked: %s\n", shortfall.c_str());
     return {};

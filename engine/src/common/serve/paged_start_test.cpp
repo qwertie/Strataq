@@ -71,6 +71,12 @@ int main() {
                       "keep explicit environment");
         }
     }
+    {   // --concurrent's default: --batch where given, else 3, at most the rows
+        using strata::serve::get_default_concurrent;
+        check(get_default_concurrent(0, 8) == 3 && get_default_concurrent(0, 2) == 2 &&
+                  get_default_concurrent(0, 0) == 1 && get_default_concurrent(5, 8) == 5,
+              "concurrent default");
+    }
     std::puts("paged_start_test: passed");
     return 0;
 }

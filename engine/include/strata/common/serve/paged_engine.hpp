@@ -83,6 +83,9 @@ constexpr uint64_t kChunkBytes = 256ull << 20;
 /// absent. Prompt buffers come from the pools; PagedModel::get_gpu_keep covers model buffers outside them.
 /// One pool chunk; measured only on the Strix Halo (docs/ENGINE_NOTES.md).
 constexpr int64_t kDefaultVramReserveMib = 256;
+/// The conversations that decode together when neither --concurrent nor --batch is given: a few, so that a second
+/// and a third conversation do not wait for the first (get_default_concurrent).
+constexpr int kDefaultConcurrent = 3;
 /// The smallest prompt chunk the engine lends buffers for, and the step between the chunks it tries
 /// (lend_prompt_buffers in paged_engine.cpp).
 constexpr int64_t kPromptChunkStep = 256;
@@ -169,7 +172,7 @@ struct PagedSettings {
     /// them, those their pools lack from their copies in the RAM's page-locked pool (PagedModel::publish_residency's
     /// `host`); only an expert in neither pool is left to the CPU.  For app/scripts/model-parity.ts' gpu_stream setup.
     bool gpu_experts_only = false;
-    strata::spec::StepSettings step;               ///< --rows, --lookahead and --concurrent (default --batch)
+    strata::spec::StepSettings step;               ///< --rows, --lookahead and --concurrent (get_default_concurrent)
 
     /// Gets vram_reserve_mib in bytes.
     uint64_t get_vram_reserve_bytes() const { return (uint64_t) vram_reserve_mib << 20; }
@@ -178,6 +181,12 @@ struct PagedSettings {
         return gpu_mib.empty() ? -1 : gpu_mib[std::min(card, gpu_mib.size() - 1)];
     }
 };
+
+/// Gets --concurrent's default: a positive --batch, otherwise kDefaultConcurrent limited to the step's `rows`
+/// (a step runs at least one row per conversation).
+inline int get_default_concurrent(int batch, int rows) {
+    return batch > 0 ? batch : std::clamp(rows, 1, kDefaultConcurrent);
+}
 
 /// Runs the engine over `model`, whose start made `cards` (the GPUs' pools) and `ram` (the RAM's pool: experts and
 /// paused conversations, its conversation layout the whole model's regions): carves each conversation's state on each

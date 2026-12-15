@@ -421,7 +421,7 @@ constexpr SettingInfo kSettings[] = {
      "Splits a step's conversations into this many groups that run on different cards of a layer split at once; "
      "auto (or 0): the most that divide them, up to one per card. Default 1.", true},
     {"concurrent", Int, Shared, Default,
-     "Sets how many conversations decode together. Default: the engine's batch slots.", true},
+     "Sets how many conversations decode together. Default: --batch, or 3 (at most --rows).", true},
     {"conversation-idle-seconds", Int, Shared, Default,
      "Sets the age after which an idle conversation may leave the GPU when memory is short. Default 66.", true},
     {"copy-back", Text, Shared, Default,
@@ -1844,7 +1844,7 @@ constexpr SettingDefault kDefaults[] = {
     {"adapt-overlap", Qwen38, "on"},
     {"adapt-overlap", DSV41, "off"},
     {"batch-groups", Shared, "1"},
-    {"concurrent", Shared, "--batch, or 1"},
+    {"concurrent", Shared, "--batch, or 3"},
     {"conversation-idle-seconds", Shared, "66"},
     {"copy-back", Shared, "auto"},
     {"decode-share-percent", Shared, "50"},

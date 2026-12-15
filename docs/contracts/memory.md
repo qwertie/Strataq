@@ -11,7 +11,7 @@ The `SETTINGS` line names each setting that can change while the engine runs as 
 and `auto` for the settings that take words, and `gpu-mib=18000,10000` with one size in MiB per card, in the order
 of the cards' `MEMORY` lines. `CHANGE_SETTINGS` takes the same names, or an alias the list registers for one (such
 as `prefill` for `prefill-chunk`). Figures that are not settings have `_` in their names (`context_capacity`,
-`weights_mib`) or are one word (`slots`).
+`weights_mib`, `rows_capacity`: the most `rows` the engine's steps can take) or are one word (`slots`).
 For an adjustable pool, `pool_offset` gives the bytes before it on the bar,
 so category names do not determine the divider position.
 It is followed by any number of lines of this form:
@@ -80,6 +80,11 @@ was set. The panel's divider still marks the end of the pool. A change that list
 size as the report gives it leaves that card's pool as it is, so dragging one card's divider sends every card's
 size.
 
+A pool's size is a setting, not a measurement: `gpu-mib` and `ram-mib` give the sizes asked for, at the start or by
+the latest change, and the sizes the pools got where none was asked for. `gpu_mib_actual` and `ram_mib_actual` give
+what the pools hold now. A size larger than the memory has room for gets that room, with a shortfall that says so,
+and stays the setting. A size too small for what the pool must hold is refused.
+
 Pool growth is limited by actual allocation capacity and configured pool limits.
 There is no automatic Windows commit reserve. The operating system and allocator
 can still refuse an allocation, which is reported through the existing refusal
@@ -133,8 +138,9 @@ the shared GPU budget beside the combined count in its footer.
 `vram-conversations` limits the number of GPU-resident conversations, including
 idle caches and their fixed regions. Its default leaves one cached place beyond decode concurrency. Qwen gets
 one further place when every participating card has at least 10 GiB VRAM.
-With decode concurrency one, these defaults are two and three. DeepSeek keeps
-the smaller default to leave more space for experts. Explicit settings are preserved. The residency limit must be at least
+With decode concurrency one, these defaults are two and three; with the default concurrency, three, it is four.
+DeepSeek keeps the smaller default to leave more space for experts. Explicit settings are preserved. The residency
+limit must be at least
 `concurrent` and at most the engine's `slots`; conflicting edits are rejected.
 `--vram-conversations` saves its default. `INFO vram_conversations` advertises
 support and lets the app wait before admitting work that cannot fit. The engine

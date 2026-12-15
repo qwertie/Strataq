@@ -102,7 +102,8 @@ values.
 
 The defaults chosen from this: rows per step 8; lookahead 3 when the engine has the drafter (`--mtp`; before, it was 0
 unless `--lookahead` was given, so no guesses), which gives one conversation the 4 rows that measured best and several
-conversations the 8; conversations at once, initially `--batch` (or 1 without it).
+conversations the 8; conversations at once, initially `--batch` (or 1 without it; 3 since 2026-12-14, chosen so that
+a second and a third conversation do not wait for the first, not from a measurement).
 For `strata-qwen4` and `strata-ds41`, `--concurrent` overrides that initial value. The server's `--parallel` sets
 the initial `--batch` value too. The live memory panel can raise it without restarting, up to the rows per step
 (at most 8) and the model's own limit. These engines report that

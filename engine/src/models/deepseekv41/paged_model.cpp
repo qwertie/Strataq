@@ -590,7 +590,7 @@ int run_paged_engine(int argc, char** argv) {
     // --dspark-block N is the lookahead's default, else the drafter's block; --dspark off is --drafter off
     const bool has_drafter = m.draft_block() > 0;
     if (settings.step.concurrent < 0)
-        settings.step.concurrent = std::max(x.batch, 1);
+        settings.step.concurrent = strata::serve::get_default_concurrent(x.batch, settings.step.rows);
     if (settings.step.lookahead < 0)
         settings.step.lookahead = !has_drafter ? ((settings.suffix_draft > 0 || settings.lookup_chain > 0) ? 3 : 0) :
                                   o.dspark_block > 0 ? o.dspark_block : m.draft_block();

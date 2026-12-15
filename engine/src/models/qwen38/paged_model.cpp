@@ -499,7 +499,7 @@ int run_paged_engine(int argc, char** argv) {
     if (const int status = apply_device_defaults(o); status >= 0) return status;
     const int slots = strata::kernels::kVerifyMaxT;
     if (settings.step.concurrent < 0)
-        settings.step.concurrent = std::max(o.batch, 1);
+        settings.step.concurrent = strata::serve::get_default_concurrent(o.batch, settings.step.rows);
     const auto window_rows = strata::spec::get_window_rows(
         o.spec >= 2 ? o.spec : 4, o.mtp_max_t, (int) settings.suffix_draft, settings.lookup_chain);
     if (settings.step.lookahead < 0)
