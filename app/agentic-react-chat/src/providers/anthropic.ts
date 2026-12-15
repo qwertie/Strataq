@@ -8,14 +8,20 @@ import type {
     ProviderMessage,
     TurnMetrics,
 } from '../types.js';
+import { fetchJson, joinUrl, listProviderModels, type ProviderModels } from './models.js';
 import { readSseEvents } from './sse.js';
+
+const THINKING_BUDGETS = { minimal: 1024, low: 1024, medium: 4096, high: 8192, xhigh: 16384, max: 32768 };
 
 /** Configuration options for `makeAnthropicProvider`. */
 export interface AnthropicProviderOptions {
     id?: string;
     baseUrl: string;
     apiKey?: string;
+    /** Default model. */
     model: string;
+    /** Models offered by `listModels` (default: just `model`). */
+    models?: ProviderModels;
     /** Value sent in the `anthropic-version` header (default: `'2023-06-01'`). */
     anthropicVersion?: string;
     /** Default `max_tokens` when `request.maxTokens` is omitted (default: `4096`). */
@@ -40,16 +46,14 @@ export function makeAnthropicProvider(options: AnthropicProviderOptions): Infere
                 : options.capabilities;
             return { modelName: options.model, ...resolved };
         },
+        listModels: signal => listProviderModels(options, async () => {
+            const init = { headers: makeHeaders(), signal };
+            const url = joinUrl(options.baseUrl, '/v1/models?limit=1000');
+            const list = await fetchJson<{ data?: { id: string; display_name?: string }[] }>(fetchFn, url, init);
+            return (list.data ?? []).map(({ id, display_name: name }) => ({ id, name }));
+        }),
         async *streamChat(request: InferenceRequest): AsyncIterable<InferenceEvent> {
-            const headers: Record<string, string> = {
-                'Content-Type': 'application/json',
-                'anthropic-version': options.anthropicVersion ?? '2023-06-01',
-                ...options.headers,
-            };
-            if (options.apiKey) {
-                headers['x-api-key'] = options.apiKey;
-            }
-
+            const headers = makeHeaders();
             const body = buildAnthropicBody(options, request);
             const startTime = performance.now();
             let firstTokenTime: number | undefined;
@@ -176,6 +180,18 @@ export function makeAnthropicProvider(options: AnthropicProviderOptions): Infere
             yield { kind: 'done', metrics, finish };
         },
     };
+
+    function makeHeaders(): Record<string, string> {
+        const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'anthropic-version': options.anthropicVersion ?? '2023-06-01',
+            ...options.headers,
+        };
+        if (options.apiKey) {
+            headers['x-api-key'] = options.apiKey;
+        }
+        return headers;
+    }
 }
 
 interface PendingToolUse {
@@ -225,7 +241,7 @@ function buildAnthropicBody(options: AnthropicProviderOptions, request: Inferenc
     }
 
     const body: Record<string, unknown> = {
-        model: options.model,
+        model: request.model ?? options.model,
         max_tokens: maxTokens,
         stream: true,
         messages,
@@ -338,16 +354,7 @@ function convertImageBlock(pic: ImageAttachment): AnthropicContentBlock {
 }
 
 function mapEffortToThinkingBudget(effort: EffortLevel | undefined): number | undefined {
-    if (effort === 'low') {
-        return 1024;
-    }
-    if (effort === 'medium') {
-        return 4096;
-    }
-    if (effort === 'high') {
-        return 8192;
-    }
-    return undefined;
+    return effort === undefined || effort === 'none' ? undefined : THINKING_BUDGETS[effort];
 }
 
 function applyAnthropicUsage(metrics: TurnMetrics, usage: AnthropicUsageWire | undefined) {
@@ -430,10 +437,4 @@ function parseToolInput(raw: string): Record<string, unknown> {
     } catch {
         return { _raw: raw };
     }
-}
-
-function joinUrl(baseUrl: string, path: string): string {
-    const cleanBase = baseUrl.replace(/\/+$/, '');
-    const cleanPath = path.startsWith('/') ? path : `/${path}`;
-    return `${cleanBase}${cleanPath}`;
 }

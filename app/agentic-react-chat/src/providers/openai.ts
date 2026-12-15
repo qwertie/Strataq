@@ -6,6 +6,7 @@ import type {
     ProviderMessage,
     TurnMetrics,
 } from '../types.js';
+import { fetchJson, joinUrl, listProviderModels, type ProviderModels } from './models.js';
 import { readSseEvents } from './sse.js';
 
 /** Configuration options for `makeOpenAIProvider`. */
@@ -13,7 +14,10 @@ export interface OpenAIProviderOptions {
     id?: string;
     baseUrl: string;
     apiKey?: string;
+    /** Default model. */
     model: string;
+    /** Models offered by `listModels` (default: just `model`). */
+    models?: ProviderModels;
     headers?: Record<string, string>;
     fetch?: typeof globalThis.fetch;
     capabilities?: ProviderCapabilities | (() => ProviderCapabilities);
@@ -36,15 +40,14 @@ export function makeOpenAIProvider(options: OpenAIProviderOptions): InferencePro
                 : options.capabilities;
             return { modelName: options.model, ...resolved };
         },
+        listModels: signal => listProviderModels(options, async () => {
+            const init = { headers: makeHeaders(), signal };
+            const url = joinUrl(options.baseUrl, '/models');
+            const list = await fetchJson<{ data?: { id: string }[] }>(fetchFn, url, init);
+            return (list.data ?? []).map(({ id }) => ({ id }));
+        }),
         async *streamChat(request: InferenceRequest): AsyncIterable<InferenceEvent> {
-            const headers: Record<string, string> = {
-                'Content-Type': 'application/json',
-                ...options.headers,
-            };
-            if (options.apiKey) {
-                headers.Authorization = `Bearer ${options.apiKey}`;
-            }
-
+            const headers = makeHeaders();
             const body = buildOpenAIBody(options, request);
             const startTime = performance.now();
             let firstTokenTime: number | undefined;
@@ -146,6 +149,14 @@ export function makeOpenAIProvider(options: OpenAIProviderOptions): InferencePro
             yield { kind: 'done', metrics, finish };
         },
     };
+
+    function makeHeaders(): Record<string, string> {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json', ...options.headers };
+        if (options.apiKey) {
+            headers.Authorization = `Bearer ${options.apiKey}`;
+        }
+        return headers;
+    }
 }
 
 interface PendingToolCall {
@@ -212,7 +223,7 @@ interface OpenAIStreamChunk {
 function buildOpenAIBody(options: OpenAIProviderOptions, request: InferenceRequest): Record<string, unknown> {
     const body: Record<string, unknown> = {
         ...options.extraBody,
-        model: options.model,
+        model: request.model ?? options.model,
         messages: request.messages.map(convertMessageToOpenAI),
         stream: true,
         stream_options: { include_usage: true },
@@ -412,10 +423,4 @@ function parseToolArguments(raw: string): Record<string, unknown> {
     } catch {
         return { _raw: raw };
     }
-}
-
-function joinUrl(baseUrl: string, path: string): string {
-    const cleanBase = baseUrl.replace(/\/+$/, '');
-    const cleanPath = path.startsWith('/') ? path : `/${path}`;
-    return `${cleanBase}${cleanPath}`;
 }

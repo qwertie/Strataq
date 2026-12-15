@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 
 /** Effort level sent with a prompt; `undefined` lets the model use its default. */
-export type EffortLevel = 'none' | 'low' | 'medium' | 'high';
+export type EffortLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Image attached to a user turn or returned by a tool. */
 export interface ImageAttachment {
@@ -36,7 +36,22 @@ export interface ToolCallRecord {
     result?: ToolCallResult;
     /** Set while the tool is still running. */
     running?: boolean;
+    /** The subagent this call started, if any. */
+    agent?: SubagentRecord;
 }
+
+/** A subagent started by a tool call. Only the call's result (its report) reaches the agent. */
+export interface SubagentRecord {
+    id: string;
+    name?: string;
+    model?: string;
+    status: SubagentStatus;
+    /** What the subagent did, shown under the tool call. */
+    turn: ChatTurn;
+}
+
+/** Where a subagent is in its life; only `running` ones can be stopped. */
+export type SubagentStatus = 'running' | 'done' | 'stopped' | 'failed';
 
 /** Durable reference to a workspace HTML file displayed in the right panel. */
 export interface HtmlFileLink {
@@ -58,6 +73,10 @@ export interface InlineHtmlBlock {
 export interface QuestionRecord {
     id: string;
     question: string;
+    /** Who asks: the model (default), or the harness, e.g. for permission to run a tool. */
+    source?: 'agent' | 'harness';
+    /** Details shown as code, e.g. the command the harness wants to run. */
+    detail?: string;
     options?: string[];
     allowFreeText?: boolean;
     allowMultiple?: boolean;
@@ -111,7 +130,9 @@ export interface ChatTurn {
     htmlLinks?: HtmlFileLink[];
     /** Inline HTML blocks emitted during this turn. */
     inlineHtml?: InlineHtmlBlock[];
-    /** Effort level captured when this turn was submitted. */
+    /** `AgentHarness.id`, model and effort level captured when this turn was submitted. */
+    harness?: string;
+    model?: string;
     effort?: EffortLevel;
     /** Working folder captured when this turn was submitted. */
     workingFolder?: string;
@@ -173,6 +194,10 @@ export interface ThreadMeta {
     usedFolders?: string[];
     /** Active working folder remembered for this thread. */
     workingFolder?: string;
+    /** Harness, model and effort of the latest prompt, restored when the thread is selected. */
+    harness?: string;
+    model?: string;
+    effort?: EffortLevel;
     /** Number of turns currently stored in the thread. */
     turnCount: number;
     /** Cached snippet of recent text for fast preview. */
@@ -226,6 +251,19 @@ export interface ProviderCapabilities {
     modelName?: string;
 }
 
+/** A model offered by an `InferenceProvider` or `AgentHarness`. */
+export interface ModelInfo {
+    id: string;
+    /** Display name (default: `id`). */
+    name?: string;
+    /** The model used when none is chosen. */
+    isDefault?: boolean;
+    /** Effort levels the model accepts, lowest first (default: unknown, so all are offered). */
+    efforts?: readonly EffortLevel[];
+    /** Overrides the provider's capabilities for this model. */
+    capabilities?: ProviderCapabilities;
+}
+
 /** Wire-level message passed to an `InferenceProvider` (strictly append-only). */
 export interface ProviderMessage {
     role: 'system' | 'user' | 'assistant' | 'tool';
@@ -247,6 +285,8 @@ export interface ProviderToolSpec {
 export interface InferenceRequest {
     messages: ProviderMessage[];
     tools?: ProviderToolSpec[];
+    /** A `ModelInfo.id` from `listModels` (default: the provider's own model). */
+    model?: string;
     effort?: EffortLevel;
     temperature?: number;
     maxTokens?: number;
@@ -267,7 +307,82 @@ export interface InferenceProvider {
     readonly id: string;
     /** Static or dynamic getter for model capabilities (vision, maxContext, concurrency). */
     getCapabilities?(): ProviderCapabilities;
+    /** Lists the models `InferenceRequest.model` may name. */
+    listModels?(signal?: AbortSignal): Promise<readonly ModelInfo[]>;
     streamChat(request: InferenceRequest): AsyncIterable<InferenceEvent>;
+}
+
+/** Runs agent turns for `ChatController`: an inference API wrapped by `makeApiHarness`, or an
+ *  agent harness such as Claude Code or Codex that runs its own loop. */
+export interface AgentHarness {
+    /** Unique among the harnesses of a `ChatController`. */
+    readonly id: string;
+    /** Display name (default: `id`). */
+    readonly name?: string;
+    /** Static or dynamic getter for model capabilities (vision, maxContext, concurrency). */
+    getCapabilities?(): ProviderCapabilities;
+    /** Lists the models `AgentRunRequest.model` may name. */
+    listModels?(signal?: AbortSignal): Promise<readonly ModelInfo[]>;
+    /** Starts the harness's state for one conversation; called before its first run. */
+    openSession(options: AgentSessionOptions): AgentSession;
+    /** Completes a prompt without tools or history, e.g. to title a conversation. */
+    generateText?(request: TextRequest): Promise<string>;
+}
+
+/** Setup for one conversation's `AgentSession`. */
+export interface AgentSessionOptions {
+    threadId: string;
+    systemPrompt: string;
+    /** Tools from `ToolPlugin`s, which the harness calls with `AgentRunRequest.context`. */
+    tools: readonly ToolDefinition[];
+}
+
+/** One conversation as seen by an `AgentHarness`. */
+export interface AgentSession {
+    /** Runs one agent turn, from the user's message until the agent stops. Aborting the run's
+     *  signal with a `FollowupInterrupt` lets running subagents finish first. */
+    run(request: AgentRunRequest): AsyncIterable<AgentEvent>;
+    /** Stops one subagent of the run in progress. */
+    stopAgent?(agentId: string): void;
+    close?(): void | Promise<void>;
+}
+
+/** Parameters for one agent turn. */
+export interface AgentRunRequest extends Pick<InferenceRequest, 'model' | 'effort' | 'temperature' | 'maxTokens'> {
+    /** The whole conversation, ending with the new user turns. */
+    history: readonly ChatTurn[];
+    /** Context for tool calls; its `signal` stops the run and its `turnId` names the assistant
+     *  turn being filled. */
+    context: ToolExecutionContext;
+}
+
+/** Events yielded by `AgentSession.run`. */
+export type AgentEvent = AgentEventBody & {
+    /** The subagent (see `agent_start`) the event is about; absent for the main agent. */
+    agentId?: string;
+};
+
+type AgentEventBody =
+    | Extract<InferenceEvent, { kind: 'content' | 'reasoning' | 'reasoning_end' }>
+    | { kind: 'tool_start'; id: string; name: string; arguments: Record<string, unknown> }
+    | { kind: 'tool_end'; id: string; result: ToolCallResult }
+    /** Withdraws a started tool call that will never run because its response broke off. */
+    | { kind: 'tool_discard'; id: string }
+    | { kind: 'metrics'; metrics: TurnMetrics }
+    /** Ends a step of the turn (a model call and its tool calls), a safe point to interrupt. */
+    | { kind: 'step_end' }
+    /** Non-fatal notice shown on the turn, e.g. the tool-round limit. */
+    | { kind: 'notice'; text: string }
+    /** Starts the subagent `agentId`, under the tool call that started it. */
+    | { kind: 'agent_start'; parentToolCallId: string; name?: string; model?: string }
+    | { kind: 'agent_end'; status: Exclude<SubagentStatus, 'running'> };
+
+/** Parameters for `AgentHarness.generateText`. */
+export interface TextRequest {
+    system: string;
+    prompt: string;
+    maxTokens?: number;
+    signal?: AbortSignal;
 }
 
 /** Two-part system prompt: library's tool guidance + optional user prompt (blank by default). */
@@ -291,8 +406,9 @@ export interface ToolExecutionContext {
     emitHtmlLink(link: Omit<HtmlFileLink, 'id'>): HtmlFileLink;
     /** Emits an inline HTML block onto the current assistant turn. */
     emitInlineHtml(html: string, title?: string): InlineHtmlBlock;
-    /** Poses a question to the user; resolves immediately when `async: true`. */
-    askUser(input: Omit<QuestionRecord, 'id' | 'createdAt' | 'status'>): Promise<QuestionRecord>;
+    /** Poses a question to the user; resolves immediately when `async: true`. Aborting `signal`
+     *  (default: the run's) cancels it. */
+    askUser(input: Omit<QuestionRecord, 'id' | 'createdAt' | 'status'>, signal?: AbortSignal): Promise<QuestionRecord>;
 }
 
 /** One callable tool contributed by a `ToolPlugin`. */

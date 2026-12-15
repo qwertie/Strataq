@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ChatController } from '../core/ChatController.js';
+import { ChatController, type FollowupMode } from '../core/ChatController.js';
+import { makeApiHarness } from '../harnesses/api-harness.js';
 import { buildSystemPrompt, DEFAULT_CALLOUT_GUIDANCE } from '../core/system-prompt.js';
 import { makeAnthropicProvider } from '../providers/anthropic.js';
 import { makeOpenAIProvider } from '../providers/openai.js';
@@ -9,6 +10,9 @@ import { readSseEvents } from '../providers/sse.js';
 import { IndexedDBThreadStore, makeIndexedDBStore } from '../store/indexeddb-store.js';
 import { makeMemoryStore, MemoryThreadStore } from '../store/memory-store.js';
 import type {
+    AgentHarness,
+    AgentRunRequest,
+    AgentSessionOptions,
     ChatTurn,
     InferenceEvent,
     InferenceProvider,
@@ -492,6 +496,37 @@ describe.each([
     });
 });
 
+describe('model lists', () => {
+    it('offers the configured models with the default model marked and listed', async () => {
+        const provider = makeOpenAIProvider({
+            baseUrl: 'http://x', model: 'b', models: ['a', { id: 'b', efforts: ['low'] }],
+        });
+        expect(await provider.listModels!()).toEqual([{ id: 'a' }, { id: 'b', efforts: ['low'], isDefault: true }]);
+        const single = makeOpenAIProvider({ baseUrl: 'http://x', model: 'only' });
+        expect(await single.listModels!()).toEqual([{ id: 'only', isDefault: true }]);
+    });
+
+    it('fetches the server\'s models and sends the requested model', async () => {
+        const urls: string[] = [];
+        const fetch = makeJsonFetch({ data: [{ id: 'claude-x', display_name: 'Claude X' }] }, url => urls.push(url));
+        const provider = makeAnthropicProvider({
+            baseUrl: 'http://x', apiKey: 'k', model: 'claude-y', models: 'fetch', fetch,
+        });
+        expect(await provider.listModels!()).toEqual([
+            { id: 'claude-y', isDefault: true }, { id: 'claude-x', name: 'Claude X' },
+        ]);
+        expect(urls).toEqual(['http://x/v1/models?limit=1000']);
+
+        let body: Record<string, unknown> = {};
+        const streamFetch = makeMockFetch([], (_url, init) => {
+            body = JSON.parse(String(init?.body));
+        });
+        const streaming = makeAnthropicProvider({ baseUrl: 'http://x', model: 'claude-y', fetch: streamFetch });
+        await collectEvents(streaming.streamChat({ messages: [{ role: 'user', content: 'Hi' }], model: 'claude-x' }));
+        expect(body.model).toBe('claude-x');
+    });
+});
+
 describe('buildSystemPrompt', () => {
     it('assembles default callout guidance, plugin fragments, native overrides, and user prompt', () => {
         const fakeWorkspace = { mode: 'browser' } as WorkspaceAdapter;
@@ -570,6 +605,7 @@ describe('ChatController', () => {
         const ctrl = new ChatController({
             provider,
             store: makeMemoryStore(),
+            autoTitle: false,
             plugins: [mathPlugin],
             systemPrompt: { native: 'System base' },
         });
@@ -608,10 +644,19 @@ describe('ChatController', () => {
         expect(ctrl.contextUsage).toEqual({ usedTokens: 107, maxTokens: 8192 });
     });
 
+    it('generates titles by default, even when the provider is not concurrent', () => {
+        const ctrl = new ChatController({
+            provider: makeSimpleProvider({ maxConcurrency: 1 }, () => 'Reply'),
+            store: makeMemoryStore(),
+        });
+        expect(ctrl.autoTitleEnabled).toBe(true);
+    });
+
     it('obeys maxConcurrency for auto-title and never overwrites a manual rename', async () => {
         const singleCtrl = new ChatController({
             provider: makeSimpleProvider({ maxConcurrency: 1 }, () => 'Reply'),
             store: makeMemoryStore(),
+            autoTitle: 'auto',
         });
         expect(singleCtrl.autoTitleEnabled).toBe(false);
 
@@ -722,6 +767,7 @@ describe('ChatController', () => {
         const ctrl = new ChatController({
             provider,
             store: makeMemoryStore(),
+            autoTitle: false,
             plugins: [plugin],
             initialWorkingFolder: '/repo/a',
         });
@@ -740,7 +786,7 @@ describe('ChatController', () => {
         expect(seenEffort).toBe('high');
         expect(ctrl.turns[0].effort).toBe('high');
         expect(ctrl.turns[0].workingFolder).toBe('/repo/a');
-        expect(ctrl.recentFolders).toEqual(['/repo/b', '/repo/a']);
+        expect(ctrl.workingFolder).toBe('/repo/b');
     });
 
     it('rewinds a conversation, restores draft and pictures, and copies margin notes to composer', async () => {
@@ -831,6 +877,129 @@ describe('ChatController', () => {
         expect(calls).toHaveLength(1);
     });
 
+    it('Regression_2026_12_13 retries without the tool calls of a response that broke off', async () => {
+        const { ctrl, calls } = await sendAndFail([async function* () {
+            yield { kind: 'tool_call', id: 'c1', name: 'probe', arguments: {} };
+            throw new Error('Connection reset');
+        }], [makeToolPlugin('probe', async () => ({ ok: true, text: 'probed' }))]);
+        expect(ctrl.turns[1].toolCalls).toEqual([]);
+        expect(ctrl.turns[1].parts).toEqual([]);
+
+        await ctrl.retry(ctrl.turns[1].id);
+        expect(summarizeTurns(ctrl.turns)).toEqual(['go', 'A:Retried']);
+        expect(calls[1].messages).toEqual(calls[0].messages);
+    });
+
+    it('Regression_2026_12_14 answers an async question answered during the last tool round', async () => {
+        const gate = makeGate();
+        const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+            if (call === 1) {
+                yield { kind: 'tool_call', id: 'c1', name: 'ask', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+                return;
+            }
+            yield* reply('Answered');
+        });
+        let questionId = '';
+        const ask = makeToolPlugin('ask', async (_args, ctx) => {
+            questionId = (await ctx.askUser({ question: 'Where?', async: true })).id;
+            await gate.promise;
+            return { ok: true, text: 'asked' };
+        });
+        const ctrl = new ChatController({
+            provider, store: makeMemoryStore(), autoTitle: false, maxToolRounds: 1, plugins: [ask],
+        });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(questionId).not.toBe(''));
+        await ctrl.answerQuestion(questionId, 'Staging');
+        gate.open();
+        await run;
+        await vi.waitFor(() => expect(calls).toHaveLength(2));
+        expect(calls[1].messages.at(-1)?.content).toContain('Staging');
+    });
+
+    it('Regression_2026_12_15 lets every tool of a round finish before a Send soon message', async () => {
+        const gate = makeGate();
+        const ran: string[] = [];
+        const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+            if (call === 1) {
+                yield { kind: 'tool_call', id: 'c1', name: 'slow', arguments: {} };
+                yield { kind: 'tool_call', id: 'c2', name: 'slow', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+                return;
+            }
+            yield* reply('Steered');
+        });
+        const slow = makeToolPlugin('slow', async () => {
+            ran.push('slow');
+            await gate.promise;
+            return { ok: true, text: 'done' };
+        });
+        const ctrl = new ChatController({
+            provider, store: makeMemoryStore(), autoTitle: false, followupMode: 'soon',
+            isFollowupPoint: () => true, plugins: [slow],
+        });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ran).toHaveLength(1));
+        await ctrl.send('steer');
+        gate.open();
+        await run;
+        expect(ran).toHaveLength(2);
+        expect(calls[1].messages.slice(-3)).toMatchObject([
+            { role: 'tool', toolCallId: 'c1', content: 'done' },
+            { role: 'tool', toolCallId: 'c2', content: 'done' },
+            { role: 'user', content: 'steer' },
+        ]);
+    });
+
+    it('runs turns through a custom AgentHarness', async () => {
+        const sessions: AgentSessionOptions[] = [];
+        const requests: AgentRunRequest[] = [];
+        const harness: AgentHarness = {
+            id: 'fake',
+            openSession(options) {
+                sessions.push(options);
+                return {
+                    async *run(request) {
+                        requests.push(request);
+                        yield { kind: 'reasoning', text: 'Hmm' };
+                        yield { kind: 'tool_start', id: 't1', name: 'Bash', arguments: { command: 'ls' } };
+                        yield { kind: 'content', text: 'Listed.' };
+                        yield { kind: 'tool_end', id: 't1', result: { ok: true, text: 'a.ts' } };
+                        yield { kind: 'step_end' };
+                        yield { kind: 'content', text: 'Done.' };
+                        yield { kind: 'metrics', metrics: { promptTokens: 10, outputTokens: 5 } };
+                        yield { kind: 'notice', text: 'Note' };
+                    },
+                };
+            },
+            generateText: async () => '"Listing files"',
+        };
+        const ctrl = new ChatController({
+            harnesses: [harness],
+            store: makeMemoryStore(),
+            autoTitle: true,
+            plugins: [makeToolPlugin('probe', async () => ({ ok: true, text: 'probed' }))],
+            systemPrompt: { user: 'Be brief.' },
+        });
+        await ctrl.send('List files');
+        await ctrl.send('Again');
+
+        expect(sessions).toHaveLength(1);
+        expect(sessions[0].tools.map(tool => tool.name)).toEqual(['probe']);
+        expect(sessions[0].systemPrompt).toContain('Be brief.');
+        expect(requests[1].history.map(turn => turn.content)).toEqual(['List files', 'Listed.\n\nDone.', 'Again']);
+        expect(ctrl.turns[1]).toMatchObject({
+            content: 'Listed.\n\nDone.',
+            reasoning: 'Hmm',
+            notice: 'Note',
+            toolCalls: [{ id: 't1', name: 'Bash', running: false, result: { text: 'a.ts' } }],
+        });
+        expect(ctrl.turns[1].parts?.map(part => part.kind)).toEqual(['reasoning', 'toolCalls', 'content']);
+        expect(ctrl.contextUsage.usedTokens).toBe(15);
+        await vi.waitFor(() => expect(ctrl.threads[0].title).toBe('Listing files'));
+    });
+
     it('supports blocking timed ask_user questions (answer and timeout)', async () => {
         let capturedRecord: QuestionRecord | undefined;
         let questionCreated!: (id: string) => void;
@@ -888,6 +1057,7 @@ describe('ChatController', () => {
         const ctrl = new ChatController({
             provider,
             store: makeMemoryStore(),
+            autoTitle: false,
             plugins: [plugin],
         });
 
@@ -975,6 +1145,7 @@ describe('ChatController', () => {
         const ctrl = new ChatController({
             provider,
             store: makeMemoryStore(),
+            autoTitle: false,
             plugins: [plugin],
         });
 
@@ -1218,6 +1389,14 @@ function makeMockFetch(
     return fn as typeof globalThis.fetch;
 }
 
+function makeJsonFetch(body: unknown, onCall?: (url: string) => void): typeof globalThis.fetch {
+    const fn = vi.fn(async (input: RequestInfo | URL) => {
+        onCall?.(String(input));
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    return fn as typeof globalThis.fetch;
+}
+
 function makeDelayedMockFetch(
     frames: readonly string[],
     delayMs: number,
@@ -1334,6 +1513,290 @@ describe('conversation isolation', () => {
     });
 });
 
+describe('model selection', () => {
+    it('sends the chosen model, records it, and restores it with its thread', async () => {
+        const { provider, calls } = makeScriptedProvider(() => reply('OK'));
+        provider.listModels = async () => [
+            { id: 'small', isDefault: true, efforts: ['low', 'high'], capabilities: { maxContext: 1000 } },
+            { id: 'big', name: 'Big', efforts: ['low'], capabilities: { maxContext: 9000 } },
+        ];
+        const ctrl = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        await ctrl.init();
+        expect(ctrl.model).toBe('small');
+        expect(ctrl.capabilities.maxContext).toBe(1000);
+
+        ctrl.setEffort('high');
+        await ctrl.send('one');
+        const first = ctrl.activeThreadId!;
+        ctrl.setModel('big');
+        expect(ctrl.effort).toBeUndefined();
+        expect(ctrl.contextUsage.maxTokens).toBe(9000);
+        await ctrl.send('two');
+
+        expect(calls.map(call => [call.model, call.effort])).toEqual([['small', 'high'], ['big', undefined]]);
+        expect(ctrl.turns.map(turn => turn.model)).toEqual(['small', 'small', 'big', 'big']);
+
+        await ctrl.newThread();
+        ctrl.setModel('small');
+        ctrl.setEffort('low');
+        await ctrl.send('three');
+        await ctrl.selectThread(first);
+        expect([ctrl.model, ctrl.effort]).toEqual(['big', undefined]);
+    });
+});
+
+describe('switching harnesses', () => {
+    it('continues a conversation in another harness without the first one\'s reasoning', async () => {
+        const first = makeScriptedProvider(async function* () {
+            yield { kind: 'reasoning', text: 'Private thought' };
+            yield* reply('From first');
+        });
+        const second = makeScriptedProvider(() => reply('From second'));
+        const ctrl = new ChatController({
+            harnesses: [
+                makeApiHarness({ ...first.provider, id: 'first' }),
+                makeApiHarness({ ...second.provider, id: 'second' }),
+            ],
+            store: makeMemoryStore(),
+            autoTitle: false,
+        });
+        await ctrl.init();
+        await ctrl.send('one');
+        const threadId = ctrl.activeThreadId!;
+        ctrl.setModel(undefined, 'second');
+        await ctrl.send('two');
+
+        expect(second.calls[0].messages.slice(1)).toEqual([
+            { role: 'user', content: 'one', pictures: undefined },
+            { role: 'assistant', content: 'From first', reasoning: undefined },
+            { role: 'user', content: 'two', pictures: undefined },
+        ]);
+        expect(ctrl.turns.map(turn => turn.harness)).toEqual(['first', 'first', 'second', 'second']);
+
+        ctrl.setModel(undefined, 'first');
+        await ctrl.send('three');
+        expect(first.calls[1].messages.slice(1, 3)).toMatchObject([
+            { role: 'user', content: 'one' },
+            { role: 'assistant', content: 'From first', reasoning: 'Private thought' },
+        ]);
+
+        ctrl.setModel(undefined, 'second');
+        await ctrl.newThread();
+        await ctrl.selectThread(threadId);
+        expect(ctrl.harness.id).toBe('first');
+        expect(() => ctrl.setModel(undefined, 'missing')).toThrow();
+    });
+});
+
+describe('subagents', () => {
+    /** A provider whose main agent spawns a subagent that runs `child`, then replies 'Final'. */
+    function makeSpawningProvider(child: (request: InferenceRequest) => AsyncGenerator<InferenceEvent>) {
+        return makeScriptedProvider((request, call) => {
+            if (call === 1) {
+                return (async function* (): AsyncGenerator<InferenceEvent> {
+                    const args = { name: 'helper', task: 'Find x' };
+                    yield { kind: 'tool_call', id: 's1', name: 'spawn_agent', arguments: args };
+                    yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+                })();
+            }
+            return request.messages.some(message => message.content === 'Find x') ? child(request) : reply('Final');
+        });
+    }
+
+    function makeController(provider: InferenceProvider, followupMode: FollowupMode = 'queue'): ChatController {
+        return new ChatController({
+            harnesses: [makeApiHarness(provider, { subagents: true })],
+            store: makeMemoryStore(), autoTitle: false, followupMode,
+        });
+    }
+
+    it('runs a spawned subagent in a fresh session and nests its transcript under the call', async () => {
+        const { provider, calls } = makeSpawningProvider(() => reply('Report'));
+        const ctrl = makeController(provider);
+        await ctrl.send('go');
+
+        expect(calls[0].tools?.map(tool => tool.name)).toEqual(['spawn_agent']);
+        expect(calls[1].tools).toBeUndefined();
+        expect(calls[1].messages.map(message => message.role)).toEqual(['system', 'user']);
+        expect(calls[1].messages[1].content).toBe('Find x');
+        expect(ctrl.turns[1]).toMatchObject({
+            content: 'Final',
+            toolCalls: [{
+                id: 's1', result: { ok: true, text: 'Report' },
+                agent: { id: 's1', name: 'helper', status: 'done', turn: { content: 'Report' } },
+            }],
+        });
+    });
+
+    it('lets an Interrupt wait for the subagent, while Stop stops it', async () => {
+        const gate = makeGate();
+        const { provider } = makeSpawningProvider(async function* () {
+            await gate.promise;
+            yield* reply('Report');
+        });
+        const ctrl = makeController(provider, 'now');
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.runningSubagents).toBe(1));
+        await ctrl.send('steer');
+        gate.open();
+        await run;
+        expect(ctrl.turns[1].toolCalls?.[0]).toMatchObject({ result: { ok: true }, agent: { status: 'done' } });
+        expect(summarizeTurns(ctrl.turns).slice(2)).toEqual(['steer', 'A:Final']);
+
+        const stopped = makeSpawningProvider(async function* ({ signal }) {
+            await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+            throw new Error('aborted');
+        });
+        const ctrl2 = makeController(stopped.provider);
+        const run2 = ctrl2.send('go');
+        await vi.waitFor(() => expect(ctrl2.runningSubagents).toBe(1));
+        ctrl2.stop();
+        await run2;
+        expect(ctrl2.turns[1].toolCalls?.[0]).toMatchObject({
+            result: { ok: false, text: 'The subagent stopped: the user stopped the agent. Its partial report: (none)' },
+            agent: { status: 'stopped' },
+        });
+    });
+
+    it('Bug_2026_12_stopAfterInterrupt stops a subagent an Interrupt spared, and drops the follow-up', async () => {
+        const { provider } = makeSpawningProvider(async function* ({ signal }) {
+            await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+            throw new Error('aborted');
+        });
+        const ctrl = makeController(provider, 'now');
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.runningSubagents).toBe(1));
+        await ctrl.send('steer');
+        ctrl.stop();
+        await run;
+        expect(ctrl.turns[1].toolCalls?.[0].agent?.status).toBe('stopped');
+        expect(ctrl.followups.map(followup => followup.text)).toEqual(['steer']);
+        expect(ctrl.turns).toHaveLength(2);
+    });
+
+    it('Bug_2026_12_childQuestionSignal cancels a stopped subagent\'s question but not on Interrupt', async () => {
+        const records: QuestionRecord[] = [];
+        const ask = makeToolPlugin('ask', async (_args, ctx) => {
+            records.push(await ctx.askUser({ question: 'Which?' }));
+            return { ok: true, text: records.at(-1)!.status };
+        });
+        const { provider } = makeSpawningProvider(async function* (_request) {
+            if (!_request.messages.some(message => message.role === 'tool')) {
+                yield { kind: 'tool_call', id: 'q1', name: 'ask', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+            } else {
+                yield* reply('Child done');
+            }
+        });
+        const ctrl = new ChatController({
+            harnesses: [makeApiHarness(provider, { subagents: true })],
+            store: makeMemoryStore(), autoTitle: false, followupMode: 'now', plugins: [ask],
+        });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.turns.at(-1)?.questions).toHaveLength(1));
+        await ctrl.send('steer');
+        expect(ctrl.turns[1].questions?.[0].status).toBe('pending');
+        ctrl.stopAgent('s1');
+        await run;
+        expect(records.map(record => record.status)).toEqual(['cancelled']);
+    });
+
+    it('Bug_2026_12_unfinishedChildTools ends the tool cards of a subagent that stopped', async () => {
+        const harness: AgentHarness = {
+            id: 'fake',
+            openSession: () => ({
+                async *run() {
+                    yield { kind: 'tool_start', id: 't1', name: 'spawn_agent', arguments: {} };
+                    yield { kind: 'agent_start', agentId: 't1', parentToolCallId: 't1' };
+                    yield { kind: 'tool_start', id: 'c1', name: 'grep', arguments: {}, agentId: 't1' };
+                    yield { kind: 'agent_end', status: 'stopped', agentId: 't1' };
+                    yield { kind: 'tool_end', id: 't1', result: { ok: false, text: 'stopped' } };
+                },
+            }),
+        };
+        const store = makeMemoryStore();
+        const ctrl = new ChatController({ harnesses: [harness], store, autoTitle: false });
+        await ctrl.send('go');
+        expect(ctrl.turns[1].toolCalls?.[0].agent?.turn.toolCalls).toMatchObject([
+            { id: 'c1', running: false, result: { ok: false, text: 'Ended without a result.' } },
+        ]);
+
+        const reloaded = new ChatController({ harnesses: [harness], store, autoTitle: false });
+        await reloaded.init();
+        expect(reloaded.turns[1].toolCalls?.[0].agent).toMatchObject({ id: 't1', status: 'stopped' });
+    });
+
+    it('stops one subagent and lets the main agent continue', async () => {
+        const { provider } = makeSpawningProvider(async function* ({ signal }) {
+            yield { kind: 'content', text: 'Half' };
+            await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+            throw new Error('aborted');
+        });
+        const ctrl = makeController(provider);
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.turns.at(-1)?.toolCalls?.[0]?.agent?.turn.content).toBe('Half'));
+        ctrl.stopAgent('s1');
+        await run;
+        expect(ctrl.turns[1]).toMatchObject({
+            content: 'Final',
+            toolCalls: [{
+                result: { text: 'The subagent stopped: the user stopped this subagent. Its partial report: Half' },
+            }],
+        });
+    });
+});
+
+describe('settings of runs the user didn\'t start from the picker', () => {
+    function makeTwoHarnessController(
+        plugins: ToolPlugin[] = [],
+        firstScript: Parameters<typeof makeScriptedProvider>[0] = () => reply('From first'),
+    ) {
+        const first = makeScriptedProvider(firstScript);
+        first.provider.listModels = async () => [{ id: 'first-model', isDefault: true }];
+        const second = makeScriptedProvider(() => reply('From second'));
+        second.provider.listModels = async () => [{ id: 'second-model', isDefault: true }];
+        const ctrl = new ChatController({
+            harnesses: [
+                makeApiHarness({ ...first.provider, id: 'first' }),
+                makeApiHarness({ ...second.provider, id: 'second' }),
+            ],
+            store: makeMemoryStore(), autoTitle: false, plugins,
+        });
+        return { ctrl, first, second };
+    }
+
+    it('Bug_2026_12_harnessOnlyOverride uses that harness\'s default model', async () => {
+        const { ctrl, second } = makeTwoHarnessController();
+        await ctrl.init();
+        ctrl.setEffort('high');
+        await ctrl.send('hi', undefined, { harness: 'second' });
+        expect([second.calls[0].model, second.calls[0].effort]).toEqual(['second-model', undefined]);
+    });
+
+    it('Bug_2026_12_backgroundAnswerHarness answers a question with its own thread\'s harness', async () => {
+        let questionId = '';
+        const ask = makeToolPlugin('ask', async (_args, ctx) => {
+            questionId = (await ctx.askUser({ question: 'Where?', async: true })).id;
+            return { ok: true, text: 'asked' };
+        });
+        const { ctrl, first, second } = makeTwoHarnessController([ask], async function* (_request, call) {
+            if (call === 1) {
+                yield { kind: 'tool_call', id: 'c1', name: 'ask', arguments: {} };
+                yield { kind: 'done', metrics: {}, finish: 'tool_calls' };
+            } else {
+                yield* reply('From first');
+            }
+        });
+        await ctrl.init();
+        await ctrl.send('start');
+        await ctrl.newThread();
+        ctrl.setModel(undefined, 'second');
+        await ctrl.answerQuestion(questionId, 'Staging');
+        expect(first.calls.at(-1)?.messages.at(-1)?.content).toContain('Staging');
+        expect(second.calls).toEqual([]);
+    });
+});
+
 describe('follow-ups sent while the agent works', () => {
     it('queues them and sends the whole queue together when the agent stops', async () => {
         const gate = makeGate();
@@ -1437,6 +1900,35 @@ describe('follow-ups sent while the agent works', () => {
         ]);
     });
 
+    it('tells the agent which requested tools a Stop kept from running', async () => {
+        const { provider, calls } = makeScriptedProvider(async function* ({ signal }, call) {
+            if (call === 1) {
+                yield { kind: 'content', text: 'Checking' };
+                yield { kind: 'tool_call', id: 'c1', name: 'probe', arguments: {} };
+                await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+                throw new Error('aborted');
+            }
+            yield* reply('OK');
+        });
+        const ctrl = new ChatController({
+            provider, store: makeMemoryStore(), autoTitle: false,
+            plugins: [makeToolPlugin('probe', async () => ({ ok: true, text: 'probed' }))],
+        });
+        const run = ctrl.send('go');
+        await vi.waitFor(() => expect(ctrl.turns.at(-1)?.toolCalls).toHaveLength(1));
+        ctrl.stop();
+        await run;
+        const notRun = 'Not run: the user stopped the agent.';
+        expect(ctrl.turns[1].toolCalls).toMatchObject([{ id: 'c1', running: false, result: { text: notRun } }]);
+
+        await ctrl.send('next');
+        expect(calls[1].messages.slice(-3)).toMatchObject([
+            { role: 'assistant', content: 'Checking', toolCalls: [{ id: 'c1' }] },
+            { role: 'tool', toolCallId: 'c1', content: notRun },
+            { role: 'user', content: 'next' },
+        ]);
+    });
+
     it('interrupts running tool calls when the follow-up behavior is "now"', async () => {
         const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
             if (call === 1) {
@@ -1463,7 +1955,7 @@ describe('follow-ups sent while the agent works', () => {
         expect(calls[1].messages.slice(-4)).toMatchObject([
             { role: 'assistant', toolCalls: [{ id: 'c1' }, { id: 'c2' }] },
             { role: 'tool', toolCallId: 'c1', content: 'aborted' },
-            { role: 'tool', toolCallId: 'c2', content: 'Cancelled by user.' },
+            { role: 'tool', toolCallId: 'c2', content: 'Not run: the user interrupted to send a new message.' },
             { role: 'user', content: 'do this instead' },
         ]);
         expect(summarizeTurns(ctrl.turns)).toEqual(['go', 'A:', 'do this instead', 'A:Redirected']);

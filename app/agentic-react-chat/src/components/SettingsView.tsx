@@ -13,7 +13,7 @@ export interface SettingsViewProps extends PartStyle {
     renderSettings?: (defaultItems: ReactNode) => ReactNode;
 }
 
-/** Settings that `AgentChat` shows in place of the conversation: Show archived, Auto-title,
+/** Settings that `AgentChat` shows in place of the conversation: Show archived, Generate titles,
  *  Group by working folder and Followup behavior, plus whatever `renderSettings` adds. */
 export const SettingsView = reactive(function SettingsView(p: SettingsViewProps) {
     const controller = useWatched(p.controller);
@@ -21,7 +21,7 @@ export const SettingsView = reactive(function SettingsView(p: SettingsViewProps)
         <>
             <SettingToggle label={t('Show archived')} checked={controller.showArchived}
                 onChange={checked => void controller.setShowArchived(checked)} />
-            <SettingToggle label={t('Auto-title')} checked={controller.autoTitleEnabled}
+            <SettingToggle label={t('Generate titles')} checked={controller.autoTitleEnabled}
                 onChange={checked => controller.setAutoTitle(checked)} />
             <SettingToggle label={t('Group by working folder')} checked={controller.groupByFolder}
                 onChange={checked => controller.setGroupByFolder(checked)} />

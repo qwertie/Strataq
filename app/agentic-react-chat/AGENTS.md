@@ -20,6 +20,13 @@ adornments, and pluggable storage and translation.
 - **Factory naming:** Prefer `make*` over `create*` (e.g., `makeOpenAIProvider`, `makeQuestionPlugin`).
 - **Append-only conversation history** for inference providers to preserve local KV-cache prefix reuse.
 - **Annotations & notes stored out-of-band** from LLM message history.
+- **The conversation shows what the model sees.** Everything sent to the model appears in the
+  transcript (no hidden injected messages), and anything shown that the model can't see (e.g.
+  reasoning by an earlier model after a handoff) is marked with the tooltip "This isn't visible to
+  the agent".
+- **Harnesses:** `ChatController` runs turns through an `AgentHarness` (`makeApiHarness` for
+  inference APIs; Claude Code / Codex adapters in `./harness-node`). Design decisions and open
+  questions for the harness work are logged in `docs/harness-notes.md`.
 
 ## The Programming Process (TPP)
 

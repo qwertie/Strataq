@@ -1,31 +1,33 @@
+import { FollowupInterrupt, makeApiHarness } from '../harnesses/api-harness.js';
 import { t } from '../i18n.js';
 import { WatchableBase } from '../reactivity.js';
 import { makeIndexedDBStore } from '../store/indexeddb-store.js';
 import { derivePreviewFromTurns, makeEmptyAnnotations, makeMemoryStore } from '../store/memory-store.js';
 import type {
+    AgentEvent,
+    AgentHarness,
+    AgentSession,
     BlockAnnotation,
     ChatTurn,
     ContextUsage,
     EffortLevel,
     HtmlFileLink,
     ImageAttachment,
-    InferenceEvent,
     InferenceProvider,
     InlineHtmlBlock,
     MarginNote,
+    ModelInfo,
     PanelTab,
-    ProviderMessage,
-    ProviderToolSpec,
+    ProviderCapabilities,
     QuestionRecord,
     SystemPromptConfig,
     ThreadAnnotations,
     ThreadMeta,
     ThreadSearchHit,
     ThreadStore,
-    ToolCallRecord,
-    ToolCallResult,
-    ToolDefinition,
     ToolExecutionContext,
+    SubagentRecord,
+    SubagentStatus,
     ToolPlugin,
     TurnMetrics,
     TurnPart,
@@ -34,31 +36,35 @@ import type {
 import { buildSystemPrompt } from './system-prompt.js';
 
 const DEFAULT_WINDOW_SIZE = 20;
-const DEFAULT_MAX_TOOL_ROUNDS = 20;
-const MAX_RECENT_FOLDERS = 20;
 const NEW_CONVERSATION_KEY = '__new__';
 const DEFAULT_DRAFT_STORAGE_KEY = 'arc.drafts';
 const DEFAULT_FOLLOWUP_DELAY_MS = 10_000;
 const NO_FOLLOWUPS: readonly FollowupEntry[] = [];
-/** Abort reason that ends a response early to deliver Send soon / Interrupt follow-ups. */
-const FOLLOWUP_INTERRUPT = new Error('Interrupted to deliver a follow-up message');
+/** Abort reasons, which harnesses pass on to the agent (e.g. for tools that didn't run). */
+const FOLLOWUP_INTERRUPT = new FollowupInterrupt('the user interrupted to send a new message');
+const USER_STOP = new Error('the user stopped the agent');
 const AUTO_TITLE_SYSTEM_PROMPT =
     'Generate a concise 3-6 word title for this conversation. Output only the title without quotes.';
 
 /** Configuration options for `ChatController`. */
 export interface ChatControllerOptions {
-    provider: InferenceProvider;
+    /** Run the agent turns; the user can switch between their models, even mid-conversation. The
+     *  first is the default. Required unless `provider` is given. */
+    harnesses?: readonly AgentHarness[];
+    /** Shorthand for `harnesses: [makeApiHarness(provider, { maxToolRounds })]`. */
+    provider?: InferenceProvider;
     store?: ThreadStore;
     plugins?: readonly ToolPlugin[];
     systemPrompt?: SystemPromptConfig;
-    /** `'auto'` enables auto-title when `provider.getCapabilities().maxConcurrency > 1`. */
+    /** Initial value of `autoTitleEnabled` (default `true`); `'auto'` enables it only when
+     *  `harness.getCapabilities().maxConcurrency > 1`. */
     autoTitle?: 'auto' | boolean;
     /** Initial value of `groupByFolder`. */
     groupByFolder?: boolean;
     windowSize?: number;
+    /** Passed to `makeApiHarness` along with `provider`. */
     maxToolRounds?: number;
     initialWorkingFolder?: string;
-    recentFolders?: readonly string[];
     temperature?: number;
     maxTokens?: number;
     /** `localStorage` key for persisting unsent drafts across tab/page reloads (`false` disables). */
@@ -71,6 +77,11 @@ export interface ChatControllerOptions {
     /** Decides whether a Send soon message may cut the streaming response short after `ctx.event`
      *  (default `isDefaultFollowupPoint`). Messages always go after the tool results of a round. */
     isFollowupPoint?(ctx: FollowupPointContext): boolean;
+}
+
+/** A model offered by one of the controller's harnesses. */
+export interface HarnessModel extends ModelInfo {
+    harnessId: string;
 }
 
 /** How a message sent while the agent works is delivered: when the agent stops (`'queue'`),
@@ -89,8 +100,8 @@ export interface QueuedFollowup {
 /** What `isFollowupPoint` sees while a response streams and a Send soon message waits. */
 export interface FollowupPointContext {
     /** The event just received. */
-    event: InferenceEvent;
-    /** Milliseconds since the response was requested. */
+    event: AgentEvent;
+    /** Milliseconds since the current step of the turn began. */
     elapsedMs: number;
     /** `ChatControllerOptions.followupDelayMs`. */
     delayMs: number;
@@ -98,6 +109,9 @@ export interface FollowupPointContext {
 
 /** Optional per-prompt overrides accepted by `ChatController.send`. */
 export interface SendOverrides {
+    /** `AgentHarness.id` of the harness to run the prompt with. */
+    harness?: string;
+    model?: string;
     effort?: EffortLevel;
     workingFolder?: string;
     temperature?: number;
@@ -124,6 +138,8 @@ interface FollowupEntry extends QueuedFollowup {
 type AgentTurnOutcome = 'done' | 'failed' | 'stopped' | 'interrupted';
 
 interface CapturedRunSettings {
+    harness?: string;
+    model?: string;
     effort?: EffortLevel;
     workingFolder?: string;
     temperature?: number;
@@ -136,14 +152,13 @@ interface CapturedRunSettings {
 export class ChatController extends WatchableBase {
     private readonly store: ThreadStore;
     private readonly windowSize: number;
-    private readonly maxToolRounds: number;
     private readonly defaultTemperature: number | undefined;
     private readonly defaultMaxTokens: number | undefined;
     private readonly draftStorageKey: string | false;
     private readonly followupDelayMs: number;
     private readonly isFollowupPoint: (ctx: FollowupPointContext) => boolean;
 
-    private readonly _provider: InferenceProvider;
+    private readonly _harnesses: readonly AgentHarness[];
     private readonly _plugins: readonly ToolPlugin[];
     private readonly _systemPrompt: SystemPromptConfig | undefined;
     private readonly _workspace: WorkspaceAdapter | undefined;
@@ -155,13 +170,16 @@ export class ChatController extends WatchableBase {
     private _hasEarlierTurns = false;
     private _totalTurns = 0;
     private readonly runs = new Map<string, AbortController>();
+    /** Runs the user stopped, which may have been aborted earlier by an Interrupt. */
+    private readonly stoppedRuns = new WeakSet<AbortController>();
     private readonly annotationWrites = new Map<string, Promise<void>>();
     private readonly liveTurns = new Map<string, ChatTurn>();
+    private _models: readonly HarnessModel[] = [];
+    private _harnessId: string;
+    private _model: string | undefined;
     private _effort: EffortLevel | undefined;
     private readonly initialFolder: string | undefined;
-    private readonly suggestedFolders: readonly string[];
     private _workingFolder: string | undefined;
-    private _recentFolders: string[] = [];
     private _composerDraft = '';
     private _composerPictures: ImageAttachment[] = [];
     private _annotations: ThreadAnnotations = makeEmptyAnnotations();
@@ -176,22 +194,21 @@ export class ChatController extends WatchableBase {
     private _followupMode: FollowupMode;
 
     private selectSeq = 0;
-    private readonly turnWireMessages = new Map<string, ProviderMessage[]>();
+    private readonly sessions = new Map<string, AgentSession>();
     private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
-    private readonly queuedAsyncAnswers = new Map<string, string[]>();
     private readonly followupQueues = new Map<string, readonly FollowupEntry[]>();
     private readonly drafts = new Map<string, { text: string; pictures: ImageAttachment[] }>();
     private preferNewOnInit = false;
 
     constructor(options: ChatControllerOptions) {
         super();
-        this._provider = options.provider;
+        this._harnesses = resolveHarnesses(options);
+        this._harnessId = this._harnesses[0].id;
         this._plugins = options.plugins ? [...options.plugins] : [];
         this._systemPrompt = options.systemPrompt;
         this._workspace = findFirstWorkspace(this._plugins);
         this.store = options.store ?? (typeof indexedDB !== 'undefined' ? makeIndexedDBStore() : makeMemoryStore());
         this.windowSize = options.windowSize ?? DEFAULT_WINDOW_SIZE;
-        this.maxToolRounds = options.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
         this.defaultTemperature = options.temperature;
         this.defaultMaxTokens = options.maxTokens;
         this.draftStorageKey = options.draftStorageKey ?? DEFAULT_DRAFT_STORAGE_KEY;
@@ -199,10 +216,8 @@ export class ChatController extends WatchableBase {
         this.isFollowupPoint = options.isFollowupPoint ?? isDefaultFollowupPoint;
         this._followupMode = options.followupMode ?? 'queue';
         this.initialFolder = options.initialWorkingFolder;
-        this.suggestedFolders = options.recentFolders ?? [];
         this._workingFolder = this.initialFolder;
-        this._recentFolders = buildRecentFolders(options.initialWorkingFolder, options.recentFolders);
-        this._autoTitleEnabled = resolveInitialAutoTitle(options.autoTitle, options.provider);
+        this._autoTitleEnabled = resolveInitialAutoTitle(options.autoTitle, this._harnesses[0]);
         this._groupByFolder = options.groupByFolder ?? false;
         this._contextUsage = { usedTokens: 0, maxTokens: this.getMaxContext() };
         this.loadPersistedDrafts();
@@ -246,16 +261,42 @@ export class ChatController extends WatchableBase {
         return this.runs.has(id);
     }
 
+    /** Models the harnesses offer (empty until `init` lists them, or if they list none). */
+    get models(): readonly HarnessModel[] {
+        return this._models;
+    }
+
+    /** The harnesses the user can choose from (`ChatControllerOptions.harnesses`). */
+    get harnesses(): readonly AgentHarness[] {
+        return this._harnesses;
+    }
+
+    /** The harness that runs the next prompt. */
+    get harness(): AgentHarness {
+        return this.findHarness(this._harnessId);
+    }
+
+    /** The chosen model, or else the harness's default model (if it lists any). */
+    get model(): string | undefined {
+        return this._model ?? this.findDefaultModel(this._harnessId);
+    }
+
+    /** The `ModelInfo` of `model`. */
+    get modelInfo(): HarnessModel | undefined {
+        return this._models.find(model => model.harnessId === this._harnessId && model.id === this.model);
+    }
+
+    /** Capabilities of the harness, overridden by those of the chosen model. */
+    get capabilities(): ProviderCapabilities {
+        return { ...this.harness.getCapabilities?.(), ...this.modelInfo?.capabilities };
+    }
+
     get effort(): EffortLevel | undefined {
         return this._effort;
     }
 
     get workingFolder(): string | undefined {
         return this._workingFolder;
-    }
-
-    get recentFolders(): readonly string[] {
-        return this._recentFolders;
     }
 
     get composerDraft(): string {
@@ -346,10 +387,6 @@ export class ChatController extends WatchableBase {
         return this._workspace;
     }
 
-    get provider(): InferenceProvider {
-        return this._provider;
-    }
-
     get plugins(): readonly ToolPlugin[] {
         return this._plugins;
     }
@@ -360,7 +397,12 @@ export class ChatController extends WatchableBase {
 
     /** Loads persisted threads and activates the unsent new-conversation draft (if active) or latest thread. */
     async init(): Promise<void> {
+        const models = Promise.all(this._harnesses.map(async harness => {
+            const listed = await harness.listModels?.().catch(() => []) ?? [];
+            return listed.map(model => ({ ...model, harnessId: harness.id }));
+        }));
         await this.refreshThreads();
+        this._models = (await models).flat();
         if (this.preferNewOnInit && this.hasNewConversationDraft) {
             this.startNewConversation();
             return;
@@ -458,6 +500,11 @@ export class ChatController extends WatchableBase {
         this._totalTurns = win.totalTurns;
         this._annotations = annotations;
         this._workingFolder = meta.workingFolder;
+        if (meta.harness && this._harnesses.some(harness => harness.id === meta.harness)) {
+            this._harnessId = meta.harness;
+            this._model = meta.model;
+            this._effort = meta.effort;
+        }
         this._contextUsage = deriveContextUsage(win.turns, this.getMaxContext());
         const live = this.liveTurns.get(id);
         if (live) {
@@ -534,9 +581,18 @@ export class ChatController extends WatchableBase {
         }
     }
 
-    /** Aborts generation in the selected conversation, leaving queued follow-ups unsent. */
+    /** Aborts generation in the selected conversation and its subagents, leaving queued follow-ups
+     *  unsent. */
     stop(): void {
-        this.runs.get(this.currentDraftKey())?.abort();
+        const run = this.runs.get(this.currentDraftKey());
+        if (run) {
+            this.stoppedRuns.add(run);
+            run.abort(USER_STOP);
+            // A run that an Interrupt already aborted spared its subagents
+            for (const agentId of this.findRunningSubagents()) {
+                this.stopAgent(agentId);
+            }
+        }
     }
 
     /** Sets how `send` delivers messages while the agent works. */
@@ -596,7 +652,6 @@ export class ChatController extends WatchableBase {
             try {
                 if (!failed.content && !failed.reasoning && !failed.toolCalls?.length) {
                     await this.store.truncateFrom(threadId, turnId);
-                    this.turnWireMessages.delete(turnId);
                     if (this._activeThreadId === threadId) {
                         this._turns = this._turns.filter(turn => turn.id !== turnId);
                     }
@@ -632,9 +687,6 @@ export class ChatController extends WatchableBase {
             return;
         }
 
-        for (const id of removedIds) {
-            this.turnWireMessages.delete(id);
-        }
         this.cancelQuestionsForTurns(removedIds);
 
         const [win, annotations] = await Promise.all([
@@ -716,13 +768,13 @@ export class ChatController extends WatchableBase {
             return;
         }
         const allTurns = await this.store.loadAllTurns(id);
-        const turnIds = new Set(allTurns.map(turn => turn.id));
-        for (const turnId of turnIds) {
-            this.turnWireMessages.delete(turnId);
+        this.cancelQuestionsForTurns(new Set(allTurns.map(turn => turn.id)));
+        for (const harness of this._harnesses) {
+            const key = makeSessionKey(id, harness.id);
+            void this.sessions.get(key)?.close?.();
+            this.sessions.delete(key);
         }
-        this.cancelQuestionsForTurns(turnIds);
         this.panels.delete(id);
-        this.queuedAsyncAnswers.delete(id);
         this.followupQueues.delete(id);
         this.drafts.delete(id);
         this.persistDrafts();
@@ -742,6 +794,34 @@ export class ChatController extends WatchableBase {
         this.notify();
     }
 
+    /** Sets the harness and model for future prompts (`undefined` for the harness's default model),
+     *  resetting the effort level if the model doesn't accept it. */
+    setModel(model: string | undefined, harnessId = this._harnessId): void {
+        this.findHarness(harnessId);
+        this._harnessId = harnessId;
+        this._model = model;
+        if (this._effort && this.modelInfo?.efforts && !this.modelInfo.efforts.includes(this._effort)) {
+            this._effort = undefined;
+        }
+        this._contextUsage = { ...this._contextUsage, maxTokens: this.getMaxContext() };
+        this.notify();
+    }
+
+    /** Number of subagents running in the selected conversation, which `stop` also stops. */
+    get runningSubagents(): number {
+        return this.findRunningSubagents().length;
+    }
+
+    /** Stops one running subagent (`SubagentRecord.id`) in the selected conversation. */
+    stopAgent(agentId: string): void {
+        const threadId = this._activeThreadId;
+        if (threadId) {
+            for (const harness of this._harnesses) {
+                this.sessions.get(makeSessionKey(threadId, harness.id))?.stopAgent?.(agentId);
+            }
+        }
+    }
+
     /** Sets the default effort level for future prompts. */
     setEffort(effort: EffortLevel | undefined): void {
         this._effort = effort;
@@ -751,7 +831,7 @@ export class ChatController extends WatchableBase {
     /** Lists distinct folders from the current and historical turns of all surviving threads. */
     async listWorkingFolders(): Promise<string[]> {
         const threads = await this.store.listThreads({ includeArchived: true });
-        const folders = new Set([this._workingFolder, this.initialFolder, ...this.suggestedFolders]);
+        const folders = new Set([this._workingFolder, this.initialFolder]);
         for (const thread of threads) {
             folders.add(thread.workingFolder);
             for (const folder of thread.usedFolders ?? []) {
@@ -766,12 +846,9 @@ export class ChatController extends WatchableBase {
         return [...folders].filter((folder): folder is string => Boolean(folder));
     }
 
-    /** Sets the working folder for future prompts and records it in `recentFolders`. */
+    /** Sets the working folder for future prompts. */
     setWorkingFolder(folder: string | undefined): void {
         this._workingFolder = folder;
-        if (folder) {
-            this._recentFolders = buildRecentFolders(folder, this._recentFolders);
-        }
         if (this._activeThreadId) {
             const activeId = this._activeThreadId;
             void this.store.getThreadMeta(activeId).then(meta => {
@@ -1005,8 +1082,12 @@ export class ChatController extends WatchableBase {
     }
 
     private captureRunSettings(overrides?: SendOverrides): CapturedRunSettings {
+        const harness = overrides?.harness ?? this._harnessId;
+        const isChosenHarness = harness === this._harnessId;
         return {
-            effort: overrides?.effort ?? this._effort,
+            harness,
+            model: overrides?.model ?? (isChosenHarness ? this.model : this.findDefaultModel(harness)),
+            effort: overrides?.effort ?? (isChosenHarness ? this._effort : undefined),
             workingFolder: overrides?.workingFolder ?? this._workingFolder,
             temperature: overrides?.temperature ?? this.defaultTemperature,
             maxTokens: overrides?.maxTokens ?? this.defaultMaxTokens,
@@ -1141,7 +1222,7 @@ export class ChatController extends WatchableBase {
     /** Cancels pending operations and disposes all registered plugins. */
     async dispose(): Promise<void> {
         for (const run of this.runs.values()) {
-            run.abort();
+            run.abort(USER_STOP);
         }
         for (const [id, entry] of [...this.pendingQuestions.entries()]) {
             this.clearQuestionEntry(id, entry);
@@ -1151,6 +1232,7 @@ export class ChatController extends WatchableBase {
             }
         }
         await Promise.allSettled(this.annotationWrites.values());
+        await Promise.allSettled([...this.sessions.values()].map(session => session.close?.()));
         for (const plugin of this._plugins) {
             await plugin.dispose?.();
         }
@@ -1186,11 +1268,6 @@ export class ChatController extends WatchableBase {
             this.liveTurns.delete(threadId);
             this.notify();
         }
-        const queued = this.queuedAsyncAnswers.get(threadId);
-        this.queuedAsyncAnswers.delete(threadId);
-        if (!run.signal.aborted && queued?.length) {
-            await this.sendOnThread(threadId, [{ text: queued.join('\n\n') }], captured);
-        }
     }
 
     /** Saves `inputs` as user turns and returns all turns of the thread. */
@@ -1206,13 +1283,15 @@ export class ChatController extends WatchableBase {
             role: 'user',
             content: input.text,
             pictures: input.pictures,
+            harness: captured.harness,
+            model: captured.model,
             effort: captured.effort,
             workingFolder: captured.workingFolder,
             createdAt: Date.now(),
         }));
         const allTurns = [...existingTurns, ...userTurns];
         await this.store.saveTurns(threadId, userTurns);
-        await this.updateThreadMetaAfterTurns(threadId, allTurns, captured.workingFolder);
+        await this.updateThreadMetaAfterTurns(threadId, allTurns, captured);
 
         if (this._activeThreadId === threadId) {
             for (const turn of userTurns) {
@@ -1241,6 +1320,8 @@ export class ChatController extends WatchableBase {
             role: 'assistant',
             parts: [],
             content: '',
+            harness: captured.harness,
+            model: captured.model,
             effort: captured.effort,
             workingFolder: captured.workingFolder,
             createdAt: Date.now(),
@@ -1254,177 +1335,52 @@ export class ChatController extends WatchableBase {
         }
         this.notify();
 
-        const messages = this.buildMessagesForTurns(priorTurns);
-        const recordedForTurn: ProviderMessage[] = [];
-        const toolSpecs = this.getToolSpecs();
-        const toolMap = this.getToolMap();
-        const execCtx = this.makeToolExecutionContext(threadId, assistantTurn, captured, abortController.signal);
-
-        let reachedToolRoundLimit = false;
-
+        let stepStartedAt = performance.now();
+        let isNewStep = false;
         try {
-            for (let round = 0; round < this.maxToolRounds; round += 1) {
-                if (round > 0 && this.hasSoonFollowups(threadId)) {
+            const events = this.getSession(threadId, captured.harness).run({
+                history: priorTurns,
+                model: captured.model,
+                effort: captured.effort,
+                temperature: captured.temperature,
+                maxTokens: captured.maxTokens,
+                context: this.makeToolExecutionContext(threadId, assistantTurn, captured, abortController.signal),
+            });
+            for await (const event of events) {
+                if (event.agentId !== undefined) {
+                    applySubagentEvent(assistantTurn, event.agentId, event);
+                    this.syncTurnInWindow(threadId, assistantTurn);
+                    this.notify();
+                    continue;
+                }
+                if (event.kind === 'step_end') {
+                    stepStartedAt = performance.now();
+                    isNewStep = true;
+                    if (this.hasSoonFollowups(threadId)) {
+                        abortController.abort(FOLLOWUP_INTERRUPT);
+                    }
+                    continue;
+                }
+                if (event.kind === 'content') {
+                    if (isNewStep && assistantTurn.content.length > 0) {
+                        assistantTurn.content += '\n\n';
+                    }
+                    isNewStep = false;
+                }
+                applyAgentEvent(assistantTurn, event);
+                if (event.kind === 'metrics' && this._activeThreadId === threadId) {
+                    this._contextUsage = deriveContextUsageFromMetrics(
+                        event.metrics,
+                        this.getMaxContext(),
+                        this._contextUsage.usedTokens,
+                    );
+                }
+                this.syncTurnInWindow(threadId, assistantTurn);
+                this.notify();
+                // Tools of a step always finish; a Send soon message waits for `step_end`.
+                if (event.kind !== 'tool_end' && this.isFollowupDue(threadId, event, stepStartedAt)) {
                     abortController.abort(FOLLOWUP_INTERRUPT);
-                    break;
                 }
-                this.drainQueuedAnswersInto(threadId, messages, recordedForTurn);
-
-                let roundContent = '';
-                let roundReasoning = '';
-                const roundToolCalls: { id: string; name: string; arguments: Record<string, unknown> }[] = [];
-                let finish: 'stop' | 'length' | 'tool_calls' | 'cancel' = 'stop';
-                let lastMetrics: TurnMetrics | undefined;
-
-                const requestedAt = performance.now();
-                const stream = this._provider.streamChat({
-                    messages: [...messages],
-                    tools: toolSpecs.length > 0 ? toolSpecs : undefined,
-                    effort: captured.effort,
-                    temperature: captured.temperature,
-                    maxTokens: captured.maxTokens,
-                    signal: abortController.signal,
-                });
-
-                let failure: { error: unknown } | undefined;
-                try {
-                    for await (const event of stream) {
-                        if (event.kind === 'content') {
-                            if (roundContent.length === 0 && assistantTurn.content.length > 0) {
-                                assistantTurn.content += '\n\n';
-                            }
-                            roundContent += event.text;
-                            assistantTurn.content += event.text;
-                            recordTextPart(assistantTurn, 'content', event.text.length);
-                            this.syncTurnInWindow(threadId, assistantTurn);
-                            this.notify();
-                        } else if (event.kind === 'reasoning') {
-                            roundReasoning += event.text;
-                            assistantTurn.reasoning = (assistantTurn.reasoning ?? '') + event.text;
-                            recordTextPart(assistantTurn, 'reasoning', event.text.length);
-                            this.syncTurnInWindow(threadId, assistantTurn);
-                            this.notify();
-                        } else if (event.kind === 'tool_call') {
-                            pushPart(assistantTurn, {
-                                kind: 'toolCalls',
-                                index: (assistantTurn.toolCalls?.length ?? 0) + roundToolCalls.length,
-                            });
-                            roundToolCalls.push({
-                                id: event.id,
-                                name: event.name,
-                                arguments: event.arguments,
-                            });
-                        } else if (event.kind === 'done') {
-                            finish = event.finish;
-                            lastMetrics = event.metrics;
-                            assistantTurn.metrics = event.metrics;
-                            if (this._activeThreadId === threadId) {
-                                this._contextUsage = deriveContextUsageFromMetrics(
-                                    event.metrics,
-                                    this.getMaxContext(),
-                                    this._contextUsage.usedTokens,
-                                );
-                            }
-                            this.syncTurnInWindow(threadId, assistantTurn);
-                            this.notify();
-                        }
-                        if (this.isFollowupDue(threadId, event, requestedAt)) {
-                            abortController.abort(FOLLOWUP_INTERRUPT);
-                            break;
-                        }
-                    }
-                } catch (error) {
-                    // Providers may throw on abort; the partial response is recorded below either way
-                    if (!abortController.signal.aborted) {
-                        failure = { error };
-                    }
-                }
-
-                if (failure || abortController.signal.aborted || finish === 'cancel') {
-                    // Omit unexecuted tool calls so wire history never has dangling tool_call IDs.
-                    if (roundContent || roundReasoning) {
-                        const partialMsg = makeAssistantWireMessage(roundContent, roundReasoning, []);
-                        messages.push(partialMsg);
-                        recordedForTurn.push(partialMsg);
-                    }
-                    if (failure) {
-                        throw failure.error;
-                    }
-                    break;
-                }
-
-                const assistantMsg = makeAssistantWireMessage(roundContent, roundReasoning, roundToolCalls);
-                messages.push(assistantMsg);
-                recordedForTurn.push(assistantMsg);
-
-                if (roundToolCalls.length === 0) {
-                    if (this.hasQueuedAnswers(threadId) && round + 1 < this.maxToolRounds) {
-                        continue;
-                    }
-                    break;
-                }
-
-                if (!assistantTurn.toolCalls) {
-                    assistantTurn.toolCalls = [];
-                }
-
-                for (let tcIdx = 0; tcIdx < roundToolCalls.length; tcIdx += 1) {
-                    const tc = roundToolCalls[tcIdx];
-                    const record: ToolCallRecord = {
-                        id: tc.id,
-                        name: tc.name,
-                        arguments: tc.arguments,
-                        running: true,
-                    };
-                    assistantTurn.toolCalls = [...assistantTurn.toolCalls, record];
-                    this.syncTurnInWindow(threadId, assistantTurn);
-                    this.notify();
-
-                    const result = await executeToolCall(toolMap.get(tc.name), tc.name, tc.arguments, execCtx);
-                    record.running = false;
-                    record.result = result;
-                    assistantTurn.toolCalls = assistantTurn.toolCalls.map(item => (
-                        item.id === record.id ? { ...record } : item
-                    ));
-                    this.syncTurnInWindow(threadId, assistantTurn);
-                    this.notify();
-
-                    const toolMsg: ProviderMessage = {
-                        role: 'tool',
-                        toolCallId: tc.id,
-                        content: result.text,
-                        pictures: result.pictures,
-                    };
-                    messages.push(toolMsg);
-                    recordedForTurn.push(toolMsg);
-
-                    if (abortController.signal.aborted) {
-                        for (let rem = tcIdx + 1; rem < roundToolCalls.length; rem += 1) {
-                            const cancelledMsg: ProviderMessage = {
-                                role: 'tool',
-                                toolCallId: roundToolCalls[rem].id,
-                                content: 'Cancelled by user.',
-                            };
-                            messages.push(cancelledMsg);
-                            recordedForTurn.push(cancelledMsg);
-                        }
-                        break;
-                    }
-                }
-
-                if (abortController.signal.aborted) {
-                    break;
-                }
-                if (round === this.maxToolRounds - 1) {
-                    reachedToolRoundLimit = true;
-                }
-                if (lastMetrics) {
-                    assistantTurn.metrics = lastMetrics;
-                }
-            }
-
-            if (reachedToolRoundLimit) {
-                assistantTurn.notice = t('Reached maximum tool rounds ({max}).', { max: this.maxToolRounds });
             }
         } catch (err) {
             if (!abortController.signal.aborted) {
@@ -1432,27 +1388,60 @@ export class ChatController extends WatchableBase {
             }
         } finally {
             assistantTurn.completedAt = Date.now();
-            if (recordedForTurn.length > 0) {
-                this.turnWireMessages.set(assistantTurn.id, recordedForTurn);
-            }
+            stopSubagents(assistantTurn);
+            finishRunningTools(assistantTurn);
             await this.store.saveTurns(threadId, [assistantTurn]);
             const updatedTurns = [...priorTurns, assistantTurn];
-            await this.updateThreadMetaAfterTurns(threadId, updatedTurns, captured.workingFolder);
+            await this.updateThreadMetaAfterTurns(threadId, updatedTurns, captured);
             this.syncTurnInWindow(threadId, assistantTurn);
             await this.refreshThreads();
 
             this.notify();
         }
         if (abortController.signal.aborted) {
-            return abortController.signal.reason === FOLLOWUP_INTERRUPT ? 'interrupted' : 'stopped';
+            const isInterrupt = abortController.signal.reason === FOLLOWUP_INTERRUPT;
+            return isInterrupt && !this.stoppedRuns.has(abortController) ? 'interrupted' : 'stopped';
         }
         return assistantTurn.error ? 'failed' : 'done';
     }
 
-    private isFollowupDue(threadId: string, event: InferenceEvent, requestedAt: number): boolean {
+    /** Gets the session of `threadId` in the harness `harnessId`, opening it on first use. */
+    private getSession(threadId: string, harnessId = this._harnessId): AgentSession {
+        const key = makeSessionKey(threadId, harnessId);
+        let session = this.sessions.get(key);
+        if (!session) {
+            session = this.findHarness(harnessId).openSession({
+                threadId,
+                systemPrompt: buildSystemPrompt(this._systemPrompt, this._plugins, this._workspace),
+                tools: this._plugins.flatMap(plugin => plugin.tools),
+            });
+            this.sessions.set(key, session);
+        }
+        return session;
+    }
+
+    private findRunningSubagents(): string[] {
+        const live = this._activeThreadId === undefined ? undefined : this.liveTurns.get(this._activeThreadId);
+        return (live?.toolCalls ?? []).flatMap(call => (call.agent?.status === 'running' ? [call.agent.id] : []));
+    }
+
+    private findDefaultModel(harnessId: string): string | undefined {
+        const listed = this._models.filter(model => model.harnessId === harnessId);
+        return (listed.find(model => model.isDefault) ?? listed[0])?.id;
+    }
+
+    private findHarness(id: string): AgentHarness {
+        const harness = this._harnesses.find(item => item.id === id);
+        if (!harness) {
+            throw new Error(`No harness has the id '${id}'.`);
+        }
+        return harness;
+    }
+
+    private isFollowupDue(threadId: string, event: AgentEvent, stepStartedAt: number): boolean {
         return this.hasSoonFollowups(threadId) && this.isFollowupPoint({
             event,
-            elapsedMs: performance.now() - requestedAt,
+            elapsedMs: performance.now() - stepStartedAt,
             delayMs: this.followupDelayMs,
         });
     }
@@ -1486,7 +1475,8 @@ export class ChatController extends WatchableBase {
                 this.notify();
                 return block;
             },
-            askUser: input => this.registerQuestion(threadId, assistantTurn, input, signal),
+            askUser: (input, questionSignal) => this.registerQuestion(threadId, assistantTurn, input,
+                questionSignal ?? signal),
         };
     }
 
@@ -1585,19 +1575,21 @@ export class ChatController extends WatchableBase {
         await this.deliverAsyncQuestionOutcome(entry.threadId, delivery);
     }
 
+    /** Sends the outcome of a non-blocking question as a user message, as Send soon does when
+     *  the agent is busy. */
     private async deliverAsyncQuestionOutcome(threadId: string, deliveryText: string): Promise<void> {
         const meta = await this.store.getThreadMeta(threadId);
         if (!meta) {
             return;
         }
+        // Answer with the thread's own settings, not those of the selected conversation
+        const threadSettings = meta.harness ? { harness: meta.harness, model: meta.model, effort: meta.effort } : {};
+        const captured = { ...this.captureRunSettings(), ...threadSettings, workingFolder: meta.workingFolder };
         if (this.isThreadBusy(threadId)) {
-            const queue = this.queuedAsyncAnswers.get(threadId) ?? [];
-            queue.push(deliveryText);
-            this.queuedAsyncAnswers.set(threadId, queue);
+            const followup: FollowupEntry = { id: makeId('followup'), text: deliveryText, soon: true, captured };
+            this.setFollowups(threadId, [...this.getFollowups(threadId), followup]);
             return;
         }
-
-        const captured = { ...this.captureRunSettings(), workingFolder: meta.workingFolder };
         await this.sendOnThread(threadId, [{ text: deliveryText }], captured);
     }
 
@@ -1639,21 +1631,13 @@ export class ChatController extends WatchableBase {
                 return;
             }
 
-            let rawTitle = '';
-            const stream = this._provider.streamChat({
-                messages: [
-                    { role: 'system', content: AUTO_TITLE_SYSTEM_PROMPT },
-                    { role: 'user', content: userPrompt },
-                ],
+            const harness = [this.harness, ...this._harnesses].find(item => item.generateText);
+            const rawTitle = await harness?.generateText?.({
+                system: AUTO_TITLE_SYSTEM_PROMPT,
+                prompt: userPrompt,
                 maxTokens: 32,
             });
-            for await (const event of stream) {
-                if (event.kind === 'content') {
-                    rawTitle += event.text;
-                }
-            }
-
-            const cleaned = cleanGeneratedTitle(rawTitle);
+            const cleaned = cleanGeneratedTitle(rawTitle ?? '');
             if (!cleaned) {
                 return;
             }
@@ -1670,116 +1654,10 @@ export class ChatController extends WatchableBase {
         }
     }
 
-    private buildMessagesForTurns(turns: readonly ChatTurn[]): ProviderMessage[] {
-        const messages: ProviderMessage[] = [];
-        const sys = buildSystemPrompt(this._systemPrompt, this._plugins, this._workspace);
-        if (sys.length > 0) {
-            messages.push({ role: 'system', content: sys });
-        }
-
-        for (const turn of turns) {
-            if (turn.role === 'user') {
-                messages.push({
-                    role: 'user',
-                    content: turn.content,
-                    pictures: turn.pictures,
-                });
-                continue;
-            }
-
-            const cached = this.turnWireMessages.get(turn.id);
-            if (cached && cached.length > 0) {
-                messages.push(...cached);
-                continue;
-            }
-
-            if (turn.toolCalls && turn.toolCalls.length > 0) {
-                messages.push({
-                    role: 'assistant',
-                    content: '',
-                    toolCalls: turn.toolCalls.map(tc => ({
-                        id: tc.id,
-                        name: tc.name,
-                        arguments: tc.arguments,
-                    })),
-                });
-                for (const tc of turn.toolCalls) {
-                    messages.push({
-                        role: 'tool',
-                        toolCallId: tc.id,
-                        content: tc.result?.text ?? '',
-                        pictures: tc.result?.pictures,
-                    });
-                }
-                if (turn.content || turn.reasoning) {
-                    messages.push({
-                        role: 'assistant',
-                        content: turn.content,
-                        reasoning: turn.reasoning,
-                    });
-                }
-            } else {
-                messages.push({
-                    role: 'assistant',
-                    content: turn.content,
-                    reasoning: turn.reasoning,
-                });
-            }
-        }
-        return messages;
-    }
-
-    private drainQueuedAnswersInto(
-        threadId: string,
-        messages: ProviderMessage[],
-        recordedForTurn: ProviderMessage[],
-    ): void {
-        const queued = this.queuedAsyncAnswers.get(threadId);
-        if (!queued || queued.length === 0) {
-            return;
-        }
-        this.queuedAsyncAnswers.delete(threadId);
-        const msg: ProviderMessage = {
-            role: 'user',
-            content: queued.join('\n\n'),
-        };
-        messages.push(msg);
-        recordedForTurn.push(msg);
-    }
-
-    private hasQueuedAnswers(threadId: string): boolean {
-        const queued = this.queuedAsyncAnswers.get(threadId);
-        return Boolean(queued && queued.length > 0);
-    }
-
-    private getToolSpecs(): ProviderToolSpec[] {
-        const specs: ProviderToolSpec[] = [];
-        for (const plugin of this._plugins) {
-            for (const tool of plugin.tools) {
-                specs.push({
-                    name: tool.name,
-                    description: tool.description,
-                    parameters: tool.parameters,
-                });
-            }
-        }
-        return specs;
-    }
-
-    private getToolMap(): Map<string, ToolDefinition> {
-        const map = new Map<string, ToolDefinition>();
-        for (const plugin of this._plugins) {
-            for (const tool of plugin.tools) {
-                map.set(tool.name, tool);
-            }
-        }
-        return map;
-    }
-
     private async updateThreadMetaAfterTurns(
         threadId: string,
         turns: readonly ChatTurn[],
-        workingFolder: string | undefined,
+        { harness, model, effort, workingFolder }: CapturedRunSettings,
     ): Promise<void> {
         const meta = await this.store.getThreadMeta(threadId);
         if (!meta) {
@@ -1787,6 +1665,9 @@ export class ChatController extends WatchableBase {
         }
         await this.store.saveThreadMeta({
             ...meta,
+            harness,
+            model,
+            effort,
             updatedAt: Date.now(),
             turnCount: turns.length,
             preview: derivePreviewFromTurns(turns),
@@ -1856,7 +1737,7 @@ export class ChatController extends WatchableBase {
     }
 
     private getMaxContext(): number | undefined {
-        return this._provider.getCapabilities?.().maxContext;
+        return this.capabilities.maxContext;
     }
 
     private clearQuestionEntry(questionId: string, entry: PendingQuestionEntry): void {
@@ -1907,47 +1788,89 @@ function recordTextPart(turn: ChatTurn, kind: 'content' | 'reasoning', length: n
     }
 }
 
+/** Records an event of the main agent on its `turn`. */
+function applyAgentEvent(turn: ChatTurn, event: AgentEvent): void {
+    if (event.kind === 'content' || event.kind === 'reasoning') {
+        const kind = event.kind === 'content' ? 'content' : 'reasoning';
+        turn[kind] = (turn[kind] ?? '') + event.text;
+        recordTextPart(turn, kind, event.text.length);
+    } else if (event.kind === 'tool_start') {
+        const { id, name, arguments: args } = event;
+        turn.toolCalls = [...(turn.toolCalls ?? []), { id, name, arguments: args, running: true }];
+        pushPart(turn, { kind: 'toolCalls', index: turn.toolCalls.length - 1 });
+    } else if (event.kind === 'tool_end') {
+        turn.toolCalls = turn.toolCalls?.map(item => (
+            item.id === event.id ? { ...item, running: false, result: event.result } : item
+        ));
+    } else if (event.kind === 'tool_discard') {
+        removeToolCall(turn, event.id);
+    } else if (event.kind === 'metrics') {
+        turn.metrics = event.metrics;
+    } else if (event.kind === 'notice') {
+        turn.notice = event.text;
+    }
+}
+
+/** Records an event of the subagent `agentId` under the tool call in `turn` that started it. */
+function applySubagentEvent(turn: ChatTurn, agentId: string, event: AgentEvent): void {
+    if (event.kind === 'agent_start') {
+        const { name, model } = event;
+        const agentTurn: ChatTurn = { id: agentId, role: 'assistant', parts: [], content: '', createdAt: Date.now() };
+        turn.toolCalls = turn.toolCalls?.map(call => (call.id === event.parentToolCallId
+            ? { ...call, agent: { id: agentId, name, model, status: 'running', turn: agentTurn } }
+            : call));
+    } else if (event.kind === 'agent_end') {
+        updateSubagents(turn, agent => agent.id === agentId, agent => finishSubagent(agent, event.status));
+    } else if (event.kind !== 'step_end') {
+        updateSubagents(turn, agent => agent.id === agentId, agent => {
+            const agentTurn = { ...agent.turn };
+            applyAgentEvent(agentTurn, event);
+            return { ...agent, turn: agentTurn };
+        });
+    }
+}
+
+/** Marks the subagents of `turn` that are still running as stopped. */
+function stopSubagents(turn: ChatTurn): void {
+    updateSubagents(turn, agent => agent.status === 'running', agent => finishSubagent(agent, 'stopped'));
+}
+
+function finishSubagent(agent: SubagentRecord, status: SubagentStatus): SubagentRecord {
+    const turn = { ...agent.turn, completedAt: Date.now() };
+    finishRunningTools(turn);
+    return { ...agent, status, turn };
+}
+
+/** Ends the tool calls of a finished `turn` that never reported a result. */
+function finishRunningTools(turn: ChatTurn): void {
+    turn.toolCalls = turn.toolCalls?.map(call => (call.running
+        ? { ...call, running: false, result: call.result ?? { ok: false, text: t('Ended without a result.') } }
+        : call));
+}
+
+function updateSubagents(
+    turn: ChatTurn,
+    matches: (agent: SubagentRecord) => boolean,
+    update: (agent: SubagentRecord) => SubagentRecord,
+): void {
+    turn.toolCalls = turn.toolCalls?.map(call => (call.agent && matches(call.agent)
+        ? { ...call, agent: update(call.agent) }
+        : call));
+}
+
 function pushPart(turn: ChatTurn, part: TurnPart): void {
     turn.parts?.push({ ...part, at: Date.now() });
 }
 
-async function executeToolCall(
-    tool: ToolDefinition | undefined,
-    name: string,
-    args: Record<string, unknown>,
-    ctx: ToolExecutionContext,
-): Promise<ToolCallResult> {
-    if (!tool) {
-        return { ok: false, text: `Unknown tool: ${name}` };
+function removeToolCall(turn: ChatTurn, id: string): void {
+    const index = turn.toolCalls?.findIndex(call => call.id === id) ?? -1;
+    if (index < 0) {
+        return;
     }
-    const t0 = performance.now();
-    try {
-        const res = await tool.execute(args, ctx);
-        const ms = res.ms ?? Math.max(0, Math.round(performance.now() - t0));
-        return { ...res, ms };
-    } catch (err) {
-        const ms = Math.max(0, Math.round(performance.now() - t0));
-        return {
-            ok: false,
-            text: err instanceof Error ? err.message : String(err),
-            ms,
-        };
-    }
-}
-
-function makeAssistantWireMessage(
-    content: string,
-    reasoning: string,
-    toolCalls: { id: string; name: string; arguments: Record<string, unknown> }[],
-): ProviderMessage {
-    const msg: ProviderMessage = { role: 'assistant', content };
-    if (reasoning.length > 0) {
-        msg.reasoning = reasoning;
-    }
-    if (toolCalls.length > 0) {
-        msg.toolCalls = toolCalls;
-    }
-    return msg;
+    turn.toolCalls = turn.toolCalls?.filter(call => call.id !== id);
+    turn.parts = turn.parts
+        ?.filter(part => part.kind !== 'toolCalls' || part.index !== index)
+        .map(part => (part.kind === 'toolCalls' && part.index > index ? { ...part, index: part.index - 1 } : part));
 }
 
 function formatAsyncQuestionDelivery(record: QuestionRecord): string {
@@ -1965,14 +1888,31 @@ function formatAsyncQuestionDelivery(record: QuestionRecord): string {
     return `[User answered question "${record.question}"]: ${response}`;
 }
 
+function resolveHarnesses(options: ChatControllerOptions): readonly AgentHarness[] {
+    const harnesses = options.provider
+        ? [makeApiHarness(options.provider, { maxToolRounds: options.maxToolRounds }), ...options.harnesses ?? []]
+        : options.harnesses ?? [];
+    if (harnesses.length === 0) {
+        throw new Error('ChatController requires harnesses or a provider.');
+    }
+    if (new Set(harnesses.map(harness => harness.id)).size < harnesses.length) {
+        throw new Error('ChatController harnesses need distinct ids.');
+    }
+    return harnesses;
+}
+
+function makeSessionKey(threadId: string, harnessId: string): string {
+    return `${harnessId}\n${threadId}`;
+}
+
 function resolveInitialAutoTitle(
-    mode: 'auto' | boolean | undefined,
-    provider: InferenceProvider,
+    mode: 'auto' | boolean = true,
+    harness: AgentHarness,
 ): boolean {
     if (typeof mode === 'boolean') {
         return mode;
     }
-    const maxConcurrency = provider.getCapabilities?.().maxConcurrency ?? 1;
+    const maxConcurrency = harness.getCapabilities?.().maxConcurrency ?? 1;
     return maxConcurrency > 1;
 }
 
@@ -1983,24 +1923,6 @@ function findFirstWorkspace(plugins: readonly ToolPlugin[]): WorkspaceAdapter | 
         }
     }
     return undefined;
-}
-
-function buildRecentFolders(
-    initial: string | undefined,
-    existing: readonly string[] | undefined,
-): string[] {
-    const result: string[] = [];
-    if (initial && initial.trim().length > 0) {
-        result.push(initial);
-    }
-    if (existing) {
-        for (const folder of existing) {
-            if (folder && !result.includes(folder)) {
-                result.push(folder);
-            }
-        }
-    }
-    return result.slice(0, MAX_RECENT_FOLDERS);
 }
 
 function deriveContextUsage(turns: readonly ChatTurn[], maxContext: number | undefined): ContextUsage {

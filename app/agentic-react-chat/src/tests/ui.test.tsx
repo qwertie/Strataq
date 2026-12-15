@@ -1,14 +1,15 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentChat } from '../components/AgentChat.js';
 import { ChatController } from '../core/ChatController.js';
+import { makeApiHarness } from '../harnesses/api-harness.js';
 import { makeHtmlPreviewPlugin } from '../plugins/html-preview-plugin.js';
 import { makeQuestionPlugin } from '../plugins/question-plugin.js';
 import { makeRemoteWorkspacePlugin } from '../plugins/remote-workspace.js';
 import { makeMemoryStore } from '../store/memory-store.js';
-import type { InferenceEvent, InferenceProvider } from '../types.js';
+import type { AgentHarness, InferenceEvent, InferenceProvider } from '../types.js';
 
 afterEach(() => {
     cleanup();
@@ -269,20 +270,111 @@ describe('AgentChat end-to-end UI', () => {
         expect(container.querySelector('.arc-work-group .arc-collapsed-line')).toHaveTextContent(/^Worked for awhile$/);
     });
 
-    it('replaces Auto-title with a Settings button that shows settings in place of the conversation', async () => {
+    it('offers a model picker and marks model handoffs in the conversation', async () => {
+        const provider: InferenceProvider = {
+            ...makeMockProvider(),
+            listModels: async () => [
+                { id: 'opus', name: 'Opus', isDefault: true },
+                { id: 'haiku', name: 'Haiku', efforts: ['low'] },
+            ],
+        };
+        const controller = new ChatController({ provider, store: makeMemoryStore(), autoTitle: false });
+        await controller.init();
+        await controller.send('one');
+        const { container } = render(<AgentChat controller={controller} />);
+        expect(container.querySelector('.arc-handoff')).toBeNull();
+
+        selectOption(screen.getByRole('combobox', { name: 'Model' }), 'Haiku');
+        expect(controller.model).toBe('haiku');
+        const effortOptions = screen.getByRole('combobox', { name: 'Effort' }).querySelectorAll('option');
+        expect([...effortOptions].map(option => option.textContent)).toEqual(['Default', 'Low']);
+
+        await controller.send('two');
+        const handoff = 'Model handoff: Opus → Haiku';
+        await waitFor(() => expect(container.querySelector('.arc-handoff')).toHaveTextContent(handoff));
+    });
+
+    it('groups models by harness and marks reasoning the new harness can\'t see', async () => {
+        const thinker: InferenceProvider = {
+            id: 'thinker',
+            async *streamChat() {
+                yield { kind: 'reasoning', text: 'Hmm' };
+                yield { kind: 'content', text: 'Thought about it.' };
+                yield { kind: 'done', finish: 'stop', metrics: {} };
+            },
+        };
+        const harnesses = [
+            { ...makeApiHarness(thinker), name: 'Thinker' },
+            { ...makeApiHarness(makeMockProvider()), name: 'Mock' },
+        ];
+        const controller = new ChatController({ harnesses, store: makeMemoryStore(), autoTitle: false });
+        await controller.init();
+        await controller.send('one');
+        const { container } = render(<AgentChat controller={controller} />);
+        const picker = screen.getByRole('combobox', { name: 'Model' });
+        expect([...picker.querySelectorAll('optgroup')].map(group => group.label)).toEqual(['Thinker', 'Mock']);
+        expect(container.querySelector('.arc-unseen')).toBeNull();
+
+        selectOption(picker, 'Mock');
+        expect(controller.harness.id).toBe('mock');
+        expect(container.querySelector('.arc-unseen')).toHaveAttribute('title', "This isn't visible to the agent");
+        await controller.send('two');
+        await waitFor(() => expect(container.querySelector('.arc-handoff')).toHaveTextContent('Thinker → Mock'));
+    });
+
+    it('shows a subagent under its tool call and confirms before Stop stops it too', async () => {
+        const stopped: string[] = [];
+        const harness: AgentHarness = {
+            id: 'fake',
+            openSession: () => ({
+                async *run({ context }) {
+                    yield { kind: 'tool_start', id: 't1', name: 'spawn_agent', arguments: {} };
+                    yield { kind: 'agent_start', agentId: 't1', parentToolCallId: 't1', name: 'helper' };
+                    yield { kind: 'content', text: 'Subagent at work', agentId: 't1' };
+                    await new Promise(resolve => context.signal.addEventListener('abort', resolve, { once: true }));
+                },
+                stopAgent: agentId => stopped.push(agentId),
+            }),
+        };
+        const controller = new ChatController({ harnesses: [harness], store: makeMemoryStore(), autoTitle: false });
+        const run = controller.send('go');
+        const { container } = render(<AgentChat controller={controller} />);
+        await waitFor(() => expect(container.querySelector('.arc-subagent')).toHaveTextContent('Subagent at work'));
+        const subagent = container.querySelector<HTMLElement>('.arc-subagent')!;
+        expect(within(subagent).getByText('helper')).toBeInTheDocument();
+        fireEvent.click(within(subagent).getByRole('button', { name: 'Stop' }));
+        expect(stopped).toEqual(['t1']);
+
+        const getComposer = () => container.querySelector<HTMLElement>('.arc-composer')!;
+        fireEvent.click(within(getComposer()).getByRole('button', { name: 'Stop' }));
+        expect(controller.busy).toBe(true);
+        expect(getComposer()).toHaveTextContent('Also stop 1 running subagent(s)?');
+
+        // Bug_2026_12_stopConfirmReset: the confirmation doesn't follow the user to another conversation
+        const threadId = controller.activeThreadId!;
+        act(() => controller.startNewConversation());
+        await act(() => controller.selectThread(threadId));
+        expect(getComposer()).not.toHaveTextContent('Also stop');
+        fireEvent.click(within(getComposer()).getByRole('button', { name: 'Stop' }));
+        fireEvent.click(within(getComposer()).getByRole('button', { name: 'Stop all' }));
+        await run;
+        expect(controller.turns[1].toolCalls?.[0].agent?.status).toBe('stopped');
+    });
+
+    it('replaces Generate titles with a Settings button that shows settings in place of the conversation', async () => {
         const controller = new ChatController({
             provider: makeMockProvider(), store: makeMemoryStore(), autoTitle: false,
         });
         await controller.send('One');
         const { container } = render(<AgentChat controller={controller}
             renderSettings={items => <>{items}<span>Custom setting</span></>} />);
-        expect(screen.queryByText('Auto-title')).toBeNull();
+        expect(screen.queryByText('Generate titles')).toBeNull();
 
         fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
         expect(screen.getByRole('region', { name: 'Settings' })).toHaveTextContent('Custom setting');
         expect(container.querySelector('.arc-message-list')).toBeNull();
         expect(container.querySelector('.arc-active')).toBeNull();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-title' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Generate titles' }));
         expect(controller.autoTitleEnabled).toBe(true);
         const followupBehavior = screen.getByRole('combobox', { name: 'Followup behavior' });
         expect([...followupBehavior.querySelectorAll('option')].map(option => option.textContent)).toEqual([
@@ -489,4 +581,10 @@ function makeWorkerProvider(): InferenceProvider {
             }
         },
     };
+}
+
+/** Picks the option labeled `label` in a `<select>`. */
+function selectOption(select: HTMLElement, label: string): void {
+    const option = within(select).getByRole('option', { name: label });
+    fireEvent.change(select, { target: { value: option.getAttribute('value') } });
 }

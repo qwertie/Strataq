@@ -31,6 +31,10 @@
       "types": "./dist/adapters/mobx-adapter.d.ts",
       "default": "./dist/adapters/mobx-adapter.js"
     },
+    "./harness-node": {
+      "types": "./dist/harness-node/index.d.ts",
+      "default": "./dist/harness-node/index.js"
+    },
     "./*.js": {
       "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
@@ -73,8 +77,10 @@
     "marked": "^15.0.0"
   },
   "peerDependencies": {
+    "@anthropic-ai/claude-agent-sdk": ">=0.3.346",
     "@jitl/quickjs-wasmfile-release-sync": ">=0.31.0",
     "@legendapp/state": ">=3.0.0-beta.1",
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "mobx": ">=6",
     "mobx-react": ">=7",
     "quickjs-emscripten-core": ">=0.31.0",
@@ -82,10 +88,16 @@
     "react-dom": ">=18"
   },
   "peerDependenciesMeta": {
+    "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    },
     "@jitl/quickjs-wasmfile-release-sync": {
       "optional": true
     },
     "@legendapp/state": {
+      "optional": true
+    },
+    "@modelcontextprotocol/sdk": {
       "optional": true
     },
     "mobx": {
@@ -99,11 +111,15 @@
     }
   },
   "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.346",
+    "@anthropic-ai/sdk": "^1.20.0",
     "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@legendapp/state": "3.0.0-beta.48",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.4.0",
     "@testing-library/react": "^16.0.0",
+    "@types/node": "^24.19.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "fake-indexeddb": "^6.0.0",
@@ -119,11 +135,15 @@
   },
   "testpack": {
     "keep": [
-      "@testing-library/*",
-      "@types/react",
-      "@types/react-dom",
+      "@anthropic-ai/claude-agent-sdk",
+      "@anthropic-ai/sdk",
       "@jitl/quickjs-wasmfile-release-sync",
       "@legendapp/state",
+      "@modelcontextprotocol/sdk",
+      "@testing-library/*",
+      "@types/node",
+      "@types/react",
+      "@types/react-dom",
       "fake-indexeddb",
       "jsdom",
       "mobx",
@@ -143,6 +163,7 @@
       "|\\.\\./adapters/mobx-adapter\\.js|$P/mobx|",
       "|\\.\\./adapters/legend-adapter\\.js|$P/legend|",
       "|\\.\\./plugins/browser-workspace\\.js|$P/web-sandbox|",
+      "|\\.\\./harness-node/.*|$P/harness-node|",
       "|\\.\\.[/\\\\].*|$P|"
     ],
     "verbose": true

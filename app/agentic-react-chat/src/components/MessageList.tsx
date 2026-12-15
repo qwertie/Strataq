@@ -20,6 +20,8 @@ import type {
     MarginNote,
     MarkdownRenderers,
     OutputPlugin,
+    SubagentRecord,
+    SubagentStatus,
     TextPostProcessor,
     ToolCallRecord,
     ToolPlugin,
@@ -192,14 +194,27 @@ export const MessageList = reactive(function MessageList(p: MessageListProps) {
             ) : (
                 turns.map((turn, idx) => {
                     if (turn.role === 'user') {
+                        const previous = findPreviousUserTurn(turns, idx);
+                        const isHandoff = previous?.harness && turn.harness
+                            && (previous.harness !== turn.harness || previous.model !== turn.model);
+                        const showHarness = previous?.harness !== turn.harness;
                         return (
-                            <UserTurnView
-                                key={turn.id}
-                                turn={turn}
-                                busy={controller.busy}
-                                rewindIcon={config.icons.rewind}
-                                onRewind={turnId => void controller.rewindTo(turnId)}
-                            />
+                            <React.Fragment key={turn.id}>
+                                {isHandoff && (
+                                    <div className="arc-handoff" role="separator">
+                                        {t('Model handoff: {from} → {to}', {
+                                            from: describeModel(previous, showHarness),
+                                            to: describeModel(turn, showHarness),
+                                        })}
+                                    </div>
+                                )}
+                                <UserTurnView
+                                    turn={turn}
+                                    busy={controller.busy}
+                                    rewindIcon={config.icons.rewind}
+                                    onRewind={turnId => void controller.rewindTo(turnId)}
+                                />
+                            </React.Fragment>
                         );
                     }
                     const isLast = idx === turns.length - 1;
@@ -228,6 +243,16 @@ export const MessageList = reactive(function MessageList(p: MessageListProps) {
             {p.footer}
         </div>
     );
+
+    /** Names the model of `turn`, prefixed by its harness's name if `withHarness`. */
+    function describeModel(turn: ChatTurn, withHarness: boolean): string {
+        const harness = controller.harnesses.find(item => item.id === turn.harness);
+        const model = controller.models.find(item => item.harnessId === turn.harness && item.id === turn.model);
+        const modelName = model?.name ?? turn.model;
+        return withHarness || !modelName
+            ? [harness?.name ?? turn.harness, modelName].filter(Boolean).join(' · ')
+            : modelName;
+    }
 
     function handleScroll() {
         const el = listRef.current;
@@ -522,12 +547,16 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
             const thinking = isActivelyThinking && index === parts.length - 1;
             const collapsed = annotation?.collapsed ?? !thinking;
             const notes = findNotesForBlock(controller.annotations.notes, turn.id, blockKey);
+            // Harnesses don't send reasoning to models of another harness
+            const label = turn.harness !== undefined && turn.harness !== controller.harness.id
+                ? <span className="arc-unseen" title={t("This isn't visible to the agent")}>{t('Reasoning')}</span>
+                : t('Reasoning');
             return (
                 <BlockGutter
                     annotation={annotation}
                     collapsed={collapsed}
-                    collapsedPreview={t('Reasoning')}
-                    header={thinking ? t('Thinking...') : t('Reasoning')}
+                    collapsedPreview={label}
+                    header={thinking ? t('Thinking...') : label}
                     hiddenSize={collapsed ? measureTextSize(reasoning) : undefined}
                     onChangeAnnotation={patch => handleSetAnnotation(blockKey, patch)}
                     onAddNote={() => handleAddNote(blockKey)}
@@ -578,15 +607,17 @@ function AssistantTurnView(p: AssistantTurnViewProps) {
                 />
             ) : undefined;
             return (
-                <ToolCallCard
-                    key={tc.id}
-                    record={tc}
-                    renderCard={p.toolRenderMap.get(tc.name)}
-                    annotation={annotation}
-                    onChangeAnnotation={patch => handleSetAnnotation(blockKey, patch)}
-                    onAddNote={() => handleAddNote(blockKey)}
-                    marginNotes={marginNotes}
-                />
+                <React.Fragment key={tc.id}>
+                    <ToolCallCard
+                        record={tc}
+                        renderCard={p.toolRenderMap.get(tc.name)}
+                        annotation={annotation}
+                        onChangeAnnotation={patch => handleSetAnnotation(blockKey, patch)}
+                        onAddNote={() => handleAddNote(blockKey)}
+                        marginNotes={marginNotes}
+                    />
+                    {tc.agent && <SubagentView agent={tc.agent} turnProps={p} />}
+                </React.Fragment>
             );
         }
         if (part.kind === 'questions') {
@@ -643,6 +674,36 @@ function getLegacyParts(turn: ChatTurn): TurnPart[] {
 }
 
 const EMPTY_PRIOR: readonly PriorTurnEntry[] = [];
+const SUBAGENT_STATUS_LABELS: Record<SubagentStatus, string> = {
+    running: 'Running',
+    done: 'Done',
+    stopped: 'Stopped',
+    failed: 'Failed',
+};
+
+/** A subagent's transcript under the tool call that started it, with a Stop button while it runs. */
+function SubagentView(p: { agent: SubagentRecord; turnProps: AssistantTurnViewProps }) {
+    const { agent } = p;
+    const isRunning = agent.status === 'running';
+    return (
+        <div className={`arc-subagent arc-subagent-${agent.status}`}>
+            <div className="arc-subagent-header" title={t("Only the subagent's report reaches the agent")}>
+                <span className="arc-subagent-name">
+                    {[agent.name ?? t('Subagent'), agent.model].filter(Boolean).join(' · ')}
+                </span>
+                <span className="arc-subagent-status">{t(SUBAGENT_STATUS_LABELS[agent.status])}</span>
+                {isRunning && (
+                    <button type="button" className="arc-btn arc-btn-danger"
+                        onClick={() => p.turnProps.controller.stopAgent(agent.id)}>
+                        {t('Stop')}
+                    </button>
+                )}
+            </div>
+            <AssistantTurnView {...p.turnProps} turn={agent.turn} isStreaming={isRunning} canRetry={false}
+                priorAssistantTurns={EMPTY_PRIOR} />
+        </div>
+    );
+}
 const PATH_LINE_RE = /^(.*?):(\d+)(?::\d+)?$/;
 
 function parsePathWithLine(rawPath: string): { path: string; line?: number } {
@@ -720,6 +781,10 @@ function findNotesForBlock(
         }
     }
     return out;
+}
+
+function findPreviousUserTurn(turns: readonly ChatTurn[], index: number): ChatTurn | undefined {
+    return turns.slice(0, index).findLast(turn => turn.role === 'user');
 }
 
 function formatTurnTimestamp(ms: number): string {

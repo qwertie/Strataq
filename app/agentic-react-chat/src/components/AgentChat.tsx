@@ -11,6 +11,7 @@ import { reactive, useWatched } from '../reactivity.js';
 import { cx } from '../styles.js';
 import { themeProps, type ChatTheme } from '../theme.js';
 import type {
+    AgentHarness,
     FileContextAction,
     InferenceProvider,
     MarkdownRenderers,
@@ -31,6 +32,9 @@ import { ThreadList } from './ThreadList.js';
 /** Props for `AgentChat`. */
 export interface AgentChatProps {
     controller?: ChatController;
+    /** Run the agent turns when there is no `controller` (see `ChatControllerOptions`). */
+    harnesses?: readonly AgentHarness[];
+    /** Shorthand for `harnesses: [makeApiHarness(provider)]`. */
     provider?: InferenceProvider;
     store?: ThreadStore;
     plugins?: readonly ToolPlugin[];
@@ -65,8 +69,8 @@ export interface AgentChatProps {
 
 /** Top-level chat shell combining thread sidebar, message list, composer, and right panel. */
 export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
-    if (!p.controller && !p.provider) {
-        throw new Error('AgentChat requires either a controller or a provider prop.');
+    if (!p.controller && !p.harnesses && !p.provider) {
+        throw new Error('AgentChat requires a controller, harnesses or provider prop.');
     }
 
     const ownedController = useMemo(() => {
@@ -74,13 +78,14 @@ export const AgentChat = reactive(function AgentChat(p: AgentChatProps) {
             return undefined;
         }
         return new ChatController({
-            provider: p.provider!,
+            harnesses: p.harnesses,
+            provider: p.provider,
             store: p.store,
             plugins: p.plugins ?? [makeQuestionPlugin(), makeHtmlPreviewPlugin()],
             systemPrompt: p.systemPrompt,
             autoTitle: p.autoTitle,
         });
-    }, [p.controller, p.provider, p.store]);
+    }, [p.controller, p.harnesses, p.provider, p.store]);
 
     const controller = useWatched(p.controller ?? ownedController!);
     const config = useChatConfig();

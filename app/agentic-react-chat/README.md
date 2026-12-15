@@ -13,6 +13,12 @@ workspaces (real folders + real Node.js execution).
 - **Pluggable inference providers** with **OpenAI** (`makeOpenAIProvider`) and **Anthropic**
   (`makeAnthropicProvider`) built in, preserving strict append-only multi-turn conversation history
   for local KV-cache prefix reuse.
+- **Pluggable agent harnesses:** `ChatController` runs turns through `AgentHarness`es;
+  `makeApiHarness(provider)` (used when you pass `provider`) runs the tool loop for an inference
+  API, and other harnesses can run their own loop and tools. Pass several `harnesses` to let the
+  user switch between them (and their models) mid-conversation. Subagents (Claude Code's, or the
+  API harness's `spawn_agent` with `makeApiHarness(provider, { subagents: true })`) appear under
+  the tool call that started them, each with its own Stop button.
 - **Pluggable tool & workspace modes:**
   - **Web mode (`agentic-react-chat/web-sandbox`):** `makeBrowserWorkspacePlugin` gives IndexedDB
     file storage (upload/download outside LLM context + storage quota estimate), multi-file
@@ -60,6 +66,8 @@ import { makeBrowserWorkspacePlugin } from 'agentic-react-chat/web-sandbox';
 const provider = makeOpenAIProvider({
     baseUrl: 'http://127.0.0.1:8080/v1',
     model: 'my-model',
+    // Optional: models offered in the Composer's model picker, or 'fetch' to ask the server
+    models: ['my-model', { id: 'my-big-model', name: 'Big', efforts: ['low', 'high'] }],
 });
 
 export function App() {
@@ -77,6 +85,36 @@ export function App() {
 }
 ```
 
+## Claude Code and Codex
+
+`agentic-react-chat/harness-node` wraps the Claude Code and Codex agents (which must be installed
+and signed in on the server) as harnesses that run on a Node server, while the chat and its tools
+stay in the browser. Claude Code needs the optional peer dependencies
+`@anthropic-ai/claude-agent-sdk` and `@modelcontextprotocol/sdk`; Codex needs only the `codex` CLI.
+
+```ts
+// Node server (here with the `ws` package)
+import { WebSocketServer } from 'ws';
+import { makeClaudeCodeHarness, makeCodexHarness, makeHarnessHost } from 'agentic-react-chat/harness-node';
+
+const host = makeHarnessHost([makeClaudeCodeHarness(), makeCodexHarness()]);
+new WebSocketServer({ host: '127.0.0.1', port: 8787 }).on('connection', socket => host.serve(socket));
+```
+
+```tsx
+// Browser
+const harnesses = makeRemoteHarnesses({
+    url: 'ws://127.0.0.1:8787',
+    harnesses: [{ id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }],
+});
+<AgentChat provider={provider} harnesses={harnesses} />;
+```
+
+> [!WARNING]
+> A harness host runs agents that can execute commands on its machine, and `serve` does no
+> authentication. Listen only on localhost, or check a token or the `Origin` header before passing
+> a connection to `serve`.
+
 ## Subpath exports
 
 | Import path | Purpose |
@@ -86,6 +124,7 @@ export function App() {
 | `agentic-react-chat/web-sandbox` | `makeBrowserWorkspacePlugin` (IndexedDB VFS + lazy QuickJS worker) |
 | `agentic-react-chat/legend` | `legendReactivityAdapter` for `@legendapp/state` |
 | `agentic-react-chat/mobx` | `mobxReactivityAdapter` for `mobx` + `mobx-react` |
+| `agentic-react-chat/harness-node` | Node only: Claude Code and Codex harnesses, `makeHarnessHost` |
 
 ## Developing
 

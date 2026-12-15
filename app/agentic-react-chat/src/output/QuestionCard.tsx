@@ -49,7 +49,8 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
         <div
             {...makePartProps(
                 p,
-                cx('arc-question-card', `arc-question-${record.status}`),
+                cx('arc-question-card', `arc-question-${record.status}`,
+                    record.source === 'harness' && 'arc-question-harness'),
             )}
             data-question-id={record.id}
             data-status={record.status}
@@ -57,6 +58,12 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
             <div className="arc-question-header">
                 <div className="arc-question-prompt">{record.question}</div>
                 <div className="arc-question-badges">
+                    {record.source === 'harness' && (
+                        <span className="arc-question-source" title={t('This question comes from the agent harness, '
+                            + 'not from the model')}>
+                            {t('Permission')}
+                        </span>
+                    )}
                     {record.async && (
                         <span className="arc-question-async-badge">
                             {t('Agent continues while waiting')}
@@ -73,6 +80,7 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
                     )}
                 </div>
             </div>
+            {record.detail && <pre className="arc-question-detail">{record.detail}</pre>}
 
             {record.status === 'pending' ? (
                 <form className="arc-question-form" onSubmit={handleSubmit}>
