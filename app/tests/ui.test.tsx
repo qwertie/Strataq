@@ -530,6 +530,66 @@ describe('App', () => {
         await act(async () => mounted.unmount());
     });
 
+    it('offers to save live settings as the defaults after they were applied', async () => {
+        const { LiveSettings } = await import('../src/ui/tabs/settings/LiveSettings.tsx');
+        const root = document.createElement('div');
+        const onApply = vi.fn(async () => MEMORY);
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<LiveSettings report={MEMORY} onApply={onApply}/>));
+        const input = [...root.querySelectorAll('label')].find(l => l.textContent?.startsWith('Conversations at once'))!
+            .querySelector('input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '3');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const button = (text: string) => [...root.querySelectorAll('button')].find(b => b.textContent === text)!;
+        await act(async () => button('Apply').click());
+        expect(onApply).toHaveBeenLastCalledWith({ concurrent: '3' }, false, []);
+        // The engine's report after the change
+        await act(async () => mounted.render(<LiveSettings report={{ ...MEMORY,
+            settings: { ...MEMORY.settings, concurrent: 3 } }} onApply={onApply}/>));
+        expect(button('Apply').disabled).toBe(true);
+        await act(async () => button('Apply and save as default').click());
+        expect(onApply).toHaveBeenLastCalledWith({}, true, ['concurrent']);
+        expect(button('Apply and save as default').disabled).toBe(true);
+        await act(async () => mounted.unmount());
+    });
+
+    it('shows the pools\' sizes as set, bounded by the memories\' sizes, with what the engine got', async () => {
+        const { LiveSettings } = await import('../src/ui/tabs/settings/LiveSettings.tsx');
+        const root = document.createElement('div');
+        document.body.append(root);
+        const GiB = 2 ** 30;
+        const report: MemoryReport = { ...MEMORY, settings: { ...MEMORY.settings, 'gpu-mib': '70000',
+            gpu_mib_actual: '50000', 'ram-mib': 8192, ram_mib_actual: 8192 }, memories: [...MEMORY.memories,
+            { id: 'ram', total: 32 * GiB, unified: false, uses: {}, blocks: [], extra: {} }] };
+        const mounted = createRoot(root);
+        await act(async () => mounted.render(<LiveSettings report={report} onApply={async () => report}/>));
+        const field = (label: string) => [...root.querySelectorAll('label')]
+            .find(l => l.textContent?.startsWith(label))!;
+        // The GPU's 64 GiB bound the setting the configuration gave, which the engine got less of
+        expect(field('GPU pool size (MiB) *').textContent).toContain('At most 65536');
+        await act(async () => field('GPU pool size (MiB)').querySelector('.infotip')!
+            .dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+        expect(document.body.textContent).toContain('* Actual memory allocation: 50000 MiB');
+        expect(field('RAM pool size (MiB)').textContent).not.toContain('*');
+        const input = field('RAM pool size (MiB)').querySelector('input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '40000');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(field('RAM pool size (MiB)').textContent).toContain('At most 32768');
+        // (the GPU's smallest pool is 1 GiB)
+        const gpuInput = field('GPU pool size (MiB)').querySelector('input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(gpuInput, '512');
+            gpuInput.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(field('GPU pool size (MiB)').textContent).toContain('At least 1024');
+        await act(async () => mounted.unmount());
+        root.remove();
+    });
+
     it("shows the RAM's experts that a GPU holds too as copies", async () => {
         const { MemoryBars } = await import('../src/ui/tabs/monitor/MemoryBars.tsx');
         const root = document.createElement('div');

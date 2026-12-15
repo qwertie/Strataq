@@ -17,7 +17,8 @@ const ON_OFF = [['on', t('On')], ['off', t('Off')]] as const;
  *  `live` supplies current values for help text and ranges that depend on them; `model`, the model whose figures a
  *  help table shows (all models' when it is undefined; no table for a model whose figures are unknown); `sizes`, its
  *  conversation sizes for help that quotes them. An empty field shows `defaultText` (the setting's default as the
- *  engine gives it), or the setting's own placeholder. */
+ *  engine gives it), or the setting's own placeholder. A setting whose `actual` figure in `live` differs from the
+ *  value shown gets an asterisk before its InfoTip, which gives the figure. */
 export const SettingField = observer(function SettingField(p: {
     setting: SettingInfo;
     value: Holder<string | true | undefined>;
@@ -31,12 +32,16 @@ export const SettingField = observer(function SettingField(p: {
     const s = p.setting, raw = p.value.get();
     const table = s.helpTable?.(p.model);
     const defaultText = p.defaultText ?? s.default;
+    const actual = s.actual ? p.live?.[s.actual] : undefined;
+    const isActualOther = actual != null && raw !== undefined && String(actual) !== String(raw);
     const common = {
-        label: s.label,
+        label: isActualOther ? `${s.label} *` : s.label,
         infoWidth: table?.rows.length ? 740 : undefined,
         info: <>
-            <code>{s.flag}</code>: {getHelp(s, p.live, p.sizes)}
+            <span className="setting-help"><code>{s.flag}</code>: {getHelp(s, p.live, p.sizes)}</span>
             {table?.rows.length ? <HelpTableView table={table}/> : undefined}
+            {isActualOther && <p>{t('* Actual memory allocation: {n} MiB',
+                { n: String(actual).replaceAll(',', ', ') })}</p>}
         </>,
         placeholder: s.placeholder ?? (defaultText ? t('default: {value}', { value: defaultText }) : t('default')),
         style: p.style,
@@ -58,8 +63,9 @@ export const SettingField = observer(function SettingField(p: {
     case 'folder':
         return <PathField {...common} kind={s.kind} value={text} startFolder={p.startFolder}/>;
     case 'int-list':
-        return <TextField {...common} value={text} error={raw === undefined || isIntList(raw) ? undefined
-            : t('Give whole numbers, separated by commas.')}/>;
+        return <TextField {...common} value={text} error={raw === undefined ? undefined
+            : !isIntList(raw) ? t('Give whole numbers, separated by commas.')
+            : getListError(String(raw), s.minEach?.(p.live ?? {}), s.maxEach?.(p.live ?? {}))}/>;
     case 'int':
     case 'number':
         // A value such as "auto" is not a number; edit it as text so that it is kept
@@ -81,6 +87,20 @@ export const SettingField = observer(function SettingField(p: {
         return label ? t('(default: {value})', { value: label }) : t('(default)');
     }
 });
+
+/** Gets the problem with the first number of int-list `value` above its maximum in `most`, if there is one: the
+ *  last of `most` serves the numbers beyond it. */
+function getListError(value: string, least: readonly number[] | undefined, most: readonly number[] | undefined) {
+    const numbers = value.split(',').map(Number);
+    const low = numbers.findIndex((n, i) => n < (getBoundAt(least, i) ?? -Infinity));
+    const high = numbers.findIndex((n, i) => n > (getBoundAt(most, i) ?? Infinity));
+    return low >= 0 ? t('At least {n}', { n: getBoundAt(least, low)! })
+        : high >= 0 ? t('At most {n}', { n: getBoundAt(most, high)! }) : undefined;
+
+    function getBoundAt(bounds: readonly number[] | undefined, i: number) {
+        return bounds?.length ? bounds[Math.min(i, bounds.length - 1)] : undefined;
+    }
+}
 
 /** Shows a setting's help table. */
 function HelpTableView(p: { table: HelpTable }) {

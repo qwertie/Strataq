@@ -15,8 +15,8 @@ export interface SettingInfo {
      *  name (getSettingName). */
     live?: boolean;
     label: string;
-    /** What it does, shown in an InfoTip. A function gets the live values and the model's conversation sizes, if
-     *  known, for help that quotes them. */
+    /** What it does, shown in an InfoTip with its line breaks. A function gets the live values and the model's
+     *  conversation sizes, if known, for help that quotes them. */
     help: string | ((s: LiveValues, sizes?: ConversationSizes) => string);
     /** A table shown below the help, for one model if one is chosen (otherwise for all). */
     helpTable?: (model?: SizedModel) => HelpTable;
@@ -30,6 +30,13 @@ export interface SettingInfo {
     unit?: string;
     min?: number | ((s: LiveValues) => number | undefined);
     max?: number | ((s: LiveValues) => number | undefined);
+    /** For an `int-list` setting: the most each number may be, in order; the last serves the numbers beyond it. */
+    maxEach?: (s: LiveValues) => readonly number[] | undefined;
+    /** For an `int-list` setting: the least each number may be, as `maxEach` gives the most. */
+    minEach?: (s: LiveValues) => readonly number[] | undefined;
+    /** Name of the live measurement to compare with this setting, e.g. `ram_mib_actual`. The field marks a
+     *  difference and shows the measurement in its help. */
+    actual?: string;
     /** Shown outside the "More settings" part of the model configuration editor. */
     basic?: boolean;
     /** The default of an engine option that the engine's `--list-settings` does not give (EngineSetting.default). */
@@ -60,18 +67,21 @@ const DRAFT_RULE_HELP = t('Which of the drafter\'s guessed words an answer keeps
     + 'model\'s likeliest words that together hold N% of its probability. Options marked * change the output '
     + 'distribution.', 'setting.draft-rule');
 
-/** Explains what the three expert skips have in common; the start of their help. */
-const EXPERT_SKIP_HELP = t('In each layer the model picks several experts for each token. An expert that is not in the '
-    + 'GPU may be left out (neither read nor computed) when these settings let every token of the step that picked it '
-    + 'go without it; the others keep their original weights. This speeds up decoding when experts are missing from '
-    + 'the GPU, and changes the answers. It does nothing while every expert is in the GPU, or while the GPU has free '
-    + 'room for more: then the expert is used and brought into the GPU. A left-out expert still counts as used when '
-    + 'the GPU chooses which experts to keep.', 'setting.expert-skips');
+/** Explains what the three expert skips have in common; the end of their help (getExpertSkipHelp). */
+const EXPERT_SKIP_HELP = t('How skipping experts works:\n'
+    + '• In each layer the model picks several experts for each token. An expert that is not in the GPU may be left '
+    + 'out (neither read nor computed) when these settings let every token of the step that picked it go without it. '
+    + 'The experts that are used keep their original weights.\n'
+    + '• This speeds up decoding while experts are missing from the GPU, and changes the answers.\n'
+    + '• It does nothing while every expert is in the GPU, or while the GPU has free room for more: then the expert '
+    + 'is used and brought into the GPU.\n'
+    + '• A left-out expert still counts as used when the GPU chooses which experts to keep.', 'setting.expert-skips');
 
 /** Tokens of the example in the help of the SSD's room for paused conversations. */
 const EXAMPLE_TOKENS = 500_000;
 
-/** Every setting Strataq shows, basic ones first, then in the order of the editor's advanced part. */
+/** Every setting Strataq shows, in the order the model configuration editor (`basic` ones at the top, the rest under
+ *  "More settings") and the Settings tab show them. */
 export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--pack', label: t('Model pack folder'), kind: 'folder', basic: true,
@@ -125,6 +135,14 @@ export const SETTINGS: readonly SettingInfo[] = [
             + ' ' + t('To go higher, raise the max and reload the model.'),
     },
     {
+        flag: '--tokens-max', live: true, label: t('Max tokens in all conversations'), kind: 'int',
+        unit: t('tokens'), basic: true,
+        min: s => getNumber(s['tokens-min']) ?? 0, defaultFrom: '--max-context',
+        help: s => t('The GPU token budget shared by all conversations.')
+            + (s.token_bytes ? ' ' + t('Each token takes about {n} bytes.', { n: fmt(s.token_bytes) }) : '')
+            + ' ' + t('If the largest two conversations do not fit, only one can run at a time.'),
+    },
+    {
         flag: '--ple-gguf', label: t('PLE table file'), kind: 'file', families: ['qwen'],
         help: t('The model\'s second GGUF file, which holds its per-layer token table.', 'setting.ple-gguf'),
     },
@@ -137,14 +155,18 @@ export const SETTINGS: readonly SettingInfo[] = [
             'setting.mtp'),
     },
     {
-        flag: '--gpu-mib', live: true, label: t('GPU pool size (MiB)'), kind: 'int-list',
+        // (gpu_size_mib, ram_size_mib: the memories' sizes; gpu_smallest_mib, ram_smallest_mib: the smallest pools
+        // the engine takes now; the Settings tab adds them, getMemorySizes)
+        flag: '--gpu-mib', live: true, label: t('GPU pool size (MiB)'), kind: 'int-list', actual: 'gpu_mib_actual',
+        minEach: s => getNumberList(s.gpu_smallest_mib), maxEach: s => getNumberList(s.gpu_size_mib),
         help: t('Size of the main graphics memory allocation. Used for dense weights, experts, conversations, prompt '
             + 'processing and the drafter. With the model split over several GPUs, give one size per GPU, separated '
             + 'by commas. Drag a GPU bar\'s divider on the Monitor tab to change it while the model runs.',
             'setting.gpu-mib'),
     },
     {
-        flag: '--ram-mib', live: true, label: t('RAM pool size (MiB)'), kind: 'int', min: 0,
+        flag: '--ram-mib', live: true, label: t('RAM pool size (MiB)'), kind: 'int', actual: 'ram_mib_actual',
+        min: s => getNumber(s.ram_smallest_mib) ?? 0, max: s => getNumber(s.ram_size_mib),
         help: t('System memory the engine\'s pool takes for experts that do not fit in the GPU and for paused '
             + 'conversations.', 'setting.ram-mib'),
     },
@@ -166,7 +188,8 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--rows', live: true, label: t('Rows per step'), kind: 'int', min: s => getNumber(s.concurrent) ?? 1,
-        max: 8,
+        // (an engine that does not report its most rows is one of those that run 8)
+        max: s => getNumber(s.rows_capacity) ?? 8,
         help: t('Most tokens computed in each pass through the model. More rows can raise throughput but need more '
             + 'experts at once, so the more VRAM and RAM you have, the more rows you can afford.', 'setting.rows'),
     },
@@ -176,13 +199,6 @@ export const SETTINGS: readonly SettingInfo[] = [
         max: s => getNumber(s.slots),
         help: t('Limits active conversations and idle GPU caches together. Extra conversations wait, or are paused to '
             + 'RAM or SSD; higher-priority requests run first.', 'setting.vram-conversations'),
-    },
-    {
-        flag: '--tokens-max', live: true, label: t('Max conversation tokens (all)'), kind: 'int', unit: t('tokens'),
-        min: s => getNumber(s['tokens-min']) ?? 0, defaultFrom: '--max-context',
-        help: s => t('The GPU token budget shared by all conversations.')
-            + (s.token_bytes ? ' ' + t('Each token takes about {n} bytes.', { n: fmt(s.token_bytes) }) : '')
-            + ' ' + t('If the largest two conversations do not fit, only one can run at a time.'),
     },
     {
         flag: '--tokens-min', live: true, label: t('Min conversation tokens'), kind: 'int', unit: t('tokens'),
@@ -219,7 +235,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--lookahead', live: true, label: t('Max lookahead'), kind: 'int', min: 0,
         max: s => (getNumber(s.rows) ?? 1) - 1,
-        help: t('Most tokens the drafter guesses ahead for each conversation, within the rows that are free.',
+        help: t('The most tokens the drafter guesses ahead for each conversation, within the rows that are free.',
             'setting.lookahead'),
     },
     {
@@ -304,25 +320,26 @@ export const SETTINGS: readonly SettingInfo[] = [
         flag: '--expert-skip-hack', live: true, label: t('Experts a token may skip'), kind: 'int',
         min: s => -(getNumber(s.expert_skip_hack_max) ?? 9) - 1, max: s => getNumber(s.expert_skip_hack_max) ?? 9,
         risky: true,
-        help: EXPERT_SKIP_HELP + ' ' + t('This many of each token\'s lowest-ranked experts may be left out. With '
-            + 'Qwen3.8-Flash-Next we recommend at most 3 (the top 7 of its 10 always used). At 3, the most likely '
-            + 'next token matched a run without skipping 97.5-98.2% of the time (top-1 agreement; perplexity '
-            + 'x1.005-1.011), measured with engine 0.1.42 on 28 chat prompts on an RTX 3060 12 GB (IQ3_XXS) and an '
-            + 'RTX A4000 16 GB (Q2_0). A negative number -R keeps each token\'s top R experts instead (-7 is 3 '
-            + 'here); --route-tail-skip R is its older form. 0: off.', 'setting.expert-skip-hack'),
+        help: getExpertSkipHelp(t('How many of each token\'s lowest-ranked experts may be left out. 0: off.\n'
+            + 'A negative number -R keeps each token\'s top R experts instead: with Qwen3.8-Flash-Next\'s 10 '
+            + 'experts, -7 is the same as 3. --route-tail-skip R is its older form.\n\n'
+            + 'With Qwen3.8-Flash-Next we recommend at most 3, so that its top 7 experts are always used. At 3, the '
+            + 'most likely next token matched a run without skipping 97.5-98.2% of the time (top-1 agreement; '
+            + 'perplexity x1.005-1.011). Measured with engine 0.1.42 on 28 chat prompts, on an RTX 3060 12 GB '
+            + '(IQ3_XXS) and an RTX A4000 16 GB (Q2_0).', 'setting.expert-skip-hack')),
     },
     {
         flag: '--expert-drop-pct-hack', live: true, label: t('Skip experts under (% of weight)'),
         kind: 'int', unit: '%', min: 0, max: 100, risky: true,
-        help: EXPERT_SKIP_HELP + ' ' + t('An expert may be left out when its share of the token\'s weight is '
-            + 'below this percent. 0: off.', 'setting.expert-drop-pct-hack'),
+        help: getExpertSkipHelp(t('An expert may be left out when its share of the token\'s weight is below this '
+            + 'percent. 0: off.', 'setting.expert-drop-pct-hack')),
     },
     {
         flag: '--disk-skip-hack', live: true, label: t('Experts a token may skip from the SSD'),
         kind: 'int', min: 0, max: s => getNumber(s.expert_skip_hack_max) ?? 9, risky: true,
-        help: EXPERT_SKIP_HELP + ' ' + t('Like "Experts a token may skip", for the experts that would be read '
-            + 'from the SSD because neither the GPU nor the RAM holds them: those reads are the slowest. 0: off.',
-            'setting.disk-skip-hack'),
+        help: getExpertSkipHelp(t('Like "Experts a token may skip", for the experts that would be read from the SSD '
+            + 'because neither the GPU nor the RAM holds them: those reads are the slowest. 0: off.',
+        'setting.disk-skip-hack')),
     },
     {
         flag: '--route-prior-pct', live: true, label: t('Bias toward loaded experts'), kind: 'int',
@@ -406,6 +423,16 @@ export function isIntList(value: string | true): boolean {
 /** Gets a reported value if it is a number. */
 export function getNumber(v: number | string | undefined): number | undefined {
     return typeof v === 'number' ? v : undefined;
+}
+
+/** Gets the help of an expert skip: what it does (`own`), then what the three have in common. */
+function getExpertSkipHelp(own: string) {
+    return own + '\n\n' + EXPERT_SKIP_HELP;
+}
+
+/** Gets a reported list of numbers separated by commas (or one number) as numbers. */
+function getNumberList(v: number | string | undefined) {
+    return v == null ? undefined : String(v).split(',').map(Number);
 }
 
 function minOf(...values: (number | string | undefined)[]) {
