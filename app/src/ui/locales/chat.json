@@ -391,5 +391,55 @@
         "pt": "iniciando…",
         "ru": "запуск…",
         "zh": "启动中…"
+    },
+    "App mode": {
+        "de": "App-Modus",
+        "es": "Modo app",
+        "fr": "Mode application",
+        "ja": "アプリモード",
+        "ko": "앱 모드",
+        "pt": "Modo app",
+        "ru": "Режим приложения",
+        "zh": "应用模式"
+    },
+    "Web mode": {
+        "de": "Web-Modus",
+        "es": "Modo web",
+        "fr": "Mode web",
+        "ja": "Webモード",
+        "ko": "웹 모드",
+        "pt": "Modo web",
+        "ru": "Веб-режим",
+        "zh": "网页模式"
+    },
+    "MCP Tools": {
+        "de": "MCP-Werkzeuge",
+        "es": "Herramientas MCP",
+        "fr": "Outils MCP",
+        "ja": "MCP ツール",
+        "ko": "MCP 도구",
+        "pt": "Ferramentas MCP",
+        "ru": "Инструменты MCP",
+        "zh": "MCP 工具"
+    },
+    "The model works in a folder on this computer and can run Node.js programs.": {
+        "de": "Das Modell arbeitet in einem Ordner auf diesem Computer und kann Node.js-Programme ausführen.",
+        "es": "El modelo trabaja en una carpeta de este equipo y puede ejecutar programas de Node.js.",
+        "fr": "Le modèle travaille dans un dossier de cet ordinateur et peut exécuter des programmes Node.js.",
+        "ja": "モデルはこのコンピューターのフォルダーで作業し、Node.js プログラムを実行できます。",
+        "ko": "모델이 이 컴퓨터의 폴더에서 작업하며 Node.js 프로그램을 실행할 수 있습니다.",
+        "pt": "O modelo trabalha numa pasta deste computador e pode executar programas Node.js.",
+        "ru": "Модель работает в папке на этом компьютере и может запускать программы Node.js.",
+        "zh": "模型在这台电脑的一个文件夹中工作，可以运行 Node.js 程序。"
+    },
+    "The model's workspace is a sandbox in the browser.": {
+        "de": "Der Arbeitsbereich des Modells ist eine Sandbox im Browser.",
+        "es": "El espacio de trabajo del modelo es un entorno aislado en el navegador.",
+        "fr": "L’espace de travail du modèle est un bac à sable dans le navigateur.",
+        "ja": "モデルの作業領域はブラウザー内のサンドボックスです。",
+        "ko": "모델의 작업 공간은 브라우저 안의 샌드박스입니다.",
+        "pt": "O espaço de trabalho do modelo é um ambiente isolado no navegador.",
+        "ru": "Рабочее пространство модели — песочница в браузере.",
+        "zh": "模型的工作区是浏览器中的沙盒。"
     }
 }

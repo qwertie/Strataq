@@ -14,7 +14,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { type ToolOutcome } from '../../../base/mcp-types.ts';
 import { isDesktopApp, pickPath } from '../../common/desktop.ts';
-import { Button } from '../../common/fields.tsx';
 import { callApi, getApiKey, server$ } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
 import { mcpOverview$, mcpServers$, ToolServers } from './ToolServers.tsx';
@@ -43,7 +42,6 @@ export const ChatTab = observer(function ChatTab() {
     const mcpOverview = mcpOverview$.get();
     // Stable ref backing a single dynamic MCP plugin so ChatController always sees live tools without remounting
     const mcpToolsRef = useRef<readonly ToolDefinition[]>([]);
-    const [mcpOpen, setMcpOpen] = useState(false);
     const theme = useStrataqTheme();
 
     const mcpStateKey = useMemo(() => {
@@ -134,42 +132,30 @@ export const ChatTab = observer(function ChatTab() {
     }, [controller]);
 
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-            <div style={{
-                display: 'flex', alignItems: 'center', gap: 10, padding: '4px 12px',
-                borderBottom: '1px solid var(--border)', background: 'var(--panel)', fontSize: 12,
-            }}>
-                <span className="pill">
-                    {agentAccess ? t('App mode (local folder & Node.js)') : t('Web mode (browser sandbox)')}
+        <AgentChat
+            key={agentAccess ? 'app' : 'web'}
+            controller={controller}
+            theme={theme}
+            markdownRenderers={MARKDOWN_RENDERERS}
+            emptyState={model
+                ? t('Ask {model} something.', { model: model.modelName })
+                : t('Load a model on the Models tab to chat with it.')}
+            renderThreadListFooter={settingsButton => <>
+                {settingsButton}
+                <span className="pill" title={agentAccess
+                    ? t('The model works in a folder on this computer and can run Node.js programs.')
+                    : t('The model\'s workspace is a sandbox in the browser.')}>
+                    {agentAccess ? t('App mode') : t('Web mode')}
                 </span>
-                {!model && (
-                    <span className="muted">{t('Load a model on the Models tab to chat with it.')}</span>
-                )}
-                <div style={{ flex: 1 }}/>
-                <Button onClick={() => setMcpOpen(v => !v)}>
+            </>}
+            renderSettings={defaultItems => <>
+                {defaultItems}
+                <h3 style={{ margin: '12px 0 0', fontSize: 14 }}>
                     {t('MCP Tools')}{enabledServers.length ? ` (${enabledServers.length})` : ''}
-                </Button>
-            </div>
-            {mcpOpen && (
-                <div style={{
-                    padding: '10px 14px', borderBottom: '1px solid var(--border)', background: 'var(--panel)',
-                    maxHeight: 280, overflow: 'auto',
-                }}>
-                    <ToolServers/>
-                </div>
-            )}
-            <div style={{ flex: 1, minHeight: 0 }}>
-                <AgentChat
-                    key={agentAccess ? 'app' : 'web'}
-                    controller={controller}
-                    theme={theme}
-                    markdownRenderers={MARKDOWN_RENDERERS}
-                    emptyState={model
-                        ? t('Ask {model} something.', { model: model.modelName })
-                        : t('Load a model on the Models tab to chat with it.')}
-                />
-            </div>
-        </div>
+                </h3>
+                <ToolServers/>
+            </>}
+        />
     );
 });
 
