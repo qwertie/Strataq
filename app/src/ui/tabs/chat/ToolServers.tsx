@@ -49,8 +49,9 @@ export const ToolServers = observer(function ToolServers() {
     return (
         <FlexColumn gap={6}>
             <div className="muted small">
-                {t('The model can use the tools of the servers you tick. Tools run programs on this computer with '
-                    + 'your rights, so tick only servers you trust.', 'tools.help')}
+                {t('MCP servers are small programs that give the model new abilities, such as searching the web or '
+                    + 'reading a database. Tick a server to let the model use its tools in the Chat tab. Tools run on '
+                    + 'this computer with your rights, so add only servers you trust.', 'tools.help')}
             </div>
             {overview?.servers.map(s =>
                 <FlexRow key={s.name} gap={6} align="baseline">
@@ -61,14 +62,16 @@ export const ToolServers = observer(function ToolServers() {
                     </span>
                 </FlexRow>)}
             {overview && !overview.servers.length && !overview.error &&
-                <div className="muted small">{t('No MCP servers are listed yet: add them to the list below.')}</div>}
+                <div className="muted small">{t('No servers yet: add one below.')}</div>}
             {overview?.error && <div className="error-box">{overview.error}</div>}
             {error && <div className="error-box">{error}</div>}
-            {overview && <Expander title={t('Edit the server list')}>
+            {overview && <Expander title={t('Add or edit servers')} initiallyOpen={!overview.servers.length}>
                 <FlexColumn gap={6}>
                     <div className="muted small">
-                        {t('{file}, in Claude Desktop\'s format: paste its mcpServers block as is. Optional '
-                            + 'settings: timeout_s, start_timeout_s, max_result_chars, max_rounds.',
+                        {t('Paste the settings from a server\'s setup page: most give a block for Claude Desktop that '
+                            + 'starts with "mcpServers", and this list uses the same format. For several servers, put '
+                            + 'them all in one "mcpServers" block. Saved in {file}. Optional limits, in a "settings" '
+                            + 'block: timeout_s, start_timeout_s, max_result_chars, max_rounds.',
                         { file: overview.file }, 'tools.file-help')}
                     </div>
                     <textarea className="mono" rows={8} value={draft ?? overview.text} placeholder={EXAMPLE}
@@ -103,8 +106,11 @@ function holdServer(name: string): Holder<boolean> {
 }
 
 function describeServer(s: McpServerStatus): string {
-    return s.state === 'ready' ? t('Tools: {n}', { n: s.tools.length })
-        : s.state === 'starting' ? t('starting…') : `${s.state}${s.error ? `: ${s.error}` : ''}`;
+    return s.state === 'ready'
+        ? t('Tools ({n}): {names}', { n: s.tools.length, names: s.tools.map(tool => tool.name).join(', ') })
+        : s.state === 'starting' ? t('starting…')
+        : s.state === 'failed' ? t('Failed: {error}', { error: s.error ?? '' })
+        : `${t('Stopped')}${s.error ? `: ${s.error}` : ''}`;
 }
 
 function loadSavedServers(): string[] {

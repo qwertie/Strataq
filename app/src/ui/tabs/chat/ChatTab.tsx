@@ -151,7 +151,7 @@ export const ChatTab = observer(function ChatTab() {
             renderSettings={defaultItems => <>
                 {defaultItems}
                 <h3 style={{ margin: '12px 0 0', fontSize: 14 }}>
-                    {t('MCP Tools')}{enabledServers.length ? ` (${enabledServers.length})` : ''}
+                    {t('MCP Tools')}
                 </h3>
                 <ToolServers/>
             </>}
