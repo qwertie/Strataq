@@ -130,10 +130,27 @@ inline constexpr auto kCompiledGeometries = detail::get_geometries(CompiledShape
 /// The names of CompiledShapes, in its order.
 inline constexpr auto kCompiledShapeNames = detail::get_names(CompiledShapes{});
 
-/// Makes the shape at `index` in CompiledShapes the one whose kernel instances run (the loaded model's).
-inline void set_kernel_shape(int index) { detail::kernel_shape = index; }
-/// Gets the sizes of the shape whose kernel instances run; the reference stays valid for the whole program.
-inline const ModelGeometry& get_kernel_geometry() { return kCompiledGeometries[detail::kernel_shape]; }
+namespace detail {
+/// The running shape's sizes, less the parts the loaded model lacks (set_kernel_shape).
+inline ModelGeometry kernel_geometry = kCompiledGeometries[0];
+}  // namespace detail
+
+/// Makes the shape at `index` in CompiledShapes the one whose kernel instances run, for the loaded model `model`.
+/// A model without hyper-connections or an indexer (Qwen3.6) runs on a shape that has them: get_kernel_geometry then
+/// reports them absent, so host code sizes the residual and the indexer by the model.
+inline void set_kernel_shape(int index, const ModelGeometry& model) {
+    detail::kernel_shape = index;
+    ModelGeometry g = kCompiledGeometries[index];
+    g.family = model.family;
+    if (!model.has_hyper_connections())
+        g.hc = g.hc_lr = 0;
+    if (!model.has_indexer())
+        g.idx_q_heads = g.idx_key_dim = 0;   // idx_block stays: the page pool's unit is counted in it
+    detail::kernel_geometry = g;
+}
+/// Gets the sizes of the shape whose kernel instances run, less the parts the loaded model lacks; the reference
+/// stays valid for the whole program.
+inline const ModelGeometry& get_kernel_geometry() { return detail::kernel_geometry; }
 
 /// Calls the template lambda `f` with the shape type (FlashNext, ...) whose kernel instances run, and returns its
 /// result.  A launcher wraps its body in it: `with_kernel_shape([&]<class Shape>() { kernel<Shape><<<...>>>(...); })`.

@@ -387,24 +387,16 @@ int Model::apply_options(LoadState& ls) {
     o.mtp_max_t = window_rows.model;
     strata::core::layer_set_shared_early(!o.shared_late);
     if (!o.native_preset.empty()) {
+        bool has_ple = true;   // Qwen3.6 has no PLE table
         try {
             // every shard of the model (<name>-0000N-of-0000M.gguf beside --native).  A missing shard is an error
             // here: it used to be skipped, leaving a model with some tensors absent and a later error, or none.
             o.native_shards = strata::gguf_split_paths(o.native_preset);
-            // a model family Strata recognises but has no engine path for yet (Qwen3.6-35B-A3B) is refused here,
-            // with a message that says so, before anything else about the file is judged
-            {
-                const strata::GgufFile meta(o.native_shards.front());
-                const std::string why = strata::model_family_not_supported(strata::model_family(meta));
-                if (strata::model_family(meta) != strata::ModelFamily::Unknown && !why.empty()) {
-                    std::fprintf(stderr, "error: strata generate: --model %s: %s\n", o.native_preset.c_str(), why.c_str());
-                    return 2;
-                }
-            }
             // --ple-gguf defaults to the shard that holds the PLE table, found by name: shard 2 of the ISTA files
-            // and of Unsloth's UD-Q4_K_XL, shard 1 of Swift's
-            if (o.ple_gguf.empty() && !o.no_ple) {
-                const strata::GgufModel model(o.native_shards);
+            // and of Unsloth's UD-Q4_K_XL, shard 1 of Swift's.  A family without the table (Qwen3.6) runs without PLE.
+            const strata::GgufModel model(o.native_shards);
+            has_ple = strata::model_family(model.meta()) != strata::ModelFamily::Qwen35Moe;
+            if (o.ple_gguf.empty() && !o.no_ple && has_ple) {
                 size_t at = 0;
                 if (model.find("per_layer_token_embd.weight", &at) != nullptr) o.ple_gguf = o.native_shards[at];
             }
@@ -412,7 +404,9 @@ int Model::apply_options(LoadState& ls) {
             std::fprintf(stderr, "error: strata generate: --model %s: %s\n", o.native_preset.c_str(), e.what());
             return 2;
         }
-        if (o.no_ple || o.ple_gguf.empty()) {
+        if (!has_ple)
+            o.no_ple = true;
+        else if (o.no_ple || o.ple_gguf.empty()) {
             std::fprintf(stderr, "error: strata generate: --model requires --ple-gguf (the PLE key is native too), and no "
                                  "shard of the model holds per_layer_token_embd.weight\n");
             return 2;
@@ -420,8 +414,9 @@ int Model::apply_options(LoadState& ls) {
         o.stream_token = true;
         o.gr_native_mmvf = true;
         o.native_bf16 = o.native_bf16_extra = true;
-        o.native_ple_key = o.native_moe_combine = o.native_gdn = o.native_router = true;
-        o.native_qsa = o.native_qsa_indexer = o.native_rope = o.native_ple_postops = true;
+        o.native_moe_combine = o.native_gdn = o.native_router = true;
+        o.native_qsa = o.native_qsa_indexer = o.native_rope = true;
+        o.native_ple_key = o.native_ple_postops = !o.no_ple;
         if (o.native_head_gguf.empty()) o.native_head_gguf = o.native_preset;
         if (o.native_dense_gguf.empty()) {
             // every shard of the model (<name>-0000N-of-0000M.gguf beside --native), then the PLE shard: a split
@@ -433,7 +428,7 @@ int Model::apply_options(LoadState& ls) {
                 strata::GgufFile pg(o.ple_gguf);
                 if (const strata::MetaValue* v = pg.get("general.architecture")) ple_only = v->s == "strata-ple";
             } catch (const std::exception&) {}
-            if (!ple_only &&
+            if (has_ple && !ple_only &&
                 std::find(o.native_dense_gguf.begin(), o.native_dense_gguf.end(), o.ple_gguf) == o.native_dense_gguf.end())
                 o.native_dense_gguf.push_back(o.ple_gguf);
         }
@@ -637,7 +632,7 @@ int Model::read_geometry(LoadState& ls) {
                 std::fprintf(stderr, "error: strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
                 return 1;
             }
-            strata::core::set_kernel_shape(shape);
+            strata::core::set_kernel_shape(shape, g);
             const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
             if (const strata::MetaValue* v = model_gguf.get(p + "rope.freq_base")) ls.gguf_rope_base = v->num();
             if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.type")) ls.gguf_rope_type = v->s;
@@ -1399,7 +1394,7 @@ int Model::load_ple(LoadState& ls) {
         }
         ss.ple.emb_dev = ple_emb_dev;
         ss.ple.scratch = ple_scratch;
-    } else {
+    } else if (g.family != strata::ModelFamily::Qwen35Moe) {   // (Qwen3.6 has no PLE)
         std::fprintf(stderr,
                      "strata generate: PLE OFF by explicit --no-ple diagnostic request.\n"
                      "  The tokens below are NOT this model's; this is only useful for A/B measurement.\n");

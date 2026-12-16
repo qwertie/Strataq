@@ -1,10 +1,10 @@
 // tests/core/model_family_test.cpp - the model families (NEW-MODELS-PLAN.md T0) on synthetic GGUFs: no model, no GPU.
 //
-//   * the architecture guard accepts qwen4exp and qwen35moe and refuses anything else; the engine's guard refuses
-//     qwen35moe with "not ... yet" (no engine path for Qwen3.6 before T1);
+//   * the architecture guard and the engine's guard accept qwen4exp and qwen35moe and refuse anything else;
 //   * geometry_from_gguf reads Qwen3.6-35B-A3B's real metadata values (hidden 2048, 40 + 1 MTP layers, 32 GDN V
 //     heads, conv 8192, no hyper-connections, no indexer) and Flash-Next's as exactly the compiled defaults;
-//   * Qwen4-35B-A3B's metadata (qwen4exp at other sizes, an MTP block after the trunk) gives its compiled shape;
+//   * Qwen4-35B-A3B's metadata (qwen4exp at other sizes, an MTP block after the trunk) gives its compiled shape, and
+//     so does Qwen3.6's (its missing hyper-connections and indexer are not compared);
 //   * the layout tables, on tiny files of either family: a complete file passes (a qwen4exp one with an MTP block
 //     and merged tensors too), a wrong shape, a missing tensor and (qwen35moe) a tensor the table does not name are
 //     refused, naming the tensor.
@@ -247,9 +247,7 @@ int main(int argc, char** argv) {
         check(strata::check_architecture(a).empty(), "the architecture guard accepts qwen35moe");
         check(strata::check_architecture(b).empty(), "the architecture guard accepts qwen4exp");
         check(strata::check_architecture(c).find("'llama'") != std::string::npos, "and refuses llama, naming it");
-        const std::string e = strata::check_engine_architecture(a);
-        check(e.find("Qwen3.6-35B-A3B") != std::string::npos && e.find("does not run it yet") != std::string::npos,
-              "the engine guard refuses Qwen3.6: recognised, not supported yet");
+        check(strata::check_engine_architecture(a).empty(), "the engine guard runs qwen35moe");
         check(strata::check_engine_architecture(b).empty(), "the engine guard runs qwen4exp");
         std::vector<Kv> kv = metadata("qwen35moe", kQwen36, 8);
         for (auto it = kv.begin(); it != kv.end(); ++it)
@@ -280,10 +278,11 @@ int main(int argc, char** argv) {
               "Qwen3.6 attention: 16 Q / 2 KV x 256, no indexer, no hyper-connections");
         check(g.n_expert == 256 && k == 8 && g.n_ff == 512 && g.n_ff_shexp == 512 && g.n_vocab == 248320,
               "Qwen3.6 MoE: 256 experts top-8, FF 512, shared 512; vocab 248320");
-        check(!get_kernel_mismatch(g).empty(), "Qwen3.6 does not match the compiled kernels");
+        std::string why;
+        check(strata::core::find_kernel_shape(g, why) == 1, "Qwen3.6 runs on Qwen4-35B's compiled shape" +
+                                                                (why.empty() ? std::string() : ": " + why));
         const fs::path q4 = d.path / "q4g.gguf";
         fixture::write(q4, metadata("qwen4exp", kQwen4, 248320), {});
-        std::string why;
         const bool ok4 = geometry_of(q4, g, k, err);
         check(ok4 && g.n_layers == 40 && g.n_mtp_layers == 1 && k == 8 && strata::core::find_kernel_shape(g, why) == 1,
               "Qwen4-35B-A3B: 40 trunk layers + 1 MTP block, the second compiled shape" +

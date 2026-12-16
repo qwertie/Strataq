@@ -103,13 +103,17 @@ inline int find_kernel_shape(const ModelGeometry& g, std::string& why) {
 /// Gets the first geometry field that differs from the compiled shape `c`, as "<what> is <got>, this engine's kernels
 /// are built for <want>"; empty when none.  n_expert and top-k are run-time sizes (the Coder ships 256 experts),
 /// n_vocab is the embedding's business, and the kernels never run the MTP blocks a file carries after the trunk.
+/// A model without hyper-connections or an indexer (Qwen3.6) runs on a shape that has them, whatever its family:
+/// the kernels of those parts are not run, so their sizes are not compared.
 inline std::string get_compiled_geometry_difference(const ModelGeometry& g, const ModelGeometry& c) {
-    if (g.family != c.family)
+    const bool plain = !g.has_hyper_connections(), dense = !g.has_indexer();
+    if (g.family != c.family && !plain && !dense)
         return std::string("the model is ") + strata::model_family_title(g.family) + ", this engine's kernels are built "
                "for " + strata::model_family_title(c.family);
     struct F {
         const char* what;
         int64_t got, want;
+        bool skip = false;
     };
     const F fields[] = {
         {"embedding_length", g.n_embd, c.n_embd},
@@ -124,15 +128,15 @@ inline std::string get_compiled_geometry_difference(const ModelGeometry& g, cons
         {"attention.head_count", g.n_head, c.n_head},
         {"attention.head_count_kv", g.n_head_kv, c.n_head_kv},
         {"attention.key_length", g.head_dim, c.head_dim},
-        {"attention.indexer.head_count", g.idx_q_heads, c.idx_q_heads},
-        {"attention.indexer.key_length", g.idx_key_dim, c.idx_key_dim},
-        {"hyper_connection.count", g.hc, c.hc},
-        {"hyper_connection.low_rank", g.hc_lr, c.hc_lr},
+        {"attention.indexer.head_count", g.idx_q_heads, c.idx_q_heads, dense},
+        {"attention.indexer.key_length", g.idx_key_dim, c.idx_key_dim, dense},
+        {"hyper_connection.count", g.hc, c.hc, plain},
+        {"hyper_connection.low_rank", g.hc_lr, c.hc_lr, plain},
         {"expert_feed_forward_length", g.n_ff, c.n_ff},
         {"expert_shared_feed_forward_length", g.n_ff_shexp, c.n_ff_shexp},
     };
     for (const F& f : fields)
-        if (f.got != f.want) {
+        if (!f.skip && f.got != f.want) {
             char buf[256];
             std::snprintf(buf, sizeof buf, "%s is %lld, this engine's kernels are built for %lld", f.what,
                           (long long) f.got, (long long) f.want);

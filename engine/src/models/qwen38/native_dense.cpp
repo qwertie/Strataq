@@ -58,6 +58,7 @@ bool hc_q8_env() {
     // unset / auto = on for gfx12 (RDNA4: the R9700 decode +2.5 to +4%, KL 0.0003-0.0010 over its noise floor) unless
     // STRATA_GFX12_DEFAULTS=0; also on for gfx1151 (Strix Halo, STRATA_HC_Q8=0 turns it off), off elsewhere
     static const bool on = [] {
+        if (!get_kernel_geometry().has_hyper_connections()) return false;   // Qwen3.6: no hyper-connections
         if (const int choice = get_hc_q8_choice(); choice >= 0) return choice == 1;
 #if defined(STRATA_USE_HIP)
         {   // Strix Halo (gfx1151): on by default (decode +9.5%, json/code/tool/chat/agent +7.9..+10.7%); the answers differ in

@@ -3,7 +3,7 @@
 // Strata was written for one model (Qwen3.8-Flash-Next, `qwen4exp`).  Qwen3.6-35B-A3B (`qwen35moe`) is a close
 // cousin (same tokenizer, the same Gated-DeltaNet + gated-attention 3:1 layer pattern, the same head dims), so the
 // reader, the geometry and the layout tables know both.  The ENGINE runs only the families `model_family_runs`
-// names; a recognised family it does not run yet is refused with `model_family_not_supported`, not mis-run.
+// names; any other is refused with `model_family_not_supported`, not mis-run.
 //
 // No dependencies: the GGUF reader (the architecture guard) and the core geometry both include this.
 #pragma once
@@ -48,17 +48,14 @@ inline const char* model_family_title(ModelFamily f) {
     }
 }
 
-/// Whether Flash-Next's engine path runs the family.  Qwen3.6 has an engine path of its own (src/models/qwen36), which the
-/// CUDA and HIP builds of `strata` switch to at the top of main(); on Flash-Next's path the family is refused with
-/// `model_family_not_supported`.
-inline bool model_family_runs(ModelFamily f) { return f == ModelFamily::Qwen4Exp; }
+/// Whether the paged Qwen engine (strata-qwen4) runs the family: Qwen3.6 runs there on Qwen4-35B's kernels, with
+/// its plain residual and dense attention; it also has an engine of its own (src/models/qwen36, strata-q36).
+inline bool model_family_runs(ModelFamily f) { return f != ModelFamily::Unknown; }
 
-/// The refusal for a recognised family the engine does not run (empty when it runs it).
+/// The refusal for a family the engine does not run (empty when it runs it).
 inline std::string model_family_not_supported(ModelFamily f) {
     if (model_family_runs(f)) return {};
-    if (f == ModelFamily::Unknown) return "this is not a model family Strata knows";
-    return std::string(model_family_title(f)) + " (architecture '" + model_family_arch(f) +
-           "') has an engine path of its own; this one does not run it yet. Use a Qwen3.8-Flash-Next model file";
+    return "this is not a model family Strata knows";
 }
 
 }  // namespace strata
