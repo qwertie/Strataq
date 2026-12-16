@@ -61,7 +61,7 @@ export interface GenerateOptions {
 }
 
 /**
- *  A running engine program (`strata-qwen4`, `strata-ds41`, `strata-q36`) and the line protocol on its standard
+ *  A running engine program (`strata-qwen4`, `strata-ds41`) and the line protocol on its standard
  *  input and output (docs/contracts/requests.md): `RUN` generations whose events come back prefixed with their
  *  request id, `ASK` commands whose replies are prefixed with their command id, and untagged `STATS` and `STATUS`
  *  lines.
@@ -100,8 +100,6 @@ export class Engine extends EventEmitter {
     /** Marked diagnostics kept apart from progress, with their original positions for startup excerpts. */
     private readonly logErrors: { index: number; line: string }[] = [];
     private nextId = 1;
-    /** Limits generations in flight on engines that cannot queue requests themselves (`strata-q36`). */
-    private readonly slots = new Semaphore(Infinity);
 
     private constructor(command: EngineCommand) {
         super();
@@ -184,8 +182,6 @@ export class Engine extends EventEmitter {
             await engine.stop();
             throw new Error('This engine is too old: it does not speak the request-ID protocol.');
         }
-        if (!engine.info.request_queue)
-            engine.slots.limit = Number(engine.info.request_capacity) || 1;
         return engine;
     }
 
@@ -212,10 +208,8 @@ export class Engine extends EventEmitter {
         const queue = new AsyncQueue<string>();
         const onAbort = () => this.write(`CANCEL ${id}`);
         options.signal?.throwIfAborted();
-        await this.slots.acquire();
         let finished = false;
         try {
-            options.signal?.throwIfAborted();
             if (!this.isRunning)
                 throw new ProblemError(this.describeStop('The engine stopped'));
             this.requests.set(id, queue);
@@ -239,7 +233,6 @@ export class Engine extends EventEmitter {
             if (!finished)
                 this.write(`CANCEL ${id}`);
             this.requests.delete(id);
-            this.slots.release();
         }
     }
 
@@ -557,26 +550,4 @@ function addStats(a: LegStats, b: LegStats): LegStats {
         decodeMs: a.decodeMs + b.decodeMs, finish: b.finish, reused: a.reused,
         draftsAccepted: add(a.draftsAccepted, b.draftsAccepted), draftsOffered: add(a.draftsOffered, b.draftsOffered),
     };
-}
-
-/** Limits how many callers hold a slot at once. */
-class Semaphore {
-    limit: number;
-    private held = 0;
-    private readonly waiting: (() => void)[] = [];
-
-    constructor(limit: number) {
-        this.limit = limit;
-    }
-
-    async acquire() {
-        while (this.held >= this.limit)
-            await new Promise<void>(resolve => this.waiting.push(resolve));
-        this.held++;
-    }
-
-    release() {
-        this.held--;
-        this.waiting.shift()?.();
-    }
 }

@@ -9,10 +9,13 @@ export interface EngineProgram {
     name: string;
     /** File names the program had before, without `.exe`, which older model configurations may still give in `exe`. */
     formerNames?: readonly string[];
+    /** Engine programs that this one replaced, without `.exe`. A model configuration whose `exe` names one runs the
+     *  newest build of this program instead, with this program's arguments (an old build of that program would not
+     *  understand them). */
+    replacedNames?: readonly string[];
     /** The model configuration `arch` value of its model. */
     arch: string;
-    /** Other `arch` values it runs. An engine whose own `arch` another engine runs this way runs only when a model
-     *  configuration names it in `exe`. */
+    /** Other `arch` values it runs. */
     otherArchs?: readonly string[];
     /** Short name of its model, for readers. */
     model: string;
@@ -22,12 +25,10 @@ export interface EngineProgram {
 
 /** The engine programs. A family's main engine comes before its others: `getEngine` picks the first of a family. */
 export const ENGINES: readonly EngineProgram[] = [
-    { name: 'strata-qwen4', formerNames: ['strata-q38'], arch: 'qwen4exp', otherArchs: ['qwen35moe'],
-        model: 'Qwen3.8 and Qwen4', packFiles: ['native_experts.txt', 'index.txt'] },
+    // strata-q36 was Qwen3.6's own engine
+    { name: 'strata-qwen4', formerNames: ['strata-q38'], replacedNames: ['strata-q36'], arch: 'qwen4exp',
+        otherArchs: ['qwen35moe'], model: 'Qwen3.8, Qwen4 and Qwen3.6', packFiles: ['native_experts.txt', 'index.txt'] },
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
-    // Qwen3.6's own engine, which strata-qwen4 replaces. It takes a GGUF through --model, so a pack folder cannot
-    // identify it.
-    { name: 'strata-q36', arch: 'qwen35moe', model: 'Qwen3.6', packFiles: [] },
 ];
 
 /** A built engine program that the server found on its computer. */
@@ -72,7 +73,7 @@ export interface EngineManifest {
  *  goes up by one whenever an older or newer engine package would not work with the app, and the app takes only engine
  *  packages whose manifest gives this number (ci/installer-packaging/README.md). Builds of a checkout have no manifest,
  *  and are taken as they are. */
-export const APP_CONTRACT = 1;
+export const APP_CONTRACT = 2;
 
 /** Tells whether the engine package of `manifest` speaks this app's contract (APP_CONTRACT). */
 export function isFittingPackage(manifest: EngineManifest | undefined): manifest is EngineManifest {
@@ -230,16 +231,19 @@ export function getEngine(config: ModelConfig): EngineProgram {
     return (named && runs(named) ? named : undefined)
         ?? ENGINES.find(runs)
         ?? named
-        ?? (!config.arch && /q36|qwen3\.?6/i.test(config.exe ?? '') ? ENGINES.find(e => e.arch === 'qwen35moe')
-            : undefined)
         ?? ENGINES.find(e => getFamily({ arch: e.arch }) === family)!;
 }
 
 /** Finds the engine program that the file `exe` (a path) is a build of, from its file name: the program's name or
- *  one of its former names. */
+ *  one of its former names, or the program that replaced the one it names. */
 export function findEngineOfProgram(exe: string): EngineProgram | undefined {
     const name = getProgramName(exe);
-    return ENGINES.find(e => e.name === name || e.formerNames?.includes(name));
+    return ENGINES.find(e => e.name === name || e.formerNames?.includes(name) || e.replacedNames?.includes(name));
+}
+
+/** Tells whether the file `exe` (a path) is a build of an engine program that another one replaced. */
+export function isReplacedProgram(exe: string): boolean {
+    return findEngineOfProgram(exe)?.replacedNames?.includes(getProgramName(exe)) === true;
 }
 
 /** Gets the path `exe` with an engine program's former file name replaced by its current one (`strata-q38.exe`
@@ -247,7 +251,7 @@ export function findEngineOfProgram(exe: string): EngineProgram | undefined {
 export function getRenamedProgram(exe: string): string {
     const name = getProgramName(exe), engine = findEngineOfProgram(exe);
     const at = exe.lastIndexOf(name);
-    return engine && engine.name !== name ? exe.slice(0, at) + engine.name + exe.slice(at + name.length) : exe;
+    return engine?.formerNames?.includes(name) ? exe.slice(0, at) + engine.name + exe.slice(at + name.length) : exe;
 }
 
 /** Gets the `arch` of the model in a pack folder from the names of the files in it, or undefined if the folder

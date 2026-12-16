@@ -130,25 +130,6 @@ describe('Engine lifecycle', () => {
         await expect(starting).rejects.toThrow('too old');
     });
 
-    it('does not run a request cancelled while waiting for a slot', async () => {
-        const starting = start();
-        child.stdout.write('READY 8192 requests\n');
-        const engine = await starting;
-        const first = engine.generate([1], { maxNew: 1 });
-        const firstResult = first.next();
-        await new Promise(resolve => setImmediate(resolve));
-        const abort = new AbortController();
-        const second = engine.generate([2], { maxNew: 1, signal: abort.signal }).next();
-        const rejected = expect(second).rejects.toMatchObject({ name: 'AbortError' });
-        abort.abort();
-        child.stdout.write('R r1 DONE 1 1 1 1 length\n');
-        await firstResult;
-        await first.return(undefined);
-        await rejected;
-        expect(child.stdin.read()?.toString()).not.toContain('RUN r2');
-        child.emit('exit', 0);
-    });
-
     it('keeps the STATUS text the engine says while it loads, before READY and after it', async () => {
         const seen: (string | undefined)[] = [];
         const starting = start(status => seen.push(status));

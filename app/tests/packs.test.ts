@@ -213,8 +213,6 @@ describe('model configurations', () => {
         expect(getModelArgs('M.gguf', { arch: 'qwen4exp', pack: 'P' }, [], q)).toEqual(['--pack', 'P', '--model',
             'M.gguf', '--expert-profile-save', save, '--expert-cache', 'auto']);
         expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [], 'strata-ds41')).toEqual(['--pack', 'P']);
-        expect(getModelArgs('M.gguf', { arch: 'qwen35moe', pack: 'P' }, [], 'strata-q36')).toEqual(['--model',
-            'M.gguf']);
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {
@@ -313,8 +311,8 @@ describe('model configurations', () => {
         expect(existsSync(out + '.part')).toBe(false);
     });
 
-    it("makes a Qwen3.6 pack once and passes its files to strata-qwen4, or to strata-q36 if named, without saving "
-        + 'them', async () => {
+    it("makes a Qwen3.6 pack once and passes its files to strata-qwen4, also if strata-q36 is named, without "
+        + 'saving them', async () => {
         const folder = path.join(scratch, 'qwen36');
         await mkdir(folder);
         const file = path.join(folder, 'Q36.gguf');
@@ -348,7 +346,7 @@ describe('model configurations', () => {
         const relative = { ...entry, config: { ...entry.config, cwd: 'qwen36', model: 'Q36.gguf' } };
         expect((await prepareModel(relative)).config.args).toEqual(prepared.config.args);
         const own = { ...entry, config: { ...entry.config, exe: 'strata-q36.exe', arch: 'qwen35moe' } };
-        expect((await prepareModel(own)).config.args).toEqual(['--model', file, '--max-context', '4096']);
+        expect((await prepareModel(own)).config.args).toEqual(prepared.config.args);
         await rm(path.join(pack, 'tokenizer', 'vocab.json'));
         await Promise.all([prepareModel(entry, line => steps.push(line)),
             prepareModel(relative, line => steps.push(line))]);

@@ -136,8 +136,6 @@ export function getPackFolder(file: string): string {
  *  save what it learns of its experts' use and its drafter, unless the model configuration's `args` choose others. */
 export function getModelArgs(file: string, { pack, drafter, expertProfile }: PreparedModel, args: readonly string[],
     engine: string): string[] {
-    if (engine === 'strata-q36')
-        return ['--model', file];       // Qwen3.6's own engine reads its GGUF; the pack is its tokenizer
     if (engine !== 'strata-qwen4')
         return ['--pack', pack];
     return ['--pack', pack, '--model', file,

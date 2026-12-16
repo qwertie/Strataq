@@ -141,7 +141,7 @@ describe('findEngineError', () => {
     it('prefers marked errors to later usage text, progress and shutdown output', () => {
         expect(findEngineError(['error: strata-qwen4: unknown argument: --wrong', 'usage: strata-qwen4 [options]',
             'strata-qwen4: stopped'], 2)).toBe('unknown argument: --wrong');
-        expect(findEngineError(['strata-q36: ERROR: GPU launch failed', 'strata-q36: cleaning up'], 3))
+        expect(findEngineError(['strata-ds41: ERROR: GPU launch failed', 'strata-ds41: cleaning up'], 3))
             .toBe('GPU launch failed');
         expect(findEngineError(['strata: FATAL GPU launch failure', 'strata: cleaning up'], 3))
             .toBe('FATAL GPU launch failure');
@@ -155,7 +155,7 @@ describe('findEngineError', () => {
     it("finds the last line of an engine that refused to go on, without the program's name", () => {
         expect(findEngineError(log, 1)).toBe("layer 0's experts are IQ2_XXS/IQ2_XS (ggml types 16/17), which this "
             + 'engine has no GPU kernels for');
-        expect(findEngineError(['strata-q36: output.weight is TQ1_0, which the native MMVQ does not take'], 1))
+        expect(findEngineError(['strata-qwen4: output.weight is TQ1_0, which the native MMVQ does not take'], 1))
             .toBe('output.weight is TQ1_0, which the native MMVQ does not take');
         expect(findEngineError(['ds4 gguf mv: job 3 unsupported'], 2)).toBe('job 3 unsupported');
         expect(findEngineError(['iq_embed_rows: bad arguments'], 1)).toBe('iq_embed_rows: bad arguments');

@@ -56,8 +56,8 @@ export interface ModelConfig {
 }
 
 /** The settings a new model configuration starts with, which the benchmark's standard settings also use (with every
- *  "hack" off): a 240,000-token conversation limit (the paged engines set less than 300 bytes aside per token of it at
- *  start, CONVERSATION_SIZES; Qwen3.6 sets aside about 50 KiB, so lower it there), temperature 0.7 with typical draft
+ *  "hack" off): a 240,000-token conversation limit (the engines set less than 300 bytes aside per token of it at start,
+ *  and about 2.5 KiB for Qwen3.6: CONVERSATION_SIZES), temperature 0.7 with typical draft
  *  acceptance, the drafter automatic, and the engine's defaults for the rest (strata-qwen4 skips a few experts where
  *  that measured faster). */
 export const NEW_MODEL_CONFIG

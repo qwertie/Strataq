@@ -355,7 +355,7 @@ describe('App', () => {
 
     it('forgets the error of a load that lacked its engine when a download finishes', async () => {
         window.location.hash = 'models';
-        const missing = 'The engine for Qwen3.8 and Qwen4 (strata-qwen4) is not on this computer yet.';
+        const missing = 'The engine for Qwen3.8, Qwen4 and Qwen3.6 (strata-qwen4) is not on this computer yet.';
         ANSWERS['/api/status'] = { ...STATUS, model: undefined };
         ANSWERS['/api/model-configs/iq3_s/load'] =
             new Response(JSON.stringify({ error: { message: missing } }), { status: 500 });
@@ -378,7 +378,7 @@ describe('App', () => {
 
     it('looks for the engine again in the model configuration editor when a download finishes', async () => {
         window.location.hash = 'models';
-        const missing = 'strata-qwen4, the engine for Qwen3.8 and Qwen4, is not on this computer yet.';
+        const missing = 'strata-qwen4, the engine for Qwen3.8, Qwen4 and Qwen3.6, is not on this computer yet.';
         const exe = 'C:/engines/strata-qwen4.exe';
         ANSWERS['/api/engines/check'] = { builds: {}, canBuild: false } satisfies EngineCheck;
         await withModelList({ configs: [{ name: 'q4', file: 'C:/user-data/q4.json',

@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-import { getEngine, getPackArch, getRenamedProgram, type EngineBuild, type EngineCheck } from '../base/engines.ts';
+import { getEngine, getPackArch, getRenamedProgram, isReplacedProgram, type EngineBuild, type EngineCheck }
+    from '../base/engines.ts';
 import { getArg, getFamily, setArg, type ModelConfig, type ModelConfigEntry } from '../base/model-configs.ts';
 import { getUsableLibDir } from '../base/gpu-library-paths.ts';
 import { findPictureReaderWeights } from '../packs/companions.ts';
@@ -30,14 +31,15 @@ export async function prepareModel(entry: ModelConfigEntry, log: (line: string) 
 }
 
 /** Gets the command that starts the engine of a model configuration (one that prepareModel returned, if it has a
- *  `model`): its `exe`, or the newest build of its model's engine among `engines`. Its log goes in `logsFolder` unless
+ *  `model`): its `exe`, or the newest build of its model's engine among `engines` if it has none or it names a
+ *  replaced engine program (strata-q36). Its log goes in `logsFolder` unless
  *  it names its own. Relative paths in the model configuration start from its `cwd`, which starts from the model
  *  configuration file's folder; the engine's own arguments are relative to `cwd` too, since the engine runs there. */
 export function getEngineCommand(entry: ModelConfigEntry, logsFolder: string, engines: EngineFolders): EngineCommand {
     const p = entry.config;
     const cwd = getWorkingFolder(entry);
-    const program: Omit<EngineBuild, 'builtAt'> = p.exe ? { exe: findProgram(path.resolve(cwd, p.exe)), libDirs: [] }
-        : getEngineBuild(entry, engines);
+    const program: Omit<EngineBuild, 'builtAt'> = p.exe && !isReplacedProgram(p.exe)
+        ? { exe: findProgram(path.resolve(cwd, p.exe)), libDirs: [] } : getEngineBuild(entry, engines);
     const env = addLibDirs({ ...process.env, ...p.env },
         [...(p.lib_dirs ?? []).map(d => path.resolve(cwd, d)), ...program.libDirs]);
     const backend = p.backend ?? program.backend;
@@ -208,8 +210,6 @@ function getArgsWithoutDrafterIfOff(p: ModelConfig, args: string[]): string[] {
     if (p.mtp !== false && p.drafting !== 'off')
         return args;
     let out = ['--mtp', '--spec-min-p', '--batch-mtp'].reduce((kept, flag) => setArg(kept, flag, undefined), args);
-    if (getEngine(p).name === 'strata-q36')
-        return out;
     out = setArg(out, '--drafter', 'off');
     if (p.drafting === 'off' || !['--suffix-draft', '--lookup-chain'].some(flag => Number(getArg(out, flag)) > 0))
         out = setArg(out, '--lookahead', '0');
