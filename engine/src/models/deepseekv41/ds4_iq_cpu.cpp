@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Peasant Smith and the Project Maya contributors (MIT; https://github.com/mw00/project-maya, v1.1.17).
 // Ported into Strata (third_party/project-maya/NOTICE.md, LICENSE); changes are in the git history of this file.
 // src/ds4/ds4_iq_cpu.cpp - a GGUF's low-bit experts on the CPU lane (see ds4_gguf_cpu.hpp): sends each layer to the
-// trellis rows (ds4_tq_cpu.cpp) or to ggml-cpu's row dots (ds4_gg_cpu.cpp).  MXFP4, the source format, has its own CPU
-// rows (ds4_gguf_cpu.cpp).
+// trellis rows (ds4_tq_cpu.cpp) or to ggml-cpu's row dots (ds4_gg_cpu.cpp).  A layer of MXFP4 alone, the source format,
+// has its own CPU rows (ds4_gguf_cpu.cpp); an MXFP4 down beside low-bit gate / up takes ggml-cpu's.
 #include "ds4_gguf_cpu.hpp"
 
 namespace strata::ds4::gguf {

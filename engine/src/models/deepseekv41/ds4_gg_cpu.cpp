@@ -1,7 +1,8 @@
 // Strata. The CPU lane of the DeepSeek-V4.1 engine path for ggml's block types (Q2_K .. IQ1_M, the experts of a
-// requantized model).  Where the CPU has AVX2 they take Strata's Q8F rows (q8f.hpp: the activations rounded per 32
-// values, as the device rounds them), otherwise ggml-cpu's own row dots (type traits: vec_dot over the Q8_K
-// activation of vec_dot_type), one row at a time.
+// requantized model, and MXFP4 beside them).  Where the CPU has AVX2 they take Strata's Q8F rows (q8f.hpp: the
+// activations rounded per 32 values, as the device rounds them), otherwise ggml-cpu's own row dots (type traits:
+// vec_dot over the Q8_K activation of vec_dot_type), one row at a time.  MXFP4 has no Q8F rows: it always takes
+// ggml-cpu's dot, over Q8_0 activations (an F16 scale per 32 values: not quite the device's F32 one).
 #include "ds4_gguf_cpu.hpp"
 
 #include <cmath>
@@ -40,10 +41,11 @@ size_t act_size(int act, int k) { return act == kActQ8F ? kc::q8f_bytes(k) : row
 
 bool gg_cpu_type(int type) {
     // every type ggml-cpu has a row dot for (ds4_gguf.cu's known types); the i-quants with a device kernel are usually
-    // placed in VRAM, but a pack may hand any of them to this lane
+    // placed in VRAM, but a pack may hand any of them to this lane.  MXFP4 (39) comes here only beside a low-bit type
+    // (a layer of MXFP4 alone takes ds4_gguf_cpu.cpp's rows)
     switch (type) {
         case 10: case 11: case 12: case 13: case 14: case 16: case 17: case 18: case 19: case 20: case 21: case 22:
-        case 23: case 29: return true;
+        case 23: case 29: case 39: return true;
         default: return false;
     }
 }

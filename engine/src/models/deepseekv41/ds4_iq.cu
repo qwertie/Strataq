@@ -53,27 +53,29 @@ template <> struct Ty<kQ3_K> { static constexpr int B = 110, TAB = 0, MIN = 0; }
 // the dense matrices' 5- and 6-bit K-quants (GEMV only: ds4_iq's mv; not an expert type)
 template <> struct Ty<kQ5_K> { static constexpr int B = 176, TAB = 0, MIN = 1; };
 template <> struct Ty<kQ6_K> { static constexpr int B = 210, TAB = 0, MIN = 0; };
-// MXFP4 (ds4_gguf.cu's own kernels everywhere else): a block of 32 values, an E8M0 scale then 16 code bytes; the light
-// sets take it too
-constexpr int kMXFP4 = 39;
-template <> struct Ty<kMXFP4> { static constexpr int B = 17, TAB = 0, MIN = 0; };
+// MXFP4: a block of 32 values, an E8M0 scale then 16 code bytes (laid out as IQ4_NL's); its codebook, ggml's
+// kvalues_mxfp4 (the E2M1 values doubled), is the first 4 words of its table.  A layer of MXFP4 alone takes
+// ds4_gguf.cu's own kernels but for the light sets; one that mixes it with a low-bit type (an MXFP4 down) takes all of
+// these.
+template <> struct Ty<kMXFP4> { static constexpr int B = 17, TAB = 4, MIN = 0; };
 template <int T> constexpr int kQK = T == kMXFP4 || T == kIQ4_NL ? 32 : 256;   // values a block
 static_assert(sizeof(block_iq2_xxs) == 66 && sizeof(block_iq2_xs) == 74 && sizeof(block_iq2_s) == 82 &&
                   sizeof(block_iq3_xxs) == 98 &&
                   sizeof(block_iq3_s) == 110 && sizeof(block_iq4_xs) == 136 && sizeof(block_q4_K) == 144 &&
                   sizeof(block_q2_K) == 84 && sizeof(block_q3_K) == 110 && sizeof(block_iq1_s) == 50 &&
-                  sizeof(block_iq1_m) == 56 && sizeof(block_iq4_nl) == 18,
+                  sizeof(block_iq1_m) == 56 && sizeof(block_iq4_nl) == 18 && sizeof(block_mxfp4) == 17,
               "ggml's block sizes");
 
 template <int T>
 __host__ __device__ __forceinline__ size_t row_bytes_t(int k) { return (size_t) (k / kQK<T>) * Ty<T>::B; }
 
-// the type's codebook into shared memory (u32 words; IQ4_XS: its 16 values, from bytes - an int8 table's alignment)
+// the type's codebook into shared memory (u32 words; IQ4_XS, IQ4_NL, MXFP4: its 16 values, from bytes - an int8 table's
+// alignment)
 template <int T>
 __device__ __forceinline__ void load_tab(uint32_t* tab) {
-    if constexpr (T == kIQ4_XS || T == kIQ4_NL) {
+    if constexpr (T == kIQ4_XS || T == kIQ4_NL || T == kMXFP4) {
         if (threadIdx.x < 4) {
-            const uint8_t* kv = (const uint8_t*) kvalues_iq4nl + 4 * threadIdx.x;
+            const uint8_t* kv = (const uint8_t*) (T == kMXFP4 ? kvalues_mxfp4 : kvalues_iq4nl) + 4 * threadIdx.x;
             tab[threadIdx.x] = (uint32_t) kv[0] | (uint32_t) kv[1] << 8 | (uint32_t) kv[2] << 16 | (uint32_t) kv[3] << 24;
         }
     } else if constexpr (Ty<T>::TAB > 0) {
@@ -93,6 +95,11 @@ __device__ __forceinline__ uint32_t ld2(const uint8_t* p) {   // 4 bytes from a 
 }
 __device__ __forceinline__ uint32_t ld4(const uint8_t* p) { return *(const uint32_t*) p; }
 __device__ __forceinline__ float h2f(const uint8_t* p) { return __half2float(__ushort_as_half(*(const uint16_t*) p)); }
+// an MXFP4 block's E8M0 scale byte e as 2^(e - 128): ggml's GGML_E8M0_TO_FP32_HALF (the codes are the E2M1 values
+// doubled)
+__device__ __forceinline__ float e8m0_half(uint32_t e) {
+    return __uint_as_float(e < 2 ? 0x00200000u << e : (e - 1) << 23);
+}
 // 7 sign bits (bits 0..6 of v) -> the 8 signs, bit 7 their parity (ggml's ksigns_iq2xs)
 __device__ __forceinline__ uint32_t ksigns8(uint32_t v) {
     v &= 127u;
@@ -189,8 +196,7 @@ __device__ __forceinline__ void decode_b(const uint8_t* __restrict__ b, int ib, 
             s.q[i] = v.x;
             s.q[4 + i] = v.y;
         }
-        const uint32_t e = b[0];   // 2^(e - 128): ggml's GGML_E8M0_TO_FP32_HALF (the codes are the E2M1 values doubled)
-        s.d = __uint_as_float(e < 2 ? 0x00200000u << e : (e - 1) << 23);
+        s.d = e8m0_half(b[0]);
         s.s0 = s.s1 = 1;
         (void) ib;
         (void) tab;
@@ -501,9 +507,9 @@ __device__ __forceinline__ void deq8(const uint8_t* __restrict__ row, int kb, in
         for (int j = 0; j < 4; ++j) w[j] = dl * (float) (int8_t) (c0 >> (8 * j));
 #pragma unroll
         for (int j = 0; j < 4; ++j) w[4 + j] = dl * (float) (int8_t) (c1 >> (8 * j));
-    } else if constexpr (T == kIQ4_NL) {
-        const float dl = h2f(b);
-        const uint8_t* qs = b + 2 + 8 * (p & 1);
+    } else if constexpr (T == kIQ4_NL || T == kMXFP4) {   // (value j in byte j's low nibble, j + 16 in its high one)
+        const float dl = T == kMXFP4 ? e8m0_half(b[0]) : h2f(b);
+        const uint8_t* qs = b + (T == kMXFP4 ? 1 : 2) + 8 * (p & 1);
         const int8_t* kv = (const int8_t*) tab;
 #pragma unroll
         for (int j = 0; j < 8; ++j) w[j] = dl * (float) kv[p < 2 ? qs[j] & 15 : qs[j] >> 4];
@@ -1349,6 +1355,7 @@ bool tc_ok() {   // as ds4_gguf.cu's: sm_70 and later, STRATA_DS4_NO_TC=1 keeps 
         case kQ4_K: F(kQ4_K); break;       \
         case kQ2_K: F(kQ2_K); break;       \
         case kQ3_K: F(kQ3_K); break;       \
+        case kMXFP4: F(kMXFP4); break;     \
         default: return false;       \
     }
 
@@ -1487,18 +1494,10 @@ bool light_set(const SetArgs& a, bool gu, cudaStream_t s) {
     strata_ds4_launch(light_q8_kernel, gq, kThreads, 0, s, gu ? a.xf : nullptr, gu ? nullptr : a.xh, a.idx, a.ldx, K, a.bounds,
                                             a.row0, b->q, b->d);
     if (gu) {
-        if (a.tg == kMXFP4) {
-            launch_light<kMXFP4, true>(a, *b, s);
-            return true;
-        }
 #define LG_(T) launch_light<T, true>(a, *b, s)
         DS4_IQ_SWITCH(a.tg, LG_)
 #undef LG_
     } else {
-        if (a.td == kMXFP4) {
-            launch_light<kMXFP4, false>(a, *b, s);
-            return true;
-        }
 #define LD_(T) launch_light<T, false>(a, *b, s)
         DS4_IQ_SWITCH(a.td, LD_)
 #undef LD_
@@ -1764,7 +1763,7 @@ bool supported(int t) {
 bool known(int t) { return block_bytes(t) > 0; }
 
 int block_values(int t) {
-    if (t == kIQ4_NL) return 32;   // (ggml's QK4_NL: the only type here whose block is not 256 values)
+    if (t == kIQ4_NL || t == kMXFP4) return 32;   // (ggml's QK4_NL and QK_MXFP4: the types here of 32-value blocks)
     return is_tq(t) ? 128 : block_bytes(t) > 0 ? 256 : 0;
 }
 
@@ -1785,6 +1784,7 @@ int block_bytes(int t) {
         case kIQ1_S: return Ty<kIQ1_S>::B;
         case kIQ1_M: return Ty<kIQ1_M>::B;
         case kIQ4_NL: return Ty<kIQ4_NL>::B;
+        case kMXFP4: return Ty<kMXFP4>::B;
         default: return 0;
     }
 }
@@ -1811,6 +1811,7 @@ const char* name(int t) {
         case kIQ1_S: return "IQ1_S";
         case kIQ1_M: return "IQ1_M";
         case kIQ4_NL: return "IQ4_NL";
+        case kMXFP4: return "MXFP4";
         default: return "?";
     }
 }
@@ -1951,7 +1952,7 @@ static unsigned grid_for(long long items) {
 bool f16_rows_ok(int type) {   // (the DS4_IQ_SWITCH list)
     switch (type) {
         case kIQ2_XXS: case kIQ2_XS: case kIQ2_S: case kIQ3_XXS: case kIQ3_S: case kIQ4_XS: case kIQ1_S: case kIQ1_M:
-        case kIQ4_NL: case kQ4_K: case kQ2_K: case kQ3_K:
+        case kIQ4_NL: case kQ4_K: case kQ2_K: case kQ3_K: case kMXFP4:
             return true;
         default:
             return false;

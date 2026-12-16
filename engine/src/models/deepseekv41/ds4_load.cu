@@ -490,12 +490,10 @@ bool Model::Impl::expert_layout_mx(Layer& l, std::string& err) {
         off += align256(bytes);
     }
     l.lay.fmt = gg::kFmtMXFP4;
-    if (!gg::mx_experts(l.lay) && (gg::expert_type(l.lay, 0) != gg::expert_type(l.lay, 1) ||
-                                   gg::expert_type(l.lay, 0) == gg::kTypeMXFP4 ||
-                                   gg::expert_type(l.lay, 2) == gg::kTypeMXFP4)) {
+    // (all MXFP4: ds4_gguf.cu's own kernels; any other mix, an MXFP4 down under low-bit gate / up included: ds4_iq's)
+    if (gg::expert_type(l.lay, 0) != gg::expert_type(l.lay, 1)) {
         err = P + ": gate / up / down of types " + gg::type_name(l.lay.K[0]) + " / " +
-              gg::type_name(l.lay.K[1]) + " / " + gg::type_name(l.lay.K[2]) +
-              " (gate and up must match; MXFP4 does not mix with the others)";
+              gg::type_name(l.lay.K[1]) + " / " + gg::type_name(l.lay.K[2]) + " (gate and up must match)";
         return false;
     }
     l.blob = off;

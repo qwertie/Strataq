@@ -613,6 +613,7 @@ std::vector<uint8_t> q_rand(int type, int n, int k) {
             case gg::iq::kQ4_K: put(o, d), put(o + 2, 0.5f * d); break;
             case gg::iq::kQ2_K: put(o + 80, d), put(o + 82, 0.5f * d); break;
             case gg::iq::kQ3_K: put(o + 108, d); break;
+            case gg::kTypeMXFP4: w[o] = (uint8_t) (119 + rng() % 4); break;   // (E8M0: weights up to 2^-6 .. 2^-3 x 6)
             default: put(o, d); break;   // (the i-quants: d first)
         }
     }
@@ -1011,10 +1012,14 @@ void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
                 yp[i] = yo[i].data();
             }
             gg::iq_cpu_down(fm, E.mat(e, 2), hp, n, yp, 0, D);
-            /// Decodes the CPU reference's Q8F (kk / 32 F32 scales, then kk int8) or ggml Q8_K activations
-            /// (block_q8_K: F32 d, int8 qs[256], int16 bsums[16]).
+            /// Decodes the CPU reference's Q8F (kk / 32 F32 scales, then kk int8), ggml Q8_K (block_q8_K: F32 d,
+            /// int8 qs[256], int16 bsums[16]) or ggml Q8_0 activations (MXFP4's, ggml's own decode).
             auto get_activation_values = [](int type, const std::vector<uint8_t>& q, int kk) {
                 std::vector<float> v(kk);
+                if (type == GGML_TYPE_Q8_0) {
+                    ggml_get_type_traits(GGML_TYPE_Q8_0)->to_float(q.data(), v.data(), kk);
+                    return v;
+                }
                 const bool q8f = type == gg::kActQ8F;
                 for (int i = 0; i < kk; ++i) {
                     const size_t scale_at = q8f ? (size_t) i / 32 * 4 : (size_t) i / 256 * 292;
@@ -1025,7 +1030,9 @@ void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
                 }
                 return v;
             };
-            auto is_known = [](int type) { return type == gg::kActQ8F || type == GGML_TYPE_Q8_K; };
+            auto is_known = [](int type) {
+                return type == gg::kActQ8F || type == GGML_TYPE_Q8_K || type == GGML_TYPE_Q8_0;
+            };
             const bool known = is_known(fm.gu_act) && is_known(fm.d_act);
             std::vector<float> got_h, got_y;
             std::vector<double> want_h, want_y;
@@ -1059,7 +1066,8 @@ void test_experts_q(int D, int F, int tg, int td, cudaStream_t s) {
 const std::pair<int, int> kQPairs[] = {
     {gg::iq::kIQ2_XXS, gg::iq::kIQ3_XXS}, {gg::iq::kIQ2_S, gg::iq::kIQ3_S},  {gg::iq::kIQ3_XXS, gg::iq::kIQ3_S},
     {gg::iq::kIQ4_XS, gg::iq::kQ4_K},     {gg::iq::kQ2_K, gg::iq::kQ3_K},    {gg::iq::kQ4_K, gg::iq::kIQ4_XS},
-    {gg::iq::kQ3_K, gg::iq::kQ2_K},       {gg::iq::kIQ3_S, gg::iq::kIQ2_XXS}, {gg::iq::kIQ3_S, gg::iq::kIQ2_S}};
+    {gg::iq::kQ3_K, gg::iq::kQ2_K},       {gg::iq::kIQ3_S, gg::iq::kIQ2_XXS}, {gg::iq::kIQ3_S, gg::iq::kIQ2_S},
+    {gg::iq::kIQ2_XS, gg::kTypeMXFP4},    {gg::iq::kQ3_K, gg::kTypeMXFP4}};   // (Unsloth's 1214 packs: MXFP4 down)
 
 // a token's 6 low-bit experts at full size: GB/s of the weights read
 void bench_q(cudaStream_t s) {

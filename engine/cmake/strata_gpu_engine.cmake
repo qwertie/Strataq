@@ -574,7 +574,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_test(NAME ds4_iq_kquants COMMAND ds4_iq_test --type 10,11,12,13,14)
       # every type at DeepSeek V4.1's expert widths (n_embd 5120, n_ff 2304: nine 256-value blocks a down row)
       add_test(NAME ds4_iq_ds41_shape COMMAND ds4_iq_test --type 16,17,22,18,21,23,29,10,11,12,13,14 --shape 5120,2304)
-      set_tests_properties(ds4_iq_kquants ds4_iq_ds41_shape PROPERTIES TIMEOUT 600)
+      # MXFP4 as a full type, and the layers of Unsloth's DeepSeek-V4.1-Flash-1214 low-bit packs whose gate / up are
+      # IQ2_XS, IQ2_XXS, IQ2_S, IQ3_XXS, IQ3_S or Q3_K and whose down is MXFP4
+      add_test(NAME ds4_iq_mxfp4 COMMAND ds4_iq_test --type 39 --shape 5120,2304)
+      add_test(NAME ds4_iq_mxfp4_down COMMAND ds4_iq_test --type 17,16,22,18,21,11 --down 39 --shape 5120,2304)
+      set_tests_properties(ds4_iq_kquants ds4_iq_ds41_shape ds4_iq_mxfp4 ds4_iq_mxfp4_down PROPERTIES TIMEOUT 600)
       # the dense weights (ds4_iq.cu dequant_rows / mv / f16_rows, ds4_gguf.cu rows / mv, the chunk GEMM) against a CPU reference for every
       # dense type and shape, no ggml, no model: tests/dsv41/dq_dense_test.cpp (run_dq_test.sh runs it a process a type and kernel)
       set_source_files_properties(tests/dsv41/dq_dense_test.cpp PROPERTIES LANGUAGE ${_ds4_test_lang})
