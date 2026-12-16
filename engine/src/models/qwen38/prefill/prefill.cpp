@@ -618,7 +618,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     pf_mark("init: start (chunk, then the sign tables)", tr_last);
     m.wt = &wt; m.g = &g; m.ss = &ss; m.src = src; m.cache = cache; m.host_res = host_res;
     m.T = chunk; m.cs = (cudaStream_t) stream; m.stats = &stats_;
-    if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || g.n_expert < 1 || ss.k != K) {
+    if (g.n_embd != N || core::residual_streams(g) != HC || g.hc_lr != LR || g.n_expert < 1 || ss.k != K) {
         err = "prefill: geometry differs from the artifact's"; return false;
     }
     {   // a native pack's experts: this path's expert buffers and products (and so their Hadamard rotations) are
@@ -1164,7 +1164,9 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
     if (mtp.device() != m.device) return decline("the drafter is on another device than this prefill path");
     const auto t0 = Clock::now();
     const core::ModelGeometry& g = *m.g;
-    const int64_t Nn = g.n_embd, HCN = g.hc * g.n_embd, KV = g.n_head_kv * g.head_dim;
+    // TODO(qwen36): the drafter's layer below is the hyper-connection one (MtpDrafter::load refuses other models)
+    if (!g.has_hyper_connections()) return decline("the drafter's layer needs hyper-connections");
+    const int64_t Nn = g.n_embd, HCN = core::residual_floats(g), KV = g.n_head_kv * g.head_dim;
     constexpr int kQ8_0 = 8;   // GGML_TYPE_Q8_0
     const float* w_ne = mtp.tensor_f32("pre_fc_norm_embedding.weight");
     const void* w_fe = mtp.tensor_q8("fc_embedding.weight");

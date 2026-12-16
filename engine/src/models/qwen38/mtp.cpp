@@ -13,6 +13,7 @@
 #include "strata/common/state/progress.hpp"
 
 #include "strata/models/qwen38/native_head.hpp"
+#include "strata/models/qwen38/residual.hpp"
 #include "strata/core/peer_experts.hpp"
 #include "strata/base/platform/memory.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
@@ -286,6 +287,9 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     rt_dir_ = rt_dir;
     // (the draft layer's kernels - the resident grouping, the grouped experts, the fused reads - are built for the narrow window)
     if (max_t < 1 || max_t > strata::kernels::kVerifyNarrowT) { err = "mtp: max_t out of range"; return false; }
+    // TODO(qwen36): the draft layer is Flash-Next's and Qwen4's, with its own hyper-connection stack (the stream
+    // norm, fc_hidden over every stream, the fused reads); a model without hyper-connections needs its own layer
+    if (!g.has_hyper_connections()) { err = "mtp: the drafter needs hyper-connections"; return false; }
     if (shared != nullptr) {
         if (shared->device_ != device_ || shared->g_ != &g || shared->dense_ == nullptr ||
             shared->experts_ == nullptr || shared->rt_dir_ != rt_dir) {
@@ -456,7 +460,8 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     if (floor_on_ && !mapped(64, (void**) &h_floor_, (void**) &m_floor_)) { err = "mtp: the window floor does not fit"; return false; }
     cap_ = (((window_ > 0 ? window_ : max_cells) + 63) / 64) * 64;
     attn_scratch_floats_ = (int64_t) strata::kernels::qsa_decode_attn_scratch_floats(cap_, s);
-    const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) g.hc, K = (uint64_t) ss.k;
+    const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) residual_streams(g);
+    const uint64_t K = (uint64_t) ss.k;
     const uint64_t NH = (uint64_t) g.n_head, HD = (uint64_t) g.head_dim, NKV = (uint64_t) g.n_head_kv;
     const uint64_t R2 = 2 * T;   // step/pos rows: T catch-up rows + up to T-2 chain steps
     bool ok = mapped(T * 4 + 64, (void**) &h_tok_, (void**) &m_tok_) &&
@@ -1014,7 +1019,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
 bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
-    const int64_t N = g.n_embd, HC = g.hc, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
+    const int64_t N = g.n_embd, HC = residual_streams(g), NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
     const QsaShapes s = shapes_of(g);
     const int32_t* step = step_ + row0 * 4;
     const int32_t* pos = pos_ + row0 * NH;
@@ -1138,7 +1143,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
     const int T = 1;
-    const int64_t N = g.n_embd, HC = g.hc, K = ss.k, NH = g.n_head, HD = g.head_dim;
+    const int64_t N = g.n_embd, HC = residual_streams(g), K = ss.k, NH = g.n_head, HD = g.head_dim;
     const QsaShapes s = shapes_of(g);
     const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
     const int32_t* step = step_ + step_row * 4;
@@ -1296,14 +1301,14 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
                     moe_combine(parts_ + (size_t) t * K * N, w_ + t * K, shared_ + t * N, y_ + t * N, N, K, cs);
             }
             if (!fuse_head_gr && no_multi_gr)
-                gr_write(R_ + (size_t) t * HC * N, y_ + t * N, inj2_ + t * HC, gs, R_ + (size_t) t * HC * N, cs);
+                residual_write(g, R_ + (size_t) t * HC * N, y_ + t * N, inj2_ + t * HC, cs);
         }
         if (T > 1 && native_moe_combine_enabled())
             native_moe_combine_multi(parts_, w_, shared_, y_, N, K, T, cs);
         // #783 PR-g (stuchapin909): the T residual writes in one launch (each token's R, block output and injection are
         // its own, so doing them after the loop changes nothing)
         if (!fuse_head_gr && !no_multi_gr)
-            gr_write_multi(R_, y_, inj2_, gs, R_, T, cs);
+            residual_write_rows(g, R_, y_, inj2_, T, cs);
         g_mp.stamp(12, cs);
         // ---- the final mixer and the main model's head
         bool q8_head = false;
@@ -1417,7 +1422,7 @@ bool MtpDrafter::capture_round(int T, bool coupled, std::string& err) {
     const GraphKind kind = coupled ? kRoundCoupledGraph : kRoundGraph;
     if (graph(kind, T)) return true;
     using namespace strata::kernels;
-    const int64_t HCN = g_->hc * g_->n_embd;
+    const int64_t HCN = residual_floats(*g_);
     g_mp.init();   // (its allocation before the capture)
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
     g_mp.base = 0;
@@ -1457,7 +1462,7 @@ bool MtpDrafter::capture_step(int j, bool coupled, std::string& err) {
     const GraphKind kind = coupled ? kStepCoupledGraph : kStepGraph;
     if (graph(kind, j)) return true;
     using namespace strata::kernels;
-    const int64_t HCN = g_->hc * g_->n_embd;
+    const int64_t HCN = residual_floats(*g_);
     const int row = max_t_ + j - 1;
     g_mp.init();
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
@@ -1513,7 +1518,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
                          bool sync) {
     const OnDevice on_device(device_);
     const Clock::time_point t0 = Clock::now();
-    const int64_t HCN = g_->hc * g_->n_embd;
+    const int64_t HCN = residual_floats(*g_);
     // cells the window can never reach again need no K/V
     const int64_t first_needed = this->first_needed();
     // E-4: every group's token / step / position records uploaded at once; each group is then device copies and a
@@ -1812,7 +1817,7 @@ bool MtpDrafter::stage_source_R(int T, std::string& err) {
     if (src_R_ == nullptr || src_R_ == window_R_) return true;
     const Clock::time_point t_src = Clock::now();
     struct SrcTime { MtpDrafter& d; Clock::time_point t; ~SrcTime() { d.ms_src += ms_since(t); ++d.n_src; } } src_time{*this, t_src};
-    if (gpu::copy_async((void*) window_R_, src_R_, (size_t) T * (size_t) (g_->hc * g_->n_embd) * sizeof(float),
+    if (gpu::copy_async((void*) window_R_, src_R_, (size_t) T * (size_t) residual_floats(*g_) * sizeof(float),
                         cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
         err = "mtp: staging the window's residual rows failed";
         return false;

@@ -5,6 +5,7 @@
 
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
+#include "strata/models/qwen38/residual.hpp"
 
 #include <cuda_runtime.h>
 
@@ -20,7 +21,7 @@ ConversationDrafter::~ConversationDrafter() {
 
 bool ConversationDrafter::init(Model& m, int sessions, std::string& err) {
     mtp_ = &m.mtp;
-    row_floats_ = (uint64_t) m.g.hc * (uint64_t) m.g.n_embd;
+    row_floats_ = (uint64_t) strata::core::residual_floats(m.g);
     const int max_t = max_rows_ = mtp_->max_t();
     last_.assign((size_t) sessions, Last{});
     const GpuStage* st = m.get_drafter_stage();

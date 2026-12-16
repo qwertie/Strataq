@@ -45,6 +45,7 @@
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/models/qwen38/native_dense.hpp"
 #include "strata/models/qwen38/native_head.hpp"
+#include "strata/models/qwen38/residual.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/models/qwen38/kernels/qsa_decode_attn.hpp"
 #include "strata/models/qwen38/kernels/qsa_pattn.hpp"
@@ -139,7 +140,8 @@ struct ModelSizes {
     ModelSizes() = default;
     /// Takes the sizes of `g`, the active compiled shape: core::set_kernel_shape has run.
     explicit ModelSizes(const strata::core::ModelGeometry& g) {
-        N = g.n_embd, HC = g.hc, D = N * HC, LR = g.hc_lr, K = g.n_expert_used, NE = g.n_expert;
+        N = g.n_embd, HC = core::residual_streams(g), D = core::residual_floats(g), LR = g.hc_lr;
+        K = g.n_expert_used, NE = g.n_expert;
         C = g.ssm_conv_channels, ZV = g.ssm_value_dim, HV = g.ssm_v_heads;
         kEmbd = (int) g.n_embd, kFF = (int) g.n_ff, kFF2 = 2 * kFF;
         kNHead = (int) g.n_head, kNKv = (int) g.n_head_kv, kHeadDim = (int) g.head_dim;
@@ -904,6 +906,25 @@ struct Prefill::Impl {
         cudaEvent_t ev_in[2] = {}, ev_done[2] = {}, ev_out[2] = {};
     } lm;
 
+    /// The residual read of one half of layer `layer` for a model without hyper-connections (they have their own read
+    /// in the drivers): the seam's norm of the T rows of R into `mixed`, then the 16-bit images the half's GEMMs read.
+    bool read_plain_residual(int64_t layer, int half, int64_t T, cudaStream_t stream, std::string& err) {
+        core::ResidualWeights rw;
+        const core::ResidualHalf h = half == 0 ? core::ResidualHalf::Mixer : core::ResidualHalf::Moe;
+        if (!core::find_residual_weights(*wt, *g, layer, h, stream, rw, err)) return false;
+        core::residual_read_rows(*g, rw, R, T, {}, mixed, nullptr, stream);
+        if (mixed_bf) to_bf16(mixed, mixed_bf, T * sizes.N, stream, mixed_bf_lo);
+        if (mixed_h) to_f16(mixed, mixed_h, T * sizes.N, stream);
+        return true;
+    }
+    /// The residual write of a half's T output rows `bo` into R: the prompt path's own hyper-connection write (its
+    /// arithmetic, through `inj`), or the seam's.
+    void write_residual(const float* bo, int64_t T, cudaStream_t stream) {
+        if (g->has_hyper_connections())
+            gr_write(R, bo, inj, sizes.HC, T, stream);
+        else
+            core::residual_write_rows(*g, R, bo, inj, T, stream);
+    }
     /// Queues one streamed expert's upload into ring slot `sl` on the copy stream, behind the release of the slot's
     /// previous content, and records the slot's `copied` event. Returns true for a direct DMA (see upload_expert).
     /// The caller must observe the consumer's release publication before reusing a slot; only the issuer writes

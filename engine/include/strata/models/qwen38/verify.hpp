@@ -26,6 +26,7 @@
 #include "strata/models/common/cpu_lane.hpp"
 #include "strata/core/flag_order.hpp"
 #include "strata/models/qwen38/layer.hpp"
+#include "strata/models/qwen38/residual.hpp"
 #include "strata/models/qwen38/session.hpp"
 #include "strata/common/kernels/sampler.hpp"
 #include "strata/common/kernels/window_limits.hpp"
@@ -211,7 +212,9 @@ public:
     /// and `final_R` are the last stage's.
     void set_next(Verifier* next, void* next_user) { next_ = next; next_user_ = next_user; }
     /// floats per token in a hand-off buffer
-    static int64_t handoff_floats(const ModelGeometry& g) { return (int64_t) g.hc * g.n_embd + g.n_embd + g.hc; }
+    static int64_t handoff_floats(const ModelGeometry& g) {
+        return residual_floats(g) + g.n_embd + residual_streams(g);
+    }
 
     /// Keep the first `n_keep` (1..T) tokens of the last window; advances `ss.ple_prev` by them.
     bool commit(int n_keep, std::string& err);

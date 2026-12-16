@@ -865,7 +865,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         err = "verify: " + why + " (the verify window reproduces the default native decode path)";
         return false;
     }
-    if (!strata::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != (int) strata::core::get_kernel_geometry().n_expert_used || g.ssm_state_size != 128 ||
+    // (the window reads hyper-connections only through the fused read; a plain residual goes through the seam)
+    if ((g.has_hyper_connections() && !residual_fusable(g)) ||
+        ss.k != (int) strata::core::get_kernel_geometry().n_expert_used || g.ssm_state_size != 128 ||
         g.ssm_d_conv != 4) {
         err = "verify: geometry differs from the artifact's";
         return false;
@@ -885,12 +887,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     max_blocks_ = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
     attn_scratch_floats_ = (int64_t) strata::kernels::qsa_decode_attn_scratch_floats(cap_, s);
 
-    const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) g.hc, K = (uint64_t) ss.k;
+    const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, K = (uint64_t) ss.k;
+    const uint64_t HC = (uint64_t) residual_streams(g);
     const uint64_t C = (uint64_t) g.ssm_conv_channels, ZV = (uint64_t) g.ssm_value_dim, HV = (uint64_t) g.ssm_v_heads;
     const uint64_t NH = (uint64_t) g.n_head, HD = (uint64_t) g.head_dim, NKV = (uint64_t) g.n_head_kv;
     const uint64_t IQ = (uint64_t) g.idx_q_heads, ID = (uint64_t) g.idx_key_dim;
     const uint64_t nG = (uint64_t) g.n_gdn_layers(), nQ = (uint64_t) g.n_qsa_layers();
-    const uint64_t HS = (uint64_t) strata::kernels::NG_HIST * HC * N;
+    const uint64_t HS = (uint64_t) strata::kernels::NG_HIST * g.hc_dim();   // the PLE history
     const uint64_t TS =(uint64_t) (s.idx_block - 1) * ID;
     const int max_in = (int) std::max<uint64_t>(std::max<uint64_t>(N, ZV), NH * HD);
 
@@ -1232,14 +1235,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const ModelGeometry& g = *g_;
     const WeightTable& wt = *wt_;
     SessionState& ss = *ss_;
-    const int64_t N = g.n_embd, HC = g.hc, K = ss.k, C = g.ssm_conv_channels, ZV = g.ssm_value_dim;
+    const int64_t N = g.n_embd, HC = residual_streams(g), K = ss.k, C = g.ssm_conv_channels, ZV = g.ssm_value_dim;
     const int64_t HV = g.ssm_v_heads, HK = g.ssm_k_heads, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
     const int64_t IQ = g.idx_q_heads, ID = g.idx_key_dim, NE = g.n_expert, MT = max_t_;
     const QsaShapes s = shapes_of(g);
-    const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
+    const GrShapes gs = residual_gr_shapes(g);
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
-    const int64_t HS = NG_HIST * HC * N;
+    const int64_t HS = NG_HIST * g.hc_dim();   // the PLE history
     const int64_t TS = (s.idx_block - 1) * ID;
     const bool ple_on = ss.ple.ready() && ple_stage();
     auto Rt = [&](int t) { return R_ + (size_t) t * HC * N; };
@@ -1349,7 +1352,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         copy_from_mapped(inj2_, hin + (size_t) T * (HC + 1) * N, (int64_t) T * HC, cs);
     } else if (const NativeEmbed* ne = native_embed()) {       // plan v0.3 P6: the GGUF-form table
         ne->gather_dev(tok_, T, emb_, cs);
-        broadcast_streams(emb_, R_, N, (int) HC, T, cs);
+        residual_init_rows(g, emb_, R_, T, cs);
     } else {
         const WeightRef* w = wt.find("token_embd.weight");
         if (w == nullptr || w->codebook_iq4nl || (w->code_bits != 2 && w->code_bits != 4 && w->code_bits != 8)) {
@@ -1363,7 +1366,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         const uint64_t row_groups = (uint64_t) (w->ne0 / w->group_elems);
         embedding_gather_dev(codes, scales, offsets, tok_, T, w->ne0, w->code_bits, w->code_bias, w->group_elems,
                              row_codes, row_groups, emb_, cs);
-        broadcast_streams(emb_, R_, N, (int) HC, T, cs);
+        residual_init_rows(g, emb_, R_, T, cs);
     }
 
     // per-layer state indices (GDN and QSA layers are numbered separately)
@@ -1383,8 +1386,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         const bool one_chain = !batch_rec_ || brow_[tb] == brow_[te - 1];
         stamp(l, 0, grp);
         const LayerView v(wt, l);
+        // the fused hyper-connection read takes the hc_* tensors as they are; a plain residual reads through the seam
         const char* pfx[2] = {"hc_attn_", "hc_ffn_"};
-        const WeightRef *wn[2], *wd[2], *wu[2], *wi[2];
+        const WeightRef *wn[2] = {}, *wd[2] = {}, *wu[2] = {}, *wi[2] = {};
+        ResidualWeights rw[2];
+        if (!residual_fusable(g)) {
+            if (!find_residual_weights(wt, g, l, ResidualHalf::Mixer, cs, rw[0], err) ||
+                !find_residual_weights(wt, g, l, ResidualHalf::Moe, cs, rw[1], err)) return false;
+        } else
         for (int h = 0; h < 2; ++h) {
             wn[h] = need(v, (std::string(pfx[h]) + "norm.weight").c_str(), err);
             wd[h] = need(v, (std::string(pfx[h]) + "down.weight").c_str(), err);
@@ -1444,7 +1453,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             const bool ple_post = ple_batch_kv && ple_post_env && !batch_rec_;
             // #783 PR-g (stuchapin909): the window's residual writes in one launch (STRATA_NO_MULTI_GR=1: per token)
             const bool multi_write = !ple_post && dec_batch && !g_no_multi_gr && n > 1;
-            if (multi_write) gr_write_multi(Rt(tb), bo_ + tb * N, inj2_ + tb * HC, gs, Rt(tb), n, cs);
+            if (multi_write) residual_write_rows(g, Rt(tb), bo_ + tb * N, inj2_ + tb * HC, n, cs);
             if (ple_post) {
                 float* qn = parts_ + (size_t) tb * K * N;           // n x 10240 (K * N = 25600 per row)
                 float* gated = hit_out_ + (size_t) tb * K * N;      // n x 10240
@@ -1464,7 +1473,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             } else
             for (int t = tb; t < te; ++t) {
                 if (batched) { pw.pre_key = ple_key_ + (size_t) t * HC * N; pw.pre_value = ple_val_ + t * N; }
-                if (!multi_write) gr_write(Rt(t), bo_ + t * N, inj2_ + t * HC, gs, Rt(t), cs);
+                if (!multi_write) residual_write(g, Rt(t), bo_ + t * N, inj2_ + t * HC, cs);
                 PleOut po;
                 po.normalized = normalized;
                 po.result = Rt(t);
@@ -1486,6 +1495,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             pending = false;
         }
         auto gr_read_group = [&](int half, bool apply, float* inj_prev, float* inj_out) {
+            if (!residual_fusable(g)) {   // a plain residual (init refuses hyper-connections without the fused read)
+                if (apply) residual_write_rows(g, Rt(tb), bo_ + tb * N, inj_prev + tb * HC, n, cs);
+                residual_read_rows(g, rw[half], Rt(tb), n, GrWorkspace{}, mixed_ + tb * N, inj_out + tb * HC, cs);
+                return false;   // no q8_1 image: the consumers quantize `mixed_` themselves
+            }
             strata::dispatch::notef("hc read: weights Q8_0 copies=%ld (0 = bf16 rows), half=%ld, qfuse=%ld", (long) (wd[half]->hc_q8 != nullptr), (long) half, (long) (qcnt_ != nullptr));
             FusedGrArgs fa[kFusedGrWideT];
             for (int t = tb; t < te; ++t) {
@@ -2273,7 +2287,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     static const bool fuse_head_gr_env = [] {
         return strata::settings().is_on("fuse-head-gr", false);
     }();
-    const bool fuse_head_gr = fuse_head_gr_env && (le_ == g.n_layers) && (head_ != nullptr && head_->loaded());
+    const bool fuse_head_gr = fuse_head_gr_env && (le_ == g.n_layers) && (head_ != nullptr && head_->loaded()) &&
+                              residual_fusable(g);
     auto post = [&](int64_t l, int grp) -> bool {
         const int tb = tb_[grp], te = te_[grp], n = te - tb;
         const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
@@ -2403,8 +2418,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             strata::models::lane_wait_add(lane_box_.device(ring), ring, bo_ + tb * N, (size_t) N, n, (int) N, cs);
         stamp(l, 24, grp);
         if (l == g.n_layers - 1 && !fuse_head_gr) {
-            if (dec_batch && !g_no_multi_gr) gr_write_multi(Rt(tb), bo_ + tb * N, inj2_ + tb * HC, gs, Rt(tb), n, cs);
-            else for (int t = tb; t < te; ++t) gr_write(Rt(t), bo_ + t * N, inj2_ + t * HC, gs, Rt(t), cs);
+            if (dec_batch && !g_no_multi_gr) residual_write_rows(g, Rt(tb), bo_ + tb * N, inj2_ + tb * HC, n, cs);
+            else for (int t = tb; t < te; ++t) residual_write(g, Rt(t), bo_ + t * N, inj2_ + t * HC, cs);
         }
         return true;
     };
@@ -2434,14 +2449,17 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     // launches as before - for every window up to kFusedGrMaxT tokens)
     stamp(g.n_layers, 0, 0);
     {
+        // the fused final mixers read the output_hc_* tensors; a plain residual's final norm is lm_head_mix's (below)
+        const bool hc_head = residual_fusable(g);
         const WeightRef *hn = wt.find("output_hc_norm.weight"), *hd = wt.find("output_hc_down.weight"),
                         *hu = wt.find("output_hc_up.weight");
-        if (!hn || !hd || !hu) { err = "verify: an output_hc_* weight is missing"; return false; }
+        if (hc_head && (!hn || !hd || !hu)) { err = "verify: an output_hc_* weight is missing"; return false; }
       for (int h0 = 0; h0 < T; h0 += kFusedGrMaxT) {
         const int HT = std::min(T - h0, kFusedGrMaxT);   // this chunk's columns: h0 .. h0 + HT
         // S25 (STRATA_HC_Q8=1): the final mixer from the GGUF's Q8_0 projections too, through the same multi read
         // (no pending write, no inject)
-        const bool mix_q8 = hd->hc_q8 != nullptr && hu->hc_q8 != nullptr && head_ != nullptr && head_->loaded();
+        const bool mix_q8 =
+            hc_head && hd->hc_q8 != nullptr && hu->hc_q8 != nullptr && head_ != nullptr && head_->loaded();
         bool q8_head = false;   // the fused read wrote the head's q8_1 activation image (xq_) itself
         strata::dispatch::notef("head: final mixer q8=%ld fuse_head_gr=%ld native_head=%ld", (long) mix_q8, (long) fuse_head_gr, (long) (head_ != nullptr && head_->loaded()));
         if (head_ != nullptr && head_->loaded())   // the head matrix itself is counted by native_mmvq / native_mmvq_il (n_out = the vocabulary)
@@ -2481,7 +2499,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
             }
             q8_head = fused_gr_read_multi(fa, HT, xn_ + (size_t) h0 * HC * N, cs);
-        } else if (head_mix_multi_enabled() && head_ != nullptr && head_->loaded()) {
+        } else if (hc_head && head_mix_multi_enabled() && head_ != nullptr && head_->loaded()) {
             // the final mixer, the window's tokens in one read (fused_gr_read_multi without the pending write: the
             // last layer's write was done above; its sums are gr_read's)
             if (hn->kind != WeightKind::F32 || hd->kind != WeightKind::Bf16InF32 || hu->kind != WeightKind::Bf16InF32) {
@@ -4779,7 +4797,7 @@ std::vector<std::pair<void*, size_t>> Verifier::get_group_buffers() const {
             {z_, T * (size_t) g.ssm_value_dim * sizeof(float)}};
     if (last_stage()) {
         buffers.emplace_back(head_logits_, T * (size_t) n_vocab_ * sizeof(float));
-        buffers.emplace_back(R_, T * (size_t) g.hc * g.n_embd * sizeof(float));
+        buffers.emplace_back(R_, T * (size_t) residual_floats(g) * sizeof(float));
     }
     return buffers;
 }
@@ -5382,7 +5400,7 @@ void Verifier::spread_rows(const int* rows, int S, const int32_t* tokens, const 
 
 bool Verifier::compact_residuals(bool& moved, std::string& err) {
     moved = false;
-    const size_t floats = (size_t) (g_->hc * g_->n_embd);
+    const size_t floats = (size_t) residual_floats(*g_);
     // (a step row only moves to a lower index, and rows move in index order: no row is overwritten before it moves)
     for (int r = 0; padded_ && r < rows_used_; ++r) {
         if (row_of_[r] == r)

@@ -13,11 +13,19 @@ namespace {
 using conversation_detail::add;
 using conversation_detail::product;
 
+/// The geometry's sizes in a snapshot's header.  Every one must be positive, except the layer count (index 1), the
+/// indexer sizes of a model without an indexer and the hyper-connection sizes of a model without them.
 std::array<int64_t, 18> geometry_key(const ModelGeometry& g) {
     return {g.n_embd, g.n_layers, g.qsa_interval, g.ssm_state_size, g.ssm_k_heads,
             g.ssm_v_heads, g.ssm_d_conv, g.ssm_conv_channels, g.ssm_value_dim,
             g.n_head, g.n_head_kv, g.head_dim, g.idx_q_heads, g.idx_key_dim,
             g.hc, g.hc_lr, g.n_expert, g.n_ff};
+}
+
+/// Whether geometry_key(g)[i] may be zero.
+bool may_be_zero(const ModelGeometry& g, size_t i) {
+    return i == 1 || ((i == 12 || i == 13) && !g.has_indexer()) ||    // idx_q_heads, idx_key_dim
+           ((i == 14 || i == 15) && !g.has_hyper_connections());     // hc, hc_lr
 }
 
 bool fail(std::string& error, const char* message) {
@@ -123,7 +131,7 @@ bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& z,
     z = {};
     const auto key = geometry_key(g);
     for (size_t i = 0; i < key.size(); ++i)
-        if (key[i] < 0 || (i != 1 && key[i] == 0)) return fail(error, "invalid model geometry");
+        if (key[i] < 0 || (key[i] == 0 && !may_be_zero(g, i))) return fail(error, "invalid model geometry");
     size_t recurrence = 0, convolution = 0;
     if (!product(recurrence, {(uint64_t) g.ssm_state_size, (uint64_t) g.ssm_v_heads, (uint64_t) g.ssm_state_size}) ||
         !product(convolution, {(uint64_t) g.ssm_conv_channels, (uint64_t) (g.ssm_d_conv - 1)}) ||

@@ -43,13 +43,29 @@ struct ResidualWeights {
 bool find_residual_weights(const WeightTable& tables, const ModelGeometry& g, int64_t layer, ResidualHalf half,
                            void* stream, ResidualWeights& out, std::string& err);
 
-/// Reads one token's residual `R`: the half's input into `mixed` (n_embd) and, with hyper-connections and a
-/// non-null `w.inject`, the per-stream gate into `inject` (hc).  `ws` is unused by a plain residual.
-void residual_read(const ModelGeometry& g, const ResidualWeights& w, const float* R,
-                   const strata::kernels::GrWorkspace& ws, float* mixed, float* inject, void* stream);
+/// Reads T tokens' residuals.  `R` holds T rows of residual_floats(g); `mixed` gets T rows of n_embd (each row's
+/// half input) and, with hyper-connections and a non-null `w.inject`, `inject` gets T rows of hc (the per-stream
+/// gates).  With hyper-connections `ws` is gr_read's workspace, which the rows take in turn; a plain residual
+/// does not use it.
+void residual_read_rows(const ModelGeometry& g, const ResidualWeights& w, const float* R, int64_t T,
+                        const strata::kernels::GrWorkspace& ws, float* mixed, float* inject, void* stream);
+/// Adds T tokens' half outputs `block_out` (T rows of n_embd) back into `R` through `inject`'s gates (T rows of hc;
+/// unused by a plain residual).
+void residual_write_rows(const ModelGeometry& g, float* R, const float* block_out, const float* inject, int64_t T,
+                         void* stream);
+/// Starts T tokens' residuals `R` from their embeddings `emb` (T rows of n_embd): a copy in every stream.
+void residual_init_rows(const ModelGeometry& g, const float* emb, float* R, int64_t T, void* stream);
 
-/// Adds one token's half output `block_out` (n_embd) back into `R` (`inject` is unused by a plain residual).
-void residual_write(const ModelGeometry& g, float* R, const float* block_out, const float* inject, void* stream);
+/// residual_read_rows for one token.
+inline void residual_read(const ModelGeometry& g, const ResidualWeights& w, const float* R,
+                          const strata::kernels::GrWorkspace& ws, float* mixed, float* inject, void* stream) {
+    residual_read_rows(g, w, R, 1, ws, mixed, inject, stream);
+}
+/// residual_write_rows for one token.
+inline void residual_write(const ModelGeometry& g, float* R, const float* block_out, const float* inject,
+                           void* stream) {
+    residual_write_rows(g, R, block_out, inject, 1, stream);
+}
 
 /// Whether the fused hyper-connection read (fused_gr.hpp) can run for this model.
 bool residual_fusable(const ModelGeometry& g);

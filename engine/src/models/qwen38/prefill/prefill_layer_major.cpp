@@ -849,7 +849,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                     }
                     for (int64_t t = 0; !batched && t < T; ++t)
                         if (!core::embed_row(*m.wt, g, tokens[c0 + t], m.emb + t * N, cs, err)) return false;
-                    gr_broadcast(m.emb, m.R, T, cs);
+                    core::residual_init_rows(g, m.emb, m.R, T, cs);
                     if (ple_on && !ple_next.valid())
                         ple_next = std::async(std::launch::async, [&ple_gather, &ple_next_err, gi, b = ple_buf] {
                             strata::aux_cpus::pin_current_thread();
@@ -860,8 +860,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         for (int64_t t = 0; t < T; ++t) { pvv[0] = pvv[1]; pvv[1] = (int32_t) tokens[c0 + t]; }
                     }
                 } else if (l > LB) {   // (a later stage's first layer: the stage before wrote layer LB - 1)
-                    // the previous layer's experts: the hyper-connection write of its FFN half
-                    gr_write(m.R, acc, m.inj, HC, T, cs);
+                    // the previous layer's experts: the residual write of its FFN half
+                    m.write_residual(acc, T, cs);
                 }
                 if (l == LE && next_ != nullptr) {
                     // ---- a layer split: this sub-chunk's rows into the next stage's R_host (on the copy stream, as
@@ -977,39 +977,45 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                 }
                 bool normed = false;
                 for (int half = 0; half < 2; ++half) {
-                    // ---- the hyper-connection read of this half (run_impl's)
-                    const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
-                    const std::string sn = std::string(pre) + "norm.weight", sd = std::string(pre) + "down.weight",
-                                      su = std::string(pre) + "up.weight", si = std::string(pre) + "inject.weight";
-                    const core::WeightRef *wn = need(v, sn.c_str(), err), *wd = need(v, sd.c_str(), err),
-                                          *wu = need(v, su.c_str(), err), *wi = need(v, si.c_str(), err);
-                    if (!wn || !wd || !wu || !wi) return false;
-                    // STRATA_HC_Q8 without a bf16 copy (0.2.2's run_impl): this path's GEMMs read bf16, so the matrices
-                    // are dequantized per half
-                    core::WeightRef wd_q8, wu_q8;
-                    if (!wd->data && wd->hc_q8 && !wu->data && wu->hc_q8) {
-                        wd_q8 = *wd; wu_q8 = *wu;
-                        wd_q8.data = core::NativeDense::hc_bf16_view(*wd, cs, 0, 0);
-                        wu_q8.data = core::NativeDense::hc_bf16_view(*wu, cs, 1, 0);
-                        if (!wd_q8.data || !wu_q8.data) { err = "prefill: the Q8_0 hyper-connection projections could not be dequantized"; return false; }
-                        wd = &wd_q8; wu = &wu_q8;
-                    }
-                    // the stream is not optional: under STRATA_HC_REQ8 bf16_proj expands the int8 codes into one static
-                    // scratch per call site, on the stream it is given.  Omitted, the GEMMs below read it out of order.
-                    pt.mark(kPfHc, cs);
-                    if (gr_unfused()) gr_norm(m.R, (const float*) wn->data, EPS, m.xn, m.xn16, T, cs, m.xn16_lo);
-                    else if (!normed) gr_norm_rs(m.R, (const float*) wn->data, EPS, m.grs, m.xn16, T, cs, m.xn16_lo);
-                    normed = false;
-                    if (!bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err, 0, m.xn16_lo, 0, cs)) return false;
-                    gr_silu(m.lo, m.lo16, T, cs, m.lo16_lo);
-                    if (!bf16_proj(m.gemm, wu, m.lo16, m.gated, T, su, err, 0, m.lo16_lo, 0, cs)) return false;
-                    if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, m.xn16_lo, 0, cs)) return false;
-                    if (gr_unfused()) gr_mix(m.xn, m.gated, m.mixed, m.mixed_bf, T, cs, m.mixed_h, m.mixed_bf_lo);
-                    else gr_mix_r(m.R, m.grs, (const float*) wn->data, m.gated, m.mixed, m.mixed_bf, T, cs, m.mixed_h,
-                                  m.mixed_bf_lo);
-                    if (wd_q8.data) {   // the HC GEMMs that read the scratch are enqueued: the next user waits for them
-                        core::NativeDense::hc_bf16_release(cs, 0, 0);
-                        core::NativeDense::hc_bf16_release(cs, 1, 0);
+                    // ---- the residual read of this half
+                    if (!g.has_hyper_connections()) {
+                        pt.mark(kPfHc, cs);
+                        if (!m.read_plain_residual(l, half, T, cs, err)) return false;
+                    } else {
+                        // ---- the hyper-connection read (run_impl's)
+                        const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
+                        const std::string sn = std::string(pre) + "norm.weight", sd = std::string(pre) + "down.weight",
+                                          su = std::string(pre) + "up.weight", si = std::string(pre) + "inject.weight";
+                        const core::WeightRef *wn = need(v, sn.c_str(), err), *wd = need(v, sd.c_str(), err),
+                                              *wu = need(v, su.c_str(), err), *wi = need(v, si.c_str(), err);
+                        if (!wn || !wd || !wu || !wi) return false;
+                        // STRATA_HC_Q8 without a bf16 copy (0.2.2's run_impl): this path's GEMMs read bf16, so the matrices
+                        // are dequantized per half
+                        core::WeightRef wd_q8, wu_q8;
+                        if (!wd->data && wd->hc_q8 && !wu->data && wu->hc_q8) {
+                            wd_q8 = *wd; wu_q8 = *wu;
+                            wd_q8.data = core::NativeDense::hc_bf16_view(*wd, cs, 0, 0);
+                            wu_q8.data = core::NativeDense::hc_bf16_view(*wu, cs, 1, 0);
+                            if (!wd_q8.data || !wu_q8.data) { err = "prefill: the Q8_0 hyper-connection projections could not be dequantized"; return false; }
+                            wd = &wd_q8; wu = &wu_q8;
+                        }
+                        // the stream is not optional: under STRATA_HC_REQ8 bf16_proj expands the int8 codes into one static
+                        // scratch per call site, on the stream it is given.  Omitted, the GEMMs below read it out of order.
+                        pt.mark(kPfHc, cs);
+                        if (gr_unfused()) gr_norm(m.R, (const float*) wn->data, EPS, m.xn, m.xn16, T, cs, m.xn16_lo);
+                        else if (!normed) gr_norm_rs(m.R, (const float*) wn->data, EPS, m.grs, m.xn16, T, cs, m.xn16_lo);
+                        normed = false;
+                        if (!bf16_proj(m.gemm, wd, m.xn16, m.lo, T, sd, err, 0, m.xn16_lo, 0, cs)) return false;
+                        gr_silu(m.lo, m.lo16, T, cs, m.lo16_lo);
+                        if (!bf16_proj(m.gemm, wu, m.lo16, m.gated, T, su, err, 0, m.lo16_lo, 0, cs)) return false;
+                        if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, m.xn16_lo, 0, cs)) return false;
+                        if (gr_unfused()) gr_mix(m.xn, m.gated, m.mixed, m.mixed_bf, T, cs, m.mixed_h, m.mixed_bf_lo);
+                        else gr_mix_r(m.R, m.grs, (const float*) wn->data, m.gated, m.mixed, m.mixed_bf, T, cs, m.mixed_h,
+                                      m.mixed_bf_lo);
+                        if (wd_q8.data) {   // the HC GEMMs that read the scratch are enqueued: the next user waits for them
+                            core::NativeDense::hc_bf16_release(cs, 0, 0);
+                            core::NativeDense::hc_bf16_release(cs, 1, 0);
+                        }
                     }
                     if (half == 0 && !core::is_qsa_layer(g, l)) {
                         // ======================= GDN (run_impl's) =======================
@@ -1194,9 +1200,9 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         moe_shared_init(m.shared, m.sg, acc, T, cs);
                         break;   // the FFN half's write waits for the experts (the next layer, or the final pass)
                     }
-                    // ---- the attention half's write, fused with the FFN half's norm (run_impl's F-2)
+                    // ---- the attention half's write; with hyper-connections, the FFN half's norm too (run_impl's F-2)
                     const core::WeightRef* wnn = nullptr;
-                    if (!gr_unfused()) {
+                    if (g.has_hyper_connections() && !gr_unfused()) {
                         wnn = need(v, "hc_ffn_norm.weight", err);
                         if (!wnn) return false;
                     }
@@ -1205,7 +1211,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                                          m.xn16_lo);
                         normed = true;
                     } else {
-                        gr_write(m.R, m.bo, m.inj, HC, T, cs);
+                        m.write_residual(m.bo, T, cs);
                     }
                 }
                 if (!lb.r_dev) {   // down on the copy stream once this sub-chunk's work is done

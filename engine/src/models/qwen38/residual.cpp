@@ -4,6 +4,7 @@
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/models/qwen38/kernels/fused_gr.hpp"
+#include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/models/qwen38/native_dense.hpp"
 
 #include <cuda_runtime.h>
@@ -26,22 +27,30 @@ bool find_residual_weights(const WeightTable& tables, const ModelGeometry& g, in
                                      : find_plain_weights(tables, layer, half, out, err);
 }
 
-void residual_read(const ModelGeometry& g, const ResidualWeights& w, const float* R,
-                   const strata::kernels::GrWorkspace& ws, float* mixed, float* inject, void* stream) {
+void residual_read_rows(const ModelGeometry& g, const ResidualWeights& w, const float* R, int64_t T,
+                        const strata::kernels::GrWorkspace& ws, float* mixed, float* inject, void* stream) {
     if (g.has_hyper_connections()) {
-        strata::kernels::gr_read(R, w.norm, w.down, w.up, w.inject, kRmsEps, residual_gr_shapes(g), ws, mixed,
-                                 inject, stream);
+        // without the multi-row scratch, gr_read_multi runs gr_read row by row: one token's read is gr_read's
+        strata::kernels::gr_read_multi(R, w.norm, w.down, w.up, w.inject, kRmsEps, residual_gr_shapes(g), ws, nullptr,
+                                       nullptr, nullptr, mixed, inject, (int) T, stream);
         return;
     }
-    gpu::copy_async(mixed, R, (size_t) g.n_embd * sizeof(float), cudaMemcpyDeviceToDevice, (cudaStream_t) stream);
-    strata::kernels::rms_norm_weighted(mixed, w.norm, 1, g.n_embd, kRmsEps, stream);
+    gpu::copy_async(mixed, R, (size_t) (T * g.n_embd) * sizeof(float), cudaMemcpyDeviceToDevice,
+                    (cudaStream_t) stream);
+    strata::kernels::rms_norm_weighted(mixed, w.norm, T, g.n_embd, kRmsEps, stream);
 }
 
-void residual_write(const ModelGeometry& g, float* R, const float* block_out, const float* inject, void* stream) {
+void residual_write_rows(const ModelGeometry& g, float* R, const float* block_out, const float* inject, int64_t T,
+                         void* stream) {
+    // (one token's write is gr_write's: gr_write_multi takes its multi-row kernel only for two or more)
     if (g.has_hyper_connections())
-        strata::kernels::gr_write(R, block_out, inject, residual_gr_shapes(g), R, stream);
+        strata::kernels::gr_write_multi(R, block_out, inject, residual_gr_shapes(g), R, (int) T, stream);
     else
-        strata::kernels::add_inplace(R, block_out, g.n_embd, stream);
+        strata::kernels::add_inplace(R, block_out, T * g.n_embd, stream);
+}
+
+void residual_init_rows(const ModelGeometry& g, const float* emb, float* R, int64_t T, void* stream) {
+    strata::kernels::broadcast_streams(emb, R, g.n_embd, (int) residual_streams(g), (int) T, stream);
 }
 
 bool residual_fusable(const ModelGeometry& g) {
