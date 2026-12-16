@@ -6,9 +6,10 @@
  *    tools/mtp_fetch.py took it from Qwen's release and stored it as one GGUF file (`mtp-q2_0.gguf`,
  *    general.architecture `qwen4exp-mtp`). buildDrafter is a port of Strata's tools/mtp_rt.py, whose output it
  *    reproduces byte for byte.
- *  - The MTP block that a model's own GGUF holds after its trunk (Qwen4-35B-A3B's blk.40, llama.cpp's `nextn`
- *    tensors). buildInFileDrafter gives its tensors the drafter file's names, as Strata's tools/mtp_qwen4_rt.py did
- *    for the MTP file Qwen4 was first published with.
+ *  - The MTP block that a model's own GGUF holds after its trunk (Qwen4-35B-A3B's and Qwen3.6-35B-A3B's blk.40,
+ *    llama.cpp's `nextn` tensors). buildInFileDrafter gives its tensors the drafter file's names, as Strata's
+ *    tools/mtp_qwen4_rt.py did for the MTP file Qwen4 was first published with. Qwen3.6's block has plain norms
+ *    where Qwen4's has hyper-connections; they keep the names of Qwen's own release (`input_layernorm`, ...).
  *
  *  The folder holds:
  *
@@ -119,10 +120,10 @@ const Q8_TENSORS = new Set(['fc_embedding.weight', 'fc_hidden.weight', 'self_att
     'mlp.shared_expert.down_proj.weight']);
 
 /** The drafter folder's name of each tensor of a model's MTP block that the engine reads, by its name in the GGUF
- *  without `blk.N.`, but for nextn.eh_proj, which becomes fc_embedding and fc_hidden. The block's indexer is left
- *  out: the drafter's attention reads every cell. */
-const IN_FILE_NAMES: Readonly<Record<string, string>> = {
-    'nextn.enorm.weight': 'pre_fc_norm_embedding.weight', 'nextn.hnorm.weight': 'pre_fc_norm_hidden.weight',
+ *  without `blk.N.`, but for nextn.eh_proj, which becomes fc_embedding and fc_hidden: for a block with
+ *  hyper-connections (Qwen4's), then for one with plain norms (Qwen3.6's). The block's indexer is left out: the
+ *  drafter's attention reads every cell. */
+const IN_FILE_NAMES: readonly Readonly<Record<string, string>>[] = [getBlockNames({
     'nextn.hc_head_norm.weight': 'hyper_connection_mixer.hc_norm.weight',
     'nextn.hc_head_down.weight': 'hyper_connection_mixer.input_mix_weight_down.weight',
     'nextn.hc_head_up.weight': 'hyper_connection_mixer.input_mix_weight_up.weight',
@@ -131,14 +132,26 @@ const IN_FILE_NAMES: Readonly<Record<string, string>> = {
         [`hc_${from}_down.weight`, `${to}_hyper_connection.input_mix_weight_down.weight`],
         [`hc_${from}_up.weight`, `${to}_hyper_connection.input_mix_weight_up.weight`],
         [`hc_${from}_inject.weight`, `${to}_hyper_connection.block_inject_weight.weight`]])),
-    'attn_q.weight': 'self_attn.q_proj.weight', 'attn_k.weight': 'self_attn.k_proj.weight',
-    'attn_v.weight': 'self_attn.v_proj.weight', 'attn_output.weight': 'self_attn.o_proj.weight',
-    'attn_q_norm.weight': 'self_attn.q_norm.weight', 'attn_k_norm.weight': 'self_attn.k_norm.weight',
-    'ffn_gate_inp.weight': 'mlp.gate.weight', 'ffn_gate_inp_shexp.weight': 'mlp.shared_expert_gate.weight',
-    'ffn_gate_shexp.weight': 'mlp.shared_expert.gate_proj.weight',
-    'ffn_up_shexp.weight': 'mlp.shared_expert.up_proj.weight',
-    'ffn_down_shexp.weight': 'mlp.shared_expert.down_proj.weight',
-};
+}), getBlockNames({
+    'attn_norm.weight': 'input_layernorm.weight', 'post_attention_norm.weight': 'post_attention_layernorm.weight',
+    'nextn.shared_head_norm.weight': 'norm.weight',
+})];
+
+/** Gets the drafter folder's names of an MTP block's tensors: its input norms, then `residual`, the names of its
+ *  residual's tensors, then those of its attention and MoE. */
+function getBlockNames(residual: Record<string, string>): Record<string, string> {
+    return {
+        'nextn.enorm.weight': 'pre_fc_norm_embedding.weight', 'nextn.hnorm.weight': 'pre_fc_norm_hidden.weight',
+        ...residual,
+        'attn_q.weight': 'self_attn.q_proj.weight', 'attn_k.weight': 'self_attn.k_proj.weight',
+        'attn_v.weight': 'self_attn.v_proj.weight', 'attn_output.weight': 'self_attn.o_proj.weight',
+        'attn_q_norm.weight': 'self_attn.q_norm.weight', 'attn_k_norm.weight': 'self_attn.k_norm.weight',
+        'ffn_gate_inp.weight': 'mlp.gate.weight', 'ffn_gate_inp_shexp.weight': 'mlp.shared_expert_gate.weight',
+        'ffn_gate_shexp.weight': 'mlp.shared_expert.gate_proj.weight',
+        'ffn_up_shexp.weight': 'mlp.shared_expert.up_proj.weight',
+        'ffn_down_shexp.weight': 'mlp.shared_expert.down_proj.weight',
+    };
+}
 
 /** A tensor of dense.bin: its name in the drafter folder, its dimensions (innermost first, as GGUF lists them) and
  *  a function that reads its values. */
@@ -151,15 +164,19 @@ interface DenseTensor {
 /** A tensor of a model, with the file that holds it. */
 type ModelTensor = NonNullable<ReturnType<GgufModel['tensors']['get']>>;
 
-/** Finds the tensors of a model's MTP block (the first block after its trunk): nextn.eh_proj, the others of
- *  IN_FILE_NAMES with their names in the drafter folder, and the gate, up and down experts. Returns undefined
- *  when required tensors are missing or incompatible with this folder format. */
+/** Finds the tensors of a model's MTP block (the first block after its trunk): nextn.eh_proj, the others of the
+ *  first IN_FILE_NAMES that it has all of, with their names in the drafter folder, and the gate, up and down experts.
+ *  Returns undefined when required tensors are missing or incompatible with this folder format. */
 function planInFileDrafter(model: GgufModel) {
     const layer = getTrunkLayerCount(model.files[0].metadata);
-    const sources = ['nextn.eh_proj.weight', ...Object.keys(IN_FILE_NAMES),
+    const names = IN_FILE_NAMES.find(names =>
+        Object.keys(names).every(name => model.tensors.has(`blk.${layer}.${name}`)));
+    if (layer === undefined || !names)
+        return undefined;
+    const sources = ['nextn.eh_proj.weight', ...Object.keys(names),
         ...['gate', 'up', 'down'].map(role => `ffn_${role}_exps.weight`)];
     const found = sources.map(name => model.tensors.get(`blk.${layer}.${name}`));
-    if (layer === undefined || found.some(t => t === undefined))
+    if (found.some(t => t === undefined))
         return undefined;
     const tensors = found.filter((t): t is ModelTensor => t !== undefined), experts = tensors.slice(-3);
     const [gate, up, down] = experts, [embedWidth, ffWidth, count] = gate.shape;
@@ -176,7 +193,7 @@ function planInFileDrafter(model: GgufModel) {
     if (experts.some(t => t.typeName === 'NVFP4'))
         return undefined;
     return { layer, ehProj: tensors[0], experts,
-        dense: Object.values(IN_FILE_NAMES).map((name, i) => ({ name, tensor: tensors[1 + i] })) };
+        dense: Object.values(names).map((name, i) => ({ name, tensor: tensors[1 + i] })) };
 }
 
 /** Writes dense.bin and dense.txt in `out` from `tensors`, in the forms the top of this file gives; `plusOne` adds

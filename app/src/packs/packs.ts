@@ -182,7 +182,7 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     if (unsupportedTypes.length)
         throw new ProblemError({ message: describeUnsupportedTypes(unsupportedTypes), unsupportedTypes });
     const deepSeekFiles = arch === 'deepseek41' ? await findDeepSeekFiles(file) : undefined;
-    const drafter = arch === 'qwen4exp' ? await findDrafterSource(file) : undefined;
+    const drafter = await findDrafterSource(file, arch);
     const sources = deepSeekFiles
         ? [...deepSeekFiles.shards, deepSeekFiles.engram, deepSeekFiles.engramMeta, deepSeekFiles.dspark,
             deepSeekFiles.mmproj].filter(f => f !== undefined)
@@ -237,16 +237,20 @@ async function findExpertProfile(pack: string, metadata: Record<string, GgufValu
     return undefined;
 }
 
-/** Finds what a `qwen4exp` model's drafter can be made from: the model's own GGUF if it holds its MTP block
- *  (Qwen4-35B-A3B), else, in its drafter folders (the model's own first), Qwen3.8's drafter GGUF file, else
- *  safetensors files that hold the drafter's tensors (Qwen's full-precision release, or the file of them that
- *  Strataq downloads), which are converted to such a file first (minutes). Returns the files the drafter is made from
- *  besides the model's and a function that makes the engine's drafter folder from them, or undefined if there are
- *  none. */
-export async function findDrafterSource(file: string)
+/** Finds what the drafter of a model of architecture `arch` can be made from: the model's own GGUF if it holds its
+ *  MTP block (Qwen4-35B-A3B, Qwen3.6-35B-A3B), else, for `qwen4exp`, in its drafter folders (the model's own first),
+ *  Qwen3.8's drafter GGUF file, else safetensors files that hold the drafter's tensors (Qwen's full-precision
+ *  release, or the file of them that Strataq downloads), which are converted to such a file first (minutes). Returns
+ *  the files the drafter is made from besides the model's and a function that makes the engine's drafter folder from
+ *  them, or undefined if there are none. */
+export async function findDrafterSource(file: string, arch: string)
     : Promise<{ files: string[]; build(out: string, log: (line: string) => void): Promise<void> } | undefined> {
+    if (arch !== 'qwen4exp' && arch !== 'qwen35moe')
+        return undefined;
     if (await hasInFileDrafter(file))
         return { files: [], build: (out, log) => buildInFileDrafter(file, out, log) };
+    if (arch !== 'qwen4exp')
+        return undefined;
     const drafterFile = await findDrafterFile(file);
     if (drafterFile)
         return { files: [drafterFile], build: out => buildDrafter(drafterFile, out) };

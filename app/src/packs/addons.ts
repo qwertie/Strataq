@@ -19,7 +19,7 @@ export async function findAddon(modelFile: string, arch: string, kind: DownloadA
         }
         if (kind === 'pictures')
             return await findPictureReaderWeights(modelFile);
-        const drafter = await findDrafterSource(modelFile);
+        const drafter = await findDrafterSource(modelFile, arch);
         return drafter && (drafter.files[0] ?? modelFile);
     } catch {
         return undefined;

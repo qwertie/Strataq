@@ -635,19 +635,7 @@ describe('buildQwen38Pack (a made-up model)', () => {
     it("makes Qwen4's drafter from the MTP block in its GGUF", async () => {
         const folder = await mkdtemp(path.join(scratch, 'q4-mtp-'));
         const file = path.join(folder, 'q4.gguf'), out = path.join(folder, 'mtp');
-        const experts = ['gate', 'up', 'down'].map((role, i) =>
-            q8Tensor(`blk.1.ffn_${role}_exps.weight`, i === 2 ? [2, 32, 2] : [32, 2, 2], i));
-        const norm = f32Tensor('blk.1.nextn.enorm.weight', [32], i => 1 + i / 8);
-        const dense = [
-            f32Tensor('blk.1.nextn.eh_proj.weight', [64, 2], i => i), norm,
-            ...['nextn.hnorm', 'nextn.hc_head_norm', 'hc_attn_norm', 'hc_ffn_norm', 'attn_q_norm', 'attn_k_norm']
-                .map(n => f32Tensor(`blk.1.${n}.weight`, [32], () => 1)),
-            ...['nextn.hc_head_down', 'nextn.hc_head_up', 'hc_attn_down', 'hc_attn_up', 'hc_attn_inject',
-                'hc_ffn_down', 'hc_ffn_up', 'hc_ffn_inject', 'attn_q', 'attn_k', 'attn_v', 'attn_output',
-                'ffn_gate_shexp', 'ffn_up_shexp', 'ffn_down_shexp']
-                .map((n, i) => q8Tensor(`blk.1.${n}.weight`, [32, 2], i)),
-            f32Tensor('blk.1.ffn_gate_inp.weight', [32, 2], i => i),
-            f32Tensor('blk.1.ffn_gate_inp_shexp.weight', [32], i => i)];
+        const { dense, experts } = makeMtpBlock(1, HC_MTP_BLOCK), norm = dense[1];
         const blocks = (n: number): GgufKv => [['general.architecture', 'qwen4exp'], ['qwen4exp.block_count', 2],
             ['qwen4exp.nextn_predict_layers', n]];
         await writeFile(file, makeGguf(blocks(1), [...dense, ...experts]));
@@ -687,6 +675,33 @@ describe('buildQwen38Pack (a made-up model)', () => {
         expect(await hasInFileDrafter(file)).toBe(false);
 
         await writeFile(file, makeGguf(blocks(0), [...dense, ...experts]));
+        expect(await hasInFileDrafter(file)).toBe(false);
+    });
+
+    it("makes Qwen3.6's drafter from its plain MTP block, and passes it to strata-qwen4", async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q36-mtp-'));
+        const file = path.join(folder, 'q36.gguf');
+        const { dense, experts } = makeMtpBlock(1, PLAIN_MTP_BLOCK);
+        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 2],
+            ['qwen35moe.nextn_predict_layers', 1], ['tokenizer.ggml.model', 'gpt2'], ['tokenizer.ggml.pre', 'qwen35'],
+            ['tokenizer.ggml.tokens', ['a', 'b']], ['tokenizer.ggml.merges', []]],
+        [f32Tensor('blk.0.ffn_gate_inp.weight', [32, 2], i => i),
+            ...['gate', 'up', 'down'].map(role => q8Tensor(`blk.0.ffn_${role}_exps.weight`, [32, 2, 2], 0)),
+            ...dense, ...experts]));
+        const prepared = await preparePack(file, () => {});
+        const out = path.join(prepared.pack, 'mtp');
+        expect(prepared.drafter).toBe(out);
+        expect(getModelArgs(file, prepared, [], 'strata-qwen4')).toContain(out);
+
+        const names = (await readFile(path.join(out, 'dense.txt'), 'utf8')).trimEnd().split('\n')
+            .map(l => l.split(' ').slice(0, 2).join(' '));
+        expect(names).toHaveLength(18);
+        expect(names).toEqual(expect.arrayContaining(['fc_embedding.weight q8_0', 'fc_hidden.weight q8_0',
+            'input_layernorm.weight f32', 'post_attention_layernorm.weight f32', 'norm.weight f32']));
+        expect(names.some(n => n.includes('hyper_connection'))).toBe(false);
+        // a block that lacks one of the plain norms makes no drafter
+        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 2],
+            ['qwen35moe.nextn_predict_layers', 1]], dense.filter(t => !t.name.includes('shared_head')).concat(experts)));
         expect(await hasInFileDrafter(file)).toBe(false);
     });
 
@@ -846,6 +861,30 @@ function q8Tensor(name: string, shape: number[], seed: number): TestTensor {
             data.writeInt8(((seed + b * 32 + i) % 200) - 100, b * 34 + 2 + i);
     }
     return { name, type: GGML.Q8_0, shape, data };
+}
+
+/** The norms and matrices of an MTP block's residual, without `blk.N.`: Qwen4's hyper-connections or Qwen3.6's plain
+ *  norms. */
+const HC_MTP_BLOCK = { norms: ['nextn.hc_head_norm', 'hc_attn_norm', 'hc_ffn_norm'],
+    matrices: ['nextn.hc_head_down', 'nextn.hc_head_up', 'hc_attn_down', 'hc_attn_up', 'hc_attn_inject', 'hc_ffn_down',
+        'hc_ffn_up', 'hc_ffn_inject'] };
+const PLAIN_MTP_BLOCK = { norms: ['attn_norm', 'post_attention_norm', 'nextn.shared_head_norm'], matrices: [] };
+
+/** Makes the tensors of an MTP block blk.`n` whose residual has the tensors `residual` names (hidden width 32): its
+ *  dense tensors, nextn.eh_proj and nextn.enorm first, and its gate, up and down experts (2 experts of width 2). */
+function makeMtpBlock(n: number, residual: { norms: string[]; matrices: string[] }) {
+    const experts = ['gate', 'up', 'down'].map((role, i) =>
+        q8Tensor(`blk.${n}.ffn_${role}_exps.weight`, i === 2 ? [2, 32, 2] : [32, 2, 2], i));
+    const dense = [
+        f32Tensor(`blk.${n}.nextn.eh_proj.weight`, [64, 2], i => i),
+        f32Tensor(`blk.${n}.nextn.enorm.weight`, [32], i => 1 + i / 8),
+        ...['nextn.hnorm', ...residual.norms, 'attn_q_norm', 'attn_k_norm']
+            .map(name => f32Tensor(`blk.${n}.${name}.weight`, [32], () => 1)),
+        ...[...residual.matrices, 'attn_q', 'attn_k', 'attn_v', 'attn_output', 'ffn_gate_shexp', 'ffn_up_shexp',
+            'ffn_down_shexp'].map((name, i) => q8Tensor(`blk.${n}.${name}.weight`, [32, 2], i)),
+        f32Tensor(`blk.${n}.ffn_gate_inp.weight`, [32, 2], i => i),
+        f32Tensor(`blk.${n}.ffn_gate_inp_shexp.weight`, [32], i => i)];
+    return { dense, experts };
 }
 
 /** Makes a safetensors file whose BF16 tensors `names` each hold two zeros. */
