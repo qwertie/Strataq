@@ -3,9 +3,8 @@
 // and D3).  strata-qwen4 runs it for Qwen3.8 (include/strata/models/qwen38/paged_model.hpp), strata-ds41 for DeepSeek
 // V4.1 (include/strata/models/deepseekv41/paged_model.hpp).
 //
-// It answers the server's line protocol (`--serve` is implied) like `strata --serve --batch N`: GEN, BGEN, STOP,
-// BSTOP, QUIT, LIST_CONVERSATIONS, GET_CONTEXT_WINDOWS, GET_MEMORY_USE and CHANGE_SETTINGS (BYIELD is dropped: a
-// prompt read never gives way).  Each conversation's state takes page-pool pages as it grows; the experts are in the
+// It answers the server's request-ID protocol (docs/contracts/requests.md; `--serve` is implied): RUN and RUNI,
+// CANCEL, STOP, QUIT, LIST_CONVERSATIONS, GET_CONTEXT_WINDOWS, GET_MEMORY_USE and CHANGE_SETTINGS.  Each conversation's state takes page-pool pages as it grows; the experts are in the
 // same pool (ExpertPages): a growing conversation takes the least-used experts' pages, and the adaptive tier
 // fills the pages conversations left with experts.  Up to `concurrent` conversations decode together, each step one
 // pass per group through the model with a row per conversation and the rows left over shared among their guesses

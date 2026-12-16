@@ -251,7 +251,7 @@ export function isReplacedProgram(exe: string): boolean {
  *  becomes `strata-qwen4.exe` in the same folder), or `exe` itself if its file name is not a former name. */
 export function getRenamedProgram(exe: string): string {
     const name = getProgramName(exe), engine = findEngineOfProgram(exe);
-    const at = exe.lastIndexOf(name);
+    const at = exe.toLowerCase().lastIndexOf(name);
     return engine?.formerNames?.includes(name) ? exe.slice(0, at) + engine.name + exe.slice(at + name.length) : exe;
 }
 
@@ -263,5 +263,6 @@ export function getPackArch(fileNames: readonly string[]): string | undefined {
 
 /** Gets the file name of the program `exe` (a path) without `.exe`. */
 function getProgramName(exe: string): string {
-    return exe.split(/[\\/]/).at(-1)!.replace(/\.exe$/i, '');
+    // lower case: Windows file names ignore it, and the programs' names have none
+    return exe.split(/[\\/]/).at(-1)!.replace(/\.exe$/i, '').toLowerCase();
 }

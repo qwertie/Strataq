@@ -17,9 +17,9 @@ import { type PictureReaderCommand } from './picture-reader.ts';
  *  (getModelArgs), its tokenizer folder and its `arch`. The result is for starting the engine, not for saving. */
 export async function prepareModel(entry: ModelConfigEntry, log: (line: string) => void = () => {})
     : Promise<ModelConfigEntry> {
-    const p = entry.config;
+    const p = getMigratedConfig(entry.config);
     if (!p.model)
-        return entry;
+        return { ...entry, config: p };
     const file = await findModelFile(path.resolve(getWorkingFolder(entry), p.model));
     const prepared = await preparePack(file, log);
     let args = p.args ?? [];
@@ -28,6 +28,24 @@ export async function prepareModel(entry: ModelConfigEntry, log: (line: string) 
     const config = { ...p, arch: p.arch ?? prepared.arch };
     return { ...entry, config: { ...config, tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
         args: [...getModelArgs(file, prepared, args, getEngine(config).name), ...args] } };
+}
+
+/** strata-q36's options that strata-qwen4, which replaced it, does not take (`--mtp` there was a draft count). */
+const RETIRED_Q36_FLAGS = ['--cpu-threads', '--draft-vocab', '--emb', '--expert-slots', '--expert-vram', '--greedy',
+    '--hybrid-rows', '--max-new', '--mtp', '--no-graph', '--no-token-graph', '--no-warmup', '--pool-workers'];
+
+/** Gets model configuration `p` for the engine program that replaced the one its `exe` names (strata-q36): no `exe`,
+ *  its model from its `--model` argument if it has no `model`, and without the options the new program does not take.
+ *  Returns `p` itself for any other configuration. */
+export function getMigratedConfig(p: ModelConfig): ModelConfig {
+    if (!p.exe || !isReplacedProgram(p.exe))
+        return p;
+    const model = p.model ?? getArg(p.args, '--model');
+    let args = p.args ?? [];
+    for (const flag of RETIRED_Q36_FLAGS)
+        args = setArg(args, flag, undefined);
+    const { exe: _replaced, ...rest } = p;
+    return { ...rest, ...typeof model === 'string' ? { model } : {}, args };
 }
 
 /** Gets the command that starts the engine of a model configuration (one that prepareModel returned, if it has a

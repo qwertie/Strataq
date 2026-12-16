@@ -8,7 +8,8 @@ import { APP_CONTRACT, ENGINE_MANIFEST, findEngineOfProgram, getEngine, getPackA
 import { type ModelConfig } from '../src/base/model-configs.ts';
 import { findEngineBuild, getBuildRuntime, type EngineFolders } from '../src/engine/builds.ts';
 import { parseSettingsListing } from '../src/engine/engine-help.ts';
-import { findPackArch, findPackGguf, findUtilProgram, getEngineCommand } from '../src/engine/launch.ts';
+import { findPackArch, findPackGguf, findUtilProgram, getEngineCommand, getMigratedConfig }
+    from '../src/engine/launch.ts';
 import { findMissingBuildTools } from '../src/server/build-window.ts';
 
 const checkResult = vi.hoisted(() => {
@@ -75,6 +76,21 @@ describe('getEngine', () => {
         expect(findEngineOfProgram('/x/strata-q36.exe')?.name).toBe('strata-qwen4');
         expect(isReplacedProgram('/x/strata-q36.exe') && !isReplacedProgram('/x/strata-q38.exe')).toBe(true);
         expect(getRenamedProgram('/x/strata-q36.exe')).toBe('/x/strata-q36.exe');
+        // Windows file names ignore case
+        expect(isReplacedProgram('C:\\X\\STRATA-Q36.EXE') && isReplacedProgram('C:\\x\\Strata-Q36.exe')).toBe(true);
+        expect(getRenamedProgram('C:\\x\\Strata-Q38.exe')).toBe('C:\\x\\strata-qwen4.exe');
+    });
+});
+
+describe('getMigratedConfig', () => {
+    it("runs a strata-q36 configuration's model on strata-qwen4, without the options strata-qwen4 does not take", () => {
+        const old: ModelConfig = { exe: 'C:\\q36\\Strata-Q36.exe', arch: 'qwen35moe', args: ['--model', 'M.gguf',
+            '--max-context', '8192', '--no-graph', '--mtp', '4', '--expert-vram', '20'] };
+        expect(getMigratedConfig(old)).toEqual({ arch: 'qwen35moe', model: 'M.gguf',
+            args: ['--model', 'M.gguf', '--max-context', '8192'] });
+        expect(getMigratedConfig({ ...old, model: 'N.gguf' }).model).toBe('N.gguf');
+        const current: ModelConfig = { exe: './strata-qwen4.exe', args: ['--mtp', 'dir'] };
+        expect(getMigratedConfig(current)).toBe(current);
     });
 });
 
