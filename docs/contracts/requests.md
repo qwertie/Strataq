@@ -38,6 +38,15 @@ A request with `logprobs=K` (and optionally `allowed=<id,id,...>`) gets an `LP` 
 the token's log probability, then the K most likely tokens' (or the allowed ids'), from the logits before
 penalties and temperature.
 
+A request may ask the paged engines to keep restore points: the engine's state at prompt positions where a later
+prompt is likely to leave this one, so that it goes back there instead of reading from further back.
+`marks=<pos>,...` (the start of the last user turn), `tail=<pos>` (a point near the prompt's end) and `shared=<pos>`
+(the end of a prefix that other conversations share, such as the system prompt and its tools, retained longer
+than ordinary points). The server places them for every chat request (`app/src/chat/restore-points.ts`). The engine
+keeps a few points per conversation. By default, it evicts the least recently used ordinary point first
+(`engine/include/strata/common/state/restore_points.hpp`).
+Other engines ignore these keys, as every engine ignores keys it does not know.
+
 For checks that compare a model's answers between builds or settings (`app/scripts/model-parity.ts`), the paged engine
 also takes `force=<id,id,...>`: the answer is made of those tokens whatever the model picks (teacher forcing). Each
 `LP` line then gives the forced token's log probability and ends with ` h=` and a hash of the row's logits, which

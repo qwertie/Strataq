@@ -9,6 +9,7 @@ import { getFamily, setArg, type ModelFamily, type ModelConfigEntry } from '../b
 import { type ChatMessage, type ContentPart, type Conversation } from '../chat/messages.ts';
 import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '../chat/output-parser.ts';
 import { readPicture } from '../chat/pictures.ts';
+import { findTurnOpeners, getRestorePointKeys, type TurnOpeners } from '../chat/restore-points.ts';
 import { ChatTemplate } from '../chat/template.ts';
 import { Detokenizer, Tokenizer } from '../chat/tokenizer.ts';
 import { type EngineFolders } from '../engine/builds.ts';
@@ -51,6 +52,8 @@ export class LoadedModel {
     private readonly syntax: ToolSyntax;
     /** Ids of the end-of-turn tokens, which end the answer and are not shown. */
     private readonly stopIds: Set<number>;
+    /** Identifies user and system turns when placing restore-point hints in the prompt. */
+    private readonly turnOpeners: TurnOpeners;
 
     private constructor(entry: ModelConfigEntry, engine: Engine, tokenizer: Tokenizer, template: ChatTemplate,
         pictures: PictureInput | string) {
@@ -68,6 +71,7 @@ export class LoadedModel {
             ? ['<｜end▁of▁sentence｜>']
             : ['<|im_end|>', '<|endoftext|>'];
         this.stopIds = new Set(endTexts.map(t => tokenizer.findId(t)).filter(id => id !== undefined));
+        this.turnOpeners = findTurnOpeners(tokenizer, this.family);
     }
 
     /** Starts the engine of `entry` (found among `engines` unless the model configuration names it; its logs go in
@@ -145,7 +149,8 @@ export class LoadedModel {
         const abort = new AbortController();
         const events = this.engine.generate(tokens, {
             maxNew: Math.min(options.maxTokens ?? room, room),
-            keys: { ...getSamplingKeys({ ...this.getDefaultSampling(thinking), ...options }), ...pictures?.keys },
+            keys: { ...getSamplingKeys({ ...this.getDefaultSampling(thinking), ...options }),
+                ...getRestorePointKeys(tokens, this.turnOpeners), ...pictures?.keys },
             pictureFile: pictures?.file,
             signal: options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal,
         });

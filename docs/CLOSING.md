@@ -33,10 +33,12 @@ busy, `Loop::next` keeps stepping; it sees end of input only after the busy work
 The engine's input thread uses `read()` on the descriptor, not `std::cin`, so an engine ending on an error cannot
 hang in `exit()` on Linux while the input thread holds stdin's lock.
 
-Not confirmed by a test (read from the code): the engine is started in the server's process group and console, and
-has no signal handler. So Ctrl+C in the server's console probably reaches the engine too and ends it at once,
-without saving conversations on shutdown. Upstream Strata's Python server put the engine in its own process group
-to avoid this; Strataq does not.
+Ctrl+C in the server's console reaches only the server, which stops the engine on the clean path. The engine has
+no signal handler, so a Ctrl+C that reached it would end it at once, without saving conversations. On Windows, the
+engine (started with `windowsHide` and piped input and output) has a console of its own: a test child started that
+way listed only itself on its console, while one started without `windowsHide` shared the server's. On Linux, the
+engine is started `detached`, in a process group of its own, so the terminal's SIGINT does not reach it (read from
+the code, not tested on Linux).
 
 Strataq keeps no record of the processes it started, so it does not look for leftovers from an earlier run.
 

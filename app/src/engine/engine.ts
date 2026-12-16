@@ -112,8 +112,14 @@ export class Engine extends EventEmitter {
         }
         this.log?.write(`[strataq] ${new Date().toISOString()} engine started: ${command.exe} --serve `
             + `${command.args.join(' ')}\n`);
+        // Ctrl+C must reach only the server, which then stops the engine with STOP and QUIT, so that the engine
+        // can save its conversations (`save-on-shutdown`). On Linux, a terminal sends Ctrl+C's SIGINT to every
+        // process of its foreground process group, and the engine, which has no handler for it, would end at once.
+        // `detached` gives the engine a process group of its own. On Windows, `windowsHide` with piped input and
+        // output already gives it a hidden console of its own, so Ctrl+C is isolated without detaching it.
         this.child = spawn(command.exe, ['--serve', ...command.args], {
             cwd: command.cwd, env: command.env, stdio: 'pipe', windowsHide: true,
+            detached: process.platform !== 'win32',
         });
         this.child.stdin.on('error', () => {}); // a write after exit is reported through 'exit' instead
         createInterface({ input: this.child.stderr, crlfDelay: Infinity }).on('line', line => {

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { type ChatMessage } from '../src/chat/messages.ts';
 import { ChatTemplate } from '../src/chat/template.ts';
 import { Tokenizer } from '../src/chat/tokenizer.ts';
+import { type GenerateOptions } from '../src/engine/engine.ts';
 import { LoadedModel } from '../src/server/model.ts';
 
 const { start } = vi.hoisted(() => ({ start: vi.fn() }));
@@ -46,5 +48,27 @@ describe('Model startup and prompt validation', () => {
         const model = await LoadedModel.load(ENTRY, '/logs', ENGINES);
         await expect(model.chat({ messages: [], kwargs: {} }, { maxTokens }).next())
             .rejects.toThrow('positive whole number');
+    });
+
+    it('asks the engine for restore points at the turns of a long prompt', async () => {
+        const tokens = ['a', 'Ċ', '<|im_start|>', '<|im_end|>', 'user', 'system', 'assistant'];
+        vi.spyOn(Tokenizer, 'load').mockResolvedValue(new Tokenizer(tokens, [], [1, 1, 3, 3, 1, 1, 1], 'qwen4'));
+        vi.spyOn(ChatTemplate, 'load').mockReturnValue(new ChatTemplate('{% for m in messages %}<|im_start|>'
+            + '{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}<|im_start|>assistant\n'));
+        const generate = vi.fn(async function* (_tokens: readonly number[], _options: GenerateOptions) {
+            yield { type: 'done', stats: { finish: 'stop' } };
+        });
+        start.mockResolvedValue({ maxContext: 1 << 20, generate });
+        const model = await LoadedModel.load(ENTRY, '/logs', ENGINES);
+        const turns: [ChatMessage['role'], number][] = [
+            ['system', 1500], ['user', 1500], ['assistant', 10], ['user', 2000],
+        ];
+        const messages = turns.map(([role, length]) => ({ role, content: 'a'.repeat(length) }));
+        for await (const _ of model.chat({ messages, kwargs: {} }, {}))
+            ;
+        const [prompt, options] = generate.mock.calls[0];
+        // Each turn adds 5 tokens to its text: its opener (2), a line end, <|im_end|> and a line end
+        const secondUser = 1500 + 1500 + 10 + 3 * 5;
+        expect(options.keys).toMatchObject({ shared: 1505, marks: String(secondUser), tail: prompt.length - 512 });
     });
 });
