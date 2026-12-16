@@ -53,6 +53,12 @@ void residual_read_rows(const ModelGeometry& g, const ResidualWeights& w, const 
 /// unused by a plain residual).
 void residual_write_rows(const ModelGeometry& g, float* R, const float* block_out, const float* inject, int64_t T,
                          void* stream);
+/// residual_write_rows (when `block_out` is not null) then residual_read_rows.  A plain residual does both in one
+/// launch and, with a non-null `q8_out`, also writes `mixed`'s q8_1 image there (the bytes native_quantize_q8_1 would
+/// write); returns whether it wrote that image.  With hyper-connections the two run as before and `q8_out` is unused.
+bool residual_write_read_rows(const ModelGeometry& g, const ResidualWeights& w, float* R, int64_t T,
+                              const float* block_out, const float* inject_prev, const strata::kernels::GrWorkspace& ws,
+                              float* mixed, float* inject, void* q8_out, void* stream);
 /// Starts T tokens' residuals `R` from their embeddings `emb` (T rows of n_embd): a copy in every stream.
 void residual_init_rows(const ModelGeometry& g, const float* emb, float* R, int64_t T, void* stream);
 

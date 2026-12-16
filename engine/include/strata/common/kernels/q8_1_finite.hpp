@@ -1,4 +1,5 @@
-// include/strata/common/kernels/q8_1_finite.hpp - #606: the q8_1 activation block's scale and sum, kept finite.
+// include/strata/common/kernels/q8_1_finite.hpp - #606: the q8_1 activation block's scale and sum, kept finite,
+// and the fused producers' store of a q8_1 image.
 //
 // A q8_1 block stores its scale d = amax / 127 and the sum of its 32 raw activations as fp16. A sum past 65504 (one
 // massive-activation dimension among 32 values is enough) rounds to inf, and d does past amax = 8.3M; the dot
@@ -10,6 +11,9 @@
 #pragma once
 
 #include <cuda_fp16.h>
+
+#include <cstddef>
+#include <cstdint>
 
 namespace strata::kernels {
 
@@ -45,6 +49,27 @@ __device__ __forceinline__ int8_t q8_1_quant(const float xi, const float d, cons
 
 __device__ __forceinline__ half2 q8_1_ds(const float d, const float sum) {
     return make_half2(__float2half(q8_1_finite(d)), __float2half(q8_1_finite(sum)));
+}
+
+/// One block of a q8_1 activation image (the layout native_quantize_q8_1 writes).
+struct Q81Image { half2 ds; int8_t qs[32]; };
+
+/// S26 (STRATA_QFUSE=1): element `idx` of a q8_1 image, written by a fused producer whose 32 lanes hold that block's
+/// 32 values, with native_quantize_q8_1_kernel's quantizer (the same XOR-tree max and sum, d = amax / 127,
+/// roundf(x / d), ds = (d, sum)), so the bytes are the separate quantizer's.
+__device__ __forceinline__ void q8_1_image_store(Q81Image* __restrict__ xq, size_t idx, float xi) {
+    // no contraction: xi is a product here, and fma(a, b, shfl) would round the first sum unlike the separate
+    // quantizer, which reads xi from memory (S26 harness: ds.sum differed by 1 ulp without this)
+#pragma clang fp contract(off)
+    float amax = fabsf(xi), sum = xi;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+    const float d = q8_1_finite(q81_div(amax, 127.0f));   // #606: finite blocks bit for bit (#3948: and its division)
+    const int8_t q = q8_1_quant(xi, d, amax);
+    xq[idx / 32].qs[idx % 32] = q;
+    if (idx % 32 == 0) xq[idx / 32].ds = q8_1_ds(d, sum);   // #606: clamped
 }
 
 }  // namespace strata::kernels

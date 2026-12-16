@@ -1,13 +1,10 @@
 // src/models/qwen38/residual.cpp - the residual around each half of a layer (residual.hpp).
 #include "strata/models/qwen38/residual.hpp"
 
-#include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/models/qwen38/kernels/fused_gr.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
 #include "strata/models/qwen38/native_dense.hpp"
-
-#include <cuda_runtime.h>
 
 namespace strata::core {
 
@@ -35,9 +32,21 @@ void residual_read_rows(const ModelGeometry& g, const ResidualWeights& w, const 
                                        nullptr, nullptr, mixed, inject, (int) T, stream);
         return;
     }
-    gpu::copy_async(mixed, R, (size_t) (T * g.n_embd) * sizeof(float), cudaMemcpyDeviceToDevice,
-                    (cudaStream_t) stream);
-    strata::kernels::rms_norm_weighted(mixed, w.norm, T, g.n_embd, kRmsEps, stream);
+    strata::kernels::plain_residual_rows(R, nullptr, nullptr, w.norm, g.n_embd, (int) T, kRmsEps, mixed, nullptr,
+                                         stream);
+}
+
+bool residual_write_read_rows(const ModelGeometry& g, const ResidualWeights& w, float* R, int64_t T,
+                              const float* block_out, const float* inject_prev, const strata::kernels::GrWorkspace& ws,
+                              float* mixed, float* inject, void* q8_out, void* stream) {
+    if (g.has_hyper_connections()) {
+        if (block_out != nullptr)
+            residual_write_rows(g, R, block_out, inject_prev, T, stream);
+        residual_read_rows(g, w, R, T, ws, mixed, inject, stream);
+        return false;
+    }
+    strata::kernels::plain_residual_rows(R, R, block_out, w.norm, g.n_embd, (int) T, kRmsEps, mixed, q8_out, stream);
+    return q8_out != nullptr;
 }
 
 void residual_write_rows(const ModelGeometry& g, float* R, const float* block_out, const float* inject, int64_t T,

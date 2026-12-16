@@ -300,24 +300,6 @@ __device__ __forceinline__ void gdn_step_commit_body(float* __restrict__ state, 
     for (int r = 0; r < RPG; ++r) base[r * row_stride] = s[r];
 }
 
-// S26 (STRATA_QFUSE=1): the q8_1 image of a 32-column block, written by the warp that holds those columns with
-// native_quantize_q8_1_kernel's quantizer (the same XOR-tree max and sum, d = amax / 127, roundf(x / d), ds = (d, sum)).
-struct GdnQ81 { half2 ds; int8_t qs[32]; };
-__device__ __forceinline__ void gdn_q8_1_store(GdnQ81* __restrict__ xq, size_t idx, float xi) {
-    // no contraction: xi is a product here, and fma(a, b, shfl) would round the first sum unlike the separate
-    // quantizer, which reads xi from memory (S26 harness: ds.sum differed by 1 ulp without this)
-#pragma clang fp contract(off)
-    float amax = fabsf(xi), sum = xi;
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-    const float d = q8_1_finite(q81_div(amax, 127.0f));   // #606: as native_quantize_q8_1_kernel - finite blocks bit for bit (#3948: and its division)
-    const int8_t q = q8_1_quant(xi, d, amax);
-    xq[idx / 32].qs[idx % 32] = q;
-    if (idx % 32 == 0) xq[idx / 32].ds = q8_1_ds(d, sum);   // #606: clamped (the QFUSE path bypassed the finite helper)
-}
-
 template <bool ALL_OUT, bool Q, core::GdnOutGate G>
 __global__ void __launch_bounds__(S * RG) gdn_step_norm_multi_kernel(float* __restrict__ state,
                                                                      const float* __restrict__ hbuf, int C,
@@ -327,7 +309,7 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_multi_kernel(float* __re
                                                                      const float* __restrict__ gamma, float eps,
                                                                      float* __restrict__ y, int h_k, int h_v, int T,
                                                                      const int32_t* __restrict__ n_keep, int t_out_begin,
-                                                                     GdnQ81* __restrict__ xq, GdnGroups grp = {}) {
+                                                                     Q81Image* __restrict__ xq, GdnGroups grp = {}) {
     if (grp.n > 0) {   // group blockIdx.y - its slot's state and its rows of the window's buffers
         const int gi = blockIdx.y, f = grp.first[gi];
         state = grp.state[gi];
@@ -408,7 +390,7 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_multi_kernel(float* __re
             const float zz = z[(size_t) t * value_dim + head * S + col];
             const float yv = oc * scale * gam * get_gdn_out_gate<G, true>(zz);
             y[(size_t) t * value_dim + head * S + col] = yv;
-            if constexpr (Q) gdn_q8_1_store(xq, (size_t) (t - t_out_begin) * value_dim + head * S + col, yv);
+            if constexpr (Q) q8_1_image_store(xq, (size_t) (t - t_out_begin) * value_dim + head * S + col, yv);
         }
     }
     if (!ALL_OUT && n_keep != nullptr && n > 0) {
@@ -560,7 +542,7 @@ template <bool Q, core::GdnOutGate G>
 __global__ void __launch_bounds__(S * RG) gdn_out_norm_kernel(const float* __restrict__ z, const float* __restrict__ gamma,
                                                              float eps, float* __restrict__ y, int h_v, int T,
                                                              const int32_t* __restrict__ n_keep, int t_out_begin,
-                                                             GdnQ81* __restrict__ xq) {
+                                                             Q81Image* __restrict__ xq) {
     __shared__ float wsum[S * RG / 32];
     const int head = blockIdx.x, t = blockIdx.y + t_out_begin, col = threadIdx.x, rg = threadIdx.y;
     const int tid = rg * S + col;
@@ -582,7 +564,7 @@ __global__ void __launch_bounds__(S * RG) gdn_out_norm_kernel(const float* __res
         if constexpr (Q) {
             const float yv = oc * scale * gamma[col] * get_gdn_out_gate<G, true>(zz);
             y[(size_t) t * value_dim + head * S + col] = yv;
-            gdn_q8_1_store(xq, (size_t) (t - t_out_begin) * value_dim + head * S + col, yv);
+            q8_1_image_store(xq, (size_t) (t - t_out_begin) * value_dim + head * S + col, yv);
         } else {
             y[(size_t) t * value_dim + head * S + col] = oc * scale * gamma[col] * get_gdn_out_gate<G, true>(zz);
         }
@@ -614,6 +596,58 @@ __global__ void broadcast_streams_kernel(const float* __restrict__ x, float* __r
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n * hc) return;
     R[(size_t) t * n * hc + i] = x[(size_t) t * n + i % n];
+}
+
+// The plain pre-norm residual (residual.hpp), one block a row: with `bo`, R_out = R + bo (add_inplace's sums);
+// mixed = (R * rsqrt(mean(R^2) + eps)) * w, the reference's order; with Q8 also mixed's q8_1 image (each 32-lane group
+// holds one block's 32 values).
+constexpr int kPlainThreads = 256;
+constexpr int kPlainPer = 16;   // the most values a thread holds: n_embd <= 4096
+template <bool APPLY, bool Q8>
+__global__ void __launch_bounds__(kPlainThreads) plain_residual_kernel(const float* __restrict__ R,
+                                                                       float* __restrict__ R_out,
+                                                                       const float* __restrict__ bo,
+                                                                       const float* __restrict__ w, int n, float eps,
+                                                                       float* __restrict__ mixed,
+                                                                       Q81Image* __restrict__ xq) {
+    __shared__ float warp_sums[kPlainThreads / 32];
+    const int t = threadIdx.x, per = n / kPlainThreads;
+    const size_t row = (size_t) blockIdx.x * n;
+    float v[kPlainPer];
+    float squares = 0.0f;
+#pragma unroll
+    for (int k = 0; k < kPlainPer; ++k) {
+        if (k >= per)
+            break;
+        const int i = k * kPlainThreads + t;
+        v[k] = R[row + i];
+        if constexpr (APPLY) {
+            v[k] = __fadd_rn(v[k], bo[row + i]);
+            R_out[row + i] = v[k];
+        }
+        squares = fmaf(v[k], v[k], squares);
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+        squares += __shfl_xor_sync(0xffffffffu, squares, o);
+    if (t % 32 == 0)
+        warp_sums[t / 32] = squares;
+    __syncthreads();
+    float total = 0.0f;
+#pragma unroll
+    for (int j = 0; j < kPlainThreads / 32; ++j)
+        total += warp_sums[j];
+    const float inv = rsqrtf(total / (float) n + eps);
+#pragma unroll
+    for (int k = 0; k < kPlainPer; ++k) {
+        if (k >= per)
+            break;
+        const int i = k * kPlainThreads + t;
+        const float h = __fmul_rn(__fmul_rn(v[k], inv), w[i]);
+        mixed[row + i] = h;
+        if constexpr (Q8)
+            q8_1_image_store(xq + row / 32, (size_t) i, h);
+    }
 }
 
 __global__ void route_marginal_stats_kernel(const int32_t* __restrict__ ids, int n, int k, unsigned long long* acc) {
@@ -1222,7 +1256,7 @@ void gdn_step_norm_groups(const GdnGroups& groups, const float* h, int conv_chan
 void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const float* gate, const float* beta,
                          const float* z, const float* gamma, float eps, core::GdnOutGate out_gate, float* y, int h_k,
                          int h_v, int n_tok, const int32_t* n_keep, void* stream, int t_out_begin, void* xq_out) {
-    GdnQ81* const xq = static_cast<GdnQ81*>(xq_out);   // S26: non-null = also the outputs' q8_1 (STRATA_QFUSE)
+    Q81Image* const xq = static_cast<Q81Image*>(xq_out);   // S26: non-null = also the outputs' q8_1 (STRATA_QFUSE)
     // the default kernels loop over the tokens, the STRATA_GDN_SPLIT ones hold kVerifyMaxT per thread
     static const bool split = strata::settings().is_on("gdn-split", false);
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
@@ -1982,6 +2016,26 @@ void embedding_gather_dev(const uint8_t* codes, const float* scales, const float
                                   (cudaStream_t) stream>>>(codes, scales, offsets, tokens, n, code_bits, code_bias,
                                                            group_elems, row_codes, row_groups, out);
     check("embedding_gather_dev");
+}
+
+void plain_residual_rows(const float* R, float* R_out, const float* block_out, const float* w, int64_t n_embd,
+                         int n_tok, float eps, float* mixed, void* q8_out, void* stream) {
+    if (n_tok <= 0) return;
+    if (n_embd % kPlainThreads != 0 || n_embd > (int64_t) kPlainThreads * kPlainPer) {
+        std::fprintf(stderr, "error: plain_residual_rows: n_embd %lld is not a multiple of %d up to %d\n",
+                     (long long) n_embd, kPlainThreads, kPlainThreads * kPlainPer);
+        std::exit(1);
+    }
+    auto* xq = static_cast<Q81Image*>(q8_out);
+    const auto launch = [&](auto kernel) {
+        kernel<<<(unsigned) n_tok, kPlainThreads, 0, (cudaStream_t) stream>>>(R, R_out, block_out, w, (int) n_embd,
+                                                                              eps, mixed, xq);
+    };
+    if (block_out != nullptr)
+        xq != nullptr ? launch(plain_residual_kernel<true, true>) : launch(plain_residual_kernel<true, false>);
+    else
+        xq != nullptr ? launch(plain_residual_kernel<false, true>) : launch(plain_residual_kernel<false, false>);
+    check("plain_residual_rows");
 }
 
 void broadcast_streams(const float* x, float* R, int64_t n_embd, int hc, int n_tok, void* stream) {

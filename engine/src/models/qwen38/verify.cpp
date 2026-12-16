@@ -1501,9 +1501,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         }
         auto gr_read_group = [&](int half, bool apply, float* inj_prev, float* inj_out) {
             if (!residual_fusable(g)) {   // a plain residual (init refuses hyper-connections without the fused read)
-                if (apply) residual_write_rows(g, Rt(tb), bo_ + tb * N, inj_prev + tb * HC, n, cs);
-                residual_read_rows(g, rw[half], Rt(tb), n, GrWorkspace{}, mixed_ + tb * N, inj_out + tb * HC, cs);
-                return false;   // no q8_1 image: the consumers quantize `mixed_` themselves
+                // with STRATA_QFUSE the read writes the consumer's q8_1 image too, where the fused read below does
+                uint8_t* q8 = !g_qfuse() ? nullptr
+                              : half == 0 ? xq_
+                              : strata::kernels::cpu::expert_layout().native ? nat_xq_ + (size_t) tb * (N / 32) * 36
+                                                                             : nullptr;
+                return residual_write_read_rows(g, rw[half], Rt(tb), n, apply ? bo_ + tb * N : nullptr,
+                                                inj_prev + tb * HC, GrWorkspace{}, mixed_ + tb * N, inj_out + tb * HC,
+                                                q8, cs);
             }
             strata::dispatch::notef("hc read: weights Q8_0 copies=%ld (0 = bf16 rows), half=%ld, qfuse=%ld", (long) (wd[half]->hc_q8 != nullptr), (long) half, (long) (qcnt_ != nullptr));
             FusedGrArgs fa[kFusedGrWideT];
@@ -2307,6 +2312,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     }();
     const bool fuse_head_gr = fuse_head_gr_env && (le_ == g.n_layers) && (head_ != nullptr && head_->loaded()) &&
                               residual_fusable(g);
+    // a plain residual folds the last layer's write into the head's read the same way, always
+    const bool plain_head = !g.has_hyper_connections() && le_ == g.n_layers && head_ != nullptr && head_->loaded();
     auto post = [&](int64_t l, int grp) -> bool {
         const int tb = tb_[grp], te = te_[grp], n = te - tb;
         const uint32_t ring = (uint32_t) ((l - lb_) * G + grp + 1);
@@ -2435,7 +2442,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (!ar_on())   // the lane's rows: the CPU's experts and the other GPUs'
             strata::models::lane_wait_add(lane_box_.device(ring), ring, bo_ + tb * N, (size_t) N, n, (int) N, cs);
         stamp(l, 24, grp);
-        if (l == g.n_layers - 1 && !fuse_head_gr) {
+        if (l == g.n_layers - 1 && !fuse_head_gr && !plain_head) {
             if (dec_batch && !g_no_multi_gr) residual_write_rows(g, Rt(tb), bo_ + tb * N, inj2_ + tb * HC, n, cs);
             else for (int t = tb; t < te; ++t) residual_write(g, Rt(t), bo_ + t * N, inj2_ + t * HC, cs);
         }
@@ -2534,6 +2541,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (qcnt_ != nullptr) { a.q8_cnt = qcnt_; a.q8_mixed = xq_ + (size_t) (t - h0) * (N / 32) * 36; }
             }
             q8_head = fused_gr_read_multi(fa, HT, xn_ + (size_t) h0 * HC * N, cs);
+        } else if (plain_head) {   // the last layer's write, the final norm and (STRATA_QFUSE) the head's q8_1 image
+            ResidualWeights hw;
+            if (!find_residual_weights(wt, g, 0, ResidualHalf::Head, cs, hw, err)) return false;
+            q8_head = residual_write_read_rows(g, hw, Rt(h0), HT, bo_ + h0 * N, inj2_ + h0 * HC, GrWorkspace{},
+                                               head_mixed_ + h0 * N, nullptr, g_qfuse() ? xq_ : nullptr, cs);
         } else {
             for (int t = h0; t < h0 + HT; ++t) {
                 BlockBuffers bb = ss.block;

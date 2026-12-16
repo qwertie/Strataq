@@ -146,6 +146,11 @@ void route_plan_publish_1(const float* logits, int32_t* ids, float* weights, con
 void embedding_gather_dev(const uint8_t* codes, const float* scales, const float* offsets, const int32_t* tokens,
                           int n_tok, int64_t n, int code_bits, int code_bias, int group_elems, uint64_t row_codes,
                           uint64_t row_groups, float* out, void* stream);
+/// The plain pre-norm residual of n_tok rows of n_embd (a multiple of 256, at most 4096), one launch: x = R, or with
+/// `block_out` x = R + block_out, also stored to R_out (which may be R); then mixed = rms_norm(x) * w and, with
+/// `q8_out`, mixed's q8_1 image there (native_quantize_q8_1's bytes).
+void plain_residual_rows(const float* R, float* R_out, const float* block_out, const float* w, int64_t n_embd,
+                         int n_tok, float eps, float* mixed, void* q8_out, void* stream);
 /// R[t][c][:] = x[t][:] for the hc streams.
 void broadcast_streams(const float* x, float* R, int64_t n_embd, int hc, int n_tok, void* stream);
 /// STRATA_ROUTE_STATS only: acc[r] += the number of ids of row r (k per row, n rows <= 8) that no earlier row of the window holds
