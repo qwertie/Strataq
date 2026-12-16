@@ -92,8 +92,10 @@ void check_sync(const char* what) {
 /// Geometry validation.  A silently wrong `head_dim % 4` would corrupt the gather's uint2 copy and a silently
 /// wrong `n_head % n_head_kv` would produce a plausible attention with the wrong key, so both are refused.
 void validate(const QsaShapes& s, const char* who) {
-    if (s.n_head <= 0 || s.n_head_kv <= 0 || s.head_dim <= 0 || s.idx_dim <= 0 || s.idx_n_head <= 0 ||
-        s.idx_block < 2 || s.page_size < 1) {
+    // idx_n_head 0: no indexer (dense attention), and the indexer's sizes are not used
+    const bool idx = qsa_has_indexer(s);
+    if (s.n_head <= 0 || s.n_head_kv <= 0 || s.head_dim <= 0 || s.page_size < 1 ||
+        (idx && (s.idx_dim <= 0 || s.idx_block < 2))) {
         std::fprintf(stderr, "error: qsa: %s: geometry is not set up\n", who);
         std::exit(1);
     }
@@ -107,7 +109,7 @@ void validate(const QsaShapes& s, const char* who) {
                      (long long) s.head_dim);
         std::exit(1);
     }
-    if (s.n_rot <= 0 || s.n_rot % 2 != 0 || s.n_rot > s.head_dim || s.n_rot > s.idx_dim) {
+    if (s.n_rot <= 0 || s.n_rot % 2 != 0 || s.n_rot > s.head_dim || (idx && s.n_rot > s.idx_dim)) {
         std::fprintf(stderr, "error: qsa: %s: n_rot %lld must be even and <= head_dim %lld and idx_dim %lld\n", who,
                      (long long) s.n_rot, (long long) s.head_dim, (long long) s.idx_dim);
         std::exit(1);
@@ -646,6 +648,22 @@ void topk_512_step(const float* cell_scores, const QsaShapes& s, int64_t cap, co
     if (stream == nullptr) check_sync("topk_512");
 }
 
+__global__ void select_all_kernel(const int32_t* __restrict__ step, int32_t* __restrict__ ids, int64_t cap) {
+    const int64_t width = step[kStepWidth];
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < width && i < cap;
+         i += (int64_t) gridDim.x * blockDim.x)
+        ids[i] = (int32_t) i;
+}
+
+void qsa_select_all_step(const int32_t* step, int64_t cap, int32_t* ids, void* stream) {
+    if (step == nullptr) fail("qsa_select_all: step is null");
+    if (cap <= 0) return;
+    // The grid follows the capacity, not this token's width, so the launch can be captured.
+    select_all_kernel<<<grid_for(cap, THREADS), THREADS, 0, (cudaStream_t) stream>>>(step, ids, cap);
+    check_launch("qsa_select_all");
+    if (stream == nullptr) check_sync("qsa_select_all");
+}
+
 void kv_gather_step(const uint16_t* k_pool, const uint16_t* v_pool, const int32_t* page_table,
                     const int32_t* ids, const int32_t* step, int64_t max_ids, const QsaShapes& s,
                     uint16_t* k_scratch, uint16_t* v_scratch, void* stream, const int64_t* units) {
@@ -717,7 +735,7 @@ void qsa_step_fill(int32_t* host_step, int64_t pos, const QsaShapes& s) {
     const int64_t n_kv = pos + 1;
     host_step[kStepPos] = (int32_t) pos;
     host_step[kStepNKv] = (int32_t) n_kv;
-    host_step[kStepNBid] = (int32_t) (n_kv / s.idx_block);
+    host_step[kStepNBid] = qsa_has_indexer(s) ? (int32_t) (n_kv / s.idx_block) : 0;
     host_step[kStepWidth] = (int32_t) qsa_selection_width(n_kv, s);
 }
 

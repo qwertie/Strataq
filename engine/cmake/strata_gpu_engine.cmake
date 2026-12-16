@@ -250,7 +250,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/common/state/conversation_block_tables.cpp
     src/core/expert_source.cpp src/core/remote_experts.cpp src/core/expert_cache.cpp
     src/core/peer_experts.cpp src/core/arch_defaults.cpp src/core/nv_defaults.cpp
-    src/models/qwen38/layer.cpp src/models/qwen38/session.cpp src/models/qwen38/native_head.cpp
+    src/models/qwen38/layer.cpp src/models/qwen38/residual.cpp src/models/qwen38/session.cpp
+    src/models/qwen38/native_head.cpp
     src/models/qwen38/native_dense.cpp src/models/qwen38/verify.cpp src/models/qwen38/mtp.cpp
     src/models/qwen38/conversation_state.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

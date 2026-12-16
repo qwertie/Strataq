@@ -3,6 +3,7 @@
 #include "strata/base/settings.hpp"
 // src/models/qwen38/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
 #include "strata/models/qwen38/session.hpp"
+#include "strata/models/qwen38/residual.hpp"
 #include "strata/base/gpu/pin_budget.hpp"
 #include "strata/common/kernels/mrope.hpp"
 
@@ -159,14 +160,14 @@ void session_release(SessionState& s) {
 
 void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream) {
     cudaStream_t cs = (cudaStream_t) stream;
-    // the residual: `hc` copies of the one vector a caller hands in.  A real sequence's first token is the
-    // embedding broadcast to every stream, which is the reference's own initial condition.
+    // the residual: `hc` copies (one without hyper-connections) of the one vector a caller hands in.  A real
+    // sequence's first token is the embedding broadcast to every stream, which is the reference's own initial condition.
     if (R_init != nullptr) {
-        for (int64_t c = 0; c < g.hc; ++c)
+        for (int64_t c = 0; c < residual_streams(g); ++c)
             gpu::copy_async(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
                             cudaMemcpyDeviceToDevice, cs);
     } else {
-        gpu::set_bytes_async(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs);
+        gpu::set_bytes_async(s.block.R, 0, (size_t) residual_floats(g) * 4, cs);
     }
     // every owned GDN layer's recurrence and conv history
     if (s.gdn_state != nullptr)
@@ -439,7 +440,7 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     cudaStream_t cs = (cudaStream_t) stream;
     stage_token(g, pos, pos_base, s);
     const int64_t n = g.n_layers;
-    const size_t r_floats = (size_t) g.hc * (size_t) g.n_embd;
+    const size_t r_floats = (size_t) residual_floats(g);
 
     float* saved = nullptr;
     if (strata::core::allocate_device((void**) &saved, r_floats * sizeof(float),
@@ -669,7 +670,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
     // when this function is entered, which is the reference's `hc_init` node - so dumping it here is what splits
     // "the input to layer 0 is already wrong" from "layer 0 is wrong".
     if (dump_layers != nullptr) {
-        const size_t n = (size_t) g.hc * (size_t) g.n_embd;
+        const size_t n = (size_t) residual_floats(g);
         const cudaError_t de = gpu::copy_async(dump_layers, s.R, n * sizeof(float), cudaMemcpyDeviceToHost, cs);
         if (de != cudaSuccess) {
             err = "session_loop: dump the input residual: " + std::string(cudaGetErrorString(de));
@@ -765,7 +766,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         // Nothing is synchronised: the loop's existing final sync is what completes these.  See the note on
         // `dump_layers` in session.hpp for why this is an enqueue and not a read.
         if (dump_layers != nullptr) {
-            const size_t n = (size_t) g.hc * (size_t) g.n_embd;
+            const size_t n = (size_t) residual_floats(g);
             const cudaError_t de = gpu::copy_async(dump_layers + (size_t) (l + 1) * n, s.R, n * sizeof(float),
                                                    cudaMemcpyDeviceToHost, cs);
             if (de != cudaSuccess) {

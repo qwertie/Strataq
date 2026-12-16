@@ -123,6 +123,9 @@ inline QsaShapes qsa_real_shapes() {
 
 /// The shapes the QSA kernels want, every one from the model's geometry; only the KV page size is the
 /// kernels' own choice (`qsa_real_shapes`).
+/// Whether the attention has an indexer that selects cells (Flash-Next, Qwen4); without one it is dense (Qwen3.6).
+inline bool qsa_has_indexer(const QsaShapes& s) { return s.idx_n_head > 0; }
+
 inline QsaShapes qsa_shapes(const strata::core::ModelGeometry& g) {
     QsaShapes s = qsa_real_shapes();
     s.n_head = g.n_head;
@@ -150,7 +153,10 @@ inline double qsa_freq_base() { return 1e7; }
 /// not fill one.  So the plan's "selection skipped when context <= 2,048" is conservative by two - the source's
 /// own bound is 2,051, and `ref/qsa.py` L292-294 records the disagreement.  Below the bound the selection is
 /// the IDENTITY, which `topk_512` is required to reproduce exactly rather than approximately.
+///
+/// A model without an indexer (Qwen3.6, dense attention) selects every cell: the width is `n_kv`.
 inline int64_t qsa_selection_width(int64_t n_kv, const QsaShapes& s) {
+    if (!qsa_has_indexer(s)) return n_kv;
     const int64_t w = s.idx_top_k + s.idx_block - 1;
     return n_kv < w ? n_kv : w;
 }
@@ -305,6 +311,13 @@ void qsa_index(const float* pooled, int64_t n_bid, const float* q_idx, const flo
 /// radix select and Phase 7 raises the cap; until then a longer context is refused loudly.
 inline constexpr int64_t kTopkMaxCells = 32768;
 
+/// The most cells one query's attention can read: the largest selection width, or with dense attention (no
+/// indexer) every cell of the state.  Buffers whose size follows the selection (`ids`, the attention scratch) are
+/// sized by this.
+inline int64_t qsa_attention_capacity(const QsaShapes& s, int64_t max_cells) {
+    return qsa_has_indexer(s) ? qsa_selection_width(kTopkMaxCells, s) : max_cells;
+}
+
 void topk_512(const float* cell_scores, int64_t n_kv, const QsaShapes& s, int64_t cap, int32_t* ids,
               void* stream);
 
@@ -371,6 +384,10 @@ void qsa_index_step(const float* pooled, const float* q_idx, const float* bias, 
 /// `cap` must be `qsa_selection_width(kTopkMaxCells, s)` - the largest width the kernel can ever write.
 void topk_512_step(const float* cell_scores, const QsaShapes& s, int64_t cap, const int32_t* step,
                    int32_t* ids, void* stream);
+
+/// Dense attention's selection: `ids[i] = i` for the first `width` (= `n_kv`) entries of `step`.  `cap` is the
+/// capacity of `ids` (qsa_attention_capacity).
+void qsa_select_all_step(const int32_t* step, int64_t cap, int32_t* ids, void* stream);
 
 /// `max_ids` must be the CAPACITY of `k_scratch`/`v_scratch` in ids.  `units` (here and in kv_append_step): the
 /// page pool's layout (kv_units.hpp), the pools then being offsets within a unit; null: packed.
