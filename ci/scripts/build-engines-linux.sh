@@ -23,7 +23,7 @@ fi
 
 if [ "$phase" = engines ]; then
     STRATAQ_SKIP_VISION=ON STRATAQ_CUDA_ARCH="$CUDA_ARCHS" STRATAQ_HIP_ARCH="$HIP_ARCHS" \
-        ./Build-engine.sh strata-qwen4 strata-ds41 strata-q36
+        ./Build-engine.sh strata-qwen4 strata-ds41
 elif [ "$phase" = vision ]; then
     mkdir -p "$build"
     if [ "${VISION_CACHE_HIT:-false}" = true ]; then

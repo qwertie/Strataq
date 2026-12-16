@@ -1,9 +1,9 @@
 @echo off
 rem Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine\build\cuda-release
 rem (NVIDIA) or engine\build\hip-release (AMD), where the app finds them. "Build-engine.cmd strata-qwen4" builds one
-rem engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "Build-engine.cmd strata-vision" builds
-rem only the picture reader; without a name it builds all three engines and the reader. Engines come with strataq-util,
-rem which reads the GPUs for the app's Monitor tab. strata-q38 is the old name of strata-qwen4.
+rem engine (strata-qwen4 or strata-ds41) and the picture reader; "Build-engine.cmd strata-vision" builds only the
+rem picture reader; without a name it builds both engines and the reader. Engines come with strataq-util, which reads
+rem the GPUs for the app's Monitor tab. strata-q38 and strata-q36 are old names of strata-qwen4 (Qwen3.6 runs there).
 rem The Models tab runs it in a new window when a model's engine is missing. It needs Visual Studio's C++
 rem tools with CMake, and NVIDIA's CUDA Toolkit or AMD's HIP SDK (Install-build-tools.cmd installs them); it downloads
 rem the picture reader's llama.cpp source with Windows' own curl and tar. STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD
@@ -28,18 +28,20 @@ for %%a in (%*) do (
         set "check=1"
     ) else if "%%a"=="strata-q38" (
         set "targets=!targets! strata-qwen4"
+    ) else if "%%a"=="strata-q36" (
+        set "targets=!targets! strata-qwen4"
     ) else (
         set "targets=!targets! %%a"
     )
 )
-if not defined targets set "targets=strata-qwen4 strata-ds41 strata-q36"
+if not defined targets set "targets=strata-qwen4 strata-ds41"
 rem The engines among the targets; the picture reader is built in any case
 set "engines="
 for %%t in (%targets%) do (
     if not "%%t"=="strata-vision" set "engines=!engines! %%t"
-    if not "%%t"=="strata-qwen4" if not "%%t"=="strata-ds41" if not "%%t"=="strata-q36" if not "%%t"=="strata-vision" (
-        echo There is nothing called "%%t" to build. The engines are strata-qwen4, strata-ds41 and strata-q36, and the
-        echo picture reader is strata-vision.
+    if not "%%t"=="strata-qwen4" if not "%%t"=="strata-ds41" if not "%%t"=="strata-vision" (
+        echo There is nothing called "%%t" to build. The engines are strata-qwen4 and strata-ds41, and the picture
+        echo reader is strata-vision.
         goto :failed
     )
 )

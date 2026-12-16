@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds Strataq's engine programs and its picture reader for this PC's graphics card into engine/build/cuda-release
 # (NVIDIA) or engine/build/hip-release (AMD), where the app finds them. "./Build-engine.sh strata-qwen4" builds one
-# engine (strata-qwen4, strata-ds41 or strata-q36) and the picture reader; "./Build-engine.sh strata-vision" builds only
-# the picture reader; without a name it builds all three engines and the reader. Engines come with strataq-util, which
-# reads the GPUs for the app's Monitor tab. strata-q38 is the old name of strata-qwen4.
+# engine (strata-qwen4 or strata-ds41) and the picture reader; "./Build-engine.sh strata-vision" builds only the
+# picture reader; without a name it builds both engines and the reader. Engines come with strataq-util, which reads the
+# GPUs for the app's Monitor tab. strata-q38 and strata-q36 are old names of strata-qwen4 (Qwen3.6 runs there).
 # The Models tab runs it in a new window when a model's engine is missing. It needs CMake, a C++
 # compiler, NVIDIA's CUDA Toolkit or AMD's ROCm, and curl and tar for the picture reader's llama.cpp source.
 # STRATAQ_HIP_ARCH (e.g. gfx1100) sets the AMD chip when it cannot be detected. "--tests" builds everything, the test
@@ -26,13 +26,13 @@ for a in "$@"; do
         tests=ON
     elif [ "$a" = --check ]; then
         check=1
-    elif [ "$a" = strata-q38 ]; then
+    elif [ "$a" = strata-q38 ] || [ "$a" = strata-q36 ]; then
         targets="$targets strata-qwen4"
     else
         targets="$targets $a"
     fi
 done
-targets=${targets:-strata-qwen4 strata-ds41 strata-q36}
+targets=${targets:-strata-qwen4 strata-ds41}
 
 fail() {
     printf '%s\n' "$@"
@@ -66,10 +66,10 @@ fi
 engines=
 for t in $targets; do
     case $t in
-    strata-qwen4|strata-ds41|strata-q36) engines="$engines $t" ;;
+    strata-qwen4|strata-ds41) engines="$engines $t" ;;
     strata-vision) ;;
-    *) fail "There is nothing called \"$t\" to build. The engines are strata-qwen4, strata-ds41 and strata-q36, and" \
-        "the picture reader is strata-vision." ;;
+    *) fail "There is nothing called \"$t\" to build. The engines are strata-qwen4 and strata-ds41, and the" \
+        "picture reader is strata-vision." ;;
     esac
 done
 # The tools: each one that is missing is reported, so that one try lists everything to install
