@@ -159,6 +159,20 @@ a shell has by default. `-R <names>` runs only the tests a change touches. On Wi
 needs them opens a "System Error" window and waits for its timeout. Run an engine or a GPU test from a folder that
 holds the engine's DLLs: [REFACTOR_PLAN.md](REFACTOR_PLAN.md#running-engines-and-gpu-tests-on-this-pc) says why.
 
+### Checking every pack of a model without downloading it
+
+A model's packs can be hundreds of GB each. `npm run hollow` in `app/` makes "hollow" copies of a model's downloads:
+each file has its real name, size and header, and zeros instead of the weights, in a sparse file that takes only a few
+MB of disk space. With `--exe`, it loads each pack in that engine, asks for 8 tokens, and prints PASS or FAIL per
+pack. The answers are nonsense (the weights are zeros), but a pass shows that the pack builder and the engine take
+every tensor type and layout in the pack. For example, in `app/`:
+
+```sh
+node scripts/hollow-download.ts DeepSeek-V4.1-Flash-1214 --all --to C:/AI-models/hollow --exe <build>/strata-ds41.exe
+```
+
+The script's first comment lists its options.
+
 ## Measuring
 
 Every speed claim needs a measurement, with what it was measured on. These rules keep a measurement honest:
