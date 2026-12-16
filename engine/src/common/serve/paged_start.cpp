@@ -200,7 +200,7 @@ std::string read_paged_settings(const strata::Settings& from, PagedSettings& s) 
     return {};
 }
 
-void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
+void set_paged_runtime_env(const PagedSettings& s, bool hops_possible, bool drafts_beside_early_windows) {
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
     // ROCclr on Windows keeps freed memory in its resource cache and gives none of it back (on the Strix Halo, 8 GiB
     // freed with hipHostFree or hipFree stayed taken from Windows' RAM), so the pools could not shrink
@@ -213,6 +213,12 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible) {
         strata::settings().set_default("GPU_MAX_HW_QUEUES", "16");
         strata::settings().set_default("CUDA_DEVICE_MAX_CONNECTIONS", "32");
     }
+    // A drafter's pass needs one too beside a window launched early, which spins at its gate until the host stages
+    // its inputs: on HIP, a drafter stream that shares the window's hardware queue waits behind it, and the host behind
+    // the drafter (Strix Halo, Qwen3.6, the parity tool: 4 of 4 starts ended at the window's 30 s gate with the
+    // default queues, 0 of 1 with 16). Unknown on NVIDIA, so only HIP's queues are raised.
+    if (drafts_beside_early_windows)
+        strata::settings().set_default("GPU_MAX_HW_QUEUES", "16");
     // Each model reads its switch at its first prompt (STRATA_LM_HIP: Qwen3.8's opt-in on AMD); one the user set wins.
     if (s.prompt_order != "auto")
         for (const char* name : {"prefill-layer-major", "ds4-layer-major", "lm-hip"})

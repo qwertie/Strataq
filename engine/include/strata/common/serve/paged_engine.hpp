@@ -208,8 +208,10 @@ int take_paged_options(int& argc, char** argv, const std::string& program, Paged
 std::string read_paged_settings(const strata::Settings& from, PagedSettings& s);
 /// Sets the GPU runtime's environment for the engine, before the runtime starts (an explicit setting wins): on HIP on
 /// Windows, no resource cache, so that the pools can shrink; when `hops_possible` (stages on separate GPUs) and
-/// `s.remote_experts` is not off, more hardware queues; the models' prompt-order switches for `s.prompt_order`.
-void set_paged_runtime_env(const PagedSettings& s, bool hops_possible);
+/// `s.remote_experts` is not off, more hardware queues, and more HIP queues when `drafts_beside_early_windows` (a
+/// drafter may run while a verify window launched early waits); the models' prompt-order switches for
+/// `s.prompt_order`.
+void set_paged_runtime_env(const PagedSettings& s, bool hops_possible, bool drafts_beside_early_windows = false);
 /// Adds a stage running [lb, le), named gpu<dev> with .<index> for repeated GPUs. Measures the link before pool
 /// allocation, reports it after `program`, and sets speed and refill_batch for `expert_bytes`-sized experts.
 /// Successful link measurements are reused per GPU. Since the pools come next, it says so in a STATUS line.

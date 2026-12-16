@@ -71,6 +71,18 @@ int main() {
                       "keep explicit environment");
         }
     }
+    {   // more HIP queues for a drafter beside early launch, unless the person chose a number
+        strata::serve::PagedSettings settings;
+        strata::settings().unset("GPU_MAX_HW_QUEUES");
+        strata::serve::set_paged_runtime_env(settings, false, false);
+        check(std::getenv("GPU_MAX_HW_QUEUES") == nullptr, "no queues asked for without a drafter");
+        strata::serve::set_paged_runtime_env(settings, false, true);
+        check(std::string(std::getenv("GPU_MAX_HW_QUEUES")) == "16", "queues for a drafter beside early launch");
+        strata::settings().set("GPU_MAX_HW_QUEUES", "2");
+        strata::serve::set_paged_runtime_env(settings, false, true);
+        check(std::string(std::getenv("GPU_MAX_HW_QUEUES")) == "2", "keep the person's queues");
+        strata::settings().unset("GPU_MAX_HW_QUEUES");
+    }
     {   // --concurrent's default: --batch where given, else 3, at most the rows
         using strata::serve::get_default_concurrent;
         check(get_default_concurrent(0, 8) == 3 && get_default_concurrent(0, 2) == 2 &&
