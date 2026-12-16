@@ -1,8 +1,7 @@
 # src/common/experts/
 
 The expert store for mixture-of-experts models: the RAM tier, VRAM slots, prefetch, eviction, and the rules for
-experts on several cards. Headers: `engine/include/strata/common/experts/`. Qwen3.6 does not use it: it has its own
-slots in `engine/src/models/qwen36/q36_engine.cu`.
+experts on several cards. Headers: `engine/include/strata/common/experts/`.
 
 Still to move here from `engine/src/core/` (step A5 of [REFACTOR_PLAN.md](../../../../docs/REFACTOR_PLAN.md)):
 

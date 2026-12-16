@@ -422,24 +422,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   strata_utf8_manifest(strata-qwen4)
   target_link_libraries(strata-qwen4 PRIVATE strata_qwen38 ${_strata_gpu_runtime_target})
 
-  # Qwen3.6-35B-A3B's engine (serve protocol, prompt chunks, decode graph): src/models/qwen36/q36_engine.cu,
-  # a library that strata-q36 wraps.  Not on gfx906 (#3172, #3271): it calls cuBLAS entry points the wave64 compat layer
-  # does not map (cublasSgemm, cublasGemmStridedBatchedEx) and its kernels assume 32-lane warps
-  if(NOT STRATA_HIP_GFX906)
-  add_library(strata_qwen35 STATIC src/models/qwen36/q36_engine.cu)
-  target_include_directories(strata_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata_qwen35 PRIVATE strata_prefill strata_kernels strata_serve strata_warnings
-                        strata_settings_list ${_strata_gpu_runtime_target})
-  if(STRATA_NATIVE_EXPERTS)
-    # the hybrid mode (experts that do not all fit in VRAM): the CPU expert pool on ggml-cpu's arithmetic
-    target_link_libraries(strata_qwen35 PRIVATE strata_kernels_cpu)
-    target_compile_definitions(strata_qwen35 PRIVATE STRATA_Q36_CPU_POOL=1)
-  endif()
-  add_executable(strata-q36 src/models/qwen36/q36_main.cpp)
-  strata_utf8_manifest(strata-q36)
-  target_link_libraries(strata-q36 PRIVATE strata_qwen35 ${_strata_gpu_runtime_target})
-  endif()
-
   # DeepSeek-V4.1-Flash (src/models/deepseekv41, from Project Maya's maya-ds4, MIT, third_party/project-maya), whose
   # engine is strata-ds41.  OFF by default: it changes no other target (the vendored kernels live in strata::dsv41k, so
   # no symbol clashes with strata_kernels, whose sampler they call).
@@ -1377,10 +1359,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(auto_cache_test PRIVATE include)
   add_test(NAME auto_cache_test COMMAND auto_cache_test)
 
-  # 0.2.7 (#3911): the qwen35 host sampler's penalties on a short (draft-vocab) logit row; header-only, CPU
-  add_executable(qwen35_sampling_test src/models/qwen36/sampling_test.cpp)
-  target_include_directories(qwen35_sampling_test PRIVATE include)
-  add_test(NAME qwen35_sampling_test COMMAND qwen35_sampling_test)
 
   # The GPU test runs ON THE TARGET PC. `--selftest` allocates
   # and writes real VRAM, so a machine without a device fails this test rather than skipping it silently -

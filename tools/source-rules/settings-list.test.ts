@@ -27,7 +27,7 @@ const ENTRY = /^\s*\{"([^"]+)",\s*(\w+),\s*(\w+),\s*(\w+),/gm;
 /** Matches an entry of kAliases: alias, primary, hidden and the optional conversion of the value. */
 const ALIAS = /^\s*\{"([^"]+)",\s*"([^"]+)",\s*(true|false)(?:,\s*(\w+))?\},/gm;
 /** Gets the owner of the code in each model family's folder; other code is Shared. */
-const OWNER_OF_FAMILY = new Map([['qwen38', 'Qwen38'], ['deepseekv41', 'DSV41'], ['qwen36', 'Qwen36']]);
+const OWNER_OF_FAMILY = new Map([['qwen38', 'Qwen38'], ['deepseekv41', 'DSV41']]);
 const FAMILY_FOLDER = /^engine\/(?:src|include\/strata)\/models\/([^/]+)\//;
 /** Text that has the form of a variable name but is not a setting: the first word of a tuning file. */
 const NOT_SETTINGS = new Set(['STRATA_HIPBLASLT_TUNING_V1', 'STRATA_ROCBLAS_TUNING_V1']);

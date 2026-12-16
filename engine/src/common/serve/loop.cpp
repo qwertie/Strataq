@@ -41,7 +41,6 @@ std::string_view get_handler_command(std::string_view command) {
 
 struct Input::Shared {
     std::atomic<bool> stop{false};
-    std::atomic<bool> stop_all{false};   ///< is_stop_requested(id) for every id
     std::mutex mu;
     std::condition_variable cv;
     std::deque<std::string> lines;
@@ -49,17 +48,15 @@ struct Input::Shared {
     std::unordered_map<std::string, size_t> requests;
     std::unordered_set<std::string> cancelled;
     bool eof = false;
-    std::vector<long long> stopped_ids;   ///< the ids of the `STOP <id>` lines not yet forgotten
-    size_t seen = 0;   ///< the queue's length when take_slot_controls last looked (wait_for_line's "new line")
 };
 
-Input::Input(bool quit_ends_request) : shared_(std::make_shared<Shared>()) {
+Input::Input() : shared_(std::make_shared<Shared>()) {
 #ifdef SIGPIPE
     // A write to a pipe that no one reads any more ends the process at once on Linux, before it could save its
     // conversations; ignored, the write fails instead (Windows has no such signal: the write just fails)
     std::signal(SIGPIPE, SIG_IGN);
 #endif
-    std::thread([st = shared_, quit_ends_request] {
+    std::thread([st = shared_] {
         platform::name_this_thread("strata-stdin");
         aux_cpus::pin_current_thread();
         // read(2) on the descriptor, not std::cin: glibc's exit() flushes every stdio stream and waits for
@@ -90,10 +87,6 @@ Input::Input(bool quit_ends_request) : shared_(std::make_shared<Shared>()) {
                 buf.append(chunk, (size_t) n);
             }
         };
-        auto stop_every_request = [&] {
-            st->stop.store(true);
-            st->stop_all.store(true);
-        };
         while (getline_fd(l)) {
             if (!l.empty() && l.back() == '\r') l.pop_back();
             if (l.rfind("CANCEL ", 0) == 0) {
@@ -104,17 +97,9 @@ Input::Input(bool quit_ends_request) : shared_(std::make_shared<Shared>()) {
                 continue;
             }
             if (l == "STOP") {
-                stop_every_request();
-                continue;
-            }
-            if (quit_ends_request && l.rfind("STOP ", 0) == 0) {
                 st->stop.store(true);
-                std::lock_guard<std::mutex> lk(st->mu);
-                st->stopped_ids.push_back(std::atoll(l.c_str() + 5));
                 continue;
             }
-            if (quit_ends_request && l == "QUIT")
-                stop_every_request();
             std::lock_guard<std::mutex> lk(st->mu);
             RequestLine request;
             if (parse_request_line(l, request) && !request.request_id.empty())
@@ -124,7 +109,7 @@ Input::Input(bool quit_ends_request) : shared_(std::make_shared<Shared>()) {
         }
         std::lock_guard<std::mutex> lk(st->mu);
         st->eof = true;
-        stop_every_request();
+        st->stop.store(true);   // every request ends: no one reads the answers
         st->cv.notify_one();
     }).detach();
 }
@@ -197,55 +182,14 @@ void Input::clear_stop() {
     shared_->stop.store(shared_->eof);
 }
 
-bool Input::is_stop_requested(long long request_id) const {
-    if (shared_->stop_all.load()) return true;
-    std::lock_guard<std::mutex> lk(shared_->mu);
-    const auto& ids = shared_->stopped_ids;
-    return std::find(ids.begin(), ids.end(), request_id) != ids.end();
-}
-
-void Input::forget_stop(long long request_id) {
-    std::lock_guard<std::mutex> lk(shared_->mu);
-    auto& ids = shared_->stopped_ids;
-    ids.erase(std::remove(ids.begin(), ids.end(), request_id), ids.end());
-}
-
-void Input::take_slot_controls(const std::function<void(int)>& stop_slot, const std::function<bool(int)>& yield) {
-    std::lock_guard<std::mutex> lk(shared_->mu);
-    for (const auto& [place, id] : get_legacy_requests())
-        if (shared_->cancelled.contains(id))
-            stop_slot(place);
-    auto& lines = shared_->lines;
-    for (auto it = lines.begin(); it != lines.end();) {
-        if (it->rfind("BSTOP ", 0) == 0) {
-            stop_slot(std::atoi(it->c_str() + 6));
-            it = lines.erase(it);
-        } else if (it->rfind("BYIELD ", 0) == 0 && yield(std::atoi(it->c_str() + 7))) {
-            it = lines.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    shared_->seen = lines.size();
-}
-
-void Input::wait_for_line(std::chrono::milliseconds timeout, const std::function<bool()>& done) {
+void Input::wait_for_line(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lk(shared_->mu);
-    shared_->cv.wait_for(lk, timeout, [&] { return done() || shared_->lines.size() != shared_->seen; });
-}
-
-void Input::wake() {
-    { std::lock_guard<std::mutex> lk(shared_->mu); }   // (a waiter between its check and its sleep sees the change)
-    shared_->cv.notify_all();
+    shared_->cv.wait_for(lk, timeout, [&] { return !shared_->lines.empty(); });
 }
 
 bool Loop::next(std::string& line) {
     for (;;) {
         clear_output_request();
-        for (const std::string& id : take_finished_legacy_requests())
-            in_.finish_request(id);
-        if (hooks_.stop_slot)
-            in_.take_slot_controls(hooks_.stop_slot, [](int) { return false; });
         if (hooks_.is_busy && hooks_.is_busy()) {
             if (!in_.try_next(line)) {
                 if (in_.is_drained())
@@ -261,14 +205,6 @@ bool Loop::next(std::string& line) {
             continue;
         }
         if (hooks_.before_line && !hooks_.before_line(line)) return fail();
-        if (hooks_.stop_slot && line.rfind("BSTOP ", 0) == 0) {
-            hooks_.stop_slot(std::atoi(line.c_str() + 6));
-            continue;
-        }
-        if (hooks_.stop_slot && line.rfind("BYIELD", 0) == 0) {
-            if (hooks_.on_late_yield) hooks_.on_late_yield();
-            continue;
-        }
         if (answer_inspection(line))
             continue;
         if (!hooks_.change_settings || !hooks_.describe_memory || line.rfind("CHANGE_SETTINGS", 0) != 0)

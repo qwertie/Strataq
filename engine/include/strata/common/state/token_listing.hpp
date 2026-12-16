@@ -1,6 +1,6 @@
 // --serve's LIST_CONVERSATIONS and GET_CONTEXT_WINDOWS (the app's API monitor shows them): the conversations
 // the engine holds - in a session in VRAM, or parked in RAM or on disk - and the tokens of the ones asked for.  Each
-// engine path (generate.cpp, q36_engine.cu, ds4_main.cpp) describes what it holds as HeldConversation entries; the
+// engine path (generate.cpp, ds4_main.cpp) describes what it holds as HeldConversation entries; the
 // commands are parsed and answered here, so the lines are the same on every path.
 //
 //   LIST_CONVERSATIONS [<marker> <n>]

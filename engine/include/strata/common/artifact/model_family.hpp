@@ -49,7 +49,7 @@ inline const char* model_family_title(ModelFamily f) {
 }
 
 /// Whether the paged Qwen engine (strata-qwen4) runs the family: Qwen3.6 runs there on Qwen4-35B's kernels, with
-/// its plain residual and dense attention; it also has an engine of its own (src/models/qwen36, strata-q36).
+/// its plain residual and dense attention.
 inline bool model_family_runs(ModelFamily f) { return f != ModelFamily::Unknown; }
 
 /// The refusal for a family the engine does not run (empty when it runs it).

@@ -22,29 +22,26 @@ void check(bool value, const char* description) {
 int main() {
     RequestLine r;
     check(parse_request_line("RUN chat_a 64 temperature=0.7 1,2,3", r), "RUN is a request");
-    check(r.request_id == "chat_a" && !r.batch && !r.pictures && r.max_new == 64, "RUN has no placement");
+    check(r.request_id == "chat_a" && !r.pictures && r.max_new == 64, "RUN's header");
     check(parse_request_line("RUNI r2 3 /tmp/p.bin 7,8", r) && r.pictures && r.request_id == "r2",
           "RUNI keeps the same request identity");
     check(!parse_request_line("RUN bad/id 4 1,2", r), "request identities are single protocol-safe words");
-    check(parse_request_line("GEN 64 temperature=0.7 seed=5 1,2,3", r), "GEN is a request");
-    check(!r.batch && !r.pictures && r.max_new == 64, "GEN's header");
-    check(r.keys.size() == 2 && r.keys[0].first == "temperature" && r.keys[1].second == "5", "GEN's keys in order");
-    check(r.ids == "1,2,3" && r.file.empty(), "GEN's ids");
+    check(parse_request_line("RUN a 64 temperature=0.7 seed=5 1,2,3", r), "RUN with keys");
+    check(r.keys.size() == 2 && r.keys[0].first == "temperature" && r.keys[1].second == "5", "RUN's keys in order");
+    check(r.ids == "1,2,3" && r.file.empty(), "RUN's ids");
 
-    check(parse_request_line("BGENI 3 1 img_keys=a,ff /tmp/p.bin 7,8", r), "BGENI is a request");
-    check(r.batch && r.pictures && r.slot == 3 && r.max_new == 1, "BGENI's header");
-    check(r.file == "/tmp/p.bin" && r.ids == " 7,8", "BGENI's file and ids");
+    check(parse_request_line("RUNI b 1 img_keys=a,ff /tmp/p.bin 7,8", r), "RUNI is a request");
+    check(r.pictures && r.max_new == 1, "RUNI's header");
+    check(r.file == "/tmp/p.bin" && r.ids == " 7,8", "RUNI's file and ids");
     check(parse_hex_list(r.keys[0].second) == std::vector<uint64_t>{0xa, 0xff}, "img_keys");
     check(parse_hex_list("a,x").empty(), "a malformed img_keys is empty");
 
-    check(parse_request_line("GENI 5 /tmp/p.bin", r) && r.file.empty() && r.ids == "/tmp/p.bin",
-          "GENI without ids has no file");
-    check(parse_request_line("GEN x", r) && r.max_new == 0 && !r.has_max_new, "no max_new reads as 0");
-    check(parse_request_line("GENI 5 a=1 /tmp/p.bin b=2 7,8", r, true) && r.has_max_new && r.keys.size() == 2 &&
-          r.keys[1].first == "b" && r.file == "/tmp/p.bin" && r.ids == "7,8", "keys after the file");
-    check(parse_request_line("GENI 5 /tmp/p.bin b=2 7,8", r) && r.keys.empty() && r.ids == " b=2 7,8",
-          "without keys_after_file the file ends the keys");
-    check(!parse_request_line("GENX 5 1", r) && !parse_request_line("BGEN", r) && !parse_request_line("QUIT", r),
+    check(parse_request_line("RUNI c 5 /tmp/p.bin", r) && r.file.empty() && r.ids == "/tmp/p.bin",
+          "RUNI without ids has no file");
+    check(parse_request_line("RUN d x", r) && r.max_new == 0 && !r.has_max_new, "no max_new reads as 0");
+    check(parse_request_line("RUNI e 5 /tmp/p.bin b=2 7,8", r) && r.keys.empty() && r.ids == " b=2 7,8",
+          "the file ends the keys");
+    check(!parse_request_line("GEN 5 1", r) && !parse_request_line("RUN", r) && !parse_request_line("QUIT", r),
           "other lines are not requests");
 
     Sampling s;

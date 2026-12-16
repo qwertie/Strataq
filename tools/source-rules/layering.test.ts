@@ -11,7 +11,7 @@ import { expectNone, readCppFiles, stripComments } from './cpp-sources.ts';
  *  subfolders, may include each other; folders in one layer may not, except as SAME_LAYER_USES allows. A new model
  *  family is added here. */
 const LAYERS = new Map([['base', 0], ['base/gpu', 0], ['base/platform', 0], ['common', 1], ['models/common', 2],
-    ['models/deepseekv41', 3], ['models/qwen36', 3], ['models/qwen38', 3], ['program', 4]]);
+    ['models/deepseekv41', 3], ['models/qwen38', 3], ['program', 4]]);
 /** The folders of one layer that a folder of that layer may include, by the including folder. */
 const SAME_LAYER_USES = new Map([['base/gpu', ['base', 'base/platform']], ['base/platform', ['base']]]);
 /** Folders that the refactor empties and deletes (docs/ARCHITECTURE.md, "Old folders"). */
@@ -61,12 +61,12 @@ test('the old core folder includes no model family', () => {
 
 test('the layer rule catches what it should', () => {
     const allowed = [['models/qwen38/session.cpp', 'models/common/geometry.hpp'],
-        ['models/qwen38/session.cpp', 'core/layer.hpp'], ['program/generate.cpp', 'models/qwen36/engine.hpp'],
+        ['models/qwen38/session.cpp', 'core/layer.hpp'], ['program/generate.cpp', 'models/qwen38/model.hpp'],
         ['base/gpu/device.cu', 'base/hash.hpp'], ['base/platform/numa.cpp', 'base/settings.hpp'],
         ['base/gpu/device.cu', 'base/platform/numa.hpp'], ['common/state/pool.cpp', 'common/spec/draft.hpp'],
         ['models/qwen38/session.cpp', 'core/geometry.hpp']];
     const refused = [['common/state/pool.cpp', 'models/qwen38/session.hpp'],
-        ['base/gpu/device.cu', 'common/state/pool.hpp'], ['models/qwen36/engine.cu', 'models/qwen38/session.hpp'],
+        ['base/gpu/device.cu', 'common/state/pool.hpp'], ['models/deepseekv41/engine.cu', 'models/qwen38/session.hpp'],
         ['base/hash.hpp', 'base/platform/numa.hpp'], ['base/platform/numa.cpp', 'base/gpu/device.hpp'],
         ['common/state/pool.cpp', 'nonexistent/x.hpp'], ['models/newfamily/engine.cu', 'common/state/pool.hpp'],
         ['common/kernels/cpu/expert.hpp', 'core/geometry.hpp']];

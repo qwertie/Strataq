@@ -1,8 +1,6 @@
 #pragma once
 
 #include <string>
-#include <utility>
-#include <vector>
 
 namespace strata::serve {
 
@@ -30,16 +28,10 @@ private:
     std::string request_, command_;
 };
 
-/// Configures the shared adapter used by engines that still execute legacy command handlers.
-void configure_legacy_requests(int batch_capacity);
-/// Opens ASK reply framing and adapts RUN to legacy handlers without exposing placement.
+/// Opens ASK reply framing: strips `ASK <id> ` so that the command's replies are tagged with it.
 bool translate_protocol_command(std::string& line);
 /// Ends request and command output scopes before the next command-loop operation.
 void clear_output_request();
-/// Gets running legacy placements for targeted cancellation at a safe engine boundary.
-std::vector<std::pair<int, std::string>> get_legacy_requests();
-/// Collects completed identities so Input can discard their cancellation records.
-std::vector<std::string> take_finished_legacy_requests();
 
 /// Gets the request whose synchronous model callbacks are currently running.
 const std::string& get_output_request();

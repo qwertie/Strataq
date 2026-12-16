@@ -1,8 +1,7 @@
 // strata/common/serve/loop.hpp - the engine's side of the server's line protocol: the lines it reads on stdin.
 //
 // The server sends RUN/RUNI identities, targeted CANCEL and ASK command envelopes (contracts/requests.md).
-// Input reads independently of model work. Loop services commands between decode steps; older handler forms
-// are translated by request_output.hpp for engines that configure its compatibility adapter.
+// Input reads independently of model work. Loop services commands between decode steps.
 #pragma once
 
 #include "strata/common/serve/memory_report.hpp"
@@ -23,10 +22,8 @@ class Input {
 public:
     /// Starts the reading thread.  It may outlive this object (it can sit in a read when the process ends), so what
     /// it shares with the engine is kept alive by both.  The end of stdin raises the stop flag for every request:
-    /// the server closes it after QUIT, or it ends because the server is gone and no one reads the answers.  With
-    /// `quit_ends_request` (DeepSeek's habit), QUIT (queued as usual) also raises it, and `STOP <anything>` counts
-    /// as STOP (and stops request <anything> alone: is_stop_requested(request_id)).
-    explicit Input(bool quit_ends_request = false);
+    /// the server closes it after QUIT, or it ends because the server is gone and no one reads the answers.
+    Input();
 
     /// Takes the oldest queued line, waiting for one; false once stdin has ended and the queue is empty.
     bool next(std::string& line);
@@ -47,22 +44,8 @@ public:
     bool is_cancel_requested(const std::string& id) const;
     /// Releases cancellation bookkeeping after a request's terminal event.
     void finish_request(const std::string& id);
-    /// Tells whether request `request_id` of an engine that runs several at once must end: `STOP <request_id>` came
-    /// (with `quit_ends_request`), or a bare STOP, the end of stdin or, with `quit_ends_request`, QUIT ended every
-    /// request for good.
-    bool is_stop_requested(long long request_id) const;
-    /// Forgets the `STOP <request_id>` lines that came: the request is over, and its id may come again.
-    void forget_stop(long long request_id);
-
-    /// Removes the queued `BSTOP <slot>` lines, giving each slot to `stop_slot`, and the queued `BYIELD <slot>` lines
-    /// that `yield` accepts (it returns false to leave a line queued).  Used by a prompt read that batch slots
-    /// decode beside, which must see these lines before the read ends.
-    void take_slot_controls(const std::function<void(int slot)>& stop_slot, const std::function<bool(int slot)>& yield);
-    /// Waits until a line comes that take_slot_controls has not looked at, `done()` holds or `timeout` passes.
-    /// Whoever makes `done()` true calls wake().
-    void wait_for_line(std::chrono::milliseconds timeout, const std::function<bool()>& done);
-    /// Wakes wait_for_line() to check its `done` again.
-    void wake();
+    /// Waits until a line is queued or `timeout` passes.
+    void wait_for_line(std::chrono::milliseconds timeout);
 
 private:
     struct Shared;
@@ -79,11 +62,6 @@ struct EngineHooks {
     std::function<bool()> step;
     /// Sees every line before the loop looks at it; false is a failure that ends the engine.
     std::function<bool(const std::string& line)> before_line;
-    /// Ends batch slot `slot` (not range-checked) at its next window: `BSTOP <slot>`.  Empty: the engine has no batch
-    /// slots, and BSTOP and BYIELD lines go to it as commands.
-    std::function<void(int slot)> stop_slot;
-    /// Sees a BYIELD that reached the loop, which drops it: the prompt read it was meant for has ended.
-    std::function<void()> on_late_yield;
     /// Describes the conversations the engine holds, for LIST_CONVERSATIONS and GET_CONTEXT_WINDOWS.
     std::function<std::vector<core::HeldConversation>()> list_conversations;
     /// Describes the engine's memories and settings for GET_MEMORY_USE (memory_report.hpp); the parked conversations
@@ -98,7 +76,7 @@ struct EngineHooks {
 };
 
 /// The engine's command loop: `while (loop.next(line))` gets the commands the engine handles itself (requests,
-/// QUIT, ...) and meanwhile runs the busy work and answers BSTOP, BYIELD and the conversation commands.
+/// QUIT, ...) and meanwhile runs the busy work and answers the conversation commands.
 class Loop {
 public:
     /// Takes `in` and `hooks` by reference: both must outlive the loop.

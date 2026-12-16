@@ -1,13 +1,7 @@
 // strata/common/serve/request.hpp - a request line of the server's protocol, split into its parts:
 //
 //     RUN    <request-id> <max_new> [key=value ...] <id,id,...>
-//     RUNI   <request-id> <max_new> [key=value ...] <file> <id,id,...>
-//
-// Legacy handler forms, internal to the shared adapter or clients of older releases:
-//     GEN    <max_new> [key=value ...] <id,id,...>
-//     GENI   <max_new> [key=value ...] <file> <id,id,...>         (the prompt's pictures are in <file>)
-//     BGEN   <slot> <max_new> [key=value ...] <id,id,...>         (--batch: continue the request in a batch slot)
-//     BGENI  <slot> <max_new> [key=value ...] <file> <id,id,...>
+//     RUNI   <request-id> <max_new> [key=value ...] <file> <id,id,...>   (the prompt's pictures are in <file>)
 //
 // The keys every engine reads are the sampling ones (Sampling); the others belong to one engine, and an engine skips
 // a key it does not know.  Absent keys keep greedy decoding without penalties.
@@ -25,22 +19,19 @@ namespace strata::serve {
 /// One request line's parts, as the line gives them: whether they make sense is the engine's to check.
 struct RequestLine {
     std::string request_id;    ///< RUN / RUNI identity, independent of execution placement.
-    bool batch = false;         ///< BGEN / BGENI
-    bool pictures = false;      ///< GENI / BGENI
-    long slot = 0;              ///< BGEN's batch slot
+    bool pictures = false;      ///< RUNI
     long long max_new = 0;      ///< the most tokens to generate (0 where the line has no number)
     bool has_max_new = false;   ///< whether a number stood where max_new goes
     std::vector<std::pair<std::string, std::string>> keys;   ///< the key=value options, in the line's order
-    std::string file;           ///< GENI's picture file; empty when no space and ids follow it
+    std::string file;           ///< RUNI's picture file; empty when no space and ids follow it
     std::string ids;            ///< the rest of the line: the prompt's token ids, comma-separated
 };
 
 /// Checks the single-word identities used by generation and command envelopes.
 bool is_protocol_identity(const std::string& id);
 
-/// Splits `line` into `out`; false when it is not a request line.  The options end at the first word without '=';
-/// with `keys_after_file` (DeepSeek's lines), more of them may follow GENI's picture file.
-bool parse_request_line(const std::string& line, RequestLine& out, bool keys_after_file = false);
+/// Splits `line` into `out`; false when it is not a request line.  The options end at the first word without '='.
+bool parse_request_line(const std::string& line, RequestLine& out);
 
 /// The sampling options of a request: temperature=F top_p=F top_k=N min_p=F seed=N penalty_last_n=N
 /// penalty_repeat=F penalty_freq=F penalty_present=F.

@@ -2667,7 +2667,7 @@ bool PagedEngine::fill_experts() {
     if (fill_round(wait_ms) < 0)
         return false;
     if (wait_ms > 0)
-        input_.wait_for_line(std::chrono::milliseconds(wait_ms), [] { return false; });
+        input_.wait_for_line(std::chrono::milliseconds(wait_ms));
     return true;
 }
 

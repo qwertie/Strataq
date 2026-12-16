@@ -2399,7 +2399,7 @@ bool launch_wmma(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
 // 2, each row masked at its own width.
 // 8 waves: wave (rh, w) owns rows [32 rh, 32 rh + 32) and dims [64 w, 64 w + 64).  The four dim groups' q.k partials
 // meet in LDS and are added in a fixed order, so the result is deterministic.  q, K, V and p enter the WMMA as FP16
-// with FP32 accumulation and an FP32 softmax, the roundings of strata-q36's prompt attention.  Int8 K codes enter
+// with FP32 accumulation and an FP32 softmax, the roundings of the old strata-q36's prompt attention.  Int8 K codes enter
 // exactly, with their scale (one per 64 dims: the wave's group) on the wave's FP32 partial; int8 and q4_0 V, and q4_0
 // K, are dequantized to FP16 as they are loaded.  KV_MODE as Smem's: 0 FP16, 1 int8, 3 K8V4, 4 q4_0 (rotated
 // codes: the caller rotates q and the output, kv_q4.hpp).

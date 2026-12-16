@@ -17,13 +17,11 @@ A model split across cards describes one layout per card.
 | `per_token` | `rows` x N x `unit_bytes` | K or V (`rows` = KV heads, head-major) |
 | `per_block` | `rows` x (N / `block`) x `unit_bytes` | DeepSeek's compressed K/V and index keys, Qwen3.8's pooled index keys |
 
-The shared calls (`bytes_for`, `alloc_state`, `copy_state`, `clear_fixed_state`) work from the description alone.
+The shared calls (`bytes_for`, `alloc_state`, `copy_state`) work from the description alone.
 A packed host image (`get_host_image`) is what pausing a conversation to RAM or a file needs.
 
 How the engines map onto it:
 
-- **Qwen3.6** (`engine/src/models/qwen36/q36_engine.cu`): its sessions are allocated for the whole context, and it
-  allocates, copies and clears them with the shared calls.
 - **Qwen3.8** (`engine/src/models/qwen38/conversation_state.cpp`): `describe_running_state` lists the `fixed`
   regions a session owns (the GDN rows, the PLE history, and per QSA layer the indexer tail, dead row and block
   position); `conversation_unpaged_save` and `conversation_running_save` copy them to host memory with `copy_state`.

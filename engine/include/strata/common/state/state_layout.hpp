@@ -124,14 +124,4 @@ inline bool copy_state(const StateLayout& layout, const StateBuffers& from, cons
     });
 }
 
-/// Queues on `stream` the zeroing of a session's fixed regions: the start of a new conversation (its growing
-/// regions need none, as nothing reads cells past the position).
-inline bool clear_fixed_state(const StateLayout& layout, const StateBuffers& state, void* stream) {
-    for (size_t i = 0; i < layout.regions.size(); ++i)
-        if (layout.regions[i].kind == RegionKind::fixed &&
-            !gpu_memset_async(state.at[i], 0, layout.regions[i].bytes_for(0), stream))
-            return false;
-    return true;
-}
-
 }  // namespace strata::core

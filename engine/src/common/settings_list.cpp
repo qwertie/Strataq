@@ -1328,39 +1328,6 @@ constexpr SettingInfo kSettings[] = {
      "Picks the GLM EXL3 decode kernel: legacy or new. Unset: legacy below sm_80, new otherwise."},
     {"hipk-dbg", Int, DSV41, Debug,
      "HIP: 1 runs the expert decode alone, 2 the matrix products alone, for timing the two halves. Default 0."},
-    // ---- Qwen3.6 (strata-q36)
-    {"batch-mtp", Switch, Qwen36, OptIn,
-     "Lets Qwen3.6's batched slots (--batch 2 or more) use multi-token-prediction drafts. Off by default."},
-    {"penalty-prompt", Switch, Qwen36, Rollback,
-     "Makes Qwen3.6 repeat penalties count the prompt too, as before; by default only the reply is counted."},
-    {"q36-blas-f32", Switch, Qwen36, Experimental,
-     "Uses the cuBLAS/hipBLAS float32 matrix product for the Qwen3.6 router instead of the own kernel (A/B)."},
-    {"q36-chunk", Int, Qwen36, Rollback,
-     "Sets the Qwen3.6 prompt chunk in tokens (256-4096); 512 gives the old size. Default by free VRAM."},
-    {"q36-draft-vocab", Int, Qwen36, Experimental,
-     "Sets the Qwen3.6 draft vocabulary size when no option gives it; unset keeps the built-in size."},
-    {"q36-fixed-slots", Switch, Qwen36, Experimental,
-     "Stops Qwen3.6 from swapping experts between VRAM slots, so slot tests are repeatable; off by default."},
-    {"q36-keep-packed", Switch, Qwen36, Rollback,
-     "Keeps the packed Q8_0 expert copies in memory instead of freeing them when the model needs the room."},
-    {"q36-no-ext", Switch, Qwen36, Experimental,
-     "Turns off the combined router-plus-shared-gate product in Qwen3.6 decode batches; off by default."},
-    {"q36-no-mmq", Switch, Qwen36, Rollback,
-     "Turns off the Qwen3.6 quantized matrix-product (MMQ) kernels and uses the earlier path; off by default."},
-    {"q36-no-mtp-cpu", Switch, Qwen36, Rollback,
-     "Stops Qwen3.6 from moving the MTP block's experts to the CPU to make room in VRAM; off by default."},
-    {"q36-old-kernels", Switch, Qwen36, Rollback,
-     "Uses the earlier Qwen3.6 decode kernels instead of the newer ones; off by default."},
-    {"q36-place-debug", Switch, Qwen36, Debug,
-     "Prints how Qwen3.6 chose its prompt chunk size from free memory and expert size."},
-    {"q36-read-windows", Int, Qwen36, OptIn,
-     "Sets how many decode windows run during a long Qwen3.6 prompt read (0-64); 4 lets slots produce more."},
-    {"q36-stream-all", Switch, Qwen36, Experimental,
-     "Copies a whole Qwen3.6 layer of experts from host memory, not from VRAM-held ones; the first version."},
-    {"q36-vdebug", Switch, Qwen36, Debug,
-     "Dumps the first mismatching rows when the Qwen3.6 kernel check finds a difference."},
-    {"q36-verify", Switch, Qwen36, Debug,
-     "Checks each new Qwen3.6 decode kernel against the old one and counts mismatches; off by default."},
     // ---- Tests, parity and bench programs
     {"bench-qmixed", Switch, Tests, Debug,
      "Makes the fused GR benchmark also produce the Q8 image of the mixed output. Off by default."},
@@ -1903,8 +1870,8 @@ const char* find_default(std::string_view name, SettingOwner owner) {
 }
 
 constexpr SettingAlias kAliases[] = {
-    // older names of engine options: strata-dsv41's and strata-q36's, and the Qwen engines' --prefill and --native,
-    // which older presets have and the app still writes (app/src/base/settings.ts)
+    // older names of engine options: the old engines' (strata-dsv41, strata-q36), and the Qwen engines' --prefill and
+    // --native, which older presets have and the app still writes (app/src/base/settings.ts)
     {"reserve-mib", "vram-reserve-mib", true},
     {"eos", "eos-ids", true},
     {"slots", "batch", true},
@@ -1986,8 +1953,7 @@ bool print_settings_if_asked(int argc, char** argv, std::string_view program) {
 std::string get_settings_listing(std::string_view program) {
     static constexpr const char* kKinds[] = {"switch", "int", "number", "text"};
     static constexpr const char* kStatuses[] = {"default", "opt-in", "rollback", "experimental", "debug", "retired"};
-    const SettingOwner own = program == "strata-qwen4" ? Qwen38 : program == "strata-ds41" ? DSV41
-                             : program == "strata-q36" ? Qwen36 : Shared;
+    const SettingOwner own = program == "strata-qwen4" ? Qwen38 : program == "strata-ds41" ? DSV41 : Shared;
     std::string out;
     for (const SettingInfo& s : kSettings)
         if ((s.owner == Shared || s.owner == own) && s.status != Retired)

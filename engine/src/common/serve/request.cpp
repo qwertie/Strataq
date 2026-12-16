@@ -18,33 +18,20 @@ namespace {
 void read_keys(const char*& p, std::vector<std::pair<std::string, std::string>>& keys);
 }
 
-bool parse_request_line(const std::string& line, RequestLine& out, bool keys_after_file) {
+bool parse_request_line(const std::string& line, RequestLine& out) {
     out = RequestLine{};
-    const bool run = line.rfind("RUN ", 0) == 0 || line.rfind("RUNI ", 0) == 0;
-    out.batch = !run && line.rfind("BGEN", 0) == 0;
-    const char* p = line.c_str() + (out.batch ? 1 : 0);
-    if (run) {
-        out.pictures = line.rfind("RUNI ", 0) == 0;
-        p += out.pictures ? 5 : 4;
-        const char* end = std::strchr(p, ' ');
-        if (!end || end == p)
-            return false;
-        out.request_id.assign(p, (size_t) (end - p));
-        if (!is_protocol_identity(out.request_id))
-            return false;
-        p = end + 1;
-    } else {
-        if (std::strncmp(p, "GENI ", 5) == 0)
-            out.pictures = true;
-        else if (std::strncmp(p, "GEN ", 4) != 0)
-            return false;
-        p += out.pictures ? 5 : 4;
-    }
+    out.pictures = line.rfind("RUNI ", 0) == 0;
+    if (!out.pictures && line.rfind("RUN ", 0) != 0)
+        return false;
+    const char* p = line.c_str() + (out.pictures ? 5 : 4);
+    const char* end = std::strchr(p, ' ');
+    if (!end || end == p)
+        return false;
+    out.request_id.assign(p, (size_t) (end - p));
+    if (!is_protocol_identity(out.request_id))
+        return false;
+    p = end + 1;
     char* e = nullptr;
-    if (out.batch) {
-        out.slot = std::strtol(p, &e, 10);
-        p = e;
-    }
     out.max_new = std::strtoll(p, &e, 10);
     out.has_max_new = e != p;
     p = e;
@@ -54,8 +41,6 @@ bool parse_request_line(const std::string& line, RequestLine& out, bool keys_aft
         if (gap != nullptr) {
             out.file.assign(p, (size_t) (gap - p));
             p = gap;
-            if (keys_after_file)
-                read_keys(p, out.keys);
         }
     }
     out.ids = p;

@@ -25,15 +25,9 @@ The app's side is `app/src/engine/engine.ts`. Headers: `engine/include/strata/co
 
 ## Which engine uses it
 
-Both command loops ([ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md#the-command-loops)) use `Input`, `Loop`,
-`request.hpp`, `request_output.hpp` and `memory_report.hpp`.
+The paged engine ([ARCHITECTURE.md](../../../../docs/ARCHITECTURE.md#the-command-loop)) uses `Input`, `Loop`,
+`request.hpp`, `request_output.hpp` and `memory_report.hpp`. It queues and places requests itself, and its command
+loop keeps answering between decode steps. A request may be preempted by one of higher priority; the app's client
+then sends it again (`app/src/engine/engine.ts`).
 
-- **The paged engine** queues and places requests itself, and its command loop keeps answering between decode
-  steps. A request may be preempted by one of higher priority; the app's client then sends it again
-  (`app/src/engine/engine.ts`).
-- **Qwen3.6** (`Serve` in `engine/src/models/qwen36/q36_engine.cu`) cannot queue requests, so the app's client
-  limits the generations in flight to its `request_capacity`. It skips empty lines. QUIT is not a command there (it
-  gets an `ERR`); it ends when its standard input closes.
-
-The app refuses an engine without the `requests` capability. `Input`'s `quit_ends_request` and
-`parse_request_line`'s `keys_after_file` were the old DeepSeek engine's habits; no engine passes them now.
+The app refuses an engine without the `requests` capability.
