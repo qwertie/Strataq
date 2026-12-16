@@ -14,6 +14,8 @@
 // FP16 pools or INT8 pools (codes + fp16 scale per 64 values, `kv_q8.hpp`).  The grid is sized by the capacity;
 // the real count comes from `step[kStepWidth]` as for every other capturable QSA kernel.  `ids` may be null in every
 // call but `qsa_decode_attn_chunks_only`: dense attention, each query reading cells 0 .. width-1 (qsa_cells.hpp).
+// Its capacity is the whole context, so its grid is a few blocks a multiprocessor instead, each block taking every
+// gridDim.x-th chunk under the width: bitwise the selection 0 .. width-1's output (qsa_dense_attn_parity).
 #pragma once
 
 #include "strata/models/qwen38/kernels/qsa.hpp"

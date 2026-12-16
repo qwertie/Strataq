@@ -15,6 +15,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cfloat>
 #include <cstdio>
 #include <cstdlib>
@@ -193,6 +194,24 @@ __device__ __forceinline__ int reduce12_head_of_lane(int lane) {
     return ((lane >> 4) & 1) * 8 + ((lane >> 3) & 1) * 4 + ((lane >> 2) & 1) * 2 + ((lane >> 1) & 1);
 }
 
+// Runs `run(chunk)` for the chunks this block computes.  With a selection, block x computes chunk x (the grid has a
+// block per chunk of the capacity).  With dense attention (ALL_CELLS) the grid is get_chunk_grid_x's, a few blocks a
+// multiprocessor, and block x computes chunks x, x + gridDim.x, ... under the query's width: the work follows the
+// live context, not the capacity.  The chunks past the width are then never written, so the merge must stop at the
+// width (get_merge_v2).
+template <bool ALL_CELLS, class F> __device__ __forceinline__ void for_each_chunk(const int32_t* step, F&& run) {
+    if constexpr (!ALL_CELLS) {
+        run((int) blockIdx.x);
+    } else {
+        const int width = __ldg(step + (size_t) blockIdx.z * kStepCount + kStepWidth);
+        for (int chunk = (int) blockIdx.x; chunk * CHUNK < width; chunk += (int) gridDim.x) {
+            if (chunk != (int) blockIdx.x)
+                __syncthreads();   // the previous chunk's shared memory is read until its last step
+            run(chunk);
+        }
+    }
+}
+
 // The chunk kernel's body; `p` is the query's KV pools (the call's one set, or blockIdx.z's slot's set).
 // (the body is a device function so the batch window's rows kernel below can run it over each query's own pools without
 // the default kernel's signature, or the function-pointer types the pre-sm_75 / HIP selections build, changing)
@@ -204,7 +223,7 @@ __device__ __forceinline__ void attn_chunk_body(const float* __restrict__ q, Qsa
                                                 int n_kv_heads, int page_size, float scale,
                                                 float* __restrict__ part_acc, float* __restrict__ part_m,
                                                 float* __restrict__ part_l, int n_chunks, int cap,
-                                                long long scratch_stride) {
+                                                long long scratch_stride, int chunk) {
     // batched form: query blockIdx.z, with its own q row, selection, step and scratch
     q += (size_t) blockIdx.z * (size_t) (n_kv_heads * G) * HD;
     if constexpr (!ALL_CELLS) ids += (size_t) blockIdx.z * (size_t) cap;
@@ -216,7 +235,7 @@ __device__ __forceinline__ void attn_chunk_body(const float* __restrict__ q, Qsa
     __shared__ float sp[G][CHUNK];                // scores, then probabilities
     __shared__ long long srow[CHUNK];             // each cell's place (kv_place)
     const int n_ids = __ldg(step + kStepWidth);
-    const int chunk = blockIdx.x, kvh = blockIdx.y;
+    const int kvh = blockIdx.y;
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int c0 = chunk * CHUNK;
     const int n_here = min(CHUNK, n_ids - c0);
@@ -350,10 +369,12 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __rest
                                                              int page_size, float scale, float* __restrict__ part_acc,
                                                              float* __restrict__ part_m, float* __restrict__ part_l,
                                                              int n_chunks, int cap = 0, long long scratch_stride = 0) {
-    attn_chunk_body<Shape, ALL_CELLS, KV_MODE, LANE_CELL, QUERY_SWIZZLE, REDUCE12>(q, p, ids, step, n_kv_heads,
-                                                                                   page_size, scale, part_acc,
-                                                                                   part_m, part_l, n_chunks, cap,
-                                                                                   scratch_stride);
+    for_each_chunk<ALL_CELLS>(step, [&](int chunk) {
+        attn_chunk_body<Shape, ALL_CELLS, KV_MODE, LANE_CELL, QUERY_SWIZZLE, REDUCE12>(q, p, ids, step, n_kv_heads,
+                                                                                       page_size, scale, part_acc,
+                                                                                       part_m, part_l, n_chunks, cap,
+                                                                                       scratch_stride, chunk);
+    });
 }
 
 // The same blocks for queries of different slots: query blockIdx.z reads its own slot's pools, everything else is
@@ -367,9 +388,12 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_slots_kernel(const float* 
                                                                    float* __restrict__ part_m,
                                                                    float* __restrict__ part_l, int n_chunks, int cap,
                                                                    long long scratch_stride) {
-    attn_chunk_body<Shape, ALL_CELLS, KV_MODE, LANE_CELL, false, false>(q, ps.p[blockIdx.z], ids, step, n_kv_heads,
-                                                                        page_size, scale, part_acc, part_m, part_l,
-                                                                        n_chunks, cap, scratch_stride);
+    for_each_chunk<ALL_CELLS>(step, [&](int chunk) {
+        attn_chunk_body<Shape, ALL_CELLS, KV_MODE, LANE_CELL, false, false>(q, ps.p[blockIdx.z], ids, step,
+                                                                            n_kv_heads, page_size, scale, part_acc,
+                                                                            part_m, part_l, n_chunks, cap,
+                                                                            scratch_stride, chunk);
+    });
 }
 
 // Batch windows: query blockIdx.z attends over its own slot's pools (rows.p[z]); the default kernel otherwise.
@@ -382,9 +406,11 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_rows_kernel(const float* _
                                                                   float* __restrict__ part_m,
                                                                   float* __restrict__ part_l, int n_chunks, int cap,
                                                                   long long scratch_stride) {
-    attn_chunk_body<Shape, ALL_CELLS, KV_MODE, false, false, false>(q, rows.p[blockIdx.z], ids, step, n_kv_heads,
-                                                                    page_size, scale, part_acc, part_m, part_l,
-                                                                    n_chunks, cap, scratch_stride);
+    for_each_chunk<ALL_CELLS>(step, [&](int chunk) {
+        attn_chunk_body<Shape, ALL_CELLS, KV_MODE, false, false, false>(q, rows.p[blockIdx.z], ids, step, n_kv_heads,
+                                                                        page_size, scale, part_acc, part_m, part_l,
+                                                                        n_chunks, cap, scratch_stride, chunk);
+    });
 }
 
 #if !defined(__HIPCC__)
@@ -400,12 +426,12 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_rows_kernel(const float* _
 // (with the merge); 600 cells 45.9 / 74.6 / 105 / 137 -> 28.6 / 32.8 / 33.5 / 33.3 us.  STRATA_ATTN_V3=0 keeps the
 // default kernel; =1 takes this one on any CUDA card.
 template <class Shape, bool ALL_CELLS, int G = Sizes<Shape>::G>
-__global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* __restrict__ q, QsaAttnPools p,
-                                                                   const int32_t* __restrict__ ids,
-                                                                   const int32_t* __restrict__ step, int n_kv_heads,
-                                                                   int page_size, float scale, float* __restrict__ part_acc,
-                                                                   float* __restrict__ part_m, float* __restrict__ part_l,
-                                                                   int n_chunks, int cap = 0, long long scratch_stride = 0) {
+__device__ __forceinline__ void attn_chunk_q8_v3_body(const float* __restrict__ q, QsaAttnPools p,
+                                                      const int32_t* __restrict__ ids,
+                                                      const int32_t* __restrict__ step, int n_kv_heads,
+                                                      int page_size, float scale, float* __restrict__ part_acc,
+                                                      float* __restrict__ part_m, float* __restrict__ part_l,
+                                                      int n_chunks, int cap, long long scratch_stride, int chunk) {
     q += (size_t) blockIdx.z * (size_t) (n_kv_heads * G) * HD;
     if constexpr (!ALL_CELLS) ids += (size_t) blockIdx.z * (size_t) cap;
     step += (size_t) blockIdx.z * kStepCount;
@@ -416,7 +442,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* 
     __shared__ __align__(16) float spt[CHUNK][G];   // cell-major: one cell's 12 heads are 3 float4
     __shared__ long long srow[CHUNK];
     const int n_ids = __ldg(step + kStepWidth);
-    const int chunk = blockIdx.x, kvh = blockIdx.y;
+    const int kvh = blockIdx.y;
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int c0 = chunk * CHUNK;
     const int n_here = min(CHUNK, n_ids - c0);
@@ -484,6 +510,20 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* 
     }
 #pragma unroll
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
+}
+template <class Shape, bool ALL_CELLS>
+__global__ void __launch_bounds__(THREADS) attn_chunk_q8_v3_kernel(const float* __restrict__ q, QsaAttnPools p,
+                                                                   const int32_t* __restrict__ ids,
+                                                                   const int32_t* __restrict__ step, int n_kv_heads,
+                                                                   int page_size, float scale,
+                                                                   float* __restrict__ part_acc,
+                                                                   float* __restrict__ part_m,
+                                                                   float* __restrict__ part_l, int n_chunks,
+                                                                   int cap = 0, long long scratch_stride = 0) {
+    for_each_chunk<ALL_CELLS>(step, [&](int chunk) {
+        attn_chunk_q8_v3_body<Shape, ALL_CELLS>(q, p, ids, step, n_kv_heads, page_size, scale, part_acc, part_m,
+                                                part_l, n_chunks, cap, scratch_stride, chunk);
+    });
 }
 bool attn_v3_on() {
     static int on[16] = {};   // by device ordinal: 0 unknown, 1 yes, -1 no
@@ -570,13 +610,13 @@ __device__ __forceinline__ int head_of_lane(int lane) {
     return ((lane >> 4) & 1) * 8 + ((lane >> 3) & 1) * 4 + ((lane >> 2) & 1) * 2 + ((lane >> 1) & 1);
 }
 
-template <class Shape, bool ALL_CELLS, int KV_MODE, int NC_ = 2, bool DPP_ = false, int G = Sizes<Shape>::G>
-__global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* __restrict__ q, QsaAttnPools p,
-                                                             const int32_t* __restrict__ ids,
-                                                             const int32_t* __restrict__ step, int n_kv_heads,
-                                                             int page_size, float scale, float* __restrict__ part_acc,
-                                                             float* __restrict__ part_m, float* __restrict__ part_l,
-                                                             int n_chunks, int cap = 0, long long scratch_stride = 0) {
+template <class Shape, bool ALL_CELLS, int KV_MODE, int NC_, bool DPP_, int G = Sizes<Shape>::G>
+__device__ __forceinline__ void attn_chunk_pre75_body(const float* __restrict__ q, QsaAttnPools p,
+                                                      const int32_t* __restrict__ ids,
+                                                      const int32_t* __restrict__ step, int n_kv_heads,
+                                                      int page_size, float scale, float* __restrict__ part_acc,
+                                                      float* __restrict__ part_m, float* __restrict__ part_l,
+                                                      int n_chunks, int cap, long long scratch_stride, int chunk) {
     // batched form: query blockIdx.z, with its own q row, selection, step and scratch
     q += (size_t) blockIdx.z * (size_t) (n_kv_heads * G) * HD;
     if constexpr (!ALL_CELLS) ids += (size_t) blockIdx.z * (size_t) cap;
@@ -593,7 +633,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* 
     float (*const spt)[G] = reinterpret_cast<float (*)[G]>(&sq[0][0]);
     static_assert(CHUNK * G <= G * HD, "spt must fit in sq");
     const int n_ids = __ldg(step + kStepWidth);
-    const int chunk = blockIdx.x, kvh = blockIdx.y;
+    const int kvh = blockIdx.y;
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int c0 = chunk * CHUNK;
     const int n_here = min(CHUNK, n_ids - c0);
@@ -710,6 +750,19 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* 
     }
 #pragma unroll
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
+}
+template <class Shape, bool ALL_CELLS, int KV_MODE, int NC_ = 2, bool DPP_ = false>
+__global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* __restrict__ q, QsaAttnPools p,
+                                                             const int32_t* __restrict__ ids,
+                                                             const int32_t* __restrict__ step, int n_kv_heads,
+                                                             int page_size, float scale, float* __restrict__ part_acc,
+                                                             float* __restrict__ part_m, float* __restrict__ part_l,
+                                                             int n_chunks, int cap = 0, long long scratch_stride = 0) {
+    for_each_chunk<ALL_CELLS>(step, [&](int chunk) {
+        attn_chunk_pre75_body<Shape, ALL_CELLS, KV_MODE, NC_, DPP_>(q, p, ids, step, n_kv_heads, page_size, scale,
+                                                                    part_acc, part_m, part_l, n_chunks, cap,
+                                                                    scratch_stride, chunk);
+    });
 }
 #endif  // STRATA_ATTN_PRE75_BUILT
 
@@ -942,6 +995,32 @@ int attn_merge_v2() {
     return env >= 0 ? env : (daily_attn() ? 1 : 0);
 }
 
+// The merge for ALL_CELLS: dense attention leaves the chunks past the width unwritten (for_each_chunk), so it takes
+// attn_merge_v2_kernel, which stops at the width (bitwise attn_merge_kernel's output on the written chunks).
+template <bool ALL_CELLS> int get_merge_v2() { return ALL_CELLS ? 1 : attn_merge_v2(); }
+
+// The chunk grid's x for n_q queries: a block per chunk of the capacity with a selection; with dense attention
+// (ALL_CELLS) about four blocks a multiprocessor in all, each going over the live chunks (for_each_chunk), so that a
+// long capacity does not launch thousands of empty blocks a layer.
+template <bool ALL_CELLS> unsigned get_chunk_grid_x(int n_chunks, int64_t n_q, int64_t n_kv_heads) {
+    if constexpr (!ALL_CELLS) {
+        return (unsigned) n_chunks;
+    } else {
+        static int sms[64] = {};
+        int dev = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
+            (void) cudaGetLastError();
+            return (unsigned) n_chunks;
+        }
+        if (sms[dev] == 0 && cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return (unsigned) n_chunks;
+        }
+        const int64_t columns = std::max<int64_t>(1, n_q * n_kv_heads);
+        return (unsigned) std::clamp<int64_t>((4 * (int64_t) sms[dev] + columns - 1) / columns, 1, n_chunks);
+    }
+}
+
 // the merge of `n_q` queries' partials: v2 = 0 attn_merge_kernel, 1 attn_merge_v2_kernel (bitwise the same output)
 template <class Shape>
 void launch_merge(int v2, const float* part_acc, const float* part_m, const float* part_l, int n_chunks,
@@ -968,7 +1047,7 @@ void launch_chunks_batch(const float* q, const QsaAttnPools& pools, const int32_
     float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
     float* part_l = part_m + (size_t) n_chunks * s.n_head;
     const float scale = 1.0f / sqrtf((float) HD);
-    const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+    const dim3 grid(get_chunk_grid_x<ALL_CELLS>(n_chunks, n_q, s.n_head_kv), (unsigned) s.n_head_kv, (unsigned) n_q);
 #if defined(STRATA_ATTN_PRE75_BUILT)
     const bool pre = kernel < 0 ? pre75_attn() : kernel == 1;
 #endif
@@ -1069,7 +1148,7 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         }
         cudaStream_t st = (cudaStream_t) stream;
         launch_chunks_batch<Shape, A>(q, pools, ids, steps, cap, s, scratch, n_q, st, -1);
-        launch_merge_batch<Shape>(steps, cap, s, scratch, attn, n_q, attn_merge_v2(), st);
+        launch_merge_batch<Shape>(steps, cap, s, scratch, attn, n_q, get_merge_v2<A>(), st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "error: qsa_decode_attn_batch: %s\n", cudaGetErrorString(e));
@@ -1110,7 +1189,7 @@ bool qsa_decode_attn_slots(const float* q, const QsaAttnSlotPools& pools, const 
         float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
         float* part_l = part_m + (size_t) n_chunks * s.n_head;
         const float scale = 1.0f / sqrtf((float) HD);
-        const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+        const dim3 grid(get_chunk_grid_x<A>(n_chunks, n_q, s.n_head_kv), (unsigned) s.n_head_kv, (unsigned) n_q);
         cudaStream_t st = (cudaStream_t) stream;
 #define STRATA_ATTN_SLOTS(M, LC) attn_chunk_slots_kernel<Shape, A, M, LC><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
         if (lane_cell) {
@@ -1125,7 +1204,7 @@ bool qsa_decode_attn_slots(const float* q, const QsaAttnSlotPools& pools, const 
             else STRATA_ATTN_SLOTS(0, false);
         }
 #undef STRATA_ATTN_SLOTS
-        launch_merge<Shape>(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, steps, attn, stride,
+        launch_merge<Shape>(get_merge_v2<A>(), part_acc, part_m, part_l, n_chunks, steps, attn, stride,
                             (unsigned) s.n_head, (unsigned) n_q, st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
@@ -1154,7 +1233,7 @@ void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
         float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
         float* part_l = part_m + (size_t) n_chunks * s.n_head;
         const float scale = 1.0f / sqrtf((float) HD);
-        const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+        const dim3 grid(get_chunk_grid_x<A>(n_chunks, n_q, s.n_head_kv), (unsigned) s.n_head_kv, (unsigned) n_q);
         cudaStream_t st = (cudaStream_t) stream;
         // The plain kernel is what qsa_decode_attn_batch runs unless one of its variants is on (lane-cell scoring, the
         // pre-sm_75 / gfx103x kernel, the gfx906 swizzle): there each row goes through that call, one launch per row.
@@ -1180,7 +1259,7 @@ void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
         else if (kv_mode == 1) STRATA_ATTN_ROWS(1);
         else STRATA_ATTN_ROWS(0);
 #undef STRATA_ATTN_ROWS
-        launch_merge<Shape>(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, steps, attn, stride,
+        launch_merge<Shape>(get_merge_v2<A>(), part_acc, part_m, part_l, n_chunks, steps, attn, stride,
                             (unsigned) s.n_head, (unsigned) n_q, st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
@@ -1217,7 +1296,7 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
         float* part_m = scratch + (size_t) n_chunks * s.n_head * HD;
         float* part_l = part_m + (size_t) n_chunks * s.n_head;
         const float scale = 1.0f / sqrtf((float) HD);
-        const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv);
+        const dim3 grid(get_chunk_grid_x<A>(n_chunks, 1, s.n_head_kv), (unsigned) s.n_head_kv);
         cudaStream_t st = (cudaStream_t) stream;
 #if !defined(__HIPCC__)
         if (kv_mode == 1 && attn_v3_on())
@@ -1238,8 +1317,8 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
         else
             STRATA_ATTN_CHUNK(A, 0)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
                                                             scale, part_acc, part_m, part_l, n_chunks, 0, 0);
-        launch_merge<Shape>(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, step, attn, 0, (unsigned) s.n_head, 1u,
-                            st);
+        launch_merge<Shape>(get_merge_v2<A>(), part_acc, part_m, part_l, n_chunks, step, attn, 0,
+                            (unsigned) s.n_head, 1u, st);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "error: qsa_decode_attn: %s\n", cudaGetErrorString(e));
