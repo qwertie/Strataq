@@ -2391,6 +2391,424 @@ bool launch_wmma(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
     }
     return true;
 }
+
+// ---- Dense prompt attention (a model without an indexer: Qwen3.6) on the same matrix cores.  The kernels above give
+// each query its own block, which reads every cell the query sees; with dense attention all queries of a chunk read
+// the same cells.  Here one block serves DR rows (DR / G consecutive queries x the G query heads of one KV head) and
+// reads each DT-cell tile of K and V once for all of them: flash attention, an online softmax over the tiles in base
+// 2, each row masked at its own width.
+// 8 waves: wave (rh, w) owns rows [32 rh, 32 rh + 32) and dims [64 w, 64 w + 64).  The four dim groups' q.k partials
+// meet in LDS and are added in a fixed order, so the result is deterministic.  q, K, V and p enter the WMMA as FP16
+// with FP32 accumulation and an FP32 softmax, the roundings of strata-q36's prompt attention.  Int8 K codes enter
+// exactly, with their scale (one per 64 dims: the wave's group) on the wave's FP32 partial; int8 and q4_0 V, and q4_0
+// K, are dequantized to FP16 as they are loaded.  KV_MODE as Smem's: 0 FP16, 1 int8, 3 K8V4, 4 q4_0 (rotated
+// codes: the caller rotates q and the output, kv_q4.hpp).
+constexpr int DR = 64;            // rows a block
+constexpr int DT = 32;            // cells a tile
+constexpr int DTHREADS = 256;     // 8 waves
+constexpr int DPS = DT + 8;       // FP16 row stride of p and of the transposed V tile (16-byte rows, banks spread)
+struct alignas(16) SmemDense {
+    float part[4][DR][DT + 1];    // q.k partial per dim group; -inf for a cell without a resident row
+    _Float16 p[DR][DPS];          // the tile's probabilities
+    _Float16 vt[HD][DPS];         // the tile's V transposed: vt[dim][cell]
+    float alpha[DR], lsum[DR], mrow[DR];
+    int n[DR];                    // the cells each row sees: its query's width, 0 past the chunk
+};
+// 32 dims of one cell's V as loaded from the pool, before they are staged: FP16 values, int8 codes or one q4_0
+// block's codes, and the scale
+struct DenseVSlice {
+    uint4 x[4];
+    float scale;
+};
+constexpr bool has_int8_k(int kv_mode) { return kv_mode == 1 || kv_mode == 3; }
+constexpr bool has_q4_v(int kv_mode) { return kv_mode == 3 || kv_mode == 4; }
+constexpr long long kQ4RowBytes = (long long) sizeof(block_q4_0) * (HD / QK4_0);
+
+template <int KV_MODE> __device__ __forceinline__ wh8 load_k_fragment(const QsaAttnPools& p, long long row, int d0);
+template <int KV_MODE> __device__ __forceinline__ float load_k_scale(const QsaAttnPools& p, long long row, int group);
+template <int KV_MODE>
+__device__ __forceinline__ DenseVSlice load_v_slice(const QsaAttnPools& p, long long row, int d0);
+template <int KV_MODE>
+__device__ __forceinline__ void write_v_slice(const DenseVSlice& v, _Float16 (*vt)[DPS], int d0, int cell);
+__device__ __forceinline__ wh8 load_fragment(const _Float16* src);
+int get_dense_kv_mode(const QsaAttnPools& p);
+
+template <class Shape, int KV_MODE, bool GATE>
+__global__ void __launch_bounds__(DTHREADS)
+    dense_attn_wmma_kernel(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ steps, int n_q,
+                           int n_kv_heads, int page_size, float scale_log2, float* __restrict__ attn,
+                           const float* __restrict__ qf, uint16_t* __restrict__ o16, int64_t ld16);
+
+std::atomic<bool> g_dense_failed{false};
+
+// Runs dense_attn_wmma_kernel on the call if this device, the geometry and the KV format fit it: true when it was
+// launched, false (nothing launched) otherwise, and the caller then runs the per-query kernels.
+template <class Shape, bool GATE>
+bool try_launch_dense(const float* q, const QsaAttnPools& pools, const int32_t* steps, const QsaShapes& s,
+                      float* attn, int64_t n_q, cudaStream_t st, const float* qf = nullptr, uint16_t* o16 = nullptr,
+                      int64_t ld16 = 0) {
+    constexpr int G = Sizes<Shape>::G;
+    if constexpr (DR % G != 0) {
+        return false;
+    } else {
+        int dev = 0;
+        if (g_dense_failed.load(std::memory_order_relaxed) || s.head_dim != HD ||
+            s.n_head != (int64_t) G * s.n_head_kv || !steps || !(pools.page_table || pools.units) || n_q > INT32_MAX)
+            return false;
+        if (hipGetDevice(&dev) != hipSuccess) {
+            (void) hipGetLastError();
+            return false;
+        }
+        if (hip_wmma_mode_env() == 0 || hip_wmma_arch(dev) == 3)   // STRATA_HIP_WMMA=0: no matrix-core attention
+            return false;
+        const int kv_mode = get_dense_kv_mode(pools);
+        if (kv_mode < 0)
+            return false;
+        const dim3 grid((unsigned) ((n_q + DR / G - 1) / (DR / G) * s.n_head_kv));
+        const float scale_log2 = 1.4426950408889634f / sqrtf((float) HD);
+#define STRATA_DENSE_L(M) dense_attn_wmma_kernel<Shape, M, GATE><<<grid, DTHREADS, 0, st>>>( \
+    q, pools, steps, (int) n_q, (int) s.n_head_kv, (int) s.page_size, scale_log2, attn, qf, o16, ld16)
+        if (kv_mode == 0)
+            STRATA_DENSE_L(0);
+        else if (kv_mode == 1)
+            STRATA_DENSE_L(1);
+        else if (kv_mode == 3)
+            STRATA_DENSE_L(3);
+        else
+            STRATA_DENSE_L(4);
+#undef STRATA_DENSE_L
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr,
+                         "qsa_prompt_attn_batch (dense): %s; the per-query prompt attention runs from here on\n",
+                         cudaGetErrorString(e));
+            g_dense_failed.store(true);
+            return false;
+        }
+        return true;
+    }
+}
+
+template <class Shape, int KV_MODE, bool GATE>
+__global__ void __launch_bounds__(DTHREADS) dense_attn_wmma_kernel(const float* __restrict__ q, QsaAttnPools p,
+                                                                   const int32_t* __restrict__ steps, int n_q,
+                                                                   int n_kv_heads, int page_size, float scale_log2,
+                                                                   float* __restrict__ attn,
+                                                                   const float* __restrict__ qf,
+                                                                   uint16_t* __restrict__ o16, int64_t ld16) {
+#if STRATA_PA_WMMA
+    constexpr int G = Sizes<Shape>::G, DQ = DR / G;
+    static_assert(DR % G == 0, "dense_attn_wmma_kernel: a block's rows must hold whole queries");
+    __shared__ SmemDense S;
+    const int kvh = blockIdx.x % n_kv_heads;
+    const int q0 = (gridDim.x / n_kv_heads - 1 - blockIdx.x / n_kv_heads) * DQ;   // the widest queries first
+    const int n_head = n_kv_heads * G;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int col = lane & 15, half = lane >> 4;
+    const int rh = warp >> 2, w = warp & 3, dim0 = w * 64;
+    if (t < DR) {
+        const int qi = q0 + t / G;
+        S.n[t] = qi < n_q ? __ldg(steps + (size_t) qi * kStepCount + kStepWidth) : 0;
+        S.mrow[t] = -INFINITY;
+        S.lsum[t] = 0.0f;
+    }
+    // q A fragments: rows 32 rh + 16 m + col, dims dim0 + 16 kk + PA_KOFF(half)
+    wh8 qa[2][4];
+#pragma unroll
+    for (int m = 0; m < 2; ++m) {
+        const int r = 32 * rh + 16 * m + col, qi = q0 + r / G;
+#pragma unroll
+        for (int kk = 0; kk < 4; ++kk) {
+#pragma unroll
+            for (int i = 0; i < PA_KL; ++i)
+                qa[m][kk][i] = (_Float16) 0.0f;
+            if (qi < n_q) {
+                const float4* src = reinterpret_cast<const float4*>(
+                    q + ((size_t) qi * n_head + kvh * G + r % G) * HD + dim0 + kk * 16 + PA_KOFF(half));
+#pragma unroll
+                for (int j = 0; j < PA_KL / 4; ++j) {
+                    const float4 a = __ldg(src + j);
+                    qa[m][kk][4 * j] = (_Float16) a.x;
+                    qa[m][kk][4 * j + 1] = (_Float16) a.y;
+                    qa[m][kk][4 * j + 2] = (_Float16) a.z;
+                    qa[m][kk][4 * j + 3] = (_Float16) a.w;
+                }
+            }
+        }
+    }
+    wf8 acc[2][4];
+#pragma unroll
+    for (int m = 0; m < 2; ++m)
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            acc[m][j] = wf8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    __syncthreads();
+    int n_max = 0;
+    for (int r = 0; r < DR; ++r)
+        n_max = max(n_max, S.n[r]);
+
+    for (int c0 = 0; c0 < n_max; c0 += DT) {
+        // lane = the tile's cell: its pool row, or -1 (past the widest row, or a block the KV streaming left out)
+        const long long row =
+            c0 + lane < n_max ? kv_place(p.page_table, p.units, c0 + lane, kvh, n_kv_heads, page_size) : -1LL;
+        const DenseVSlice v = load_v_slice<KV_MODE>(p, row, warp * 32);
+        // q.k over this wave's 64 dims for its 32 rows and the tile's two 16-cell halves
+#pragma unroll
+        for (int nt = 0; nt < 2; ++nt) {
+            const long long rr = __shfl(row, nt * 16 + col);
+            wh8 kb[4];
+#pragma unroll
+            for (int kk = 0; kk < 4; ++kk)
+                kb[kk] = load_k_fragment<KV_MODE>(p, rr, dim0 + kk * 16 + PA_KOFF(half));
+            const float ksc = load_k_scale<KV_MODE>(p, rr, w);
+#pragma unroll
+            for (int m = 0; m < 2; ++m) {
+                wf8 s = wf8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+#pragma unroll
+                for (int kk = 0; kk < 4; ++kk)
+                    s = wmma_f16(qa[m][kk], kb[kk], s);
+#pragma unroll
+                for (int i = 0; i < 8; ++i)
+                    S.part[w][32 * rh + 16 * m + PA_ROW(i, half)][nt * 16 + col] =
+                        rr >= 0 ? s[i] * ksc : -INFINITY;
+            }
+        }
+        __syncthreads();   // the partials are complete, and every wave's p.v of the last tile is done with vt
+        write_v_slice<KV_MODE>(v, S.vt, warp * 32, lane);
+        // online softmax of the four groups' sum (fixed order): row t / 4, 8 cells a thread
+        {
+            const int r = t >> 2, sub = t & 3, n = S.n[r];
+            float x[8], mx = -INFINITY;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const int c = sub * 8 + j;
+                x[j] = c0 + c < n ? (((S.part[0][r][c] + S.part[1][r][c]) + S.part[2][r][c]) + S.part[3][r][c]) *
+                                        scale_log2
+                                  : -INFINITY;
+                mx = fmaxf(mx, x[j]);
+            }
+#pragma unroll
+            for (int o = 1; o < 4; o <<= 1)
+                mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+            const float m_old = S.mrow[r];
+            const float m_new = fmaxf(m_old, mx);
+            float sum = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const float e = x[j] == -INFINITY ? 0.0f : exp2f(x[j] - m_new);
+                S.p[r][sub * 8 + j] = (_Float16) e;
+                sum += e;
+            }
+#pragma unroll
+            for (int o = 1; o < 4; o <<= 1)
+                sum += __shfl_xor_sync(0xffffffffu, sum, o);
+            if (sub == 0) {
+                const float a = m_old == -INFINITY ? 0.0f : exp2f(m_old - m_new);
+                S.alpha[r] = a;
+                S.lsum[r] = fmaf(S.lsum[r], a, sum);
+                S.mrow[r] = m_new;
+            }
+        }
+        __syncthreads();
+        // p.v over this wave's 64 dims: the accumulators rescaled to the new maxima, then 2 k-steps of 16 cells
+#pragma unroll
+        for (int m = 0; m < 2; ++m)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const float a = S.alpha[32 * rh + 16 * m + PA_ROW(i, half)];
+#pragma unroll
+                for (int j = 0; j < 4; ++j)
+                    acc[m][j][i] *= a;
+            }
+#pragma unroll
+        for (int ks = 0; ks < 2; ++ks) {
+            wh8 pa[2];
+#pragma unroll
+            for (int m = 0; m < 2; ++m)
+                pa[m] = load_fragment(&S.p[32 * rh + 16 * m + col][ks * 16 + PA_KOFF(half)]);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const wh8 vb = load_fragment(&S.vt[dim0 + 16 * j + col][ks * 16 + PA_KOFF(half)]);
+#pragma unroll
+                for (int m = 0; m < 2; ++m)
+                    acc[m][j] = wmma_f16(pa[m], vb, acc[m][j]);
+            }
+        }
+        // no barrier here: the next tile writes part before its first barrier and p, vt, alpha after it
+    }
+#pragma unroll
+    for (int m = 0; m < 2; ++m)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int r = 32 * rh + 16 * m + PA_ROW(i, half), qi = q0 + r / G, h = kvh * G + r % G;
+            if (qi >= n_q)
+                continue;
+            const float l = S.lsum[r], inv = l > 0.0f ? 1.0f / l : 0.0f;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int d = dim0 + 16 * j + col;
+                const float a = acc[m][j][i] * inv;
+                if constexpr (GATE) {   // the expressions of the prefill's gate_attn_kernel: the same FP16 bits
+                    const float g = qf[(size_t) qi * n_head * 2 * HD + (size_t) h * 2 * HD + HD + d];
+                    o16[(size_t) qi * ld16 + (size_t) h * HD + d] =
+                        __half_as_ushort(__float2half_rn(a * (1.0f / (1.0f + expf(-g)))));
+                } else {
+                    attn[((size_t) qi * n_head + h) * HD + d] = a;
+                }
+            }
+        }
+#else
+    __builtin_trap();
+#endif
+}
+
+// The pools' KV format as dense_attn_wmma_kernel's KV_MODE, or -1 when the arrays a format needs are missing
+int get_dense_kv_mode(const QsaAttnPools& p) {
+    if (p.k_pool != nullptr && p.v_pool != nullptr)
+        return 0;
+    if (p.k_q != nullptr && p.k_scale != nullptr && p.v_q != nullptr && p.v_scale != nullptr)
+        return 1;
+    if (p.k_q != nullptr && p.k_scale != nullptr && p.v_q4 != nullptr)
+        return 3;
+    if (p.k_q4 != nullptr && p.v_q4 != nullptr)
+        return 4;
+    return -1;
+}
+
+// PA_KL FP16 values from 16-byte aligned memory, as a fragment
+__device__ __forceinline__ wh8 load_fragment(const _Float16* src) {
+    uint4 x[PA_KL / 8];
+#pragma unroll
+    for (int i = 0; i < PA_KL / 8; ++i)
+        x[i] = reinterpret_cast<const uint4*>(src)[i];
+    wh8 h;
+    __builtin_memcpy(&h, x, sizeof(h));
+    return h;
+}
+
+// The K B fragment of one cell: PA_KL dims from d0 as FP16 (int8: the exact codes; q4_0: (code - 8) x the block's
+// scale), zeros without a resident row
+template <int KV_MODE> __device__ __forceinline__ wh8 load_k_fragment(const QsaAttnPools& p, long long row, int d0) {
+    if constexpr (KV_MODE == 4) {
+        wh8 h;
+#pragma unroll
+        for (int i = 0; i < PA_KL; ++i)
+            h[i] = (_Float16) 0.0f;
+        if (row >= 0) {
+            const block_q4_0* blk =
+                reinterpret_cast<const block_q4_0*>(kv_row(p.units, p.k_q4, row, kQ4RowBytes)) + d0 / QK4_0;
+            const float d = __half2float(__ushort_as_half(blk->d));
+            const int j0 = d0 % QK4_0;   // values j < 16 are low nibbles of byte j, the others high nibbles of j - 16
+#pragma unroll
+            for (int i = 0; i < PA_KL; ++i) {
+                const int j = j0 + i;
+                const int code = j < QK4_0 / 2 ? blk->qs[j] & 0x0F : blk->qs[j - QK4_0 / 2] >> 4;
+                h[i] = (_Float16) ((float) (code - 8) * d);
+            }
+        }
+        return h;
+    } else if constexpr (KV_MODE == 0) {
+        uint4 x[PA_KL / 8];
+#pragma unroll
+        for (int i = 0; i < PA_KL / 8; ++i)
+            x[i] = make_uint4(0, 0, 0, 0);
+        if (row >= 0) {
+            const uint4* src = reinterpret_cast<const uint4*>(kv_row(p.units, p.k_pool, row, HD) + d0);
+#pragma unroll
+            for (int i = 0; i < PA_KL / 8; ++i)
+                x[i] = __ldg(src + i);
+        }
+        wh8 h;
+        __builtin_memcpy(&h, x, sizeof(h));
+        return h;
+    } else {
+        uint32_t x[PA_KL / 4] = {};
+        if (row >= 0) {
+            const int8_t* codes = kv_row(p.units, p.k_q, row, HD) + d0;
+#if STRATA_PA_GFX11
+            const uint4 v = __ldg(reinterpret_cast<const uint4*>(codes));
+            x[0] = v.x; x[1] = v.y; x[2] = v.z; x[3] = v.w;
+#else
+            const uint2 v = __ldg(reinterpret_cast<const uint2*>(codes));
+            x[0] = v.x; x[1] = v.y;
+#endif
+        }
+        return i8_to_h(x);
+    }
+}
+
+// The factor of a cell's q.k partial over 64-dim group `group`: the K scale for int8, 1 for K that enters as values
+template <int KV_MODE> __device__ __forceinline__ float load_k_scale(const QsaAttnPools& p, long long row, int group) {
+    if constexpr (!has_int8_k(KV_MODE)) {
+        return 1.0f;
+    } else {
+        return row < 0 ? 0.0f
+                       : __half2float(
+                             __ushort_as_half(__ldg(kv_row(p.units, p.k_scale, row, HD / KV_Q8_GROUP) + group)));
+    }
+}
+
+// One cell's V, 32 dims from d0 (zeros without a resident row)
+template <int KV_MODE>
+__device__ __forceinline__ DenseVSlice load_v_slice(const QsaAttnPools& p, long long row, int d0) {
+    DenseVSlice v;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+        v.x[i] = make_uint4(0, 0, 0, 0);
+    v.scale = 0.0f;
+    if (row < 0)
+        return v;
+    if constexpr (KV_MODE == 0) {
+        const uint4* src = reinterpret_cast<const uint4*>(kv_row(p.units, p.v_pool, row, HD) + d0);
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+            v.x[i] = __ldg(src + i);
+    } else if constexpr (has_q4_v(KV_MODE)) {   // d0 is a multiple of 32: one block (2-byte aligned)
+        const block_q4_0* blk =
+            reinterpret_cast<const block_q4_0*>(kv_row(p.units, p.v_q4, row, kQ4RowBytes)) + d0 / QK4_0;
+        const uint16_t* codes = reinterpret_cast<const uint16_t*>(blk->qs);
+        uint16_t c[QK4_0 / 4];
+#pragma unroll
+        for (int i = 0; i < QK4_0 / 4; ++i)
+            c[i] = __ldg(codes + i);
+        __builtin_memcpy(&v.x[0], c, sizeof(c));
+        v.scale = __half2float(__ushort_as_half(__ldg(&blk->d)));
+    } else {
+        const uint4* src = reinterpret_cast<const uint4*>(kv_row(p.units, p.v_q, row, HD) + d0);
+        v.x[0] = __ldg(src);
+        v.x[1] = __ldg(src + 1);
+        v.scale = __half2float(
+            __ushort_as_half(__ldg(kv_row(p.units, p.v_scale, row, HD / KV_Q8_GROUP) + d0 / KV_Q8_GROUP)));
+    }
+    return v;
+}
+
+// The slice into column `cell` of the transposed V tile, as FP16 (int8: code x scale; q4_0: (code - 8) x scale;
+// rounded once)
+template <int KV_MODE>
+__device__ __forceinline__ void write_v_slice(const DenseVSlice& v, _Float16 (*vt)[DPS], int d0, int cell) {
+    if constexpr (has_q4_v(KV_MODE)) {
+        uint8_t c[QK4_0 / 2];
+        __builtin_memcpy(c, v.x, sizeof(c));
+#pragma unroll
+        for (int j = 0; j < QK4_0 / 2; ++j) {
+            vt[d0 + j][cell] = (_Float16) ((float) ((c[j] & 0x0F) - 8) * v.scale);
+            vt[d0 + j + QK4_0 / 2][cell] = (_Float16) ((float) ((c[j] >> 4) - 8) * v.scale);
+        }
+    } else if constexpr (KV_MODE == 0) {
+        _Float16 h[32];
+        __builtin_memcpy(h, v.x, sizeof(h));
+#pragma unroll
+        for (int d = 0; d < 32; ++d)
+            vt[d0 + d][cell] = h[d];
+    } else {
+        int8_t c[32];
+        __builtin_memcpy(c, v.x, sizeof(c));
+#pragma unroll
+        for (int d = 0; d < 32; ++d)
+            vt[d0 + d][cell] = (_Float16) ((float) c[d] * v.scale);
+    }
+}
 #endif
 
 int g_pa_imma = -1;   // STRATA_PROMPT_ATTN_IMMA: -1 not read yet; qsa_prompt_attn_set_imma (tests) overrides it
@@ -2485,6 +2903,9 @@ bool qsa_prompt_attn_batch_gated(const float* q, const QsaAttnPools& pools, cons
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     return with_kernel_shape_and_cells(ids, [&]<class Shape, bool A, int G = Sizes<Shape>::G>() {
         if (n_q <= 0 || qf == nullptr || o16 == nullptr || ld16 < s.n_head * HD) return false;
+        if constexpr (A)   // dense attention: the tiled kernel, one K/V read for a block of queries
+            if (try_launch_dense<Shape, true>(q, pools, steps, s, nullptr, n_q, (cudaStream_t) stream, qf, o16, ld16))
+                return true;
         if (pools.k_q != nullptr && pools.v_q != nullptr && pools.k_scale != nullptr && pools.v_scale != nullptr &&
             pools.k_q4 == nullptr && pools.v_q4 == nullptr && s.head_dim == HD &&
             s.n_head == (int64_t) G * s.n_head_kv && cap > 0 && steps && (pools.page_table || pools.units) &&
@@ -2538,6 +2959,9 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         // the tensor-core kernels are compiled out on AMD (its major version is not a CUDA sm); RDNA4 has its own
         // int8-KV matrix-core kernel, opt-in (STRATA_HIP_WMMA=1); everything else keeps the old kernel
         (void) turing; (void) volta;
+        if constexpr (A)   // dense attention: the tiled kernel, one K/V read for a block of queries
+            if (try_launch_dense<Shape, false>(q, pools, steps, s, attn, n_q, (cudaStream_t) stream))
+                return true;
         if (pools.k_q != nullptr && pools.v_q != nullptr && pools.k_scale != nullptr && pools.v_scale != nullptr &&
             pools.k_q4 == nullptr && pools.v_q4 == nullptr && s.head_dim == HD &&
             s.n_head == (int64_t) G * s.n_head_kv && cap > 0 && steps && (pools.page_table || pools.units) &&
