@@ -335,3 +335,30 @@ queues (`GPU_MAX_HW_QUEUES`, now the default there) 28 windows ran early and the
 
 Not measured: CUDA, other cards, sampled answers, conversation memory with the drafter's K/V (`CONVERSATION_SIZES`
 was measured without it).
+
+## Qwen3.6-35B-A3B's pictures on strata-qwen4 (16 December 2026)
+
+strata-qwen4 reads Qwen3.6's pictures with no change of its own. Qwen3.6 has Qwen3.8's `<|image_pad|>` id
+(248056) and rotary sections (11, 11, 10, 0), so `read_prompt_images` and the M-RoPE table serve both. The app finds
+the picture reader's weights (the add-on `mmproj-F16.gguf`, 2048 wide like the model) beside the model and starts
+the engine with `--vision`. The drafter stays on with pictures.
+
+Checked on the Strix Halo (Radeon 8060S, gfx1151, Windows 11), under the machine lease, at f32b89412, with
+Qwen3.6-35B-A3B-UD-Q4_K_XL, `--max-context 32768 --concurrent 2`, the GPU picture reader and thinking off. The
+question: "Describe this picture: what shapes and colors are there, where, and what does the text say?" about a
+red circle, a blue square and the bold text "CAT 42" on white. strata-q36 (the main checkout's build) read the same
+token ids and picture rows. strata-qwen4's greedy answer was forced on both engines (top 20 log-probabilities):
+
+| Picture | Picture tokens | Most likely token agreed | KL mean | KL max | Greedy answers |
+| --- | --- | --- | --- | --- | --- |
+| 512 x 384 | 192 | 98.1% of 160 | 1.6e-3 | 1.8e-2 | same for 54 tokens, then reworded |
+| 1024 x 768 | 768 | 98.7% of 151 | 5.2e-4 | 7.9e-3 | same for 58 tokens, then reworded |
+
+The same comparison on text during the port (the parity check's story question and a 3,212-token prompt, 128
+answer tokens each) gave 98.4% and 100%, with KL means of 2.9e-3 and 1.9e-3, so pictures add no difference of
+their own. Both engines named the shapes, colors and places right. On the small picture both read the text as
+"CAIT" (through the server, whose default `presence_penalty` is 1.5, strata-q36 read "OAT"); on the large one both
+read "CAT 42". The picture reader warns that Qwen-VL models need at least 1024 picture tokens to read details
+well, and small pictures get fewer.
+
+Not measured: CUDA, other cards, several pictures in one conversation, pauses with pictures, speed.
