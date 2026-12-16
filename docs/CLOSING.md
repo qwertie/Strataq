@@ -20,15 +20,14 @@ clean path does not run then; the engine's input closes, as below.
 
 ## End of input
 
-The end of the engine's input means the server has stopped, or is gone and reads no more answers. Both engine
-loops use `Input` (`engine/src/common/serve/loop.cpp`), which then raises the stop flag for every request, so a
+The end of the engine's input means the server has stopped, or is gone and reads no more answers. The engine's
+loop uses `Input` (`engine/src/common/serve/loop.cpp`), which then raises the stop flag for every request, so a
 prompt read stops at its next chunk. After taking any queued command lines, `Loop::next` ends the loop without
 waiting for running answers to finish (`app/tests/engine.test.ts` checks this with the protocol driver).
 Closing input also cancels work when commands come from a file or pipe; keep input open to receive the answers.
 
 - The paged engines (`strata-qwen4`, `strata-ds41`) then save conversations when `save-on-shutdown` is on
   (`PagedEngine::serve`), as after `QUIT`.
-- Qwen3.6's loop (`strata-q36`) takes no `QUIT` command; end of input ends it.
 - The picture reader (`strata-vision`) ends at `QUIT` or at the end of its input.
 
 On Linux, a program that writes to a pipe no one reads gets SIGPIPE, which ends it at once. The engine writes a

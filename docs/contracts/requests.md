@@ -99,7 +99,8 @@ from a previous process cannot write into its successor.
 
 The paged engine chooses execution placement and admission priority. Its
 `request_capacity` is a scheduling capacity, not a set of empty conversations.
-`request_queue=1` tells the app to let the engine queue and preempt requests.
+`request_queue=1` says that the engine queues and preempts requests itself, as every engine now does: the app
+sends requests without a limit of its own.
 Conversation state and working buffers are created on demand. No extra state
 is reserved for a distinguished request. Cached contexts have independent
 `conversation<N>` addresses for inspection.
@@ -122,12 +123,9 @@ returns `DONE ... preempted`, retaining the processed prefix, and handles the
 settings through its ordinary command loop. The app resubmits the same request
 identity and combines its statistics, as with other scheduler preemptions.
 
-The older Qwen3.8, Qwen3.6, DeepSeek and SYCL handlers use the shared transport
-adapter. It chooses their internal placement, frames their events, and combines
-their admission and completion statistics into one DONE. Their `GEN`, `BGEN`,
-`BADM`, `BT` and `BDONE` details stay inside the adapter. Sequential engines can
-still finish an operation before servicing another command; this protocol does
-not make an old model implementation concurrent or add live settings support.
+The older handler forms (`GEN`, `BGEN`, `BADM`, `BT`, `BDONE`) and the adapter
+that translated `RUN` into them for the old Qwen3.6 engine are gone; an engine
+takes only `RUN` and `RUNI`.
 
 ## Live statistics
 
@@ -212,8 +210,8 @@ STATUS
 ```
 
 Lines come before `READY` (the start) and after it (the experts, which fill the pools while the engine already
-serves). `READY` ends a status sent before it. Progress lines come at most four times a second. `strata-q36` sends
-none. An app that does not know `STATUS` lines writes them to the engine's log before `READY` and skips them after it,
+serves). `READY` ends a status sent before it. Progress lines come at most four times a second. An app that does
+not know `STATUS` lines writes them to the engine's log before `READY` and skips them after it,
 like any untagged line it does not know.
 
 The percentage estimates progress against the experts that fit when `READY` is sent; requests can change what

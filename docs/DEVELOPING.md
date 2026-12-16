@@ -19,7 +19,7 @@ per package. The checkout's launchers and `npm start` pass `--checkout`; running
 option to use local builds. For a HIP build it adds the ROCm folder of the build's HIP compiler to the engine's `PATH`
 (Windows) or `LD_LIBRARY_PATH` (Linux).
 
-Build the engine of your model (`strata-qwen4` and `strata-q36` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
+Build the engine of your model (`strata-qwen4` for Qwen, `strata-ds41` for DeepSeek) with CMake. On
 Windows with an AMD card, use the HIP SDK or a TheRock ROCm folder: set `ROCM_PATH` to it (`rocm-sdk path --root`).
 The engine's vendored ggml and the picture reader share the llama.cpp pin in `engine/third_party/llama.cpp.commit`.
 
@@ -28,7 +28,7 @@ With CMake on Linux, for AMD (HIP):
 ```sh
 cmake -S engine -B build-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
   -DSTRATA_BUILD_DSV41=ON -DCMAKE_HIP_ARCHITECTURES=gfx1100
-cmake --build build-hip --target strata-qwen4 strata-ds41 strata-q36 -j 8
+cmake --build build-hip --target strata-qwen4 strata-ds41 -j 8
 ```
 
 - `CMAKE_HIP_ARCHITECTURES` is one architecture or a list (`"gfx1100;gfx1201"`). At start the engine and
@@ -99,7 +99,7 @@ Two things to know on Windows:
 
 The settings below are named by their environment variables. Each is also an engine flag: `STRATA_HIP_WMMA=1` is
 `--hip-wmma 1`, which a run config gives in its `"args"`. Only strata-qwen4 (Qwen-3.8-Flash-Next) reads them;
-strata-ds41 and strata-q36 ignore them.
+strata-ds41 ignores them.
 
 #### Qwen-3.8-Flash-Next: Integrated Radeons
 
@@ -186,7 +186,7 @@ Every speed claim needs a measurement, with what it was measured on. These rules
 
 Read this table before you try one of these opt-in switches again. Upstream Strata measured them, mostly on engine
 0.1.41 and later, and left them off. The numbers are upstream's, most of them from its old Qwen engine on NVIDIA cards,
-not from Strataq's paged engines (`strata-qwen4`, `strata-ds41`, `strata-q36`), so a result may not hold here. The code
+not from Strataq's paged engines (`strata-qwen4`, `strata-ds41`), so a result may not hold here. The code
 still reads every switch in the table but `--prefill-head-alias`, which is accepted and ignored, and
 `STRATA_FS_SLOTS`, which is retired. Numbers such as
 #906 are [upstream's issues and pull

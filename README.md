@@ -7,7 +7,7 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221. I
 | Qwen4-35B-A3B       | 35B (3B active) + 20B engrams + 2B MTP = 57 billion | 8 GB @ 4-bit quantization |
 | Qwen3.8-Flash-Next  | 125B (6B active) + 51B engrams + 4B MTP = 180 billion | 12 GB @ 3-bit quantization |
 | DeepSeek-V4.1-Flash | 552B (16B active) + 196B engrams + 14B drafter + 1B vision = 763 billion | 36 GB @ 2-bit quantization |
-| Qwen3.6-35B-A3B     | Still works but it's an old engine. Not recommended. | 6 GB @ 4-bit quantization |
+| Qwen3.6-35B-A3B     | 35B (3B active), an older model that runs on Qwen4's engine | 6 GB @ 4-bit quantization |
 
 Beyond graphics memory, you should have a fast SSD and roughly as much system RAM as your graphics card doesn't have. For example, if the model's non-engram part is Qwen3.8 IQ3_S, that's 54.8 GiB, so if you have 12 GiB of graphics memory, you should have over 42.8 GiB of system RAM ― 48 GB will work fine, but 32 GB will be starved for resources. Low-RAM machines can still run a model as long as you have enough VRAM for the model's dense weights (8 GB for a 4-bit quant of Qwen4-35B), but it slows down quickly as the amount of available memory drops.
 
@@ -190,9 +190,10 @@ Or use GGUF files you already have (for DeepSeek, also the Engram and DSpark fil
 On the **Models** tab, click **New model configuration** and choose the model's GGUF file (the first one, if the model
 comes in several), or the folder that holds it: in the desktop window **Browse…** opens your system's file dialog;
 in a browser, type or paste the path. Strataq tells the model from the file, names the model configuration after it
-and finds the engine program for it (`strata-qwen4` for Qwen3.8 and Qwen4, `strata-ds41` for DeepSeek, `strata-q36` for
-Qwen3.6) among the engines it downloaded and the programs built in its folder. `strata-qwen4` was called `strata-q38`
-before; model configurations can keep the old program name. If that engine is not there yet, click **Download it** for
+and finds the engine program for it (`strata-qwen4` for Qwen3.8, Qwen4 and Qwen3.6, `strata-ds41` for DeepSeek) among
+the engines it downloaded and the programs built in its folder. `strata-qwen4` was called `strata-q38` before, and
+Qwen3.6 had its own engine, `strata-q36`; model configurations can keep either old program name, and run
+`strata-qwen4`. If that engine is not there yet, click **Download it** for
 the prebuilt engines of the newest release, or, in a source checkout, **Build it**: Strataq first checks the tools (and
 lists any that are missing), then a window opens and builds it, which you can also do yourself with `Build-engine.cmd`
 (Windows) or `./Build-engine.sh` (Linux) in the checkout ([DEVELOPING.md](docs/DEVELOPING.md#building-by-hand) says how

@@ -57,7 +57,7 @@ conversations, route prior 0 and 1000; one with DSpark drafting), and by decode 
 | D-1 | Delete what the old DeepSeek engine `strata-dsv41` alone used from `ds4::Model` | done: `ds4_model.cu` 16,139 → about 9,200 lines |
 | D-2 | Split `ds4_model.cu` by job behind a private header | done: `ds4_model_impl.hpp` and `ds4_{model,load,prefill,verify,cpu_lane,dspark,engram,vision_tower,checkpoints}.cu` |
 | D-3 | One settings reader for every family ([design](#d-3-one-settings-reader)); CUDA calls through `engine/src/base/gpu` | settings: done ([results](#d-3-results)). CUDA calls: copies, waits, events and streams done, through thin stand-ins ([results](#d-3-results-cuda-calls)); graphs, kernel launches and device queries are still made directly |
-| D-4 | Share per-card execution through `CardStage` and `CardPipelineModel` | done: `engine/include/strata/models/common/card_stage.hpp` ([ARCHITECTURE.md](ARCHITECTURE.md#the-command-loops)) |
+| D-4 | Share per-card execution through `CardStage` and `CardPipelineModel` | done: `engine/include/strata/models/common/card_stage.hpp` ([ARCHITECTURE.md](ARCHITECTURE.md#the-command-loop)) |
 | D-5 | A shared CPU-expert service | done: `CpuExpertLane` ([design and measurements](#d-5-one-cpu-expert-lane)) |
 
 ### D-3: one settings reader
@@ -298,15 +298,16 @@ Found during the work; each needs a decision or a later step.
   `iq256-gather` say so (`no-iq512x1`, `iq3s-mt1`), beat ggml's one-token dot and give the same bits at any token
   count (`cpu-iq-all-exact1`, `iq3s-mt1`, `iq-mt-min` for these types), and have their own 512-bit IQ4_XS form
   (`iq4xs512-min`, `no-iq4xs512`).
-- **Qwen3.6 drafts nothing at temperature 0.** With thinking off, the server adds the model card's
-  `presence_penalty: 1.5` for the Qwen families (`getDefaultSampling` in `app/src/server/model.ts`), unless the model
-  configuration's `sampling` or the request overrides it. Any penalty sends the Qwen3.6 engine down its sampling path,
-  and its MTP drafts are for greedy requests only (`engine/src/models/qwen36/q36_engine.cu`). Measured 2026-10-28 on
-  the Strix Halo through upstream's Python server, UD-Q4_K_XL, 2,000-token prompt: 47 tok/s decode with the penalty,
-  65 tok/s with `presence_penalty: 0`. May be intended.
-- **A Qwen3.6 prompt read that never ended.** On 2026-10-28, in one of four server runs of the build before `9f3ac8a3`
-  (UD-Q4_K_XL, Strix Halo), a greedy 2,031-token prompt read gave no output for 341 s, after the same request had
-  taken 2.5 s in the run before; the server ended the engine. Not seen again; cause unknown.
+- **Qwen3.6 drafted nothing at temperature 0** (gone with `strata-q36`, deleted in December 2026). With thinking
+  off, the server adds the model card's `presence_penalty: 1.5` for the Qwen families (`getDefaultSampling` in
+  `app/src/server/model.ts`), and the old Qwen3.6 engine drafted for greedy requests without a penalty only.
+  Measured 2026-10-28 on the Strix Halo through upstream's Python server, UD-Q4_K_XL, 2,000-token prompt: 47 tok/s
+  decode with the penalty, 65 tok/s with `presence_penalty: 0`. strata-qwen4 drafts under the penalty too
+  ([ENGINE_NOTES_QWEN.md](ENGINE_NOTES_QWEN.md#qwen36-35b-a3bs-drafter-on-strata-qwen4-16-december-2026)).
+- **A Qwen3.6 prompt read that never ended** (the old engine, `strata-q36`). On 2026-10-28, in one of four server
+  runs of the build before `9f3ac8a3` (UD-Q4_K_XL, Strix Halo), a greedy 2,031-token prompt read gave no output for
+  341 s, after the same request had taken 2.5 s in the run before; the server ended the engine. Not seen again; cause
+  unknown.
 - **DeepSeek was not deterministic on this PC** (2026-10-29, the old engine `strata-dsv41`, IQ2_XXS, Strix Halo). Two
   runs of one build gave different long answers at temperature 0: the experts kept in graphics memory are counted from
   free VRAM at start, and each run rewrites the pack's `expert-profile.bin`. With `--expert-profile none

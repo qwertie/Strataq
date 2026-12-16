@@ -40,28 +40,32 @@ Folder names are chosen so that, in alphabetical order, shared code comes before
 Inside `engine/src/common/`, the subfolders may use each other as long as they do not form a cycle.
 `tools/source-rules/layering.test.ts` checks each `#include "strata/..."` against these layers.
 
-### The command loops
+### The command loop
 
-An engine program is a command loop plus a model. Both loops speak the server's line protocol (`docs/contracts/`), so the
-server does not have to know which one it started.
+An engine program is a command loop plus a model. The loop speaks the server's line protocol (`docs/contracts/`).
 
 - **The paged engine** — `engine/src/common/serve/paged_engine.cpp`, with its start in `paged_start.cpp`. Conversations live
   in page pools (GPU, RAM, SSD): several decode in one step, and one that is not decoding is paused down a tier
-  instead of dropped. `strata-qwen4` (`engine/src/program/qwen4_main.cpp`) runs it for Qwen3.8 and `strata-ds41`
-  (`engine/src/program/ds41_main.cpp`) for DeepSeek V4.1. Their `PagedModel` adapters share the layer-2
-  `CardPipelineModel` base (`engine/include/strata/models/common/card_stage.hpp`): each card supplies a `CardStage` for
-  launch, poll and state-write waits. Preparing, finishing and committing a group stay in the family adapter.
-  **New engine work goes here.**
-- **Qwen3.6's `Serve`** (`engine/src/models/qwen36/q36_engine.cu`, run by `strata-q36`) still has the older per-session
-  loop. Each conversation holds a session allocated for the whole context, so conversations at once counts sessions
-  (`--batch`); the paged engine counts rows instead, and its `slots` is that capacity, not an allocation.
+  instead of dropped. `strata-qwen4` (`engine/src/program/qwen4_main.cpp`) runs it for Qwen3.8, Qwen4-35B and
+  Qwen3.6, and `strata-ds41` (`engine/src/program/ds41_main.cpp`) for DeepSeek V4.1. Their `PagedModel` adapters
+  share the layer-2 `CardPipelineModel` base (`engine/include/strata/models/common/card_stage.hpp`): each card
+  supplies a `CardStage` for launch, poll and state-write waits. Preparing, finishing and committing a group stay in
+  the family adapter. **New engine work goes here.**
 
-Both expose the same [request-ID protocol](contracts/requests.md). The paged engine owns placement and creates
-conversation state when it is needed. Qwen3.6's loop keeps its execution structures behind a shared adapter.
-The app's engine client does not choose an execution slot.
+The paged engine owns placement and creates conversation state when it is needed. The app's engine client does not
+choose an execution slot ([request-ID protocol](contracts/requests.md)).
 
-`engine/src/common/serve/README.md` lists which parts each one uses. When code says "session", "slot" or "`--batch`",
-check which loop it means.
+Qwen3.6 had an engine of its own, `strata-q36`, with an older loop that allocated a session for the whole context per
+conversation. It was deleted in December 2026. Qwen3.6 differs from Qwen4-35B only in parts that a model either has
+or lacks: it has no hyper-connections, no indexer and no per-layer embeddings (PLE), and its GDN layers' output gate
+is SiLU instead of sigmoid. So it runs through seams in `strata-qwen4`, on Qwen4-35B's compiled shape: a plain
+residual instead of hyper-connections, dense attention over all cells instead of an indexer's selection, and the
+gate as a choice. Add a model that differs only in such parts the same way, not as another engine.
+
+**A model's feature choices are compile-time template parameters, picked once at launch, not branches in kernel
+loops.** Each GDN kernel that applies the output gate, for example, takes the gate as a template argument, and its
+launcher picks the instance from the model's geometry (`ModelGeometry::gdn_out_gate`), so the kernels' loops test
+nothing about the model.
 
 ## The app's layers
 

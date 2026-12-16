@@ -34,9 +34,7 @@ token's text), or 404 when the engine no longer holds it.
 
 The engine's commands `LIST_CONVERSATIONS` and `GET_CONTEXT_WINDOWS` are described in
 `engine/include/strata/common/state/token_listing.hpp`. The paged engines name their conversations
-`conversation<N>` and `parked<serial>`. Qwen3.6's per-session loop
-([ARCHITECTURE.md](ARCHITECTURE.md#the-command-loops)) uses `main` for its single session or `slot<b>` when it has
-several. It parks no conversations.
+`conversation<N>` and `parked<serial>`.
 
 ## The memory panel
 

@@ -19,7 +19,7 @@ in RAM or on disk, saved sessions, and layer splitting. DeepSeek's layer split i
 work on different groups at once. `1`, the default, keeps the synchronous step. `auto` selects the largest divisor of
 the live Conversations at once value up to the number of stages; an explicit number that does not divide that value
 runs one group. Rows per step and lookahead apply within each group; MTP, suffix lookup and pictures use the same
-acceptance and row-sharing rules as the synchronous step. Qwen3.6 (`strata-q36`) does not have this option.
+acceptance and row-sharing rules as the synchronous step.
 
 How a wave runs: graphs, sampler space and conversation pages are prepared before any group launches. The shared
 scheduler serves each occupied stage without blocking on another. It drains the whole wave before sampling, before
