@@ -40,6 +40,7 @@
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/cpu/hadamard.hpp"
 #include "strata/models/qwen38/kernels/qsa.hpp"
+#include "strata/models/qwen38/kernels/qsa_cells.hpp"
 #include "strata/models/qwen38/kernels/kv_stream.hpp"
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "strata/models/qwen38/layer.hpp"

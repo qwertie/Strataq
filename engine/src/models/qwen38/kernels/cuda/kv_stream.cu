@@ -3,6 +3,7 @@
 #include "strata/models/qwen38/kernels/kv_stream.hpp"
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "strata/models/qwen38/kernels/kv_q8.hpp"
+#include "strata/models/qwen38/kernels/qsa_cells.hpp"
 
 #include <cuda_runtime.h>
 
@@ -87,6 +88,8 @@ __device__ int block_scan(int v, int* warp_sums, int& total) {
     return excl;
 }
 
+// ALL_CELLS: every query reads cells 0 .. width-1 and `ids` is null (qsa_cells.hpp).
+template <bool ALL_CELLS>
 __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_t* __restrict__ ids,
                                                      const int32_t* __restrict__ steps, int n_q, int cap, int page_size) {
     __shared__ int s_nmiss, s_lookups, s_cut;
@@ -98,10 +101,10 @@ __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_
     int lookups = 0;
     for (int q = 0; q < n_q; ++q) {
         const int width = steps[q * kStepCount + kStepWidth];
-        const int32_t* qi = ids + (long long) q * cap;
+        const int32_t* qi = ALL_CELLS ? nullptr : ids + (long long) q * cap;
         for (int i = threadIdx.x; i < width; i += RT) {
-            const int b = qi[i] / page_size;
-            if (i > 0 && qi[i - 1] / page_size == b) continue;   // ids are ascending: one lookup per block
+            const int b = cell_id<ALL_CELLS>(qi, i) / page_size;
+            if (i > 0 && cell_id<ALL_CELLS>(qi, i - 1) / page_size == b) continue;   // ids are ascending: one lookup per block
             ++lookups;
             const int sl = m.page_table[b];
             if (sl >= 0) {
@@ -228,7 +231,8 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
                              "slot twice\n", (long long) m.n_slots, RT);
         std::exit(1);
     }
-    resolve_kernel<<<1, RT, 0, (cudaStream_t) stream>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
+    const auto resolve = ids == nullptr ? resolve_kernel<true> : resolve_kernel<false>;
+    resolve<<<1, RT, 0, (cudaStream_t) stream>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
     check("resolve");
     copy_kernel<<<96, 128, 0, (cudaStream_t) stream>>>(m, runs_of(slots, host, fmt, s));
     check("copy");

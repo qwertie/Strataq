@@ -317,6 +317,15 @@ void qsa_use_units(const ModelGeometry& g, QsaState& st, const int64_t* units);
 strata::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
                     int64_t cap, void* stream);
+/// The cells a QSA layer's attention reads for its queries.  With an indexer, `select()` runs the indexer's scores
+/// and top-k into `ids` (`[rows][cap]`), and `ids` is returned for the attention and the KV resolve to read.  Without
+/// one (dense attention) nothing runs and null is returned: every query reads all its cells (qsa_cells.hpp).
+template <class Select>
+const int32_t* select_cells(const strata::kernels::QsaShapes& s, int32_t* ids, Select&& select) {
+    if (!strata::kernels::qsa_has_indexer(s)) return nullptr;
+    select();
+    return ids;
+}
 /// Zeroes the pools AND the indexer, so a fresh sequence matches the reference's own `zeros()`.  The KV pool
 /// matters even for cells that are never attended, because `kv_gather` reads whatever the selection names.
 void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream);

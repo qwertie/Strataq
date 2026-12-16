@@ -442,14 +442,19 @@ uint64_t qsa_set_bytes(const ModelSizes& z, size_t T, int64_t cap, int64_t max_b
                        int64_t attn_batch, const strata::kernels::QsaShapes& s) {
     const int64_t ZV = z.ZV;
     const int kQW = z.kQW, kQFull = z.kQFull, kKvW = z.kKvW, kIdxK = z.kIdxK, kIdxQW = z.kIdxQW;
+    const bool ix = strata::kernels::qsa_has_indexer(s);   // dense attention: no indexer buffers, no selection
     Alloc a; a.count_only = true; bool ok = true;
     a.take<float>(T * kKvW, ok); a.take<float>(T * kKvW, ok); a.take<float>(T * kQFull, ok); a.take<float>(T * kQW, ok);
-    a.take<float>(T * kIdxK, ok); a.take<float>(T * kIdxQW, ok); a.take<float>(T * kQW, ok);
+    if (ix) { a.take<float>(T * kIdxK, ok); a.take<float>(T * kIdxQW, ok); }
+    a.take<float>(T * kQW, ok);
     a.take<uint16_t>(T * (ZV + (pf_pad() ? ZV_PAD : 0)), ok);
-    a.take<int32_t>(T * (size_t) cap, ok);
-    a.take<float>((size_t) sel_batch * (size_t) max_blocks, ok);
+    if (ix) { a.take<int32_t>(T * (size_t) cap, ok); a.take<float>((size_t) sel_batch * (size_t) max_blocks, ok); }
     a.take<float>((size_t) attn_batch * strata::kernels::qsa_decode_attn_scratch_floats(cap, s), ok);
     return a.used;
+}
+// the indexer blocks one query scores (the selection's scores row); 0 without an indexer
+int64_t qsa_max_blocks(const strata::kernels::QsaShapes& s, int64_t max_cells) {
+    return strata::kernels::qsa_has_indexer(s) ? max_cells / s.idx_block + 2 : 0;
 }
 // the rows one group's scratch holds: T (a single expert's most) plus three times a group's average
 int64_t group_cap_rows(const ModelSizes& z, size_t T, int64_t n_expert) {
@@ -855,8 +860,10 @@ bool Prefill::carve(size_t T, void* alloc) {
     if (bf16x2(m.f16_io)) m.mixed_bf_lo = o.take<uint16_t>(T * N, ok);
     m.steps_dev = o.take<int32_t>(T * strata::kernels::kStepCount, ok);
     strata::kernels::QsaShapes s = strata::kernels::qsa_shapes(g);
-    m.cap = strata::kernels::qsa_selection_width(strata::kernels::kTopkMaxCells, s);
-    m.max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
+    const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
+    m.cap = strata::kernels::qsa_attention_capacity(s, max_cells);
+    m.max_blocks = qsa_max_blocks(s, max_cells);
+    const bool ix = strata::kernels::qsa_has_indexer(s);   // dense attention: no indexer buffers, no selection
     {
         // one region for the attention half's and the MoE half's scratch (see gdn_set_bytes)
         const bool fz = fused_layout(T, m.src != nullptr);
@@ -880,10 +887,12 @@ bool Prefill::carve(size_t T, void* alloc) {
         Alloc b;
         b.base = base; b.cap = region; b.owned = &m.owned;
         m.Kc = b.take<float>(T * kKvW, ok); m.Vc = b.take<float>(T * kKvW, ok); m.Qf = b.take<float>(T * kQFull, ok);
-        m.q = b.take<float>(T * kQW, ok); m.idx_raw = b.take<float>(T * kIdxK, ok); m.q_idx = b.take<float>(T * kIdxQW, ok);
+        m.q = b.take<float>(T * kQW, ok);
+        m.idx_raw = ix ? b.take<float>(T * kIdxK, ok) : nullptr;
+        m.q_idx = ix ? b.take<float>(T * kIdxQW, ok) : nullptr;
         m.attn = b.take<float>(T * ZV, ok); m.attn_h = b.take<uint16_t>(T * (ZV + (pf_pad() ? ZV_PAD : 0)), ok);
-        m.sel_ids = b.take<int32_t>(T * (size_t) m.cap, ok);
-        m.sel_scores = b.take<float>((size_t) m.sel_batch * (size_t) m.max_blocks, ok);
+        m.sel_ids = ix ? b.take<int32_t>(T * (size_t) m.cap, ok) : nullptr;
+        m.sel_scores = ix ? b.take<float>((size_t) m.sel_batch * (size_t) m.max_blocks, ok) : nullptr;
         m.attn_scratch = b.take<float>((size_t) m.attn_batch * strata::kernels::qsa_decode_attn_scratch_floats(m.cap, s), ok);
         Alloc c;
         c.base = base; c.cap = region; c.owned = &m.owned;
@@ -1453,8 +1462,9 @@ uint64_t Prefill::bytes_needed_impl(const core::ModelGeometry& g, const core::Se
     if (bf16x2(f16_io)) o.take<uint16_t>(T * N, ok);
     o.take<int32_t>(T * strata::kernels::kStepCount, ok);
     strata::kernels::QsaShapes s = strata::kernels::qsa_shapes(g);
-    const int64_t cap = strata::kernels::qsa_selection_width(strata::kernels::kTopkMaxCells, s);
-    const int64_t max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
+    const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
+    const int64_t cap = strata::kernels::qsa_attention_capacity(s, max_cells),
+                  max_blocks = qsa_max_blocks(s, max_cells);
     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(z, T), qsa_set_bytes(z, T, cap, max_blocks, 256, 32, s),
                                        moe_set_bytes(z, T, g.n_expert, fused_layout(T, src)),
                                        hcr ? hc_set_bytes(z, T, f16_io) : (uint64_t) 0}), ok);

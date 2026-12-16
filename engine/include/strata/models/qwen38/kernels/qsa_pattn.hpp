@@ -32,7 +32,8 @@ int pattn_mode();
 
 /// qsa_decode_attn_batch for all `n_q` queries of a prompt chunk in one call (int8 K/V, sm_6x, experimental build).
 /// `scratch` / `scratch_floats`: the caller's attention scratch (prefill.cpp: attn_batch x qsa_decode_attn_scratch_floats).
-/// False: not applicable (also to the page pool's layout, `pools.units`) or a launch failed (nothing the caller can
+/// False: not applicable (also to the page pool's layout, `pools.units`, and to dense attention, null `ids`) or a
+/// launch failed (nothing the caller can
 /// rely on was written; it runs the usual loop).
 bool qsa_pattn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
                      const QsaShapes& s, float* scratch, uint64_t scratch_floats, float* attn, int64_t n_q,

@@ -648,22 +648,6 @@ void topk_512_step(const float* cell_scores, const QsaShapes& s, int64_t cap, co
     if (stream == nullptr) check_sync("topk_512");
 }
 
-__global__ void select_all_kernel(const int32_t* __restrict__ step, int32_t* __restrict__ ids, int64_t cap) {
-    const int64_t width = step[kStepWidth];
-    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < width && i < cap;
-         i += (int64_t) gridDim.x * blockDim.x)
-        ids[i] = (int32_t) i;
-}
-
-void qsa_select_all_step(const int32_t* step, int64_t cap, int32_t* ids, void* stream) {
-    if (step == nullptr) fail("qsa_select_all: step is null");
-    if (cap <= 0) return;
-    // The grid follows the capacity, not this token's width, so the launch can be captured.
-    select_all_kernel<<<grid_for(cap, THREADS), THREADS, 0, (cudaStream_t) stream>>>(step, ids, cap);
-    check_launch("qsa_select_all");
-    if (stream == nullptr) check_sync("qsa_select_all");
-}
-
 void kv_gather_step(const uint16_t* k_pool, const uint16_t* v_pool, const int32_t* page_table,
                     const int32_t* ids, const int32_t* step, int64_t max_ids, const QsaShapes& s,
                     uint16_t* k_scratch, uint16_t* v_scratch, void* stream, const int64_t* units) {

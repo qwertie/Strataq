@@ -632,7 +632,7 @@ KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, bool force_resident) {
     KvPlan p;
     p.pages = (max_cells + s.page_size - 1) / s.page_size;
     p.slots = p.pages;
-    p.pooled_rows = max_cells / s.idx_block + 2;
+    p.pooled_rows = strata::kernels::qsa_has_indexer(s) ? max_cells / s.idx_block + 2 : 0;
     // A/B only: STRATA_KV_MAIN_OFF keeps every state fully resident
     static const bool main_off = strata::settings().is_on("kv-main-off", false);
     if (g_kv_resident <= 0 || force_resident || main_off) return p;
@@ -677,8 +677,8 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
                            g_kv_int8 || g_kv_hybrid) + 4 * 16;   // K/V pools (the VRAM slots)
     n += (uint64_t) p.pages * 4;                                               // page_table
     if (p.mode == 1) n += strata::kernels::kv_stream_map_bytes(p.slots) + 6 * 16;   // the residency map
-    n += (uint64_t) (s.idx_block - 1) * s.idx_dim * 4;                         // tail
-    n += (uint64_t) s.idx_dim * 4;                                             // dead
+    n += (uint64_t) strata::kernels::qsa_indexer_tail_floats(s) * 4;           // tail
+    n += (uint64_t) strata::kernels::qsa_indexer_key_floats(s) * 4;            // dead
     if (!units) n += (uint64_t) p.pooled_rows * s.idx_dim * 4;                 // pooled
     n += 16;                                                                   // block_pos
     if (with_rope) n += (uint64_t) max_cells * (s.n_rot / 2) * 4 * 2;          // cos + sin tables
@@ -740,8 +740,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         st.map.miss_slot = c.take<int32_t>((uint64_t) p.slots);
         st.map.ctl = c.take<int32_t>((uint64_t) strata::kernels::kKvCtlInts);
     }
-    st.idx_tail = c.take<float>((uint64_t) (s.idx_block - 1) * s.idx_dim);
-    st.idx_dead = c.take<float>((uint64_t) s.idx_dim);
+    st.idx_tail = c.take<float>((uint64_t) strata::kernels::qsa_indexer_tail_floats(s));
+    st.idx_dead = c.take<float>((uint64_t) strata::kernels::qsa_indexer_key_floats(s));
     if (!g_kv_units) {
         st.idx_pooled_rows = p.pooled_rows;
         st.idx_pooled = c.take<float>((uint64_t) p.pooled_rows * s.idx_dim);
@@ -830,8 +830,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
 void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     const QsaShapes s = strata::kernels::qsa_shapes(g);
     cudaStream_t cs = (cudaStream_t) stream;
-    gpu::set_bytes_async(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
-    gpu::set_bytes_async(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
+    gpu::set_bytes_async(st.idx_tail, 0, (size_t) strata::kernels::qsa_indexer_tail_floats(s) * 4, cs);
+    gpu::set_bytes_async(st.idx_dead, 0, (size_t) strata::kernels::qsa_indexer_key_floats(s) * 4, cs);
     if (st.units != nullptr || st.idx_pooled == nullptr)
         return;   // the pool's owner zeroes the pages it gives the conversation
     const size_t rows = (size_t) st.n_slots * s.n_head_kv * s.page_size;
@@ -890,6 +890,17 @@ void qsa_use_units(const ModelGeometry& g, QsaState& st, const int64_t* units) {
     st.units = units;
 }
 
+namespace {
+// The sizes of a QsaBuffers' selection buffers, in elements: the indexer's key, query and scores, and the ids (with
+// the gather scratch that follows them).  Dense attention (no indexer) reads every cell straight from the pools and
+// needs none of them.
+struct QsaSelectionSizes { int64_t idx_key, idx_q, scores, ids; };
+QsaSelectionSizes qsa_selection_sizes(const ModelGeometry& g, const QsaShapes& s, int64_t max_cells, int64_t cap) {
+    if (!strata::kernels::qsa_has_indexer(s)) return {0, 0, 0, 0};
+    return {g.idx_key_dim, g.idx_q_heads * g.idx_key_dim, max_cells, cap};
+}
+}  // namespace
+
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
                     int64_t cap, void* stream) {
     if (st.kv_mode != 1) return;
@@ -897,9 +908,9 @@ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* i
                                        strata::kernels::qsa_shapes(g), stream);
 }
 
-uint64_t qsa_buffers_bytes(const ModelGeometry& g, int64_t max_cells) {    const QsaShapes s = strata::kernels::qsa_shapes(g);    const int64_t cap = strata::kernels::qsa_attention_capacity(s, max_cells);    uint64_t n = 0;    n += (uint64_t) q8k_bytes(g.n_embd);    n += (uint64_t) (g.n_embd / 32) * 34;
+uint64_t qsa_buffers_bytes(const ModelGeometry& g, int64_t max_cells) {    const QsaShapes s = strata::kernels::qsa_shapes(g);    const int64_t cap = strata::kernels::qsa_attention_capacity(s, max_cells);    const QsaSelectionSizes z = qsa_selection_sizes(g, s, max_cells, cap);    uint64_t n = 0;    n += (uint64_t) q8k_bytes(g.n_embd);    n += (uint64_t) (g.n_embd / 32) * 34;
 // block_q8_0
-n += (uint64_t) g.n_embd * 2;    n += (uint64_t) g.n_head * 2 * g.head_dim * 4;    n += (uint64_t) g.n_head * g.head_dim * 4;    n += (uint64_t) g.n_head_kv * g.head_dim * 4 * 2;    n += (uint64_t) g.idx_key_dim * 4;    n += (uint64_t) g.idx_q_heads * g.idx_key_dim * 4;    n += (uint64_t) max_cells * 4;    n += (uint64_t) cap * 4;    n += (uint64_t) cap * g.n_head_kv * g.head_dim * 2 * 2;    n += (uint64_t) g.n_head * g.head_dim * 4;
+n += (uint64_t) g.n_embd * 2;    n += (uint64_t) g.n_head * 2 * g.head_dim * 4;    n += (uint64_t) g.n_head * g.head_dim * 4;    n += (uint64_t) g.n_head_kv * g.head_dim * 4 * 2;    n += (uint64_t) z.idx_key * 4;    n += (uint64_t) z.idx_q * 4;    n += (uint64_t) z.scores * 4;    n += (uint64_t) z.ids * 4;    n += (uint64_t) z.ids * g.n_head_kv * g.head_dim * 2 * 2;    n += (uint64_t) g.n_head * g.head_dim * 4;
 // attn
 n += (uint64_t) g.n_head * g.head_dim * 2;
 // attn16
@@ -910,7 +921,7 @@ n += (uint64_t) q8k_bytes(g.n_head * g.head_dim);
 n += strata::kernels::qsa_decode_attn_scratch_floats(cap, s) * 4 + 16;
 // attn_scratch
 return align_up16(n) + 256;}
-uint64_t qsa_buffers_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaBuffers& b) {    const QsaShapes s = strata::kernels::qsa_shapes(g);    const int64_t cap = strata::kernels::qsa_attention_capacity(s, max_cells);    Cursor c{(uint8_t*) base};    b.x_q8k = c.take_bytes(q8k_bytes(g.n_embd));    b.x_q8_0 = c.take_bytes((uint64_t) (g.n_embd / 32) * 34);    b.x_bf16 = c.take<uint16_t>((uint64_t) g.n_embd);    b.q_full = c.take<float>((uint64_t) g.n_head * 2 * g.head_dim);    b.qcur = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.kcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.vcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.idx_raw = c.take<float>((uint64_t) g.idx_key_dim);    b.q_idx = c.take<float>((uint64_t) g.idx_q_heads * g.idx_key_dim);    b.cell_scores = c.take<float>((uint64_t) max_cells);    b.ids = c.take<int32_t>((uint64_t) cap);    b.k_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.v_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.attn = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn16 = c.take<uint16_t>((uint64_t) g.n_head * g.head_dim);    b.attn32 = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn_q8k = c.take_bytes(q8k_bytes(g.n_head * g.head_dim));    b.attn_scratch = c.take<float>(strata::kernels::qsa_decode_attn_scratch_floats(cap, s));    return c.used;}
+uint64_t qsa_buffers_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaBuffers& b) {    const QsaShapes s = strata::kernels::qsa_shapes(g);    const int64_t cap = strata::kernels::qsa_attention_capacity(s, max_cells);    const QsaSelectionSizes z = qsa_selection_sizes(g, s, max_cells, cap);    Cursor c{(uint8_t*) base};    b.x_q8k = c.take_bytes(q8k_bytes(g.n_embd));    b.x_q8_0 = c.take_bytes((uint64_t) (g.n_embd / 32) * 34);    b.x_bf16 = c.take<uint16_t>((uint64_t) g.n_embd);    b.q_full = c.take<float>((uint64_t) g.n_head * 2 * g.head_dim);    b.qcur = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.kcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.vcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.idx_raw = c.take<float>((uint64_t) z.idx_key);    b.q_idx = c.take<float>((uint64_t) z.idx_q);    b.cell_scores = c.take<float>((uint64_t) z.scores);    b.ids = c.take<int32_t>((uint64_t) z.ids);    b.k_scratch = c.take<uint16_t>((uint64_t) z.ids * g.n_head_kv * g.head_dim);    b.v_scratch = c.take<uint16_t>((uint64_t) z.ids * g.n_head_kv * g.head_dim);    b.attn = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn16 = c.take<uint16_t>((uint64_t) g.n_head * g.head_dim);    b.attn32 = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn_q8k = c.take_bytes(q8k_bytes(g.n_head * g.head_dim));    b.attn_scratch = c.take<float>(strata::kernels::qsa_decode_attn_scratch_floats(cap, s));    return c.used;}
 // ================================ PER-STAGE TIMING, DEBUG ONLY ================================
 //
 // **THE ENGINE SPENDS 1.047 ms PER LAYER WITH THE EXPERTS OFF, AND EVERY COST MODEL IN `bench/` PREDICTS LESS
@@ -1137,24 +1148,30 @@ if (!normalize_rotate(b.q_idx, w_iqn, (int) g.idx_q_heads, (int) g.idx_key_dim))
 // ---- 8. score, select, gather, attend.  `max_blocks` and `cap` are CAPACITIES from the state, not this
 // token's counts: a grid or a shared-memory size that follows the sequence length is baked into a captured
 // graph, and the kernels guard for the surplus.  Without an indexer every cell is selected (dense attention).
-    if (!has_idx) {
-        qsa_select_all_step(st.step, cap, b.ids, stream);
-    } else if (g_fast_select) {
+    const int32_t* sel = select_cells(s, b.ids, [&] {
         const int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
-        // Plan v0.3 P7: block-level FP32 scores and a radix selection over blocks (qsa_select.hpp).
-        qsa_block_scores(st.idx_pooled, st.idx_dead, b.q_idx, st.step, 1, max_blocks, s, b.cell_scores, stream);
-        qsa_block_topk(b.cell_scores, st.step, 1, max_blocks, cap, s, b.ids, stream);
-    } else {
-    const int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
-    qsa_index_step(st.idx_pooled, b.q_idx, nullptr, s, st.step, max_blocks, b.cell_scores, stream);    topk_512_step(b.cell_scores, s, cap, st.step, b.ids, stream);
-    }
+        if (g_fast_select) {
+            // Plan v0.3 P7: block-level FP32 scores and a radix selection over blocks (qsa_select.hpp).
+            qsa_block_scores(st.idx_pooled, st.idx_dead, b.q_idx, st.step, 1, max_blocks, s, b.cell_scores, stream);
+            qsa_block_topk(b.cell_scores, st.step, 1, max_blocks, cap, s, b.ids, stream);
+        } else {
+            qsa_index_step(st.idx_pooled, b.q_idx, nullptr, s, st.step, max_blocks, b.cell_scores, stream);
+            topk_512_step(b.cell_scores, s, cap, st.step, b.ids, stream);
+        }
+    });
     // KV streaming: every block the selection names is made resident before anything reads it
-    qsa_kv_resolve(st, g, b.ids, st.step, 1, cap, stream);
+    qsa_kv_resolve(st, g, sel, st.step, 1, cap, stream);
     if (st.kv_rot) strata::kernels::fwht256_inplace_cuda(b.qcur, g.n_head, stream);   // <Hq, Hk> = <q, k>
     if (g_fast_attn && !native_flash_attn_short && dump == nullptr) {
         const strata::kernels::QsaAttnPools pools = qsa_attn_pools(st);
-        strata::kernels::qsa_decode_attn_step(b.qcur, pools, b.ids, st.step, cap, s, b.attn_scratch, b.attn, stream);
+        strata::kernels::qsa_decode_attn_step(b.qcur, pools, sel, st.step, cap, s, b.attn_scratch, b.attn, stream);
     } else {
+    // the gather path reads an explicit list into a scratch of `cap` cells; dense attention has neither
+    if (sel == nullptr) {
+        err = "qsa_layer: dense attention (no indexer) needs the split-K decode attention: no "
+              "--native-flash-attn-short, --no-fast-attn or dumps";
+        return false;
+    }
     if (st.kv_hybrid) {
         kv_gather_q8_step(st.k_q, st.k_q, st.k_scale, st.k_scale, st.page_table, b.ids, st.step, cap, s,
                           b.k_scratch, b.k_scratch, stream);
