@@ -491,9 +491,10 @@ int run_paged_engine(int argc, char** argv) {
                      hop_refusal.c_str());
         return 2;
     }
-    // (early launch needs one GPU and no picture reader: PagedQwen::can_launch_early)
+    // (early launch needs one GPU and no picture reader: PagedQwen::can_launch_early; --lookahead 0 loads no drafter)
     strata::serve::set_paged_runtime_env(settings, !o.layer_split.empty() && hop_refusal.empty(),
-                                         !o.mtp.empty() && !o.vision && o.layer_split.empty() &&
+                                         !o.mtp.empty() && settings.step.lookahead != 0 && !o.vision &&
+                                             o.layer_split.empty() &&
                                              strata::settings().is_on("early-launch", true));
     // (the load may turn "auto" in `o` into the numbers it chose)
     const std::string layer_split = o.layer_split;

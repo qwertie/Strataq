@@ -777,7 +777,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     if (!wo) { err = "mtp: output.weight is missing"; return false; }
     n_vocab_ = wo->ne1;
     if (head == nullptr || !head->loaded()) { err = "mtp: the draft layer needs the native head (--model)"; return false; }
-    if (!g_->has_hyper_connections()) {   // the model's output norm: its head read's
+    if (!g_->has_hyper_connections()) {   // normalize the model's residual rows before the drafter reads them
         ResidualWeights out;
         if (!find_residual_weights(wt, *g_, 0, ResidualHalf::Head, nullptr, out, err)) return false;
         model_norm_ = out.norm;

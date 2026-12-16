@@ -217,8 +217,12 @@ void set_paged_runtime_env(const PagedSettings& s, bool hops_possible, bool draf
     // its inputs: on HIP, a drafter stream that shares the window's hardware queue waits behind it, and the host behind
     // the drafter (Strix Halo, Qwen3.6, the parity tool: 4 of 4 starts ended at the window's 30 s gate with the
     // default queues, 0 of 1 with 16). Unknown on NVIDIA, so only HIP's queues are raised.
+#if defined(STRATA_USE_HIP)
     if (drafts_beside_early_windows)
         strata::settings().set_default("GPU_MAX_HW_QUEUES", "16");
+#else
+    (void) drafts_beside_early_windows;
+#endif
     // Each model reads its switch at its first prompt (STRATA_LM_HIP: Qwen3.8's opt-in on AMD); one the user set wins.
     if (s.prompt_order != "auto")
         for (const char* name : {"prefill-layer-major", "ds4-layer-major", "lm-hip"})

@@ -305,7 +305,7 @@ Not measured: CUDA and other cards, sampled answers in the drafter A/B, contexts
 ## Qwen3.6-35B-A3B's drafter on strata-qwen4 (16 December 2026)
 
 Qwen3.6's GGUF holds an MTP block (blk.40) without hyper-connections. The app makes the drafter folder from it
-(`app/src/packs/drafter-pack.ts`) and strata-qwen4 runs it on one stream with plain norms (`mtp.cpp`). Its hidden
+(`app/src/packs/drafter-pack.ts`) and strata-qwen4 runs it on one residual stream with plain norms (`mtp.cpp`). Its hidden
 input is the model's normed hidden state, as in strata-q36.
 
 Measured on the Strix Halo (Radeon 8060S, gfx1151, Windows 11), under the machine lease, fans not checked, with
