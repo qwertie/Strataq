@@ -197,7 +197,8 @@ __device__ __forceinline__ unsigned gw12_touch16(const _Float16* __restrict__ hh
     return *reinterpret_cast<const unsigned*>(p + 64 * (part & 1));   // 256 bytes of FP16: two lines
 }
 
-template <class Shape, bool LB, bool H16, int HK = Shape::g.ssm_k_heads, int HV = Shape::g.ssm_v_heads>
+template <class Shape, bool LB, bool H16, core::GdnOutGate G, int HK = Shape::g.ssm_k_heads,
+          int HV = Shape::g.ssm_v_heads>
 __global__ void __launch_bounds__(GW_NW * 32) gdn_w12_scan_kernel(float* __restrict__ state, const float* __restrict__ hf,
                                                                   const _Float16* __restrict__ hh,
                                                                   const float* __restrict__ gate, const float* __restrict__ beta,
@@ -230,7 +231,7 @@ __global__ void __launch_bounds__(GW_NW * 32) gdn_w12_scan_kernel(float* __restr
         const float* o = &so[st * S + sr];
         gw_h8 r;
 #pragma unroll
-        for (int i = 0; i < 8; ++i) r[i] = (_Float16) (o[i] * sigm(i < 4 ? z0[i] : z1[i - 4]));
+        for (int i = 0; i < 8; ++i) r[i] = (_Float16) (o[i] * get_gdn_out_gate<G, true>(i < 4 ? z0[i] : z1[i - 4]));
         *reinterpret_cast<uint4*>(y16 + (c0 + st) * ld16 + vh * S + sr) = __builtin_bit_cast(uint4, r);
     };
     for (int64_t t0 = 0; t0 < T; t0 += GW_CK) {

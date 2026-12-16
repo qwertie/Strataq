@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
 
 namespace {
 
@@ -188,7 +189,7 @@ void run_case(int64_t T, uint64_t seed) {
         strata::settings().set("gdn-chunk", chunk);
         strata::settings().set("gdn-rec-warp", warp);
         check(cudaMemcpy(d_st, d_st0, st0.size() * 4, cudaMemcpyDeviceToDevice), "D2D");
-        strata::prefill::gdn_recurrence(d_st, d_h, d_g, d_b, d_z, d_ga, eps, d_y, d_y16, T, nullptr);
+        strata::prefill::gdn_recurrence(d_st, d_h, d_g, d_b, d_z, d_ga, eps, kSigmoid, d_y, d_y16, T, nullptr);
         check(cudaDeviceSynchronize(), "sync");
         check(cudaMemcpy(y.data(), d_y, y.size() * 4, cudaMemcpyDeviceToHost), "D2H");
         check(cudaMemcpy(st.data(), d_st, st.size() * 4, cudaMemcpyDeviceToHost), "D2H");

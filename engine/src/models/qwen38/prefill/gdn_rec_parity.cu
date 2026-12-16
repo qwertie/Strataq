@@ -23,6 +23,7 @@
 //                             SM, as on cards with more or fewer SMs (scale), and both with the engine's grids on
 //                             32 to all of this card's SMs, the others held by a sleeping kernel (fewer_sms)
 #include "strata/core/geometry.hpp"
+#include "strata/models/common/kernels/gdn_out_gate.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

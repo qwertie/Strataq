@@ -2,7 +2,8 @@
 //
 // Included inside the anonymous namespace of src/prefill/kernels.cu and of src/prefill/gdn_rec_parity.cu, after
 // gdn_chunk_scan_kernel (the harness runs the engine's kernels verbatim: one text, included twice).  It uses S, GCH,
-// GSB, GTP, gdn_cp16 / gdn_cp_commit / gdn_cp_wait_all from there and reads no environment.
+// GSB, GTP, gdn_cp16 / gdn_cp_commit / gdn_cp_wait_all from there, and gdn_out_gate.cuh, which the includer includes
+// outside the namespace, and reads no environment.
 //
 // gdn_chunk_scan_kernel's chunk algebra (kernels.cu, "STRATA_GDN_CHUNKED=1"), every product transposed so that a
 // warp's slice of the state is the mma A operand and never leaves its registers: a block per value head, warp w owns
@@ -443,7 +444,9 @@ __global__ void __launch_bounds__(256) gdn_tc_prep_kernel(const float* __restric
 // 8 warps, 2 a sub-partition, may have 255).
 // NORM (step 5: the output norm fused, the FP16 output written here) is not implemented yet; oc_out takes the FP32
 // output as gdn_chunk_scan_kernel writes it.
-template <class Shape, bool NORM, bool SPLIT = false, int NP = 3, int NTL = 1>
+// G: the output gate of NORM (the other instances do not read it).
+template <class Shape, bool NORM, bool SPLIT = false, int NP = 3, int NTL = 1,
+          strata::core::GdnOutGate G = strata::core::GdnOutGate::Sigmoid>
 __global__ void __launch_bounds__(GTC_CW * 32, 1)
 gdn_tc_scan_kernel(float* __restrict__ state, const float* __restrict__ h, const uint16_t* __restrict__ tig_,
                    const float* __restrict__ teg, const float4* __restrict__ scg, const uint16_t* __restrict__ kqg,
@@ -452,7 +455,7 @@ gdn_tc_scan_kernel(float* __restrict__ state, const float* __restrict__ h, const
                    uint16_t* __restrict__ y16 = nullptr, int64_t ld16 = 0) {
     constexpr int HK = Shape::g.ssm_k_heads, HV = Shape::g.ssm_v_heads, C = Shape::g.ssm_conv_channels;
     // NORM (SPLIT only): the output norm of gdn_out_norm_kernel fused: the scan writes the FP16 y16 = o rsqrt(mean(o^2) + eps) gamma
-    // sigmoid(z) itself (the sums of squares across the block's 8 warps through shared memory), and not the FP32 o: one pass less
+    // gate(z) itself (the sums of squares across the block's 8 warps through shared memory), and not the FP32 o: one pass less
     // over the 24 KB-a-token output.  Another summation order than the kernel's 4 partials (not bitwise).
     static_assert(!NORM || SPLIT, "gdn_tc_scan_kernel: the fused output norm is implemented for the split plan");
     // NTL value tiles a head (a launch of HV x NTL blocks of GTC_CW / NTL warps): block (vh, tile) owns the state columns
@@ -656,7 +659,8 @@ gdn_tc_scan_kernel(float* __restrict__ state, const float* __restrict__ h, const
                     for (int hc = 0; hc < 2; ++hc) {
                         const int col = c0 + gid + 8 * hc;
                         const float zz = zr[nt][e + 2 * hc];
-                        const float v = ot[nt][e + 2 * hc] * rn * gm2[hc] * (1.0f / (1.0f + __expf(-zz)));
+                        const float v =
+                            ot[nt][e + 2 * hc] * rn * gm2[hc] * strata::kernels::get_gdn_out_gate<G, true>(zz);
                         y16[(c_t0 + t) * ld16 + (size_t) vh * S + col] = __half_as_ushort(__float2half_rn(v));
                     }
                 }

@@ -4,6 +4,7 @@
 // barrier at all: every line of it touches only one (j, h) column, so one thread owns a column end to end.
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/models/qwen38/kernels/gdn.hpp"
+#include "strata/models/common/kernels/gdn_out_gate.cuh"
 
 #include <cuda_runtime.h>
 
@@ -130,7 +131,8 @@ __global__ void gdn_l2_kernel(float* __restrict__ x, int cols, float eps) {
     for (int i = threadIdx.x; i < cols; i += blockDim.x) p[i] *= inv;
 }
 
-/// y = rms_norm(o, eps) * ssm_norm * sigmoid(z), one warp per head, norm over that head's S values.
+/// y = rms_norm(o, eps) * ssm_norm * gate(z), one warp per head, norm over that head's S values.
+template <core::GdnOutGate G>
 __global__ void gdn_out_norm_kernel(const float* __restrict__ o, const float* __restrict__ z,
                                     const float* __restrict__ ssm_norm, float* __restrict__ y, int S,
                                     float eps) {
@@ -146,7 +148,7 @@ __global__ void gdn_out_norm_kernel(const float* __restrict__ o, const float* __
     __syncthreads();
     const float inv = (float) (1.0 / sqrt(ssum / (double) S + (double) eps));
     for (int i = threadIdx.x; i < S; i += blockDim.x)
-        py[i] = po[i] * inv * ssm_norm[i] * sigmoid_f(pz[i]);
+        py[i] = po[i] * inv * ssm_norm[i] * get_gdn_out_gate<G, false>(pz[i]);
 }
 
 }  // namespace
@@ -234,9 +236,11 @@ void gdn_beta_gate(float* beta, int64_t h_v, void* stream) {
 }
 
 void gdn_out_norm(const float* o, const float* z, const float* ssm_norm, float* y, int64_t h_v, int64_t S,
-                  float eps, void* stream) {
+                  float eps, core::GdnOutGate out_gate, void* stream) {
     if (h_v <= 0 || S <= 0) return;
-    gdn_out_norm_kernel<<<(unsigned) h_v, 32, 0, (cudaStream_t) stream>>>(o, z, ssm_norm, y, (int) S, eps);
+    core::with_gdn_out_gate(out_gate, [&]<core::GdnOutGate G>() {
+        gdn_out_norm_kernel<G><<<(unsigned) h_v, 32, 0, (cudaStream_t) stream>>>(o, z, ssm_norm, y, (int) S, eps);
+    });
     if (stream == nullptr) {
         const cudaError_t e = gpu::synchronize_device();
         if (e != cudaSuccess) {

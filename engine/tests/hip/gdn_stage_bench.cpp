@@ -20,6 +20,8 @@
 #include <random>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
+
 namespace {
 constexpr int S = 128, HK = 16, HV = 48, C = 10240, ROW = HV * S;
 void ck(cudaError_t e, const char* where) {
@@ -94,10 +96,12 @@ int main(int argc, char** argv) {
     auto layer = [&](int64_t t0, int64_t n) {   // the prompt-path order: gates, conv, recurrence (+ norm)
         strata::prefill::gdn_gates(dab + t0 * 2 * HV, ddt, dssm, dgate + t0 * HV, dbeta + t0 * HV, n, nullptr);
         if (strata::prefill::gdn_conv_recurrence_fused(dhist, dqkv + t0 * C, dcw, dh, dstate, dgate + t0 * HV, dbeta + t0 * HV,
-                                                       dz + t0 * ROW, dgamma, 1e-6f, 1e-6f, dy, dy16 + t0 * ld, n, nullptr, ld))
+                                                       dz + t0 * ROW, dgamma, 1e-6f, 1e-6f, kSigmoid, dy,
+                                                       dy16 + t0 * ld, n, nullptr, ld))
             return;
         strata::prefill::gdn_conv(dhist, dqkv + t0 * C, dcw, dh + t0 * C, n, 1e-6f, nullptr);
-        strata::prefill::gdn_recurrence(dstate, dh + t0 * C, dgate + t0 * HV, dbeta + t0 * HV, dz + t0 * ROW, dgamma, 1e-6f,
+        strata::prefill::gdn_recurrence(dstate, dh + t0 * C, dgate + t0 * HV, dbeta + t0 * HV, dz + t0 * ROW, dgamma,
+                                        1e-6f, kSigmoid,
                                         dy, dy16 + t0 * ld, n, nullptr, ld);
     };
     if (std::getenv("GDN_BENCH_CHECK")) {   // fused / unfused chunked path against the FP32 sequential kernels, and a split-call check
@@ -108,17 +112,19 @@ int main(int argc, char** argv) {
             auto prep = [&] { reset(); strata::prefill::gdn_gates(dab, ddt, dssm, dgate, dbeta, T, nullptr); };
             prep();
             strata::prefill::gdn_conv(dhist, dqkv, dcw, dh, T, 1e-6f, nullptr);
-            strata::prefill::gdn_recurrence_variant(5, dstate, dh, dgate, dbeta, dz, dgamma, 1e-6f, dy, dy16, T, nullptr, ld);
+            strata::prefill::gdn_recurrence_variant(5, dstate, dh, dgate, dbeta, dz, dgamma, 1e-6f, kSigmoid, dy,
+                                                    dy16, T, nullptr, ld);
             ck(cudaDeviceSynchronize(), "sync");
             const R ref = grab();
             prep();
             strata::prefill::gdn_conv(dhist, dqkv, dcw, dh, T, 1e-6f, nullptr);
-            strata::prefill::gdn_recurrence(dstate, dh, dgate, dbeta, dz, dgamma, 1e-6f, dy, dy16, T, nullptr, ld);
+            strata::prefill::gdn_recurrence(dstate, dh, dgate, dbeta, dz, dgamma, 1e-6f, kSigmoid, dy, dy16, T,
+                                            nullptr, ld);
             ck(cudaDeviceSynchronize(), "sync");
             const R unf = grab();
             prep();
             const bool f = strata::prefill::gdn_conv_recurrence_fused(dhist, dqkv, dcw, dh, dstate, dgate, dbeta, dz, dgamma, 1e-6f,
-                                                                      1e-6f, dy, dy16, T, nullptr, ld);
+                                                                      1e-6f, kSigmoid, dy, dy16, T, nullptr, ld);
             ck(cudaDeviceSynchronize(), "sync");
             const R fus = grab();
             auto err = [&](const R& a, const R& b, const char* what) {
@@ -143,7 +149,8 @@ int main(int argc, char** argv) {
                 auto call = [&](int64_t t0, int64_t n) {
                     strata::prefill::gdn_gates(dab + t0 * 2 * HV, ddt, dssm, dgate + t0 * HV, dbeta + t0 * HV, n, nullptr);
                     strata::prefill::gdn_conv_recurrence_fused(dhist, dqkv + t0 * C, dcw, dh, dstate, dgate + t0 * HV, dbeta + t0 * HV,
-                                                               dz + t0 * ROW, dgamma, 1e-6f, 1e-6f, dy, dy16 + t0 * ld, n, nullptr, ld);
+                                                               dz + t0 * ROW, dgamma, 1e-6f, 1e-6f, kSigmoid, dy,
+                                                               dy16 + t0 * ld, n, nullptr, ld);
                 };
                 call(0, cut); call(cut, T - cut);
                 ck(cudaDeviceSynchronize(), "sync");
@@ -159,10 +166,12 @@ int main(int argc, char** argv) {
             ck(cudaEventRecord(e0), "ev");
             strata::prefill::gdn_gates(dab, ddt, dssm, dgate, dbeta, T, nullptr);
             const bool fused = strata::prefill::gdn_conv_recurrence_fused(dhist, dqkv, dcw, dh, dstate, dgate, dbeta, dz, dgamma,
-                                                                          1e-6f, 1e-6f, dy, dy16, T, nullptr, ld);
+                                                                          1e-6f, 1e-6f, kSigmoid, dy, dy16, T,
+                                                                          nullptr, ld);
             if (!fused) strata::prefill::gdn_conv(dhist, dqkv, dcw, dh, T, 1e-6f, nullptr);
             ck(cudaEventRecord(e1), "ev");   // fused: conv and recurrence are both inside the FIRST piece
-            if (!fused) strata::prefill::gdn_recurrence(dstate, dh, dgate, dbeta, dz, dgamma, 1e-6f, dy, dy16, T, nullptr, ld);
+            if (!fused) strata::prefill::gdn_recurrence(dstate, dh, dgate, dbeta, dz, dgamma, 1e-6f, kSigmoid, dy,
+                                                        dy16, T, nullptr, ld);
             ck(cudaEventRecord(e2), "ev");
             ck(cudaEventSynchronize(e2), "sync");
             float a = 0, b = 0;

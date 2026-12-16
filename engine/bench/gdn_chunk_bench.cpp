@@ -17,6 +17,8 @@
 #include <cstring>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
+
 #if defined(_WIN32)   // MSVC has no setenv / unsetenv
 #define setenv(k, v, o) _putenv_s((k), (v))
 #define unsetenv(k) _putenv_s((k), "")
@@ -54,12 +56,12 @@ float timed(const char* mode, const char* warp, float* st, float* st0, float* h,
     check(cudaEventCreate(&e0), "event");
     check(cudaEventCreate(&e1), "event");
     check(cudaMemcpy(st, st0, (size_t) S * HV * S * 4, cudaMemcpyDeviceToDevice), "reset");
-    strata::prefill::gdn_recurrence(st, h, g, b, z, ga, 1e-5f, y, y16, T, nullptr);
+    strata::prefill::gdn_recurrence(st, h, g, b, z, ga, 1e-5f, kSigmoid, y, y16, T, nullptr);
     check(cudaDeviceSynchronize(), "warmup");
     check(cudaEventRecord(e0), "record");
     for (int i = 0; i < iters; ++i) {
         check(cudaMemcpy(st, st0, (size_t) S * HV * S * 4, cudaMemcpyDeviceToDevice), "reset");
-        strata::prefill::gdn_recurrence(st, h, g, b, z, ga, 1e-5f, y, y16, T, nullptr);
+        strata::prefill::gdn_recurrence(st, h, g, b, z, ga, 1e-5f, kSigmoid, y, y16, T, nullptr);
     }
     check(cudaEventRecord(e1), "record");
     check(cudaEventSynchronize(e1), "sync");

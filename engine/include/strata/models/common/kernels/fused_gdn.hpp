@@ -10,8 +10,10 @@
 //
 //   S <- g S + k (beta (v - g S^T k))^T      (g = exp(gate[head]), per value head; q/k shared by h_v / h_k heads)
 //   o  = (S^T q) / sqrt(128)
-//   y  = rmsnorm(o) * gamma * sigmoid(z)
+//   y  = rmsnorm(o) * gamma * sigmoid(z)     (silu(z) for Qwen3.6: `out_gate`)
 #pragma once
+
+#include "strata/core/geometry.hpp"
 
 #include <cstdint>
 
@@ -29,15 +31,9 @@ void fused_gdn_conv_l2(float* history, const float* qkv, const float* conv_w, fl
 void fused_gdn_ab(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, void* stream);
 
+/// The step and the output norm; `out_gate` is the model's gate (ModelGeometry::gdn_out_gate).  CUDA / HIP.
 void fused_gdn_step_norm(float* state, const float* q, const float* k, const float* v, const float* gate,
-                         const float* beta, const float* z, const float* gamma, float eps, float* y, int h_k, int h_v,
-                         void* stream);
-
-/// The same step with the SiLU output gate, y = rmsnorm(o) * gamma * silu(z): Qwen3.6-35B-A3B's (qwen35moe) GDN
-/// (CUDA / HIP).
-
-void fused_gdn_step_norm_silu(float* state, const float* q, const float* k, const float* v, const float* gate,
-                              const float* beta, const float* z, const float* gamma, float eps, float* y, int h_k,
-                              int h_v, void* stream);
+                         const float* beta, const float* z, const float* gamma, float eps, core::GdnOutGate out_gate,
+                         float* y, int h_k, int h_v, void* stream);
 
 }  // namespace strata::kernels

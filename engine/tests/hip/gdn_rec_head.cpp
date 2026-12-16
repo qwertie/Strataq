@@ -15,6 +15,8 @@
 #include <random>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
+
 namespace {
 constexpr int S = 128, HK = 16, HV = 48, C = 10240;
 void ck(cudaError_t e, const char* w) {
@@ -72,7 +74,8 @@ int main() {
             uint16_t* dy16 = nullptr;
             ck(cudaMalloc(&dy, (size_t) T * HV * S * 4), "malloc");
             ck(cudaMalloc(&dy16, (size_t) T * HV * S * 2), "malloc");
-            strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, dy, dy16, T, nullptr);
+            strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, kSigmoid, dy, dy16, T,
+                                                    nullptr);
             ck(cudaDeviceSynchronize(), "run");
             auto y = host(dy, (size_t) T * HV * S);
             auto y16 = host(dy16, (size_t) T * HV * S);
@@ -103,10 +106,12 @@ int main() {
             for (int variant : {0, 1}) {
                 cudaEvent_t a, b;
                 cudaEventCreate(&a); cudaEventCreate(&b);
-                strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, dy, dy16, T, nullptr);
+                strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, kSigmoid, dy, dy16,
+                                                        T, nullptr);
                 cudaEventRecord(a);
                 for (int r = 0; r < 3; ++r)
-                    strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, dy, dy16, T, nullptr);
+                    strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, kSigmoid, dy,
+                                                            dy16, T, nullptr);
                 cudaEventRecord(b);
                 ck(cudaEventSynchronize(b), "time");
                 float ms = 0;

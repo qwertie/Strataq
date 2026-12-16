@@ -30,6 +30,8 @@
 // applied BEFORE the rank-1 update - `ref/gdn.py` PROPERTY 5 pins that, and the test re-pins it here.)
 #pragma once
 
+#include "strata/core/geometry.hpp"
+
 #include <cstdint>
 
 namespace strata::kernels {
@@ -87,11 +89,12 @@ void gdn_l2_norm(float* x, int64_t rows, int64_t cols, float eps, void* stream);
 /// `ref/gdn.py` and `ref/model.py` both sigmoid it; this call is what makes the C++ agree with them.
 void gdn_beta_gate(float* beta, int64_t h_v, void* stream);
 
-/// The layer's closing norm: `y = rms_norm(o, eps) * ssm_norm * sigmoid(z)`.
+/// The layer's closing norm: `y = rms_norm(o, eps) * ssm_norm * gate(z)`.
 ///
-/// Note SIGMOID, not SiLU - qwen3.5 used SiLU and this artifact does not, and `ref/gdn.py` says so outright.
+/// The gate is the model's (`out_gate`, ModelGeometry::gdn_out_gate): SIGMOID for Flash-Next and Qwen4, as
+/// `ref/gdn.py` says outright; SiLU for Qwen3.6 (qwen35moe).
 /// The norm is over the LAST axis: one RMS per head, so it is per-ROW here and not over the whole (h_v, S).
 void gdn_out_norm(const float* o, const float* z, const float* ssm_norm, float* y, int64_t h_v, int64_t S,
-                  float eps, void* stream);
+                  float eps, core::GdnOutGate out_gate, void* stream);
 
 }  // namespace strata::kernels

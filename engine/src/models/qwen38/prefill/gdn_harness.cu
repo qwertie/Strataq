@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
+
 #ifndef GDN_HARNESS_SHA
 #define GDN_HARNESS_SHA "unknown"
 #endif
@@ -182,11 +184,14 @@ RunOut run_path(Dev& d, const Args& a, const std::vector<int64_t>& calls, int pa
         sp::gdn_conv(conv_hist, d.qkv + t0 * C, d.conv_w, d.h, T, EPS, nullptr);
         if (timed) ck(cudaEventRecord(ev[ci * 4 + 2]), "ev");
         probe.force = path;
-        sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, d.y, d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
+        sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, kSigmoid, d.y,
+                           d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
         if (probe.selected == sp::kGdnNone && a.fallback_incumbent && path != a.incumbent) {
             probe.force = a.incumbent;
-            sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, d.y, d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
-            if (probe.selected == sp::kGdnNone) probe.force = sp::kGdnPipe, sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, d.y, d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
+            sp::gdn_recurrence(d.state, d.h, d.gate, d.beta, d.z + t0 * HV * S, d.gamma, EPS, kSigmoid, d.y,
+                               d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
+            if (probe.selected == sp::kGdnNone) probe.force = sp::kGdnPipe, sp::gdn_recurrence(d.state, d.h, d.gate,
+            d.beta, d.z + t0 * HV * S, d.gamma, EPS, kSigmoid, d.y, d.y16 + t0 * d.ld16, T, nullptr, d.ld16);
             ++r.fallback_calls;
         }
         if (timed) ck(cudaEventRecord(ev[ci * 4 + 3]), "ev");

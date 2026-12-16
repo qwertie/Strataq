@@ -23,6 +23,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "strata/models/qwen38/kernels/native_gdn_preprocess.hpp"
+#include "strata/models/common/kernels/gdn_out_gate.cuh"
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstddef>
@@ -96,6 +97,7 @@ __global__ void gate_softplus(const float* __restrict__ alpha, const float* __re
     gate[i] = softplus * ssm_a[i];
 }
 
+template <core::GdnOutGate G>
 __global__ void out_norm(const float* __restrict__ input, const float* __restrict__ z,
                           const float* __restrict__ gamma, float* __restrict__ output, float epsilon) {
     const int col = threadIdx.x;
@@ -107,9 +109,9 @@ __global__ void out_norm(const float* __restrict__ input, const float* __restric
     partial = norm_sum(partial, sums);
     const float scale = rsqrtf(partial / S + epsilon);
     if (col < S) {
-        // RMSNorm+gamma is one pinned fused operator, followed by sigmoid*mul.
+        // RMSNorm+gamma is one pinned fused operator, followed by gate*mul.
         const float weighted = __fmul_rn(__fmul_rn(scale, value), gamma[col]);
-        output[offset + col] = weighted * sigmoid(z[offset + col]);
+        output[offset + col] = weighted * get_gdn_out_gate<G, false>(z[offset + col]);
     }
 }
 
@@ -184,7 +186,7 @@ void native_gdn_gate(const float* alpha, const float* dt, const float* ssm_a,
 }
 void native_gdn_out_norm(const float* output, const float* z, const float* gamma,
                          float* destination, int64_t heads, int64_t cols,
-                         float epsilon, void* stream) {
+                         float epsilon, core::GdnOutGate out_gate, void* stream) {
     norm_geometry(heads, cols, epsilon, stream);
     const size_t bytes = size_t(heads) * S * sizeof(float);
     const Span writable{destination, bytes};
@@ -193,7 +195,10 @@ void native_gdn_out_norm(const float* output, const float* z, const float* gamma
         valid(input);
         disjoint(writable, input);
     }
-    out_norm<<<unsigned(heads), 256, 0, static_cast<cudaStream_t>(stream)>>>(output, z, gamma, destination, epsilon);
+    core::with_gdn_out_gate(out_gate, [&]<core::GdnOutGate G>() {
+        out_norm<G><<<unsigned(heads), 256, 0, static_cast<cudaStream_t>(stream)>>>(output, z, gamma, destination,
+                                                                                    epsilon);
+    });
     check_launch();
 }
 } // namespace strata::kernels

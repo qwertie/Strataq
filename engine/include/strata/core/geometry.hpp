@@ -22,6 +22,11 @@
 
 namespace strata::core {
 
+/// The gate that closes a GDN layer, `y = rms_norm(o) * gamma * gate(z)`: Flash-Next and Qwen4 (qwen4exp) take
+/// sigmoid(z), Qwen3.6 (qwen35moe) takes silu(z) = z * sigmoid(z).  The kernels take it as a template argument
+/// (`with_gdn_out_gate`), so the sigmoid instances are the kernels they were.
+enum class GdnOutGate { Sigmoid, Silu };
+
 /// Every field is a number a kernel depends on, so a change to the compiled values is a change to a kernel
 /// contract and not a tuning knob.  The defaults are Qwen3.8-Flash-Next's (qwen4exp, the compiled shape
 /// `FlashNext`); the GGUF key each field is read from is named beside it.
@@ -66,6 +71,9 @@ struct ModelGeometry {
 
     constexpr bool has_indexer() const { return idx_q_heads > 0; }              ///< false: dense attention only
     constexpr bool has_hyper_connections() const { return hc > 0; }             ///< false: plain pre-norm residual
+    constexpr GdnOutGate gdn_out_gate() const {                                  ///< the GDN layer's output gate
+        return family == ModelFamily::Qwen35Moe ? GdnOutGate::Silu : GdnOutGate::Sigmoid;
+    }
     constexpr int64_t hc_dim() const { return hc * n_embd; }
     /// `layer % qsa_interval == qsa_interval - 1` is full attention.  Derived, not a second list.
     constexpr int64_t n_qsa_layers() const { return n_layers / qsa_interval; }
@@ -131,6 +139,14 @@ inline const ModelGeometry& get_kernel_geometry() { return kCompiledGeometries[d
 /// result.  A launcher wraps its body in it: `with_kernel_shape([&]<class Shape>() { kernel<Shape><<<...>>>(...); })`.
 template <class F> decltype(auto) with_kernel_shape(F&& f) {
     return detail::call_with_shape(detail::kernel_shape, f, CompiledShapes{});
+}
+
+/// Calls the template lambda `f` with `gate` as a template argument and returns its result.  A launcher wraps its
+/// body in it: `with_gdn_out_gate(gate, [&]<GdnOutGate G>() { kernel<G><<<...>>>(...); })`.
+template <class F> decltype(auto) with_gdn_out_gate(GdnOutGate gate, F&& f) {
+    if (gate == GdnOutGate::Silu)
+        return f.template operator()<GdnOutGate::Silu>();
+    return f.template operator()<GdnOutGate::Sigmoid>();
 }
 
 /// Checks whether some compiled shape has `values` in the ModelGeometry fields `Fields`, in order.

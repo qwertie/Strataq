@@ -23,6 +23,8 @@
 #include <random>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
+
 namespace k = strata::kernels;
 
 namespace {
@@ -228,12 +230,12 @@ void gdn_case(const std::vector<int>& ntok, bool commit) {
     ck(cudaMalloc(&d_yr, (size_t) T * vd * 4), "malloc");
     ck(cudaMemset(d_y, 0, (size_t) T * vd * 4), "memset");
     ck(cudaMemset(d_yr, 0, (size_t) T * vd * 4), "memset");
-    k::gdn_step_norm_groups(gg, d_h, C, d_gate, d_beta, d_z, d_gm, eps, d_y, h_k, h_v, commit, nullptr);
+    k::gdn_step_norm_groups(gg, d_h, C, d_gate, d_beta, d_z, d_gm, eps, kSigmoid, d_y, h_k, h_v, commit, nullptr);
     for (int i = 0; i < G; ++i) {
         const int f = gg.first[i];
         // the engine's per-slot call: a window group runs its rows with all outputs; a commit group (1 row) keeps them
         k::gdn_step_norm_multi(st_r[i], d_h + (size_t) f * C, C, d_gate + (size_t) f * h_v, d_beta + (size_t) f * h_v,
-                               d_z + (size_t) f * vd, d_gm, eps, d_yr + (size_t) f * vd, h_k, h_v, ntok[i],
+                               d_z + (size_t) f * vd, d_gm, eps, kSigmoid, d_yr + (size_t) f * vd, h_k, h_v, ntok[i],
                                commit ? keep[i] : nullptr, nullptr, 0);
     }
     ck(cudaDeviceSynchronize(), "sync");

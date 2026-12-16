@@ -51,7 +51,8 @@ change).
 - `h_c(t) = silu(sum_k w[c][k] * x_c(t-3+k))` with `x_c(t<0)` from `history`; q and k heads are then scaled by
   `1/sqrt(sum^2 + 1e-6)`
 - `kv = S^T k`, `delta = (v - g*kv) * beta`, `S <- g*S + k delta^T`, `o = S^T q / sqrt(128)` (uses the UPDATED state)
-- `y16 = fp16( o * rsqrt(mean(o^2) + 1e-6) * gamma[col] * sigmoid(z) )`
+- `y16 = fp16( o * rsqrt(mean(o^2) + 1e-6) * gamma[col] * sigmoid(z) )`; Qwen3.6 takes `silu(z)` in place of
+  `sigmoid(z)` (the call's `out_gate`, from `ModelGeometry::gdn_out_gate`)
 - after the call: `history <- last three raw inputs` (older history where `T < 3`)
 
 ## State mutation rules

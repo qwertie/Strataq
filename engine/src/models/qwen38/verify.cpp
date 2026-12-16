@@ -1681,7 +1681,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         ++gg.n;
                     });
                     strata::kernels::gdn_step_norm_groups(gg, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS,
-                                                          y_, (int) HK, (int) HV, keep_rows, cs);
+                                                          g.gdn_out_gate(), y_, (int) HK, (int) HV, keep_rows, cs);
                 } else
                 if (batch_rec_) {   // each slot's recurrence over its own proposed-token group
                     for_each_slot_group(brow_, tb, te, [&](int first, int t) {
@@ -1689,13 +1689,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         float* stx = sx.gdn_state + (size_t) (gi - sx.gdn_ord0) * gdn_floats;
                         gdn_step_norm_multi(stx, hb + (size_t) first * C, (int) C, gate + (size_t) first * HV,
                                             beta + (size_t) first * HV, z_ + (size_t) first * ZV,
-                                            (const float*) wnm->data, EPS, y_ + (size_t) first * ZV,
+                                            (const float*) wnm->data, EPS, g.gdn_out_gate(), y_ + (size_t) first * ZV,
                                             (int) HK, (int) HV, t - first, keep_rows ? one_ : nullptr, cs, 0,
                                             g_qfuse() ? xq_ + (size_t) first * (ZV / 32) * 36 : nullptr);
                     });
                 } else
-                gdn_step_norm_multi(state, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS, y_, (int) HK,
-                                    (int) HV, te, self_commit ? one_ : nullptr, cs, tb, g_qfuse() ? (void*) xq_ : nullptr);
+                gdn_step_norm_multi(state, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS, g.gdn_out_gate(),
+                                    y_, (int) HK, (int) HV, te, self_commit ? one_ : nullptr, cs, tb,
+                                    g_qfuse() ? (void*) xq_ : nullptr);
                 stamp(l, 6, grp);
                 // The grouped recurrence does not write quantized output rows.
                 if (!g_qfuse() || (batch_rec_ && gdn_groups_on))
@@ -2854,7 +2855,8 @@ bool Verifier::capture_commit(std::string& err) {
                 const float* qkv = qkv_L_ + (size_t) gdn_index * MT * C;
                 gdn_conv_commit(conv, qkv, (int) C, commit_, cs_);
                 gdn_step_norm_multi(state, h_L_ + (size_t) gdn_index * MT * C, (int) C, gate_L_ + (size_t) gdn_index * MT * HV,
-                                    beta_L_ + (size_t) gdn_index * MT * HV, z_, (const float*) wnm->data, EPS, y_dummy_,
+                                    beta_L_ + (size_t) gdn_index * MT * HV, z_, (const float*) wnm->data, EPS,
+                                    g.gdn_out_gate(), y_dummy_,
                                     (int) g.ssm_k_heads, (int) HV, (int) MT, commit_, cs_,
                                     (int) MT);   // S26: t_out_begin = MT - the replay's outputs (y_dummy_) are never read
                 ++gdn_index;
@@ -3732,7 +3734,7 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
                     gdn_step_norm_multi(state, h_L_ + (size_t) gdn_index * MT * C + (size_t) first * C, (int) C,
                                         gate_L_ + (size_t) gdn_index * MT * HV + (size_t) first * HV,
                                         beta_L_ + (size_t) gdn_index * MT * HV + (size_t) first * HV,
-                                        z_ + (size_t) first * ZV, (const float*) wnm->data, EPS,
+                                        z_ + (size_t) first * ZV, (const float*) wnm->data, EPS, g.gdn_out_gate(),
                                         y_dummy_ + (size_t) first * ZV, (int) g.ssm_k_heads,
                                         (int) HV, t - first, keep, cs_,
                                         t - first > 1 ? t - first : 0);   // a 1-row group keeps the 0.1.39 kernel
@@ -3740,8 +3742,8 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
                 if (gg.n > 0)
                     gdn_step_norm_groups(gg, h_L_ + (size_t) gdn_index * MT * C, (int) C,
                                          gate_L_ + (size_t) gdn_index * MT * HV, beta_L_ + (size_t) gdn_index * MT * HV,
-                                         z_, (const float*) wnm->data, EPS, y_dummy_, (int) g.ssm_k_heads, (int) HV, true,
-                                         cs_);
+                                         z_, (const float*) wnm->data, EPS, g.gdn_out_gate(), y_dummy_,
+                                         (int) g.ssm_k_heads, (int) HV, true, cs_);
                 ++gdn_index;
             } else if (!qsa_has_indexer(s)) {
                 ++qsa_index;   // dense attention: no indexer tail to replay
@@ -3921,7 +3923,8 @@ bool Verifier::capture_deferred(const int* rows, int S, int hbase, std::string& 
                         // z only feeds the norm's output, which the commit discards (y_dummy_): the window scratch will do
                         gdn_step_norm_multi(state, dc_h_ + (size_t) row * C, (int) C, dc_gate_ + (size_t) row * HV,
                                             dc_beta_ + (size_t) row * HV, z_ + (size_t) first * ZV,
-                                            (const float*) wnm->data, EPS, y_dummy_ + (size_t) first * ZV,
+                                            (const float*) wnm->data, EPS, g.gdn_out_gate(),
+                                            y_dummy_ + (size_t) first * ZV,
                                             (int) g.ssm_k_heads, (int) HV, t - first, keep, cs_,
                                             t - first > 1 ? t - first : 0);
                     });

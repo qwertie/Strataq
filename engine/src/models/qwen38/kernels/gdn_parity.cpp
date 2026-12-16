@@ -33,6 +33,8 @@
 #include <string>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
+
 namespace {
 
 void check(cudaError_t e, const char* what) {
@@ -368,14 +370,14 @@ int main(int argc, char** argv) {
         check(cudaMemcpy(d_o, o.data(), o.size() * 4, cudaMemcpyHostToDevice), "nco");
         check(cudaMemcpy(d_z, z.data(), z.size() * 4, cudaMemcpyHostToDevice), "ncz");
         check(cudaMemcpy(d_sn, sn.data(), sn.size() * 4, cudaMemcpyHostToDevice), "ncs");
-        strata::kernels::gdn_out_norm(d_o, d_z, d_sn, d_y, hv2, S2, eps, nullptr);
+        strata::kernels::gdn_out_norm(d_o, d_z, d_sn, d_y, hv2, S2, eps, kSigmoid, nullptr);
         std::vector<float> got(y_ref.size());
         check(cudaMemcpy(got.data(), d_y, got.size() * 4, cudaMemcpyDeviceToHost), "ncy");
         const double rel = rel_l1(y_ref, got);
         std::printf("\n  %-42s rel %.3e\n", "out norm (rms * ssm_norm * sigmoid z)", rel);
         if (!(rel <= 1e-6)) ++bad;
 
-        // SiLU instead of sigmoid is the qwen3.5 reading; `ref/gdn.py` says this artifact does NOT use it
+        // SiLU instead of sigmoid is the qwen3.5 reading (and Qwen3.6's); `ref/gdn.py` says Flash-Next does NOT use it
         std::vector<float> y_silu(y_ref.size());
         for (int h = 0; h < hv2; ++h) {
             double acc = 0;
@@ -391,6 +393,12 @@ int main(int argc, char** argv) {
         std::printf("  %-42s %-4s (%.2f%% apart)\n", "sigmoid vs SiLU on the gate is observable",
                     rel_silu > 0.05 ? "yes" : "*** NO ***", rel_silu * 100);
         if (!(rel_silu > 0.05)) ++bad;
+        // Qwen3.6's gate: the kernel's SiLU instance against the reference
+        strata::kernels::gdn_out_norm(d_o, d_z, d_sn, d_y, hv2, S2, eps, strata::core::GdnOutGate::Silu, nullptr);
+        check(cudaMemcpy(got.data(), d_y, got.size() * 4, cudaMemcpyDeviceToHost), "ncy");
+        const double rel_silu_got = rel_l1(y_silu, got);
+        std::printf("  %-42s rel %.3e\n", "out norm (rms * ssm_norm * silu z)", rel_silu_got);
+        if (!(rel_silu_got <= 1e-6)) ++bad;
         cudaFree(d_o); cudaFree(d_z); cudaFree(d_sn); cudaFree(d_y);
     }
 
@@ -477,7 +485,7 @@ int main(int argc, char** argv) {
                     strata::kernels::fused_gdn_step_norm(d_sr, d_h + (size_t) t * C, d_h + (size_t) t * C + qk,
                                                          d_h + (size_t) t * C + 2 * qk, d_gate + (size_t) t * h_v,
                                                          d_beta + (size_t) t * h_v, d_z + (size_t) t * vd, d_gm, eps,
-                                                         d_yr + (size_t) t * vd, h_k, h_v, nullptr);
+                                                         kSigmoid, d_yr + (size_t) t * vd, h_k, h_v, nullptr);
             };
             std::vector<float> y((size_t) T * vd), yr(y.size()), st(st0.size()), sr(st0.size());
             // (name, n_keep tokens or -1 = verify half, t_out_begin)
@@ -491,7 +499,8 @@ int main(int argc, char** argv) {
                 check(cudaMemset(d_yr, 0, (size_t) T * vd * 4), "yr0");
                 const int n = c.n_keep < 0 ? T : c.n_keep;
                 if (c.n_keep >= 0) check(cudaMemcpy(d_nk, &c.n_keep, 4, cudaMemcpyHostToDevice), "nk");
-                strata::kernels::gdn_step_norm_multi(d_st, d_h, C, d_gate, d_beta, d_z, d_gm, eps, d_y, h_k, h_v, T,
+                strata::kernels::gdn_step_norm_multi(d_st, d_h, C, d_gate, d_beta, d_z, d_gm, eps, kSigmoid, d_y, h_k,
+                                                     h_v, T,
                                                      c.n_keep >= 0 ? d_nk : nullptr, nullptr, c.tb);
                 run_ref(n);
                 down(y, d_y); down(yr, d_yr); down(st, d_st); down(sr, d_sr);
@@ -517,7 +526,8 @@ int main(int argc, char** argv) {
                     check(cudaMemcpy(d_st, st0.data(), st0.size() * 4, cudaMemcpyHostToDevice), "s1");
                     std::vector<float> y2(y.size()), st2(st0.size());
                     check(cudaMemset(d_y, 0, (size_t) T * vd * 4), "y1");
-                    strata::kernels::gdn_step_norm_multi(d_st, d_h, C, d_gate, d_beta, d_z, d_gm, eps, d_y, h_k, h_v, T,
+                    strata::kernels::gdn_step_norm_multi(d_st, d_h, C, d_gate, d_beta, d_z, d_gm, eps, kSigmoid, d_y,
+                                                         h_k, h_v, T,
                                                          c.n_keep >= 0 ? d_nk : nullptr, nullptr, c.tb, d_q);
                     static cudaStream_t qstream = nullptr;   // (native_quantize_q8_1 refuses the null stream; a blocking stream orders with the legacy one)
                     if (qstream == nullptr) check(cudaStreamCreate(&qstream), "qstream");
@@ -593,7 +603,8 @@ int main(int argc, char** argv) {
                 float* stl = d_a + (size_t) l * stride;
                 strata::kernels::gdn_conv_commit(stl + conv_off, d_qkv + (size_t) l * MT * C, C, d_nk, nullptr);
                 strata::kernels::gdn_step_norm_multi(stl, d_h + (size_t) l * MT * C, C, d_g + (size_t) l * MT * h_v,
-                                                     d_bt + (size_t) l * MT * h_v, d_z, d_gm, 1e-6f, d_y, h_k, h_v, MT, d_nk,
+                                                     d_bt + (size_t) l * MT * h_v, d_z, d_gm, 1e-6f, kSigmoid, d_y,
+                                                     h_k, h_v, MT, d_nk,
                                                      nullptr, MT);
             }
             launched = strata::kernels::gdn_commit_layers(d_b, stride, conv_off, d_qkv, (int64_t) MT * C, d_h, (int64_t) MT * C,

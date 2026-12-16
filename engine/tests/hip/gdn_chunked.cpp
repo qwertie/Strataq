@@ -14,6 +14,8 @@
 #include <random>
 #include <vector>
 
+static constexpr strata::core::GdnOutGate kSigmoid = strata::core::GdnOutGate::Sigmoid;   // Flash-Next's GDN gate
+
 namespace {
 constexpr int S = 128, HK = 16, HV = 48, C = 10240, ROW = HV * S;
 constexpr uint16_t SENTINEL = 0x7bff;
@@ -79,10 +81,10 @@ Output run(const Input& in, int ld, bool reference, int64_t split = 0) {
     auto call = [&](int64_t start, int64_t n) {
         if (reference)
             strata::prefill::gdn_recurrence_variant(5, state, h + start * C, g + start * HV, b + start * HV,
-                z + start * ROW, gm, 1e-6f, scratch, y + start * ld, n, nullptr, ld);
+                z + start * ROW, gm, 1e-6f, kSigmoid, scratch, y + start * ld, n, nullptr, ld);
         else
             strata::prefill::gdn_recurrence(state, h + start * C, g + start * HV, b + start * HV,
-                z + start * ROW, gm, 1e-6f, scratch, y + start * ld, n, nullptr, ld);
+                z + start * ROW, gm, 1e-6f, kSigmoid, scratch, y + start * ld, n, nullptr, ld);
         ck(cudaDeviceSynchronize(), "recurrence");
     };
     if (split) { call(0, split); call(split, in.n - split); }
@@ -166,7 +168,7 @@ void bench(const char* path) {
         for (int round = -2; round < 7; ++round) {
             ck(cudaMemcpy(state, in.state.data(), in.state.size() * sizeof(float), cudaMemcpyHostToDevice), "reset");
             ck(cudaEventRecord(start), "event");
-            strata::prefill::gdn_recurrence(state, h, g, b, z, gm, 1e-6f, scratch, y, t, nullptr, ROW + 8);
+            strata::prefill::gdn_recurrence(state, h, g, b, z, gm, 1e-6f, kSigmoid, scratch, y, t, nullptr, ROW + 8);
             ck(cudaEventRecord(end), "event"); ck(cudaEventSynchronize(end), "time");
             float ms = 0;
             ck(cudaEventElapsedTime(&ms, start, end), "time");
