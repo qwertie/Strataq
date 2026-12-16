@@ -612,6 +612,26 @@ describe('buildQwen38Pack (a made-up model)', () => {
         expect((await Tokenizer.load(path.join(out, 'tokenizer'))).encode('ba')).toEqual([1, 0]);
     });
 
+    it("widens Qwen3.6's plain-residual norms to the F32 the engine reads", async () => {
+        const folder = await mkdtemp(path.join(scratch, 'q36-'));
+        const file = path.join(folder, 'q36.gguf');
+        const f16Tensor = (name: string) => ({ name, type: GGML.F16, shape: [32],
+            data: Buffer.from(new Float16Array(32).map((_, i) => i / 8).buffer) });
+        const experts = ['gate', 'up', 'down'].map(role => q8Tensor(`blk.0.ffn_${role}_exps.weight`, [32, 2, 2], 1));
+        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 1],
+            ['tokenizer.ggml.model', 'gpt2'], ['tokenizer.ggml.tokens', ['a', 'b']], ['tokenizer.ggml.merges', ['a b']]],
+        [f16Tensor('output_norm.weight'), f16Tensor('blk.0.attn_norm.weight'),
+            f16Tensor('blk.0.post_attention_norm.weight'), f32Tensor('blk.0.ffn_gate_inp.weight', [32, 2], i => i),
+            ...experts]));
+        const out = path.join(folder, 'pack');
+        await buildQwen38Pack(file, out, () => {});
+        const conversions = JSON.parse(await readFile(path.join(out, 'conversions.json'), 'utf8'));
+        expect(conversions.tensors.filter((r: { name: string }) => r.name.includes('norm'))
+            .map((r: Record<string, unknown>) => [r.name, r.dst_type, r.exact])).toEqual([
+            ['output_norm.weight', 'F32', true], ['blk.0.attn_norm.weight', 'F32', true],
+            ['blk.0.post_attention_norm.weight', 'F32', true]]);
+    });
+
     it("makes Qwen4's drafter from the MTP block in its GGUF", async () => {
         const folder = await mkdtemp(path.join(scratch, 'q4-mtp-'));
         const file = path.join(folder, 'q4.gguf'), out = path.join(folder, 'mtp');

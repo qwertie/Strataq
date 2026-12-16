@@ -18,6 +18,7 @@
 #include "strata/common/artifact/model_family.hpp"
 #include "strata/core/geometry.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <set>
@@ -59,6 +60,9 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
     num("ssm.time_step_rank", g.ssm_v_heads);
     num("ssm.inner_size", g.ssm_value_dim);
     num("full_attention_interval", g.qsa_interval);
+    num("rope.dimension_count", g.n_rot);
+    if (const strata::MetaValue* v = meta.get(p + "attention.layer_norm_rms_epsilon"))
+        if (v->is_num()) g.rms_eps = v->num();
     g.head_dim = key_length;
     num("nextn_predict_layers", g.n_mtp_layers);   // absent in Flash-Next's files
     if (family == strata::ModelFamily::Qwen35Moe) {
@@ -134,14 +138,21 @@ inline std::string get_compiled_geometry_difference(const ModelGeometry& g, cons
         {"hyper_connection.low_rank", g.hc_lr, c.hc_lr, plain},
         {"expert_feed_forward_length", g.n_ff, c.n_ff},
         {"expert_shared_feed_forward_length", g.n_ff_shexp, c.n_ff_shexp},
+        {"rope.dimension_count", g.n_rot, c.n_rot},
     };
+    char buf[256];
     for (const F& f : fields)
         if (!f.skip && f.got != f.want) {
-            char buf[256];
             std::snprintf(buf, sizeof buf, "%s is %lld, this engine's kernels are built for %lld", f.what,
                           (long long) f.got, (long long) f.want);
             return buf;
         }
+    // one constant in the norm kernels; the files carry it as an f32, so compare at f32 precision
+    if (std::abs(g.rms_eps - c.rms_eps) > 1e-6 * c.rms_eps) {
+        std::snprintf(buf, sizeof buf, "attention.layer_norm_rms_epsilon is %g, this engine's kernels are built for %g",
+                      g.rms_eps, c.rms_eps);
+        return buf;
+    }
     return {};
 }
 

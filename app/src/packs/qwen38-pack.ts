@@ -118,6 +118,8 @@ const FORM: Readonly<Record<string, string>> = {
     'indexer.k_norm.weight': 'F32', 'ple_norm_conv.weight': 'F32', 'ple_norm_key.weight': 'F32',
     'ple_norm_query.weight': 'F32', 'ssm_a': 'F32', 'ssm_conv1d.weight': 'F32', 'ssm_dt.bias': 'F32',
     'ssm_norm.weight': 'F32',
+    // Qwen3.6's plain residual (no hyper-connections)
+    'attn_norm.weight': 'F32', 'post_attention_norm.weight': 'F32', 'output_norm.weight': 'F32',
 };
 
 /** Gets the number of a `qwen4exp` model's trunk layers: its blocks less the MTP blocks after them

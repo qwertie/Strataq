@@ -305,6 +305,18 @@ int main(int argc, char** argv) {
         fixture::write(wp, metadata("qwen35moe", wrong, 8), {});
         check(!geometry_of(wp, f, k, err) && err.find("ssm.inner_size") != std::string::npos,
               "an inconsistent ssm.inner_size is refused");
+        // the numbers the kernels fix besides the sizes: the rotated width and the norms' epsilon
+        strata::core::ModelGeometry plain = strata::core::Qwen4_35B::g;
+        plain.family = strata::ModelFamily::Qwen35Moe;
+        plain.hc = plain.hc_lr = plain.idx_q_heads = plain.idx_key_dim = 0;
+        check(get_kernel_mismatch(plain).empty(), "a plain, dense model at Qwen4-35B's sizes runs on its shape");
+        strata::core::ModelGeometry other_rot = plain, other_eps = plain;
+        other_rot.n_rot = 32;
+        other_eps.rms_eps = 1e-5;
+        check(get_kernel_mismatch(other_rot).find("rope.dimension_count") != std::string::npos,
+              "another rope.dimension_count is refused");
+        check(get_kernel_mismatch(other_eps).find("layer_norm_rms_epsilon") != std::string::npos,
+              "another attention.layer_norm_rms_epsilon is refused");
     }
     {
         // the layout tables
