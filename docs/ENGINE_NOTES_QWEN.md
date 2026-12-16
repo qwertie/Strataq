@@ -301,3 +301,37 @@ with the file's Q8_0 hyper-connection weights against F32 copies 3.9e-2, and str
 times as sensitive to rounding, and a Qwen4 parity check needs a looser bar than Flash-Next's.
 
 Not measured: CUDA and other cards, sampled answers in the drafter A/B, contexts beyond the 14,336-token prompt.
+
+## Qwen3.6-35B-A3B's drafter on strata-qwen4 (16 December 2026)
+
+Qwen3.6's GGUF holds an MTP block (blk.40) without hyper-connections. The app makes the drafter folder from it
+(`app/src/packs/drafter-pack.ts`) and strata-qwen4 runs it on one stream with plain norms (`mtp.cpp`). Its hidden
+input is the model's normed hidden state, as in strata-q36.
+
+Measured on the Strix Halo (Radeon 8060S, gfx1151, Windows 11), under the machine lease, fans not checked, with
+Qwen3.6-35B-A3B-UD-Q4_K_XL, `--max-context 32768 --concurrent 2 --vision off` and the engine's defaults for the rest.
+`npm run ab` with three chat prompts and a 2,048-token prompt, 256-token greedy answers, two rounds of two starts.
+Decode in tokens a second, the median of each arm's 8 requests (geometric mean):
+
+| | Drafter off | Drafter on | Guesses kept |
+| --- | --- | --- | --- |
+| `presence_penalty` 0 (at 0c3752321) | 48.33 (47.70) | 76.48 (81.20) | 538 of 910 (59%) |
+| The server's default `presence_penalty` 1.5 (at 0c3752321) | 48.58 (48.57) | 70.54 (76.14) | 535 of 968 (55%) |
+| `presence_penalty` 0, other prompt markers (at 726c41301) | 48.62 (47.82) | 70.03 (77.89) | 530 of 931 (57%) |
+
+The answers were the same with the drafter on and off in every start. strata-q36 `--mtp 3` (3 drafts a step) on the
+same prompts at `presence_penalty` 0, one start: 72.69 (77.44), 534 of 891 drafts accepted (60%); it drafts nothing
+under a penalty. Per prompt the two engines kept nearly the same share (code 87% and 89%, the rest 40-58%).
+
+The drafter's K/V for a long prompt, one start each (at 0c3752321): after the 2,048- and 8,193-token prompts, the
+prompt path's batched pass (`Prefill::draft_kv`) kept 74 of 165 and 96 of 204 guesses, the drafter's own pass
+(`--mtp-batch 0`) 73 of 168 and 95 of 207. The batched pass read the prompts at 905 and 964 tok/s, the other at 697
+and 809.
+
+The parity tool with the drafter on (128 forced tokens) is bitwise the drafter-off snapshot in every setup. Before
+726c41301 it ended the engine in 4 of 4 starts: with all experts on the GPU and no picture reader, strata-qwen4 queues
+one-row steps early, and the drafter's K/V catch-up waited behind the early window on its HIP hardware queue. With 16
+queues (`GPU_MAX_HW_QUEUES`, now the default there) 28 windows ran early and the run passed.
+
+Not measured: CUDA, other cards, sampled answers, conversation memory with the drafter's K/V (`CONVERSATION_SIZES`
+was measured without it).
