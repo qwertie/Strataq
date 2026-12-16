@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -53,6 +54,11 @@ struct Input::Shared {
 };
 
 Input::Input(bool quit_ends_request) : shared_(std::make_shared<Shared>()) {
+#ifdef SIGPIPE
+    // A write to a pipe that no one reads any more ends the process at once on Linux, before it could save its
+    // conversations; ignored, the write fails instead (Windows has no such signal: the write just fails)
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     std::thread([st = shared_, quit_ends_request] {
         platform::name_this_thread("strata-stdin");
         aux_cpus::pin_current_thread();
@@ -118,8 +124,7 @@ Input::Input(bool quit_ends_request) : shared_(std::make_shared<Shared>()) {
         }
         std::lock_guard<std::mutex> lk(st->mu);
         st->eof = true;
-        if (quit_ends_request)
-            stop_every_request();
+        stop_every_request();
         st->cv.notify_one();
     }).detach();
 }
@@ -131,6 +136,11 @@ bool Input::next(std::string& line) {
     line = std::move(shared_->lines.front());
     shared_->lines.pop_front();
     return true;
+}
+
+bool Input::is_drained() const {
+    std::lock_guard<std::mutex> lk(shared_->mu);
+    return shared_->eof && shared_->lines.empty();
 }
 
 bool Input::try_next(std::string& line) {
@@ -182,7 +192,10 @@ void Input::finish_request(const std::string& id) {
     }
 }
 
-void Input::clear_stop() { shared_->stop.store(false); }
+void Input::clear_stop() {
+    std::lock_guard<std::mutex> lk(shared_->mu);
+    shared_->stop.store(shared_->eof);
+}
 
 bool Input::is_stop_requested(long long request_id) const {
     if (shared_->stop_all.load()) return true;
@@ -235,6 +248,8 @@ bool Loop::next(std::string& line) {
             in_.take_slot_controls(hooks_.stop_slot, [](int) { return false; });
         if (hooks_.is_busy && hooks_.is_busy()) {
             if (!in_.try_next(line)) {
+                if (in_.is_drained())
+                    return false;
                 if (!hooks_.step()) return fail();
                 continue;
             }

@@ -1,4 +1,8 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 
 import { getProblem, ProblemError } from '../src/base/problems.ts';
@@ -8,7 +12,7 @@ import { Engine, EngineRefusal, findEngineError, type GenerationEvent } from '..
  *  real request protocol and generates the first prompt token over and over. Set STRATAQ_PROTOCOL_DRIVER to
  *  its path; without one the tests are skipped. */
 const driver = process.env.STRATAQ_PROTOCOL_DRIVER
-    ?? ['../build-hip-win', '../build', 'C:/AI-models/Strataq/build-hip-win']
+    ?? ['../engine/build/cpu-check', '../build-hip-win', '../build', 'C:/AI-models/Strataq/build-hip-win']
         .map(dir => `${dir}/request_protocol_driver${process.platform === 'win32' ? '.exe' : ''}`).find(existsSync);
 
 const start = (mode = 'native') => Engine.start({ exe: driver!, args: [mode], cwd: '.', env: process.env }, 20);
@@ -54,6 +58,33 @@ describe.skipIf(!driver)('Engine (protocol driver)', () => {
         expect(events.at(-1)).toMatchObject({ type: 'done', stats: { finish: 'cancel' } });
         await engine.stop();
     });
+
+    it('ends a busy engine when its input closes without QUIT, as when the server dies', async () => {
+        const child = spawn(driver!, ['native'], { stdio: 'pipe' });
+        const output = createInterface({ input: child.stdout });
+        const lines = output[Symbol.asyncIterator]();
+        try {
+            await waitForLine('READY');
+            child.stdin.write('RUN r1 100000 7\n');   // (5 ms a token: over 8 minutes)
+            await waitForLine('R r1 T ');
+            const exited = once(child, 'exit');
+            child.stdin.end();
+            expect(await Promise.race([exited.then(([code]) => code), sleep(3000, 'still running')])).toBe(0);
+        } finally {
+            output.close();
+            child.kill();
+        }
+
+        async function waitForLine(prefix: string) {
+            for (;;) {
+                const { value, done } = await lines.next();
+                if (done)
+                    throw new Error(`The driver closed its output before ${prefix}`);
+                if (value.startsWith(prefix))
+                    return;
+            }
+        }
+    }, 15_000);
 
     it('changes live settings and reports refusals', async () => {
         const engine = await start();

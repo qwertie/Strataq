@@ -1,8 +1,7 @@
 # Closing: what ends the engine, and when
 
 The server stops its engine when it unloads a model or shuts down cleanly. A server that crashes or is killed
-closes the engine's input pipe, but that alone does not cancel busy work. Immediate engine shutdown after a server
-crash is not guaranteed.
+closes the engine's input pipe, and the engine then ends as it does after `QUIT`, even in the middle of an answer.
 
 ## The clean path
 
@@ -17,24 +16,30 @@ way `AppServer.close()` or `unload()` (`app/src/server/app.ts`) stops what the m
   after 4 s SIGKILL.
 
 The desktop window (`app/desktop/src/main.rs`) kills the server it started when the window closes. The server's
-clean path does not run then; the engine's input closes, with the limits below.
+clean path does not run then; the engine's input closes, as below.
 
 ## End of input
 
-Read from the code, not confirmed by a server-kill test: both engine loops use `Input` with its default
-`quit_ends_request=false` (`engine/src/common/serve/loop.cpp`). End of input does not raise the stop flag. While
-busy, `Loop::next` keeps stepping; it sees end of input only after the busy work finishes.
+The end of the engine's input means the server has stopped, or is gone and reads no more answers. Both engine
+loops use `Input` (`engine/src/common/serve/loop.cpp`), which then raises the stop flag for every request, so a
+prompt read stops at its next chunk. After taking any queued command lines, `Loop::next` ends the loop without
+waiting for running answers to finish (`app/tests/engine.test.ts` checks this with the protocol driver).
+Closing input also cancels work when commands come from a file or pipe; keep input open to receive the answers.
 
-- The paged engines (`strata-qwen4`, `strata-ds41`) may keep decoding or filling experts before the loop ends.
-  `PagedEngine::serve` then saves conversations when `save-on-shutdown` is on.
-- Qwen3.6's loop (`strata-q36`) takes no `QUIT` command; after its requests finish, end of input ends the loop.
+- The paged engines (`strata-qwen4`, `strata-ds41`) then save conversations when `save-on-shutdown` is on
+  (`PagedEngine::serve`), as after `QUIT`.
+- Qwen3.6's loop (`strata-q36`) takes no `QUIT` command; end of input ends it.
 - The picture reader (`strata-vision`) ends at `QUIT` or at the end of its input.
+
+On Linux, a program that writes to a pipe no one reads gets SIGPIPE, which ends it at once. The engine writes a
+`STATS` line every second, so after a server crash it would end before it could save. `Input` ignores SIGPIPE, so
+such a write fails instead (read from the code, not tested on Linux). Windows has no SIGPIPE; the write fails.
 
 The engine's input thread uses `read()` on the descriptor, not `std::cin`, so an engine ending on an error cannot
 hang in `exit()` on Linux while the input thread holds stdin's lock.
 
-Ctrl+C in the server's console reaches only the server, which stops the engine on the clean path. The engine has
-no signal handler, so a Ctrl+C that reached it would end it at once, without saving conversations. On Windows, the
+Ctrl+C in the server's console reaches only the server, which stops the engine on the clean path. The engine does
+not handle SIGINT, so a Ctrl+C that reached it would end it at once, without saving conversations. On Windows, the
 engine (started with `windowsHide` and piped input and output) has a console of its own: a test child started that
 way listed only itself on its console, while one started without `windowsHide` shared the server's. On Linux, the
 engine is started `detached`, in a process group of its own, so the terminal's SIGINT does not reach it (read from

@@ -22,31 +22,34 @@ namespace strata::serve {
 class Input {
 public:
     /// Starts the reading thread.  It may outlive this object (it can sit in a read when the process ends), so what
-    /// it shares with the engine is kept alive by both.  With `quit_ends_request` (DeepSeek's habit), QUIT (queued
-    /// as usual) and the end of stdin also raise the stop flag, and `STOP <anything>` counts as STOP (and stops request
-    /// <anything> alone: is_stop_requested(request_id)).
+    /// it shares with the engine is kept alive by both.  The end of stdin raises the stop flag for every request:
+    /// the server closes it after QUIT, or it ends because the server is gone and no one reads the answers.  With
+    /// `quit_ends_request` (DeepSeek's habit), QUIT (queued as usual) also raises it, and `STOP <anything>` counts
+    /// as STOP (and stops request <anything> alone: is_stop_requested(request_id)).
     explicit Input(bool quit_ends_request = false);
 
     /// Takes the oldest queued line, waiting for one; false once stdin has ended and the queue is empty.
     bool next(std::string& line);
     /// Takes the oldest queued line if there is one, without waiting.
     bool try_next(std::string& line);
+    /// Tells whether stdin has ended and every line it sent has been taken.
+    bool is_drained() const;
     /// Removes queued host-only inspection commands without admitting generation or settings changes.
     std::vector<std::string> take_inspections();
     /// Tells whether prefill must yield so the main loop can apply queued settings safely.
     bool has_pending_settings() const;
 
-    /// Tells whether STOP has come since the last clear_stop().
+    /// Tells whether STOP has come since the last clear_stop(), or stdin has ended.
     bool is_stop_requested() const;
-    /// Forgets an earlier STOP (one that came between requests is stale).
+    /// Forgets an earlier STOP (one that came between requests is stale), but keeps the stop at end of stdin.
     void clear_stop();
     /// Checks targeted cancellation independently of which request currently uses the model.
     bool is_cancel_requested(const std::string& id) const;
     /// Releases cancellation bookkeeping after a request's terminal event.
     void finish_request(const std::string& id);
     /// Tells whether request `request_id` of an engine that runs several at once must end: `STOP <request_id>` came
-    /// (with `quit_ends_request`), or a bare STOP - or, with `quit_ends_request`, QUIT or the end of stdin - ended
-    /// every request for good.
+    /// (with `quit_ends_request`), or a bare STOP, the end of stdin or, with `quit_ends_request`, QUIT ended every
+    /// request for good.
     bool is_stop_requested(long long request_id) const;
     /// Forgets the `STOP <request_id>` lines that came: the request is over, and its id may come again.
     void forget_stop(long long request_id);
@@ -101,7 +104,8 @@ public:
     /// Takes `in` and `hooks` by reference: both must outlive the loop.
     Loop(Input& in, const EngineHooks& hooks) : in_(in), hooks_(hooks) {}
 
-    /// Gets the next command for the engine; false when stdin has ended or a hook failed (is_failed()).
+    /// Gets the next command for the engine; false once stdin has ended and its queued lines have been taken,
+    /// even while work is running, or when a hook failed (is_failed()).
     bool next(std::string& line);
     /// Answers host-only inspection at a model's safe prompt-chunk boundary.
     void poll_inspections();
