@@ -10,6 +10,10 @@
 //   R = h + e  ->  attention hyper-connection  ->  QSA attention (own K/V)  ->  MLP hyper-connection  ->
 //   MoE (512 experts, top-10, shared expert)  ->  R += y * 2 sigmoid(inject / hc)  ->  final mixer  ->  head
 //
+// A model without hyper-connections (Qwen3.6's in-file block, llama.cpp's `nextn`) runs the same layer on one stream
+// with plain pre-norm reads and writes (residual.hpp): its hidden input is the model's normed hidden state
+// (output_norm(R)), and a chain step's is the block's own (norm(R), the head's input), as in vLLM's Qwen3-Next MTP.
+//
 // Runtime choices, each a trade of exactness for simplicity that only affects DRAFT quality, never the output
 // (the verify window decides every emitted token):
 //   * the large projections run as Q8_0 through the multi-column MMVQ (`tools/mtp_rt.py` quantizes them);
@@ -21,6 +25,7 @@
 
 #include "strata/base/gpu/runtime_calls.hpp"
 #include "strata/models/qwen38/layer.hpp"
+#include "strata/models/qwen38/residual.hpp"
 #include "strata/base/gpu/pinned_ring.hpp"
 #include "strata/base/gpu/shape_graph_cache.hpp"
 #include "strata/models/qwen38/session.hpp"
@@ -162,6 +167,9 @@ public:
     const float* tensor_f32(const char* name) const { return f32(name); }
     const uint16_t* tensor_bf16(const char* name) const { return bf16(name); }
     const void* tensor_q8(const char* name) const { return q8(name); }
+    /// A model without hyper-connections: its output norm, which its residual rows take before pre_fc_norm_hidden (the
+    /// block reads the normed hidden state).  Null with hyper-connections.
+    const float* model_norm() const { return model_norm_; }
     QsaState& kv_state_rw() { return st_; }
     /// The first cell whose K/V the draft layer can still read: the window's start for this prompt, and never below
     /// the KVA floor (cells built from approximated rows are not read, so they are not built either).
@@ -189,13 +197,17 @@ private:
         if (experts_lent_) { err = "mtp: the 512 experts are lent to a prompt (STRATA_MTP_ROOM_MIN)"; return false; }
         return true;
     }
-    /// The layer's front for T rows at step rows [row0, +T): the embedding, the fc projections, the attention
-    /// hyper-connection read (R_, inj_, mixed_) and the K/V appended.
-    bool record_front(int T, int row0, cudaStream_t cs, std::string& err);
+    /// The layer's front for T rows at step rows [row0, +T): the embedding, the fc projections, the attention's
+    /// residual read (R_, inj_, mixed_) and the K/V appended.  `model_rows`: Rin_ holds the model's residual rows, not
+    /// a chain step's (chain_seed).
+    bool record_front(int T, int row0, bool model_rows, cudaStream_t cs, std::string& err);
     /// The rest for row 0 at step row `step_row`: the attention from the q projection, the MLP, the final mixer,
     /// the head, the draft and its probability.  Needs row 0's R_, inj_ and mixed_ (its q8_1 rows in xq_).
     bool record_rest(int step_row, cudaStream_t cs, std::string& err);
     void norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs);
+    /// The rows a draft step leaves for the next one's hidden input: the block's residual with hyper-connections, else
+    /// its head read's output (the normed hidden state, as the model's rows become in record_front).
+    const float* chain_seed() const { return g_->has_hyper_connections() ? R_ : sample_; }
     bool capture_prefill(int T, std::string& err);
     bool capture_prefill_dev(int T, std::string& err);   ///< E-4: without the mapped staging (inputs copied on device)
     bool capture_round(int T, bool coupled, std::string& err);
@@ -272,6 +284,10 @@ private:
 
     struct Tensor { std::string name, kind; int64_t rows = 0, cols = 0; uint64_t off = 0, bytes = 0; };
     std::vector<Tensor> tensors_;
+    /// Without hyper-connections: the block's reads before the attention, the MoE and the head (input_layernorm,
+    /// post_attention_layernorm, norm), and the model's output norm (model_norm)
+    ResidualWeights attn_w_, mlp_w_, head_w_;
+    const float* model_norm_ = nullptr;
     uint8_t* dense_ = nullptr;
     uint8_t* experts_ = nullptr;
     ExpertForm expert_form_;   ///< how experts.bin stores the experts (read_expert_form)

@@ -287,9 +287,6 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     rt_dir_ = rt_dir;
     // (the draft layer's kernels - the resident grouping, the grouped experts, the fused reads - are built for the narrow window)
     if (max_t < 1 || max_t > strata::kernels::kVerifyNarrowT) { err = "mtp: max_t out of range"; return false; }
-    // TODO(qwen36): the draft layer is Flash-Next's and Qwen4's, with its own hyper-connection stack (the stream
-    // norm, fc_hidden over every stream, the fused reads); a model without hyper-connections needs its own layer
-    if (!g.has_hyper_connections()) { err = "mtp: the drafter needs hyper-connections"; return false; }
     if (shared != nullptr) {
         if (shared->device_ != device_ || shared->g_ != &g || shared->dense_ == nullptr ||
             shared->experts_ == nullptr || shared->rt_dir_ != rt_dir) {
@@ -386,6 +383,15 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
                               "self_attn.v_proj.weight", "self_attn.o_proj.weight", "mlp.shared_expert.gate_proj.weight",
                               "mlp.shared_expert.up_proj.weight", "mlp.shared_expert.down_proj.weight"};
     for (const char* n : required) if (!q8(n)) { err = std::string("mtp: ") + n + " is missing (q8_0)"; return false; }
+    if (!g.has_hyper_connections()) {   // a plain residual's three reads take the block's own norms
+        attn_w_.norm = f32("input_layernorm.weight");
+        mlp_w_.norm = f32("post_attention_layernorm.weight");
+        head_w_.norm = f32("norm.weight");
+        if (!attn_w_.norm || !mlp_w_.norm || !head_w_.norm) {
+            err = "mtp: input_layernorm, post_attention_layernorm or norm is missing (f32)";
+            return false;
+        }
+    }
     // STRATA_MTP_Q8_SM60=1: the projections on the Pascal GEMV (--batch's shared drafters read the same pointers), as
     // packed copies like the main model's: the prompt path's draft_kv reads four of them in the GGUF layout (MMQ);
     // --mtp-q4 reads its Q4_0 copies instead
@@ -490,8 +496,8 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         uids_ = b.take<int32_t>(T * K);
         shared_ = b.take<float>(T * N); parts_ = b.take<float>(T * K * N); y_ = b.take<float>(T * N);
         sample_ = b.take<float>(T * N);
-        {
-            const strata::kernels::GrShapes gsh{g.n_embd, g.hc, g.hc_lr};
+        if (g.has_hyper_connections()) {   // (a plain residual's reads use no workspace)
+            const strata::kernels::GrShapes gsh = residual_gr_shapes(g);
             uint8_t* gr_mem = b.take<uint8_t>(strata::kernels::gr_workspace_bytes(gsh));
             if (gr_mem != nullptr) strata::kernels::gr_workspace_init(gsh, gr_mem, own_gr_);
         }
@@ -771,6 +777,11 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     if (!wo) { err = "mtp: output.weight is missing"; return false; }
     n_vocab_ = wo->ne1;
     if (head == nullptr || !head->loaded()) { err = "mtp: the draft layer needs the native head (--model)"; return false; }
+    if (!g_->has_hyper_connections()) {   // the model's output norm: its head read's
+        ResidualWeights out;
+        if (!find_residual_weights(wt, *g_, 0, ResidualHalf::Head, nullptr, out, err)) return false;
+        model_norm_ = out.norm;
+    }
     if (head_logits_ == nullptr &&
         strata::core::allocate_device((void**) &head_logits_, (size_t) max_t_ * (size_t) n_vocab_ * sizeof(float),
             {"drafter", "Drafter", "Output scores"}) != cudaSuccess) {
@@ -1012,13 +1023,15 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
     // step_row0 >= 0: the full layer on step rows [step_row0, +T); step_row0 < 0: K/V only on rows [-1 - step_row0, +T)
     const bool full = step_row0 >= 0;
     if (full && T != 1) { err = "mtp: the full layer runs one row at a time (its attention scratch is sized for one)"; return false; }
-    if (!record_front(T, full ? step_row0 : -1 - step_row0, cs, err)) return false;
+    // (the full layer runs only for chain steps, whose rows are the drafter's own; the K/V-only rows are the model's)
+    if (!record_front(T, full ? step_row0 : -1 - step_row0, !full, cs, err)) return false;
     return !full || record_rest(step_row0, cs, err);
 }
 
-bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err) {
+bool MtpDrafter::record_front(int T, int row0, bool model_rows, cudaStream_t cs, std::string& err) {
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
+    const bool hc = g.has_hyper_connections();
     const int64_t N = g.n_embd, HC = residual_streams(g), NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
     const QsaShapes s = shapes_of(g);
     const int32_t* step = step_ + row0 * 4;
@@ -1047,10 +1060,17 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
         native_quantize_q8_1(en_, xq_, (int) N, T, cs);
         native_mmvq(wt_fc_embedding, wp_fc_embedding, xq_, e2_, (int) N, (int) N, T, cs);
         g_mp.stamp(1, cs);
+        // A plain residual's block reads the normed hidden state: the model's rows take its output norm first (a chain
+        // step's row is the block's own head read already)
+        const float* hidden = Rin_;
+        if (model_rows && model_norm_ != nullptr) {
+            native_qsa_rms_norm_weighted(Rin_, model_norm_, hn_, (int) N, T, EPS, cs);
+            hidden = hn_;
+        }
         if (hnorm_stream_)   // --mtp-hnorm stream: one RMS per stream, each scaled by its slice of the weight
-            native_qsa_rms_norm_grouped(Rin_, f32("pre_fc_norm_hidden.weight"), hn_, (int) N, (int) HC, (int) (T * HC), EPS, cs);
+            native_qsa_rms_norm_grouped(hidden, f32("pre_fc_norm_hidden.weight"), hn_, (int) N, (int) HC, (int) (T * HC), EPS, cs);
         else
-            native_qsa_rms_norm_weighted(Rin_, f32("pre_fc_norm_hidden.weight"), hn_, (int) (HC * N), T, EPS, cs);
+            native_qsa_rms_norm_weighted(hidden, f32("pre_fc_norm_hidden.weight"), hn_, (int) (HC * N), T, EPS, cs);
         for (int c0 = 0; c0 < T * HC; c0 += 8) {
             const int nc = (int) std::min<int64_t>(8, T * HC - c0);
             native_quantize_q8_1(hn_ + (size_t) c0 * N, xq_, (int) N, nc, cs);
@@ -1058,10 +1078,12 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
         }
         add_streams_broadcast(h2_, e2_, R_, N, (int) HC, T, cs);
         g_mp.stamp(2, cs);
-        // ---- the attention hyper-connection
+        // ---- the attention's residual read (a hyper-connection one fused)
         const bool qfuse_hc = mtp_qfuse_hc_on();
         bool q8_attn = false;
-        {
+        if (!hc) {
+            residual_read_rows(g, attn_w_, R_, T, own_gr_, mixed_, nullptr, cs);
+        } else {
             FusedGrArgs fa[kFusedGrMaxT];
             for (int t = 0; t < T; ++t) {
                 fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = false;
@@ -1146,6 +1168,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
     const int64_t N = g.n_embd, HC = residual_streams(g), K = ss.k, NH = g.n_head, HD = g.head_dim;
     const QsaShapes s = shapes_of(g);
     const GrShapes gs{g.n_embd, g.hc, g.hc_lr};
+    const bool hc = g.has_hyper_connections();
     const int32_t* step = step_ + step_row * 4;
     const int32_t* pos = pos_ + step_row * NH;
     // --mtp-q4: the q and o projections' format and weights (Q8_0 unless the Q4_0 copies exist)
@@ -1184,10 +1207,13 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         native_quantize_q8_1(attn32_, xq_, (int) (NH * HD), T, cs);
         native_mmvq(wt_o_proj, wp_o_proj, xq_, bo_, (int) (NH * HD), (int) N, T, cs);
         g_mp.stamp(7, cs);
-        // ---- the MLP hyper-connection (the attention write folded in)
+        // ---- the attention's residual write and the MLP's read (a hyper-connection pair fused)
         const bool qfuse_hc = mtp_qfuse_hc_on();
         bool q8_mlp = false;
-        {
+        if (!hc) {
+            residual_write(g, R_, bo_, nullptr, cs);
+            residual_read(g, mlp_w_, R_, own_gr_, mixed_, nullptr, cs);
+        } else {
             FusedGrArgs fa[kFusedGrMaxT];
             for (int t = 0; t < T; ++t) {
                 fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = true;
@@ -1213,7 +1239,8 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (q8_mlp && T == 1) nsw.x_q8_1 = xq_;
         const SForm none{};
         const bool need_bf16_x = !shared_expert_native_bf16_enabled();
-        static const bool fuse_head_gr = strata::settings().is_on("fuse-head-gr", false);
+        static const bool fuse_head_gr_on = strata::settings().is_on("fuse-head-gr", false);
+        const bool fuse_head_gr = hc && fuse_head_gr_on;   // (a hyper-connection read)
         const bool head_mix_multi_on = mtp_head_mix_multi_on();
         // the shared expert only reads mixed_ / xq_ and writes shared_: a branch beside the router and the routed
         // experts, joined before the combine (CUDA; HIP keeps one stream: STRATA_MTP_SHARED_BRANCH=0 does too)
@@ -1310,9 +1337,11 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (!fuse_head_gr && !no_multi_gr)
             residual_write_rows(g, R_, y_, inj2_, T, cs);
         g_mp.stamp(12, cs);
-        // ---- the final mixer and the main model's head
+        // ---- the head's residual read (a hyper-connection mixer) and the main model's head
         bool q8_head = false;
-        if (fuse_head_gr) {
+        if (!hc) {
+            residual_read(g, head_w_, R_, own_gr_, sample_, nullptr, cs);
+        } else if (fuse_head_gr) {
             FusedGrArgs fa[kFusedGrMaxT];
             for (int t = 0; t < T; ++t) {
                 fa[t].R = R_ + (size_t) t * HC * N; fa[t].R_out = R_ + (size_t) t * HC * N; fa[t].apply = true;
@@ -1439,7 +1468,7 @@ bool MtpDrafter::capture_round(int T, bool coupled, std::string& err) {
                               {row_, m_row_, 2}, {Rin_, window_R_, T * HCN}, {step_ + ra * 4, m_step_ + ra * 4, 4},
                               {pos_ + ra * NH, m_pos_ + ra * NH, NH}};
     copy_from_mapped_multi(in, 7, cs_);
-    ok = record_front(T, 0, cs_, err);
+    ok = record_front(T, 0, true, cs_, err);
     if (ok) {
         if (T > 1) {
             copy_row_to_first(row_, R_, HCN, inj_, g_->hc, mixed_, N, cs_);
@@ -1450,7 +1479,7 @@ bool MtpDrafter::capture_round(int T, bool coupled, std::string& err) {
         ok = record_rest(ra, cs_, err);
         coupled_rec_ = false;
     }
-    if (ok) mtp_select(R_, HCN, out_ids_, row_ + 1, Rin_, tok_, m_out_, 0, cs_, probs_, m_prob_);
+    if (ok) mtp_select(chain_seed(), HCN, out_ids_, row_ + 1, Rin_, tok_, m_out_, 0, cs_, probs_, m_prob_);
     if (ok) g_mp.stamp(16, cs_);
     g_mp.base = -1;
     return finish_capture(ok, kind, T, coupled ? "round (coupled)" : "round", err);
@@ -1474,7 +1503,7 @@ bool MtpDrafter::capture_step(int j, bool coupled, std::string& err) {
     g_mp.base = j < kMpGraphs ? j : -1;
     bool ok = record_forward(1, row, cs_, err);
     coupled_rec_ = false;
-    if (ok) mtp_select(R_, HCN, out_ids_, row_ + 1, Rin_, tok_, m_out_, j, cs_, probs_, m_prob_);
+    if (ok) mtp_select(chain_seed(), HCN, out_ids_, row_ + 1, Rin_, tok_, m_out_, j, cs_, probs_, m_prob_);
     if (ok) g_mp.stamp(16, cs_);
     g_mp.base = -1;
     return finish_capture(ok, kind, j, coupled ? "step (coupled)" : "step", err);
