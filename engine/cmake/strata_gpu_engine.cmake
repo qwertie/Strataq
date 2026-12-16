@@ -462,6 +462,19 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_test(NAME ds4_kv_rows_parity COMMAND ds4_kv_rows_parity)
       add_test(NAME ds4_kv_rows_parity_split COMMAND ds4_kv_rows_parity)
       set_tests_properties(ds4_kv_rows_parity_split PROPERTIES ENVIRONMENT "STRATA_DS4_ATTN_SPLIT=1")
+      # the Engram tables' row formats (ds4_engram_rows.hpp) against ggml's row sizes; no GPU
+      add_executable(ds4_engram_rows_test tests/dsv41/engram_rows_test.cpp)
+      target_include_directories(ds4_engram_rows_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/${_ds4})
+      target_link_libraries(ds4_engram_rows_test PRIVATE ggml-base)
+      add_test(NAME ds4_engram_rows_test COMMAND ds4_engram_rows_test)
+      # the Engram rows' decode (engram_dequant, engram_dequant_tok) against ggml's dequantize_row_* in every row
+      # format, laid out as the engine keeps them; needs a GPU, no model
+      add_executable(ds4_engram_dequant_test tests/dsv41/ds4_engram_dequant_test.cu)
+      target_link_libraries(ds4_engram_dequant_test PRIVATE strata_dsv41_kernels ggml-base)
+      if(STRATA_ENABLE_HIP)
+        target_compile_options(ds4_engram_dequant_test PRIVATE "${_ds4_hip_extra}")
+      endif()
+      add_test(NAME ds4_engram_dequant_test COMMAND ds4_engram_dequant_test)
     endif()
     # the model (strata::ds4::Model), which strata-ds41 runs
     add_library(strata_dsv41 STATIC ${_ds4}/ds4_model.cu ${_ds4}/ds4_load.cu ${_ds4}/ds4_prefill.cu

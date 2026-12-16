@@ -23,6 +23,7 @@
 #include "ds4_pick_rule.hpp"
 #include "ds4_experts_rule.hpp"
 #include "ds4_engram_io.hpp"
+#include "ds4_engram_rows.hpp"
 
 #include "ds4_gguf.cuh"
 #include "ds4_iq.cuh"
@@ -841,17 +842,21 @@ struct Model::Impl {
     float *h_x = nullptr, *h_w = nullptr, *h_part = nullptr;
     int* h_idx = nullptr;
     int* h_uidx = nullptr;   // (the host-routed path, with the route prior on) the router's own picks
-    uint8_t* h_eg = nullptr;          // the window's Engram rows: [engram layer][token] of [cols][hd] then the scales
+    uint8_t* h_eg = nullptr;          // the window's Engram rows: [engram layer][token] of [cols][eg_row], the scales
     // the Engram rows' reader (its own threads and file handles), the rows already fetched, the window's batches (one
     // an Engram layer: asked for when the window's tokens are known, collected right before that layer)
     EgReader eg_io;
     EgRowCache eg_cache;
     std::mutex eg_cache_mu;
     std::vector<std::unique_ptr<EgBatch>> eg_win;
-    // Engram layer li's embed rows, as the pack stores them: 0 MXFP8 ([scale, 32 codes] blocks, 33 bytes a 32), 1
-    // ggml Q6_K (210 bytes a 256), 2 ggml IQ4_NL (18 bytes a 32: an fp16 d and 16 nibble bytes), 3 an old pack's FP8
-    // codes with their E8M0 scales in a tensor of their own (see eg_issue)
+    // Engram layer li's embed rows, as the pack stores them (EngramFormat, ds4_engram_rows.hpp)
     std::vector<uint8_t> eg_fmt;
+    // An Engram row as h_eg, the row cache and the devices' copies keep it: eg_row bytes of codes (hd, or Q8_0's
+    // longer row: get_engram_code_bytes), then hd / 32 scale bytes; a token's rows are its cols rows' codes, then their
+    // scales (eg_token_bytes)
+    int eg_row = 0;
+    size_t eg_slot() const { return (size_t) eg_row + (size_t) (pk.eg_hd / 32); }
+    size_t eg_token_bytes() const { return (size_t) ((pk.eg_ngram - 1) * pk.eg_heads) * eg_slot(); }
     std::atomic<int64_t> eg_rows_n{0}, eg_hits_n{0}, eg_reads_n{0}, eg_wait_ns{0}, eg_io_ns{0};
     uint16_t* h_emb = nullptr;        // the window's embedding rows
     std::vector<float> c_xh, c_xsb, c_acc, c_xhd, c_xsd, c_accd, c_yd;
@@ -1250,6 +1255,9 @@ struct Model::Impl {
 
     // ---- loading
     bool load(const Options& opt, std::string& err);
+    // each Engram layer's row format (eg_fmt) and the bytes a row's codes take (eg_row), before anything is sized
+    // by them; a type the reader does not take ends the start
+    bool read_engram_formats(std::string& err);
 
     // the rest of the load (Model::place_experts): the prompt path's buffers, the CPU lane and the threads that serve
     // it, the layers' expert tables (set_expert_addresses fills them)
@@ -1281,8 +1289,7 @@ struct Model::Impl {
     size_t x_cap() const { return (size_t) std::max<int>(kWin, chunk + 2); }   // a window's / chunk's new source rows
     // the bytes h_eg takes for `tokens` tokens' Engram rows (eg_cap of them)
     size_t get_engram_bytes(size_t tokens) const {
-        return (size_t) std::max(1, pk.eg_layers) * tokens * (size_t) ((pk.eg_ngram - 1) * pk.eg_heads) *
-               (size_t) (pk.eg_hd + pk.eg_hd / 32) + 64;
+        return (size_t) std::max(1, pk.eg_layers) * tokens * eg_token_bytes() + 64;
     }
     size_t chunk_hand_bytes() const {
         return (size_t) chunk * ((size_t) g.hc * g.dim * 4 + 8 * 4 + topk_stride() * 4 + cand_stride() * 4);
@@ -1602,8 +1609,8 @@ struct Model::Impl {
     bool vl_bits(int64_t p0, int T, VlBits& b) const;
 
     // ---- Engram: a window's rows of one table (Engram layer li), tokens p0 .. p0 + T - 1 into dst ([token] of [cols]
-    // [hd] codes then the scales; nullptr: h_eg).  eg_issue serves the rows already fetched from the row cache (and a
-    // row the window needs twice from one read) and hands the rest to the reader's threads; eg_finish waits for them,
+    // [eg_row] codes then the scales; nullptr: h_eg).  eg_issue serves the rows already fetched from the row cache (and
+    // a row the window needs twice from one read) and hands the rest to the reader's threads; eg_finish waits for them,
     // copies the repeats and keeps the new rows in the cache.  The rows are the file's bytes either way.
     void eg_issue(int64_t p0, int T, int li, uint8_t* dst, EgBatch& b);
     // b's rows all in place (any thread; a group's members may ask at once: one finishes, the others wait for it)

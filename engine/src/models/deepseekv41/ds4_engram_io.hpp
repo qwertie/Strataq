@@ -102,7 +102,7 @@ private:
 
 /// One row to fetch: its bytes to dst, its scales to scales.  mx8: n bytes at off of a file, [scale, 32 codes] blocks
 /// (a GGUF's MXFP8 row); else n row bytes at off and n2 scale bytes at off2 of file2 (two reads; n2 0: none - a GGUF's
-/// Q6_K or IQ4_NL row, their scales inside their n bytes: 210 a 256 values, 18 a 32).
+/// row of a ggml type, Q6_K, IQ4_NL, Q5_K or Q8_0, the scales inside its n bytes).
 struct EgRead {
     int file = -1;
     uint64_t off = 0;
@@ -234,7 +234,7 @@ private:
                     if (!ok || std::memcmp(ref.data(), src, r.n) != 0) ++check_bad_;
                     ++check_n_;
                 }
-                if (!r.mx8) {   // (a GGUF's Q6_K / IQ4_NL row: its bytes as they are, the scales inside)
+                if (!r.mx8) {   // (a GGUF's row of a ggml type: its bytes as they are, the scales inside)
                     std::memcpy(r.dst, src, r.n);
                     return true;
                 }

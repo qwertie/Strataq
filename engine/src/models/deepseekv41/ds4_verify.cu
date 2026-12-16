@@ -379,7 +379,7 @@ bool Model::Impl::prepare_group(int group, const std::vector<int>& tokens, const
     PipelineGroup& pg = pipeline_groups[(size_t) group];
     Dev& head = devs[(size_t) head_dev];
     cudaSetDevice(head.id);
-    const size_t per = (size_t) (pk.eg_ngram - 1) * pk.eg_heads * (pk.eg_hd + pk.eg_hd / 32);
+    const size_t per = eg_token_bytes();
     if (pg.embeddings == nullptr &&
         (!halloc(pg.embeddings, (size_t) 8 * g.dim, err) ||
          !halloc(pg.engram, (size_t) std::max(1, pk.eg_layers) * 8 * per + 64, err) ||
@@ -534,7 +534,7 @@ bool Model::Impl::prepare_conversation_rows(const std::vector<int>& tokens, cons
         std::memcpy(embeddings + (size_t) row * g.dim, emb_row(p0, tokens[row]), (size_t) g.dim * 2);
         const double te = now_ms();
         for (int li = 0; li < pk.eg_layers; ++li) {
-            const size_t per = (size_t) (pk.eg_ngram - 1) * pk.eg_heads * (pk.eg_hd + pk.eg_hd / 32);
+            const size_t per = eg_token_bytes();
             engram_rows(p0, 1, li, engram + ((size_t) li * capacity + row) * per);
         }
         st.engram_ms += now_ms() - te;
@@ -990,20 +990,20 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
     // Engram
     if (l.eg >= 0) {
         const int cols = (pk.eg_ngram - 1) * pk.eg_heads, ehd = pk.eg_hd;
-        const size_t per = (size_t) cols * (ehd + ehd / 32);
+        const size_t per = eg_token_bytes(), codes = (size_t) cols * eg_row;   // (a token's rows' codes)
         if (!graph_capturing)
             eg_finish(*eg_win[(size_t) l.eg]);   // (asked for when the window began)
         uint8_t* src = h_eg + (size_t) l.eg * eg_cap * per;
         for (int t = 0; t < T; ++t)   // [token][rows | scales] -> [all rows][all scales]
-            CK(gpu::copy_async(d.eg_rows + (size_t) t * cols * ehd, src + (size_t) t * per, (size_t) cols * ehd,
-                               cudaMemcpyHostToDevice, s));
-        uint8_t* sc = d.eg_rows + (size_t) T * cols * ehd;
+            CK(gpu::copy_async(d.eg_rows + (size_t) t * codes, src + (size_t) t * per, codes, cudaMemcpyHostToDevice,
+                               s));
+        uint8_t* sc = d.eg_rows + (size_t) T * codes;
         for (int t = 0; t < T; ++t)
-            CK(gpu::copy_async(sc + (size_t) t * cols * (ehd / 32), src + (size_t) t * per + (size_t) cols * ehd,
+            CK(gpu::copy_async(sc + (size_t) t * cols * (ehd / 32), src + (size_t) t * per + codes,
                                (size_t) cols * (ehd / 32), cudaMemcpyHostToDevice, s));
         strata::core::count_gpu_traffic(d.id, (uint64_t) T * per, 0);
-        engram_dequant(d.eg_rows, sc, T * cols, ehd, d.eg_x, s, (int) eg_fmt[(size_t) l.eg]);
-        dump_sub(d, "eg_rows", l.il, p0, T, d.eg_rows, (size_t) T * cols * ehd);
+        engram_dequant(d.eg_rows, sc, T * cols, ehd, eg_row, d.eg_x, s, (int) eg_fmt[(size_t) l.eg]);
+        dump_sub(d, "eg_rows", l.il, p0, T, d.eg_rows, (size_t) T * codes);
         dump_sub(d, "eg_x", l.il, p0, T, d.eg_x, (size_t) T * cols * ehd * 4);
         if (ds4_dbg("ds4-dbg-eg")) {
             dbg_nf("eg_x", l.il, d.eg_x, (size_t) T * cols * ehd);
@@ -1011,8 +1011,8 @@ bool Model::Impl::run_attention(Layer& L0, int mi, int64_t p0, int T, const WinP
             for (size_t i = 0; i < (size_t) T * cols * ehd; ++i)
                 if (!std::isfinite(xv[i])) {
                     const size_t t = i / ((size_t) cols * ehd), c = (i / ehd) % cols;
-                    const uint8_t* dv = (const uint8_t*) strata::gpu::host_view(d.eg_rows) + (t * cols + c) * ehd;
-                    const uint8_t* hv = src + t * per + c * ehd;
+                    const uint8_t* dv = (const uint8_t*) strata::gpu::host_view(d.eg_rows) + (t * cols + c) * eg_row;
+                    const uint8_t* hv = src + t * per + c * eg_row;
                     std::fprintf(stderr, "DBG eg bad x: t=%zu c=%zu e=%zu | dev/host row bytes:", t, c, i % ehd);
                     for (int b = 0; b < 80; ++b) std::fprintf(stderr, "%s%02x/%02x", b % 18 == 0 ? " |" : " ", dv[b], hv[b]);
                     std::fprintf(stderr, "\n");

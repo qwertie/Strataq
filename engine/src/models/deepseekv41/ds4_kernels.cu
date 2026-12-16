@@ -10,6 +10,7 @@
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "ds4_numerics.cuh"
 #include "ds4_q6k.cuh"
+#include "ds4_engram_rows.hpp"
 #include "ds4_attn_split.cuh"
 #include "ds4_wmma.cuh"
 #include "ds4_experts_rule.hpp"
@@ -1662,27 +1663,70 @@ __device__ __forceinline__ float iq4nl_value(const uint8_t* b, int e) {
     const int v = (e & 16) ? (q >> 4) : (q & 15);
     return __half2float(__ushort_as_half(*(const uint16_t*) b)) * (float) kIq4nl[v];
 }
+__device__ __forceinline__ float f16_at(const uint8_t* b) {   // (a row's blocks are only byte-aligned)
+    return __half2float(__ushort_as_half((unsigned short) (b[0] | (b[1] << 8))));
+}
+// ggml's Q5_K: a superblock of 256 values is 176 bytes - an fp16 d and dmin, 12 bytes of 6-bit scale and min pairs (one
+// a 32 values), qh[32] the values' fifth bits, qs[128] their low 4 - value i as dequantize_row_q5_K computes it:
+// d * sc * q - dmin * m, each product and the difference rounded in F32
+__device__ __forceinline__ float q5k_value(const uint8_t* __restrict__ b, int i) {
+    const uint8_t* sc = b + 4;
+    const int j64 = i >> 6, hi = (i >> 5) & 1, l = i & 31, is = 2 * j64 + hi;   // (ggml's loop: 64 a step, two halves)
+    const int s = is < 4 ? sc[is] & 63 : (sc[is + 4] & 0xF) | ((sc[is - 4] >> 6) << 4);   // (get_scale_min_k4)
+    const int m = is < 4 ? sc[is + 4] & 63 : (sc[is + 4] >> 4) | ((sc[is] >> 6) << 4);
+    const uint8_t ql = b[48 + 32 * j64 + l];
+    const int q = (hi ? ql >> 4 : ql & 0xF) + ((b[16 + l] >> is) & 1) * 16;
+    return __fsub_rn(__fmul_rn(__fmul_rn(f16_at(b), (float) s), (float) q), __fmul_rn(f16_at(b + 2), (float) m));
+}
+// ggml's Q8_0: a block of 32 values is 34 bytes, an fp16 d then 32 int8 (dequantize_row_q8_0: q * d)
+__device__ __forceinline__ float q8_0_value(const uint8_t* __restrict__ b, int i) {
+    return __fmul_rn((float) (int8_t) b[2 + i], f16_at(b));
+}
 
-__global__ void engram_dequant_kernel(const uint8_t* __restrict__ rows, const uint8_t* __restrict__ scales, int hd,
-                                      float* __restrict__ out, int fmt) {
-    const int r = blockIdx.x;
-    if (fmt == 1) {   // (ggml Q6_K superblocks at the row's start)
-        for (int e = threadIdx.x; e < hd; e += blockDim.x)
-            out[(size_t) r * hd + e] = q6k_value(rows + (size_t) r * hd + (size_t) (e / 256) * kQ6kBytes, e % 256);
-        return;
-    }
-    if (fmt == 2) {   // (ggml IQ4_NL blocks at the row's start, their scales inside)
-        for (int e = threadIdx.x; e < hd; e += blockDim.x)
-            out[(size_t) r * hd + e] = iq4nl_value(rows + (size_t) r * hd + (size_t) (e / 32) * 18, e % 32);
-        return;
-    }
-    for (int e = threadIdx.x; e < hd; e += blockDim.x) {
-        const float hv = e4m3_value(rows[(size_t) r * hd + e]);
-        const uint8_t sb = scales[(size_t) r * (hd / 32) + e / 32];
+// value e of an Engram row in format FMT (EngramFormat): the ggml types' blocks at the row's start, their scales
+// inside; the FP8 formats' codes with an E8M0 scale a 32
+template <int FMT>
+__device__ __forceinline__ float engram_value(const uint8_t* __restrict__ row, const uint8_t* __restrict__ scales,
+                                              int e) {
+    if constexpr (FMT == kEgQ6K) {
+        return q6k_value(row + (size_t) (e / 256) * kQ6kBytes, e % 256);
+    } else if constexpr (FMT == kEgIq4Nl) {
+        return iq4nl_value(row + (size_t) (e / 32) * 18, e % 32);
+    } else if constexpr (FMT == kEgQ5K) {
+        return q5k_value(row + (size_t) (e / 256) * 176, e % 256);
+    } else if constexpr (FMT == kEgQ8_0) {
+        return q8_0_value(row + (size_t) (e / 32) * 34, e % 32);
+    } else {
+        const float hv = e4m3_value(row[e]);
+        const uint8_t sb = scales[e / 32];
         const float s = sb == 0xffu ? __int_as_float(0x7fc00000) : (sb == 0 ? 5.877471754111438e-39f
                                                                             : __uint_as_float((uint32_t) sb << 23));
-        out[(size_t) r * hd + e] = hv * s;
+        return hv * s;
     }
+}
+
+// a row's hd values -> out, by the block's threads (the format chosen once a row, not a value)
+template <int FMT>
+__device__ __forceinline__ void engram_row_values(const uint8_t* __restrict__ row, const uint8_t* __restrict__ scales,
+                                                  int hd, float* __restrict__ out) {
+    for (int e = threadIdx.x; e < hd; e += blockDim.x)
+        out[e] = engram_value<FMT>(row, scales, e);
+}
+__device__ __forceinline__ void engram_row(const uint8_t* __restrict__ row, const uint8_t* __restrict__ scales, int hd,
+                                           float* __restrict__ out, int fmt) {
+    switch (fmt) {
+    case kEgQ6K: return engram_row_values<kEgQ6K>(row, scales, hd, out);
+    case kEgIq4Nl: return engram_row_values<kEgIq4Nl>(row, scales, hd, out);
+    case kEgQ5K: return engram_row_values<kEgQ5K>(row, scales, hd, out);
+    case kEgQ8_0: return engram_row_values<kEgQ8_0>(row, scales, hd, out);
+    default: return engram_row_values<kEgMxfp8>(row, scales, hd, out);
+    }
+}
+
+__global__ void engram_dequant_kernel(const uint8_t* __restrict__ rows, const uint8_t* __restrict__ scales, int hd,
+                                      int row, float* __restrict__ out, int fmt) {
+    const int r = blockIdx.x;
+    engram_row(rows + (size_t) r * row, scales + (size_t) r * (hd / 32), hd, out + (size_t) r * hd, fmt);
 }
 
 __global__ void __launch_bounds__(1024) engram_gate_kernel(float* __restrict__ h, const float* __restrict__ kv,
@@ -1899,28 +1943,12 @@ __global__ void __launch_bounds__(kThreads) hc_mix_scale_kernel(const float* __r
     if (threadIdx.x < n_mix) mixes[(size_t) t * 32 + threadIdx.x] *= inv;
 }
 
-__global__ void engram_dequant_tok_kernel(const uint8_t* __restrict__ src, size_t per, int cols, int hd,
+__global__ void engram_dequant_tok_kernel(const uint8_t* __restrict__ src, size_t per, int cols, int hd, int row,
                                           float* __restrict__ out, int fmt) {
     const int r = blockIdx.x, t = r / cols, c = r - t * cols;
-    const uint8_t* rows = src + (size_t) t * per + (size_t) c * hd;
-    const uint8_t* scales = src + (size_t) t * per + (size_t) cols * hd + (size_t) c * (hd / 32);
-    if (fmt == 1) {   // (ggml Q6_K superblocks at the row's start)
-        for (int e = threadIdx.x; e < hd; e += blockDim.x)
-            out[(size_t) r * hd + e] = q6k_value(rows + (size_t) (e / 256) * kQ6kBytes, e % 256);
-        return;
-    }
-    if (fmt == 2) {   // (ggml IQ4_NL blocks at the row's start, their scales inside)
-        for (int e = threadIdx.x; e < hd; e += blockDim.x)
-            out[(size_t) r * hd + e] = iq4nl_value(rows + (size_t) (e / 32) * 18, e % 32);
-        return;
-    }
-    for (int e = threadIdx.x; e < hd; e += blockDim.x) {
-        const float hv = e4m3_value(rows[e]);
-        const uint8_t sb = scales[e / 32];
-        const float s = sb == 0xffu ? __int_as_float(0x7fc00000) : (sb == 0 ? 5.877471754111438e-39f
-                                                                            : __uint_as_float((uint32_t) sb << 23));
-        out[(size_t) r * hd + e] = hv * s;
-    }
+    const uint8_t* rows = src + (size_t) t * per + (size_t) c * row;
+    const uint8_t* scales = src + (size_t) t * per + (size_t) cols * row + (size_t) c * (hd / 32);
+    engram_row(rows, scales, hd, out + (size_t) r * hd, fmt);
 }
 
 // a block a virtual slot: its picks counted (sort pass 1), or (fill) placed in token order by a block-wide scan
@@ -2159,8 +2187,10 @@ void hc_post_inplace(const float* y, float* h, const float* post, const float* c
 void hc_mix_scale(const float* h, int hcdim, int n_mix, int T, float eps, float* mixes, cudaStream_t s) {
     strata_ds4_launch(hc_mix_scale_kernel, T, kThreads, 0, s, h, hcdim, n_mix, eps, mixes);
 }
-void engram_dequant_tok(const uint8_t* src, size_t per, int cols, int T, int hd, float* out, cudaStream_t s, int fmt) {
-    if (T > 0) strata_ds4_launch(engram_dequant_tok_kernel, T * cols, kThreads, 0, s, src, per, cols, hd, out, fmt);
+void engram_dequant_tok(const uint8_t* src, size_t per, int cols, int T, int hd, int row, float* out, cudaStream_t s,
+                        int fmt) {
+    if (T > 0)
+        strata_ds4_launch(engram_dequant_tok_kernel, T * cols, kThreads, 0, s, src, per, cols, hd, row, out, fmt);
 }
 void moe_sort(const int* idx, int T, int k, const int* vs, int n_vs, int* bounds, int* row_tok, int* pos,
               cudaStream_t s) {
@@ -2403,8 +2433,9 @@ void confidence(const float* x, const uint16_t* E, const int* tok, const float* 
     strata_ds4_launch(confidence_kernel, T, 1024, 0, s, x, E, tok, w, dim, R, out);
 }
 
-void engram_dequant(const uint8_t* rows, const uint8_t* scales, int n, int hd, float* out, cudaStream_t s, int fmt) {
-    strata_ds4_launch(engram_dequant_kernel, n, kThreads, 0, s, rows, scales, hd, out, fmt);
+void engram_dequant(const uint8_t* rows, const uint8_t* scales, int n, int hd, int row, float* out, cudaStream_t s,
+                    int fmt) {
+    strata_ds4_launch(engram_dequant_kernel, n, kThreads, 0, s, rows, scales, hd, row, out, fmt);
 }
 
 void engram_gate(float* h, const float* kv, const float* w, int hc, int dim, int T, float eps, cudaStream_t s) {

@@ -7,17 +7,15 @@
 namespace strata::ds4 {
 
 void Model::Impl::eg_issue(int64_t p0, int T, int li, uint8_t* dst, EgBatch& b) {
-    const int cols = (pk.eg_ngram - 1) * pk.eg_heads, hd = pk.eg_hd;
-    const size_t per = (size_t) cols * (hd + hd / 32);
+    const int cols = (pk.eg_ngram - 1) * pk.eg_heads, hd = pk.eg_hd, row = eg_row;
+    const size_t per = eg_token_bytes();
     b.clear();
     b.reads.reserve((size_t) T * cols);
     const std::string P = "layers." + std::to_string(g.eg_layers[(size_t) li]) + ".engram.embed.";
     const Tensor* tw = pk.get(P + "weight");
     const Tensor* ts = pk.get(P + "scale");
     const int fmt = eg_fmt[(size_t) li];
-    const bool mx8 = fmt == 0;   // (a GGUF: the scales between the codes, one per 32)
-    const bool q6k = fmt == 1;   // (a GGUF: one Q6_K superblock a 256 values, its scales inside)
-    const bool iq4 = fmt == 2;   // (a GGUF: 18-byte blocks a 32 values, d and 16 nibble bytes, no scales)
+    const uint32_t file_row = engram_file_row_bytes(fmt, hd);
     std::unordered_map<uint64_t, int> first;   // a row this batch reads already -> its read
     int64_t hits = 0;
     {
@@ -26,7 +24,7 @@ void Model::Impl::eg_issue(int64_t p0, int T, int li, uint8_t* dst, EgBatch& b) 
             const int64_t p = p0 + t;
             const std::vector<int32_t>& ct = ctoks;
             uint8_t* rd0 = dst != nullptr ? dst + (size_t) t * per : h_eg + ((size_t) li * eg_cap + t) * per;
-            uint8_t* scales = rd0 + (size_t) cols * hd;
+            uint8_t* scales = rd0 + (size_t) cols * row;
             if (ct[(size_t) p] < 0) {   // a picture's token: no rows (zeros: its gate adds nothing)
                 std::memset(rd0, 0, per);
                 continue;
@@ -44,12 +42,12 @@ void Model::Impl::eg_issue(int64_t p0, int T, int li, uint8_t* dst, EgBatch& b) 
                 for (int h = 0; h < pk.eg_heads; ++h) {
                     const int c = (n - 1) * pk.eg_heads + h;
                     const int64_t id = rolling % pk.eg_primes[(size_t) li * cols + c] + pk.eg_off[(size_t) li * cols + c];
-                    uint8_t* rd = rd0 + (size_t) c * hd;
+                    uint8_t* rd = rd0 + (size_t) c * row;
                     uint8_t* sd = scales + (size_t) c * (hd / 32);
                     const uint64_t key = (uint64_t) id * 8 + (uint64_t) li;
                     if (const uint8_t* hit = eg_cache.find(key)) {
-                        std::memcpy(rd, hit, (size_t) hd);
-                        std::memcpy(sd, hit + hd, (size_t) hd / 32);
+                        std::memcpy(rd, hit, (size_t) row);
+                        std::memcpy(sd, hit + row, (size_t) hd / 32);
                         ++hits;
                         continue;
                     }
@@ -64,16 +62,12 @@ void Model::Impl::eg_issue(int64_t p0, int T, int li, uint8_t* dst, EgBatch& b) 
                     r.dst = rd;
                     r.scales = sd;
                     r.key = key;
-                    if (mx8) {
-                        r.mx8 = true;
-                        r.n = (uint32_t) (hd / 32 * 33);
-                        r.off = tw->off + (uint64_t) id * r.n;
-                    } else if (q6k || iq4) {   // (into the row's code bytes; its scale bytes unused)
-                        r.n = (uint32_t) (q6k ? hd / 256 * 210 : hd / 32 * 18);
-                        r.off = tw->off + (uint64_t) id * r.n;
-                    } else {
-                        r.n = (uint32_t) hd;
-                        r.off = tw->off + (uint64_t) id * hd;
+                    // (MXFP8: the scales between the codes, one a 32, apart as it is read; a ggml type's row into
+                    //  the row's code bytes, its scales inside; an old pack's scales from a tensor of their own)
+                    r.mx8 = fmt == kEgMxfp8;
+                    r.n = file_row;
+                    r.off = tw->off + (uint64_t) id * file_row;
+                    if (fmt == kEgFp8Scales) {
                         r.file2 = ts->file;
                         r.n2 = (uint32_t) (hd / 32);
                         r.off2 = ts->off + (uint64_t) id * (hd / 32);
@@ -95,10 +89,10 @@ void Model::Impl::eg_finish(EgBatch& b) {
     eg_io.wait(b);
     int want = 0;
     if (b.post.compare_exchange_strong(want, 1, std::memory_order_acq_rel)) {
-        const int hd = pk.eg_hd;
+        const int hd = pk.eg_hd, row = eg_row;
         for (const auto& d : b.dups) {
             const EgRead& r = b.reads[(size_t) d.first];
-            std::memcpy(d.second.first, r.dst, (size_t) hd);
+            std::memcpy(d.second.first, r.dst, (size_t) row);
             std::memcpy(d.second.second, r.scales, (size_t) hd / 32);
         }
         if (ds4_dbg("ds4-dbg-eg") && pk.eg_hd >= 32) {   // DBG: a row whose IQ4_NL block scale is not finite
@@ -118,13 +112,13 @@ void Model::Impl::eg_finish(EgBatch& b) {
             for (size_t i = 0; i < b.reads.size(); ++i) {
                 const EgRead& r = b.reads[i];
                 if (!b.ok[i]) {   // (a failed read: zeros, its gate adds nothing; not kept)
-                    std::memset(r.dst, 0, (size_t) hd);
+                    std::memset(r.dst, 0, (size_t) row);
                     std::memset(r.scales, 0, (size_t) hd / 32);
                     continue;
                 }
                 if (uint8_t* c = eg_cache.put(r.key)) {
-                    std::memcpy(c, r.dst, (size_t) hd);
-                    std::memcpy(c + hd, r.scales, (size_t) hd / 32);
+                    std::memcpy(c, r.dst, (size_t) row);
+                    std::memcpy(c + row, r.scales, (size_t) hd / 32);
                 }
             }
         }

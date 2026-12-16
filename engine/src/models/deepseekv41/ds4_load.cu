@@ -635,6 +635,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
               std::to_string(g.ix_hd) + ", experts per token " + std::to_string(g.k_exp) + ")";
         return false;
     }
+    if (!read_engram_formats(err)) return false;
     freqs_win = rope_freqs(g.rd, 0, g.rope_theta, g.factor, g.beta_fast, g.beta_slow);
     freqs_comp = rope_freqs(g.rd, g.orig_ctx, g.comp_theta, g.factor, g.beta_fast, g.beta_slow);
 
@@ -1005,7 +1006,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         if (!dalloc(d, d.attn_scr.rows, (size_t) d.attn_scr.max_t * topk_stride() * g.hd, err)) return false;
         if (!g.eg_layers.empty()) {
             const int cols = (pk.eg_ngram - 1) * pk.eg_heads;
-            ok = dalloc(d, d.eg_rows, W * cols * (pk.eg_hd + pk.eg_hd / 32), err) &&
+            ok = dalloc(d, d.eg_rows, W * eg_token_bytes(), err) &&
                  dalloc(d, d.eg_x, W * cols * pk.eg_hd, err) && dalloc(d, d.eg_kv, W * (g.hc + 1) * D, err);
             if (!ok) return false;
         }
@@ -1132,7 +1133,7 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
     if (pk.eg_layers > 0) {
         // the Engram rows' reader: threads enough to keep an SSD's queue busy (reads from the page cache need few);
         // the row cache a small share of the RAM free (STRATA_DS4_ENGRAM_CACHE_MB: its size, 0 off; STRATA_DS4_ENGRAM_THREADS)
-        const size_t row = (size_t) pk.eg_hd + pk.eg_hd / 32;
+        const size_t row = eg_slot();
 #if defined(_WIN32)
         // (Windows: each thread's ReadFile is synchronous, so the threads are the queue depth - Project Maya: a 28K-token
         //  prompt in one chunk, 10 threads 17.1 s, 64 13.4 s on a 20-core PC.  Here (6 cores, shipped profile) 64 readers
@@ -1169,44 +1170,8 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         }
 #endif
         eg_io.start(paths, nth, eg_direct);
-        for (int li = 0; li < pk.eg_layers; ++li) {
+        for (int li = 0; li < pk.eg_layers; ++li)
             eg_win.emplace_back(new EgBatch());
-            const std::string id = std::to_string(g.eg_layers[(size_t) li]);
-            const Tensor* tw = pk.get("layers." + id + ".engram.embed.weight");
-            // The row layout the reader and the dequant take.  A type not here (or no tensor at all) would be read
-            // as some other format's bytes - the old code then read the scale tensor of a pack that has none and
-            // crashed in eg_issue - so refuse the pack once, with the type's name, before any token is read.
-            int fmt;
-            if (tw == nullptr) {
-                std::fprintf(stderr, "error: ds4: Engram layer %s: engram.embed.weight is missing from the pack\n", id.c_str());
-                std::exit(2);
-            } else if (tw->dtype == "MXFP8") {
-                fmt = 0;
-            } else if (tw->dtype == "Q6_K") {
-                fmt = 1;
-            } else if (tw->dtype == "IQ4_NL") {
-                fmt = 2;
-            } else if (pk.get("layers." + id + ".engram.embed.scale") != nullptr) {
-                fmt = 3;   // (an old pack: FP8 codes in one tensor, their E8M0 scales in another)
-            } else {
-                std::fprintf(stderr,
-                             "error: ds4: Engram layer %s: engram.embed.weight type %s is not one the Engram reader handles "
-                             "(MXFP8, Q6_K, IQ4_NL)\n",
-                             id.c_str(), tw->dtype.c_str());
-                std::exit(2);
-            }
-            if (fmt == 1 && pk.eg_hd % 256 != 0) {
-                err = "Engram layer " + id + ": Q6_K rows of " + std::to_string(pk.eg_hd) +
-                      " values (not whole superblocks of 256)";
-                return false;
-            }
-            if (fmt == 2 && pk.eg_hd % 32 != 0) {
-                err = "Engram layer " + id + ": IQ4_NL rows of " + std::to_string(pk.eg_hd) +
-                      " values (not whole blocks of 32)";
-                return false;
-            }
-            eg_fmt.push_back((uint8_t) fmt);
-        }
     }
     prof.assign((size_t) (g.nl + g.n_mtp) * g.n_exp, 0u);
     std::error_code profile_ec;
@@ -1228,6 +1193,38 @@ bool Model::Impl::load(const Options& opt, std::string& err) {
         }
     }
     prof_load = prof;
+    return true;
+}
+
+bool Model::Impl::read_engram_formats(std::string& err) {
+    eg_fmt.clear();
+    for (int li = 0; li < pk.eg_layers; ++li) {
+        const std::string id = std::to_string(g.eg_layers[(size_t) li]);
+        const Tensor* tw = pk.get("layers." + id + ".engram.embed.weight");
+        // The row layout the reader and the dequant take.  A type not here (or no tensor at all) would be read
+        // as some other format's bytes - the old code then read the scale tensor of a pack that has none and
+        // crashed in eg_issue - so refuse the pack once, with the type's name, before any token is read.
+        if (tw == nullptr) {
+            std::fprintf(stderr, "error: ds4: Engram layer %s: engram.embed.weight is missing from the pack\n",
+                         id.c_str());
+            std::exit(2);
+        }
+        const int fmt = find_engram_format(tw->dtype, pk.get("layers." + id + ".engram.embed.scale") != nullptr);
+        if (fmt < 0) {
+            std::fprintf(stderr,
+                         "error: ds4: Engram layer %s: engram.embed.weight type %s is not one the Engram reader "
+                         "handles (MXFP8, Q6_K, IQ4_NL, Q5_K, Q8_0)\n",
+                         id.c_str(), tw->dtype.c_str());
+            std::exit(2);
+        }
+        if (pk.eg_hd % engram_block_values(fmt) != 0) {
+            err = "Engram layer " + id + ": " + tw->dtype + " rows of " + std::to_string(pk.eg_hd) +
+                  " values (not whole blocks of " + std::to_string(engram_block_values(fmt)) + ")";
+            return false;
+        }
+        eg_fmt.push_back((uint8_t) fmt);
+    }
+    eg_row = get_engram_code_bytes(eg_fmt, pk.eg_hd);
     return true;
 }
 

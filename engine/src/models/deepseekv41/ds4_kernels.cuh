@@ -203,14 +203,15 @@ struct RingBatch {
 };
 void ring_restore_batch(const RingBatch& b, int64_t p0, int n, int keep, int T, int d, cudaStream_t s);
 
-/// Engram.  rows: n rows of hd values -> out F32 [n * hd].  fmt, the pack's row layout: 0 FP8 E4M3 values with E8M0
-/// scales (scales: n x (hd / 32)); 1 ggml Q6_K superblocks (hd / 256 of 210 bytes at the start of each row's hd bytes;
-/// no scales), decoded as ggml's dequantize_row_q6_K; 2 ggml IQ4_NL blocks (hd / 32 of 18 bytes, an fp16 d and 16
-/// nibble bytes at the start of each row's hd bytes; no scales), decoded as ggml's dequantize_row_iq4_nl.
-void engram_dequant(const uint8_t* rows, const uint8_t* scales, int n, int hd, float* out, cudaStream_t s, int fmt = 0);
-/// The same over the host's per-token layout (a chunk): token t's cols rows, then their scales, `per` bytes a token;
-/// T tokens -> out F32 [T * cols][hd].
-void engram_dequant_tok(const uint8_t* src, size_t per, int cols, int T, int hd, float* out, cudaStream_t s,
+/// Engram.  rows: n rows of hd values, `row` bytes apart (get_engram_code_bytes) -> out F32 [n * hd].  fmt, the pack's
+/// row layout (EngramFormat, ds4_engram_rows.hpp): the FP8 formats' E4M3 values with E8M0 scales (scales: n x
+/// (hd / 32)); the ggml types' blocks at the start of each row (Q6_K, IQ4_NL, Q5_K, Q8_0; their scales inside, `scales`
+/// unused), decoded as ggml's dequantize_row_*.
+void engram_dequant(const uint8_t* rows, const uint8_t* scales, int n, int hd, int row, float* out, cudaStream_t s,
+                    int fmt = 0);
+/// The same over the host's per-token layout (a chunk): token t's cols rows (`row` bytes each), then their scales,
+/// `per` bytes a token; T tokens -> out F32 [T * cols][hd].
+void engram_dequant_tok(const uint8_t* src, size_t per, int cols, int T, int hd, int row, float* out, cudaStream_t s,
                         int fmt = 0);
 /// h[t][k] += gate[t][k] * value[t] with the gate from the normalized dot of h[t][k] * w[k] * key[t][k]
 /// (kv[t] = [key hc x dim | value dim]).

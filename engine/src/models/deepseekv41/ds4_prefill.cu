@@ -185,7 +185,7 @@ size_t Model::Impl::lay_chunk(Chunk& c, int C, uint8_t* base) const {
         put(c.pos, Z * kPicks), put(c.sg, Z * FF), put(c.su, Z * FF), put(c.sh16, Z * FF), put(c.h16, Z * FF);
         put(c.y, Z * D);
         if (c.has_first) put(c.emb, Z * D);
-        if (c.has_eg) put(c.eg_rows, Z * cols * (ehd + ehd / 32));
+        if (c.has_eg) put(c.eg_rows, Z * eg_token_bytes());
     }
     return off;
 }
@@ -206,10 +206,9 @@ size_t Model::Impl::lay_prompt(Chunk& c, int C, uint8_t* device, uint8_t* host, 
         at = (size_t) (0 - (uintptr_t) host) % 4096;
         put(c.stage, (size_t) c.S * c.stage_stride);
     }
-    const size_t cols = (size_t) (pk.eg_ngram - 1) * pk.eg_heads, ehd = (size_t) pk.eg_hd;
     for (int sl = 0; sl < 2; ++sl) {
         if (c.has_first) put(c.emb_host[sl], (size_t) C * g.dim);
-        if (c.has_eg) put(c.eg_host[sl], (size_t) C * pk.eg_layers * cols * (ehd + ehd / 32));
+        if (c.has_eg) put(c.eg_host[sl], (size_t) C * pk.eg_layers * eg_token_bytes());
     }
     host_bytes = at + (c.S > 0 && host == nullptr ? 4095 : 0);
     return off + (size_t) c.ring_n * c.ring_stride;
@@ -1054,7 +1053,7 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
     // Engram, in slabs of 256 tokens
     if (l.eg >= 0) {
         const int cols = (pk.eg_ngram - 1) * pk.eg_heads, ehd = pk.eg_hd;
-        const size_t per = (size_t) cols * (ehd + ehd / 32);
+        const size_t per = eg_token_bytes();
         const int slot = wp.eg_slot >= 0 ? wp.eg_slot : wp.k % 2;   // (read ahead by the run: two in flight)
         uint8_t* host = c.eg_host[slot] + (size_t) l.eg * c.C * per;
         CK(gpu::copy_async(c.eg_rows, host, (size_t) T * per, cudaMemcpyHostToDevice, s));
@@ -1062,7 +1061,8 @@ bool Model::Impl::layer_chunk(Layer& L0, int mi, int64_t p0, int T, const WinPla
         CK(gpu::record_event(c.eg_ev[slot], s));
         for (int s0 = 0; s0 < T; s0 += 256) {
             const int ns = std::min(256, T - s0);
-            engram_dequant_tok(c.eg_rows + (size_t) s0 * per, per, cols, ns, ehd, c.eg_x, s, (int) eg_fmt[(size_t) l.eg]);
+            engram_dequant_tok(c.eg_rows + (size_t) s0 * per, per, cols, ns, ehd, eg_row, c.eg_x, s,
+                               (int) eg_fmt[(size_t) l.eg]);
             x3::rows_f16(c.eg_x, cols * ehd, nullptr, ns, cols * ehd, c.eg_x16, s);
             if (!gemm(d, c, l.eg_wkv, c.eg_x16, cols * ehd, ns, c.eg_kv, (H + 1) * D, 0.0f, err)) return false;
             engram_gate(c.h + (size_t) s0 * H * D, c.eg_kv, l.eg_w, H, D, ns, g.eps, s);
@@ -1529,7 +1529,7 @@ bool Model::Impl::run_dev_layers(int di, const Run& run, std::string& err) {
         if (L[(size_t) il].eg >= 0)
             for (int k = 0; k < nk; ++k)
                 if (run.runs(k, il)) egu.push_back({L[(size_t) il].eg, k});
-    const size_t eg_per = (size_t) (pk.eg_ngram - 1) * pk.eg_heads * (pk.eg_hd + pk.eg_hd / 32);
+    const size_t eg_per = eg_token_bytes();
     auto read_eg = [this, &c, &run, &egu, eg_per](size_t u) {
         if (u >= 2) gpu::synchronize_event(c.eg_ev[u % 2]);
         const int li = egu[u].first, k = egu[u].second;
@@ -1713,7 +1713,7 @@ bool Model::Impl::run_dev_chunks(int di, const Run& run, std::string& err) {
     for (const Layer& l0 : L)
         for (int m = 0; m < l0.nm; ++m)
             if (member(l0, m).dev == di && !l0.mtp && l0.eg >= 0) egs.push_back(l0.eg);
-    const size_t eg_per = (size_t) (pk.eg_ngram - 1) * pk.eg_heads * (pk.eg_hd + pk.eg_hd / 32);
+    const size_t eg_per = eg_token_bytes();
     auto read_eg = [this, &c, &run, &egs, eg_per](int k) {
         if (k >= 2) gpu::synchronize_event(c.eg_ev[k % 2]);
         for (int li : egs)
