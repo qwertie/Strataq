@@ -24,9 +24,9 @@ export async function prepareModel(entry: ModelConfigEntry, log: (line: string) 
     let args = p.args ?? [];
     for (const flag of ['--pack', '--model', '--native', '--ple-gguf'])
         args = setArg(args, flag, undefined);
-    return { ...entry, config: { ...p, arch: p.arch ?? prepared.arch,
-        tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
-        args: [...getModelArgs(file, prepared, args), ...args] } };
+    const config = { ...p, arch: p.arch ?? prepared.arch };
+    return { ...entry, config: { ...config, tokenizer: p.tokenizer ?? path.join(prepared.pack, 'tokenizer'),
+        args: [...getModelArgs(file, prepared, args, getEngine(config).name), ...args] } };
 }
 
 /** Gets the command that starts the engine of a model configuration (one that prepareModel returned, if it has a

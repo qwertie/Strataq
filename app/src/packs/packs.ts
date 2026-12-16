@@ -18,7 +18,6 @@ import { findDrafterTensors, makeDrafterGguf } from './drafter-gguf.ts';
 import { buildDrafter, buildInFileDrafter, DRAFTER_ARCH, hasInFileDrafter } from './drafter-pack.ts';
 import { getShardPaths, readFileRange, readGguf, readGgufModel, type GgufModel, type GgufValue } from './gguf.ts';
 import { buildQwen38Pack, getTrunkLayerCount } from './qwen38-pack.ts';
-import { writeTokenizer } from './tokenizer-export.ts';
 
 /** A model whose pack is ready. */
 export interface PreparedModel {
@@ -38,7 +37,7 @@ export interface PreparedModel {
 
 /** Pack format version of each model architecture Strataq runs. Raising one makes every pack of that architecture
  *  made before be made again. */
-const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 1, deepseek41: 1, qwen35moe: 1 };
+const PACK_VERSIONS: Readonly<Record<string, number>> = { qwen4exp: 1, deepseek41: 1, qwen35moe: 2 };
 
 /** The file in a pack that records what it was made from; written last, so a pack without it is unfinished. */
 const SOURCE_FILE = 'strataq-source.json';
@@ -132,14 +131,14 @@ export function getPackFolder(file: string): string {
     return path.join(path.dirname(file), PACKS_FOLDER, getModelBaseName(file));
 }
 
-/** Gets the engine arguments that name a prepared model's files, which go before a model configuration's own
- *  arguments: its pack and its file, and for a Qwen model, its expert ranking, where to save what it learns of its
- *  experts' use and its drafter, unless the model configuration's `args` choose others. */
-export function getModelArgs(file: string, { arch, pack, drafter, expertProfile }: PreparedModel,
-    args: readonly string[]): string[] {
-    if (arch === 'qwen35moe')
-        return ['--model', file];       // Qwen3.6's engine reads its GGUF without a pack; the pack is its tokenizer
-    if (arch !== 'qwen4exp')
+/** Gets the engine arguments that name a prepared model's files for the engine program `engine`, which go before a
+ *  model configuration's own arguments: its pack and its file, and for strata-qwen4, its expert ranking, where to
+ *  save what it learns of its experts' use and its drafter, unless the model configuration's `args` choose others. */
+export function getModelArgs(file: string, { pack, drafter, expertProfile }: PreparedModel, args: readonly string[],
+    engine: string): string[] {
+    if (engine === 'strata-q36')
+        return ['--model', file];       // Qwen3.6's own engine reads its GGUF; the pack is its tokenizer
+    if (engine !== 'strata-qwen4')
         return ['--pack', pack];
     return ['--pack', pack, '--model', file,
         ...expertProfile && getArg(args, '--expert-profile') === undefined ? ['--expert-profile', expertProfile] : [],
@@ -190,7 +189,8 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         : [...getShardPaths(file), ...drafter ? [...drafter.files,
             path.join(STRATAQ_FOLDER, 'data', 'draft_vocab.bin')] : []];
     const source = JSON.stringify({ version, arch, files: await Promise.all(sources.map(describeFile)) });
-    const expertProfile = arch === 'qwen4exp' ? await findExpertProfile(pack, metadata) : undefined;
+    const isQwen = arch === 'qwen4exp' || arch === 'qwen35moe';
+    const expertProfile = isQwen ? await findExpertProfile(pack, metadata) : undefined;
     const prepared = { arch, pack, ...drafter && { drafter: path.join(pack, 'mtp') },
         ...expertProfile && { expertProfile } };
     if (await isPackCurrent(pack, source))
@@ -198,7 +198,7 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
     log(describePreparing());
 
     // The engine's record of the user's routings stays, even if making the pack fails
-    const learned = arch === 'qwen4exp' ? path.join(pack, LEARNED_PROFILE) : undefined;
+    const learned = isQwen ? path.join(pack, LEARNED_PROFILE) : undefined;
     await Promise.all((await readdir(pack).catch(() => [])).map(name => path.join(pack, name))
         .filter(entry => entry !== learned).map(entry => rm(entry, { recursive: true, force: true })));
     if (deepSeekFiles) {
@@ -207,13 +207,11 @@ async function preparePackCore(file: string, pack: string, log: (line: string) =
         await copyFile(path.join(STRATAQ_FOLDER, 'data', 'dsv41', getDeepSeekProfile(file)),
             path.join(pack, 'expert-profile.bin'));
     }
-    else if (arch === 'qwen4exp') {
+    else {
         await buildQwen38Pack(file, pack, log);
         if (prepared.drafter)
             await drafter!.build(prepared.drafter, log);
     }
-    else
-        await writeTokenizer((await readGguf(file)).metadata, path.join(pack, 'tokenizer'));
     const outputs = (await readdir(pack, { recursive: true, withFileTypes: true }))
         .filter(entry => entry.isFile()).map(entry => path.join(entry.parentPath, entry.name))
         .filter(output => output !== learned);

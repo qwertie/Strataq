@@ -11,6 +11,9 @@ export interface EngineProgram {
     formerNames?: readonly string[];
     /** The model configuration `arch` value of its model. */
     arch: string;
+    /** Other `arch` values it runs. An engine whose own `arch` another engine runs this way runs only when a model
+     *  configuration names it in `exe`. */
+    otherArchs?: readonly string[];
     /** Short name of its model, for readers. */
     model: string;
     /** Files of which a model pack for this engine has at least one; empty if the engine takes no pack. */
@@ -19,10 +22,11 @@ export interface EngineProgram {
 
 /** The engine programs. A family's main engine comes before its others: `getEngine` picks the first of a family. */
 export const ENGINES: readonly EngineProgram[] = [
-    { name: 'strata-qwen4', formerNames: ['strata-q38'], arch: 'qwen4exp', model: 'Qwen3.8 and Qwen4',
-        packFiles: ['native_experts.txt', 'index.txt'] },
+    { name: 'strata-qwen4', formerNames: ['strata-q38'], arch: 'qwen4exp', otherArchs: ['qwen35moe'],
+        model: 'Qwen3.8 and Qwen4', packFiles: ['native_experts.txt', 'index.txt'] },
     { name: 'strata-ds41', arch: 'deepseek41', model: 'DeepSeek V4.1', packFiles: ['ds4.txt'] },
-    // Qwen3.6 takes a GGUF through --model, so a pack folder cannot identify it.
+    // Qwen3.6's own engine, which strata-qwen4 replaces. It takes a GGUF through --model, so a pack folder cannot
+    // identify it.
     { name: 'strata-q36', arch: 'qwen35moe', model: 'Qwen3.6', packFiles: [] },
 ];
 
@@ -215,12 +219,17 @@ export interface EngineCheck {
     addons?: ModelAddon[];
 }
 
-/** Gets the engine program that runs a model configuration's model: from its `arch` or executable name, else its
- *  family's main engine. */
+/** Gets the engine program that runs a model configuration's model: the one its executable name names if that one
+ *  runs its `arch`, else the first that runs its `arch`, else the one its executable name names, else its family's
+ *  main engine. */
 export function getEngine(config: ModelConfig): EngineProgram {
     const family = getFamily(config);
-    return ENGINES.find(e => e.arch === config.arch)
-        ?? (config.exe ? findEngineOfProgram(config.exe) : undefined)
+    const named = config.exe ? findEngineOfProgram(config.exe) : undefined;
+    const runs = (e: EngineProgram) =>
+        config.arch !== undefined && [e.arch, ...e.otherArchs ?? []].includes(config.arch);
+    return (named && runs(named) ? named : undefined)
+        ?? ENGINES.find(runs)
+        ?? named
         ?? (!config.arch && /q36|qwen3\.?6/i.test(config.exe ?? '') ? ENGINES.find(e => e.arch === 'qwen35moe')
             : undefined)
         ?? ENGINES.find(e => getFamily({ arch: e.arch }) === family)!;

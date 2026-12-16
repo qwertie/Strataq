@@ -44,9 +44,10 @@ const QWEN4_ENGINE_TYPES: EngineTypes = {
     isDrafterOptional: true,
 };
 
-/** The types each model family's engine runs, by the `arch` of its model configurations. */
+/** The types each model family's engine runs, by the `arch` of its model configurations. strata-qwen4 runs Qwen3.6
+ *  too; strata-q36, which runs it only when a model configuration names it, has QWEN36_ENGINE_TYPES' limits. */
 const ENGINE_TYPES: Readonly<Record<string, EngineTypes>> = {
-    qwen4exp: QWEN4_ENGINE_TYPES, qwen35moe: QWEN36_ENGINE_TYPES,
+    qwen4exp: QWEN4_ENGINE_TYPES, qwen35moe: QWEN4_ENGINE_TYPES,
 };
 
 /** The types an engine runs a model's weights in. */

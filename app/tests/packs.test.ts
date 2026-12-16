@@ -205,13 +205,16 @@ describe('model configurations', () => {
         + 'configuration chooses others', () => {
         const prepared = { arch: 'qwen4exp', pack: 'P', drafter: 'P/mtp', expertProfile: 'E.bin' };
         const save = path.join('P', 'expert-profile.bin');
-        expect(getModelArgs('M.gguf', prepared, [])).toEqual(['--pack', 'P', '--model', 'M.gguf',
+        const q = 'strata-qwen4';
+        expect(getModelArgs('M.gguf', prepared, [], q)).toEqual(['--pack', 'P', '--model', 'M.gguf',
             '--expert-profile', 'E.bin', '--expert-profile-save', save, '--expert-cache', 'auto', '--mtp', 'P/mtp']);
         expect(getModelArgs('M.gguf', prepared, ['--expert-profile', 'mine.bin', '--expert-profile-save', 'mine.bin',
-            '--expert-cache', '0', '--mtp', 'other'])).toEqual(['--pack', 'P', '--model', 'M.gguf']);
-        expect(getModelArgs('M.gguf', { arch: 'qwen4exp', pack: 'P' }, [])).toEqual(['--pack', 'P', '--model',
+            '--expert-cache', '0', '--mtp', 'other'], q)).toEqual(['--pack', 'P', '--model', 'M.gguf']);
+        expect(getModelArgs('M.gguf', { arch: 'qwen4exp', pack: 'P' }, [], q)).toEqual(['--pack', 'P', '--model',
             'M.gguf', '--expert-profile-save', save, '--expert-cache', 'auto']);
-        expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [])).toEqual(['--pack', 'P']);
+        expect(getModelArgs('M.gguf', { arch: 'deepseek41', pack: 'P' }, [], 'strata-ds41')).toEqual(['--pack', 'P']);
+        expect(getModelArgs('M.gguf', { arch: 'qwen35moe', pack: 'P' }, [], 'strata-q36')).toEqual(['--model',
+            'M.gguf']);
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {
@@ -310,22 +313,33 @@ describe('model configurations', () => {
         expect(existsSync(out + '.part')).toBe(false);
     });
 
-    it('makes a Qwen3.6 pack once and passes its files to the engine without saving them', async () => {
+    it("makes a Qwen3.6 pack once and passes its files to strata-qwen4, or to strata-q36 if named, without saving "
+        + 'them', async () => {
         const folder = path.join(scratch, 'qwen36');
         await mkdir(folder);
         const file = path.join(folder, 'Q36.gguf');
-        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['tokenizer.ggml.model', 'gpt2'],
+        // One trunk layer and an MTP block (blk.1), which the pack leaves out
+        const layer = (n: number) => [f32Tensor(`blk.${n}.ffn_gate_inp.weight`, [32, 2], i => i),
+            f32Tensor(`blk.${n}.attn_norm.weight`, [32], i => i),
+            ...['gate', 'up', 'down'].map(role => q8Tensor(`blk.${n}.ffn_${role}_exps.weight`, [32, 2, 2], n))];
+        await writeFile(file, makeGguf([['general.architecture', 'qwen35moe'], ['qwen35moe.block_count', 2],
+            ['qwen35moe.nextn_predict_layers', 1], ['tokenizer.ggml.model', 'gpt2'],
             ['tokenizer.ggml.pre', 'qwen35'], ['tokenizer.ggml.tokens', ['a', 'b', 'ab']],
-            ['tokenizer.ggml.merges', ['a b']], ['tokenizer.chat_template', '{{ messages }}']], []));
+            ['tokenizer.ggml.merges', ['a b']], ['tokenizer.chat_template', '{{ messages }}']],
+        [...layer(0), ...layer(1)]));
         const entry = { name: 'q', file: path.join(scratch, 'strata-q.json'),
             config: { model: folder, args: ['--max-context', '4096'] } };
         const steps: string[] = [];
         const prepared = await prepareModel(entry, line => steps.push(line));
-        expect(prepared.config).toMatchObject({ arch: 'qwen35moe',
-            tokenizer: path.join(getPackFolder(file), 'tokenizer'),
-            args: ['--model', file, '--max-context', '4096'] });
+        const pack = getPackFolder(file);
+        expect(prepared.config).toMatchObject({ arch: 'qwen35moe', tokenizer: path.join(pack, 'tokenizer'),
+            args: ['--pack', pack, '--model', file, '--expert-profile-save', path.join(pack, 'expert-profile.bin'),
+                '--expert-cache', 'auto', '--max-context', '4096'] });
         expect(entry.config).toEqual({ model: folder, args: ['--max-context', '4096'] });
         expect((await Tokenizer.load(prepared.config.tokenizer!)).encode('ab', true)).toEqual([2]);
+        const index = (await readFile(path.join(pack, 'index.txt'), 'utf8')).trimEnd().split('\n').slice(2);
+        expect(index.map(l => l.split(' ')[0]).sort())
+            .toEqual(['blk.0.attn_norm.weight', 'blk.0.ffn_gate_inp.weight']);
         expect(steps.length).toBeGreaterThan(0);
         steps.length = 0;
         await prepareModel(entry, line => steps.push(line));
@@ -333,10 +347,12 @@ describe('model configurations', () => {
         expect((await prepareModel(prepared)).config.args).toEqual(prepared.config.args);
         const relative = { ...entry, config: { ...entry.config, cwd: 'qwen36', model: 'Q36.gguf' } };
         expect((await prepareModel(relative)).config.args).toEqual(prepared.config.args);
-        await rm(path.join(getPackFolder(file), 'tokenizer', 'vocab.json'));
+        const own = { ...entry, config: { ...entry.config, exe: 'strata-q36.exe', arch: 'qwen35moe' } };
+        expect((await prepareModel(own)).config.args).toEqual(['--model', file, '--max-context', '4096']);
+        await rm(path.join(pack, 'tokenizer', 'vocab.json'));
         await Promise.all([prepareModel(entry, line => steps.push(line)),
             prepareModel(relative, line => steps.push(line))]);
-        expect(steps.filter(line => line.startsWith('Preparing'))).toHaveLength(1);
+        expect(steps.filter(line => line.startsWith('index.txt'))).toHaveLength(1);
         expect((await Tokenizer.load(prepared.config.tokenizer!)).encode('ab', true)).toEqual([2]);
     });
 

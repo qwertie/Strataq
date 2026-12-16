@@ -51,7 +51,9 @@ describe('findMissingBuildTools', () => {
 
 describe('getEngine', () => {
     it('picks the engine by the configured arch, else the family implied by the program name', () => {
-        expect(getEngine({ arch: 'qwen35moe' }).name).toBe('strata-q36');
+        expect(getEngine({ arch: 'qwen35moe' }).name).toBe('strata-qwen4');
+        expect(getEngine({ arch: 'qwen35moe', exe: 'C:\\q36\\strata-q36.exe' }).name).toBe('strata-q36');
+        expect(getEngine({ arch: 'qwen35moe', exe: './build/strata-qwen4-base.exe' }).name).toBe('strata-qwen4');
         expect(getEngine({ arch: 'deepseek41' }).name).toBe('strata-ds41');
         expect(getEngine({ exe: './engine-dsv41/strata-dsv41.exe' }).name).toBe('strata-ds41');
         expect(getEngine({ exe: './build/strata-q36.exe' }).name).toBe('strata-q36');
@@ -257,7 +259,7 @@ describe('with a temporary folder', () => {
             .toEqual(['--drafter', 'off', '--lookup-chain', '3', '--lookahead', '0']);
         expect(getArgs({ args: ['--spec-min-p', '0.1'], mtp: false, arch: 'deepseek41' }))
             .toEqual(['--drafter', 'off', '--lookahead', '0', '--dspark', 'none']);
-        expect(getArgs({ args, mtp: false, arch: 'qwen35moe' })).toEqual(args.slice(2));
+        expect(getArgs({ args, mtp: false, arch: 'qwen35moe', exe: 'strata-q36.exe' })).toEqual(args.slice(2));
     });
 
     /** Gets the engine folders of a checkout in the temporary folder. */

@@ -18,10 +18,11 @@ describe('conversation sizes', () => {
         expect(findSizedModel({ arch: 'qwen4exp', model: 'C:/Strataq-qwen4/Qwen3.8-Flash-Next.gguf' }))
             .toBe('qwen38');
         expect(findSizedModel({ arch: 'qwen4exp', model: 'C:\\models\\Qwen4-35B-A3B\\' })).toBe('qwen4');
-        expect(findSizedModel({ exe: './build/strata-q36' })).toBe('qwen36');
+        expect(findSizedModel({ exe: './build/strata-q36' })).toBe('qwen36-own');
         expect(findSizedModel({ exe: './engine/strata-dsv41.exe' })).toBe('deepseek41');
         expect(findSizedModel({ exe: './strata-qwen4.exe', arch: 'deepseek41' })).toBe('deepseek41');
         expect(findSizedModel({ exe: './my-engine', arch: 'qwen35moe' })).toBe('qwen36');
+        expect(findSizedModel({ exe: './strata-q36.exe', arch: 'qwen35moe' })).toBe('qwen36-own');
         expect(findSizedModel({})).toBeUndefined();
     });
 

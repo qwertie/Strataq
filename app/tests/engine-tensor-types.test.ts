@@ -20,9 +20,10 @@ describe('findUnsupportedTypes', () => {
         expect(findUnsupportedTypes('qwen4exp', unsupported, 5)).toEqual(['TQ1_0']);
     });
 
-    it('checks the MTP block of a Qwen3.6 model, which its engine always loads', () => {
+    it('checks the trunk of a Qwen3.6 model, whose MTP block strata-qwen4 only switches off, as Qwen3.8\'s', () => {
         const model = [...experts(0, 'Q4_K', 'Q5_K'), ...experts(1, 'IQ2_XXS', 'TQ2_0')];
-        expect(findUnsupportedTypes('qwen35moe', model, 1)).toEqual(['TQ2_0']);
+        expect(findUnsupportedTypes('qwen35moe', model, 1)).toEqual([]);
+        expect(findUnsupportedTypes('qwen35moe', model, 2)).toEqual(['TQ2_0']);
     });
 
     it('refuses a down type whose block does not divide the expert width (Qwen3.8: 640)', () => {
@@ -38,9 +39,9 @@ describe('findUnsupportedTypes', () => {
         const model = [tensor('blk.0.attn_qkv.weight', 'Q4_1'), tensor('output.weight', 'TQ1_0'),
             tensor('blk.0.ffn_up_shexp.weight', 'BF16'), tensor('blk.0.nextn.eh_proj.weight', 'F16'),
             tensor('blk.0.ssm_alpha.weight', 'Q4_1'), tensor('token_embd.weight', 'Q2_K')];
-        expect(findUnsupportedTypes('qwen35moe', model)).toEqual(['Q4_1', 'TQ1_0', 'BF16', 'F16']);
         // strata-qwen4 reads float projections from the pack
         expect(findUnsupportedTypes('qwen4exp', model)).toEqual(['Q4_1', 'TQ1_0']);
+        expect(findUnsupportedTypes('qwen35moe', model)).toEqual(['Q4_1', 'TQ1_0']);
     });
 
     it('limits no type of an engine without a table (DeepSeek)', () => {
