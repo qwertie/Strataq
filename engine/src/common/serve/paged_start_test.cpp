@@ -22,7 +22,8 @@ int main() {
             const std::string f = flag, v = value;
             const bool valid = v.empty() ||   // (an empty value is none: the setting keeps its default)
                 (f == "--prompt-order" ? v == "auto" || v == "layer" || v == "chunk" :
-                 v == "on" || v == "off" || (v == "auto" && (f == "--copy-back" || f == "--remote-experts")));
+                 v == "on" || v == "off" ||
+                     (v == "auto" && (f == "--copy-back" || f == "--remote-experts" || f == "--drafter")));
             check(parse_option(flag, value) == (valid ? -1 : 2), "word-choice acceptance");
         }
     }
