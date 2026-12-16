@@ -23,7 +23,7 @@ namespace strata::core {
 inline int64_t residual_streams(const ModelGeometry& g) { return g.has_hyper_connections() ? g.hc : 1; }
 /// Floats of one token's residual.
 inline int64_t residual_floats(const ModelGeometry& g) { return residual_streams(g) * g.n_embd; }
-/// The hyper-connection shapes (all zero for a plain residual).
+/// The hyper-connection shapes (hc and hc_lr are zero for a plain residual).
 inline strata::kernels::GrShapes residual_gr_shapes(const ModelGeometry& g) { return {g.n_embd, g.hc, g.hc_lr}; }
 
 /// Which residual read: before the mixer, before the MoE, or before the output head (which writes nothing back).

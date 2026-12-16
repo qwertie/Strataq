@@ -636,7 +636,10 @@ KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, bool force_resident) {
     p.pooled_rows = strata::kernels::qsa_has_indexer(s) ? max_cells / s.idx_block + 2 : 0;
     // A/B only: STRATA_KV_MAIN_OFF keeps every state fully resident
     static const bool main_off = strata::settings().is_on("kv-main-off", false);
-    if (g_kv_resident <= 0 || force_resident || main_off) return p;
+    // Dense attention (no indexer) reads every cell for every token, so a window smaller than the context cannot hold
+    // what one step needs: its states are always fully resident.
+    const bool dense = !strata::kernels::qsa_has_indexer(s);
+    if (g_kv_resident <= 0 || force_resident || main_off || dense) return p;
     const int64_t r = (std::max(g_kv_resident, qsa_kv_resident_min()) + s.page_size - 1) / s.page_size;
     if (r < p.pages) { p.mode = 1; p.slots = r; }
     return p;
@@ -1421,9 +1424,9 @@ bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t 
         }
     }
     const bool qsa = is_qsa_layer(g, layer);
+    // Each half's weights are found just before its read: with STRATA_HC_Q8 the two halves' bf16 views share one
+    // dequantization scratch, so finding the second half's would overwrite the first's before it is read.
     ResidualWeights rw[2];
-    if (!find_residual_weights(tables, g, layer, ResidualHalf::Mixer, stream, rw[0], err) ||
-        !find_residual_weights(tables, g, layer, ResidualHalf::Moe, stream, rw[1], err)) return false;
 // ---- half 1: the mixer
 float* R = bb.R;
     // R0.11: WHICH STAGES TO RUN.  `stage_prefix == 0` means "as `half` says", so every caller that predates
@@ -1435,6 +1438,7 @@ float* R = bb.R;
     const bool run4 = stage_prefix > 0 ? (stage_prefix >= 5) : (half == 0 || half == 2);        // R0.9: this is the MIXER half, and `half == 2` skips it entirely.  A `half` of 1 or 0 runs it,
     // and 0 is what every caller before this used.
     if (run0) {
+    if (!find_residual_weights(tables, g, layer, ResidualHalf::Mixer, stream, rw[0], err)) return false;
 st_begin(layer, 0, stream);
     if (fused) {
         strata::kernels::FusedGrArgs fa;
@@ -1459,6 +1463,7 @@ st_begin(layer, 0, stream);
     // R0.9: the FFN front and the ROUTER.  It reads `bb.mixed`/`bb.inject`, which the mixer left -
     // the same contract `block_layer_post` has, and the reason the two are only meaningful in order.
     if (run3) {
+    if (!find_residual_weights(tables, g, layer, ResidualHalf::Moe, stream, rw[1], err)) return false;
 st_begin(layer, 3, stream);
     if (fused) {
         strata::kernels::FusedGrArgs fa;

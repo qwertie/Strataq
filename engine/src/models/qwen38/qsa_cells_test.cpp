@@ -12,7 +12,10 @@ namespace {
 int checks = 0;
 void check(bool ok, const char* label) {
     ++checks;
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", label); std::exit(1); }
+    if (ok)
+        return;
+    std::fprintf(stderr, "FAIL: %s\n", label);
+    std::exit(1);
 }
 int get_all_cells(const int32_t* ids) {
     return k::with_kernel_shape_and_cells(ids, []<class Shape, bool ALL_CELLS>() { return ALL_CELLS ? 1 : 0; });
