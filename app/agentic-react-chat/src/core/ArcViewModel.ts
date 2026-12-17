@@ -116,10 +116,7 @@ export class ArcViewModel {
         conversations: {} as Readonly<Record<string, ActiveConversation>>,
     });
 
-    protected readonly options: ArcViewModelOptions;
-
-    constructor(options: ArcViewModelOptions) {
-        this.options = options;
+    constructor(protected readonly options: ArcViewModelOptions) {
         const make = options.make ?? {};
         const storage = options.settingsStorage ?? makeLocalSettingsStorage();
         this.settings = make.settings?.(storage) ?? new SettingsStore(storage);

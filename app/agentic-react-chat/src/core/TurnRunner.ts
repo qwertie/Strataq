@@ -30,11 +30,7 @@ export class TurnRunner {
     /** The turns in progress of subagents' conversations, by conversation id. */
     protected readonly subagentTurns = new Map<string, ChatTurn>();
 
-    protected readonly vm: ArcViewModel;
-
-    constructor(vm: ArcViewModel) {
-        this.vm = vm;
-    }
+    constructor(protected readonly vm: ArcViewModel) {}
 
     /** Runs one agent turn of `conversation` after `priorTurns`, adding and saving its assistant
      *  turn; `wake`, if given, supplies the turn. Never throws: errors end up on the turn. */

@@ -19,13 +19,9 @@ export class ModelCatalog {
     });
     /** The latest lookup for each harness; older replies must not replace its result. */
     private readonly billingLoads = new Map<string, symbol>();
-    readonly harnesses: readonly AgentHarness[];
-    protected readonly settings: SettingsStore;
 
     /** `harnesses` must have distinct ids, and the first is the default. */
-    constructor(harnesses: readonly AgentHarness[], settings: SettingsStore) {
-        this.harnesses = harnesses;
-        this.settings = settings;
+    constructor(readonly harnesses: readonly AgentHarness[], protected readonly settings: SettingsStore) {
         if (harnesses.length === 0) {
             throw new Error('ModelCatalog requires at least one harness.');
         }

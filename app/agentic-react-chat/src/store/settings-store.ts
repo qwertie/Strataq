@@ -22,10 +22,7 @@ export class SettingsStore {
     /** The latest asynchronous save, after which the next one starts, so that the last one wins. */
     private saving: Promise<void> | undefined;
 
-    protected readonly storage: SettingsStorage;
-
-    constructor(storage: SettingsStorage = makeMemorySettingsStorage()) {
-        this.storage = storage;
+    constructor(protected readonly storage: SettingsStorage = makeMemorySettingsStorage()) {
         const loaded = storage.load();
         if (loaded instanceof Promise) {
             this.loading = loaded.then(values => this.merge(values), () => undefined);
