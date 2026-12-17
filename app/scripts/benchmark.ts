@@ -71,6 +71,7 @@ import {
     type TestSettings, type TransferSpeeds,
 } from '../src/base/benchmarks.ts';
 import { type SamplingRequest } from '../src/base/dialects.ts';
+import { findModelFamily, readCatalog } from '../src/downloads/catalog.ts';
 import {
     type EngineSetting, type EngineStats, type LiveValues, type MemoryInfo, type MemoryReport,
 } from '../src/base/engine-types.ts';
@@ -83,7 +84,7 @@ import { EngineRefusal } from '../src/engine/engine.ts';
 import { getEngineSettings } from '../src/engine/engine-help.ts';
 import { findModel, getEngineCommand } from '../src/engine/launch.ts';
 import { getBitsPerWeight, getShardPaths, readGguf } from '../src/packs/gguf.ts';
-import { getModelBaseName } from '../src/packs/packs.ts';
+import { getModelBaseName, readModelName } from '../src/packs/packs.ts';
 import { getSamplingKeys, LoadedModel } from '../src/server/model.ts';
 import { findFile, openInBrowser, serveFile } from '../src/server/http.ts';
 import { ModelConfigStore } from '../src/server/model-config-store.ts';
@@ -103,6 +104,8 @@ import { startStayingAwake, type LetSleep } from './common/stay-awake.ts';
 /** The checkout's folder, where `benchmarks/` is. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
 const RESULTS = path.join(CHECKOUT, 'benchmarks');
+/** The catalog of the models Strataq can download, which names the model's family. */
+const CATALOG = path.join(CHECKOUT, 'data', 'downloadable-models.json');
 /** The warm-up before generation is measured: at least this long and this many tokens. */
 const WARMUP = { seconds: 5, tokens: 100 };
 /** One trial's generation measurement: at least this long and this many tokens. */
@@ -501,7 +504,7 @@ async function measureInEngine(plan: Plan, args: Record<string, string | number>
         const engineExe = getEngineCommand(entry, logs, getCheckoutEngineFolders()).exe;
         return {
             inputs: {
-                model: getModelName(entry.config), ...await findQuant(entry),
+                model: await findModelName(entry), ...await findQuant(entry),
                 modelSpec: formatModelSpec(getModelWeights(s)),
                 commit: getCommit(),
                 engineSha256: createHash('sha256').update(await readFile(engineExe)).digest('hex'),
@@ -742,11 +745,17 @@ async function readTransferSpeeds(entry: ModelConfigEntry, logs: string): Promis
     };
 }
 
-/** Gets the model's name from the model configuration's family. */
-function getModelName(config: ModelConfig): string {
-    return getFamily(config) === 'deepseek41' ? 'DeepSeek-V4.1-Flash'
+/** Finds the model's name: its family's id in the download catalog (`DeepSeek-V4.1-Flash-1214`; 1017 keeps the
+ *  plain `DeepSeek-V4.1-Flash` of the results recorded before 1214), or else a guess from the model
+ *  configuration's family. */
+async function findModelName(entry: ModelConfigEntry): Promise<string> {
+    const model = await findModel(entry);
+    const family = model && 'file' in model ? findModelFamily(await readCatalog(CATALOG), model.file, model.arch,
+        await readModelName(model.file).catch(() => undefined)) : undefined;
+    const config = entry.config;
+    return family?.id ?? (getFamily(config) === 'deepseek41' ? 'DeepSeek-V4.1-Flash'
         : config.arch === 'qwen35moe' ? 'Qwen3.6-35B-A3B'
-        : findSizedModel(config) === 'qwen4' ? 'Qwen4-35B-A3B' : 'Qwen3.8-Flash-Next';
+        : findSizedModel(config) === 'qwen4' ? 'Qwen4-35B-A3B' : 'Qwen3.8-Flash-Next');
 }
 
 /** Finds the quant: its name from the model's file name (or a Strata-era model configuration's pack folder name),
