@@ -4,4 +4,5 @@
 # server's messages; close it to stop Strataq. --auto-expose lets other computers on your network use Strataq, unless
 # the Models tab's Connect section says otherwise. Arguments go to the server (--help lists them).
 app=/usr/lib/Strataq/app
-exec "$app/node/node" "$app/src/server/main.ts" --open --auto-expose "$@"
+exec "$app/node/node" --experimental-transform-types --disable-warning=ExperimentalWarning \
+    "$app/src/server/main.ts" --open --auto-expose "$@"

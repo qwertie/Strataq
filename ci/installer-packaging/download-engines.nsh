@@ -9,5 +9,6 @@
   IfSilent +3
   MessageBox MB_YESNO|MB_ICONQUESTION \
     "You need to download the engines for your card (GPU) before you can use any AI model. Download now?" IDNO +2
-  ExecWait '"$INSTDIR\app\node\node.exe" "$INSTDIR\app\src\server\get-engines.ts"'
+  ExecWait '"$INSTDIR\app\node\node.exe" --experimental-transform-types --disable-warning=ExperimentalWarning \
+    "$INSTDIR\app\src\server\get-engines.ts"'
 !macroend

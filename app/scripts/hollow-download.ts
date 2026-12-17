@@ -6,7 +6,7 @@
  *  The engine reads the zeros as weights, so its answers are nonsense, but loading a pack and answering exercises
  *  every tensor type and layout in it.
  *
- *      node scripts/hollow-download.ts <family> <pack...|--all> --to DIR [--addons pictures,drafter]
+ *      npm run hollow -- <family> <pack...|--all> --to DIR [--addons pictures,drafter]
  *          [--exe FILE [--lib-dir DIR] [--logs DIR] [-- engine arguments]]
  *
  *  The files go where the Models tab's downloads put them: DIR/<family>/<pack>, and the add-ons that --addons names

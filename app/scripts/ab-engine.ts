@@ -4,7 +4,7 @@
  *  speeds from the engine's own statistics, with each arm's median and geometric mean, and whether the arms
  *  answered the same.
  *
- *      node scripts/ab-engine.ts iq3_s A:exe=C:/a/strata-qwen4.exe B:exe=C:/b/strata-qwen4.exe [--rounds 4]
+ *      npm run ab -- iq3_s A:exe=C:/a/strata-qwen4.exe B:exe=C:/b/strata-qwen4.exe [--rounds 4]
  *          [--prompt-tokens 2048,14336]
  *
  *  An arm is NAME:key=value,... where `exe` replaces the model configuration's engine program, `xargs` appends engine

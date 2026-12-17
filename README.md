@@ -235,9 +235,9 @@ configurations written by Strata's setup (`strata-<name>.json`) work there too o
 - Apps connect to `http://127.0.0.1:8080/v1` (OpenAI Chat Completions, and the Responses API that Codex uses) or
   `http://127.0.0.1:8080` (Anthropic Messages). The Models tab shows the addresses and examples for Claude Code,
   Codex and OpenAI-compatible apps.
-- Without the page: `node app/src/server/main.ts --checkout . --load <config name>`, in the checkout, serves a model
-  configuration from the command line (`--help` lists the options; `--checkout` names the folder of the engine builds
-  and model configurations).
+- Without the page: `npm start -- --load <config name>`, in the checkout's `app/` folder, serves a model
+  configuration from the command line (`npm start -- --help` lists the options; `npm start` passes `--checkout ..`,
+  which names the folder of the engine builds and model configurations).
 - To measure your PC, double-click `Run-benchmark.cmd` (Windows) or run `./Run-benchmark.sh` (Linux) in the checkout.
   It asks which of your model configurations to measure, then adds the results to the `benchmarks` folder. The
   benchmarks page (`benchmarks.html` at the server's address) shows them beside other people's results.
@@ -274,7 +274,7 @@ computers may use Strataq:
 
 On the command line, `--network-exposed yes`, `no` or `auto` wins over the saved setting, and `--host ADDRESS`
 (where to listen) wins over both. `--api-key KEY` sets the key instead of the saved one; it is then always needed.
-`node app/src/server/main.ts --help` lists them.
+`npm start -- --help` in `app/` lists them.
 
 ## Models
 

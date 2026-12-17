@@ -11,6 +11,7 @@ import { deflateRawSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type GpuLibraries } from '../src/base/engines.ts';
+import { TYPESCRIPT_NODE_FLAGS } from '../src/base/node-flags.ts';
 import { findDownloadedChip, findInstalledLibraries, findLibraryFolder, findPathTooLong, findRocmVersion,
     getChipName, getLibraryFolder, planLibraryDownload }
     from '../src/downloads/gpu-libraries.ts';
@@ -192,8 +193,9 @@ describe('making the manifest', () => {
         const build = path.join(scratch, 'missing-kq');
         await mkdir(build, { recursive: true });
         await writeFile(path.join(build, 'CMakeCache.txt'), 'STRATA_MMQ_KQUANTS:BOOL=ON\n');
+        const packageEngines = path.resolve('../ci/installer-packaging/package-engines.ts');
         await expect(promisify(execFile)(process.execPath,
-            [path.resolve('../ci/installer-packaging/package-engines.ts'), build, 'test-missing-kq']))
+            [...TYPESCRIPT_NODE_FLAGS, packageEngines, build, 'test-missing-kq']))
             .rejects.toThrow(/build the K-quant prompt kernels before packaging/);
     });
 

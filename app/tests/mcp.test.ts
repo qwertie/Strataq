@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type ToolActivity } from '../src/base/mcp-types.ts';
+import { TYPESCRIPT_NODE_FLAGS } from '../src/base/node-flags.ts';
 import { readEventData } from '../src/base/server-events.ts';
 import { type Conversation } from '../src/chat/messages.ts';
 import { type OutputEvent } from '../src/chat/output-parser.ts';
@@ -16,8 +17,8 @@ import { chatWithTools } from '../src/server/tool-loop.ts';
 import { getFolders } from '../src/server/user-folders.ts';
 import { FAKE_TOOLS, PNG_BASE64, startHttpServer } from './fixtures/mcp-fake-server.ts';
 
-/** The fake MCP server program. */
-const FAKE = path.join(import.meta.dirname, 'fixtures', 'mcp-fake-server.ts');
+/** Node's arguments that run the fake MCP server program. */
+const FAKE = [...TYPESCRIPT_NODE_FLAGS, path.join(import.meta.dirname, 'fixtures', 'mcp-fake-server.ts')];
 
 describe('McpHub with a program as the server', () => {
     let folder: string, hub: McpHub;
@@ -28,14 +29,14 @@ describe('McpHub with a program as the server', () => {
         folder = await mkdtemp(path.join(tmpdir(), 'strataq-mcp-'));
         const env = { FAKE_MCP_LOG: path.join(folder, 'log.jsonl') };
         const servers: Record<string, object> = {
-            fake: { command: process.execPath, args: [FAKE], env },
-            broken: { command: process.execPath, args: [FAKE, '--crash-at-start'], env },
+            fake: { command: process.execPath, args: FAKE, env },
+            broken: { command: process.execPath, args: [...FAKE, '--crash-at-start'], env },
             off: { command: 'nothing', disabled: true },
         };
         if (process.platform === 'win32') {
             // npx and uvx are batch files on Windows, which only cmd.exe runs
             const batch = path.join(folder, 'fake server.cmd');
-            await writeFile(batch, `@"${process.execPath}" "${FAKE}" %*\r\n`);
+            await writeFile(batch, `@"${process.execPath}" ${FAKE.map(arg => `"${arg}"`).join(' ')} %*\r\n`);
             servers.batch = { command: batch, args: ['two words & more', 'quote " and 100%'], env };
         }
         await writeFile(path.join(folder, 'mcp.json'), JSON.stringify({ mcpServers: servers,
@@ -166,8 +167,8 @@ describe('McpHub lifecycle', () => {
         await withHub(async hub => {
             const log = path.join(path.dirname(hub.file), 'fast.jsonl');
             await hub.save(JSON.stringify({ mcpServers: {
-                'a.b': { command: process.execPath, args: [FAKE, '--slow-start'] },
-                a_b: { command: process.execPath, args: [FAKE], env: { FAKE_MCP_LOG: log } },
+                'a.b': { command: process.execPath, args: [...FAKE, '--slow-start'] },
+                a_b: { command: process.execPath, args: FAKE, env: { FAKE_MCP_LOG: log } },
             } }));
             const offered = (await hub.getTools(['a_b'])).find(t => t.name.endsWith('__echo'))!;
             await hub.getTools(['a.b']);
@@ -187,7 +188,7 @@ describe('McpHub lifecycle', () => {
     it('can close while initialization is waiting for a server', async () => {
         await withHub(async hub => {
             await hub.save(JSON.stringify({ mcpServers: {
-                waiting: { command: process.execPath, args: [FAKE, '--hang-at-start'] } } }));
+                waiting: { command: process.execPath, args: [...FAKE, '--hang-at-start'] } } }));
             await hub.close();
             expect(hub.getOverview().servers).toEqual([]);
         });
@@ -195,7 +196,7 @@ describe('McpHub lifecycle', () => {
 
     it('serializes overlapping saves and reloads', async () => {
         await withHub(async hub => {
-            const config = JSON.stringify({ mcpServers: { last: { command: process.execPath, args: [FAKE] } } });
+            const config = JSON.stringify({ mcpServers: { last: { command: process.execPath, args: FAKE } } });
             await Promise.all([hub.reload(), hub.save('{}'), hub.save(config)]);
             expect(await readFile(hub.file, 'utf8')).toBe(config);
             expect((await hub.getTools(['last'])).map(t => t.name)).toEqual(FAKE_TOOLS.map(t => `last__${t}`));
@@ -243,7 +244,7 @@ describe('chatWithTools', () => {
     beforeAll(async () => {
         folder = await mkdtemp(path.join(tmpdir(), 'strataq-mcp-'));
         await writeFile(path.join(folder, 'mcp.json'), JSON.stringify({
-            mcpServers: { fake: { command: process.execPath, args: [FAKE] } }, settings: { max_rounds: 2 } }));
+            mcpServers: { fake: { command: process.execPath, args: FAKE } }, settings: { max_rounds: 2 } }));
         hub = new McpHub(path.join(folder, 'mcp.json'));
         await hub.reload();
     });
@@ -312,7 +313,7 @@ describe('POST /api/chat', () => {
     beforeAll(async () => {
         folder = await mkdtemp(path.join(tmpdir(), 'strataq-mcp-'));
         await writeFile(path.join(folder, 'mcp.json'), JSON.stringify({
-            mcpServers: { fake: { command: process.execPath, args: [FAKE] } } }));
+            mcpServers: { fake: { command: process.execPath, args: FAKE } } }));
         app = new AppServer({ host: '127.0.0.1', port: 0, folders: getFolders({ userData: folder, appData: folder }),
             webRoot: folder });
         await app.configs.save('m', {});

@@ -2,7 +2,7 @@
  *  `npm run dev`: serves the page with live reload (Vite), and recompiles the chat library whenever its source
  *  changes, so that an edit of the library reaches the page a moment later.
  *
- *      node scripts/dev.ts
+ *      npm run dev
  */
 import { spawn } from 'node:child_process';
 import { existsSync, watch } from 'node:fs';

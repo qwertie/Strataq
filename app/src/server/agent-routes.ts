@@ -7,6 +7,7 @@ import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+import { TYPESCRIPT_NODE_FLAGS } from '../base/node-flags.ts';
 import { type McpHub } from '../mcp/hub.ts';
 import { getDisconnectSignal, HttpError, readJson, type Router, sendJson, serveFile } from './http.ts';
 
@@ -433,7 +434,8 @@ async function runNodeScript(code: string, ext: 'mjs' | 'mts', cwd: string, time
     await writeFile(scriptPath, code, 'utf8');
     try {
         return await new Promise(resolve => {
-            const child = spawn(process.execPath, [scriptPath], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+            const child = spawn(process.execPath, [...TYPESCRIPT_NODE_FLAGS, scriptPath],
+                { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
             const out = makeCappedCollector(MAX_SCRIPT_OUTPUT_BYTES);
             const err = makeCappedCollector(MAX_SCRIPT_OUTPUT_BYTES);
             let finished = false;

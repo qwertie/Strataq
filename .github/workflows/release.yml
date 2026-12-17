@@ -4,7 +4,7 @@ name: Release
 # Rust/npm caches on main without making a release (mode=warm-cache). See ci/README.md and
 # ci/installer-packaging/README.md.
 #
-# Run via the interactive script (`node ci/release.ts`, or `ci\Release.cmd` / `./ci/release.sh`) or `gh workflow run`:
+# Run via the interactive script (`ci\Release.cmd` / `./ci/release.sh`, which run ci/release.ts) or `gh workflow run`:
 #   Warm caches on main:   gh workflow run release.yml --ref main -f mode=warm-cache
 #   Full release:          gh workflow run release.yml --ref main -f mode=release -f tag=v0.3.0
 #   App-only release:      gh workflow run release.yml --ref main -f mode=release -f tag=v0.3.0 -f engines=false
@@ -77,7 +77,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_ENGINES: ${{ inputs.engines }}
           INPUT_TARGETS: ${{ inputs.targets }}
-        run: node ci/scripts/read-config.ts
+        run: node --experimental-transform-types --disable-warning=ExperimentalWarning ci/scripts/read-config.ts
       - name: Create draft release if missing
         if: inputs.mode == 'release'
         env:
@@ -118,7 +118,8 @@ jobs:
       - name: ROCm SDK
         if: matrix.backend == 'hip'
         run: |
-          node ci/installer-packaging/get-rocm-sdk.ts "$RUNNER_TEMP/rocm"
+          node --experimental-transform-types --disable-warning=ExperimentalWarning \
+              ci/installer-packaging/get-rocm-sdk.ts "$RUNNER_TEMP/rocm"
           echo "ROCM_PATH=$RUNNER_TEMP/rocm/_rocm_sdk_devel" >> "$GITHUB_ENV"
       - name: Restore engine compiler cache
         id: restore-engine-cache
@@ -186,9 +187,11 @@ jobs:
           VISION_CACHE_HIT: ${{ steps.restore-vision-bin.outputs.cache-hit }}
           VISION_OUTCOME: ${{ steps.build-vision.outcome }}
         run: |
-          node ci/scripts/prune-caches.ts "ccache-release-linux-${{ matrix.backend }}-" --keep 1
+          node --experimental-transform-types --disable-warning=ExperimentalWarning \
+              ci/scripts/prune-caches.ts "ccache-release-linux-${{ matrix.backend }}-" --keep 1
           if [ "$VISION_CACHE_HIT" != true ] && [ "$VISION_OUTCOME" = success ]; then
-            node ci/scripts/prune-caches.ts "ccache-vision-linux-${{ matrix.backend }}-" --keep 1
+            node --experimental-transform-types --disable-warning=ExperimentalWarning \
+                ci/scripts/prune-caches.ts "ccache-vision-linux-${{ matrix.backend }}-" --keep 1
           fi
       - name: Pack and attach
         if: inputs.mode == 'release'
@@ -196,7 +199,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.setup.outputs.checkout_ref }}
         run: |
-          node ci/installer-packaging/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
+          node --experimental-transform-types --disable-warning=ExperimentalWarning \
+              ci/installer-packaging/package-engines.ts "engine/build/${{ matrix.backend }}-release" "$TAG"
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
             ci/installer-packaging/out/strataq-engines-*.tar.gz ci/installer-packaging/out/strataq-engines-*.json
 
@@ -308,9 +312,11 @@ jobs:
           VISION_CACHE_HIT: ${{ steps.restore-vision-bin.outputs.cache-hit }}
           VISION_OUTCOME: ${{ steps.build-vision.outcome }}
         run: |
-          node ci/scripts/prune-caches.ts "ccache-release-windows-cuda-" --keep 1
+          node --experimental-transform-types --disable-warning=ExperimentalWarning `
+              ci/scripts/prune-caches.ts "ccache-release-windows-cuda-" --keep 1
           if ($env:VISION_CACHE_HIT -ne 'true' -and $env:VISION_OUTCOME -eq 'success') {
-            node ci/scripts/prune-caches.ts "ccache-vision-windows-cuda-" --keep 1
+            node --experimental-transform-types --disable-warning=ExperimentalWarning `
+                ci/scripts/prune-caches.ts "ccache-vision-windows-cuda-" --keep 1
           }
       - name: Pack and attach
         if: inputs.mode == 'release'
@@ -319,7 +325,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.setup.outputs.checkout_ref }}
         run: |
-          node ci/installer-packaging/package-engines.ts engine/build/cuda-release "$TAG"
+          node --experimental-transform-types --disable-warning=ExperimentalWarning \
+              ci/installer-packaging/package-engines.ts engine/build/cuda-release "$TAG"
           gh release upload "$TAG" ci/installer-packaging/out/strataq-engines-*.{zip,json} -R "$GITHUB_REPOSITORY" --clobber
 
   installers:

@@ -1,3 +1,3 @@
 #!/bin/sh
 set -e
-exec node "$(dirname "$0")/release.ts" "$@"
+exec node --experimental-transform-types --disable-warning=ExperimentalWarning "$(dirname "$0")/release.ts" "$@"

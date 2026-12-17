@@ -1,7 +1,7 @@
 /**
  *  Interactive CLI for Strataq's CI cache warming on main and GitHub releases.
  *
- *      node ci/release.ts [warm | release | status] [--repo owner/repo]
+ *      ci/release.sh [warm | release | status] [--repo owner/repo]
  *
  *  Works with any fork by deriving `<owner>/<repo>` from `git remote get-url origin` (never hardcodes a repository).
  *  Always dispatches release.yml on `--ref main` (the default branch) so GitHub Actions reads and refreshes main's
@@ -28,6 +28,7 @@ import {
     updateVersionFiles,
 } from './release-lib.ts';
 import type { EngineManifest } from '../app/src/base/engines.ts';
+import { TYPESCRIPT_NODE_FLAGS } from '../app/src/base/node-flags.ts';
 import { ALL_CI_ENGINE_TARGETS, type CiConfig, loadCiConfig, selectEngineTargets } from './scripts/read-config.ts';
 
 interface GhRelease {
@@ -475,7 +476,8 @@ async function buildAndUploadWindowsHip(repo: string, tag: string, config: CiCon
     const rocmDevel = path.join(rocmDir, '_rocm_sdk_devel');
     if (!existsSync(rocmDevel)) {
         console.log('Downloading pinned ROCm SDK via ci/installer-packaging/get-rocm-sdk.ts...');
-        runInherit(process.execPath, [path.join(ROOT, 'ci', 'installer-packaging', 'get-rocm-sdk.ts'), rocmDir]);
+        runInherit(process.execPath,
+            [...TYPESCRIPT_NODE_FLAGS, path.join(ROOT, 'ci', 'installer-packaging', 'get-rocm-sdk.ts'), rocmDir]);
     } else {
         console.log(`Reusing existing pinned ROCm SDK in ${rocmDir}.`);
     }
@@ -493,6 +495,7 @@ async function buildAndUploadWindowsHip(repo: string, tag: string, config: CiCon
 
     console.log('Packaging Windows AMD engines...');
     runInherit(process.execPath, [
+        ...TYPESCRIPT_NODE_FLAGS,
         path.join(ROOT, 'ci', 'installer-packaging', 'package-engines.ts'),
         path.join(ROOT, 'engine', 'build', 'hip-release'),
         tag,
@@ -696,7 +699,7 @@ function parseCliArgs(
         } else if (arg === 'warm' || arg === 'release' || arg === 'status') {
             action = arg;
         } else if (arg === '-h' || arg === '--help') {
-            console.log('Usage: node ci/release.ts [warm | release | status] [--repo owner/repo]');
+            console.log('Usage: ci/release.sh (or ci\\Release.cmd) [warm | release | status] [--repo owner/repo]');
             process.exit(0);
         } else {
             throw new Error(`Unknown argument "${arg}". Run with --help for usage.`);

@@ -4,4 +4,4 @@
 set -e
 app="$(cd "$(dirname "$0")/app" && pwd)"
 sh "$app/scripts/prepare.sh"
-exec node "$app/scripts/benchmark.ts" "$@"
+exec node --experimental-transform-types --disable-warning=ExperimentalWarning "$app/scripts/benchmark.ts" "$@"

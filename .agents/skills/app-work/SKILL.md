@@ -6,8 +6,9 @@ description: >-
 
 # Working on the app
 
-The app is the server (TypeScript that Node.js 24 runs straight from its `.ts` files), the page (React, built by Vite)
-and the desktop window (`app/desktop`, Tauri and a little Rust), which shows the server's page. Where new code goes:
+The app is the server (TypeScript that Node.js 24 runs straight from its `.ts` files, with the options that
+`npm run ts -- file.ts` in `app/` passes), the page (React, built by Vite) and the desktop window (`app/desktop`, Tauri
+and a little Rust), which shows the server's page. Where new code goes:
 [ARCHITECTURE.md](../../../docs/ARCHITECTURE.md), "The app's layers".
 
 ## Before you change code

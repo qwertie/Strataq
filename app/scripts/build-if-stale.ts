@@ -6,7 +6,7 @@
  *  none or its sources are newer than its program, and fails if there is still none. With --library-only (npm's
  *  prebuild, pretypecheck and pretest), it builds only the chat library.
  *
- *      node scripts/build-if-stale.ts [--desktop | --library-only]
+ *      npm run ts -- scripts/build-if-stale.ts [--desktop | --library-only]
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';

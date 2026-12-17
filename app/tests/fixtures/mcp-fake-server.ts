@@ -1,7 +1,7 @@
 /**
  *  A small MCP server for tests/mcp.test.ts, written without an MCP SDK.
  *
- *      node tests/fixtures/mcp-fake-server.ts [--crash-at-start]     stdio: JSON-RPC lines on stdin and stdout
+ *      npm run ts -- tests/fixtures/mcp-fake-server.ts [--crash-at-start]     stdio: JSON-RPC lines on stdin and stdout
  *
  *  startHttpServer runs it in the test's own process as a Streamable HTTP server instead. Its tools: echo (returns
  *  its text), fail (a tool error), sleep (answers after `seconds`), big (`n` characters), die (the program exits

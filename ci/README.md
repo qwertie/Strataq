@@ -18,16 +18,16 @@ folder (`ci/`), except the thin workflow entrypoints GitHub requires in `.github
 
 Prerequisite: you need Node.js 24, `git`, and the GitHub CLI (`gh auth login`).
 
-For interactive menu, run ci/Release.cmd or ci/release.sh which runs `node ci/release.ts`.
+For interactive menu, run ci/Release.cmd or ci/release.sh, which run `ci/release.ts` with Node.js.
 
 ```sh
-# To jump straight to one mode
-node ci/release.ts warm
-node ci/release.ts release
-node ci/release.ts status
+# To jump straight to one mode (ci\Release.cmd takes the same arguments)
+./ci/release.sh warm
+./ci/release.sh release
+./ci/release.sh status
 
 # To override the target GitHub repo (default: detected from git remote "origin")
-node ci/release.ts --repo my-user/Strataq
+./ci/release.sh --repo my-user/Strataq
 ```
 
 ## How this layout speeds up CI builds
@@ -50,5 +50,5 @@ node ci/release.ts --repo my-user/Strataq
    not yet measured), and superseded engine and vision compiler caches on `main` are pruned automatically (`--keep 1`)
    to stay under GitHub's 10 GiB repo cache limit.
 
-Note that GitHub deletes caches unused for 7 days. Run `node ci/release.ts warm` on `main` before cutting a release (or
+Note that GitHub deletes caches unused for 7 days. Run `./ci/release.sh warm` on `main` before cutting a release (or
 after a large engine change) to keep release runs short.

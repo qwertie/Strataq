@@ -254,7 +254,7 @@ Prompt by prompt, on was 1.02 to 1.60 times off; 28-61% of the drafts were accep
 (23:40-23:44) agreed but for one slow block with the drafter on (45.77 against 59-63) and slower blocks without it in
 its first start (43.1 and 44.7).
 
-**Standard benchmarks.** `node scripts/benchmark.ts <preset> --standard` as it was then (temperature 0.7,
+**Standard benchmarks.** `npm run benchmark -- <preset> --standard` as it was then (temperature 0.7,
 `--max-context 240000`, `--drafter auto`, hacks off), with `STRATA_VRAM_CONVERSATIONS=4` in the preset's env, since
 that version did not raise the engine's limit of 3 conversations in graphics memory for the tests with 4 (the tool
 now does). Each trial's speed, lowest to highest:
