@@ -1,0 +1,14 @@
+{
+  // Compiles the chat library's entry points that the app imports (tsconfig.json's `paths`) into
+  // agentic-react-chat/dist, with the app's packages (scripts/build-if-stale.ts)
+  "extends": "./agentic-react-chat/tsconfig.build.json",
+  "compilerOptions": {
+    "rootDir": "./agentic-react-chat/src"
+  },
+  "include": [],
+  "files": [
+    "./agentic-react-chat/src/index.ts",
+    "./agentic-react-chat/src/adapters/legend-adapter.ts",
+    "./agentic-react-chat/src/plugins/browser-workspace.ts"
+  ]
+}

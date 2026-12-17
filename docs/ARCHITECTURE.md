@@ -93,7 +93,8 @@ The one difference: the window lets that page open the system's file dialogs (Ta
 calls, so path boxes have a **Browse…** button only in the window.
 
 `app/agentic-react-chat/` is the Chat tab's library, which has its own repository. Strataq holds a copy of it (a git
-subrepo), and the page imports its source files as they are. The app's code uses it; it never uses the app.
+subrepo), builds it into its `dist/` folder with the app's TypeScript, and imports the compiled files. The app's code
+uses it; it never uses the app.
 
 ## Language-neutral
 

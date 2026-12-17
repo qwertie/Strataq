@@ -29,29 +29,38 @@ and the desktop window (`app/desktop`, Tauri and a little Rust), which shows the
 
 In `app/`:
 
-- `npm test` (vitest). The tokenizer, template and engine tests use a model pack and the engine's
+- `npm test` (vitest). Like `npm run typecheck` and `npm run build`, it first builds the chat library if it is out
+  of date. The tokenizer, template and engine tests use a model pack and the engine's
   `request_protocol_driver` where they find them, and are skipped otherwise.
 - `npm run typecheck`. It also checks the types of the source rules in `tools/source-rules/`.
-- `npm run build` builds the page. `npm run dev` serves it with live reload and sends API calls to a server started
-  with `npm start`.
-- `npm run desktop` builds the desktop window with Rust's `cargo`. The checkout's launchers build the page and the
-  window when their sources are newer than the last build (`app/scripts/build-if-stale.ts`).
+- `npm run build` builds the page. `npm run dev` serves it with live reload, recompiles the chat library when its
+  source changes, and sends API calls to a server started with `npm start`.
+- `npm run desktop` builds the desktop window with Rust's `cargo`. The checkout's launchers build the chat library, the
+  page and the window when their sources are newer than the last build (`app/scripts/build-if-stale.ts`).
 
 ## The chat library: `app/agentic-react-chat`
 
 The Chat tab is built on agentic-react-chat, a library with its own repository
 (https://github.com/qwertie/agentic-react-chat). Strataq holds a copy of it as a git subrepo: ordinary files in
-`app/agentic-react-chat`, plus `.gitrepo`, which records the library commit the copy matches. Fix the library in place;
-the page sees the change at once. Change the library only for something any app using it would want: a bug fix, or a
+`app/agentic-react-chat`, plus `.gitrepo`, which records the library commit the copy matches. Fix the library in place.
+Change the library only for something any app using it would want: a bug fix, or a
 feature or look that is not Strataq's alone. Make a change only Strataq needs in Strataq's code, such as a CSS rule in
 `app/src/ui/`.
 
-- The page imports the library's source as it is, with no build: `app/tsconfig.json`'s `paths` name its entry points,
-  and `app/vite.config.ts` reads them. A new entry point the app imports goes in `paths`.
+- The app uses the library compiled, like a package, but built from the subrepo rather than downloaded.
+  `app/scripts/build-if-stale.ts` compiles the entry points the app imports (`app/tsconfig.chat-library.json`) into
+  the library's `dist/` folder (not committed) with the app's TypeScript, when the source is newer than `dist/`. So a
+  library edit or a `git subrepo pull` reaches the app on the next `npm test`, `npm run typecheck`, `npm run build`
+  or launch, or a moment later under `npm run dev`.
+- `app/tsconfig.json`'s `paths` name the built entry points' `.d.ts` files, and `app/vite.config.ts` turns them
+  into aliases of the `.js` files. A new entry point the app imports goes in `paths` and in
+  `tsconfig.chat-library.json`. Do not make the library an npm dependency (`file:`): npm would then install its
+  developer packages too, hundreds of megabytes.
 - The library's packages come from `app/node_modules`. When its `package.json` gains or changes a dependency, make
   the same change to `app/package.json`'s `devDependencies`.
 - The library has its own rules: read `app/agentic-react-chat/AGENTS.md` before changing it. Its tests run in its
-  folder (`npm ci`, then `npm test`); the app's `npm test` leaves them out.
+  folder (`npm ci`, then `npm test`); the app's `npm test` leaves them out. Delete `app/agentic-react-chat/node_modules`
+  afterwards: while it exists, the app loads a second React from it and its UI tests fail.
 
 ### Committing and pushing a library change
 

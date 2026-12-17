@@ -6,7 +6,8 @@
   "description": "Strataq's server, web UI and desktop shell around the C++ engine",
   "scripts": {
     "start": "node src/server/main.ts --checkout ..",
-    "dev": "vite",
+    "dev": "node scripts/dev.ts",
+    "prebuild": "node scripts/build-if-stale.ts --library-only",
     "build": "vite build",
     "desktop": "cargo build --release --manifest-path desktop/Cargo.toml",
     "ab": "node scripts/ab-engine.ts",
@@ -14,7 +15,9 @@
     "hollow": "node scripts/hollow-download.ts",
     "parity": "node scripts/model-parity.ts",
     "i18n": "node scripts/i18n.ts",
+    "pretypecheck": "node scripts/build-if-stale.ts --library-only",
     "typecheck": "tsc --noEmit && tsc -p ../tools/source-rules",
+    "pretest": "node scripts/build-if-stale.ts --library-only",
     "test": "vitest run"
   },
   "dependencies": {
