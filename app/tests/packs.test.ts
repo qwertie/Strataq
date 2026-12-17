@@ -140,6 +140,19 @@ describe('getTensorBytesWithout', () => {
     });
 });
 
+describe('findDeepSeekFiles', () => {
+    it("takes the last file for the Engram table even when its split numbers are another pack's", async () => {
+        const folder = await mkdtemp(path.join(scratch, 'ds-twin-'));
+        const [first, last] = [1, 2].map(n => path.join(folder, `d-0000${n}-of-00002.gguf`));
+        await writeFile(first, makeGguf([['general.architecture', 'deepseek41'], ['split.no', 0],
+            ['split.count', 2], ['deepseek41.engram.token_map', [0]]], [f32Tensor('a', [32], () => 0)]));
+        // (a hard link to the Engram table of a pack of 7 files)
+        await writeFile(last, makeGguf([['split.no', 6], ['split.count', 7]],
+            [f32Tensor('per_layer_token_embd.weight', [32], () => 0)]));
+        expect(await findDeepSeekFiles(first)).toMatchObject({ shards: [first], engram: last });
+    });
+});
+
 describe('getBitsPerWeight', () => {
     it('averages over the weights of every file, without lookup tables and metadata tensors', async () => {
         const tensor = (name: string, count: number, typeName = 'F32') => ({ name, typeName, shape: [count],

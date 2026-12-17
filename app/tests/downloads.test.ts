@@ -212,6 +212,31 @@ describe('DownloadQueue', () => {
             }
         });
 
+    it('links a file to an earlier one with the same tensors and size, though their checksums differ', async () => {
+        const folder = await mkdtemp(path.join(scratch, 'twin-'));
+        const [a, b, c] = ['a', 'b', 'c'].map(name => {
+            const size = name === 'c' ? 900 : 1000;
+            const data = Buffer.alloc(size, name);
+            FILES.set(`/${name}.bin`, data);
+            return { file: path.join(folder, `${name}.bin`),
+                link: { url: `${base}/${name}.bin`, size, sameTensors: 'table',
+                    sha256: createHash('sha256').update(data).digest('hex') } };
+        });
+        const queue = new DownloadQueue(path.join(folder, 'downloads.json'));
+        try {
+            queue.add({ title: 'a', folder, items: [a] });
+            await expect.poll(() => queue.getStates()[0].status).toBe('done');
+            queue.add({ title: 'b and c', folder, items: [b, c] });
+            await expect.poll(() => queue.getStates()[1].status).toBe('done');
+        } finally {
+            await queue.close();
+        }
+        expect((await stat(b.file)).ino).toBe((await stat(a.file)).ino);
+        expect(asked.some(r => r.startsWith('/b.bin '))).toBe(false);
+        // (another size: not the same tensors)
+        expect(await readFile(c.file)).toEqual(Buffer.alloc(900, 'c'));
+    });
+
     it('closes an active partial file before removing it and starts the next job', async () => {
         const folder = await mkdtemp(path.join(scratch, 'remove-'));
         FILES.set('/remove.bin', Buffer.alloc(1000));
@@ -437,6 +462,10 @@ describe('findModelFamily', () => {
             expect(await findFamilyId('DeepSeek-V4.1-Flash-1017-custom.gguf', 'deepseek41'))
                 .toBe('DeepSeek-V4.1-Flash');
             expect(await findFamilyId('mine.gguf', 'deepseek41')).toBeUndefined();
+            // Another checkpoint, or none named, gets no family, so that no other checkpoint's add-on is offered
+            expect(await findFamilyId('DeepSeek-V4.1-Flash-0215-UD-IQ1_M-00001-of-00005.gguf', 'deepseek41'))
+                .toBeUndefined();
+            expect(await findFamilyId('mine.gguf', 'deepseek41', 'DeepSeek V4.1 Flash')).toBeUndefined();
             // The one family of an architecture, whatever the model's name
             expect(await findFamilyId('mine.gguf', 'qwen35moe')).toBe('Qwen3.6-35B-A3B');
             expect(await findFamilyId('mine.gguf', 'llama')).toBeUndefined();

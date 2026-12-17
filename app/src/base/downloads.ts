@@ -18,6 +18,10 @@ export interface DownloadFamily {
     title: string;
     /** `general.architecture` of its GGUF files, which is a model configuration's `arch` (`qwen4exp`). */
     arch: string;
+    /** Matches the model's file name or GGUF general.name instead of `id`. Include the checkpoint when `id`
+     *  alone would match other checkpoints too: `DeepSeek-V4.1-Flash-1017` prevents offering 1017's add-ons
+     *  to `DeepSeek-V4.1-Flash-1214`. */
+    modelName?: string;
     /** One sentence about the model, for the reader. */
     about: string;
     packs: DownloadPack[];
@@ -78,6 +82,14 @@ export interface DownloadFile {
     /** True for a pack's file that several packs share (DeepSeek's Engram table): it goes in the family's shared
      *  folder, where the server finds it as a companion file, and is downloaded once. */
     shared?: boolean;
+    /** For files of several packs that hold the same tensors, under their own names and with headers that differ
+     *  (Unsloth's DeepSeek Engram tables, which differ in split.no and split.count): a name for those tensors. A
+     *  file with the same name and size on disk becomes this file too, as a hard link (DownloadQueue).
+     *  Why not simpler: the SHA-256 that links identical files differs with the headers; `shared` does not fit,
+     *  as each pack finds its split's files by its own file names; and a pack that used another pack's file
+     *  in place would break when that pack is deleted, while a hard link keeps the bytes. The cost is that the
+     *  linked file's header names the other pack's split, which isEngramTable (packs/deepseek-pack.ts) allows. */
+    sameTensors?: string;
 }
 
 /** Tensors taken from a repository's safetensors files (whose `model.safetensors.index.json` says which file holds

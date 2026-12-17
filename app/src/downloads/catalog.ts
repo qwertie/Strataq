@@ -21,10 +21,11 @@ export async function readCatalog(file: string): Promise<DownloadableModels> {
 /** Finds the catalog's family of the model whose (first) file is `modelFile`, of architecture `arch`. Families can
  *  share an architecture (Qwen3.8-Flash-Next and Qwen4-35B-A3B), so the first of these that fits wins:
  *  1. the family with a file of that name;
- *  2. the family whose id the model's own name (`modelName`, its header's `general.name`) holds;
- *  3. the family whose id the file name holds;
+ *  2. the family whose name (its `modelName`, else its id) the model's own name (`modelName`, its header's
+ *     `general.name`) holds;
+ *  3. the family whose name the file name holds;
  *  4. the architecture's only family.
- *  Where several ids fit, the longest wins (`Qwen4-35B-A3B` over `Qwen4`). Returns undefined if none fits. */
+ *  Where several names fit, the longest wins (`Qwen4-35B-A3B` over `Qwen4`). Returns undefined if none fits. */
 export function findModelFamily(catalog: DownloadableModels, modelFile: string, arch: string, modelName?: string)
     : DownloadFamily | undefined {
     const families = catalog.families.filter(f => f.arch === arch);
@@ -35,8 +36,12 @@ export function findModelFamily(catalog: DownloadableModels, modelFile: string, 
 
     function findNamedFamily(name: string): DownloadFamily | undefined {
         const simple = simplifyName(name);
-        return families.filter(f => simple.includes(simplifyName(f.id)))
-            .sort((a, b) => simplifyName(b.id).length - simplifyName(a.id).length)[0];
+        return families.filter(f => simple.includes(getName(f)))
+            .sort((a, b) => getName(b).length - getName(a).length)[0];
+    }
+
+    function getName(family: DownloadFamily): string {
+        return simplifyName(family.modelName ?? family.id);
     }
 }
 
@@ -91,7 +96,7 @@ function planAddon(family: DownloadFamily, kind: string, folder: string): NewDow
 function getItem(source: DownloadFile, folder: string): DownloadItem {
     return { file: path.join(folder, path.posix.basename(source.path)),
         link: { url: getHuggingFaceUrl(source.repo, source.revision, source.path), size: source.size,
-            sha256: source.sha256 } };
+            sha256: source.sha256, ...source.sameTensors && { sameTensors: source.sameTensors } } };
 }
 
 /** Gets a model's name in lowercase letters and digits only, so that `Qwen3.8-Flash-Next GSQ-RCO` holds

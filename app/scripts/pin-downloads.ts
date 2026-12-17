@@ -229,7 +229,7 @@ function getAccessHint(status: number) {
 function getOrdered(catalog: DownloadableModels): DownloadableModels {
     return {
         families: catalog.families.map(f => ({
-            id: f.id, title: f.title, arch: f.arch, about: f.about,
+            id: f.id, title: f.title, arch: f.arch, modelName: f.modelName, about: f.about,
             packs: f.packs.map((p): DownloadPack => ({
                 id: p.id, maker: p.maker, about: p.about, forCoding: p.forCoding, untested: p.untested,
                 memoryGB: p.memoryGB,
@@ -247,7 +247,8 @@ function getOrdered(catalog: DownloadableModels): DownloadableModels {
     };
 
     function getOrderedFile(f: DownloadFile): DownloadFile {
-        return { repo: f.repo, revision: f.revision, path: f.path, size: f.size, sha256: f.sha256, shared: f.shared };
+        return { repo: f.repo, revision: f.revision, path: f.path, size: f.size, sha256: f.sha256, shared: f.shared,
+            sameTensors: f.sameTensors };
     }
 }
 

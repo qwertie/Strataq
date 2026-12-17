@@ -56,11 +56,11 @@ export async function findDeepSeekFiles(fileOrFolder: string): Promise<DeepSeekF
     let shards = names, engram: string | undefined;
     if (missing.length) {
         shards = names.slice(0, -1);
-        engram = await findCompanion(folders, n => /engram/i.test(n), g => isEngramTable(g, names.length));
+        engram = await findCompanion(folders, n => /engram/i.test(n), isEngramTable);
         if (!engram)
             throw new Error(`The model's last file, the Engram table that ISTA-DASLab's sets share `
                 + `(${ISTA_ENGRAM}), is not in ${folder} or the folder above it.`);
-    } else if (names.length > 1 && isEngramTable(await readGguf(last), names.length)) {
+    } else if (names.length > 1 && isEngramTable(await readGguf(last))) {
         shards = names.slice(0, -1);
         engram = last;
     }
@@ -649,18 +649,19 @@ async function isEngramLastShard(files: DeepSeekFiles, split: number) {
     const engram = await realpath(files.engram);
     if ((await Promise.all(files.shards.map(f => realpath(f)))).includes(engram))
         return false;
-    return isEngramTable(await readGguf(engram), split);
+    return isEngramTable(await readGguf(engram));
 }
 
 /** Gets whether a GGUF is an Engram table file: architecture `engram` (the first release) or `*-engram` (the
- *  four-file ISTA-DAS layout), an `*.engram.source` key (the six-file layout's), or the last file of a split of
- *  `split` files that holds only per_layer_token_embd. */
-function isEngramTable(g: GgufFile, split: number) {
+ *  four-file ISTA-DAS layout), an `*.engram.source` key (the six-file layout's), or one without an architecture
+ *  that holds only per_layer_token_embd. Callers use this to recognize the last shard or its companion file.
+ *  Its split.no and split.count can be another pack's: Unsloth's packs hold the same table in files that differ
+ *  only in those, and the downloader hard-links one pack's file to another's (DownloadFile.sameTensors). */
+function isEngramTable(g: GgufFile) {
     const arch = String(g.metadata['general.architecture'] ?? '');
     return arch === 'engram' || arch.endsWith('-engram')
         || Object.keys(g.metadata).some(k => k.endsWith('.engram.source'))
-        || (!arch && g.metadata['split.count'] === split && g.metadata['split.no'] === split - 1
-            && g.tensors.length === 1 && g.tensors[0].name === 'per_layer_token_embd.weight');
+        || (!arch && g.tensors.length === 1 && g.tensors[0].name === 'per_layer_token_embd.weight');
 }
 
 /** Gets whether the model's files hold Engram layer `il`'s part `part` (in Unsloth's or the ISTA-DAS sets' form). */

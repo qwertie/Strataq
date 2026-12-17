@@ -42,6 +42,8 @@ export interface WebFile {
     size: number;
     /** SHA-256 of the contents, in lowercase hex, if known. */
     sha256?: string;
+    /** A name for the tensors the file holds, if files with other headers hold them too (DownloadFile.sameTensors). */
+    sameTensors?: string;
 }
 
 /** A download as the queue's file keeps it, with the bytes it had when it last stopped, which a paused download
@@ -198,7 +200,7 @@ export class DownloadQueue {
             stop.signal.throwIfAborted();
             if (await isOnDisk(item))
                 continue;
-            const copy = 'link' in item ? await this.findCopy(item.file, item.link.sha256) : undefined;
+            const copy = 'link' in item ? await this.findCopy(item.file, item.link) : undefined;
             if (!copy)
                 continue;
             await mkdir(path.dirname(item.file), { recursive: true });
@@ -230,7 +232,7 @@ export class DownloadQueue {
                         run.speed = undefined;
                     },
                 };
-                const copy = 'link' in item ? await this.findCopy(item.file, item.link.sha256) : undefined;
+                const copy = 'link' in item ? await this.findCopy(item.file, item.link) : undefined;
                 if (copy) {
                     await copyFile(copy, `${item.file}.part`);
                     await rename(`${item.file}.part`, item.file);
@@ -259,16 +261,21 @@ export class DownloadQueue {
         }
     }
 
-    /** Finds a file with these contents (`sha256`) that an earlier download put on disk, which a file of another
-     *  download (`file`) can be made from without downloading it: ISTA-DASLab's Qwen3.8 packs share their second
-     *  file under different names. Returns undefined if there is none. */
-    private async findCopy(file: string, sha256: string | undefined): Promise<string | undefined> {
+    /** Finds a file that an earlier download put on disk, which a file of another download (`file`, from `web`) can
+     *  be made from without downloading it: one with the same contents (ISTA-DASLab's Qwen3.8 packs share their
+     *  second file under different names), or one of the same size and tensors (`sameTensors`). Returns undefined if
+     *  there is none. */
+    private async findCopy(file: string, web: WebFile): Promise<string | undefined> {
         for (const other of this.jobs.flatMap(j => j.items)) {
-            if (sha256 && 'link' in other && other.link.sha256 === sha256 && other.file !== file
-                && await isOnDisk(other))
+            if ('link' in other && other.file !== file && (isSame(other.link, 'sha256')
+                || (isSame(other.link, 'sameTensors') && other.link.size === web.size)) && await isOnDisk(other))
                 return other.file;
         }
         return undefined;
+
+        function isSame(link: WebFile, key: 'sha256' | 'sameTensors') {
+            return web[key] !== undefined && link[key] === web[key];
+        }
     }
 
     /** Gets the download called `id`; throws a RangeError if there is none. */

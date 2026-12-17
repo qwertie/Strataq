@@ -903,6 +903,7 @@
       "id": "DeepSeek-V4.1-Flash",
       "title": "DeepSeek V4.1-Flash 1017",
       "arch": "deepseek41",
+      "modelName": "DeepSeek-V4.1-Flash-1017",
       "about": "Needs a 12 GB graphics card or larger, 46 GB of RAM or more (64 GB is comfortable) and an NVMe SSD.",
       "packs": [
         {
@@ -1187,7 +1188,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00005-of-00005.gguf",
               "size": 110595290592,
-              "sha256": "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"
+              "sha256": "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             }
           ]
         },
@@ -1230,7 +1232,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00005-of-00005.gguf",
               "size": 110595290592,
-              "sha256": "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"
+              "sha256": "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             }
           ]
         },
@@ -1281,7 +1284,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf",
               "size": 135172021792,
-              "sha256": "f3bc6fdadc2a644899973fe3360753b521cf709faf2cf3b3d6ab8aea2efdc78e"
+              "sha256": "f3bc6fdadc2a644899973fe3360753b521cf709faf2cf3b3d6ab8aea2efdc78e",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             }
           ]
         },
@@ -1339,7 +1343,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00007-of-00007.gguf",
               "size": 135172021792,
-              "sha256": "375dbff362ece43a40ff6254868857764fc7d6e496b8eab825a55649e674f1ef"
+              "sha256": "375dbff362ece43a40ff6254868857764fc7d6e496b8eab825a55649e674f1ef",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             }
           ]
         },
@@ -1397,7 +1402,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00007-of-00007.gguf",
               "size": 161284798692,
-              "sha256": "29919a8dc586c5b77b19fbab931847087581124de2a846922104721fbd1ab3bb"
+              "sha256": "29919a8dc586c5b77b19fbab931847087581124de2a846922104721fbd1ab3bb",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             }
           ]
         },
@@ -1462,7 +1468,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00008-of-00008.gguf",
               "size": 161284798692,
-              "sha256": "609280b69266adcf2bb8170c73c199590ac50156df96971b847b9234007d14d6"
+              "sha256": "609280b69266adcf2bb8170c73c199590ac50156df96971b847b9234007d14d6",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             }
           ]
         },
@@ -1527,7 +1534,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00008-of-00008.gguf",
               "size": 208902215392,
-              "sha256": "49f4e08b1ec663f37c2f24bd96e6eba19c6d5da2c4c6821c5a7e87121df301cc"
+              "sha256": "49f4e08b1ec663f37c2f24bd96e6eba19c6d5da2c4c6821c5a7e87121df301cc",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             }
           ]
         },
@@ -1592,7 +1600,8 @@
               "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
               "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00008-of-00009.gguf",
               "size": 208902215392,
-              "sha256": "0028dae06aef88321440d5177aee668f07075ab3b271984696aada010c3e0f02"
+              "sha256": "0028dae06aef88321440d5177aee668f07075ab3b271984696aada010c3e0f02",
+              "sameTensors": "DeepSeek-V4.1-Flash-1214-Engram"
             },
             {
               "repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
