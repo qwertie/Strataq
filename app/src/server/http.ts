@@ -7,11 +7,8 @@ import { getProblem } from '../base/problems.ts';
 
 /** An error that the router answers with its status code and message. */
 export class HttpError extends Error {
-    readonly status: number;
-
-    constructor(status: number, message: string) {
+    constructor(readonly status: number, message: string) {
         super(message);
-        this.status = status;
     }
 }
 
@@ -88,11 +85,9 @@ export async function readJson<T>(req: IncomingMessage, limit = 64 << 20): Promi
 /** A server-sent-events stream. Comments are sent while it is quiet, so that clients and proxies with idle
  *  timeouts keep waiting. */
 export class EventStream {
-    private readonly res: ServerResponse;
     private readonly keepAlive: NodeJS.Timeout;
 
-    constructor(res: ServerResponse) {
-        this.res = res;
+    constructor(private readonly res: ServerResponse) {
         res.writeHead(200, {
             'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive',
         });

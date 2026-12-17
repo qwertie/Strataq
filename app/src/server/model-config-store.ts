@@ -12,11 +12,7 @@ import { findModel, findPackArch } from '../engine/launch.ts';
  *  settings in a model configuration's `env` are read and written as flags in its `args`
  *  (getModelConfigWithSettingsAsArgs). */
 export class ModelConfigStore {
-    readonly folder: string;
-
-    constructor(folder: string) {
-        this.folder = folder;
-    }
+    constructor(readonly folder: string) {}
 
     /** Lists the folder's model configurations by name; a file that cannot be read is listed with its error. */
     async list(): Promise<ModelConfigEntry[]> {

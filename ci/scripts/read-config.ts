@@ -6,9 +6,14 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export type EngineTarget = 'linux-cuda' | 'linux-hip' | 'windows-cuda';
+/** An engine build the release workflow can make. The values appear in workflow inputs and asset names. */
+export enum EngineTarget {
+    LinuxCuda = 'linux-cuda',
+    LinuxHip = 'linux-hip',
+    WindowsCuda = 'windows-cuda',
+}
 
-export const ALL_CI_ENGINE_TARGETS: readonly EngineTarget[] = ['linux-cuda', 'linux-hip', 'windows-cuda'];
+export const ALL_CI_ENGINE_TARGETS: readonly EngineTarget[] = Object.values(EngineTarget);
 
 export interface CiConfig {
     defaultBranch: string;
@@ -63,7 +68,7 @@ export function buildWorkflowOutputs(
         ccache_win_sha256: config.ccacheWindows.sha256,
         linux_matrix: JSON.stringify(linuxMatrix),
         has_linux_engines: String(linuxMatrix.length > 0),
-        has_windows_cuda: String(targets.includes('windows-cuda')),
+        has_windows_cuda: String(targets.includes(EngineTarget.WindowsCuda)),
     };
 }
 
@@ -78,19 +83,20 @@ export function selectEngineTargets(targetsInput: string): EngineTarget[] {
     if (!trimmed || trimmed === 'all')
         return [...ALL_CI_ENGINE_TARGETS];
     const parts = [...new Set(trimmed.split(',').map(p => p.trim()).filter(Boolean))];
-    const invalid = parts.filter(p => !(ALL_CI_ENGINE_TARGETS as readonly string[]).includes(p));
+    const targets = parts.map(p => ALL_CI_ENGINE_TARGETS.find(t => t === p));
+    const invalid = parts.filter((_, i) => !targets[i]);
     if (invalid.length)
         throw new Error(`Unknown engine target(s): ${invalid.join(', ')}. `
             + `Expected "all" or a comma-separated list of: ${ALL_CI_ENGINE_TARGETS.join(', ')}`);
-    return parts as EngineTarget[];
+    return targets.filter(t => t !== undefined);
 }
 
 /** Builds the Linux engine matrix entries for the selected targets. */
 export function getLinuxEngineMatrix(targets: readonly EngineTarget[], config: CiConfig): LinuxMatrixEntry[] {
     const entries: LinuxMatrixEntry[] = [];
-    if (targets.includes('linux-cuda'))
+    if (targets.includes(EngineTarget.LinuxCuda))
         entries.push({ backend: 'cuda', image: config.cudaLinuxImage });
-    if (targets.includes('linux-hip'))
+    if (targets.includes(EngineTarget.LinuxHip))
         entries.push({ backend: 'hip', image: 'ubuntu:24.04' });
     return entries;
 }

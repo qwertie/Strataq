@@ -31,15 +31,10 @@ export class HardwareMonitor {
     /** Why there are no GPU readings, when there are none. */
     private note?: string;
     private cpuTimes = readCpuTimes();
-    private readonly findCommand: () => HardwareCommand | undefined;
-    private readonly intervalMs: number;
 
     /** `findCommand` gets the command of strataq-util, or undefined when there is none; `intervalMs` is the time
      *  between readings. */
-    constructor(findCommand: () => HardwareCommand | undefined, intervalMs = 1000) {
-        this.findCommand = findCommand;
-        this.intervalMs = intervalMs;
-    }
+    constructor(private readonly findCommand: () => HardwareCommand | undefined, private readonly intervalMs = 1000) {}
 
     /** Gets the readings of the last minute, oldest first, starting the readers if they are not running. */
     getHistory(): HardwareHistory {

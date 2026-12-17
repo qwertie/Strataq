@@ -17,6 +17,7 @@ import {
 } from '../../ci/release-lib.ts';
 import {
     buildWorkflowOutputs,
+    EngineTarget,
     getLinuxEngineMatrix,
     loadCiConfig,
     selectEngineTargets,
@@ -231,7 +232,7 @@ describe('read-config helpers', () => {
         expect(selectEngineTargets('all')).toEqual(['linux-cuda', 'linux-hip', 'windows-cuda']);
         expect(selectEngineTargets('linux-hip, windows-cuda')).toEqual(['linux-hip', 'windows-cuda']);
         expect(() => selectEngineTargets('macos-metal')).toThrow(/Unknown engine target/);
-        expect(getLinuxEngineMatrix(['linux-cuda', 'windows-cuda'], config)).toEqual([
+        expect(getLinuxEngineMatrix([EngineTarget.LinuxCuda, EngineTarget.WindowsCuda], config)).toEqual([
             { backend: 'cuda', image: config.cudaLinuxImage },
         ]);
     });

@@ -40,11 +40,6 @@ export type ChatEvent =
 
 /** A model that is loaded: its engine process, tokenizer, chat template and what reads its pictures. */
 export class LoadedModel {
-    /** Gets the model configuration the model was loaded from. */
-    readonly entry: ModelConfigEntry;
-    readonly engine: Engine;
-    readonly tokenizer: Tokenizer;
-    readonly template: ChatTemplate;
     readonly family: ModelFamily;
     /** Gets why the model cannot read pictures; undefined if it can. */
     readonly picturesOff?: string;
@@ -55,12 +50,14 @@ export class LoadedModel {
     /** Identifies user and system turns when placing restore-point hints in the prompt. */
     private readonly turnOpeners: TurnOpeners;
 
-    private constructor(entry: ModelConfigEntry, engine: Engine, tokenizer: Tokenizer, template: ChatTemplate,
-        pictures: PictureInput | string) {
-        this.entry = entry;
-        this.engine = engine;
-        this.tokenizer = tokenizer;
-        this.template = template;
+    private constructor(
+        /** Gets the model configuration the model was loaded from. */
+        readonly entry: ModelConfigEntry,
+        readonly engine: Engine,
+        readonly tokenizer: Tokenizer,
+        readonly template: ChatTemplate,
+        pictures: PictureInput | string,
+    ) {
         if (typeof pictures === 'string')
             this.picturesOff = pictures;
         else

@@ -97,7 +97,6 @@ export class AppServer implements ChatHost {
     readonly configs: ModelConfigStore;
     /** The MCP servers of the tool server file, started when the server starts listening. */
     readonly mcp: McpHub;
-    readonly options: AppOptions;
     /** Where the engine programs are: the checkout's builds and the downloaded engines. */
     readonly engineFolders: EngineFolders;
     /** The models and add-ons being downloaded, and those downloaded before. */
@@ -121,8 +120,7 @@ export class AppServer implements ChatHost {
     /** The HTTP server and why it listens where it does. */
     private listener?: { server: Server; plan: ListenPlan };
 
-    constructor(options: AppOptions) {
-        this.options = options;
+    constructor(readonly options: AppOptions) {
         this.configs = new ModelConfigStore(options.folders.userData);
         this.mcp = new McpHub(options.mcpFile ?? path.join(options.folders.userData, MCP_FILE_NAME));
         this.engineFolders = getEngineFolders(options.folders);

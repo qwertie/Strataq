@@ -64,19 +64,19 @@ class ResponseBuilder {
         status: string; output: OutputItem[]; usage: object | null; incomplete_details: object | null;
         error: object | null; completed_at?: number; [field: string]: unknown;
     };
-    private readonly toolNames: Map<string, ResponsesToolName>;
-    /** Whether reasoning items get `encrypted_content` for the client to send back. */
-    private readonly encryptReasoning: boolean;
     /** The output item being written, which further text of its kind extends. */
     private open?: OutputItem;
     private sequence = 0;
     /** When the last `response.in_progress` was sent, which keeps clients waiting through a long prompt. */
     private lastProgressAt = Date.now();
 
-    constructor(req: ResponsesRequest, model: string, toolNames: Map<string, ResponsesToolName>,
-        encryptReasoning: boolean) {
-        this.toolNames = toolNames;
-        this.encryptReasoning = encryptReasoning;
+    constructor(
+        req: ResponsesRequest,
+        model: string,
+        private readonly toolNames: Map<string, ResponsesToolName>,
+        /** Whether reasoning items get `encrypted_content` for the client to send back. */
+        private readonly encryptReasoning: boolean,
+    ) {
         this.response = {
             id: makeId('resp_'), object: 'response', created_at: Math.floor(Date.now() / 1000),
             status: 'in_progress', background: false, error: null, incomplete_details: null,

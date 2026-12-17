@@ -16,12 +16,12 @@ export const PROTOCOL_VERSION = '2025-06-18';
 
 /** An MCP server answered with an error, stopped, could not be reached or did not answer in time. */
 export class McpError extends Error {
-    /** The JSON-RPC error code, if the server answered with an error. */
-    readonly code?: number;
-
-    constructor(message: string, code?: number) {
+    constructor(
+        message: string,
+        /** The JSON-RPC error code, if the server answered with an error. */
+        readonly code?: number,
+    ) {
         super(message);
-        this.code = code;
     }
 }
 
@@ -206,14 +206,12 @@ export class StdioTransport extends McpTransport {
 /** A server at an address, spoken to with the Streamable HTTP transport. The session id the server hands out at
  *  `initialize` goes with every later request. */
 export class HttpTransport extends McpTransport {
-    private readonly config: HttpServerConfig;
     private session?: string;
     /** Set once the server has ended the session; the connection must then be started again. */
     private broken?: McpError;
 
-    constructor(config: HttpServerConfig) {
+    constructor(private readonly config: HttpServerConfig) {
         super();
-        this.config = config;
     }
 
     get isAlive() {

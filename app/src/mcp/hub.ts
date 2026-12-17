@@ -50,8 +50,6 @@ export const DEFAULT_MCP_SETTINGS: Readonly<McpSettings> =
  *  not start is left out (the chat works without its tools); one that stops later is started again by its next
  *  call. Its tools are offered to the model as `<server>__<tool>`, since two servers may both have a `search`. */
 export class McpHub {
-    /** Gets the full path of the tool server file. */
-    readonly file: string;
     settings: McpSettings = DEFAULT_MCP_SETTINGS;
     private text = '';
     /** Why the file cannot be used. */
@@ -62,9 +60,10 @@ export class McpHub {
     /** Keeps file replacement, reload and shutdown from leaving unowned server processes. */
     private updating: Promise<void> = Promise.resolve();
 
-    constructor(file: string) {
-        this.file = file;
-    }
+    constructor(
+        /** Gets the full path of the tool server file. */
+        readonly file: string,
+    ) {}
 
     /** Reads the tool server file again and starts its servers in the background, after ending those of the last
      *  reading. A file that cannot be used is reported by getOverview, and no server runs. */
@@ -267,12 +266,9 @@ const RETRY_MS = 10_000;
 
 /** One MCP server of the tool server file, with the tools it listed. */
 class McpConnection {
-    readonly name: string;
-    readonly config: McpServerConfig;
     /** Why it failed or stopped, if a call saw it stop. */
     error?: string;
     tools: McpTool[] = [];
-    private readonly settings: McpSettings;
     /** The state of the last start; a server that started may have stopped since. */
     private started: 'starting' | 'ready' | 'failed' = 'starting';
     private transport?: McpTransport;
@@ -284,11 +280,7 @@ class McpConnection {
     /** Lets shutdown interrupt initialization instead of waiting for the server's startup deadline. */
     private readonly stopping = new AbortController();
 
-    constructor(name: string, config: McpServerConfig, settings: McpSettings) {
-        this.name = name;
-        this.config = config;
-        this.settings = settings;
-    }
+    constructor(readonly name: string, readonly config: McpServerConfig, private readonly settings: McpSettings) {}
 
     /** Starts the server and lists its tools; gets false, logging why, if that fails. A start already under way is
      *  waited for instead. */
