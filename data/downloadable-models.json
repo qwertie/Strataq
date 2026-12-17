@@ -1145,7 +1145,7 @@
       "id": "DeepSeek-V4.1-Flash-1214",
       "title": "DeepSeek V4.1-Flash 1214",
       "arch": "deepseek41",
-      "about": "DeepSeek's December update of V4.1-Flash, which Strataq has not tested yet.",
+      "about": "DeepSeek's December update of V4.1-Flash. Strataq has tested only its UD-IQ1_M pack so far.",
       "packs": [
         {
           "id": "UD-IQ1_S",
@@ -1194,8 +1194,7 @@
         {
           "id": "UD-IQ1_M",
           "maker": "Unsloth",
-          "about": "Unsloth Dynamic; not tested with Strataq yet",
-          "untested": true,
+          "about": "Unsloth Dynamic; tested with Strataq",
           "memoryGB": 139.8,
           "files": [
             {
