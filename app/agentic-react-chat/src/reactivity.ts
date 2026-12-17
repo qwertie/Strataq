@@ -112,7 +112,11 @@ const pendingInvalidations = new Set<RenderTracker>();
 class Cell<T> implements Holder<T> {
     private readonly observers = new Set<RenderTracker>();
 
-    constructor(private value: T) {}
+    private value: T;
+
+    constructor(value: T) {
+        this.value = value;
+    }
 
     get(): T {
         if (currentTracker) {

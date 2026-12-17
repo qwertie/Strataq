@@ -32,11 +32,12 @@ export class ConversationCatalog {
     /** Folders whose icons were looked for. */
     private readonly iconLookups = new Set<string>();
 
-    constructor(
-        store: ThreadStore,
-        protected readonly settings: SettingsStore,
-        protected readonly workspace?: WorkspaceAdapter,
-    ) {
+    protected readonly settings: SettingsStore;
+    protected readonly workspace: WorkspaceAdapter | undefined;
+
+    constructor(store: ThreadStore, settings: SettingsStore, workspace?: WorkspaceAdapter) {
+        this.settings = settings;
+        this.workspace = workspace;
         this.store = makeUnlistedOverlay(store, this.unlistedIds);
     }
 

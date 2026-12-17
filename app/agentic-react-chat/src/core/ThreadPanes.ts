@@ -11,9 +11,13 @@ export class ThreadPanes {
         open: {} as Readonly<Record<PanePlacement, boolean>>,
     });
 
+    protected readonly onClose: ((pane: Pane) => void) | undefined;
+
     /** `onClose` is called for each pane that `close` or `closeAll` closes, e.g. to end its
      *  terminal. */
-    constructor(protected readonly onClose?: (pane: Pane) => void) {}
+    constructor(onClose?: (pane: Pane) => void) {
+        this.onClose = onClose;
+    }
 
     /** All panes, in the order they were opened. */
     get panes(): readonly Pane[] {

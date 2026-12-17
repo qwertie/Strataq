@@ -32,7 +32,12 @@ export class ThreadViewModel {
     private loading: Promise<void> | undefined;
     private isDraftEdited = false;
 
-    constructor(readonly vm: ArcViewModel, readonly id: string) {
+    readonly vm: ArcViewModel;
+    readonly id: string;
+
+    constructor(vm: ArcViewModel, id: string) {
+        this.vm = vm;
+        this.id = id;
         this.state = makeThreadState(vm, vm.catalog.getMeta(id));
         this.panes = new ThreadPanes(pane => this.endPane(pane));
     }

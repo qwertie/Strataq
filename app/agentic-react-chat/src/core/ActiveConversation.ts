@@ -62,7 +62,13 @@ export class ActiveConversation {
     /** Runs the user stopped, which may have been aborted earlier by an interrupt. */
     private readonly stoppedRuns = new WeakSet<AbortController>();
 
-    constructor(protected readonly vm: ArcViewModel, readonly threadId: string) {}
+    protected readonly vm: ArcViewModel;
+    readonly threadId: string;
+
+    constructor(vm: ArcViewModel, threadId: string) {
+        this.vm = vm;
+        this.threadId = threadId;
+    }
 
     /** Whether the agent is running (or about to). */
     get isBusy(): boolean {
