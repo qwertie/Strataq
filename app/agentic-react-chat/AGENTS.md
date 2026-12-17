@@ -1,11 +1,14 @@
 # agentic-react-chat
 
 This repo holds a modular, stylable, reactive React library for building agentic chat interfaces:
-`AgentChat`, `ThreadList`, `MessageList`, `MarkdownView`, `Composer`, `QuestionCard`, `RightPanel`,
-`HtmlSidebar`, `FileEditorTab`, `SearchTab`, `ContextMeter`, `SplitPane`, `OverhangSplitPane`,
-`Draggable`, `ChatController`, inference provider plugins (OpenAI & Anthropic built in), tool and
-workspace plugins (browser QuickJS/IndexedDB sandbox and remote/desktop workspace), output plugins,
-adornments, and pluggable storage and translation.
+`AgentChat`, `ThreadList`, `ThreadTranscript`, `BlockList`, `MarkdownView`, `Composer`, `ModelPicker`, `QuestionCard`,
+`RightPanel`, `FreshRightSidebarMenu`, `ChatToolbar`, `BottomTray`, `HtmlSidebar`, `FileEditorTab`,
+`SearchTab`, `ContextMeter`, `SplitPane`, `OverhangSplitPane`, `Draggable`, `Toggle`, `InfoTip`,
+`Tabs`, `TerminalView`, `PaneGroup`, `ArcViewModel` (with `ConversationCatalog`, `ThreadViewModel`,
+`ActiveConversation`, `TurnRunner`, `ModelCatalog`, `ThreadPanes`), terminals (`makeRemoteTerminals`, `makeTerminalHost`),
+inference provider plugins (OpenAI & Anthropic built in), tool and workspace plugins (browser
+QuickJS/IndexedDB sandbox and remote/desktop workspace), output plugins, adornments, and pluggable
+storage and translation.
 
 ## Architecture & Conventions
 
@@ -13,8 +16,10 @@ adornments, and pluggable storage and translation.
   Node, SSR, and vitest can load the library without a CSS bundler.
 - **Explicit `.js` extensions** on all relative imports (enforced by `tsconfig.build.json` with
   `moduleResolution: "nodenext"`).
-- **Pluggable reactivity** via `ReactivityAdapter` + `reactive()` + `Watchable` + `holders`, with
-  zero hard state-library dependencies and optional `./legend` and `./mobx` subpaths.
+- **Pluggable reactivity** via `ReactivityAdapter` + `reactive()` + `makeReactiveState`/`box` +
+  `holders`, with zero hard state-library dependencies and optional `./legend` and `./mobx`
+  subpaths. State lives in boxes that `reactive()` components track, so view models never notify
+  listeners.
 - **CSS-variable theming** via `.arc-*` classes and `--arc-*` variables (`ChatColors & ChatMetrics`),
   plus append-by-default `className` and typed `parts` style overrides.
 - **Factory naming:** Prefer `make*` over `create*` (e.g., `makeOpenAIProvider`, `makeQuestionPlugin`).
@@ -24,51 +29,59 @@ adornments, and pluggable storage and translation.
   transcript (no hidden injected messages), and anything shown that the model can't see (e.g.
   reasoning by an earlier model after a handoff) is marked with the tooltip "This isn't visible to
   the agent".
-- **Harnesses:** `ChatController` runs turns through an `AgentHarness` (`makeApiHarness` for
+- **Harnesses:** `ArcViewModel`'s `TurnRunner` runs turns through an `AgentHarness` (`makeApiHarness` for
   inference APIs; Claude Code / Codex adapters in `./harness-node`). Design decisions and open
   questions for the harness work are logged in `docs/harness-notes.md`.
 
+## Code levels
+
+Code is split into four levels, from general to specific. Lower levels never import higher ones:
+
+1. **General-purpose** code that knows nothing about chat: `reactivity.ts`, `adapters/`,
+   `layout/`, `widgets/`, `styles.ts`, `i18n.ts`, `socket.ts`, `terminals/`,
+   `harnesses/async-queue.ts`, `providers/sse.ts`.
+2. **Chat foundations** that any chat app could use: `types.ts`, `theme.ts`, `config.tsx`,
+   `store/`, `providers/`, `harnesses/` (API and remote protocol).
+3. **Modules**: special-purpose but designed to be combined freely: `core/`, `plugins/`,
+   `output/`, `harness-node/`, and the components except those below.
+4. **Assembled UI**: `AgentChat` and the screens only it shows (e.g. `SettingsView`), plus the
+   homepage in `site/` and the demo app in `demo/`. Modularity is optional here.
+
+Design new code for the lowest level it can reasonably go in, and consider splitting a feature
+across levels: e.g. `ArcViewModel` (3) supports conversation types, while the Settings
+conversation exists only in `AgentChat` (4). This makes code more reusable, keeps lower levels
+easy to understand, and makes higher levels simpler. Brand-new code may start higher than it
+needs to if you're unsure how to generalize it; then add a comment like
+`// TODO: generalize this and move it to layout/`.
+
 ## The Programming Process (TPP)
 
-FOLLOW THIS PROCESS for all coding unless asked to "bypass" it or "prototype".
+Follow the skill `the-programming-process`
+([SKILL.md](.agents/skills/the-programming-process/SKILL.md)) on every task that writes code,
+unless asked to "bypass" it or to "prototype". It covers planning, tests, the second pass (another
+agent reviews the code; `SKILL.second-pass.md` tells it how) and commit messages
+(`SKILL.commit-messages.md`). By default, commit after completing a feature or bug fix, and offer
+to push it. If your tool does not list the skill, find it with a Grep for `^description:` in
+`.agents/skills`.
 
-### Planning phase
+## The demo app: backend and frontend
 
-Gather info as usual. When not asked to plan, do some planning anyway:
+`demo/` is an app for showcasing, testing and debugging the library (level 4), started with
+`demo/Run-demo.cmd` or `demo/Run-demo.sh`. It has two sides that meet only over HTTP and
+WebSocket:
 
-- After researching, if the user's request still seems ambiguous/confusing/vague, STOP and ask user
-  to clarify.
-- Look for multiple ways to fulfill the user's request; if no single approach is clearly best,
-  outline options and ask for guidance.
-- Write out a plan, including tests to be written, and confirm before major unexpected changes.
+- **`demo/server/`** (Node; `tsx` runs it from source): a small backend that hosts Claude Code and
+  Codex (`makeHarnessHost`), keeps conversations and settings in `demo/data/`, serves a working
+  folder through the remote workspace routes (`/api/agent/*`, the same paths and bodies as
+  Strataq's server), and serves the page with Vite's dev middleware.
+- **`demo/web/`** (browser): the page, an `AgentChat` using `makeRemoteHarnesses`,
+  `makeRemoteStore` and `makeRemoteWorkspacePlugin`.
 
-### Testing
-
-Do TDD with vitest tests (can skip for cosmetic changes & pure refactors):
-
-- Make helper functions to avoid code duplication or verbose tests.
-- Bug fix tests are named `Bug_YYYY_MM_X` or `Regression_YYYY_MM_X`.
-- Verify that new tests fail unless already sure.
-- Keep `npm test`, `npm run typecheck`, `npm run build`, and `npm run testpack` green.
-
-### Implementation phase
-
-- "When in Rome": mimic existing patterns.
-- Reuse shared functions/types (`reactive`, `makePartProps`, `t`, `Watchable`, `holders`).
-- Do not make major assumptions without confirmation.
-
-### Second pass
-
-Use a subagent to review each completed series of changes with minimal initial context, checking:
-1. Conciseness / DRY / avoiding repetition.
-2. Prime and style directives below.
-3. Naming accuracy and bugs.
-4. Doc comments on exported symbols; delete redundant implementation comments ("when in doubt, delete").
-
-### Debugging
-
-- Run tests and fix problems.
-- Prefix temporary debug console logs with `???`.
+Neither side imports the other: shared message shapes come from the library (e.g.
+`harnesses/remote-protocol.ts`) or from `demo/shared/`, which holds only types and constants.
+Keep backend modules free of demo-specific state (take options instead) so that other servers,
+such as Strataq's, can reuse them. Put anything that any app could use in the library instead,
+at the lowest level that fits.
 
 ## Directives
 
@@ -94,16 +107,11 @@ Use a subagent to review each completed series of changes with minimal initial c
 - Avoid one-liner loops/flow: spread `if (x) continue` and `for (const x of list) write(x)` over two lines.
 - Prefer nesting over early exit where clear.
 
-### Commit messages
+### Other
 
-- Subject line <= 79 chars: `<area>: <action-phrase summary>`.
-- Wrap commit body lines at <= 79 characters.
-- Describe *the goal* and *the reasons why*, using action phrases.
-- When the user's prompt lists the changes to make, start the body from the user's own wording
-  (nearly verbatim, recast as changes made, e.g. "should live inside" -> "now lives inside"), and
-  add at least one internal symbol or file to each bullet to show what was edited. Write the
-  subject line yourself.
-- Release commits are the exception: subject `⬤ Version X.Y.Z`, body summarizing what's new.
+- Prefix temporary debug console logs with `???`.
+- Unless you're on a dedicated worktree, other agents may be working in the same tree, so prefer
+  not to stash, and never switch branches unless the user asks.
 
 ## Releasing
 
@@ -111,7 +119,8 @@ Use a subagent to review each completed series of changes with minimal initial c
    `npm run testpack` all pass.
 2. Bump with `npm version <minor|patch> --no-git-tag-version` (while 0.x: minor for new
    features, patch for fixes only).
-3. Commit `package.json` and `package-lock.json` as `⬤ Version X.Y.Z` (see Commit messages).
+3. Commit `package.json` and `package-lock.json` as `⬤ Version X.Y.Z` (see the TPP skill's
+   `SKILL.commit-messages.md`).
 4. Publish with `npm run safePublish`. npm 2FA uses a security key in the browser, which an
    agent's non-interactive shell can't complete: after testpack passes, ask the user to run
    `npm publish` (and `npm login` first if `npm whoami` fails) in their own terminal.

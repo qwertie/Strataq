@@ -11,14 +11,23 @@ export interface TransformersProviderOptions {
     maxContext?: number;
     /** Default reply length when the request does not set `maxTokens`. */
     maxTokens?: number;
-    /** Reports aggregate download progress while the model loads. */
-    onProgress?: (loaded: number, total: number) => void;
+    /** Reports each change of `ModelStatus`, including loads that `streamChat` starts itself. */
+    onStatus?: (status: ModelStatus) => void;
 }
 
-/** An `InferenceProvider` that runs a model in the browser; call `load()` before chatting. */
+/** Loading state of the model behind a `TransformersProvider`. */
+export type ModelStatus =
+    | { phase: 'idle' }
+    | { phase: 'loading'; loaded: number; total: number }
+    | { phase: 'ready'; device: string; dtype: string }
+    | { phase: 'error'; message: string };
+
+/** An `InferenceProvider` that runs a model in the browser, loading it on first use. */
 export interface TransformersProvider extends InferenceProvider {
     /** Downloads (or reads from cache) and initializes the model; resolves with the backend used. */
     load(): Promise<{ device: string; dtype: string }>;
+    /** Starts the worker and downloads the inference runtime (not the model) ahead of `load()`. */
+    prefetch(): void;
     /** Stops the worker and frees the model; a later `load()` starts over. */
     dispose(): void;
 }
@@ -43,6 +52,7 @@ export function makeTransformersProvider(options: TransformersProviderOptions): 
             visionDisabledReason: 'This model reads text only.',
         }),
         load,
+        prefetch: () => send({ type: 'prefetch' }),
         dispose,
         streamChat,
     };
@@ -50,7 +60,8 @@ export function makeTransformersProvider(options: TransformersProviderOptions): 
     async function* streamChat(request: InferenceRequest): AsyncIterable<InferenceEvent> {
         const signal = request.signal;
         if (!signal?.aborted) {
-            await load();
+            // Stop ends this turn at once; the shared load carries on for the next one.
+            await waitUnlessAborted(load(), signal);
         }
         if (signal?.aborted) {
             yield { kind: 'done', metrics: {}, finish: 'cancel' };
@@ -91,12 +102,26 @@ export function makeTransformersProvider(options: TransformersProviderOptions): 
     }
 
     function load() {
-        loading ??= new Promise((resolve, reject) => {
+        if (!loading) {
+            const attempt = startLoad();
+            loading = attempt;
+            attempt.catch(() => {
+                if (loading === attempt) {
+                    loading = undefined;
+                }
+            });
+        }
+        return loading;
+    }
+
+    function startLoad() {
+        return new Promise<{ device: string; dtype: string }>((resolve, reject) => {
             const unsubscribe = subscribe(msg => {
                 if (msg.type === 'progress') {
-                    options.onProgress?.(msg.loaded, msg.total);
+                    options.onStatus?.({ phase: 'loading', loaded: msg.loaded, total: msg.total });
                 } else if (msg.type === 'ready') {
                     unsubscribe();
+                    options.onStatus?.({ phase: 'ready', device: msg.device, dtype: msg.dtype });
                     resolve({ device: msg.device, dtype: msg.dtype });
                 } else if (msg.type === 'error' && msg.id === undefined) {
                     unsubscribe();
@@ -104,9 +129,15 @@ export function makeTransformersProvider(options: TransformersProviderOptions): 
                     stopWorker(msg.message);
                 }
             });
-            send({ type: 'load', model: options.model });
+            options.onStatus?.({ phase: 'loading', loaded: 0, total: 0 });
+            try {
+                send({ type: 'load', model: options.model });
+            } catch (err) {
+                unsubscribe();
+                options.onStatus?.({ phase: 'error', message: err instanceof Error ? err.message : String(err) });
+                reject(err);
+            }
         });
-        return loading;
     }
 
     function dispose() {
@@ -134,6 +165,7 @@ export function makeTransformersProvider(options: TransformersProviderOptions): 
             loading = undefined;
             stopped.terminate();
             emit({ type: 'error', message: reason });
+            options.onStatus?.({ phase: 'error', message: reason });
         }
     }
 
@@ -158,6 +190,18 @@ function toTemplateMessages(messages: readonly ProviderMessage[]): TemplateMessa
         }
     }
     return result;
+}
+
+/** Waits for `promise`, but resolves with `undefined` as soon as `signal` aborts. */
+function waitUnlessAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
+    if (!signal) {
+        return promise;
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => resolve(undefined);
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
 }
 
 /** A minimal unbounded queue that can be consumed with `for await`. */

@@ -6,6 +6,7 @@ import {
     makeBrowserWorkspacePlugin,
 } from '../plugins/browser-workspace.js';
 import { makeHtmlPreviewPlugin } from '../plugins/html-preview-plugin.js';
+import { formatIdleTime, getNextIdleChange } from '../plugins/idle-time-plugin.js';
 import { makeMcpToolPlugin, makeMcpToolPluginSync, type McpClientLike } from '../plugins/mcp-plugin.js';
 import { makeQuestionPlugin } from '../plugins/question-plugin.js';
 import {
@@ -16,13 +17,17 @@ import {
 import type {
     HtmlFileLink,
     InlineHtmlBlock,
-    PanelTab,
+    Pane,
     ProviderToolSpec,
     QuestionRecord,
     ToolDefinition,
     ToolExecutionContext,
     WorkspaceAdapter,
 } from '../types.js';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 describe('makeQuestionPlugin', () => {
     it('blocks until user answers and returns answer & selectedOptions', async () => {
@@ -125,10 +130,10 @@ describe('makeQuestionPlugin', () => {
 });
 
 describe('makeHtmlPreviewPlugin', () => {
-    it('display_html opens a right-panel html tab and emits a durable link', async () => {
+    it('display_html opens an html pane and emits a durable link', async () => {
         const plugin = makeHtmlPreviewPlugin();
         const tool = findTool(plugin.tools, 'display_html');
-        const openedTabs: PanelTab[] = [];
+        const openedTabs: Pane[] = [];
         const emittedLinks: Omit<HtmlFileLink, 'id'>[] = [];
         const folderWorkspace: WorkspaceAdapter = {
             mode: 'folder',
@@ -140,7 +145,7 @@ describe('makeHtmlPreviewPlugin', () => {
         const ctx = makeToolContext({
             workingFolder: '/projects/demo',
             workspace: folderWorkspace,
-            openPanelTab: (tab) => openedTabs.push(tab),
+            openPane: (tab) => openedTabs.push(tab),
             emitHtmlLink: (link) => {
                 emittedLinks.push(link);
                 return { ...link, id: 'link-42' };
@@ -166,9 +171,7 @@ describe('makeHtmlPreviewPlugin', () => {
             id: 'html:charts/report.html',
             kind: 'html',
             title: 'Sales Report',
-            path: 'charts/report.html',
-            workingFolder: '/projects/demo',
-            data: { linkId: 'link-42' },
+            data: { path: 'charts/report.html', workingFolder: '/projects/demo', linkId: 'link-42' },
         }]);
     });
 
@@ -456,6 +459,9 @@ describe('makeRemoteWorkspacePlugin', () => {
             if (url.endsWith('/run-script')) {
                 return new Response(JSON.stringify({ ok: true, stdout: 'hello' }), { status: 200 });
             }
+            if (url.endsWith('/branch')) {
+                return new Response(JSON.stringify({ branch: 'main' }), { status: 200 });
+            }
             return new Response(JSON.stringify({}), { status: 200 });
         });
 
@@ -471,6 +477,7 @@ describe('makeRemoteWorkspacePlugin', () => {
         await adapter.searchWorkspace?.('hi', '/work/proj');
         const runRes = await findTool(plugin.tools, 'run_js').execute({ code: 'console.log("hello")' }, ctx);
         const preview = await adapter.resolveHtmlPreview?.('dist/index.html', '/work/proj');
+        expect(await adapter.getBranch?.('/work/proj')).toBe('main');
 
         expect(runRes.ok).toBe(true);
         expect(runRes.text).toBe('hello');
@@ -479,8 +486,25 @@ describe('makeRemoteWorkspacePlugin', () => {
             'http://127.0.0.1:8080/ws/read-files',
             'http://127.0.0.1:8080/ws/search',
             'http://127.0.0.1:8080/ws/run-script',
+            'http://127.0.0.1:8080/ws/branch',
         ]);
+        expect(requests[3].body).toBe(JSON.stringify({ workingFolder: '/work/proj' }));
         expect((requests[0].headers as Record<string, string>).Authorization).toBe('Bearer secret');
+    });
+});
+
+describe('makeIdleTimePlugin', () => {
+    it('formats idle times in minutes, then hours from 90.5 minutes and days from 36.5 hours', () => {
+        const cases: [number, string][] = [
+            [0, '1m'], [MINUTE * 1.4, '1m'], [MINUTE * 1.5, '2m'], [MINUTE * 90.4, '90m'], [MINUTE * 90.5, '2h'],
+            [HOUR * 2.4, '2h'], [HOUR * 36.4, '36h'], [HOUR * 36.5, '2d'], [DAY * 400, '400d'],
+        ];
+        expect(cases.map(([ms]) => formatIdleTime(ms))).toEqual(cases.map(([, label]) => label));
+    });
+
+    it('finds when the label changes next, at the next half unit', () => {
+        expect([0, MINUTE * 1.6, MINUTE * 90.4, MINUTE * 90.5, HOUR * 36.4].map(getNextIdleChange))
+            .toEqual([MINUTE * 1.5, MINUTE * 2.5, MINUTE * 90.5, HOUR * 2.5, HOUR * 36.5]);
     });
 });
 
@@ -553,7 +577,7 @@ function makeToolContext(overrides: Partial<ToolExecutionContext> = {}): ToolExe
         threadId: 'thread-1',
         turnId: 'turn-1',
         signal: new AbortController().signal,
-        openPanelTab: () => undefined,
+        openPane: () => undefined,
         emitHtmlLink: (link) => ({ ...link, id: 'link-1' }),
         emitInlineHtml: (html, title) => ({ id: 'inline-1', html, title }),
         askUser: async (input) => ({

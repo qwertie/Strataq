@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 
 import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
+import { getScaledFontSize } from '../theme.js';
 import type { WorkspaceAdapter } from '../types.js';
 
 /** Props for `HtmlSidebar`. */
@@ -107,7 +108,7 @@ const pathStyle: React.CSSProperties = {
 
 const statusStyle: React.CSSProperties = {
     padding: 12,
-    fontSize: 13,
+    fontSize: getScaledFontSize(0.929),
     color: 'var(--arc-text-muted)',
 };
 

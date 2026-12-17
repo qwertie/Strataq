@@ -4,6 +4,7 @@ import type {
     InferenceEvent,
     InferenceProvider,
     InferenceRequest,
+    ModelInfo,
     ProviderCapabilities,
     ProviderMessage,
     TurnMetrics,
@@ -46,12 +47,13 @@ export function makeAnthropicProvider(options: AnthropicProviderOptions): Infere
                 : options.capabilities;
             return { modelName: options.model, ...resolved };
         },
-        listModels: signal => listProviderModels(options, async () => {
+        // Without an effort, `buildAnthropicBody` asks for no thinking budget
+        listModels: async signal => (await listProviderModels(options, async () => {
             const init = { headers: makeHeaders(), signal };
             const url = joinUrl(options.baseUrl, '/v1/models?limit=1000');
             const list = await fetchJson<{ data?: { id: string; display_name?: string }[] }>(fetchFn, url, init);
             return (list.data ?? []).map(({ id, display_name: name }) => ({ id, name }));
-        }),
+        })).map((model): ModelInfo => ({ defaultEffort: 'none', ...model })),
         async *streamChat(request: InferenceRequest): AsyncIterable<InferenceEvent> {
             const headers = makeHeaders();
             const body = buildAnthropicBody(options, request);

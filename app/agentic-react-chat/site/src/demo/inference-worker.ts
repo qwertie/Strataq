@@ -1,5 +1,6 @@
 // Runs a Transformers.js text-generation pipeline off the UI thread. Protocol: see worker-protocol.ts.
 import {
+    env,
     InterruptableStoppingCriteria,
     pipeline,
     TextStreamer,
@@ -29,8 +30,22 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
             .finally(() => stopSwitches.delete(msg.id));
     } else if (msg.type === 'interrupt') {
         stopSwitches.get(msg.id)?.interrupt();
+    } else if (msg.type === 'prefetch') {
+        void prefetchRuntime().catch(err => console.warn('Could not prefetch the ONNX runtime.', err));
     }
 };
+
+/** Warms the HTTP cache with the ONNX Runtime files that `load()` will fetch. */
+async function prefetchRuntime() {
+    const paths = env.backends.onnx.wasm?.wasmPaths;
+    if (paths && typeof paths === 'object') {
+        await Promise.all([paths.wasm, paths.mjs].map(async url => {
+            if (url) {
+                await (await fetch(url)).arrayBuffer();
+            }
+        }));
+    }
+}
 
 /** Loads on WebGPU when an adapter exists, falling back to WASM if WebGPU is missing or fails. */
 async function load(model: string) {

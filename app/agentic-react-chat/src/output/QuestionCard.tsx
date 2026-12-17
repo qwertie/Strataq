@@ -15,7 +15,8 @@ export interface QuestionCardProps extends PartStyle {
 }
 
 /** Interactive card for an agent `ask_user` question: single/multi-select options, optional
- *  free-text input, async indicator badge, live expiration countdown, and settled summary. */
+ *  free-text input, async indicator badge, live expiration countdown, and settled summary.
+ *  Without `allowMultiple`, clicking an option answers at once. */
 export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps) {
     const { record } = p;
     const [selected, setSelected] = useState<string[]>([]);
@@ -40,8 +41,13 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
         };
     }, [record.expiresAt, record.status]);
 
+    if (isHiddenAfterAnswer(record)) {
+        return null;
+    }
+
     const allowFreeText = record.allowFreeText !== false;
     const hasOptions = Boolean(record.options && record.options.length > 0);
+    const needsSubmit = allowFreeText || Boolean(record.allowMultiple);
     const trimmedText = freeText.trim();
     const canSubmit = selected.length > 0 || trimmedText.length > 0;
 
@@ -96,12 +102,12 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
                                     <button
                                         key={option}
                                         type="button"
-                                        aria-pressed={isSelected}
+                                        aria-pressed={record.allowMultiple ? isSelected : undefined}
                                         className={cx(
-                                            'arc-question-option',
+                                            'arc-btn arc-question-option',
                                             isSelected && 'arc-question-option-selected',
                                         )}
-                                        onClick={() => handleToggleOption(option)}
+                                        onClick={() => handleClickOption(option)}
                                     >
                                         {option}
                                     </button>
@@ -110,35 +116,38 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
                         </div>
                     )}
 
-                    {allowFreeText && (
-                        <input
-                            type="text"
-                            className="arc-question-input"
-                            aria-label={t('Your answer')}
-                            placeholder={t('Type an answer...')}
-                            value={freeText}
-                            onChange={e => setFreeText(e.target.value)}
-                        />
+                    {(needsSubmit || p.onCancel) && (
+                        <div className="arc-question-reply">
+                            {allowFreeText && (
+                                <input
+                                    type="text"
+                                    className="arc-question-input"
+                                    aria-label={t('Your answer')}
+                                    placeholder={hasOptions ? t('Or type an answer...') : t('Type an answer...')}
+                                    value={freeText}
+                                    onChange={e => setFreeText(e.target.value)}
+                                />
+                            )}
+                            {needsSubmit && (
+                                <button
+                                    type="submit"
+                                    className="arc-btn arc-btn-primary arc-question-submit"
+                                    disabled={!canSubmit}
+                                >
+                                    {t('Submit')}
+                                </button>
+                            )}
+                            {p.onCancel && (
+                                <button
+                                    type="button"
+                                    className="arc-btn arc-question-cancel"
+                                    onClick={() => p.onCancel?.(record.id)}
+                                >
+                                    {t('Cancel')}
+                                </button>
+                            )}
+                        </div>
                     )}
-
-                    <div className="arc-question-actions">
-                        <button
-                            type="submit"
-                            className="arc-question-submit"
-                            disabled={!canSubmit}
-                        >
-                            {t('Submit')}
-                        </button>
-                        {p.onCancel && (
-                            <button
-                                type="button"
-                                className="arc-question-cancel"
-                                onClick={() => p.onCancel?.(record.id)}
-                            >
-                                {t('Cancel')}
-                            </button>
-                        )}
-                    </div>
                 </form>
             ) : (
                 <div className="arc-question-settled">
@@ -148,26 +157,34 @@ export const QuestionCard = reactive(function QuestionCard(p: QuestionCardProps)
         </div>
     );
 
-    function handleToggleOption(option: string) {
+    function handleClickOption(option: string) {
         if (record.allowMultiple) {
             setSelected(prev =>
                 prev.includes(option) ? prev.filter(item => item !== option) : [...prev, option],
             );
         } else {
-            setSelected(prev => (prev.length === 1 && prev[0] === option ? [] : [option]));
+            submitAnswer([option]);
         }
     }
 
     function handleSubmit(event?: React.FormEvent) {
         event?.preventDefault();
-        if (!canSubmit || record.status !== 'pending') {
-            return;
+        if (canSubmit) {
+            submitAnswer(selected);
         }
-        const answer = buildAnswerText(selected, trimmedText);
-        const optionsArg = selected.length > 0 ? selected : undefined;
-        p.onAnswer?.(record.id, answer, optionsArg);
+    }
+
+    function submitAnswer(options: string[]) {
+        if (record.status === 'pending') {
+            p.onAnswer?.(record.id, buildAnswerText(options, trimmedText), options.length > 0 ? options : undefined);
+        }
     }
 });
+
+function isHiddenAfterAnswer(record: QuestionRecord): boolean {
+    return record.status === 'answered'
+        && Boolean(record.selectedOptions?.some(option => record.hideIfChosen?.includes(option)));
+}
 
 function computeRemainingSeconds(expiresAt: number | undefined, status: QuestionRecord['status']): number | undefined {
     if (status !== 'pending' || expiresAt === undefined) {

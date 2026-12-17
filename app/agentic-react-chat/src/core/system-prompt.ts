@@ -7,6 +7,8 @@ export const DEFAULT_CALLOUT_GUIDANCE = [
         + ' tips, caveats, or important takeaways.',
     '- Wrap lengthy or optional technical details in collapsible `<details><summary>...</summary>'
         + '...</details>` blocks so the main answer stays easy to scan.',
+    '- Put asides and sources in footnotes, which readers see on hover: `Claim.[^1]` with a'
+        + ' `[^1]: The note.` line later on (e.g. at the end), or inline as `Claim.^[The note.]`.',
 ].join('\n');
 
 /**

@@ -2,8 +2,7 @@ import type { Holder } from 'holders';
 import React, { useMemo, useState } from 'react';
 
 import { reactive } from '../reactivity.js';
-import { makePartProps } from '../styles.js';
-import type { PartStyle } from '../types.js';
+import { makePartProps, type PartStyle } from '../styles.js';
 import { Draggable, type DraggableProps } from './Draggable.js';
 
 export interface SplitPaneProps extends PartStyle {

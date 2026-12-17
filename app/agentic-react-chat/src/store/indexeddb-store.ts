@@ -10,12 +10,12 @@ import {
     cloneValue,
     derivePreviewFromTurns,
     makeEmptyAnnotations,
-    matchThreadSearch,
     mergeTurns,
     pruneAnnotationsForTurns,
     sliceThreadWindow,
     sortAndFilterThreads,
 } from './memory-store.js';
+import { searchThreadList } from './thread-search.js';
 
 const DB_VERSION = 1;
 const STORE_THREADS = 'threads';
@@ -143,10 +143,6 @@ export class IndexedDBThreadStore implements ThreadStore {
         query: string,
         options?: { includeArchived?: boolean },
     ): Promise<ThreadSearchHit[]> {
-        const trimmed = query.trim();
-        if (!trimmed) {
-            return [];
-        }
         const db = await this.openDb();
         const metas = await runRead<ThreadMeta[]>(db, STORE_THREADS, store => store.getAll());
         const ordered = sortAndFilterThreads(metas, options?.includeArchived);
@@ -156,15 +152,7 @@ export class IndexedDBThreadStore implements ThreadStore {
             turnsMap.set(rec.threadId, rec.turns);
         }
 
-        const hits: ThreadSearchHit[] = [];
-        for (const meta of ordered) {
-            const turns = turnsMap.get(meta.id) ?? [];
-            const hit = matchThreadSearch(meta, turns, trimmed);
-            if (hit) {
-                hits.push(hit);
-            }
-        }
-        return hits;
+        return searchThreadList(ordered, id => turnsMap.get(id) ?? [], query);
     }
 
     async loadAnnotations(threadId: string): Promise<ThreadAnnotations> {

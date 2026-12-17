@@ -1,3 +1,4 @@
+import '@xterm/xterm/css/xterm.css';
 import 'agentic-react-chat/chat.css';
 import './site.css';
 

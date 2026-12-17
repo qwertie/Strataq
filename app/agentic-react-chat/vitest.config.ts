@@ -16,6 +16,7 @@ const alias = existsSync(entryPoint)
 export default defineConfig({
     test: {
         environment: 'jsdom',
+        include: ['src/**/*.test.{ts,tsx}'],
     },
     resolve: { alias },
 });

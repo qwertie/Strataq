@@ -1,9 +1,11 @@
 import type {
+    AccountInfo,
     CanUseTool,
     EffortLevel as ClaudeEffort,
     Options,
     PermissionMode,
     Query,
+    SDKControlInitializeResponse,
     SDKMessage,
     SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
@@ -18,6 +20,7 @@ import type {
     AgentSession,
     AgentSessionOptions,
     EffortLevel,
+    HarnessBilling,
     ImageAttachment,
     ModelInfo,
     SubagentStatus,
@@ -25,12 +28,21 @@ import type {
     ToolExecutionContext,
 } from '../types.js';
 import { planHarnessInput } from './handoff.js';
-import { askPermission, toRecord } from './harness-utils.js';
+import { askPermission, assertSubscription, formatPlanName, getEnvWithout, toRecord } from './harness-utils.js';
 
 const TOOL_SERVER = 'arc';
 const CLAUDE_EFFORTS: readonly ClaudeEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-/** Claude Code's tools that start subagents (it also reports long-running commands as tasks). */
-const AGENT_TOOLS = ['Agent', 'Task'];
+/** Claude Code's tools that start or resume subagents (it also reports long-running commands as
+ *  tasks). */
+const AGENT_TOOLS = ['Agent', 'Task', 'SendMessage'];
+const CLAUDE_SIGN_IN = 'claude auth login';
+/** Variables that make Claude Code bill an API key instead of the signed-in subscription. */
+const API_KEY_VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+const CLOUD_NAMES: Partial<Record<NonNullable<AccountInfo['apiProvider']>, string>> = {
+    bedrock: 'Amazon Bedrock',
+    vertex: 'Google Vertex AI',
+    foundry: 'Microsoft Foundry',
+};
 
 /** Options for `makeClaudeCodeHarness`. */
 export interface ClaudeCodeHarnessOptions {
@@ -43,6 +55,9 @@ export interface ClaudeCodeHarnessOptions {
     /** Claude Code's permission mode (default `'default'`, which asks the user in a question card
      *  before using tools that need permission). */
     permissionMode?: PermissionMode;
+    /** Refuses to run unless Claude Code uses a subscription (e.g. Claude Max) rather than an API
+     *  key or a cloud; also hides `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from it. */
+    requireSubscription?: boolean;
     /** More Agent SDK options, e.g. `settingSources` or `pathToClaudeCodeExecutable`. */
     sdkOptions?: Partial<Options>;
     /** Replaces the Agent SDK's `query` (for tests). */
@@ -60,33 +75,51 @@ export type ClaudeQuery = AsyncIterable<SDKMessage>
  *  `AgentHarness`. Each conversation keeps a Claude Code process with its own session, which runs
  *  Claude Code's own tools; the chat's tools are offered as the MCP server `arc`. */
 export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): AgentHarness {
-    let models: Promise<ModelInfo[]> | undefined;
+    const name = options.name ?? 'Claude Code';
+    const sdkOptions: Partial<Options> = options.requireSubscription
+        ? { ...options.sdkOptions, env: getEnvWithout(options.sdkOptions?.env ?? process.env, API_KEY_VARIABLES) }
+        : options.sdkOptions ?? {};
+    /** Claude Code's reply to `initialize`, which lists the models and describes the account. */
+    let init: Promise<SDKControlInitializeResponse> | undefined;
     return {
         id: options.id ?? 'claude-code',
-        name: options.name ?? 'Claude Code',
-        listModels() {
-            models ??= listClaudeModels().catch(error => {
-                models = undefined;
-                throw error;
-            });
-            return models;
-        },
-        openSession: session => makeClaudeSession(session),
-    };
-
-    async function listClaudeModels(): Promise<ModelInfo[]> {
-        const probe = (await loadQuery())({ prompt: makeAsyncQueue<SDKUserMessage>(), options: options.sdkOptions });
-        try {
-            const { models: listed } = await probe.initializationResult();
+        name,
+        signInCommand: CLAUDE_SIGN_IN,
+        async listModels(): Promise<ModelInfo[]> {
+            const { models: listed } = await probeClaude();
             return listed.map((model, index) => ({
                 id: model.value,
                 name: model.displayName,
                 isDefault: model.value === 'default' || (index === 0 && !listed.some(m => m.value === 'default')),
                 efforts: model.supportedEffortLevels,
             }));
-        } finally {
-            probe.close();
-        }
+        },
+        async getBilling(fresh) {
+            if (fresh) {
+                init = undefined;
+            }
+            return toClaudeBilling((await probeClaude()).account);
+        },
+        openSession: session => makeClaudeSession(session),
+    };
+
+    /** Starts Claude Code just to read its reply to `initialize` (once, until `getBilling(true)`). */
+    function probeClaude(): Promise<SDKControlInitializeResponse> {
+        init ??= (async () => {
+            const probe = (await loadQuery())({
+                prompt: makeAsyncQueue<SDKUserMessage>(),
+                options: { ...sdkOptions, cwd: options.cwd ?? sdkOptions.cwd },
+            });
+            try {
+                return await probe.initializationResult();
+            } finally {
+                probe.close();
+            }
+        })().catch(error => {
+            init = undefined;
+            throw error;
+        });
+        return init;
     }
 
     async function loadQuery(): Promise<ClaudeQueryFunction> {
@@ -96,17 +129,13 @@ export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): A
     function makeClaudeSession(session: AgentSessionOptions): AgentSession {
         let live: LiveQuery | undefined;
         let seen: string[] = [];
-        /** The run in progress, whose context answers tool calls and permission requests. */
+        /** The context of the latest turn, which answers tool calls and permission requests. */
         let context: ToolExecutionContext | undefined;
-        const tasks = new Map<string, string>();
 
         return {
             run,
             stopAgent(agentId) {
-                const taskId = tasks.get(agentId);
-                if (taskId) {
-                    void live?.query.stopTask(taskId);
-                }
+                void live?.query.stopTask(agentId);
             },
             close() {
                 live?.query.close();
@@ -116,20 +145,17 @@ export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): A
 
         async function* run(request: AgentRunRequest): AsyncGenerator<AgentEvent> {
             context = request.context;
-            const { signal } = request.context;
             const cwd = request.context.workingFolder ?? options.cwd ?? process.cwd();
             // A new Claude Code process has seen nothing
-            const input = planHarnessInput(live?.cwd === cwd ? seen : [], request.history);
+            const input = planHarnessInput(live ? seen : [], request.history);
             seen = [...request.history.map(turn => turn.id), request.context.turnId];
             try {
                 const current = await prepareQuery(input.fresh, cwd, request);
+                // A turn the agent started on its own ends first
+                await current.pump.whenIdle();
+                const turn = current.pump.beginTurn();
                 current.input.push(makeUserMessage(input.text, input.pictures));
-                const removeAbortListener = makeAbortListener(signal, () => void current.query.interrupt());
-                try {
-                    yield* readTurn(current.messages, signal, tasks);
-                } finally {
-                    removeAbortListener();
-                }
+                yield* readTurn(turn, request.context.signal, () => void current.query.interrupt());
             } catch (error) {
                 // The next run starts a new Claude Code process
                 live?.query.close();
@@ -144,7 +170,6 @@ export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): A
             const effort = toClaudeEffort(request.effort);
             if (fresh || !live) {
                 live?.query.close();
-                tasks.clear();
                 live = await start(cwd, model, effort);
             } else {
                 if (model !== live.model) {
@@ -153,6 +178,7 @@ export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): A
                 if (effort !== live.effort) {
                     await live.query.applyFlagSettings({ effortLevel: effort ?? null });
                 }
+                await addFolderIfNew(live, cwd);
             }
             return Object.assign(live, { model, effort });
         }
@@ -166,7 +192,7 @@ export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): A
             const query = (await loadQuery())({
                 prompt: input,
                 options: {
-                    ...options.sdkOptions,
+                    ...sdkOptions,
                     cwd,
                     model,
                     effort,
@@ -183,7 +209,42 @@ export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): A
                     },
                 },
             });
-            return { query, input, messages: query[Symbol.asyncIterator](), cwd, model, effort };
+            const pump = startMessagePump(query, {
+                onEvent: event => session.onEvent?.(event),
+                onWake: (turn, notice) => session.onWake?.({
+                    notice,
+                    run(wakeContext, turnIds) {
+                        context = wakeContext;
+                        seen = [...seen, ...turnIds];
+                        return readTurn(turn, wakeContext.signal, () => void query.interrupt());
+                    },
+                }),
+            });
+            if (options.requireSubscription) {
+                try {
+                    const { account } = await query.initializationResult();
+                    assertSubscription(toClaudeBilling(account), name, CLAUDE_SIGN_IN);
+                } catch (error) {
+                    query.close();
+                    throw error;
+                }
+            }
+            return { query, input, pump, cwd, addedFolders: [], model, effort };
+        }
+
+        /** Lets a running process work in `folder` too, since it can't change its own folder. The
+         *  chat tells the agent about the change in the user's message. */
+        async function addFolderIfNew(current: LiveQuery, folder: string): Promise<void> {
+            if (folder === current.cwd || current.addedFolders.includes(folder)) {
+                return;
+            }
+            const addedFolders = [...current.addedFolders, folder];
+            // This replaces the flag settings' `permissions`, so it keeps the ones the harness
+            // started with (a settings file named by `sdkOptions.settings` keeps its own).
+            const started = typeof sdkOptions.settings === 'object' ? sdkOptions.settings.permissions : undefined;
+            const additionalDirectories = [...started?.additionalDirectories ?? [], ...addedFolders];
+            await current.query.applyFlagSettings({ permissions: { ...started, additionalDirectories } });
+            current.addedFolders = addedFolders;
         }
 
         function getContext(): ToolExecutionContext {
@@ -237,61 +298,204 @@ export function makeClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): A
 interface LiveQuery {
     query: ClaudeQuery;
     input: AsyncQueue<SDKUserMessage>;
-    /** The query's messages, read turn by turn across runs. */
-    messages: AsyncIterator<SDKMessage>;
+    pump: MessagePump;
+    /** The folder the process started in. */
     cwd: string;
+    /** Folders the process was allowed to work in after it started. */
+    addedFolders: string[];
     model: string | undefined;
     effort: ClaudeEffort | undefined;
 }
 
-/** Translates Claude Code's messages up to the end of the turn into `AgentEvent`s. A subagent's
- *  messages carry the id of the Agent tool call that started it, which becomes its `agentId`;
- *  `tasks` maps running subagents to their Claude Code task ids. The turn lasts until background
- *  subagents finish, since Claude Code then continues on its own. */
+/** What a turn of Claude Code yields: events, then the end of the turn. */
+type TurnItem = { event: AgentEvent } | { end: TurnEnd };
+/** The end of a turn: the main agent's tool calls that never got a result, and the error that
+ *  ended it, if any. */
+interface TurnEnd {
+    unfinished: string[];
+    error?: string;
+}
+/** What `makeTranslator` makes of a message, including notices of what woke the agent. */
+type TranslatedItem = TurnItem | { notice: string };
+
+/** Reads a Claude Code process's messages for its whole life, since it acts between runs too. */
+interface MessagePump {
+    /** Starts a turn for a message about to be sent; the turn's items go to the returned queue. */
+    beginTurn(): AsyncQueue<TurnItem>;
+    /** Resolves when no turn is in progress. */
+    whenIdle(): Promise<void>;
+}
+
+/** Starts reading `query`'s messages. Those of the turn in progress go to its queue. Between
+ *  turns, subagents' events go to `onEvent`, and the main agent's start a turn of its own, which
+ *  goes to `onWake` with the notices of what woke it. */
+function startMessagePump(query: ClaudeQuery, handlers: {
+    onEvent(event: AgentEvent): void;
+    onWake(turn: AsyncQueue<TurnItem>, notice: string | undefined): void;
+}): MessagePump {
+    const translator = makeTranslator();
+    let turn: AsyncQueue<TurnItem> | undefined;
+    let idle = Promise.resolve();
+    let markIdle = () => {};
+    let notices: string[] = [];
+    let stopped: { error: unknown } | undefined;
+    void pump();
+    return {
+        beginTurn() {
+            if (stopped) {
+                throw stopped.error;
+            }
+            turn = startTurn();
+            return turn;
+        },
+        whenIdle: () => idle,
+    };
+
+    async function pump(): Promise<void> {
+        let failure: unknown = new Error('Claude Code stopped unexpectedly.');
+        try {
+            for await (const message of query) {
+                for (const item of translator.translate(message)) {
+                    route(item);
+                }
+            }
+        } catch (error) {
+            failure = error;
+        }
+        stopped = { error: failure };
+        for (const event of translator.stopAgents()) {
+            route({ event });
+        }
+        turn?.fail(failure);
+        endTurn();
+    }
+
+    function route(item: TranslatedItem): void {
+        if ('notice' in item) {
+            // Only a turn the agent starts on its own needs to say what woke it
+            if (!turn) {
+                notices.push(item.notice);
+            }
+        } else if ('end' in item) {
+            turn?.push(item);
+            turn?.end();
+            endTurn();
+        } else if (item.event.agentId !== undefined && !turn) {
+            handlers.onEvent(item.event);
+        } else {
+            if (!turn) {
+                turn = startTurn();
+                handlers.onWake(turn, notices.join('\n\n') || undefined);
+                notices = [];
+            }
+            turn.push(item);
+        }
+    }
+
+    function startTurn(): AsyncQueue<TurnItem> {
+        idle = new Promise(resolve => {
+            markIdle = resolve;
+        });
+        return makeAsyncQueue<TurnItem>();
+    }
+
+    function endTurn(): void {
+        turn = undefined;
+        markIdle();
+    }
+}
+
+/** Yields the events of a turn until it ends, interrupting Claude Code when `signal` aborts. */
 async function* readTurn(
-    messages: AsyncIterator<SDKMessage>,
+    turn: AsyncIterable<TurnItem>,
     signal: AbortSignal,
-    tasks: Map<string, string>,
+    interrupt: () => void,
 ): AsyncGenerator<AgentEvent> {
+    const removeAbortListener = makeAbortListener(signal, interrupt);
+    try {
+        for await (const item of turn) {
+            if ('event' in item) {
+                yield item.event;
+                continue;
+            }
+            for (const id of item.end.unfinished) {
+                yield { kind: 'tool_end', id, result: makeNotRunResult(signal) };
+            }
+            if (item.end.error !== undefined && !signal.aborted) {
+                throw new Error(item.end.error);
+            }
+        }
+    } finally {
+        removeAbortListener();
+    }
+}
+
+/** Translates Claude Code's messages into `AgentEvent`s. A subagent's `agentId` is its task id,
+ *  which stays the same when SendMessage resumes it; its messages carry the id of the tool call
+ *  that started its run. */
+function makeTranslator() {
+    /** Inputs of the Agent, Task and SendMessage calls, by call id. */
+    const agentCalls = new Map<string, unknown>();
+    /** Task ids of subagents, by the id of a call that started one of their runs. */
+    const callTasks = new Map<string, string>();
+    const agents = new Map<string, { name: string; background: boolean; running: boolean }>();
+    /** Subagents whose text streams, whose messages' text is then a copy. */
+    const streamingAgents = new Set<string>();
+    // The main agent's turn in progress
     const thinkingBlocks = new Set<string>();
     const unfinishedTools = new Set<string>();
-    const agentCalls = new Set<string>();
-    const backgroundAgents = new Set<string>();
-    let usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number | null;
-        cache_creation_input_tokens?: number | null; } | undefined;
-    while (true) {
-        const next = await messages.next();
-        if (next.done) {
-            throw new Error('Claude Code stopped unexpectedly.');
-        }
-        const message = next.value;
-        const agentId = ('parent_tool_use_id' in message && message.parent_tool_use_id) || undefined;
+    let usage: ResponseUsage | undefined;
+
+    return { translate, stopAgents };
+
+    function* translate(message: SDKMessage): Generator<TranslatedItem> {
+        const parentId = ('parent_tool_use_id' in message && message.parent_tool_use_id) || undefined;
+        const ownId = 'agent_id' in message && typeof message.agent_id === 'string' ? message.agent_id : undefined;
+        const agentId = ownId || (parentId && (callTasks.get(parentId) ?? parentId)) || undefined;
         const agent = agentId ? { agentId } : {};
         if (message.type === 'stream_event') {
             const { event } = message;
+            if (agentId) {
+                streamingAgents.add(agentId);
+            }
             if (event.type === 'content_block_start' && event.content_block.type === 'thinking') {
                 thinkingBlocks.add(`${agentId}:${event.index}`);
             } else if (event.type === 'content_block_delta') {
                 if (event.delta.type === 'text_delta') {
-                    yield { kind: 'content', text: event.delta.text, ...agent };
+                    yield { event: { kind: 'content', text: event.delta.text, ...agent } };
                 } else if (event.delta.type === 'thinking_delta') {
-                    yield { kind: 'reasoning', text: event.delta.thinking, ...agent };
+                    yield { event: { kind: 'reasoning', text: event.delta.thinking, ...agent } };
                 }
             } else if (event.type === 'content_block_stop' && thinkingBlocks.delete(`${agentId}:${event.index}`)) {
-                yield { kind: 'reasoning_end', ...agent };
+                yield { event: { kind: 'reasoning_end', ...agent } };
             }
         } else if (message.type === 'assistant') {
-            usage = agentId ? usage : message.message.usage;
+            if (agentId) {
+                // Only the size of a subagent's context: its messages may repeat a response's usage
+                const contextTokens = sumContextTokens(message.message.usage);
+                yield { event: { kind: 'metrics', metrics: { contextTokens }, agentId } };
+            } else {
+                usage = message.message.usage;
+            }
+            // Subagents' text comes whole rather than streamed
+            const hasText = agentId !== undefined && !streamingAgents.has(agentId);
             for (const block of message.message.content) {
-                if (block.type === 'tool_use' || block.type === 'mcp_tool_use' || block.type === 'server_tool_use') {
+                if (hasText && block.type === 'text') {
+                    yield { event: { kind: 'content', text: block.text, ...agent } };
+                } else if (hasText && block.type === 'thinking') {
+                    yield { event: { kind: 'reasoning', text: block.thinking, ...agent } };
+                    yield { event: { kind: 'reasoning_end', ...agent } };
+                } else if (block.type === 'tool_use' || block.type === 'mcp_tool_use'
+                    || block.type === 'server_tool_use') {
                     if (!agentId) {
                         unfinishedTools.add(block.id);
                     }
                     if (AGENT_TOOLS.includes(block.name)) {
-                        agentCalls.add(block.id);
+                        agentCalls.set(block.id, block.input);
                     }
                     const name = stripToolPrefix(block.name);
-                    yield { kind: 'tool_start', id: block.id, name, arguments: toRecord(block.input), ...agent };
+                    const args = toRecord(block.input);
+                    yield { event: { kind: 'tool_start', id: block.id, name, arguments: args, ...agent } };
                 }
             }
         } else if (message.type === 'user' && Array.isArray(message.message.content)) {
@@ -299,58 +503,102 @@ async function* readTurn(
             for (const block of message.message.content) {
                 if (block.type === 'tool_result') {
                     hadResults = true;
+                    const taskId = callTasks.get(block.tool_use_id);
                     // A background subagent's call returns at once, while it keeps working
-                    if (!agentId && !backgroundAgents.has(block.tool_use_id)) {
-                        yield* endSubagent(block.tool_use_id, block.is_error ? 'failed' : 'done');
+                    if (!agentId && taskId && !agents.get(taskId)?.background) {
+                        yield* endAgent(taskId, block.is_error ? 'failed' : 'done');
                     }
                     unfinishedTools.delete(block.tool_use_id);
                     const text = typeof block.content === 'string' ? block.content : describeContent(block.content);
-                    yield { kind: 'tool_end', id: block.tool_use_id, result: { ok: !block.is_error, text }, ...agent };
+                    const result = { ok: !block.is_error, text };
+                    yield { event: { kind: 'tool_end', id: block.tool_use_id, result, ...agent } };
+                } else if (block.type === 'text' && !agentId && message.origin?.kind === 'task-notification') {
+                    yield { notice: block.text };
                 }
             }
             if (!agentId && hadResults && unfinishedTools.size === 0) {
-                yield { kind: 'step_end' };
+                yield { event: { kind: 'step_end' } };
             }
         } else if (message.type === 'system' && message.subtype === 'task_started'
-            && message.tool_use_id && agentCalls.has(message.tool_use_id)) {
-            const { tool_use_id: id } = message;
-            tasks.set(id, message.task_id);
-            if (message.is_backgrounded) {
-                backgroundAgents.add(id);
+            && (message.task_type === 'local_agent' || agentCalls.has(message.tool_use_id ?? ''))) {
+            const { task_id: taskId } = message;
+            const callId = message.tool_use_id ?? taskId;
+            const background = !!message.is_backgrounded;
+            const name = agents.get(taskId)?.name ?? (message.description || message.subagent_type || taskId);
+            callTasks.set(callId, taskId);
+            agents.set(taskId, { name, background, running: true });
+            const prompt = message.prompt ?? findPrompt(agentCalls.get(callId));
+            yield { event: { kind: 'agent_start', agentId: taskId, parentToolCallId: callId, name, prompt,
+                background } };
+        } else if (message.type === 'system' && message.subtype === 'task_notification'
+            && agents.has(message.task_id)) {
+            const { name, background } = agents.get(message.task_id)!;
+            yield* endAgent(message.task_id, message.status === 'completed' ? 'done' : message.status);
+            if (background) {
+                const summary = message.summary ? `: ${message.summary}` : '.';
+                yield { notice: `Background agent "${name}" ${message.status}${summary}` };
             }
-            const name = message.subagent_type ?? message.description;
-            yield { kind: 'agent_start', agentId: id, parentToolCallId: id, name };
-        } else if (message.type === 'system' && message.subtype === 'task_notification' && message.tool_use_id) {
-            backgroundAgents.delete(message.tool_use_id);
-            yield* endSubagent(message.tool_use_id, message.status === 'completed' ? 'done' : message.status);
         } else if (message.type === 'result') {
             if (usage) {
-                const promptTokens = usage.input_tokens + (usage.cache_read_input_tokens ?? 0)
-                    + (usage.cache_creation_input_tokens ?? 0);
-                yield { kind: 'metrics', metrics: { promptTokens, outputTokens: usage.output_tokens } };
+                const metrics = { promptTokens: sumPromptTokens(usage), outputTokens: message.usage.output_tokens,
+                    contextTokens: sumContextTokens(usage) };
+                yield { event: { kind: 'metrics', metrics } };
             }
-            if (backgroundAgents.size > 0 && !signal.aborted && message.subtype === 'success') {
-                yield { kind: 'step_end' };
-                continue;
+            // Foreground subagents end with the turn
+            for (const [taskId, state] of agents) {
+                if (!state.background) {
+                    yield* endAgent(taskId, 'stopped');
+                }
             }
-            for (const id of tasks.keys()) {
-                yield* endSubagent(id, 'stopped');
-            }
-            for (const id of unfinishedTools) {
-                yield { kind: 'tool_end', id, result: makeNotRunResult(signal) };
-            }
-            if (message.subtype !== 'success' && !signal.aborted) {
-                throw new Error(message.errors.join('\n') || `Claude Code failed (${message.subtype}).`);
-            }
-            return;
+            const error = message.subtype === 'success'
+                ? undefined
+                : message.errors.join('\n') || `Claude Code failed (${message.subtype}).`;
+            yield { end: { unfinished: [...unfinishedTools], error } };
+            unfinishedTools.clear();
+            thinkingBlocks.clear();
+            usage = undefined;
         }
     }
 
-    function* endSubagent(agentId: string, status: Exclude<SubagentStatus, 'running'>): Generator<AgentEvent> {
-        if (tasks.delete(agentId)) {
-            yield { kind: 'agent_end', agentId, status };
+    /** Ends every running subagent, e.g. because Claude Code stopped. */
+    function* stopAgents(): Generator<AgentEvent> {
+        for (const taskId of agents.keys()) {
+            for (const item of endAgent(taskId, 'stopped')) {
+                yield item.event;
+            }
         }
     }
+
+    function* endAgent(taskId: string, status: Exclude<SubagentStatus, 'running'>): Generator<{ event: AgentEvent }> {
+        const state = agents.get(taskId);
+        if (state?.running) {
+            state.running = false;
+            yield { event: { kind: 'agent_end', agentId: taskId, status } };
+        }
+    }
+}
+
+/** The token counts of a model response, as Claude Code reports them. */
+interface ResponseUsage {
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_input_tokens?: number | null;
+    cache_creation_input_tokens?: number | null;
+}
+
+function sumPromptTokens(usage: ResponseUsage): number {
+    return usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+}
+
+function sumContextTokens(usage: ResponseUsage): number {
+    return sumPromptTokens(usage) + usage.output_tokens;
+}
+
+/** Finds what an Agent, Task or SendMessage call asks of its subagent. */
+function findPrompt(input: unknown): string | undefined {
+    const fields = toRecord(input);
+    const prompt = fields.prompt ?? fields.message ?? fields.content;
+    return typeof prompt === 'string' ? prompt : undefined;
 }
 
 function makeUserMessage(text: string, pictures: readonly ImageAttachment[]): SDKUserMessage {
@@ -401,4 +649,24 @@ function describeContent(content: unknown): string {
     }
     return content.map(item => (typeof item !== 'object' || !item ? String(item)
         : 'text' in item ? String(item.text) : `[${'type' in item ? String(item.type) : 'content'}]`)).join('\n');
+}
+
+/** Tells how Claude Code is billed from the account it reports. */
+export function toClaudeBilling(account: AccountInfo): HarnessBilling {
+    const { apiProvider, apiKeySource, subscriptionType, email } = account;
+    if (apiProvider === 'gateway') {
+        return { kind: 'unknown', label: 'Enterprise gateway', account: email };
+    } else if (apiProvider && apiProvider !== 'firstParty') {
+        return { kind: 'metered', label: CLOUD_NAMES[apiProvider] ?? apiProvider };
+    } else if (apiKeySource && apiKeySource !== 'none') {
+        return { kind: 'metered', label: `API key (${apiKeySource})`, account: email };
+    } else if (subscriptionType) {
+        return {
+            kind: 'subscription',
+            label: `Claude ${formatPlanName(subscriptionType, ['claude', 'subscription'])}`,
+            account: email,
+        };
+    }
+    // Only tokenSource "none" shows that Claude Code isn't signed in
+    return { kind: account.tokenSource === 'none' ? 'signedOut' : 'unknown', account: email };
 }

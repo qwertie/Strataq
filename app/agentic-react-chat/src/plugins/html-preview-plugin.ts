@@ -1,3 +1,4 @@
+import { makeHtmlPane } from '../core/panes.js';
 import type { ToolCallResult, ToolDefinition, ToolExecutionContext, ToolPlugin } from '../types.js';
 
 /** Configuration options for `makeHtmlPreviewPlugin`. */
@@ -82,14 +83,7 @@ async function executeDisplayHtml(
         workingFolder: ctx.workingFolder,
     });
 
-    ctx.openPanelTab({
-        id: `html:${path}`,
-        kind: 'html',
-        title,
-        path,
-        workingFolder: ctx.workingFolder,
-        data: { linkId: link.id },
-    });
+    ctx.openPane(makeHtmlPane(path, title, { workingFolder: ctx.workingFolder, linkId: link.id }));
 
     return {
         ok: true,

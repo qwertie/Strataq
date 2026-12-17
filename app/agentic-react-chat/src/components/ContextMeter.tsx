@@ -90,7 +90,8 @@ function getRingColor(pct: number | undefined): string {
     return 'var(--arc-accent)';
 }
 
-function formatCompactTokens(tokens: number): string {
+/** Formats a token count briefly, e.g. `12.3k`. */
+export function formatCompactTokens(tokens: number): string {
     if (tokens >= 1_000_000) {
         return `${(tokens / 1_000_000).toFixed(1)}M`;
     }

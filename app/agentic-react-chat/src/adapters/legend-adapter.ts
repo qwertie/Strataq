@@ -1,4 +1,4 @@
-import { batch } from '@legendapp/state';
+import { batch, observable } from '@legendapp/state';
 import { observer } from '@legendapp/state/react';
 import type React from 'react';
 
@@ -14,4 +14,21 @@ export const legendReactivityAdapter: ReactivityAdapter = {
     observer: <P extends object>(component: React.FC<P>) => observer(component),
     runInAction: fn => batch(fn),
     computed: fn => ({ get: fn }),
+    box: <T>(value: T) => {
+        // Legend tracks a version number, so that values are compared by identity, not deeply
+        let current = value;
+        const version = observable(0);
+        return {
+            get: () => {
+                version.get();
+                return current;
+            },
+            set: (next: T) => {
+                if (!Object.is(next, current)) {
+                    current = next;
+                    version.set(version.peek() + 1);
+                }
+            },
+        };
+    },
 };

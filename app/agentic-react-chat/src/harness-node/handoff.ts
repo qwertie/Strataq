@@ -34,7 +34,7 @@ function formatTranscript(turns: readonly ChatTurn[]): string {
     return turns.map(turn => {
         if (turn.role === 'user') {
             const pictures = turn.pictures?.length ? ` [${turn.pictures.length} picture(s)]` : '';
-            return `User: ${turn.content}${pictures}`;
+            return `${turn.sender === 'harness' ? 'Harness' : 'User'}: ${turn.content}${pictures}`;
         }
         const calls = (turn.toolCalls ?? []).map(call => (
             `[Tool ${call.name}(${truncate(JSON.stringify(call.arguments))}) returned: `

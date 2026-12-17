@@ -1,0 +1,121 @@
+import React, { useEffect, useId, useState, type ReactNode } from 'react';
+
+import { cx } from '../styles.js';
+import { InfoTip } from '../widgets/InfoTip.js';
+import { Toggle } from '../widgets/Toggle.js';
+
+/** Props that every setting row takes. */
+export interface SettingRowBaseProps {
+    label?: ReactNode;
+    /** Shown under the label in smaller text. */
+    description?: ReactNode;
+    /** Help shown in an `InfoTip` after the label. */
+    info?: ReactNode;
+    /** Shown under the label in a warning color, e.g. to point out a mistake. */
+    hint?: ReactNode;
+}
+
+/** Props for `SettingRow`. */
+export interface SettingRowProps extends SettingRowBaseProps {
+    /** The `id` of the control that the label names. */
+    controlId?: string;
+    /** The controls, aligned right. */
+    children: ReactNode;
+    className?: string;
+}
+
+/** A row of `SettingsView`: a label with its description on the left, controls on the right. The
+ *  `Setting*` components below use it; use it directly for rows with several controls. */
+export function SettingRow(p: SettingRowProps) {
+    return (
+        <div className={cx('arc-setting', p.className)}>
+            {(p.label || p.description || p.info || p.hint) && (
+                <div className="arc-setting-text">
+                    <span className="arc-setting-label">
+                        {p.label && <label htmlFor={p.controlId}>{p.label}</label>}
+                        {p.info && <InfoTip>{p.info}</InfoTip>}
+                    </span>
+                    {p.description && <span className="arc-setting-description">{p.description}</span>}
+                    {p.hint && <span className="arc-setting-hint">{p.hint}</span>}
+                </div>
+            )}
+            <div className="arc-setting-controls">{p.children}</div>
+        </div>
+    );
+}
+
+/** Props for `SettingToggle`. */
+export interface SettingToggleProps extends SettingRowBaseProps {
+    checked: boolean;
+    onChange(checked: boolean): void;
+}
+
+/** A setting with an on/off `Toggle`. */
+export function SettingToggle(p: SettingToggleProps) {
+    const id = useId();
+    return (
+        <SettingRow {...p} controlId={id}>
+            <Toggle id={id} checked={p.checked} onChange={p.onChange} />
+        </SettingRow>
+    );
+}
+
+/** Props for `SettingSelect`. */
+export interface SettingSelectProps<T extends string> extends SettingRowBaseProps {
+    value: T;
+    options: readonly { value: T; label: ReactNode }[];
+    onChange(value: T): void;
+}
+
+/** A setting with a drop-down list. */
+export function SettingSelect<T extends string>(p: SettingSelectProps<T>) {
+    const id = useId();
+    return (
+        <SettingRow {...p} controlId={id}>
+            <select id={id} className="arc-select" value={p.value}
+                onChange={e => {
+                    const option = p.options.find(item => item.value === e.target.value);
+                    if (option) {
+                        p.onChange(option.value);
+                    }
+                }}>
+                {p.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+        </SettingRow>
+    );
+}
+
+/** Props for `SettingTextField`. */
+export interface SettingTextFieldProps extends SettingRowBaseProps {
+    value: string;
+    /** The input's `type` (default: `text`); `password` hides what is typed, e.g. an API key. */
+    type?: 'text' | 'password' | 'url';
+    placeholder?: string;
+    /** Called with the text when the field loses focus or the user presses Enter. */
+    onCommit(value: string): void;
+}
+
+/** A setting with a text field. */
+export function SettingTextField(p: SettingTextFieldProps) {
+    const id = useId();
+    const [draft, setDraft] = useState(p.value);
+    useEffect(() => setDraft(p.value), [p.value]);
+    return (
+        <SettingRow {...p} controlId={id}>
+            <input
+                id={id}
+                type={p.type ?? 'text'}
+                className="arc-setting-input"
+                value={draft}
+                placeholder={p.placeholder}
+                onChange={e => setDraft(e.target.value)}
+                onBlur={() => p.onCommit(draft)}
+                onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                        p.onCommit(draft);
+                    }
+                }}
+            />
+        </SettingRow>
+    );
+}

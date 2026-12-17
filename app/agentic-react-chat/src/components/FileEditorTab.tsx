@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useChatConfig, type FileEditorRenderProps } from '../config.js';
 import { t } from '../i18n.js';
 import { reactive } from '../reactivity.js';
+import { getScaledFontSize } from '../theme.js';
 import type { FileContextAction, WorkspaceAdapter } from '../types.js';
 
 /** Props for `FileEditorTab`. */
@@ -288,7 +289,7 @@ const actionsRowStyle: React.CSSProperties = {
 
 const statusStyle: React.CSSProperties = {
     padding: 12,
-    fontSize: 13,
+    fontSize: getScaledFontSize(0.929),
     color: 'var(--arc-text-muted)',
 };
 

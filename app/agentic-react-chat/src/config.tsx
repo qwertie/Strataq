@@ -3,12 +3,16 @@ import React, { createContext, useContext, useMemo, type ReactNode } from 'react
 import type { TranslatorFn } from './i18n.js';
 import type { ChatTheme } from './theme.js';
 import type {
-    FileContextAction, MarkdownRenderers, OutputPlugin, PanelTabBarProps, TextPostProcessor,
+    FileContextAction, MarkdownRenderers, OutputPlugin, PaneTabBarProps, TextPostProcessor,
 } from './types.js';
 
 /** Customizable SVG icons used throughout the chat UI. */
 export interface ChatIcons {
     sidebarToggle?: ReactNode;
+    /** Shows or hides the BottomTray (a terminal). */
+    bottomTray?: ReactNode;
+    /** Shows or hides the right panel. */
+    rightPanel?: ReactNode;
     newChat?: ReactNode;
     picture?: ReactNode;
     folder?: ReactNode;
@@ -26,6 +30,9 @@ export interface ChatIcons {
     /** Marks the first line of a tool call. */
     toolCall?: ReactNode;
     settings?: ReactNode;
+    back?: ReactNode;
+    /** Undoes settling, snoozing or archiving a thread. */
+    restore?: ReactNode;
 }
 
 /** Props passed to a custom file editor plugged into `FileEditorTab`. */
@@ -42,11 +49,14 @@ export interface FileEditorRenderProps {
 export interface ChatConfigValue {
     theme?: ChatTheme | string;
     icons?: ChatIcons;
+    /** Icons of harnesses by `AgentHarness.id`, shown on `ThreadList` rows (default:
+     *  `AgentHarness.icon`, or else the first two letters of the harness's name). */
+    harnessIcons?: Readonly<Record<string, ReactNode>>;
     translator?: TranslatorFn;
     markdownRenderers?: MarkdownRenderers;
     outputPlugins?: readonly OutputPlugin[];
     postProcessors?: readonly TextPostProcessor[];
-    renderPanelTabs?: (props: PanelTabBarProps) => ReactNode;
+    renderPaneTabs?: (props: PaneTabBarProps) => ReactNode;
     renderFileEditor?: (props: FileEditorRenderProps) => ReactNode;
     fileContextActions?: readonly FileContextAction[];
     /** How often streamed text is re-rendered as Markdown, besides right after each newline
@@ -67,7 +77,7 @@ export function ChatConfig(p: ChatConfigValue & { children: ReactNode }) {
         ...outer,
         ...(p.theme !== undefined && { theme: p.theme }),
         ...(p.translator !== undefined && { translator: p.translator }),
-        ...(p.renderPanelTabs !== undefined && { renderPanelTabs: p.renderPanelTabs }),
+        ...(p.renderPaneTabs !== undefined && { renderPaneTabs: p.renderPaneTabs }),
         ...(p.renderFileEditor !== undefined && { renderFileEditor: p.renderFileEditor }),
         ...(p.outputPlugins !== undefined && { outputPlugins: p.outputPlugins }),
         ...(p.postProcessors !== undefined && { postProcessors: p.postProcessors }),
@@ -75,12 +85,15 @@ export function ChatConfig(p: ChatConfigValue & { children: ReactNode }) {
         ...(p.streamRenderIntervalMs !== undefined && { streamRenderIntervalMs: p.streamRenderIntervalMs }),
         ...(p.streamSpanIntervalMs !== undefined && { streamSpanIntervalMs: p.streamSpanIntervalMs }),
         ...((p.icons || outer.icons) && { icons: { ...outer.icons, ...p.icons } }),
+        ...((p.harnessIcons || outer.harnessIcons) && {
+            harnessIcons: { ...outer.harnessIcons, ...p.harnessIcons },
+        }),
         ...((p.markdownRenderers || outer.markdownRenderers) && {
             markdownRenderers: { ...outer.markdownRenderers, ...p.markdownRenderers },
         }),
     }), [
-        outer, p.theme, p.icons, p.translator, p.markdownRenderers, p.outputPlugins,
-        p.postProcessors, p.renderPanelTabs, p.renderFileEditor, p.fileContextActions,
+        outer, p.theme, p.icons, p.harnessIcons, p.translator, p.markdownRenderers, p.outputPlugins,
+        p.postProcessors, p.renderPaneTabs, p.renderFileEditor, p.fileContextActions,
         p.streamRenderIntervalMs, p.streamSpanIntervalMs,
     ]);
     return <ChatConfigContext.Provider value={merged}>{p.children}</ChatConfigContext.Provider>;
@@ -95,10 +108,10 @@ export function useChatConfig(): Omit<ChatConfigValue, 'icons'> & { icons: Requi
     };
 }
 
-function svgIcon(paths: ReactNode, size = 16) {
+function svgIcon(paths: ReactNode, size = 16, viewSize = 24) {
     return (
-        <svg className="arc-icon" viewBox="0 0 24 24" width={size} height={size}
-            aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
+        <svg className="arc-icon" viewBox={`0 0 ${viewSize} ${viewSize}`} width={size} height={size}
+            aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={viewSize / 12}
             strokeLinecap="round" strokeLinejoin="round">
             {paths}
         </svg>
@@ -107,6 +120,12 @@ function svgIcon(paths: ReactNode, size = 16) {
 
 const defaultIcons: Required<ChatIcons> = {
     sidebarToggle: svgIcon(<><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></>),
+    bottomTray: svgIcon(<>
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1"/><line x1="1.5" y1="10.5" x2="14.5" y2="10.5"/>
+    </>, 16, 16),
+    rightPanel: svgIcon(<>
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1"/><line x1="10.5" y1="2.5" x2="10.5" y2="13.5"/>
+    </>, 16, 16),
     newChat: svgIcon(<><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></>),
     picture: svgIcon(<>
         <rect x="3" y="5" width="18" height="14" rx="2"/>
@@ -144,4 +163,13 @@ const defaultIcons: Required<ChatIcons> = {
             + 'a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09'
             + 'a1.65 1.65 0 0 0-1.51 1z'}/>
     </>),
+    back: svgIcon(<><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></>),
+    restore: (
+        <svg className="arc-icon" viewBox="0 0 455 455" width={12} height={12} aria-hidden="true" fill="currentColor">
+            <path d={'M404.9 283.9c0 94.3-76.7 171-171 171h-60.5c-10 0-18.2-8.1-18.2-18.2v-6c0-10 8.1-18.2 18.2-18.2'
+                + 'h60.5c70.9 0 128.6-57.7 128.6-128.6S304.8 155.2 233.9 155.2H122.3l76.9 76.9c8.3 8.3 8.3 21.7 0 30'
+                + 'c-8 8-22 8-30 0L56.1 149c-4-4-6.2-9.3-6.2-15s2.2-11 6.2-15L169.2 6c8-8 22-8 30 0c8.3 8.3 8.3 21.7 0 30'
+                + 'l-76.9 76.9h111.7c94.3 0 171 76.7 171 171z'}/>
+        </svg>
+    ),
 };

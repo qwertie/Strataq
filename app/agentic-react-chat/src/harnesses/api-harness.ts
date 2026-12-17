@@ -1,4 +1,3 @@
-import { t } from '../i18n.js';
 import type {
     AgentEvent,
     AgentHarness,
@@ -6,14 +5,15 @@ import type {
     AgentSession,
     AgentSessionOptions,
     ChatTurn,
+    HarnessBilling,
     InferenceProvider,
     ProviderMessage,
     ToolCallResult,
     ToolDefinition,
     ToolExecutionContext,
 } from '../types.js';
+import { CLAUDE_API_ICON, OPENAI_API_ICON } from './harness-icons.js';
 
-const DEFAULT_MAX_TOOL_ROUNDS = 20;
 const SPAWN_AGENT_TOOL = {
     name: 'spawn_agent',
     description: 'Runs a task in a subagent: a fresh agent with your tools but none of this conversation, '
@@ -29,12 +29,21 @@ const SPAWN_AGENT_TOOL = {
     },
 };
 
+/** Default icons by provider id. */
+const DEFAULT_ICONS: Partial<Record<string, string>> = { openai: OPENAI_API_ICON, anthropic: CLAUDE_API_ICON };
+
 /** Options for `makeApiHarness`. */
 export interface ApiHarnessOptions {
-    /** Most model calls in one turn before it stops with a notice (default 20). */
-    maxToolRounds?: number;
-    /** Offers the model a `spawn_agent` tool that runs a task in a subagent, shown under the call. */
+    /** Display name in the model picker and harness settings (default: the provider's id). */
+    name?: string;
+    /** `AgentHarness.icon` (default: `OPENAI_API_ICON` or `CLAUDE_API_ICON` for the provider ids
+     *  `openai` and `anthropic`). */
+    icon?: string;
+    /** Offers the model a `spawn_agent` tool that runs a task in a subagent, which gets a conversation
+     *  of its own. */
     subagents?: boolean;
+    /** `AgentHarness.getBilling`'s answer, e.g. `{ kind: 'unmetered' }` for a local server. */
+    billing?: HarnessBilling;
 }
 
 /** Abort reason of a run interrupted to deliver a follow-up message: subagents finish first. */
@@ -45,15 +54,16 @@ type WireToolCall = NonNullable<ProviderMessage['toolCalls']>[number];
 /** Wraps an inference API in an `AgentHarness` that runs the tool loop itself, keeping each
  *  conversation's wire history append-only so servers can reuse their KV cache. */
 export function makeApiHarness(provider: InferenceProvider, options: ApiHarnessOptions = {}): AgentHarness {
-    const settings = {
-        maxToolRounds: options.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS,
-        subagents: !!options.subagents,
-    };
+    const { billing } = options;
+    const subagents = !!options.subagents;
     return {
         id: provider.id,
+        name: options.name,
+        icon: options.icon ?? DEFAULT_ICONS[provider.id],
         getCapabilities: () => provider.getCapabilities?.() ?? {},
         listModels: provider.listModels?.bind(provider),
-        openSession: session => makeApiSession(provider, session, settings),
+        ...billing && { getBilling: async () => billing },
+        openSession: session => makeApiSession(provider, session, subagents),
         async generateText(request) {
             let text = '';
             const stream = provider.streamChat({
@@ -77,12 +87,11 @@ export function makeApiHarness(provider: InferenceProvider, options: ApiHarnessO
 function makeApiSession(
     provider: InferenceProvider,
     options: AgentSessionOptions,
-    settings: { maxToolRounds: number; subagents: boolean },
+    subagents: boolean,
 ): AgentSession {
-    const { maxToolRounds } = settings;
     const toolSpecs = [
         ...options.tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
-        ...settings.subagents ? [SPAWN_AGENT_TOOL] : [],
+        ...subagents ? [SPAWN_AGENT_TOOL] : [],
     ];
     const toolMap = new Map(options.tools.map(tool => [tool.name, tool]));
     /** The exact messages each assistant turn sent and received, replayed to keep the prefix. */
@@ -99,10 +108,9 @@ function makeApiSession(
         const { signal } = context;
         const messages = buildMessages(request.history);
         const recorded: ProviderMessage[] = [];
-        let reachedToolRoundLimit = false;
 
         try {
-            for (let round = 0; round < maxToolRounds; round += 1) {
+            for (let round = 0; ; round += 1) {
                 if (round > 0) {
                     yield { kind: 'step_end' };
                     if (signal.aborted) {
@@ -172,11 +180,6 @@ function makeApiSession(
                 if (cancelled || signal.aborted || toolCalls.length === 0) {
                     break;
                 }
-                reachedToolRoundLimit = round === maxToolRounds - 1;
-            }
-
-            if (reachedToolRoundLimit) {
-                yield { kind: 'notice', text: t('Reached maximum tool rounds ({max}).', { max: maxToolRounds }) };
             }
         } finally {
             if (recorded.length > 0) {
@@ -194,7 +197,7 @@ function makeApiSession(
         call: WireToolCall,
         request: AgentRunRequest,
     ): AsyncGenerator<AgentEvent, ToolCallResult> {
-        return settings.subagents && call.name === SPAWN_AGENT_TOOL.name
+        return subagents && call.name === SPAWN_AGENT_TOOL.name
             ? yield* runSubagent(call, request)
             : await executeToolCall(toolMap.get(call.name), call, request.context);
     }
@@ -216,11 +219,11 @@ function makeApiSession(
                 stop.abort(signal.reason);
             }
         });
-        const child = makeApiSession(provider, { ...options, threadId: `${options.threadId}/${agentId}` },
-            { maxToolRounds, subagents: false });
+        const child = makeApiSession(provider, { ...options, threadId: `${options.threadId}/${agentId}` }, false);
         let report = '';
         let failure: unknown;
-        yield { kind: 'agent_start', agentId, parentToolCallId: call.id, name, model: request.model };
+        const { model } = request;
+        yield { kind: 'agent_start', agentId, parentToolCallId: call.id, name, model, prompt: task.content };
         try {
             const context = makeChildContext(request.context, stop.signal, agentId);
             for await (const event of child.run({ ...request, history: [task], context })) {

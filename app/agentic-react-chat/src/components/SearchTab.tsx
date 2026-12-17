@@ -5,6 +5,7 @@ import { t } from '../i18n.js';
 import { SplitPane } from '../layout/SplitPane.js';
 import { reactive } from '../reactivity.js';
 import { cx } from '../styles.js';
+import { getScaledFontSize } from '../theme.js';
 import type { FileContextAction, WorkspaceAdapter, WorkspaceSearchHit } from '../types.js';
 import { FileEditorTab } from './FileEditorTab.js';
 
@@ -164,7 +165,7 @@ const splitStyle: React.CSSProperties = {
 
 const statusStyle: React.CSSProperties = {
     padding: 10,
-    fontSize: 13,
+    fontSize: getScaledFontSize(0.929),
     color: 'var(--arc-text-muted)',
 };
 
@@ -174,13 +175,13 @@ const panelErrorStyle: React.CSSProperties = {
 
 const hitLocStyle: React.CSSProperties = {
     fontFamily: 'var(--arc-mono)',
-    fontSize: 11.5,
+    fontSize: getScaledFontSize(0.821),
     color: 'var(--arc-accent)',
 };
 
 const hitPreviewStyle: React.CSSProperties = {
     fontFamily: 'var(--arc-mono)',
-    fontSize: 12,
+    fontSize: getScaledFontSize(0.857),
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
