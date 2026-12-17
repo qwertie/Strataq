@@ -1,9 +1,9 @@
 import { observer } from '@legendapp/state/react';
 import {
-    AgentChat, autoTheme, ChatController, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeMcpToolPluginSync,
+    AgentChat, ArcViewModel, autoTheme, darkTheme, lightTheme, makeHtmlPreviewPlugin, makeMcpToolPluginSync,
     makeOpenAIProvider, makeQuestionPlugin, makeRemoteWorkspacePlugin, MarkdownTable, setReactivityAdapter,
     setTranslator,
-    type FileContextAction,
+    type ConversationHooks, type FileContextAction,
     type MarkdownRenderers, type ProviderToolSpec, type ToolCallResult, type ToolDefinition, type ToolPlugin,
 } from 'agentic-react-chat';
 import 'agentic-react-chat/chat.css';
@@ -40,7 +40,7 @@ export const ChatTab = observer(function ChatTab() {
     const workFolder = status?.workFolder;
     const enabledServers = mcpServers$.get();
     const mcpOverview = mcpOverview$.get();
-    // Stable ref backing a single dynamic MCP plugin so ChatController always sees live tools without remounting
+    // Stable ref backing a single dynamic MCP plugin so the view model always sees live tools without remounting
     const mcpToolsRef = useRef<readonly ToolDefinition[]>([]);
     const theme = useStrataqTheme();
 
@@ -120,21 +120,20 @@ export const ChatTab = observer(function ChatTab() {
         return list;
     }, [agentAccess]);
 
-    const controller = useMemo(() => new ChatController({ provider, plugins, ...getStartingFolder(workFolder) }),
-        [provider, plugins, workFolder]);
+    const vm = useMemo(() => new ArcViewModel({
+        provider, plugins, ...getStartingFolder(workFolder), hooks: workFolder ? [FOLDER_MEMORY] : undefined,
+    }), [provider, plugins, workFolder]);
     useEffect(() => {
-        void controller.init();
-        const stopRemembering = workFolder ? rememberFolder(controller) : undefined;
+        void vm.init();
         return () => {
-            stopRemembering?.();
-            void controller.dispose();
+            void vm.dispose();
         };
-    }, [controller]);
+    }, [vm]);
 
     return (
         <AgentChat
             key={agentAccess ? 'app' : 'web'}
-            controller={controller}
+            vm={vm}
             theme={theme}
             markdownRenderers={MARKDOWN_RENDERERS}
             emptyState={model
@@ -159,7 +158,7 @@ export const ChatTab = observer(function ChatTab() {
     );
 });
 
-/** Gets App mode's starting folder for ChatController: the folder used last, else the server's `workFolder`
+/** Gets App mode's starting folder for the view model: the folder used last, else the server's `workFolder`
  *  (`~/Strataq/work` by default). Web mode, which has no `workFolder`, gets none. */
 function getStartingFolder(workFolder: string | undefined) {
     if (!workFolder)
@@ -172,22 +171,18 @@ function getStartingFolder(workFolder: string | undefined) {
     return { initialWorkingFolder: saved || workFolder };
 }
 
-/** Saves `controller`'s working folder whenever it changes, for getStartingFolder. */
-function rememberFolder(controller: ChatController): () => void {
-    let saved = controller.workingFolder;
-    return controller.subscribe(() => {
-        const folder = controller.workingFolder;
-        if (folder === saved)
-            return;
-        saved = folder;
+/** Saves the working folder of the conversation the user last sent a prompt in, for getStartingFolder. */
+const FOLDER_MEMORY: ConversationHooks = {
+    onUserTurns(vm, threadId) {
+        const folder = vm.getThread(threadId).workingFolder;
         try {
             if (folder)
                 localStorage.setItem(FOLDER_KEY, folder);
             else
                 localStorage.removeItem(FOLDER_KEY);
         } catch { /* not kept */ }
-    });
-}
+    },
+};
 
 /** Tracks Strataq's `data-theme` attribute on `<html>` so `<AgentChat>` switches light/dark live. */
 function useStrataqTheme() {
