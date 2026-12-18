@@ -886,7 +886,7 @@
         {
           "kind": "pictures",
           "title": "Picture reader",
-          "about": "Lets the model read pictures. Strataq has not tested picture reading with Qwen4 yet.",
+          "about": "Lets the model read pictures.",
           "files": [
             {
               "repo": "unsloth/Qwen4-35B-A3B-GGUF",

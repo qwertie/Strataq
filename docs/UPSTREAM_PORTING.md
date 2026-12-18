@@ -160,7 +160,7 @@ Decisions that still explain the code:
 | a280f5bb `ds4_iq_cpu.cpp` (IQ1_S CPU rows) | skip | | not compiled upstream either |
 | SYCL `prefill/{moe_fused,moe_fused_iq,moe_mmq}.dp.cpp` | skip | | never built upstream; `sycl/` is deleted here |
 | `src/split/` (the all-cards split engine), `engine/third_party/strata-ggml/` | carry over | where upstream put them | |
-| Qwen4-35B-A3B, out of order: 89561aaaf, 3e862df6e, 8edd10483, c3fefe0ca, 355b7629c, 2ac61e992, b1d001a2d, c1b6a2cb8f | carry over, our way | the `Qwen4_35B` shape in `strata-qwen4`; `gguf_reader.hpp`, `family_layout.hpp`, `prefill/kernels.cu`; `app/src/packs/`, `app/src/chat/tokenizer.ts` | the merged tensors are split as views by both GGUF readers instead of by `qwen4_split_gguf.py`; `qsa_pattn`'s G is not ported (its score kernel is written for G = 12; Qwen4 takes the general path); `mtp_qwen4_rt.py` not ported (no Qwen4 drafter yet) |
+| Qwen4-35B-A3B, out of order: 89561aaaf, 3e862df6e, 8edd10483, c3fefe0ca, 355b7629c, 2ac61e992, b1d001a2d, c1b6a2cb8f | carry over, our way | the `Qwen4_35B` shape in `strata-qwen4`; `gguf_reader.hpp`, `family_layout.hpp`, `prefill/kernels.cu`; `app/src/packs/`, `app/src/chat/tokenizer.ts` | the merged tensors are split as views by both GGUF readers instead of by `qwen4_split_gguf.py`; `qsa_pattn`'s G is not ported (its score kernel is written for G = 12; Qwen4 takes the general path); `mtp_qwen4_rt.py` not ported: `app/src/packs/drafter-pack.ts` makes the drafter folder from the GGUF's `blk.40` |
 
 **Upstream features the paged engines still lack** (listed 2026-11-09; `pen_from` confirmed absent from `engine/`,
 the others not checked since): the penalty window over the answer alone (strata-qwen4 counts the prompt too),

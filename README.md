@@ -312,7 +312,7 @@ Use an ISTA-DAS model: `IST-DAS-1.75bpw` (239 GB download), `IST-DAS-2.00bpw` (2
 
 ### For Pictures
 
-- Qwen3.8 and Qwen3.6 read pictures through a separate picture reader. It needs the model's `mmproj-....gguf` file,
+- Qwen3.8, Qwen4 and Qwen3.6 read pictures through a separate picture reader. It needs the model's `mmproj-....gguf` file,
 beside the model's files or in the folder above, and the picture reader program (`strata-vision`, which 
 `Build-engine` builds beside the engines).
 - DeepSeek V4.1 reads pictures itself when its `mmproj-....gguf` file is beside it.
@@ -324,7 +324,7 @@ Picture support is on unless a model configuration sets **Read pictures** to off
 Drafters enable MTP (multi-token prediction) which makes your model generate text faster, but a drafter needs extra VRAM so it won't help if you have less than the recommended minimum VRAM (see the table at the top).
 
 - **Qwen 3.8's drafter:** the quantized GGUF files don't include it. Strataq can download Qwen's full-precision release ([Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)) for you; it's several GiB but Strataq will quantize it to 2 bits in `mtp-q2_0.gguf` (889 MB) to avoid overloading your graphics card. A conversion takes place the first time you load it, which took 5 minutes on an AMD Strix Halo PC (Radeon 8060S). Strataq uses the drafter when it is in the model's folder.
-- **Qwen4-35B-A3B's drafter** is inside its GGUF, and Strataq uses it without extra files. Whether Qwen4 reads pictures is not tested.
+- **Qwen4-35B-A3B's drafter** is inside its GGUF, and Strataq uses it without extra files.
 
 ## Working on the code
 

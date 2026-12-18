@@ -21,6 +21,7 @@ need. Where code goes is in [ARCHITECTURE.md](ARCHITECTURE.md); the memory manag
   - [Short prompts in the full-residency follow-up](ENGINE_NOTES_QWEN.md#short-prompts-in-the-full-residency-follow-up)
   - [Pictures in the page-pool engines](ENGINE_NOTES_QWEN.md#pictures-in-the-page-pool-engines)
   - [Qwen4-35B-A3B: speed and memory (7 December 2026)](ENGINE_NOTES_QWEN.md#qwen4-35b-a3b-on-strata-qwen4-speed-and-memory-7-december-2026)
+  - [Qwen4-35B-A3B: how it fits, checks and known gaps](ENGINE_NOTES_QWEN.md#qwen4-35b-a3b-on-strata-qwen4-how-it-fits-checks-and-known-gaps)
 - [ENGINE_NOTES_DEEPSEEK.md](ENGINE_NOTES_DEEPSEEK.md): DeepSeek on `strata-ds41`.
   - [Paged stages: dense weights and expert hops](ENGINE_NOTES_DEEPSEEK.md#deepseek-paged-stages-dense-weights-and-expert-hops)
   - [Realistic GPU and RAM pools (4 November 2026)](ENGINE_NOTES_DEEPSEEK.md#deepseek-realistic-gpu-and-ram-pools-4-november-2026)

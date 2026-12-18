@@ -362,3 +362,87 @@ read "CAT 42". The picture reader warns that Qwen-VL models need at least 1024 p
 well, and small pictures get fewer.
 
 Not measured: CUDA, other cards, several pictures in one conversation, pauses with pictures, speed.
+
+## Qwen4-35B-A3B on strata-qwen4: how it fits, checks and known gaps
+
+Qwen4-35B-A3B has Qwen3.8-Flash-Next's design (hyper-connections, QSA attention with an indexer, the PLE table, GDN
+layers, an MTP block) at Qwen3.6-35B-A3B's sizes. Both GGUFs declare the architecture `qwen4exp`, and `strata-qwen4`
+runs both. Qwen says Flash-Next previews Qwen4's architecture. Qwen4-Flash is not out and has no published sizes, so
+whether it fits this engine is unknown.
+
+| Size | Flash-Next | Qwen4-35B-A3B |
+| --- | ---: | ---: |
+| hidden (`n_embd`) | 2560 | 2048 |
+| layers | 48 | 40 + MTP block `blk.40` in the file |
+| query heads : KV heads | 24 : 2 | 16 : 2 |
+| GDN value heads | 48 | 32 |
+| hyper-connection low rank | 320 | 256 |
+| experts, used per token | 512, 10 | 256, 8 |
+| expert width | 640 | 512 |
+
+Equal in both: head width 256, GDN state 128 and 16 key heads, 4 hyper-connection streams, the indexer's sizes, the
+rotated width 64.
+
+**One program, two compiled shapes.** The kernels are compiled for each shape in `CompiledShapes` (`FlashNext`,
+`Qwen4_35B`). At load the engine picks the shape whose sizes match the file, or refuses the file and names the first
+size that differs. How it works and how to add a shape: `engine/include/strata/core/geometry.hpp`. The layer count,
+expert count, vocabulary, context and MTP layers are read at run time, so pruned or fine-tuned versions of either
+model load.
+
+**Names.** The engine was called `strata-q38`. The app (`formerNames` in `app/src/base/engines.ts`) and
+`Build-engine` still accept that name. Its folder `engine/src/models/qwen38` and namespace `strata::qwen38` keep the
+old name, so the path map for upstream ports keeps working. The app tells the two models apart by the model file's
+name (`findSizedModel` in `app/src/base/model-sizes.ts`), for labels and memory figures.
+
+**Its GGUF.** In every layer, three tensors hold two of the engine's tensors each: the first part's rows, then the
+second's. Both GGUF readers (the engine's `gguf_reader.hpp` and the app's `app/src/packs/gguf.ts`) show each part as
+a tensor of its own, a view of the merged tensor's rows, with no copy. The kernels do not change.
+
+| In the file | Parts (rows) | Type in Unsloth's files |
+| --- | --- | --- |
+| `attn_qkv_gate` [2048, 12288] | `attn_qkv` (8192), `attn_gate` (4096) | Q8_0 |
+| `ssm_beta_alpha` [2048, 64] | `ssm_beta` (32), `ssm_alpha` (32) | Q8_0 |
+| `hc_attn_down_inject`, `hc_ffn_down_inject` [8192, 260] | `hc_*_down` (256), `hc_*_inject` (4) | Q8_0 |
+
+The MTP block `blk.40` is not part of the trunk: the engine counts it in `n_mtp_layers`, and the pack builder leaves
+its experts out of `native_experts.txt`.
+
+**Its drafter.** The pack builder makes the drafter folder that `--mtp` reads from `blk.40`
+(`app/src/packs/drafter-pack.ts`). The projections become Q8_0 and the small tensors BF16. The routed experts keep the
+GGUF's Q5_K rows, so the trunk's expert kernels run them. On the Strix Halo, 4 prompts at temperature 0 gave the same
+answers with and without the drafter, and 301 of 611 drafts were kept. Taking the norm of the hidden input per stream
+(`--mtp-hnorm stream`, as llama.cpp does) kept fewer (288 of 650), so the default stays. Its speed is in the section
+above.
+
+**Checks (18 December 2026).** On the Strix Halo (HIP), with the main checkout's `strata-qwen4` built on 14 December,
+Unsloth's UD-Q4_K_S, `--max-context 135000`, the drafter on, the learned expert profile and every expert on the GPU.
+Thinking off, temperature 0.
+
+- **Tokenizer.** The app's `qwen4` tokenizer gave exactly llama.cpp's ids on 9 texts, 73,615 tokens in all. The
+  llama.cpp was the shared pin 3cf03257f with the Qwen4 tokenizer backport, as the picture reader builds it. The texts:
+  English with contractions and numbers; Chinese, Japanese and Korean; Cyrillic, Greek, Arabic, Hindi and Thai; emoji
+  and combining accents; runs of spaces, tabs and newlines; Python; this file; `model.cpp`; `tokenizer.ts`.
+- **Picture reader.** Qwen4's `mmproj-F32.gguf` has the same kind of projector as Qwen3.8's (`qwen3vl_merger`, no
+  deepstack layers), 2048 wide. Through `strata-vision-hip`, Qwen4 described a drawn 768 × 512 picture correctly: 3
+  red circles, 2 blue squares, 1 green triangle and the text "HARBOR 42".
+- **Long-context needle.** The text was the repository's own Markdown docs (`docs/` and `benchmarks/`), which the
+  model has not seen, cut at 32,000, 64,000 and 128,000 tokens. One invented sentence that fits among the notes'
+  measurements was added: "On a Radeon RX 9070 XT (16 GB, gfx1201), Qwen3.8 IQ3_S decoded at 38.6 tokens a second with
+  300 of its experts in graphics memory." No doc names that card. The sentence ended the paragraph about speed nearest
+  10%, 50% or 90% into the text; the real places were 9-17%, 50-57% and 81-91%. A question after the text asked for
+  that speed. All 9 answers were 38.6, and at 128,000 tokens the model also quoted the sentence and named its doc.
+  Without the sentence, at 32,000 tokens, it answered "not stated". The requests ran one after another, so each reused
+  the text the one before it had read, up to its own needle.
+
+**Known gaps.**
+
+- **A layer split across GPUs** was not tried. A split needs an expert profile (which experts are used most), and
+  Qwen4 ships none. The engine learns one in the model's pack (`--expert-profile-save`), but only while some experts
+  are outside graphics memory. So on two cards the first start should stay on one card, and a later start should split.
+  Another way: let a split use the even ranking that the engine uses without a profile. Test either on two cards.
+- **NVIDIA.** The owner has run Qwen4 on two NVIDIA cards; those results are not in this repository yet. The other
+  files offered for download are marked untested in `data/downloadable-models.json`.
+- **Speed.** Where Flash-Next has fast paths for its own sizes, Qwen4 takes the general path: `iq_kernels.cu`
+  (`n_ff == 640`), the prompt's `moe_ws_*` kernels, `native_bf16.cu` and `verify_kernels.cu` (`n == 2560`), the fused
+  router (512 experts, 10 used) and `qsa_pattn` (12 query heads per KV head). Upstream's Qwen4 speed work and an fp8
+  KV cache are not ported. Change these only where measured faster.
