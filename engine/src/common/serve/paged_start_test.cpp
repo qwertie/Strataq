@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <string>
 
 namespace {
@@ -89,6 +90,25 @@ int main() {
         check(get_default_concurrent(0, 8) == 3 && get_default_concurrent(0, 2) == 2 &&
                   get_default_concurrent(0, 0) == 1 && get_default_concurrent(5, 8) == 5,
               "concurrent default");
+    }
+    {   // a pool that did not open names its card, its size, the GPU's room and the pool's reason
+        strata::serve::PagedCard card;
+        card.id = "gpu0";
+        strata::serve::CardPoolPlan plan;
+        plan.bytes = 3ull << 30;
+        plan.room = 4ull << 30;
+        check(strata::serve::get_gpu_pool_error(card, plan, "the memory had room for 10 of 12 chunks") ==
+                  "the page pool of gpu0 did not open with 3.00 GiB (the GPU had room for 4.00 GiB): the memory had "
+                  "room for 10 of 12 chunks. Close other programs, or ask for a smaller pool (--gpu-mib)",
+              "pool error");
+    }
+    {   // memory running out ends the engine with exit code 1, and other exit codes pass through
+        char program[] = "paged_start_test";
+        char* argv[] = {program, nullptr};
+        check(strata::serve::run_paged_main("paged_start_test", [](int, char**) -> int { throw std::bad_alloc(); },
+                                            1, argv) == 1, "out of memory");
+        check(strata::serve::run_paged_main("paged_start_test", [](int, char**) { return 7; }, 1, argv) == 7,
+              "exit code");
     }
     std::puts("paged_start_test: passed");
     return 0;

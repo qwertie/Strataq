@@ -1354,8 +1354,10 @@ bool open_card_pool(const Model& m, const PagedSettings& s, const strata::core::
     plan.config.label_expert = strata::serve::get_expert_labels(m.geometry().nl);
     const strata::core::OnDevice on(card.dev);
     if (!card.experts.open(strata::serve::get_gpu_chunk_memory(card.dev, plan.config.chunk_bytes), plan.bytes,
-                           layout, plan.config, blobs, m.geometry().n_exp, max_experts, ranking, {false, keep}, err))
+                           layout, plan.config, blobs, m.geometry().n_exp, max_experts, ranking, {false, keep}, err)) {
+        err = strata::serve::get_gpu_pool_error(card, plan, err);
         return false;
+    }
     card.experts.set_ranking(ranking, max_experts);   // (opened without a cache, it wants none of them until then)
     strata::serve::say_gpu_pool(kProgram, card, plan);
     return true;

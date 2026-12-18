@@ -1908,13 +1908,15 @@ bool open_pages(Model& m, PagedCard& card, ModelCard& mc, const PagedSettings& s
     // with virtual memory the cache's arena is the range's first chunk, so that the pool's other chunks follow it
     uint8_t* arena = memory.contiguous ? memory.alloc(chunk) : nullptr;
     if (memory.contiguous && arena == nullptr) {
-        err = "no room for the page pool's first chunk";
+        err = strata::serve::get_gpu_pool_error(card, plan, "no room for the page pool's first chunk");
         return false;
     }
     if (!mc.cache->open((int64_t) (chunk / page), (int64_t) blobs.size(), m.g.n_expert, (int64_t) page, err, arena) ||
         !card.experts.open(*mc.cache, std::move(memory), plan.bytes, layout, plan.config, blobs, m.g.n_expert,
-                           max_experts, ranking, {false, keep}, err))
+                           max_experts, ranking, {false, keep}, err)) {
+        err = strata::serve::get_gpu_pool_error(card, plan, err);
         return false;
+    }
     strata::serve::say_gpu_pool(kProgram, card, plan);
     return true;
 }

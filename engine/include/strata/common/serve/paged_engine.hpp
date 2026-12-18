@@ -282,6 +282,12 @@ uint64_t get_conversation_bytes(const strata::core::StateLayout& layout, int64_t
 uint64_t get_chunk_bytes(uint64_t pool_bytes, uint64_t page_bytes);
 /// Reports the open pool's allocation and conversation reserve after `program`, warning if --gpu-mib exceeds room.
 void say_gpu_pool(const std::string& program, const PagedCard& card, const CardPoolPlan& plan);
+/// Gets the error that stops the start when `card`'s pool did not open: `err` (why it failed) with the planned pool
+/// size, the GPU's room and what the user can do. Used by both paged engines.
+std::string get_gpu_pool_error(const PagedCard& card, const CardPoolPlan& plan, const std::string& err);
+/// Calls a paged engine's entry point from main(), reporting an escaping std::bad_alloc as an `error:` line
+/// naming `program` and exit code 1.
+int run_paged_main(const char* program, int (*run)(int, char**), int argc, char** argv);
 /// Gets the bytes the RAM's pool and its staging ring take: --ram-mib (`s`), by default get_ram_room(`headroom`) but
 /// no more than `most`.
 uint64_t get_ram_pool_bytes(const PagedSettings& s, uint64_t headroom, uint64_t most);

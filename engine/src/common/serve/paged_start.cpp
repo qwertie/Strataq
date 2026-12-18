@@ -455,6 +455,27 @@ void say_gpu_pool(const std::string& program, const PagedCard& card, const CardP
                  (long long) pool.tokens_min(), capped);
 }
 
+std::string get_gpu_pool_error(const PagedCard& card, const CardPoolPlan& plan, const std::string& err) {
+    char text[160];
+    std::snprintf(text, sizeof text, "the page pool of %s did not open with %.2f GiB (the GPU had room for %.2f GiB): ",
+                  card.id.c_str(), (double) plan.bytes / 1073741824.0, (double) plan.room / 1073741824.0);
+    return text + err + ". Close other programs, or ask for a smaller pool (--gpu-mib)";
+}
+
+int run_paged_main(const char* program, int (*run)(int, char**), int argc, char** argv) {
+    // Other programs can take memory between the startup checks and allocations.
+    try {
+        return run(argc, argv);
+    } catch (const std::bad_alloc&) {
+        std::fprintf(stderr, "error: %s: out of memory: a RAM allocation failed. "
+#if defined(_WIN32)
+                             "Check the Windows commit limit (RAM and the page file). "
+#endif
+                             "Close other programs, or ask for smaller pools (--gpu-mib, --ram-mib)\n", program);
+        return 1;
+    }
+}
+
 uint64_t get_ram_pool_bytes(const PagedSettings& s, uint64_t headroom, uint64_t most) {
     return s.ram_mib < 0 ? std::min(get_ram_room(headroom), most) : (uint64_t) s.ram_mib << 20;
 }
